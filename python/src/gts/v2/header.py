@@ -51,18 +51,18 @@ class DecodedHeader:
     identifier: bytes | None
 
 
-def _opener_registry_code(decoder: _Decoder, registry_version: int, last: int) -> int:
-    if registry_version <= _REGISTRY_VERSION:
+def _opener_registry_code(decoder: _Decoder, newer: bool, last: int) -> int:
+    if not newer:
         return decoder.uint(minimum=1, maximum=last, reason="unregistered_value")
     return decoder.uint(minimum=1, reason="unregistered_value")
 
 
 def _decode_opener_fields(
-    decoder: _Decoder, *, require_known_hash: bool = False
+    decoder: _Decoder, reader_version: int, *, require_known_hash: bool = False
 ) -> tuple[int, int, int | None]:
     registry = decoder.uint(minimum=1)
-    hash_registry = _REGISTRY_VERSION if require_known_hash else registry
-    algorithm = _opener_registry_code(decoder, hash_registry, _BLAKE3_256)
+    newer = registry > reader_version and not require_known_hash
+    algorithm = _opener_registry_code(decoder, newer, _BLAKE3_256)
     profile = decoder.option(
         lambda: decoder.uint(minimum=1, reason="unregistered_value")
     )
@@ -78,11 +78,14 @@ def _decode_lineage(decoder: _Decoder, digest_size: int | None) -> Lineage | Non
     return decoder.option(read_lineage)
 
 
-def decode_header(data: bytes, offset: int = 0) -> DecodedHeader:
+def decode_header(
+    data: bytes, offset: int = 0, *, reader_version: int = 1
+) -> DecodedHeader:
     """Read one header and return the next item position and P1 header identifier.
 
-    A supported hash is evaluated on the original bytes. A newer registry
-    with an unknown hash returns a header whose identifier is absent.
+    A supported hash is evaluated on the original bytes. A header of a registry
+    version above `reader_version` with an unknown hash has no identifier; at or
+    below it an unknown code is malformed (P2-57).
     """
     if not 0 <= offset <= len(data):
         raise ValueError("header offset is outside the input")
@@ -91,10 +94,14 @@ def decode_header(data: bytes, offset: int = 0) -> DecodedHeader:
     decoder.record(7)
     decoder.uint(minimum=1, maximum=1, reason="unregistered_value")
     decoder.uint(minimum=2, maximum=2)
-    registry_version, algorithm, profile = _decode_opener_fields(decoder)
+    registry_version, algorithm, profile = _decode_opener_fields(
+        decoder, reader_version
+    )
     has_hash = algorithm == _BLAKE3_256
     canonical = decoder.option(
-        lambda: _opener_registry_code(decoder, registry_version, _CANONICAL_FORM)
+        lambda: _opener_registry_code(
+            decoder, registry_version > reader_version, _CANONICAL_FORM
+        )
     )
     lineage = _decode_lineage(decoder, 32 if has_hash else None)
     header = Header(registry_version, algorithm, profile, canonical, lineage)

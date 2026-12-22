@@ -31,7 +31,7 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 	r.fold = segmentFold{
 		build:   &resultBuild{capacity: r.crypto.payloads.capacity, registry: reader, work: r.crypto.work},
 		segment: segment, ordinal: ordinal, docDoubt: math.MaxInt, stoppedAt: -1,
-		graph: newGraphContent(r.formed, opener.Registry),
+		graph: newGraphContent(r.formed, opener.Registry > reader),
 	}
 	if min(opener.Registry, reader) >= 3 {
 		r.fold.strings = &stringIndexStore{segment: ordinal}

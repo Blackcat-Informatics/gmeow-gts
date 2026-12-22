@@ -311,27 +311,28 @@ function typeSince(frameType: bigint): bigint {
 }
 
 /**
- * The frame type of a frame. In a segment of registry version 1 a type that the reader's registry
- * registers is a forbidden combination; any other type above the parity frame is unregistered
- * (P1 section 2.7).
+ * The frame type of a frame. A segment at or below the version of the reader holds only the types of
+ * its own version: a type of a later version that the reader holds is a forbidden combination, and
+ * any other is unregistered (P2-57).
  */
 function registeredType(
     decoder: Decoder,
-    newer: boolean,
+    registryVersion: bigint,
     readerVersion: bigint,
 ): bigint {
     const start = decoder.offset;
-    try {
-        return registryCode(decoder, PARITY, newer);
-    } catch (error) {
-        if (!(error instanceof HeaderError) || newer) throw error;
-        const frameType = new Decoder(decoder.bytes, start).uint();
-        const since = typeSince(frameType);
-        if (since !== 0n && since <= readerVersion) {
-            throw new HeaderError("forbidden_combination", start);
-        }
-        throw error;
+    const frameType = registryCode(decoder, PARITY, true);
+    if (frameType <= PARITY || registryVersion > readerVersion) {
+        return frameType;
     }
+    const since = typeSince(frameType);
+    if (since === 0n || since > readerVersion) {
+        throw new HeaderError("unregistered_value", start);
+    }
+    if (since > registryVersion) {
+        throw new HeaderError("forbidden_combination", start);
+    }
+    return frameType;
 }
 
 /**
@@ -349,22 +350,7 @@ export function frameIdentity(
     const frameType =
         newer === undefined
             ? decoder.uint()
-            : registeredType(decoder, newer, readerVersion);
-    // P2 section 3: the frame types after the sealed frame belong to registry version 3 only.
-    if (
-        newer !== undefined &&
-        registryVersion === 2n &&
-        readerVersion >= 3n &&
-        (frameType === SNAPSHOT ||
-            frameType === CERTIFICATION ||
-            frameType === SUMMARY ||
-            frameType === STATE_PAGE ||
-            frameType === EXECUTABLE ||
-            frameType === STRING_INDEX ||
-            frameType === SOURCE_INDEX)
-    ) {
-        throw new HeaderError("forbidden_combination", start);
-    }
+            : registeredType(decoder, registryVersion, readerVersion);
     const checkFlags =
         newer !== undefined &&
         (frameType <= PARITY ||
@@ -440,7 +426,7 @@ export function decodeEnvelope(
     }
     const storage = readStorage(
         decoder,
-        newer,
+        registryVersion > readerVersion,
         identity.decodedLength,
         readerVersion >= 3n,
     );

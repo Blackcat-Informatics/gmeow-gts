@@ -358,6 +358,25 @@ impl<'a> Decoder<'a> {
         self.code(if newer { u64::MAX } else { last })
     }
 
+    /// Read a frame type of a segment of `segment` as a reader of `reader` does (P2-57, P2-58). A
+    /// type above the version of the segment is unknown when the segment is above the reader, a
+    /// forbidden combination when the reader holds it, and unregistered otherwise.
+    fn frame_type(&mut self, segment: u64, reader: u64) -> Result<u64, HeaderError> {
+        let start = self.offset;
+        let frame_type = self.registry_code(last_frame_type(segment), true)?;
+        if segment > reader || frame_type <= last_frame_type(segment) {
+            return Ok(frame_type);
+        }
+        Err(HeaderError {
+            reason: if frame_type <= last_frame_type(reader) {
+                MalformedReason::ForbiddenCombination
+            } else {
+                MalformedReason::UnregisteredValue
+            },
+            offset: start,
+        })
+    }
+
     fn media_type_shape(&mut self) -> Result<(), HeaderError> {
         let error = self.error(MalformedReason::WrongLength);
         let size = self.head(4)?;
@@ -514,7 +533,12 @@ impl<'a> Decoder<'a> {
                 ..error
             });
         }
-        let tag = self.registry_code(2, newer)?;
+        let last_tag = if reference == Some(true) {
+            STORED_REFERENCE
+        } else {
+            2
+        };
+        let tag = self.registry_code(last_tag, newer)?;
         match tag {
             1 if size == 1 => Ok(Storage::Plain),
             2 if size == 3 => {
@@ -582,23 +606,24 @@ impl<'a> Decoder<'a> {
         Ok(signatures)
     }
 
-    /// Read the identity fields of a frame. `held` states that the reader holds the registry
+    /// Read the identity fields of a frame. `versions` holds the registry version of the segment and
+    /// that of the reader, by which the type is judged; without it the type is any. `held` states that the reader holds the registry
     /// version 3 frame types (19 to 26) for the segment, so that each has its own flags and content
     /// record (P1 3.2, P2 9b); otherwise the type is unknown and its content stays opaque.
     /// `sealing` states that the reader implements registry version 2 ([`Self::frame_content`]).
     pub(super) fn frame_identity(
         &mut self,
-        newer: Option<bool>,
+        versions: Option<(u64, u64)>,
         held: bool,
         sealing: bool,
     ) -> Result<Identity<'a>, HeaderError> {
         let start = self.offset;
-        let frame_type = match newer {
-            Some(newer) => self.registry_code(PARITY, newer)?,
+        let frame_type = match versions {
+            Some((segment, reader)) => self.frame_type(segment, reader)?,
             None => self.uint()?,
         };
         let version_three = held && (SNAPSHOT..=SOURCE_INDEX).contains(&frame_type);
-        let check_flags = newer.is_some() && (frame_type <= PARITY || version_three);
+        let check_flags = versions.is_some() && (frame_type <= PARITY || version_three);
         let error = self.error(MalformedReason::ForbiddenCombination);
         let critical = self.boolean()?;
         if check_flags && critical != (frame_type < COMMIT) {
@@ -723,7 +748,7 @@ fn decode_envelope(
     parity_only: bool,
 ) -> Result<(Frame<'_>, usize), FrameError> {
     let mut decoder = Decoder::new(data, offset);
-    let newer = registry_version > REGISTRY_VERSION;
+    let newer = registry_version > reader_version;
     decoder.record(11)?;
     let kind_error = decoder.error(MalformedReason::UnregisteredValue);
     if decoder.uint()? != FRAME {
@@ -739,7 +764,7 @@ fn decode_envelope(
         payload_digest,
         encoded: identity_fields,
     } = decoder.frame_identity(
-        Some(newer),
+        Some((registry_version, reader_version)),
         holds_structural_index(registry_version, reader_version),
         reader_version >= 2,
     )?;
@@ -780,7 +805,7 @@ fn decode_envelope(
     if parity_only && !decoder.starts_with(&NO_SIGNATURES) {
         return Err(error.into());
     }
-    let signatures = decoder.signatures(registry_version > reader_version)?;
+    let signatures = decoder.signatures(newer)?;
     // A parity frame, a certification and a state slot carry no signature (P1 3.2; P11 1.1).
     if (frame_type == PARITY || (held && matches!(frame_type, CERTIFICATION | STATE_PAGE)))
         && !signatures.is_empty()

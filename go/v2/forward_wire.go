@@ -49,7 +49,7 @@ func (w *wireCapture) next(data []byte, segment uint64, primary, alternative *Di
 	n := len(piece.bytes)
 	if piece.part == otherPart && len(piece.bytes) != 0 && w.frame == nil {
 		if w.meta == nil {
-			w.meta = &metadataCapture{lengths: w.lengths}
+			w.meta = &metadataCapture{lengths: w.lengths, reader: w.reader}
 		}
 		w.meta.feed(piece.bytes)
 	}

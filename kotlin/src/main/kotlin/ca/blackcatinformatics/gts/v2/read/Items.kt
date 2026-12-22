@@ -32,6 +32,7 @@ enum class ItemReason {
     NOT_DETERMINISTIC,
     WRONG_LENGTH,
     UNREGISTERED_VALUE,
+    FORBIDDEN_COMBINATION,
     UNKNOWN_ITEM_KIND,
     ;
 
@@ -65,7 +66,7 @@ sealed interface Span {
     val end: Long
 }
 
-/** One classified item. `tag` is the CBOR tag of an opaque item of an unknown kind, its item-kind subject (P2 `subject_kind` tag 5). */
+/** One classified item. `tag` is the kind of an opaque item whose kind is the fault, its item-kind subject (P2 `subject_kind` tag 5). */
 data class Item(
     val kind: ItemKind,
     override val offset: Long,
@@ -94,13 +95,13 @@ private fun shortestHeadSize(count: ULong?): Int {
 
 /**
  * Classifies one complete item in a readable segment of a v2 file. This implements P1 section 2.2
- * with a reader of `registryVersion`. The file reader decides the first item and the outcome of each
+ * in a segment of `registryVersion` with a reader of `readerRegistry`. The file reader decides the first item and the outcome of each
  * opener separately.
  */
-fun classifyItem(data: WireBytes, offset: Long = 0, registryVersion: ULong = 1uL): Item =
-    classifyItemAt(data, offset, itemEnd(data, offset), registryVersion)
+fun classifyItem(data: WireBytes, offset: Long = 0, registryVersion: ULong = 1uL, readerRegistry: ULong = 1uL): Item =
+    classifyItemAt(data, offset, itemEnd(data, offset), registryVersion, readerRegistry)
 
-fun classifyItemAt(data: WireBytes, offset: Long, end: Long, registryVersion: ULong): Item {
+fun classifyItemAt(data: WireBytes, offset: Long, end: Long, registryVersion: ULong, readerRegistry: ULong): Item {
     val first = readHead(data, offset, offset)
     val count = first.argument
     val tagAt = first.end
@@ -120,8 +121,21 @@ fun classifyItemAt(data: WireBytes, offset: Long, end: Long, registryVersion: UL
     }
     if (tag == 3uL) return Item(ItemKind.LOCATOR, offset, end)
     if (tag == 4uL) return Item(ItemKind.OFFSETS, offset, end)
-    if (tag == 0uL || registryVersion <= 1uL) return Item(ItemKind.OPAQUE, offset, end, ItemReason.UNREGISTERED_VALUE)
-    return Item(ItemKind.OPAQUE, offset, end, ItemReason.UNKNOWN_ITEM_KIND, tag)
+    if (tag == 0uL) return Item(ItemKind.OPAQUE, offset, end, ItemReason.UNREGISTERED_VALUE)
+    return Item(ItemKind.OPAQUE, offset, end, unreadKind(tag, registryVersion, readerRegistry), tag)
+}
+
+/** The item kind `snapshot_locator` of registry version 3, which this reader does not read. */
+private const val SNAPSHOT_LOCATOR = 6uL
+
+/** The reason of an item whose kind this reader does not read, in a segment of `registryVersion` (P2-57, P2-64). */
+internal fun unreadKind(tag: ULong, registryVersion: ULong, readerRegistry: ULong): ItemReason {
+    val known = tag == SNAPSHOT_LOCATOR && readerRegistry >= 3uL
+    return when {
+        registryVersion > readerRegistry || (known && registryVersion >= 3uL) -> ItemReason.UNKNOWN_ITEM_KIND
+        known -> ItemReason.FORBIDDEN_COMBINATION
+        else -> ItemReason.UNREGISTERED_VALUE
+    }
 }
 
 /** Writes the lengths of earlier items in one segment, opener first. */

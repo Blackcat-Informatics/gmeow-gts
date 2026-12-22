@@ -5,7 +5,6 @@
 //! authentication, the frame results with their link, payload and fold states, and the findings of
 //! the wire checks of each segment, frame and file, each list in the order of section 1.4.
 
-import { V2InvariantError } from "./v2_invariant.js";
 import { unknownType } from "./v2_scope.js";
 import {
     openerOutcome,
@@ -159,6 +158,7 @@ function signatureFindings(frame: WireFrame): StepFinding[] {
 function frameWireFindings(
     segment: WireSegment,
     frame: WireFrame,
+    segmentRegistry: bigint,
     readerRegistry: bigint,
 ): StepFinding[] {
     const item = segment.items[frame.position];
@@ -190,6 +190,7 @@ function frameWireFindings(
     }
     if (
         frame.frameType !== undefined &&
+        segmentRegistry > readerRegistry &&
         unknownType(frame.frameType, readerRegistry) &&
         frame.critical !== undefined
     ) {
@@ -236,24 +237,12 @@ function frameWireFindings(
         );
     }
     if (state.kind === "unchecked" && state.refusal.kind === "unknown_codec") {
-        const storage =
-            "frame" in frame.envelope
-                ? frame.envelope.frame.storage
-                : undefined;
-        if (storage?.kind !== "compressed" && storage?.kind !== "unknown") {
-            throw new V2InvariantError(
-                "an unknown codec is named by the storage",
-            );
-        }
         out.push(
             found("unknown_enumeration_value", {
                 reason: "unknown_codec",
                 subject: {
                     kind: "codec",
-                    code:
-                        storage.kind === "unknown"
-                            ? storage.tag
-                            : storage.codec,
+                    code: state.refusal.code,
                 },
                 position: BigInt(frame.position),
                 step: 7,
@@ -622,7 +611,12 @@ export function segmentResult(input: SegmentInput): SegmentResult {
         for (const frame of segment.frames) {
             const item = segment.items[frame.position];
             const wire = [
-                ...frameWireFindings(segment, frame, input.readerRegistry),
+                ...frameWireFindings(
+                    segment,
+                    frame,
+                    header.registryVersion ?? 0n,
+                    input.readerRegistry,
+                ),
                 ...(commits.get(frame.position) ?? []),
                 ...(parity.get(frame.position) ?? []),
                 ...(input.placed.get(frame.position) ?? []),

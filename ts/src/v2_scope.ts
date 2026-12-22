@@ -27,7 +27,7 @@ export const LAST_KNOWN_TYPE = 26n;
 export function unknownType(type: bigint, registry: bigint): boolean {
     return (
         type > LAST_KNOWN_TYPE ||
-        (type >= 21n && registry < 3n) ||
+        (type >= 19n && registry < 3n) ||
         (type >= 17n && registry < 2n)
     );
 }

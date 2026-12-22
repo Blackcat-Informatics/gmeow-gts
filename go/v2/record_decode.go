@@ -103,14 +103,14 @@ func (e recordEntry) leaves() []leaf {
 // recordsDecoder reads the records of a bindings or suppression payload.
 type recordsDecoder struct {
 	*foldCursor
-	registry uint64
-	triples  []leaf
+	newer   bool
+	triples []leaf
 }
 
 func (d *recordsDecoder) tag(last uint64) uint64 {
 	size := d.list()
 	d.check(size > 0, WrongLength)
-	kind := d.contentCode(last, d.registry)
+	kind := d.contentCode(last, d.newer)
 	d.check(size == 2, WrongLength)
 	return kind
 }
@@ -145,7 +145,7 @@ func (d *recordsDecoder) leaf() leaf {
 
 func (d *recordsDecoder) blob() referent {
 	d.record(2)
-	out := referent{kind: referentBlob, algorithm: d.contentCode(1, d.registry)}
+	out := referent{kind: referentBlob, algorithm: d.contentCode(1, d.newer)}
 	copy(out.digest[:], d.bytesOf(32))
 	return out
 }
@@ -215,14 +215,14 @@ func forbiddenTriple(nodes leaf) bool {
 }
 
 // decodeRecords reads the count of entries from content and the entries from payload.
-func decodeRecords(content, payload []byte, registry uint64, suppression bool) ([]recordEntry, *contentFailure) {
+func decodeRecords(content, payload []byte, newer, suppression bool) ([]recordEntry, *contentFailure) {
 	header := newFoldCursor(content)
 	header.record(1)
 	expected := header.uint()
 	if failure := header.done(); failure != nil {
 		return nil, failure
 	}
-	d := &recordsDecoder{foldCursor: newFoldCursor(payload), registry: registry}
+	d := &recordsDecoder{foldCursor: newFoldCursor(payload), newer: newer}
 	count := d.list()
 	entries := make([]recordEntry, 0, min(count, rdfDecodeBatch))
 	for index := uint64(0); index < count && d.reason == ""; index++ {

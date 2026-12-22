@@ -37,25 +37,25 @@ private inline fun times(count: ULong, block: () -> Unit) {
     }
 }
 
-private fun indexGraph(decoder: Decoder, registryVersion: ULong) {
+private fun indexGraph(decoder: Decoder, newer: Boolean) {
     val offset = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
-    val tag = contentCode(decoder, 2uL, registryVersion)
+    val tag = contentCode(decoder, 2uL, newer)
     if (size != tag) throw ContentError(WireReason.WRONG_LENGTH, offset)
     if (tag == 2uL) decoder.uint()
 }
 
-/** Checks the index payload grammar and retains its prefix and digest claims. */
-fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterStop: Boolean = false, structural: Boolean = false): IndexPayload {
+/** Checks the index payload grammar and retains its prefix and digest claims. `newer` states that the segment is above the reader's version. */
+fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, newer: Boolean = false, afterStop: Boolean = false, structural: Boolean = false): IndexPayload {
     require(!structural || registryVersion >= 3uL) { "A structural index requires registry version 3" }
     val reader = Decoder(payload, 0, ::ContentError)
 
     fun frameType(): ULong =
-        if (afterStop && registryVersion > 1uL) {
+        if (afterStop && newer) {
             reader.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
         } else {
-            contentCode(reader, lastIndexedFrameType(registryVersion), registryVersion)
+            contentCode(reader, lastFrameType(registryVersion), newer)
         }
 
     reader.record(if (structural) 4 else 6)
@@ -72,7 +72,7 @@ fun checkIndexPayload(payload: WireBytes, registryVersion: ULong = 1uL, afterSto
         reader.record(2)
         val graphAt = reader.offset
         try {
-            indexGraph(reader, registryVersion)
+            indexGraph(reader, newer)
         } catch (error: UnknownContentCode) {
             if (!afterStop) throw error
             reader.offset = graphAt

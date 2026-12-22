@@ -2749,7 +2749,11 @@ function judgeFrames(
         if (frame.link.state === "broken" && !frame.transparent) {
             hiddenBefore = dictionary.reserved;
         }
-        if (type !== undefined && unknownType(type, context.registry)) {
+        if (
+            type !== undefined &&
+            (context.segmentRegistry ?? 0n) > context.registry &&
+            unknownType(type, context.registry)
+        ) {
             // A frame of a type that this reader does not hold is opaque; a critical one stops the fold.
             const critical = frame.critical;
             applies.set(

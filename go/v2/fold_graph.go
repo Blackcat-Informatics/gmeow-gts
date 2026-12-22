@@ -24,16 +24,16 @@ type graphFrame struct {
 type graphContent struct {
 	projection *forwardJournal
 	budget     *formedBudget
-	registry   uint64
+	newer      bool
 	next       idBound
 	byID       map[uint64]uint64
 	written    map[string]uint64
 	previous   map[uint64]sourceRow
 }
 
-func newGraphContent(budget *formedBudget, registry uint64) *graphContent {
+func newGraphContent(budget *formedBudget, newer bool) *graphContent {
 	return &graphContent{
-		budget: budget, registry: registry,
+		budget: budget, newer: newer,
 		byID: make(map[uint64]uint64), written: make(map[string]uint64), previous: make(map[uint64]sourceRow),
 	}
 }
@@ -108,7 +108,7 @@ func flagByte(v bool) byte {
 func (g *graphContent) reserve(content []byte) graphFrame {
 	var runs []termRun
 	if content != nil {
-		runs = reservedTermRuns(content, g.next, g.registry)
+		runs = reservedTermRuns(content, g.next, g.newer)
 	}
 	for _, run := range runs {
 		g.next, _ = g.next.plus(run.count)
@@ -133,7 +133,7 @@ func (g *graphContent) read(frameType uint64, content, decoded []byte, hasDecode
 		if hadPrevious {
 			earlier = &previous
 		}
-		rows, failure := decodeRows(frameType, content, decoded, g.registry, earlier, g.alike)
+		rows, failure := decodeRows(frameType, content, decoded, g.newer, earlier, g.alike)
 		if failure != nil {
 			return graphFrame{failure: failure}
 		}
@@ -142,7 +142,7 @@ func (g *graphContent) read(frameType uint64, content, decoded []byte, hasDecode
 		}
 		return graphFrame{rows: rows}
 	}
-	terms, failure := decodeTerms(content, decoded, g.next, g.budget, g.registry)
+	terms, failure := decodeTerms(content, decoded, g.next, g.budget, g.newer)
 	if failure != nil {
 		frame := g.reserve(content)
 		frame.failure = failure

@@ -432,12 +432,15 @@ impl<'a> Decoder<'a> {
         })
     }
 
+    /// Read the version, hash and profile of an opener as a reader of `reader_version` does: a
+    /// hash algorithm that no version holds is unknown only above that version (P2-57).
     fn opener_fields(
         &mut self,
         known_hash_only: bool,
+        reader_version: u64,
     ) -> Result<(u64, u64, Option<u64>), HeaderError> {
         let registry = self.positive()?;
-        let hash = self.code(if known_hash_only || registry == REGISTRY_VERSION {
+        let hash = self.code(if known_hash_only || registry <= reader_version {
             BLAKE3_256
         } else {
             u64::MAX
@@ -450,13 +453,23 @@ impl<'a> Decoder<'a> {
 /// Decode a header at an established item boundary (P1 §2.4).
 ///
 /// The first malformed field determines the error. A readable header's identifier
-/// uses the original bytes. A higher registry with an unknown hash retains its fields.
+/// uses the original bytes. The header is judged at registry version 1, so a higher registry
+/// with an unknown hash retains its fields.
 ///
 /// # Errors
 ///
 /// Returns [`HeaderError`] at the first malformed field, carrying its
 /// [`MalformedReason`] and absolute input offset.
 pub fn decode_header(data: &[u8], offset: usize) -> Result<DecodedHeader<'_>, HeaderError> {
+    decode_header_for_reader(data, offset, REGISTRY_VERSION)
+}
+
+/// Decode a header as a reader of registry version `reader_version` does.
+fn decode_header_for_reader(
+    data: &[u8],
+    offset: usize,
+    reader_version: u64,
+) -> Result<DecodedHeader<'_>, HeaderError> {
     let mut decoder = Decoder::new(data, offset);
     decoder.record(7)?;
     decoder.code(1)?;
@@ -464,9 +477,10 @@ pub fn decode_header(data: &[u8], offset: usize) -> Result<DecodedHeader<'_>, He
     if decoder.uint()? != 2 {
         return Err(generation_error);
     }
-    let (registry_version, hash_algorithm, profile) = decoder.opener_fields(false)?;
+    let (registry_version, hash_algorithm, profile) =
+        decoder.opener_fields(false, reader_version)?;
     let last_known = |last| {
-        if registry_version > REGISTRY_VERSION {
+        if registry_version > reader_version {
             u64::MAX
         } else {
             last

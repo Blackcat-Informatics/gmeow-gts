@@ -36,7 +36,7 @@ type Resync struct {
 
 var resyncMarker = [16]byte{0xfc, 0xf3, 0xeb, 0x32, 0xa2, 0xf0, 0x26, 0x7d, 0xd1, 0x6a, 0x53, 0xf0, 0x9b, 0xff, 0x87, 0x92}
 
-func readOpener(item []byte, offset int, resync bool) (Opener, Reason) {
+func readOpener(item []byte, offset int, resync bool, reader uint64) (Opener, Reason) {
 	var o Opener
 	var length uint64 = 7
 	if resync {
@@ -65,7 +65,7 @@ func readOpener(item []byte, offset int, resync bool) (Opener, Reason) {
 			return o, OutOfRange
 		}
 	}
-	digestLen, reason := readOpenerMetadata(&o, &values, len(item), resync)
+	digestLen, reason := readOpenerMetadata(&o, &values, len(item), resync, reader)
 	if reason != "" {
 		return o, reason
 	}
@@ -87,7 +87,7 @@ func readOpener(item []byte, offset int, resync bool) (Opener, Reason) {
 	return o, ""
 }
 
-func readOpenerMetadata(o *Opener, values *itemValues, size int, resync bool) (int, Reason) {
+func readOpenerMetadata(o *Opener, values *itemValues, size int, resync bool, reader uint64) (int, Reason) {
 	var reason Reason
 	o.Registry, reason = uintValue(values.next())
 	if reason != "" {
@@ -96,7 +96,7 @@ func readOpenerMetadata(o *Opener, values *itemValues, size int, resync bool) (i
 	if o.Registry == 0 {
 		return 0, OutOfRange
 	}
-	newer := o.Registry > 1
+	newer := newerSegment(o.Registry, reader)
 	o.HashAlgorithm, reason = uintValue(values.next())
 	if reason != "" {
 		return 0, reason

@@ -35,14 +35,14 @@ class PackContent(val members: List<PackMember>) : BlobContent
  * [UnknownContentCode], [PackError] or [EntryListError] for the first violation, and
  * [IllegalArgumentException] for a frame outside the blob part.
  */
-fun decodeBlobContent(frame: Frame, decoded: WireBytes, registryVersion: ULong = 1uL): BlobContent {
+fun decodeBlobContent(frame: Frame, decoded: WireBytes, newer: Boolean = false): BlobContent {
     val decoder = Decoder(frame.content.view, 0, ::ContentError)
     val memberKind: MemberKind
     when (frame.frameType) {
         12uL -> {
             decoder.record(3)
             decoder.record(2)
-            val algorithm = contentCode(decoder, 1uL, registryVersion)
+            val algorithm = contentCode(decoder, 1uL, newer)
             val name = BlobName(algorithm, ByteString(decoder.bytes(32)))
             val length = decoder.uint()
             return ExternalBlob(name, length, BlobMedia(decoder.option { decoder.textView() }))
@@ -51,7 +51,7 @@ fun decodeBlobContent(frame: Frame, decoded: WireBytes, registryVersion: ULong =
             decoder.record(2)
             val memberCount = decoder.uint()
             val unitLength = decoder.uint()
-            return PackContent(decodePack(decoded, memberCount, unitLength, registryVersion))
+            return PackContent(decodePack(decoded, memberCount, unitLength, newer))
         }
         8uL, 9uL, 10uL, 11uL -> memberKind = MemberKind.entries[(frame.frameType - 8uL).toInt()]
         else -> throw IllegalArgumentException("frame is outside the blob part")

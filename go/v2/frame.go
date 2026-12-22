@@ -10,6 +10,9 @@ const (
 	parityType = 16
 	// stringIndexType is the unit substring index frame of registry version 3.
 	stringIndexType = 25
+	// sourceIndexType is the source index frame of registry version 3. Its envelope is
+	// judged here; no reader of its content exists, so the frame stays an unknown type.
+	sourceIndexType = 26
 )
 
 // Digest is a GTS v2 BLAKE3 identifier.
@@ -223,6 +226,18 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 	// P1-100 uses the common framing grammar even when the declared reader
 	// rejects a P8 flag or an unassigned algorithm.
 	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures) != ""
+	if segment <= reader {
+		// P2-57: the type, the storage tag and the codec are judged against the
+		// version of the segment. A tag or a codec precedes the rest of its record.
+		if since := frameTypeSince(f.Type); r.kind == "" && f.Type > parityType {
+			r.kind, _ = unknownCode(segment, reader, since)
+		}
+		if f.storage.tag > 2 && !f.storage.reference || f.storage.codec > 1 {
+			r.storage = UnregisteredValue
+			f.storage.check, f.StoredMatches, f.payloadTyped = nil, nil, false
+			tailReason = firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
+		}
+	}
 	// An unassigned algorithm can be the first invalid field for this reader
 	// even when later bytes also violate the common list grammar.
 	if segment <= reader && sawUnassigned {
@@ -230,7 +245,7 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 		f.signaturesTyped = false
 		f.records = nil
 	}
-	if f.Type == executableType && min(segment, reader) >= 3 {
+	if (f.Type == executableType || f.Type == sourceIndexType) && min(segment, reader) >= 3 {
 		if r.critical == "" && f.Critical {
 			r.critical = ForbiddenCombination
 		}
@@ -253,6 +268,16 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 			r.signatures = ForbiddenCombination
 		}
 		tailReason = firstReason(r.content, r.length, r.digest, storage, r.payload, r.id)
+	}
+	if f.Type == sourceIndexType && min(segment, reader) >= 3 {
+		storage, content := r.storage, r.content
+		if storage == "" && !f.storedPlain {
+			storage = ForbiddenCombination
+		}
+		if content == "" && f.Content != nil {
+			content = checkSourceIndexContent(f.Content)
+		}
+		tailReason = firstReason(content, r.length, r.digest, storage, r.payload, r.id)
 	}
 	f.structural = f.Type == structuralIndexType && min(segment, reader) >= 3
 	if (f.Type == structuralIndexType || f.Type == stringIndexType) && segment < 3 && segment <= reader {
@@ -407,6 +432,14 @@ func (f *frameFields) tryHealing(item []byte, reader uint64) {
 	if id != nil && frameID(*f.ComputedID, witness.identity) == *id {
 		f.Link, f.EffectiveID = Healed, f.ComputedID
 	}
+}
+
+// checkSourceIndexContent judges the record of a source index: its family, revision, law, first
+// position and count (P1 section 3.2).
+func checkSourceIndexContent(item []byte) Reason {
+	shape := contentShape{fields: []shapeField{shapeArray5, shapeUint, shapeUint, shapeUint, shapeUint, shapeUint}}
+	shape.feed(item)
+	return shape.verdict()
 }
 
 func checkContent(frameType uint64, item []byte) Reason {

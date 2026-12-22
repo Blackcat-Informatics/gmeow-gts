@@ -16,6 +16,7 @@ type metadataCapture struct {
 	opener   Opener
 	reason   Reason
 	lengths  []uint64
+	reader   uint64
 	match    bool
 	ordinal  int
 	left     uint64
@@ -143,7 +144,7 @@ func (m *metadataCapture) take(h head) Reason {
 		if !uintField() {
 			return WrongType
 		}
-		if h.value == 0 || m.opener.Registry == 1 && h.value != 1 {
+		if h.value == 0 || !newerSegment(m.opener.Registry, m.reader) && h.value != 1 {
 			return UnregisteredValue
 		}
 		m.opener.HashAlgorithm = h.value
@@ -187,7 +188,7 @@ func (m *metadataCapture) take(h head) Reason {
 			if !uintField() {
 				return WrongType
 			}
-			if h.value == 0 || m.selector == metaCanonical && m.opener.Registry == 1 && h.value > 1 {
+			if h.value == 0 || m.selector == metaCanonical && !newerSegment(m.opener.Registry, m.reader) && h.value > 1 {
 				return UnregisteredValue
 			}
 			if m.selector == metaProfile {

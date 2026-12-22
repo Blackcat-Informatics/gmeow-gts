@@ -21,7 +21,14 @@ import type { PayloadBudget } from "./v2_payload.js";
 
 /** The reasons an item of a segment is malformed (P2 section 4.7, `malformed_value`). */
 export type MalformedReason =
-    "wrong_type" | "not_deterministic" | "unregistered_value" | "wrong_length";
+    | "wrong_type"
+    | "not_deterministic"
+    | "unregistered_value"
+    | "forbidden_combination"
+    | "wrong_length";
+
+/** The item kind `snapshot_locator` of registry version 3. */
+const SNAPSHOT_LOCATOR = 6n;
 
 /** The kind of an item of a segment (`ItemKind` of the reader). */
 export type ItemKind =
@@ -30,7 +37,8 @@ export type ItemKind =
     | { kind: "frame" }
     | { kind: "locator" }
     | { kind: "offsets" }
-    | { kind: "malformed"; reason: MalformedReason }
+    /** `code` is present when the kind, and no field of the item, is the fault. */
+    | { kind: "malformed"; reason: MalformedReason; code?: bigint }
     | { kind: "unknown"; code: bigint }
     | { kind: "unchecked" }
     | { kind: "damaged_region" };
@@ -242,7 +250,30 @@ export function classify(
     if (code === 3n) return { kind: "locator" };
     if (code === 4n) return { kind: "offsets" };
     if (newer) return { kind: "unknown", code };
-    return { kind: "malformed", reason: "unregistered_value" };
+    return { kind: "malformed", reason: "unregistered_value", code };
+}
+
+/**
+ * The class of the item at `offset` in a segment of `registryVersion` (P2-57, P2-64). The snapshot
+ * locator is an item kind of registry version 3 that this engine does not read.
+ */
+export function classifyWithin(
+    data: Uint8Array,
+    offset: number,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): ItemKind {
+    const kind = classify(data, offset, registryVersion > readerVersion);
+    if (
+        kind.kind !== "malformed" ||
+        kind.code !== SNAPSHOT_LOCATOR ||
+        readerVersion < 3n
+    ) {
+        return kind;
+    }
+    return registryVersion < 3n
+        ? { ...kind, reason: "forbidden_combination" }
+        : { kind: "unknown", code: kind.code };
 }
 
 /** The head at `offset`, or `undefined` when it cannot be read (`read_head` of the reader). */

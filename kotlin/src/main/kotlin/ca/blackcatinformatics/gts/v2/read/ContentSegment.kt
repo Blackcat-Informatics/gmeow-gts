@@ -260,7 +260,7 @@ private class SegmentReader(
     private val later = headerRegistry > scan.readerRegistry
     private val registry: ULong = minOf(headerRegistry, scan.readerRegistry)
     private val identifier: ByteString = checkNotNull(segment.opener.identifier)
-    private val graph = GraphContent(formed, headerRegistry)
+    private val graph = GraphContent(formed, later)
     private val content = SegmentContent()
     private val strings = if (registry >= 3uL) StringIndexStore(ordinal) else null
     private val summaryClaims = if (registry >= 3uL) SummaryStore(ordinal) else null
@@ -427,7 +427,7 @@ private class SegmentReader(
         if (decoded == null) return
         val index =
             try {
-                checkIndexPayload(decoded, headerRegistry, stopped, frame.frameType == STRUCTURAL_INDEX)
+                checkIndexPayload(decoded, headerRegistry, later, stopped, frame.frameType == STRUCTURAL_INDEX)
             } catch (error: WireError) {
                 recordContentError(error, ordinal, position, findings)
                 mark(position, errorReason(error))
@@ -525,15 +525,18 @@ private class SegmentReader(
     private fun unknownType(frame: WireFrame) {
         val position = frame.position
         val critical = rawCritical(scan.data, segment, frame)
-        // A critical unknown type stops the fold only from registry version 2; version 1 reports it as an unknown type.
-        if (later && critical == true) {
+        // The version of the segment does not hold the type, or the envelope of a type that the reader holds
+        // has another fault: the frame is malformed (P2-57).
+        val held = checkNotNull(frame.frameType) <= lastFrameType(scan.readerRegistry)
+        if (frame.envelope !is Frame && (!later || held)) return
+        if (critical == true) {
             findings.add(ContentFinding(ordinal, position, "unsupported_critical", step = 4))
             mark(position, OpaqueReason.UNSUPPORTED_CRITICAL)
             stopped = true
             if (stoppedAt == null) stoppedAt = position
         } else {
             mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
-            if (later && critical == false) {
+            if (critical == false) {
                 findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
             }
         }
@@ -562,7 +565,7 @@ private class SegmentReader(
         try {
             if (kind == 6uL || kind == 7uL) {
                 val entries: List<Any> =
-                    if (kind == 6uL) decodeBindings(envelope.content.view, decoded, headerRegistry) else decodeSuppression(envelope.content.view, decoded, headerRegistry)
+                    if (kind == 6uL) decodeBindings(envelope.content.view, decoded, later) else decodeSuppression(envelope.content.view, decoded, later)
                 content.records.add(
                     RecordFrame(
                         RecordLocation(ordinal, position),
@@ -575,7 +578,7 @@ private class SegmentReader(
                 content.opaquePositions.remove(position)
                 return
             }
-            val blob = decodeBlobContent(envelope, decoded, headerRegistry)
+            val blob = decodeBlobContent(envelope, decoded, later)
             content.blobs.add(position to blob)
             content.opaquePositions.remove(position)
         } catch (error: WireError) {

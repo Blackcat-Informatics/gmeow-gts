@@ -181,7 +181,9 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     val scope: PayloadBudget? = scopeBudget(opener, marks)
     var head: ByteString? = null
     var predecessor: ByteString?
-    var registryVersion: ULong = 2uL
+
+    /** The version of a readable opener. Without one, no item kind is judged, so the version is above every reader. */
+    var registryVersion: ULong = ULong.MAX_VALUE
     val parity: ParityScanner?
     val items = ArrayList<Span>()
     val frames = ArrayList<WireFrame>()
@@ -194,7 +196,6 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
         items.add(Item(opener.kind.itemKind, opener.item.offset, opener.item.end))
         head = opener.identifier
         if (head != null) {
-            // Unknown kinds fail framing only under a readable version 1 opener.
             registryVersion = checkNotNull(opener.header).registryVersion
         }
         predecessor = head
@@ -204,7 +205,7 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     private fun saveFrame(frame: WireFrame) {
         frames.add(frame)
         if (parity != null && frame.frameType == PARITY && frame.link.state != LinkState.BROKEN) {
-            parity.remember(items[frame.position].offset, frame.envelope, registryVersion > 1uL)
+            parity.remember(items[frame.position].offset, frame.envelope, registryVersion > reader)
         }
     }
 
@@ -431,10 +432,10 @@ private class ItemWalk(
     }
 }
 
-private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind): Opener {
+private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind, readerRegistry: ULong): Opener {
     val value: Any =
         try {
-            if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset) else decodeResync(data, item.offset)
+            if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset, readerRegistry) else decodeResync(data, item.offset, readerRegistry)
         } catch (error: WireError) {
             error
         }
@@ -480,7 +481,7 @@ private fun WireWalk.openInput(firstAndSecond: Boolean): Opening {
         } else {
             val kindAt = readHead(data, 0, 0).end
             val kind = readHead(data, kindAt, 0).argument
-            val opener = walkedOpener(data, first, if (kind == 5uL) OpenerKind.RESYNC else OpenerKind.HEADER)
+            val opener = walkedOpener(data, first, if (kind == 5uL) OpenerKind.RESYNC else OpenerKind.HEADER, readerRegistry)
             decision = opener
             if (opener.value !is WireError) return Opening(opener)
         }
@@ -682,7 +683,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
     var visible = firstVisibleAt
     fun recordSegment(complete: WireSegment, resolvedAt: Long = complete.endOffset) {
         val (parity, patches) = if (budget.forwardTrace == null) checkParity(data, complete, budget, forward, readerRegistry)
-            else futureParity(complete) to emptyList()
+            else futureParity(complete, readerRegistry) to emptyList()
         segments.add(complete.copy(parity = parity).also { it.firstVisibleAt = visible; it.resolvedAt = resolvedAt })
         repairs.addAll(patches)
     }
@@ -702,15 +703,16 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
         var withoutWitness: FrameLink? = null
         var failed = boundary.failure != null
         if (!failed) {
-            val classified = classifyItemAt(data, boundary.offset, boundary.end, segment.registryVersion)
+            val classified = classifyItemAt(data, boundary.offset, boundary.end, segment.registryVersion, readerRegistry)
             item = classified
             val kind = classified.kind
             if (kind == ItemKind.HEADER || kind == ItemKind.RESYNC) {
-                val walked = walkedOpener(data, boundary, if (kind == ItemKind.HEADER) OpenerKind.HEADER else OpenerKind.RESYNC)
+                val walked = walkedOpener(data, boundary, if (kind == ItemKind.HEADER) OpenerKind.HEADER else OpenerKind.RESYNC, readerRegistry)
                 opener = walked
                 failed = walked.value is WireError
             } else if (kind == ItemKind.OPAQUE) {
-                failed = classified.reason != ItemReason.UNKNOWN_ITEM_KIND
+                // An unregistered kind fails the framing in a segment of version 1 only (P1-100).
+                failed = classified.reason != ItemReason.UNKNOWN_ITEM_KIND && (classified.tag == null || segment.registryVersion <= 1uL)
             } else if (segment.predecessor != null) {
                 if (kind == ItemKind.FRAME) {
                     val read = frameReader.read(segment, classified.offset, checkNotNull(segment.predecessor).bytes)

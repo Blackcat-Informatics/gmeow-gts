@@ -224,7 +224,7 @@ private fun contentError(reason: WireReason, offset: Long): WireError = ContentE
 private fun readRuns(
     decoder: Decoder,
     base: ULong,
-    registryVersion: ULong,
+    newer: Boolean,
     reserve: Boolean = false,
 ): List<Pair<ULong, ULong>> {
     val start = decoder.offset
@@ -236,10 +236,10 @@ private fun readRuns(
         decoder.record(2)
         val offset = decoder.offset
         val kind =
-            if (reserve && registryVersion > 1uL) {
+            if (reserve && newer) {
                 decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
             } else {
-                contentCode(decoder, 7uL, registryVersion)
+                contentCode(decoder, 7uL, newer)
             }
         if (runs.isNotEmpty() && runs.last().first == kind) throw ContentError(WireReason.NOT_DETERMINISTIC, offset)
         runs.add(kind to decoder.uint(minimum = 1uL))
@@ -252,14 +252,14 @@ private fun readRuns(
 }
 
 /** Reads the runs for ID reservation even when other frame fields fail; empty when they cannot be read. */
-fun reservedTermRuns(content: WireBytes, expectedBase: ULong, registryVersion: ULong = 1uL): List<Pair<ULong, ULong>> {
+fun reservedTermRuns(content: WireBytes, expectedBase: ULong, newer: Boolean = false): List<Pair<ULong, ULong>> {
     try {
         val head = readHead(content, 0, 0)
         val count = head.argument
         if (head.major != 4 || (count != null && count < 2uL)) return emptyList()
         val runsAt = itemEnd(content, head.end)
         val decoder = Decoder(content, runsAt, ::contentError)
-        return readRuns(decoder, expectedBase, registryVersion, reserve = true)
+        return readRuns(decoder, expectedBase, newer, reserve = true)
     } catch (_: ContentError) {
         return emptyList()
     } catch (_: ItemFramingError) {
@@ -268,9 +268,9 @@ fun reservedTermRuns(content: WireBytes, expectedBase: ULong, registryVersion: U
 }
 
 /** Counts the IDs reserved by the runs field. */
-fun reservedTermCount(content: ByteArray, expectedBase: ULong, registryVersion: ULong = 1uL): BigInteger {
+fun reservedTermCount(content: ByteArray, expectedBase: ULong, newer: Boolean = false): BigInteger {
     var total = BigInteger.ZERO
-    for ((_, count) in reservedTermRuns(WireBytes.of(content), expectedBase, registryVersion)) total = total.add(count.toBig())
+    for ((_, count) in reservedTermRuns(WireBytes.of(content), expectedBase, newer)) total = total.add(count.toBig())
     return total
 }
 
@@ -357,11 +357,11 @@ private class Block(
     }
 }
 
-internal fun readValue(decoder: Decoder, registryVersion: ULong): TypedValue {
+internal fun readValue(decoder: Decoder, newer: Boolean): TypedValue {
     val offset = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
-    val kind = contentCode(decoder, 5uL, registryVersion).toInt()
+    val kind = contentCode(decoder, 5uL, newer).toInt()
     if (size != (if (kind == 4) 3uL else 2uL)) throw ContentError(WireReason.WRONG_LENGTH, offset)
     val value: Any =
         when (kind) {
@@ -381,9 +381,9 @@ internal fun readValue(decoder: Decoder, registryVersion: ULong): TypedValue {
     return TypedValue(kind, value)
 }
 
-private fun readForms(decoder: Decoder, registryVersion: ULong): Forms =
+private fun readForms(decoder: Decoder, newer: Boolean): Forms =
     Forms(
-        readArray(decoder) { contentCode(decoder, 4uL, registryVersion) },
+        readArray(decoder) { contentCode(decoder, 4uL, newer) },
         readArray(decoder) { decoder.uint() },
         readArray(decoder) { decoder.uint() },
     )
@@ -391,17 +391,17 @@ private fun readForms(decoder: Decoder, registryVersion: ULong): Forms =
 private fun references(digests: List<ByteArray>, lengths: List<ULong>): List<ValueReference> =
     digests.indices.map { ValueReference(digests[it], lengths[it]) }
 
-private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
+private fun readBlock(decoder: Decoder, newer: Boolean): Block {
     val offset = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
-    val kind = contentCode(decoder, 7uL, registryVersion).toInt()
+    val kind = contentCode(decoder, 7uL, newer).toInt()
     if (size != BLOCK_SIZES[kind - 1].toULong()) throw ContentError(WireReason.WRONG_LENGTH, offset)
     if (kind == 1 || kind == 2) {
         val front = FrontCoding(readArray(decoder) { decoder.uint() }, readArray(decoder) { decoder.uint() }, decoder.byteView())
         val counts = listOf(front.prefixes.size, front.lengths.size)
         if (kind == 1) return Block(kind, offset, counts, { texts, _ -> texts.map { IriTerm(ByteKey(it)) } }, front)
-        val forms = readForms(decoder, registryVersion)
+        val forms = readForms(decoder, newer)
         return Block(
             kind,
             offset,
@@ -427,14 +427,14 @@ private fun readBlock(decoder: Decoder, registryVersion: ULong): Block {
         )
     }
     if (kind == 6) {
-        val values = readArray(decoder) { readValue(decoder, registryVersion) }
+        val values = readArray(decoder) { readValue(decoder, newer) }
         return Block(kind, offset, listOf(values.size), { _, _ -> values.map { TypedValueTerm(it) } })
     }
     val digests = readArray(decoder) { decoder.bytes(32) }
     val lengths = readArray(decoder) { decoder.uint() }
     val counts = listOf(digests.size, lengths.size)
     if (kind == 7) return Block(kind, offset, counts, { _, _ -> references(digests, lengths).map { TypedValueTerm(it) } })
-    val forms = readForms(decoder, registryVersion)
+    val forms = readForms(decoder, newer)
     return Block(
         kind,
         offset,
@@ -454,22 +454,22 @@ fun decodeTerms(
     payload: WireBytes,
     expectedBase: ULong,
     budget: FormedBudget,
-    registryVersion: ULong = 1uL,
+    newer: Boolean = false,
 ): DecodedTerms {
     val record = Decoder(content, 0, ::contentError)
     record.record(4)
     val offset = record.offset
     val base = record.uint()
     if (base != expectedBase) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
-    val runs = readRuns(record, expectedBase, registryVersion)
-    val canonical = contentCode(record, 2uL, registryVersion) == 1uL
+    val runs = readRuns(record, expectedBase, newer)
+    val canonical = contentCode(record, 2uL, newer) == 1uL
     val restart = record.uint(minimum = 1uL)
     if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
 
     val decoder = Decoder(payload, 0, ::contentError)
     decoder.record(2)
     val blocksAt = decoder.offset
-    val blocks = readArray(decoder) { readBlock(decoder, registryVersion) }
+    val blocks = readArray(decoder) { readBlock(decoder, newer) }
     val languagesAt = decoder.offset
     val languages = readArray(decoder) { decoder.textView() }
     if (decoder.offset != decoder.data.size) throw ContentError(WireReason.WRONG_LENGTH, decoder.offset)

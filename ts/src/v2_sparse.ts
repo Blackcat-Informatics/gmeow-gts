@@ -851,10 +851,15 @@ function procedure(
         ReturnType<typeof decodeHeader> | ReturnType<typeof decodeResync>;
     try {
         try {
-            header = decodeHeader(headerBytes, 0);
+            header = decodeHeader(headerBytes, 0, answer.registryVersion);
         } catch (error) {
             if (!(error instanceof HeaderError)) throw error;
-            header = decodeResync(headerBytes, 0, headerLength);
+            header = decodeResync(
+                headerBytes,
+                0,
+                headerLength,
+                answer.registryVersion,
+            );
         }
     } catch (error) {
         if (error instanceof HeaderError) throw new SparseStop("header");

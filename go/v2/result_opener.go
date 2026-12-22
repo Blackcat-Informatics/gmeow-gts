@@ -109,7 +109,7 @@ func (b *resultBuild) statedResyncOffset(item Item) (uint64, bool) {
 		return 0, false
 	}
 	var opener Opener
-	if _, reason := readOpenerMetadata(&opener, &values, len(body), true); reason != "" {
+	if _, reason := readOpenerMetadata(&opener, &values, len(body), true, b.registry); reason != "" {
 		return 0, false
 	}
 	if len(body)-len(values.remaining) >= resyncMax {

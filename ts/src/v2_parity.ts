@@ -274,7 +274,9 @@ export function judgeParity(
         frame.signatures.length === 0;
     const record = readParityRecord(frame.content);
     if (record === undefined) return "damaged";
-    if (newer && clean && record.geometry > 1n) return undefined;
+    if (newer && clean && record.geometry > 1n && input.link !== "broken") {
+        return undefined;
+    }
     const span = paritySpan(record);
     if (span === undefined) return "damaged";
     if (

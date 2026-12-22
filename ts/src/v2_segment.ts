@@ -87,6 +87,7 @@ import {
 } from "./v2_string_index.js";
 import {
     classify,
+    classifyWithin,
     ItemWalk,
     type Boundary,
     type ItemKind,
@@ -282,17 +283,25 @@ function openerOf(
     offset: number,
     end: number,
     kind: "header" | "resync",
+    readerVersion: bigint,
 ): SegmentOpener {
     try {
         if (kind === "header") {
-            const decoded = decodeHeader(data.subarray(0, end), offset);
+            const decoded = decodeHeader(
+                data.subarray(0, end),
+                offset,
+                readerVersion,
+            );
             return {
                 kind: "header",
                 header: decoded.header,
                 identifier: decoded.identifier,
             };
         }
-        return { kind: "resync", value: decodeResync(data, offset, end) };
+        return {
+            kind: "resync",
+            value: decodeResync(data, offset, end, readerVersion),
+        };
     } catch (error) {
         if (error instanceof HeaderError) {
             return { kind: "unreadable", opener: kind, error };
@@ -398,13 +407,13 @@ function observeFrame(
     const envelopeResult = envelopeFor(budget.readerVersion);
     if (envelopeResult instanceof FrameError) failure = envelopeResult;
     else decoded = envelopeResult;
-    // The common framing test can pass a signature that this reader rejects.
+    // The framing test is judged as a reader of version 1 judges (P1-100), so a value that this
+    // reader rejects can leave the framing whole.
     const malformed =
-        failure?.reason === "unregistered_value" &&
-        registryVersion > REGISTRY_VERSION &&
-        registryVersion <= budget.readerVersion
-            ? envelopeFor(REGISTRY_VERSION) instanceof FrameError
-            : failure !== undefined;
+        failure !== undefined &&
+        (registryVersion <= REGISTRY_VERSION ||
+            registryVersion > budget.readerVersion ||
+            envelopeFor(REGISTRY_VERSION) instanceof FrameError);
     let frameType: bigint | undefined;
     let fields: {
         transparent: boolean;
@@ -462,7 +471,7 @@ function observeFrame(
         const raw = malformedPayload(
             data,
             offsets ?? fieldOffsets(data, boundary.offset),
-            registryVersion > REGISTRY_VERSION,
+            registryVersion > budget.readerVersion,
             budget.readerVersion >= 3n,
         );
         payload =
@@ -510,7 +519,7 @@ function observeFrame(
                   budget.readerVersion,
               )
             : undefined;
-    const newer = registryVersion > REGISTRY_VERSION;
+    const newer = registryVersion > budget.readerVersion;
     const unknownTypeStopsFold =
         newer &&
         frameType !== undefined &&
@@ -583,7 +592,7 @@ function rememberParity(
     data: Uint8Array,
     boundary: Boundary,
     frame: WireFrame,
-    registryVersion: bigint,
+    newer: boolean,
 ): void {
     if (frame.frameType !== PARITY || frame.link.state === "broken") return;
     let offsets: readonly number[];
@@ -595,7 +604,7 @@ function rememberParity(
     }
     segment.earlier.remember(
         data.subarray(offsets[3], offsets[4]),
-        registryVersion > REGISTRY_VERSION,
+        newer,
         statesParityEnvelope(data, offsets),
     );
 }
@@ -1072,7 +1081,7 @@ export function readWireStructure(
         Number(capacity.itemsPerRead),
         bounded ? NESTING_LIMIT : undefined,
     );
-    const scanner = new ResyncScanner(data);
+    const scanner = new ResyncScanner(data, readerVersion);
     const budget = new PayloadBudget(capacity, readerVersion);
     result.usage = () => ({
         items: BigInt(walk.taken),
@@ -1114,7 +1123,7 @@ export function readWireStructure(
             : undefined;
     const firstOpener: SegmentOpener | undefined =
         firstKind === "header" || firstKind === "resync"
-            ? openerOf(data, first.offset, first.end, firstKind)
+            ? openerOf(data, first.offset, first.end, firstKind, readerVersion)
             : undefined;
     if (firstOpener !== undefined && firstOpener.kind !== "unreadable") {
         segment = emptySegment(firstOpener);
@@ -1179,18 +1188,32 @@ export function readWireStructure(
         const blind = segment.head === undefined;
         const kind: ItemKind =
             next.failure === undefined
-                ? classify(
-                      data,
-                      next.offset,
-                      blind || registryVersion > REGISTRY_VERSION,
-                  )
+                ? blind
+                    ? classify(data, next.offset, true)
+                    : classifyWithin(
+                          data,
+                          next.offset,
+                          registryVersion,
+                          readerVersion,
+                      )
                 : { kind: "unchecked" };
-        let lost = next.failure !== undefined || kind.kind === "malformed";
+        // An unregistered kind loses the framing in a segment of version 1 only (P1-100).
+        let lost =
+            next.failure !== undefined ||
+            (kind.kind === "malformed" &&
+                (kind.code === undefined ||
+                    registryVersion <= REGISTRY_VERSION));
         let begun: SegmentOpener | undefined;
         let frame: WireFrame | undefined;
         if (next.failure === undefined) {
             if (kind.kind === "header" || kind.kind === "resync") {
-                begun = openerOf(data, next.offset, next.end, kind.kind);
+                begun = openerOf(
+                    data,
+                    next.offset,
+                    next.end,
+                    kind.kind,
+                    readerVersion,
+                );
                 lost = begun.kind === "unreadable";
             } else if (kind.kind === "frame" && !blind) {
                 try {
@@ -1288,7 +1311,13 @@ export function readWireStructure(
                 segment.head = frame.link.effectiveIdentifier;
                 segment.anchor = undefined;
             }
-            rememberParity(segment, data, next, frame, registryVersion);
+            rememberParity(
+                segment,
+                data,
+                next,
+                frame,
+                registryVersion > readerVersion,
+            );
             segment.frames.push(frame);
             if (
                 !frame.transparent &&

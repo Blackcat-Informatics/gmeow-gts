@@ -159,11 +159,11 @@ class Decoder(
     }
 }
 
-/** A content code in `1..last`; a larger code is unknown to a reader of registry version 1 and tolerated above it. */
-fun contentCode(decoder: Decoder, last: ULong, registryVersion: ULong): ULong {
+/** A content code in `1..last`; a larger code is unknown in a segment `newer` than the reader and unregistered in any other (P2-57, P2-62). */
+fun contentCode(decoder: Decoder, last: ULong, newer: Boolean): ULong {
     val offset = decoder.offset
     val value = decoder.uint(1uL, reason = WireReason.UNREGISTERED_VALUE)
     if (value <= last) return value
-    if (registryVersion > 1uL) throw UnknownContentCode(value, offset)
+    if (newer) throw UnknownContentCode(value, offset)
     decoder.fail(WireReason.UNREGISTERED_VALUE, offset)
 }

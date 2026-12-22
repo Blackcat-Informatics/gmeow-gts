@@ -362,6 +362,7 @@ class _Segment:
     head: bytes | None = field(init=False)
     predecessor: bytes | None = field(init=False)
     registry_version: int = field(init=False)
+    reader_version: int = field(init=False)
     parity: _ParityScanner | None = field(init=False)
     items: list[Item | DamagedRegion] = field(init=False)
     frames: list[WireFrame] = field(default_factory=list)
@@ -379,6 +380,7 @@ class _Segment:
         self.items = [Item(opener.kind, opener.item.offset, opener.item.end)]
         self.head = None
         self.registry_version = 2
+        self.reader_version = budget.reader_version
         if not isinstance(opener.value, WireError):
             self.head = opener.value.identifier
             if self.head is not None:
@@ -419,7 +421,7 @@ class _Segment:
             self.parity.remember(
                 self.items[frame.position].offset,
                 frame.envelope,
-                newer=self.registry_version > 1,
+                newer=self.registry_version > self.reader_version,
             )
 
     def add_frame(self, frame: WireFrame, without_witness: FrameLink) -> None:
@@ -817,11 +819,13 @@ class _ItemWalk:
         self._offset = end
 
 
-def _walked_opener(data: bytes, item: _Boundary, kind: _OpenerKind) -> _Opener:
+def _walked_opener(
+    data: bytes, item: _Boundary, kind: _OpenerKind, reader_version: int
+) -> _Opener:
     value: DecodedHeader | DecodedResync | WireError
     try:
         decode = decode_header if kind == "header" else decode_resync
-        value = decode(data, item.offset)
+        value = decode(data, item.offset, reader_version=reader_version)
     except WireError as error:
         value = error
     return _Opener(kind, item, value)
@@ -937,7 +941,12 @@ _RETAINED_FIRST_ITEM_DECISIONS = frozenset(
 
 
 def _open_input(
-    data: bytes, walk: _ItemWalk, scanner: ResyncScanner, *, first_and_second: bool
+    data: bytes,
+    walk: _ItemWalk,
+    scanner: ResyncScanner,
+    *,
+    first_and_second: bool,
+    reader_version: int,
 ) -> _Opening:
     if not data:
         return _Opening("empty_input")
@@ -965,7 +974,12 @@ def _open_input(
         else:
             _, _, kind_at = _head(data, 0, 0)
             _, kind, _ = _head(data, kind_at, 0)
-            decision = _walked_opener(data, first, "resync" if kind == 5 else "header")
+            decision = _walked_opener(
+                data,
+                first,
+                "resync" if kind == 5 else "header",
+                reader_version,
+            )
             if not isinstance(decision.value, WireError):
                 return _Opening(decision)
 
@@ -1035,7 +1049,7 @@ def _read_frame(
             )
             link = check_frame_link(fields, predecessor, witness)
 
-    newer = segment.registry_version > 1
+    newer = segment.registry_version > budget.reader_version
     envelope: Frame | FrameError
     try:
         envelope = decoded = _decode_frame_at(
@@ -1043,14 +1057,17 @@ def _read_frame(
             offset,
             newer=newer,
             known=known,
-            future_signatures=segment.registry_version > budget.reader_version,
             segment_version=segment.registry_version,
         )
     except FrameError as error:
         envelope = error
         budget.segment_version = segment.registry_version
         payload = budget._check_invalid_envelope(
-            data, starts, newer=newer, reference=known >= _REGISTRY_3_LAST_FRAME_TYPE
+            data,
+            starts,
+            newer=newer,
+            reference=known >= _REGISTRY_3_LAST_FRAME_TYPE,
+            segment_version=segment.registry_version,
         )
         try:
             frame_type = _Decoder(data, starts[0], FrameError).uint()
@@ -1066,7 +1083,7 @@ def _read_frame(
         )
         frame_type = decoded.frame_type
     key_index = None
-    if frame_type == _SEALED and newer and known >= _SEALED:
+    if frame_type == _SEALED and segment.registry_version > 1 and known >= _SEALED:
         content = _Decoder(data, starts[3], FrameError)
         try:
             if content.array():
@@ -1182,7 +1199,13 @@ def read_wire(
         walk.project_registry = registry_version
         walk.prior_seal = bool(wire_debits and wire_debits.correction)
     scanner = ResyncScanner(data, budget)
-    opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
+    opening = _open_input(
+        data,
+        walk,
+        scanner,
+        first_and_second=first_and_second,
+        reader_version=registry_version,
+    )
     return _read_segments(
         data,
         walk,
@@ -1257,13 +1280,19 @@ def _read_segments(
         failed = boundary.failure is not None
         if not failed:
             item = _classify_item_at(
-                data, boundary.offset, boundary.end, segment.registry_version
+                data,
+                boundary.offset,
+                boundary.end,
+                segment.registry_version,
+                registry_version if segment.head is not None else 1,
             )
             if item.kind in ("header", "resync"):
-                opener = _walked_opener(data, boundary, item.kind)
+                opener = _walked_opener(data, boundary, item.kind, registry_version)
                 failed = isinstance(opener.value, WireError)
             elif item.kind == "opaque":
-                failed = item.reason != "unknown_item_kind"
+                # An unregistered kind loses the framing in a segment of version 1
+                # only (P1-100).
+                failed = item.tag is None or segment.registry_version == 1
             elif segment.predecessor is not None:
                 if item.kind == "frame":
                     if cursors is not None:

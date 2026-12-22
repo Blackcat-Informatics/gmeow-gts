@@ -416,7 +416,7 @@ func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wire
 			segment = next
 			continue
 		}
-		segment.appendItem(item)
+		segment.appendItem(item, budget.capacity.RegistryVersion)
 	}
 	if work.stopped != nil {
 		return WireResult{}
@@ -444,7 +444,7 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 	case result.dispatch(walk.data[:first.end]):
 		item := classifyItem(walk.data[:first.end], true, snapshotUnregistered)
 		item.End = first.end
-		segment = openSegment(walk.data, item)
+		segment = openSegment(walk.data, item, budget.capacity.RegistryVersion)
 		if segment.Items[0].Reason == "" {
 			return segment
 		}
@@ -476,8 +476,8 @@ func (result *WireResult) addSegment(data []byte, s *Segment) {
 	result.Segments = append(result.Segments, *s)
 }
 
-func openSegment(data []byte, item Item) *Segment {
-	opener, reason := readOpener(data[item.Offset:item.End], item.Offset, item.Kind == ResyncItem)
+func openSegment(data []byte, item Item, reader uint64) *Segment {
+	opener, reason := readOpener(data[item.Offset:item.End], item.Offset, item.Kind == ResyncItem, reader)
 	item.Reason = reason
 	return &Segment{Opener: opener, Head: opener.ID, End: item.End, Items: []Item{item}}
 }
@@ -501,6 +501,10 @@ func (result *WireResult) classifyGeneration() bool {
 	}
 	return false
 }
+
+// newerSegment reports whether the registry version of a segment header is above that
+// of the reader, so that an unregistered item kind in the segment is unknown.
+func newerSegment(segment, reader uint64) bool { return segment > max(1, reader) }
 
 // classifyItem applies P1 section 2.2 to one complete item. newer is true when an
 // unregistered kind is unknown rather than malformed; snapshot states how kind 6
@@ -549,12 +553,12 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	if current.reason != "" {
 		return Item{}, nil, true
 	}
-	newer := s.Opener.Registry > 1
+	newer := newerSegment(s.Opener.Registry, budget.capacity.RegistryVersion)
 	body := walk.data[current.offset:current.end]
 	item := classifyItem(body, newer || s.Opener.ID == nil, snapshotKindIn(s.Opener.Registry, budget.capacity.RegistryVersion))
 	item.Offset, item.End = current.offset, current.end
 	if item.Kind == HeaderItem || item.Kind == ResyncItem {
-		next := openSegment(walk.data, item)
+		next := openSegment(walk.data, item, budget.capacity.RegistryVersion)
 		return item, next, next.Items[0].Reason != ""
 	}
 	failed := item.Kind == OpaqueItem && item.Reason != UnknownItemKind
@@ -607,11 +611,11 @@ func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPa
 	}
 }
 
-func (s *Segment) appendItem(item Item) {
+func (s *Segment) appendItem(item Item, reader uint64) {
 	s.End = item.End
 	s.Items = append(s.Items, item)
 	if item.Frame != nil && item.Frame.Type == parityType && item.Frame.typeKnown && item.Frame.Link != Broken {
-		s.earlier.remember(item.Frame, s.Opener.Registry > 1)
+		s.earlier.remember(item.Frame, newerSegment(s.Opener.Registry, reader))
 	}
 	if item.Frame != nil && item.Frame.EffectiveID != nil {
 		s.anchor = nil

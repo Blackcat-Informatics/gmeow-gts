@@ -157,7 +157,7 @@ func newSegmentContent(registry uint64) *segmentContent {
 func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, lastCommit int, findings *[]contentFinding) (*segmentContent, error) {
 	s := &b.wire.Segments[ordinal]
 	registry := s.Opener.Registry
-	graph := newGraphContent(formed, registry)
+	graph := newGraphContent(formed, registry > b.registry)
 	out := newSegmentContent(registry)
 	docDoubt := len(s.Items)
 	for position, item := range s.Items {
@@ -272,7 +272,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 	}
 	decoded, hasDecoded := f.Payload.Decoded, holds && f.Link != Broken && f.Payload.State == Verified
 	if hasKind && kind == lastRegisteredFrame {
-		if futureGeometry(f, registry) {
+		if futureGeometry(f, registry > b.registry) {
 			out.opaque[position] = struct{}{}
 			note(OpaqueUnknownFrameType)
 			if !r.stopped && decoded != nil && hasDecoded {
@@ -364,14 +364,14 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			}
 		}
 		return
-	case kind == structuralIndexType && registry <= b.registry:
-		// A type assigned only by a later registry violates the envelope.
+	case kind > lastRegisteredFrame && f.Malformed != "" && (registry <= b.registry || heldFrameType(kind, b.registry)):
+		// The version of the segment does not hold the type, or the envelope has another fault (P2-57).
 		note(OpaqueMalformed)
 		return
 	case kind > lastRegisteredFrame:
 		critical, known := f.Critical, f.flagsKnown
 		switch {
-		case registry > 1 && known && critical:
+		case known && critical:
 			*findings = append(*findings, b.frameFinding(ordinal, position, FindingUnsupportedCritical, 0))
 			note(OpaqueUnsupportedCritical)
 			r.stopped = true
@@ -380,7 +380,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			}
 		default:
 			note(OpaqueUnknownFrameType)
-			if registry > 1 && known && !critical {
+			if known {
 				*findings = append(*findings, b.unknownFrameType(ordinal, position))
 			}
 		}
@@ -421,7 +421,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		return
 	}
 	if kind == 6 || kind == 7 {
-		entries, failure := decodeRecords(f.Content, decoded, registry, kind == 7)
+		entries, failure := decodeRecords(f.Content, decoded, registry > b.registry, kind == 7)
 		if failure == nil {
 			cutoff := idBound{}
 			if position >= r.lastCommit {
@@ -448,7 +448,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		}
 		return
 	}
-	content, failure := decodeBlobContent(kind, f.Content, decoded, f.DecodedLength, registry)
+	content, failure := decodeBlobContent(kind, f.Content, decoded, f.DecodedLength, registry > b.registry)
 	if failure != nil {
 		r.stopped = b.recordContentError(failure, ordinal, position, findings)
 		note(failure.opaqueReason())

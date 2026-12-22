@@ -324,11 +324,10 @@ private fun computedIdentifier(data: WireBytes, from: Long, to: Long): ByteStrin
         },
     )
 
-private fun resyncOpenerFields(decoder: ResyncDecoder, requireKnownHash: Boolean): OpenerFields {
+private fun resyncOpenerFields(decoder: ResyncDecoder, requireKnownHash: Boolean, readerRegistry: ULong): OpenerFields {
     val registry = decoder.uint(minimum = 1uL)
-    val hashRegistry = if (requireKnownHash) 1uL else registry
     val algorithm =
-        if (hashRegistry <= 1uL) {
+        if (requireKnownHash || registry <= readerRegistry) {
             decoder.uint(1uL, BLAKE3_256, WireReason.UNREGISTERED_VALUE)
         } else {
             decoder.uint(1uL, reason = WireReason.UNREGISTERED_VALUE)
@@ -344,13 +343,13 @@ private fun resyncLineage(decoder: ResyncDecoder, digestSize: Int?): Lineage? =
         Lineage(ByteString(head), decoder.uint(minimum = 1uL))
     }
 
-private fun decodePrefix(decoder: ResyncDecoder, scan: Boolean = false): Pair<Header, ULong> {
+private fun decodePrefix(decoder: ResyncDecoder, scan: Boolean = false, readerRegistry: ULong = 1uL): Pair<Header, ULong> {
     decoder.record(11)
     decoder.uint(5uL, 5uL, WireReason.UNREGISTERED_VALUE)
     decoder.uint(2uL, 2uL)
     val markerAt = decoder.offset
     if (!decoder.bytes().contentEquals(MARKER)) throw ResyncError(WireReason.OUT_OF_RANGE, markerAt)
-    val (registry, algorithm, profile) = resyncOpenerFields(decoder, scan)
+    val (registry, algorithm, profile) = resyncOpenerFields(decoder, scan, readerRegistry)
     val digestSize = if (algorithm == BLAKE3_256) DIGEST_SIZE else null
     val lineage = resyncLineage(decoder, digestSize)
     return Pair(Header(registry, algorithm, profile, lineage = lineage), decoder.uint())
@@ -400,10 +399,10 @@ private fun decodeTail(decoder: ResyncDecoder, offset: Long, header: Header, sta
  * displaced or carry a different stored identifier; the recovery scan checks candidate acceptance
  * separately.
  */
-fun decodeResync(data: WireBytes, offset: Long = 0): DecodedResync {
+fun decodeResync(data: WireBytes, offset: Long = 0, readerRegistry: ULong = 1uL): DecodedResync {
     require(offset in 0..data.size) { "resync offset is outside the input" }
     val decoder = ResyncDecoder(data, offset)
-    val (header, statedOffset) = decodePrefix(decoder)
+    val (header, statedOffset) = decodePrefix(decoder, readerRegistry = readerRegistry)
     return decodeTail(decoder, offset, header, statedOffset)
 }
 

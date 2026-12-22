@@ -5,6 +5,7 @@ package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.v2.read.isIndex
+import ca.blackcatinformatics.gts.v2.read.unreadKind
 
 internal sealed interface WireInspection {
     data object Legacy : WireInspection
@@ -249,7 +250,7 @@ private fun items(
                 val storedMatches = checkStored(frame.payload)
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
                 val payload = resumption?.payload ?: budget.check(frame.payload, retainDecoded, frame.type, segmentRegistry, frame.content)
-                spans.remember(frame, link.state, segmentRegistry > 1uL)
+                spans.remember(frame, link.state, segmentRegistry > readerVersion)
                 val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason
                 val claim =
                     frame.content.takeIf { event.frameType == 14uL && problem == null && frame.payload.contentSize.toULong() <= frameCapacity }
@@ -343,7 +344,7 @@ private fun classify(data: ByteArray, offset: Int, end: Int, registry: ULong?, r
         }
     if (kind == ItemKind.HEADER || kind == ItemKind.RESYNC) {
         return try {
-            val opener = readOpener(CborField(data, offset, end), kind == ItemKind.RESYNC)
+            val opener = readOpener(CborField(data, offset, end), kind == ItemKind.RESYNC, readerVersion)
             ScannedItem(
                 WireEvent.Item(offset, end, kind, opener = opener.envelope, effectiveId = opener.identifier?.let(::ByteString)),
             )
@@ -362,7 +363,7 @@ private fun classify(data: ByteArray, offset: Int, end: Int, registry: ULong?, r
             ScannedItem(WireEvent.Item(offset, end, kind, frame.problem, frameType = frame.type, index = index), frame)
         }
         kind == ItemKind.OPAQUE -> {
-            val reason = if (code.argument != 0uL && registry > 1uL) "unknown_item_kind" else "unregistered_value"
+            val reason = code.argument?.takeIf { it != 0uL }?.let { unreadKind(it, registry, readerVersion).text } ?: "unregistered_value"
             ScannedItem(WireEvent.Item(offset, end, kind, reason))
         }
         else -> ScannedItem(WireEvent.Item(offset, end, kind))

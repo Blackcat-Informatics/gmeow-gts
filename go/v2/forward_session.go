@@ -331,7 +331,7 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		case item.Kind == HeaderItem && o.meta != nil && o.meta.kind == HeaderItem:
 			op, reason = o.meta.header()
 		case o.keptWhole():
-			op, reason = readOpener(o.prefix, int(o.start), item.Kind == ResyncItem)
+			op, reason = readOpener(o.prefix, int(o.start), item.Kind == ResyncItem, r.wire.reader)
 		default:
 			// A header has exactly seven fields and a resync opener has
 			// at most resync_max encoded octets.

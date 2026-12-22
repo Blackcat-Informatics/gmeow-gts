@@ -24,8 +24,8 @@ use super::{
     attachments::{BLOB, CHUNK, EXTERNAL, PACK, RECIPE, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
-        is_closing_index, last_frame_type, Frame, FrameError, Storage, CERTIFICATION, EXECUTABLE,
-        INDEX, PARITY, SNAPSHOT, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
+        is_closing_index, last_frame_type, Frame, FrameError, CERTIFICATION, EXECUTABLE, INDEX,
+        PARITY, SNAPSHOT, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
     },
     index::IndexOutcome,
     payload::PayloadCheck,
@@ -40,7 +40,7 @@ use super::{
     signature::{KeyInputs, SignatureStatus},
     source_index::SourceIndexClaim,
     summary::SummaryClaims,
-    Decoder, Header, MalformedReason, SEALED_REGISTRY,
+    Decoder, Header, SEALED_REGISTRY,
 };
 
 /// The code of the `access` value `whole` (P2, enumerations of the typed result).
@@ -484,6 +484,7 @@ const OPAQUE_CHAIN_BREAK: u64 = 6;
 /// The codes of the findings `chain_break` and `healed_link` (P2, section 6.1).
 const CHAIN_BREAK: u64 = 11;
 const HEALED_LINK: u64 = 12;
+const STORED_CHECK_MISMATCH: u64 = 14;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
 const OPAQUE_MISSING_KEY: u64 = 9;
@@ -844,7 +845,7 @@ fn malformed_envelope(
     frame: &WireFrame<'_>,
     item: &WireItem,
     error: &FrameError,
-    registry: u64,
+    newer: bool,
     reader: u64,
     found: &mut Vec<(u8, Vec<u8>)>,
     context: &mut forward::Context,
@@ -852,35 +853,33 @@ fn malformed_envelope(
     if frame.link.state == LinkState::Healed || frame.detached || frame.unknown_type_stops_fold {
         return Err(ResultError::Unsupported("a frame that is not plain"));
     }
-    // A type of the reader's version that the version of the segment does not hold is
-    // `forbidden_combination`; a type of no version the reader holds is `unregistered_value`
-    // (P1 2.7, cases (a); P2-57).
-    let mut reason = error.reason;
-    if let Some(kind) = frame.frame_type {
-        let held_by_reader = kind <= last_frame_type(reader);
-        if kind > last_frame_type(registry)
-            && held_by_reader
-            && reason == MalformedReason::UnregisteredValue
-        {
-            reason = MalformedReason::ForbiddenCombination;
-        }
-        // A type that no version of the reader holds, whose flags are well typed, is judged at
-        // element 1 whatever else is malformed (P1 3.3): the finding precedes the malformed value.
-        if !held_by_reader
-            && frame.flags == FlagFields::Typed
-            && reason != MalformedReason::UnregisteredValue
-        {
+    // In a segment above the reader's version, a type that the reader does not hold, whose flags
+    // are well typed, is judged at element 1 whatever else is malformed (P1 3.3): the finding
+    // precedes the malformed value.
+    if let Some(kind) = frame
+        .frame_type
+        .filter(|&kind| newer && kind > last_frame_type(reader))
+    {
+        if frame.flags == FlagFields::Typed {
             found.push((4, forward::subject(frame.position, 5, Some(2), 2, kind)?));
         }
     }
     let finding = SealedFinding {
         item: true,
-        reason: Some(malformed_code(reason)),
+        reason: Some(malformed_code(error.reason)),
         ..SealedFinding::at_position(frame.position, MALFORMED_VALUE)
     };
     found.push((4, positioned_finding(&finding, item)?));
-    payload_digest_damage(frame, item, found)?;
-    refused_payload(frame, item, found)?;
+    let reported = payload_digest_damage(frame, item, found)?
+        || refused_payload(frame, item, found)?.is_some();
+    // The stored check reports whatever the state of the payload (P1-64).
+    if !reported && frame.payload.stored_matches == Some(false) {
+        let finding = SealedFinding {
+            item: true,
+            ..SealedFinding::at_position(frame.position, STORED_CHECK_MISMATCH)
+        };
+        found.push((6, positioned_finding(&finding, item)?));
+    }
     context.break_chain(frame);
     context.reserve_malformed(frame);
     Ok(FoldState::Opaque(OPAQUE_MALFORMED))
@@ -1005,8 +1004,8 @@ fn whole_frame(
         return Ok(FoldState::NotContent);
     }
     if let Err(error) = &frame.envelope {
-        let registry = segment.opener.state().0.min(place.registry);
-        return malformed_envelope(frame, item, error, registry, place.registry, found, context);
+        let newer = segment.opener.state().0 > place.registry;
+        return malformed_envelope(frame, item, error, newer, place.registry, found, context);
     }
     let Some(frame_type) = frame.frame_type else {
         return Err(ResultError::Unsupported("a frame without a type"));
@@ -1072,26 +1071,20 @@ fn whole_frame(
     }
     stored_mismatch(frame, item, found)?;
     // A plain frame whose codec the reader does not hold is `opaque` with `unknown_codec` and
-    // carries `unknown_enumeration_value` with the codec as its subject (P1 3.3; P7 1.3, FOLD).
+    // carries `unknown_enumeration_value` with the codec as its subject, after the finding of a
+    // failed stored check (P1 3.3; P7 1.3, FOLD; P7 3.2 `R6` and `R7`).
     if let (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), Ok(envelope)) =
         (&frame.payload.state, &frame.envelope)
     {
-        let (Storage::Compressed { codec, .. } | Storage::Unknown { tag: codec, .. }) =
-            envelope.storage
-        else {
+        if frame.sealed.is_some() {
             return Err(ResultError::Unsupported(
-                "an unknown codec without a storage code",
-            ));
-        };
-        if frame.sealed.is_some() || frame.payload.stored_matches == Some(false) {
-            return Err(ResultError::Unsupported(
-                "an unknown codec of a sealed frame or with a failed stored check",
+                "an unknown codec of a sealed frame",
             ));
         }
+        checked_payload(frame, item, found)?;
         if frame_type == 1 {
             context.reserve(envelope.content);
         }
-        found.push((7, forward::subject(frame.position, 5, Some(1), 1, codec)?));
         return Ok(FoldState::Opaque(OPAQUE_UNKNOWN_CODEC));
     }
     if !matches!(frame_type, INDEX | STRUCTURAL_INDEX) {
