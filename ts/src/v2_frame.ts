@@ -236,17 +236,25 @@ export function frameContent(
     }
 }
 
+/**
+ * The storage record. `reference` tells whether the reader holds the tag of `stored_reference`, and
+ * `forbidden` whether the segment is of an earlier version than that tag (P2-57).
+ */
 export function readStorage(
     decoder: Decoder,
     newer: boolean,
     decodedLength: bigint,
     reference = false,
+    forbidden = false,
 ): Storage {
     const error = decoder.error("wrong_length");
     const size = decoder.head(4);
     if (size === 0n) throw error;
-    // A reader that holds tag 3 reads it in any segment; its version is judged afterwards (P1-40b).
+    // A reader that holds tag 3 judges its registry version before the shape of the record (P1-40b).
     const tag = registryCode(decoder, reference ? 3n : 2n, newer);
+    if (tag === 3n && forbidden) {
+        throw new HeaderError("forbidden_combination", error.offset);
+    }
     if (tag === 1n && size === 1n) return { kind: "plain" };
     if (tag === 2n && size === 3n) {
         const codec = registryCode(decoder, 1n, newer);
@@ -429,11 +437,11 @@ export function decodeEnvelope(
         registryVersion > readerVersion,
         identity.decodedLength,
         readerVersion >= 3n,
+        readerVersion >= 3n && registryVersion < 3n,
     );
     if (
         storage.kind === "reference" &&
-        (registryVersion < 3n ||
-            !referenceEligible(identity.frameType) ||
+        (!referenceEligible(identity.frameType) ||
             identity.decodedLength === 0n)
     ) {
         throw error;

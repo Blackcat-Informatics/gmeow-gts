@@ -115,8 +115,12 @@ type PayloadFailure struct {
 
 type frameFields struct {
 	Frame
-	streamingIDs   []computedID
-	identity       []byte
+	// ids holds the identifiers computed so far, one for each predecessor.
+	ids []computedID
+	// identity is nil where a reader of registry version 1 computes no identifier.
+	identity []byte
+	// wellTyped is true when this reader finds elements 1 to 6 well typed (P1 section 5.1).
+	wellTyped      bool
 	storage        storage
 	payloadDigest  []byte
 	storedPayload  []byte
@@ -124,18 +128,16 @@ type frameFields struct {
 	// signaturesTyped is true when the signatures element is inside the grammar.
 	signaturesTyped bool
 	payloadTyped    bool
-	framingFailed   bool
-}
-
-type identityReasons struct {
-	kind, critical, transparent, content, length, digest Reason
+	// framingFailed is true when a field rule of the envelope fails for a reader of
+	// registry version 1 (P1 section 6.7, test 3).
+	framingFailed bool
 }
 
 // readIdentity consumes the six fields in the P1 frame identifier preimage.
 // Later registry and envelope rules do not change whether that preimage exists.
-func (f *frameFields) readIdentity(v *itemValues, reader uint64) identityReasons {
+func (f *frameFields) readIdentity(v *itemValues, reader uint64) frameReasons {
 	start := v.remaining
-	var r identityReasons
+	var r frameReasons
 	f.Type, r.kind = uintValue(v.next())
 	if r.kind != "" {
 		f.Type = 0
@@ -148,9 +150,15 @@ func (f *frameFields) readIdentity(v *itemValues, reader uint64) identityReasons
 	shape := shapeFor(f.Type, reader)
 	shape.feed(f.Content)
 	r.content = shape.verdict()
+	r.framingContent = r.content
+	if r.content != "" && versionedShape(f.Type, reader) {
+		shape = shapeOf(f.Type)
+		shape.feed(f.Content)
+		r.framingContent = shape.verdict()
+	}
 	f.DecodedLength, r.length = uintValue(v.next())
 	f.payloadDigest, r.digest = byteValue(v.next(), 32)
-	if firstReason(r.kind, r.critical, r.transparent, r.content, r.length, r.digest) == "" {
+	if f.wellTyped = r.identity(r.content) == ""; r.identity(r.framingContent) == "" {
 		f.identity = start[:len(start)-len(v.remaining)]
 	}
 	return r
@@ -160,37 +168,49 @@ func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameField
 	var f frameFields
 	v := itemValues{remaining: item[2:]}
 	r := f.readIdentity(&v, reader)
-	var storageReason, payloadReason Reason
-	f.storage, storageReason = decodeStorage(v.next(), segment > 1, reader >= 3)
-	f.storedPlain = storageReason == "" && f.storage.tag == 1
+	record := v.next()
+	f.storage, r.storage = decodeStorage(record, segment > 1, reader >= 3)
+	r.framingStorage = f.storage.framingReason(r.storage, grammar(record), segment > 1)
+	f.storedPlain = r.storage == "" && f.storage.tag == 1
 	f.encodedPayload = v.next()
-	f.storedPayload, payloadReason = byteValue(f.encodedPayload, -1)
+	f.storedPayload, r.payload = byteValue(f.encodedPayload, -1)
 	f.storedSize = uint64(len(f.storedPayload))
 	identifier := v.next()
-	f.StoredID = storedID(identifier)
+	f.StoredID, r.id = storedID(identifier), checkDigest(identifier)
 	signatures := v.remaining
 	f.signaturesSize = uint64(len(signatures))
 	list := signatureList{newer: segment > 1}
 	f.records = list.decode(signatures, !f.Transparent && f.signaturesSize <= signatureLimit)
-	f.completeEnvelope(segment, reader, signatures[0] != 0x80, list.sawUnassigned, frameReasons{
-		r.kind, r.critical, r.transparent, r.content, r.length,
-		r.digest, storageReason, payloadReason, checkDigest(identifier), list.verdict(),
-	})
+	r.signatures = list.verdict()
+	f.completeEnvelope(segment, reader, signatures[0] != 0x80, list.sawUnassigned, r)
 	return f
 }
 
+// frameReasons holds the first violation of each element of the envelope.
 type frameReasons struct {
 	kind, critical, transparent, content, length, digest, storage, payload, id, signatures Reason
+	// The content and storage reasons of a reader of registry version 1, which judges
+	// the framing test for every reader (P1-100).
+	framingContent, framingStorage Reason
+}
+
+// identity is the first violation in elements 1 to 6 with the given reason of the content.
+func (r *frameReasons) identity(content Reason) Reason {
+	return firstReason(r.kind, r.critical, r.transparent, content, r.length, r.digest)
 }
 
 func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sawUnassigned bool, r frameReasons) {
 	newer := segment > 1
-	if f.storage.reference {
-		f.reference, f.referenceTarget = true, f.storage.target
-		// P1-40b: an eligible type, a registry 3 segment and a positive length.
-		if r.storage == "" && (segment < 3 || !referenceEligible(f.Type) || f.DecodedLength == 0 && r.length == "") {
+	framingPayload := r.payload
+	if reader >= 3 && f.storage.tag == 3 {
+		// P1-40b: a registry 3 segment, an eligible type and a positive length. The tag
+		// is judged against the version of the segment before the rest of its record.
+		if segment < 3 || f.storage.reference && (!referenceEligible(f.Type) || f.DecodedLength == 0 && r.length == "") {
 			r.storage = ForbiddenCombination
 		}
+	}
+	if f.storage.reference {
+		f.reference, f.referenceTarget = true, f.storage.target
 		if r.payload == "" && f.storedSize != 0 {
 			r.payload = ForbiddenCombination
 		}
@@ -217,25 +237,25 @@ func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sa
 	}
 	f.cleanParity = f.Type == parityType && !f.Critical && f.Transparent && f.storedPlain && !hasSignatures
 	f.payloadTyped = firstReason(r.length, r.digest, r.storage, r.payload) == ""
-	if r.storage == "" && ((f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "") ||
-		(f.Type == parityType && f.storage.tag != 1)) {
-		r.storage = ForbiddenCombination
+	if f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "" || f.Type == parityType && f.storage.tag != 1 {
+		r.storage = firstReason(r.storage, ForbiddenCombination)
+		r.framingStorage = firstReason(r.framingStorage, ForbiddenCombination)
 	}
 	f.signaturesTyped = r.signatures == ""
 	if r.signatures == "" && f.Type == parityType && hasSignatures {
 		r.signatures = ForbiddenCombination
 	}
 	tailReason := firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
-	// P1-100 uses the common framing grammar even when the declared reader
-	// rejects a P8 flag or an unassigned algorithm.
-	f.framingFailed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures) != ""
+	// P1-100 uses the grammar of registry version 1 even when the declared reader
+	// rejects a P8 flag, a content record, a stored reference or an unassigned algorithm.
+	f.framingFailed = firstReason(r.identity(r.framingContent), r.framingStorage, framingPayload, r.id, r.signatures) != ""
 	if segment <= reader {
 		// P2-57: the type, the storage tag and the codec are judged against the
 		// version of the segment. A tag or a codec precedes the rest of its record.
 		if since := frameTypeSince(f.Type); r.kind == "" && f.Type > parityType {
 			r.kind, _ = unknownCode(segment, reader, since)
 		}
-		if f.storage.tag > 2 && !f.storage.reference || f.storage.codec > 1 {
+		if f.storage.tag > 2 && (f.storage.tag != 3 || reader < 3) || f.storage.codec > 1 {
 			r.storage = UnregisteredValue
 			f.storage.check, f.StoredMatches, f.payloadTyped = nil, nil, false
 			tailReason = firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
@@ -378,17 +398,27 @@ func byteChunks(item []byte) func(func([]byte) bool) {
 	}
 }
 
+// computeID is the identifier of the frame over pred, or nil when this reader finds the
+// identity record ill typed (P1 section 5.1, step 1).
 func (f *frameFields) computeID(pred Digest) *Digest {
-	for i := range f.streamingIDs {
-		if f.streamingIDs[i].predecessor == pred {
-			return &f.streamingIDs[i].id
+	if !f.wellTyped {
+		return nil
+	}
+	return f.framingID(pred)
+}
+
+// framingID is the identifier over pred as a reader of registry version 1 computes it.
+func (f *frameFields) framingID(pred Digest) *Digest {
+	for i := range f.ids {
+		if f.ids[i].predecessor == pred {
+			return &f.ids[i].id
 		}
 	}
 	if f.identity == nil {
 		return nil
 	}
-	id := frameID(pred, f.identity)
-	return &id
+	f.ids = append(f.ids, computedID{pred, frameID(pred, f.identity)})
+	return &f.ids[len(f.ids)-1].id
 }
 
 func frameID(predecessor Digest, identity []byte) Digest {
@@ -397,44 +427,74 @@ func frameID(predecessor Digest, identity []byte) Digest {
 
 func (f *frameFields) checkLink(pred Digest, witness *frameFields) {
 	f.ComputedID = f.computeID(pred)
-	f.Link = Broken
-	f.EffectiveID = f.StoredID
-	if f.StoredID == nil {
-		f.EffectiveID = f.ComputedID
-	} else if f.ComputedID != nil {
-		if *f.ComputedID == *f.StoredID {
-			f.Link = Linked
-		} else if !f.Transparent && witness != nil && witness.StoredID != nil {
-			witnessID := witness.computeID(*f.ComputedID)
-			if witnessID != nil && *witnessID == *witness.StoredID {
-				f.Link = Healed
-				f.EffectiveID = f.ComputedID
-			}
-		}
+	healed := false
+	if witness != nil && f.ComputedID != nil {
+		healed = witness.storedOver(witness.computeID(*f.ComputedID))
 	}
-	if f.Transparent {
-		f.EffectiveID = nil
-	}
+	f.Link, f.EffectiveID = f.linkOver(f.ComputedID, healed)
 }
 
-// tryHealing tests a complete immediate successor against the pending frame's
-// computed identifier. P1 §5.2 permits a witness with later envelope violations.
-func (f *frameFields) tryHealing(item []byte, reader uint64) {
+// framingLink is the link of a frame as a reader of registry version 1 judges it. It
+// decides framing (P1 section 6.7, test 3) and is no part of the result.
+type framingLink struct {
+	link                Link
+	before              Digest
+	computed, effective *Digest
+}
+
+func (f *frameFields) checkFraming(pred Digest, witness *frameFields) framingLink {
+	l := framingLink{before: pred, computed: f.framingID(pred)}
+	healed := false
+	if witness != nil && l.computed != nil {
+		healed = witness.storedOver(witness.framingID(*l.computed))
+	}
+	l.link, l.effective = f.linkOver(l.computed, healed)
+	return l
+}
+
+// storedOver reports whether id is the stored identifier of the frame.
+func (f *frameFields) storedOver(id *Digest) bool {
+	return id != nil && f.StoredID != nil && *id == *f.StoredID
+}
+
+// linkOver is the link and the effective identifier of a frame whose computed identifier
+// is computed (P1 section 5.2). healed is true when the next item is a witness of it.
+func (f *frameFields) linkOver(computed *Digest, healed bool) (Link, *Digest) {
+	link, effective := Broken, f.StoredID
+	switch {
+	case f.StoredID == nil:
+		effective = computed
+	case f.storedOver(computed):
+		link = Linked
+	case healed && !f.Transparent:
+		link, effective = Healed, computed
+	}
+	if f.Transparent {
+		effective = nil
+	}
+	return link, effective
+}
+
+// awaitsWitness reports whether the item after the frame can still heal its link, for
+// this reader or for the framing test.
+func (f *frameFields) awaitsWitness(framing framingLink) bool {
+	return !f.Transparent && f.StoredID != nil &&
+		(f.Link == Broken && f.ComputedID != nil || framing.link == Broken && framing.computed != nil)
+}
+
+// readWitness reads the fields of a complete item that can witness the link of the frame
+// before it, or nil. P1 section 5.2 permits a witness with later envelope violations.
+func readWitness(item []byte, reader uint64) *frameFields {
 	if len(item) < 2 || item[0] != 0x8b || item[1] != 2 {
-		return
+		return nil
 	}
 	v := itemValues{remaining: item[2:]}
 	var witness frameFields
 	witness.readIdentity(&v, reader)
-	if witness.identity == nil {
-		return
-	}
 	v.next() // storage
 	v.next() // stored payload
-	id := storedID(v.next())
-	if id != nil && frameID(*f.ComputedID, witness.identity) == *id {
-		f.Link, f.EffectiveID = Healed, f.ComputedID
-	}
+	witness.StoredID = storedID(v.next())
+	return &witness
 }
 
 // checkSourceIndexContent judges the record of a source index: its family, revision, law, first

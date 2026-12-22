@@ -88,6 +88,19 @@ func decodeStorage(item []byte, newer, reference bool) (storage, Reason) {
 	return s, reason
 }
 
+// framingReason is the reason for which a reader of registry version 1 refuses the storage
+// record, which decides framing (P1 section 6.7). That reader does not know
+// stored_reference: reason is this reader's own, and grammar that of the record alone.
+func (s storage) framingReason(reason, grammar Reason, newer bool) Reason {
+	switch {
+	case s.tag != 3:
+		return reason
+	case !newer:
+		return UnregisteredValue
+	}
+	return grammar
+}
+
 // storagePrefix judges the fixed fields of storage. Their longest valid
 // encoding fits within the bounded field prefix. An unrecognized storage tag
 // in a newer registry also requires checking the grammar of the full record.

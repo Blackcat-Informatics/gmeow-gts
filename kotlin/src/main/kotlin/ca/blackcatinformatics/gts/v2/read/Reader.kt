@@ -45,26 +45,44 @@ data class Boundary(val offset: Long, val end: Long, val failure: FramingReason?
 
 /**
  * The first item of a segment and what decoding it gave. `value` is a [DecodedHeader], a
- * [DecodedResync] or the [WireError] that stopped the decode.
+ * [DecodedResync] or the [WireError] that stopped the decode. `framing` is the same decode by a reader of registry
+ * version 1, by which alone the framing test of P1 6.7 judges the opener and the items after it.
  */
-data class Opener(val kind: OpenerKind, val item: Boundary, val value: Any, val scanned: Boolean = false) : Decision {
+data class Opener(
+    val kind: OpenerKind,
+    val item: Boundary,
+    val value: Any,
+    val scanned: Boolean = false,
+    val framing: Any = value,
+) : Decision {
+    /** Whether framing is lost at the opener (P1 6.7, test 2). */
+    val losesFraming: Boolean get() = framing is WireError
+
     /** The decoded header of a readable opener, or null. */
-    val header: Header?
-        get() =
-            when (value) {
-                is DecodedHeader -> value.header
-                is DecodedResync -> value.header
-                else -> null
-            }
+    val header: Header? get() = headerOf(value)
 
     /** The opener identifier of a readable opener whose hash is known, or null. */
-    val identifier: ByteString?
-        get() =
-            when (value) {
-                is DecodedHeader -> value.identifier
-                is DecodedResync -> value.identifier
-                else -> null
-            }
+    val identifier: ByteString? get() = identifierOf(value)
+
+    /** The registry version by which test 3 of P1 6.7 judges the items of the segment. */
+    internal val framingRegistry: ULong? get() = headerOf(framing)?.registryVersion
+
+    /** The predecessor of the first frame for test 3 of P1 6.7, or null when the test does not apply in the segment. */
+    internal val framingIdentifier: ByteString? get() = identifierOf(framing)
+
+    private fun headerOf(decoded: Any): Header? =
+        when (decoded) {
+            is DecodedHeader -> decoded.header
+            is DecodedResync -> decoded.header
+            else -> null
+        }
+
+    private fun identifierOf(decoded: Any): ByteString? =
+        when (decoded) {
+            is DecodedHeader -> decoded.identifier
+            is DecodedResync -> decoded.identifier
+            else -> null
+        }
 }
 
 /**
@@ -192,6 +210,17 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     val parityRefusals = ArrayList<ParityRefusal>()
     var pending: Pair<WireFrame, FrameLink>? = null
 
+    /**
+     * The predecessor in the chain that a reader of registry version 1 computes. It decides framing (P1 6.7, test 3) and
+     * gives nothing to the result. It is null when that reader checks no link of the segment.
+     */
+    var framing: ByteString? = opener.framingIdentifier
+        private set
+
+    /** Whether the healing test holds for the last item in the framing chain, so that no run covers it (P1 6.7). */
+    var framingHealed = false
+        private set
+
     init {
         items.add(Item(opener.kind.itemKind, opener.item.offset, opener.item.end))
         head = opener.identifier
@@ -200,6 +229,12 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
         }
         predecessor = head
         parity = head?.let { ParityScanner(data, it.bytes, budget) }
+    }
+
+    /** Advances the framing chain over an item that stays in the segment. `link` is null for an item that is no frame. */
+    fun advanceFraming(link: FrameLink?) {
+        framing = link?.effectiveIdentifier ?: framing
+        framingHealed = link?.state == LinkState.HEALED
     }
 
     private fun saveFrame(frame: WireFrame) {
@@ -225,6 +260,8 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     fun resume(boundary: Boundary, candidate: ParityCandidate): Boundary {
         items.add(DamagedRegion(boundary.offset, candidate.offset))
         predecessor = candidate.anchor
+        framing = candidate.anchor
+        framingHealed = false
         val frame = candidate.frame
         val item = Item(ItemKind.FRAME, candidate.offset, frame.nextOffset)
         val position = items.size
@@ -433,13 +470,15 @@ private class ItemWalk(
 }
 
 private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind, readerRegistry: ULong): Opener {
-    val value: Any =
+    fun decode(reader: ULong): Any =
         try {
-            if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset, readerRegistry) else decodeResync(data, item.offset, readerRegistry)
+            if (kind == OpenerKind.HEADER) decodeHeader(data, item.offset, reader) else decodeResync(data, item.offset, reader)
         } catch (error: WireError) {
             error
         }
-    return Opener(kind, item, value)
+    val value = decode(readerRegistry)
+    // An opener that this reader reads gives a reader of version 1 the same header and identifier.
+    return Opener(kind, item, value, framing = if (value is WireError && readerRegistry > 1uL) decode(1uL) else value)
 }
 
 private fun scannedOpener(recovered: DecodedResync): Opener =
@@ -483,7 +522,7 @@ private fun WireWalk.openInput(firstAndSecond: Boolean): Opening {
             val kind = readHead(data, kindAt, 0).argument
             val opener = walkedOpener(data, first, if (kind == 5uL) OpenerKind.RESYNC else OpenerKind.HEADER, readerRegistry)
             decision = opener
-            if (opener.value !is WireError) return Opening(opener)
+            if (!opener.losesFraming) return Opening(opener)
         }
     }
 
@@ -506,11 +545,21 @@ private fun WireWalk.openInput(firstAndSecond: Boolean): Opening {
 private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: PayloadBudget, val readerRegistry: ULong) {
     private val known = lastFrameType(readerRegistry)
 
-    /** P1-100 judges the common envelope at registry 1 even when this reader rejects a field. */
-    fun failsFraming(frame: WireFrame, offset: Long, registry: ULong): Boolean {
-        if (frame.link.state == LinkState.BROKEN) return true
-        if (frame.envelope !is FrameError) return false
-        if (readerRegistry == 1uL || registry == 1uL) return true
+    /**
+     * The link of a frame in the framing chain of the segment. `read` is the link that this reader gave it, null in a
+     * segment whose opener it cannot read. A reader of version 1 types every content record that this reader types.
+     */
+    fun framingLink(segment: OpenSegment, offset: Long, read: FrameLink?): FrameLink {
+        val predecessor = checkNotNull(segment.framing)
+        if (read != null && read.state != LinkState.BROKEN && predecessor == segment.predecessor) return read
+        val fields = checkNotNull(inspectLinkItem(data, offset, LAST_FRAME_TYPE_V1).first)
+        return witnessed(fields, predecessor.bytes, checkFrameLink(fields, predecessor.bytes), LAST_FRAME_TYPE_V1)
+    }
+
+    /** Test 3 of P1 6.7 for a frame, as a reader of version 1 judges it, whatever rule of its own this reader applies. */
+    fun failsFraming(frame: WireFrame?, link: FrameLink, offset: Long, registry: ULong): Boolean {
+        if (link.state == LinkState.BROKEN) return true
+        if (frame != null && frame.envelope !is FrameError) return false
         return try {
             decodeFrameAt(data, offset, registry, 1uL)
             false
@@ -519,18 +568,19 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
         }
     }
 
+    /** The link of a frame after its healing test (P1 5.2), whose one witness is the item directly after it. */
+    private fun witnessed(fields: FrameLinkFields, predecessor: ByteArray, link: FrameLink, known: ULong): FrameLink {
+        if (link.state != LinkState.BROKEN || fields.transparent || fields.storedIdentifier == null || link.computedIdentifier == null) return link
+        val following = walk.peek()
+        if (following == null || following.failure != null || !matchesAt(data, FRAME_PREFIX, following.offset)) return link
+        return checkFrameLink(fields, predecessor, checkNotNull(inspectLinkItem(data, following.offset, known).first))
+    }
+
     fun read(segment: OpenSegment, offset: Long, predecessor: ByteArray): Pair<WireFrame, FrameLink> {
         val starts = frameFieldOffsets(data, offset)
         val fields = checkNotNull(inspectLinkItem(data, offset, known).first)
         val withoutWitness = checkFrameLink(fields, predecessor)
-        var link = withoutWitness
-        if (link.state == LinkState.BROKEN && !fields.transparent && fields.storedIdentifier != null && link.computedIdentifier != null) {
-            val following = walk.peek()
-            if (following != null && following.failure == null && matchesAt(data, FRAME_PREFIX, following.offset)) {
-                val witness = checkNotNull(inspectLinkItem(data, following.offset, known).first)
-                link = checkFrameLink(fields, predecessor, witness)
-            }
-        }
+        val link = witnessed(fields, predecessor, withoutWitness, known)
 
         val newer = segment.registryVersion > readerRegistry
         val detached = !fields.transparent && segment.head?.bytes?.contentEquals(predecessor) != true
@@ -701,6 +751,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
         var opener: Opener? = null
         var frame: WireFrame? = null
         var withoutWitness: FrameLink? = null
+        var framingLink: FrameLink? = null
         var failed = boundary.failure != null
         if (!failed) {
             val classified = classifyItemAt(data, boundary.offset, boundary.end, segment.registryVersion, readerRegistry)
@@ -709,35 +760,39 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
             if (kind == ItemKind.HEADER || kind == ItemKind.RESYNC) {
                 val walked = walkedOpener(data, boundary, if (kind == ItemKind.HEADER) OpenerKind.HEADER else OpenerKind.RESYNC, readerRegistry)
                 opener = walked
-                failed = walked.value is WireError
+                failed = walked.losesFraming
             } else if (kind == ItemKind.OPAQUE) {
                 // An unregistered kind fails the framing in a segment of version 1 only (P1-100).
                 failed = classified.reason != ItemReason.UNKNOWN_ITEM_KIND && (classified.tag == null || segment.registryVersion <= 1uL)
-            } else if (segment.predecessor != null) {
-                if (kind == ItemKind.FRAME) {
-                    val read = frameReader.read(segment, classified.offset, checkNotNull(segment.predecessor).bytes)
+            } else if (kind == ItemKind.FRAME) {
+                segment.predecessor?.let { predecessor ->
+                    val read = frameReader.read(segment, classified.offset, predecessor.bytes)
                     frame = read.first
                     withoutWitness = read.second
-                    failed = frameReader.failsFraming(frame, classified.offset, segment.registryVersion)
-                } else {
-                    try {
-                        checkClosingGrammar(data, classified)
-                    } catch (_: WireError) {
-                        failed = true
-                    }
+                }
+                if (segment.framing != null) {
+                    val link = frameReader.framingLink(segment, classified.offset, frame?.link)
+                    framingLink = link
+                    failed = frameReader.failsFraming(frame, link, classified.offset, checkNotNull(segment.opener.framingRegistry))
+                }
+            } else if (segment.framing != null) {
+                try {
+                    checkClosingGrammar(data, classified)
+                } catch (_: WireError) {
+                    failed = true
                 }
             }
         }
 
-        val before = if (segment.pending == null) previous else null
-        val healing = frame?.link?.state == LinkState.HEALED
+        val before = if (segment.framingHealed) null else previous
+        val healing = framingLink?.state == LinkState.HEALED
         val projected = if (observe && (failed || healing)) {
             walk.prefixRecoveries(scanner, budget, boundary, before, failed)
         } else null
         val lower = visible
         val observations = projected?.observations?.filter { it.through >= lower }.orEmpty()
         if (projected != null) projections.add(RecoveryRun(projected.start, maxOf(projected.firstEnd, lower), projected.lastEnd, observations))
-        if (observe && healing) {
+        if (observe && healing && frame != null) {
             frame.decidedAt = checkNotNull(walk.peek()).end
             if (observations.none { it.through == boundary.end }) frame.pendingSubject = withoutWitness?.effectiveIdentifier
         }
@@ -796,6 +851,7 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
             segment = OpenSegment(opener, data, budget, marks, readerRegistry)
         } else if (item != null) {
             segment.items.add(item)
+            segment.advanceFraming(framingLink)
             if (frame != null) segment.addFrame(frame, checkNotNull(withoutWitness))
         }
         previous = boundary

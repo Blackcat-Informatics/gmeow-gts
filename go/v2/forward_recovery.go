@@ -202,11 +202,11 @@ func (r *ForwardReader) boundaryReached() uint64 {
 }
 
 func (r *ForwardReader) captureWitness(run *forwardRecovery, part []byte) {
-	a, b := r.segment.links.predecessors()
+	predecessors := r.segment.links.predecessors()
 	registry := r.segmentRegistry()
 	for len(part) > 0 {
 		itemStart := run.witnessCapture.input.start
-		n, o, reason := run.witnessCapture.next(part, registry, a, b)
+		n, o, reason := run.witnessCapture.next(part, registry, predecessors)
 		r.parity.feed(itemStart, part[:n])
 		if reason != "" {
 			return
@@ -243,7 +243,7 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 		return nil
 	}
 	if p := run.witnessed; p != nil {
-		if found != nil {
+		if found != nil && p.item.Frame != nil {
 			p.fields.checkLink(p.before, nil)
 		}
 		r.segment.links.head = p.fields.EffectiveID
@@ -520,23 +520,21 @@ func (r *ForwardReader) releasePending(final bool, batch *forwardBatch) error {
 	if r.terminal == "" && r.failPending(held) {
 		return r.settle(batch)
 	}
-	r.segment.links.pending = nil
-	r.segment.links.head = p.fields.EffectiveID
+	r.segment.links.witness(nil)
 	return r.release(p.item, true, batch)
 }
 
 // failPending starts the recovery of the frame whose link awaits the following
 // item when no complete item follows. Its link is then broken, and it fails the
-// framing test (P1 section 6.7). held is the start of the bytes after it, which
-// the recovery reads again. It reports false when no frame waits or when those
-// bytes exceed the kept prefix, where no scan is made.
+// framing test (P1 section 6.7), unless that test already found it linked. held is the
+// start of the bytes after it, which the recovery reads again. It reports false when no
+// such frame waits or when those bytes exceed the kept prefix, where no scan is made.
 func (r *ForwardReader) failPending(held []byte) bool {
 	p, in := r.segment.links.pending, r.wire.input
-	if p == nil || in.at-in.start > r.wire.prefixLimit {
+	if p == nil || p.framing.link == Linked || in.at-in.start > r.wire.prefixLimit {
 		return false
 	}
 	r.segment.links.witness(nil)
-	r.segment.links.pending = nil
 	r.startRecovery(r.beforePrevious, r.previous, p.item, nil, nil)
 	r.run.after = slices.Clip(held)
 	r.run.at += uint64(len(held))

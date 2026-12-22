@@ -12,7 +12,7 @@ use ciborium::Value;
 use digits::bytes;
 use gmeow_gts::v2::{
     file_result::{encode_read_result, Claim, ReadAccess, ResultCapacity},
-    reader::{read_wire_with_inputs, ReadCapacity},
+    reader::{read_wire_with_inputs, Opener, ReadCapacity},
     signature::KeyInputs,
 };
 use hex_text::hex;
@@ -36,6 +36,26 @@ fn header(version: u64, algorithm: &str, canonical: &str) -> String {
     format!("8701020{version}{algorithm}8101{canonical}8101")
 }
 
+/// The shortest head of `major` with an argument below 256.
+fn head(major: usize, argument: usize) -> String {
+    if argument < 24 {
+        format!("{:02x}", (major << 5) + argument)
+    } else {
+        format!("{:02x}{argument:02x}", (major << 5) + 24)
+    }
+}
+
+/// A bare resync item that states `offset` as its place.
+fn resync(version: u64, offset: usize) -> String {
+    let marker = "fcf3eb32a2f0267dd16a53f09bff8792";
+    let fields = format!(
+        "050250{marker}0{version}0181018101{}810180",
+        head(0, offset)
+    );
+    let identifier = digest("gts2 header", &bytes(&format!("8a{fields}")));
+    format!("8b{fields}5820{identifier}")
+}
+
 /// The variable fields of the one frame of a file, in hexadecimal. `kind` is the frame type with
 /// its two flags.
 struct Frame<'a> {
@@ -48,21 +68,25 @@ struct Frame<'a> {
 impl Frame<'_> {
     /// A header and the frame, linked to it.
     fn file(&self, version: u64) -> String {
+        self.after(&header(version, "01", "8101"))
+    }
+
+    /// `header` and the frame, linked to it.
+    fn after(&self, header: &str) -> String {
         let body = bytes(self.payload);
         let identity = format!(
-            "{}{}{:02x}5820{}",
+            "{}{}{}5820{}",
             self.kind,
             self.content,
-            body.len(),
+            head(0, body.len()),
             digest("gts2 payload", &body)
         );
-        let header = header(version, "01", "8101");
-        let opener = digest("gts2 header", &bytes(&header));
+        let opener = digest("gts2 header", &bytes(header));
         let identifier = digest("gts2 frame", &bytes(&format!("875820{opener}{identity}")));
         format!(
-            "{header}8b02{identity}{}{:02x}{}5820{identifier}80",
+            "{header}8b02{identity}{}{}{}5820{identifier}80",
             self.storage,
-            0x40 + body.len(),
+            head(2, body.len()),
             self.payload
         )
     }
@@ -198,4 +222,92 @@ fn a_header_value_is_unknown_only_above_the_version_of_the_reader() {
         |version| header(version, "01", "820207"),
         expected,
     );
+}
+
+/// The offset, the end and the readability of each segment of a version 3 read.
+fn segments(data: &[u8], access: ReadAccess) -> Vec<(usize, usize, bool)> {
+    let capacity = ReadCapacity {
+        access,
+        registry_version: 3,
+        ..ReadCapacity::default()
+    };
+    read_wire_with_inputs(data, capacity, &KeyInputs::default(), u64::MAX, None)
+        .expect("a completed read")
+        .segments
+        .iter()
+        .map(|segment| {
+            let readable = matches!(
+                segment.opener,
+                Opener::Header(Ok(_)) | Opener::Resync(Ok(_))
+            );
+            (segment.items[0].offset, segment.end_offset, readable)
+        })
+        .collect()
+}
+
+/// The framing test is that of a reader of registry version 1 (P1-100): an opener that only a
+/// later reader finds unreadable starts no scan, and the links of its segment still can. The hash
+/// code 0, which every reader refuses, shows that each scan would accept the resync item. The
+/// content of a frame type that version 1 does not hold loses the framing only when no item can
+/// hold it, as a float.
+#[test]
+fn an_opener_that_only_a_later_reader_refuses_keeps_the_framing() {
+    let content = format!("815820{}", digest("gts2 unit", b"a"));
+    for version in [2, 3] {
+        let first = |algorithm| {
+            let item = resync(version, 14);
+            bytes(&format!(
+                "8701020{version}{algorithm}810181018202825840{item}01"
+            ))
+        };
+        let carrier = |header: &str, kind, content, place| {
+            let payload = resync(version, place);
+            let frame = Frame {
+                kind,
+                content,
+                storage: "8101",
+                payload: &payload,
+            };
+            frame.after(header)
+        };
+        let later = |algorithm| {
+            let file = carrier(&header(version, "01", "8101"), "08f5f4", &content, 91);
+            bytes(&(file + &header(version, algorithm, "8101")))
+        };
+        let keys = |content, place| {
+            let header = header(version, "01", "8101");
+            bytes(&carrier(&header, "11f4f4", content, place))
+        };
+        let refused = header(version, "01", "820207");
+        let mut broken = bytes(&carrier(&refused, "08f5f4", &content, 92));
+        let identifier_end = broken.len() - 2;
+        broken[identifier_end] ^= 1;
+        for (name, data, expected) in [
+            ("first", first("07"), vec![(0, 79, false)]),
+            ("first, scanned", first("00"), vec![(14, 79, true)]),
+            (
+                "later",
+                later("07"),
+                vec![(0, 191, true), (191, 202, false)],
+            ),
+            (
+                "later, scanned",
+                later("00"),
+                vec![(0, 91, true), (91, 191, true), (191, 202, false)],
+            ),
+            // The bytes before the accepted item are a torn tail, which no segment holds.
+            ("broken link", broken, vec![(0, 12, false), (92, 192, true)]),
+            ("content", keys("80", 57), vec![(0, 157, true)]),
+            (
+                "content, scanned",
+                keys("f90000", 59),
+                vec![(0, 11, true), (59, 159, true)],
+            ),
+        ] {
+            for access in [ReadAccess::Whole, ReadAccess::Forward] {
+                let found = segments(&data, access);
+                assert_eq!(found, expected, "{name}, version {version}, {access:?}");
+            }
+        }
+    }
 }

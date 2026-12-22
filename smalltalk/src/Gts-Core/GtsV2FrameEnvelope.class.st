@@ -344,12 +344,6 @@ GtsV2FrameEnvelope >> isReferenceEligible [
 	^ frameType notNil and: [ (frameType between: 1 and: 11) or: [ frameType = 13 ] ]
 ]
 
-{ #category : #testing }
-GtsV2FrameEnvelope >> usesRegistry3Rules [
-	"Whether a problem of the frame rests on a rule that only a reader of registry 3 holds, so that the loss of framing (P1 6.7) is judged without it."
-	^ (frameType notNil and: [ frameType between: 19 and: 26 ]) or: [ referenceFault = true or: [ payload notNil and: [ payload isReference ] ] ]
-]
-
 { #category : #accessing }
 GtsV2FrameEnvelope >> heldRegistry [
 	^ heldRegistry

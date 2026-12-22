@@ -34,13 +34,21 @@ func versionedHeader(version, algorithm byte, canonical ...byte) []byte {
 // file is a header and the one frame, linked to it.
 func (f versionedFrame) file(t *testing.T, version byte) []byte {
 	t.Helper()
-	header, payload := versionedHeader(version, 1, 0x81, 1), unhex(t, f.payload)
+	header := versionedHeader(version, 1, 0x81, 1)
+	frame, _ := f.after(t, hash("gts2 header", header))
+	return append(header, frame...)
+}
+
+// after is the frame linked to predecessor, with its identifier.
+func (f versionedFrame) after(t *testing.T, predecessor Digest) ([]byte, Digest) {
+	t.Helper()
+	payload := unhex(t, f.payload)
 	payloadID := hash("gts2 payload", payload)
 	identity := appendHead(unhex(t, f.kind+f.flags+f.content), 0, uint64(len(payload)))
 	identity = appendByteString(identity, payloadID[:])
-	id := frameID(hash("gts2 header", header), identity)
+	id := frameID(predecessor, identity)
 	frame := slices.Concat([]byte{0x8b, 2}, identity, unhex(t, f.storage))
-	return append(appendByteString(appendByteString(append(header, frame...), payload), id[:]), 0x80)
+	return append(appendByteString(appendByteString(frame, payload), id[:]), 0x80), id
 }
 
 // versionFindings lists the code and reason of each finding, those of the version and the tail aside.
@@ -100,6 +108,7 @@ func TestValueIsUnknownOnlyAboveTheVersionOfTheReader(t *testing.T) {
 	}
 	unregistered := codeReason{FindingMalformedValue, ReasonUnregisteredValue}
 	forbidden := codeReason{FindingMalformedValue, ReasonForbiddenCombination}
+	wrongLength := codeReason{FindingMalformedValue, ReasonWrongLength}
 	unknownCodec := codeReason{FindingUnknownEnumerationValue, ReasonUnknownCodec}
 	unknownType := codeReason{FindingUnknownEnumerationValue, ReasonUnknownFrameType}
 	unknownKind := codeReason{FindingUnknownEnumerationValue, 84}
@@ -111,6 +120,7 @@ func TestValueIsUnknownOnlyAboveTheVersionOfTheReader(t *testing.T) {
 		want  [3]codeReason // At segment versions 2, 3 and 4.
 	}{
 		{"storage tag", frame(func(f *versionedFrame) { f.storage = "820400" }), [3]codeReason{unregistered, unregistered, unknownCodec}},
+		{"malformed stored reference", frame(func(f *versionedFrame) { f.storage = "83030000" }), [3]codeReason{forbidden, wrongLength, wrongLength}},
 		{"codec", frame(func(f *versionedFrame) { f.storage = "83020250" + hex.EncodeToString(stored[:16]) }), [3]codeReason{unregistered, unregistered, unknownCodec}},
 		{"frame type", frame(func(f *versionedFrame) { f.kind, f.flags = "1863", "f4f4" }), [3]codeReason{unregistered, unregistered, unknownType}},
 		{"critical frame type", frame(func(f *versionedFrame) { f.kind = "1863" }), [3]codeReason{unregistered, unregistered, critical}},
@@ -136,6 +146,86 @@ func TestValueIsUnknownOnlyAboveTheVersionOfTheReader(t *testing.T) {
 				for _, access := range []Access{AccessWhole, AccessForward} {
 					if got := versionFindings(t, readVersioned(t, bytes.Clone(data), access)); !slices.Equal(got, wanted) {
 						t.Errorf("version %d, access %d: found %v, want %v", i+2, access, got, wanted)
+					}
+				}
+			}
+		})
+	}
+}
+
+// Every reader judges the framing test as a reader of registry version 1 does (P1-100): a
+// value that only this reader refuses starts no scan, and an opener that only this reader
+// refuses keeps the link check of its frames for that test (P1 section 6.7, tests 2 and 3).
+func TestFramingIsJudgedAsVersionOne(t *testing.T) {
+	type opened struct {
+		offset     int
+		unreadable bool
+	}
+	blob := func(before []byte, predecessor Digest) ([]byte, Digest, int) {
+		content := append([]byte{0x81, 0x58, 0x20}, make([]byte, 32)...)
+		at := len(before)
+		for range 2 { // The offset that the resync item states does not change its length here.
+			payload := resyncItemAt(t, at)
+			_, frame := plainFrame(predecessor, 8, content, payload)
+			at = len(before) + bytes.Index(frame, payload)
+		}
+		id, frame := plainFrame(predecessor, 8, content, resyncItemAt(t, at))
+		return append(frame, 0x80), id, at
+	}
+	for _, c := range []struct {
+		name  string
+		build func(version byte) ([]byte, []opened)
+	}{
+		{"hash algorithm after a blob", func(v byte) ([]byte, []opened) {
+			header := versionedHeader(v, 1, 0x81, 1)
+			frame, _, _ := blob(header, hash("gts2 header", header))
+			data := slices.Concat(header, frame)
+			return append(data, versionedHeader(v, 7, 0x81, 1)...), []opened{{0, false}, {len(data), true}}
+		}},
+		{"hash algorithm of a header that holds a resync item", func(v byte) ([]byte, []opened) {
+			header := versionedHeader(v, 7, 0x81, 1)
+			head := slices.Concat(header[:len(header)-2], []byte{0x82, 2, 0x82, 0x58})
+			resync := resyncItemAt(t, len(head)+1)
+			return append(slices.Concat(head, []byte{byte(len(resync))}, resync), 1), []opened{{0, true}}
+		}},
+		{"canonical form before a broken frame", func(v byte) ([]byte, []opened) {
+			header := versionedHeader(v, 1, 0x82, 2, 7)
+			frame, _, at := blob(header, Digest{})
+			return append(header, frame...), []opened{{0, true}, {at, false}}
+		}},
+		{"canonical form before a healed frame", func(v byte) ([]byte, []opened) {
+			header := versionedHeader(v, 1, 0x82, 2, 7)
+			frame, id, _ := blob(header, hash("gts2 header", header))
+			frame[len(frame)-2] ^= 1
+			_, witness := plainFrame(id, snapshotType, []byte{0x80}, nil)
+			return append(slices.Concat(header, frame, witness), 0x80), []opened{{0, true}}
+		}},
+		{"stored reference and keys content after a blob", func(v byte) ([]byte, []opened) {
+			header := versionedHeader(v, 1, 0x81, 1)
+			frame, id, _ := blob(header, hash("gts2 header", header))
+			reference := versionedFrame{kind: "08", flags: "f5f4", content: "815820" + hex.EncodeToString(id[:]), storage: "820300"}
+			next, id := reference.after(t, id)
+			keys := versionedFrame{kind: "11", flags: "f4f4", content: "80", storage: "8101"}
+			last, _ := keys.after(t, id)
+			return slices.Concat(header, frame, next, last), []opened{{0, false}}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for version := byte(2); version <= 4; version++ {
+				data, want := c.build(version)
+				for i := range want {
+					want[i].unreadable = want[i].unreadable && version <= 3
+				}
+				for _, access := range []Access{AccessWhole, AccessForward} {
+					var got []opened
+					for _, s := range readVersioned(t, bytes.Clone(data), access).File.Segments {
+						refused := slices.ContainsFunc(s.Findings, func(f Finding) bool {
+							return f.Code == FindingMalformedValue && f.Reason == ReasonUnregisteredValue
+						})
+						got = append(got, opened{int(s.Offset), refused})
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("version %d, access %d: opened %v, want %v", version, access, got, want)
 					}
 				}
 			}

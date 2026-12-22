@@ -44,7 +44,7 @@ func (o wireObservation) keptWhole() bool { return uint64(len(o.prefix)) == o.en
 // next returns a physical boundary or the reason framing halted. It consumes
 // at most one field fragment. The caller can act at this input point before any
 // subsequent item in the same supplied chunk is examined.
-func (w *wireCapture) next(data []byte, segment uint64, primary, alternative *Digest) (int, *wireObservation, Reason) {
+func (w *wireCapture) next(data []byte, segment uint64, predecessors [3]*Digest) (int, *wireObservation, Reason) {
 	piece := w.input.next(data)
 	n := len(piece.bytes)
 	if piece.part == otherPart && len(piece.bytes) != 0 && w.frame == nil {
@@ -59,7 +59,7 @@ func (w *wireCapture) next(data []byte, segment uint64, primary, alternative *Di
 	}
 	if piece.part >= frameTypePart {
 		if w.frame == nil {
-			w.frame = newFrameCapture(w.capacity, segment, w.reader, primary, alternative)
+			w.frame = newFrameCapture(w.capacity, segment, w.reader, predecessors)
 		}
 		w.frame.feed(piece)
 	}

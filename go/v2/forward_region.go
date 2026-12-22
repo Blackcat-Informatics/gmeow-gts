@@ -38,6 +38,12 @@ func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
 		run.remaining--
 		return r.finishIfReady(batch)
 	}
+	if p := r.segment.links.pending; p != nil && p.framing.link == Linked {
+		r.segment.links.witness(nil)
+		if err := r.release(p.item, false, batch); err != nil {
+			return err
+		}
+	}
 	r.wire.input.count++ // one irrecoverable region is one delimited item
 	region := &forwardRegion{start: r.wire.input.start, past: r.pastAtStart}
 	r.region = region

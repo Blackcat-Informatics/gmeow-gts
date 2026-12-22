@@ -273,15 +273,17 @@ private fun closeItems(decoder: Decoder, count: ULong) {
 
 /**
  * Decodes `storage_form`. `reference` is whether the reader holds the tag `stored_reference`; a reader that does not
- * treats it as any tag above the registry (P1 2.7).
+ * treats it as any tag above the registry (P1 2.7). `forbidden` is whether the segment is of an earlier version than that
+ * tag, which is judged before the shape of the record (P1-40b).
  */
-fun decodeStorage(decoder: Decoder, newer: Boolean, reference: Boolean = false): Storage? {
+fun decodeStorage(decoder: Decoder, newer: Boolean, reference: Boolean = false, forbidden: Boolean = false): Storage? {
     val start = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw FrameError(WireReason.WRONG_LENGTH, start)
     val tagAt = decoder.offset
     val tag = decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
     if (tag == STORED_REFERENCE && reference) {
+        if (forbidden) throw FrameError(WireReason.FORBIDDEN_COMBINATION, start)
         if (size != 2uL) throw FrameError(WireReason.WRONG_LENGTH, start)
         return ReferenceStorage(decoder.uint())
     }
@@ -378,8 +380,8 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
 
     var mark = decoder.offset
     val known = lastFrameType(reader)
-    val storage = decodeStorage(decoder, newer, reference = known >= STRING_INDEX_FRAME)
-    if (storage is ReferenceStorage && (registry < 3uL || !referenceEligible(identity.frameType) || identity.decodedLength == 0uL)) {
+    val storage = decodeStorage(decoder, newer, reference = known >= STRING_INDEX_FRAME, forbidden = registry < 3uL)
+    if (storage is ReferenceStorage && (!referenceEligible(identity.frameType) || identity.decodedLength == 0uL)) {
         throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
     }
     if (storage != null &&

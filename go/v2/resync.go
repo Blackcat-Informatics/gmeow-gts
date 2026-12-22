@@ -87,7 +87,7 @@ func (s *resyncScanner) scanParts(start, end int, parts []scanPart, budget *payl
 			opener, reason := readOpener(source[:size], offset, true, 1)
 			if reason == "" && opener.ID != nil && bytes.Equal(opener.ID[:], source[size-32:size]) {
 				s.scannedEnd = offset + 1
-				return &Segment{Opener: opener, Head: opener.ID, End: offset + size, Scanned: true,
+				return &Segment{Opener: opener, Head: opener.ID, framing: opener.framing, End: offset + size, Scanned: true,
 					Items: []Item{{Kind: ResyncItem, Offset: offset, End: offset + size}}}, nil
 			}
 		}
