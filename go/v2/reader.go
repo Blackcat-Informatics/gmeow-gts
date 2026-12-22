@@ -65,15 +65,23 @@ type Kind string
 
 // Item kinds, including observations for unknown or unchecked items.
 const (
-	HeaderItem    Kind = "header"
-	ResyncItem    Kind = "resync"
-	FrameItem     Kind = "frame"
-	OffsetsItem   Kind = "offsets"
-	LocatorItem   Kind = "locator"
-	OpaqueItem    Kind = "opaque"
-	UncheckedItem Kind = "unchecked"
-	DamagedRegion Kind = "damaged_region"
+	HeaderItem  Kind = "header"
+	ResyncItem  Kind = "resync"
+	FrameItem   Kind = "frame"
+	OffsetsItem Kind = "offsets"
+	LocatorItem Kind = "locator"
+	// SnapshotLocatorItem closes a dedicated P10 publication segment (P1 section 2.6a).
+	SnapshotLocatorItem Kind = "snapshot_locator"
+	OpaqueItem          Kind = "opaque"
+	UncheckedItem       Kind = "unchecked"
+	DamagedRegion       Kind = "damaged_region"
 )
+
+// closing reports whether the kind is a closing item, outside every hash and
+// every parity stream.
+func (k Kind) closing() bool {
+	return k == OffsetsItem || k == LocatorItem || k == SnapshotLocatorItem
+}
 
 // Item describes one outer CBOR item. Frame is populated for frame items in a
 // readable segment.
@@ -116,6 +124,8 @@ type Segment struct {
 	resumptions map[int]Digest
 	// earlier is what condition 6 of P5 section 6.6 keeps of the parity frames read.
 	earlier parityEarlier
+	// publication is the commit identifier of a verified publication close (P1 section 2.6a).
+	publication *Digest
 }
 
 // FramingGap identifies the bytes between a framing failure and a recovered opener.
@@ -432,7 +442,7 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 	case first.reason != "":
 		result.Stop = first.reason
 	case result.dispatch(walk.data[:first.end]):
-		item := classifyItem(walk.data[:first.end], true)
+		item := classifyItem(walk.data[:first.end], true, snapshotUnregistered)
 		item.End = first.end
 		segment = openSegment(walk.data, item)
 		if segment.Items[0].Reason == "" {
@@ -492,7 +502,10 @@ func (result *WireResult) classifyGeneration() bool {
 	return false
 }
 
-func classifyItem(body []byte, newer bool) Item {
+// classifyItem applies P1 section 2.2 to one complete item. newer is true when an
+// unregistered kind is unknown rather than malformed; snapshot states how kind 6
+// classifies in the segment.
+func classifyItem(body []byte, newer bool, snapshot snapshotItemKind) Item {
 	h, _ := readHead(body, 0)
 	var kind head
 	if h.major == 4 && (h.indefinite || h.value != 0) {
@@ -520,6 +533,10 @@ func classifyItem(body []byte, newer bool) Item {
 		item.Kind = LocatorItem
 	case kind.value == 4:
 		item.Kind = OffsetsItem
+	case kind.value == 6 && snapshot == snapshotRegistered:
+		item.Kind = SnapshotLocatorItem
+	case kind.value == 6 && snapshot == snapshotForbidden:
+		item.Reason = ForbiddenCombination
 	case kind.value != 0 && newer:
 		item.Reason = UnknownItemKind
 	default:
@@ -534,7 +551,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	}
 	newer := s.Opener.Registry > 1
 	body := walk.data[current.offset:current.end]
-	item := classifyItem(body, newer || s.Opener.ID == nil)
+	item := classifyItem(body, newer || s.Opener.ID == nil, snapshotKindIn(s.Opener.Registry, budget.capacity.RegistryVersion))
 	item.Offset, item.End = current.offset, current.end
 	if item.Kind == HeaderItem || item.Kind == ResyncItem {
 		next := openSegment(walk.data, item)
@@ -565,7 +582,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	case OffsetsItem:
 		_, reason := checkOffsets(body, nil)
 		failed = reason != ""
-	case LocatorItem:
+	case LocatorItem, SnapshotLocatorItem:
 		_, reason := locatorDistance(body)
 		failed = reason != ""
 	}

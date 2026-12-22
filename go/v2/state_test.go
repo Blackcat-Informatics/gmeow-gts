@@ -5,113 +5,21 @@ package v2
 
 import (
 	"bytes"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"io"
-	"os"
 	"slices"
 	"testing"
 )
 
-type stateMemory struct {
-	data                               []byte
-	held, exclusive, certified         bool
-	flushes, failFlush, writes, failAt int
-	opens, writesLeft                  uint64
-}
-
-func (s *stateMemory) LockState(write bool) (StateFile, error) {
-	if s.held {
-		return nil, errors.New("lock held")
-	}
-	s.held = true
-	s.exclusive = write
-	return s, nil
-}
-func (s *stateMemory) Close() error         { s.held = false; return nil }
-func (s *stateMemory) Size() (int64, error) { return int64(len(s.data)), nil }
-func (s *stateMemory) Certified() bool      { return s.certified }
-func (s *stateMemory) Sync() error {
-	s.flushes++
-	if s.failFlush == s.flushes {
-		return io.ErrClosedPipe
-	}
-	return nil
-}
-func (s *stateMemory) ReadAt(out []byte, at int64) (int, error) {
-	if !s.held {
-		return 0, io.ErrClosedPipe
-	}
-	return bytes.NewReader(s.data).ReadAt(out, at)
-}
-func (s *stateMemory) WriteAt(in []byte, at int64) (int, error) {
-	if !s.held || !s.exclusive {
-		return 0, io.ErrClosedPipe
-	}
-	s.writes++
-	if s.failAt == s.writes {
-		return 0, io.ErrClosedPipe
-	}
-	return copy(s.data[at:], in), nil
-}
-func (s *stateMemory) ReserveOpen() (func(), bool) {
-	if s.opens == 0 {
-		return nil, false
-	}
-	s.opens--
-	return func() { s.opens++ }, true
-}
-func (s *stateMemory) ReserveWrites(count uint64) bool {
-	if s.writesLeft < count {
-		return false
-	}
-	s.writesLeft -= count
-	return true
-}
-
 func stateFixture(t *testing.T, kind string) (*stateMemory, StateAdmission, StateUpdate, []byte) {
 	t.Helper()
-	read := func(name string) []byte {
-		data, err := os.ReadFile("../../vectors/v2/P12/" + name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
-	}
-	s := &stateMemory{data: read(kind + "-0.gts"), opens: 1024, writesLeft: 2}
-	type testRequest struct {
-		Label   string
-		Request string `json:"request_hex"`
-		Digest  string `json:"request_digest"`
-	}
-	var spec struct{ Cases []testRequest }
-	if err := json.Unmarshal(read("publication.json"), &spec); err != nil {
-		t.Fatal(err)
-	}
-	at := slices.IndexFunc(spec.Cases, func(c testRequest) bool { return c.Label == kind })
-	tc := spec.Cases[at]
-	encoded, err := hex.DecodeString(tc.Request)
+	s, a, u, err := stateCase(readCorpus, kind, kind+"-0.gts")
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := &frozenCursor{foldCursor: newFoldCursor(encoded)}
-	c.record(7)
-	u := StateUpdate{Release: c.digest(), Definition: c.pin(), Expected: c.uint(), Invocation: c.digest(), Actor: c.digest(), Audience: c.digest(), Changes: []StateChange{{2, 7, []byte{46, 0}}}}
-	if !bytes.Equal(encoded, u.encoding()) {
-		t.Fatal("request differs")
+	expected, err := readCorpus("P12/" + kind + "-1.gts")
+	if err != nil {
+		t.Fatal(err)
 	}
-	digest := unitName(encoded)
-	if hex.EncodeToString(digest[:]) != tc.Digest {
-		t.Fatal("request digest differs")
-	}
-	repeat := func(b byte) Digest { return Digest(bytes.Repeat([]byte{b}, 32)) }
-	a := StateAdmission{Release: u.Release, Definition: u.Definition, Instance: repeat(0x11), PrefixLength: uint64(bytes.Index(s.data, stateHeader)), Capacity: DefaultReadCapacity(), Limits: DefaultFrozenLimits(), RecoveryBytes: 1 << 20, WrittenBytes: 1 << 20, ProtectionOperations: 1024, Grant: &StateGrant{u.Actor, u.Audience, bytes.Repeat([]byte{0xff}, 132)}}
-	if kind == "private" {
-		a.Instance = repeat(0x12)
-		a.Key = &StateKey{repeat(0x20), repeat(0x30), s}
-	}
-	return s, a, u, read(kind + "-1.gts")
+	return s, a, u, expected
 }
 
 func TestStatePublication(t *testing.T) {

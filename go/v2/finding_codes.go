@@ -220,12 +220,14 @@ const (
 	ReasonPadding                    FindingReason = 93
 	ReasonSealedOrdinal              FindingReason = 94
 	ReasonSealedMembers              FindingReason = 95
+	ReasonSnapshotLocator            FindingReason = 99
 	ReasonNestingDepth               FindingReason = 100
 	ReasonReferenceTarget            FindingReason = 103
 	ReasonStringIndex                FindingReason = 104
 )
 
 var findingReasonNames = map[FindingReason]string{
+	ReasonSnapshotLocator: "snapshot_locator",
 	ReasonNestingDepth:    "nesting_depth",
 	ReasonReferenceTarget: "reference_target",
 	ReasonStringIndex:     "string_index",

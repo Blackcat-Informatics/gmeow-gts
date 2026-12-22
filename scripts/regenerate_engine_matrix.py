@@ -14,7 +14,8 @@ each engine the gate can run:
   nine engines;
 - Python, by scripts/observe_python_reads.py for the reads and scripts/observe_python_operations.py
   for the P10, P11 and P12 operation jobs;
-- Go, by `go run ./cmd/observereads`;
+- Go, by `go run ./cmd/observereads` for the reads and `go run ./cmd/observeoperations` for the
+  P10, P11 and P12 operation jobs;
 - TypeScript, by ts/tools/observe_reads.mjs.
 
 Kotlin and Smalltalk are not run by the gate: Kotlin needs a JVM and Gradle, and Smalltalk is run
@@ -97,7 +98,7 @@ def observe_python(work, inputs, results):
     path.write_text(reads + operations, encoding="utf-8")
 
 
-def observe_go(work, results):
+def observe_go(work, inputs, results):
     target = results / "go" / "observations.jsonl"
     target.parent.mkdir(parents=True, exist_ok=True)
     environment = {
@@ -107,6 +108,20 @@ def observe_go(work, results):
     }
     run(["go", "run", "-tags", "zstdref", "./cmd/observereads", str(work / "work.tsv"),
          str(target)], cwd=ROOT / "go", env=environment)
+    plan = work / "plan.jsonl"
+    with plan.open("w", encoding="utf-8") as stream:
+        run([sys.executable, str(ROOT / "scripts/check_v2_conformance.py"), "--list",
+             "--inputs", str(inputs)], stdout=stream)
+    done = subprocess.run(
+        ["go", "run", "./cmd/observeoperations", str(plan), str(ROOT / "vectors/v2"), str(inputs)],
+        cwd=ROOT / "go", env=environment, check=True, capture_output=True, text=True,
+    )
+    # The jobs the Go engine cannot compute, each with its reason.
+    (work / "go-not-run.txt").write_text(done.stderr, encoding="utf-8")
+    print(f"go operations: {len(done.stderr.splitlines())} jobs not run, "
+          f"listed in {work / 'go-not-run.txt'}")
+    with target.open("a", encoding="utf-8") as stream:
+        stream.write(done.stdout)
 
 
 def observe_typescript(work, results):
@@ -152,7 +167,7 @@ def main():
         write_rows(results / name / "observations.jsonl",
                    with_binding(jsonl(work / f"{name}.reads.jsonl"), work))
     timed("python", lambda: observe_python(work, inputs, results))
-    timed("go", lambda: observe_go(work, results))
+    timed("go", lambda: observe_go(work, inputs, results))
     timed("typescript", lambda: observe_typescript(work, results))
 
     table = render(results)
