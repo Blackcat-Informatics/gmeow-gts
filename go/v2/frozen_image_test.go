@@ -6,6 +6,7 @@ package v2
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
 )
@@ -64,6 +65,24 @@ func TestStateLayoutOverflow(t *testing.T) {
 				t.Fatalf("status %q, stop %v", got, view.stop)
 			}
 		})
+	}
+}
+
+func TestStateDictionaryHasNoCountOfItsOwn(t *testing.T) {
+	var entries []any
+	for code := range 1025 {
+		entries = append(entries, []any{code, fmt.Sprint("label ", code)})
+	}
+	dictionary := stateRecord(t, entries)
+	pin := FrozenPin{unitName(dictionary), uint64(len(dictionary))}
+	schema, layout := stateColumns(1)
+	field := schema[0].([]any)
+	field[3], field[7] = "enum", []any{2, []any{[]any{1, pin.Digest[:]}, pin.Length}}
+	view := newFrozenView(FrozenRequest{Limits: DefaultFrozenLimits()})
+	view.assets[pin], view.names[pin.Digest] = frozenAsset{data: dictionary, release: true}, true
+	fields, got := view.decodeFields(stateRecord(t, schema), stateRecord(t, layout))
+	if got != "verified" || view.stop != nil || len(fields[0].codes) != len(entries) {
+		t.Fatalf("status %q, stop %v", got, view.stop)
 	}
 }
 

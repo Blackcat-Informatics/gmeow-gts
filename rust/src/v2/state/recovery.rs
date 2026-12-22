@@ -10,8 +10,8 @@ use ciborium::value::Value;
 use super::{
     error::{require, Result, StateError},
     image::{
-        fields, list, number, occupy, octets, record, validate_image, Debit, Field, FieldKind,
-        FieldValue, Pin,
+        fields, limited_record, list, number, occupy, octets, record, validate_image, Debit, Field,
+        FieldKind, FieldValue, LimitedList, Pin,
     },
     release::ReleaseRead,
     slots::{Meter, Protection, Resource, Slot},
@@ -392,7 +392,7 @@ impl Layout {
                 .cloned()
                 .ok_or(StateError::Invalid("unbound state asset"))
         };
-        let definition = record(&get(input.definition)?)?;
+        let definition = limited_record(&get(input.definition)?, LimitedList::Pages)?;
         let d = fields::<10>(&definition)?;
         require(
             matches!(&d[0], Value::Text(text) if text == "gts2 state")
@@ -542,7 +542,7 @@ pub(super) fn check_lineage(
         return Err(StateError::Continuation("epoch zero has no predecessor"));
     }
     let relation = || -> Result<(bool, u64)> {
-        let previous = record(&get(previous_definition)?)?;
+        let previous = limited_record(&get(previous_definition)?, LimitedList::Pages)?;
         let previous = fields::<10>(&previous)?;
         require(
             matches!(&previous[0], Value::Text(text) if text == "gts2 state")

@@ -9,8 +9,20 @@ Class {
 
 { #category : #decoding }
 GtsV2StateRecord class >> decode: raw [
-	"Admit a complete P1 record without accepting tags, maps, indefinite lengths, floats, null, a non-shortest head, invalid text, trailing data, more than 32 levels of nesting or more than 1 MiB. Answers the array of its values: integers, byte arrays, strings, booleans and arrays. Signals GtsV2StateInvalid otherwise."
+	"Admit a complete P1 record without accepting tags, maps, indefinite lengths, floats, null, a non-shortest head, invalid text, trailing data, or more than 32 levels of nesting. Answers the array of its values: integers, byte arrays, strings, booleans and arrays. Signals GtsV2StateInvalid otherwise, and GtsV2StateCapacity for more than 1 MiB."
 	^ (self new setBytes: raw) readRecord
+]
+
+{ #category : #decoding }
+GtsV2StateRecord class >> decodeDefinition: raw [
+	"decode: for a state definition, whose member 8 lists its pages. Signals GtsV2StateCapacity for more than 4096 pages, before it reads any of them."
+	^ (self new setBytes: raw) checkPages; readRecord
+]
+
+{ #category : #decoding }
+GtsV2StateRecord class >> decodeFields: raw [
+	"decode: for a schema or a layout, which is a list of fields. Signals GtsV2StateCapacity for more than 4096 fields, before it reads any of them."
+	^ (self new setBytes: raw) checkFields; readRecord
 ]
 
 { #category : #validation }
@@ -67,7 +79,8 @@ GtsV2StateRecord class >> optional: value [
 
 { #category : #initialization }
 GtsV2StateRecord >> setBytes: raw [
-	GtsV2StateRecord require: ((raw isKindOf: ByteArray) and: [ raw size between: 1 and: 1048576 ]).
+	GtsV2StateRecord require: ((raw isKindOf: ByteArray) and: [ raw notEmpty ]).
+	GtsV2StateImage ceiling: 1048576 of: 'record_bytes' admits: raw size.
 	bytes := raw.
 	walker := GtsV2CborWalker on: raw.
 	position := 1
@@ -79,6 +92,30 @@ GtsV2StateRecord >> readRecord [
 	value := self readItemAtDepth: 1.
 	GtsV2StateRecord require: (value isArray and: [ position = (bytes size + 1) ]).
 	^ value
+]
+
+{ #category : #private }
+GtsV2StateRecord >> checkFields [
+	GtsV2StateImage ceiling: 4096 of: 'fields' admits: self listNow
+]
+
+{ #category : #private }
+GtsV2StateRecord >> checkPages [
+	"Judges the count of member 8 from its head and returns to the first byte."
+	GtsV2StateRecord require: self listNow > 7.
+	position := self headNow end.
+	7 timesRepeat: [ self readItemAtDepth: 2 ].
+	GtsV2StateImage ceiling: 4096 of: 'pages' admits: self listNow.
+	position := 1
+]
+
+{ #category : #private }
+GtsV2StateRecord >> listNow [
+	"The entry count of the array at the position, which stays."
+	| head |
+	head := self headNow.
+	GtsV2StateRecord require: head major = 4.
+	^ head argument
 ]
 
 { #category : #private }

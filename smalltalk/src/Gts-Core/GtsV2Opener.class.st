@@ -79,11 +79,12 @@ GtsV2Opener >> lineage [
 ]
 
 { #category : #parsing }
-GtsV2Opener >> read: item resync: isResync [
+GtsV2Opener >> read: item resync: isResync reader: reader [
+	"Read an opener for a reader of registry version reader. A hash algorithm or canonical form that it does not hold is unknown only in a segment above that version (P2-57)."
 	| bound fields |
 	bound := isResync ifTrue: [ item end min: item start + 4096 ] ifFalse: [ item end ].
 	fields := item fields: (isResync ifTrue: [ 11 ] ifFalse: [ 7 ]) bound: bound.
-	self readPrefix: fields resync: isResync bound: bound candidate: false.
+	self readPrefix: fields resync: isResync bound: bound reader: reader candidate: false.
 	isResync
 		ifTrue: [ self readResyncSuffix: fields item: item bound: bound ]
 		ifFalse: [
@@ -97,7 +98,7 @@ GtsV2Opener >> readCandidate: item charging: charge [
 	| prefix fields stored |
 	prefix := item cappedAt: item start + 104.
 	fields := prefix fields: 11.
-	self readPrefix: fields resync: true bound: prefix end candidate: true.
+	self readPrefix: fields resync: true bound: prefix end reader: 1 candidate: true.
 	statedOffset = (item start - 1) ifFalse: [ ^ nil ].
 	charge value ifFalse: [ ^ nil ].
 	stored := self readResyncSuffix: (item cursorFrom: fields offset) item: item bound: item end.
@@ -105,14 +106,14 @@ GtsV2Opener >> readCandidate: item charging: charge [
 ]
 
 { #category : #parsing }
-GtsV2Opener >> readPrefix: fields resync: isResync bound: bound candidate: isCandidate [
+GtsV2Opener >> readPrefix: fields resync: isResync bound: bound reader: reader candidate: isCandidate [
 	fields next uint.
 	fields next uint = 2 ifFalse: [ GtsV2EnvelopeError signal: 'out_of_range' ].
 	isResync ifTrue: [ self checkMarker: fields next ].
 	registry := fields next uint.
 	registry = 0 ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
 	hashAlgorithm := fields next uint.
-	(hashAlgorithm = 0 or: [ (isCandidate or: [ registry = 1 ]) and: [ hashAlgorithm ~= 1 ] ])
+	(hashAlgorithm = 0 or: [ (isCandidate or: [ registry <= reader ]) and: [ hashAlgorithm ~= 1 ] ])
 		ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	digestLength := hashAlgorithm = 1 ifTrue: [ 32 ] ifFalse: [ nil ].
 	fields next optionUpTo: bound do: [ :value |
@@ -122,7 +123,7 @@ GtsV2Opener >> readPrefix: fields resync: isResync bound: bound candidate: isCan
 		fields next optionUpTo: bound do: [ :claim |
 			| code |
 			code := claim uint.
-			(code = 0 or: [ registry = 1 and: [ code ~= 1 ] ])
+			(code = 0 or: [ registry <= reader and: [ code ~= 1 ] ])
 				ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 			canonicalClaim := code ] ].
 	fields next optionUpTo: bound do: [ :encodedLineage |

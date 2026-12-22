@@ -171,6 +171,7 @@ type paritySnapshot struct {
 type forwardParity struct {
 	active       bool
 	capacity     uint64
+	reader       uint64
 	prefixLimit  uint64
 	state        parityStreamState
 	committedEnd uint64
@@ -201,7 +202,7 @@ type forwardParity struct {
 }
 
 func newForwardParity(capacity ReadCapacity, prefixLimit uint64) *forwardParity {
-	return &forwardParity{capacity: capacity.StoredBytesPerFrame, prefixLimit: prefixLimit, last: -1, firstOrdinary: -1}
+	return &forwardParity{capacity: capacity.StoredBytesPerFrame, reader: capacity.RegistryVersion, prefixLimit: prefixLimit, last: -1, firstOrdinary: -1}
 }
 
 // clone returns an independent copy for a projection of the reader.
@@ -225,13 +226,13 @@ func (p *forwardParity) clone() *forwardParity {
 // open starts the state of a segment at its opener. Parity is judged only in a segment
 // whose opener is readable and has links.
 func (p *forwardParity) open(o *wireObservation, item Item, op Opener) {
-	*p = forwardParity{capacity: p.capacity, prefixLimit: p.prefixLimit, last: -1, firstOrdinary: -1}
+	*p = forwardParity{capacity: p.capacity, reader: p.reader, prefixLimit: p.prefixLimit, last: -1, firstOrdinary: -1}
 	s := Segment{Opener: op, Items: []Item{item}}
 	if op.ID == nil || s.headerOutcome() != openerReadable {
 		return
 	}
 	p.active = true
-	p.judge = parityJudge{root: op.ID, registry: op.Registry, starts: map[uint64]bool{}}
+	p.judge = parityJudge{root: op.ID, newer: newerSegment(op.Registry, p.reader), starts: map[uint64]bool{}}
 	p.predecessor = *op.ID
 	p.snapshots = map[int]paritySnapshot{}
 	p.places = map[int]parityPlace{}

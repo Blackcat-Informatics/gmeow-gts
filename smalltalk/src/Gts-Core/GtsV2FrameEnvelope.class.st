@@ -82,8 +82,7 @@ GtsV2FrameEnvelope >> read: item registry: registry reader: reader [
 
 { #category : #validation }
 GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
-	| newer futureSignatures known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
-	newer := registry > 1.
+	| futureSignatures known parity contentWellTyped length digest storage stored bodyStart identifier signatures |
 	futureSignatures := registry > reader.
 	fields next uint.
 	identityStart := fields offset.
@@ -122,7 +121,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	(frameType isNotNil and: [ critical isNotNil and: [ transparent isNotNil and: [
 		contentWellTyped = true and: [ length isNotNil and: [ digest isNotNil ] ] ] ] ])
 		ifTrue: [ identityEnd := fields offset ].
-	storage := [ GtsV2Storage read: fields next newer: newer reference: reader >= 3 ]
+	storage := [ GtsV2Storage read: fields next registry: registry reader: reader ]
 		on: GtsV2EnvelopeError
 		do: [ :error |
 			self recordProblem: error messageText.
@@ -343,12 +342,6 @@ GtsV2FrameEnvelope >> isStatePage [
 GtsV2FrameEnvelope >> isReferenceEligible [
 	"P1-40a: the types 1 through 11 and 13 may refer to an earlier payload of the segment."
 	^ frameType notNil and: [ (frameType between: 1 and: 11) or: [ frameType = 13 ] ]
-]
-
-{ #category : #testing }
-GtsV2FrameEnvelope >> usesRegistry3Rules [
-	"Whether a problem of the frame rests on a rule that only a reader of registry 3 holds, so that the loss of framing (P1 6.7) is judged without it."
-	^ (frameType notNil and: [ frameType between: 19 and: 26 ]) or: [ referenceFault = true or: [ payload notNil and: [ payload isReference ] ] ]
 ]
 
 { #category : #accessing }

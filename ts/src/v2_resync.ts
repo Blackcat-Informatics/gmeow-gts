@@ -77,6 +77,7 @@ function equal(left: Uint8Array, right: Uint8Array): boolean {
 function decodePrefix(
     cursor: Decoder,
     candidate: boolean,
+    readerVersion: bigint,
 ): { header: ResyncHeader; offset: bigint } {
     cursor.record(11);
     const kindError = cursor.error("unregistered_value");
@@ -91,8 +92,10 @@ function decodePrefix(
     ) {
         throw markerError;
     }
-    const { registryVersion, hashAlgorithm, profile } =
-        cursor.openerFields(candidate);
+    const { registryVersion, hashAlgorithm, profile } = cursor.openerFields(
+        candidate,
+        readerVersion,
+    );
     const lineage = cursor.option((d) =>
         d.lineage(hashAlgorithm === BLAKE3_256),
     );
@@ -177,10 +180,15 @@ export function decodeResync(
     data: Uint8Array,
     offset: number,
     end: number,
+    readerVersion = 1n,
 ): DecodedResync {
     const cursor = new Decoder(data.subarray(0, end), offset);
     cursor.fieldStartLimit = offset + RESYNC_MAX;
-    const { header, offset: claimed } = decodePrefix(cursor, false);
+    const { header, offset: claimed } = decodePrefix(
+        cursor,
+        false,
+        readerVersion,
+    );
     return decodeTail(cursor, offset, header, claimed);
 }
 
@@ -199,7 +207,10 @@ export type Candidate =
 export class ResyncScanner {
     private testedUntil = 0;
 
-    constructor(private readonly data: Uint8Array) {}
+    constructor(
+        private readonly data: Uint8Array,
+        private readonly readerVersion: bigint,
+    ) {}
 
     /** The next candidate in `[start, end)`, charging each tested one to `budget`. */
     scan(
@@ -220,7 +231,7 @@ export class ResyncScanner {
             const cursor = new Decoder(this.data.subarray(0, limit), offset);
             let prefix: ReturnType<typeof decodePrefix>;
             try {
-                prefix = decodePrefix(cursor, true);
+                prefix = decodePrefix(cursor, true, this.readerVersion);
             } catch (error) {
                 if (error instanceof HeaderError) continue;
                 throw error;
@@ -259,8 +270,9 @@ export function decodePrefixOf(
     data: Uint8Array,
     offset: number,
     end: number,
+    readerVersion: bigint,
 ): bigint {
     const cursor = new Decoder(data.subarray(0, end), offset);
     cursor.fieldStartLimit = offset + RESYNC_MAX;
-    return decodePrefix(cursor, false).offset;
+    return decodePrefix(cursor, false, readerVersion).offset;
 }

@@ -4,6 +4,8 @@
 package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.v2.read.STORED_REFERENCE
+import ca.blackcatinformatics.gts.v2.read.lastFrameType
 
 internal data class FrameEnvelope(
     val type: ULong?,
@@ -40,14 +42,15 @@ internal data class FrameStorage(val tag: ULong, val codec: CborField? = null, v
 
 internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 1uL): FrameEnvelope {
     val problems = FrameProblems()
-    val newer = registry > 1uL
+    val newer = registry > readerVersion
     val fields = item.fields(11)
     fields.next()
     val identityStart = fields.offset
     val code = problems.observe { fields.next().uint() }
-    problems.record(code == 0uL || (!newer && code != null && code > 16uL), "unregistered_value")
+    val absent = code != null && !newer && code > lastFrameType(registry)
+    problems.record(absent && checkNotNull(code) <= lastFrameType(readerVersion), "forbidden_combination")
+    problems.record(code == 0uL || absent, "unregistered_value")
     val structural = code == 21uL && readerVersion >= 3uL
-    problems.record(structural && registry < 3uL, "forbidden_combination")
     val known = code != null && (code in 1uL..16uL || structural)
     val critical = problems.observe { fields.next().flag() }
     problems.record(known && critical != (checkNotNull(code) < 14uL), "forbidden_combination")
@@ -59,7 +62,7 @@ internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 
     val length = problems.observe { fields.next().uint() }
     val digest = problems.observe { fields.next().also { it.bytes(32) } }
     val identity = if (problems.fieldFailed) null else CborField(item.data, identityStart, fields.offset)
-    val storage = problems.observe { readStorage(fields.next(), newer) }
+    val storage = problems.observe { readStorage(fields.next(), registry, readerVersion) }
     problems.record(
         storage != null && ((storage.tag == 2uL && length == 0uL) || (parity && storage.tag != 1uL)),
         "forbidden_combination",
@@ -69,7 +72,7 @@ internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 
     val identifier = fields.next()
     problems.observe { identifier.bytes(32) }
     val signatures = fields.next()
-    val records = problems.observe { readSignatures(signatures, registry > readerVersion) } ?: emptyList()
+    val records = problems.observe { readSignatures(signatures, newer) } ?: emptyList()
     problems.record(parity && records.isNotEmpty(), "forbidden_combination")
     problems.record(
         invalidPayloadLength(code, length),
@@ -181,12 +184,16 @@ private fun textOption(item: CborField) {
     item.grammar()
 }
 
-private fun readStorage(item: CborField, newer: Boolean): FrameStorage {
+private fun readStorage(item: CborField, registry: ULong, readerVersion: ULong): FrameStorage {
+    val newer = registry > readerVersion
+    val references = readerVersion >= 3uL
     val array = item.typed(4)
     if (array.argument == 0uL) malformed("wrong_length")
     val fields = item.list()
     val tag = fields.next().uint()
-    if (tag == 0uL || (!newer && tag > 2uL)) malformed("unregistered_value")
+    if (tag == STORED_REFERENCE && references && registry < 3uL) malformed("forbidden_combination")
+    val last = if (references) STORED_REFERENCE else 2uL
+    if (tag == 0uL || (!newer && tag > last)) malformed("unregistered_value")
     when (tag) {
         1uL -> if (array.argument != 1uL) malformed("wrong_length")
         2uL -> {

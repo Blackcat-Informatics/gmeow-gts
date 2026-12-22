@@ -109,10 +109,10 @@ type packDirectoryEntry struct {
 	entryCount uint64
 }
 
-func readPackMember(c *foldCursor, registry uint64) packDirectoryEntry {
+func readPackMember(c *foldCursor, newer bool) packDirectoryEntry {
 	size := c.list()
 	c.check(size > 0, WrongLength)
-	kind := packMemberKind(c.contentCode(4, registry))
+	kind := packMemberKind(c.contentCode(4, newer))
 	c.check(size == 3, WrongLength)
 	if c.reason != "" {
 		return packDirectoryEntry{}
@@ -140,13 +140,13 @@ func readPackMember(c *foldCursor, registry uint64) packDirectoryEntry {
 // decodePack validates the outer record and each member of a pack before returning
 // it (P4 section 4). Member digests are checked separately so that a bad unit does
 // not hide the other members.
-func decodePack(payload []byte, memberCount, unitLength, registry uint64) ([]foldPackMember, *contentFailure) {
+func decodePack(payload []byte, memberCount, unitLength uint64, newer bool) ([]foldPackMember, *contentFailure) {
 	if memberCount == 0 {
 		return nil, &contentFailure{reason: OutOfRange}
 	}
 	c := newFoldCursor(payload)
 	c.record(2)
-	directory := foldColumn(c, func() packDirectoryEntry { return readPackMember(c, registry) })
+	directory := foldColumn(c, func() packDirectoryEntry { return readPackMember(c, newer) })
 	bodies := c.body(2)
 	if failure := c.done(); failure != nil {
 		return nil, failure
@@ -191,14 +191,14 @@ func decodePack(payload []byte, memberCount, unitLength, registry uint64) ([]fol
 
 // decodeBlobContent interprets the P4 content of a blob frame after the envelope,
 // link and payload checks pass.
-func decodeBlobContent(frameType uint64, content, decoded []byte, decodedLength, registry uint64) (*blobContent, *contentFailure) {
+func decodeBlobContent(frameType uint64, content, decoded []byte, decodedLength uint64, newer bool) (*blobContent, *contentFailure) {
 	c := newFoldCursor(content)
 	switch frameType {
 	case externalFrameType:
 		c.record(3)
 		c.record(2)
 		external := &externalBlob{}
-		external.name.algorithm = c.contentCode(1, registry)
+		external.name.algorithm = c.contentCode(1, newer)
 		copy(external.name.digest[:], c.bytesOf(32))
 		external.length = c.uint()
 		external.hasMedia = c.option(func() { external.mediaType = c.textValue() })
@@ -213,7 +213,7 @@ func decodeBlobContent(frameType uint64, content, decoded []byte, decodedLength,
 		if failure := c.failure(); failure != nil {
 			return nil, failure
 		}
-		members, failure := decodePack(decoded, count, unitLength, registry)
+		members, failure := decodePack(decoded, count, unitLength, newer)
 		if failure != nil {
 			return nil, failure
 		}

@@ -211,7 +211,7 @@ pub(super) fn opener(
         // An unreadable resync item has no past and no marks that are judged, and it is
         // displaced unless its `offset` field was read and equals its place.
         Opener::Resync(Err(_)) => {
-            let claimed = walked_claimed_offset(input, item.offset, item.end);
+            let claimed = walked_claimed_offset(input, item.offset, item.end, registry);
             writer.array(5)?;
             writer.uint(2);
             writer.uint(if segment.scanned { 2 } else { 1 });

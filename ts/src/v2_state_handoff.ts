@@ -30,6 +30,7 @@ import {
     number,
     octets,
     OpaqueState,
+    PAGES,
     Pin,
     require,
     StateCapacity,
@@ -411,7 +412,7 @@ export function checkClone(
     key: Protection,
     work: Work,
 ): { verdict: "valid" | "invalid"; continues: boolean } {
-    const d = fields(decodeRecord(definition), 10);
+    const d = fields(decodeRecord(definition, PAGES), 10);
     const get = (pin: Pin): Uint8Array => assets.need(pin);
     try {
         require(d[0] === "gts2 state" && number(d[1]) === 1n);
@@ -672,7 +673,7 @@ function verify(
     const predecessor: [Pin, Pin] = [need(old.assets, "definition"), frozen];
     try {
         const definition = fields(
-            decodeRecord(arriving.need(need(next.assets, "definition"))),
+            decodeRecord(arriving.need(need(next.assets, "definition")), PAGES),
             10,
         );
         checkLineage(definition, predecessor, (pin) => arriving.need(pin));

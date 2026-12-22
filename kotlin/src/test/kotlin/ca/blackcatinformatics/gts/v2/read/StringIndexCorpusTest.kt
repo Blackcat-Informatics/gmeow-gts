@@ -72,7 +72,7 @@ class StringIndexCorpusTest : ProfileReadCorpus() {
     /** The exact decoded bytes of a target occurrence, for the scans. */
     private fun unitOf(read: ContentRead, target: StringIndexTarget): ByteArray {
         val frame = read.wire.segments[0].frames.filter { !it.transparent }[target.position.toInt()]
-        val content = decodeBlobContent(frame.envelope as Frame, checkNotNull(frame.payload.decoded).view, 3uL)
+        val content = decodeBlobContent(frame.envelope as Frame, checkNotNull(frame.payload.decoded).view)
         val member = if (content is PackContent) content.members[checkNotNull(target.member).toInt()] else (content as MemberContent).member
         return member.body.toByteArray()
     }

@@ -212,10 +212,10 @@ func parityPayloadFinding(frame *Frame, item Item, position int) stepFinding {
 
 // parityJudge tracks the spans earlier parity frames of a segment claimed.
 type parityJudge struct {
-	root     *Digest
-	registry uint64
-	starts   map[uint64]bool
-	short    bool
+	root   *Digest
+	newer  bool
+	starts map[uint64]bool
+	short  bool
 }
 
 // judge decides whether a known parity frame supplies a usable table. It returns the
@@ -235,7 +235,7 @@ func (j *parityJudge) judge(frame *Frame, item Item, raw []byte, position int, p
 	if !ok {
 		return nil, &damaged
 	}
-	if read.geometry > 1 && j.registry > 1 && frame.cleanParity {
+	if read.geometry > 1 && j.newer && frame.cleanParity {
 		return nil, nil
 	}
 	length := read.end - read.first
@@ -358,7 +358,7 @@ func (b *resultBuild) judgeParity(index int) *segmentParity {
 	}
 	data := b.wire.data
 	predecessor := *s.Opener.ID
-	judge := &parityJudge{root: s.Opener.ID, registry: s.Opener.Registry, starts: map[uint64]bool{}}
+	judge := &parityJudge{root: s.Opener.ID, newer: s.Opener.Registry > b.registry, starts: map[uint64]bool{}}
 	openerPasses := false
 	for _, item := range s.Items {
 		if frame := item.Frame; frame != nil && !frame.Transparent {

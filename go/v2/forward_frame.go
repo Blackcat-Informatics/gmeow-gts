@@ -6,6 +6,7 @@ package v2
 import (
 	"bytes"
 	"math"
+	"slices"
 
 	"github.com/zeebo/blake3"
 )
@@ -102,23 +103,24 @@ type frameCapture struct {
 	small                     []byte
 	size                      uint64
 	shape                     contentShape
+	framingShape              *contentShape // The shape for registry version 1 where it differs.
 	largeSignatures           *signatureList
 	payload, identifier       byteBody
 	id                        Digest
-	hashes                    [2]forwardHash
+	hashes                    []forwardHash
 	stored                    *blake3.Hasher
 }
 
-func newFrameCapture(capacity, segment, reader uint64, primary, alternative *Digest) *frameCapture {
+func newFrameCapture(capacity, segment, reader uint64, predecessors [3]*Digest) *frameCapture {
 	c := &frameCapture{capacity: capacity, segment: segment, reader: reader}
-	for i, p := range [...]*Digest{primary, alternative} {
-		if p == nil || i != 0 && primary != nil && *p == *primary {
+	for _, p := range predecessors {
+		if p == nil || slices.ContainsFunc(c.hashes, func(h forwardHash) bool { return h.predecessor == *p }) {
 			continue
 		}
 		h := blake3.NewDeriveKey("gts2 frame")
 		_, _ = h.Write([]byte{0x87, 0x58, 0x20})
 		_, _ = h.Write(p[:])
-		c.hashes[i] = forwardHash{*p, h}
+		c.hashes = append(c.hashes, forwardHash{*p, h})
 	}
 	return c
 }
@@ -130,15 +132,17 @@ func (c *frameCapture) feed(piece forwardPiece) {
 		switch part {
 		case contentPart:
 			c.shape = shapeFor(c.fields.Type, c.reader)
+			if versionedShape(c.fields.Type, c.reader) {
+				framing := shapeOf(c.fields.Type)
+				c.framingShape = &framing
+			}
 		case storagePart:
 			c.shape = shapeOf(0)
 		}
 	}
 	if part <= digestPart {
 		for _, state := range c.hashes {
-			if state.hash != nil {
-				_, _ = state.hash.Write(data)
-			}
+			_, _ = state.hash.Write(data)
 		}
 	}
 	previous := c.size
@@ -146,6 +150,9 @@ func (c *frameCapture) feed(piece forwardPiece) {
 	switch part {
 	case contentPart:
 		c.shape.feed(data)
+		if c.framingShape != nil {
+			c.framingShape.feed(data)
+		}
 		// The largest structural index content has an array head,
 		// a nine-byte count and a 32-byte head with two length bytes.
 		c.small = keepPrefix(c.small, data, max(44, c.capacity))
@@ -203,6 +210,10 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 		f.flagsKnown = r.critical == "" && r.transparent == ""
 	case contentPart:
 		r.content = c.shape.verdict()
+		r.framingContent = r.content
+		if c.framingShape != nil {
+			r.framingContent = c.framingShape.verdict()
+		}
 		f.contentSize = c.size
 		if c.size <= c.capacity || (f.Type == structuralIndexType || f.Type == stringIndexType) && min(c.segment, c.reader) >= 3 {
 			f.Content = c.small
@@ -220,13 +231,11 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 		f.DecodedLength, r.length = uintValue(c.small)
 	case digestPart:
 		f.payloadDigest, r.digest = byteValue(c.small, 32)
-		if firstReason(r.kind, r.critical, r.transparent, r.content, r.length, r.digest) == "" {
+		if f.wellTyped = r.identity(r.content) == ""; r.identity(r.framingContent) == "" {
 			for _, state := range c.hashes {
-				if state.hash != nil {
-					var sum Digest
-					state.hash.Sum(sum[:0])
-					f.streamingIDs = append(f.streamingIDs, computedID{state.predecessor, sum})
-				}
+				var sum Digest
+				state.hash.Sum(sum[:0])
+				f.ids = append(f.ids, computedID{state.predecessor, sum})
 			}
 		}
 	case storagePart:
@@ -234,6 +243,7 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 		if r.storage == "" && f.storage.tag > 2 && !f.storage.reference {
 			r.storage = c.shape.verdict()
 		}
+		r.framingStorage = f.storage.framingReason(r.storage, c.shape.verdict(), c.segment > 1)
 		f.storedPlain = r.storage == "" && f.storage.tag == 1
 		if f.storage.check != nil {
 			c.stored = blake3.NewDeriveKey("gts2 stored")

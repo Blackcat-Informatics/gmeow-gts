@@ -492,6 +492,13 @@ impl Context {
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
             Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
             Some(6 | 7 | 12) => Ok(FoldState::Folded),
+            // Only a parity frame with a geometry of a later version has no judgement (P5 6.6).
+            Some(PARITY) => {
+                records
+                    .findings
+                    .push((11, subject(frame.position, 5, Some(2), 2, PARITY)?));
+                Ok(FoldState::Opaque(3))
+            }
             _ => Err(ResultError::Unsupported(
                 "a frame whose content is undecided",
             )),

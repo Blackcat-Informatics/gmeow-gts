@@ -72,7 +72,7 @@ private fun bisectRight(values: List<Long>, target: Long): Int {
     return low
 }
 
-private class ParityFrames(val data: WireBytes, val root: ByteArray, val registry: ULong) {
+private class ParityFrames(val data: WireBytes, val root: ByteArray, val newer: Boolean) {
     val starts = HashSet<ULong>()
     var short = false
 
@@ -94,7 +94,7 @@ private class ParityFrames(val data: WireBytes, val root: ByteArray, val registr
             } catch (_: WireError) {
                 return damaged
             }
-        if (content.geometry > 1uL && registry > 1uL && envelope is Frame) return null
+        if (content.geometry > 1uL && newer && envelope is Frame) return null
         val span = content.span
         val repeated = short || content.first in starts
         starts.add(content.first)
@@ -135,8 +135,8 @@ private class CoveredStream {
 private class SpanWork(val span: ParitySpan, val failures: ShardFailures, val covered: ByteArray, val position: Int, val parityOffset: Long)
 
 /** A forward fold needs future geometry before the segment's payloads are all admitted. */
-internal fun futureParity(segment: WireSegment): SegmentParity {
-    if ((segment.opener.header?.registryVersion ?: 0uL) <= 1uL) return SegmentParity()
+internal fun futureParity(segment: WireSegment, readerRegistry: ULong): SegmentParity {
+    if ((segment.opener.header?.registryVersion ?: 0uL) <= readerRegistry) return SegmentParity()
     val future = segment.frames.filter { frame ->
         val envelope = frame.envelope
         frame.frameType == PARITY && frame.link.state != LinkState.BROKEN && envelope is Frame && try {
@@ -154,7 +154,7 @@ fun checkParity(data: WireBytes, segment: WireSegment, budget: PayloadBudget, fo
     val opener = segment.opener
     val openerIdentifier = checkNotNull(opener.identifier) { "a parity segment needs a readable opener" }
     var predecessor = openerIdentifier.bytes
-    val parityFrames = ParityFrames(data, predecessor, checkNotNull(opener.header).registryVersion)
+    val parityFrames = ParityFrames(data, predecessor, checkNotNull(opener.header).registryVersion > readerRegistry)
     val frames = HashMap<Int, WireFrame>()
     for (frame in segment.frames) frames[frame.position] = frame
     val firstOrdinary = segment.frames.firstOrNull { !it.transparent }

@@ -92,6 +92,16 @@ const MAX = (1n << 64n) - 1n;
 const MAX_RECORD = 1 << 20;
 const MAX_DEPTH = 32;
 
+/** The list of a record that P12 section 1 limits to 4096 entries. */
+export interface LimitedList {
+    readonly resource: string;
+    /** The member of the record that is the list; absent when the record itself is. */
+    readonly member?: number;
+}
+
+export const FIELDS: LimitedList = { resource: "fields" };
+export const PAGES: LimitedList = { resource: "pages", member: 7 };
+
 export function require(
     condition: unknown,
     message?: string,
@@ -220,9 +230,30 @@ function item(raw: Uint8Array, cursor: Cursor, depth: number): Tree {
     }
 }
 
-/** Admit a complete P1 record without accepting CBOR tags, maps or trailing data. */
-export function decodeRecord(raw: Uint8Array): Tree[] {
-    require(raw.length > 0 && raw.length <= MAX_RECORD);
+/** Judge the count of a limited list from its head, before any of its entries. */
+function checkCount(raw: Uint8Array, { resource, member }: LimitedList): void {
+    const cursor: Cursor = { offset: 0 };
+    let list = readHead(raw, cursor);
+    if (member !== undefined) {
+        require(list.major === 4 && list.value > BigInt(member));
+        for (let i = 0; i < member; i++) item(raw, cursor, 1);
+        list = readHead(raw, cursor);
+    }
+    require(list.major === 4);
+    within(resource, Number(list.value), 4096);
+}
+
+/**
+ * Admit a complete P1 record without accepting CBOR tags, maps or trailing data.
+ *
+ * @param limited the list of the record that has a ceiling.
+ * @throws InvalidState when the record is not a deterministic P1 array.
+ * @throws StateCapacity when the record or that list exceeds its ceiling of P12 section 1.
+ */
+export function decodeRecord(raw: Uint8Array, limited?: LimitedList): Tree[] {
+    require(raw.length > 0);
+    within("record_bytes", raw.length, MAX_RECORD);
+    if (limited !== undefined) checkCount(raw, limited);
     const cursor: Cursor = { offset: 0 };
     const value = item(raw, cursor, 0);
     require(cursor.offset === raw.length, "invalid P1 encoding");
@@ -562,9 +593,8 @@ export function validateImage(
         total += 8 * n;
         limits.push(total);
     }
-    const definitions = decodeRecord(schema);
-    const locations = decodeRecord(layout);
-    within("fields", Math.max(definitions.length, locations.length), 4096);
+    const definitions = decodeRecord(schema, FIELDS);
+    const locations = decodeRecord(layout, FIELDS);
     require(definitions.length > 0 && definitions.length === locations.length);
     debit("fields", definitions.length);
     const used = new Uint8Array(image.length);

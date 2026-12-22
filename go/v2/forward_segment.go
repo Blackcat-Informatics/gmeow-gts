@@ -71,7 +71,7 @@ func newForwardSegmentReader(ctx context.Context, capacity ReadCapacity, in Read
 
 func (r *forwardSegmentReader) start(ordinal int, item Item, opener Opener, result SegmentResult, batch *forwardBatch) {
 	r.decisions.begin(ordinal, item, opener)
-	r.links = forwardLinks{head: opener.ID}
+	r.links = forwardLinks{head: opener.ID, framing: opener.framing}
 	next := forwardProgress{end: EndNoCommit}
 	if opener.ID != nil {
 		next = newForwardProgress(*opener.ID)

@@ -154,11 +154,11 @@ fun checkStringIndexContent(content: WireBytes): StringIndexContent {
     val position = reader.uint()
     val member = reader.option { reader.uint() }
     reader.record(2)
-    val algorithm = contentCode(reader, BLAKE3_256, 3uL)
+    val algorithm = contentCode(reader, BLAKE3_256, newer = true)
     val digest = ByteString(reader.bytes(32))
     val length = reader.uint()
-    val scheme = contentCode(reader, BINARY_FUSE16_W11, 3uL)
-    val law = contentCode(reader, EXCLUSION_ATTESTED, 3uL)
+    val scheme = contentCode(reader, BINARY_FUSE16_W11, newer = true)
+    val law = contentCode(reader, EXCLUSION_ATTESTED, newer = true)
     return StringIndexContent(position, member, algorithm, digest, length, scheme, law)
 }
 

@@ -13,7 +13,18 @@ use crate::v2::{attachments::unit_digest, Decoder};
 /// The deepest nesting of a record.
 const RECORD_DEPTH: usize = 32;
 /// The longest record, in bytes.
-const RECORD_LIMIT: usize = 1 << 20;
+const RECORD_LIMIT: u64 = 1 << 20;
+/// The most entries of a limited list.
+const ENTRY_LIMIT: u64 = 4096;
+
+/// The list of a record that P12 section 1 limits to [`ENTRY_LIMIT`] entries.
+#[derive(Clone, Copy)]
+pub(super) enum LimitedList {
+    /// A schema or layout record, which is a list of fields.
+    Fields,
+    /// The page sizes of a definition.
+    Pages,
+}
 
 /// The size and name of an immutable P4 body: its unit digest and its length.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -123,13 +134,42 @@ fn depth(value: &Value) -> usize {
     }
 }
 
+/// Admit a complete P1 record that has a limited list, as [`record`] does.
+///
+/// The count of the list is judged from its head, before any of its entries.
+///
+/// # Errors
+///
+/// Returns the errors of [`record`], and [`StateError::Capacity`] when the list has more than
+/// [`ENTRY_LIMIT`] entries.
+pub(super) fn limited_record(raw: &[u8], limited: LimitedList) -> Result<Value> {
+    within("record_bytes", raw.len() as u64, RECORD_LIMIT)?;
+    let encoding = |_cause| StateError::Invalid("invalid P1 encoding");
+    let mut decoder = Decoder::new(raw, 0);
+    let count = decoder.head(4).map_err(encoding)?;
+    match limited {
+        LimitedList::Fields => within("fields", count, ENTRY_LIMIT)?,
+        LimitedList::Pages => {
+            require(count > 7)?;
+            for _member in 0..7 {
+                decoder.closed_item().map_err(encoding)?;
+            }
+            let pages = decoder.head(4).map_err(encoding)?;
+            within("pages", pages, ENTRY_LIMIT)?;
+        }
+    }
+    record(raw)
+}
+
 /// Admit a complete P1 record without accepting CBOR tags or trailing data.
 ///
 /// # Errors
 ///
-/// Returns [`StateError::Invalid`] when the bytes are not one deterministic array.
+/// Returns [`StateError::Invalid`] when the bytes are not one deterministic array, and
+/// [`StateError::Capacity`] when they exceed the ceiling of a record.
 pub(super) fn record(raw: &[u8]) -> Result<Value> {
-    require(!raw.is_empty() && raw.len() <= RECORD_LIMIT)?;
+    require(!raw.is_empty())?;
+    within("record_bytes", raw.len() as u64, RECORD_LIMIT)?;
     let mut decoder = Decoder::new(raw, 0);
     decoder
         .closed_item()
@@ -454,7 +494,7 @@ pub(super) fn validate_image(
 ) -> Result<BTreeMap<u64, Field>> {
     let sizes = list(pages)?;
     require(!sizes.is_empty())?;
-    within("pages", sizes.len() as u64, 4096)?;
+    within("pages", sizes.len() as u64, ENTRY_LIMIT)?;
     let mut limits = Vec::with_capacity(sizes.len());
     let mut total = 0_u64;
     for size in sizes {
@@ -465,10 +505,9 @@ pub(super) fn validate_image(
         limits.push(8 * total);
     }
     require(image.len() as u64 == total)?;
-    let (schema, layout) = (record(schema)?, record(layout)?);
+    let schema = limited_record(schema, LimitedList::Fields)?;
+    let layout = limited_record(layout, LimitedList::Fields)?;
     let (definitions, locations) = (list(&schema)?, list(&layout)?);
-    let most = definitions.len().max(locations.len());
-    within("fields", most as u64, 4096)?;
     require(!definitions.is_empty() && definitions.len() == locations.len())?;
     debit("fields", definitions.len() as u64)?;
     let mut used = vec![0_u8; image.len()];
@@ -610,5 +649,50 @@ mod tests {
         assert_eq!(one(&vec![1; 4097], 1), refusal("pages", 4097));
         assert_eq!(one(&[65537], 1), refusal("page_bytes", 65537));
         assert_eq!(one(&[132], 4097), refusal("fields", 4097));
+    }
+
+    /// A record whose limited list has `count` entries, the first of them invalid.
+    fn listed(count: u16, list: LimitedList) -> Vec<u8> {
+        let mut raw = match list {
+            LimitedList::Fields => vec![],
+            LimitedList::Pages => vec![0x8a, 0, 0, 0, 0, 0, 0, 0],
+        };
+        raw.push(0x99);
+        raw.extend(count.to_be_bytes());
+        raw.resize(raw.len() + usize::from(count), 0xff);
+        raw
+    }
+
+    #[test]
+    fn a_list_above_its_ceiling_is_refused_before_its_entries() {
+        for (list, resource) in [
+            (LimitedList::Fields, "fields"),
+            (LimitedList::Pages, "pages"),
+        ] {
+            let above = limited_record(&listed(4097, list), list);
+            let requested = 4097;
+            assert_eq!(
+                above,
+                Err(StateError::Capacity {
+                    resource,
+                    requested
+                })
+            );
+            let exact = limited_record(&listed(4096, list), list);
+            assert_eq!(exact, Err(StateError::Invalid("invalid P1 encoding")));
+        }
+    }
+
+    #[test]
+    fn a_record_above_one_mebibyte_is_a_capacity() {
+        let mut raw = vec![0x81, 0x5a, 0x00, 0x0f, 0xff, 0xfa];
+        raw.resize(1 << 20, 0);
+        assert!(record(&raw).is_ok());
+        raw.push(0);
+        let refusal = StateError::Capacity {
+            resource: "record_bytes",
+            requested: (1 << 20) + 1,
+        };
+        assert_eq!(record(&raw), Err(refusal));
     }
 }

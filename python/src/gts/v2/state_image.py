@@ -12,6 +12,10 @@ from ._decode import WireError, _Decoder
 from .rebuild import unit_digest
 
 MAX = (1 << 64) - 1
+# The list of a record that P12 section 1 limits to 4096 entries: the resource name and
+# the member of the record that is the list, or None for the record itself.
+FIELDS = ("fields", None)
+PAGES = ("pages", 7)
 
 
 class InvalidState(ValueError):
@@ -65,10 +69,29 @@ def fields(value: Any, size: int) -> list[Any]:
     return value
 
 
-def record(raw: bytes) -> list[Any]:
-    """Admit a complete P1 record without accepting CBOR tags or trailing data."""
-    require(0 < len(raw) <= 1 << 20)
+def _check_count(raw: bytes, resource: str, member: int | None) -> None:
+    """Judge the count of a limited list from its head, before any of its entries."""
+    decoder = _Decoder(raw, 0, WireError)
+    count = decoder.array()
+    if member is not None:
+        require(count > member)
+        for _ in range(member):
+            decoder.closed_item()
+        count = decoder.array()
+    _within(resource, count, 4096)
+
+
+def record(raw: bytes, limited: tuple[str, int | None] | None = None) -> list[Any]:
+    """Admit a complete P1 record without accepting CBOR tags or trailing data.
+
+    `limited` is the list of the record that has a ceiling. Raise OverflowError when the
+    record or that list exceeds its ceiling of P12 section 1.
+    """
+    require(raw)
+    _within("record_bytes", len(raw), 1 << 20)
     try:
+        if limited is not None:
+            _check_count(raw, *limited)
         decoder = _Decoder(raw, 0, WireError)
         decoder.closed_item()
         require(decoder.offset == len(raw))
@@ -235,8 +258,7 @@ def validate_image(
         _within("page_bytes", size, 65536)
     require(len(image) == sum(pages))
     limits = [8 * n for n in accumulate(pages)]
-    definitions, locations = record(schema), record(layout)
-    _within("fields", max(len(definitions), len(locations)), 4096)
+    definitions, locations = record(schema, FIELDS), record(layout, FIELDS)
     require(0 < len(definitions) == len(locations))
     debit("fields", len(definitions))
     used = bytearray(len(image))

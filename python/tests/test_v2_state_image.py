@@ -5,7 +5,14 @@
 import cbor2
 import pytest
 
-from gts.v2.state_image import InvalidState, StateOverflow, validate_image
+from gts.v2.state_image import (
+    FIELDS,
+    PAGES,
+    InvalidState,
+    StateOverflow,
+    record,
+    validate_image,
+)
 
 TOP = (1 << 64) - 1
 SCHEMA = [
@@ -73,3 +80,26 @@ def test_a_count_above_a_ceiling_is_a_capacity(changes, refusal):
     with pytest.raises(OverflowError) as error:
         validate(**changes)
     assert error.value.args == refusal
+
+
+def _listed(count, limited):
+    """A record whose limited list has `count` entries, the first of them invalid."""
+    before = b"" if limited is FIELDS else b"\x8a" + bytes(7)
+    return before + b"\x99" + count.to_bytes(2) + b"\xff" * count
+
+
+@pytest.mark.parametrize("limited", [FIELDS, PAGES], ids=["fields", "pages"])
+def test_a_list_above_its_ceiling_is_refused_before_its_entries(limited):
+    with pytest.raises(OverflowError) as error:
+        record(_listed(4097, limited), limited)
+    assert error.value.args == (limited[0], 4097)
+    with pytest.raises(InvalidState):
+        record(_listed(4096, limited), limited)
+
+
+def test_a_record_above_one_mebibyte_is_a_capacity():
+    raw = b"\x81\x5a" + ((1 << 20) - 6).to_bytes(4) + bytes((1 << 20) - 6)
+    assert len(record(raw)) == 1
+    with pytest.raises(OverflowError) as error:
+        record(raw + b"\0")
+    assert error.value.args == ("record_bytes", (1 << 20) + 1)

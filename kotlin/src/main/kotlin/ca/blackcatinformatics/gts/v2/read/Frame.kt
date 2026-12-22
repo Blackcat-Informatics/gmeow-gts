@@ -20,6 +20,9 @@ internal const val READER_LAST_FRAME_TYPE = 18uL
 /** The `string_index` frame of registry version 3 (P2 9b, P5 4.6). */
 internal const val STRING_INDEX_FRAME = 25uL
 
+/** The `source_index` frame of registry version 3 (P2 9b, P5 4.7). Its envelope is judged; no reader of its content exists, so it stays an unknown type. */
+internal const val SOURCE_INDEX_FRAME = 26uL
+
 /** The `snapshot` frame of registry version 3 (P2 9b, P10 4.1). */
 internal const val SNAPSHOT_FRAME = 19uL
 
@@ -35,24 +38,18 @@ internal const val STATE_PAGE_FRAME = 23uL
 /** The `executable` frame of registry version 3 (P2 9b, P12 5). */
 internal const val EXECUTABLE_FRAME = 24uL
 
-/** Whether a frame type must carry plain storage (P1 3.2: `certification`, `state_page`, `executable`, `string_index`). */
+/** Whether a frame type must carry plain storage (P1 3.2: `certification`, `state_page`, `executable`, `string_index`, `source_index`). */
 private fun plainStorageOnly(type: ULong, known: ULong): Boolean =
-    known >= type && (type == CERTIFICATION_FRAME || type == STATE_PAGE_FRAME || type == EXECUTABLE_FRAME || type == STRING_INDEX_FRAME)
-
-/** The last assigned frame type that an index or sparse frame head can name at registry version 3 (P2 9b). */
-private const val LAST_INDEXED_FRAME_TYPE = 26uL
+    known >= type && (type == CERTIFICATION_FRAME || type == STATE_PAGE_FRAME || type == EXECUTABLE_FRAME || type == STRING_INDEX_FRAME || type == SOURCE_INDEX_FRAME)
 
 /** The tag of `stored_reference` in `storage_form` (P1 3.1a). */
 internal const val STORED_REFERENCE = 3uL
 
 internal fun lastFrameType(version: ULong): ULong = when {
-    version >= 3uL -> STRING_INDEX_FRAME
+    version >= 3uL -> SOURCE_INDEX_FRAME
     version >= 2uL -> READER_LAST_FRAME_TYPE
     else -> LAST_FRAME_TYPE_V1
 }
-
-/** The highest assigned frame type in a P5 index frame head at a registry version. */
-internal fun lastIndexedFrameType(version: ULong): ULong = if (version >= 3uL) LAST_INDEXED_FRAME_TYPE else lastFrameType(version)
 
 /** Whether a frame type may refer to an earlier payload of its segment (P1-40a). */
 internal fun referenceEligible(frameType: ULong): Boolean = frameType in 1uL..11uL || frameType == PACK_TYPE
@@ -186,6 +183,11 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
         decoder.uint()
         return
     }
+    if (frameType == SOURCE_INDEX_FRAME && known >= frameType) {
+        decoder.record(5)
+        repeat(5) { decoder.uint() }
+        return
+    }
     if (frameType in SUMMARY_FRAME..EXECUTABLE_FRAME && known >= frameType) {
         when (frameType) {
             SUMMARY_FRAME -> {
@@ -271,15 +273,17 @@ private fun closeItems(decoder: Decoder, count: ULong) {
 
 /**
  * Decodes `storage_form`. `reference` is whether the reader holds the tag `stored_reference`; a reader that does not
- * treats it as any tag above the registry (P1 2.7).
+ * treats it as any tag above the registry (P1 2.7). `forbidden` is whether the segment is of an earlier version than that
+ * tag, which is judged before the shape of the record (P1-40b).
  */
-fun decodeStorage(decoder: Decoder, newer: Boolean, reference: Boolean = false): Storage? {
+fun decodeStorage(decoder: Decoder, newer: Boolean, reference: Boolean = false, forbidden: Boolean = false): Storage? {
     val start = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw FrameError(WireReason.WRONG_LENGTH, start)
     val tagAt = decoder.offset
     val tag = decoder.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
     if (tag == STORED_REFERENCE && reference) {
+        if (forbidden) throw FrameError(WireReason.FORBIDDEN_COMBINATION, start)
         if (size != 2uL) throw FrameError(WireReason.WRONG_LENGTH, start)
         return ReferenceStorage(decoder.uint())
     }
@@ -376,8 +380,8 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
 
     var mark = decoder.offset
     val known = lastFrameType(reader)
-    val storage = decodeStorage(decoder, newer, reference = known >= STRING_INDEX_FRAME)
-    if (storage is ReferenceStorage && (registry < 3uL || !referenceEligible(identity.frameType) || identity.decodedLength == 0uL)) {
+    val storage = decodeStorage(decoder, newer, reference = known >= STRING_INDEX_FRAME, forbidden = registry < 3uL)
+    if (storage is ReferenceStorage && (!referenceEligible(identity.frameType) || identity.decodedLength == 0uL)) {
         throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
     }
     if (storage != null &&

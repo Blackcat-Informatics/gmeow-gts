@@ -93,6 +93,7 @@ from .frame import (
     Signature,
     _frame_field_offsets,
     _is_index_accelerator,
+    _known_frame_types,
 )
 from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
@@ -102,7 +103,7 @@ from .items import Item
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
 from .marks import MarkLimits, honoured_marks, scope_marked
-from .operations import check_operation
+from .operations import check_extension, check_operation
 from .pack import MemberKind, PackMember
 from .payload import PayloadBudget, PayloadCheck, WireCorrection, WireDebits
 from .range import RangeAccumulator
@@ -1116,6 +1117,25 @@ def _read_segment_content(
                 opaque_positions.discard(position)
             if position in opened.reasons:
                 applies.setdefault(position, set()).add(opened.reasons[position])
+            continue
+        if kind in (19, 20) and registry >= 3:
+            if decoded is not None and not stopped:
+                assert isinstance(frame.envelope, Frame)
+                try:
+                    check_extension(frame.envelope, decoded)
+                except ContentError as error:
+                    _record_content_error(error, ordinal, position, findings)
+                    applies.setdefault(position, set()).add("malformed")
+                else:
+                    opaque_positions.remove(position)
+            continue
+        if (
+            kind > _LAST_FRAME
+            and not isinstance(frame.envelope, Frame)
+            and (not later or kind <= _known_frame_types(registry))
+        ):
+            # The version of the segment does not hold the type, or the envelope of a
+            # type that the reader holds has another fault (P2-57).
             continue
         if kind > _LAST_FRAME:
             critical = _unknown_critical(data, segment, frame, registry, later)

@@ -260,9 +260,14 @@ class PayloadBudget:
         *,
         newer: bool,
         reference: bool = False,
+        segment_version: int = 1,
     ) -> PayloadCheck:
         fields, stored = _read_payload_fields(
-            data, starts, newer=newer, reference=reference
+            data,
+            starts,
+            newer=newer,
+            reference=reference,
+            segment_version=segment_version,
         )
         if fields is None:
             return PayloadCheck("damaged", stored)

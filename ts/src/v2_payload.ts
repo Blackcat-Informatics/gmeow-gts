@@ -53,7 +53,8 @@ export type PayloadRefusal =
     | { kind: "decoded_size"; count: bigint }
     | { kind: "total_decoded"; count: bigint }
     | { kind: "nesting_depth"; count: bigint }
-    | { kind: "unknown_codec" };
+    /** `code` is the storage tag, or the codec of a compressed storage (P2-60). */
+    | { kind: "unknown_codec"; code: bigint };
 
 /** Why a payload that was checked does not hold. */
 export type PayloadDamage =
@@ -188,7 +189,8 @@ export function checkPayload(
             return { kind: "damaged", damage: "decoded_length" };
         }
     } else {
-        return { kind: "unchecked", refusal: { kind: "unknown_codec" } };
+        const code = storage.kind === "unknown" ? storage.tag : storage.codec;
+        return { kind: "unchecked", refusal: { kind: "unknown_codec", code } };
     }
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };

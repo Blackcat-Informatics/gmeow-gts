@@ -203,11 +203,11 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 	if in.at == in.start && r.past != nil {
 		r.pastAtStart = r.past.Clone()
 	}
-	a, b := r.segment.links.predecessors()
+	predecessors := r.segment.links.predecessors()
 	registry := r.segmentRegistry()
 	r.wire.lengths = r.lengths
 	itemStart := in.start
-	n, o, reason := r.wire.next(data, registry, a, b)
+	n, o, reason := r.wire.next(data, registry, predecessors)
 	r.parity.feed(itemStart, data[:n])
 	if r.dispatch == "" {
 		r.generation.feed(data[:n])
@@ -222,7 +222,9 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 			return n, r.region == nil || len(batch.events) != 0, err
 		}
 		if reason == NestingDepth && r.failPending(r.wire.prefix) {
-			r.run.item.Frame.unlisted = true
+			if f := r.run.item.Frame; f != nil {
+				f.unlisted = true
+			}
 			err := r.finishRecovery(batch)
 			batch.at = r.wire.input.start
 			return n, true, err
@@ -319,15 +321,18 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 	var witnessed *pendingLink
 	if p := r.segment.links.pending; p != nil {
 		r.segment.links.witness(o.fields)
-		r.segment.links.pending = nil
-		if p.item.Frame.Link != Healed {
+		if p.framing.link == Broken {
 			r.startRecovery(r.beforePrevious, r.previous, p.item, nil, nil)
 			return r.holdWitness(o, batch)
 		}
 		if r.previous != nil {
-			r.previous.healed = true
+			r.previous.healed = p.framing.link == Healed
 		}
-		witnessed = p
+		if p.framing.link == Healed || p.fields.Link == Healed {
+			witnessed = p
+		} else if err := r.release(p.item, false, batch); err != nil {
+			return err
+		}
 		o.headBefore = r.segment.links.head
 	}
 	// A first item whose generation is not readable opens nothing (P1 section 2.3, steps 6 and 7).
@@ -339,7 +344,7 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		case item.Kind == HeaderItem && o.meta != nil && o.meta.kind == HeaderItem:
 			op, reason = o.meta.header()
 		case o.keptWhole():
-			op, reason = readOpener(o.prefix, int(o.start), item.Kind == ResyncItem)
+			op, reason = readOpener(o.prefix, int(o.start), item.Kind == ResyncItem, r.wire.reader)
 		default:
 			// A header has exactly seven fields and a resync opener has
 			// at most resync_max encoded octets.
@@ -354,7 +359,7 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 			}
 		}
 		item.Reason = reason
-		if item.Reason != "" {
+		if !op.opens {
 			r.startRecovery(r.previous, o, item, &op, nil)
 			return r.finishIfReady(batch)
 		}
@@ -365,49 +370,37 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		return r.finishIfReady(batch)
 	}
 	cur := r.segment.decisions.content.fold.segment
+	failed := item.failsFraming(cur)
 	switch {
-	case cur.Opener.ID == nil:
-		failed := item.failsFraming(cur)
-		item.Kind, item.Reason = UncheckedItem, ""
-		if failed {
-			r.startRecovery(r.previous, o, item, nil, nil)
-			return r.finishIfReady(batch)
-		}
+	case r.segment.links.framing == nil:
 	case item.Kind == FrameItem:
 		if o.fields == nil {
 			return errors.New("missing frame field observation")
 		}
-		var pending bool
-		item, pending = r.segment.links.observe(o, &r.segment.decisions.content.crypto.payloads, cur, atLimit)
-		if o.fields.framingFailed || !pending && item.Frame.Link == Broken {
-			before := r.previous
-			if witnessed != nil {
-				before = nil
-			}
-			r.segment.links.pending = nil
-			r.startRecovery(before, o, item, nil, witnessed)
-			return r.finishIfReady(batch)
-		}
-		if witnessed != nil {
-			if err := r.release(witnessed.item, false, batch); err != nil {
-				return err
-			}
-		}
-		if pending {
-			r.remember(o)
-			return nil
-		}
+		item, failed = r.segment.links.observe(o, item, &r.segment.decisions.content.crypto.payloads, cur, atLimit)
 	case item.Kind.closing():
 		r.judgeClosing(&item, o)
-		if item.Reason != "" && item.Kind != SnapshotLocatorItem {
-			r.startRecovery(r.previous, o, item, nil, witnessed)
-			return r.finishIfReady(batch)
+		failed = item.Reason != "" && item.Kind != SnapshotLocatorItem
+	}
+	if cur.Opener.ID == nil {
+		item = Item{Offset: item.Offset, End: item.End, Kind: UncheckedItem}
+		if p := r.segment.links.pending; p != nil {
+			p.item = item
 		}
-	case item.failsFraming(cur):
+	}
+	if failed {
 		r.startRecovery(r.previous, o, item, nil, witnessed)
 		return r.finishIfReady(batch)
 	}
+	if witnessed != nil {
+		if err := r.release(witnessed.item, false, batch); err != nil {
+			return err
+		}
+	}
 	r.remember(o)
+	if r.segment.links.pending != nil {
+		return nil
+	}
 	return r.release(item, atLimit, batch)
 }
 
@@ -521,7 +514,7 @@ func (r *ForwardReader) openerReport(o *wireObservation, item Item, op Opener, s
 	}
 	report := OpenerResult{Tag: OpenerTagHeader}
 	if item.Kind == ResyncItem {
-		stated, read := statedResyncOffset(o.prefix)
+		stated, read := statedResyncOffset(o.prefix, b.registry)
 		report = OpenerResult{Tag: OpenerTagResync, Reached: ReachWalked, Displaced: !read || stated != o.start, Past: PastAbsent}
 		if scanned {
 			report.Reached = ReachScanned

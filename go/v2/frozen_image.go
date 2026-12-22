@@ -183,7 +183,7 @@ func (v *frozenView) decodeFields(schema, layout []byte) ([]frozenColumn, string
 				f.codes = map[uint64]bool{}
 				labels := map[string]bool{}
 				var last uint64
-				for k := range dc.bounded(1024) {
+				for k := range dc.list() {
 					dc.record(2)
 					code := dc.uint()
 					name := dc.label(255)

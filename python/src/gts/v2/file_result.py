@@ -31,7 +31,7 @@ type FoldState = Literal["folded", "not_content"] | OpaqueFold
 
 # Both indexes, commits, parity, summaries, string indexes and P12 frames carry
 # no content.
-_NOT_CONTENT_TYPES = frozenset((14, 15, 16, 21, 22, 23, 24, 25))
+_NOT_CONTENT_TYPES = frozenset((14, 15, 16, 19, 20, 21, 22, 23, 24, 25))
 
 # The three size reasons of a payload check are the `exceeds_capacity` reason of
 # the typed result (P2-28, and the R7 findings of P7).
@@ -62,9 +62,9 @@ def payload_state(check: PayloadCheck) -> PayloadState:
 def fold_state(read: ContentRead, segment: int, frame: WireFrame) -> FoldState:
     """Return the P7 `fold_state` of a frame of a segment of a read.
 
-    A frame with an opaque reason is `opaque` with that reason. Otherwise a
-    commit, either closing index, parity, summary or P12 frame is `not_content`
-    and every other frame is `folded` (P7 section 1.3).
+    A frame with an opaque reason is `opaque` with that reason. Otherwise a commit,
+    either closing index, parity, snapshot, certification, summary or P12 frame is
+    `not_content` and every other frame is `folded` (P7 section 1.3).
     """
     reason = read.opaque_reasons.get((segment, frame.position))
     if reason is not None:

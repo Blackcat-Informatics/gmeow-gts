@@ -7,7 +7,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { encodeCanonical } from "../src/browser_wire.js";
 import {
+    decodeRecord,
+    FIELDS,
     InvalidState,
+    PAGES,
     StateCapacity,
     StateOverflow,
     validateImage,
@@ -111,3 +114,43 @@ for (const [resource, requested, run] of [
         );
     });
 }
+
+function refuses(resource: string, requested: number) {
+    return (error: unknown) =>
+        error instanceof StateCapacity &&
+        error.resource === resource &&
+        error.requested === requested;
+}
+
+for (const limited of [FIELDS, PAGES]) {
+    test(`a list of ${limited.resource} above its ceiling is refused before its entries`, () => {
+        const before =
+            limited.member === undefined ? [] : [0x8a, ...Array(7).fill(0)];
+        // The first entry of the list is itself invalid.
+        const raw = (count: number) =>
+            Uint8Array.from([
+                ...before,
+                0x99,
+                count >> 8,
+                count & 0xff,
+                ...Array(count).fill(0xff),
+            ]);
+        assert.throws(
+            () => decodeRecord(raw(4097), limited),
+            refuses(limited.resource, 4097),
+        );
+        assert.throws(() => decodeRecord(raw(4096), limited), InvalidState);
+    });
+}
+
+test("a record above one mebibyte is a capacity", () => {
+    const size = 1 << 20;
+    const raw = new Uint8Array(size);
+    raw.set([0x81, 0x5a]);
+    new DataView(raw.buffer).setUint32(2, size - 6);
+    assert.equal(decodeRecord(raw).length, 1);
+    assert.throws(
+        () => decodeRecord(new Uint8Array(size + 1)),
+        refuses("record_bytes", size + 1),
+    );
+});

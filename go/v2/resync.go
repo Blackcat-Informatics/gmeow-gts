@@ -84,10 +84,10 @@ func (s *resyncScanner) scanParts(start, end int, parts []scanPart, budget *payl
 			if reason != "" {
 				continue
 			}
-			opener, reason := readOpener(source[:size], offset, true)
+			opener, reason := readOpener(source[:size], offset, true, 1)
 			if reason == "" && opener.ID != nil && bytes.Equal(opener.ID[:], source[size-32:size]) {
 				s.scannedEnd = offset + 1
-				return &Segment{Opener: opener, Head: opener.ID, End: offset + size, Scanned: true,
+				return &Segment{Opener: opener, Head: opener.ID, framing: opener.framing, End: offset + size, Scanned: true,
 					Items: []Item{{Kind: ResyncItem, Offset: offset, End: offset + size}}}, nil
 			}
 		}
@@ -272,7 +272,7 @@ func resyncClaimsPlace(prefix []byte, offset int) bool {
 	}
 	values := itemValues{remaining: prefix[20:end]}
 	var opener Opener
-	digestLen, reason := readOpenerMetadata(&opener, &values, end, true)
+	digestLen, reason := readOpenerMetadata(&opener, &values, end, true, 1)
 	if reason != "" || digestLen != 32 {
 		return false
 	}

@@ -18,7 +18,6 @@ private const val MAX_HASHES = 8uL
 private const val SEED_BYTES = 8
 private const val VALUE_RANGE = 1uL
 private const val LAST_SUMMARY_CODE = 2uL
-private const val SUMMARY_REGISTRY = 3uL
 private const val LAST_RANGE_KIND = 4
 private const val FRAME_ROWS_FIRST = 2uL
 private const val FRAME_ROWS_LAST = 5uL
@@ -91,10 +90,10 @@ private fun readRange(decoder: Decoder, law: ULong): ValueRange {
     val predicate = decoder.uint()
     val datatype = decoder.textValue()
     var start = decoder.offset
-    val low = readValue(decoder, SUMMARY_REGISTRY)
+    val low = readValue(decoder, newer = true)
     if (low.kind > LAST_RANGE_KIND || low.literal().second != datatype) decoder.fail(WireReason.FORBIDDEN_COMBINATION, start)
     start = decoder.offset
-    val high = readValue(decoder, SUMMARY_REGISTRY)
+    val high = readValue(decoder, newer = true)
     if (high.kind != low.kind) decoder.fail(WireReason.FORBIDDEN_COMBINATION, start)
     if (bound(high) < bound(low)) decoder.fail(WireReason.OUT_OF_RANGE, start)
     return ValueRange(law, predicate, low.kind, bound(low), bound(high))
@@ -116,10 +115,10 @@ internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, Membersh
     repeat(size.toInt()) {
         decoder.record(3)
         val start = decoder.offset
-        val kind = contentCode(decoder, LAST_SUMMARY_CODE, SUMMARY_REGISTRY)
+        val kind = contentCode(decoder, LAST_SUMMARY_CODE, newer = true)
         if (kind <= previous) decoder.fail(WireReason.UNORDERED_OR_REPEATED, start)
         previous = kind
-        val law = contentCode(decoder, LAST_SUMMARY_CODE, SUMMARY_REGISTRY)
+        val law = contentCode(decoder, LAST_SUMMARY_CODE, newer = true)
         decoder.record(4)
         if (kind == VALUE_RANGE) {
             range = readRange(decoder, law)

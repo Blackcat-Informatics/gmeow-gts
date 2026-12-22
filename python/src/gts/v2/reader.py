@@ -44,7 +44,12 @@ from .items import (
     _classify_item_at,
     check_closing_items,
 )
-from .link import FrameLink, _inspect_frame_link, check_frame_link
+from .link import (
+    FrameLink,
+    FrameLinkFields,
+    _inspect_frame_link,
+    check_frame_link,
+)
 from .marks import MarkLimits, scope_marked
 from .parity import ParityCandidate, ParityRefusal, RecoveryResult, _ParityScanner
 from .payload import PayloadBudget, PayloadCheck, ReferenceTarget, WireDebits
@@ -85,6 +90,9 @@ class _Opener:
     kind: _OpenerKind
     item: _Boundary
     value: DecodedHeader | DecodedResync | WireError
+    # The opener as a reader of registry version 1 reads it, which alone decides the
+    # framing (P1-100). It is None when that reader finds the opener unreadable.
+    framing: DecodedHeader | DecodedResync | None
     scanned: bool = False
 
 
@@ -361,7 +369,11 @@ class _Segment:
     parity_recovery: InitVar[bool]
     head: bytes | None = field(init=False)
     predecessor: bytes | None = field(init=False)
+    # The predecessor in the chain of a reader of registry version 1. It decides the
+    # framing (P1 6.7) and reaches no result. It is None when that reader has no links.
+    framing_predecessor: bytes | None = field(init=False)
     registry_version: int = field(init=False)
+    reader_version: int = field(init=False)
     parity: _ParityScanner | None = field(init=False)
     items: list[Item | DamagedRegion] = field(init=False)
     frames: list[WireFrame] = field(default_factory=list)
@@ -379,12 +391,16 @@ class _Segment:
         self.items = [Item(opener.kind, opener.item.offset, opener.item.end)]
         self.head = None
         self.registry_version = 2
+        self.reader_version = budget.reader_version
         if not isinstance(opener.value, WireError):
             self.head = opener.value.identifier
             if self.head is not None:
                 # Unknown kinds fail framing only under a readable version 1 opener.
                 self.registry_version = opener.value.header.registry_version
         self.predecessor = self.head
+        self.framing_predecessor = (
+            opener.framing.identifier if opener.framing is not None else None
+        )
         # An applicable `hostile` mark of the scope this segment opens judges its
         # frames against the totals of its limits (P7 2.1).
         limits = budget.marks
@@ -419,7 +435,7 @@ class _Segment:
             self.parity.remember(
                 self.items[frame.position].offset,
                 frame.envelope,
-                newer=self.registry_version > 1,
+                newer=self.registry_version > self.reader_version,
             )
 
     def add_frame(self, frame: WireFrame, without_witness: FrameLink) -> None:
@@ -434,6 +450,7 @@ class _Segment:
     def resume(self, boundary: _Boundary, candidate: ParityCandidate) -> _Boundary:
         self.items.append(DamagedRegion(boundary.offset, candidate.offset))
         self.predecessor = candidate.anchor
+        self.framing_predecessor = candidate.anchor
         frame = candidate.frame
         item = Item("frame", candidate.offset, frame.next_offset)
         position = len(self.items)
@@ -817,14 +834,23 @@ class _ItemWalk:
         self._offset = end
 
 
-def _walked_opener(data: bytes, item: _Boundary, kind: _OpenerKind) -> _Opener:
+def _walked_opener(
+    data: bytes, item: _Boundary, kind: _OpenerKind, reader_version: int
+) -> _Opener:
+    decode = decode_header if kind == "header" else decode_resync
     value: DecodedHeader | DecodedResync | WireError
+    framing: DecodedHeader | DecodedResync | None
     try:
-        decode = decode_header if kind == "header" else decode_resync
-        value = decode(data, item.offset)
+        value = framing = decode(data, item.offset, reader_version=reader_version)
     except WireError as error:
         value = error
-    return _Opener(kind, item, value)
+        # A value that this reader rejects can be one of a later version to a reader
+        # of version 1, which then finds the opener readable or without links.
+        try:
+            framing = decode(data, item.offset, reader_version=1)
+        except WireError:
+            framing = None
+    return _Opener(kind, item, value, framing)
 
 
 def _record_shared_path(
@@ -917,6 +943,7 @@ def _scanned_opener(recovered: DecodedResync) -> _Opener:
         "resync",
         _Boundary(recovered.offset, recovered.next_offset),
         recovered,
+        recovered,
         scanned=True,
     )
 
@@ -937,7 +964,12 @@ _RETAINED_FIRST_ITEM_DECISIONS = frozenset(
 
 
 def _open_input(
-    data: bytes, walk: _ItemWalk, scanner: ResyncScanner, *, first_and_second: bool
+    data: bytes,
+    walk: _ItemWalk,
+    scanner: ResyncScanner,
+    *,
+    first_and_second: bool,
+    reader_version: int,
 ) -> _Opening:
     if not data:
         return _Opening("empty_input")
@@ -965,8 +997,13 @@ def _open_input(
         else:
             _, _, kind_at = _head(data, 0, 0)
             _, kind, _ = _head(data, kind_at, 0)
-            decision = _walked_opener(data, first, "resync" if kind == 5 else "header")
-            if not isinstance(decision.value, WireError):
+            decision = _walked_opener(
+                data,
+                first,
+                "resync" if kind == 5 else "header",
+                reader_version,
+            )
+            if decision.framing is not None:
                 return _Opening(decision)
 
     recovered = walk.recover(scanner, first)
@@ -1003,16 +1040,19 @@ def _resolve_reference(
     return ReferenceTarget("verified", payload.decoded)
 
 
-def _read_frame(
+def _link_frame(
     data: bytes,
     walk: _ItemWalk,
-    budget: PayloadBudget,
-    segment: _Segment,
     offset: int,
+    starts: tuple[int, ...],
     predecessor: bytes,
-    known: int,
-) -> tuple[WireFrame, FrameLink]:
-    starts = _frame_field_offsets(data, offset)
+    known: int | None,
+) -> tuple[FrameLinkFields, FrameLink, FrameLink]:
+    """Return a frame's link fields, its link and its link without a witness.
+
+    `known` is the last frame type of the reader that judges the link, by default one
+    of registry version 1.
+    """
     fields = _inspect_frame_link(data, offset, starts, known)
     link = without_witness = check_frame_link(fields, predecessor)
     if (
@@ -1034,8 +1074,24 @@ def _read_frame(
                 known,
             )
             link = check_frame_link(fields, predecessor, witness)
+    return fields, link, without_witness
 
-    newer = segment.registry_version > 1
+
+def _read_frame(
+    data: bytes,
+    walk: _ItemWalk,
+    budget: PayloadBudget,
+    segment: _Segment,
+    offset: int,
+    predecessor: bytes,
+    known: int,
+) -> tuple[WireFrame, FrameLink]:
+    starts = _frame_field_offsets(data, offset)
+    fields, link, without_witness = _link_frame(
+        data, walk, offset, starts, predecessor, known
+    )
+
+    newer = segment.registry_version > budget.reader_version
     envelope: Frame | FrameError
     try:
         envelope = decoded = _decode_frame_at(
@@ -1043,14 +1099,17 @@ def _read_frame(
             offset,
             newer=newer,
             known=known,
-            future_signatures=segment.registry_version > budget.reader_version,
             segment_version=segment.registry_version,
         )
     except FrameError as error:
         envelope = error
         budget.segment_version = segment.registry_version
         payload = budget._check_invalid_envelope(
-            data, starts, newer=newer, reference=known >= _REGISTRY_3_LAST_FRAME_TYPE
+            data,
+            starts,
+            newer=newer,
+            reference=known >= _REGISTRY_3_LAST_FRAME_TYPE,
+            segment_version=segment.registry_version,
         )
         try:
             frame_type = _Decoder(data, starts[0], FrameError).uint()
@@ -1066,7 +1125,7 @@ def _read_frame(
         )
         frame_type = decoded.frame_type
     key_index = None
-    if frame_type == _SEALED and newer and known >= _SEALED:
+    if frame_type == _SEALED and segment.registry_version > 1 and known >= _SEALED:
         content = _Decoder(data, starts[3], FrameError)
         try:
             if content.array():
@@ -1097,26 +1156,43 @@ def _read_frame(
     return frame, without_witness
 
 
-def _frame_fails_framing(
-    frame: WireFrame,
+def _judge_framing(
     data: bytes,
+    walk: _ItemWalk,
+    segment: _Segment,
     offset: int,
-    segment_version: int,
-    reader_version: int,
-) -> bool:
-    if frame.link.state == "broken":
-        return True
-    if not isinstance(frame.envelope, FrameError):
-        return False
-    if min(segment_version, reader_version) == 1:
-        return True
-    # P1 6.7 uses only registry-1 envelope rules to recognize lost framing.
-    # A later flag rule may have hidden a failure in a subsequent common field.
+    frame: WireFrame | None,
+) -> tuple[bool, FrameLink]:
+    """Judge a frame as a reader of registry version 1 judges it (P1 6.7, test 3).
+
+    Return whether framing is lost at it, and the link that decided. `frame` is this
+    reader's observation, absent in a segment whose opener it finds unreadable. No
+    capacity is charged.
+    """
+    predecessor = segment.framing_predecessor
+    assert predecessor is not None
+    if (
+        frame is not None
+        and frame.link.state != "broken"
+        and predecessor == segment.predecessor
+    ):
+        # A link that holds here holds for a reader that judges fewer content records.
+        link = frame.link
+    else:
+        starts = _frame_field_offsets(data, offset)
+        _, link, _ = _link_frame(data, walk, offset, starts, predecessor, None)
+    if link.state == "broken":
+        return True, link
+    if frame is not None:
+        if isinstance(frame.envelope, Frame):
+            return False, link
+        if segment.registry_version == 1:
+            return True, link
     try:
         _decode_frame_at(data, offset, newer=True)
     except FrameError:
-        return True
-    return False
+        return True, link
+    return False, link
 
 
 def read_wire(
@@ -1182,7 +1258,13 @@ def read_wire(
         walk.project_registry = registry_version
         walk.prior_seal = bool(wire_debits and wire_debits.correction)
     scanner = ResyncScanner(data, budget)
-    opening = _open_input(data, walk, scanner, first_and_second=first_and_second)
+    opening = _open_input(
+        data,
+        walk,
+        scanner,
+        first_and_second=first_and_second,
+        reader_version=registry_version,
+    )
     return _read_segments(
         data,
         walk,
@@ -1241,6 +1323,8 @@ def _read_segments(
     if opening.refusal is not None:
         segment.refusals.append(opening.refusal)
     previous = segment.opener.item
+    # Whether `previous` is a frame that is healed for a reader of registry version 1.
+    previous_healed = False
     depth_refusal = None
     while (boundary := walk.take()) is not None:
         if cursors is not None:
@@ -1254,18 +1338,25 @@ def _read_segments(
         item = None
         opener = None
         frame = None
+        framing_link = None
         failed = boundary.failure is not None
         if not failed:
             item = _classify_item_at(
-                data, boundary.offset, boundary.end, segment.registry_version
+                data,
+                boundary.offset,
+                boundary.end,
+                segment.registry_version,
+                registry_version if segment.head is not None else 1,
             )
             if item.kind in ("header", "resync"):
-                opener = _walked_opener(data, boundary, item.kind)
-                failed = isinstance(opener.value, WireError)
+                opener = _walked_opener(data, boundary, item.kind, registry_version)
+                failed = opener.framing is None
             elif item.kind == "opaque":
-                failed = item.reason != "unknown_item_kind"
-            elif segment.predecessor is not None:
-                if item.kind == "frame":
+                # An unregistered kind loses the framing in a segment of version 1
+                # only (P1-100).
+                failed = item.tag is None or segment.registry_version == 1
+            elif segment.framing_predecessor is not None:
+                if item.kind == "frame" and segment.predecessor is not None:
                     if cursors is not None:
                         cursors.slots[segment.opener.item.offset, item.offset] = (
                             cursors.slot
@@ -1301,12 +1392,9 @@ def _read_segments(
                         frame = replace(
                             frame, payload=replace(frame.payload, decoded=None)
                         )
-                    failed = _frame_fails_framing(
-                        frame,
-                        data,
-                        boundary.offset,
-                        segment.registry_version,
-                        registry_version,
+                if item.kind == "frame":
+                    failed, framing_link = _judge_framing(
+                        data, walk, segment, item.offset, frame
                     )
                 else:
                     try:
@@ -1315,7 +1403,7 @@ def _read_segments(
                         failed = True
 
         walk.origin = len(segments), len(segment.items)
-        previous_for_scan = previous if segment.pending is None else None
+        previous_for_scan = None if previous_healed else previous
         healing_observed = False
         signed_pending = (
             pending_signatures
@@ -1345,7 +1433,8 @@ def _read_segments(
                 else without_witness.effective_identifier,
                 signature_at_witness=absent,
             )
-        if not failed and frame is not None and frame.link.state == "healed":
+        healed = framing_link is not None and framing_link.state == "healed"
+        if not failed and healed:
             if cursors is not None:
                 # Before the witness, the broken frame can start its own scan.
                 start = (
@@ -1424,6 +1513,7 @@ def _read_segments(
                     _scanned_opener(recovered), data, budget, parity_recovery
                 )
                 previous = segment.opener.item
+                previous_healed = False
                 continue
             if isinstance(recovered, ResyncRefusal):
                 segment.refusals.append(recovered)
@@ -1432,6 +1522,7 @@ def _read_segments(
             elif isinstance(recovered, ParityCandidate):
                 segment.settle_witness(kept=False)
                 previous = segment.resume(boundary, recovered)
+                previous_healed = False
                 continue
 
         segment.settle_witness(kept=True)
@@ -1448,7 +1539,10 @@ def _read_segments(
             if frame is not None:
                 segment.add_frame(frame, without_witness)
                 walk.prior_seal |= frame.frame_type == _SEALED
+            if framing_link is not None and framing_link.effective_identifier:
+                segment.framing_predecessor = framing_link.effective_identifier
         previous = boundary
+        previous_healed = healed
     else:
         segment.settle_witness(kept=True)
         record_segment(segment.finish(data, previous.end, registry_version))

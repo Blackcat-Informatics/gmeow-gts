@@ -38,6 +38,12 @@ func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
 		run.remaining--
 		return r.finishIfReady(batch)
 	}
+	if p := r.segment.links.pending; p != nil && p.framing.link == Linked {
+		r.segment.links.witness(nil)
+		if err := r.release(p.item, false, batch); err != nil {
+			return err
+		}
+	}
 	r.wire.input.count++ // one irrecoverable region is one delimited item
 	region := &forwardRegion{start: r.wire.input.start, past: r.pastAtStart}
 	r.region = region
@@ -165,7 +171,7 @@ func (g *forwardRegion) scan(r *ForwardReader, from int, data []byte) (*Segment,
 			}
 			if c.placed && framing == "" {
 				body := candidateBytes(parts, c.offset, length, scratch[:])
-				op, why := readOpener(body, c.offset, true)
+				op, why := readOpener(body, c.offset, true, 1)
 				if why == "" && op.ID != nil && bytes.Equal(op.ID[:], body[len(body)-32:]) {
 					return &Segment{Opener: op, Head: op.ID, End: at + 1, Scanned: true, Items: []Item{{Kind: ResyncItem, Offset: c.offset, End: at + 1}}}, at + 1
 				}

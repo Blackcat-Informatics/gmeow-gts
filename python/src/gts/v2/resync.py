@@ -216,7 +216,7 @@ def _computed_identifier(body_fields: bytes | memoryview) -> bytes:
 
 
 def _decode_prefix(
-    decoder: _ResyncDecoder, *, scan: bool = False
+    decoder: _ResyncDecoder, reader_version: int, *, scan: bool = False
 ) -> tuple[Header, int]:
     decoder.record(11)
     decoder.uint(minimum=5, maximum=5, reason="unregistered_value")
@@ -225,7 +225,7 @@ def _decode_prefix(
     if decoder.bytes() != _MARKER:
         raise ResyncError("out_of_range", marker_at)
     registry, algorithm, profile = _decode_opener_fields(
-        decoder, require_known_hash=scan
+        decoder, reader_version, require_known_hash=scan
     )
     digest_size = 32 if algorithm == _BLAKE3_256 else None
     lineage = _decode_lineage(decoder, digest_size)
@@ -266,7 +266,9 @@ def _decode_tail(
     )
 
 
-def decode_resync(data: bytes, offset: int = 0) -> DecodedResync:
+def decode_resync(
+    data: bytes, offset: int = 0, *, reader_version: int = 1
+) -> DecodedResync:
     """Decode a resync item at a known boundary and compute its opener identifier.
 
     A walked item can be displaced or carry a different stored identifier.
@@ -275,7 +277,7 @@ def decode_resync(data: bytes, offset: int = 0) -> DecodedResync:
     if not 0 <= offset <= len(data):
         raise ValueError("resync offset is outside the input")
     decoder = _ResyncDecoder(data, offset)
-    header, stated_offset = _decode_prefix(decoder)
+    header, stated_offset = _decode_prefix(decoder, reader_version)
     return _decode_tail(decoder, offset, header, stated_offset)
 
 
@@ -360,7 +362,7 @@ class ResyncScanner:
             self._tested_until = position + 1
             prefix = _ResyncDecoder(available, position)
             try:
-                header, stated_offset = _decode_prefix(prefix, scan=True)
+                header, stated_offset = _decode_prefix(prefix, 1, scan=True)
             except ResyncError:
                 position = self._tested_until
                 continue

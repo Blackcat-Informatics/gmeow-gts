@@ -3,18 +3,20 @@
 Class {
 	#name : #GtsV2ParityChecks,
 	#superclass : #Object,
-	#instVars : [ 'bytes', 'stream', 'header', 'registry', 'seenStarts', 'seenShort', 'foldStopped', 'pendingOpenerParity', 'parityJudged', 'codec', 'repairing' ],
+	#instVars : [ 'bytes', 'stream', 'header', 'reader', 'newer', 'seenStarts', 'seenShort', 'foldStopped', 'pendingOpenerParity', 'parityJudged', 'codec', 'repairing' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
-GtsV2ParityChecks class >> on: aByteArray repairing: plan [
-	^ self new initializeOn: aByteArray repairing: plan
+GtsV2ParityChecks class >> on: aByteArray repairing: plan reader: version [
+	"The checks of a reader of registry version version."
+	^ self new initializeOn: aByteArray repairing: plan reader: version
 ]
 
 { #category : #initialization }
-GtsV2ParityChecks >> initializeOn: aByteArray repairing: plan [
+GtsV2ParityChecks >> initializeOn: aByteArray repairing: plan reader: version [
 	bytes := aByteArray.
+	reader := version.
 	repairing := plan.
 	^ self
 ]
@@ -23,14 +25,14 @@ GtsV2ParityChecks >> initializeOn: aByteArray repairing: plan [
 GtsV2ParityChecks >> observe: event predecessor: predecessor [
 	event startsSegment ifTrue: [
 		header := event effectiveIdentifier ifNotNil: [ :digest | digest copy ].
-		registry := event opener ifNotNil: [ :opener | opener registry ].
+		newer := event opener notNil and: [ event opener registry > reader ].
 		stream := GtsV2ParityStream on: bytes.
 		seenStarts := Set new.
 		seenShort := false.
 		parityJudged := false.
 		foldStopped := false ].
 	header ifNil: [ ^ self ].
-	(registry > 1 and: [ event frame notNil and: [ event frame hasUnknownCriticalType ] ])
+	(newer and: [ event frame notNil and: [ event frame hasUnknownCriticalType ] ])
 		ifTrue: [ foldStopped := true ].
 	event frameType = 16 ifTrue: [ self check: event predecessor: predecessor ].
 	stream observe: event.
@@ -71,7 +73,7 @@ GtsV2ParityChecks >> unprotectedTailDo: report [
 GtsV2ParityChecks >> check: event predecessor: predecessor [
 	| content geometry first end size anchor table repeated payload shardTable |
 	content := event link ~= #broken ifTrue: [ self contentOf: event frame ].
-	(content notNil and: [ content first > 1 and: [ registry > 1 and: [ event problem isNil ] ] ]) ifTrue: [
+	(content notNil and: [ content first > 1 and: [ newer and: [ event problem isNil ] ] ]) ifTrue: [
 		event markUnknownParityGeometry.
 		(foldStopped not and: [ event payload state = #verified ])
 			ifTrue: [ event parityFinding: 'unknown_frame_type' ].
@@ -171,7 +173,7 @@ GtsV2ParityChecks >> allowsCandidateFrom: first after: previous [
 	(previous frameType = 16 and: [ previous link ~= #broken ]) ifFalse: [ ^ true ].
 	content := self contentOf: previous frame.
 	content ifNil: [ ^ true ].
-	(content first > 1 and: [ registry > 1 and: [ previous problem isNil ] ]) ifTrue: [ ^ true ].
+	(content first > 1 and: [ newer and: [ previous problem isNil ] ]) ifTrue: [ ^ true ].
 	^ content second ~= first and: [ ((content third - content second) between: 1 and: 4194303) not ]
 ]
 

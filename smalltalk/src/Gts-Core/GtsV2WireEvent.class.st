@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier' ],
 	#category : #'Gts-Core'
 }
 
@@ -155,6 +155,44 @@ GtsV2WireEvent >> failsFraming [
 { #category : #initialization }
 GtsV2WireEvent >> framingFailure: failed [
 	framingFailure := failed
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> framingOpener: anOpener frame: aFrame [
+	"The opener or the frame envelope as a reader of registry version 1 reads it, by which framing is judged (P1 6.7)."
+	framingOpener := anOpener.
+	framingFrame := aFrame
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingFrame [
+	^ framingFrame
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingRegistry [
+	"The version of the segment that the item opens, or nil when a reader of registry version 1 checks no link there."
+	^ self framingIdentifier ifNotNil: [ (framingOpener ifNil: [ opener ]) registry ]
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingLink [
+	"The link state of a frame in the chain that decides framing, or nil for another item."
+	^ framingLink
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingIdentifier [
+	"The identifier that the item gives to the chain that decides framing, or nil."
+	^ self startsSegment
+		ifTrue: [ (framingOpener ifNil: [ opener ]) ifNotNil: [ :read | read identifier ] ]
+		ifFalse: [ framingIdentifier ]
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> framingLink: state identifier: identifier [
+	framingLink := state.
+	framingIdentifier := identifier
 ]
 
 { #category : #initialization }

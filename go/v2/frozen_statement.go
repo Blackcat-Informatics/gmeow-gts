@@ -138,7 +138,7 @@ func (v *frozenView) judge(s frozenCarrier, manifest frozenAsset, image string) 
 	c.check(outcome == "pass" || outcome == "fail" || outcome == "indeterminate", UnregisteredValue)
 	signer := c.digest()
 	role := c.label(255)
-	instant := readTypedValue(c.foldCursor, 1)
+	instant := readTypedValue(c.foldCursor, false)
 	c.check(instant.kind == 4, WrongType)
 	var prevPin []byte
 	var evidence []FrozenPin

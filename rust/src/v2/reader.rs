@@ -6,12 +6,13 @@
 use std::collections::VecDeque;
 
 use super::{
-    decode_header,
+    decode_header_for_reader,
     durability::{check_closing, check_closing_grammar, check_prefixes},
     fold::{self, FoldOutcome},
     frame::{
-        check_type_length, decode_frame_envelope, frame_identifier, reference_storage, Frame,
-        FrameError, Signature, Storage, PARITY,
+        check_type_length, decode_frame_envelope, frame_identifier, last_frame_type,
+        reference_storage, Frame, FrameError, Signature, Storage, PARITY,
+        STRUCTURAL_REGISTRY_VERSION,
     },
     framing::{
         byte_chunks, generation, item_end, read_head, walk_item, Generation, Stop, NESTING_LIMIT,
@@ -22,7 +23,7 @@ use super::{
     payload::{malformed_payload, PayloadBudget, PayloadFields, ReferenceTarget},
     resync::{decode_resync, Candidate, ResyncScanner, RESYNC_MAX},
     sealing::{
-        open::{open_segment, Opening, SegmentOpening, KEYS, SEALED},
+        open::{open_segment, Opening, SegmentOpening, SEALED},
         SealedFinding, SealedOutcome, SealingRefusal,
     },
     signature::{verify_signature, HeldKey, HeldKeys, KeyInputs, SignatureResult},
@@ -253,6 +254,8 @@ pub struct WireSegment<'a> {
     /// `stored_reference` (P1 3.1a): a frame that is not transparent and has an effective
     /// identifier.
     ordinary: Vec<usize>,
+    /// The chain that decides where framing is lost, absent when the opener itself loses it.
+    framing: Option<FramingChain>,
     /// The parity frames read so far, as condition 6 of P5 6.6 compares them.
     earlier: parity::Earlier,
     /// Grammar errors observed during the framing test.
@@ -382,7 +385,25 @@ fn repaired_copy(data: &[u8], segments: &[WireSegment<'_>]) -> Option<Vec<u8>> {
     Some(output)
 }
 
-fn classify(data: &[u8], offset: usize, newer: bool) -> ItemKind {
+/// The item kind `snapshot_locator` of registry version 3, which this engine does not read.
+const SNAPSHOT_LOCATOR: u64 = 6;
+
+/// The class of an item whose kind this engine does not read, in a segment of `segment` read by a
+/// reader of `reader` (P2-57, P2-64).
+fn unread_kind(code: u64, segment: u64, reader: u64) -> ItemKind {
+    let known = code == SNAPSHOT_LOCATOR && reader >= STRUCTURAL_REGISTRY_VERSION;
+    if segment > reader || (known && segment >= STRUCTURAL_REGISTRY_VERSION) {
+        ItemKind::Unknown(code)
+    } else if known {
+        ItemKind::Malformed(MalformedReason::ForbiddenCombination)
+    } else {
+        ItemKind::Malformed(MalformedReason::UnregisteredValue)
+    }
+}
+
+/// The class of the item at `offset`. `unread` gives the class of a kind above those that this
+/// engine reads.
+fn classify(data: &[u8], offset: usize, unread: impl FnOnce(u64) -> ItemKind) -> ItemKind {
     use ItemKind::{Frame, Header, Locator, Malformed, Offsets, Resync};
     use MalformedReason::{NotDeterministic, UnregisteredValue, WrongLength, WrongType};
     let Ok(array) = read_head(data, offset) else {
@@ -406,18 +427,31 @@ fn classify(data: &[u8], offset: usize, newer: bool) -> ItemKind {
         2 => Malformed(WrongLength),
         3 => Locator,
         4 => Offsets,
-        _ if newer => ItemKind::Unknown(code),
-        _ => Malformed(UnregisteredValue),
+        _ => unread(code),
     }
 }
 
-fn opener(data: &[u8], item: WireItem) -> WireSegment<'_> {
-    let opener = if item.kind == ItemKind::Header {
-        Opener::Header(decode_header(&data[..item.end], item.offset))
+/// The opener at `item` as a reader of registry version `reader` judges it.
+fn decode_opener(data: &[u8], item: WireItem, reader: u64) -> Opener<'_> {
+    if item.kind == ItemKind::Header {
+        Opener::Header(decode_header_for_reader(
+            &data[..item.end],
+            item.offset,
+            reader,
+        ))
     } else {
-        Opener::Resync(decode_resync(data, item.offset, item.end))
-    };
-    segment_at(opener, item, false)
+        Opener::Resync(decode_resync(data, item.offset, item.end, reader))
+    }
+}
+
+fn opener(data: &[u8], item: WireItem, reader: u64) -> WireSegment<'_> {
+    let opener = decode_opener(data, item, reader);
+    let mut segment = segment_at(opener, item, false);
+    if unreadable(opener) {
+        // A value that this reader rejects can be one of a later version there (P1-100).
+        segment.framing = FramingChain::of(decode_opener(data, item, REGISTRY_VERSION));
+    }
+    segment
 }
 
 fn segment_at(opener: Opener<'_>, item: WireItem, scanned: bool) -> WireSegment<'_> {
@@ -436,6 +470,7 @@ fn segment_at(opener: Opener<'_>, item: WireItem, scanned: bool) -> WireSegment<
         parity_refusal: None,
         anchor: None,
         ordinary: Vec::new(),
+        framing: FramingChain::of(opener),
         earlier: parity::Earlier::default(),
         closing_grammar: Vec::new(),
         closing_findings: Vec::new(),
@@ -465,14 +500,20 @@ fn recovered_segment(offset: usize, value: DecodedResync<'_>) -> WireSegment<'_>
 }
 
 impl<'a> WireSegment<'a> {
+    /// Test 2 of the framing test (P1 6.7): the opener is unreadable to a reader of registry
+    /// version 1, not to this reader alone.
+    const fn opener_loses_framing(&self) -> bool {
+        self.framing.is_none()
+    }
+
     /// Records an observed frame: it moves the head and anchor, may count as parity, and joins
     /// the ordinary frames when it is not transparent and has an effective identifier.
-    fn observe(&mut self, data: &[u8], item: WireItem, frame: WireFrame<'a>) {
+    fn observe(&mut self, data: &[u8], item: WireItem, frame: WireFrame<'a>, reader: u64) {
         if let Some(identifier) = frame.link.effective_identifier {
             self.head = Some(identifier);
             self.anchor = None;
         }
-        self.remember_parity(data, item, &frame);
+        self.remember_parity(data, item, &frame, reader);
         if !frame.transparent && frame.link.effective_identifier.is_some() {
             self.ordinary.push(self.frames.len());
         }
@@ -483,7 +524,7 @@ impl<'a> WireSegment<'a> {
     /// link state is not `broken`. A frame whose envelope is as the type states is the frame that
     /// a later registry version can set aside (see [`states_parity_envelope`]); any other parity
     /// frame is judged and counts, whether or not its envelope decodes as a whole.
-    fn remember_parity(&mut self, data: &[u8], item: WireItem, frame: &WireFrame<'_>) {
+    fn remember_parity(&mut self, data: &[u8], item: WireItem, frame: &WireFrame<'_>, reader: u64) {
         if frame.frame_type != Some(PARITY) || frame.link.state == LinkState::Broken {
             return;
         }
@@ -493,7 +534,7 @@ impl<'a> WireSegment<'a> {
         };
         self.earlier.remember(
             &item_data[offsets[3]..offsets[4]],
-            self.opener.state().0 > REGISTRY_VERSION,
+            self.opener.state().0 > reader,
             states_parity_envelope(item_data, &offsets),
         );
     }
@@ -1006,6 +1047,7 @@ fn judge_parity(
     link: LinkState,
     predecessor: &[u8; 32],
     payload: &PayloadState<'_>,
+    reader: u64,
 ) -> Option<Judgement> {
     let (version, identifier) = segment.opener.state();
     match (frame_type, identifier) {
@@ -1019,28 +1061,118 @@ fn judge_parity(
                 registry: version,
                 earlier: &segment.earlier,
             },
-            version > REGISTRY_VERSION,
+            version > reader,
         ),
         _ => None,
     }
 }
 
-/// The common framing grammar can admit an algorithm the declared reader rejects.
-/// Recheck the remaining signature fields before deciding whether framing was lost.
-fn read_envelope(
+/// The link of a frame whose predecessor is `predecessor`, with its healing test (P1 5.1, 5.2). The
+/// only witness is the item directly after the frame.
+fn frame_link(
     data: &[u8],
-    offset: usize,
-    registry: u64,
+    fields: LinkFields<'_>,
+    predecessor: &[u8; 32],
+    walk: &mut ItemWalk<'_>,
     reader: u64,
-) -> (Result<(Frame<'_>, usize), FrameError>, bool) {
-    let envelope = decode_frame_envelope(data, offset, registry, reader);
-    let framing_failed = envelope.as_ref().is_err_and(|error| {
-        error.reason != MalformedReason::UnregisteredValue
-            || registry <= REGISTRY_VERSION
-            || registry > reader
-            || decode_frame_envelope(data, offset, registry, REGISTRY_VERSION).is_err()
-    });
-    (envelope, framing_failed)
+) -> Result<FrameLink, FramingReason> {
+    let computed = fields.computed(predecessor);
+    let state = if computed.is_some() && computed == fields.stored {
+        LinkState::Linked
+    } else if let Some(identifier) =
+        computed.filter(|_| !fields.transparent && fields.stored.is_some())
+    {
+        let following = walk.peek().filter(|next| next.is_frame_item(data));
+        match following {
+            Some(next)
+                if LinkFields::inspect(data, &field_offsets(data, next.offset)?, reader)
+                    .matches(&identifier) =>
+            {
+                LinkState::Healed
+            }
+            _ => LinkState::Broken,
+        }
+    } else {
+        LinkState::Broken
+    };
+    let effective_identifier = if fields.transparent {
+        None
+    } else if state == LinkState::Healed {
+        computed
+    } else {
+        fields.stored.or(computed)
+    };
+    Ok(FrameLink {
+        state,
+        computed_identifier: computed,
+        effective_identifier,
+    })
+}
+
+/// The chain of a segment as a reader of registry version 1 computes it. It decides where framing
+/// is lost for every reader (P1 6.7, P1-100), and nothing of it enters the result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FramingChain {
+    /// The registry version that the opener states.
+    registry: u64,
+    /// The predecessor of the next frame, absent when the hash algorithm leaves no link to check.
+    predecessor: Option<[u8; 32]>,
+    /// Whether the last item is a frame whose link healed.
+    healed: bool,
+}
+
+/// What this reader found of a frame that the framing test judges.
+struct Observed {
+    predecessor: [u8; 32],
+    link: FrameLink,
+    /// Whether the envelope failed before the check of the length against the type.
+    malformed: bool,
+}
+
+impl FramingChain {
+    /// The chain that `opener` begins, or `None` when it is unreadable.
+    fn of(opener: Opener<'_>) -> Option<Self> {
+        let (registry, predecessor) = opener.state();
+        (!unreadable(opener)).then_some(Self {
+            registry,
+            predecessor,
+            healed: false,
+        })
+    }
+
+    /// Advance the chain over the frame `item`, and return whether the frame fails test 3 of P1
+    /// 6.7. `observed` is absent in a segment whose opener this reader finds unreadable. Its link
+    /// serves when it holds from the same predecessor, since a reader of version 1 judges fewer
+    /// content records.
+    fn judge_frame(
+        &mut self,
+        data: &[u8],
+        item: WireItem,
+        walk: &mut ItemWalk<'_>,
+        observed: Option<&Observed>,
+    ) -> Result<bool, FramingReason> {
+        let Some(predecessor) = self.predecessor else {
+            return Ok(false);
+        };
+        let link = match observed {
+            Some(frame)
+                if frame.link.state != LinkState::Broken && frame.predecessor == predecessor =>
+            {
+                frame.link
+            }
+            _ => {
+                let offsets = field_offsets(data, item.offset)?;
+                let fields = LinkFields::inspect(data, &offsets, REGISTRY_VERSION);
+                frame_link(data, fields, &predecessor, walk, REGISTRY_VERSION)?
+            }
+        };
+        self.predecessor = link.effective_identifier.or(self.predecessor);
+        self.healed = link.state == LinkState::Healed;
+        Ok(link.state == LinkState::Broken
+            || (observed.is_none_or(|frame| frame.malformed)
+                && decode_frame_envelope(data, item.offset, self.registry, REGISTRY_VERSION)
+                    .is_err()))
+    }
 }
 
 /// The payload check of a frame whose envelope decodes. A sealed frame compares its stored bytes
@@ -1104,6 +1236,8 @@ fn resolve_reference<'a>(
     }
 }
 
+/// Read the frame at `item`, and whether its envelope fails before the check of its length against
+/// its type.
 fn read_frame<'a>(
     data: &'a [u8],
     item: WireItem,
@@ -1112,9 +1246,9 @@ fn read_frame<'a>(
     walk: &mut ItemWalk<'a>,
     budget: &mut PayloadBudget,
 ) -> Result<(WireFrame<'a>, bool), FramingReason> {
-    let (registry, _) = segment.opener.state();
-    let reader = budget.reader_version();
-    let (envelope, malformed_grammar) = read_envelope(data, item.offset, registry, reader);
+    let (registry, reader) = (segment.opener.state().0, budget.reader_version());
+    let envelope = decode_frame_envelope(data, item.offset, registry, reader);
+    let malformed = envelope.is_err();
     let mut offsets = None;
     let (frame_type, fields) = if let Ok((frame, _)) = &envelope {
         (
@@ -1130,32 +1264,7 @@ fn read_frame<'a>(
         let frame_type = Decoder::new(data, offsets[0]).uint().ok();
         (frame_type, LinkFields::inspect(data, offsets, reader))
     };
-    let computed = fields.computed(predecessor);
-    let state = if computed.is_some() && computed == fields.stored {
-        LinkState::Linked
-    } else if let Some(identifier) =
-        computed.filter(|_| !fields.transparent && fields.stored.is_some())
-    {
-        let following = walk.peek().filter(|next| next.is_frame_item(data));
-        match following {
-            Some(next)
-                if LinkFields::inspect(data, &field_offsets(data, next.offset)?, reader)
-                    .matches(&identifier) =>
-            {
-                LinkState::Healed
-            }
-            _ => LinkState::Broken,
-        }
-    } else {
-        LinkState::Broken
-    };
-    let effective_identifier = if fields.transparent {
-        None
-    } else if state == LinkState::Healed {
-        computed
-    } else {
-        fields.stored.or(computed)
-    };
+    let link = frame_link(data, fields, predecessor, walk, reader)?;
     let payload = if let Ok((frame, _)) = &envelope {
         frame_payload(frame, segment, registry, budget)
     } else {
@@ -1163,7 +1272,7 @@ fn read_frame<'a>(
         let (stored_matches, input) = malformed_payload(
             data,
             &offsets,
-            registry > REGISTRY_VERSION,
+            registry > reader,
             reference_storage(registry, reader),
         );
         match input {
@@ -1181,9 +1290,10 @@ fn read_frame<'a>(
         frame_type,
         segment,
         envelope.as_ref().ok().map(|(frame, _)| frame),
-        state,
+        link.state,
         predecessor,
         &payload.state,
+        reader,
     );
     let content = raw_content(data, &envelope, offsets);
     let envelope = envelope.and_then(|(frame, offset)| check_type_length(frame, offset));
@@ -1195,11 +1305,7 @@ fn read_frame<'a>(
             malformed_content: content.filter(|_| envelope.is_err()),
             flags: flag_fields(data, envelope.is_ok(), offsets),
             envelope,
-            link: FrameLink {
-                state,
-                computed_identifier: computed,
-                effective_identifier,
-            },
+            link,
             payload,
             judgement,
             unknown_type_stops_fold,
@@ -1210,7 +1316,7 @@ fn read_frame<'a>(
             signatures: Vec::new(),
             sealed: None,
         },
-        malformed_grammar || state == LinkState::Broken,
+        malformed,
     ))
 }
 
@@ -1229,8 +1335,7 @@ fn raw_content<'a>(
 }
 
 /// Whether a frame of a type that the reader does not know stops the fold: a critical frame of a
-/// registry above the first (P5 6.6). The `keys` and `sealed` frames of registry 2 are known to a
-/// reader of registry 2 or later, and to no other.
+/// type that the reader does not hold, in a segment above the reader's version (P2-59).
 fn stops_fold(
     data: &[u8],
     registry: u64,
@@ -1239,10 +1344,8 @@ fn stops_fold(
     envelope: &Result<(Frame<'_>, usize), FrameError>,
     offsets: Option<[usize; 11]>,
 ) -> bool {
-    registry > REGISTRY_VERSION
-        && frame_type.is_some_and(|kind| {
-            kind > PARITY && !(registry >= 2 && reader >= 2 && [KEYS, SEALED].contains(&kind))
-        })
+    registry > reader
+        && frame_type.is_some_and(|kind| kind > last_frame_type(reader))
         && match envelope {
             Ok((frame, _)) => frame.critical,
             Err(_) => offsets
@@ -1298,7 +1401,9 @@ fn first_segment<'a>(
         result.dispatch = Some(dispatch);
         match dispatch {
             Dispatch::SecondGeneration => {
-                let kind = classify(&data[..first.end], first.offset, false);
+                let kind = classify(&data[..first.end], first.offset, |code| {
+                    unread_kind(code, REGISTRY_VERSION, REGISTRY_VERSION)
+                });
                 let segment = opener(
                     data,
                     WireItem {
@@ -1306,8 +1411,9 @@ fn first_segment<'a>(
                         offset: first.offset,
                         end: first.end,
                     },
+                    budget.reader_version(),
                 );
-                if !unreadable(segment.opener) {
+                if !segment.opener_loses_framing() {
                     return Some(segment);
                 }
                 scope = Some(segment);
@@ -1401,6 +1507,8 @@ struct Classified<'a> {
     observed: Option<WireFrame<'a>>,
     /// The closing-grammar error of an offsets or locator item.
     closing_error: Option<HeaderError>,
+    /// The framing chain of the segment after the item.
+    framing: Option<FramingChain>,
 }
 
 /// Classify the item that `boundary` delimits within the current segment.
@@ -1425,31 +1533,57 @@ fn classify_boundary<'a>(
         begins: None,
         observed: None,
         closing_error: None,
+        framing: segment.framing.map(|chain| FramingChain {
+            healed: false,
+            ..chain
+        }),
     };
     if !classified.lost {
-        let newer = segment.head.is_none() || segment.opener.state().0 > REGISTRY_VERSION;
-        item.kind = classify(&data[..item.end], item.offset, newer);
+        let registry = segment.opener.state().0;
+        let reader = budget.reader_version();
+        let mut unread = false;
+        item.kind = classify(&data[..item.end], item.offset, |code| {
+            unread = true;
+            if segment.head.is_none() {
+                ItemKind::Unknown(code)
+            } else {
+                unread_kind(code, registry, reader)
+            }
+        });
         classified.lost = match item.kind {
             ItemKind::Header | ItemKind::Resync => {
-                let next = classified.begins.insert(opener(data, item));
-                unreadable(next.opener)
+                let next = classified.begins.insert(opener(data, item, reader));
+                next.opener_loses_framing()
             }
-            ItemKind::Malformed(_) => true,
-            ItemKind::Frame | ItemKind::Offsets | ItemKind::Locator => {
-                if let Some(head) = segment.head {
-                    if item.kind == ItemKind::Frame {
-                        let predecessor = segment.anchor.unwrap_or(head);
-                        let (frame, failed) =
-                            read_frame(data, item, segment, &predecessor, walk, budget)?;
-                        classified.observed = Some(frame);
-                        failed
-                    } else {
-                        classified.closing_error = check_closing_grammar(data, item).err();
-                        classified.closing_error.is_some()
-                    }
+            // A kind that is not registered loses the framing at version 1 only (P1-100).
+            ItemKind::Malformed(_) => !unread || registry <= REGISTRY_VERSION,
+            ItemKind::Frame => {
+                let observed = if let Some(head) = segment.head {
+                    let predecessor = segment.anchor.unwrap_or(head);
+                    let (frame, malformed) =
+                        read_frame(data, item, segment, &predecessor, walk, budget)?;
+                    let link = classified.observed.insert(frame).link;
+                    Some(Observed {
+                        predecessor,
+                        link,
+                        malformed,
+                    })
                 } else {
-                    false
+                    None
+                };
+                match &mut classified.framing {
+                    Some(chain) => chain.judge_frame(data, item, walk, observed.as_ref())?,
+                    None => false,
                 }
+            }
+            ItemKind::Offsets | ItemKind::Locator
+                if segment
+                    .framing
+                    .is_some_and(|chain| chain.predecessor.is_some()) =>
+            {
+                let error = check_closing_grammar(data, item).err();
+                classified.closing_error = error.filter(|_| segment.head.is_some());
+                error.is_some()
             }
             _ => false,
         };
@@ -1477,9 +1611,7 @@ fn recover_lost_item<'a>(
     boundary: Boundary,
     data: &'a [u8],
 ) -> Result<Option<Candidate<'a>>, FramingReason> {
-    let previous_healed = segment.frames.last().is_some_and(|frame| {
-        frame.position + 1 == segment.items.len() && frame.link.state == LinkState::Healed
-    });
+    let previous_healed = segment.framing.is_some_and(|chain| chain.healed);
     let start = if previous_healed {
         boundary.offset
     } else {
@@ -1513,6 +1645,10 @@ fn recover_lost_item<'a>(
             });
             segment.end_offset = offset;
             segment.anchor = Some(anchor);
+            if let Some(chain) = &mut segment.framing {
+                chain.predecessor = Some(anchor);
+                chain.healed = false;
+            }
             Ok(Some(candidate))
         }
         Some(Candidate::ParityRefused {
@@ -2108,6 +2244,7 @@ fn read_segments<'a>(
             begins,
             observed,
             closing_error,
+            framing,
         } = classified;
         if lost {
             match recover_lost_item(
@@ -2156,7 +2293,7 @@ fn read_segments<'a>(
             continue;
         }
         if let Some(frame) = observed {
-            segment.observe(data, item, frame);
+            segment.observe(data, item, frame, budget.reader_version());
         }
         if let Some(error) = closing_error {
             segment.closing_grammar.push((segment.items.len(), error));
@@ -2164,6 +2301,7 @@ fn read_segments<'a>(
         if segment.opener.state().1.is_none() {
             item.kind = ItemKind::Unchecked;
         }
+        segment.framing = framing;
         segment.end_offset = item.end;
         segment.items.push(item);
     }

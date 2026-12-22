@@ -102,6 +102,12 @@ func shapeFor(kind, reader uint64) contentShape {
 	return contentShape{anyLow: 1}
 }
 
+// versionedShape reports whether shapeFor differs for the type from the shape that a
+// reader of registry version 1 judges.
+func versionedShape(kind, reader uint64) bool {
+	return reader >= 2 && (kind == keysType || kind == sealedType)
+}
+
 func (s *contentShape) nextField() (shapeField, bool) {
 	switch {
 	case s.anyLow != 0 || s.anyHigh != 0:

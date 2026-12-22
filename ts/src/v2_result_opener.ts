@@ -171,7 +171,7 @@ export function openerResult(
     const reached = segment.scanned ? "scanned" : "walked";
     if (opener.kind === "unreadable") {
         // An item unreadable before its `offset` field is displaced (P7 1.2).
-        const stated = statedOffset(data, item.offset, item.end);
+        const stated = statedOffset(data, item.offset, item.end, registry);
         return {
             kind: "resync",
             reached,
@@ -180,7 +180,8 @@ export function openerResult(
             marksIgnored: 0n,
         };
     }
-    if (opener.kind !== "resync") throw new V2InvariantError("an opener is classified");
+    if (opener.kind !== "resync")
+        throw new V2InvariantError("an opener is classified");
     const value = opener.value;
     return {
         kind: "resync",
@@ -196,9 +197,10 @@ function statedOffset(
     data: Uint8Array,
     offset: number,
     end: number,
+    readerVersion: bigint,
 ): bigint | undefined {
     try {
-        return decodePrefixOf(data, offset, end);
+        return decodePrefixOf(data, offset, end, readerVersion);
     } catch (error) {
         if (error instanceof HeaderError) return undefined;
         throw error;

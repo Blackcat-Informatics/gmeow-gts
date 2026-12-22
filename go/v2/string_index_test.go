@@ -192,7 +192,7 @@ func targetUnit(t *testing.T, data []byte, target StringIndexTarget) []byte {
 	if target.Member == nil {
 		return frame.Payload.Decoded
 	}
-	content, failure := decodeBlobContent(frame.Type, frame.Content, frame.Payload.Decoded, frame.DecodedLength, 3)
+	content, failure := decodeBlobContent(frame.Type, frame.Content, frame.Payload.Decoded, frame.DecodedLength, false)
 	if failure != nil {
 		t.Fatal(failure.reason)
 	}

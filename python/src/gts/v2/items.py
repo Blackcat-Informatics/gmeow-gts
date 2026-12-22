@@ -24,9 +24,13 @@ type ItemReason = Literal[
     "not_deterministic",
     "wrong_length",
     "unregistered_value",
+    "forbidden_combination",
     "unknown_item_kind",
 ]
 type ClosingReason = WireReason | Literal["index_offsets", "index_locator"]
+
+
+_SNAPSHOT_LOCATOR = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,8 +39,8 @@ class Item:
     offset: int
     end: int
     reason: ItemReason | None = None
-    # The CBOR tag of an opaque item of an unknown kind (`unknown_item_kind`), its
-    # item-kind subject (P2 `subject_kind` tag 5).
+    # The kind of an opaque item whose kind, and no other field, is the fault. It is
+    # the subject of `unknown_item_kind` (P2 `subject_kind` tag 5).
     tag: int | None = None
 
 
@@ -74,7 +78,7 @@ def classify_item(data: bytes, offset: int = 0, *, registry_version: int = 1) ->
 
 
 def _classify_item_at(
-    data: bytes, offset: int, end: int, registry_version: int
+    data: bytes, offset: int, end: int, registry_version: int, reader_version: int = 1
 ) -> Item:
     major, count, tag_at = _head(data, offset, offset)
     if major != 4 or count == 0:
@@ -99,8 +103,15 @@ def _classify_item_at(
         return Item("locator", offset, end)
     if tag == 4:
         return Item("offsets", offset, end)
-    if tag == 0 or registry_version <= 1:
+    if tag == 0:
         return Item("opaque", offset, end, "unregistered_value")
+    if registry_version <= reader_version:
+        # P2-57 judges the kind against the version of the segment. This reader does
+        # not read the snapshot locator, a kind that registry version 3 adds.
+        if tag != _SNAPSHOT_LOCATOR or reader_version < 3:
+            return Item("opaque", offset, end, "unregistered_value", tag)
+        if registry_version < 3:
+            return Item("opaque", offset, end, "forbidden_combination", tag)
     return Item("opaque", offset, end, "unknown_item_kind", tag)
 
 

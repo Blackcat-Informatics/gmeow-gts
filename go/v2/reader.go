@@ -93,6 +93,8 @@ type Item struct {
 	Frame  *Frame
 	// kind is the kind number of an opaque item whose kind decided its reason.
 	kind uint64
+	// healed is true for a frame whose link the framing test judges as healed.
+	healed bool
 	// ClosingClaimFailure is separate from malformed item grammar or placement.
 	ClosingClaimFailure Reason
 }
@@ -121,6 +123,10 @@ type Segment struct {
 	// anchor is the anchor of the parity frame at which reading resumed, the
 	// predecessor until the next ordinary frame (P1 section 3.4).
 	anchor *Digest
+	// framing is the predecessor of the next frame as a reader of registry version 1
+	// computes it. It only decides framing (P1 section 6.7, test 3), and is nil where that
+	// reader has no link to check. An opener that only this reader refuses leaves it set.
+	framing *Digest
 	// resumptions holds the anchor of each resumption by the position of its damaged
 	// region item.
 	resumptions map[int]Digest
@@ -370,7 +376,7 @@ func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wire
 		if failed && current.reason != NestingDepth {
 			last := &segment.Items[len(segment.Items)-1]
 			start := last.Offset + 1
-			if last.Frame != nil && last.Frame.Link == Healed {
+			if last.healed {
 				start = current.offset
 			}
 			var parity *Segment
@@ -387,7 +393,7 @@ func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wire
 				segment.resumptions[len(segment.Items)] = resumed.anchor
 				segment.Items = append(segment.Items, Item{Kind: DamagedRegion, Offset: current.offset, End: resumed.offset})
 				segment.End = resumed.offset
-				segment.anchor = &resumed.anchor
+				segment.anchor, segment.framing = &resumed.anchor, &resumed.anchor
 				continue
 			}
 			if refusal != nil && refusal.parity {
@@ -418,7 +424,7 @@ func walkWire(data []byte, budget *payloadBudget, retainPayload bool, work *wire
 			segment = next
 			continue
 		}
-		segment.appendItem(item)
+		segment.appendItem(item, budget.capacity.RegistryVersion)
 	}
 	if work.stopped != nil {
 		return WireResult{}
@@ -446,8 +452,8 @@ func (result *WireResult) firstSegment(walk *itemWalk, scanner *resyncScanner, b
 	case result.dispatch(walk.data[:first.end]):
 		item := classifyItem(walk.data[:first.end], true, snapshotUnregistered)
 		item.End = first.end
-		segment = openSegment(walk.data, item)
-		if segment.Items[0].Reason == "" {
+		segment = openSegment(walk.data, item, budget.capacity.RegistryVersion)
+		if segment.Opener.opens {
 			return segment
 		}
 	case result.Dispatch != NotThisFormat:
@@ -478,10 +484,10 @@ func (result *WireResult) addSegment(data []byte, s *Segment) {
 	result.Segments = append(result.Segments, *s)
 }
 
-func openSegment(data []byte, item Item) *Segment {
-	opener, reason := readOpener(data[item.Offset:item.End], item.Offset, item.Kind == ResyncItem)
+func openSegment(data []byte, item Item, reader uint64) *Segment {
+	opener, reason := readOpener(data[item.Offset:item.End], item.Offset, item.Kind == ResyncItem, reader)
 	item.Reason = reason
-	return &Segment{Opener: opener, Head: opener.ID, End: item.End, Items: []Item{item}}
+	return &Segment{Opener: opener, Head: opener.ID, framing: opener.framing, End: item.End, Items: []Item{item}}
 }
 
 func (result *WireResult) dispatch(item []byte) bool {
@@ -571,41 +577,64 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	item := classifyItem(body, newer || s.Opener.ID == nil, snapshotKindIn(s.Opener.Registry, budget.capacity.RegistryVersion))
 	item.Offset, item.End = current.offset, current.end
 	if item.Kind == HeaderItem || item.Kind == ResyncItem {
-		next := openSegment(walk.data, item)
-		return item, next, next.Items[0].Reason != ""
+		next := openSegment(walk.data, item, budget.capacity.RegistryVersion)
+		return item, next, !next.Opener.opens
 	}
 	failed := item.failsFraming(s)
-	if s.Opener.ID == nil {
-		item.Kind, item.Reason = UncheckedItem, ""
-		return item, nil, failed
-	}
-	switch item.Kind {
-	case FrameItem:
+	// Without a predecessor no field, link or closing grammar decides framing.
+	switch {
+	case s.framing == nil:
+	case item.Kind == FrameItem:
 		fields := decodeFrame(body, s.Opener.Registry, budget.capacity.RegistryVersion, budget.capacity.StoredBytesPerFrame)
-		predecessor := *s.Head
-		if s.anchor != nil {
-			predecessor = *s.anchor
-			fields.detached = !fields.Transparent && *s.anchor != *s.Head
+		framing := s.checkLinks(walk, &fields, budget.capacity.RegistryVersion)
+		item.healed = framing.link == Healed
+		failed = fields.framingFailed || framing.link == Broken
+		if s.Opener.ID != nil {
+			fields.observePayload(s, budget, retainPayload)
+			item.Frame = &fields.Frame
 		}
-		fields.checkLink(predecessor, nil)
-		if !fields.Transparent && fields.Link == Broken && fields.ComputedID != nil && fields.StoredID != nil {
-			if next, ok := walk.peek(); ok && next.reason == "" {
-				fields.tryHealing(walk.data[next.offset:next.end], budget.capacity.RegistryVersion)
-			}
-		}
-		fields.observePayload(s, budget, retainPayload)
-		item.Frame = &fields.Frame
-		failed = fields.framingFailed || fields.Link == Broken
-	case OffsetsItem:
+	case item.Kind == OffsetsItem:
 		_, reason := checkOffsets(body, nil)
 		failed = reason != ""
-	case LocatorItem:
+	case item.Kind == LocatorItem:
 		// The grammar of a snapshot locator, a kind of registry version 3, is no term
 		// of the framing test.
 		_, reason := locatorDistance(body)
 		failed = reason != ""
 	}
+	if s.Opener.ID == nil {
+		item.Kind, item.Reason = UncheckedItem, ""
+	}
 	return item, nil, failed
+}
+
+// checkLinks judges the link of a frame for this reader, when it read the opener, and
+// for the framing test, whose chain it advances. The item after the frame is the one
+// witness of either.
+func (s *Segment) checkLinks(walk *itemWalk, fields *frameFields, reader uint64) framingLink {
+	check := func(witness *frameFields) framingLink {
+		if s.Opener.ID != nil {
+			predecessor := *s.Head
+			if s.anchor != nil {
+				predecessor = *s.anchor
+				fields.detached = !fields.Transparent && *s.anchor != *s.Head
+			}
+			fields.checkLink(predecessor, witness)
+		}
+		return fields.checkFraming(*s.framing, witness)
+	}
+	framing := check(nil)
+	if fields.awaitsWitness(framing) {
+		if next, ok := walk.peek(); ok && next.reason == "" {
+			if witness := readWitness(walk.data[next.offset:next.end], reader); witness != nil {
+				framing = check(witness)
+			}
+		}
+	}
+	if framing.effective != nil {
+		s.framing = framing.effective
+	}
+	return framing
 }
 
 // observePayload performs R6/R7 and retains ordinary signatures eligible for R20.
@@ -626,11 +655,11 @@ func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPa
 	}
 }
 
-func (s *Segment) appendItem(item Item) {
+func (s *Segment) appendItem(item Item, reader uint64) {
 	s.End = item.End
 	s.Items = append(s.Items, item)
 	if item.Frame != nil && item.Frame.Type == parityType && item.Frame.typeKnown && item.Frame.Link != Broken {
-		s.earlier.remember(item.Frame, s.Opener.Registry > 1)
+		s.earlier.remember(item.Frame, newerSegment(s.Opener.Registry, reader))
 	}
 	if item.Frame != nil && item.Frame.EffectiveID != nil {
 		s.anchor = nil

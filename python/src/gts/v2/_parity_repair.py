@@ -63,8 +63,7 @@ def _walk_run(
                 frame = _decode_frame_at(
                     working,
                     cursor,
-                    newer=segment_version > 1,
-                    future_signatures=segment_version > budget.reader_version,
+                    newer=segment_version > budget.reader_version,
                     segment_version=segment_version,
                     known=_known_frame_types(budget.reader_version),
                 )

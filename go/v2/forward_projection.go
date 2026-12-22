@@ -38,7 +38,9 @@ func clonePending(p *pendingLink) *pendingLink {
 	}
 	n := *p
 	n.fields = cloneOption(p.fields)
-	n.item.Frame = &n.fields.Frame
+	if p.item.Frame != nil {
+		n.item.Frame = &n.fields.Frame
+	}
 	return &n
 }
 

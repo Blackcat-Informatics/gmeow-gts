@@ -74,7 +74,9 @@ def test_incomplete_first_item_does_not_consume_a_slot() -> None:
         decoded_bytes_per_read=RESYNC_MAX,
     )
     walk = _ItemWalk(data, items_per_read=3)
-    opened = _open_input(data, walk, ResyncScanner(data, budget), first_and_second=True)
+    opened = _open_input(
+        data, walk, ResyncScanner(data, budget), first_and_second=True, reader_version=1
+    )
     assert opened.damaged_prefix == _Boundary(0, 199, "torn_tail")
     assert isinstance(opened.decision, _Opener)
     assert opened.decision.scanned
@@ -130,6 +132,7 @@ def test_generation_dispatch_does_not_select_later_opener(
         _ItemWalk(data, items_per_read=8),
         ResyncScanner(data, budget),
         first_and_second=first_and_second,
+        reader_version=1,
     )
     assert opened.decision == expected
     assert opened.refusal is None
@@ -208,7 +211,7 @@ def test_later_version_parity_after_a_stop_is_opaque_as_stopped() -> None:
         c["labelling_units"],
     )
     raw = (_VECTORS / "P1" / case["input_file"]).read_bytes()
-    read = read_content(raw, capacity)
+    read = read_content(raw, capacity, registry_version=1)
     frames = {frame.position: frame for frame in read.wire.segments[0].frames}
     assert fold_state(read, 0, frames[3]) == OpaqueFold("unsupported_critical")
     assert fold_state(read, 0, frames[4]) == OpaqueFold("stopped")
@@ -268,7 +271,7 @@ def test_fold_state_gives_the_p2_reason_of_each_opaque_frame(
 ) -> None:
     """Each opaque frame carries the P2 reason its fold decision site gives."""
     raw, _, capacity = next(_contents("P1", name))
-    read = read_content(raw, capacity)
+    read = read_content(raw, capacity, registry_version=1)
     frames = read.wire.segments[0].frames
     assert {frame.position: fold_state(read, 0, frame) for frame in frames} == expected
 
@@ -281,7 +284,11 @@ def test_walked_header_has_absolute_item_boundary() -> None:
     )
     walk = _ItemWalk(data, items_per_read=1)
     opening = _open_input(
-        data, walk, ResyncScanner(data, budget), first_and_second=False
+        data,
+        walk,
+        ResyncScanner(data, budget),
+        first_and_second=False,
+        reader_version=1,
     )
     assert isinstance(opening.decision, _Opener)
     assert opening.decision.item == _Boundary(0, len(header))
@@ -530,6 +537,7 @@ def test_read_wire_matches_corpus_read_result_for_remaining_fixtures(
             decoded_bytes_per_frame=capacity["decoded_bytes_per_frame"],
             decoded_bytes_per_read=capacity["decoded_bytes_per_read"],
             first_and_second=report[0] == 2,
+            registry_version=report[1],
         )
         file_result = report[-1]
         assert (file_result[0] == 1) == (result.opening.decision == "first_generation")
@@ -704,7 +712,7 @@ def test_valid_first_generation_header_is_not_a_segmentless_result() -> None:
 def _corpus_read(
     name: str, label: str
 ) -> tuple[bytes, ContentCapacity, dict[str, object], list[object]]:
-    """Return the input, capacity, keys and `read_result` of case `label` of `name`."""
+    """Return the input, capacity, reader inputs and `read_result` of a case."""
     part, _, stem = name.rpartition("/")
     folder = _VECTORS / (part or "P1")
     for case in json.loads((folder / f"{stem}.json").read_text())["cases"]:
@@ -724,7 +732,11 @@ def _corpus_read(
         )
         record = cbor2.loads(bytes.fromhex(case["read_result"]))
         trusted, held = record[5]
-        keys = dict(trusted_keys=trusted, held_keys=[HeldKey(*key) for key in held])
+        keys = dict(
+            trusted_keys=trusted,
+            held_keys=[HeldKey(*key) for key in held],
+            registry_version=record[1],
+        )
         return (
             (folder / case["input_file"]).read_bytes(),
             capacity,
@@ -870,7 +882,7 @@ def test_identifierless_frame_preserves_anchored_count(label: str) -> None:
 def test_frame_with_unknown_codec_is_opaque_as_unknown_codec(name: str) -> None:
     """A frame of an unknown payload codec is opaque as `unknown_codec`."""
     raw = (_VECTORS / "P1" / f"{name}.bin").read_bytes()
-    read = read_content(raw)
+    read = read_content(raw, registry_version=1)
     frame = read.wire.segments[0].frames[0]
     assert fold_state(read, 0, frame) == OpaqueFold("unknown_codec")
 
