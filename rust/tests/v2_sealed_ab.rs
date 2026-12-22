@@ -305,6 +305,21 @@ fn the_writer_reproduces_the_pinned_bytes_of_file_a() {
     assert_eq!(blake3::hash(&raw).to_hex().as_str(), PINNED_DIGEST);
 }
 
+/// The length and the BLAKE3 digest of file B of the one record of
+/// `the_writer_reproduces_the_pinned_bytes_of_file_b`.
+const PINNED_B_LENGTH: usize = 353;
+const PINNED_B_DIGEST: &str = "d8cc86cbedf96e98b0d285602b346526c65f090eee9239907089d544f5314476";
+
+/// INVARIANT: the writer reproduces the pinned bytes of file B, the file whose key survives the
+/// withdrawal of the key of A, so the bytes that a reader of B still opens are published exactly
+/// (the exact input bytes of the example).
+#[test]
+fn the_writer_reproduces_the_pinned_bytes_of_file_b() {
+    let raw = sealed_segment(&key_b(), &[Record { name: [9; 32] }]);
+    assert_eq!(raw.len(), PINNED_B_LENGTH);
+    assert_eq!(blake3::hash(&raw).to_hex().as_str(), PINNED_B_DIGEST);
+}
+
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::new(), |mut out, byte| {
