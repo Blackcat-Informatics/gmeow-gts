@@ -350,7 +350,7 @@ func (o Opener) openFrame(frame *Frame, i int, ordinal uint64, table *segmentKey
 		if work.stopped != nil {
 			return sealedFrameOutcome{}
 		}
-		use := table.uses[keyIndex]
+		use, _ := table.uses.get(keyIndex)
 		if resolution.Status == KeyNotHeld {
 			resolution.SealedFrames = use.count
 		}

@@ -233,6 +233,7 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 	parts := region.parts()
 	body := candidateBytes(parts, item.Offset, end-item.Offset, make([]byte, end-item.Offset))
 	r.region = nil
+	r.accepted++
 	r.dispatch, r.terminal = SecondGeneration, ""
 	r.scanner.scannedEnd = max(r.scanner.scannedEnd, item.Offset+1)
 	r.resetWalk(uint64(end), r.wire.input.count+1, prior)
