@@ -5,6 +5,7 @@
 //! step 2): the release is read as one sealed segment under the supplied segment key, and each
 //! asset is the blob member that its `urn:handoff:` name is bound to.
 
+import { READER_REGISTRY_VERSION } from "./v2_scope.js";
 import { UINT_MAX, WorkBudget, BudgetExhausted } from "./v2_budget.js";
 import { Dictionary, decodeTermsRecord } from "./v2_content.js";
 import { scheduleKeyInput, type SegmentKeyEntry } from "./v2_key_input.js";
@@ -324,6 +325,9 @@ export function admitRelease(
             budget,
             read: { failedOpenings: new Map() },
             decodedLimit: capacity.decodedBytesPerFrame,
+            readerRegistry: READER_REGISTRY_VERSION,
+            decodedTotalLimit: capacity.decodedBytesPerRead,
+            innerDecoded: { total: 0n },
         });
         if (opened.findings.length > 0 || opened.unopened > 0) {
             throw new InvalidState("incomplete sealed view");

@@ -739,7 +739,8 @@ impl SegmentOpening {
 
 /// Judge the packs and the member indexes of the segment once its sealed frames are opened (P4-24,
 /// P4-41, P8-62, P8-44 and P8-45). A `chunk` member of a sealed pack is referenced when a clear
-/// frame or a sealed `blob` member of the segment names its digest.
+/// frame, a sealed `blob` member or an entry of a sealed `recipe` or `value` member of the segment
+/// names its digest.
 fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
     let mut referenced = named_units(&segment.frames);
     referenced.extend(
@@ -757,6 +758,21 @@ fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
             .flat_map(|pack| pack.units.iter().filter(|unit| unit.blob))
             .map(|unit| unit.digest),
     );
+    // The digests that the entries of the sealed recipes and values name are referenced (P4-41).
+    referenced.extend(
+        segment
+            .frames
+            .iter()
+            .filter_map(|frame| match &frame.sealed {
+                Some(SealedOutcome::Opened(InnerFrame {
+                    detail: InnerDetail::Pack(pack),
+                    unfolded: None,
+                    ..
+                })) => Some(pack),
+                _ => None,
+            })
+            .flat_map(|pack| pack.named.iter().copied()),
+    );
     for frame in &segment.frames {
         let Some(SealedOutcome::Opened(InnerFrame {
             detail: InnerDetail::Pack(pack),
@@ -766,9 +782,6 @@ fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
         else {
             continue;
         };
-        if pack.declarations > 0 {
-            state.gap("a sealed pack with a recipe or a value member");
-        }
         for _ in pack.units.iter().filter(|unit| unit.damaged) {
             state.findings.push(
                 SealedFinding::at_item(frame.position, DAMAGED_FRAME, PAYLOAD_DIGEST).at_step(14),

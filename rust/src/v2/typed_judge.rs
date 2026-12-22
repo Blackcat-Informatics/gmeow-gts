@@ -6,8 +6,8 @@
 //! the grammar of one decoded payload.
 
 use super::{
-    frame::{holds_structural_index, last_frame_type, STRUCTURAL_INDEX},
-    HeaderError, MalformedReason,
+    frame::{holds_structural_index, last_frame_type, SNAPSHOT, STRUCTURAL_INDEX},
+    Decoder, HeaderError, MalformedReason,
 };
 
 const BINDINGS: u64 = 6;
@@ -73,12 +73,38 @@ pub(super) fn typed_failure(
         PACK => walk.pack(),
         INDEX => walk.index(false),
         STRUCTURAL_INDEX if holds_structural_index(registry, reader) => walk.index(true),
+        SNAPSHOT if holds_structural_index(registry, reader) => {
+            return snapshot_failure(decoded, cutoff);
+        }
         _ => return None,
     };
     match walked {
         Err(WalkStop::Failure(failure)) => Some(failure),
         Err(WalkStop::Silent) | Ok(()) => None,
     }
+}
+
+/// The first failure of the decoded payload of a `snapshot`, `E([role, body])` (P10 4.1): exactly
+/// one two-element record, a role from 1 to 3 (`unregistered_value` otherwise) and one item of the
+/// closed grammar of P1 1.1 as its body, with nothing after it (`wrong_length`). The body nests to
+/// the bound (P1 1.1): when an item of it is too deep (`cutoff` before the end), only the record
+/// and the role before it are judged and the refusal of its depth stands for the rest.
+fn snapshot_failure(decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
+    let complete = cutoff >= decoded.len();
+    let mut walk = Decoder::new(&decoded[..cutoff.min(decoded.len())], 0);
+    let mut judge = || {
+        walk.record(2)?;
+        let unregistered = walk.error(MalformedReason::UnregisteredValue);
+        if !(1..=3).contains(&walk.uint()?) {
+            return Err(unregistered);
+        }
+        if complete {
+            walk.closed_item()?;
+            walk.end()?;
+        }
+        Ok(())
+    };
+    judge().err()
 }
 
 /// How the walk of a payload ends early.
@@ -705,5 +731,55 @@ impl RecordWalk<'_> {
             walk.uint()?;
             walk.uint().map(|_| ())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{typed_failure, MalformedReason, SNAPSHOT};
+
+    /// The first failure of a snapshot payload, read by a reader of registry version 3 in a
+    /// segment of that version.
+    fn snapshot(payload: &[u8]) -> Option<(MalformedReason, usize)> {
+        typed_failure(SNAPSHOT, payload, None, payload.len(), 3, 3)
+            .map(|failure| (failure.reason, failure.offset))
+    }
+
+    /// INVARIANT: a snapshot payload is one record `[role, body]` with a role from 1 to 3 and one
+    /// item of the closed grammar as its body, and nothing after it (P10 4.1; P1 1.4).
+    #[test]
+    fn a_snapshot_payload_is_one_role_tagged_pair() {
+        assert_eq!(
+            snapshot(&[0x82, 0x01, 0x80]),
+            None,
+            "role 1 with an empty body"
+        );
+        assert_eq!(
+            snapshot(&[0x82, 0x03, 0x41, 0x00]),
+            None,
+            "role 3 with bytes"
+        );
+        for role in [0x00, 0x04] {
+            assert_eq!(
+                snapshot(&[0x82, role, 0x80]),
+                Some((MalformedReason::UnregisteredValue, 1)),
+                "role {role}"
+            );
+        }
+        assert_eq!(
+            snapshot(&[0x83, 0x01, 0x80, 0x80]),
+            Some((MalformedReason::WrongLength, 0)),
+            "a record of three elements"
+        );
+        assert_eq!(
+            snapshot(&[0x82, 0x01, 0x80, 0x00]),
+            Some((MalformedReason::WrongLength, 3)),
+            "a byte after the record"
+        );
+        assert_eq!(
+            snapshot(&[0x82, 0x01, 0xa0]),
+            Some((MalformedReason::WrongType, 2)),
+            "a map as the body"
+        );
     }
 }

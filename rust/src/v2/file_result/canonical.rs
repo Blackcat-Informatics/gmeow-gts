@@ -37,11 +37,12 @@ use super::{
 };
 use crate::v2::{
     attachments::{decode_pack, BLOB, CHUNK, PACK, RECIPE, VALUE},
-    canonical_form::{write_regions, BlankNames, Encoded, FormError, Graph, ROWS_PER_FRAME, TERMS},
+    canonical_form::{
+        record_entries, record_frames, write_regions, BlankNames, Encoded, FormError, Graph, TERMS,
+    },
     decode_header,
     fold::{fold_projection, FoldOutcome},
     frame::{decode_written_frame, COMMIT, INDEX, PARITY},
-    rdf::RdfProjection,
     reader::{
         ClosingFinding, ItemKind, LinkState, PayloadState, ReadAccess, WireFrame, WireItem,
         WireSegment,
@@ -49,7 +50,7 @@ use crate::v2::{
     writer::{IndexFold, SegmentWriter},
     Decoder, Header, BLAKE3_256, CANONICAL_FORM,
 };
-use crate::wire::{self, uint};
+use crate::wire;
 
 /// The `unchecked_reason` `labelling_refused` of a level (P7 4.6).
 const LABELLING_REFUSED: u64 = 3;
@@ -67,8 +68,9 @@ const COMMIT_CHECK: u64 = 9;
 const INDEX_CHECK: u64 = 10;
 const CONTENT_DIGEST: u64 = 12;
 
-/// The frame type `bindings` (P1).
+/// The frame types `bindings` and `suppress` (P1).
 const BINDINGS: u64 = 6;
+const SUPPRESS: u64 = 7;
 
 /// The kind that the comparison gives a `pack` of the value region; a pack of the blob region keeps
 /// the type `pack`.
@@ -410,26 +412,26 @@ fn structure(segment: &Segment<'_, '_>) -> Result<Option<Difference>, ResultErro
             .append(kind, &content, &payload)
             .map_err(unsupported)?;
     }
-    let bindings = graph.bindings(&projection)?;
-    for chunk in bindings.chunks(ROWS_PER_FRAME) {
-        let content = wire::encode(&Value::Array(vec![uint(chunk.len())]));
-        let mut payload = Vec::new();
-        super::head(4, super::count(chunk.len())?, &mut payload);
-        for body in chunk {
-            payload.extend_from_slice(body);
+    let (bindings, suppression) = record_entries(&projection, &graph)?;
+    for (kind, entries) in [(BINDINGS, &bindings), (SUPPRESS, &suppression)] {
+        for (content, payload) in record_frames(entries)? {
+            writer
+                .append(kind, &content, &payload)
+                .map_err(unsupported)?;
         }
-        writer
-            .append(BINDINGS, &content, &payload)
-            .map_err(unsupported)?;
     }
     writer.commit().map_err(unsupported)?;
     let labelled = matches!(segment.fold, Some(FoldOutcome::Labelled(_)));
     writer
         .append_index(IndexFold {
             lines: super::count(graph.lines.len())?,
-            // A record is a binding, a blob of the blob set or a pair of VALUES (P5).
+            // A record is a binding, a suppression entry, a blob of the blob set or a pair of
+            // VALUES (P5).
             records: super::count(
-                bindings.len() + projection.blobs().len() + projection.value_terms().len(),
+                bindings.len()
+                    + suppression.len()
+                    + projection.blobs().len()
+                    + projection.value_terms().len(),
             )?,
             blank_nodes: graph.blank_nodes()?,
             content_digest: labelled.then_some([0; 32]),
@@ -489,31 +491,6 @@ fn expected_registry(header: &Header<'_>) -> u64 {
     }
 }
 
-impl Graph<'_> {
-    /// The encoded entries of the canonical `bindings` frames, in ascending byte order (P3, "The
-    /// canonical bindings frames"). Each binding line is `[1, [slot, referent]]` with the slot of
-    /// its term `[1]`; the frame writes the slot `[1, id]`.
-    fn bindings(&self, projection: &RdfProjection) -> Result<Vec<Vec<u8>>, ResultError> {
-        let mut entries = BTreeSet::new();
-        for (line, terms) in projection.record_lines() {
-            let (Some([0x82, 0x01, 0x82, 0x81, 0x01]), [term]) = (line.get(..5), terms.as_slice())
-            else {
-                return Err(ResultError::Unsupported(
-                    "a suppression entry or an unresolved binding term in the canonical check",
-                ));
-            };
-            let id = self.ids.get(term).copied().ok_or(ResultError::Unsupported(
-                "a bound term without a canonical id",
-            ))?;
-            let mut body = vec![0x82, 0x82, 0x01];
-            super::head(0, id, &mut body);
-            body.extend_from_slice(line.get(5..).unwrap_or_default());
-            entries.insert(body);
-        }
-        Ok(entries.into_iter().collect())
-    }
-}
-
 impl From<FormError> for ResultError {
     fn from(error: FormError) -> Self {
         match error {
@@ -540,7 +517,7 @@ fn check_of(kind: u64) -> u64 {
         TERMS => TERMS_CHECK,
         2..=5 => ROWS_CHECK,
         BINDINGS => BINDINGS_CHECK,
-        7 => SUPPRESSION_CHECK,
+        SUPPRESS => SUPPRESSION_CHECK,
         CHUNK | BLOB | RECIPE | 12 | PACK => BLOB_REGION,
         COMMIT => COMMIT_CHECK,
         INDEX => INDEX_CHECK,

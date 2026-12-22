@@ -4,7 +4,6 @@
 package ca.blackcatinformatics.gts.v2
 
 import ca.blackcatinformatics.gts.ByteString
-import ca.blackcatinformatics.gts.v2.read.requireSupportedFrame
 
 internal data class FrameEnvelope(
     val type: ULong?,
@@ -47,7 +46,6 @@ internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 
     val identityStart = fields.offset
     val code = problems.observe { fields.next().uint() }
     problems.record(code == 0uL || (!newer && code != null && code > 16uL), "unregistered_value")
-    requireSupportedFrame(code, minOf(registry, readerVersion))
     val structural = code == 21uL && readerVersion >= 3uL
     problems.record(structural && registry < 3uL, "forbidden_combination")
     val known = code != null && (code in 1uL..16uL || structural)

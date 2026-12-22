@@ -40,13 +40,16 @@ class _Tee:
         self.entries.append((item, units))
 
 
-def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingResult:
+def label_budgeted(
+    source: LabellingInput, meter: LabellingMeter, limit: int = UINT_MAX
+) -> LabellingResult:
     """Label ``source`` and debit every charge of the schedule to ``meter``.
 
     Raises ``BudgetExhausted`` at the first debit that its credit cannot cover, and
     ``ReadCancelled`` when the caller's signal is observed; no result is returned in
     either case. The walk runs with the limit `2^64 - 1`, so L1's refusal `limit` is
-    never produced.
+    never produced unless `limit` is lower: an honoured mark supplies its own walk limit
+    (P7 2.1), which the allowance of the input never undercuts.
     """
     if not len(source):
         # The empty line set has no L1 debit or observation point.
@@ -91,11 +94,17 @@ def label_budgeted(source: LabellingInput, meter: LabellingMeter) -> LabellingRe
     )
 
     # Pass 2: the walk. The fresh refinement of a component is debited again.
-    limitless = _Budget(UINT_MAX, ())
+    broken_by = tuple(
+        sorted(item.failure for _, _, diagnostic, _ in passes for item in diagnostic)
+    )
+    walk = _Budget(max(limit, allowance), broken_by)
+    walk.charge(split)
     completed = []
     for search, dimensions, diagnostic, fresh_entries in passes:
+        walk.source = search.smallest_source(search.top)
+        walk.nodes = dimensions.blank_nodes
         meter.replay(fresh_entries)
-        result = _ComponentWalk(search, limitless, meter).run()
+        result = _ComponentWalk(search, walk, meter).run()
         completed.append((search, dimensions, diagnostic, result.call))
     # The walk gives the exact attaining count of every call, so no search runs
     # outside the metered walk (L1 8.6).

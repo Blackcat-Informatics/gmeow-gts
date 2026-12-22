@@ -7,6 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ciborium::value::Value;
+use sha2::{Digest, Sha256};
+
 use super::{
     bytes::HEX_DIGITS,
     rows::{RowKind, SourceRow},
@@ -56,6 +59,13 @@ pub(in crate::v2) struct Dictionary {
     written: HashMap<Vec<u8>, u64>,
     /// The terms of the pool that stand for a value named by reference.
     referenced: HashSet<usize>,
+}
+
+/// The digest `D` of the IRI `iri` (P5-23b): the SHA-256 digest of the deterministic encoding of
+/// `[1, iri]`.
+pub(in crate::v2) fn iri_digest(iri: &str) -> [u8; 32] {
+    let record = Value::Array(vec![Value::from(1), Value::Text(iri.to_owned())]);
+    Sha256::digest(crate::wire::encode(&record)).into()
 }
 
 /// The kind code of a wire term (P3, "The term model").
@@ -135,6 +145,72 @@ impl Dictionary {
         self.entry(id).and_then(|entry| entry.resolved)
     }
 
+    /// The wire form of the term that a `terms` frame defines with id `id`, or `None` for an id
+    /// that no frame defines or that a frame left undecoded reserves.
+    pub(in crate::v2) fn wire(&self, id: u64) -> Option<&WireTerm> {
+        self.entry(id).map(|entry| &entry.wire)
+    }
+
+    /// Whether the term of the pool with index `index` is an IRI.
+    pub(in crate::v2) fn is_iri(&self, index: usize) -> bool {
+        matches!(self.terms[index], Term::Iri(_))
+    }
+
+    /// The pool indexes of the three components of the triple term of the pool with index `index`,
+    /// or `None` for any other term.
+    pub(in crate::v2) fn triple_parts(&self, index: usize) -> Option<[usize; 3]> {
+        match self.terms[index] {
+            Term::Triple(parts) => Some(parts),
+            _ => None,
+        }
+    }
+
+    /// The digest `D` of the term of the pool with index `index` (P5-23b): the SHA-256 digest of
+    /// the deterministic encoding of its record. A literal hashes its datatype or language text
+    /// once more, and a triple term holds the digests of its three components. `cache` keeps each
+    /// digest, so a term is hashed once however many rows name it.
+    pub(in crate::v2) fn occurrence_digest(
+        &self,
+        index: usize,
+        cache: &mut HashMap<usize, [u8; 32]>,
+    ) -> [u8; 32] {
+        if let Some(digest) = cache.get(&index) {
+            return *digest;
+        }
+        let text = |text: &str| Value::Text(text.to_owned());
+        let hashed = |value: &Value| Sha256::digest(crate::wire::encode(value));
+        let record = match &self.terms[index] {
+            Term::Iri(iri) => vec![Value::from(1), text(iri)],
+            Term::Blank(label) => vec![Value::from(0), text(label)],
+            Term::Typed(lexical, datatype) => vec![
+                Value::from(2),
+                text(lexical),
+                Value::from(1),
+                Value::Bytes(hashed(&text(datatype)).to_vec()),
+            ],
+            Term::Language(lexical, language, direction) => vec![
+                Value::from(2),
+                text(lexical),
+                Value::from(match direction {
+                    None => 2,
+                    Some(Direction::Ltr) => 3,
+                    Some(Direction::Rtl) => 4,
+                }),
+                Value::Bytes(hashed(&text(language)).to_vec()),
+            ],
+            Term::Triple(parts) => {
+                let mut record = vec![Value::from(3)];
+                for &part in parts {
+                    record.push(Value::Bytes(self.occurrence_digest(part, cache).to_vec()));
+                }
+                record
+            }
+        };
+        let digest: [u8; 32] = hashed(&Value::Array(record)).into();
+        cache.insert(index, digest);
+        digest
+    }
+
     /// The kind of the term with id `id`, `0` when none is known.
     fn kind_at(&self, id: u64) -> u64 {
         self.entry(id).map_or(0, |entry| kind_code(&entry.wire))
@@ -157,7 +233,7 @@ impl Dictionary {
 
     /// Whether the term with id `id` is named by reference, directly or inside a `triple` at any
     /// depth.
-    pub(super) fn by_reference(&self, id: u64) -> bool {
+    pub(in crate::v2) fn by_reference(&self, id: u64) -> bool {
         match self.entry(id).map(|entry| &entry.wire) {
             Some(WireTerm::LiteralRef(..) | WireTerm::ValueRef(..)) => true,
             Some(WireTerm::Triple(parts)) => parts.iter().any(|&part| self.by_reference(part)),

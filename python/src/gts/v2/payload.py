@@ -7,7 +7,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import zstandard
 
@@ -23,6 +23,9 @@ from .frame import (
     _storage_matches,
 )
 from .framing import CBOR_PAYLOAD_TYPES, NESTING_LIMIT, depth_refusal
+
+if TYPE_CHECKING:
+    from .marks import MarkLimits
 
 _UINT_MAX = (1 << 64) - 1
 
@@ -145,6 +148,11 @@ class PayloadBudget:
         # frames are checked: a deep payload's typed grammar is judged by P1 2.7.
         self.reader_version = 1
         self.segment_version = 1
+        # The budget of the limits of an honoured `hostile` mark of the scope being
+        # read, kept over the frames of that scope alone (P7 2.1), or `None`.
+        self.scope: PayloadBudget | None = None
+        # The limits of the input `marks`, or `None` for a reader that honours no mark.
+        self.marks: MarkLimits | None = None
 
     @property
     def total_refused(self) -> bool:
@@ -234,7 +242,12 @@ class PayloadBudget:
         stored = frame.check_storage()
         if frame.storage is not None and stored is not True:
             return False
-        checked = self._check(frame, stored)
+        # The repair's payload was judged by the mark when its frame was read.
+        scope, self.scope = self.scope, None
+        try:
+            checked = self._check(frame, stored)
+        finally:
+            self.scope = scope
         return checked.state == "verified" or (
             isinstance(frame.storage, CompressedStorage)
             and checked.state == "unchecked"
@@ -308,6 +321,12 @@ class PayloadBudget:
         refused = self.charge_decoded(length)
         if refused is not None:
             return PayloadCheck("unchecked", stored, "total_decoded", refused)
+        if self.scope is not None:
+            # The limits of an honoured mark refuse after the capacity step; a frame
+            # they refuse stays in the total of the read (P7 2.1).
+            scoped = self.scope._admit_scoped(frame, stored)
+            if scoped is not None:
+                return scoped
         if self.defer:
             limits = copy(self)
             limits.trace = None
@@ -317,6 +336,30 @@ class PayloadBudget:
                 pending=_PendingPayload(lambda: limits._decode(frame, stored, target)),
             )
         return self._decode(frame, stored, target)
+
+    def _admit_scoped(
+        self, frame: Frame | _PayloadFields, stored: bool | None
+    ) -> PayloadCheck | None:
+        """Return the refusal of a frame by this budget, or `None` when it is admitted.
+
+        The stored size, the decoded size and the total, in that order, as the capacity
+        step judges them; a refused total refuses every later frame.
+        """
+        length = frame.decoded_length
+        if not self._total_refused:
+            for size in (
+                len(frame.stored_payload),
+                len(frame.content),
+                frame.encoded_signatures_size,
+            ):
+                if size > self._stored_limit:
+                    return PayloadCheck("unchecked", stored, "stored_size", size)
+            if length > self._decoded_limit:
+                return PayloadCheck("unchecked", stored, "decoded_size", length)
+        refused = self._charge(length)
+        if refused is not None:
+            return PayloadCheck("unchecked", stored, "total_decoded", refused)
+        return None
 
     def _decode(
         self,

@@ -17,7 +17,7 @@ pub(super) use terms::{
     decode_terms, reserved_ids, Gaps, LiteralShape, Located, TermsFault, WireTerm,
 };
 pub(crate) use values::value_kind;
-pub(super) use values::ValueKey;
+pub(super) use values::{read_value, ValueKey};
 
 pub use nquads::NQuadsExportError;
 
@@ -31,8 +31,9 @@ use std::{
 use super::{
     attachments::{decode_external, CHUNK, EXTERNAL, PACK, RECIPE},
     frame::{
-        unknown_ancillary, Frame, FrameError, COMMIT, INDEX, PARITY, STRUCTURAL_INDEX,
-        STRUCTURAL_REGISTRY_VERSION,
+        unknown_ancillary, Frame, FrameError, CERTIFICATION, COMMIT, EXECUTABLE, INDEX, PARITY,
+        SNAPSHOT, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX,
+        STRUCTURAL_REGISTRY_VERSION, SUMMARY,
     },
     reader::{
         Dispatch, ItemKind, LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState,
@@ -1048,7 +1049,10 @@ pub(crate) fn project_segments<'w>(
                 6 => projector
                     .read_bindings(&dictionary, payload)
                     .map_err(FrameIssue::from),
-                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED => Ok(()),
+                // These types add nothing to the fold (P10 4.1; P11 1; P5 4.5 to 4.7; P12-4).
+                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED | SNAPSHOT
+                | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
+                | STRING_INDEX => Ok(()),
                 kind => Err(FrameIssue::UnsupportedFrameType(kind)),
             };
             if let Some(refused) = refused_at {

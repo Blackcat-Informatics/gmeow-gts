@@ -56,6 +56,11 @@ impl TermPool {
         &self.terms[id]
     }
 
+    /// The number of terms of the pool.
+    pub(crate) fn len(&self) -> usize {
+        self.terms.len()
+    }
+
     pub(crate) fn is_node(&self, id: usize) -> bool {
         matches!(self.term(id), Term::Iri(_) | Term::Blank { .. })
     }
@@ -136,19 +141,17 @@ fn blank_label(
         Some(other) => text(Some(other))?.as_bytes().to_vec(),
     };
     let int = |number: usize| Value::Int(i128::try_from(number).unwrap_or(i128::MAX));
-    let scope = match snapshot {
-        None => Value::Array(vec![Value::Int(1)]),
-        Some(ordinal) => Value::Array(vec![Value::Int(2), int(ordinal)]),
+    // The label of the node within its segment (P3 6.1 `E([ordinal, label])`): the bare text of a
+    // named blank node of the segment, `[ordinal, text]` in a snapshot, `[index]` for an anonymous
+    // blank node of the segment and `[ordinal, index]` in a snapshot. The four shapes differ, so no
+    // two nodes of one segment share a label.
+    let inner = match (snapshot, label.is_empty()) {
+        (None, false) => Value::Bytes(label),
+        (None, true) => Value::Array(vec![int(anonymous)]),
+        (Some(ordinal), false) => Value::Array(vec![int(ordinal), Value::Bytes(label)]),
+        (Some(ordinal), true) => Value::Array(vec![int(ordinal), int(anonymous)]),
     };
-    let name = if label.is_empty() {
-        Value::Array(vec![Value::Int(1), int(anonymous)])
-    } else {
-        Value::Array(vec![Value::Int(2), Value::Bytes(label)])
-    };
-    Ok(encode_value(
-        &Value::Array(vec![scope, name]),
-        FloatForm::Key,
-    ))
+    Ok(encode_value(&inner, FloatForm::Key))
 }
 
 fn integer_id(value: &Value) -> Result<i128, u8> {
@@ -221,6 +224,16 @@ pub(crate) fn frame_values(
 pub(crate) struct RdfSegment {
     ordinal: usize,
     refs: Vec<usize>,
+    notes: Vec<TermNote>,
+}
+
+/// One term map that holds keys the fold ignores (P9 5.6a): its zero-based index in the frame's
+/// term list, the term it was converted to, and the map of the ignored keys.
+#[derive(Clone, Debug)]
+pub(crate) struct TermNote {
+    pub(crate) index: usize,
+    pub(crate) term: usize,
+    pub(crate) keys: Value,
 }
 
 type Groups<'v> = Vec<(RowKind, &'v Value)>;
@@ -230,7 +243,13 @@ impl RdfSegment {
         Self {
             ordinal,
             refs: Vec::new(),
+            notes: Vec::new(),
         }
+    }
+
+    /// The term notes of the frame that `add_frame` accepted last, which the next call replaces.
+    pub(crate) fn take_notes(&mut self) -> Vec<TermNote> {
+        std::mem::take(&mut self.notes)
     }
 
     /// The term of a source id defined by an accepted frame (rule 5 otherwise).
@@ -524,7 +543,8 @@ impl RdfSegment {
         }
         let mut pending: Vec<usize> = Vec::new();
         let mut invalid_triple = false;
-        for raw in terms {
+        self.notes.clear();
+        for (index, raw) in terms.iter().enumerate() {
             let fields = raw.fields();
             let kind = match (raw, fields.get("k")) {
                 (Value::Map(_), Some(Value::Int(kind))) if (0..=3).contains(kind) => *kind,
@@ -549,6 +569,13 @@ impl RdfSegment {
             );
             if ignored.contains_invalid_text() {
                 return Err(9);
+            }
+            if !ignored.entries().unwrap_or_default().is_empty() {
+                self.notes.push(TermNote {
+                    index,
+                    term: id,
+                    keys: ignored,
+                });
             }
         }
         if invalid_triple {

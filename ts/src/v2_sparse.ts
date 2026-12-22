@@ -24,7 +24,11 @@ import {
     type Frame,
 } from "./v2_frame.js";
 import { contextHash, frameIdentifier } from "./v2_integrity.js";
-import { storedMatches, checkPayload } from "./v2_payload.js";
+import {
+    storedMatches,
+    checkPayload,
+    type ReferenceTarget,
+} from "./v2_payload.js";
 import { decodePack } from "./v2_rdf_rebuild.js";
 import { RdfProjectionError } from "./v2_rdf_cursor.js";
 import { Buffer } from "node:buffer";
@@ -46,7 +50,6 @@ import {
 } from "./v2_sparse_suppress.js";
 import { encodeCanonical } from "./browser_wire.js";
 import { writeCapacity, type Capacity } from "./v2_read_result.js";
-import { notImplemented } from "./v2_scope.js";
 import {
     BudgetExhausted,
     ReadCancelled,
@@ -964,6 +967,7 @@ function procedure(
         dictionary: new Dictionary(),
         termsFrames: [],
         formedKept: 0n,
+        verified: new Map(),
     };
 
     // THE DICTIONARY: the covered `terms` frames of the segment, read whole in item order.
@@ -1010,21 +1014,31 @@ function procedure(
     return { scope: answer.scope, items };
 }
 
+/**
+ * The payload check of a frame read by range (P7 3.9 check 4). A compressed frame and a
+ * `stored_reference` frame charge their decoded length first; `target` then resolves the
+ * referenced payload of a `stored_reference` frame (REFERENCE LOOKUP).
+ */
 function sparsePayload(
     frame: Frame,
     read: SparseRead,
     ranges: Ranges,
     registry: bigint,
+    target?: (position: bigint) => ReferenceTarget,
 ) {
-    if (frame.storage.kind === "reference") {
-        throw notImplemented(
-            "a stored_reference payload in a read by range (P1 section 3.1a)",
-        );
-    }
     if (storedMatches(frame.storage, [frame.storedPayload]) === false)
         throw new SparseStop("payload");
     if (frame.storage.kind === "compressed") ranges.charge(frame.decodedLength);
-    return checkPayload(frame, read.registryVersion, registry);
+    if (frame.storage.kind !== "reference" || target === undefined) {
+        return checkPayload(frame, read.registryVersion, registry);
+    }
+    ranges.charge(frame.decodedLength);
+    return checkPayload(
+        frame,
+        read.registryVersion,
+        registry,
+        target(frame.storage.target),
+    );
 }
 
 function unitHead(
@@ -1168,6 +1182,8 @@ interface FetchContext {
     /** The terms frames in item order, each with the ids it reserves through its end. */
     termsFrames: Array<{ item: number; reserved: bigint }>;
     formedKept: bigint;
+    /** The covered frames already read whole and verified locally, by position: each is read once. */
+    verified: Map<number, ReadFrame>;
 }
 
 /** A covered frame read whole and verified locally (P7 3.9, READING A FRAME, LOCAL VERIFICATION). */
@@ -1184,7 +1200,15 @@ function readCovered(
     context: FetchContext,
     cov: Covered,
     type: bigint,
+    direct = false,
 ): ReadFrame {
+    const known = context.verified.get(cov.position);
+    if (known !== undefined) {
+        if (direct && known.frame.storage.kind === "reference") {
+            throw new SparseStop("payload");
+        }
+        return known;
+    }
     const { ranges, read } = context;
     // 1. The item before the frame.
     const predecessor =
@@ -1218,6 +1242,10 @@ function readCovered(
         throw error;
     }
     const frame = frameOf(whole.bytes, context.registry, "payload");
+    // The target of a reference is stored directly: a second hop is never followed.
+    if (direct && frame.storage.kind === "reference") {
+        throw new SparseStop("payload");
+    }
     // 3. The identifier.
     if (
         !equalBytes(
@@ -1228,9 +1256,42 @@ function readCovered(
         throw new SparseStop("identifier");
     }
     // 4. The payload: stored check, decode and the rules of the content.
-    const state = sparsePayload(frame, read, ranges, context.registry);
+    const state = sparsePayload(
+        frame,
+        read,
+        ranges,
+        context.registry,
+        (position) => referenceTarget(context, cov, position, type),
+    );
     if (state.kind !== "verified") throw new SparseStop("payload");
-    return { frame, payload: state.decoded };
+    const verified = { frame, payload: state.decoded };
+    context.verified.set(cov.position, verified);
+    return verified;
+}
+
+/**
+ * REFERENCE LOOKUP (P7 3.9, P1 3.1a): the decoded payload of the earlier covered ordinary frame of
+ * the same type that the `stored_reference` frame `cov` names by `position`, read and verified locally once. A
+ * target that is not earlier, not covered, of another type or itself a reference gives `payload`;
+ * a failure of the read of the target keeps its own reason.
+ */
+function referenceTarget(
+    context: FetchContext,
+    cov: Covered,
+    position: bigint,
+    type: bigint,
+): ReferenceTarget {
+    if (position >= BigInt(cov.position)) {
+        throw new SparseStop("payload");
+    }
+    const target = context.covered[Number(position)];
+    if (context.types[target.position] !== type) {
+        throw new SparseStop("payload");
+    }
+    return {
+        kind: "verified",
+        decoded: readCovered(context, target, type, true).payload,
+    };
 }
 
 /**

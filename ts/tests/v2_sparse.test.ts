@@ -7,6 +7,9 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { test } from "node:test";
 import { UINT_MAX, WorkBudget } from "../src/v2_budget.js";
 import { readAnswer, encodeAnswer, type SparseRead } from "../src/v2_sparse.js";
+import { contextHash } from "../src/v2_integrity.js";
+import { V2SegmentWriter } from "../src/v2_writer.js";
+import { mustEncode } from "../src/wire.js";
 
 const P7 = new URL("../../../vectors/v2/P7/", import.meta.url);
 
@@ -99,4 +102,103 @@ test("readAnswer refuses a read by range whose access is not sparse (P7 3.9)", (
             }),
         RangeError,
     );
+});
+
+/** The body that both chunk frames hold: 40 bytes, so its stored form has a one-byte length head. */
+const UNIT_BODY = Uint8Array.from({ length: 40 }, (_, index) => index);
+
+/**
+ * A segment of two chunk frames that hold the same unit and a structural index, closed with its
+ * offsets item and locator. `second` writes the item of the second chunk frame from its plain
+ * item; the identity of a frame does not depend on its storage, so the chain is unchanged.
+ */
+function chunkSegment(second: (plain: Uint8Array) => Uint8Array): Uint8Array {
+    const writer = new V2SegmentWriter({ structuralIndex: true });
+    const content = mustEncode([contextHash("gts2 unit", UNIT_BODY)]);
+    const ends = [writer.bytes().length];
+    writer.append(8, content, UNIT_BODY);
+    ends.push(writer.bytes().length);
+    writer.append(8, content, UNIT_BODY);
+    ends.push(writer.bytes().length);
+    writer.appendStructuralIndex();
+    ends.push(writer.bytes().length);
+    const closed = writer.bytes();
+    const items = ends.map((end, index) =>
+        closed.subarray(index === 0 ? 0 : ends[index - 1], end),
+    );
+    items[2] = second(items[2]);
+    const sizes = items.map((item) => item.length);
+    const offsets = mustEncode([4, sizes]);
+    const locator = Buffer.alloc(11);
+    locator.set([0x82, 3, 0x1b]);
+    locator.writeBigUInt64BE(BigInt(sizes[3] + offsets.length), 3);
+    return Buffer.concat([...items, offsets, locator]);
+}
+
+/** The item of a chunk frame whose storage is `[3, target]` and whose payload is empty (P1 3.1a). */
+function referenceTo(target: number): (plain: Uint8Array) => Uint8Array {
+    return (plain) => {
+        const direct = Buffer.concat([
+            mustEncode([1]),
+            Buffer.from([0x58, UNIT_BODY.length]),
+            UNIT_BODY,
+        ]);
+        const at = Buffer.from(plain).indexOf(direct);
+        assert.ok(at > 0, "the plain storage and payload stand in the item");
+        return Buffer.concat([
+            plain.subarray(0, at),
+            mustEncode([3, target]),
+            Buffer.from([0x40]),
+            plain.subarray(at + direct.length),
+        ]);
+    };
+}
+
+/** A read by range of the unit that the two chunk frames hold, over `data`. */
+function unitRead(data: Uint8Array): SparseRead {
+    const base = readByRange("idx-suppress.json", "true");
+    return {
+        ...base,
+        data,
+        query: {
+            segmentEnd: data.length,
+            target: {
+                kind: "unit",
+                digest: contextHash("gts2 unit", UNIT_BODY),
+            },
+            suppression: false,
+        },
+        failedRead: undefined,
+        budget: new WorkBudget(
+            base.capacity.labellingUnits,
+            base.capacity.cryptographicUnits,
+        ),
+    };
+}
+
+test("a stored_reference chunk frame answers as its direct target does (P7 3.9 REFERENCE LOOKUP)", () => {
+    const direct = readAnswer(unitRead(chunkSegment((plain) => plain)));
+    const referring = readAnswer(unitRead(chunkSegment(referenceTo(0))));
+    assert.equal(direct.tag, "answer");
+    assert.equal(referring.tag, "answer");
+    if (direct.tag !== "answer" || referring.tag !== "answer") return;
+    assert.equal(referring.answer.outcome, "answered");
+    assert.deepEqual(
+        referring.answer.items.map((item) => item.position),
+        direct.answer.items.map((item) => item.position),
+    );
+    assert.deepEqual(
+        referring.answer.items.map((item) => item.position),
+        [1, 2],
+    );
+});
+
+test("a stored_reference that is not an earlier covered position gives unknown with payload (P7 3.9 REFERENCE LOOKUP)", () => {
+    for (const target of [1, 2, 7]) {
+        const outcome = readAnswer(unitRead(chunkSegment(referenceTo(target))));
+        assert.equal(outcome.tag, "answer");
+        if (outcome.tag !== "answer") return;
+        assert.equal(outcome.answer.outcome, "unknown", `target ${target}`);
+        assert.equal(outcome.answer.reason, "payload", `target ${target}`);
+    }
 });

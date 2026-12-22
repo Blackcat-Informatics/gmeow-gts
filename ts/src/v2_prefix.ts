@@ -64,6 +64,8 @@ export interface UncommittedTail {
 /** The commit checks of a segment and the frames they leave uncommitted. */
 export interface CommitReport {
     checks: CommitCheck[];
+    /** The commit frames whose content is outside its grammar; each is opaque and not a commit. */
+    malformed: CommitReadError[];
     /** The position of the last commit that holds, if any. */
     lastValidPosition: number | undefined;
     /** The number of frames covered by a commit that holds. */
@@ -174,6 +176,7 @@ export function checkPrefixes(
     | { ok: false; error: CommitReadError } {
     const report: CommitReport = {
         checks: [],
+        malformed: [],
         lastValidPosition: undefined,
         committedFrames: 0n,
         uncommittedTail: undefined,
@@ -208,14 +211,17 @@ export function checkPrefixes(
         const position = frame.position;
         const content = commitContent(frame, storedLimit);
         const ordinary = range.leafCount - 1n;
+        let claim: { count: bigint; root: Uint8Array } | undefined;
         if (content !== undefined) {
-            let claim;
             try {
                 claim = decodeClaim(content);
             } catch (error) {
                 if (!(error instanceof HeaderError)) throw error;
-                return { ok: false, error: { position, error } };
+                // A commit whose content is outside its grammar is opaque and not a commit (P5 2.2).
+                report.malformed.push({ position, error });
             }
+        }
+        if (claim !== undefined) {
             const countMatches = claim.count === ordinary;
             const rootMatches = equal(claim.root, range.root());
             const valid =

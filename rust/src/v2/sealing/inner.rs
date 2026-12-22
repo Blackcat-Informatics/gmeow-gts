@@ -54,8 +54,10 @@ pub struct Unit {
 pub struct PackUnits {
     /// The `chunk` and `blob` members, in directory order.
     pub units: Vec<Unit>,
-    /// The number of `recipe` and `value` members, which declare blobs and values (P4 4).
-    pub declarations: usize,
+    /// The unit digests that the entries of the `recipe` and `value` members name, which make
+    /// those units referenced (P4-41). The walk of a whole read charges and rebuilds the
+    /// declarations themselves at the sealed frame (P8-63).
+    pub named: Vec<[u8; 32]>,
 }
 
 /// One entry of a sealed member index: a unit, the ordinal of its pack and its member index (P8
@@ -311,7 +313,7 @@ fn fold_rules(inner_type: u64, content: Vec<u8>, payload: Vec<u8>, ordinal: u64)
 fn pack_units(content: &[u8], payload: &[u8]) -> Result<PackUnits, u64> {
     let members = decode_pack(content, payload).map_err(|error| malformed_code(error.reason))?;
     let mut units = Vec::new();
-    let mut declarations = 0;
+    let mut named = Vec::new();
     for (index, member) in members.iter().enumerate() {
         if member.kind <= BLOB {
             units.push(Unit {
@@ -321,13 +323,10 @@ fn pack_units(content: &[u8], payload: &[u8]) -> Result<PackUnits, u64> {
                 damaged: unit_digest(member.bytes) != member.reference.digest,
             });
         } else {
-            declarations += 1;
+            named.extend(member.entries.iter().map(|entry| entry.digest));
         }
     }
-    Ok(PackUnits {
-        units,
-        declarations,
-    })
+    Ok(PackUnits { units, named })
 }
 
 /// The member entry of one item of the payload of a sealed member index (P8 8.3).

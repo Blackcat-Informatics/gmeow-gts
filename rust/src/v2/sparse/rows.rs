@@ -40,6 +40,24 @@ impl SourceRow {
         (self.kind == RowKind::Quad).then_some(self.b)
     }
 
+    /// The three term ids of the row in the order of its wire record: the subject, predicate and
+    /// object of a quad, the reifier and triple of a reifier binding (the third is unused), the
+    /// reifier, predicate and object of an annotation, and the graph name of an empty graph (the
+    /// others are unused).
+    pub(in crate::v2) fn terms(&self) -> (u64, u64, u64) {
+        (self.a, self.b, self.c)
+    }
+
+    /// The id of the graph name of the row, or `None` for the default graph.
+    pub(in crate::v2) fn graph(&self) -> Option<u64> {
+        self.graph
+    }
+
+    /// The id of the object of a quad, whose value the `value_range` of a summary reads.
+    pub(in crate::v2) fn object(&self) -> Option<u64> {
+        (self.kind == RowKind::Quad).then_some(self.c)
+    }
+
     fn new(kind: RowKind, graph: Option<u64>) -> Self {
         Self {
             kind,

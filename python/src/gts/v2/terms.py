@@ -117,6 +117,9 @@ class FormedBudget:
         self._limit = formed_bytes_per_read
         self._used = 0
         self._refused = False
+        # The totals of the limits of an honoured `hostile` mark over the frames of
+        # the scope being read (P7 2.1), or `None`.
+        self.scope: FormedBudget | None = None
 
     @property
     def used(self) -> int:
@@ -124,6 +127,11 @@ class FormedBudget:
         return self._used
 
     def _charge(self, length: int) -> None:
+        self._charge_total(length)
+        if self.scope is not None:
+            self.scope._charge_total(length)
+
+    def _charge_total(self, length: int) -> None:
         total = self._used + length
         if self._refused or total > self._limit:
             self._refused = True

@@ -124,6 +124,8 @@ export interface WireFrame {
     stored: Uint8Array | undefined;
     link: FrameLink;
     payload: PayloadCheck;
+    /** The decoded bytes charged to the read when this frame was, absent when the total refused it. */
+    decodedTotal: bigint | undefined;
     /**
      * The first typed failure of the grammar of a bindings frame whose payload is verified. The
      * frame is then opaque as `malformed` with a `malformed_value` finding of this reason (P1
@@ -553,6 +555,7 @@ function observeFrame(
             stored: fields.stored,
             link,
             payload,
+            decodedTotal: budget.totalRefused ? undefined : budget.total,
             typedFailure,
         },
         malformed,
@@ -774,6 +777,17 @@ function finish(
     if (checked.ok) {
         segment.commits = checked.report;
         segment.indexes = checked.indexes;
+        // A malformed commit is reported as its own finding, in item order (P5 2.2, P1 6.3a).
+        segment.closing = [
+            ...segment.closing,
+            ...checked.report.malformed.map(
+                ({ position, error }): ClosingFinding => ({
+                    kind: "malformed",
+                    position,
+                    error,
+                }),
+            ),
+        ].sort((left, right) => left.position - right.position);
     } else {
         segment.commits = checked.error;
     }
@@ -1255,7 +1269,8 @@ export function readWireStructure(
             break;
         }
         if (kind.kind === "header" || kind.kind === "resync") {
-            if (begun === undefined) throw new V2InvariantError("an opener is classified");
+            if (begun === undefined)
+                throw new V2InvariantError("an opener is classified");
             segment.endOffset = next.offset;
             finish(segment, data, capacity, budget, verifier, recovery);
             result.segments.push(segment);

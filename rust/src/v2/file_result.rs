@@ -24,8 +24,8 @@ use super::{
     attachments::{BLOB, CHUNK, EXTERNAL, PACK, RECIPE, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
-        is_closing_index, last_frame_type, Frame, FrameError, Storage, INDEX, PARITY,
-        STRUCTURAL_INDEX,
+        is_closing_index, last_frame_type, Frame, FrameError, Storage, CERTIFICATION, EXECUTABLE,
+        INDEX, PARITY, SNAPSHOT, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
     },
     index::IndexOutcome,
     payload::PayloadCheck,
@@ -38,6 +38,8 @@ use super::{
     },
     sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
+    source_index::SourceIndexClaim,
+    summary::SummaryClaims,
     Decoder, Header, MalformedReason, SEALED_REGISTRY,
 };
 
@@ -561,7 +563,15 @@ fn opened_fold(inner: &InnerFrame) -> Result<FoldState, ResultError> {
 /// The fold state of a frame (P7 1.3), or the error of a frame that the encoder does not judge.
 fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
     match (frame.frame_type, &frame.sealed) {
-        (Some(COMMIT | PARITY), None) => Ok(FoldState::NotContent),
+        // A snapshot, a certification, a summary, a state page, an executable and a source index add nothing to the
+        // fold (P10 4.1; P11 1; P5 4.5 and 4.7; P12-4); their payloads are judged by the caller.
+        (
+            Some(
+                COMMIT | PARITY | SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE
+                | SOURCE_INDEX | STRING_INDEX,
+            ),
+            None,
+        ) => Ok(FoldState::NotContent),
         (Some(code), None) if CONTENT_TYPES.contains(&code) => Ok(FoldState::Folded),
         (Some(KEYS), Some(SealedOutcome::KeysApplied { .. })) => Ok(FoldState::Folded),
         (Some(KEYS), Some(SealedOutcome::KeysRefused)) => Ok(FoldState::Opaque(OPAQUE_MALFORMED)),
@@ -1009,7 +1019,7 @@ fn whole_frame(
     }
     // A detached frame has its own checks and nothing more (P5 7.2, RESUMPTION): it is judged as
     // any frame is, and the doubt of its segment decides the ids it names (P3 2.8).
-    if (frame.transparent && frame.frame_type != Some(PARITY))
+    if (frame.transparent && !matches!(frame.frame_type, Some(PARITY | STATE_PAGE)))
         || frame.unknown_type_stops_fold
         || (frame.frame_type == Some(PARITY) && frame.judgement != Some(Judgement::Verified))
     {
@@ -1144,10 +1154,20 @@ fn whole_content(
     if let (Some(kind @ 1..=5), FoldState::Folded) = (view.frame_type, &fold) {
         fold = context.content(kind, view, item, records)?;
     }
+    if let (
+        Some(
+            SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
+            | STRING_INDEX,
+        ),
+        FoldState::NotContent,
+    ) = (frame.frame_type, &fold)
+    {
+        fold = context.carrier(segment, frame, item, records)?;
+    }
     if let (Some(SEALED), Some(PACK), FoldState::Folded) =
         (frame.frame_type, view.frame_type, &fold)
     {
-        context.sealed_pack(frame)?;
+        context.sealed_pack(segment, frame, item, records)?;
     }
     if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
         fold = context.declaration(BLOB, frame, item, records)?;
@@ -1213,6 +1233,7 @@ fn frame(
         })
         .is_some_and(|check| check.valid);
     context.totals.run_frame(frame, &fold, valid);
+    context.observe(frame, &fold, place.registry);
     writer.array(11)?;
     writer.uint(count(frame.position)?);
     writer.uint(count(item.offset)?);
@@ -1431,7 +1452,7 @@ fn canonical_unchecked(
 
 /// Whether the payload of `frame` is `unchecked` for capacity: the reasons `stored_size`,
 /// `decoded_size` and `total_decoded` (P7 4.6, CAPACITY).
-fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
+pub(crate) fn unchecked_for_capacity(frame: &WireFrame<'_>) -> bool {
     matches!(
         frame.payload.state,
         PayloadState::Unchecked(
@@ -1768,6 +1789,7 @@ fn segment(
         profile: &profile.frames,
     };
     context.newer = header.registry_version > place.registry;
+    context.reader_registry = place.registry;
     context.set_access(access, commits.last_valid_position);
     context.set_doubt(
         segment
@@ -1945,6 +1967,42 @@ pub fn encode_read_result_with_nested(
         list.raw(record);
     }
     Ok((result, list.0))
+}
+
+/// The claims of the summaries that `read` holds and the verdict of each after the comparison of
+/// `R19` (P5-23c), in file order. A claim that a reader of the file answers a question from is used
+/// only when its verdict is [`ClaimVerdict::Verified`](super::summary::ClaimVerdict::Verified). The nested reads of PF-bundle are not
+/// made.
+///
+/// # Errors
+///
+/// The errors of [`encode_read_result`].
+pub fn summary_claims(
+    read: &WireRead<'_>,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+) -> Result<Vec<SummaryClaims>, ResultError> {
+    Ok(encode(read, claim, capacity_record, keys, None)?.1.claims)
+}
+
+/// The claims of the source indexes that `read` holds and the verdict of each after the comparison
+/// of `R19` (P5-23h), in file order. A reader that narrows a scan with an index uses it only when
+/// its verdict is [`ClaimVerdict::Verified`](super::summary::ClaimVerdict::Verified). The nested
+/// reads of PF-bundle are not made.
+///
+/// # Errors
+///
+/// The errors of [`encode_read_result`].
+pub fn source_index_claims(
+    read: &WireRead<'_>,
+    claim: &Claim,
+    capacity_record: &ResultCapacity,
+    keys: &KeyInputs<'_>,
+) -> Result<Vec<SourceIndexClaim>, ResultError> {
+    Ok(encode(read, claim, capacity_record, keys, None)?
+        .1
+        .source_claims)
 }
 
 /// The `readers_claim` code of a reader of both generations (P9).

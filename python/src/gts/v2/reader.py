@@ -45,6 +45,7 @@ from .items import (
     check_closing_items,
 )
 from .link import FrameLink, _inspect_frame_link, check_frame_link
+from .marks import MarkLimits, scope_marked
 from .parity import ParityCandidate, ParityRefusal, RecoveryResult, _ParityScanner
 from .payload import PayloadBudget, PayloadCheck, ReferenceTarget, WireDebits
 from .resync import (
@@ -384,6 +385,18 @@ class _Segment:
                 # Unknown kinds fail framing only under a readable version 1 opener.
                 self.registry_version = opener.value.header.registry_version
         self.predecessor = self.head
+        # An applicable `hostile` mark of the scope this segment opens judges its
+        # frames against the totals of its limits (P7 2.1).
+        limits = budget.marks
+        budget.scope = (
+            PayloadBudget(
+                stored_bytes_per_frame=limits.stored_bytes_per_frame,
+                decoded_bytes_per_frame=limits.decoded_bytes_per_frame,
+                decoded_bytes_per_read=limits.decoded_bytes_per_read,
+            )
+            if limits is not None and scope_marked(opener.value)
+            else None
+        )
         self.parity = (
             _ParityScanner(data, self.head, budget)
             if parity_recovery and self.head is not None
@@ -1119,6 +1132,7 @@ def read_wire(
     end_declared: bool = True,
     pending_signatures: bool = False,
     wire_debits: WireDebits | None = None,
+    marks: MarkLimits | None = None,
 ) -> WireRead:
     """Walk GTS v2 bytes and check openers, links, payloads and closing claims.
 
@@ -1154,6 +1168,7 @@ def read_wire(
     bounded = registry_version >= 3
     budget.bound_nesting = bounded
     budget.reader_version = registry_version
+    budget.marks = marks
     walk = _ItemWalk(
         data,
         items_per_read,

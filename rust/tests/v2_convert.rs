@@ -4,11 +4,10 @@
 //! The converter of the first generation (P9) against the conversion vectors of `vectors/v2/P9`.
 //!
 //! A conversion that a vector records as a stop (`conversion_stopped`) is compared with the stop
-//! that the converter gives. A conversion that a vector records as a result and a proof, or as a
-//! `read_stopped`, needs the mapping `M`, its content digest and the canonical compaction, which
-//! this engine does not hold: the converter ends in `ConvertError::NotPorted`, and the conversion is
-//! counted as not checked. A conversion that records a result and is stopped by the converter is a
-//! failure.
+//! that the converter gives, one that records a `read_stopped` with the `read_stopped` it ends in,
+//! and one that records a result and a proof with the bytes of the result and of the encoded proof.
+//! A conversion that the converter does not decide, for a codec it does not implement, is counted
+//! as not checked.
 
 #[path = "common/capacity.rs"]
 mod capacity;
@@ -71,118 +70,13 @@ struct Tally {
     undecided: Vec<String>,
 }
 
-/// The conversions whose recorded stop is decided after step 1 of P9 section 6, by the labelling of
-/// `M(SF)` (step 2) or by the read of the canonical result (step 4), which this engine does not
-/// hold. The check names the conversion only: a listed conversion must still fail, but the check
-/// does not compare how it fails, so that a repaired gap is removed from the list.
-const KNOWN_FAILING: &[&str] = &[
-    // The recorded rebuilt-length refusal of the result read (P9-42, step 4).
-    "convert__capacity-rebuilt:#0",
-    // The size of the fold of M(SF) above `labelled_lines` (P9 8.3 item 2(b), step 2).
-    "convert__capacity-size:#0",
-    // A canonical frame above the converter's capacity (P9 2.1 fifth case, step 3).
-    "convert__result-frame-above-capacity:#1",
-];
-
 /// The conversions that the converter does not decide, by `<vector>:<label>#<index>`, grouped by the
 /// wording of its not-decided outcome. The check fails on a conversion that is not listed, on a
 /// listed one whose wording differs and on a listed one that the converter now decides.
-const NOT_DECIDED: &[(&str, &[&str])] = &[
-    (
-        "the conversion step is not ported: the mapping M, its content digest, the canonical compaction and the read of the result",
-        &[
-            "convert__annotation-count:#0",
-            "convert__anonymous-blank-snapshots:#0",
-            "convert__anonymous-blank:#0",
-            "convert__blank-label-not-utf8:#0",
-            "convert__blank-same-label-twice:#0",
-            "convert__blob-digest-forms:#0",
-            "convert__blob-digest-text-external:#0",
-            "convert__blob-external:#0",
-            "convert__blob-inline-multi-unit:#0",
-            "convert__blob-merged-pub:#0",
-            "convert__capacity-rebuilt:#1",
-            "convert__capacity-size:#1",
-            "convert__capacity:credit-0#0",
-            "convert__capacity:credit-step-2-total#0",
-            "convert__compaction-equal:#0",
-            "convert__compaction-stop-labelling:credit-0#0",
-            "convert__compaction-stop-labelling:credit-step-2-total#0",
-            "convert__datatype-default:#0",
-            "convert__deep-value:#0",
-            "convert__digest-literal:#0",
-            "convert__dt-beside-language-text:#0",
-            "convert__example-9-1:#0",
-            "convert__float-hash-finite:#0",
-            "convert__float-hash-shortest:#0",
-            "convert__float-hash-shortest:#1",
-            "convert__float-hash-special:#0",
-            "convert__float-nan-two-images:#0",
-            "convert__float-nan-two-images:#1",
-            "convert__header-extension:#0",
-            "convert__index-frame:#0",
-            "convert__key-extension:#0",
-            "convert__key-structure:#0",
-            "convert__language-case-suppressed-two:#0",
-            "convert__language-case-suppressed:#0",
-            "convert__language-case:#0",
-            "convert__language-datatype-generated:#0",
-            "convert__language-not-a-tag:#0",
-            "convert__map-key-order:#0",
-            "convert__map-key-order:#1",
-            "convert__meta-order-snapshot:#0",
-            "convert__meta-replace-whole:#0",
-            "convert__meta-value-types:#0",
-            "convert__minimal:#0",
-            "convert__prof-absent:#0",
-            "convert__prof-empty:#0",
-            "convert__profile-declared:#0",
-            "convert__pub-frames:#0",
-            "convert__reifies-multi:#0",
-            "convert__result-frame-above-capacity:#0",
-            "convert__signatures:#0",
-            "convert__snapshot-blank-same-label-twice:#0",
-            "convert__snapshot-ids-after:#0",
-            "convert__snapshot-label-one-scope:#0",
-            "convert__snapshot-label-two-snapshots:different#0",
-            "convert__snapshot-label-two-snapshots:identical#0",
-            "convert__snapshot-triple-over-blank:#0",
-            "convert__snapshot:#0",
-            "convert__storage-differs:#0",
-            "convert__suppress-blob-external:#0",
-            "convert__suppress-frame-earlier:#0",
-            "convert__suppress-frame-later:#0",
-            "convert__suppress-frame-twin-segments:#0",
-            "convert__suppress-frame-unresolved:#0",
-            "convert__suppress-reason-by:#0",
-            "convert__suppress-term-of-segment-node:#0",
-            "convert__suppress-term-quad-reifier:#0",
-            "convert__term-ignored-keys:#0",
-            "convert__term-target-datatype:#0",
-            "convert__text-empty-iri:#0",
-            "convert__text-empty-language:#0",
-            "convert__text-literal-meets-value:#0",
-            "convert__text-literal-no-value:#0",
-            "convert__to-recipients:#0",
-            "convert__total-no-option:#0",
-            "convert__total-no-option:#1",
-            "convert__triple-term-with-rf:#0",
-            "convert__two-segments-blank:#0",
-            "convert__typed-fields-values:#0",
-            "convert__typed-literal-langstring-iri:#0",
-            "proof__check-holds:#0",
-            "proof__check-tampered-result:#0",
-            "proof__check-tampered-result:#1",
-            "proof__check-tampered-source:#0",
-        ],
-    ),
-    (
-        "a frame is under zstd with an in-band dictionary, which is not ported",
-        &[
-            "convert__zstd-dictionary:#0",
-        ],
-    ),
-];
+const NOT_DECIDED: &[(&str, &[&str])] = &[(
+    "a frame is under zstd with an in-band dictionary, which is not ported",
+    &["convert__zstd-dictionary:#0"],
+)];
 
 /// The result of one conversion of a case against its recording.
 fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<String, String> {
@@ -194,6 +88,14 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<Stri
     };
     let capacity = device_capacity(vector, at, case_capacity(case));
     let outcome = convert(|| source.clone(), &capacity);
+    if let Some(want) = recorded.get("read_stopped").and_then(Value::as_str) {
+        return match outcome {
+            Err(ConvertError::Stopped(stopped)) if hex(&stopped.encode()) == want => {
+                Ok("matched".to_owned())
+            }
+            other => Err(format!("ended {other:?}, want the read_stopped {want}")),
+        };
+    }
     if let Some(stopped) = recorded.get("stopped") {
         let want = (
             stopped["reason"].as_str().expect("a reason"),
@@ -210,18 +112,48 @@ fn judge(vector: &str, case: &Value, at: usize, recorded: &Value) -> Result<Stri
                 want.0,
                 want.1
             )),
+            Ok(Conversion::Converted { result, .. }) => Err(format!(
+                "converted to {} bytes, want {} at {}",
+                result.len(),
+                want.0,
+                want.1
+            )),
             Err(error) => Err(format!("ended in {error}, want {} at {}", want.0, want.1)),
         };
     }
     match outcome {
+        Ok(Conversion::Converted { result, proof }) => {
+            // A large result is recorded by its length and its BLAKE3 hash, a small one whole.
+            let recorded_result = &recorded["result"];
+            let (got, want) = match recorded_result["hex"].as_str() {
+                Some(digits) => (hex(&result), digits.to_owned()),
+                None => (
+                    format!("{} {}", result.len(), blake3::hash(&result).to_hex()),
+                    format!(
+                        "{} {}",
+                        recorded_result["length"].as_u64().expect("a result length"),
+                        recorded_result["blake3"].as_str().expect("a result hash")
+                    ),
+                ),
+            };
+            let want_proof = recorded["proof"].as_str().expect("a proof");
+            let got_proof = hex(&proof.encode());
+            if got == want && got_proof == want_proof {
+                Ok("matched".to_owned())
+            } else {
+                Err(format!(
+                    "converted to {} bytes with the proof {got_proof}, the result differs: {}, want the proof {want_proof}",
+                    result.len(),
+                    got != want
+                ))
+            }
+        }
         Ok(Conversion::Stopped(stop)) => Err(format!(
             "stopped {} at {}, the case records a result or a read_stopped",
             stop.reason.label(),
             stop.offset
         )),
-        Err(error @ (ConvertError::NotPorted(_) | ConvertError::UnsupportedZstdDictionary)) => {
-            Ok(error.to_string())
-        }
+        Err(error @ ConvertError::UnsupportedZstdDictionary) => Ok(error.to_string()),
         Err(error) => Err(format!(
             "ended in {error}, the source begins {}",
             hex(&source[..source.len().min(16)])
@@ -273,11 +205,12 @@ fn tally_group(prefix: &str) -> BTreeMap<String, Tally> {
     tallies
 }
 
-/// INVARIANT: every conversion that a vector records as a stop gets that stop, with the reason and
-/// the offset of the item that the rules of P9 8.2 and 8.3 item 2(a) name, or is a listed gap;
-/// a conversion that records a result is never stopped by the converter (P9-34, P9-35, P9-36).
+/// INVARIANT: every conversion that a vector records, other than one the converter does not decide,
+/// gets its recording: a stop with the reason and the offset that P9 sections 2.1 and 8 name (P9-34,
+/// P9-35, P9-36), a `read_stopped` with its stage tag (P9-61), or the canonical file and the proof
+/// (P9-10, P9-30).
 #[test]
-fn recorded_stops_are_reproduced_or_are_named_gaps() {
+fn recorded_conversions_are_reproduced() {
     let mut report = String::new();
     let mut failing: Vec<String> = Vec::new();
     let mut undecided: Vec<String> = Vec::new();
@@ -303,15 +236,6 @@ fn recorded_stops_are_reproduced_or_are_named_gaps() {
         )
         .expect("a String accepts text");
     }
-    let listed: Vec<&str> = KNOWN_FAILING.to_vec();
-    let unexpected: Vec<&String> = failing
-        .iter()
-        .filter(|failure| !listed.iter().any(|known| failure.starts_with(known)))
-        .collect();
-    let closed: Vec<&&str> = listed
-        .iter()
-        .filter(|known| !failing.iter().any(|failure| failure.starts_with(**known)))
-        .collect();
     let mut asserted: Vec<String> = NOT_DECIDED
         .iter()
         .flat_map(|(wording, keys)| keys.iter().map(move |key| format!("{key} => {wording}")))
@@ -327,10 +251,9 @@ fn recorded_stops_are_reproduced_or_are_named_gaps() {
         .filter(|line| !undecided.contains(line))
         .collect();
     assert!(
-        unexpected.is_empty()
-            && closed.is_empty()
+        failing.is_empty()
             && unlisted.is_empty()
             && decided.is_empty(),
-        "{report}\nclosed gaps: {closed:?}\nnot decided and not asserted: {unlisted:?}\nasserted but decided or different: {decided:?}"
+        "{report}\nnot decided and not asserted: {unlisted:?}\nasserted but decided or different: {decided:?}"
     );
 }

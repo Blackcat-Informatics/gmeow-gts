@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+import { READER_REGISTRY_VERSION } from "../src/v2_scope.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -91,6 +92,9 @@ function openFile(name: string, c: Case) {
             budget: new WorkBudget(UINT_MAX, UINT_MAX),
             read: { failedOpenings: new Map() },
             decodedLimit: DEFAULT_CAPACITY.decodedBytesPerFrame,
+            readerRegistry: READER_REGISTRY_VERSION,
+            decodedTotalLimit: DEFAULT_CAPACITY.decodedBytesPerRead,
+            innerDecoded: { total: 0n },
         }),
     );
     return { wire, opened, name };

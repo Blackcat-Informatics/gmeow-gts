@@ -6,12 +6,21 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::v2::{
+    budget::{LabellingStage, WorkBudget},
+    labelling::{label_metered, Input, LabellingError},
+};
+
+use super::mapped::{FrameFacts, SegmentFacts, Source};
+
 use super::{
     blobs::ConversionBlobs,
+    canonical::Mapped,
     legacy::Value,
+    mapped,
     rdf::{extensions, frame_values, RdfFrame, RdfSegment, Row, Term, TermPool},
     source::{boundaries, digest_text, ItemReader, SourceCapacity, SourceItem},
-    suppress::{hold_digests, judge_directive},
+    suppress::{directive, hold_digests, judge_directive, Directive, FrameRecord},
     ConvertError, Reason, Stop,
 };
 
@@ -19,6 +28,12 @@ const SOURCE_CONTEXT: &str = "gts2 source bytes";
 const STREAM_DIGEST: &str = "https://w3id.org/gts/stream#digest";
 const HEADER_FIELDS: [&str; 8] = ["gts", "v", "cat", "dct", "id", "prof", "layout", "meta"];
 const CODEC_FIELDS: [&str; 4] = ["name", "cls", "dct", "p"];
+
+/// Whether the map of a source frame holds the key `"sig"` (P9-31), whatever its value.
+fn holds_signature(envelope: &Value) -> bool {
+    matches!(envelope, Value::Map(entries)
+        if entries.iter().any(|(key, _)| matches!(key, Value::Text(text) if text == "sig")))
+}
 
 fn stop_reason(rule: u8) -> Reason {
     match rule {
@@ -129,10 +144,47 @@ struct Segment {
     frame_count: usize,
 }
 
-fn header_rule(header: &Value) -> Option<u8> {
+/// The codec entries of the catalogue `cat` of `header` that carry extension keys (P9 5.1).
+fn catalog_extensions(header: &Value) -> Vec<(Value, Value)> {
     let fields = header.fields();
     let no_catalog = Value::Null;
     let catalog = fields.get("cat").copied().unwrap_or(&no_catalog);
+    catalog
+        .entries()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|(key, codec)| {
+            let extras = extensions(codec, &CODEC_FIELDS);
+            (!extras.entries().unwrap_or_default().is_empty()).then(|| (key.clone(), extras))
+        })
+        .collect()
+}
+
+/// The header facts of the segment at `ordinal` that the vocabulary states (P9 5.1 and 5.6).
+fn segment_facts(ordinal: usize, header: &Value) -> SegmentFacts {
+    let fields = header.fields();
+    let text = |key: &str| {
+        fields.get(key).copied().and_then(|value| match value {
+            Value::Text(text) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    let header_extension = extensions(header, &HEADER_FIELDS);
+    let catalog = Value::Map(catalog_extensions(header));
+    SegmentFacts {
+        ordinal,
+        profile: text("prof").unwrap_or_else(|| "generic".to_owned()),
+        layout: text("layout"),
+        meta: fields.get("meta").copied().cloned(),
+        header_extension: (!header_extension.entries().unwrap_or_default().is_empty())
+            .then_some(header_extension),
+        catalog_extension: (!catalog.entries().unwrap_or_default().is_empty()).then_some(catalog),
+        segment_meta: None,
+    }
+}
+
+fn header_rule(header: &Value) -> Option<u8> {
+    let fields = header.fields();
     let text = [
         fields
             .get("prof")
@@ -149,16 +201,7 @@ fn header_rule(header: &Value) -> Option<u8> {
         fields.get("meta").copied().cloned().unwrap_or(Value::Null),
         extensions(header, &HEADER_FIELDS),
     ];
-    let codec_extensions: Vec<(Value, Value)> = catalog
-        .entries()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|(key, codec)| {
-            let extras = extensions(codec, &CODEC_FIELDS);
-            (!extras.entries().unwrap_or_default().is_empty()).then(|| (key.clone(), extras))
-        })
-        .collect();
-    carried.push(Value::Map(codec_extensions));
+    carried.push(Value::Map(catalog_extensions(header)));
     if text
         .iter()
         .any(|value| matches!(value, Value::InvalidText(_)))
@@ -173,6 +216,18 @@ fn header_rule(header: &Value) -> Option<u8> {
 
 struct SourceFold {
     pool: TermPool,
+    /// Every row of every folded frame, in source order (P9 5.4).
+    rows: Vec<Row>,
+    /// The header facts of every segment, in file order (P9 5.6).
+    facts: Vec<SegmentFacts>,
+    /// The judged `suppress` frames in file order (P9 5.8).
+    directives: Vec<Directive>,
+    /// The frames that a `frame` target can name, with their rows and blobs (P9 5.8).
+    records: Vec<FrameRecord>,
+    /// The content of each frame outside its image, by frame, in file order (P9 5.6a).
+    frames: Vec<FrameFacts>,
+    /// The invariant that a judged directive breaks when its entries are resolved, if one is.
+    invariant: Option<&'static str>,
     blobs: ConversionBlobs,
     segment: Option<Segment>,
     segments: u64,
@@ -192,6 +247,20 @@ impl SourceFold {
         let Some(segment) = self.segment.take() else {
             return;
         };
+        if !segment.metadata.is_empty() {
+            let entries = segment
+                .metadata
+                .iter()
+                .map(|(key, (value, _))| (Value::Text(key.clone()), value.clone()))
+                .collect();
+            if let Some(facts) = self
+                .facts
+                .iter_mut()
+                .find(|facts| facts.ordinal == segment.ordinal)
+            {
+                facts.segment_meta = Some(Value::Map(entries));
+            }
+        }
         if let Some(layout) = &segment.layout {
             if let Some(failed) = layout.failure(complete) {
                 self.note(failed, 3);
@@ -232,6 +301,7 @@ impl SourceFold {
             covered_unannounced: None,
         });
         let ordinal = usize::try_from(self.segments).unwrap_or(usize::MAX);
+        self.facts.push(segment_facts(ordinal, &item.envelope));
         self.segment = Some(Segment {
             ordinal,
             rdf: RdfSegment::new(ordinal),
@@ -304,14 +374,33 @@ impl SourceFold {
                     .map(|found| rows = found)
             } else if kind == "suppress" {
                 hold_digests(&mut self.blobs, &item.payload);
-                judge_directive(&self.pool, &segment.rdf, &item.payload, &item.envelope)
+                let judged =
+                    judge_directive(&self.pool, &segment.rdf, &item.payload, &item.envelope);
+                if judged.is_ok() {
+                    match directive(&segment.rdf, &item.payload, segment.ordinal, ordinal) {
+                        Ok(found) => self.directives.push(found),
+                        Err(reason) => self.invariant = self.invariant.or(Some(reason)),
+                    }
+                }
+                judged
             } else {
                 Ok(())
             };
             if let Err(rule) = outcome {
                 self.note(offset, rule);
             }
-            if frame_values(kind, &item.envelope, &item.payload)
+            let values = frame_values(kind, &item.envelope, &item.payload);
+            let notes = segment.rdf.take_notes();
+            if !values.is_empty() || !notes.is_empty() {
+                self.frames.push(FrameFacts {
+                    segment: segment.ordinal,
+                    ordinal,
+                    frame_type: kind.to_owned(),
+                    values: values.clone(),
+                    notes,
+                });
+            }
+            if values
                 .iter()
                 .any(|(_, value)| value.contains_invalid_text())
             {
@@ -322,10 +411,36 @@ impl SourceFold {
             self.blobs
                 .hold_digest(Some(&Value::Bytes(identifier.clone())));
         }
+        self.record_frame(item, kind, &identifier, &rows);
+        self.rows.extend_from_slice(&rows);
         if let Some(layout) = segment.layout.as_mut() {
             layout.observe(item, ordinal, identifier, &rows, &self.pool);
         }
         self.segment = Some(segment);
+    }
+
+    /// Keep what a `frame` target needs of a frame that has a stored identifier (P9 5.8).
+    fn record_frame(&mut self, item: &SourceItem, kind: &str, identifier: &Value, rows: &[Row]) {
+        let Value::Bytes(stored) = identifier else {
+            return;
+        };
+        let digests = match kind {
+            "blob" => ConversionBlobs::frame_digest(&item.envelope, &item.payload)
+                .into_iter()
+                .collect(),
+            "snapshot" => ConversionBlobs::snapshot_digests(&item.payload)
+                .into_iter()
+                .map(|digest| (digest, true))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !rows.is_empty() || !digests.is_empty() {
+            self.records.push(FrameRecord {
+                stored: stored.clone(),
+                rows: rows.to_vec(),
+                digests,
+            });
+        }
     }
 
     fn metadata_into(&mut self, segment: &mut Segment, value: &Value, offset: usize) {
@@ -370,12 +485,14 @@ impl SourceFold {
 /// # Errors
 ///
 /// Returns the stop of the first item that a rule of 8.2 or the capacity of 8.3 item 2(a)
-/// stops, or `source_not_deterministic` when the two reads differ; or the [`ConvertError`] of a
-/// codec that this converter does not implement yet.
+/// stops, or `source_not_deterministic` when the two reads differ, or `source_exceeds_capacity`
+/// when the labelling of the mapped fold is refused; or the [`ConvertError`] of a codec that this
+/// converter does not implement yet or of a labelling that the read's credit or signal ends.
 pub(crate) fn judge(
     read: &mut dyn FnMut() -> Vec<u8>,
     capacity: SourceCapacity,
-) -> Result<Result<(), Stop>, ConvertError> {
+    budget: &mut WorkBudget<'_>,
+) -> Result<Result<Mapped, Stop>, ConvertError> {
     let first = read();
     let second = read();
     let digest = source_digest(&first);
@@ -397,6 +514,12 @@ pub(crate) fn judge(
     drop(first);
     let mut fold = SourceFold {
         pool: TermPool::default(),
+        rows: Vec::new(),
+        facts: Vec::new(),
+        directives: Vec::new(),
+        records: Vec::new(),
+        frames: Vec::new(),
+        invariant: None,
         blobs: ConversionBlobs::default(),
         segment: None,
         segments: 0,
@@ -404,9 +527,11 @@ pub(crate) fn judge(
         blob_offsets: HashMap::new(),
     };
     let mut complete = true;
+    let mut signatures = 0_u64;
     for item in ItemReader::new(&second, capacity) {
         let item = item?;
         let offset = item.boundary.offset;
+        signatures += u64::from(!item.header && holds_signature(&item.envelope));
         if item.exceeds_capacity {
             fold.note(offset, 0);
             complete = false;
@@ -435,5 +560,36 @@ pub(crate) fn judge(
     if fold.stop.is_some() {
         return Ok(Err(fold.stopped()));
     }
-    Ok(Ok(()))
+    if let Some(reason) = fold.invariant {
+        return Err(ConvertError::Invariant(reason));
+    }
+    let (labels, lines) = mapped::lines(&Source {
+        terms: &fold.pool,
+        rows: &fold.rows,
+        segments: &fold.facts,
+        blobs: &fold.blobs,
+        directives: &fold.directives,
+        frames: &fold.frames,
+        records: &fold.records,
+    })?;
+    let wire = super::emit::segment(&labels, &lines, &fold.blobs.held_blobs())?;
+    let input = Input::new(labels, &lines).map_err(|_refusal| {
+        ConvertError::Invariant("the mapped graph lines of the fold are not well formed")
+    })?;
+    match label_metered(&input, budget, LabellingStage::Converter, u64::MAX) {
+        Ok(labelling) => Ok(Ok(Mapped {
+            source_bytes: digest,
+            content: labelling.digest,
+            segments: fold.segments,
+            signatures,
+            input,
+            wire,
+        })),
+        Err(LabellingError::Refused(_refusal)) => Ok(Err(Stop {
+            reason: Reason::SourceExceedsCapacity,
+            offset: 0,
+        })),
+        Err(LabellingError::Stopped(stopped)) => Err(ConvertError::Stopped(stopped)),
+        Err(LabellingError::Invariant(message)) => Err(ConvertError::Invariant(message)),
+    }
 }

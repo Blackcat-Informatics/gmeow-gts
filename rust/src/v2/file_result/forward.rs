@@ -3,26 +3,35 @@
 
 //! Decisions made on an ordinary frame as its link becomes final (P7 3.7).
 
+mod postings;
+mod summary;
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
     count, fold_state, framing, index, positioned_finding,
     units::{self, Rebuilt, Units, Values, UNITS_STEP},
     FoldState, Place, ReadAccess, ResultError, SealedFinding, WireFrame, WireItem, WireSegment,
-    Writer, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, STRUCTURAL_INDEX,
+    Writer, CERTIFICATION, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, SNAPSHOT,
+    STRUCTURAL_INDEX,
 };
 use crate::v2::{
     attachments::{
         decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, CHUNK, PACK,
         RECIPE, VALUE,
     },
-    frame::{last_frame_type, Storage},
+    certification,
+    frame::{
+        last_frame_type, Storage, EXECUTABLE, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, SUMMARY,
+    },
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
     sealing::{malformed_code, SealedOutcome},
     signature::SignatureReason,
+    source_index::SourceIndexClaim,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
+    summary::SummaryClaims,
     HeaderError, MalformedReason,
 };
 
@@ -73,6 +82,11 @@ pub(super) struct Context {
     /// The pairs of the current `terms` frame of a whole read that no declaration provides, each
     /// one `missing_dependency` with `value` (P3-92).
     missing_pairs: usize,
+    /// The summaries of the segment: the ordinary position, the row frames that they cover and
+    /// the digests of the terms that their claims test (P5 4.5).
+    summaries: summary::Summaries,
+    /// The registry version of the reader.
+    pub(super) reader_registry: u64,
 }
 
 #[derive(Default)]
@@ -100,6 +114,10 @@ pub(super) struct Totals {
     pub(super) kept: BTreeMap<[u8; 32], Vec<(usize, units::Location)>>,
     /// The ordinal of the segment being read.
     ordinal: usize,
+    /// The claims of the summaries of the read, in file order, with their verdicts (P5-23c).
+    pub(super) claims: Vec<SummaryClaims>,
+    /// The claims of the source indexes of the read, in file order, with their verdicts (P5-23h).
+    pub(super) source_claims: Vec<SourceIndexClaim>,
 }
 
 /// Where a commit that names a state stands: its segment, its position there, and the first
@@ -356,11 +374,14 @@ impl Context {
     /// of `frame` (P3 2.8): every such id does for a frame in doubt, an id that a `terms` frame
     /// before a broken frame reserves does after it, and so does an id whose term is unreadable.
     fn unreadable(&self, id: u64, frame: &WireFrame<'_>) -> bool {
-        self.in_doubt(frame)
-            || (id < self.hidden_before
-                && self
-                    .exempt_below
-                    .is_none_or(|commit| frame.position > commit))
+        self.unreadable_at(id, frame.position, self.hidden_before)
+    }
+
+    /// Whether the id `id` is unreadable for a frame at `position` when the ids below
+    /// `hidden_before` are hidden by an earlier broken link.
+    fn unreadable_at(&self, id: u64, position: usize, hidden_before: u64) -> bool {
+        self.doubt.is_some_and(|at| position > at)
+            || (id < hidden_before && self.exempt_below.is_none_or(|commit| position > commit))
             || self.opaque.contains(&id)
             || self.dictionary.resolved_id(id).is_none()
     }
@@ -464,6 +485,10 @@ impl Context {
                 index::judge(segment, frame, item, place, &mut records.findings, self)
             }
             Some(COMMIT | KEYS | SEALED) => fold_state(frame),
+            Some(
+                SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
+                | STRING_INDEX,
+            ) => self.carrier(segment, frame, item, records),
             Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
             Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
             Some(6 | 7 | 12) => Ok(FoldState::Folded),
@@ -561,6 +586,50 @@ impl Context {
         if let (Some(1), Some(content)) = (frame.frame_type, frame.malformed_content) {
             self.reserve(content);
         }
+    }
+
+    /// The judgement at `R11` of a `summary` (P5 4.5), a `state_page` or an `executable` (P12-4),
+    /// by the checks of its own part, and of a `snapshot` (P10 4.1) or a `certification`
+    /// (P11 1.1) whose payload has verified: a payload outside `E([role, body])`, or a certification that fails a generic
+    /// carrier check, is `malformed_value` with the reason of its first failure and the frame is
+    /// `opaque` with `malformed`; any other keeps the fold state `not_content`.
+    pub(super) fn carrier(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        match frame.frame_type {
+            Some(SUMMARY) => return self.summary(segment, frame, item, records),
+            Some(SOURCE_INDEX) => return self.source_index(segment, frame, item, records),
+            Some(STRING_INDEX) => return self.string_index(segment, frame, item, records),
+            Some(kind @ (STATE_PAGE | EXECUTABLE)) => {
+                return self.operation(kind, frame, item, records)
+            }
+            _ => {}
+        }
+        let reason = if frame.frame_type == Some(CERTIFICATION) {
+            let PayloadState::Verified(payload) = &frame.payload.state else {
+                return Err(ResultError::Unsupported(
+                    "a certification whose payload has not verified",
+                ));
+            };
+            certification::carrier_failure(segment, frame, payload)
+        } else if let Some(error) = frame.payload.typed_failure {
+            if let Some(fold) = self.unregistered(error, frame, records)? {
+                return Ok(fold);
+            }
+            Some(error.reason)
+        } else {
+            None
+        };
+        let Some(reason) = reason else {
+            return Ok(FoldState::NotContent);
+        };
+        records.item(frame, item, 11, 7, Some(malformed_code(reason)), None)?;
+        self.integrity = 3;
+        Ok(FoldState::Opaque(2))
     }
 
     /// The judgement of a `terms` or row frame of a whole read (P3 1.4): a frame whose payload
@@ -861,8 +930,16 @@ impl Context {
 
     /// Take the `chunk` and `blob` members of the opened sealed pack `frame` into the unit index of
     /// the segment at the position of the sealed frame, exactly as the members of a clear pack
-    /// (P8-40). Their `damaged_frame` and `unreferenced_unit` findings are the opening's.
-    pub(super) fn sealed_pack(&mut self, frame: &WireFrame<'_>) -> Result<(), ResultError> {
+    /// (P8-40), then charge and rebuild its `recipe` and `value` members in directory order at the
+    /// position of the sealed frame (P8-63). Their `damaged_frame` and `unreferenced_unit` findings
+    /// are the opening's.
+    pub(super) fn sealed_pack(
+        &mut self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
         let Some(SealedOutcome::Opened(inner)) = &frame.sealed else {
             return Err(ResultError::Unsupported("a sealed pack that is not opened"));
         };
@@ -877,7 +954,7 @@ impl Context {
                 unit_digest(unit.bytes) != unit.reference.digest,
             );
         }
-        Ok(())
+        self.charge_members(true, segment, frame, item, &members, records)
     }
 
     /// The judgement of a `recipe`, `value` or `pack` frame of a whole read: a frame that fails
@@ -922,6 +999,23 @@ impl Context {
                 .findings
                 .push((UNITS_STEP, positioned_finding(&finding, item)?));
         }
+        self.charge_members(kind == PACK, segment, frame, item, &members, records)?;
+        Ok(FoldState::Folded)
+    }
+
+    /// Charge each `recipe` and `value` declaration of `members`, the members of `frame` in
+    /// directory order, to the total rebuilt length of the read and, when it is admitted, rebuild
+    /// it; record its rebuild state, with its member index when `pack`, and its one finding at the
+    /// frame (P4 6.2 and 6.3, P4-24, P4-25 and P8-63).
+    fn charge_members(
+        &mut self,
+        pack: bool,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        members: &[Attachment<'_>],
+        records: &mut Records,
+    ) -> Result<(), ResultError> {
         for (at, declaration) in members.iter().enumerate() {
             if declaration.kind <= BLOB {
                 continue;
@@ -967,11 +1061,11 @@ impl Context {
                     }
                 }
             }
-            let member = if kind == PACK { Some(count(at)?) } else { None };
+            let member = if pack { Some(count(at)?) } else { None };
             records.value_refused |= declaration.kind == VALUE && state == units::Rebuilt::Refused;
             records.rebuilds.push((member, state));
         }
-        Ok(FoldState::Folded)
+        Ok(())
     }
 
     /// The `conflicting_declaration` findings of the file's fold at a folded frame that declares

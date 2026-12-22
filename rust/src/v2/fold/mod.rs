@@ -19,7 +19,10 @@ mod terms;
 
 use crate::v2::{
     budget::{LabellingStage, ReadStopped, WorkBudget},
-    frame::{unknown_ancillary, STRUCTURAL_INDEX},
+    frame::{
+        unknown_ancillary, CERTIFICATION, EXECUTABLE, SNAPSHOT, SOURCE_INDEX, STATE_PAGE,
+        STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
+    },
     labelling::{label_metered, Input, Labelling, LabellingError, LabellingRefusal, WidthQuantity},
     rdf::{project_segments, FrameIssue, ProjectionError, RdfProjection, RecordFindings},
     reader::{Dispatch, ReadCapacity, ReadStop, WireRead, WireSegment},
@@ -46,8 +49,9 @@ impl From<ReadStopped> for FoldFailure {
 }
 
 /// Terms, rows, bindings, suppression, chunks, blobs, recipes, values, externals, packs, commits,
-/// either index, parity, keys and sealed frames.
-const FOLDED_FRAME_TYPES: [u64; 19] = [
+/// either index, parity, keys, sealed, snapshot, certification, summary, state page, executable
+/// source index and string index frames.
+const FOLDED_FRAME_TYPES: [u64; 26] = [
     1,
     2,
     3,
@@ -66,7 +70,14 @@ const FOLDED_FRAME_TYPES: [u64; 19] = [
     16,
     17,
     18,
+    SNAPSHOT,
+    CERTIFICATION,
     STRUCTURAL_INDEX,
+    SUMMARY,
+    STATE_PAGE,
+    EXECUTABLE,
+    SOURCE_INDEX,
+    STRING_INDEX,
 ];
 
 /// The reason a fold's labelled set is refused (P3, the refusals of the labelled set). A refused
@@ -153,7 +164,13 @@ impl Folds {
         }
         let outcome = match self.unformed {
             Some(stop) => FoldOutcome::NotFormed(ProjectionError::Framing(stop)),
-            None => label_own(read, ordinal, &mut self.budget, work)?,
+            None => label_own(
+                read,
+                ordinal,
+                &mut self.budget,
+                work,
+                LabellingStage::OwnFold,
+            )?,
         };
         read.segments[ordinal].fold = Some(outcome);
         Ok(())
@@ -186,12 +203,37 @@ impl Folds {
     }
 }
 
-/// The own fold of the segment at `ordinal`, labelled at stage `3` (P7 R15).
+/// The own fold of the segment at `ordinal` of a whole read, labelled once more at `stage` and
+/// debited from `work`, with no limit of size or weight: the `L1` run of the canonical check of a
+/// segment that the read has already folded, for a caller that keeps the labelling credit of its
+/// own procedure (P9 section 6 step 4).
+///
+/// # Errors
+///
+/// Returns [`FoldFailure::Stopped`] at the first debit that `work` cannot cover, and
+/// [`FoldFailure::Invariant`] when the labelling reaches a state that its algorithm rules out.
+pub(crate) fn relabel_own(
+    read: &WireRead<'_>,
+    ordinal: usize,
+    work: &mut WorkBudget<'_>,
+    stage: LabellingStage,
+) -> Result<FoldOutcome, FoldFailure> {
+    label_own(
+        read,
+        ordinal,
+        &mut FoldBudget::new(u64::MAX, u64::MAX),
+        work,
+        stage,
+    )
+}
+
+/// The own fold of the segment at `ordinal`, labelled at `stage`: stage `3` in a read (P7 R15).
 fn label_own(
     read: &WireRead<'_>,
     ordinal: usize,
     budget: &mut FoldBudget,
     work: &mut WorkBudget<'_>,
+    stage: LabellingStage,
 ) -> Result<FoldOutcome, FoldFailure> {
     let segment = [(ordinal, &read.segments[ordinal])];
     let projection =
@@ -199,7 +241,7 @@ fn label_own(
             Ok(projection) => projection,
             Err(error) => return Ok(FoldOutcome::NotFormed(error)),
         };
-    budget.label(&projection, work, LabellingStage::OwnFold)
+    budget.label(&projection, work, stage)
 }
 
 /// The labelled set of the file, the folds of every readable segment together, labelled at stage

@@ -380,6 +380,7 @@ export type InnerParse =
 export function parseSealedInner(
     plaintext: Uint8Array,
     registryVersion: bigint,
+    readerVersion: bigint = READER_REGISTRY_VERSION,
 ): InnerParse {
     const decoder = new Decoder(plaintext, 0);
     let record: InnerRecord;
@@ -394,14 +395,11 @@ export function parseSealedInner(
             decoder.record(2);
             decoder.uint();
             decoder.uint();
-        } else if (innerType === INNER_SNAPSHOT) {
+        } else if (innerType === INNER_SNAPSHOT && readerVersion >= 3n) {
             if (registryVersion < 3n)
                 return { tag: "malformed", reason: "forbidden_combination" };
             decoder.record(0);
-        } else if (
-            innerType === 0n ||
-            registryVersion <= READER_REGISTRY_VERSION
-        ) {
+        } else if (innerType === 0n || registryVersion <= readerVersion) {
             throw decoder.error("unregistered_value");
         } else {
             // A type this reader does not hold, in a newer segment: its content is an item.
@@ -458,7 +456,11 @@ export function parseSealedInner(
 /** The outcome of step 9 of P8 7.2 for an inner payload, in the reasons of P1. */
 export type InnerPayloadOutcome =
     | { tag: "verified"; decoded: Uint8Array }
-    | { tag: "exceeds_capacity"; reason: "decoded_size"; count: bigint }
+    | {
+          tag: "exceeds_capacity";
+          reason: "decoded_size" | "total_decoded";
+          count: bigint;
+      }
     | { tag: "unknown_codec" }
     | { tag: "codec_constraint" }
     | {
@@ -472,17 +474,27 @@ export type InnerPayloadOutcome =
  * `payload`, `decoded_length` and `payload_digest`. A zstd payload is decoded only after its
  * generated header has matched (P1 5.4).
  *
- * `decodedLimit` is the reader's decoded bytes per frame.
+ * `decodedLimit` is the reader's decoded bytes per frame. `total.before` is the decoded length charged to
+ * the read at the sealed frame and `total.limit` the reader's decoded bytes per read (P8 7.2, step 9).
  */
 export function checkInnerPayload(
     record: InnerRecord,
     decodedLimit: bigint,
+    total: { readonly before: bigint; readonly limit: bigint },
 ): InnerPayloadOutcome {
     if (record.decodedLength > decodedLimit) {
         return {
             tag: "exceeds_capacity",
             reason: "decoded_size",
             count: record.decodedLength,
+        };
+    }
+    const next = total.before + record.decodedLength;
+    if (next > total.limit) {
+        return {
+            tag: "exceeds_capacity",
+            reason: "total_decoded",
+            count: next,
         };
     }
     const length = Number(record.decodedLength);

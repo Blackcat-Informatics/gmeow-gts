@@ -245,6 +245,15 @@ class BlobRead:
         ] = {}
         self._state_unit_end: dict[BlobLocation, int | None] = {}
 
+    def scope(self, limit: int | None) -> None:
+        """Set the limit of an honoured `hostile` mark over the declarations being read.
+
+        `None` ends the scope (P7 2.1).
+        """
+        self._budget.scope = (
+            None if limit is None else RebuildBudget(limit, enabled=self._whole)
+        )
+
     @property
     def rebuilt(self) -> int:
         """Return the bytes charged to the rebuild budget so far."""

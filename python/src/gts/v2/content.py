@@ -101,6 +101,7 @@ from .index_claims import IndexStatistics
 from .items import Item
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
+from .marks import MarkLimits, honoured_marks, scope_marked
 from .operations import check_operation
 from .pack import MemberKind, PackMember
 from .payload import PayloadBudget, PayloadCheck, WireCorrection, WireDebits
@@ -2004,6 +2005,7 @@ def _read_content_raising(
     sealing_input: SealingInput | None = None,
     registry_version: int = 2,
     arrival: ArrivalCollector | None = None,
+    marks: MarkLimits | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
@@ -2066,6 +2068,7 @@ def _read_content_raising(
         first_and_second=first_and_second,
         holds_reference_encoder=holds_reference_encoder,
         registry_version=registry_version,
+        marks=marks,
     )
     if registry_version >= 3 and not isinstance(data, bytes):
         raise TypeError("registry version 3 requires immutable bytes")
@@ -2095,6 +2098,7 @@ class _AdmittedRead:
     holds_reference_encoder: bool
     registry_version: int
     profiles: tuple[tuple[int, int], ...] = ()
+    marks: MarkLimits | None = None
 
     def checks_run(self, profile: int) -> int:
         """Return the checks of `profile` that a read of this access runs, or `0`.
@@ -2140,6 +2144,7 @@ class _AdmittedRead:
             first_and_second=self.first_and_second,
             registry_version=self.registry_version,
             parity_recovery=self.capacity.access is Access.WHOLE,
+            marks=self.marks,
             end_declared=end_declared,
             wire_debits=trace,
             pending_signatures=self.capacity.access is Access.FORWARD
@@ -2162,6 +2167,7 @@ def _admit_read(
     holds_reference_encoder: bool = False,
     registry_version: int = 2,
     profiles: tuple[tuple[int, int], ...] = (),
+    marks: MarkLimits | None = None,
 ) -> _AdmittedRead:
     """Charge and validate caller inputs before the read inspects any file bytes."""
     if capacity.access is Access.SPARSE:
@@ -2198,6 +2204,7 @@ def _admit_read(
         holds_reference_encoder,
         registry_version,
         profiles,
+        marks,
     )
 
 
@@ -2705,6 +2712,7 @@ def _fold_file(
         arrival.item_limit_reached = wire.item_limit_reached
         arrival.undecided_run_from = wire.undecided_run_from
     lineages = check_lineages(wire.segments)
+    marks = honoured_marks(wire, admitted.marks)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read, whole=not forward)
     labelling_budget = FoldLabellingBudget(
@@ -2757,7 +2765,7 @@ def _fold_file(
     definitive: dict[int, WireSegment] = {}
 
     def advance_wire(slot: int, ordinal: int, processed: int) -> bool:
-        nonlocal wire, lineages, recovery
+        nonlocal wire, lineages, recovery, marks
         if timing is None:
             return False
         try:
@@ -2785,6 +2793,7 @@ def _fold_file(
             wire.payload_budget.trace = None
             del timing.trace.charges[:]
             lineages = check_lineages(wire.segments)
+            marks = honoured_marks(wire, admitted.marks)
             own_reports[ordinal + 1 :] = [None] * max(
                 0, len(wire.segments) - ordinal - 1
             )
@@ -3137,6 +3146,16 @@ def _fold_file(
                     last_commits.pop(ordinal, None)
             return segment
 
+        # An honoured `hostile` mark of the scope this segment opens judges its terms
+        # frames and declarations by the totals of its limits (P7 2.1).
+        scoped = (
+            admitted.marks
+            if admitted.marks is not None and scope_marked(opener)
+            else None
+        )
+        formed.scope = (
+            None if scoped is None else FormedBudget(scoped.formed_bytes_per_read)
+        )
         segment_content = _read_segment_content(
             data,
             segment,
@@ -3158,6 +3177,7 @@ def _fold_file(
             else None,
             prepare=prepare if timing is not None else None,
         )
+        formed.scope = None
         findings.extend(
             ContentFinding(
                 ordinal,
@@ -3199,12 +3219,14 @@ def _fold_file(
                 candidate_states.setdefault(identifier, []).append(prefix)
             run_is_usable = first_ineligible is None
         segments[ordinal] = segment_content
+        blob_read.scope(None if scoped is None else scoped.rebuilt_bytes_per_read)
         rebuilt = blob_read.fold_segment(
             ordinal,
             segment_content.blobs,
             algorithm=opener.header.hash_algorithm,
             sealed_positions=frozenset(opened.inner),
         )
+        blob_read.scope(None)
         blob_segments.append(rebuilt)
         inner_suppress += sum(
             1 for inner in opened.inner.values() if inner.frame_type == _SUPPRESS_FRAME
@@ -3226,6 +3248,11 @@ def _fold_file(
                 canonical_reports[ordinal] = ACCESS_NOT_CHECKED
         elif wire.item_limit_offset is None and not _depth_stopped(wire):
             budget.boundary()
+            labelling_budget.judge = (
+                marks.limits
+                if marks is not None and ordinal in marks.segments
+                else None
+            )
             report, check = _own_labelling(
                 wire,
                 ordinal,
@@ -3238,6 +3265,7 @@ def _fold_file(
                 segment_findings_at,
                 data if holds_reference_encoder else None,
             )
+            labelling_budget.judge = None
             own_reports[ordinal] = report
             if check is not None:
                 canonical_checks[ordinal] = check
@@ -3370,6 +3398,7 @@ def _fold_file(
         len(declarations),
     )
     file_size_admitted = not forward
+    labelling_budget.judge = None if marks is None else marks.limits
     try:
         if file_size_admitted:
             labelling_budget.check_size(file_size)
@@ -3459,6 +3488,7 @@ def _fold_file(
         if file_size_admitted
         else None
     )
+    labelling_budget.judge = None
     budget.boundary()
     coverage = close_file()
     fold = graph.with_records(blobs, records, declarations, labelled)

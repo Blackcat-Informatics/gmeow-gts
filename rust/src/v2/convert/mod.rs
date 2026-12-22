@@ -4,21 +4,29 @@
 //! The converter of the first generation (P9): the conversion reading of a first-generation
 //! source and the stops of its section 8.
 //!
-//! [`convert`] reads the source twice and judges its items in source order (P9 section 6 step 1).
-//! The mapping `M` of section 5, the content digest of the mapped fold, the canonical compaction of
-//! step 3 and the read of the result in step 4 are not ported: a source that no item stops ends
-//! in [`ConvertError::NotPorted`], never in a result or a proof.
+//! [`convert`] performs the five steps of P9 section 6: it reads the source twice and judges its
+//! items in source order, builds `M(SF)` and its content digest, compacts it to the canonical file,
+//! reads that file with the converter's capacity and compares the two content digests. It returns
+//! the result and the proof of section 7, or the stop or the `read_stopped` of the first step that
+//! gives one.
 
 mod blobs;
+mod canonical;
+mod emit;
 mod fold;
 mod legacy;
+
+mod mapped;
 mod rdf;
 mod source;
 mod suppress;
+mod values;
 
 use std::{error::Error, fmt};
 
 use source::SourceCapacity;
+
+use super::budget::{ReadStopped, WorkBudget};
 
 /// The converter's capacity (P7, "Capacity").
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -94,10 +102,10 @@ pub struct Stop {
 pub enum ConvertError {
     /// The first-generation `zstd` dictionary of a frame is not implemented by the reader.
     UnsupportedZstdDictionary,
-    /// A source that no item stops continues in a step that is not ported.
-    NotPorted(&'static str),
     /// A state that the reading rules out.
     Invariant(&'static str),
+    /// The labelling credit or the caller's signal ended a labelling run (P9-61).
+    Stopped(ReadStopped),
 }
 
 impl fmt::Display for ConvertError {
@@ -105,22 +113,58 @@ impl fmt::Display for ConvertError {
         match self {
             Self::UnsupportedZstdDictionary => out
                 .write_str("a frame is under zstd with an in-band dictionary, which is not ported"),
-            Self::NotPorted(step) => write!(out, "the conversion step is not ported: {step}"),
             Self::Invariant(message) => write!(out, "conversion invariant broken: {message}"),
+            Self::Stopped(stopped) => {
+                write!(out, "the conversion ended before its result: {stopped:?}")
+            }
         }
     }
 }
 
 impl Error for ConvertError {}
 
-/// The result of a conversion.
+/// The record `conversion_proof` (P9 7.1).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConversionProof {
+    /// `H_ctx(source_bytes, source)`, the digest of the whole source.
+    pub source_bytes: [u8; 32],
+    /// The content digest of `M(SF)`, which is that of the canonical file.
+    pub content: [u8; 32],
+    /// The number of segments of the source.
+    pub source_segments: u64,
+    /// The number of frames of the source whose map holds `"sig"`.
+    pub source_signatures: u64,
+}
+
+impl ConversionProof {
+    /// The deterministic encoding of the record: `[source_bytes, content, source_segments,
+    /// source_signatures]`.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        crate::wire::encode(&ciborium::Value::Array(vec![
+            ciborium::Value::Bytes(self.source_bytes.to_vec()),
+            ciborium::Value::Bytes(self.content.to_vec()),
+            ciborium::Value::from(self.source_segments),
+            ciborium::Value::from(self.source_signatures),
+        ]))
+    }
+}
+
+/// The result of a conversion.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Conversion {
+    /// The canonical file of `M(SF)` and its proof.
+    Converted {
+        /// The canonical file, with `profile` absent.
+        result: Vec<u8>,
+        /// The proof of the conversion, which travels beside the result.
+        proof: ConversionProof,
+    },
     /// The conversion stopped with the finding `conversion_stopped`.
     Stopped(Stop),
 }
 
-/// Read the source twice and judge its items in source order.
+/// Convert a first-generation source to the canonical file of its image (P9 section 2).
 ///
 /// ```
 /// use gmeow_gts::v2::convert::{convert, Conversion, ConvertCapacity};
@@ -147,8 +191,9 @@ pub enum Conversion {
 ///
 /// # Errors
 ///
-/// Returns [`ConvertError::NotPorted`] for a source that no item stops, and the other
-/// [`ConvertError`] variants for a codec that the converter does not implement.
+/// Returns [`ConvertError::Stopped`] for the `read_stopped` of a failed debit of the labelling
+/// credit (P9-61), [`ConvertError::UnsupportedZstdDictionary`] for a codec that the converter does
+/// not implement, and [`ConvertError::Invariant`] for a state that the reading rules out.
 pub fn convert(
     mut read: impl FnMut() -> Vec<u8>,
     capacity: &ConvertCapacity,
@@ -159,10 +204,21 @@ pub fn convert(
         decoded_bytes_per_read: capacity.decoded_bytes_per_read,
         items_per_read: capacity.items_per_read,
     };
-    match fold::judge(&mut read, source)? {
-        Err(stop) => Ok(Conversion::Stopped(stop)),
-        Ok(()) => Err(ConvertError::NotPorted(
-            "the mapping M, its content digest, the canonical compaction and the read of the result",
-        )),
-    }
+    let mut budget = WorkBudget::new(capacity.labelling_units, 0, None);
+    let mapped = match fold::judge(&mut read, source, &mut budget)? {
+        Err(stop) => return Ok(Conversion::Stopped(stop)),
+        Ok(mapped) => mapped,
+    };
+    Ok(match canonical::finish(&mapped, capacity, &mut budget)? {
+        Err(stop) => Conversion::Stopped(stop),
+        Ok(result) => Conversion::Converted {
+            result,
+            proof: ConversionProof {
+                source_bytes: mapped.source_bytes,
+                content: mapped.content,
+                source_segments: mapped.segments,
+                source_signatures: mapped.signatures,
+            },
+        },
+    })
 }

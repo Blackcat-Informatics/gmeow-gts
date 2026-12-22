@@ -191,6 +191,7 @@ def _nested(
         holds_reference_encoder=outer.holds_reference_encoder,
         registry_version=outer.registry_version,
         profiles=outer.profiles,
+        marks=outer.marks,
     )
     content = _fold_content(data, admitted, admitted.wire(data))
     outer.budget.boundary()

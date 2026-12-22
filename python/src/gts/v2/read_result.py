@@ -28,6 +28,7 @@ from .content import (
     _fold_content,
     _last_declaring,
 )
+from .marks import MarkLimits
 from .nested import Bundle, Offered, read_tree
 from .read_encoding import encode_file
 from .signatures import HeldKey, SignatureVerifier
@@ -150,8 +151,6 @@ def _admit_declaration(
         for profile, checks in declaration.profiles
     ):
         raise UnsupportedReadCapability("profiles")
-    if declaration.marks is not None:
-        raise UnsupportedReadCapability("marks")
     return _admit_read(
         capacity,
         trusted_keys=declaration.trusted_keys,
@@ -162,6 +161,7 @@ def _admit_declaration(
         holds_reference_encoder=holds_reference_encoder,
         registry_version=declaration.registry_version,
         profiles=declaration.profiles,
+        marks=None if declaration.marks is None else MarkLimits.of(declaration.marks),
     )
 
 
@@ -313,8 +313,7 @@ def read_result(
     reads the nested files of the file, and a stop in one of those reads is the stop
     of the whole read. Raise `UnsupportedReadCapability` for a profile declaration
     outside PF-bundle checks 1 to 5, PF-stream checks 1 and 2, PF-files checks 1 to 11
-    and PF-rollset checks 1 to 6,
-    or for an honoured mark.
+    and PF-rollset checks 1 to 6.
     Raise `UnsupportedReadCapability` for the access `sparse` and `ValueError` for a
     first-generation file, as `read_content` and `file_result` do. A `declaration` of
     `None` is the default `ReadDeclaration`.

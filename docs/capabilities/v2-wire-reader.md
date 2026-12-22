@@ -20,6 +20,12 @@ bindings:
     - gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound
     - gmeow_gts::test_crate::v2_index_writer::a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified
     - gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames
+    - gmeow_gts::test_crate::v2_work_budget::every_snapshot_publication_fixture_reads_whole
+    - gmeow_gts::test_crate::v2_work_budget::every_working_state_fixture_reads_whole
+    - gmeow_gts::test_crate::v2_work_budget::a_certification_carrier_passes_the_generic_checks_only_after_a_segment
+    - gmeow_gts::v2::certification::tests::each_edit_of_the_carrier_gives_its_named_reason
+    - gmeow_gts::v2::operations::tests::a_state_page_is_judged_in_field_order_against_its_decoded_length
+    - gmeow_gts::v2::typed_judge::tests::a_snapshot_payload_is_one_role_tagged_pair
     - gmeow_gts::test_crate::v2_index_writer::a_finished_structural_segment_reads_without_a_finding
     - gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies
     - gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index
@@ -133,9 +139,15 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_work_budget::a_certification_carrier_passes_the_generic_checks_only_after_a_segment` | test | [Verification](#verification) |
+| `gmeow_gts::test_crate::v2_work_budget::every_snapshot_publication_fixture_reads_whole` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_work_budget::every_working_state_fixture_reads_whole` | test | [Verification](#verification) |
+| `gmeow_gts::v2::certification::tests::each_edit_of_the_carrier_gives_its_named_reason` | test | [Verification](#verification) |
 | `gmeow_gts::v2::index::tests::a_frame_type_of_a_later_version_is_forbidden_by_both_checkers` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::the_frame_type_bound_follows_the_registry_version_in_runs_and_ranges` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::operations::tests::a_state_page_is_judged_in_field_order_against_its_decoded_length` | test | [Verification](#verification) |
 | `gmeow_gts::v2::reader::read_wire` | doctest | [Usage](#usage) |
+| `gmeow_gts::v2::typed_judge::tests::a_snapshot_payload_is_one_role_tagged_pair` | test | [Verification](#verification) |
 <!-- raf:generated:end -->
