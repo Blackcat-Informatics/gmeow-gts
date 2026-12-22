@@ -31,6 +31,13 @@ type regionCandidate struct {
 }
 
 func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
+	if r.failPending(r.wire.prefix) {
+		run := r.run
+		run.region, run.witnessDone = true, true
+		run.lastBoundary = run.at
+		run.remaining--
+		return r.finishIfReady(batch)
+	}
 	r.wire.input.count++ // one irrecoverable region is one delimited item
 	region := &forwardRegion{start: r.wire.input.start, past: r.pastAtStart}
 	r.region = region

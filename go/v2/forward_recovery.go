@@ -166,9 +166,17 @@ func (r *ForwardReader) advanceRecovery(data []byte, batch *forwardBatch) (int, 
 		_, _ = r.past.Write(data[:n])
 	}
 	if reason == NestingDepth {
-		r.terminal, r.terminalAt = reason, run.at-1
-		r.run = nil
-		return n, false, nil
+		// The refusal ends the walk, so it also decides the run. The held bytes
+		// meet the refusal again when they are read after the scan, unless the
+		// refused item is longer than the kept prefix.
+		refusedAt, beyond := run.at-1, run.witnessCapture != nil
+		run.witnessCapture = nil
+		err := r.finishRecovery(batch)
+		if beyond {
+			r.terminal, r.terminalAt = reason, refusedAt
+		}
+		batch.at = r.wire.input.start
+		return n, true, err
 	}
 	if run.witnessCapture != nil {
 		r.captureWitness(run, data[:n])
@@ -453,7 +461,7 @@ func (r *ForwardReader) projectRun(eof, failed bool) (forwardWireProjection, for
 	defer v.journal.undo()
 	view, batch := v.reader, &v.batch
 	for {
-		if err := view.releasePending(batch); err != nil {
+		if err := view.releasePending(eof || failed, batch); err != nil {
 			return p, forwardEndpoint{}, err
 		}
 		in := view.wire.input
@@ -486,16 +494,43 @@ func (r *ForwardReader) projectRun(eof, failed bool) (forwardWireProjection, for
 	return p, view.endpoint(), nil
 }
 
-// releasePending releases a frame whose link awaits the following item as the
-// last frame of the prefix.
-func (r *ForwardReader) releasePending(batch *forwardBatch) error {
+// releasePending decides a frame whose link awaits the following item as the
+// last frame of the prefix. final is true when the bytes of an incomplete item
+// after it belong to the prefix.
+func (r *ForwardReader) releasePending(final bool, batch *forwardBatch) error {
 	p := r.segment.links.pending
 	if p == nil {
 		return nil
 	}
+	var held []byte
+	if final {
+		held = r.wire.prefix
+	}
+	if r.terminal == "" && r.failPending(held) {
+		return r.settle(batch)
+	}
 	r.segment.links.pending = nil
 	r.segment.links.head = p.fields.EffectiveID
 	return r.release(p.item, true, batch)
+}
+
+// failPending starts the recovery of the frame whose link awaits the following
+// item when no complete item follows. Its link is then broken, and it fails the
+// framing test (P1 section 6.7). held is the start of the bytes after it, which
+// the recovery reads again. It reports false when no frame waits or when those
+// bytes exceed the kept prefix, where no scan is made.
+func (r *ForwardReader) failPending(held []byte) bool {
+	p, in := r.segment.links.pending, r.wire.input
+	if p == nil || in.at-in.start > r.wire.prefixLimit {
+		return false
+	}
+	r.segment.links.witness(nil)
+	r.segment.links.pending = nil
+	r.startRecovery(r.beforePrevious, r.previous, p.item, nil, nil)
+	r.run.after = slices.Clip(held)
+	r.run.at += uint64(len(held))
+	r.parity.buffer, r.parity.fork = nil, nil
+	return true
 }
 
 func (run *forwardRecovery) parts() []scanPart {

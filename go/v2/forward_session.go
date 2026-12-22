@@ -222,6 +222,11 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 			batch.at = end
 			return n, r.region == nil || len(batch.events) != 0, err
 		}
+		if reason == NestingDepth && r.failPending(r.wire.prefix) {
+			err := r.finishRecovery(batch)
+			batch.at = r.wire.input.start
+			return n, true, err
+		}
 		r.terminal, r.terminalAt = reason, in.start
 		if reason == NestingDepth {
 			r.terminalAt = in.at - 1
@@ -362,7 +367,12 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 	cur := r.segment.decisions.content.fold.segment
 	switch {
 	case cur.Opener.ID == nil:
+		failed := item.failsFraming(cur)
 		item.Kind, item.Reason = UncheckedItem, ""
+		if failed {
+			r.startRecovery(r.previous, o, item, nil, nil)
+			return r.finishIfReady(batch)
+		}
 	case item.Kind == FrameItem:
 		if o.fields == nil {
 			return errors.New("missing frame field observation")

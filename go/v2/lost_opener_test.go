@@ -31,7 +31,9 @@ func resyncItemAt(t *testing.T, at int) []byte {
 // resync item, whole and forward: a first item without a readable generation begins
 // no segment (P1 section 2.3), an unreadable resync item at its own offset is not
 // displaced (P7 section 1.2), and the refused charge of a candidate stands once, at
-// the item that holds it, in the segment or else in the file (P1-101).
+// the item that holds it, in the segment or else in the file (P1-101). A frame whose
+// link no complete item can heal is lost (P1 section 6.7). A depth refusal ends the
+// walk and not the decision of the item lost before it.
 func TestLostOpenerAndRefusedCandidate(t *testing.T) {
 	header := []byte{0x87, 1, 2, 1, 1, 0x81, 1, 0x81, 1, 0x81, 1}
 	// holding is an item that ends in a byte string with a resync item in its place.
@@ -69,6 +71,15 @@ func TestLostOpenerAndRefusedCandidate(t *testing.T) {
 
 	before := append(framed(header, hash("gts2 header", header), termsFrameType, terms), 0x80)
 
+	unread := slices.Clone(header)
+	unread[3] = 0 // No registry version is zero, so the opener is unreadable.
+	nested := append(bytes.Repeat([]byte{0x81}, 1025), 0x80)
+	// The item before the waiting frame holds a candidate and does not lose framing.
+	last := holding(newer, []byte{0x82, 6})
+	_, plain := plainFrame(hash("gts2 header", newer), snapshotType, []byte{0x80}, nil)
+	last = slices.Concat(last, plain, []byte{0x80})
+	last[len(last)-2] ^= 1
+
 	type place struct {
 		inFile   bool
 		position uint64
@@ -93,8 +104,18 @@ func TestLostOpenerAndRefusedCandidate(t *testing.T) {
 		{"candidate in a frame that heals the one before it", healed, 1, false, &place{false, 2}},
 		{"candidate in the item before the failed one", before, 1, false, &place{false, 1}},
 		{"candidate in the third item", holding(slices.Concat(header, []byte{0x80}), nil), 1, false, &place{false, 2}},
+		{"candidate accepted before a waiting frame at the end", last, 2, false, nil},
+		{"candidate accepted before a waiting frame and a torn item", slices.Concat(last, []byte{0x82, 5}), 2, false, nil},
+		{"candidate accepted before a waiting frame and a region", slices.Concat(last, []byte{0xff}), 2, false, nil},
+		{"candidate accepted before a waiting frame and a depth refusal", slices.Concat(last, nested), 2, false, nil},
+		{"candidate accepted in a lost item before a depth refusal", slices.Concat(holding(header, []byte{0x82, 7}), nested), 2, false, nil},
+		{"unreadable header before a depth refusal", slices.Concat(unread, nested), 1, false, nil},
+		{"candidate accepted under an unreadable header", holding(unread, []byte{0x82, 0}), 2, false, nil},
 	} {
 		capacity := DefaultReadCapacity()
+		if bytes.Contains(c.data, nested) {
+			capacity.RegistryVersion = 3 // Earlier readers have no depth limit.
+		}
 		if c.refused != nil {
 			capacity.DecodedBytesPerRead = resyncMax - 1
 		}
