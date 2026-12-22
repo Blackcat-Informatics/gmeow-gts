@@ -490,6 +490,12 @@ func (r *segmentFold) finishOpaque(listed frameAt, found reasonSet) error {
 			break
 		}
 	}
+	if !ok && f.Transparent && f.Link == Broken {
+		// Its content is not read, and a broken link makes only an ordinary frame
+		// opaque (P7 section 1.3).
+		delete(r.out.opaque, position)
+		return nil
+	}
 	if !ok {
 		return fmt.Errorf("gts v2: opaque frame at position %d of segment %d has no P2 reason", position, r.ordinal)
 	}
@@ -506,7 +512,7 @@ func (b *resultBuild) unknownFrameType(ordinal, position int) contentFinding {
 // checkExtensionFrame checks the ordinary snapshot or certification carrier.
 // The selected P10 operation or an explicit P11 verification judges the evidence.
 func checkExtensionFrame(frame *Frame, kind uint64) Reason {
-	if frame.Critical || frame.Transparent || kind == 20 && (!frame.storedPlain || len(frame.records) != 0) {
+	if kind == 20 && (!frame.storedPlain || len(frame.records) != 0) {
 		return ForbiddenCombination
 	}
 	if reason := checkRecord(frame.Content); reason != "" {

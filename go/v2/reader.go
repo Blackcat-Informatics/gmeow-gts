@@ -91,6 +91,8 @@ type Item struct {
 	Kind   Kind
 	Reason Reason
 	Frame  *Frame
+	// kind is the kind number of an opaque item whose kind decided its reason.
+	kind uint64
 	// ClosingClaimFailure is separate from malformed item grammar or placement.
 	ClosingClaimFailure Reason
 }
@@ -502,12 +504,23 @@ func (result *WireResult) classifyGeneration() bool {
 	return false
 }
 
+// failsFraming applies the classification part of the framing test (P1 section 6.7)
+// to an item of segment s. The test reads as registry version 1 in every reader, so
+// a kind outside that version fails only where a readable opener states version 1.
+func (item Item) failsFraming(s *Segment) bool {
+	if item.Kind != OpaqueItem {
+		return false
+	}
+	return item.kind == 0 || s.Opener.ID != nil && s.Opener.Registry == 1
+}
+
 // newerSegment reports whether the registry version of a segment header is above that
 // of the reader, so that an unregistered item kind in the segment is unknown.
 func newerSegment(segment, reader uint64) bool { return segment > max(1, reader) }
 
-// classifyItem applies P1 section 2.2 to one complete item. newer is true when an
-// unregistered kind is unknown rather than malformed; snapshot states how kind 6
+// classifyItem applies P1 section 2.2 to one complete item. newer selects the finding
+// of an unregistered kind: unknown, or malformed. It is also true where no opener
+// states a version, and the item then has no finding. snapshot states how kind 6
 // classifies in the segment.
 func classifyItem(body []byte, newer bool, snapshot snapshotItemKind) Item {
 	h, _ := readHead(body, 0)
@@ -540,11 +553,11 @@ func classifyItem(body []byte, newer bool, snapshot snapshotItemKind) Item {
 	case kind.value == 6 && snapshot == snapshotRegistered:
 		item.Kind = SnapshotLocatorItem
 	case kind.value == 6 && snapshot == snapshotForbidden:
-		item.Reason = ForbiddenCombination
+		item.Reason, item.kind = ForbiddenCombination, kind.value
 	case kind.value != 0 && newer:
-		item.Reason = UnknownItemKind
+		item.Reason, item.kind = UnknownItemKind, kind.value
 	default:
-		item.Reason = UnregisteredValue
+		item.Reason, item.kind = UnregisteredValue, kind.value
 	}
 	return item
 }
@@ -561,7 +574,7 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 		next := openSegment(walk.data, item, budget.capacity.RegistryVersion)
 		return item, next, next.Items[0].Reason != ""
 	}
-	failed := item.Kind == OpaqueItem && item.Reason != UnknownItemKind
+	failed := item.failsFraming(s)
 	if s.Opener.ID == nil {
 		item.Kind, item.Reason = UncheckedItem, ""
 		return item, nil, failed
@@ -586,7 +599,9 @@ func (s *Segment) inspect(walk *itemWalk, current boundary, budget *payloadBudge
 	case OffsetsItem:
 		_, reason := checkOffsets(body, nil)
 		failed = reason != ""
-	case LocatorItem, SnapshotLocatorItem:
+	case LocatorItem:
+		// The grammar of a snapshot locator, a kind of registry version 3, is no term
+		// of the framing test.
 		_, reason := locatorDistance(body)
 		failed = reason != ""
 	}

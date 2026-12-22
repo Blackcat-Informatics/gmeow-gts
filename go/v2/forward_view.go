@@ -220,7 +220,7 @@ func (r *ForwardReader) projectHeld() (forwardWireProjection, forwardEndpoint, e
 		fork, journal := last.prefixFork(false)
 		defer journal.undo()
 		tail.deferred = append(tail.deferred, copyProgress(fork.segment.progress, last.segment.progress))
-		if err := fork.releasePending(tail); err != nil {
+		if err := fork.releasePending(false, tail); err != nil {
 			return p, forwardEndpoint{}, err
 		}
 		if err := fork.segment.endKeys(tail); err != nil {

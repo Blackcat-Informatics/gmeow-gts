@@ -26,6 +26,9 @@ class InvalidContinuation(message: String, cause: Throwable? = null) : InvalidSt
 /** A migration record that does not bind the admitted predecessor pins. */
 class InvalidMigration(message: String, cause: Throwable? = null) : InvalidState(message, cause)
 
+/** Layout arithmetic that leaves the unsigned 64-bit range (P12 section 1). */
+class StateOverflow(message: String) : InvalidState(message)
+
 /** An operation outside the supported view. */
 class UnsupportedState(message: String) : RuntimeException(message)
 

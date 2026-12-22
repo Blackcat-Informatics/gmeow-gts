@@ -31,7 +31,9 @@ regenerate their fixtures with `just check-vectors` and check engine agreement o
 Install the repository hook with `pre-commit install`. Run `just precommit` to check the staged files.
 Run `just check` for repository hygiene, Rust lints, benchmark compilation, census, workplan and
 dependency audits. The Rust checks use Clippy, rustfmt, cargo-deny, cargo-audit and, on Linux,
-the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13.
+the cargo-raf-census version pinned in `rust/Cargo.toml`. The hooks require Python 3.13 and the
+cargo-raf-workplan version pinned there. A commit that adds or renames a Rust test binds it in the capability
+document under `docs/capabilities/` whose behavior it judges; the hook fails until it does.
 
 Run `just merge-check` to run the `check` recipe, the `contracts` and `interop` checks, the five engine suites of `just test` and the wrapper smoke tests. It requires Cargo,
 Go, Node.js and npm, uv, a C++17 compiler, Gradle with JDK 21 and Docker for the container suites.

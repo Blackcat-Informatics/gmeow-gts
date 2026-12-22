@@ -7,7 +7,7 @@ use std::{error::Error, fmt};
 
 /// Why a state operation did not complete.
 ///
-/// `Invalid`, `Continuation` and `Migration` are the three kinds of an invalid state record. A
+/// `Invalid`, `Continuation`, `Migration` and `Overflow` are the kinds of an invalid state record. A
 /// `Continuation` is a definition that does not continue its admitted predecessor, and a
 /// `Migration` is a migration record that does not bind the admitted predecessor pins.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -19,6 +19,8 @@ pub enum StateError {
     Continuation(&'static str),
     /// A migration record that does not bind the admitted predecessor pins.
     Migration(&'static str),
+    /// Layout arithmetic that leaves the unsigned 64-bit range (P12 section 1).
+    Overflow(&'static str),
     /// An operation outside the supported view.
     Unsupported(&'static str),
     /// The page key is not available for the definition's protection.
@@ -47,7 +49,7 @@ impl StateError {
     pub const fn is_invalid(&self) -> bool {
         matches!(
             self,
-            Self::Invalid(_) | Self::Continuation(_) | Self::Migration(_)
+            Self::Invalid(_) | Self::Continuation(_) | Self::Migration(_) | Self::Overflow(_)
         )
     }
 }
@@ -58,6 +60,7 @@ impl fmt::Display for StateError {
             Self::Invalid(what) => write!(formatter, "invalid state: {what}"),
             Self::Continuation(what) => write!(formatter, "invalid continuation: {what}"),
             Self::Migration(what) => write!(formatter, "invalid migration: {what}"),
+            Self::Overflow(what) => write!(formatter, "state overflow: {what}"),
             Self::Unsupported(what) => write!(formatter, "unsupported state: {what}"),
             Self::Opaque => formatter.write_str("the page key is not available"),
             Self::Capacity {

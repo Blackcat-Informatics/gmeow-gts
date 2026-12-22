@@ -1128,7 +1128,11 @@ func CheckHandoffClone(definition []byte, sourceInstance Digest, predecessor Sta
 	var ends []uint64
 	var extent uint64
 	for range c.bounded(4096) {
-		extent += c.positive()
+		size := c.positive()
+		if !v.count("page_bytes", size, 65536) {
+			return false, false, v.stop
+		}
+		extent += size
 		ends = append(ends, extent*8)
 	}
 	c.record(2)
