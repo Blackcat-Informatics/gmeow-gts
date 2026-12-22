@@ -41,6 +41,7 @@ A stop names the reason, in the vectors by its label, one of `source_damaged`, `
 ## Constraints
 
 - The converter performs the five steps of the conversion procedure in order and stops at the first stop: the two reads of the source, the image of the source and its content digest, the canonical compaction, the read of the result with the converter's capacity, and the comparison of the two content digests. It returns no result and no proof when it stops.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_convert::recorded_conversions_are_reproduced -->
 - A frame under `zstd` with an in-band dictionary is not decoded: the converter ends in `ConvertError::UnsupportedZstdDictionary`.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_convert::recorded_conversions_are_reproduced -->
 - A half float widens by its bits: a NaN keeps its sign and payload, and negative zero keeps its sign.
