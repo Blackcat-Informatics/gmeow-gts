@@ -21,6 +21,8 @@ type forwardBatch struct {
 	at       uint64
 	events   []forwardEvent
 	deferred []func() error
+	// stores are the string indexes of the prefix that a projection read.
+	stores []*stringIndexStore
 }
 
 // finish computes signatures and coverage only after every R11 operation of

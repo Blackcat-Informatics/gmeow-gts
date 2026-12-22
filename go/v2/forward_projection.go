@@ -5,6 +5,7 @@ package v2
 
 import (
 	"maps"
+	"slices"
 )
 
 // The prefix read can observe the current segment's dictionary. Keep its
@@ -122,6 +123,14 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, func()) {
 		graph.previous = maps.Clone(graph.previous)
 		graph.budget = content.formed
 		fold.graph = &graph
+		// The store is an append cursor over the ordinary frames and their
+		// indexes. The live reader and each later projection admit a held
+		// index again, so this one advances its own cursor.
+		if fold.strings != nil {
+			fold.strings = cloneOption(fold.strings)
+			content.stores = slices.Clone(content.stores)
+			content.stores[len(content.stores)-1] = fold.strings
+		}
 	}
 	return &view, func() {
 		for i := len(journal) - 1; i >= 0; i-- {
