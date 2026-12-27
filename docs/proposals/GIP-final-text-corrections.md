@@ -9,10 +9,10 @@ claims, the registry and the conformance corpus of P1 to P8, P10 to P12, L1 and 
 
 ## Summary
 
-A final review of the generation 2 specification found passages that give one input two results,
-requirements with no conforming subject or no observable result, rules stated without a key word or
-an identifier, and worked examples built on bytes that no conforming writer produces. This proposal
-gives each defect one rule. The specification is the canonical artifact: the corpus and the six
+The generation 2 specification holds passages that give one input two results, requirements with
+no conforming subject or no observable result, rules stated without a key word or an identifier,
+and worked examples built on bytes that no conforming writer produces. This proposal gives each
+defect one rule. The specification is the canonical artifact: the corpus and the six
 reference engines follow the corrected text, and where a stored expectation disagrees with it the
 expectation is corrected.
 
@@ -24,9 +24,9 @@ as the only registry in every part; (C1) P1 and P2; (C2) P7 and P8; (C3) P10, P1
 ## Change class and affected parts
 
 Core. Affected parts: `P1` (sections 1, 2, 3, 4.1, 5.4, 6.3a, 6.7), `P2` (sections 3, 4.6, 5.1, 7,
-8, 9, 9a, 9b), `P3` (sections 0, 1.4, 5.1, 6.3, 6.5, 7.2, 9.4), `P4` (sections 1.1 and 8), `P5`
-(sections 0, 3.1, 6.6), `P6` (sections 0, 1, 2, 4, 9, 11.5), `P7` (sections 1 to 3, 3.9a to 3.9d,
-7, 8), `P8` (sections 0, 3, 4, 7.2, 9, 13), `P10` (sections 3, 4, 7, 8, 9, QD-3, QSA-3), `P11`
+8, 9, 9a, 9b), `P3` (sections 0, 1.4, 5.1, 6.3, 6.5, 7.2, 9.4), `P4` (sections 0, 1.1 and 8), `P5`
+(sections 0, 3.1, 6.6), `P6` (sections 0, 1, 2, 4, 10, 11.5), `P7` (sections 1 to 3, 3.9a to 3.9d,
+7, 8), `P8` (sections 0, 2, 3, 4, 7.2, 9, 10.2, 13), `P10` (sections 3, 4, 7, 8, 9, QD-3, QSA-3), `P11`
 (every section), `P12` (section 5), `L1` (sections 1, 5.5, 8.6, 13.2), `PF-bundle`, `PF-files`,
 `PF-rollset`, the summary of `docs/GTS-SPEC.md` and its translations, `docs/v2/FIXTURES.md`, the
 standards-review entry in `ietf/`, and two capability documents under `docs/capabilities/`.
@@ -49,7 +49,6 @@ Non-goals:
 - No registry addition beyond hash context `17`. The results of separate operations (the selection
   records of P7, the certification result of P11, the secure acceptance outcomes of P7 section 8)
   are local tags under P2 section 1.
-- No change to the editorial corrections already made on the text (wording, wrapping, citation form).
 - No renumbering of an existing requirement and no reuse of an unused identifier.
 
 ## Registry
@@ -62,12 +61,13 @@ version `3` adds row `17`, assigned in section 9b; the codes continue from `16` 
 section 8.1 states the checkpoint value as `H_ctx(secure_acceptance, E([1, P, W]))`. The spelling is
 the string P7 already hashes, so every checkpoint value is unchanged. With the row, P2-26 holds as
 written: the table is the one list of contexts, and its pairwise-distinct check covers every
-key-derivation context of the specification.
+key-derivation context but the two of L1 that P2 4.6 excludes.
 
 THE CLOSURE. P2 section 9 states: "Registry version `3` is the final registry. It holds the values
-of sections 4 to 8, hash context `17` included. It is closed: it gains no value, and no value of it
-changes or is removed. A value's use is restricted only by a `withdrawn` or `retired` row of the
-log (section 9a). There is no registry version `4`." Every passage that sends a later
+of sections 4 to 8, hash context `17` included, and is closed. A value is added, withdrawn or
+retired only by an accepted proposal of section 9a that reopens version `3` and closes it in the
+same change; no value changes its code, label or meaning, and none is removed. There is no
+registry version `4`." Every passage that sends a later
 assignment, withdrawal or retirement to a later version is rewritten to that contract in the same
 change (correction C1-10). `docs/proposals/GIP-registry-closure.md` is updated in the same change
 to state the closed registry with row `17`.
@@ -124,8 +124,9 @@ P1-115; P2 section 9b on `nesting_depth`, P2-101).
 
 - Defect: the example `H(registry_version 3) T Q1 K Q2` with `K = 82 06 01` is a misplaced
   snapshot locator whose grammar fails test 3, so it is damage under B-2.
-- Rule: the example becomes a segment that declares registry version `4`, with `K` an item of kind
-  `7`, opaque with `unknown_item_kind`; the files of conforming writers of versions `1` and `2` are
+- Rule: the example becomes a segment that declares registry version `4`, a version no registry
+  defines and that a reader meets only in a foreign file, with `K` an item of kind `7`, opaque with
+  `unknown_item_kind`; the files of conforming writers of versions `1` and `2` are
   stated as undamaged.
 - New identifiers: none.
 - Corpus: `P1/resync-newer-kind-not-scanned` is regenerated with a version 4 header and `K = 82 07
@@ -169,8 +170,8 @@ REWRITE).
   files declare version `1` or `2` are rebuilt at version `3`; reader expectations are otherwise
   unchanged. Engines: none on the reader side.
 
-**B-7. The worked examples of P1 at registry version 3** (P1 2.1 the filler example, 2.4 the header
-example, 3.3 the transparent types, 6.7 the resync example).
+**B-7. The worked examples of P1 at registry version 3** (P1 2.1a the example letters, 2.4 the
+header example, 3.4 the transparent types).
 
 - Defect: the examples of a conforming writer's output use the header `[1, 2, 1, ...]` that P1-22
   forbids, and the transparent-type sentence lists version 1 only.
@@ -259,19 +260,20 @@ P2-32).
 - Rule: `digest` is 32 bytes, the length that `blake3_256` fixes (P2 4.1).
 - New identifiers: none. Corpus: none. Engines: none.
 
-**B-15. P6-51 binds every reader** (P6 section 9, P6-51).
+**B-15. P6-51 binds every reader** (P6 section 10, P6-51).
 
 - Defect: the one-subject rule binds "a reader of registry version `1`" and so no conforming reader.
-- Rule: a reader MUST NOT verify a signature over any subject other than that of section 2.
+- Rule: a reader MUST NOT verify a signature record of section 1 over any subject other than that
+  of section 2. The signatures of a certification carrier are verified under P11.
 - New identifiers: none. Corpus: the `P6/subject-*` cases agree. Engines: none.
 
-**B-16. Statements of fact keyed to version 1 in P4, P5 and P6** (P4 section 1 and section 8 hash
-of names; P5 and P6 notation; P6 sections 0, 2 and 4).
+**B-16. Statements of fact keyed to version 1 in P4, P5 and P6** (P4 section 0 and section 8 hash
+of names; P5 and P6 notation; P6 sections 0, 1 and 4).
 
 - Defect: facts are stated "in registry version `1`" (the digest length, the one signature
   algorithm, the one hash of unit names, the scope of P4 1.1).
 - Rule: each fact is stated of the one registered value (`blake3_256`, `mldsa65_ed25519` code `2`)
-  or of a segment's declared version (P4 1.1 concerns `string_index` frames, a type of version `3`).
+  or of a segment's declared version (P4 1.1 concerns the indexes and searches of version `3`).
 - New identifiers: none. Corpus: none. Engines: none.
 
 **B-17. Storage tag 3 in a version 1 segment** (P2-57, P1-40b; corpus record).
@@ -366,9 +368,11 @@ THE TEARS NO FILLER COMPLETES).
 
 **C1-6. `lineage` `present` in the first segment** (P1-24, P1-88).
 
-- Defect: the prose gives `lineage_mismatch` with `ordinal` and no requirement states it.
-- Rule: P1-24 and P1-88 state `lineage_mismatch` with `ordinal`, and no other lineage finding, for
-  a first segment whose `lineage` is `present`.
+- Defect: P2-42 states `lineage_mismatch` with `ordinal`, and P1 gives it in prose only; P1-24 and
+  P1-88 do not state it.
+- Rule: P1-24 and P1-88 state the result of P2-42: `lineage_mismatch` with `ordinal`, and no other
+  lineage finding, for a first segment whose `lineage` is `present`, unless its opener is
+  `links_unavailable`.
 - New identifiers: none. Corpus: `P1/lineage-first-present` agrees. Engines: not established.
 
 **C1-7. The context list of P1 4.1** (P1 4.1).
@@ -393,19 +397,24 @@ THE TEARS NO FILLER COMPLETES).
 - Corpus: no byte changes; the P7 secure-acceptance cases stay. Engines: Python agrees byte for
   byte; engines that compute the checkpoint name the context by its table label.
 
-**C1-10. The closure of registry version 3** (P2 section 9 first paragraph; section 9a CONCURRENT
-PROPOSALS, REGISTRY CLOSURE, AN ERRONEOUS ASSIGNMENT, RETIREMENT OF AN ALGORITHM, EMERGENCY;
-P2-91, P2-92).
+**C1-10. The closure of registry version 3** (P2-14; P2 section 8 introduction; section 9 first
+paragraph and its paragraphs on X-Wing; section 9a CONCURRENT PROPOSALS, REGISTRY CLOSURE, AN
+ERRONEOUS ASSIGNMENT, RETIREMENT OF AN ALGORITHM, EMERGENCY; P2-91, P2-92, P2-95, P2-96; P8
+section 0).
 
 - Defect: the text closes versions `1` to `3` and sends every later assignment, withdrawal and
   retirement to version `4` or later, a version that does not exist.
-- Rule: the closure statement of "Registry". P2-91: no registry version gains, loses or renumbers a
-  value. A withdrawal or a retirement adds no value: it is a `withdrawn` or `retired` row of version
-  `3` in the log, made by an accepted proposal, and it keeps the code, label and meaning. P2-92: a
-  value assigned in error becomes withdrawn by such a row, and a writer does not write it. A
-  retirement binds every writer (P2-95) and every reader (P2-96); a result names the specification
-  revision whose log the reader implements. EMERGENCY, CONCURRENT PROPOSALS and the paragraph
-  grouping later proposals under a next version are deleted.
+- Rule: the closure statement of "Registry". P2-14: a further algorithm is added only by an
+  accepted proposal that reopens version `3`, and every conforming reader implements it in full.
+  P2-91: a value has one `assigned` row; a registry version gains a value only by such a proposal
+  and never loses or renumbers one. A withdrawal or a retirement is a `withdrawn` or `retired` row
+  of version `3` in the log and keeps the code, label and meaning. P2-92: a value assigned in error
+  becomes withdrawn by such a row, and a writer does not write it. P2-95 and P2-96 bind every
+  writer and every reader from the specification revision whose log holds the `retired` row, and a
+  conformance claim names that revision (P7 section 5); no record of a read changes. The section 8
+  introduction, the paragraphs on X-Wing and P8 section 0 state a later addition, withdrawal or
+  retirement as a row of version `3`. EMERGENCY, CONCURRENT PROPOSALS and the paragraph grouping
+  later proposals under a next version are deleted.
 - New identifiers: none. Corpus: none. Engines: none.
 
 **C1-11. The citation in P2-100** (P2-100).
@@ -860,7 +869,7 @@ corpus records of P1 marks).
 - Engines: Python agrees in structure and disagrees in two labels and in its digest and signer
   lists; Rust implements the generic checks only.
 
-P9 needs no correction beyond the editorial changes already made to the text.
+P9 needs no correction.
 
 ## Compatibility
 
@@ -871,7 +880,9 @@ scanned (B-2); an item deeper than `1024` in a segment of version `1` or `2` is 
 frame of type `sealed` in a version 1 segment counts in `unopened_sealed` (B-10); storage tag `3` in
 a version 1 segment is `forbidden_combination` (B-17); a descriptor with a coverage or `serves`
 value outside the revision 1 table is refused (C3-6); a publication root of variant `3` fails
-`structure` (C3-9); a descriptor catalog root at level 64 is accepted (C3-3). Writer obligations
+`structure` (C3-9); a descriptor catalog root at level 64 is accepted (C3-3); a forward read
+stops at the point of a depth refusal (C2-1). The selection results (C2-5) and the certification
+result (C4-18) gain encoded records. Writer obligations
 narrow: storage rewrites only in version 3 segments (B-6), a late close by its exact rule (C1-1),
 compression of mixed secret data refused (C2-9), indexes never derived from sealed material
 (C2-11).
