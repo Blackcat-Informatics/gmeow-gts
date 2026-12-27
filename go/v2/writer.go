@@ -126,14 +126,15 @@ func (w *SegmentWriter) Bytes() []byte {
 
 func (w *SegmentWriter) checkRegistryUse() error {
 	if w.needsStructuralIndex {
-		return fmt.Errorf("append a structural index before closing the registry version 3 segment")
+		return fmt.Errorf("append a structural index before closing a segment started by NewStructuralSegmentWriter")
 	}
 	return nil
 }
 
 // Finish closes the segment and returns a snapshot in wire order. It
-// rejects an uninitialized writer or a registry version 3 segment without
-// a structural index. After success only Resync can start another segment.
+// rejects an uninitialized writer, and a segment started by
+// NewStructuralSegmentWriter that holds no structural index. After success
+// only Resync can start another segment.
 func (w *SegmentWriter) Finish() ([]byte, error) {
 	if w.rangePrefix.count == 0 {
 		return nil, fmt.Errorf("initialize the segment writer before finishing")
@@ -200,7 +201,7 @@ func (w *SegmentWriter) Commit() (Digest, error) {
 func (w *SegmentWriter) AppendStructuralIndex() (Digest, error) {
 	claims := w.structural
 	if claims == nil {
-		return Digest{}, fmt.Errorf("a structural index requires a registry version 3 segment")
+		return Digest{}, fmt.Errorf("a structural index requires a segment started by NewStructuralSegmentWriter")
 	}
 	root := w.rangePrefix.root()
 	content := encArray(encUint(claims.position), encBytes(w.head[:]))
