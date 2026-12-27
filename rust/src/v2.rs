@@ -531,6 +531,17 @@ pub fn encode_header(header: Header<'_>) -> Result<Vec<u8>, HeaderWriteError> {
     if header.registry_version != WRITER_REGISTRY {
         return Err(HeaderWriteError::RegistryVersion(header.registry_version));
     }
+    encode_stored_header(header)
+}
+
+/// Encode the header of a segment as it is stored, at its declared registry version 1 or 3.
+///
+/// The canonical check rebuilds a stored segment under its own opener (P7 section 4). A
+/// writer opens a new segment through [`encode_header`], which admits version 3 alone.
+fn encode_stored_header(header: Header<'_>) -> Result<Vec<u8>, HeaderWriteError> {
+    if ![REGISTRY_VERSION, WRITER_REGISTRY].contains(&header.registry_version) {
+        return Err(HeaderWriteError::RegistryVersion(header.registry_version));
+    }
     if header.hash_algorithm != BLAKE3_256 {
         return Err(HeaderWriteError::HashAlgorithm(header.hash_algorithm));
     }

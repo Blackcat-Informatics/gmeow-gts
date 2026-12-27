@@ -11,7 +11,7 @@ use std::{error::Error, fmt};
 use ciborium::value::Value;
 
 use super::{
-    encode_header,
+    encode_header, encode_stored_header,
     frame::{encode_plain_frame_with_identifier, FrameError, COMMIT, PARITY},
     framing::{nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT},
     range::{Digest, Range, RangeFull},
@@ -80,15 +80,24 @@ impl SegmentWriter {
     /// Returns [`HeaderWriteError`] when `header` cannot be encoded, including when it
     /// declares a registry version other than 3.
     pub fn new(header: Header<'_>) -> Result<Self, HeaderWriteError> {
-        let bytes = encode_header(header)?;
+        encode_header(header).map(Self::from_header)
+    }
+
+    /// Rebuild a stored segment under its declared registry version 1 or 3, for comparison
+    /// with the stored bytes. A new segment is opened with [`Self::new`].
+    pub(in crate::v2) fn rebuilding(header: Header<'_>) -> Result<Self, HeaderWriteError> {
+        encode_stored_header(header).map(Self::from_header)
+    }
+
+    fn from_header(bytes: Vec<u8>) -> Self {
         let head = blake3::derive_key(HEADER_CONTEXT, &bytes);
-        Ok(Self {
+        Self {
             header_len: bytes.len(),
             bytes,
             opener: head,
             head,
             range: Range::new(&head),
-        })
+        }
     }
 
     /// Return the head after the ordinary frames written so far.

@@ -192,9 +192,15 @@ fn damaged_frames(value: &Value, found: &mut Vec<Vec<Value>>) {
 #[test]
 fn blob_unit_digest_mismatch_is_payload_digest_damage() {
     let published = vector("blob-ok.bin");
-    let header = decode_header(&published, 0)
+    let published_header = decode_header(&published, 0)
         .expect("published header")
         .header;
+    let header = Header {
+        profile: published_header.profile,
+        canonical: published_header.canonical,
+        lineage: published_header.lineage,
+        ..Header::default()
+    };
     let mut writer = SegmentWriter::new(header).expect("write header");
     // The content declares the digest of "one unit"; the payload stores "one unis". The frame
     // digest covers the stored payload, so the frame is intact and only the unit disagrees.
