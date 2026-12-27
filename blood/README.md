@@ -107,7 +107,7 @@ blood build conformance.main -o ../.stage/conformance
 ../.stage/conformance ../vectors/v2 P1 P2
 ```
 
-`blood build` needs Clang 16 or later. The runner compares each field that the engine computes with
+`blood test` and `blood build` need Clang 16 or later. The runner compares each field that the engine computes with
 the stored result, prints every difference, and counts the cases it does not run with the reason.
 Its status is 0 when every case for a current reader matches, 1 when one differs, and 2 when the
 corpus cannot be read. Status 1 is the present result: P1 has six differences and P2 has two.
