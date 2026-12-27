@@ -272,7 +272,7 @@ GtsCLI class >> runInfo: args [
 	args do: [ :path |
 		| data wire clean |
 		data := self readFile: path.
-		wire := GtsV2Wire inspect: data.
+		wire := GtsV2Wire inspect: data budget: (GtsV2PayloadBudget new registryVersion: 3; yourself).
 		clean := wire format = #legacy
 			ifTrue: [
 				| graph |
@@ -331,7 +331,7 @@ GtsCLI class >> printWireInfoFor: path wire: wire [
 					event end printString, ')', details, diagnostic, String lf.
 				event link ifNotNil: [
 					(self printWireIntegrityFor: event) ifFalse: [ clean := false ] ].
-				(event opener isNotNil and: [ event opener registry > 1 ]) ifTrue: [
+				(event opener isNotNil and: [ (#(1 3) includes: event opener registry) not ]) ifTrue: [
 					clean := false.
 					self stdout: '    unsupported registry version ', event opener registry printString, String lf ] ] ]
 		decodedWhen: [ :event | false ]
@@ -659,7 +659,7 @@ GtsCLI class >> runVerify: args [
 	paths do: [ :path |
 		| bytes wire clean |
 		bytes := self readFile: path.
-		wire := GtsV2Wire inspect: bytes.
+		wire := GtsV2Wire inspect: bytes budget: (GtsV2PayloadBudget new registryVersion: 3; yourself).
 		clean := wire format = #legacy
 			ifTrue: [
 				trusted isNotEmpty ifTrue: [ GtsArchiveError signal: '--trust requires GTS v2' ].

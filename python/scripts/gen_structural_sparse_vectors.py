@@ -31,6 +31,7 @@ from pathlib import Path
 
 import cbor2
 
+from _historical import REGISTRY_1, historical_opener
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, _read_content_raising
 from gts.v2.header import Header, encode_header
@@ -192,7 +193,7 @@ def _v1_header_structural() -> bytes:
     """
     raw = _segment("structural")
     opener_v3 = encode_header(Header(registry_version=_REGISTRY_VERSION))
-    opener_v1 = encode_header(Header(registry_version=1))
+    opener_v1 = historical_opener(REGISTRY_1)
     assert raw.startswith(opener_v3) and len(opener_v1) == len(opener_v3)
     return opener_v1 + raw[len(opener_v3) :]
 

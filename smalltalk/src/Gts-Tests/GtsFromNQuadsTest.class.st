@@ -27,10 +27,11 @@ GtsFromNQuadsTest >> testV2ImportCommitsAndDeduplicatesSimpleLiterals [
 		event startsSegment
 			ifTrue: [ checks := GtsV2CommitChecks openedBy: event effectiveIdentifier ]
 			ifFalse: [
-				self assert: event link equals: #linked.
-				self assert: event payload state equals: #verified.
-				types add: event frameType.
-				checks observe: event findingsDo: [ :reason :position :count | self fail: reason ] ] ].
+				event kind = #frame ifTrue: [
+					self assert: event link equals: #linked.
+					self assert: event payload state equals: #verified.
+					types add: event frameType.
+					checks observe: event findingsDo: [ :reason :position :count | self fail: reason ] ] ] ].
 	self assert: types asArray equals: #(1 2 14).
 	self assert: checks committedFrames equals: 3
 ]
@@ -79,7 +80,7 @@ GtsFromNQuadsTest >> testV2FoldRebuildsAValueFromAnEarlierSegment [
 	writer appendType: 8 content: { digest } payload: value.
 	writer appendType: 11 content: { digest. 4. 1 } payload: (GtsCborWriter encode: { { digest. 4 } }).
 	writer commit.
-	valueSegment := writer bytes.
+	valueSegment := writer prefixBytes.
 	writer := GtsV2SegmentWriter new.
 	dictionary := GtsCborWriter encode: {
 		{ { 1. #(0 0 0). { 5. 5. GtsGraph xsdString size }.
@@ -89,10 +90,10 @@ GtsFromNQuadsTest >> testV2FoldRebuildsAValueFromAnEarlierSegment [
 	rows := GtsCborWriter encode: #((((1) 1)) ((1 1)) (3) (0)).
 	writer appendType: 2 content: #(2 1) payload: rows.
 	writer commit.
-	wire := GtsV2Wire inspect: valueSegment, writer bytes.
+	wire := GtsV2Wire inspect: valueSegment, writer prefixBytes.
 	graph := GtsV2RdfFold read: wire.
 	self assert: (GtsNQuads toNQuads: graph) equals: '<urn:s> <urn:p> "word" .', String lf.
-	self should: [ GtsV2RdfFold read: (GtsV2Wire inspect: writer bytes) ] raise: GtsArchiveError
+	self should: [ GtsV2RdfFold read: (GtsV2Wire inspect: writer prefixBytes) ] raise: GtsArchiveError
 ]
 
 { #category : #tests }
@@ -121,7 +122,7 @@ GtsFromNQuadsTest >> testV2FoldProjectsCanonicalTypedValues [
 	rows := GtsCborWriter encode: #((((1) 9)) ((1 9)) (3 1 1 1 1 1 1 1 1) (0 0 0 0 0 0 0 0 0)).
 	writer appendType: 2 content: #(2 9) payload: rows.
 	writer commit.
-	graph := GtsV2RdfFold read: (GtsV2Wire inspect: writer bytes).
+	graph := GtsV2RdfFold read: (GtsV2Wire inspect: writer prefixBytes).
 	expected := #(
 		('false' 'boolean')
 		('18446744073709551615' 'nonNegativeInteger')
@@ -143,7 +144,7 @@ GtsFromNQuadsTest >> testV2FoldRejectsOutOfRangeTypedTimestamps [
 		writer appendType: 1 content: #(0 ((6 1)) 2 1) payload: dictionary.
 		writer commit.
 		self
-			should: [ GtsV2RdfFold read: (GtsV2Wire inspect: writer bytes) ]
+			should: [ GtsV2RdfFold read: (GtsV2Wire inspect: writer prefixBytes) ]
 			raise: GtsArchiveError
 			withExceptionDo: [ :error | self assert: (error messageText endsWith: ': out_of_range') ] ]
 ]
@@ -162,12 +163,12 @@ GtsFromNQuadsTest >> testV2FoldSuppressesLineKindsBeforeProjection [
 	rows := GtsCborWriter encode: #((((1) 1)) (0) (1) (2) (3)).
 	writer writeType: 4 content: #(2 1) payload: rows.
 	writer commit.
-	wire := GtsV2Wire inspect: writer bytes.
+	wire := GtsV2Wire inspect: writer prefixBytes.
 	visible := GtsNQuads toNQuads: (GtsV2RdfFold read: wire).
 	self assert: visible equals: '<urn:r> <urn:p> <urn:o> .', String lf.
 	writer writeType: 7 content: #(1) payload: (GtsCborWriter encode: #((3 (1 0)))).
 	writer commit.
-	wire := GtsV2Wire inspect: writer bytes.
+	wire := GtsV2Wire inspect: writer prefixBytes.
 	self assert: (GtsNQuads toNQuads: (GtsV2RdfFold read: wire)) isEmpty.
 	whole := GtsNQuads toNQuads: (GtsV2RdfFold read: wire visible: false).
 	self assert: whole equals: visible
@@ -183,14 +184,14 @@ GtsFromNQuadsTest >> testV2FoldUsesTheFirstOtherHolderForSuppression [
 	rows := GtsCborWriter encode: #((((1) 1)) ((1 1)) (2) (0)).
 	origin appendType: 2 content: #(2 1) payload: rows.
 	origin commit.
-	holder := origin bytes.
+	holder := origin prefixBytes.
 	(GtsV2Wire inspect: holder) eventsDo: [ :event |
 		event frameType = 1 ifTrue: [ digest := event effectiveIdentifier ] ]
 		retainDecoded: false.
 	origin writeType: 7 content: #(1)
 		payload: (GtsCborWriter encode: { { 1. { 2. { digest. 'b' utf8Encoded } } } }).
 	origin commit.
-	wire := GtsV2Wire inspect: origin bytes, holder, holder.
+	wire := GtsV2Wire inspect: origin prefixBytes, holder, holder.
 	visible := (GtsNQuads toNQuads: (GtsV2RdfFold read: wire)) lines.
 	whole := (GtsNQuads toNQuads: (GtsV2RdfFold read: wire visible: false)) lines.
 	self assert: whole size equals: 3.

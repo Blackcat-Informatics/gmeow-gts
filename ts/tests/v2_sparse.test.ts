@@ -113,7 +113,7 @@ const UNIT_BODY = Uint8Array.from({ length: 40 }, (_, index) => index);
  * item; the identity of a frame does not depend on its storage, so the chain is unchanged.
  */
 function chunkSegment(second: (plain: Uint8Array) => Uint8Array): Uint8Array {
-    const writer = new V2SegmentWriter({ structuralIndex: true });
+    const writer = new V2SegmentWriter();
     const content = mustEncode([contextHash("gts2 unit", UNIT_BODY)]);
     const ends = [writer.bytes().length];
     writer.append(8, content, UNIT_BODY);

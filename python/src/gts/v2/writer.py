@@ -5,7 +5,7 @@
 from ._zstd import reference_compressor
 from .frame import _COMMIT, _PARITY, _STATE_PAGE, _check_depth, _encode_frame
 from .framing import ItemFramingError, item_end
-from .header import Header, decode_header, encode_header
+from .header import _WRITER_REGISTRY_VERSION, Header, decode_header, encode_header
 from .index_claims import IndexStatistics, _IndexClaims
 from .items import encode_locator, encode_offsets
 from .parity_write import _place_parity
@@ -62,7 +62,7 @@ class SegmentWriter:
         compress: bool = False,
     ) -> None:
         header = Header() if header is None else header
-        self._registry_version = header.registry_version
+        self._registry_version = _WRITER_REGISTRY_VERSION
         encoded = encode_header(header)
         identifier = decode_header(encoded).identifier
         if identifier is None:

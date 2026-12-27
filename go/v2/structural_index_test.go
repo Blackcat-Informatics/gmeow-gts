@@ -147,7 +147,7 @@ func TestWriteStructuralIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := w.AppendStructuralIndex(); err == nil {
-		t.Fatal("registry 1 resync admitted a structural index")
+		t.Fatal("a segment started by Resync admitted a structural index")
 	}
 }
 

@@ -531,12 +531,20 @@ fn stream_vocab_check(seg: &Graph) -> Vec<String> {
     }
 }
 
+/// The highest registry generation the reader implements (P2 section 9b, P5 4.1a).
+const READER_REGISTRY_VERSION: u64 = 3;
+
 /// Parse the leading capacity options of `gts info` and return the read capacity with the
 /// remaining arguments. Each option is `--NAME VALUE` with NAME one of `stored-bytes-per-frame`,
 /// `decoded-bytes-per-frame`, `decoded-bytes-per-read` or `items-per-read`, and VALUE a
-/// non-negative integer. Each one replaces its limit of the default capacity.
+/// non-negative integer. Each one replaces its limit of the default capacity. The read declares
+/// registry version 3, the highest generation the reader implements, so that a segment of any
+/// implemented generation is read under its own rules.
 fn parse_info_capacity(args: &[String]) -> Option<(ReadCapacity, &[String])> {
-    let mut capacity = ReadCapacity::default();
+    let mut capacity = ReadCapacity {
+        registry_version: READER_REGISTRY_VERSION,
+        ..ReadCapacity::default()
+    };
     let mut index = 0;
     while let Some(name) = args.get(index).and_then(|arg| arg.strip_prefix("--")) {
         let value = args.get(index + 1)?.parse::<u64>().ok()?;

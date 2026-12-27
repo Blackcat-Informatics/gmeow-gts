@@ -100,7 +100,7 @@ GtsV2StateCrate >> build [
 	assets do: [ :each | (bodies anySatisfy: [ :other | other key = each key ]) ifFalse: [ bodies add: each ] ].
 	assets := bodies.
 	names := ((97 to: 96 + assets size) collect: [ :code | code ]) asByteArray.
-	writer := GtsV2SegmentWriter structural.
+	writer := GtsV2SegmentWriter new.
 	writer appendType: 1 content: { 0. { { 1. names size } }. 2. 16 } payload: (GtsCborWriter encode: {
 		{ { 1.
 			(Array new: names size withAll: 6) at: 1 put: 0; yourself.

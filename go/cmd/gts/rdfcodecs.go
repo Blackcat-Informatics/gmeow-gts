@@ -31,7 +31,7 @@ func cmdToRDFText(command string, args []string) int {
 		text string
 		err  error
 	)
-	result := v2.ReadWire(data, v2.DefaultReadCapacity())
+	result := v2.ReadWire(data, v2.ReaderCapacity())
 	if result.Dispatch == v2.FirstGeneration {
 		g := reader.Read(data, true, nil)
 		text, err = exportRDFLegacy(command, g)

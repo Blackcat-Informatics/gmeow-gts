@@ -131,10 +131,7 @@ func TestFrozenCarrierChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func(payloads [][]byte, oldSignature bool) []byte {
-		w, err := NewSegmentWriter(SegmentOptions{Lineage: &Lineage{r.Subject.Release[:], 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		w := ReaderInputSegment(t, 1, SegmentOptions{Lineage: &Lineage{r.Subject.Release[:], 1}})
 		if _, err := w.Append(9, obs[0].content, obs[0].payload); err != nil {
 			t.Fatal(err)
 		}

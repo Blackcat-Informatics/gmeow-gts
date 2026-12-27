@@ -11,10 +11,13 @@ import ca.blackcatinformatics.gts.v2.WireEvent
 import ca.blackcatinformatics.gts.v2.WireInspection
 import ca.blackcatinformatics.gts.v2.inspectWire
 
+/** The registry version the verify and info commands declare as a reader. */
+internal const val READER_REGISTRY: ULong = 3uL
+
 /** Null routes a confirmed archived generation to its verifier. */
 internal fun verifyV2(path: String, data: ByteArray, hasKeys: Boolean): Boolean? {
     val problem =
-        when (val wire = inspectWire(data)) {
+        when (val wire = inspectWire(data, registryVersion = READER_REGISTRY)) {
             WireInspection.Legacy -> return null
             WireInspection.Empty -> "empty input"
             WireInspection.Unknown -> "input does not identify a GTS generation"
@@ -55,7 +58,7 @@ private fun verifyV2Records(path: String, events: Sequence<WireEvent>): Boolean 
             checks = null
             when {
                 problem != null -> report("byte $offset: $problem")
-                registry != 1uL || openerId == null -> report("byte $offset: unsupported registry version $registry")
+                (registry != 1uL && registry != 3uL) || openerId == null -> report("byte $offset: unsupported registry version $registry")
                 else -> checks = CommitChecks(openerId)
             }
             continue

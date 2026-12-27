@@ -7,7 +7,7 @@ use std::{error::Error, fmt};
 
 use ciborium::value::Value;
 
-use super::{parity, Digest, SegmentWriter};
+use super::{parity, Digest, SegmentWriter, WRITER_REGISTRY};
 use crate::{
     v2::frame::{decode_written_frame, is_closing_index, FrameError},
     wire,
@@ -81,7 +81,7 @@ impl SegmentWriter {
         close_stored(
             &self.bytes,
             self.header_len,
-            self.registry_version,
+            WRITER_REGISTRY,
             &self.opener,
             &self.head,
         )

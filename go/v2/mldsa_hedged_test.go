@@ -510,20 +510,9 @@ func TestHedgedCompositeIsDerived(t *testing.T) {
 		t.Fatal(err)
 	}
 	honest := vectorBytes(t, "composite-honest.bin")
-	frames := storedFrames(t, honest)
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-		t.Fatal(err)
-	}
-	commit, err := writer.CommitSignedWith(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	opener, commit := storedCommitSubject(t, honest)
 	record := SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: KeyIdentifier(CompositeAlgorithm, key.PublicKey())}
-	subject := SignedMessage(record, writer.opener, commit)
+	subject := SignedMessage(record, opener, commit)
 	prefix := compositeRecordPrefix(record.KeyID)
 	if count := bytes.Count(honest, prefix); count != 1 {
 		t.Fatalf("the composite record occurs %d times, want once", count)
@@ -566,36 +555,27 @@ func TestHedgedCompositeBothRecordsAreDerived(t *testing.T) {
 		t.Fatal(err)
 	}
 	hedged := hedgedCompositeKey{CompositeKey: plain, ml: mlKeyGen(seed[:32]), rnd: mlSeed(0x80)}
-	frames := storedFrames(t, vectorBytes(t, "composite-honest.bin"))
-	written := make([][]byte, 2)
-	for i, key := range []SigningKey{hedged, plain} {
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := writer.CommitSignedWith(key); err != nil {
-			t.Fatal(err)
-		}
-		written[i] = writer.Bytes()
-	}
+	honest := vectorBytes(t, "composite-honest.bin")
+	opener, commit := storedCommitSubject(t, honest)
 	keyID := KeyIdentifier(CompositeAlgorithm, plain.PublicKey())
+	subject := SignedMessage(SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: keyID}, opener, commit)
 	prefix := compositeRecordPrefix(keyID)
-	start := bytes.Index(written[0], prefix)
-	if start < 1 || written[0][start-1] != 0x81 || bytes.Count(written[0], prefix) != 1 {
-		t.Fatal("the written commit does not end in a list of one composite record")
+	start := bytes.Index(honest, prefix)
+	if start < 1 || honest[start-1] != 0x81 || bytes.Count(honest, prefix) != 1 {
+		t.Fatal("the stored commit does not end in a list of one composite record")
 	}
-	if !bytes.Equal(written[0][:start], written[1][:start]) || len(written[0]) != len(written[1]) {
-		t.Fatal("the two commits differ before their records")
+	valueStart := start + len(prefix) + 3
+	hedgedValue, err := hedged.sign(subject[:])
+	if err != nil {
+		t.Fatal(err)
 	}
-	records := [][]byte{written[0][start:], written[1][start:]}
+	hedgedRecord := splice(honest, valueStart, hedgedValue)[start:]
+	records := [][]byte{hedgedRecord, honest[start:]}
 	if bytes.Equal(records[0], records[1]) {
 		t.Fatal("the hedged and the deterministic record are equal")
 	}
 	slices.SortFunc(records, bytes.Compare)
-	both := append(bytes.Clone(written[0][:start-1]), 0x82)
+	both := append(bytes.Clone(honest[:start-1]), 0x82)
 	both = append(both, records[0]...)
 	both = append(both, records[1]...)
 	compareDerivedComposite(t, both, "composite-hedged.both.bin")

@@ -29,15 +29,14 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from unittest import mock
 
 import cbor2
 
-from gts.v2 import header as _header_module
+from _historical import REGISTRY_1, HistoricalSegmentWriter, historical_opener
 from gts.v2.budget import UINT_MAX
 from gts.v2.content import ContentCapacity, _read_content_raising
 from gts.v2.framing import depth_refusal
-from gts.v2.header import Header, encode_header
+from gts.v2.header import Header
 from gts.v2.read_encoding import encode_file
 from gts.v2.rebuild import unit_digest
 from gts.v2.typed_file import file_result
@@ -74,7 +73,8 @@ _CAPACITY = ContentCapacity(
     _COUNTS["cryptographic_units"],
 )
 _CAPACITY_RECORD = [*_COUNTS.values(), 1]
-_HEADER = encode_header(Header())
+# Every segment here except the version-specific ones declares registry version 1.
+_HEADER = historical_opener(REGISTRY_1)
 _ARRAY, _TAG, _MAP = b"\x81", b"\xc1", b"\xa1\x00"
 _BREAK_OPEN = b"\x9f"
 
@@ -110,7 +110,7 @@ def chain(kinds: list[bytes], leaf: bytes = b"\x00") -> tuple[bytes, int | None]
 
 
 def _commit_after_header() -> bytes:
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     writer.commit()
     return writer.to_bytes()[len(_HEADER) :]
 
@@ -372,7 +372,7 @@ def payload_entry() -> tuple[dict, dict[str, bytes]]:
     def segment(
         frame_type: int, content: list, payload: bytes, *, compress: bool = False
     ) -> bytes:
-        writer = SegmentWriter(compress=compress)
+        writer = HistoricalSegmentWriter(REGISTRY_1, compress=compress)
         # The refused payloads are inputs under test: they bypass the writer check.
         writer._append(frame_type, content, payload)
         writer.commit()
@@ -423,7 +423,7 @@ def payload_entry() -> tuple[dict, dict[str, bytes]]:
     # A binary blob nested like CBOR is no root: nothing walks it and no depth is
     # reported.
     binary = b"\x81" * (LIMIT + 100) + b"\x00"
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     writer.append(9, [unit_digest(binary), [1]], binary)
     writer.commit()
     add(
@@ -466,7 +466,7 @@ def precedence_entry() -> tuple[dict, dict[str, bytes]]:
     """
     payload = b"\x82\x80" + _ARRAY * (LIMIT - 1) + b"\x00"
     assert depth_refusal(payload) == len(payload) - 1
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     # The payload is an input under test: it bypasses the writer check.
     writer._append(6, [2], payload)
     writer.commit()
@@ -516,7 +516,7 @@ def suppression_precedence_entry() -> tuple[dict, dict[str, bytes]]:
     """
     payload = b"\x82\x80" + _ARRAY * (LIMIT - 1) + b"\x00"
     assert depth_refusal(payload) == len(payload) - 1
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     # The payload is an input under test: it bypasses the writer check.
     writer._append(7, [2], payload)
     writer.commit()
@@ -559,13 +559,12 @@ def suppression_precedence_entry() -> tuple[dict, dict[str, bytes]]:
 def _segment_writer(registry_version: int) -> SegmentWriter:
     """A writer of a segment whose header declares `registry_version`.
 
-    The writer writes registry version 1 only; the header of a segment of a later
-    version is an input under test, so the check of the header encoder is lifted.
+    A segment of registry version 3 is current writer output; any other version
+    is a stored reader input that the fixture writer rebuilds.
     """
-    if registry_version == 1:
+    if registry_version == 3:
         return SegmentWriter()
-    with mock.patch.object(_header_module, "_REGISTRY_VERSION", registry_version):
-        return SegmentWriter(Header(registry_version=registry_version))
+    return HistoricalSegmentWriter(Header(registry_version=registry_version))
 
 
 def _typed_precedence_entry(
