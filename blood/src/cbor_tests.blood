@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts.cbor
+
+priv fn hex(s: str) -> Vec<u8> {
+    let read: Option<Vec<u8>> = try { std.enc.hex_decode_vec(s)? }
+    let .Some(d) = read else { return [] }
+    d
+}
+
+priv fn walk(s: str) -> Extent {
+    let w = Walker.new()
+    w.walk(hex(s), 0)
+}
+
+priv fn fault(s: str) -> Option<gts.Reason> {
+    let d = hex(s)
+    match try { check_closed(d, 0, d.len())? } {
+        .Ok(_) => .None
+        .Err(v) => .Some(v.reason)
+    }
+}
+
+priv fn option_fault(s: str) -> Option<gts.Reason> {
+    let at: u64 = 0
+    match try { read_option(hex(s), mut at)? } {
+        .Ok(_) => .None
+        .Err(v) => .Some(v.reason)
+    }
+}
+
+test "each width of a head has one shortest form" {
+    let table: Vec<(u64, str)> = [
+        (0, "00"), (23, "17"), (24, "1818"), (255, "18ff"), (256, "190100"), (65535, "19ffff"),
+        (65536, "1a00010000"), (4294967295, "1affffffff"), (4294967296, "1b0000000100000000"),
+        (18446744073709551615, "1bffffffffffffffff"),
+    ]
+    for row in table {
+        let out = std.bytes.Bytes.new()
+        push_head(mut out, UINT, row.0)
+        let d = hex(row.1)
+        assert out.view_of() == d.view_of()
+        let at: u64 = 0
+        assert read_uint(d, mut at)? == row.0
+        assert at == d.len()
+    }
+    for s in ["1800", "1817", "1900ff", "1a0000ffff", "1b00000000ffffffff", "5800", "9800", "9fff", "5fff", "7f6161ff"] {
+        assert fault(s) == .Some(.NotDeterministic)
+    }
+}
+
+test "the walk tells complete, torn and undelimitable input apart" {
+    assert walk("bf0001ff") == .Complete { end: 4 }
+    assert walk("9f02ff") == .Complete { end: 3 }
+    assert walk("c100") == .Complete { end: 2 }
+    assert walk("5f42aabb41ccff") == .Complete { end: 7 }
+    assert walk("f820") == .Complete { end: 2 }
+    for s in ["", "82", "8201", "19", "1901", "58", "4501", "5f", "5f42aa", "bf", "bf00", "f8", "c1", "9b7fffffffffffffff", "bbffffffffffffffff00"] {
+        assert walk(s) == .Torn
+    }
+    for s in ["1c", "3d", "5e", "fc", "1f", "3f", "df", "ff", "82ff", "82011c", "5f00", "5f6161ff", "5f5fffff", "f81f", "bf00ff"] {
+        assert walk(s) == .Undelimitable
+    }
+}
+
+test "depth 1024 is walked and the first byte of depth 1025 is refused" {
+    let w = Walker.new()
+    for head in [0x81u8, 0xc1, 0x9f] {
+        let d: Vec<u8> = Vec.filled(1023, head)
+        d.push(0xa0)
+        if head != 0x9f { assert w.walk(d, 0) == .Complete { end: 1024 } }
+        d[1023] = head
+        assert w.walk(d, 0) == .Torn
+        d.push(0x1c)
+        assert w.walk(d, 0) == .TooDeep { at: 1024 }
+    }
+    let closed: Vec<u8> = Vec.filled(1024, 0x9f)
+    for i in 0..1024 { closed.push(0xff) }
+    assert w.walk(closed, 0) == .Complete { end: 2048 }
+}
+
+test "the closed grammar refuses every other item with its reason" {
+    for s in ["a0", "bfff", "c100", "f6", "f7", "f90000", "e0", "f820", "61ff", "8301a000", "63eda080"] {
+        assert fault(s) == .Some(.WrongType)
+    }
+    for s in ["f4", "f5", "8301820220f5", "6161", "80", "40"] {
+        assert fault(s) == .None
+    }
+}
+
+test "an option is decided by its tag before its length" {
+    let at: u64 = 0
+    assert !read_option(hex("8101"), mut at)?
+    at = 0
+    assert read_option(hex("820205"), mut at)?
+    assert at == 2
+    assert option_fault("80") == .Some(.WrongLength)
+    assert option_fault("8102") == .Some(.WrongLength)
+    assert option_fault("8100") == .Some(.UnregisteredValue)
+    assert option_fault("8103") == .Some(.UnregisteredValue)
+}
+
+test "the encoder refuses depth 1025 and an unfinished array" {
+    let e = Encoder.new()
+    for i in 0..1024 { e.array(1)? }
+    assert (try { e.uint(0)? }) is .Err(.TooDeep)
+    assert (try { e.finish()? }) is .Err(.Unfinished)
+    let f = Encoder.new()
+    f.array(3)?
+    f.negative(24)?
+    f.text("ab")?
+    f.truth(true)?
+    assert f.finish()?.view_of() == hex("833818626162f5").view_of()
+}

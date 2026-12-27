@@ -1,0 +1,1088 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The limits that a caller sets on a read, in bytes and in items.
+@derive(Copy, Eq, Show)
+pub struct Capacity {
+    pub stored_bytes_per_frame: u64 = 67108864
+    pub decoded_bytes_per_frame: u64 = 67108864
+    pub decoded_bytes_per_read: u64 = 4294967296
+    pub items_per_read: u64 = 16777216
+}
+
+/// A read of the input that failed: the offset and the length that the caller asked for.
+@derive(Copy, Eq, Show)
+pub struct ReadFailure {
+    pub offset: u64
+    pub length: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct ReadOptions {
+    pub capacity: Capacity = Capacity {}
+    /// Set when the input ends because reading it failed and not because the file ends.
+    pub failure: Option<ReadFailure> = .None
+}
+
+/// The steps of a read that produce findings, in the order in which a list holds their findings.
+const STEP_OPENER: u8 = 3
+const STEP_ITEM: u8 = 4
+const STEP_LINK: u8 = 5
+const STEP_STORED: u8 = 6
+const STEP_PAYLOAD: u8 = 7
+const STEP_PARITY: u8 = 8
+
+/// What a later step needs of a frame besides its report.
+priv struct FrameState {
+    envelope: Envelope
+    ordinary: bool
+    detached: bool
+    has_id: bool
+}
+
+@derive(Copy)
+priv struct Closing {
+    position: u64
+    kind: u64
+    fault: Option<Reason>
+    claim: Option<Reason>
+    offset: u64
+    length: u64
+}
+
+/// The fields of a segment that an item can move, which a dropped item gives back.
+priv struct Chain {
+    /// The predecessor of the next frame.
+    last: [u8; 32]
+    head: [u8; 32]
+    /// Whether the next ordinary frame takes the anchor of a parity frame that is not its own.
+    detach: bool
+    stopped: bool
+    /// The offset of the last closing index frame.
+    index: Option<u64>
+}
+
+priv struct Segment {
+    report: SegmentReport
+    registry: u64
+    id: [u8; 32]
+    lineage: Option<u64>
+    chain: Chain
+    lengths: Vec<u64>
+    states: Vec<FrameState>
+    closing: Vec<Closing>
+    spans: Vec<ParitySpan>
+    /// Whether the end of the segment is fixed.
+    closed: bool
+}
+
+/// The unit digest of a range that begins at `from`, as far as the read has hashed it.
+priv struct PastHash {
+    from: u64
+    to: u64
+    hasher: gts.blake3.Hasher
+}
+
+/// The complete item before the next one.
+@derive(Copy)
+priv struct Previous {
+    start: u64
+    position: u64
+    healed: bool
+}
+
+/// A walk past the item at which framing is lost, kept so that no byte is walked for two runs.
+@derive(Copy)
+priv struct Ahead {
+    at: u64 = 0
+    count: u64 = 0
+    next: Option<gts.cbor.Extent> = .None
+}
+
+priv struct State {
+    capacity: Capacity
+    failed: bool
+    keys: gts.hash.Contexts
+    /// The items delimited so far.
+    count: u64 = 0
+    /// The total decoded length of the read, and whether it has refused a charge.
+    total: u64 = 0
+    refused: bool = false
+    /// Occurrences of the scan pattern below this offset have been tested.
+    tested: u64 = 0
+    ahead: Ahead = Ahead {}
+    /// The bytes hashed for the past checks, and whether one of them was refused.
+    past_total: u64 = 0
+    past_refused: bool = false
+    pasts: Vec<PastHash> = []
+    /// The parity frame that a scan has already charged.
+    charged: Option<u64> = .None
+    /// The output of the last decompression.
+    decoded: Vec<u8> = []
+    segments: Vec<Segment> = []
+    findings: Vec<Finding> = []
+}
+
+/// Where a scan resumes reading.
+@derive(Copy, Eq)
+priv enum Resume {
+    Nowhere
+    Resync(u64)
+    Parity(u64)
+}
+
+/// A charge of a candidate that the total refuses.
+@derive(Copy)
+priv struct Refusal {
+    offset: u64
+    length: u64
+    count: u64
+}
+
+@derive(Copy)
+priv struct Scan {
+    resume: Resume
+    refusal: Option<Refusal>
+}
+
+priv fn add(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else { a + b } }
+
+/// Charges `n` bytes to the total of the read. A refused charge refuses every later one.
+priv fn charge(mut r: State, n: u64) -> bool {
+    if r.refused || add(r.total, n) > r.capacity.decoded_bytes_per_read {
+        r.refused = true
+        return false
+    }
+    r.total += n
+    true
+}
+
+/// Delimits the items after `end`, the end of an item at which framing is lost, up to the decision
+/// point of its run, and tells whether the candidates of the run are tested. They are not when the
+/// item limit, a refused depth or a failed read comes at or before that point.
+priv fn reach_decision(mut r: State, mut w: gts.cbor.Walker, d: [u8], end: u64) -> bool {
+    if r.refused { return false }
+    if r.ahead.at < end { r.ahead = Ahead { at: end, count: r.count } }
+    let horizon = std.num.min(add(end, RESYNC_MAX), d.len())
+    if r.failed && horizon == d.len() { return false }
+    while r.ahead.count < r.capacity.items_per_read && r.ahead.at < d.len() {
+        let first = r.ahead.at == end
+        if !first && r.ahead.at >= horizon { break }
+        if r.ahead.next == .None { r.ahead.next = .Some(w.walk(d, r.ahead.at)) }
+        let .Some(next) = r.ahead.next else { break }
+        match next {
+            .Complete { end: after } => {
+                if !first && after > horizon { break }
+                r.ahead = Ahead { at: after, count: r.ahead.count + 1 }
+            }
+            .Undelimitable => { return r.ahead.count + 1 < r.capacity.items_per_read }
+            .Torn => { return !r.failed }
+            .TooDeep { at } => { return !first && at >= horizon }
+        }
+    }
+    r.ahead.count < r.capacity.items_per_read
+}
+
+/// Whether an occurrence of the pattern at `at` is a resync candidate. `refusal` receives the charge
+/// that the total refuses.
+priv fn is_candidate(
+    mut r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, mut refusal: Option<Refusal>,
+) -> bool {
+    let f = no_fields()
+    let p = at
+    if try { read_resync_place(d, mut p, mut f)? } is .Err(_) { return false }
+    if !holds_hash(f) || f.offset != .Some(at) { return false }
+    let count = add(r.total, RESYNC_MAX)
+    if !charge(mut r, RESYNC_MAX) {
+        refusal = .Some(Refusal { offset: at, length: RESYNC_MAX, count })
+        return false
+    }
+    let limit = std.num.min(at + RESYNC_MAX, d.len())
+    if try { read_resync_rest(mut w, d[..limit], mut p, mut f)? } is .Err(_) { return false }
+    r.keys.resync_id(d[at + 1..f.body_end]) == stored_id(d, f.identifier)
+}
+
+/// Whether a parity candidate at `at` passes its test under the segment `s`.
+priv fn is_parity_candidate(
+    mut r: State, s: Segment, d: [u8], at: u64, mut refusal: Option<Refusal>,
+) -> bool {
+    let read = try { read_parity_candidate(r.keys, d, at, s.spans)? }
+    let .Ok(c) = read else { return false }
+    let n = c.payload.len()
+    if n > r.capacity.stored_bytes_per_frame || n > r.capacity.decoded_bytes_per_frame { return false }
+    let count = add(r.total, n)
+    if !charge(mut r, n) {
+        refusal = .Some(Refusal { offset: at, length: c.end - at, count })
+        return false
+    }
+    let payload = d[c.payload.from..c.payload.to]
+    r.keys.payload_digest(payload) == c.digest && holds_table(r.keys, payload, c.content, s.id)
+}
+
+/// Tests the occurrences that begin in `[from, to)`, in ascending order, for the first candidate.
+/// Parity candidates are tested from `parity_from`, under the last segment.
+priv fn scan(
+    mut r: State, mut w: gts.cbor.Walker, d: [u8], from: u64, to: u64, parity_from: u64,
+) -> Scan {
+    let refusal: Option<Refusal> = .None
+    let first = if parity_from == std.u64.MAX { std.num.max(from, r.tested) } else { from }
+    let i = first
+    while i < to && !r.refused {
+        if d[i] == 0x8b && i + 20 <= d.len() {
+            if i >= r.tested && d[i..i + 20] == gts.hash.SCAN_PATTERN[..] {
+                r.tested = i + 1
+                if is_candidate(mut r, mut w, d, i, mut refusal) {
+                    return Scan { resume: .Resync(i), refusal }
+                }
+            } else if i >= parity_from && d[i + 1] == 2 && d[i + 2] == 0x10 {
+                let last = r.segments.len() - 1
+                let s = std.mem.replace(mut r.segments[last], empty_segment())
+                let passes = is_parity_candidate(mut r, s, d, i, mut refusal)
+                r.segments[last] = move s
+                if passes { return Scan { resume: .Parity(i), refusal } }
+            }
+        }
+        i += 1
+    }
+    r.tested = std.num.max(r.tested, i)
+    Scan { resume: .Nowhere, refusal }
+}
+
+priv fn empty_segment() -> Segment {
+    let zero: [u8; 32] = [0; 32]
+    Segment {
+        report: SegmentReport {
+            ordinal: 0, offset: 0, length: 0, opener: .Header, outcome: .Unreadable, header_identifier: .None,
+            registry_version: .None, hash_algorithm: .None, profile: .None, anchored_frames: 0, items: 0,
+            frames: [], findings: [],
+        },
+        registry: 0, id: zero, lineage: .None,
+        chain: Chain { last: zero, head: zero, detach: false, stopped: false, index: .None },
+        lengths: [], states: [], closing: [], spans: [], closed: false,
+    }
+}
+
+/// Decompresses `payload` into `out` and tells whether it is one frame of `n` decoded bytes whose
+/// header the envelope has already fixed.
+priv fn inflate(payload: [u8], n: u64, mut out: Vec<u8>) -> bool {
+    out.clear()
+    let read = try {
+        let frame = std.compress.zstd.scan_frame(payload)?
+        if frame.1 != payload.len() { return false }
+        std.compress.zstd.decompress_into(payload, n, mut out)?
+    }
+    read is .Ok(size) && size == n
+}
+
+/// Whether `payload` begins with the one frame header that a decoded length of `n` bytes has.
+priv fn has_codec_header(payload: [u8], n: u64) -> bool {
+    if n == 0 { return false }
+    let h = std.bytes.Bytes.new()
+    h.push_bytes(b"\x28\xb5\x2f\xfd")
+    if n < 256 {
+        h.push_byte(0x20)
+        h.push_byte(n.to_u8())
+    } else if n < 65792 {
+        h.push_byte(0x60)
+        h.push_u16_le((n - 256).to_u16())
+    } else if n <= 67108864 {
+        h.push_byte(0xa0)
+        h.push_u32_le(n.to_u32())
+    } else if n < 4294967295 {
+        h.push_bytes(b"\x80\x80")
+        h.push_u32_le(n.to_u32())
+    } else {
+        h.push_bytes(b"\xc0\x80")
+        h.push_u64_le(n)
+    }
+    payload.len() >= h.len() && payload[..h.len()] == h.view_of()
+}
+
+priv struct PayloadCheck {
+    state: Payload
+    finding: Option<Finding> = .None
+}
+
+priv fn damage(reason: Reason) -> PayloadCheck {
+    PayloadCheck {
+        state: .Damaged,
+        finding: .Some(Finding { code: .DamagedFrame, reason: .Some(reason), step: STEP_PAYLOAD }),
+    }
+}
+
+priv fn over_capacity(reason: Reason, count: u64) -> PayloadCheck {
+    PayloadCheck {
+        state: .Unchecked(.ExceedsCapacity),
+        finding: .Some(Finding {
+            code: .ExceedsCapacity, reason: .Some(reason), count: .Some(count), step: STEP_PAYLOAD,
+        }),
+    }
+}
+
+/// Compares decoded bytes with the length and the digest that the envelope states.
+priv fn check_decoded(k: gts.hash.Contexts, d: [u8], e: Envelope, decoded: [u8]) -> PayloadCheck {
+    if e.decoded_length != Option.Some(decoded.len()) { return damage(.DecodedLength) }
+    let .Some(digest) = e.digest else { return PayloadCheck { state: .Damaged } }
+    if k.payload_digest(decoded) != stored_id(d, digest) { return damage(.PayloadDigest) }
+    PayloadCheck { state: .Verified }
+}
+
+/// The payload check of a frame.
+priv fn check_payload(mut r: State, s: Segment, d: [u8], e: Envelope) -> PayloadCheck {
+    let .Some(n) = e.decoded_length else { return PayloadCheck { state: .Damaged } }
+    let .Some(payload) = e.payload else { return PayloadCheck { state: .Damaged } }
+    if e.spoiled || e.digest == .None || e.storage == .Invalid { return PayloadCheck { state: .Damaged } }
+    for size in [payload.len(), element_length(e, 4), element_length(e, 10)] {
+        if size > r.capacity.stored_bytes_per_frame { return over_capacity(.StoredSize, size) }
+    }
+    if n > r.capacity.decoded_bytes_per_frame { return over_capacity(.DecodedSize, n) }
+    if r.charged != .Some(e.start) {
+        let count = add(r.total, n)
+        if !charge(mut r, n) { return over_capacity(.TotalDecoded, count) }
+    }
+    let stored = d[payload.from..payload.to]
+    match e.storage {
+        .Plain => check_decoded(r.keys, d, e, stored)
+        .Compressed { codec, known, check } => {
+            if !known { return unknown_codec(codec) }
+            if !has_codec_header(stored, n) {
+                return PayloadCheck {
+                    state: .Damaged,
+                    finding: .Some(Finding {
+                        code: .MalformedValue, reason: .Some(.CodecConstraint), step: STEP_PAYLOAD,
+                    }),
+                }
+            }
+            if !inflate(stored, n, mut r.decoded) { return damage(.DecodeFailed) }
+            check_decoded(r.keys, d, e, r.decoded)
+        }
+        .Reference(target) => check_reference(mut r, s, d, e, target)
+        .Unknown(tag) => unknown_codec(tag)
+        .Invalid => PayloadCheck { state: .Damaged }
+    }
+}
+
+priv fn unknown_codec(code: u64) -> PayloadCheck {
+    PayloadCheck {
+        state: .Unchecked(.UnknownCodec),
+        finding: .Some(Finding {
+            code: .UnknownEnumerationValue, reason: .Some(.UnknownCodec), subject: .Some(.Codec(code)),
+            step: STEP_PAYLOAD,
+        }),
+    }
+}
+
+/// Checks a frame whose payload is that of the `target`-th ordinary frame of its segment.
+priv fn check_reference(mut r: State, s: Segment, d: [u8], e: Envelope, target: u64) -> PayloadCheck {
+    let ordinal: u64 = 0
+    for i in 0..s.states.len() {
+        let t = s.states[i]
+        if !t.ordinary || !t.has_id { continue }
+        if ordinal < target {
+            ordinal += 1
+            continue
+        }
+        let f = s.report.frames[i].payload
+        let link = s.report.frames[i].link
+        let direct = t.envelope.storage is .Plain | .Compressed { .. }
+        if t.envelope.frame_type != e.frame_type || !direct || t.envelope.fault is .Some(_) || link == .Broken {
+            break
+        }
+        let .Some(payload) = t.envelope.payload else { break }
+        if f == .Damaged { break }
+        if f is .Unchecked(why) { return PayloadCheck { state: .Unchecked(why) } }
+        let stored = d[payload.from..payload.to]
+        if t.envelope.storage == .Plain { return check_decoded(r.keys, d, e, stored) }
+        if !inflate(stored, t.envelope.decoded_length ?? 0, mut r.decoded) { break }
+        return check_decoded(r.keys, d, e, r.decoded)
+    }
+    damage(.ReferenceTarget)
+}
+
+/// Whether the item at `at` is a frame that witnesses the identifier `id` of the frame before it.
+priv fn is_witness(r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, id: [u8; 32], registry: u64) -> bool {
+    if r.count >= r.capacity.items_per_read || at + 2 > d.len() { return false }
+    if d[at] != 0x8b || d[at + 1] != 2 { return false }
+    let .Complete { end } = w.walk(d, at) else { return false }
+    let e = read_envelope(mut w, d, at, end, registry)
+    let .Some(stored) = e.identifier else { return false }
+    let .Some(computed) = compute_id(r.keys, d, e, id) else { return false }
+    computed == stored_id(d, stored)
+}
+
+/// Judges the frame `d[at..end]`, adds it to the segment and tells whether it fails the framing test.
+priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment, at: u64, end: u64) -> bool {
+    let e = read_envelope(mut w, d, at, end, s.registry)
+    let position = s.lengths.len()
+    let predecessor = s.chain.last
+    let ordinary = e.transparent != .Some(true)
+    let computed = compute_id(r.keys, d, e, predecessor)
+    let link: Link = .Broken
+    let effective = computed
+    if e.identifier is .Some(span) {
+        let stored = stored_id(d, span)
+        effective = .Some(stored)
+        if computed is .Some(id) {
+            if id == stored {
+                link = .Linked
+            } else if ordinary && is_witness(r, mut w, d, end, id, s.registry) {
+                link = .Healed
+                effective = .Some(id)
+            }
+        }
+    }
+    let detached = ordinary && s.chain.detach
+    let stored: Option<Stored> = .None
+    if e.storage is .Compressed { codec, known, check } && e.payload is .Some(p) {
+        let hash = r.keys.stored_hash(codec, d[p.from..p.to])
+        stored = .Some(if hash[..16] == d[check.from..check.to] { .Matches } else { .Mismatch })
+    }
+    let check = check_payload(mut r, s, d, e)
+    let findings: Vec<Finding> = []
+    if is_parity(e) {
+        judge_parity(r.keys, d, mut s, e, link, check, position, mut findings)
+    } else {
+        judge_fields(e, mut s, link, stored, check, mut findings)
+    }
+    for f in mut findings {
+        f.position = .Some(position)
+        if !(f.code is .UnknownEnumerationValue | .UnsupportedCritical | .ParityDamaged) {
+            f.offset = .Some(at)
+            f.length = .Some(end - at)
+        }
+    }
+    sort_findings(mut findings)
+    s.report.frames.push(FrameReport {
+        position, offset: at, length: end - at, frame_type: e.frame_type, transparent: !ordinary, link,
+        payload: check.state, stored, findings: move findings,
+    })
+    s.lengths.push(end - at)
+    if ordinary {
+        if effective is .Some(id) {
+            s.chain.last = id
+            s.chain.head = id
+            s.chain.detach = false
+        }
+        if e.frame_type is .Some(t) && (t == INDEX || t == STRUCTURAL_INDEX) { s.chain.index = .Some(at) }
+    }
+    let fails = e.fault is .Some(_) || link == .Broken
+    s.states.push(FrameState { envelope: e, ordinary, detached, has_id: effective is .Some(_) })
+    fails
+}
+
+/// Collects the findings of a frame that is not a parity frame.
+priv fn judge_fields(
+    e: Envelope, mut s: Segment, link: Link, stored: Option<Stored>, check: PayloadCheck, mut findings: Vec<Finding>,
+) {
+    let fault = e.fault
+    if fault == .None { fault = type_rule(e) }
+    if fault is .Some(reason) {
+        findings.push(Finding { code: .MalformedValue, reason: .Some(reason), step: STEP_ITEM })
+    }
+    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && s.registry > REGISTRY_VERSION && !s.chain.stopped {
+        if e.critical is .Some(critical) && e.transparent is .Some(_) {
+            if critical {
+                findings.push(Finding {
+                    code: .UnsupportedCritical, subject: .Some(.FrameType(t)), step: STEP_ITEM,
+                })
+                s.chain.stopped = true
+            } else {
+                findings.push(Finding {
+                    code: .UnknownEnumerationValue, reason: .Some(.UnknownFrameType),
+                    subject: .Some(.FrameType(t)), step: STEP_ITEM,
+                })
+            }
+        }
+    }
+    let codec = check.finding is .Some(f) && f.code == .MalformedValue
+    if link == .Healed { findings.push(Finding { code: .HealedLink, step: STEP_LINK }) }
+    if link == .Broken && fault == .None && !codec { findings.push(Finding { code: .ChainBreak, step: STEP_LINK }) }
+    if stored == .Some(.Mismatch) { findings.push(Finding { code: .StoredCheckMismatch, step: STEP_STORED }) }
+    if check.finding is .Some(f) && !(codec && fault is .Some(_)) { findings.push(f) }
+}
+
+/// Judges a parity frame by itself: it has the one finding of damage, that of a refused capacity, or
+/// that of a geometry of a later registry version.
+priv fn judge_parity(
+    k: gts.hash.Contexts, d: [u8], mut s: Segment, e: Envelope, link: Link, check: PayloadCheck, position: u64,
+    mut findings: Vec<Finding>,
+) {
+    let sound = e.fault == .None && e.critical == .Some(false) && e.transparent == .Some(true)
+        && e.storage == .Plain && e.signatures == 0
+    let at = e.at[4]
+    let content: Option<ParityContent> = .None
+    if e.shaped && try { read_parity_content(d, mut at)? } is .Ok(c) { content = .Some(c) }
+    if sound && link != .Broken && s.registry > REGISTRY_VERSION && content is .Some(c) && c.geometry > 1 {
+        if check.state == .Verified {
+            if !s.chain.stopped {
+                findings.push(Finding {
+                    code: .UnknownEnumerationValue, reason: .Some(.UnknownFrameType),
+                    subject: .Some(.FrameType(PARITY)), step: STEP_ITEM,
+                })
+            }
+        } else if check.finding is .Some(f) {
+            findings.push(f)
+        }
+        return
+    }
+    let whole = sound && link == .Linked
+    if link != .Broken && content is .Some(c) {
+        if !has_valid_span(c) || c.anchor != s.chain.last || is_covered(s.spans, c.first) { whole = false }
+        if whole && check.state == .Verified && e.payload is .Some(p) {
+            whole = holds_table(k, d[p.from..p.to], c, s.id)
+        }
+        s.spans.push(ParitySpan { position, first: c.first, end: c.end })
+    } else {
+        whole = false
+    }
+    if !whole || check.state == .Damaged {
+        findings.push(Finding { code: .ParityDamaged, step: STEP_PARITY })
+    } else if check.finding is .Some(f) {
+        findings.push(f)
+    }
+}
+
+/// Reads the list of an `offsets` item and tells whether it names the lengths of the items before it.
+priv fn read_offsets(d: [u8], from: u64, lengths: [u64]) -> bool fails { gts.cbor.Violation } {
+    let at = from
+    gts.cbor.read_record(d, mut at, 2)?
+    let _ = gts.cbor.read_uint(d, mut at)?
+    let n = gts.cbor.read_array(d, mut at)?
+    let holds = n == lengths.len()
+    for i in 0..n {
+        let length = gts.cbor.read_uint(d, mut at)?
+        if holds && length != lengths[i] { holds = false }
+    }
+    holds
+}
+
+/// Reads the distance of a locator, which always has the eight-byte argument.
+priv fn read_distance(d: [u8], from: u64) -> u64 fails { gts.cbor.Violation } {
+    let at = from
+    gts.cbor.read_record(d, mut at, 2)?
+    let _ = gts.cbor.read_uint(d, mut at)?
+    if gts.cbor.read_head(d, at) is .Whole(h) && h.major == gts.cbor.UINT {
+        if h.info != 27 { refuse(at, .NotDeterministic)? }
+        return h.arg
+    }
+    gts.cbor.read_uint(d, mut at)?
+}
+
+/// Adds a closing item to the segment and tells whether it breaks its grammar.
+priv fn judge_closing(d: [u8], mut s: Segment, kind: u64, at: u64, end: u64) -> bool {
+    let read = try {
+        if kind == OFFSETS {
+            read_offsets(d, at, s.lengths)?
+        } else {
+            let target = if kind == LOCATOR { s.chain.index } else { Option.Some(s.report.offset) }
+            let distance = read_distance(d, at)?
+            target is .Some(t) && at - t == distance
+        }
+    }
+    let claim: Reason = if kind == OFFSETS {
+        .IndexOffsets
+    } else if kind == LOCATOR {
+        .IndexLocator
+    } else {
+        .SnapshotLocator
+    }
+    let c = Closing {
+        position: s.lengths.len(), kind, fault: .None, claim: .None, offset: at, length: end - at,
+    }
+    match read {
+        .Ok(holds) => { if !holds { c.claim = .Some(claim) } }
+        .Err(v) => { c.fault = .Some(v.reason) }
+    }
+    s.closing.push(c)
+    s.lengths.push(end - at)
+    c.fault is .Some(_)
+}
+
+/// Whether the closing item `i` of a segment of `items` items stands out of its place.
+priv fn is_misplaced(closing: [Closing], i: u64, items: u64) -> bool {
+    let c = closing[i]
+    let after = items - 1 - c.position
+    if c.kind == SNAPSHOT_LOCATOR { return i > 0 || c.position != 3 || after > 0 }
+    if c.kind == OFFSETS {
+        if i > 0 { return true }
+        return after > 1 || after == 1 && !(closing.len() == 2 && closing[1].kind == LOCATOR)
+    }
+    if after > 0 { return true }
+    for j in 0..i {
+        if closing[j].kind != OFFSETS { return true }
+    }
+    false
+}
+
+/// Classifies the complete item `d[at..end]`, which is no opener, adds it to the last segment and
+/// tells whether it fails the framing test.
+priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment, at: u64, end: u64) -> bool {
+    let readable = s.report.outcome == .Readable
+    let p = at
+    let kind = loose_kind(d, mut p)
+    let reason: Option<Reason> = .None
+    let p2 = at
+    let strict = try {
+        let n = gts.cbor.read_array(d, mut p2)?
+        let _ = gts.cbor.read_uint(d, mut p2)?
+        n
+    }
+    if kind is .Some(k) {
+        if strict is .Err(_) {
+            reason = .Some(.NotDeterministic)
+        } else if k == 0 {
+            reason = .Some(.UnregisteredValue)
+        } else if k == FRAME {
+            if strict != .Ok(11) {
+                reason = .Some(.WrongLength)
+            } else if readable {
+                return judge_frame(mut r, mut w, d, mut s, at, end)
+            }
+        } else if readable && k > SNAPSHOT_LOCATOR {
+            if s.registry > REGISTRY_VERSION {
+                s.report.findings.push(Finding {
+                    code: .UnknownEnumerationValue, reason: .Some(.UnknownItemKind), subject: .Some(.ItemKind(k)),
+                    position: .Some(s.lengths.len()), step: STEP_ITEM,
+                })
+            } else {
+                reason = .Some(.UnregisteredValue)
+            }
+        } else if readable {
+            if k == SNAPSHOT_LOCATOR && s.registry < 3 {
+                reason = .Some(.ForbiddenCombination)
+            } else {
+                return judge_closing(d, mut s, k, at, end)
+            }
+        }
+    } else {
+        reason = .Some(.WrongType)
+    }
+    if readable && reason is .Some(_) {
+        s.report.findings.push(Finding {
+            code: .MalformedValue, reason, position: .Some(s.lengths.len()), offset: .Some(at),
+            length: .Some(end - at), step: STEP_ITEM,
+        })
+    }
+    s.lengths.push(end - at)
+    reason is .Some(_)
+}
+
+/// The result of the check of `past` for a resync item at `at`.
+priv fn check_past(mut r: State, d: [u8], at: u64, f: OpenerFields, links: bool) -> Past {
+    let .Some(past) = f.past else { return .Absent }
+    let offset = f.offset ?? 0
+    if !links || at < offset || r.past_refused { return .NotChecked }
+    let from = at - offset
+    let slot = r.pasts.len()
+    for i in 0..r.pasts.len() {
+        if r.pasts[i].from == from { slot = i }
+    }
+    let hashed = if slot < r.pasts.len() { r.pasts[slot].to } else { from }
+    if add(r.past_total, at - hashed) > r.capacity.decoded_bytes_per_read {
+        r.past_refused = true
+        return .NotChecked
+    }
+    r.past_total += at - hashed
+    if slot == r.pasts.len() { r.pasts.push(PastHash { from, to: from, hasher: r.keys.unit_hasher() }) }
+    r.pasts[slot].hasher.update(d[hashed..at])
+    r.pasts[slot].to = at
+    if r.pasts[slot].hasher.finish() == stored_id(d, past) { .Matches } else { .Differs }
+}
+
+/// Opens the segment of the opener `d[at..end]`.
+priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgement, scanned: bool) {
+    let s = empty_segment()
+    let f = j.fields
+    let ordinal = r.segments.len()
+    let readable = j.outcome == .Readable
+    s.report.ordinal = ordinal
+    s.report.offset = at
+    s.report.outcome = j.outcome
+    s.registry = f.registry_version
+    s.lengths.push(end - at)
+    if j.resync {
+        let past: Past = .Absent
+        if j.outcome != .Unreadable { past = check_past(mut r, d, at, f, readable) }
+        s.report.opener = .Resync {
+            scanned, displaced: f.offset != .Some(at), past,
+            marks_ignored: if j.outcome == .Unreadable { 0 } else { f.marks_ignored },
+        }
+    }
+    if j.reason is .Some(_) {
+        s.report.findings.push(Finding {
+            code: .MalformedValue, reason: j.reason, position: .Some(0), offset: .Some(at), length: .Some(end - at),
+            step: STEP_OPENER,
+        })
+    } else {
+        s.report.registry_version = .Some(f.registry_version)
+        s.report.hash_algorithm = .Some(f.hash_algorithm)
+        s.report.profile = f.profile
+        if f.registry_version > REGISTRY_VERSION {
+            s.report.findings.push(Finding { code: .UnsupportedRegistryVersion, step: STEP_OPENER })
+        }
+        if readable {
+            s.id = if j.resync { r.keys.resync_id(d[at + 1..f.body_end]) } else { r.keys.header_id(d[at..end]) }
+            s.report.header_identifier = .Some(s.id)
+            s.chain.last = s.id
+            s.chain.head = s.id
+            if f.profile is .Some(profile) {
+                s.report.findings.push(Finding {
+                    code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: STEP_ITEM,
+                })
+            }
+        }
+        judge_lineage(r, d, f, readable, mut s)
+        if f.previous_head is .Some(_) { s.lineage = .Some(f.ordinal) }
+    }
+    r.segments.push(move s)
+}
+
+/// Compares the lineage of an opener with the segment before it.
+priv fn judge_lineage(r: State, d: [u8], f: OpenerFields, readable: bool, mut s: Segment) {
+    let first = r.segments.len() == 0
+    let .Some(claimed) = f.previous_head else {
+        if !first { s.report.findings.push(Finding { code: .LineageBegins, step: STEP_OPENER }) }
+        return
+    }
+    if !readable { return }
+    if first {
+        s.report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Ordinal), step: STEP_OPENER })
+        return
+    }
+    let n = r.segments.len() - 1
+    if r.segments[n].report.outcome != .Readable { return }
+    if r.segments[n].chain.head != stored_id(d, claimed) {
+        s.report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Head), step: STEP_OPENER })
+    }
+    if r.segments[n].lineage is .Some(before) && (before == std.u64.MAX || f.ordinal != before + 1) {
+        s.report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Ordinal), step: STEP_OPENER })
+    }
+}
+
+/// Fixes the fields of the last segment that depend on its end.
+priv fn close_segment(mut r: State, end: u64) {
+    let n = r.segments.len()
+    if n == 0 || r.segments[n - 1].closed { return }
+    let s = std.mem.replace(mut r.segments[n - 1], empty_segment())
+    s.report.length = end - s.report.offset
+    s.report.items = s.lengths.len()
+    s.closed = true
+    for i in 0..s.states.len() {
+        if !s.states[i].ordinary { continue }
+        if s.states[i].detached || s.report.frames[i].link == .Broken { break }
+        s.report.anchored_frames += 1
+    }
+    for i in 0..s.closing.len() {
+        let c = s.closing[i]
+        let f = Finding { code: .MalformedValue, position: .Some(c.position), step: STEP_ITEM }
+        if is_misplaced(s.closing, i, s.lengths.len()) {
+            f.reason = .Some(.UnorderedOrRepeated)
+        } else if c.fault is .Some(_) {
+            f.reason = c.fault
+        } else if c.claim is .Some(_) {
+            f.code = .IndexClaimFailed
+            f.reason = c.claim
+        } else {
+            continue
+        }
+        if f.code == .MalformedValue {
+            f.offset = .Some(c.offset)
+            f.length = .Some(c.length)
+        }
+        s.report.findings.push(f)
+    }
+    sort_findings(mut s.report.findings)
+    r.segments[n - 1] = move s
+}
+
+/// Takes the last item of the last segment out of the result: a resync item begins inside it.
+priv fn drop_item(mut s: Segment, move chain: Chain, findings: u64) {
+    let position = s.lengths.len() - 1
+    s.lengths.truncate(position)
+    s.chain = chain
+    s.report.findings.truncate(findings)
+    let n = s.states.len()
+    if n > 0 && s.report.frames[n - 1].position == position {
+        s.states.truncate(n - 1)
+        s.report.frames.truncate(n - 1)
+    }
+    let c = s.closing.len()
+    if c > 0 && s.closing[c - 1].position == position { s.closing.truncate(c - 1) }
+    let p = s.spans.len()
+    if p > 0 && s.spans[p - 1].position == position { s.spans.truncate(p - 1) }
+}
+
+/// Gives the last frame of the last segment, whose witness is no item of the result, its broken link.
+priv fn break_healed(mut r: State, d: [u8]) {
+    let n = r.segments.len() - 1
+    let i = r.segments[n].states.len() - 1
+    let e = r.segments[n].states[i].envelope
+    r.segments[n].report.frames[i].link = .Broken
+    let malformed = false
+    for f in r.segments[n].report.frames[i].findings {
+        if f.code == .MalformedValue { malformed = true }
+    }
+    r.segments[n].report.frames[i].findings.retain { f => f.code != .HealedLink }
+    if !malformed {
+        r.segments[n].report.frames[i].findings.push(Finding {
+            code: .ChainBreak, position: .Some(r.segments[n].report.frames[i].position), offset: .Some(e.start),
+            length: .Some(e.end - e.start), step: STEP_LINK,
+        })
+    }
+    sort_findings(mut r.segments[n].report.frames[i].findings)
+    if e.identifier is .Some(span) {
+        r.segments[n].chain.last = stored_id(d, span)
+        r.segments[n].chain.head = r.segments[n].chain.last
+    }
+}
+
+/// Puts the finding of a refused candidate where the item that holds the candidate stands.
+priv fn place_refusal(mut r: State, refusal: Option<Refusal>, position: u64) {
+    let .Some(c) = refusal else { return }
+    let f = Finding {
+        code: .ExceedsCapacity, reason: .Some(.TotalDecoded), position: .Some(position), offset: .Some(c.offset),
+        length: .Some(c.length), count: .Some(c.count), step: STEP_PAYLOAD,
+    }
+    let n = r.segments.len()
+    if n == 0 { r.findings.push(f) } else { r.segments[n - 1].report.findings.push(f) }
+}
+
+/// The first byte of the run that a scan covers when framing is lost at `at`.
+priv fn run_start(previous: Option<Previous>, at: u64) -> u64 {
+    if previous is .Some(p) && !p.healed { p.start + 1 } else { at }
+}
+
+/// Ends the result at a resync item accepted at `o`, inside the item that begins at `at` or inside
+/// the item before it, and returns the end of the segment before `o`.
+priv fn accept(mut r: State, mut w: gts.cbor.Walker, d: [u8], previous: Option<Previous>, at: u64, o: u64) {
+    r.ahead = Ahead {}
+    if o < at {
+        close_segment(mut r, o)
+        return
+    }
+    if previous is .Some(p) && p.healed { break_healed(mut r, d) }
+    if o == at {
+        close_segment(mut r, at)
+        return
+    }
+    let torn = w.walk(d[..o], at) == .Torn
+    r.findings.push(Finding {
+        code: if torn { .TornTail } else { .UndelimitableInput }, offset: .Some(at), length: .Some(o - at),
+        step: STEP_ITEM,
+    })
+    let n = r.segments.len()
+    if n > 0 && !torn { r.segments[n - 1].lengths.push(o - at) }
+    close_segment(mut r, if torn { at } else { o })
+}
+
+priv fn stop(mut r: State, code: FindingCode, offset: u64, length: u64) {
+    r.findings.push(Finding { code, offset: .Some(offset), length: .Some(length), step: STEP_ITEM })
+}
+
+/// Reads the items of `d` from the first byte to the point at which the read ends.
+priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadOptions) {
+    let at: u64 = 0
+    let previous: Option<Previous> = .None
+    let scanned = false
+    if d.len() == 0 && !r.failed {
+        r.findings.push(Finding { code: .EmptyInput, step: STEP_ITEM })
+        return
+    }
+    loop {
+        let extent: gts.cbor.Extent = if at < d.len() { w.walk(d, at) } else { .Torn }
+        if at >= d.len() || r.failed && extent == .Torn {
+            if options.failure is .Some(f) { stop(mut r, .ReadFailed, f.offset, f.length) }
+            close_segment(mut r, at)
+            return
+        }
+        if r.count >= r.capacity.items_per_read {
+            r.findings.push(Finding {
+                code: .ExceedsCapacity, reason: .Some(.ItemCount), offset: .Some(at), length: .Some(d.len() - at),
+                count: .Some(add(r.count, 1)), step: STEP_ITEM,
+            })
+            close_segment(mut r, at)
+            return
+        }
+        if extent is .TooDeep { at: deep } {
+            r.findings.push(Finding {
+                code: .ExceedsCapacity, reason: .Some(.NestingDepth), offset: .Some(deep), length: .Some(1),
+                count: .Some(gts.cbor.NESTING_LIMIT + 1), step: STEP_ITEM,
+            })
+            close_segment(mut r, at)
+            return
+        }
+        let .Complete { end } = extent else {
+            let torn = extent == .Torn
+            if !torn { r.count += 1 }
+            let result = Scan { resume: .Nowhere, refusal: .None }
+            let segments = r.segments.len()
+            let readable = segments > 0 && r.segments[segments - 1].report.outcome == .Readable
+            if !r.failed && r.count < r.capacity.items_per_read {
+                let parity_from = if readable { at } else { std.u64.MAX }
+                result = scan(mut r, mut w, d, run_start(previous, at), d.len(), parity_from)
+            }
+            let place: u64 = if segments > 0 { r.segments[segments - 1].lengths.len() } else { 0 }
+            if result.refusal is .Some(c) && previous is .Some(p) && c.offset < at { place = p.position }
+            place_refusal(mut r, result.refusal, place)
+            match result.resume {
+                .Nowhere => {
+                    stop(mut r, if torn { .TornTail } else { .UndelimitableInput }, at, d.len() - at)
+                    close_segment(mut r, at)
+                    return
+                }
+                .Resync(o) => {
+                    accept(mut r, mut w, d, previous, at, o)
+                    scanned = true
+                    at = o
+                }
+                .Parity(o) => {
+                    if torn { r.count += 1 }
+                    if o > at {
+                        stop(mut r, .UndelimitableInput, at, o - at)
+                        r.segments[segments - 1].lengths.push(o - at)
+                    }
+                    let c = o + 5
+                    if try { read_parity_content(d, mut c)? } is .Ok(content) {
+                        let chain = r.segments[segments - 1].chain
+                        chain.detach = chain.detach || content.anchor != chain.last
+                        chain.last = content.anchor
+                        r.segments[segments - 1].chain = chain
+                    }
+                    r.charged = .Some(o)
+                    r.ahead = Ahead {}
+                    at = o
+                }
+            }
+            previous = .None
+            continue
+        }
+        r.count += 1
+        let p = at
+        let kind = loose_kind(d, mut p)
+        let opens = kind is .Some(k) && (k == HEADER || k == RESYNC)
+        if r.segments.len() == 0 {
+            let g = generation(mut w, d, at, end)
+            if g == .Other {
+                stop(mut r, .UnsupportedGeneration, at, end - at)
+                return
+            }
+            if g == .NoFormat {
+                let result = Scan { resume: .Nowhere, refusal: .None }
+                if reach_decision(mut r, mut w, d, end) {
+                    result = scan(mut r, mut w, d, at, end, std.u64.MAX)
+                }
+                if result.resume is .Resync(o) {
+                    r.count = r.ahead.count
+                    accept(mut r, mut w, d, .None, at, o)
+                    scanned = true
+                    at = o
+                    continue
+                }
+                place_refusal(mut r, result.refusal, 0)
+                stop(mut r, .NotThisFormat, at, end - at)
+                return
+            }
+        }
+        if opens {
+            let j = judge_opener(mut w, d, at, end, kind == .Some(RESYNC))
+            let refusal: Option<Refusal> = .None
+            if j.outcome == .Unreadable && reach_decision(mut r, mut w, d, end) {
+                let result = scan(mut r, mut w, d, run_start(previous, at), end, std.u64.MAX)
+                if result.resume is .Resync(o) {
+                    r.count = r.ahead.count
+                    accept(mut r, mut w, d, previous, at, o)
+                    scanned = true
+                    at = o
+                    previous = .None
+                    continue
+                }
+                refusal = result.refusal
+            }
+            if refusal is .Some(c) && previous is .Some(before) && c.offset < at {
+                place_refusal(mut r, refusal, before.position)
+                refusal = .None
+            }
+            close_segment(mut r, at)
+            open_segment(mut r, d, at, end, j, scanned)
+            place_refusal(mut r, refusal, 0)
+            scanned = false
+            previous = .Some(Previous { start: at, position: 0, healed: false })
+            at = end
+            continue
+        }
+        let n = r.segments.len() - 1
+        let s = std.mem.replace(mut r.segments[n], empty_segment())
+        let chain = s.chain
+        let findings = s.report.findings.len()
+        let position = s.lengths.len()
+        let fails = judge_item(mut r, mut w, d, mut s, at, end)
+        let frames = s.report.frames.len()
+        let healed = frames > 0 && s.report.frames[frames - 1].position == position
+            && s.report.frames[frames - 1].link == .Healed
+        r.segments[n] = move s
+        if fails && reach_decision(mut r, mut w, d, end) {
+            let result = scan(mut r, mut w, d, run_start(previous, at), end, std.u64.MAX)
+            if result.resume is .Resync(o) {
+                r.count = r.ahead.count
+                drop_item(mut r.segments[n], move chain, findings)
+                accept(mut r, mut w, d, previous, at, o)
+                scanned = true
+                at = o
+                previous = .None
+                continue
+            }
+            let place = if previous is .Some(before) && result.refusal is .Some(c) && c.offset < at {
+                before.position
+            } else {
+                position
+            }
+            place_refusal(mut r, result.refusal, place)
+        }
+        previous = .Some(Previous { start: at, position, healed })
+        at = end
+    }
+}
+
+/// Reads a file. Every input has a result, damaged input included.
+pub fn read(d: [u8], options: ReadOptions) -> Report {
+    let failed = options.failure is .Some(_)
+    let limit = d.len()
+    if options.failure is .Some(f) { limit = std.num.min(limit, f.offset) }
+    let r = State { capacity: options.capacity, failed, keys: gts.hash.Contexts.new() }
+    let w = gts.cbor.Walker.new()
+    read_items(mut r, mut w, d[..limit], options)
+    sort_findings(mut r.findings)
+    let segments: Vec<SegmentReport> = []
+    for s in move r.segments { segments.push(s.report) }
+    Report { segments, findings: r.findings }
+}
+
+/// The refusal of a file whose wire result has a finding that is no information.
+pub struct Refused {
+    pub finding: Finding
+}
+
+/// Whether the finding only informs: it reports nothing that is wrong with the bytes.
+pub fn Finding.is_information(f: Finding) -> bool { f.code is .LineageBegins | .ProfileNotChecked }
+
+/// Reads a file that has to be sound and fails with the first finding that is not information. The
+/// error carries the finding, with the code and the reason that the registry gives it.
+pub fn read_sound(d: [u8], options: ReadOptions) -> Report fails { Refused } {
+    let report = read(d, options)
+    for f in report.findings {
+        if !f.is_information() { fail Refused { finding: f } }
+    }
+    for s in report.segments {
+        for f in s.findings {
+            if !f.is_information() { fail Refused { finding: f } }
+        }
+        for frame in s.frames {
+            for f in frame.findings {
+                if !f.is_information() { fail Refused { finding: f } }
+            }
+        }
+    }
+    report
+}

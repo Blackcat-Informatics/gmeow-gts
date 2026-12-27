@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The header with no profile, no canonical claim and no lineage.
+const PLAIN: [u8; 11] = b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01"
+
+priv fn append(mut to: Vec<u8>, bytes: [u8]) {
+    for b in bytes { to.push(b) }
+}
+
+/// A file of `PLAIN` and `n` blob frames, and the offset of each item.
+priv struct Sample {
+    bytes: Vec<u8>
+    offsets: Vec<u64>
+}
+
+/// Appends a blob frame with a three-byte payload, linked to `last`, and returns its identifier.
+priv fn push_blob(mut d: Vec<u8>, last: [u8; 32], n: u8) -> [u8; 32] {
+    let k = gts.hash.Contexts.new()
+    let payload: [u8; 3] = [n, n, n]
+    let identity = std.bytes.Bytes.new()
+    identity.push_bytes(b"\x09\xf5\xf4\x82\x58\x20")
+    identity.push_bytes(k.payload_digest(b"a unit"))
+    identity.push_bytes(b"\x81\x01\x03\x58\x20")
+    identity.push_bytes(k.payload_digest(payload))
+    let id = k.frame_id(last, identity)
+    let item = std.bytes.Bytes.new()
+    item.push_bytes(b"\x8b\x02")
+    item.push_bytes(identity)
+    item.push_bytes(b"\x81\x01\x43")
+    item.push_bytes(payload)
+    item.push_bytes(b"\x58\x20")
+    item.push_bytes(id)
+    item.push_byte(0x80)
+    append(mut d, item)
+    id
+}
+
+priv fn sample(n: u8) -> Sample {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    let offsets: Vec<u64> = [0]
+    let last = gts.hash.Contexts.new().header_id(PLAIN)
+    for i in 0..n {
+        offsets.push(d.len())
+        last = push_blob(mut d, last, i)
+    }
+    Sample { bytes: move d, offsets: move offsets }
+}
+
+/// The bare resync item that states `offset`.
+priv fn resync_item(offset: u64) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(gts.hash.SCAN_PATTERN[1..])
+    body.push_bytes(b"\x03\x01\x81\x01\x81\x01")
+    gts.cbor.push_head(mut body, gts.cbor.UINT, offset)
+    body.push_bytes(b"\x81\x01\x80")
+    let item = std.bytes.Bytes.new()
+    item.push_byte(0x8b)
+    item.push_bytes(body)
+    item.push_bytes(b"\x58\x20")
+    item.push_bytes(gts.hash.Contexts.new().resync_id(body))
+    item
+}
+
+/// The code, the reason, the offset and the length of the first finding of the file.
+priv fn file_finding(tail: [u8]) -> (FindingCode, Option<u64>, Option<u64>) {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    append(mut d, tail)
+    let r = read(d, ReadOptions {})
+    if r.findings.len() == 0 { return (.EmptyInput, .None, .None) }
+    (r.findings[0].code, r.findings[0].offset, r.findings[0].length)
+}
+
+/// The reason of the first finding of the one segment, for a tail that is one opaque item.
+priv fn item_reason(tail: [u8]) -> Option<Reason> {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    append(mut d, tail)
+    let r = read(d, ReadOptions {})
+    if r.segments[0].findings.len() == 0 { return .None }
+    r.segments[0].findings[0].reason
+}
+
+test "the worked examples of framing give their outcomes" {
+    assert file_finding(b"\x8b\x02\x0e") == (FindingCode.TornTail, Option.Some(11u64), Option.Some(3u64))
+    assert file_finding(b"\x1c") == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(1u64))
+    assert file_finding(b"\x82\x01\x1c") == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
+    assert file_finding(b"\x82\x01") == (FindingCode.TornTail, Option.Some(11u64), Option.Some(2u64))
+    assert file_finding(b"\xbf\x00\xff") == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
+    assert item_reason(b"\xa0") == .Some(.WrongType)
+    assert item_reason(b"\x9f\x02\xff") == .Some(.NotDeterministic)
+    assert item_reason(b"\x82\x02\x00") == .Some(.WrongLength)
+    assert item_reason(b"\x82\x03\x19\x01\x21") == .Some(.NotDeterministic)
+    assert item_reason(b"\x81\x00") == .Some(.UnregisteredValue)
+    assert read(b"", ReadOptions {}).findings[0].code == .EmptyInput
+    assert read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {}).findings[0].code == .UnsupportedGeneration
+}
+
+test "a sound file reads with every frame linked and verified" {
+    let s = sample(3)
+    let r = read_sound(s.bytes, ReadOptions {})?
+    assert r.segments.len() == 1
+    assert r.segments[0].anchored_frames == 3
+    for f in r.segments[0].frames {
+        assert f.link == .Linked
+        assert f.payload == .Verified
+    }
+}
+
+test "a refusal reaches the caller as an error with the code and the reason of the registry" {
+    let s = sample(2)
+    // The last byte of the payload of the first frame.
+    let at = s.offsets[2] - 36
+    s.bytes[at] = s.bytes[at] ^ 1
+    match try { read_sound(s.bytes, ReadOptions {})? } {
+        .Ok(_) => { assert false }
+        .Err(e) => {
+            assert e.finding.code.code() == 13
+            assert e.finding.reason == .Some(.PayloadDigest)
+            assert e.finding.position == .Some(1)
+        }
+    }
+}
+
+test "a damaged identifier is healed by the next frame and broken without one" {
+    let s = sample(3)
+    let first = s.offsets[2] - 2
+    let last = s.bytes.len() - 2
+    s.bytes[first] = s.bytes[first] ^ 1
+    s.bytes[last] = s.bytes[last] ^ 1
+    let r = read(s.bytes, ReadOptions {})
+    assert r.segments[0].frames[0].link == .Healed
+    assert r.segments[0].frames[1].link == .Linked
+    assert r.segments[0].frames[2].link == .Broken
+    assert r.segments[0].frames[2].findings[0].code == .ChainBreak
+}
+
+test "a resync item with a true place is found after a torn item and one with a false place is not" {
+    let s = sample(2)
+    s.bytes.truncate(s.bytes.len() - 40)
+    let cut = s.bytes.len()
+    let nested = s.bytes.clone()
+    append(mut s.bytes, resync_item(cut))
+    let r = read(s.bytes, ReadOptions {})
+    assert r.segments.len() == 2
+    assert r.segments[1].offset == cut
+    assert r.segments[1].opener == .Resync { scanned: true, displaced: false, past: .Absent, marks_ignored: 0 }
+    assert r.findings[0].code == .TornTail
+    append(mut nested, resync_item(cut - 1))
+    assert read(nested, ReadOptions {}).segments.len() == 1
+}
+
+test "the total of the read refuses a frame before it is hashed and every frame after it" {
+    let s = sample(3)
+    let r = read(s.bytes, ReadOptions { capacity: Capacity { decoded_bytes_per_read: 5 } })
+    assert r.segments[0].frames[0].payload == .Verified
+    assert r.segments[0].frames[1].payload == .Unchecked(.ExceedsCapacity)
+    assert r.segments[0].frames[2].payload == .Unchecked(.ExceedsCapacity)
+    assert r.segments[0].frames[2].link == .Linked
+}
+
+test "a read stops at the item limit and at a wire depth past the bound" {
+    let s = sample(3)
+    let r = read(s.bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })
+    assert r.segments[0].items == 2
+    assert r.findings[0].reason == .Some(.ItemCount)
+    let deep: Vec<u8> = []
+    append(mut deep, PLAIN)
+    for i in 0..1025 { deep.push(0x81) }
+    let refused = read(deep, ReadOptions {})
+    assert refused.findings[0].reason == .Some(.NestingDepth)
+    assert refused.findings[0].offset == .Some(1035)
+}
+
+test "every prefix and every changed byte has a result, and no changed frame reads as sound" {
+    let s = sample(3)
+    let frames = s.bytes.len()
+    let item = resync_item(s.bytes.len())
+    append(mut s.bytes, item)
+    for n in 0..s.bytes.len() {
+        let cut = read(s.bytes[..n], ReadOptions {})
+        assert n == 0 || cut.segments.len() > 0 || cut.findings.len() > 0
+    }
+    for i in 0..s.bytes.len() {
+        let kept = s.bytes[i]
+        s.bytes[i] = kept ^ 0x41
+        let sound = try { read_sound(s.bytes, ReadOptions {})? } is .Ok(_)
+        // A changed place or stored identifier of a resync item is no finding.
+        assert !sound || i >= frames
+        s.bytes[i] = kept
+    }
+}

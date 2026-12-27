@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// The hash contexts of the format and the preimages that a reader forms.
+namespace gts.hash
+
+/// The 20 bytes with which every resync item begins; the last 16 are the marker.
+pub const SCAN_PATTERN: [u8; 20] = [
+    0x8b, 0x05, 0x02, 0x50, 0xfc, 0xf3, 0xeb, 0x32, 0xa2, 0xf0,
+    0x26, 0x7d, 0xd1, 0x6a, 0x53, 0xf0, 0x9b, 0xff, 0x87, 0x92,
+]
+
+/// The derived keys of the contexts. Each is computed once and serves every message.
+pub struct Contexts {
+    priv header: [u32; 8]
+    priv frame: [u32; 8]
+    priv payload: [u32; 8]
+    priv stored: [u32; 8]
+    priv unit: [u32; 8]
+    priv table: [u32; 8]
+}
+
+pub fn Contexts.new() -> Contexts {
+    Contexts {
+        header: gts.blake3.context_key("gts2 header"),
+        frame: gts.blake3.context_key("gts2 frame"),
+        payload: gts.blake3.context_key("gts2 payload"),
+        stored: gts.blake3.context_key("gts2 stored"),
+        unit: gts.blake3.context_key("gts2 unit"),
+        table: gts.blake3.context_key("gts2 parity table"),
+    }
+}
+
+priv fn one(key: [u32; 8], prefix: [u8], message: [u8]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(key)
+    h.update(prefix)
+    h.update(message)
+    h.finish()
+}
+
+/// The identifier of a header, over the item as written.
+pub fn Contexts.header_id(c: Contexts, item: [u8]) -> [u8; 32] { one(c.header, b"", item) }
+
+/// The identifier of a resync item, over its elements 0 to 9 as written.
+pub fn Contexts.resync_id(c: Contexts, elements: [u8]) -> [u8; 32] { one(c.header, b"\x8a", elements) }
+
+/// The identifier of a frame, over its predecessor and its elements 1 to 6 as written.
+pub fn Contexts.frame_id(c: Contexts, predecessor: [u8], elements: [u8]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(c.frame)
+    h.update(b"\x87\x58\x20")
+    h.update(predecessor)
+    h.update(elements)
+    h.finish()
+}
+
+/// The digest of a decoded payload.
+pub fn Contexts.payload_digest(c: Contexts, decoded: [u8]) -> [u8; 32] { one(c.payload, b"", decoded) }
+
+/// The full hash whose first 16 bytes are the stored check of a compressed payload.
+pub fn Contexts.stored_hash(c: Contexts, codec: u64, payload: [u8]) -> [u8; 32] {
+    let prefix = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut prefix, gts.cbor.ARRAY, 1)
+    gts.cbor.push_head(mut prefix, gts.cbor.UINT, codec)
+    one(c.stored, prefix, payload)
+}
+
+/// An incremental unit digest.
+pub fn Contexts.unit_hasher(c: Contexts) -> gts.blake3.Hasher { gts.blake3.Hasher.derive(c.unit) }
+
+/// The digest of a parity table, over the header identifier and the two digest lists as written.
+pub fn Contexts.table_digest(c: Contexts, header_id: [u8], lists: [u8]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(c.table)
+    h.update(b"\x83\x58\x20")
+    h.update(header_id)
+    h.update(lists)
+    h.finish()
+}

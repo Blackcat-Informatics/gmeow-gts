@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// BLAKE3 with a 32-byte output, in the hash mode and the key-derivation mode.
+namespace gts.blake3
+
+const IV: [u32; 8] = [
+    0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+    0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19,
+]
+
+const CHUNK_LEN: u64 = 1024
+const BLOCK_LEN: u64 = 64
+const CHUNK_START: u32 = 1
+const CHUNK_END: u32 = 2
+const PARENT: u32 = 4
+const ROOT: u32 = 8
+const DERIVE_KEY_CONTEXT: u32 = 32
+const DERIVE_KEY_MATERIAL: u32 = 64
+
+/// The word order of each of the seven rounds: round `r + 1` is the permutation of round `r`.
+const SCHEDULE: [[u8; 16]; 7] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8],
+    [3, 4, 10, 12, 13, 2, 7, 14, 6, 5, 9, 0, 11, 15, 8, 1],
+    [10, 7, 12, 9, 14, 3, 13, 15, 4, 0, 11, 2, 5, 8, 1, 6],
+    [12, 13, 9, 11, 15, 10, 14, 8, 7, 2, 5, 3, 0, 1, 6, 4],
+    [9, 14, 11, 5, 8, 12, 15, 1, 13, 3, 0, 10, 2, 6, 4, 7],
+    [11, 15, 5, 0, 1, 9, 8, 6, 14, 10, 2, 12, 3, 4, 7, 13],
+]
+
+@overflow(wrap)
+priv fn mix(mut v: [u32; 16], a: u64, b: u64, c: u64, d: u64, x: u32, y: u32) {
+    v[a] = v[a] + v[b] + x
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = v[c] + v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(12)
+    v[a] = v[a] + v[b] + y
+    v[d] = (v[d] ^ v[a]).rotate_right(8)
+    v[c] = v[c] + v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(7)
+}
+
+/// The first eight output words of the compression function.
+priv fn compress(cv: [u32; 8], m: [u32; 16], counter: u64, len: u64, flags: u32) -> [u32; 8] {
+    let v: [u32; 16] = [
+        cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+        IV[0], IV[1], IV[2], IV[3],
+        counter.to_u32(), (counter >> 32).to_u32(), len.to_u32(), flags,
+    ]
+    for r in 0..7 {
+        let s = SCHEDULE[r]
+        mix(mut v, 0, 4, 8, 12, m[s[0].to_u64()], m[s[1].to_u64()])
+        mix(mut v, 1, 5, 9, 13, m[s[2].to_u64()], m[s[3].to_u64()])
+        mix(mut v, 2, 6, 10, 14, m[s[4].to_u64()], m[s[5].to_u64()])
+        mix(mut v, 3, 7, 11, 15, m[s[6].to_u64()], m[s[7].to_u64()])
+        mix(mut v, 0, 5, 10, 15, m[s[8].to_u64()], m[s[9].to_u64()])
+        mix(mut v, 1, 6, 11, 12, m[s[10].to_u64()], m[s[11].to_u64()])
+        mix(mut v, 2, 7, 8, 13, m[s[12].to_u64()], m[s[13].to_u64()])
+        mix(mut v, 3, 4, 9, 14, m[s[14].to_u64()], m[s[15].to_u64()])
+    }
+    [
+        v[0] ^ v[8], v[1] ^ v[9], v[2] ^ v[10], v[3] ^ v[11],
+        v[4] ^ v[12], v[5] ^ v[13], v[6] ^ v[14], v[7] ^ v[15],
+    ]
+}
+
+/// The sixteen little-endian words of `d[at..at + len]`, padded with zeros.
+priv fn words(d: [u8], at: u64, len: u64) -> [u32; 16] {
+    let m: [u32; 16] = [0; 16]
+    for i in 0..len {
+        m[i >> 2] = m[i >> 2] | (d[at + i].to_u32() << ((i & 3) * 8).to_u32())
+    }
+    m
+}
+
+priv fn parent_words(left: [u32; 8], right: [u32; 8]) -> [u32; 16] {
+    [
+        left[0], left[1], left[2], left[3], left[4], left[5], left[6], left[7],
+        right[0], right[1], right[2], right[3], right[4], right[5], right[6], right[7],
+    ]
+}
+
+/// An incremental hash. A `Hasher` holds a constant amount of memory whatever the message length.
+pub struct Hasher {
+    priv key: [u32; 8]
+    priv flags: u32
+    priv cv: [u32; 8]
+    priv block: [u8; 64]
+    priv block_len: u64
+    priv blocks: u64
+    priv chunk: u64
+    priv stack: [[u32; 8]; 54]
+    priv depth: u64
+}
+
+priv fn start(key: [u32; 8], flags: u32) -> Hasher {
+    Hasher {
+        key, flags, cv: key, block: [0; 64], block_len: 0, blocks: 0, chunk: 0,
+        stack: [[0; 8]; 54], depth: 0,
+    }
+}
+
+/// A hash in the default mode.
+pub fn Hasher.new() -> Hasher { start(IV, 0) }
+
+/// The key that the key-derivation mode takes from a context string.
+pub fn context_key(context: str) -> [u32; 8] {
+    let h = start(IV, DERIVE_KEY_CONTEXT)
+    h.update(context)
+    root_words(h)
+}
+
+/// A hash in the key-derivation mode under a key of `context_key`.
+pub fn Hasher.derive(key: [u32; 8]) -> Hasher { start(key, DERIVE_KEY_MATERIAL) }
+
+priv fn block_flags(h: Hasher, last: bool) -> u32 {
+    let f = h.flags
+    if h.blocks == 0 { f = f | CHUNK_START }
+    if last { f = f | CHUNK_END }
+    f
+}
+
+/// Joins the finished chunk with every complete subtree on its left.
+priv fn push_chunk(mut h: Hasher, cv: [u32; 8]) {
+    let node = cv
+    h.chunk += 1
+    let total = h.chunk
+    while total & 1 == 0 {
+        h.depth -= 1
+        node = compress(h.key, parent_words(h.stack[h.depth], node), 0, BLOCK_LEN, h.flags | PARENT)
+        total = total >> 1
+    }
+    h.stack[h.depth] = node
+    h.depth += 1
+}
+
+/// Compresses one full block that is known not to be the last block of the message.
+priv fn take_block(mut h: Hasher, d: [u8], at: u64) {
+    let last = h.blocks == 15
+    let cv = compress(h.cv, words(d, at, BLOCK_LEN), h.chunk, BLOCK_LEN, block_flags(h, last))
+    if last {
+        push_chunk(mut h, cv)
+        h.cv = h.key
+        h.blocks = 0
+    } else {
+        h.cv = cv
+        h.blocks += 1
+    }
+}
+
+/// Appends `d` to the message.
+pub fn Hasher.update(mut h: Hasher, d: [u8]) {
+    let at: u64 = 0
+    while at < d.len() {
+        if h.block_len == BLOCK_LEN {
+            let held = h.block
+            take_block(mut h, held, 0)
+            h.block_len = 0
+        }
+        if h.block_len == 0 && d.len() - at > BLOCK_LEN {
+            take_block(mut h, d, at)
+            at += BLOCK_LEN
+        } else {
+            let n = std.num.min(BLOCK_LEN - h.block_len, d.len() - at)
+            for i in 0..n {
+                h.block[h.block_len + i] = d[at + i]
+            }
+            h.block_len += n
+            at += n
+        }
+    }
+}
+
+priv fn root_words(h: Hasher) -> [u32; 8] {
+    let m = words(h.block, 0, h.block_len)
+    let flags = block_flags(h, true)
+    if h.depth == 0 {
+        return compress(h.cv, m, 0, h.block_len, flags | ROOT)
+    }
+    let node = compress(h.cv, m, h.chunk, h.block_len, flags)
+    let i = h.depth
+    while i > 1 {
+        i -= 1
+        node = compress(h.key, parent_words(h.stack[i], node), 0, BLOCK_LEN, h.flags | PARENT)
+    }
+    compress(h.key, parent_words(h.stack[0], node), 0, BLOCK_LEN, h.flags | PARENT | ROOT)
+}
+
+/// The first 32 bytes of the output.
+pub fn Hasher.finish(h: Hasher) -> [u8; 32] {
+    let w = root_words(h)
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 {
+        out[i] = (w[i >> 2] >> ((i & 3) * 8).to_u32()).to_u8()
+    }
+    out
+}

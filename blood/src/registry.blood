@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// The codes of the registry that this engine implements.
+namespace gts
+
+/// The registry version that this engine implements.
+pub const REGISTRY_VERSION: u64 = 3
+
+/// The reason of a finding. `code` gives its value in the registry.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    UnknownCodec
+    UnknownFrameType
+    NotDeterministic
+    WrongType
+    WrongLength
+    OutOfRange
+    UnregisteredValue
+    UnorderedOrRepeated
+    InconsistentCounts
+    ForbiddenCombination
+    CodecConstraint
+    PayloadDigest
+    DecodedLength
+    DecodeFailed
+    IndexOffsets
+    IndexLocator
+    DecodedSize
+    StoredSize
+    Head
+    Ordinal
+    UnknownItemKind
+    TotalDecoded
+    ItemCount
+    SnapshotLocator
+    NestingDepth
+    ReferenceTarget
+}
+
+pub fn Reason.code(r: Reason) -> u64 {
+    match r {
+        .UnknownCodec => 1
+        .UnknownFrameType => 2
+        .NotDeterministic => 3
+        .WrongType => 4
+        .WrongLength => 5
+        .OutOfRange => 6
+        .UnregisteredValue => 7
+        .UnorderedOrRepeated => 8
+        .InconsistentCounts => 9
+        .ForbiddenCombination => 10
+        .CodecConstraint => 11
+        .PayloadDigest => 12
+        .DecodedLength => 13
+        .DecodeFailed => 16
+        .IndexOffsets => 19
+        .IndexLocator => 23
+        .DecodedSize => 30
+        .StoredSize => 31
+        .Head => 55
+        .Ordinal => 56
+        .UnknownItemKind => 84
+        .TotalDecoded => 86
+        .ItemCount => 87
+        .SnapshotLocator => 99
+        .NestingDepth => 100
+        .ReferenceTarget => 103
+    }
+}
+
+/// The kind of event that a finding reports. `code` gives its value in the registry.
+@derive(Copy, Eq, Show)
+pub enum FindingCode {
+    EmptyInput
+    NotThisFormat
+    UnsupportedGeneration
+    UnsupportedRegistryVersion
+    UnknownEnumerationValue
+    UnsupportedCritical
+    MalformedValue
+    UndelimitableInput
+    TornTail
+    ReadFailed
+    ChainBreak
+    HealedLink
+    DamagedFrame
+    StoredCheckMismatch
+    IndexClaimFailed
+    ExceedsCapacity
+    ParityDamaged
+    LineageBegins
+    LineageMismatch
+    ProfileNotChecked
+}
+
+pub fn FindingCode.code(c: FindingCode) -> u64 {
+    match c {
+        .EmptyInput => 1
+        .NotThisFormat => 2
+        .UnsupportedGeneration => 3
+        .UnsupportedRegistryVersion => 4
+        .UnknownEnumerationValue => 5
+        .UnsupportedCritical => 6
+        .MalformedValue => 7
+        .UndelimitableInput => 8
+        .TornTail => 9
+        .ReadFailed => 10
+        .ChainBreak => 11
+        .HealedLink => 12
+        .DamagedFrame => 13
+        .StoredCheckMismatch => 14
+        .IndexClaimFailed => 18
+        .ExceedsCapacity => 20
+        .ParityDamaged => 30
+        .LineageBegins => 42
+        .LineageMismatch => 43
+        .ProfileNotChecked => 48
+    }
+}
+
+/// The highest code of the enumerations that a reader advisory mark names.
+const LAST_FINDING_CODE: u64 = 53
+const LAST_REASON: u64 = 105
+const LAST_CAPACITY_FIELD: u64 = 9
+
+/// The item kinds.
+const HEADER: u64 = 1
+const FRAME: u64 = 2
+const LOCATOR: u64 = 3
+const OFFSETS: u64 = 4
+const RESYNC: u64 = 5
+const SNAPSHOT_LOCATOR: u64 = 6
+
+/// The frame types that a rule of the wire names.
+const PACK: u64 = 13
+const CHUNK: u64 = 8
+const VALUE: u64 = 11
+const EXTERNAL: u64 = 12
+const COMMIT: u64 = 14
+const INDEX: u64 = 15
+const PARITY: u64 = 16
+const SEALED: u64 = 18
+const STRUCTURAL_INDEX: u64 = 21
+const STATE_PAGE: u64 = 23
+const STRING_INDEX: u64 = 25
+const LAST_FRAME_TYPE: u64 = 26
+
+/// The fields of the content record of each frame type, by code: `u` a uint, `d` a digest or a
+/// `bytes` of 32 bytes, `t` an optional text, `o` an optional uint, `q` a qualified name, `r` the
+/// runs of a `terms` frame and `p` a definition pin.
+const CONTENT: [str; 27] = [
+    "", "uruu", "uu", "uu", "uu", "u", "u", "u", "d", "dt", "dutu", "duu", "qut", "uu", "ud", "ud",
+    "uuudd", "uu", "uud", "", "", "ud", "uu", "udpuuu", "u", "uoquuu", "uuuuu",
+]
+
+/// The registry version that adds a frame type.
+priv fn introduced(frame_type: u64) -> u64 {
+    if frame_type <= PARITY { 1 } else if frame_type <= SEALED { 2 } else { 3 }
+}
+
+priv fn is_critical(frame_type: u64) -> bool { frame_type <= PACK || frame_type == SEALED }
+
+priv fn is_transparent(frame_type: u64) -> bool { frame_type == PARITY || frame_type == STATE_PAGE }

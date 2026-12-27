@@ -1,0 +1,251 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// The typed result of a read, and its encoding in the form of the read result of the format.
+namespace gts
+
+/// What a finding is about.
+@derive(Copy, Eq, Show)
+pub enum Subject {
+    Codec(u64)
+    FrameType(u64)
+    Profile(u64)
+    ItemKind(u64)
+}
+
+/// One finding of a read. A field that the code does not carry is absent.
+@derive(Eq, Show)
+pub struct Finding {
+    pub code: FindingCode
+    pub reason: Option<Reason> = .None
+    pub subject: Option<Subject> = .None
+    pub position: Option<u64> = .None
+    pub offset: Option<u64> = .None
+    pub length: Option<u64> = .None
+    pub count: Option<u64> = .None
+    /// The step of the read that produces the finding, which orders a list of findings.
+    pub step: u8 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Link {
+    Linked
+    Healed
+    Broken
+}
+
+@derive(Copy, Eq, Show)
+pub enum Unchecked {
+    UnknownCodec
+    ExceedsCapacity
+}
+
+@derive(Copy, Eq, Show)
+pub enum Payload {
+    Verified
+    Damaged
+    Unchecked(Unchecked)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Stored {
+    Matches
+    Mismatch
+}
+
+/// The wire result of one frame.
+pub struct FrameReport {
+    pub position: u64
+    pub offset: u64
+    pub length: u64
+    pub frame_type: Option<u64>
+    pub transparent: bool
+    pub link: Link
+    pub payload: Payload
+    pub stored: Option<Stored>
+    pub findings: Vec<Finding>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Past {
+    Absent
+    Matches
+    Differs
+    NotChecked
+}
+
+/// The item that opens a segment.
+@derive(Copy, Eq, Show)
+pub enum Opener {
+    Header
+    Resync { scanned: bool, displaced: bool, past: Past, marks_ignored: u64 }
+}
+
+/// The outcome of an opener, which decides how much of its segment a reader judges.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Readable
+    LinksUnavailable
+    Unreadable
+}
+
+/// The wire result of one segment.
+pub struct SegmentReport {
+    pub ordinal: u64
+    pub offset: u64
+    pub length: u64
+    pub opener: Opener
+    pub outcome: Outcome
+    pub header_identifier: Option<[u8; 32]>
+    pub registry_version: Option<u64>
+    pub hash_algorithm: Option<u64>
+    pub profile: Option<u64>
+    pub anchored_frames: u64
+    /// The number of items of the segment, the opener and each damaged region included.
+    pub items: u64
+    pub frames: Vec<FrameReport>
+    pub findings: Vec<Finding>
+}
+
+/// The wire result of a file.
+pub struct Report {
+    pub segments: Vec<SegmentReport>
+    pub findings: Vec<Finding>
+}
+
+priv fn put(mut out: std.bytes.Bytes, major: u8, n: u64) { gts.cbor.push_head(mut out, major, n) }
+
+priv fn put_array(mut out: std.bytes.Bytes, n: u64) { put(mut out, gts.cbor.ARRAY, n) }
+
+priv fn put_uint(mut out: std.bytes.Bytes, n: u64) { put(mut out, gts.cbor.UINT, n) }
+
+priv fn put_bool(mut out: std.bytes.Bytes, v: bool) { out.push_byte(if v { 0xf5 } else { 0xf4 }) }
+
+/// Appends the encoding of an option of a uint.
+pub fn encode_option(mut out: std.bytes.Bytes, v: Option<u64>) {
+    if v is .Some(n) {
+        put_array(mut out, 2)
+        put_uint(mut out, 2)
+        put_uint(mut out, n)
+    } else {
+        put_array(mut out, 1)
+        put_uint(mut out, 1)
+    }
+}
+
+pub fn Finding.encode(f: Finding, mut out: std.bytes.Bytes) {
+    put_array(mut out, 7)
+    put_uint(mut out, f.code.code())
+    encode_option(mut out, match f.reason { .Some(r) => Option.Some(r.code()), .None => .None })
+    if f.subject is .Some(s) {
+        put_array(mut out, 2)
+        put_uint(mut out, 2)
+        match s {
+            .Codec(n) => {
+                put_array(mut out, 2)
+                put_uint(mut out, 1)
+                put_uint(mut out, n)
+            }
+            .FrameType(n) => {
+                put_array(mut out, 2)
+                put_uint(mut out, 2)
+                put_uint(mut out, n)
+            }
+            .Profile(n) => {
+                put_array(mut out, 3)
+                put_uint(mut out, 4)
+                put_uint(mut out, n)
+                encode_option(mut out, .None)
+            }
+            .ItemKind(n) => {
+                put_array(mut out, 2)
+                put_uint(mut out, 5)
+                put_uint(mut out, n)
+            }
+        }
+    } else {
+        encode_option(mut out, .None)
+    }
+    encode_option(mut out, f.position)
+    encode_option(mut out, f.offset)
+    encode_option(mut out, f.length)
+    encode_option(mut out, f.count)
+}
+
+pub fn Link.code(l: Link) -> u64 {
+    match l {
+        .Linked => 1
+        .Healed => 2
+        .Broken => 3
+    }
+}
+
+pub fn Payload.encode(p: Payload, mut out: std.bytes.Bytes) {
+    match p {
+        .Verified => {
+            put_array(mut out, 1)
+            put_uint(mut out, 1)
+        }
+        .Damaged => {
+            put_array(mut out, 1)
+            put_uint(mut out, 2)
+        }
+        .Unchecked(why) => {
+            put_array(mut out, 2)
+            put_uint(mut out, 3)
+            put_uint(mut out, if why == .UnknownCodec { 1 } else { 2 })
+        }
+    }
+}
+
+pub fn Stored.code(s: Stored) -> u64 { if s == .Matches { 1 } else { 2 } }
+
+pub fn Opener.encode(o: Opener, mut out: std.bytes.Bytes) {
+    match o {
+        .Header => {
+            put_array(mut out, 1)
+            put_uint(mut out, 1)
+        }
+        .Resync { scanned, displaced, past, marks_ignored } => {
+            put_array(mut out, 5)
+            put_uint(mut out, 2)
+            put_uint(mut out, if scanned { 2 } else { 1 })
+            put_bool(mut out, displaced)
+            put_uint(mut out, match past { .Absent => 1, .Matches => 2, .Differs => 3, .NotChecked => 4 })
+            put_uint(mut out, marks_ignored)
+        }
+    }
+}
+
+/// Whether the byte string `a` stands before `b` in bytewise order.
+priv fn precedes(a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}
+
+/// Sorts a list of findings by the step that produces each, then its position, then its encoding.
+priv fn sort_findings(mut list: Vec<Finding>) {
+    if list.len() < 2 { return }
+    list.sort_by { a, b => {
+        if a.step != b.step { return a.step.cmp(b.step) }
+        if a.position != b.position {
+            let .Some(x) = a.position else { return Ordering.Less }
+            let .Some(y) = b.position else { return Ordering.Greater }
+            return x.cmp(y)
+        }
+        let p = std.bytes.Bytes.new()
+        let q = std.bytes.Bytes.new()
+        a.encode(mut p)
+        b.encode(mut q)
+        if precedes(p, q) {
+            Ordering.Less
+        } else if precedes(q, p) {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    } }
+}

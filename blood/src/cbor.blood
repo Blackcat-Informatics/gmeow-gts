@@ -1,0 +1,376 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// The one serialization of the format: heads, the bounded walk that delimits an item, the closed
+/// grammar, and an encoder that writes each value in its one form.
+namespace gts.cbor
+
+/// The deepest an item can stand; an item of a root stands at depth 1.
+pub const NESTING_LIMIT: u64 = 1024
+
+pub const UINT: u8 = 0
+pub const NEGATIVE: u8 = 1
+pub const BYTES: u8 = 2
+pub const TEXT: u8 = 3
+pub const ARRAY: u8 = 4
+pub const MAP: u8 = 5
+pub const TAG: u8 = 6
+pub const SIMPLE: u8 = 7
+
+const INDEFINITE: u8 = 31
+const BREAK: u8 = 255
+
+/// The first rule that a value breaks, and the offset of the byte at which it breaks it.
+@derive(Copy, Eq, Show)
+pub struct Violation {
+    pub at: u64
+    pub reason: gts.Reason
+}
+
+/// The head of an item: its major type, its additional information, its argument and its size.
+@derive(Copy, Eq)
+pub struct Head {
+    pub major: u8
+    pub info: u8
+    pub arg: u64
+    pub size: u64
+}
+
+/// What stands at an offset: a head, the start of a head that the bytes end inside, or bytes that
+/// are the head of no item.
+@derive(Copy, Eq)
+pub enum HeadRead {
+    Whole(Head)
+    Cut
+    Malformed
+}
+
+/// Reads the head at `at`. A break is a whole head of major type 7 with information 31.
+pub fn read_head(d: [u8], at: u64) -> HeadRead {
+    if at >= d.len() { return .Cut }
+    let first = d[at]
+    let major = first >> 5
+    let info = first & 31
+    if info < 24 { return .Whole(Head { major, info, arg: info.to_u64(), size: 1 }) }
+    if info > 27 {
+        if info < INDEFINITE || major == UINT || major == NEGATIVE || major == TAG { return .Malformed }
+        return .Whole(Head { major, info, arg: 0, size: 1 })
+    }
+    let width: u64 = 1 << (info - 24).to_u64()
+    if d.len() - at <= width { return .Cut }
+    let arg: u64 = 0
+    for i in 1..=width {
+        arg = arg << 8 | d[at + i].to_u64()
+    }
+    if major == SIMPLE && info == 24 && arg < 32 { return .Malformed }
+    .Whole(Head { major, info, arg, size: width + 1 })
+}
+
+/// Whether the head has a definite argument written in the fewest bytes.
+pub fn Head.is_shortest(h: Head) -> bool {
+    if h.info < 24 { return true }
+    if h.info == 24 { return h.arg >= 24 }
+    if h.info == 25 { return h.arg > 0xff }
+    if h.info == 26 { return h.arg > 0xffff }
+    if h.info == 27 { return h.arg > 0xffff_ffff }
+    false
+}
+
+/// What the walk of one item finds.
+@derive(Copy, Eq)
+pub enum Extent {
+    /// The item is well formed and ends before `end`.
+    Complete { end: u64 }
+    /// The bytes end inside the item, and more bytes could complete it.
+    Torn
+    /// The bytes begin no well-formed item.
+    Undelimitable
+    /// The first item past `NESTING_LIMIT` begins at `at`.
+    TooDeep { at: u64 }
+}
+
+const DEFINITE: u8 = 0
+const OPEN_ARRAY: u8 = 1
+const OPEN_MAP: u8 = 2
+const OPEN_MAP_VALUE: u8 = 3
+
+/// The state of a walk: one count and one kind for each open enclosure, whatever the input.
+pub struct Walker {
+    priv left: [u64; 1024]
+    priv kind: [u8; 1024]
+    priv depth: u64
+}
+
+pub fn Walker.new() -> Walker { Walker { left: [0; 1024], kind: [0; 1024], depth: 0 } }
+
+priv fn open(mut w: Walker, kind: u8, left: u64) {
+    w.left[w.depth] = left
+    w.kind[w.depth] = kind
+    w.depth += 1
+}
+
+/// Closes every enclosure that the item just walked completes.
+priv fn close(mut w: Walker) {
+    while w.depth > 0 {
+        let top = w.depth - 1
+        let kind = w.kind[top]
+        if kind == DEFINITE {
+            w.left[top] -= 1
+            if w.left[top] > 0 { return }
+            w.depth = top
+        } else {
+            if kind == OPEN_MAP { w.kind[top] = OPEN_MAP_VALUE }
+            if kind == OPEN_MAP_VALUE { w.kind[top] = OPEN_MAP }
+            return
+        }
+    }
+}
+
+/// The end of the content of a string whose head is `h`, walked chunk by chunk when its length is
+/// indefinite.
+priv fn string_extent(d: [u8], at: u64, h: Head) -> Extent {
+    let i = at + h.size
+    if h.info != INDEFINITE {
+        return if h.arg > d.len() - i { .Torn } else { .Complete { end: i + h.arg } }
+    }
+    loop {
+        if i >= d.len() { return .Torn }
+        if d[i] == BREAK { return .Complete { end: i + 1 } }
+        if d[i] >> 5 != h.major || d[i] & 31 == INDEFINITE { return .Undelimitable }
+        let .Whole(c) = read_head(d, i) else {
+            return if read_head(d, i) == .Cut { .Torn } else { .Undelimitable }
+        }
+        if c.arg > d.len() - i - c.size { return .Torn }
+        i += c.size + c.arg
+    }
+}
+
+/// Walks the item at `at` without recursion and without allocation.
+pub fn Walker.walk(mut w: Walker, d: [u8], at: u64) -> Extent {
+    w.depth = 0
+    let i = at
+    loop {
+        if i >= d.len() { return .Torn }
+        if d[i] == BREAK && w.depth > 0 && w.kind[w.depth - 1] != DEFINITE {
+            if w.kind[w.depth - 1] == OPEN_MAP_VALUE { return .Undelimitable }
+            w.depth -= 1
+            i += 1
+            close(mut w)
+            if w.depth == 0 { return .Complete { end: i } }
+            continue
+        }
+        if w.depth == NESTING_LIMIT { return .TooDeep { at: i } }
+        if d[i] == BREAK { return .Undelimitable }
+        let read = read_head(d, i)
+        if read == .Cut { return .Torn }
+        let .Whole(h) = read else { return .Undelimitable }
+        if h.major == BYTES || h.major == TEXT {
+            let string = string_extent(d, i, h)
+            let .Complete { end } = string else { return string }
+            i = end
+            close(mut w)
+        } else {
+            i += h.size
+            if h.major == TAG {
+                open(mut w, DEFINITE, 1)
+            } else if h.info == INDEFINITE {
+                open(mut w, if h.major == MAP { OPEN_MAP } else { OPEN_ARRAY }, 0)
+            } else if (h.major == ARRAY || h.major == MAP) && h.arg > 0 {
+                // A map of 2^63 or more pairs has more elements than any input has bytes.
+                let left = if h.major == ARRAY { h.arg } else if h.arg >> 63 == 0 { h.arg * 2 } else { std.u64.MAX }
+                open(mut w, DEFINITE, left)
+            } else {
+                close(mut w)
+            }
+        }
+        if w.depth == 0 { return .Complete { end: i } }
+    }
+}
+
+/// The reason for which the closed grammar refuses a head at any position, if it does.
+priv fn head_fault(h: Head) -> Option<gts.Reason> {
+    if h.major > ARRAY {
+        let truth = h.major == SIMPLE && (h.info == 20 || h.info == 21)
+        return if truth { .None } else { .Some(.WrongType) }
+    }
+    if h.is_shortest() { .None } else { .Some(.NotDeterministic) }
+}
+
+/// Checks the well-formed items of `d[from..to]` against the closed grammar and fails with the
+/// first violation in the order of the bytes. The bytes are those of complete items, or of the
+/// heads and items of one, that a walk has delimited.
+pub fn check_closed(d: [u8], from: u64, to: u64) fails { Violation } {
+    let i = from
+    while i < to {
+        let .Whole(h) = read_head(d, i) else { fail Violation { at: i, reason: .WrongLength } }
+        if head_fault(h) is .Some(reason) { fail Violation { at: i, reason } }
+        let at = i
+        i += h.size
+        if h.major == BYTES || h.major == TEXT {
+            if h.arg > to - i { fail Violation { at, reason: .WrongLength } }
+            if h.major == TEXT && !std.bytes.is_valid_utf8(d[i..i + h.arg]) {
+                fail Violation { at, reason: .WrongType }
+            }
+            i += h.arg
+        }
+    }
+}
+
+/// Reads the head of an item of major type `major` at `at`, which it moves past the head.
+priv fn expect(d: [u8], mut at: u64, major: u8) -> u64 fails { Violation } {
+    let .Whole(h) = read_head(d, at) else { fail Violation { at, reason: .WrongLength } }
+    if h.major <= ARRAY && !h.is_shortest() { fail Violation { at, reason: .NotDeterministic } }
+    if h.major != major { fail Violation { at, reason: .WrongType } }
+    at += h.size
+    h.arg
+}
+
+/// Reads a `uint`.
+pub fn read_uint(d: [u8], mut at: u64) -> u64 fails { Violation } { expect(d, mut at, UINT)? }
+
+/// Reads the head of an array and returns its element count.
+pub fn read_array(d: [u8], mut at: u64) -> u64 fails { Violation } { expect(d, mut at, ARRAY)? }
+
+/// Reads a record head and requires `count` fields.
+pub fn read_record(d: [u8], mut at: u64, count: u64) fails { Violation } {
+    let start = at
+    if expect(d, mut at, ARRAY)? != count { fail Violation { at: start, reason: .WrongLength } }
+}
+
+/// The place of the content of a string inside the bytes that hold it.
+@derive(Copy, Eq)
+pub struct Span {
+    pub from: u64
+    pub to: u64
+}
+
+pub fn Span.len(s: Span) -> u64 { s.to - s.from }
+
+priv fn read_string(d: [u8], mut at: u64, major: u8) -> Span fails { Violation } {
+    let start = at
+    let n = expect(d, mut at, major)?
+    if n > d.len() - at { fail Violation { at: start, reason: .WrongLength } }
+    let from = at
+    at += n
+    Span { from, to: at }
+}
+
+/// Reads a `bytes` and returns the place of its content.
+pub fn read_bytes(d: [u8], mut at: u64) -> Span fails { Violation } { read_string(d, mut at, BYTES)? }
+
+/// Reads a `text` and returns the place of its content, which is valid UTF-8.
+pub fn read_text(d: [u8], mut at: u64) -> Span fails { Violation } {
+    let start = at
+    let s = read_string(d, mut at, TEXT)?
+    if !std.bytes.is_valid_utf8(d[s.from..s.to]) { fail Violation { at: start, reason: .WrongType } }
+    s
+}
+
+/// Reads a `bytes` of the one length `n`, such as a digest.
+pub fn read_fixed(d: [u8], mut at: u64, n: u64) -> Span fails { Violation } {
+    let start = at
+    let s = read_bytes(d, mut at)?
+    if s.len() != n { fail Violation { at: start, reason: .WrongLength } }
+    s
+}
+
+/// Reads the head and the tag of an option: whether a value follows. The tag decides before the
+/// length is judged.
+pub fn read_option(d: [u8], mut at: u64) -> bool fails { Violation } {
+    let start = at
+    let n = expect(d, mut at, ARRAY)?
+    if n == 0 { fail Violation { at: start, reason: .WrongLength } }
+    let tag_at = at
+    let tag = read_uint(d, mut at)?
+    if tag != 1 && tag != 2 { fail Violation { at: tag_at, reason: .UnregisteredValue } }
+    if n != tag { fail Violation { at: start, reason: .WrongLength } }
+    tag == 2
+}
+
+/// Why an encoder refuses a value.
+@derive(Copy, Eq, Show)
+pub enum EncodeError {
+    /// The item would stand deeper than `NESTING_LIMIT`.
+    TooDeep
+    /// The encoder holds an array that has fewer elements than its head announces.
+    Unfinished
+}
+
+/// Writes items in their one form. It counts the elements of each open array, so that the bytes it
+/// gives out are whole items.
+pub struct Encoder {
+    priv out: std.bytes.Bytes
+    priv walker: Walker
+}
+
+pub fn Encoder.new() -> Encoder { Encoder { out: std.bytes.Bytes.new(), walker: Walker.new() } }
+
+/// Appends the shortest head of major type `major` with argument `n`.
+pub fn push_head(mut out: std.bytes.Bytes, major: u8, n: u64) {
+    let m = major << 5
+    if n < 24 {
+        out.push_byte(m | n.to_u8())
+    } else if n <= 0xff {
+        out.push_byte(m | 24)
+        out.push_byte(n.to_u8())
+    } else if n <= 0xffff {
+        out.push_byte(m | 25)
+        out.push_u16_be(n.to_u16())
+    } else if n <= 0xffff_ffff {
+        out.push_byte(m | 26)
+        out.push_u32_be(n.to_u32())
+    } else {
+        out.push_byte(m | 27)
+        out.push_u64_be(n)
+    }
+}
+
+priv fn begin(e: Encoder) fails { EncodeError } {
+    if e.walker.depth == NESTING_LIMIT { fail .TooDeep }
+}
+
+pub fn Encoder.uint(mut e: Encoder, n: u64) fails { EncodeError } {
+    begin(e)?
+    push_head(mut e.out, UINT, n)
+    close(mut e.walker)
+}
+
+/// Writes the negative integer `-1 - n`.
+pub fn Encoder.negative(mut e: Encoder, n: u64) fails { EncodeError } {
+    begin(e)?
+    push_head(mut e.out, NEGATIVE, n)
+    close(mut e.walker)
+}
+
+pub fn Encoder.truth(mut e: Encoder, v: bool) fails { EncodeError } {
+    begin(e)?
+    e.out.push_byte(if v { 0xf5 } else { 0xf4 })
+    close(mut e.walker)
+}
+
+pub fn Encoder.bytes(mut e: Encoder, v: [u8]) fails { EncodeError } {
+    begin(e)?
+    push_head(mut e.out, BYTES, v.len())
+    e.out.push_bytes(v)
+    close(mut e.walker)
+}
+
+pub fn Encoder.text(mut e: Encoder, v: str) fails { EncodeError } {
+    begin(e)?
+    push_head(mut e.out, TEXT, v.len())
+    e.out.push_str(v)
+    close(mut e.walker)
+}
+
+/// Opens an array of `n` elements; the next `n` items are its elements.
+pub fn Encoder.array(mut e: Encoder, n: u64) fails { EncodeError } {
+    begin(e)?
+    push_head(mut e.out, ARRAY, n)
+    if n == 0 { close(mut e.walker) } else { open(mut e.walker, DEFINITE, n) }
+}
+
+/// The encoded items.
+pub fn Encoder.finish(move e: Encoder) -> std.bytes.Bytes fails { EncodeError } {
+    if e.walker.depth > 0 { fail .Unfinished }
+    e.out
+}
