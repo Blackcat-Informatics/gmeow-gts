@@ -31,7 +31,7 @@ It depends on these parts, cited by part and section title:
 Notation. Enumeration values are written by label; codes are those of `P2` and of section 1. `E(x)` is the deterministic CBOR
 encoding of `x` (`P1`, "The typed model and its one serialization"). A byte string is written in hexadecimal, two digits a byte, a
 space between bytes. A requirement
-has an identifier `PF-dist-n` .
+has an identifier `PF-dist-n`.
 
 REQUIREMENT LANGUAGE. The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT",
 "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14
@@ -136,9 +136,8 @@ can violate it, structure and labelling (`P7`, "The canonical check"). The stora
 check, so a canonical file whose stored bytes are another encoder's passes it; a level that is `unchecked` (for example with
 `exceeds_capacity`) is not `failed` and does not enter it either. A check that does not fail verifies nothing: the absence of
 `profile_violation` is not acceptance, and section 6 states what is. Check `2` reads the segments of the file, and checks `3` to
-`5` read the fields of the envelope,
-so they are decided without decoding a payload: `decoded_length`, the length of `payload` and `frame_type` of each item that
-passes the envelope test (`P1`, "The frame envelope"). The checks read the frame type of an item by `P1`, "The locator", A FRAME
+`5` read the fields of the envelope, so they are decided without decoding a payload: `decoded_length`, the lengths of `payload`,
+of a `content` element and of a `signatures` element, and `frame_type` of each item that passes the envelope test (`P1`, "The frame envelope"). The checks read the frame type of an item by `P1`, "The locator", A FRAME
 ITEM HAS A TYPE ONLY BY A VALUE: an item of no frame type is of no type and gives none of these checks, and its
 `malformed_value` finding stands as for any file. A transparent frame is judged as any frame. The size checks `3` and `4`
 are this profile's own and report `profile_violation`; the canonical check reports nothing for a frame's size.

@@ -35,7 +35,7 @@ Notation. Enumeration values are written by label; codes are those of `P2` and o
 encoding of `x` (`P1`, "The typed model and its one serialization"). A byte string is written in hexadecimal, two digits a byte, a
 space between bytes; `<D>` stands for the
 `32` bytes of a digest that the example does not state. `rdf:type` is the IRI `http://www.w3.org/1999/02/22-rdf-syntax-ns#type`. A
-requirement has an identifier `PF-bundle-n` .
+requirement has an identifier `PF-bundle-n`.
 
 REQUIREMENT LANGUAGE. The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT",
 "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14
@@ -80,8 +80,8 @@ THE BLOB. The bytes of a nested file are a blob of the core, reached by a BINDIN
 frame"): the visible dataset holds exactly one binding whose term value is `T`, and its referent is a `blob` referent
 `[1, name]`. The blob named `name` is the NESTED FILE of `T`.
 
- No media type is compared and no blob byte is inspected to find a nested file: the class statement says it.  Other statements
- about `T` (a name, a role, a media
+No media type is compared and no blob byte is inspected to find a nested file: the class statement says it. Other statements
+about `T` (a name, a role, a media
 type of the consumer's vocabulary) are the consumer's and are not read by this profile.
 
 **PF-bundle-3.** A writer that declares a blob to be a nested file MUST write the statement `(T, rdf:type, NestedFile)` in the

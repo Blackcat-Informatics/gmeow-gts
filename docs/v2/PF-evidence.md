@@ -29,7 +29,7 @@ It depends on these parts, cited by part and section title:
 Notation. Enumeration values are written by label; codes are those of `P2` and of section 1. `E(x)` is the deterministic CBOR
 encoding of `x` (`P1`, "The typed model and its one serialization"). A byte string is written in hexadecimal, two digits a byte, a
 space between bytes. A requirement
-has an identifier `PF-evidence-n` .
+has an identifier `PF-evidence-n`.
 
 REQUIREMENT LANGUAGE. The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT",
 "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14
@@ -160,7 +160,6 @@ The conditions, one for each check:
    exactly when the sealed frame that carries it is an authenticated frame. It is a check over the whole file: it runs once, in
    the last segment of the file whose header outcome is `readable` and whose header `profile` is `present(evidence)`, and gives
    one finding there, with `position` absent and `count` the number of such frames.
-
 8. `evidence_no_commit`: the segment holds no valid commit. A segment of a header alone, or of a header and frames that no
    valid commit closes, fails it: the other checks judge commits that exist and frames that stand after them, and none of
    them requires a commit to exist. One finding for the segment.
@@ -210,16 +209,16 @@ or `links_unavailable`. A commit whose pinned signature is `invalid` or `unverif
 not valid: its signature does not authenticate (`P6`, "Coverage and authentication"), so it gives
 `evidence_commit_unauthenticated`, and the commit interval it would have ended continues.
 
- WHAT THE CHECKS ESTABLISH. A segment that passes checks 4 to 6 has, on every `commit` frame whose `signatures` field is well
- formed, a signature of the pinned algorithm
- that authenticates under the reader's `trusted_keys`: some trusted key signed each commit, and each commit covers the frames
- before it. The checks do not establish which key signed a commit when it was written, nor that a signature once written is still
- in the file: the `signatures` list is outside every identifier and root (`P6`, "The signature record"), so the holder of one
- trusted key can sign every earlier commit and remove the signatures of the other keys, and no check of this profile fails. The
- rule that a writer removes no signature (`P6`, "Co-signing and pinning") binds the writer and shows a reader nothing. A transfer
- of custody that a consumer is to verify is content that a commit covers, or a list of the signers of each commit that the
- consumer holds outside the file; this profile defines neither. Rollback to an earlier valid commit and loss of a later suffix
- cannot be detected from the file alone (`P5`, "What a commit does not show").
+WHAT THE CHECKS ESTABLISH. A segment that passes checks 4 to 6 has, on every `commit` frame whose `signatures` field is well
+formed, a signature of the pinned algorithm
+that authenticates under the reader's `trusted_keys`: some trusted key signed each commit, and each commit covers the frames
+before it. The checks do not establish which key signed a commit when it was written, nor that a signature once written is still
+in the file: the `signatures` list is outside every identifier and root (`P6`, "The signature record"), so the holder of one
+trusted key can sign every earlier commit and remove the signatures of the other keys, and no check of this profile fails. The
+rule that a writer removes no signature (`P6`, "Co-signing and pinning") binds the writer and shows a reader nothing. A transfer
+of custody that a consumer is to verify is content that a commit covers, or a list of the signers of each commit that the
+consumer holds outside the file; this profile defines neither. Rollback to an earlier valid commit and loss of a later suffix
+cannot be detected from the file alone (`P5`, "What a commit does not show").
 
 ## 6. Worked example
 
