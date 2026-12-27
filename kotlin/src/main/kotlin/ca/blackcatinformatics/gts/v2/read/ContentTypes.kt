@@ -155,6 +155,8 @@ data class ContentRead(
     val admittedKeys: AdmittedKeys = AdmittedKeys(emptyList(), emptyList()),
     /** The `string_index` frames of the read, in segment and frame order, each with the verdict of its comparison (P5 4.6). */
     val stringIndexes: List<StringIndex> = emptyList(),
+    /** The `summary` frames of the read, in segment and frame order, each with the verdicts of its claims (P5 4.5). */
+    val summaries: List<Summary> = emptyList(),
     /** The inputs of this read, which a probe of its string indexes requires unchanged (P7 3.9b). */
     val evidence: ReadEvidence? = null,
 ) {
@@ -177,6 +179,7 @@ class SegmentContent {
     var closingIndex: ClosingIndex? = null
     val opaqueReasons: MutableMap<Int, OpaqueReason> = LinkedHashMap()
     val stringIndexes: MutableList<StringIndex> = ArrayList()
+    val summaries: MutableList<Summary> = ArrayList()
 }
 
 /** The segments `firstSegment` up to the commit, and the commit that ends the prefix of a graph state. */

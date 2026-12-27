@@ -22,3 +22,9 @@ GtsV2ReadLabellingSource >> outcomeOfFile [
 	"The labelling of the fold of the whole file, as a GtsV2ReadLabellingOutcome."
 	^ self subclassResponsibility
 ]
+
+{ #category : #labelling }
+GtsV2ReadLabellingSource >> foldOfFile [
+	"The fold of the whole file, as a GtsV2LabellingFolded."
+	^ self subclassResponsibility
+]

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -191,7 +192,7 @@ func targetUnit(t *testing.T, data []byte, target StringIndexTarget) []byte {
 	if target.Member == nil {
 		return frame.Payload.Decoded
 	}
-	content, failure := decodeBlobContent(frame.Type, frame.Content, frame.Payload.Decoded, frame.DecodedLength, 3)
+	content, failure := decodeBlobContent(frame.Type, frame.Content, frame.Payload.Decoded, frame.DecodedLength, false)
 	if failure != nil {
 		t.Fatal(failure.reason)
 	}
@@ -345,6 +346,79 @@ func (c stringIndexCase) check(t *testing.T, data []byte, result, evidence ReadR
 	}
 }
 
+// TestStringIndexAfterMalformedItem holds each index behind the undecided loss of a
+// malformed item. Every prefix result admits the index again until the item is decided,
+// so each must leave the store of the segment as it was (P5 section 4.6), and the result at
+// the end must carry the evidence for the probes of P7 section 3.9b.
+func TestStringIndexAfterMalformedItem(t *testing.T) {
+	compared := 0
+	for _, c := range stringIndexCases(t) {
+		if c.Input.Bytes != "" || c.Read.Registry != 3 {
+			continue
+		}
+		t.Run(c.Label, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P5", c.InputFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits := c.Capacity
+			if len(c.Capacities) != 0 {
+				limits = c.Capacities[0]
+			}
+			read := func(data []byte, access string) (ReadResult, []FrameResult) {
+				limits.Access = access
+				result := readAt(t, data, limits, 3, c.inputs(t))
+				var frames []FrameResult
+				for _, f := range result.File.Segments[0].Frames {
+					if f.FrameType != nil && *f.FrameType == stringIndexType {
+						frames = append(frames, f)
+					}
+				}
+				return result, frames
+			}
+			_, found := read(data, "whole")
+			if len(found) == 0 {
+				t.Skip("no string index frame")
+			}
+			at := int(found[0].Offset)
+			data = slices.Concat(data[:at], []byte{0}, data[at:])
+			wholeResult, whole := read(data, "whole")
+			forwardResult, forward := read(data, "forward")
+			if len(whole) != len(found) || len(forward) != len(found) {
+				t.Fatalf("%d whole and %d forward index frames, want %d", len(whole), len(forward), len(found))
+			}
+			for i := range whole {
+				if !reflect.DeepEqual(whole[i].Fold, forward[i].Fold) || !reflect.DeepEqual(whole[i].Findings, forward[i].Findings) {
+					t.Errorf("position %d: forward %+v %+v, whole %+v %+v", whole[i].Position,
+						forward[i].Fold, forward[i].Findings, whole[i].Fold, whole[i].Findings)
+				}
+				compared++
+			}
+			evidence := func(result ReadResult) (out [][3]any) {
+				for _, index := range result.strings.indexes {
+					out = append(out, [3]any{index.position, index.ordinary, index.status})
+				}
+				return out
+			}
+			if w, f := evidence(wholeResult), evidence(forwardResult); !reflect.DeepEqual(w, f) {
+				t.Errorf("forward evidence %v, whole %v", f, w)
+			}
+			for number, row := range c.Result.Plans {
+				literal, _ := hex.DecodeString(row.Literal)
+				target := planTarget(t, row.Plan)
+				w := SelectStringIndex(data, wholeResult, 0, target, literal, row.Limit)
+				f := SelectStringIndex(data, forwardResult, 0, target, literal, row.Limit)
+				if !reflect.DeepEqual(w, f) {
+					t.Errorf("plan %d: forward %+v, whole %+v", number, f, w)
+				}
+			}
+		})
+	}
+	if compared == 0 {
+		t.Fatal("no string index frame was compared")
+	}
+}
+
 // TestUnitKeysCorpus checks the P5-23e keys of the shared inputs.
 func TestUnitKeysCorpus(t *testing.T) {
 	for _, c := range stringIndexCases(t) {
@@ -361,5 +435,38 @@ func TestUnitKeysCorpus(t *testing.T) {
 				t.Errorf("keys %v, want %v", got, c.Result.Keys)
 			}
 		})
+	}
+}
+
+// TestStringIndexZeroBodyExclusion checks the valid exclusion whose exhaustive scan finds
+// no occurrence. It uses plan 0 of the "plain" case in vectors/v2/P5/string-index.json:
+// the decision is exclude, the signer is named, and the scan of the target unit is empty.
+func TestStringIndexZeroBodyExclusion(t *testing.T) {
+	var c stringIndexCase
+	for _, candidate := range stringIndexCases(t) {
+		if candidate.Label == "plain" {
+			c = candidate
+		}
+	}
+	if c.Label == "" {
+		t.Fatal("no plain case")
+	}
+	data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P5", c.InputFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := readAt(t, data, c.Capacity, c.Read.Registry, c.inputs(t))
+	row := c.Result.Plans[0]
+	if row.Plan[0] != "exclude" {
+		t.Fatalf("vector row decision %v, want exclude", row.Plan[0])
+	}
+	literal, _ := hex.DecodeString(row.Literal)
+	target := planTarget(t, row.Plan)
+	plan := SelectStringIndex(data, result, 0, target, literal, row.Limit)
+	if plan.Decision != StringExclude || plan.Signer == nil {
+		t.Fatalf("selection %+v, want an exclude with a signer", plan)
+	}
+	if scans := scanOffsets(targetUnit(t, data, target), literal); len(scans) != 0 {
+		t.Fatalf("exhaustive scan %v, want no occurrence", scans)
 	}
 }

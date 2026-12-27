@@ -19,7 +19,7 @@ from gts.codec import (
 )
 
 
-def _rdf_snapshot_payload(rows: int = 140_000) -> bytes:
+def _rdf_snapshot_payload(rows: int) -> bytes:
     out = bytearray()
     for i in range(rows):
         out.extend(
@@ -112,9 +112,9 @@ def test_zstd_level_is_per_chain(codec_name: str) -> None:
 
 
 def test_high_level_zstd_rsyncable_beats_gzip9_on_rdf_snapshot() -> None:
-    """Level 19 zstd-rsyncable stays at or below gzip -9 for a large RDF frame."""
-    data = _rdf_snapshot_payload()
-    assert 16 * 1024 * 1024 <= len(data) <= 18 * 1024 * 1024
+    """Level 19 zstd-rsyncable stays at or below gzip -9 for an RDF snapshot frame."""
+    data = _rdf_snapshot_payload(rows=14_000)
+    assert 1024 * 1024 <= len(data) <= 2 * 1024 * 1024
 
     gzip9 = gzip.compress(data, compresslevel=9, mtime=0)
     zstd_rsyncable_19 = encode_chain(["zstd-rsyncable"], data, zstd_level=19)

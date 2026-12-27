@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { TermKind } from "../src/model.js";
 import { toNQuads } from "../src/nquads.js";
 import { Read } from "../src/reader.js";
@@ -46,8 +46,8 @@ function labelLog(labels: string[]): Uint8Array {
     return writer.toBytes();
 }
 
-test("reader refuses arbitrary bytes without throwing", () => {
-    fc.assert(
+test("reader refuses arbitrary bytes without throwing", async () => {
+    await fc.assert(
         fc.property(fc.uint8Array({ maxLength: 512 }), (data) => {
             const graph = Read(data, false);
 
@@ -62,8 +62,8 @@ test("reader refuses arbitrary bytes without throwing", () => {
     );
 });
 
-test("writer decode, projection, and torn append are deterministic", () => {
-    fc.assert(
+test("writer decode, projection, and torn append are deterministic", async () => {
+    await fc.assert(
         fc.property(
             fc.array(fc.string({ unit: "binary", maxLength: 24 }), {
                 minLength: 1,

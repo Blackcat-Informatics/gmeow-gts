@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+use std::collections::HashSet;
+
 use super::{
+    payload::PayloadState,
+    reader::{LinkState, WireFrame},
     Decoder, HeaderError,
     MalformedReason::{InconsistentCounts, OutOfRange, UnregisteredValue, WrongLength},
 };
@@ -11,6 +15,7 @@ pub(super) const CHUNK: u64 = 8;
 pub(super) const BLOB: u64 = 9;
 pub(super) const RECIPE: u64 = 10;
 pub(super) const VALUE: u64 = 11;
+pub(super) const EXTERNAL: u64 = 12;
 pub(super) const PACK: u64 = 13;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -27,7 +32,12 @@ pub(super) struct Attachment<'a> {
     pub kind: u64,
     pub reference: Reference,
     pub bytes: &'a [u8],
+    /// The offset of `bytes` in the decoded payload of the frame: `0` for a frame, the start of
+    /// the body of a member of a pack.
+    pub offset: usize,
     pub entries: Vec<Reference>,
+    /// The media type that a `blob` or `recipe` declaration states.
+    pub media_type: Option<String>,
 }
 
 struct Fields {
@@ -35,6 +45,7 @@ struct Fields {
     digest: [u8; 32],
     length: u64,
     entries: u64,
+    media_type: Option<String>,
 }
 
 impl Fields {
@@ -49,15 +60,18 @@ impl Fields {
         cursor.record(arity)?;
         let digest = *cursor.fixed::<32>()?;
         let length = if kind >= RECIPE { cursor.uint()? } else { 0 };
-        if matches!(kind, BLOB | RECIPE) {
-            cursor.option(Decoder::text)?;
-        }
+        let media_type = if matches!(kind, BLOB | RECIPE) {
+            cursor.option(Decoder::text)?.map(str::to_owned)
+        } else {
+            None
+        };
         let entries = if kind >= RECIPE { cursor.uint()? } else { 0 };
         Ok(Self {
             kind,
             digest,
             length,
             entries,
+            media_type,
         })
     }
 
@@ -67,6 +81,7 @@ impl Fields {
             digest,
             length,
             entries,
+            media_type,
         } = self;
         if kind == CHUNK && bytes.is_empty() {
             return Err(HeaderError {
@@ -89,7 +104,9 @@ impl Fields {
             kind,
             reference: Reference { digest, length },
             bytes,
+            offset,
             entries,
+            media_type,
         })
     }
 }
@@ -132,6 +149,41 @@ fn read_entries(
     Ok(entries)
 }
 
+/// The unit digests that the clear frames of a segment name (P4-41): the unit of each `blob` frame
+/// and `blob` member of a pack, and each entry of a `recipe` or `value` frame or member. A frame
+/// whose link is broken, a transparent frame and a frame whose payload is not verified or fails
+/// its typed checks name nothing.
+pub(super) fn named_units(frames: &[WireFrame<'_>]) -> HashSet<[u8; 32]> {
+    let mut digests = HashSet::new();
+    for frame in frames {
+        let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
+        else {
+            continue;
+        };
+        if frame.link.state == LinkState::Broken
+            || frame.transparent
+            || frame.payload.typed_failure.is_some()
+        {
+            continue;
+        }
+        let members = match envelope.frame_type {
+            BLOB | RECIPE | VALUE => {
+                decode_attachment(envelope.frame_type, envelope.content, bytes)
+                    .map(|member| vec![member])
+            }
+            PACK => decode_pack(envelope.content, bytes),
+            _ => continue,
+        };
+        for member in members.into_iter().flatten() {
+            if member.kind == BLOB {
+                digests.insert(member.reference.digest);
+            }
+            digests.extend(member.entries.iter().map(|entry| entry.digest));
+        }
+    }
+    digests
+}
+
 pub(super) fn decode_attachment<'a>(
     kind: u64,
     content: &[u8],
@@ -141,6 +193,36 @@ pub(super) fn decode_attachment<'a>(
     let attachment = Fields::read(&mut fields, kind)?;
     fields.end()?;
     attachment.attach(bytes, 0)
+}
+
+/// The declaration of an `external` frame (P4 3): the blob it names, without bytes.
+pub(super) struct External {
+    /// The `algorithm` of the `qualified_name`.
+    pub algorithm: u64,
+    /// The `digest` of the `qualified_name`, of the length its algorithm fixes when the reader
+    /// holds the algorithm.
+    pub digest: Vec<u8>,
+    /// The length that the frame states for the blob.
+    pub length: u64,
+    pub media_type: Option<String>,
+}
+
+/// Decode the content record `[name, length, media_type]` of an `external` frame (P1, P4 3).
+pub(super) fn decode_external(content: &[u8]) -> Result<External, HeaderError> {
+    let mut fields = Decoder::new(content, 0);
+    fields.record(3)?;
+    fields.record(2)?;
+    let algorithm = fields.uint()?;
+    let digest = fields.byte_string((algorithm == 1).then_some(32))?.to_vec();
+    let length = fields.uint()?;
+    let media_type = fields.option(Decoder::text)?.map(str::to_owned);
+    fields.end()?;
+    Ok(External {
+        algorithm,
+        digest,
+        length,
+        media_type,
+    })
 }
 
 #[expect(

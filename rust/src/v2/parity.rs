@@ -285,7 +285,7 @@ pub(super) fn judge(
     let Some(record) = Record::read(frame.content) else {
         return Some(Judgement::Damaged);
     };
-    if newer && clean && record.geometry > 1 {
+    if newer && clean && link != LinkState::Broken && record.geometry > 1 {
         return None;
     }
     let Some(span) = record.span() else {

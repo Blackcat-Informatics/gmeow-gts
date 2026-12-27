@@ -96,6 +96,19 @@ func decodeStorage(item []byte, newer, reference bool) (storage, Reason) {
 	return s, reason
 }
 
+// framingReason is the reason for which a reader of registry version 1 refuses the storage
+// record, which decides framing (P1 section 6.7). That reader does not know
+// stored_reference: reason is this reader's own, and grammar that of the record alone.
+func (s storage) framingReason(reason, grammar Reason, newer bool) Reason {
+	switch {
+	case s.tag != 3:
+		return reason
+	case !newer:
+		return UnregisteredValue
+	}
+	return grammar
+}
+
 // storagePrefix judges the fixed fields of storage. Their longest valid
 // encoding fits within the bounded field prefix. An unrecognized storage tag
 // in a newer registry also requires checking the grammar of the full record.
@@ -177,6 +190,9 @@ type payloadBudget struct {
 	capacity  ReadCapacity
 	total     uint64
 	exhausted bool
+	// prepaid is the decoded length of the parity candidate at which reading resumed,
+	// which the scan charged and the payload check of its frame does not charge again.
+	prepaid *uint64
 }
 
 func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
@@ -190,8 +206,12 @@ func (b *payloadBudget) admit(f *frameFields) (Reason, uint64) {
 			return DecodedSize, f.DecodedLength
 		}
 	}
-
-	return b.charge(f.DecodedLength)
+	owed := f.DecodedLength
+	if b.prepaid != nil && *b.prepaid == owed {
+		owed = 0
+	}
+	b.prepaid = nil
+	return b.charge(owed)
 }
 
 func (b *payloadBudget) charge(length uint64) (Reason, uint64) {
@@ -231,6 +251,13 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	}
 	decoded := f.storedPayload
 	switch {
+	case f.Type == sealedType && s.Opener.Registry >= 2 && b.capacity.RegistryVersion >= 2:
+		// P8 7.2 step 1: the payload of a sealed frame is the ciphertext, checked
+		// against decoded_length and payload_digest whatever its storage holds;
+		// no step that decodes a payload runs, and P8-19 judges the storage.
+		if uint64(len(decoded)) != f.DecodedLength {
+			return Payload{State: Damaged, Reason: DecodedLength}
+		}
 	case f.storage.reference:
 		target, found := s.referenced(f)
 		if found != nil {

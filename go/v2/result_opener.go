@@ -80,7 +80,7 @@ func (b *resultBuild) opener(index int) OpenerResult {
 	if s.headerOutcome() == openerUnreadable || s.Opener.Resync == nil {
 		// No past and no mark of an item that breaks its grammar is judged; the item
 		// is displaced unless its `offset` field was read and equals its place.
-		stated, read := b.statedResyncOffset(item)
+		stated, read := statedResyncOffset(b.wire.data[item.Offset:item.End], b.registry)
 		opener.Displaced = !read || stated != uint64(item.Offset)
 		return opener
 	}
@@ -93,8 +93,7 @@ func (b *resultBuild) opener(index int) OpenerResult {
 // statedResyncOffset reads the `offset` field of a resync item that breaks its grammar,
 // when the grammar before that field held and the field is a uint in its one form
 // (P7 section 1.2, `opener`).
-func (b *resultBuild) statedResyncOffset(item Item) (uint64, bool) {
-	body := b.wire.data[item.Offset:item.End]
+func statedResyncOffset(body []byte, registry uint64) (uint64, bool) {
 	values, reason := array(body, 11)
 	if reason != "" {
 		return 0, false
@@ -109,7 +108,7 @@ func (b *resultBuild) statedResyncOffset(item Item) (uint64, bool) {
 		return 0, false
 	}
 	var opener Opener
-	if _, reason := readOpenerMetadata(&opener, &values, len(body), true); reason != "" {
+	if _, reason := readOpenerMetadata(&opener, &values, len(body), true, registry); reason != "" {
 		return 0, false
 	}
 	if len(body)-len(values.remaining) >= resyncMax {
@@ -143,7 +142,7 @@ func (b *resultBuild) pastState(s Segment) PastState {
 // The codes that a mark may name: the capacity_field codes follow the nine fields of
 // the capacity record that a mark can strain (P1 section 2.4b), and the finding codes
 // and reasons are those of the reader's registry version (P2 sections 5.1 and 6.1, P8
-// sections 3.4 and 3.5).
+// sections 3.4 and 3.5, and the log of P2 "Registry versions").
 const (
 	markCapacityFields = 9
 	markMax            = 64
@@ -151,10 +150,10 @@ const (
 
 func registryFindings(registry uint64) (findings, reasons uint64) {
 	if registry >= 3 {
-		return 52, 100
+		return 53, 104
 	}
 	if registry >= 2 {
-		return 52, 98
+		return 53, 98
 	}
 	return 48, 92
 }

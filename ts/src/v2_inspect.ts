@@ -92,12 +92,16 @@ export interface InspectedLink {
 export function inspectLink(
     data: Uint8Array,
     offsets: FieldOffsets,
+    readerVersion = 1n,
 ): InspectedLink {
     let identity: Uint8Array | undefined;
     try {
         identity = frameIdentity(
             new Decoder(data, offsets[0]),
             undefined,
+            1n,
+            1n,
+            readerVersion,
         ).encoded;
     } catch (error) {
         if (!(error instanceof HeaderError)) throw error;

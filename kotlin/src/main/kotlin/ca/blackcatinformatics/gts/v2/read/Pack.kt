@@ -41,11 +41,11 @@ private class DirectoryEntry(
     val entryCount: ULong,
 )
 
-private fun decodeMember(cursor: Decoder, registryVersion: ULong): DirectoryEntry {
+private fun decodeMember(cursor: Decoder, newer: Boolean): DirectoryEntry {
     val start = cursor.offset
     val size = cursor.array()
     if (size == 0uL) throw PackError(WireReason.WRONG_LENGTH, start)
-    val kind = MemberKind.entries[contentCode(cursor, 4uL, registryVersion).toInt() - 1]
+    val kind = MemberKind.entries[contentCode(cursor, 4uL, newer).toInt() - 1]
     if (size != 3uL) throw PackError(WireReason.WRONG_LENGTH, start)
     cursor.record(intArrayOf(1, 2, 4, 3)[kind.code - 1])
     val digest = cursor.bytes(32)
@@ -62,7 +62,7 @@ private fun decodeMember(cursor: Decoder, registryVersion: ULong): DirectoryEntr
  * checked separately so a bad unit does not hide the other members. Throws [PackError] for the
  * first violation.
  */
-fun decodePack(payload: WireBytes, memberCount: ULong, unitLength: ULong, registryVersion: ULong = 1uL): List<PackMember> {
+fun decodePack(payload: WireBytes, memberCount: ULong, unitLength: ULong, newer: Boolean = false): List<PackMember> {
     if (memberCount == 0uL) throw PackError(WireReason.OUT_OF_RANGE, 0)
     val cursor = Decoder(payload, 0) { reason, offset -> PackError(reason, offset) }
     cursor.record(2)
@@ -70,7 +70,7 @@ fun decodePack(payload: WireBytes, memberCount: ULong, unitLength: ULong, regist
     val length = cursor.array()
     var done = 0uL
     while (done < length) {
-        directory.add(decodeMember(cursor, registryVersion))
+        directory.add(decodeMember(cursor, newer))
         done += 1uL
     }
     val bodies = cursor.byteView()

@@ -71,10 +71,10 @@ def _payload_finding(frame: "WireFrame", item: Item) -> ParityFinding:
 
 
 class _ParityFrames:
-    def __init__(self, data: bytes, root: bytes, registry: int) -> None:
+    def __init__(self, data: bytes, root: bytes, newer: bool) -> None:
         self.data = data
         self.root = root
-        self.registry = registry
+        self.newer = newer
         self.starts: set[int] = set()
         self.short = False
 
@@ -97,7 +97,7 @@ class _ParityFrames:
             )
         except WireError:
             return damaged
-        if geometry > 1 and self.registry > 1 and isinstance(envelope, Frame):
+        if geometry > 1 and self.newer and isinstance(envelope, Frame):
             return None
         span = end - first
         repeated = self.short or first in self.starts
@@ -147,7 +147,9 @@ def check_parity(
     assert not isinstance(opener, WireError) and opener.identifier is not None
     predecessor = opener.identifier
     budget.segment_version = opener.header.registry_version
-    parity_frames = _ParityFrames(data, predecessor, opener.header.registry_version)
+    parity_frames = _ParityFrames(
+        data, predecessor, budget.segment_version > budget.reader_version
+    )
     frames = {frame.position: frame for frame in segment.frames}
     first_ordinary = next(
         (frame for frame in segment.frames if not frame.transparent), None

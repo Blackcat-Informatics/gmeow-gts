@@ -17,8 +17,8 @@ use super::{
 use crate::v2::{Decoder, HeaderError, MalformedReason};
 
 /// The kinds of suppression entry (P3, "The `suppress` frame"); the value is the wire code.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Kind {
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(in crate::v2) enum Kind {
     Term = 1,
     Quad = 2,
     Reifier = 3,
@@ -48,20 +48,37 @@ impl Kind {
 /// A node of a leaf in preorder (P3, "Leaves"): a term id, a blank pair, or a triple whose three
 /// children follow it.
 #[derive(Clone, Debug)]
-enum Node {
+pub(in crate::v2) enum Node {
     Term(u64),
     Blank { frame: [u8; 32], label: Vec<u8> },
     Triple,
 }
 
-type Leaf = Vec<Node>;
+pub(in crate::v2) type Leaf = Vec<Node>;
 
 /// A suppression entry as the frame writes it.
 #[derive(Debug)]
-pub(super) struct Entry {
-    kind: Kind,
-    leaves: Vec<Leaf>,
-    graph: Option<Leaf>,
+pub(in crate::v2) struct Entry {
+    pub(in crate::v2) kind: Kind,
+    /// The leaves of the entry in the order of its wire record, the graph excluded.
+    pub(in crate::v2) leaves: Vec<Leaf>,
+    /// The graph leaf of a `quad`, `reifier_binding` or `annotation` entry, when present.
+    pub(in crate::v2) graph: Option<Leaf>,
+    /// The qualified name `[algorithm, digest]` of a `blob` entry.
+    pub(in crate::v2) blob: Option<(u64, [u8; 32])>,
+    /// The referent of a `binding` entry.
+    pub(in crate::v2) referent: Option<Referent>,
+}
+
+/// The referent of a binding (P3 7.1).
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub(in crate::v2) enum Referent {
+    /// A blob, by the algorithm and the digest of its qualified name.
+    Blob(u64, [u8; 32]),
+    /// The effective identifier of a frame of the file.
+    Frame([u8; 32]),
+    /// The effective identifier of a commit frame that names a state.
+    State([u8; 32]),
 }
 
 impl Entry {
@@ -124,18 +141,21 @@ impl Records<'_> {
     }
 
     /// A reference to a blob: an algorithm and a digest.
-    fn blob(&mut self) -> Result<(), HeaderError> {
+    fn blob(&mut self) -> Result<(u64, [u8; 32]), HeaderError> {
         self.cursor.record(2)?;
-        self.cursor.code(1)?;
-        self.cursor.fixed::<32>()?;
-        Ok(())
+        let algorithm = self.cursor.code(1)?;
+        Ok((algorithm, *self.cursor.fixed::<32>()?))
     }
 
-    fn referent(&mut self) -> Result<(), HeaderError> {
-        match self.tag(3)? {
-            1 => self.blob(),
-            _ => self.cursor.fixed::<32>().map(|_| ()),
-        }
+    fn referent(&mut self) -> Result<Referent, HeaderError> {
+        Ok(match self.tag(3)? {
+            1 => {
+                let (algorithm, digest) = self.blob()?;
+                Referent::Blob(algorithm, digest)
+            }
+            2 => Referent::Frame(*self.cursor.fixed::<32>()?),
+            _ => Referent::State(*self.cursor.fixed::<32>()?),
+        })
     }
 
     fn entry(&mut self) -> Result<Entry, HeaderError> {
@@ -147,14 +167,16 @@ impl Records<'_> {
             kind,
             leaves: Vec::new(),
             graph: None,
+            blob: None,
+            referent: None,
         };
         match kind {
             Kind::Term | Kind::Reifier | Kind::Graph => entry.leaves.push(self.leaf()?),
-            Kind::Blob => self.blob()?,
+            Kind::Blob => entry.blob = Some(self.blob()?),
             Kind::Binding => {
                 self.cursor.record(2)?;
                 entry.leaves.push(self.leaf()?);
-                self.referent()?;
+                entry.referent = Some(self.referent()?);
             }
             Kind::Quad | Kind::ReifierBinding | Kind::Annotation => {
                 let width = if kind == Kind::ReifierBinding { 2 } else { 3 };
@@ -203,7 +225,7 @@ fn forbidden_triple(nodes: &[Node]) -> bool {
 /// # Errors
 ///
 /// Returns the first malformed field of the content or the payload.
-pub(super) fn decode_suppression(
+pub(in crate::v2) fn decode_suppression(
     content: &[u8],
     payload: &[u8],
 ) -> Result<Vec<Entry>, HeaderError> {
@@ -228,6 +250,41 @@ pub(super) fn decode_suppression(
         return Err(records.cursor.error(MalformedReason::ForbiddenCombination));
     }
     Ok(entries)
+}
+
+/// The bindings of a `bindings` frame with the `content` record and the decoded payload `payload`:
+/// the term leaf and the referent of each (P3 7.1).
+///
+/// # Errors
+///
+/// Returns the first malformed field of the content or the payload.
+pub(in crate::v2) fn decode_bindings(
+    content: &[u8],
+    payload: &[u8],
+) -> Result<Vec<(Leaf, Referent)>, HeaderError> {
+    let mut header = Decoder::new(content, 0);
+    header.record(1)?;
+    let expected = header.uint()?;
+    header.end()?;
+    let mut records = Records {
+        cursor: Decoder::new(payload, 0),
+        triples: Vec::new(),
+    };
+    let count = records.cursor.list_len()?;
+    let mut bindings = Vec::with_capacity(count);
+    for _ in 0..count {
+        records.cursor.record(2)?;
+        let leaf = records.leaf()?;
+        bindings.push((leaf, records.referent()?));
+    }
+    records.cursor.end()?;
+    if count as u64 != expected {
+        return Err(records.cursor.error(MalformedReason::InconsistentCounts));
+    }
+    if records.triples.iter().any(|nodes| forbidden_triple(nodes)) {
+        return Err(records.cursor.error(MalformedReason::ForbiddenCombination));
+    }
+    Ok(bindings)
 }
 
 /// A resolved leaf: a term of the pool, or a ground term that no pool term stands for.

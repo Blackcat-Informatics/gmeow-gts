@@ -26,7 +26,7 @@ GtsV2FramePayload >> initializeLength: length digest: aDigest storage: aStorage 
 
 { #category : #accessing }
 GtsV2FramePayload >> referenceFault: aBoolean [
-	"Whether the envelope breaks a rule of stored_reference (P1-40b), which leaves the payload damaged at step 0 of P1 5.4."
+	"Whether the envelope breaks a rule of stored_reference (P1-40b) or the plain storage of an index (P1 3.2), which leaves the payload damaged at step 0 of P1 5.4."
 	referenceFault := aBoolean
 ]
 
@@ -163,6 +163,12 @@ GtsV2FramePayload >> sealedStorageTag [
 GtsV2FramePayload >> sealedStoredBytes [
 	"The stored payload bytes whatever the storage field says, or nil when the payload is outside its grammar."
 	^ bodyStart ifNotNil: [ stored bytesStartingAt: bodyStart ]
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> storedSizes [
+	"The lengths of the stored payload, the content element and the signatures element, in that order."
+	^ { bodyStart ifNil: [ 0 ] ifNotNil: [ stored end - bodyStart ]. contentSize. signaturesSize }
 ]
 
 { #category : #accessing }

@@ -4,9 +4,19 @@
 //! The access `sparse` of a read (P7 section 3.9) against the shared vectors: the answer, the ranges
 //! read in order and the total decoded length charged of every case that records an answer.
 
-mod common;
+#[path = "common/capacity.rs"]
+mod capacity;
+#[path = "common/digits.rs"]
+mod digits;
+#[path = "common/hex_text.rs"]
+mod hex_text;
+#[path = "common/vectors.rs"]
+mod vectors;
 
-use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+use capacity::{declared, has_json_extension};
+use digits::bytes;
+use hex_text::hex;
+use vectors::{corpus, input_bytes, vector_path};
 
 use std::{fmt::Write as _, fs};
 
@@ -29,6 +39,8 @@ fn capacity(case: &Value) -> ResultCapacity {
             labelling_units: declared(case, "labelling_units"),
             labelled_lines: declared(case, "labelled_lines"),
             labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),
+            formed_bytes_per_read: declared(case, "formed_bytes_per_read"),
+            rebuilt_bytes_per_read: declared(case, "rebuilt_bytes_per_read"),
         },
         cryptographic_units: declared(case, "cryptographic_units"),
         rebuilt_bytes_per_read: declared(case, "rebuilt_bytes_per_read"),
@@ -104,7 +116,7 @@ fn tally_vector(name: &str) -> Tally {
             "{directory}/{}",
             case["input_file"].as_str().expect("an input file")
         ));
-        let Some(data) = common::input_bytes(&input) else {
+        let Some(data) = input_bytes(&input) else {
             tally
                 .failures
                 .push(format!("{label:?}: the input is absent (ABSENT.md)"));

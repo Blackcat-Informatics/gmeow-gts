@@ -66,7 +66,7 @@ GtsV2ReadCorpus class >> run: aCase in: part [
 	expected := expectedBytes isEmpty ifFalse: [ GtsCborReader decode: expectedBytes ].
 	expected ifNotNil: [
 		(expected seventh first = 1) ifTrue: [ ^ { #skipped. 'first generation result' } ].
-		expected third isEmpty ifFalse: [ ^ { #skipped. 'holds profiles' } ].
+		(expected third allSatisfy: [ :claim | claim second <= (GtsV2ProfileChecks checksOf: claim first) ]) ifFalse: [ ^ { #skipped. 'holds a profile this reader does not implement' } ].
 		expected fifth = #(1) ifFalse: [ ^ { #skipped. 'marks' } ] ].
 	input := self inputOf: aCase in: part.
 	input isString ifTrue: [ ^ { #skipped. input } ].

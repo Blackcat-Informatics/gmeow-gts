@@ -267,7 +267,7 @@ fn language_datatype(direction: Option<Direction>) -> &'static str {
 }
 
 /// The source identifier of a blank node: `cbor([segment, label])` (P3 6.4).
-fn blank_source(segment: usize, label: &[u8]) -> Vec<u8> {
+pub(in crate::v2) fn blank_source(segment: usize, label: &[u8]) -> Vec<u8> {
     cbor(&Value::Array(vec![
         Value::from(segment as u64),
         Value::Bytes(label.to_vec()),

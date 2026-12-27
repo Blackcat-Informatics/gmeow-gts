@@ -21,6 +21,7 @@ from .records import BlobReference
 from .sealed import SealingInput, SegmentKey
 from .signatures import HeldKey
 from .state_image import (
+    PAGES,
     InvalidContinuation,
     InvalidMigration,
     InvalidState,
@@ -477,7 +478,7 @@ def check_clone(
     """
     from .state_image import fields, number, record, validate_image
 
-    d = fields(record(definition), 10)
+    d = fields(record(definition, PAGES), 10)
 
     def get(pin: Pin) -> bytes:
         if pin not in assets:
@@ -703,7 +704,7 @@ def _verify(
 
     predecessor = (old.assets["definition"], frozen)
     try:
-        definition = fields(record(bound(new.assets["definition"])), 10)
+        definition = fields(record(bound(new.assets["definition"]), PAGES), 10)
         check_lineage(definition, predecessor, bound)
     except InvalidContinuation:
         result.continuation = "invalid"

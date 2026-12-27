@@ -53,7 +53,8 @@ export type PayloadRefusal =
     | { kind: "decoded_size"; count: bigint }
     | { kind: "total_decoded"; count: bigint }
     | { kind: "nesting_depth"; count: bigint }
-    | { kind: "unknown_codec" };
+    /** `code` is the storage tag, or the codec of a compressed storage (P2-60). */
+    | { kind: "unknown_codec"; code: bigint };
 
 /** Why a payload that was checked does not hold. */
 export type PayloadDamage =
@@ -157,7 +158,10 @@ export function checkPayload(
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
     let decoded: Uint8Array;
-    const storage = frame.storage;
+    // The payload check of a sealed frame runs no codec: the stored bytes are `C` (P8 7.2, step 1).
+    const sealed =
+        frame.frameType === 18n && readerVersion >= 2n && registryVersion >= 2n;
+    const storage = sealed ? ({ kind: "plain" } as const) : frame.storage;
     if (storage.kind === "plain") {
         if (BigInt(stored.length) !== length) {
             return { kind: "damaged", damage: "decoded_length" };
@@ -185,7 +189,8 @@ export function checkPayload(
             return { kind: "damaged", damage: "decoded_length" };
         }
     } else {
-        return { kind: "unchecked", refusal: { kind: "unknown_codec" } };
+        const code = storage.kind === "unknown" ? storage.tag : storage.codec;
+        return { kind: "unchecked", refusal: { kind: "unknown_codec", code } };
     }
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };
@@ -225,6 +230,11 @@ export class PayloadBudget {
         readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
         readonly readerVersion = 1n,
     ) {}
+
+    /** The decoded bytes charged to the total so far. */
+    get total(): bigint {
+        return this.#total;
+    }
 
     /** Whether a charge has refused the total of the read. */
     get totalRefused(): boolean {

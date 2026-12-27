@@ -10,34 +10,43 @@ const contentContext = "gts2 unit";
 const rebuiltLimit = 1n << 37n;
 const maxUint64 = (1n << 64n) - 1n;
 const memberKinds = [8, 9, 10, 11] as const;
-type Kind = (typeof memberKinds)[number];
+export type Kind = (typeof memberKinds)[number];
 
-interface Reference {
+export interface Reference {
     digest: string;
     length: bigint;
 }
 
-interface RecordFields extends Reference {
+export interface RecordFields extends Reference {
     kind: Kind;
     count: bigint;
+    mediaType: string | undefined;
 }
 
-function readRecord(cursor: RdfCursor, kind: Kind): RecordFields {
+export function readRecord(cursor: RdfCursor, kind: Kind): RecordFields {
     cursor.record(kind === 8 ? 1 : kind === 9 ? 2 : kind === 10 ? 4 : 3);
     const digest = cursor.digest();
     const length = kind >= 10 ? cursor.uint() : 0n;
+    let mediaType: string | undefined;
     if (kind === 9 || kind === 10) {
         const arity = cursor.array();
         requireRdf(arity > 0n, "wrong_length");
         const option = cursor.code(2n);
         requireRdf(arity === BigInt(option), "wrong_length");
-        if (option === 2) requireRdf(isUtf8(cursor.body(3)), "wrong_type");
+        if (option === 2) {
+            const text = cursor.body(3);
+            requireRdf(isUtf8(text), "wrong_type");
+            mediaType = Buffer.from(text).toString("utf8");
+        }
     }
     const count = kind >= 10 ? cursor.uint() : 0n;
-    return { kind, digest, length, count };
+    return { kind, digest, length, count, mediaType };
 }
 
-function readEntries(record: RecordFields, body: Uint8Array): Reference[] {
+export function readEntries(
+    record: RecordFields,
+    body: Uint8Array,
+): Reference[] {
     requireRdf(record.count >= (record.kind === 10 ? 2n : 1n), "out_of_range");
     const cursor = new RdfCursor(body);
     const entries = cursor.list(() => {

@@ -1,0 +1,823 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! The structure, labelling and storage levels of the canonical check of a claimed segment read
+//! with the access `whole`, when no capacity rule applies (P7 4.3, 4.4 and 4.6).
+//!
+//! The structure level writes the canonical segment of the segment's own fold by steps 1 to 12 of
+//! P7 4.3 and compares it, item by item, with the segment as stored: each frame's type, `content`
+//! and decoded payload, the `parity` frames that the stored lengths place, and the `offsets` item
+//! and locator. The labelling level compares the stored blank labels with the canonical positions
+//! of the own fold and the digest of the last closing index with the content digest of that fold.
+//! The storage level compares the stored bytes with the canonical bytes of the reference encoder of
+//! P7 4.4 when the reader's claim holds it, and is `unchecked` with `encoder_not_held` otherwise.
+//!
+//! A segment with a frame that is not folded or has a finding that P7 4.6 counts is not compared
+//! with the frames of 4.3: its difference stands at the header, at the first such frame, or at an
+//! earlier item of a kind that the sequence of kinds does not allow there. A level to which the
+//! capacity rule applies is `unchecked` with `exceeds_capacity` and the other levels still run.
+//! The first difference of the structure and labelling levels gives the finding
+//! `canonical_violated` (P7-24).
+//!
+//! A read under a finite labelling credit, whose replay of the labelling debits this reader does
+//! not run, a fold with a literal or a typed value stored by reference, suppression entries or
+//! unresolved binding terms, a segment with a `conflicting_declaration`, whose own fold this reader
+//! does not tell from the fold of the file, and a difference at a frame, whose finding stands in
+//! the frame's list, are not decided.
+
+mod storage;
+
+use std::collections::{BTreeSet, HashMap};
+
+use ciborium::value::Value;
+
+use super::{
+    ResultError, Writer, UNCHECKED_ENCODER_NOT_HELD as ENCODER_NOT_HELD,
+    UNCHECKED_EXCEEDS_CAPACITY as EXCEEDS_CAPACITY,
+};
+use crate::v2::{
+    attachments::{decode_pack, BLOB, CHUNK, PACK, RECIPE, VALUE},
+    canonical_form::{
+        record_entries, record_frames, write_regions, BlankNames, Encoded, FormError, Graph, TERMS,
+    },
+    decode_header,
+    fold::{fold_projection, FoldOutcome},
+    frame::{decode_written_frame, COMMIT, INDEX, PARITY},
+    reader::{
+        ClosingFinding, ItemKind, LinkState, PayloadState, ReadAccess, WireFrame, WireItem,
+        WireSegment,
+    },
+    writer::{IndexFold, SegmentWriter},
+    Decoder, Header, BLAKE3_256, CANONICAL_FORM,
+};
+use crate::wire;
+
+/// The `unchecked_reason` `labelling_refused` of a level (P7 4.6).
+const LABELLING_REFUSED: u64 = 3;
+
+/// The `canonical_check` codes of a first difference (P7 4.6).
+const HEADER: u64 = 1;
+const FRAME_SEQUENCE: u64 = 2;
+const TERMS_CHECK: u64 = 3;
+const ROWS_CHECK: u64 = 4;
+const VALUE_REGION: u64 = 5;
+const BLOB_REGION: u64 = 6;
+const BINDINGS_CHECK: u64 = 7;
+const SUPPRESSION_CHECK: u64 = 8;
+const COMMIT_CHECK: u64 = 9;
+const INDEX_CHECK: u64 = 10;
+const CONTENT_DIGEST: u64 = 12;
+
+/// The frame types `bindings` and `suppress` (P1).
+const BINDINGS: u64 = 6;
+const SUPPRESS: u64 = 7;
+
+/// The kind that the comparison gives a `pack` of the value region; a pack of the blob region keeps
+/// the type `pack`.
+const VALUE_PACK: u64 = 0;
+
+/// The length of a parity span (P5, "Parity: one geometry").
+const SPAN_LENGTH: u64 = 1 << 22;
+
+/// The first difference of the canonical check: its `canonical_check` code and item position.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Difference {
+    pub(super) check: u64,
+    pub(super) position: usize,
+}
+
+/// The state of the labelling level: decided, with its difference if any, or `unchecked`.
+enum Labelling {
+    Checked(Option<Difference>),
+    Unchecked(u64),
+}
+
+/// The facts of the reader that the canonical check takes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Reader {
+    /// The access of the read.
+    pub(super) access: ReadAccess,
+    /// The registry version of the reader, under which an own fold is projected.
+    pub(super) registry: u64,
+    /// The labelling credit of the read.
+    pub(super) labelling_units: u64,
+    /// The largest total formed length of the terms of the read.
+    pub(super) formed_bytes_per_read: u64,
+    /// Whether the reader holds the reference encoder of P7 4.4.
+    pub(super) holds_reference_encoder: bool,
+}
+
+/// The read facts that the canonical check of one segment takes.
+pub(super) struct Segment<'s, 'a> {
+    /// The input of the read, which the offsets of the segment's items index.
+    pub(super) input: &'a [u8],
+    pub(super) header: &'s Header<'a>,
+    pub(super) wire: &'s WireSegment<'a>,
+    pub(super) ordinal: usize,
+    pub(super) frames: &'s [WireFrame<'a>],
+    pub(super) fold: Option<&'s FoldOutcome>,
+    pub(super) reader: Reader,
+    /// The frames that are not folded or have a finding that P7 4.6 counts.
+    pub(super) failures: &'s Failures,
+}
+
+/// What the frames of a segment give the canonical check (P7 4.6): the frames that are not folded
+/// or have a counted finding, and the facts of the capacity rule.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Failures {
+    /// The positions, ascending, of the frames other than `parity` that are not folded or have a
+    /// finding of `P1`, `P3`, `P4` or `P5` that counts.
+    pub(super) counted: Vec<usize>,
+    /// The positions of the frames that are not folded.
+    pub(super) unfolded: Vec<usize>,
+    /// The facts of the frames that the capacity rule and the refusals of the check read.
+    pub(super) facts: BTreeSet<Fact>,
+}
+
+impl Failures {
+    pub(super) fn has(&self, fact: Fact) -> bool {
+        self.facts.contains(&fact)
+    }
+}
+
+/// A fact of some frame of a segment that the canonical check reads.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Fact {
+    /// A rebuild refused by the total rebuilt length.
+    RebuildRefused,
+    /// A `value` declaration with the rebuild state `refused`.
+    ValueRefused,
+    /// A `terms` frame refused by the total formed length.
+    FormedRefused,
+    /// A `conflicting_declaration`, which this reader does not tell apart by the fold that gives
+    /// it.
+    Conflicting,
+}
+
+/// The levels to which the capacity rule of P7 4.6 applies.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Capacity {
+    pub(super) structure: bool,
+    pub(super) labelling: bool,
+    pub(super) storage: bool,
+}
+
+/// Write the `canonical_result` of a claimed segment of a whole read (P7 4.6), each level that the
+/// capacity rule `capacity` names being `unchecked` with `exceeds_capacity`, and return its first
+/// difference, which gives the finding `canonical_violated` (P7-24).
+pub(super) fn write(
+    writer: &mut Writer,
+    segment: &Segment<'_, '_>,
+    capacity: Capacity,
+) -> Result<Option<Difference>, ResultError> {
+    if !capacity.structure && segment.failures.has(Fact::Conflicting) {
+        return Err(ResultError::Unsupported(
+            "the canonical check of a segment with a conflicting declaration",
+        ));
+    }
+    if !capacity.labelling && segment.reader.labelling_units != u64::MAX {
+        return Err(ResultError::Unsupported(
+            "the replay of the labelling debits of the canonical check under a finite credit",
+        ));
+    }
+    let structure = if capacity.structure {
+        None
+    } else {
+        Some(structure(segment)?)
+    };
+    let labelling = if capacity.labelling {
+        Labelling::Unchecked(EXCEEDS_CAPACITY)
+    } else {
+        labelling(segment)?
+    };
+    // At one position the structure check has the smaller code (P7-41).
+    let mut first = structure.flatten();
+    if let Labelling::Checked(Some(difference)) = labelling {
+        if first.is_none_or(|found| difference.position < found.position) {
+            first = Some(difference);
+        }
+    }
+    writer.array(5)?;
+    writer.boolean(true);
+    match structure {
+        None => unchecked(writer, EXCEEDS_CAPACITY)?,
+        Some(None) => verified(writer)?,
+        Some(Some(_)) => failed(writer)?,
+    }
+    match labelling {
+        Labelling::Checked(None) => verified(writer)?,
+        Labelling::Checked(Some(_)) => failed(writer)?,
+        Labelling::Unchecked(reason) => unchecked(writer, reason)?,
+    }
+    storage_level(writer, segment, capacity.storage)?;
+    match first {
+        None => writer.absent(),
+        Some(difference) => {
+            writer.present();
+            writer.array(2)?;
+            writer.uint(difference.check);
+            writer.uint(super::count(difference.position)?);
+        }
+    }
+    Ok(first)
+}
+
+/// The storage level (P7 4.4, P7-19): `unchecked` with `exceeds_capacity` when the capacity rule
+/// applies to it, with `encoder_not_held` when the reader does not hold the reference encoder, and
+/// otherwise `verified` or `differs` (the check state `failed`).
+pub(super) fn storage_level(
+    writer: &mut Writer,
+    segment: &Segment<'_, '_>,
+    exceeds_capacity: bool,
+) -> Result<(), ResultError> {
+    if exceeds_capacity {
+        unchecked(writer, EXCEEDS_CAPACITY)
+    } else if !segment.reader.holds_reference_encoder {
+        unchecked(writer, ENCODER_NOT_HELD)
+    } else if storage::verified(segment)? {
+        verified(writer)
+    } else {
+        failed(writer)
+    }
+}
+
+fn failed(writer: &mut Writer) -> Result<(), ResultError> {
+    writer.array(1)?;
+    writer.uint(3);
+    Ok(())
+}
+
+fn verified(writer: &mut Writer) -> Result<(), ResultError> {
+    writer.array(1)?;
+    writer.uint(1);
+    Ok(())
+}
+
+fn unchecked(writer: &mut Writer, reason: u64) -> Result<(), ResultError> {
+    writer.array(2)?;
+    writer.uint(2);
+    writer.uint(reason);
+    Ok(())
+}
+
+/// The labelling level (P7 4.6): `exceeds_capacity` when the payload of the index whose
+/// `content_digest` it compares is `unchecked` for capacity, `labelling_refused` when the own fold
+/// was refused, and otherwise the first stored blank label that the canonical positions move, or
+/// the last closing index whose content digest is not that of the own fold.
+fn labelling(segment: &Segment<'_, '_>) -> Result<Labelling, ResultError> {
+    let mut last = None;
+    for frame in segment.frames {
+        if frame.frame_type != Some(INDEX)
+            || frame.link.state == LinkState::Broken
+            || frame.envelope.is_err()
+        {
+            continue;
+        }
+        if super::unchecked_for_capacity(frame) {
+            last = Some(None);
+            continue;
+        }
+        // An index that is `opaque` for another reason is not compared.
+        let (PayloadState::Verified(bytes), false) = (
+            &frame.payload.state,
+            segment.failures.unfolded.contains(&frame.position),
+        ) else {
+            continue;
+        };
+        let fields = index_fields(bytes).ok_or(ResultError::Unsupported(
+            "an index with unreadable fold claims",
+        ))?;
+        let mut cursor = Decoder::new(fields[4], 0);
+        let digest = cursor
+            .option(Decoder::fixed::<32>)
+            .map_err(|_error| ResultError::Unsupported("an index with unreadable fold claims"))?;
+        if let Some(digest) = digest {
+            last = Some(Some((frame.position, *digest)));
+        }
+    }
+    match last {
+        Some(None) => Ok(Labelling::Unchecked(EXCEEDS_CAPACITY)),
+        Some(index) => own_labelling(segment, index),
+        None => own_labelling(segment, None),
+    }
+}
+
+/// The labelling level over the own fold, with the position and `content_digest` of the index
+/// that it compares, if any.
+fn own_labelling(
+    segment: &Segment<'_, '_>,
+    index: Option<(usize, [u8; 32])>,
+) -> Result<Labelling, ResultError> {
+    let labelled = match segment.fold {
+        Some(FoldOutcome::Refused(_)) => return Ok(Labelling::Unchecked(LABELLING_REFUSED)),
+        Some(FoldOutcome::Labelled(labelled)) => labelled,
+        Some(FoldOutcome::NotFormed(_)) | None => {
+            return Err(ResultError::Unsupported(
+                "the labelling level of a segment without an own fold",
+            ))
+        }
+    };
+    for (source, node) in &labelled.nodes {
+        // A nested term's source is a one-element array; a blank node's is `[segment, label]`.
+        if source.first() == Some(&0x81) {
+            continue;
+        }
+        let mut cursor = Decoder::new(source, 0);
+        let label = cursor
+            .record(2)
+            .and_then(|()| cursor.uint())
+            .and_then(|_segment| cursor.byte_string(None))
+            .map_err(|_error| ResultError::Unsupported("a blank node source without a label"))?;
+        if label != wire::encode(&Value::from(node.position)).as_slice() {
+            return Err(ResultError::Unsupported(
+                "a canonical labelling that moves a stored blank label",
+            ));
+        }
+    }
+    Ok(Labelling::Checked(
+        index
+            .filter(|(_, digest)| *digest != labelled.digest)
+            .map(|(position, _)| Difference {
+                check: CONTENT_DIGEST,
+                position,
+            }),
+    ))
+}
+
+/// The six fields of an ordinary index payload as their encoded bytes, or `None` when it is not
+/// one array of six items.
+fn index_fields(payload: &[u8]) -> Option<[&[u8]; 6]> {
+    let mut cursor = Decoder::new(payload, 0);
+    cursor.record(6).ok()?;
+    let mut fields = [&payload[..0]; 6];
+    for field in &mut fields {
+        let start = cursor.offset;
+        cursor.closed_item().ok()?;
+        *field = payload.get(start..cursor.offset)?;
+    }
+    (cursor.offset == payload.len()).then_some(fields)
+}
+
+/// The structure level (P7 4.6): the first item at which the segment differs from the canonical
+/// segment of its own fold, or `None` when it equals it.
+fn structure(segment: &Segment<'_, '_>) -> Result<Option<Difference>, ResultError> {
+    let header = segment.header;
+    // A header of registry version 2 differs at position zero, even for an empty fold.
+    let expected = Header {
+        registry_version: expected_registry(header),
+        hash_algorithm: BLAKE3_256,
+        profile: header.profile,
+        canonical: Some(CANONICAL_FORM),
+        lineage: None,
+    };
+    let header_difference = Some(Difference {
+        check: HEADER,
+        position: 0,
+    });
+    if *header != expected
+        || segment.wire.items.first().map(|item| item.kind) != Some(ItemKind::Header)
+    {
+        return Ok(header_difference);
+    }
+    let Ok(mut writer) = SegmentWriter::new(expected) else {
+        return Ok(header_difference);
+    };
+    if let Some(failed) = first_failure(segment) {
+        return Ok(Some(Comparison::new(segment)?.incomplete(failed)));
+    }
+    let projection = fold_projection(
+        [(segment.ordinal, segment.wire)],
+        segment.reader.registry,
+        segment.reader.formed_bytes_per_read,
+    )
+    .map_err(|_error| {
+        ResultError::Unsupported("the canonical check of a segment whose own fold is not formed")
+    })?;
+    let graph = Graph::new(&projection, BlankNames::Stored)?;
+    if !graph.values.is_empty() {
+        return Err(ResultError::Unsupported(
+            "a literal or a typed value stored by reference in the canonical dictionary",
+        ));
+    }
+    write_regions(
+        &mut writer,
+        &projection,
+        segment.frames,
+        std::iter::empty(),
+        u64::MAX,
+    )?;
+    let unsupported = |_error| ResultError::Unsupported("a canonical segment the writer refuses");
+    for (kind, content, payload) in graph.frames()? {
+        writer
+            .append(kind, &content, &payload)
+            .map_err(unsupported)?;
+    }
+    let (bindings, suppression) = record_entries(&projection, &graph)?;
+    for (kind, entries) in [(BINDINGS, &bindings), (SUPPRESS, &suppression)] {
+        for (content, payload) in record_frames(entries)? {
+            writer
+                .append(kind, &content, &payload)
+                .map_err(unsupported)?;
+        }
+    }
+    writer.commit().map_err(unsupported)?;
+    let labelled = matches!(segment.fold, Some(FoldOutcome::Labelled(_)));
+    writer
+        .append_index(IndexFold {
+            lines: super::count(graph.lines.len())?,
+            // A record is a binding, a suppression entry, a blob of the blob set or a pair of
+            // VALUES (P5).
+            records: super::count(
+                bindings.len()
+                    + suppression.len()
+                    + projection.blobs().len()
+                    + projection.value_terms().len(),
+            )?,
+            blank_nodes: graph.blank_nodes()?,
+            content_digest: labelled.then_some([0; 32]),
+        })
+        .map_err(|_error| ResultError::Unsupported("an index the writer refuses"))?;
+    let bytes = writer.into_bytes();
+    let unreadable = |_error| ResultError::Unsupported("a written segment that does not decode");
+    let mut offset = decode_header(&bytes, 0).map_err(unreadable)?.next_offset;
+    let mut expected = Vec::new();
+    while offset < bytes.len() {
+        let frame = decode_written_frame(&bytes, offset, expected_registry(header))
+            .map_err(|_error| ResultError::Unsupported("a written frame that does not decode"))?;
+        offset = frame.next_offset;
+        // The canonical dictionary holds no value stored by reference, so the value region is
+        // empty and every written `pack` is one of the blob region.
+        expected.push((
+            frame.frame_type,
+            frame.content.to_vec(),
+            frame.stored_payload.to_vec(),
+        ));
+    }
+    Comparison::new(segment)?.run(&expected, labelled)
+}
+
+/// The first item other than a `parity` frame that is not folded or has a counted finding (P7 4.6):
+/// a frame that [`Failures`] counts, or an item that is malformed, whose `malformed_value` counts.
+fn first_failure(segment: &Segment<'_, '_>) -> Option<usize> {
+    let malformed = segment
+        .wire
+        .items
+        .iter()
+        .position(|item| matches!(item.kind, ItemKind::Malformed(_)));
+    let closing = segment
+        .wire
+        .closing_findings
+        .iter()
+        .filter_map(|finding| match finding {
+            ClosingFinding::Malformed { position, .. } => Some(*position),
+            ClosingFinding::IndexOffsets { .. } | ClosingFinding::IndexLocator { .. } => None,
+        })
+        .min();
+    [
+        segment.failures.counted.first().copied(),
+        malformed,
+        closing,
+    ]
+    .into_iter()
+    .flatten()
+    .min()
+}
+
+fn expected_registry(header: &Header<'_>) -> u64 {
+    if header.registry_version >= 3 {
+        3
+    } else {
+        1
+    }
+}
+
+impl From<FormError> for ResultError {
+    fn from(error: FormError) -> Self {
+        match error {
+            FormError::Unsupported(message) => Self::Unsupported(message),
+            FormError::OutOfRange(error) => Self::OutOfRange(error),
+            FormError::MissingDependency => {
+                Self::Unsupported("a present blob that no declaration has every unit of")
+            }
+            FormError::ExceedsRebuilt => Self::Unsupported(
+                "a present blob whose declarations the total rebuilt length refused",
+            ),
+            FormError::Damaged(_reason) => {
+                Self::Unsupported("a present blob whose bytes the segment does not rebuild")
+            }
+            FormError::Attachments(_error) => Self::Unsupported("a blob region the writer refuses"),
+        }
+    }
+}
+
+/// The `canonical_check` of a frame of the type `kind` that differs from its canonical frame.
+fn check_of(kind: u64) -> u64 {
+    match kind {
+        VALUE_PACK | VALUE => VALUE_REGION,
+        TERMS => TERMS_CHECK,
+        2..=5 => ROWS_CHECK,
+        BINDINGS => BINDINGS_CHECK,
+        SUPPRESS => SUPPRESSION_CHECK,
+        CHUNK | BLOB | RECIPE | 12 | PACK => BLOB_REGION,
+        COMMIT => COMMIT_CHECK,
+        INDEX => INDEX_CHECK,
+        _ => FRAME_SEQUENCE,
+    }
+}
+
+/// The check of an item whose kind is not the one the canonical segment has there: a standalone
+/// declaration has its region, any other kind is a matter of the frame sequence.
+fn wrong_kind(kind: Option<u64>) -> u64 {
+    match kind {
+        Some(kind @ (CHUNK | BLOB | RECIPE | VALUE)) => check_of(kind),
+        _ => FRAME_SEQUENCE,
+    }
+}
+
+/// The kind of an item in the sequence of kinds of a canonical segment (P7 4.6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Sequence {
+    Header,
+    /// A frame of the type, a pack by its region.
+    Frame(u64),
+    Offsets,
+    Locator,
+}
+
+impl Sequence {
+    /// The place of the kind in the sequence: the value packs, the blob packs, the `external`
+    /// frames, `terms`, the four row kinds, `bindings`, `suppress`, `commit`, `index`, then the
+    /// `offsets` item and the locator; `None` for the header and a kind outside the sequence.
+    fn rank(self) -> Option<u8> {
+        match self {
+            Self::Frame(VALUE_PACK) => Some(0),
+            Self::Frame(PACK) => Some(1),
+            Self::Frame(12) => Some(2),
+            Self::Frame(kind @ 1..=7) => u8::try_from(kind).ok().map(|kind| kind + 2),
+            Self::Frame(COMMIT) => Some(10),
+            Self::Frame(INDEX) => Some(11),
+            Self::Offsets => Some(12),
+            Self::Locator => Some(13),
+            Self::Header | Self::Frame(_) => None,
+        }
+    }
+}
+
+/// The item-by-item comparison of the stored segment with the canonical one.
+struct Comparison<'s, 'a> {
+    items: &'s [WireItem],
+    frames: HashMap<usize, &'s WireFrame<'a>>,
+    packs: HashMap<usize, u64>,
+    position: usize,
+    pending: u64,
+}
+
+impl<'s, 'a> Comparison<'s, 'a> {
+    fn new(segment: &'s Segment<'_, 'a>) -> Result<Self, ResultError> {
+        let items = segment.wire.items.as_slice();
+        let frames: HashMap<usize, &WireFrame<'a>> = segment
+            .frames
+            .iter()
+            .map(|frame| (frame.position, frame))
+            .collect();
+        // A pack of chunks takes the region of the next pack that holds a value, blob or recipe.
+        let mut packs = HashMap::new();
+        let mut region = PACK;
+        for position in (1..items.len()).rev() {
+            let Some(frame) = frames.get(&position) else {
+                continue;
+            };
+            if frame.frame_type != Some(PACK) {
+                continue;
+            }
+            // A pack that is not folded gives no members and takes the region after it.
+            if let (Ok(envelope), PayloadState::Verified(bytes), false) = (
+                &frame.envelope,
+                &frame.payload.state,
+                segment.failures.unfolded.contains(&position),
+            ) {
+                let members = decode_pack(envelope.content, bytes).map_err(|_error| {
+                    ResultError::Unsupported("a folded pack that does not decode")
+                })?;
+                if let Some(member) = members
+                    .iter()
+                    .find(|member| matches!(member.kind, VALUE | BLOB | RECIPE))
+                {
+                    region = if member.kind == VALUE {
+                        VALUE_PACK
+                    } else {
+                        PACK
+                    };
+                }
+            }
+            packs.insert(position, region);
+        }
+        let pending = items
+            .first()
+            .map_or(0, |item| (item.end - item.offset) as u64);
+        Ok(Self {
+            items,
+            frames,
+            packs,
+            position: 1,
+            pending,
+        })
+    }
+
+    fn kind(&self, position: usize) -> Option<u64> {
+        self.packs.get(&position).copied().or_else(|| {
+            self.frames
+                .get(&position)
+                .and_then(|frame| frame.frame_type)
+        })
+    }
+
+    fn take(&mut self, kind: ItemKind, frame_kind: Option<u64>) -> Result<usize, Difference> {
+        let position = self.position;
+        let Some(item) = self.items.get(position) else {
+            return Err(Difference {
+                check: FRAME_SEQUENCE,
+                position,
+            });
+        };
+        let actual = self.kind(position);
+        if item.kind != kind || actual != frame_kind {
+            return Err(Difference {
+                check: wrong_kind(actual),
+                position,
+            });
+        }
+        self.position += 1;
+        Ok(position)
+    }
+
+    fn parity_due(&mut self, size: u64, closing: bool) -> u64 {
+        let total = self.pending + size;
+        let mut spans = total / SPAN_LENGTH;
+        self.pending = total % SPAN_LENGTH;
+        if closing && self.pending != 0 {
+            spans += 1;
+            self.pending = 0;
+        }
+        spans
+    }
+
+    fn frame(
+        &mut self,
+        (kind, content, payload): &Encoded,
+        labelled: bool,
+    ) -> Result<Result<(), Difference>, ResultError> {
+        let position = match self.take(ItemKind::Frame, Some(*kind)) {
+            Ok(position) => position,
+            Err(difference) => return Ok(Err(difference)),
+        };
+        let frame = self
+            .frames
+            .get(&position)
+            .ok_or(ResultError::Unsupported("a frame item without a frame"))?;
+        let (Ok(envelope), PayloadState::Verified(decoded)) =
+            (&frame.envelope, &frame.payload.state)
+        else {
+            return Err(ResultError::Unsupported(
+                "the structure level of an unverified frame",
+            ));
+        };
+        let matches = if *kind == INDEX {
+            index_matches(decoded, payload, labelled)
+        } else {
+            decoded.as_ref() == payload.as_slice()
+        };
+        if envelope.content != content.as_slice() || !matches {
+            return Ok(Err(Difference {
+                check: check_of(*kind),
+                position,
+            }));
+        }
+        let item = &self.items[position];
+        for _ in 0..self.parity_due((item.end - item.offset) as u64, *kind == INDEX) {
+            if let Err(difference) = self.take(ItemKind::Frame, Some(PARITY)) {
+                return Ok(Err(difference));
+            }
+        }
+        Ok(Ok(()))
+    }
+
+    /// The difference of a segment whose frame or item at `failed` is not folded or has a counted
+    /// finding (P7 4.6, WHERE A DIFFERENCE STANDS): the first earlier item whose kind the sequence
+    /// of kinds does not allow at that point, or else the failed item with the check of its kind.
+    fn incomplete(&mut self, failed: usize) -> Difference {
+        let closing_index = (1..self.items.len()).rev().find(|position| {
+            self.frames
+                .get(position)
+                .is_some_and(|frame| frame.frame_type == Some(INDEX))
+        });
+        let mut previous = Sequence::Header;
+        let mut spans = 0;
+        for position in 1..failed {
+            let item = &self.items[position];
+            let frame_kind = self.kind(position);
+            let frame_item = item.kind == ItemKind::Frame;
+            if spans > 0 {
+                if !frame_item || frame_kind != Some(PARITY) {
+                    return Difference {
+                        check: wrong_kind(frame_kind),
+                        position,
+                    };
+                }
+                spans -= 1;
+                continue;
+            }
+            if frame_item
+                && frame_kind == Some(PARITY)
+                && previous == Sequence::Frame(INDEX)
+                && self.pending != 0
+            {
+                // An append can keep the short span after its earlier index.
+                self.pending = 0;
+                continue;
+            }
+            if let Some(kind @ (CHUNK | BLOB | RECIPE | VALUE)) = frame_kind {
+                return Difference {
+                    check: check_of(kind),
+                    position,
+                };
+            }
+            let kind = match item.kind {
+                ItemKind::Frame => frame_kind.map(Sequence::Frame),
+                ItemKind::Offsets => Some(Sequence::Offsets),
+                ItemKind::Locator => Some(Sequence::Locator),
+                _ => None,
+            };
+            let allowed = kind.and_then(|kind| {
+                let rank = kind.rank()?;
+                let required = match kind {
+                    Sequence::Frame(INDEX) => Some(Sequence::Frame(COMMIT)),
+                    Sequence::Offsets => Some(Sequence::Frame(INDEX)),
+                    Sequence::Locator => Some(Sequence::Offsets),
+                    _ => None,
+                };
+                let ordered = previous.rank().is_none_or(|before| rank >= before)
+                    && !(kind == Sequence::Frame(COMMIT) && previous == kind)
+                    && required.is_none_or(|required| required == previous);
+                ordered.then_some(kind)
+            });
+            let Some(kind) = allowed else {
+                return Difference {
+                    check: FRAME_SEQUENCE,
+                    position,
+                };
+            };
+            previous = kind;
+            if frame_item {
+                spans = self.parity_due(
+                    (item.end - item.offset) as u64,
+                    Some(position) == closing_index,
+                );
+            }
+        }
+        Difference {
+            check: self.kind(failed).map_or(FRAME_SEQUENCE, check_of),
+            position: failed,
+        }
+    }
+
+    fn run(
+        mut self,
+        expected: &[Encoded],
+        labelled: bool,
+    ) -> Result<Option<Difference>, ResultError> {
+        for frame in expected {
+            if let Err(difference) = self.frame(frame, labelled)? {
+                return Ok(Some(difference));
+            }
+        }
+        for kind in [ItemKind::Offsets, ItemKind::Locator] {
+            if let Err(difference) = self.take(kind, None) {
+                return Ok(Some(difference));
+            }
+        }
+        Ok((self.position < self.items.len()).then(|| Difference {
+            check: wrong_kind(self.kind(self.position)),
+            position: self.position,
+        }))
+    }
+}
+
+/// Whether a stored index payload equals the canonical one (P7 4.6): `type_runs`,
+/// `graph_directory`, `range_root` and `pack_members` byte for byte, and for a labelled fold also
+/// `statistics` and a present 32-byte `content_digest`, whose value the labelling level judges.
+fn index_matches(actual: &[u8], expected: &[u8], labelled: bool) -> bool {
+    let (Some(fields), Some(canonical)) = (index_fields(actual), index_fields(expected)) else {
+        return false;
+    };
+    if labelled
+        && (fields[2] != canonical[2]
+            || fields[4].len() != 36
+            || !fields[4].starts_with(&[0x82, 0x02, 0x58, 0x20]))
+    {
+        return false;
+    }
+    [0, 1, 3, 5]
+        .into_iter()
+        .all(|index| fields[index] == canonical[index])
+}

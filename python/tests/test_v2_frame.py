@@ -111,6 +111,9 @@ def test_envelope_reports_first_field_violation(fixture: str, reason: str) -> No
     header = decode_header(data)
     with pytest.raises(FrameError) as error:
         decode_frame(
-            data, header.next_offset, registry_version=header.header.registry_version
+            data,
+            header.next_offset,
+            registry_version=header.header.registry_version,
+            reader_version=1,
         )
     assert error.value.reason == reason

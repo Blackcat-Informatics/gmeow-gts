@@ -72,7 +72,7 @@ class StringIndexCorpusTest : ProfileReadCorpus() {
     /** The exact decoded bytes of a target occurrence, for the scans. */
     private fun unitOf(read: ContentRead, target: StringIndexTarget): ByteArray {
         val frame = read.wire.segments[0].frames.filter { !it.transparent }[target.position.toInt()]
-        val content = decodeBlobContent(frame.envelope as Frame, checkNotNull(frame.payload.decoded).view, 3uL)
+        val content = decodeBlobContent(frame.envelope as Frame, checkNotNull(frame.payload.decoded).view)
         val member = if (content is PackContent) content.members[checkNotNull(target.member).toInt()] else (content as MemberContent).member
         return member.body.toByteArray()
     }
@@ -221,5 +221,23 @@ class StringIndexCorpusTest : ProfileReadCorpus() {
         assertEquals(StringIndexDecision.UNKNOWN, decision(data, evidence = null))
         assertEquals(StringIndexDecision.UNKNOWN, decision(data, offered = inputs.copy(trustedKeys = inputs.trustedKeys + inputs.trustedKeys)))
         assertEquals(StringIndexDecision.UNKNOWN, decision(data, offered = inputs.copy(heldKeys = inputs.heldKeys + inputs.heldKeys)))
+    }
+
+    /** The valid exclusion whose exhaustive scan finds no occurrence: plan 0 of the plain case. */
+    @Test
+    fun zeroBodyExclusionNamesThePlainRow() {
+        val case = cases(file).map { it.jsonObject }.first { it["label"]?.jsonPrimitive?.content == "plain" }
+        val data = inputBytes(file, case.getValue("input_file").jsonPrimitive.content)
+        val inputs = inputsOf(case)
+        val capacity = ContentCapacity()
+        val read = read(data, capacity, inputs)
+        val row = case.getValue("result").jsonObject.getValue("plans").jsonArray[0].jsonObject
+        assertEquals("exclude", row.getValue("plan").jsonArray[0].jsonPrimitive.content)
+        val target = targetOf(row.getValue("plan").jsonArray)
+        val literal = hex(row.getValue("literal_hex").jsonPrimitive.content)
+        val plan = selectStringIndex(data, read, 0, target, literal, ulong(row.getValue("probe_limit")), capacity, inputs)
+        assertEquals(StringIndexDecision.EXCLUDE, plan.decision)
+        assertNotNull(plan.signer, "the exclusion names its signer")
+        assertTrue(scan(unitOf(read, target), literal).isEmpty(), "the exhaustive scan finds no occurrence")
     }
 }

@@ -1090,10 +1090,12 @@ class _Reader:
     def _check_header(self, data: bytes) -> bytes:
         """Check the opener at `h` as step HEADER states (P7 3.9, P1 "The header")."""
         try:
-            opener: DecodedHeader | DecodedResync = decode_header(data, 0)
+            opener: DecodedHeader | DecodedResync = decode_header(
+                data, 0, reader_version=self.registry
+            )
         except WireError:
             try:
-                opener = decode_resync(data, 0)
+                opener = decode_resync(data, 0, reader_version=self.registry)
             except WireError as error:
                 raise RangeStop("header") from error
         if opener.next_offset != len(data):

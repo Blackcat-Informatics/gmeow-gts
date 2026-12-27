@@ -266,12 +266,12 @@ function recordKind(item: Uint8Array, array: Head): Head | undefined {
     return kind.major === 0 ? kind : undefined;
 }
 
-type OtherDispatch =
+export type OtherDispatch =
     | { kind: "v1" | "empty" | "unknown" }
     | { kind: "unsupported"; generation: bigint }
     | { kind: "framing_error"; reason: FramingReason };
 
-function dispatch(item: Uint8Array): OtherDispatch | { kind: "v2" } {
+export function dispatch(item: Uint8Array): OtherDispatch | { kind: "v2" } {
     let top = head(item, 0);
     const kind = recordKind(item, top);
     if ((kind?.value === 1n || kind?.value === 5n) && kind.end < item.length) {

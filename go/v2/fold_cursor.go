@@ -30,11 +30,11 @@ func (f *contentFailure) opaqueReason() OpaqueReason {
 
 // foldCursor reads the deterministic records of the content phase. It extends the
 // cursor of the RDF projection with the signed integers, booleans and options of the
-// content records and with the content codes of a registry version above 1.
+// content records and with the content codes of a registry version above the reader's.
 type foldCursor struct {
 	rdfCursor
 	// unknown is set when the first failure of the cursor is a content code that
-	// the reader does not hold in a segment of a registry version above 1.
+	// the reader does not hold in a segment of a registry version above the reader's.
 	unknown bool
 }
 
@@ -49,8 +49,8 @@ func (c *foldCursor) failure() *contentFailure {
 }
 
 // contentCode reads a content code in 1..last. A larger value is an unknown content
-// code when registry is above 1 and an unregistered value otherwise.
-func (c *foldCursor) contentCode(last, registry uint64) uint64 {
+// code when newer states a registry version above the reader's and an unregistered value otherwise.
+func (c *foldCursor) contentCode(last uint64, newer bool) uint64 {
 	value := c.uint()
 	if c.reason != "" {
 		return 0
@@ -58,7 +58,7 @@ func (c *foldCursor) contentCode(last, registry uint64) uint64 {
 	switch {
 	case value == 0:
 		c.reason = UnregisteredValue
-	case value > last && registry > 1:
+	case value > last && newer:
 		c.reason, c.unknown = UnregisteredValue, true
 	case value > last:
 		c.reason = UnregisteredValue

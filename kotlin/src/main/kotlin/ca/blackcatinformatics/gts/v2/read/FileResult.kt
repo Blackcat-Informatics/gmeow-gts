@@ -28,7 +28,7 @@ data object NotContentFrame : FoldState
 /** The `fold_state` variant `opaque`, carrying its P2 reason. */
 data class OpaqueFold(val reason: OpaqueReason) : FoldState
 
-private val NOT_CONTENT_TYPES = setOf(COMMIT, PARITY, STRING_INDEX_FRAME)
+private val NOT_CONTENT_TYPES = setOf(COMMIT, PARITY, SNAPSHOT_FRAME, CERTIFICATION_FRAME, SUMMARY_FRAME, STATE_PAGE_FRAME, EXECUTABLE_FRAME, STRING_INDEX_FRAME)
 
 /** Returns the P7 `payload_state` of a payload check; requires a P2 reason for an unchecked payload. */
 fun payloadState(check: PayloadCheck): TypedPayloadState =
@@ -50,7 +50,7 @@ private val capacityReasons = setOf(PayloadReason.STORED_SIZE, PayloadReason.DEC
 
 /**
  * Returns the P7 `fold_state` of a frame of a segment of a read: `opaque` with its reason for an
- * opaque frame, `not_content` for a commit, index or parity frame, else `folded` (P7 1.3).
+ * opaque frame, `not_content` for a commit, index, parity, snapshot, certification, summary, state page, executable or string index frame, else `folded` (P7 1.3).
  */
 fun foldState(read: ContentRead, segment: Int, frame: WireFrame): FoldState {
     val reason = read.opaqueReasons[segment to frame.position]

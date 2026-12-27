@@ -13,8 +13,8 @@ use gmeow_gts::{
             read_wire, read_wire_with_keys, read_wire_with_trust, read_wire_with_work,
             Authenticity, ClosingFinding, CommitCheck, Dispatch, FramingFailure, FramingReason,
             IndexOutcome, IndexWireClaims, ItemKind, Judgement, LinkState, Opener, PayloadDamage,
-            PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ResyncRefusal, SignatureStage,
-            UncommittedTail, WireWorkStop,
+            PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ReadUsage, ResyncRefusal,
+            SignatureStage, UncommittedTail, WireWorkStop,
         },
         signature::{HeldKey, HeldKeys, SignatureReason, SignatureResult, SignatureStatus},
         writer::SegmentWriter,
@@ -1321,10 +1321,15 @@ fn wire_signature_credit_uses_raw_offers_and_stops_before_verification() {
     ] {
         let finished = read_wire_with_work(&case.input, capacity, &offered, exact, None)
             .expect("exact credit completes the read");
-        assert_eq!(
-            finished,
-            read_wire_with_keys(&case.input, capacity, &HeldKeys::new(offered.clone()))
-        );
+        // The credit pays for the offers as given, so the usage of the read is the exact
+        // credit; every other observation equals the read of the deduplicated keys.
+        assert_eq!(finished.usage.cryptographic_units, exact);
+        let mut deduplicated =
+            read_wire_with_keys(&case.input, capacity, &HeldKeys::new(offered.clone()));
+        let mut observed = finished.clone();
+        deduplicated.usage = ReadUsage::default();
+        observed.usage = ReadUsage::default();
+        assert_eq!(observed, deduplicated);
         assert!(finished
             .segments
             .iter()

@@ -41,6 +41,13 @@ pub struct ReadCapacity {
     pub decoded_bytes_per_frame: u64,
     /// The largest total decoded payload accepted for one read, in bytes.
     pub decoded_bytes_per_read: u64,
+    /// The largest total formed length of the terms of one read, in bytes (P3 "Front coding"). A
+    /// `terms` frame that takes the total above it is refused (P2 `total_formed`).
+    pub formed_bytes_per_read: u64,
+    /// The largest total length of the `recipe` and `value` declarations that one read rebuilds,
+    /// in bytes (P4 6.3). A declaration that takes the total above it is refused (P2
+    /// `total_rebuilt`).
+    pub rebuilt_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
     /// The registry version that the reader declares. From version 3 the reader bounds nesting
@@ -63,6 +70,8 @@ pub struct ReadCapacity {
 impl Default for ReadCapacity {
     fn default() -> Self {
         Self {
+            formed_bytes_per_read: super::FORMED_BYTES_PER_READ,
+            rebuilt_bytes_per_read: 1 << 37,
             stored_bytes_per_frame: 1 << 26,
             decoded_bytes_per_frame: 1 << 26,
             decoded_bytes_per_read: 1 << 36,
@@ -335,6 +344,11 @@ impl PayloadBudget {
         self.refused
     }
 
+    /// The decoded bytes that the total of the read has admitted.
+    pub(super) fn total(&self) -> u64 {
+        self.total
+    }
+
     pub(super) fn charge(&mut self, length: u64) -> Result<(), u64> {
         let next = self.total.checked_add(length);
         if let Some(admitted) =
@@ -489,7 +503,8 @@ pub(super) fn check_inner<'a>(
     check_payload(&fields, false, 0, 0).0
 }
 
-fn zstd_header(size: u64) -> Vec<u8> {
+/// The generated zstd frame header `H(D)` of a decoded length `size` (P1, "The zstd constraint").
+pub(super) fn zstd_header(size: u64) -> Vec<u8> {
     let mut header = vec![0x28, 0xb5, 0x2f, 0xfd];
     let bytes = size.to_le_bytes();
     match size {

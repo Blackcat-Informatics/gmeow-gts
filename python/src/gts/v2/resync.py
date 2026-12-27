@@ -26,8 +26,12 @@ from .payload import PayloadBudget
 RESYNC_MAX = 4096
 _RESYNC_MARKS_MAX = 64
 _CAPACITY_FIELDS = 9
-_REGISTRY_FINDINGS = 48
-_REGISTRY_REASONS = 92
+# The highest finding and reason code of each registry version (P2 5.1 and 6.1, P8
+# 3.4 and 3.5, the log of P2 "Registry versions"). A mark that names a code above the
+# reader's own version is not applicable (P1-96). Decoding admits the highest version;
+# the result counts the marks that the reader's version does not know.
+_REGISTRY_CODES = {1: (48, 92), 2: (53, 98), 3: (53, 104)}
+_REGISTRY_FINDINGS, _REGISTRY_REASONS = _REGISTRY_CODES[3]
 _HEADER_CONTEXT = "gts2 header"
 _MARKER = blake3(cbor2.dumps([5]), derive_key_context=_HEADER_CONTEXT).digest(length=16)
 RESYNC_PATTERN = b"\x8b\x05\x02\x50" + _MARKER
@@ -52,6 +56,8 @@ class AdvisoryMark:
     tag: int
     target: ByteTarget | None
     encoded: bytes
+    finding: int | None = None
+    reason: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +71,19 @@ class DecodedResync:
     displaced: bool
     marks: tuple[AdvisoryMark, ...]
     marks_ignored: int
+
+    def marks_ignored_by(self, registry: int) -> int:
+        """Count the marks that a reader of `registry` does not apply (P1-96)."""
+        findings, reasons = _REGISTRY_CODES[min(max(registry, 1), 3)]
+        return self.marks_ignored + sum(
+            1
+            for mark in self.marks
+            if mark.finding is not None
+            and (
+                mark.finding > findings
+                or (mark.reason is not None and mark.reason > reasons)
+            )
+        )
 
 
 class _ResyncDecoder(_Decoder):
@@ -119,6 +138,7 @@ def _target(decoder: _Decoder, stated_offset: int) -> ByteTarget | None:
 
 
 def _applicable_mark(encoded: bytes, stated_offset: int) -> AdvisoryMark | None:
+    finding = reason = None
     # The closed grammar already holds. A mark outside the shape or code
     # assignments of its tag is ignored, including a tag the reader lacks.
     decoder = _Decoder(encoded, 0, WireError)
@@ -141,14 +161,14 @@ def _applicable_mark(encoded: bytes, stated_offset: int) -> AdvisoryMark | None:
             if target is None:
                 return None
             if tag == 2:
-                decoder.uint(minimum=1, maximum=_REGISTRY_FINDINGS)
-                decoder.option(
+                finding = decoder.uint(minimum=1, maximum=_REGISTRY_FINDINGS)
+                reason = decoder.option(
                     lambda: decoder.uint(minimum=1, maximum=_REGISTRY_REASONS)
                 )
                 decoder.uint()
     except WireError:
         return None
-    return AdvisoryMark(tag, target, encoded)
+    return AdvisoryMark(tag, target, encoded, finding, reason)
 
 
 def _read_marks(
@@ -196,7 +216,7 @@ def _computed_identifier(body_fields: bytes | memoryview) -> bytes:
 
 
 def _decode_prefix(
-    decoder: _ResyncDecoder, *, scan: bool = False
+    decoder: _ResyncDecoder, reader_version: int, *, scan: bool = False
 ) -> tuple[Header, int]:
     decoder.record(11)
     decoder.uint(minimum=5, maximum=5, reason="unregistered_value")
@@ -205,7 +225,7 @@ def _decode_prefix(
     if decoder.bytes() != _MARKER:
         raise ResyncError("out_of_range", marker_at)
     registry, algorithm, profile = _decode_opener_fields(
-        decoder, require_known_hash=scan
+        decoder, reader_version, require_known_hash=scan
     )
     digest_size = 32 if algorithm == _BLAKE3_256 else None
     lineage = _decode_lineage(decoder, digest_size)
@@ -246,7 +266,9 @@ def _decode_tail(
     )
 
 
-def decode_resync(data: bytes, offset: int = 0) -> DecodedResync:
+def decode_resync(
+    data: bytes, offset: int = 0, *, reader_version: int = 1
+) -> DecodedResync:
     """Decode a resync item at a known boundary and compute its opener identifier.
 
     A walked item can be displaced or carry a different stored identifier.
@@ -255,7 +277,7 @@ def decode_resync(data: bytes, offset: int = 0) -> DecodedResync:
     if not 0 <= offset <= len(data):
         raise ValueError("resync offset is outside the input")
     decoder = _ResyncDecoder(data, offset)
-    header, stated_offset = _decode_prefix(decoder)
+    header, stated_offset = _decode_prefix(decoder, reader_version)
     return _decode_tail(decoder, offset, header, stated_offset)
 
 
@@ -340,7 +362,7 @@ class ResyncScanner:
             self._tested_until = position + 1
             prefix = _ResyncDecoder(available, position)
             try:
-                header, stated_offset = _decode_prefix(prefix, scan=True)
+                header, stated_offset = _decode_prefix(prefix, 1, scan=True)
             except ResyncError:
                 position = self._tested_until
                 continue

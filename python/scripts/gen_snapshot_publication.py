@@ -11,7 +11,7 @@ from typing import Any
 
 import cbor2
 
-from _snapshot_frames import BLOCK, HEADER, REGISTRY, opener
+from _snapshot_frames import BLOCK, HEADER, REGISTRY, HistoricalSegmentWriter, opener
 from _snapshot_publication import (
     Arena,
     Binding,
@@ -31,14 +31,13 @@ from gts.v2._zstd import reference_compressor
 from gts.v2.compaction import Written
 from gts.v2.content import _read_content_raising
 from gts.v2.frame import _encode_frame, decode_frame, encode_plain_frame
-from gts.v2.header import Header, decode_header, encode_header
+from gts.v2.header import Header, decode_header, encode_header, reencode_header
 from gts.v2.index_claims import IndexStatistics, _IndexClaims
 from gts.v2.items import encode_locator, encode_offsets
 from gts.v2.range import RangeAccumulator
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.terms import IriTerm, encode_terms
-from gts.v2.writer import SegmentWriter
 
 OUT = Path(__file__).resolve().parents[2] / "vectors/v2/P10/snapshot-publication"
 BOUNDS = Bounds(128, 1048576, 65536, 1048576, 65536)
@@ -50,7 +49,7 @@ def holder(raw: bytes, bounds: Bounds = BOUNDS) -> RangeRead:
 
 
 def source_file() -> bytes:
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter()
     writer.append(
         1, *encode_terms([IriTerm(f"https://example.org/{x}".encode()) for x in "zpa"])
     )
@@ -136,7 +135,8 @@ def projected_row(source: RangeRead, pin: bytes) -> tuple[list[int], str]:
 
 def object_carrier(raw: bytes, kind: str) -> tuple[bytes, Member, dict[bytes, Member]]:
     # Every returned address is recorded during append, under an immutable source slot.
-    buf = bytearray(encode_header(Header()))
+    # The object carriers are stored historical registry 1 segments (P2-15).
+    buf = bytearray(reencode_header(Header()))
     head = decode_header(bytes(buf)).identifier
     assert head is not None
     prev: bytes = head
@@ -267,12 +267,12 @@ def vectors() -> tuple[dict[str, bytes], dict[str, Any]]:
             compact_pin,
         ),
     }
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter()
     writer.commit()
     empty = read_source(writer.to_bytes())
     scaling = []
     for n in (1, 17, 257):
-        history = SegmentWriter()
+        history = HistoricalSegmentWriter()
         names = [history.commit() for _ in range(n)]
         history_bytes = history.to_bytes()
         frames, empty_offer = layout(len(history_bytes), empty)
@@ -297,7 +297,7 @@ def vectors() -> tuple[dict[str, bytes], dict[str, Any]]:
         )
     cases["catalog_growth"] = scaling
     pad = bytes(1024 * 1024)
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter()
     writer.append(9, [unit_digest(pad), [1]], pad)
     writer.commit()
     huge = writer.to_bytes() + published

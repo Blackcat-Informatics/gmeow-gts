@@ -8,26 +8,24 @@ Class {
 }
 
 { #category : #'instance creation' }
-GtsV2Storage class >> read: field newer: newer [
-	^ self new read: field newer: newer reference: false
-]
-
-{ #category : #'instance creation' }
-GtsV2Storage class >> read: field newer: newer reference: reference [
-	"The storage form of a frame. A reader that holds the tag 3 of P1 3.1a, stored_reference, passes true for reference."
-	^ self new read: field newer: newer reference: reference
+GtsV2Storage class >> read: field registry: registry reader: reader [
+	"The storage form of a frame in a segment of registry version registry, for a reader of version reader. A tag or codec that the reader does not hold is unknown only in a segment above its version (P2-57)."
+	^ self new read: field registry: registry reader: reader
 ]
 
 { #category : #parsing }
-GtsV2Storage >> read: field newer: newer reference: reference [
-	| head fields check |
+GtsV2Storage >> read: field registry: registry reader: reader [
+	| head fields check newer reference |
+	newer := registry > reader.
+	"Registry version 3 adds the tag 3, stored_reference (P1 3.1a)."
+	reference := reader >= 3.
 	head := field typedHead: 4.
 	head argument = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	fields := field list.
 	tag := fields next uint.
-	(tag = 3 and: [ reference and: [ newer not ] ])
+	(tag = 3 and: [ reference and: [ registry < 3 ] ])
 		ifTrue: [ GtsV2EnvelopeError signal: 'forbidden_combination' ].
-	(tag = 0 or: [ newer not and: [ tag > 2 ] ])
+	(tag = 0 or: [ newer not and: [ tag > (reference ifTrue: [ 3 ] ifFalse: [ 2 ]) ] ])
 		ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	(tag = 3 and: [ reference ]) ifTrue: [
 		head argument = 2 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].

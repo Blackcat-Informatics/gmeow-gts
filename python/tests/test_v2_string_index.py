@@ -201,3 +201,28 @@ def test_probe_needs_the_exact_evidence_inputs_and_a_well_formed_target():
     )
     with pytest.raises(ValueError, match="target tuple"):
         select_string_index(data, read, 0, [0, [1]], literal, 1, **inputs)
+
+
+def test_zero_body_exclusion_names_the_plain_row():
+    """Plan 0 of the plain case is a valid exclusion with an empty exhaustive scan.
+
+    The decision is exclude with a named signer (not the absent option), and the scan
+    of the target unit has no occurrence of the literal.
+    """
+    case = next(c for c in _READS if c["label"] == "plain")
+    data = (_FOLDER / case["input_file"]).read_bytes()
+    inputs = _inputs(case)
+    capacity = ContentCapacity(
+        **(case["capacity"] | {"access": Access[case["capacity"]["access"].upper()]})
+    )
+    read = read_content(data, capacity, **inputs)
+    row = case["result"]["plans"][0]
+    assert row["plan"][0] == "exclude"
+    literal = bytes.fromhex(row["literal_hex"])
+    target = _target(row["plan"][1])
+    plan = select_string_index(
+        data, read, 0, target, literal, row["probe_limit"], capacity=capacity, **inputs
+    )
+    assert plan[0] == "exclude"
+    assert plan[3] != [1]
+    assert _scan(_unit(read, target), literal) == []

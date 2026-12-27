@@ -14,6 +14,7 @@ bindings:
     - gmeow_gts::test_crate::v2_string_index::unit_keys_are_the_distinct_grams_and_window_minima_in_ascending_order
     - gmeow_gts::test_crate::v2_string_index::string_index_cases_hold_under_every_listed_access
     - gmeow_gts::test_crate::v2_string_index::a_probe_decides_nothing_for_bytes_that_the_evidence_is_not_of
+    - gmeow_gts::test_crate::v2_string_index::zero_body_exclusion_names_the_plain_row
   examples:
     - gmeow_gts::v2::string_index::select_string_index
 depends:
@@ -35,7 +36,7 @@ A `string_index` frame binds a `binary_fuse16_w11` filter to one unit: a blob or
 <!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::string_index_cases_hold_under_every_listed_access -->
 
 **Probe.** A probe decides one literal against a verified index. The decision is `Possible` when every key of the literal is in the filter, `Exclude` when the filter lacks a key, the index carries the `exclusion_attested` law and a qualifying signature authenticates it, and `Unknown` otherwise. A literal of fewer than three bytes, a literal above the literal limit and a probe limit below the probe count of the literal each give `Unknown` and report no index identifier.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::string_index_cases_hold_under_every_listed_access,gmeow_gts::test_crate::v2_string_index::a_probe_decides_nothing_for_bytes_that_the_evidence_is_not_of -->
+<!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::string_index_cases_hold_under_every_listed_access,gmeow_gts::test_crate::v2_string_index::a_probe_decides_nothing_for_bytes_that_the_evidence_is_not_of,gmeow_gts::test_crate::v2_string_index::zero_body_exclusion_names_the_plain_row -->
 
 **Evidence.** A probe names its target by position, member, unit name and length, and is bound to the bytes of the read. Bytes that the read is not of, and a name or length that the index does not hold, decide nothing.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::a_probe_decides_nothing_for_bytes_that_the_evidence_is_not_of -->
@@ -69,5 +70,6 @@ The tests compare the unit keys, the admission verdicts under every listed acces
 | `gmeow_gts::test_crate::v2_string_index::a_probe_decides_nothing_for_bytes_that_the_evidence_is_not_of` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_string_index::string_index_cases_hold_under_every_listed_access` | test | [Contract](#contract), [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_string_index::unit_keys_are_the_distinct_grams_and_window_minima_in_ascending_order` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_string_index::zero_body_exclusion_names_the_plain_row` | test | [Contract](#contract) |
 | `gmeow_gts::v2::string_index::select_string_index` | doctest | [Usage](#usage) |
 <!-- raf:generated:end -->

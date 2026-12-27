@@ -24,8 +24,9 @@ mod index;
 mod records;
 mod rows;
 
-pub(super) use dictionary::Dictionary;
-pub(super) use rows::decode_rows;
+pub(super) use dictionary::{iri_digest, Dictionary};
+pub(super) use records::{decode_bindings, decode_suppression, Entry, Kind, Node, Referent};
+pub(super) use rows::{decode_rows, SourceRow};
 mod units;
 
 use std::collections::HashMap;
@@ -41,7 +42,7 @@ use frames::{read_every_string, Hooks, RangeFrame, TypeCheck};
 use index::IndexClaims;
 
 use super::{
-    decode_header,
+    decode_header_for_reader,
     file_result::ResultCapacity,
     frame::is_closing_index,
     framing::{item_end, read_head},
@@ -379,9 +380,9 @@ impl Proc<'_, '_> {
             return Err(fail);
         }
         let (registry, identifier) = match kind.argument {
-            Some(1) => decode_header(&body, 0)
+            Some(1) => decode_header_for_reader(&body, 0, self.registry)
                 .map(|decoded| (decoded.header.registry_version, decoded.identifier)),
-            Some(5) => decode_resync(&body, 0, body.len())
+            Some(5) => decode_resync(&body, 0, body.len(), self.registry)
                 .map(|decoded| (decoded.header.registry_version, decoded.identifier)),
             _ => return Err(fail),
         }

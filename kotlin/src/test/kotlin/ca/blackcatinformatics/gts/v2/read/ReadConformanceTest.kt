@@ -447,10 +447,12 @@ abstract class ProfileReadCorpus {
 /** Exercises complete P7 records, including packed cases. */
 class ReadConformanceTest : ProfileReadCorpus() {
     @Test
-    fun refusesEveryRecordedProfileReadItDoesNotImplement() {
+    fun refusesEveryProfileReadItDoesNotImplement() {
         profileCases()
-        check(refusedProfiles.isNotEmpty()) { "no recorded read declares a profile that this reader does not implement" }
-        refusedProfiles.forEach { declared -> assertFailsWith<IllegalArgumentException> { ReadInputs(profiles = declared) } }
+        // The recorded reads declare only implemented profiles, so the refusals are declared here: an
+        // unassigned profile code, and a check count above the six checks of profile 7.
+        val undeclared = refusedProfiles + listOf(listOf(8uL to 1uL), listOf(7uL to 7uL))
+        undeclared.forEach { declared -> assertFailsWith<IllegalArgumentException> { ReadInputs(profiles = declared) } }
     }
 
     @Test

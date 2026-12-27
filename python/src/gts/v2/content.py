@@ -7,11 +7,19 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
+from functools import partial
 from hashlib import sha256
 from typing import Literal, cast
 
+from ._bundle_profile import BUNDLE_PROFILE
+from ._container_profile import CANONICAL_CLAIM, CONTAINER_PROFILE
+from ._container_profile import violations as container_violations
 from ._content import ContentError, UnknownContentCode, judged
 from ._decode import WireError, _Decoder
+from ._dist_profile import DIST_PROFILE
+from ._dist_profile import violations as dist_violations
+from ._evidence_profile import EVIDENCE_PROFILE
+from ._evidence_profile import violations as evidence_violations
 from ._files_profile import FILES_PROFILE
 from ._files_profile import violations as files_violations
 from ._fold_record_lines import record_bodies
@@ -45,7 +53,9 @@ from .blobs import (
 )
 from .budget import (
     CANONICAL_CHECK,
+    CRYPTOGRAPHIC,
     FOLD_LABELLING,
+    LABELLING,
     OWN_FOLD_LABELLING,
     UINT_MAX,
     BudgetExhausted,
@@ -83,14 +93,17 @@ from .frame import (
     Signature,
     _frame_field_offsets,
     _is_index_accelerator,
+    _known_frame_types,
 )
 from .framing import NESTING_LIMIT
 from .graph import GraphContent, GraphFold, GraphFrame
 from .index import ClosingIndex, IndexPayload, check_index_payload, check_prefix_claims
 from .index_claims import IndexStatistics
+from .items import Item
 from .lineage import SegmentLineage, check_lineages
 from .lines import LineFold, LineResult
-from .operations import check_operation
+from .marks import MarkLimits, honoured_marks, scope_marked
+from .operations import check_extension, check_operation
 from .pack import MemberKind, PackMember
 from .payload import PayloadBudget, PayloadCheck, WireCorrection, WireDebits
 from .range import RangeAccumulator
@@ -101,6 +114,7 @@ from .reader import (
     WireRead,
     WireSegment,
     _read_signatures,
+    _signatures_malformed,
     read_wire,
 )
 from .rebuild import RefusedRebuild
@@ -156,6 +170,19 @@ _KEYS_FRAME = 17
 _SEALED_FRAME = 18
 # The frame type of a pack, which a sealed pack's inner frame takes (P8 3.2).
 _PACK_FRAME = 13
+_SUPPRESS_FRAME = 7
+
+
+def _suppress_item(data: bytes, item: Item) -> bool:
+    """Return whether a frame item's envelope element 1 is the `suppress` type.
+
+    The frame type is a value only in its one `uint` form (P1, "The locator").
+    """
+    try:
+        return _Decoder(data, item.offset + 2, WireError).uint() == _SUPPRESS_FRAME
+    except WireError:
+        return False
+
 
 # The `opaque_reason` values of P2, in the precedence order of P2-30.
 OpaqueReason = Literal[
@@ -329,6 +356,19 @@ class GraphState:
 
 
 @dataclass(frozen=True, slots=True)
+class ReadUsage:
+    """What one read consumed of the values that a PF-bundle traversal shares."""
+
+    items: int
+    decoded_bytes: int
+    rebuilt_bytes: int
+    formed_bytes: int
+    labelled_bytes: int
+    labelling_units: int
+    cryptographic_units: int
+
+
+@dataclass(frozen=True, slots=True)
 class ContentRead:
     wire: WireRead
     lineages: tuple[SegmentLineage, ...]
@@ -353,6 +393,7 @@ class ContentRead:
     summaries: tuple[Summary, ...] = ()
     string_indexes: tuple[StringIndex, ...] = ()
     _summary_binding: _SummaryBinding | None = field(default=None, repr=False)
+    usage: ReadUsage | None = None
 
     def checks_run(self, profile: int) -> int:
         """Return the number of checks of `profile` that this read ran, or `0`."""
@@ -731,7 +772,9 @@ def _read_segment_content(
             return judged(error, opener.header.registry_version, reader_registry)
         return error
 
-    graph = GraphContent(formed, registry_version=registry)
+    # The graph grammar reads a code above version 1 as unknown under the header's
+    # version, so `judge` decides it: case (b) when the header is above the reader.
+    graph = GraphContent(formed, registry_version=opener.header.registry_version)
     graph_frames: list[_GraphAt] = []
     blob_frames: list[tuple[int, BlobContent]] = []
     record_frames: list[RecordFrame] = []
@@ -1074,6 +1117,25 @@ def _read_segment_content(
                 opaque_positions.discard(position)
             if position in opened.reasons:
                 applies.setdefault(position, set()).add(opened.reasons[position])
+            continue
+        if kind in (19, 20) and registry >= 3:
+            if decoded is not None and not stopped:
+                assert isinstance(frame.envelope, Frame)
+                try:
+                    check_extension(frame.envelope, decoded)
+                except ContentError as error:
+                    _record_content_error(error, ordinal, position, findings)
+                    applies.setdefault(position, set()).add("malformed")
+                else:
+                    opaque_positions.remove(position)
+            continue
+        if (
+            kind > _LAST_FRAME
+            and not isinstance(frame.envelope, Frame)
+            and (not later or kind <= _known_frame_types(registry))
+        ):
+            # The version of the segment does not hold the type, or the envelope of a
+            # type that the reader holds has another fault (P2-57).
             continue
         if kind > _LAST_FRAME:
             critical = _unknown_critical(data, segment, frame, registry, later)
@@ -1963,6 +2025,7 @@ def _read_content_raising(
     sealing_input: SealingInput | None = None,
     registry_version: int = 2,
     arrival: ArrivalCollector | None = None,
+    marks: MarkLimits | None = None,
 ) -> ContentRead:
     """Read wire bytes and fold the supported graph and blob content.
 
@@ -2025,6 +2088,7 @@ def _read_content_raising(
         first_and_second=first_and_second,
         holds_reference_encoder=holds_reference_encoder,
         registry_version=registry_version,
+        marks=marks,
     )
     if registry_version >= 3 and not isinstance(data, bytes):
         raise TypeError("registry version 3 requires immutable bytes")
@@ -2054,6 +2118,7 @@ class _AdmittedRead:
     holds_reference_encoder: bool
     registry_version: int
     profiles: tuple[tuple[int, int], ...] = ()
+    marks: MarkLimits | None = None
 
     def checks_run(self, profile: int) -> int:
         """Return the checks of `profile` that a read of this access runs, or `0`.
@@ -2062,7 +2127,8 @@ class _AdmittedRead:
         `forward` and is reported `profile_not_checked` (P2-21, P7 3.7).
         """
         if (
-            profile in (ROLLSET_PROFILE, FILES_PROFILE)
+            profile
+            in (BUNDLE_PROFILE, ROLLSET_PROFILE, FILES_PROFILE, CONTAINER_PROFILE)
             and self.capacity.access is Access.FORWARD
         ):
             return 0
@@ -2098,6 +2164,7 @@ class _AdmittedRead:
             first_and_second=self.first_and_second,
             registry_version=self.registry_version,
             parity_recovery=self.capacity.access is Access.WHOLE,
+            marks=self.marks,
             end_declared=end_declared,
             wire_debits=trace,
             pending_signatures=self.capacity.access is Access.FORWARD
@@ -2120,6 +2187,7 @@ def _admit_read(
     holds_reference_encoder: bool = False,
     registry_version: int = 2,
     profiles: tuple[tuple[int, int], ...] = (),
+    marks: MarkLimits | None = None,
 ) -> _AdmittedRead:
     """Charge and validate caller inputs before the read inspects any file bytes."""
     if capacity.access is Access.SPARSE:
@@ -2156,7 +2224,48 @@ def _admit_read(
         holds_reference_encoder,
         registry_version,
         profiles,
+        marks,
     )
+
+
+def _suppress_items(
+    data: bytes, wire: WireRead, definitive: Mapping[int, WireSegment]
+) -> int:
+    """Count the frame items of the readable segments that are `suppress` frames.
+
+    The opener of a segment is not counted; the items that follow an opener that is
+    not readable are delimited and never folded.
+    """
+    count = 0
+    for ordinal, base in enumerate(wire.segments):
+        segment = definitive.get(ordinal, base)
+        opener = segment.opener.value
+        if isinstance(opener, WireError) or opener.identifier is None:
+            continue
+        count += sum(
+            1
+            for item in segment.items[1:]
+            if isinstance(item, Item)
+            and item.kind == "frame"
+            and _suppress_item(data, item)
+        )
+    return count
+
+
+def _last_declaring(
+    wire: WireRead, definitive: Mapping[int, WireSegment], profile: int
+) -> int | None:
+    """Return the last segment whose header is readable and declares `profile`."""
+    reporting = None
+    for ordinal, base in enumerate(wire.segments):
+        opener = definitive.get(ordinal, base).opener.value
+        if (
+            not isinstance(opener, WireError)
+            and opener.identifier is not None
+            and opener.header.profile == profile
+        ):
+            reporting = ordinal
+    return reporting
 
 
 def _whole_file_findings(
@@ -2175,15 +2284,7 @@ def _whole_file_findings(
     checks = admitted.checks_run(profile)
     if not checks:
         return
-    reporting = None
-    for ordinal, base in enumerate(wire.segments):
-        opener = definitive.get(ordinal, base).opener.value
-        if (
-            not isinstance(opener, WireError)
-            and opener.identifier is not None
-            and opener.header.profile == profile
-        ):
-            reporting = ordinal
+    reporting = _last_declaring(wire, definitive, profile)
     if reporting is None:
         return
     for check, count in violations(fold, checks):
@@ -2631,6 +2732,7 @@ def _fold_file(
         arrival.item_limit_reached = wire.item_limit_reached
         arrival.undecided_run_from = wire.undecided_run_from
     lineages = check_lineages(wire.segments)
+    marks = honoured_marks(wire, admitted.marks)
     formed = FormedBudget(capacity.formed_bytes_per_read)
     blob_read = BlobRead(capacity.rebuilt_bytes_per_read, whole=not forward)
     labelling_budget = FoldLabellingBudget(
@@ -2638,6 +2740,18 @@ def _fold_file(
         labelled_bytes_per_read=capacity.labelled_bytes_per_read,
         budget=budget,
     )
+
+    def usage() -> ReadUsage:
+        return ReadUsage(
+            wire.items,
+            wire.payload_budget.decoded_total,
+            blob_read.rebuilt,
+            formed.used,
+            labelling_budget.used_weight,
+            budget.spent(LABELLING),
+            budget.spent(CRYPTOGRAPHIC),
+        )
+
     segments: dict[int, _SegmentContent] = {}
     coverage_observations: dict[int, SegmentCoverage] = {}
     blob_segments: list[BlobSegment | None] = []
@@ -2646,7 +2760,7 @@ def _fold_file(
     own_reports: list[LabellingReport | None] = [None] * len(wire.segments)
     canonical_reports = [NOT_CLAIMED] * len(wire.segments)
     cache: dict[ValueReference, bytes] = {}
-    unfolded = unopened = unauthenticated = 0
+    unfolded = unopened = unauthenticated = inner_suppress = 0
     run_is_usable = False
     findings: list[ContentFinding] = []
     opaque_reasons: dict[tuple[int, int], OpaqueReason] = {}
@@ -2671,7 +2785,7 @@ def _fold_file(
     definitive: dict[int, WireSegment] = {}
 
     def advance_wire(slot: int, ordinal: int, processed: int) -> bool:
-        nonlocal wire, lineages, recovery
+        nonlocal wire, lineages, recovery, marks
         if timing is None:
             return False
         try:
@@ -2699,6 +2813,7 @@ def _fold_file(
             wire.payload_budget.trace = None
             del timing.trace.charges[:]
             lineages = check_lineages(wire.segments)
+            marks = honoured_marks(wire, admitted.marks)
             own_reports[ordinal + 1 :] = [None] * max(
                 0, len(wire.segments) - ordinal - 1
             )
@@ -2787,6 +2902,15 @@ def _fold_file(
             authentication.append(
                 SegmentAuthentication((), frozenset(), 0, "unauthenticated")
             )
+            # A `suppress` frame item of a segment whose opener is not readable is
+            # delimited and never folded (P7 1.3, VISIBILITY).
+            unfolded += sum(
+                1
+                for item in segment.items
+                if isinstance(item, Item)
+                and item.kind == "frame"
+                and _suppress_item(data, item)
+            )
             return
         segment_content = segments[ordinal]
         last_commit = last_commits.get(ordinal, 0)
@@ -2850,6 +2974,72 @@ def _fold_file(
                         difference.check,
                     )
                 )
+        dist_checks = admitted.checks_run(DIST_PROFILE)
+        if dist_checks and opener.header.profile == DIST_PROFILE:
+            findings.extend(
+                ContentFinding(
+                    ordinal,
+                    position,
+                    "profile_violation",
+                    count=count,
+                    subject=(4, DIST_PROFILE, check_number),
+                )
+                for check_number, position, count in dist_violations(
+                    segment, canonical_reports[ordinal], len(wire.segments), dist_checks
+                )
+            )
+
+        if (
+            admitted.checks_run(CONTAINER_PROFILE) >= CANONICAL_CLAIM
+            and opener.header.profile == CONTAINER_PROFILE
+            and opener.header.canonical is not None
+        ):
+            findings.append(
+                ContentFinding(
+                    ordinal,
+                    None,
+                    "profile_violation",
+                    subject=(4, CONTAINER_PROFILE, CANONICAL_CLAIM),
+                )
+            )
+
+        evidence_checks = admitted.checks_run(EVIDENCE_PROFILE)
+        if evidence_checks and opener.header.profile == EVIDENCE_PROFILE:
+            tail = next(
+                (
+                    (note.position, note.count)
+                    for note in findings
+                    if note.segment == ordinal and note.code == "uncommitted_tail"
+                ),
+                None,
+            )
+            newer = opener.header.registry_version > registry_version
+            malformed = {
+                frame.position
+                for frame in segment.frames
+                if frame.frame_type == 14
+                and _signatures_malformed(
+                    data, segment.items[frame.position].offset, frame, newer
+                )
+            }
+            findings.extend(
+                ContentFinding(
+                    ordinal,
+                    position,
+                    "profile_violation",
+                    count=count,
+                    subject=(4, EVIDENCE_PROFILE, check_number),
+                )
+                for check_number, position, count in evidence_violations(
+                    segment,
+                    valid_by_segment[ordinal],
+                    evidence_checks,
+                    lineage_unchecked=ordinal > 0 and not lineages[ordinal].checked,
+                    tail=tail,
+                    signatures=dict(authenticity.signatures),
+                    malformed=malformed,
+                )
+            )
 
     def close_file() -> ReadCoverage | None:
         if not forward:
@@ -2858,7 +3048,7 @@ def _fold_file(
         return file_coverage(wire, coverage_observations)
 
     def read_segment(ordinal: int) -> None:
-        nonlocal run_is_usable
+        nonlocal run_is_usable, inner_suppress
         segment = wire.segments[ordinal]
         if recovery is not None:
             recovery.begin_segment(ordinal, segment)
@@ -2976,6 +3166,16 @@ def _fold_file(
                     last_commits.pop(ordinal, None)
             return segment
 
+        # An honoured `hostile` mark of the scope this segment opens judges its terms
+        # frames and declarations by the totals of its limits (P7 2.1).
+        scoped = (
+            admitted.marks
+            if admitted.marks is not None and scope_marked(opener)
+            else None
+        )
+        formed.scope = (
+            None if scoped is None else FormedBudget(scoped.formed_bytes_per_read)
+        )
         segment_content = _read_segment_content(
             data,
             segment,
@@ -2997,6 +3197,7 @@ def _fold_file(
             else None,
             prepare=prepare if timing is not None else None,
         )
+        formed.scope = None
         findings.extend(
             ContentFinding(
                 ordinal,
@@ -3038,13 +3239,18 @@ def _fold_file(
                 candidate_states.setdefault(identifier, []).append(prefix)
             run_is_usable = first_ineligible is None
         segments[ordinal] = segment_content
+        blob_read.scope(None if scoped is None else scoped.rebuilt_bytes_per_read)
         rebuilt = blob_read.fold_segment(
             ordinal,
             segment_content.blobs,
             algorithm=opener.header.hash_algorithm,
             sealed_positions=frozenset(opened.inner),
         )
+        blob_read.scope(None)
         blob_segments.append(rebuilt)
+        inner_suppress += sum(
+            1 for inner in opened.inner.values() if inner.frame_type == _SUPPRESS_FRAME
+        )
         findings.extend(
             ContentFinding(
                 ordinal,
@@ -3062,6 +3268,11 @@ def _fold_file(
                 canonical_reports[ordinal] = ACCESS_NOT_CHECKED
         elif wire.item_limit_offset is None and not _depth_stopped(wire):
             budget.boundary()
+            labelling_budget.judge = (
+                marks.limits
+                if marks is not None and ordinal in marks.segments
+                else None
+            )
             report, check = _own_labelling(
                 wire,
                 ordinal,
@@ -3074,6 +3285,7 @@ def _fold_file(
                 segment_findings_at,
                 data if holds_reference_encoder else None,
             )
+            labelling_budget.judge = None
             own_reports[ordinal] = report
             if check is not None:
                 canonical_checks[ordinal] = check
@@ -3186,6 +3398,7 @@ def _fold_file(
             opaque_reasons=opaque_reasons,
             last_commits=last_commits,
             profiles=admitted.profiles_run,
+            usage=usage(),
         )
         budget.boundary()
         return result
@@ -3205,6 +3418,7 @@ def _fold_file(
         len(declarations),
     )
     file_size_admitted = not forward
+    labelling_budget.judge = None if marks is None else marks.limits
     try:
         if file_size_admitted:
             labelling_budget.check_size(file_size)
@@ -3294,16 +3508,38 @@ def _fold_file(
         if file_size_admitted
         else None
     )
+    labelling_budget.judge = None
     budget.boundary()
     coverage = close_file()
     fold = graph.with_records(blobs, records, declarations, labelled)
     for profile, violations in (
         (ROLLSET_PROFILE, rollset_violations),
         (FILES_PROFILE, files_violations),
+        (
+            CONTAINER_PROFILE,
+            partial(
+                container_violations,
+                suppress_frames=inner_suppress
+                + _suppress_items(data, wire, definitive),
+                states=tuple(s for s in states.values() if s is not None),
+            ),
+        ),
     ):
         findings.extend(
             _whole_file_findings(wire, definitive, fold, admitted, profile, violations)
         )
+    if unauthenticated and admitted.checks_run(EVIDENCE_PROFILE) >= 7:
+        reporting = _last_declaring(wire, definitive, EVIDENCE_PROFILE)
+        if reporting is not None:
+            findings.append(
+                ContentFinding(
+                    reporting,
+                    None,
+                    "profile_violation",
+                    count=unauthenticated,
+                    subject=(4, EVIDENCE_PROFILE, 7),
+                )
+            )
     summaries = tuple(s for segment in segments.values() for s in segment.summaries)
     string_indexes = tuple(
         s for segment in segments.values() for s in segment.string_indexes
@@ -3326,6 +3562,7 @@ def _fold_file(
         sealed_payloads=sealed_payloads,
         summaries=summaries,
         string_indexes=string_indexes,
+        usage=usage(),
     )
     budget.boundary()
     return result

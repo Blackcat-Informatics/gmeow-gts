@@ -7,11 +7,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+use ciborium::value::Value;
+use sha2::{Digest, Sha256};
+
 use super::{
     bytes::HEX_DIGITS,
     rows::{RowKind, SourceRow},
 };
-use crate::v2::rdf::{Direction, LiteralShape, WireTerm};
+use crate::v2::rdf::{Direction, Gaps, LiteralShape, Located, WireTerm};
 
 /// The datatype of a value named by reference whose octets are not read.
 const OCTETS: &str = "http://www.w3.org/2001/XMLSchema#hexBinary";
@@ -51,9 +54,18 @@ pub(in crate::v2) struct Dictionary {
     terms: Vec<Term>,
     interned: HashMap<Term, usize>,
     entries: Vec<Entry>,
+    /// The ids that `terms` frames that are not decoded reserve.
+    gaps: Gaps,
     written: HashMap<Vec<u8>, u64>,
     /// The terms of the pool that stand for a value named by reference.
     referenced: HashSet<usize>,
+}
+
+/// The digest `D` of the IRI `iri` (P5-23b): the SHA-256 digest of the deterministic encoding of
+/// `[1, iri]`.
+pub(in crate::v2) fn iri_digest(iri: &str) -> [u8; 32] {
+    let record = Value::Array(vec![Value::from(1), Value::Text(iri.to_owned())]);
+    Sha256::digest(crate::wire::encode(&record)).into()
 }
 
 /// The kind code of a wire term (P3, "The term model").
@@ -91,13 +103,21 @@ fn placeholder(digest: &[u8; 32], length: u64) -> String {
 impl Dictionary {
     /// The first id that no term of the dictionary has.
     pub(in crate::v2) fn next(&self) -> u64 {
-        self.entries.len() as u64
+        u64::try_from(self.entries.len() as u128 + self.gaps.total()).unwrap_or(u64::MAX)
+    }
+
+    /// Reserve the `length` ids of a `terms` frame that is not decoded and has a well formed `runs`
+    /// field: every one is an unreadable term (P3 2.1 and 2.8).
+    pub(in crate::v2) fn reserve_ids(&mut self, length: u128) {
+        self.gaps
+            .reserve(self.entries.len() as u128 + self.gaps.total(), length);
     }
 
     fn entry(&self, id: u64) -> Option<&Entry> {
-        usize::try_from(id)
-            .ok()
-            .and_then(|index| self.entries.get(index))
+        match self.gaps.locate(id) {
+            Located::Reserved => None,
+            Located::Entry(index) => self.entries.get(index),
+        }
     }
 
     /// The term of the pool with index `index`.
@@ -125,6 +145,72 @@ impl Dictionary {
         self.entry(id).and_then(|entry| entry.resolved)
     }
 
+    /// The wire form of the term that a `terms` frame defines with id `id`, or `None` for an id
+    /// that no frame defines or that a frame left undecoded reserves.
+    pub(in crate::v2) fn wire(&self, id: u64) -> Option<&WireTerm> {
+        self.entry(id).map(|entry| &entry.wire)
+    }
+
+    /// Whether the term of the pool with index `index` is an IRI.
+    pub(in crate::v2) fn is_iri(&self, index: usize) -> bool {
+        matches!(self.terms[index], Term::Iri(_))
+    }
+
+    /// The pool indexes of the three components of the triple term of the pool with index `index`,
+    /// or `None` for any other term.
+    pub(in crate::v2) fn triple_parts(&self, index: usize) -> Option<[usize; 3]> {
+        match self.terms[index] {
+            Term::Triple(parts) => Some(parts),
+            _ => None,
+        }
+    }
+
+    /// The digest `D` of the term of the pool with index `index` (P5-23b): the SHA-256 digest of
+    /// the deterministic encoding of its record. A literal hashes its datatype or language text
+    /// once more, and a triple term holds the digests of its three components. `cache` keeps each
+    /// digest, so a term is hashed once however many rows name it.
+    pub(in crate::v2) fn occurrence_digest(
+        &self,
+        index: usize,
+        cache: &mut HashMap<usize, [u8; 32]>,
+    ) -> [u8; 32] {
+        if let Some(digest) = cache.get(&index) {
+            return *digest;
+        }
+        let text = |text: &str| Value::Text(text.to_owned());
+        let hashed = |value: &Value| Sha256::digest(crate::wire::encode(value));
+        let record = match &self.terms[index] {
+            Term::Iri(iri) => vec![Value::from(1), text(iri)],
+            Term::Blank(label) => vec![Value::from(0), text(label)],
+            Term::Typed(lexical, datatype) => vec![
+                Value::from(2),
+                text(lexical),
+                Value::from(1),
+                Value::Bytes(hashed(&text(datatype)).to_vec()),
+            ],
+            Term::Language(lexical, language, direction) => vec![
+                Value::from(2),
+                text(lexical),
+                Value::from(match direction {
+                    None => 2,
+                    Some(Direction::Ltr) => 3,
+                    Some(Direction::Rtl) => 4,
+                }),
+                Value::Bytes(hashed(&text(language)).to_vec()),
+            ],
+            Term::Triple(parts) => {
+                let mut record = vec![Value::from(3)];
+                for &part in parts {
+                    record.push(Value::Bytes(self.occurrence_digest(part, cache).to_vec()));
+                }
+                record
+            }
+        };
+        let digest: [u8; 32] = hashed(&Value::Array(record)).into();
+        cache.insert(index, digest);
+        digest
+    }
+
     /// The kind of the term with id `id`, `0` when none is known.
     fn kind_at(&self, id: u64) -> u64 {
         self.entry(id).map_or(0, |entry| kind_code(&entry.wire))
@@ -138,13 +224,16 @@ impl Dictionary {
     /// The identity of the term with id `id` for terms written alike: whether it is defined, and the
     /// index of the first term written like it, else the id.
     pub(in crate::v2) fn alike(&self, id: u64) -> (bool, u64) {
-        self.entry(id)
-            .map_or((false, id), |entry| (true, entry.written))
+        match (self.gaps.locate(id), self.entry(id)) {
+            (Located::Reserved, _) => (true, u64::MAX - id),
+            (_, Some(entry)) => (true, entry.written),
+            (_, None) => (false, id),
+        }
     }
 
     /// Whether the term with id `id` is named by reference, directly or inside a `triple` at any
     /// depth.
-    pub(super) fn by_reference(&self, id: u64) -> bool {
+    pub(in crate::v2) fn by_reference(&self, id: u64) -> bool {
         match self.entry(id).map(|entry| &entry.wire) {
             Some(WireTerm::LiteralRef(..) | WireTerm::ValueRef(..)) => true,
             Some(WireTerm::Triple(parts)) => parts.iter().any(|&part| self.by_reference(part)),
@@ -159,9 +248,22 @@ impl Dictionary {
 
     /// Add the terms of one decoded `terms` frame, in order.
     pub(in crate::v2) fn add(&mut self, terms: Vec<WireTerm>) {
+        self.push(terms, true);
+    }
+
+    /// Reserve the ids of the terms of a `terms` frame that is not folded: each is an unreadable term
+    /// (P3 2.8, item 6) that keeps its id.
+    pub(in crate::v2) fn reserve(&mut self, terms: Vec<WireTerm>) {
+        self.push(terms, false);
+    }
+
+    fn push(&mut self, terms: Vec<WireTerm>, folded: bool) {
         for wire in terms {
             let id = self.next();
-            let resolved = self.resolve(&wire, id).map(|term| self.intern(term));
+            let resolved = self
+                .resolve(&wire, id)
+                .filter(|_| folded)
+                .map(|term| self.intern(term));
             if let (Some(index), WireTerm::LiteralRef(..) | WireTerm::ValueRef(..)) =
                 (resolved, &wire)
             {
@@ -215,7 +317,7 @@ impl Dictionary {
                     alike(&mut key, part);
                 }
             }
-            WireTerm::Inline(lexical, datatype) => {
+            WireTerm::Inline(lexical, datatype, _) => {
                 prefixed(&mut key, lexical.as_bytes());
                 prefixed(&mut key, datatype.as_bytes());
             }
@@ -255,7 +357,7 @@ impl Dictionary {
                 }
                 Some(Term::Triple(resolved))
             }
-            WireTerm::Inline(lexical, datatype) => {
+            WireTerm::Inline(lexical, datatype, _) => {
                 Some(Term::Typed(lexical.to_string(), (*datatype).to_owned()))
             }
             WireTerm::ValueRef(digest, length) => {

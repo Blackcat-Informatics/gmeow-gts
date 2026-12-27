@@ -13,7 +13,18 @@ use crate::v2::{attachments::unit_digest, Decoder};
 /// The deepest nesting of a record.
 const RECORD_DEPTH: usize = 32;
 /// The longest record, in bytes.
-const RECORD_LIMIT: usize = 1 << 20;
+const RECORD_LIMIT: u64 = 1 << 20;
+/// The most entries of a limited list.
+const ENTRY_LIMIT: u64 = 4096;
+
+/// The list of a record that P12 section 1 limits to [`ENTRY_LIMIT`] entries.
+#[derive(Clone, Copy)]
+pub(super) enum LimitedList {
+    /// A schema or layout record, which is a list of fields.
+    Fields,
+    /// The page sizes of a definition.
+    Pages,
+}
 
 /// The size and name of an immutable P4 body: its unit digest and its length.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -123,13 +134,42 @@ fn depth(value: &Value) -> usize {
     }
 }
 
+/// Admit a complete P1 record that has a limited list, as [`record`] does.
+///
+/// The count of the list is judged from its head, before any of its entries.
+///
+/// # Errors
+///
+/// Returns the errors of [`record`], and [`StateError::Capacity`] when the list has more than
+/// [`ENTRY_LIMIT`] entries.
+pub(super) fn limited_record(raw: &[u8], limited: LimitedList) -> Result<Value> {
+    within("record_bytes", raw.len() as u64, RECORD_LIMIT)?;
+    let encoding = |_cause| StateError::Invalid("invalid P1 encoding");
+    let mut decoder = Decoder::new(raw, 0);
+    let count = decoder.head(4).map_err(encoding)?;
+    match limited {
+        LimitedList::Fields => within("fields", count, ENTRY_LIMIT)?,
+        LimitedList::Pages => {
+            require(count > 7)?;
+            for _member in 0..7 {
+                decoder.closed_item().map_err(encoding)?;
+            }
+            let pages = decoder.head(4).map_err(encoding)?;
+            within("pages", pages, ENTRY_LIMIT)?;
+        }
+    }
+    record(raw)
+}
+
 /// Admit a complete P1 record without accepting CBOR tags or trailing data.
 ///
 /// # Errors
 ///
-/// Returns [`StateError::Invalid`] when the bytes are not one deterministic array.
+/// Returns [`StateError::Invalid`] when the bytes are not one deterministic array, and
+/// [`StateError::Capacity`] when they exceed the ceiling of a record.
 pub(super) fn record(raw: &[u8]) -> Result<Value> {
-    require(!raw.is_empty() && raw.len() <= RECORD_LIMIT)?;
+    require(!raw.is_empty())?;
+    within("record_bytes", raw.len() as u64, RECORD_LIMIT)?;
     let mut decoder = Decoder::new(raw, 0);
     decoder
         .closed_item()
@@ -200,6 +240,24 @@ pub struct Field {
 }
 
 impl Field {
+    /// The last value bit and the last presence bit, or [`StateError::Overflow`] when either
+    /// leaves the unsigned 64-bit range.
+    fn last_bits(&self) -> Result<(u64, Option<u64>)> {
+        let overflow = StateError::Overflow("state layout arithmetic");
+        // The count and the width of an admitted field are positive.
+        let steps = self.count - 1;
+        let last = steps
+            .checked_mul(self.stride)
+            .and_then(|offset| offset.checked_add(self.start))
+            .and_then(|first| first.checked_add(self.width - 1))
+            .ok_or(overflow)?;
+        let presence = self
+            .presence
+            .map(|base| base.checked_add(steps).ok_or(overflow))
+            .transpose()?;
+        Ok((last, presence))
+    }
+
     fn address(&self, index: u64) -> Result<u64> {
         require(index < self.count)?;
         index
@@ -376,6 +434,17 @@ fn field(
     ))
 }
 
+/// Refuse a count above a ceiling of P12 section 1 as a capacity.
+fn within(resource: &'static str, count: u64, ceiling: u64) -> Result<()> {
+    if count > ceiling {
+        return Err(StateError::Capacity {
+            resource,
+            requested: count,
+        });
+    }
+    Ok(())
+}
+
 /// Mark the bits `first..end` as occupied, and fail when one was occupied before.
 pub(super) fn occupy(used: &mut [u8], first: u64, end: u64) -> Result<()> {
     require(first < end && end <= used.len() as u64 * 8)?;
@@ -406,8 +475,9 @@ pub(super) type Debit<'a> = &'a mut dyn FnMut(&str, u64) -> Result<()>;
 /// # Errors
 ///
 /// Returns [`StateError::Invalid`] for any contradiction of the image, the schema or the
-/// placement, and the error of `debit` or [`StateError::Capacity`] when the element capacity is
-/// exceeded.
+/// placement, [`StateError::Overflow`] when layout arithmetic leaves the unsigned 64-bit range,
+/// and the error of `debit` or [`StateError::Capacity`] when a ceiling or the element capacity
+/// is exceeded.
 #[expect(
     clippy::too_many_arguments,
     reason = "the image, its three records, the asset resolver, the objects and the two charges are distinct inputs of one validation"
@@ -423,23 +493,22 @@ pub(super) fn validate_image(
     debit: Debit<'_>,
 ) -> Result<BTreeMap<u64, Field>> {
     let sizes = list(pages)?;
-    require(!sizes.is_empty() && sizes.len() <= 4096)?;
+    require(!sizes.is_empty())?;
+    within("pages", sizes.len() as u64, ENTRY_LIMIT)?;
     let mut limits = Vec::with_capacity(sizes.len());
     let mut total = 0_u64;
     for size in sizes {
-        let size = number(size, 65536)?;
+        let size = number(size, u64::MAX)?;
         require(size > 0)?;
+        within("page_bytes", size, 65536)?;
         total += size;
         limits.push(8 * total);
     }
     require(image.len() as u64 == total)?;
-    let (schema, layout) = (record(schema)?, record(layout)?);
+    let schema = limited_record(schema, LimitedList::Fields)?;
+    let layout = limited_record(layout, LimitedList::Fields)?;
     let (definitions, locations) = (list(&schema)?, list(&layout)?);
-    require(
-        !definitions.is_empty()
-            && definitions.len() == locations.len()
-            && definitions.len() <= 4096,
-    )?;
+    require(!definitions.is_empty() && definitions.len() == locations.len())?;
     debit("fields", definitions.len() as u64)?;
     let mut used = vec![0_u8; image.len()];
     let mut result = BTreeMap::new();
@@ -450,7 +519,8 @@ pub(super) fn validate_image(
         let (key, column) = field(spec, location, asset)?;
         require(key > last)?;
         last = key;
-        require(column.address(column.count - 1)? + column.width <= end)?;
+        let (last_value, last_presence) = column.last_bits()?;
+        require(last_value < end)?;
         debit("field_elements", column.count)?;
         remaining = remaining
             .checked_sub(column.count)
@@ -458,8 +528,9 @@ pub(super) fn validate_image(
                 resource: "field_elements",
                 requested: max_elements - remaining + column.count,
             })?;
-        if let Some(presence) = column.presence {
-            occupy(&mut used, presence, presence + column.count)?;
+        if let (Some(first), Some(last)) = (column.presence, last_presence) {
+            require(last < end)?;
+            occupy(&mut used, first, last + 1)?;
         }
         for index in 0..column.count {
             let start = column.address(index)?;
@@ -486,4 +557,142 @@ pub(super) fn validate_image(
             .all(|(byte, mask)| byte & !mask == 0),
     )?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::encode;
+
+    fn uints(items: &[u64]) -> Vec<Value> {
+        items.iter().map(|&item| Value::from(item)).collect()
+    }
+
+    fn some(value: Value) -> Value {
+        Value::Array(vec![Value::from(2_u64), value])
+    }
+
+    fn definition(key: u64) -> Value {
+        let bound = |value: u64| some(Value::Bytes(value.to_le_bytes().to_vec()));
+        let mut row = uints(&[key]);
+        row.extend(["exposure", "min", "uint"].map(Value::from));
+        row.extend([Value::from(32_u64), bound(0), bound(65535)]);
+        row.push(Value::Array(uints(&[1])));
+        Value::Array(row)
+    }
+
+    fn location(key: u64, start: u64, stride: u64, presence: Option<u64>) -> Value {
+        let mut row = uints(&[key, start, 16, stride]);
+        row.push(presence.map_or_else(|| Value::Array(uints(&[1])), |bit| some(Value::from(bit))));
+        Value::Array(row)
+    }
+
+    /// The crate geometry of the P12 vectors with the given place of its second field.
+    fn validate(second: Value) -> Result<usize> {
+        validate_with(
+            &[64, 68],
+            vec![definition(1), definition(2)],
+            vec![location(1, 0, 32, Some(1024)), second],
+        )
+    }
+
+    fn validate_with(pages: &[u64], schema: Vec<Value>, layout: Vec<Value>) -> Result<usize> {
+        let size = usize::try_from(pages.iter().sum::<u64>())
+            .map_err(|_cause| StateError::Invalid("image size"))?;
+        validate_image(
+            &vec![0; size],
+            &Value::Array(uints(pages)),
+            &encode(&Value::Array(schema)),
+            &encode(&Value::Array(layout)),
+            &|_pin| Err(StateError::Invalid("no asset")),
+            &HashSet::new(),
+            64,
+            &mut |_resource, _count| Ok(()),
+        )
+        .map(|fields| fields.len())
+    }
+
+    #[test]
+    fn layout_arithmetic_beyond_64_bits_is_an_overflow() {
+        assert_eq!(validate(location(2, 16, 32, None)), Ok(2));
+        let overflow = Err(StateError::Overflow("state layout arithmetic"));
+        assert_eq!(validate(location(2, 16, u64::MAX, None)), overflow);
+        assert_eq!(validate(location(2, u64::MAX, 32, None)), overflow);
+        assert_eq!(validate(location(2, 16, 32, Some(u64::MAX))), overflow);
+        assert_eq!(validate(location(2, u64::MAX - 510, 16, None)), overflow);
+    }
+
+    #[test]
+    fn a_last_bit_at_the_top_of_the_range_is_outside_the_extent() {
+        assert_eq!(
+            validate(location(2, 16, 32, Some(u64::MAX - 31))),
+            Err(StateError::Invalid("invalid state record"))
+        );
+        assert_eq!(
+            validate(location(2, u64::MAX - 511, 16, None)),
+            Err(StateError::Invalid("invalid state record"))
+        );
+    }
+
+    #[test]
+    fn a_count_above_a_ceiling_is_a_capacity() {
+        let refusal = |resource, requested| {
+            Err(StateError::Capacity {
+                resource,
+                requested,
+            })
+        };
+        let one = |pages: &[u64], count: usize| {
+            let layout = vec![location(1, 0, 32, None)];
+            validate_with(pages, vec![definition(1); count], layout)
+        };
+        assert_eq!(one(&vec![1; 4097], 1), refusal("pages", 4097));
+        assert_eq!(one(&[65537], 1), refusal("page_bytes", 65537));
+        assert_eq!(one(&[132], 4097), refusal("fields", 4097));
+    }
+
+    /// A record whose limited list has `count` entries, the first of them invalid.
+    fn listed(count: u16, list: LimitedList) -> Vec<u8> {
+        let mut raw = match list {
+            LimitedList::Fields => vec![],
+            LimitedList::Pages => vec![0x8a, 0, 0, 0, 0, 0, 0, 0],
+        };
+        raw.push(0x99);
+        raw.extend(count.to_be_bytes());
+        raw.resize(raw.len() + usize::from(count), 0xff);
+        raw
+    }
+
+    #[test]
+    fn a_list_above_its_ceiling_is_refused_before_its_entries() {
+        for (list, resource) in [
+            (LimitedList::Fields, "fields"),
+            (LimitedList::Pages, "pages"),
+        ] {
+            let above = limited_record(&listed(4097, list), list);
+            let requested = 4097;
+            assert_eq!(
+                above,
+                Err(StateError::Capacity {
+                    resource,
+                    requested
+                })
+            );
+            let exact = limited_record(&listed(4096, list), list);
+            assert_eq!(exact, Err(StateError::Invalid("invalid P1 encoding")));
+        }
+    }
+
+    #[test]
+    fn a_record_above_one_mebibyte_is_a_capacity() {
+        let mut raw = vec![0x81, 0x5a, 0x00, 0x0f, 0xff, 0xfa];
+        raw.resize(1 << 20, 0);
+        assert!(record(&raw).is_ok());
+        raw.push(0);
+        let refusal = StateError::Capacity {
+            resource: "record_bytes",
+            requested: (1 << 20) + 1,
+        };
+        assert_eq!(record(&raw), Err(refusal));
+    }
 }

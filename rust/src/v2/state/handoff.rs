@@ -19,7 +19,7 @@ use ciborium::value::Value;
 
 use super::{
     error::{require, Result, StateError},
-    image::{fields, number, octets, record, validate_image, Pin},
+    image::{fields, limited_record, number, octets, validate_image, LimitedList, Pin},
     publication::{freeze_blobs, recover, Storage},
     recovery::{check_lineage, digest, Layout, LayoutInput, Selection},
     release::{admit_release, Release},
@@ -722,7 +722,7 @@ pub fn check_clone<S: std::hash::BuildHasher>(
     key: &Protection,
     work: &mut Work,
 ) -> Result<(bool, bool)> {
-    let record_value = record(definition)?;
+    let record_value = limited_record(definition, LimitedList::Pages)?;
     let d = fields::<10>(&record_value)?;
     let get = |pin: Pin| {
         assets
@@ -992,7 +992,7 @@ fn run(
     };
     let predecessor = (old.asset("definition")?, frozen);
     let lineage = (|| -> Result<()> {
-        let definition = record(&bound(new.asset("definition")?)?)?;
+        let definition = limited_record(&bound(new.asset("definition")?)?, LimitedList::Pages)?;
         check_lineage(fields::<10>(&definition)?, Some(predecessor), &bound)
     })();
     match lineage {

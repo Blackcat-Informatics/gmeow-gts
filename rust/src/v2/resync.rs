@@ -36,6 +36,7 @@ pub struct DecodedResync<'a> {
 fn decode_prefix<'a>(
     cursor: &mut Decoder<'a>,
     candidate: bool,
+    reader_version: u64,
 ) -> Result<(Header<'a>, u64), HeaderError> {
     use MalformedReason::{OutOfRange, UnregisteredValue};
     cursor.record(11)?;
@@ -52,7 +53,8 @@ fn decode_prefix<'a>(
     if cursor.head(2)? != marker.len() as u64 || cursor.take(marker.len())? != marker {
         return Err(marker_error);
     }
-    let (registry_version, hash_algorithm, profile) = cursor.opener_fields(candidate)?;
+    let (registry_version, hash_algorithm, profile) =
+        cursor.opener_fields(candidate, reader_version)?;
     let lineage = cursor.option(|cursor| cursor.lineage(hash_algorithm == BLAKE3_256))?;
     let offset = cursor.uint()?;
     Ok((
@@ -152,17 +154,37 @@ fn decode_tail<'a>(
     })
 }
 
+/// The cursor of a walked resync item at `offset` whose bytes end at `end`.
+fn walked(data: &[u8], offset: usize, end: usize) -> Decoder<'_> {
+    // Walked items use the complete head when its first byte is within the cap.
+    let mut cursor = Decoder::new(&data[..end], offset);
+    cursor.field_start_limit = Some(offset.saturating_add(RESYNC_MAX));
+    cursor
+}
+
 pub(super) fn decode_resync(
     data: &[u8],
     offset: usize,
     end: usize,
+    reader_version: u64,
 ) -> Result<DecodedResync<'_>, HeaderError> {
-    let limit = offset.saturating_add(RESYNC_MAX);
-    // Walked items use the complete head when its first byte is within the cap.
-    let mut cursor = Decoder::new(&data[..end], offset);
-    cursor.field_start_limit = Some(limit);
-    decode_prefix(&mut cursor, false)
+    let mut cursor = walked(data, offset, end);
+    decode_prefix(&mut cursor, false, reader_version)
         .and_then(|(header, claimed)| decode_tail(&mut cursor, offset, header, claimed))
+}
+
+/// The `offset` field of a walked resync item at `offset` whose bytes end at `end`, when the
+/// item is read as far as that field: `None` when the item breaks its grammar before or at it.
+/// An unreadable item is displaced unless this field equals its place (P7 1.2, `opener`).
+pub(super) fn walked_claimed_offset(
+    data: &[u8],
+    offset: usize,
+    end: usize,
+    reader_version: u64,
+) -> Option<u64> {
+    decode_prefix(&mut walked(data, offset, end), false, reader_version)
+        .ok()
+        .map(|(_, claimed)| claimed)
 }
 
 pub(super) enum Candidate<'a> {
@@ -225,7 +247,8 @@ impl<'a> ResyncScanner<'a> {
             self.tested_until = next;
             let limit = offset.saturating_add(RESYNC_MAX).min(self.data.len());
             let mut cursor = Decoder::new(&self.data[..limit], offset);
-            let Ok((header, claimed)) = decode_prefix(&mut cursor, true) else {
+            let Ok((header, claimed)) = decode_prefix(&mut cursor, true, budget.reader_version())
+            else {
                 continue;
             };
             if claimed != offset as u64 {

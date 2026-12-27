@@ -10,8 +10,8 @@ use ciborium::value::Value;
 use super::{
     error::{require, Result, StateError},
     image::{
-        fields, list, number, occupy, octets, record, validate_image, Debit, Field, FieldKind,
-        FieldValue, Pin,
+        fields, limited_record, list, number, occupy, octets, record, validate_image, Debit, Field,
+        FieldKind, FieldValue, LimitedList, Pin,
     },
     release::ReleaseRead,
     slots::{Meter, Protection, Resource, Slot},
@@ -374,7 +374,10 @@ impl Layout {
     /// Returns [`StateError::Continuation`] when the definition does not continue the
     /// predecessor, [`StateError::Migration`] when its migration record does not bind the
     /// predecessor, [`StateError::Opaque`] when the definition is private and `key` does not
-    /// name its key, and [`StateError::Invalid`] for any other contradiction.
+    /// name its key, [`StateError::Overflow`] when layout arithmetic leaves the unsigned 64-bit
+    /// range, [`StateError::Capacity`] when a count exceeds a ceiling, the error of `debit`,
+    /// [`StateError::Unsupported`] when a later epoch has no admitted predecessor, and
+    /// [`StateError::Invalid`] for any other contradiction.
     pub fn from_release(
         read: &ReleaseRead,
         input: &LayoutInput<'_>,
@@ -389,7 +392,7 @@ impl Layout {
                 .cloned()
                 .ok_or(StateError::Invalid("unbound state asset"))
         };
-        let definition = record(&get(input.definition)?)?;
+        let definition = limited_record(&get(input.definition)?, LimitedList::Pages)?;
         let d = fields::<10>(&definition)?;
         require(
             matches!(&d[0], Value::Text(text) if text == "gts2 state")
@@ -539,7 +542,7 @@ pub(super) fn check_lineage(
         return Err(StateError::Continuation("epoch zero has no predecessor"));
     }
     let relation = || -> Result<(bool, u64)> {
-        let previous = record(&get(previous_definition)?)?;
+        let previous = limited_record(&get(previous_definition)?, LimitedList::Pages)?;
         let previous = fields::<10>(&previous)?;
         require(
             matches!(&previous[0], Value::Text(text) if text == "gts2 state")

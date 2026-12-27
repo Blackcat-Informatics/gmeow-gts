@@ -67,6 +67,37 @@ function byteStringHead(length: number): Uint8Array {
     return encoded;
 }
 
+/**
+ * The item of an unsigned frame with plain storage after the frame whose identifier is
+ * `predecessor`, and its identifier.
+ */
+export function encodePlainFrame(
+    predecessor: Uint8Array,
+    type: number,
+    content: Uint8Array,
+    payload: Uint8Array,
+): { item: Uint8Array; identifier: Uint8Array } {
+    const identity = Buffer.concat([
+        mustEncode(type),
+        mustEncode(type < 14),
+        mustEncode(type === 16),
+        content,
+        mustEncode(payload.length),
+        mustEncode(contextHash("gts2 payload", payload)),
+    ]);
+    const identifier = frameIdentifier(predecessor, identity);
+    const item = Buffer.concat([
+        frameHeader,
+        identity,
+        plainStorage,
+        byteStringHead(payload.length),
+        payload,
+        mustEncode(identifier),
+        noSignatures,
+    ]);
+    return { item, identifier };
+}
+
 /** Writes a registry version 3 segment with plain, unsigned frames. */
 export class V2SegmentWriter {
     readonly #items: Uint8Array[];
@@ -204,24 +235,12 @@ export class V2SegmentWriter {
                 "GTS v2 segment exceeds the uint64 leaf limit",
             );
         }
-        const identity = Buffer.concat([
-            mustEncode(type),
-            mustEncode(type < 14),
-            mustEncode(transparent),
+        const { item, identifier: id } = encodePlainFrame(
+            this.#head,
+            type,
             content,
-            mustEncode(payload.length),
-            mustEncode(contextHash("gts2 payload", payload)),
-        ]);
-        const id = frameIdentifier(this.#head, identity);
-        const item = Buffer.concat([
-            frameHeader,
-            identity,
-            plainStorage,
-            byteStringHead(payload.length),
             payload,
-            mustEncode(id),
-            noSignatures,
-        ]);
+        );
         if (!transparent) {
             this.#covered.observe(BigInt(type), content, payload);
             const last = this.#runs.at(-1);

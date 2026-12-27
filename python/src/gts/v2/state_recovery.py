@@ -18,6 +18,7 @@ from .range import RangeAccumulator
 from .rebuild import unit_digest
 from .records import BlobReference
 from .state_image import (
+    PAGES,
     Field,
     InvalidContinuation,
     InvalidMigration,
@@ -306,7 +307,7 @@ def layout_from_read(
             raise InvalidState("unbound state asset")
         return bound[pin]
 
-    d = fields(record(get(definition)), 10)
+    d = fields(record(get(definition), PAGES), 10)
     require(d[0] == "gts2 state" and number(d[1]) == 1)
     epoch = number(d[3])
     if epoch == 0 and predecessor is None:
@@ -391,7 +392,7 @@ def check_lineage(
     if epoch == 0:
         raise InvalidContinuation("epoch zero has no predecessor")
     try:
-        previous = fields(record(get(predecessor[0])), 10)
+        previous = fields(record(get(predecessor[0]), PAGES), 10)
         require(previous[0] == "gts2 state" and number(previous[1]) == 1)
         same = octets(previous[2]) == octets(d[2])
         before = number(previous[3])

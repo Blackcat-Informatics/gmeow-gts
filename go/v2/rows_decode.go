@@ -55,10 +55,10 @@ type decodedRows struct {
 	holds     *bool
 }
 
-func readRowGraph(c *foldCursor, registry uint64) (graph uint64, has bool) {
+func readRowGraph(c *foldCursor, newer bool) (graph uint64, has bool) {
 	size := c.list()
 	c.check(size > 0, WrongLength)
-	tag := c.contentCode(2, registry)
+	tag := c.contentCode(2, newer)
 	c.check(size == tag, WrongLength)
 	if tag == 2 && c.reason == "" {
 		return c.uint(), true
@@ -222,14 +222,14 @@ func distinctAnnotations(rows []sourceRow, alike func(uint64) writtenAlike) bool
 // previous is the last row of the nearest earlier frame of this type that declared
 // canonical order, or nil. alike maps term identifiers to the equality keys for the
 // check of repeated annotations.
-func decodeRows(frameType uint64, content, payload []byte, registry uint64, previous *sourceRow, alike func(uint64) writtenAlike) (*decodedRows, *contentFailure) {
+func decodeRows(frameType uint64, content, payload []byte, newer bool, previous *sourceRow, alike func(uint64) writtenAlike) (*decodedRows, *contentFailure) {
 	record := newFoldCursor(content)
 	canonical := false
 	if frameType == uint64(rowEmptyGraph) {
 		record.record(1)
 	} else {
 		record.record(2)
-		canonical = record.contentCode(2, registry) == 1
+		canonical = record.contentCode(2, newer) == 1
 	}
 	count := record.uintBetween(1, math.MaxUint64, OutOfRange)
 	if failure := record.done(); failure != nil {
@@ -258,7 +258,7 @@ func decodeRows(frameType uint64, content, payload []byte, registry uint64, prev
 	for index := uint64(0); index < size && c.reason == ""; index++ {
 		c.record(2)
 		var run rowGraphRun
-		run.graph, run.has = readRowGraph(c, registry)
+		run.graph, run.has = readRowGraph(c, newer)
 		if len(graphRuns) > 0 && graphRuns[len(graphRuns)-1].graph == run.graph && graphRuns[len(graphRuns)-1].has == run.has {
 			c.check(false, NotDeterministic)
 		}

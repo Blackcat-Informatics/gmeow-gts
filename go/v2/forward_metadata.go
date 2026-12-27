@@ -10,21 +10,26 @@ import "github.com/zeebo/blake3"
 // typed header an arbitrarily long lineage digest. Its body has no use once
 // the hash algorithm is unavailable.
 type metadataCapture struct {
-	head     partialHead
-	phase    metaPhase
-	kind     Kind
-	opener   Opener
-	reason   Reason
-	lengths  []uint64
-	match    bool
-	ordinal  int
-	left     uint64
-	store    int
-	lineage  Digest
-	option   uint64
-	selector metaPhase
-	sum      *blake3.Hasher
-	distance uint64
+	head   partialHead
+	phase  metaPhase
+	kind   Kind
+	opener Opener
+	reason Reason // The violation for a reader of registry version 1, which ends the walk.
+	// refused is the earlier violation that only this reader finds, and refusedAt the
+	// fields read before it.
+	refused   Reason
+	refusedAt Opener
+	lengths   []uint64
+	reader    uint64
+	match     bool
+	ordinal   int
+	left      uint64
+	store     int
+	lineage   Digest
+	option    uint64
+	selector  metaPhase
+	sum       *blake3.Hasher
+	distance  uint64
 }
 
 type metaPhase uint8
@@ -117,6 +122,8 @@ func (m *metadataCapture) take(h head) Reason {
 			m.kind, m.phase = OffsetsItem, metaOffsets
 		case m.kind == OpaqueItem && h.value == 3:
 			m.kind, m.phase = LocatorItem, metaDistance
+		case m.kind == OpaqueItem && h.value == 6:
+			m.kind, m.phase = SnapshotLocatorItem, metaDistance
 		default:
 			m.kind, m.phase = OpaqueItem, metaDone
 		}
@@ -141,8 +148,8 @@ func (m *metadataCapture) take(h head) Reason {
 		if !uintField() {
 			return WrongType
 		}
-		if h.value == 0 || m.opener.Registry == 1 && h.value != 1 {
-			return UnregisteredValue
+		if reason := m.enumeration(h.value); reason != "" {
+			return reason
 		}
 		m.opener.HashAlgorithm = h.value
 		if h.value != 1 {
@@ -185,12 +192,15 @@ func (m *metadataCapture) take(h head) Reason {
 			if !uintField() {
 				return WrongType
 			}
-			if h.value == 0 || m.selector == metaCanonical && m.opener.Registry == 1 && h.value > 1 {
-				return UnregisteredValue
-			}
 			if m.selector == metaProfile {
+				if h.value == 0 {
+					return UnregisteredValue
+				}
 				m.opener.Profile = h.value
 			} else {
+				if reason := m.enumeration(h.value); reason != "" {
+					return reason
+				}
 				m.opener.Canonical = h.value
 			}
 			m.nextOption()
@@ -247,6 +257,19 @@ func (m *metadataCapture) take(h head) Reason {
 	return ""
 }
 
+// enumeration judges a hash algorithm or a canonical form, whose one code of registry
+// version 1 is 1 (P1 section 2.7). It returns the reason of a reader of that version and
+// keeps the refusal that only this reader makes.
+func (m *metadataCapture) enumeration(code uint64) Reason {
+	switch {
+	case code == 0 || code != 1 && !newerSegment(m.opener.Registry, 1):
+		return UnregisteredValue
+	case code != 1 && m.refused == "" && !newerSegment(m.opener.Registry, m.reader):
+		m.refused, m.refusedAt = UnregisteredValue, m.opener
+	}
+	return ""
+}
+
 func (m *metadataCapture) nextOption() {
 	switch m.selector {
 	case metaProfile:
@@ -259,27 +282,50 @@ func (m *metadataCapture) nextOption() {
 }
 
 func (m *metadataCapture) header() (Opener, Reason) {
-	if m.reason != "" {
-		return m.opener, m.reason
-	}
-	if m.sum != nil {
-		var id Digest
+	var id *Digest
+	if m.reason == "" && m.sum != nil {
+		id = new(Digest)
 		m.sum.Sum(id[:0])
-		m.opener.ID = &id
 	}
-	return m.opener, ""
+	o, reason := m.opener, m.reason
+	if m.refused != "" {
+		o, reason = m.refusedAt, m.refused
+	} else {
+		o.ID = id
+	}
+	o.opens, o.framing = m.reason == "", id
+	return o, reason
 }
 
 // Only the final offsets item and the locator immediately following it can
-// still change placement. A later item replaces their earlier claim or grammar
-// finding with the P1-17 finding at the original position.
+// still change placement, and a snapshot locator at position 3 until another
+// item follows it. A later item replaces their earlier claim or grammar finding
+// with the P1-17 finding at the original position and withdraws a publication.
 type forwardClosing struct {
-	offsets, locator       *closingPosition
-	sawOffsets, sawLocator bool
+	offsets, locator, snapshot          *closingPosition
+	sawOffsets, sawLocator, sawSnapshot bool
+	// evidence holds the opener and the items at positions 1 and 2 for the close
+	// check of P1 section 2.6a; kept holds the complete bytes of the items received
+	// for it, by offset, because an item can be observed after the one that follows it.
+	evidence publicationClose
+	kept     map[int][]byte
+	// distance is the distance of the last snapshot locator whose grammar held.
+	distance uint64
 }
 
 type closingPosition struct {
 	position, start, end int
+}
+
+// keep retains the complete bytes of an item while the segment can still be a
+// publication close, which occupies at most closeLimit bytes before its locator.
+func (c *forwardClosing) keep(o *wireObservation) {
+	if len(c.evidence.items) < 2 && o.keptWhole() && o.end-uint64(c.evidence.start) <= closeLimit {
+		if c.kept == nil {
+			c.kept = map[int][]byte{}
+		}
+		c.kept[int(o.start)] = append([]byte(nil), o.prefix...)
+	}
 }
 
 func (c *forwardClosing) observe(item Item, position int, batch *forwardBatch) Item {
@@ -295,21 +341,43 @@ func (c *forwardClosing) observe(item Item, position int, batch *forwardBatch) I
 		displace(c.locator)
 		c.locator = nil
 	}
+	if c.snapshot != nil {
+		displace(c.snapshot)
+		batch.events = append(batch.events, forwardEvent{publish: true})
+		c.snapshot = nil
+	}
+	if position == 1 || position == 2 {
+		c.evidence.add(item, c.kept[item.Offset])
+	}
 	switch item.Kind {
 	case OffsetsItem:
-		if c.sawOffsets || c.sawLocator {
+		if c.sawOffsets || c.sawLocator || c.sawSnapshot {
 			item.Reason, item.ClosingClaimFailure = UnorderedOrRepeated, ""
 		} else {
 			c.offsets = &closingPosition{position, item.Offset, item.End}
 		}
 		c.sawOffsets = true
 	case LocatorItem:
-		if c.sawLocator {
+		if c.sawLocator || c.sawSnapshot {
 			item.Reason, item.ClosingClaimFailure = UnorderedOrRepeated, ""
 		} else {
 			c.locator = &closingPosition{position, item.Offset, item.End}
 		}
 		c.sawLocator = true
+	case SnapshotLocatorItem:
+		if position != 3 || c.sawOffsets || c.sawLocator || c.sawSnapshot {
+			item.Reason, item.ClosingClaimFailure = UnorderedOrRepeated, ""
+		} else {
+			if item.Reason == "" {
+				var pin *Digest
+				item.ClosingClaimFailure, pin = c.evidence.claim(item.Offset, c.distance)
+				if pin != nil {
+					batch.events = append(batch.events, forwardEvent{publish: true, publication: pin})
+				}
+			}
+			c.snapshot = &closingPosition{position, item.Offset, item.End}
+		}
+		c.sawSnapshot = true
 	}
 	return item
 }

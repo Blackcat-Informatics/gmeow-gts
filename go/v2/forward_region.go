@@ -31,6 +31,19 @@ type regionCandidate struct {
 }
 
 func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
+	if r.failPending(r.wire.prefix) {
+		run := r.run
+		run.region, run.witnessDone = true, true
+		run.lastBoundary = run.at
+		run.remaining--
+		return r.finishIfReady(batch)
+	}
+	if p := r.segment.links.pending; p != nil && p.framing.link == Linked {
+		r.segment.links.witness(nil)
+		if err := r.release(p.item, false, batch); err != nil {
+			return err
+		}
+	}
 	r.wire.input.count++ // one irrecoverable region is one delimited item
 	region := &forwardRegion{start: r.wire.input.start, past: r.pastAtStart}
 	r.region = region
@@ -63,11 +76,18 @@ func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
 func (r *ForwardReader) regionRefusal(region *forwardRegion, batch *forwardBatch) error {
 	if refusal := region.refusal; refusal != nil {
 		pos := r.segment.decisions.position
+		if r.segment.links.pending != nil {
+			pos++ // The frame before the region is not released yet.
+		}
 		if uint64(refusal.Offset) < region.start {
 			pos--
 		}
-		note := Finding{Code: FindingExceedsCapacity, Reason: ReasonTotalDecoded, Position: uintPointer(uint64(max(0, pos))), Offset: uintPointer(uint64(refusal.Offset)), Length: uintPointer(resyncMax), Count: uintPointer(refusal.Count)}
-		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 7}, fileNote: r.ordinal < 0})
+		if r.ordinal >= 0 {
+			closeAt := region.start
+			batch.events = append(batch.events, forwardEvent{closeAt: &closeAt})
+			batch.at = region.start
+		}
+		batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, max(0, pos)), fileNote: r.ordinal < 0})
 		region.refusal = nil
 	}
 	return nil
@@ -98,7 +118,10 @@ func (r *ForwardReader) advanceRegion(data []byte, batch *forwardBatch) (int, bo
 	}
 	r.wire.input.at += uint64(n)
 	batch.at = r.wire.input.at
-	return n, region.refusal != nil, r.regionRefusal(region, batch)
+	// The refusal is read before regionRefusal clears it: Go leaves the order of a
+	// plain operand against a call unspecified, and a late read reports no refusal.
+	refused := region.refusal != nil
+	return n, refused, r.regionRefusal(region, batch)
 }
 
 func (g *forwardRegion) parts() []scanPart {
@@ -148,7 +171,7 @@ func (g *forwardRegion) scan(r *ForwardReader, from int, data []byte) (*Segment,
 			}
 			if c.placed && framing == "" {
 				body := candidateBytes(parts, c.offset, length, scratch[:])
-				op, why := readOpener(body, c.offset, true)
+				op, why := readOpener(body, c.offset, true, 1)
 				if why == "" && op.ID != nil && bytes.Equal(op.ID[:], body[len(body)-32:]) {
 					return &Segment{Opener: op, Head: op.ID, End: at + 1, Scanned: true, Items: []Item{{Kind: ResyncItem, Offset: c.offset, End: at + 1}}}, at + 1
 				}
@@ -202,6 +225,13 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 		note := Finding{Code: code, Offset: uintPointer(region.start), Length: uintPointer(length)}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
 	}
+	if r.ordinal >= 0 && pos < region.start && region.before != nil {
+		// The bytes between the previous item and the accepted item are a torn tail of the
+		// previous segment (P1-103); the segment closes at the start of those bytes.
+		closeAt = region.before.start
+		note := Finding{Code: FindingTornTail, Offset: uintPointer(region.before.start), Length: uintPointer(pos - region.before.start)}
+		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
+	}
 	if r.ordinal >= 0 {
 		batch.events = append(batch.events, forwardEvent{closeAt: &closeAt})
 	}
@@ -216,6 +246,7 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 	parts := region.parts()
 	body := candidateBytes(parts, item.Offset, end-item.Offset, make([]byte, end-item.Offset))
 	r.region = nil
+	r.accepted++
 	r.dispatch, r.terminal = SecondGeneration, ""
 	r.scanner.scannedEnd = max(r.scanner.scannedEnd, item.Offset+1)
 	r.resetWalk(uint64(end), r.wire.input.count+1, prior)

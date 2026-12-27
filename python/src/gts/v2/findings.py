@@ -350,6 +350,18 @@ def _subject(
 # The `exceeds_capacity` reasons whose item is the frame at the finding's position.
 _ITEM_TOTALS = frozenset(("total_rebuilt", "total_formed"))
 
+# The codes whose `position`, `offset` and `length` are all present (P2 5.2): the
+# `offset` and `length` are those of the item at the position.
+_ITEM_LOCATED = frozenset(
+    (
+        "malformed_value",
+        "chain_break",
+        "healed_link",
+        "damaged_frame",
+        "stored_check_mismatch",
+    )
+)
+
 
 def finding_record(
     finding: ContentFinding,
@@ -364,7 +376,7 @@ def finding_record(
     offset, length = finding.offset, finding.length
     if (
         (
-            finding.code == "malformed_value"
+            finding.code in _ITEM_LOCATED
             or finding.code == "exceeds_capacity"
             and finding.reason in _ITEM_TOTALS
         )
@@ -374,7 +386,8 @@ def finding_record(
         and offset is None
     ):
         # The finding is reported with the bytes of the item at its position: the
-        # malformed item, the frame that holds a refused declaration, or the
+        # malformed item, the damaged frame (the pack frame for a member), the frame
+        # that holds a refused declaration, or the
         # `terms` frame refused by the total formed length (P2 5.2).
         item = read.wire.segments[finding.segment].items[finding.position]
         offset, length = item.offset, item.end - item.offset
@@ -669,6 +682,21 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
                 refusal.offset,
                 RESYNC_MAX,
                 refusal.count,
+                step=_step("exceeds_capacity", "total_decoded"),
+            )
+        )
+    for parity in wire.parity_refusals:
+        # P5 step 6, part 3: the parity candidate the total refuses, with its offset
+        # and length, at the item it begins in or at the next item's position.
+        position = sum(1 for item in wire.items if item.end <= parity.offset)
+        found.append(
+            FindingRecord(
+                FINDING_CODES["exceeds_capacity"],
+                REASON_CODES["total_decoded"],
+                position,
+                parity.offset,
+                parity.length,
+                parity.count,
                 step=_step("exceeds_capacity", "total_decoded"),
             )
         )

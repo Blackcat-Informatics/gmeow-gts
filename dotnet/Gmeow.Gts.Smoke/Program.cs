@@ -38,6 +38,7 @@ internal static class Program
             string cleanRead = Gts.ReadJson(input);
             ExpectJsonPropertyEquals("dotnet clean-read read JSON", cleanRead, "schema", "gts-capi-read-v1");
             ExpectJsonPropertyEquals("dotnet clean-read read JSON", cleanRead, "clean", true);
+            ExpectJsonPropertyEquals("dotnet v2 read JSON", Gts.V2ReadJson(input), "schema", "gts-capi-read-v2");
             ExpectJsonPropertyEquals("verify JSON", Gts.VerifyJson(input), "schema", "gts-capi-verify-v1");
 
             string damagedRead = Gts.ReadJson(damaged);

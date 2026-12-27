@@ -9,7 +9,9 @@
 //! checks come in later slices. A frame whose fields do not decode is still a frame: its link
 //! and payload are read from its raw fields, and it is lost.
 
+import { V2InvariantError } from "./v2_invariant.js";
 import {
+    dispatch,
     CBOR_PAYLOAD_TYPES,
     depthRefusal,
     FramingError,
@@ -83,12 +85,25 @@ import {
     readStringIndexes,
     type SegmentStringIndexes,
 } from "./v2_string_index.js";
-import { classify, ItemWalk, type Boundary, type ItemKind } from "./v2_walk.js";
+import {
+    classify,
+    classifyWithin,
+    ItemWalk,
+    type Boundary,
+    type ItemKind,
+    type MalformedReason,
+} from "./v2_walk.js";
 
 /** The opener of a segment: a header item, or a resync item that begins a segment. */
 export type SegmentOpener =
     | { kind: "header"; header: Header; identifier: Uint8Array | undefined }
-    | { kind: "resync"; value: DecodedResync };
+    | { kind: "resync"; value: DecodedResync }
+    | {
+          /** An item that begins a segment and breaks the grammar of its opener (P1 section 2.4). */
+          kind: "unreadable";
+          opener: "header" | "resync";
+          error: HeaderError;
+      };
 
 /** A frame of a segment as read from the wire. */
 export interface WireFrame {
@@ -97,12 +112,21 @@ export interface WireFrame {
     /** The type of the frame, absent when the item's type field cannot be read. */
     frameType: bigint | undefined;
     transparent: boolean;
+    /**
+     * The `critical` flag: the decoded one, or for a frame whose envelope fails the raw one when
+     * both flags are single octets and the segment is of a later registry version, absent otherwise (P1 section 6.7).
+     */
+    critical: boolean | undefined;
+    /** The bytes of the `content` element, read from the raw item when the envelope fails. */
+    content: Uint8Array;
     /** The decoded frame, or the first malformed field (including a length invalid for its type). */
     envelope: { frame: Frame } | { error: FrameError };
     /** The identifier stored in the frame, read from its raw bytes when the envelope fails. */
     stored: Uint8Array | undefined;
     link: FrameLink;
     payload: PayloadCheck;
+    /** The decoded bytes charged to the read when this frame was, absent when the total refused it. */
+    decodedTotal: bigint | undefined;
     /**
      * The first typed failure of the grammar of a bindings frame whose payload is verified. The
      * frame is then opaque as `malformed` with a `malformed_value` finding of this reason (P1
@@ -113,6 +137,12 @@ export interface WireFrame {
     unknownTypeStopsFold: boolean;
     /** The stage 1 judgement of a parity frame in order, absent for any other frame. */
     judgement: ParityJudgement | undefined;
+    /**
+     * Whether the frame is a parity frame of a later registry version whose geometry is above `1`
+     * and whose envelope is as the type states: the reader handles it as a frame of unknown type
+     * (P1 section 3.1, THE EXCEPTION OF PARITY FRAMES).
+     */
+    futureGeometry: boolean;
     /** Whether the frame is read after a resumption and its anchor is not its predecessor. */
     detached: boolean;
     /** The result of each signature of the frame, empty when the frame is not eligible. */
@@ -136,6 +166,22 @@ export interface WireItem {
     kind: ItemKind["kind"] | "frame";
     offset: number;
     end: number;
+    /** The reason of a `malformed` item. */
+    reason?: MalformedReason;
+    /** The code of an `unknown` item. */
+    code?: bigint;
+}
+
+/**
+ * The chain of a segment as a reader of registry version 1 computes it. It decides where framing
+ * is lost, for every reader (P1 section 6.7, P1-100), and nothing of it enters a result.
+ */
+interface FramingChain {
+    registryVersion: bigint;
+    /** The identifier that the next frame is linked to. */
+    predecessor: Uint8Array;
+    /** Whether the last item is a frame whose link is healed. */
+    healed: boolean;
 }
 
 /** A segment of the input: its opener, its items and frames, and its closing findings. */
@@ -145,8 +191,12 @@ export interface WireSegment {
     frames: WireFrame[];
     /** The ordinary frames in order, the lookup table of payload references. */
     ordinary: OrdinaryFrame[];
+    /** Whether the opener is a resync item that a scan found after a lost item (P7 1.2, `opener.reached`). */
+    scanned: boolean;
     /** The identifier that the next frame is linked to. */
     head: Uint8Array | undefined;
+    /** Absent when a reader of registry version 1 checks no link of the segment. */
+    framing: FramingChain | undefined;
     closing: ClosingFinding[];
     /** The earlier parity frames of the segment, as condition 6 of P5 section 6.6 compares them. */
     earlier: EarlierParity;
@@ -196,8 +246,7 @@ export type ReadStop =
     | { kind: "lost_item"; offset: number }
     | { kind: "item_limit"; offset: number }
     /** The first byte of the first item deeper than the nesting limit (P1 section 6.3a). */
-    | { kind: "nesting_depth"; offset: number }
-    | { kind: "unreadable_opener"; offset: number };
+    | { kind: "nesting_depth"; offset: number };
 
 /** The segments of an input, in order, and the reason reading stopped, if it did. */
 export interface WireRead {
@@ -209,12 +258,28 @@ export interface WireRead {
     resyncRefusal: ResyncRefusal | undefined;
     /** The input with the accepted repairs written in place, absent when none is accepted (P5 7.1). */
     repairedCopy: Uint8Array | undefined;
+    /** The items delimited and the decoded bytes charged by the read so far. */
+    usage: () => { items: bigint; decoded: bigint };
+    /** What the first item of an input that no segment opens states (P1 section 2.1). */
+    opening:
+        | {
+              decision:
+                  | "not_this_format"
+                  | "unsupported_generation"
+                  | "first_generation";
+              offset: number;
+              end: number;
+          }
+        | undefined;
 }
 
 function headerOf(opener: SegmentOpener): {
     registryVersion: bigint;
     identifier: Uint8Array | undefined;
 } {
+    if (opener.kind === "unreadable") {
+        return { registryVersion: REGISTRY_VERSION, identifier: undefined };
+    }
     if (opener.kind === "header") {
         return {
             registryVersion: opener.header.registryVersion,
@@ -232,21 +297,46 @@ function openerOf(
     offset: number,
     end: number,
     kind: "header" | "resync",
-): SegmentOpener | undefined {
+    readerVersion: bigint,
+): SegmentOpener {
     try {
         if (kind === "header") {
-            const decoded = decodeHeader(data.subarray(0, end), offset);
+            const decoded = decodeHeader(
+                data.subarray(0, end),
+                offset,
+                readerVersion,
+            );
             return {
                 kind: "header",
                 header: decoded.header,
                 identifier: decoded.identifier,
             };
         }
-        return { kind: "resync", value: decodeResync(data, offset, end) };
+        return {
+            kind: "resync",
+            value: decodeResync(data, offset, end, readerVersion),
+        };
     } catch (error) {
-        if (error instanceof HeaderError) return undefined;
+        if (error instanceof HeaderError) {
+            return { kind: "unreadable", opener: kind, error };
+        }
         throw error;
     }
+}
+
+/**
+ * The opener that decides the framing: as a reader of registry version 1 reads it (P1-100). A value
+ * that this reader rejects can be one of a later version there, so that no framing is lost.
+ */
+function framingOpenerOf(
+    data: Uint8Array,
+    offset: number,
+    end: number,
+    opener: SegmentOpener,
+): SegmentOpener {
+    return opener.kind === "unreadable"
+        ? openerOf(data, offset, end, opener.opener, REGISTRY_VERSION)
+        : opener;
 }
 
 /**
@@ -259,6 +349,7 @@ function followingConfirms(
     data: Uint8Array,
     walk: ItemWalk,
     candidate: Uint8Array,
+    readerVersion: bigint,
 ): boolean {
     const next = walk.peek();
     if (
@@ -268,7 +359,11 @@ function followingConfirms(
         data[next.offset + 1] !== 0x02
     )
         return false;
-    const following = inspectLink(data, fieldOffsets(data, next.offset));
+    const following = inspectLink(
+        data,
+        fieldOffsets(data, next.offset),
+        readerVersion,
+    );
     if (following.identity === undefined || following.stored === undefined)
         return false;
     const computed = frameIdentifier(candidate, following.identity);
@@ -304,8 +399,8 @@ function resolveReference(
 
 /**
  * Reads the frame item at `boundary`: its envelope when it decodes, otherwise its link and
- * payload from its raw fields. `malformed` tells whether the envelope failed before the check
- * of the length against the type.
+ * payload from its raw fields. `failed` tells whether the envelope failed before the check of the
+ * length against the type.
  *
  * @throws FramingError when the elements of an undecodable frame cannot be delimited.
  */
@@ -319,35 +414,23 @@ function observeFrame(
     budget: PayloadBudget,
     parity: { h0: Uint8Array; earlier: EarlierParity } | undefined,
     ordinary: readonly OrdinaryFrame[],
-): { wire: WireFrame; malformed: boolean } {
+): { wire: WireFrame; failed: boolean } {
     let decoded: { frame: Frame; lengthOffset: number } | undefined;
     let failure: FrameError | undefined;
-    function envelopeFor(reader: bigint) {
-        try {
-            return asFrameError(() =>
-                decodeEnvelope(
-                    data,
-                    boundary.offset,
-                    registryVersion,
-                    false,
-                    reader,
-                ),
-            );
-        } catch (error) {
-            if (!(error instanceof FrameError)) throw error;
-            return error;
-        }
+    try {
+        decoded = asFrameError(() =>
+            decodeEnvelope(
+                data,
+                boundary.offset,
+                registryVersion,
+                false,
+                budget.readerVersion,
+            ),
+        );
+    } catch (error) {
+        if (!(error instanceof FrameError)) throw error;
+        failure = error;
     }
-    const envelopeResult = envelopeFor(budget.readerVersion);
-    if (envelopeResult instanceof FrameError) failure = envelopeResult;
-    else decoded = envelopeResult;
-    // The common framing test can pass a signature that this reader rejects.
-    const malformed =
-        failure?.reason === "unregistered_value" &&
-        registryVersion > REGISTRY_VERSION &&
-        registryVersion <= budget.readerVersion
-            ? envelopeFor(REGISTRY_VERSION) instanceof FrameError
-            : failure !== undefined;
     let frameType: bigint | undefined;
     let fields: {
         transparent: boolean;
@@ -355,8 +438,10 @@ function observeFrame(
         stored: Uint8Array | undefined;
     };
     let offsets: readonly number[] | undefined;
+    let critical: boolean | undefined;
     if (decoded !== undefined) {
         frameType = decoded.frame.frameType;
+        critical = decoded.frame.critical;
         fields = {
             transparent: decoded.frame.transparent,
             identity: decoded.frame.identityFields,
@@ -369,10 +454,20 @@ function observeFrame(
         } catch (error) {
             if (!(error instanceof HeaderError)) throw error;
         }
-        fields = inspectLink(data, offsets);
+        fields = inspectLink(data, offsets, budget.readerVersion);
+        const flag = data[offsets[1]];
+        if (
+            registryVersion > REGISTRY_VERSION &&
+            offsets[2] - offsets[1] === 1 &&
+            offsets[3] - offsets[2] === 1 &&
+            (flag === 0xf4 || flag === 0xf5) &&
+            (data[offsets[2]] === 0xf4 || data[offsets[2]] === 0xf5)
+        ) {
+            critical = flag === 0xf5;
+        }
     }
     const link = linkOf(fields, predecessor, (candidate) =>
-        followingConfirms(data, walk, candidate),
+        followingConfirms(data, walk, candidate, budget.readerVersion),
     );
     let payload: PayloadCheck;
     if (decoded !== undefined) {
@@ -393,7 +488,7 @@ function observeFrame(
         const raw = malformedPayload(
             data,
             offsets ?? fieldOffsets(data, boundary.offset),
-            registryVersion > REGISTRY_VERSION,
+            registryVersion > budget.readerVersion,
             budget.readerVersion >= 3n,
         );
         payload =
@@ -441,7 +536,7 @@ function observeFrame(
                   budget.readerVersion,
               )
             : undefined;
-    const newer = registryVersion > REGISTRY_VERSION;
+    const newer = registryVersion > budget.readerVersion;
     const unknownTypeStopsFold =
         newer &&
         frameType !== undefined &&
@@ -465,23 +560,86 @@ function observeFrame(
                   newer,
               )
             : undefined;
+    const raw = decoded === undefined ? (offsets ?? []) : [];
+    const content = decoded?.frame.content ?? data.subarray(raw[3], raw[4]);
     return {
         wire: {
             position,
             unknownTypeStopsFold,
             judgement,
+            futureGeometry:
+                frameType === PARITY &&
+                parity !== undefined &&
+                judgement === undefined,
             signatures: [],
             detached: false,
             frameType,
             transparent: fields.transparent,
+            critical,
+            content,
             envelope,
             stored: fields.stored,
             link,
             payload,
+            decodedTotal: budget.totalRefused ? undefined : budget.total,
             typedFailure,
         },
-        malformed,
+        failed: failure !== undefined,
     };
+}
+
+/**
+ * Judges the frame item at `boundary` as a reader of registry version 1 does (P1 section 6.7,
+ * test 3): whether framing is lost at it, and the link that this reader finds. `observed` is
+ * the observation of the reader itself against `predecessor`, absent in a segment whose opener
+ * it cannot read. It spares the second judgement of a frame that both readers accept.
+ *
+ * @throws FramingError when the elements of the frame cannot be delimited.
+ */
+function judgeFraming(
+    data: Uint8Array,
+    boundary: Boundary,
+    chain: FramingChain,
+    walk: ItemWalk,
+    observed:
+        | { wire: WireFrame; failed: boolean; predecessor: Uint8Array }
+        | undefined,
+): { lost: boolean; link: FrameLink } {
+    const link =
+        observed !== undefined &&
+        observed.wire.link.state !== "broken" &&
+        bytesEqual(observed.predecessor, chain.predecessor)
+            ? observed.wire.link
+            : linkOf(
+                  inspectLink(
+                      data,
+                      fieldOffsets(data, boundary.offset),
+                      REGISTRY_VERSION,
+                  ),
+                  chain.predecessor,
+                  (candidate) =>
+                      followingConfirms(
+                          data,
+                          walk,
+                          candidate,
+                          REGISTRY_VERSION,
+                      ),
+              );
+    if (link.state === "broken") return { lost: true, link };
+    if (observed?.failed === false) return { lost: false, link };
+    try {
+        decodeEnvelope(
+            data,
+            boundary.offset,
+            chain.registryVersion,
+            false,
+            REGISTRY_VERSION,
+        );
+        return { lost: false, link };
+    } catch (error) {
+        if (!(error instanceof HeaderError)) throw error;
+        return { lost: true, link };
+    }
 }
 
 function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
@@ -505,7 +663,7 @@ function rememberParity(
     data: Uint8Array,
     boundary: Boundary,
     frame: WireFrame,
-    registryVersion: bigint,
+    newer: boolean,
 ): void {
     if (frame.frameType !== PARITY || frame.link.state === "broken") return;
     let offsets: readonly number[];
@@ -517,19 +675,32 @@ function rememberParity(
     }
     segment.earlier.remember(
         data.subarray(offsets[3], offsets[4]),
-        registryVersion > REGISTRY_VERSION,
+        newer,
         statesParityEnvelope(data, offsets),
     );
 }
 
-function emptySegment(opener: SegmentOpener): WireSegment {
+/** A segment with no items. `framingOpener` is the opener that decides its framing. */
+function emptySegment(
+    opener: SegmentOpener,
+    framingOpener = opener,
+): WireSegment {
     const { identifier } = headerOf(opener);
+    const framing = headerOf(framingOpener);
     return {
         opener,
         items: [],
         frames: [],
         ordinary: [],
         head: identifier,
+        framing:
+            framing.identifier === undefined
+                ? undefined
+                : {
+                      registryVersion: framing.registryVersion,
+                      predecessor: framing.identifier,
+                      healed: false,
+                  },
         closing: [],
         earlier: new EarlierParity(),
         anchor: undefined,
@@ -539,6 +710,7 @@ function emptySegment(opener: SegmentOpener): WireSegment {
         indexes: [],
         stringIndexes: { indexes: [], findings: [] },
         endOffset: 0,
+        scanned: false,
         framingFailure: undefined,
         resyncRefusal: undefined,
         parityFindings: [],
@@ -571,6 +743,29 @@ function signatureRecords(
     } catch (error) {
         if (error instanceof HeaderError || error instanceof FramingError) {
             return undefined;
+        }
+        throw error;
+    }
+}
+
+/** Whether the `signatures` field of a frame that the envelope does not decode is out of grammar (P6 1). */
+export function signaturesMalformed(
+    data: Uint8Array,
+    item: WireItem,
+    frame: WireFrame,
+    newer: boolean,
+): boolean {
+    if ("frame" in frame.envelope) return false;
+    try {
+        const offsets = fieldOffsets(data.subarray(0, item.end), item.offset);
+        readSignatures(
+            new Decoder(data.subarray(0, item.end), offsets[9]),
+            newer,
+        );
+        return false;
+    } catch (error) {
+        if (error instanceof HeaderError || error instanceof FramingError) {
+            return true;
         }
         throw error;
     }
@@ -639,6 +834,7 @@ function finish(
     capacity: ReadCapacity,
     budget: PayloadBudget,
     verifier: WireVerifier,
+    recovery: boolean,
 ): void {
     verifier.boundary();
     const { registryVersion, identifier } = headerOf(segment.opener);
@@ -674,6 +870,17 @@ function finish(
     if (checked.ok) {
         segment.commits = checked.report;
         segment.indexes = checked.indexes;
+        // A malformed commit is reported as its own finding, in item order (P5 2.2, P1 6.3a).
+        segment.closing = [
+            ...segment.closing,
+            ...checked.report.malformed.map(
+                ({ position, error }): ClosingFinding => ({
+                    kind: "malformed",
+                    position,
+                    error,
+                }),
+            ),
+        ].sort((left, right) => left.position - right.position);
     } else {
         segment.commits = checked.error;
     }
@@ -689,6 +896,7 @@ function finish(
         budget,
         registryVersion,
         identifier,
+        recovery,
     );
     segment.parityFindings = verification.findings;
     segment.parityPatches = verification.patches;
@@ -726,6 +934,7 @@ function recoveredSegment(
     candidate: Extract<Candidate, { kind: "accepted" }>,
 ): WireSegment {
     const segment = emptySegment({ kind: "resync", value: candidate.value });
+    segment.scanned = true;
     segment.items.push({
         kind: "resync",
         offset,
@@ -794,15 +1003,16 @@ function recoverLostItem(
     budget: PayloadBudget,
     lost: Boundary,
     data: Uint8Array,
+    recovery: boolean,
 ): Extract<Candidate, { kind: "accepted" }> | { kind: "parity" } | undefined {
     const last = segment.items.at(-1);
     const start =
-        healedLast(segment) !== undefined || last === undefined
+        segment.framing?.healed === true || last === undefined
             ? lost.offset
             : last.offset + 1;
     const identifier = identifierOf(segment);
     const parity =
-        lost.failure !== undefined && identifier !== undefined
+        recovery && lost.failure !== undefined && identifier !== undefined
             ? {
                   h0: identifier,
                   registry: headerOf(segment.opener).registryVersion,
@@ -827,6 +1037,10 @@ function recoverLostItem(
         });
         segment.endOffset = candidate.offset;
         segment.anchor = candidate.anchor;
+        if (segment.framing !== undefined) {
+            segment.framing.predecessor = candidate.anchor;
+            segment.framing.healed = false;
+        }
         return { kind: "parity" };
     }
     if (candidate?.kind === "parity_refused") {
@@ -938,6 +1152,7 @@ export function readWireStructure(
     capacity: ReadCapacity,
     readerVersion: bigint,
     verifier: WireVerifier,
+    recovery = true,
 ): WireRead {
     const result: WireRead = {
         segments: [],
@@ -945,6 +1160,8 @@ export function readWireStructure(
         prefixFailure: undefined,
         resyncRefusal: undefined,
         repairedCopy: undefined,
+        opening: undefined,
+        usage: () => ({ items: 0n, decoded: 0n }),
     };
     const bounded = readerVersion >= 3n;
     const walk = new ItemWalk(
@@ -952,8 +1169,12 @@ export function readWireStructure(
         Number(capacity.itemsPerRead),
         bounded ? NESTING_LIMIT : undefined,
     );
-    const scanner = new ResyncScanner(data);
+    const scanner = new ResyncScanner(data, readerVersion);
     const budget = new PayloadBudget(capacity, readerVersion);
+    result.usage = () => ({
+        items: BigInt(walk.taken),
+        decoded: budget.total,
+    });
     const first = walk.take();
     if (first === undefined) return result;
     if (first.failure === "nesting_depth") {
@@ -961,50 +1182,92 @@ export function readWireStructure(
         return result;
     }
     let segment: WireSegment;
+    let format: ReturnType<typeof dispatch> | undefined;
+    if (first.failure === undefined) {
+        try {
+            format = dispatch(data.subarray(first.offset, first.end));
+        } catch (error) {
+            if (!(error instanceof FramingError)) throw error;
+            format = { kind: "unknown" };
+        }
+    }
+    if (
+        format !== undefined &&
+        (format.kind === "v1" || format.kind === "unsupported")
+    ) {
+        result.opening = {
+            decision:
+                format.kind === "v1"
+                    ? "first_generation"
+                    : "unsupported_generation",
+            offset: first.offset,
+            end: first.end,
+        };
+        return result;
+    }
     const firstKind =
-        first.failure === undefined
+        first.failure === undefined && format?.kind === "v2"
             ? classify(data, first.offset, false).kind
             : undefined;
-    const opener =
+    const firstOpener: SegmentOpener | undefined =
         firstKind === "header" || firstKind === "resync"
-            ? openerOf(data, first.offset, first.end, firstKind)
+            ? openerOf(data, first.offset, first.end, firstKind, readerVersion)
             : undefined;
-    if (
-        opener !== undefined &&
-        (firstKind === "header" || firstKind === "resync")
-    ) {
-        segment = emptySegment(opener);
+    const firstFraming =
+        firstOpener &&
+        framingOpenerOf(data, first.offset, first.end, firstOpener);
+    if (firstOpener !== undefined && firstFraming?.kind !== "unreadable") {
+        segment = emptySegment(firstOpener, firstFraming);
         segment.items.push({
-            kind: firstKind,
+            kind: firstKind as "header" | "resync",
             offset: first.offset,
             end: first.end,
         });
         segment.endOffset = first.end;
     } else {
         const candidate = walk.recover(scanner, 0, first, budget);
-        if (candidate?.kind !== "accepted") {
-            if (candidate?.kind === "refused") {
-                result.resyncRefusal = {
-                    position: 0,
-                    offset: candidate.offset,
-                    length: RESYNC_MAX,
-                    count: candidate.count,
-                };
-            }
-            result.stop =
-                first.failure !== undefined
+        if (candidate?.kind === "accepted") {
+            result.prefixFailure = damageBefore(data, 0, candidate.offset);
+            segment = recoveredSegment(candidate.offset, candidate);
+        } else {
+            const refusal =
+                candidate?.kind === "refused"
                     ? {
-                          kind: "framing",
-                          reason: first.failure,
-                          offset: first.offset,
+                          position: 0,
+                          offset: candidate.offset,
+                          length: RESYNC_MAX,
+                          count: candidate.count,
                       }
-                    : firstKind === "header" || firstKind === "resync"
-                      ? { kind: "unreadable_opener", offset: first.offset }
-                      : { kind: "lost_item", offset: first.offset };
-            return result;
+                    : undefined;
+            // The refusal stands in the file when no segment opens, otherwise in the first segment (P1 6.7).
+            if (firstOpener === undefined) result.resyncRefusal = refusal;
+            if (firstOpener === undefined) {
+                if (first.failure === undefined) {
+                    result.opening = {
+                        decision: "not_this_format",
+                        offset: first.offset,
+                        end: first.end,
+                    };
+                }
+                result.stop =
+                    first.failure !== undefined
+                        ? {
+                              kind: "framing",
+                              reason: first.failure,
+                              offset: first.offset,
+                          }
+                        : { kind: "lost_item", offset: first.offset };
+                return result;
+            }
+            segment = emptySegment(firstOpener);
+            segment.resyncRefusal = refusal;
+            segment.items.push({
+                kind: firstKind as "header" | "resync",
+                offset: first.offset,
+                end: first.end,
+            });
+            segment.endOffset = first.end;
         }
-        result.prefixFailure = damageBefore(data, 0, candidate.offset);
-        segment = recoveredSegment(candidate.offset, candidate);
     }
     for (let next = walk.take(); next !== undefined; next = walk.take()) {
         if (next.failure === "nesting_depth") {
@@ -1016,44 +1279,80 @@ export function readWireStructure(
         const blind = segment.head === undefined;
         const kind: ItemKind =
             next.failure === undefined
-                ? classify(
-                      data,
-                      next.offset,
-                      blind || registryVersion > REGISTRY_VERSION,
-                  )
+                ? blind
+                    ? classify(data, next.offset, true)
+                    : classifyWithin(
+                          data,
+                          next.offset,
+                          registryVersion,
+                          readerVersion,
+                      )
                 : { kind: "unchecked" };
-        let lost = next.failure !== undefined || kind.kind === "malformed";
+        // An unregistered kind loses the framing in a segment of version 1 only (P1-100).
+        let lost =
+            next.failure !== undefined ||
+            (kind.kind === "malformed" &&
+                (kind.code === undefined ||
+                    registryVersion <= REGISTRY_VERSION));
         let begun: SegmentOpener | undefined;
+        let framingOpener: SegmentOpener | undefined;
+        let framingLink: FrameLink | undefined;
         let frame: WireFrame | undefined;
         if (next.failure === undefined) {
             if (kind.kind === "header" || kind.kind === "resync") {
-                begun = openerOf(data, next.offset, next.end, kind.kind);
-                lost = begun === undefined;
-            } else if (kind.kind === "frame" && !blind) {
+                begun = openerOf(
+                    data,
+                    next.offset,
+                    next.end,
+                    kind.kind,
+                    readerVersion,
+                );
+                framingOpener = framingOpenerOf(
+                    data,
+                    next.offset,
+                    next.end,
+                    begun,
+                );
+                lost = framingOpener.kind === "unreadable";
+            } else if (kind.kind === "frame" && segment.framing !== undefined) {
                 try {
-                    const observed = observeFrame(
+                    const predecessor = segment.anchor ?? segment.head;
+                    const observed = predecessor && {
+                        predecessor,
+                        ...observeFrame(
+                            data,
+                            next,
+                            segment.items.length,
+                            predecessor,
+                            registryVersion,
+                            walk,
+                            budget,
+                            identifierOf(segment) === undefined
+                                ? undefined
+                                : {
+                                      h0: identifierOf(segment) as Uint8Array,
+                                      earlier: segment.earlier,
+                                  },
+                            segment.ordinary,
+                        ),
+                    };
+                    frame = observed?.wire;
+                    if (frame !== undefined) {
+                        frame.detached =
+                            !frame.transparent &&
+                            segment.anchor !== undefined &&
+                            (segment.head === undefined ||
+                                !bytesEqual(segment.anchor, segment.head));
+                    }
+                    const judged = judgeFraming(
                         data,
                         next,
-                        segment.items.length,
-                        segment.anchor ?? segment.head ?? new Uint8Array(32),
-                        registryVersion,
+                        segment.framing,
                         walk,
-                        budget,
-                        identifierOf(segment) === undefined
-                            ? undefined
-                            : {
-                                  h0: identifierOf(segment) as Uint8Array,
-                                  earlier: segment.earlier,
-                              },
-                        segment.ordinary,
+                        observed,
                     );
-                    frame = observed.wire;
-                    frame.detached =
-                        !frame.transparent &&
-                        segment.anchor !== undefined &&
-                        (segment.head === undefined ||
-                            !bytesEqual(segment.anchor, segment.head));
-                    lost = observed.malformed || frame.link.state === "broken";
+                    lost = judged.lost;
+                    framingLink = judged.link;
                 } catch (error) {
                     if (!(error instanceof FramingError)) throw error;
                     result.stop = {
@@ -1065,7 +1364,7 @@ export function readWireStructure(
                 }
             } else if (
                 (kind.kind === "locator" || kind.kind === "offsets") &&
-                !blind
+                segment.framing !== undefined
             ) {
                 try {
                     checkClosingGrammar(data, {
@@ -1087,9 +1386,10 @@ export function readWireStructure(
                 budget,
                 next,
                 data,
+                recovery,
             );
             if (recovered?.kind === "accepted") {
-                finish(segment, data, capacity, budget, verifier);
+                finish(segment, data, capacity, budget, verifier, recovery);
                 result.segments.push(segment);
                 segment = recoveredSegment(recovered.offset, recovered);
                 continue;
@@ -1105,17 +1405,12 @@ export function readWireStructure(
             break;
         }
         if (kind.kind === "header" || kind.kind === "resync") {
-            if (begun === undefined) {
-                result.stop = {
-                    kind: "unreadable_opener",
-                    offset: next.offset,
-                };
-                break;
-            }
+            if (begun === undefined)
+                throw new V2InvariantError("an opener is classified");
             segment.endOffset = next.offset;
-            finish(segment, data, capacity, budget, verifier);
+            finish(segment, data, capacity, budget, verifier, recovery);
             result.segments.push(segment);
-            segment = emptySegment(begun);
+            segment = emptySegment(begun, framingOpener);
             segment.items.push({
                 kind: kind.kind,
                 offset: next.offset,
@@ -1124,12 +1419,23 @@ export function readWireStructure(
             segment.endOffset = next.end;
             continue;
         }
+        if (segment.framing !== undefined) {
+            segment.framing.healed = framingLink?.state === "healed";
+            segment.framing.predecessor =
+                framingLink?.effectiveIdentifier ?? segment.framing.predecessor;
+        }
         if (frame !== undefined) {
             if (frame.link.effectiveIdentifier !== undefined) {
                 segment.head = frame.link.effectiveIdentifier;
                 segment.anchor = undefined;
             }
-            rememberParity(segment, data, next, frame, registryVersion);
+            rememberParity(
+                segment,
+                data,
+                next,
+                frame,
+                registryVersion > readerVersion,
+            );
             segment.frames.push(frame);
             if (
                 !frame.transparent &&
@@ -1149,6 +1455,9 @@ export function readWireStructure(
             kind: blind ? "unchecked" : kind.kind,
             offset: next.offset,
             end: next.end,
+            reason:
+                !blind && kind.kind === "malformed" ? kind.reason : undefined,
+            code: !blind && kind.kind === "unknown" ? kind.code : undefined,
         });
         segment.endOffset = next.end;
     }
@@ -1156,7 +1465,7 @@ export function readWireStructure(
         walk.limitOffset === undefined
             ? undefined
             : { kind: "item_limit", offset: walk.limitOffset };
-    finish(segment, data, capacity, budget, verifier);
+    finish(segment, data, capacity, budget, verifier, recovery);
     result.segments.push(segment);
     return result;
 }

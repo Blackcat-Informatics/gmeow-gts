@@ -172,4 +172,5 @@ impl SegmentWriter {
 
 mod finish;
 mod parity;
+pub(super) use finish::close_stored;
 pub use finish::SegmentFinishError;

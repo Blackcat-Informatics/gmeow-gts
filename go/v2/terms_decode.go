@@ -97,8 +97,8 @@ func (b *formedBudget) chargeTotal(length uint64) *contentFailure {
 
 // readTermRuns reads the runs of a terms record (P3 section 2.1). reserve reads them
 // for the reservation of identifiers: any kind from 1 is accepted in a segment of a
-// registry version above 1.
-func readTermRuns(c *foldCursor, base idBound, registry uint64, reserve bool) []termRun {
+// registry version above the reader's (P3-5).
+func readTermRuns(c *foldCursor, base idBound, newer, reserve bool) []termRun {
 	size := c.list()
 	c.check(size > 0, OutOfRange)
 	var runs []termRun
@@ -107,10 +107,10 @@ func readTermRuns(c *foldCursor, base idBound, registry uint64, reserve bool) []
 	for index := uint64(0); index < size && c.reason == ""; index++ {
 		c.record(2)
 		var kind uint64
-		if reserve && registry > 1 {
+		if reserve && newer {
 			kind = c.uintBetween(1, math.MaxUint64, UnregisteredValue)
 		} else {
-			kind = c.contentCode(7, registry)
+			kind = c.contentCode(7, newer)
 		}
 		if len(runs) > 0 && runs[len(runs)-1].kind == kind {
 			c.check(false, NotDeterministic)
@@ -135,7 +135,7 @@ func readTermRuns(c *foldCursor, base idBound, registry uint64, reserve bool) []
 
 // reservedTermRuns reads the runs of a terms frame for the reservation of its
 // identifiers even when other fields fail; a failure gives no runs.
-func reservedTermRuns(content []byte, expectedBase idBound, registry uint64) []termRun {
+func reservedTermRuns(content []byte, expectedBase idBound, newer bool) []termRun {
 	h, reason := readHead(content, 0)
 	if reason != "" || h.major != 4 || (!h.indefinite && h.value < 2) {
 		return nil
@@ -146,7 +146,7 @@ func reservedTermRuns(content []byte, expectedBase idBound, registry uint64) []t
 	}
 	c := newFoldCursor(content)
 	c.pos = runsAt
-	runs := readTermRuns(c, expectedBase, registry, true)
+	runs := readTermRuns(c, expectedBase, newer, true)
 	if c.reason != "" {
 		return nil
 	}
@@ -172,10 +172,10 @@ type foldTermBlock struct {
 	texts    [][]byte
 }
 
-func readTypedValue(c *foldCursor, registry uint64) typedValue {
+func readTypedValue(c *foldCursor, newer bool) typedValue {
 	size := c.list()
 	c.check(size > 0, WrongLength)
-	kind := c.contentCode(5, registry)
+	kind := c.contentCode(5, newer)
 	want := uint64(2)
 	if kind == 4 {
 		want = 3
@@ -210,17 +210,17 @@ func readTypedValue(c *foldCursor, registry uint64) typedValue {
 	return value
 }
 
-func readTermForms(c *foldCursor, b *foldTermBlock, registry uint64) {
+func readTermForms(c *foldCursor, b *foldTermBlock, newer bool) {
 	b.hasForms = true
-	b.forms = foldColumn(c, func() uint64 { return c.contentCode(4, registry) })
+	b.forms = foldColumn(c, func() uint64 { return c.contentCode(4, newer) })
 	b.datatype = foldColumn(c, c.uint)
 	b.indexes = foldColumn(c, c.uint)
 }
 
-func readTermBlock(c *foldCursor, registry uint64) foldTermBlock {
+func readTermBlock(c *foldCursor, newer bool) foldTermBlock {
 	size := c.list()
 	c.check(size > 0, WrongLength)
-	b := foldTermBlock{kind: c.contentCode(7, registry)}
+	b := foldTermBlock{kind: c.contentCode(7, newer)}
 	if c.reason != "" {
 		return b
 	}
@@ -232,7 +232,7 @@ func readTermBlock(c *foldCursor, registry uint64) foldTermBlock {
 		b.suffixes = c.body(2)
 		b.counts = []uint64{uint64(len(b.prefixes)), uint64(len(b.lengths))}
 		if b.kind == 2 {
-			readTermForms(c, &b, registry)
+			readTermForms(c, &b, newer)
 			b.counts = append(b.counts, uint64(len(b.forms)))
 		}
 	case 3:
@@ -244,14 +244,14 @@ func readTermBlock(c *foldCursor, registry uint64) foldTermBlock {
 		}
 		b.counts = []uint64{uint64(len(b.triples[0])), uint64(len(b.triples[1])), uint64(len(b.triples[2]))}
 	case 6:
-		b.values = foldColumn(c, func() typedValue { return readTypedValue(c, registry) })
+		b.values = foldColumn(c, func() typedValue { return readTypedValue(c, newer) })
 		b.counts = []uint64{uint64(len(b.values))}
 	default:
 		b.digests = foldColumn(c, func() []byte { return c.bytesOf(32) })
 		b.refSizes = foldColumn(c, c.uint)
 		b.counts = []uint64{uint64(len(b.digests)), uint64(len(b.refSizes))}
 		if b.kind == 5 {
-			readTermForms(c, &b, registry)
+			readTermForms(c, &b, newer)
 			b.counts = append(b.counts, uint64(len(b.forms)))
 		}
 	}
@@ -381,13 +381,13 @@ func (b *foldTermBlock) terms(languages []string) []wireTerm {
 // decodeTerms decodes the storage forms of a terms frame after its wire checks
 // (P3 sections 2.1 to 2.5). One formed budget is passed across all terms frames of
 // the read.
-func decodeTerms(content, payload []byte, expectedBase idBound, budget *formedBudget, registry uint64) (*decodedTerms, *contentFailure) {
+func decodeTerms(content, payload []byte, expectedBase idBound, budget *formedBudget, newer bool) (*decodedTerms, *contentFailure) {
 	record := newFoldCursor(content)
 	record.record(4)
 	base := record.uint()
 	record.check(expectedBase.equals(base), inconsistentCounts)
-	runs := readTermRuns(record, expectedBase, registry, false)
-	canonical := record.contentCode(2, registry) == 1
+	runs := readTermRuns(record, expectedBase, newer, false)
+	canonical := record.contentCode(2, newer) == 1
 	restart := record.uintBetween(1, math.MaxUint64, OutOfRange)
 	if failure := record.done(); failure != nil {
 		return nil, failure
@@ -395,7 +395,7 @@ func decodeTerms(content, payload []byte, expectedBase idBound, budget *formedBu
 
 	c := newFoldCursor(payload)
 	c.record(2)
-	blocks := foldColumn(c, func() foldTermBlock { return readTermBlock(c, registry) })
+	blocks := foldColumn(c, func() foldTermBlock { return readTermBlock(c, newer) })
 	languages := foldColumn(c, c.textValue)
 	if failure := c.done(); failure != nil {
 		return nil, failure

@@ -92,7 +92,12 @@ def test_signature_verification_order_and_equations(name: str) -> None:
             for _, offset, _, _, _, _, _, signatures, *_ in segment[-2]:
                 if not signatures:
                     continue
-                frame = decode_frame(data, offset, registry_version=segment[5][1])
+                frame = decode_frame(
+                    data,
+                    offset,
+                    registry_version=segment[5][1],
+                    reader_version=report[1],
+                )
                 for signature, expected in zip(
                     frame.signatures, signatures, strict=True
                 ):
@@ -144,7 +149,12 @@ def test_signature_coverage_and_authentication(name: str) -> None:
             frames = []
             expected = []
             for position, offset, _, _, link_code, _, _, signatures, *_ in segment[-2]:
-                frame = decode_frame(data, offset, registry_version=segment[5][1])
+                frame = decode_frame(
+                    data,
+                    offset,
+                    registry_version=segment[5][1],
+                    reader_version=report[1],
+                )
                 link_state = {1: "linked", 2: "healed", 3: "broken"}[link_code]
                 computed = frame.computed_identifier(head)
                 effective = computed if link_state == "healed" else frame.identifier

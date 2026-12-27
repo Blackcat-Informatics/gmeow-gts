@@ -69,3 +69,10 @@ func requireLayout(t *testing.T, written, stored []byte, registries ...uint64) {
 		t.Fatalf("the item layout of the written segment differs from the corpus file:\n got %v\nwant %v", got, want)
 	}
 }
+
+// readerInputOpener returns a segment that holds only a minimal opener of the given registry
+// version, as reader input. A writer declares registry version 3 alone (P2-15), so a test that
+// reads an opener of another version builds its bytes here.
+func readerInputOpener(registry byte) *SegmentWriter {
+	return segmentWriterFromHeader([]byte{0x87, 1, 2, registry, 1, 0x81, 1, 0x81, 1, 0x81, 1}, 0)
+}

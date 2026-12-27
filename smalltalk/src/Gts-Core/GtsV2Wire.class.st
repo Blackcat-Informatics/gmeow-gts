@@ -5,7 +5,7 @@ Class {
 	#superclass : #Object,
 	#instVars : [ 'bytes', 'walker', 'format', 'generation', 'stopReason',
 		'initialBudget', 'firstOpener', 'initialGap', 'initialItemCount', 'initialResyncRefusal', 'firstScanEnd',
-		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references' ],
+		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references', 'delimitedItems' ],
 	#category : #'Gts-Core'
 }
 
@@ -61,9 +61,9 @@ GtsV2Wire >> initializeOn: aByteArray budget: budget [
 			generation := version argument.
 			generation = 2 ifTrue: [
 				format := #v2.
-				firstOpener := self classifyAt: 1 limit: firstEnd registry: nil ].
+				firstOpener := self classifyAt: 1 limit: firstEnd registry: nil framing: nil ].
 			generation > 2 ifTrue: [ format := #unsupported ] ].
-		(format = #unknown or: [ firstOpener notNil and: [ firstOpener problem notNil ] ])
+		(format = #unknown or: [ firstOpener notNil and: [ firstOpener failsFraming ] ])
 			ifTrue: [ self recoverFirstBefore: firstEnd ].
 		^ self ].
 	generation := self legacyGeneration: top limit: firstEnd.
@@ -123,6 +123,12 @@ GtsV2Wire >> format [
 { #category : #accessing }
 GtsV2Wire >> generation [
 	^ generation
+]
+
+{ #category : #accessing }
+GtsV2Wire >> delimitedItems [
+	"The items the read delimited and counted against items_per_read."
+	^ delimitedItems ifNil: [ initialItemCount ]
 ]
 
 { #category : #accessing }
@@ -187,7 +193,8 @@ GtsV2Wire >> collectFindings: report work: work [
 			decodedWhen: [ :event | GtsV2CommitChecks needsDecoded: event ]
 			unprotectedTailsDo: [ :offset :length | report tailAt: offset length: length ].
 		report finishSegment.
-		repair findings do: [ :finding | report addRepair: finding ].
+		"A read with the access forward repairs nothing: no repaired and no repair_failed (P7 3.7, R9)."
+		report isForward ifFalse: [ repair findings do: [ :finding | report addRepair: finding ] ].
 		report finishOpeners.
 		work boundary.
 		^ report ].
@@ -299,7 +306,7 @@ GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report 
 	| pending pendingOffsets predecessor closing parity deliver flush refusalAfter pendingRefusal heldForParity emit finishSegment releaseHeld detached lastOrdinary |
 	format = #v2 ifFalse: [ ^ self ].
 	closing := GtsV2ClosingChecks on: walker.
-	parity := GtsV2ParityChecks on: bytes repairing: plan.
+	parity := GtsV2ParityChecks on: bytes repairing: plan reader: initialBudget registryVersion.
 	detached := false.
 	releaseHeld := [ heldForParity ifNotNil: [ heldForParity do: aBlock. heldForParity := nil ] ].
 	finishSegment := [
@@ -362,15 +369,16 @@ GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report 
 			| effective retain wanted |
 			effective := (pending ifNotNil: [
 				pending resumptionAnchor ifNil: [ pending effectiveIdentifier ] ]) ifNil: [ predecessor ].
-			self prepare: event predecessor: effective witness: witness.
+			self check: event witness: witness predecessor: effective.
 			retain := predicate value: event.
 			wanted := references wants: event.
 			event checkPayloadWith: budget retainDecoded: (retain or: [ wanted ]) references: references.
 			references note: event.
-			(wanted and: [ retain not ]) ifTrue: [ event payload keepDecoded: nil ] ]
+			(wanted and: [ retain not ]) ifTrue: [ event payload keepDecoded: nil ].
+			effective ]
 		onFramingLoss: [ :offset :previous :finish :scannedThrough :incomplete |
 			| start |
-			start := (previous notNil and: [ previous link ~= #healed ])
+			start := (previous notNil and: [ previous framingLink ~= #healed ])
 				ifTrue: [ previous offset + 2 ]
 				ifFalse: [ offset ].
 			start := start max: scannedThrough.
@@ -399,13 +407,16 @@ GtsV2Wire >> parityRepair [
 
 { #category : #enumerating }
 GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare onFramingLoss: recover onRefusal: report [
-	| offset limit count registry finish event previous scannedThrough frontier held refusal |
+	"The block prepare links and checks a frame of a readable segment and answers the predecessor that it used."
+	| offset limit count registry finish event previous scannedThrough frontier held refusal framing predecessor used |
 	initialGap ifNotNil: [ aBlock value: initialGap copy ].
 	previous := firstOpener copy.
 	aBlock value: previous.
 	initialResyncRefusal ifNotNil: [ aBlock value: initialResyncRefusal copy ].
 	offset := firstOpener end + 1.
 	registry := previous effectiveIdentifier ifNotNil: [ previous opener registry ].
+	framing := previous framingRegistry.
+	predecessor := previous framingIdentifier.
 	references := GtsV2ReferenceTable readerRegistry: initialBudget registryVersion.
 	limit := bytes size + 1.
 	count := initialItemCount + (previous scanned ifTrue: [ 1 ] ifFalse: [ 0 ]).
@@ -414,6 +425,7 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 	held := Dictionary new: initialHeldItems size.
 	initialHeldItems keysAndValuesDo: [ :start :state | held at: start put: state copy ].
 	[ offset < limit ] whileTrue: [
+		delimitedItems := count.
 		count >= itemLimit ifTrue: [
 			aBlock value: (self stopAt: offset reason: 'items_per_read').
 			^ self ].
@@ -446,12 +458,17 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 					ifTrue: [ count := count + 1 ].
 				finish := event end + 1 ].
 		event ifNil: [
-			event := self classifyAt: offset limit: finish registry: registry.
+			event := self classifyAt: offset limit: finish registry: registry framing: framing.
+			used := nil.
 			event frame ifNotNil: [
 				event segmentRegistry: registry.
-				prepare value: event value: [
+				used := prepare value: event value: [
 					count + 1 < itemLimit ifTrue: [
 						self frameWitnessAt: finish registry: registry held: held ] ] ].
+			event framingFrame ifNotNil: [
+				self judge: event linkedTo: used framingPredecessor: predecessor witness: [
+					count + 1 < itemLimit ifTrue: [
+						self frameWitnessAt: finish registry: framing held: held ] ] ].
 			event failsFraming ifTrue: [
 				| recovery |
 				(frontier isNil or: [ frontier first <= finish ]) ifTrue: [ frontier := { finish. count + 1 } ].
@@ -473,17 +490,22 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 			scannedThrough := event offset + 2.
 			frontier := nil.
 			held removeAll ].
-		event resumptionAnchor ifNotNil: [
+		event framingIdentifier ifNotNil: [ :identifier | predecessor := identifier ].
+		event resumptionAnchor ifNotNil: [ :anchor |
+			predecessor := anchor.
 			frontier := nil.
 			held removeAll ].
 		event startsSegment ifTrue: [
 			registry := event effectiveIdentifier ifNotNil: [ event opener registry ].
+			framing := event framingRegistry.
+			predecessor := event framingIdentifier.
 			references := GtsV2ReferenceTable readerRegistry: initialBudget registryVersion ].
 		aBlock value: event.
 		refusal ifNotNil: [ report value: event value: refusal ].
 		previous := event.
 		offset := finish.
-		count := count + 1 ]
+		count := count + 1 ].
+	delimitedItems := count
 ]
 
 { #category : #enumerating }
@@ -502,9 +524,14 @@ GtsV2Wire >> frameWitnessAt: offset registry: registry held: held [
 ]
 
 { #category : #validation }
-GtsV2Wire >> prepare: event predecessor: predecessor witness: peek [
-	self check: event witness: peek predecessor: predecessor.
-	event framingFailure: (event failsFraming or: [ event link = #broken ])
+GtsV2Wire >> judge: event linkedTo: used framingPredecessor: predecessor witness: peek [
+	"Test 3 of P1 6.7 for the link of a frame, in the chain that a reader of registry version 1 computes. The chain decides framing and gives nothing to the result. A link that this reader found over the same predecessor holds in it."
+	| found |
+	found := (used notNil and: [ event link ~= #broken and: [ used = predecessor ] ])
+		ifTrue: [ { event link. event effectiveIdentifier } ]
+		ifFalse: [ self linkOf: event framingFrame witness: peek predecessor: predecessor ].
+	event framingLink: found first identifier: found second.
+	found first = #broken ifTrue: [ event framingFailure: true ]
 ]
 
 { #category : #validation }
@@ -552,8 +579,16 @@ GtsV2Wire >> framingGapFrom: start to: limit [
 
 { #category : #validation }
 GtsV2Wire >> check: event witness: peek predecessor: predecessor [
-	| frame computed stored state effective witness |
-	frame := event frame.
+	| found |
+	found := self linkOf: event frame witness: peek predecessor: predecessor.
+	event link: found first effectiveIdentifier: found second.
+	^ found second ifNil: [ predecessor ]
+]
+
+{ #category : #validation }
+GtsV2Wire >> linkOf: frame witness: peek predecessor: predecessor [
+	"The link state of a frame after its healing test, and its effective identifier (P1 5.1 and 5.2)."
+	| computed stored state witness effective |
 	computed := frame identifierOn: bytes predecessor: predecessor.
 	stored := frame storedIdentifier.
 	state := #broken.
@@ -567,60 +602,92 @@ GtsV2Wire >> check: event witness: peek predecessor: predecessor [
 					ifTrue: [ state := #healed ] ] ].
 	effective := frame isTransparent ifFalse: [
 		state = #healed ifTrue: [ computed ] ifFalse: [ stored ifNil: [ computed ] ] ].
-	event link: state effectiveIdentifier: effective.
-	^ effective ifNil: [ predecessor ]
+	^ { state. effective }
 ]
 
 { #category : #classifying }
-GtsV2Wire >> classifyAt: offset limit: limit registry: registry [
-	| array code kind problem field opener frame framingFailure unreadableOpenerOffset |
+GtsV2Wire >> classifyAt: offset limit: limit registry: registry framing: framing [
+	"The item at offset. registry is the version of a segment that this reader reads, and framing that of a segment whose links a reader of registry version 1 checks. Each is nil in any other segment. Framing is judged as the reader of version 1 judges it, for every reader (P1 6.7)."
+	| array code kind problem field opener frame framingOpener framingFrame framingFailure unreadableOpenerOffset suppressItem framedSuppress reader |
+	reader := initialBudget registryVersion.
 	array := walker headAt: offset limit: limit.
 	code := self recordKind: array limit: limit.
 	kind := #opaque.
 	code ifNotNil: [
 		kind := #(header frame locator offsets resync) at: code argument ifAbsent: [ #opaque ] ].
 	field := GtsV2Field walker: walker from: offset to: limit.
+	framedSuppress := kind = #frame and: [ self isSuppress: field ].
 	(kind = #header or: [ kind = #resync ])
 		ifTrue: [
 			opener := GtsV2Opener new.
-			[ opener read: field resync: kind = #resync ]
+			[ opener read: field resync: kind = #resync reader: reader ]
 				on: GtsV2EnvelopeError
 				do: [ :error |
 					problem := error messageText.
 					unreadableOpenerOffset := opener statedOffset.
 					opener := nil ].
-			framingFailure := opener isNil ]
+			framingOpener := opener ifNil: [ self framingOpenerFrom: field resync: kind = #resync ].
+			framingFailure := framingOpener isNil ]
 		ifFalse: [
-			problem := self itemProblemFor: array code: code kind: kind registry: (registry ifNil: [ 2 ]).
+			problem := self itemProblemFor: array code: code kind: kind registry: (framing ifNil: [ 2 ]) reader: 1.
 			framingFailure := problem notNil and: [ problem ~= 'unknown_item_kind' ].
+			(framing notNil and: [ #(offsets locator) includes: kind ]) ifTrue: [
+				framingFailure := framingFailure or: [ GtsV2ClosingChecks framingFailsFor: kind item: field ] ].
+			(kind = #frame and: [ problem isNil ]) ifTrue: [
+				registry ifNotNil: [ frame := GtsV2FrameEnvelope read: field registry: registry reader: reader ].
+				framing ifNotNil: [
+					"An envelope that this reader accepts, a reader of version 1 accepts."
+					framingFrame := (frame notNil and: [ frame problem isNil ])
+						ifTrue: [ frame ]
+						ifFalse: [ GtsV2FrameEnvelope read: field registry: framing ].
+					framingFailure := framingFrame problem notNil ] ].
 			registry
-				ifNil: [ kind := #unchecked. problem := nil ]
+				ifNil: [
+					suppressItem := kind = #frame and: [ problem isNil and: [ self isSuppress: field ] ].
+					kind := #unchecked.
+					problem := nil ]
 				ifNotNil: [
+					problem := self itemProblemFor: array code: code kind: kind registry: registry reader: reader.
 					problem ifNotNil: [ kind := #opaque ].
-					(#(offsets locator) includes: kind) ifTrue: [
-						framingFailure := GtsV2ClosingChecks framingFailsFor: kind item: field ].
-					kind = #frame ifTrue: [
-						frame := GtsV2FrameEnvelope read: field registry: registry reader: initialBudget registryVersion.
-						problem := frame problem.
-						framingFailure := problem notNil.
-						(problem notNil and: [ frame usesRegistry3Rules or: [
-							problem = 'unregistered_value' and: [ registry > 1 and: [ registry <= initialBudget registryVersion ] ] ] ])
-							ifTrue: [ framingFailure := (GtsV2FrameEnvelope read: field registry: registry) problem notNil ] ] ] ].
+					frame ifNotNil: [ problem := frame problem ] ] ].
 	^ (GtsV2WireEvent kind: kind from: offset - 1 to: limit - 1 problem: problem)
 		opener: opener frame: frame;
+		framingOpener: framingOpener frame: framingFrame;
 		unreadableOpenerOffset: unreadableOpenerOffset;
 		unknownItemKind: (problem = 'unknown_item_kind' ifTrue: [ code argument ]);
+		suppressItem: suppressItem == true;
+		framedSuppress: framedSuppress;
 		framingFailure: framingFailure
 ]
 
 { #category : #classifying }
-GtsV2Wire >> itemProblemFor: array code: code kind: kind registry: registry [
+GtsV2Wire >> isSuppress: item [
+	"Whether the frame type of a frame item is the uint 7, suppress: a frame type is a value only in its one uint form (P1, the locator)."
+	^ [ | fields |
+		fields := item fields: 11.
+		fields next uint.
+		fields next uint = 7 ] on: GtsV2EnvelopeError do: [ :error | false ]
+]
+
+{ #category : #classifying }
+GtsV2Wire >> framingOpenerFrom: field resync: isResync [
+	"The opener as a reader of registry version 1 reads it, or nil when it cannot, so that framing is lost (P1 6.7, test 2)."
+	^ [ GtsV2Opener new read: field resync: isResync reader: 1 ]
+		on: GtsV2EnvelopeError do: [ :error | nil ]
+]
+
+{ #category : #parsing }
+GtsV2Wire >> itemProblemFor: array code: code kind: kind registry: registry reader: reader [
+	"The problem of an item in a segment of registry version registry. A kind that the reader does not hold is unknown only in a segment above its version. This engine does not read kind 6, the snapshot_locator of registry version 3."
+	| locator |
 	code ifNil: [ ^ 'wrong_type' ].
 	(array isShortest and: [ code isShortest ]) ifFalse: [ ^ 'not_deterministic' ].
 	(kind = #frame and: [ array argument ~= 11 ]) ifTrue: [ ^ 'wrong_length' ].
 	code argument = 0 ifTrue: [ ^ 'unregistered_value' ].
 	kind = #opaque ifTrue: [
-		^ registry = 1 ifTrue: [ 'unregistered_value' ] ifFalse: [ 'unknown_item_kind' ] ].
+		locator := code argument = 6 and: [ reader >= 3 ].
+		(registry > reader or: [ locator and: [ registry >= 3 ] ]) ifTrue: [ ^ 'unknown_item_kind' ].
+		^ locator ifTrue: [ 'forbidden_combination' ] ifFalse: [ 'unregistered_value' ] ].
 	^ nil
 ]
 

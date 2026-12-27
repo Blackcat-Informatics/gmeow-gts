@@ -147,11 +147,11 @@ fun compareRowKeys(left: List<ULong>, right: List<ULong>): Int {
     return left.size.compareTo(right.size)
 }
 
-private fun graphOf(decoder: Decoder, registryVersion: ULong): ULong? {
+private fun graphOf(decoder: Decoder, newer: Boolean): ULong? {
     val offset = decoder.offset
     val size = decoder.array()
     if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
-    val tag = contentCode(decoder, 2uL, registryVersion)
+    val tag = contentCode(decoder, 2uL, newer)
     if (size != tag) throw ContentError(WireReason.WRONG_LENGTH, offset)
     return if (tag == 2uL) decoder.uint() else null
 }
@@ -233,7 +233,7 @@ private fun distinctAnnotations(parts: Iterable<RowParts>, writtenAlike: TermIde
 
 /** The optional inputs of [decodeRows]. */
 data class RowOptions(
-    val registryVersion: ULong = 1uL,
+    val newer: Boolean = false,
     val previous: PreviousRows? = null,
     val writtenAlike: TermIdentity = IDENTITY,
 )
@@ -259,8 +259,7 @@ private fun previousRow(frameType: Int, previous: PreviousRows?): Row? =
  */
 fun decodeRows(frameType: Int, content: WireBytes, payload: WireBytes, options: RowOptions = RowOptions()): DecodedRows {
     require(frameType in PAYLOAD_SIZES) { "frame type is not a row frame" }
-    require(options.registryVersion >= 1uL) { "registry version must be positive" }
-    val registryVersion = options.registryVersion
+    val newer = options.newer
 
     val record = Decoder(content, 0) { reason, offset -> ContentError(reason, offset) }
     var order: RowOrder? = null
@@ -268,7 +267,7 @@ fun decodeRows(frameType: Int, content: WireBytes, payload: WireBytes, options: 
         record.record(1)
     } else {
         record.record(2)
-        order = if (contentCode(record, 2uL, registryVersion) == 1uL) RowOrder.CANONICAL else RowOrder.UNORDERED
+        order = if (contentCode(record, 2uL, newer) == 1uL) RowOrder.CANONICAL else RowOrder.UNORDERED
     }
     val count = record.uint(minimum = 1uL)
     if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
@@ -284,7 +283,7 @@ fun decodeRows(frameType: Int, content: WireBytes, payload: WireBytes, options: 
     }
 
     val graphsAt = decoder.offset
-    val graphRuns = readRuns(decoder) { graphOf(decoder, registryVersion) }
+    val graphRuns = readRuns(decoder) { graphOf(decoder, newer) }
     var predicates: List<Pair<ULong, ULong>> = emptyList()
     val predicatesAt = decoder.offset
     if (frameType == QUADS) predicates = readRuns(decoder) { decoder.uint() }

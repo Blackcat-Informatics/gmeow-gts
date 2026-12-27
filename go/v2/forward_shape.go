@@ -82,10 +82,30 @@ func checkStringIndexContent(item []byte) Reason {
 }
 
 func shapeOf(kind uint64) contentShape {
+	return shapeFor(kind, 1)
+}
+
+// shapeFor is the envelope shape of the content record of a frame type for a
+// reader of registry version reader: the records of keys and sealed frames
+// (P8 4.2, 6.1) are known to a reader of version 2 or later, which judges
+// them at element 4 whatever the segment's version (P1 3.1).
+func shapeFor(kind, reader uint64) contentShape {
+	if reader >= 2 && kind == keysType {
+		return contentShape{fields: []shapeField{shapeArray2, shapeUint, shapeUint}}
+	}
+	if reader >= 2 && kind == sealedType {
+		return contentShape{fields: []shapeField{shapeArray3, shapeUint, shapeUint, shapeDigest}}
+	}
 	if kind < uint64(len(shapeByType)) && shapeByType[kind] != nil {
 		return contentShape{fields: shapeByType[kind]}
 	}
 	return contentShape{anyLow: 1}
+}
+
+// versionedShape reports whether shapeFor differs for the type from the shape that a
+// reader of registry version 1 judges.
+func versionedShape(kind, reader uint64) bool {
+	return reader >= 2 && (kind == keysType || kind == sealedType)
 }
 
 func (s *contentShape) nextField() (shapeField, bool) {

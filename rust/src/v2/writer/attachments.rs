@@ -20,7 +20,7 @@ use crate::{
         index_claims::digest as digest_bytes,
         BLAKE3_256,
     },
-    wire,
+    wire::{self, uint},
 };
 
 const EXTERNAL: u64 = 12;
@@ -110,9 +110,9 @@ impl SegmentWriter {
     /// Returns [`AttachmentWriteError`] when a value is empty, when a blob's
     /// bytes differ from its declared length or digest, when a blob is
     /// duplicated, or when a frame cannot be appended.
-    pub fn append_attachment_regions<'a>(
+    pub fn append_attachment_regions<'a, 'v>(
         &mut self,
-        values: impl IntoIterator<Item = &'a [u8]>,
+        values: impl IntoIterator<Item = &'v [u8]>,
         blobs: impl IntoIterator<Item = Blob<'a>>,
     ) -> Result<(), AttachmentWriteError> {
         let mut sorted_values = BTreeMap::new();
@@ -209,10 +209,6 @@ fn plan_blobs<'a>(
         }
     }
     Ok(planned)
-}
-
-fn uint(number: usize) -> Value {
-    Value::from(number as u64)
 }
 
 fn media_value(media: Option<&str>) -> Value {

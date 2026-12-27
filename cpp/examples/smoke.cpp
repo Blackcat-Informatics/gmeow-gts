@@ -101,6 +101,7 @@ int main(int argc, char **argv) {
     expect_contains("cpp clean-read read JSON", clean_read, "\"schema\":\"gts-capi-read-v1\"");
     expect_contains("cpp clean-read read JSON", clean_read, "\"clean\":true");
     expect_contains("verify JSON", gts::verify_json(input), "\"schema\":\"gts-capi-verify-v1\"");
+    expect_contains("cpp v2 read JSON", gts::v2_read_json(input), "\"schema\":\"gts-capi-read-v2\"");
 
     const std::string damaged_read = gts::read_json(damaged);
     expect_contains("cpp damaged-diagnostic-read read JSON", damaged_read, "\"schema\":\"gts-capi-read-v1\"");

@@ -3,7 +3,10 @@
 
 package v2
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // StreamPoint is the P7 §3.8 value for the received input point. Its saved
 // records and arrival values belong to the caller.
@@ -44,7 +47,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 	}
 	content := h.checks.content
 	_, foldedSuppress := content.foldedRecords[pos]
-	wireFindings := frameWireFindings(h.frame.item, pos)
+	wireFindings := append(frameWireFindings(h.frame.item, pos), wire.parityFindings...)
 	if root := h.checks.indexRoot; root != nil {
 		count, head, ok := indexContent(wire.Content)
 		if !ok || count != p.commits.prefix.count-1 || head != p.head {
@@ -126,6 +129,42 @@ type forwardResults struct {
 	result        ReadResult
 	listing       []ArrivalItem
 	tailPosition  int
+	// ordered is true while the findings of the current segment are in the order
+	// of their steps.
+	ordered bool
+	// pendingProfile holds profile findings whose frame a pending decision still holds back.
+	pendingProfile []profileNote
+}
+
+type profileNote struct {
+	finding Finding
+	restate bool
+	onFrame bool
+}
+
+// placeProfile puts a profile finding in the list of the frame at its position, or in the
+// segment's list for an item that is not a frame, at the step PROFILE CHECKS.
+func (r *forwardResults) placeProfile(note profileNote) {
+	f := note.finding
+	s := &r.result.File.Segments[len(r.result.File.Segments)-1]
+	if !note.onFrame {
+		r.noteSegment(s, stepFinding{f, findingStep(f.Code, 0)})
+		return
+	}
+	at, found := slices.BinarySearchFunc(s.Frames, *f.Position, func(frame FrameResult, p uint64) int {
+		return cmp.Compare(frame.Position, p)
+	})
+	if !found {
+		r.pendingProfile = append(r.pendingProfile, note)
+		return
+	}
+	frame := &s.Frames[at]
+	if note.restate {
+		frame.Findings = slices.DeleteFunc(slices.Clone(frame.Findings), func(old Finding) bool {
+			return old.Code == FindingProfileViolation && old.Subject != nil && f.Subject != nil && *old.Subject.Check == *f.Subject.Check
+		})
+	}
+	frame.Findings = mergeFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
 }
 
 func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults {
@@ -150,7 +189,7 @@ func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults 
 func (r *forwardResults) begin(s SegmentResult) {
 	r.result.File.Segments = append(r.result.File.Segments, s)
 	r.result.File.End = EndNoCommit
-	r.tailPosition = -1
+	r.tailPosition, r.ordered = -1, false
 	r.priorSuppress = r.result.File.Visible.UnauthenticatedSuppress
 }
 
@@ -184,7 +223,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	}
 	if delta.firstSealing {
 		if s.Canonical.Claimed {
-			s.Findings = addSegmentFinding(s.Findings, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
+			r.noteSegment(s, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
 			s.Integrity = IntegrityDamaged
 		}
 		for i := range s.Frames {
@@ -234,6 +273,11 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		}
 	}
 	r.listing = append(r.listing, delta.arrivals...)
+	waiting := r.pendingProfile
+	r.pendingProfile = nil
+	for _, note := range waiting {
+		r.placeProfile(note)
+	}
 }
 
 // Snapshot copying belongs to the consumer. The parser never copies its

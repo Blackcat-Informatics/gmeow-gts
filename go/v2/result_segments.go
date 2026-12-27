@@ -21,6 +21,7 @@ func (b *resultBuild) segment(index int) SegmentResult {
 		Profile:          profile,
 		Canonical:        b.canonical(index),
 		ContentDigest:    b.segmentContentDigest(index),
+		Publication:      s.publication,
 	}
 	result.Canonical.Claimed = canonicalClaimed(s)
 	auth := b.authenticate(index)
@@ -69,7 +70,7 @@ func anchoredFrames(s Segment) uint64 {
 		if frame == nil || frame.Transparent || frame.EffectiveID == nil {
 			continue
 		}
-		if frame.Link != Linked && frame.Link != Healed {
+		if frame.detached || (frame.Link != Linked && frame.Link != Healed) {
 			break
 		}
 		count++
@@ -233,7 +234,3 @@ func signatureOutcomes(signatures []SignatureResult, coverage []signatureCoverag
 func canonicalClaimed(s Segment) bool {
 	return s.Items[0].Kind == HeaderItem && s.headerOutcome() == openerReadable && s.Opener.Canonical == 1
 }
-
-// detached reports whether the frame at position is detached: reading resumed at a
-// parity frame after a damaged region and its predecessor is the anchor of that parity
-// frame, not the frame before it (P5 section 7.2).

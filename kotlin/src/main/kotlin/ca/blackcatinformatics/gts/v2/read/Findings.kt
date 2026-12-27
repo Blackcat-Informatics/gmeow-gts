@@ -167,7 +167,9 @@ val REASON_CODES: Map<String, Int> =
         "failed_openings" to 96,
         "aead" to 97,
         "commitment" to 98,
-        // The reasons of registry version 3 that a payload reference and a string index give (P1 3.1a, P5 4.6).
+        // The reasons of registry version 3 that a payload reference, a summary and a string index give (P1 3.1a, P5 4.5, P5 4.6).
+        "summary_range" to 101,
+        "summary_membership" to 102,
         "reference_target" to 103,
         "string_index" to 104,
     )

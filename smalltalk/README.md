@@ -22,8 +22,12 @@ native cryptography.
 Build the local runtime image:
 
 ```bash
-docker build -t gmeow-gts-smalltalk smalltalk
+eval "$(scripts/zstd-reference.sh | sed 's/^/export /')"
+docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" -t gmeow-gts-smalltalk smalltalk
 ```
+
+`scripts/zstd-reference.sh` builds libzstd 1.5.7 from its release archive, checked against a pinned
+digest. The image installs that build, the reference encoder of the storage profile.
 
 Run the SUnit conformance and unit tests:
 
@@ -80,6 +84,11 @@ Use `committedFramesAt:` for the committed frame count. With registry 3
 declared by both segment and reader, whole reads check the type runs,
 graph directory, range root and pack members of a structural index.
 The Smalltalk engine has no forward or sparse read interface.
+With registry 3 declared by both segment and reader, a whole read judges the envelope,
+content record, revision, bank, coordinate and slot length of a `state_page` frame.
+It opens no slot. The reader does not judge the descriptor in an `executable` frame.
+The working-state classes judge the P12 state operations that need no descriptor inspection,
+guest runtime, signed observation, forward read or range read.
 A reader of registry 3 reads the `string_index` frame of P5 section 4.6 and the
 `stored_reference` payload storage of P1 section 3.1a. `GtsV2ContentRead>>stringIndexesAt:`
 gives the admitted indexes of a segment with the verdict of the comparison with their

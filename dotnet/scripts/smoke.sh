@@ -31,9 +31,10 @@ else
     --user "$(id -u):$(id -g)" \
     -e DOTNET_CLI_HOME=/tmp/dotnet-cli \
     -e NUGET_PACKAGES=/tmp/nuget-packages \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${DOTNET_SDK_IMAGE}" \
     dotnet run --project "${SMOKE_PROJECT}" -- \

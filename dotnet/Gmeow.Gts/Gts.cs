@@ -84,6 +84,64 @@ public static class Gts
             NativeMethods.gts_read_json(data, ToUIntPtr(data.Length), out buffer, out error));
     }
 
+    public static string V2ReadJson(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        return CallString("gts_v2_read_json", (out NativeMethods.GtsBuffer buffer, out IntPtr error) =>
+            NativeMethods.gts_v2_read_json(data, ToUIntPtr(data.Length), out buffer, out error));
+    }
+
+    public static byte[] V2ReadResult(byte[] data, string declaration)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(declaration);
+        CheckNoNul(declaration, nameof(declaration));
+        IntPtr nativeDeclaration = Marshal.StringToCoTaskMemUTF8(declaration);
+        try
+        {
+            return CallBytes("gts_v2_read_result", (out NativeMethods.GtsBuffer buffer, out IntPtr error) =>
+                NativeMethods.gts_v2_read_result(data, ToUIntPtr(data.Length), nativeDeclaration, out buffer, out error));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(nativeDeclaration);
+        }
+    }
+
+    public static byte[] V2Compact(byte[] data, string declaration)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(declaration);
+        CheckNoNul(declaration, nameof(declaration));
+        IntPtr nativeDeclaration = Marshal.StringToCoTaskMemUTF8(declaration);
+        try
+        {
+            return CallBytes("gts_v2_compact", (out NativeMethods.GtsBuffer buffer, out IntPtr error) =>
+                NativeMethods.gts_v2_compact(data, ToUIntPtr(data.Length), nativeDeclaration, out buffer, out error));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(nativeDeclaration);
+        }
+    }
+
+    public static byte[] V2ReadNestedResults(byte[] data, string declaration)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(declaration);
+        CheckNoNul(declaration, nameof(declaration));
+        IntPtr nativeDeclaration = Marshal.StringToCoTaskMemUTF8(declaration);
+        try
+        {
+            return CallBytes("gts_v2_read_nested_results", (out NativeMethods.GtsBuffer buffer, out IntPtr error) =>
+                NativeMethods.gts_v2_read_nested_results(data, ToUIntPtr(data.Length), nativeDeclaration, out buffer, out error));
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(nativeDeclaration);
+        }
+    }
+
     public static string VerifyJson(byte[] data)
     {
         ArgumentNullException.ThrowIfNull(data);
@@ -250,6 +308,14 @@ public static class Gts
     private static string CopyUtf8(IntPtr value)
     {
         return value == IntPtr.Zero ? string.Empty : Marshal.PtrToStringUTF8(value) ?? string.Empty;
+    }
+
+    private static void CheckNoNul(string value, string name)
+    {
+        if (value.Contains('\0'))
+        {
+            throw new ArgumentException("Value must not contain NUL characters.", name);
+        }
     }
 
     private static UIntPtr ToUIntPtr(int value)

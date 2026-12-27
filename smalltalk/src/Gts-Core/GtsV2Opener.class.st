@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2Opener,
 	#superclass : #Object,
-	#instVars : [ 'registry', 'hashAlgorithm', 'identifier', 'digestLength', 'statedOffset', 'end', 'lineage', 'profile', 'past', 'marksIgnored', 'canonicalClaim' ],
+	#instVars : [ 'registry', 'hashAlgorithm', 'identifier', 'digestLength', 'statedOffset', 'end', 'lineage', 'profile', 'past', 'marksIgnored', 'observedCodes', 'canonicalClaim' ],
 	#category : #'Gts-Core'
 }
 
@@ -65,16 +65,26 @@ GtsV2Opener >> marksIgnored [
 ]
 
 { #category : #accessing }
+GtsV2Opener >> marksIgnoredFor: readerRegistry [
+	"The marks that a reader of registry version readerRegistry does not apply: those that are not applicable by grammar and those that name a finding or a reason that its version does not hold (P1-96, P2 5.1 and 6.1, P8 3.4 and 3.5)."
+	| findings reasons |
+	findings := readerRegistry <= 1 ifTrue: [ 48 ] ifFalse: [ 53 ].
+	reasons := readerRegistry <= 1 ifTrue: [ 92 ] ifFalse: [ readerRegistry = 2 ifTrue: [ 98 ] ifFalse: [ 104 ] ].
+	^ marksIgnored + (observedCodes count: [ :code | code key > findings or: [ code value > reasons ] ])
+]
+
+{ #category : #accessing }
 GtsV2Opener >> lineage [
 	^ lineage ifNotNil: [ { lineage first ifNotNil: [ :digest | digest copy ]. lineage second } ]
 ]
 
 { #category : #parsing }
-GtsV2Opener >> read: item resync: isResync [
+GtsV2Opener >> read: item resync: isResync reader: reader [
+	"Read an opener for a reader of registry version reader. A hash algorithm or canonical form that it does not hold is unknown only in a segment above that version (P2-57)."
 	| bound fields |
 	bound := isResync ifTrue: [ item end min: item start + 4096 ] ifFalse: [ item end ].
 	fields := item fields: (isResync ifTrue: [ 11 ] ifFalse: [ 7 ]) bound: bound.
-	self readPrefix: fields resync: isResync bound: bound candidate: false.
+	self readPrefix: fields resync: isResync bound: bound reader: reader candidate: false.
 	isResync
 		ifTrue: [ self readResyncSuffix: fields item: item bound: bound ]
 		ifFalse: [
@@ -88,7 +98,7 @@ GtsV2Opener >> readCandidate: item charging: charge [
 	| prefix fields stored |
 	prefix := item cappedAt: item start + 104.
 	fields := prefix fields: 11.
-	self readPrefix: fields resync: true bound: prefix end candidate: true.
+	self readPrefix: fields resync: true bound: prefix end reader: 1 candidate: true.
 	statedOffset = (item start - 1) ifFalse: [ ^ nil ].
 	charge value ifFalse: [ ^ nil ].
 	stored := self readResyncSuffix: (item cursorFrom: fields offset) item: item bound: item end.
@@ -96,14 +106,14 @@ GtsV2Opener >> readCandidate: item charging: charge [
 ]
 
 { #category : #parsing }
-GtsV2Opener >> readPrefix: fields resync: isResync bound: bound candidate: isCandidate [
+GtsV2Opener >> readPrefix: fields resync: isResync bound: bound reader: reader candidate: isCandidate [
 	fields next uint.
 	fields next uint = 2 ifFalse: [ GtsV2EnvelopeError signal: 'out_of_range' ].
 	isResync ifTrue: [ self checkMarker: fields next ].
 	registry := fields next uint.
 	registry = 0 ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
 	hashAlgorithm := fields next uint.
-	(hashAlgorithm = 0 or: [ (isCandidate or: [ registry = 1 ]) and: [ hashAlgorithm ~= 1 ] ])
+	(hashAlgorithm = 0 or: [ (isCandidate or: [ registry <= reader ]) and: [ hashAlgorithm ~= 1 ] ])
 		ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	digestLength := hashAlgorithm = 1 ifTrue: [ 32 ] ifFalse: [ nil ].
 	fields next optionUpTo: bound do: [ :value |
@@ -113,7 +123,7 @@ GtsV2Opener >> readPrefix: fields resync: isResync bound: bound candidate: isCan
 		fields next optionUpTo: bound do: [ :claim |
 			| code |
 			code := claim uint.
-			(code = 0 or: [ registry = 1 and: [ code ~= 1 ] ])
+			(code = 0 or: [ registry <= reader and: [ code ~= 1 ] ])
 				ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 			canonicalClaim := code ] ].
 	fields next optionUpTo: bound do: [ :encodedLineage |
@@ -164,6 +174,7 @@ GtsV2Opener >> checkMarks: field bound: bound [
 	| marks count previous mark |
 	marks := field list.
 	marksIgnored := 0.
+	observedCodes := OrderedCollection new.
 	count := 0.
 	[ marks hasNext ] whileTrue: [
 		mark := marks next.
@@ -225,12 +236,17 @@ GtsV2Opener >> appliesHostileMark: fields [
 
 { #category : #validation }
 GtsV2Opener >> appliesObservedMark: fields [
-	| reason |
+	| reason finding reasonCode |
 	(self appliesTarget: fields next allowScope: false) ifFalse: [ ^ false ].
-	(fields next uint between: 1 and: 48) ifFalse: [ ^ false ].
+	"Decoding admits the codes of the highest registry version; marksIgnoredFor: counts the marks that the reader's version does not know (P1-96)."
+	finding := fields next uint.
+	(finding between: 1 and: 53) ifFalse: [ ^ false ].
 	reason := fields next.
+	reasonCode := 0.
 	reason optionUpTo: reason end do: [ :value |
-		(value uint between: 1 and: 92) ifFalse: [ ^ false ] ].
+		reasonCode := value uint.
+		(reasonCode between: 1 and: 104) ifFalse: [ ^ false ] ].
 	fields next uint.
+	observedCodes add: finding -> reasonCode.
 	^ true
 ]

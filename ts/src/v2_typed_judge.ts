@@ -63,14 +63,14 @@ export class UnknownCode extends Error {
 /** Registry versions for keys, sealed, snapshot and certification (P2). */
 function frameTypeSince(code: number): number {
     if (code === 17 || code === 18) return 2;
-    return code >= 19 && code <= 25 ? 3 : 0;
+    return code >= 19 && code <= 26 ? 3 : 0;
 }
 
-function fail(reason: HeaderError["reason"], offset: number): never {
+export function fail(reason: HeaderError["reason"], offset: number): never {
     throw new HeaderError(reason, offset);
 }
 
-function contentCode(
+export function contentCode(
     decoder: Decoder,
     last: number,
     since?: (code: number) => number,
@@ -87,7 +87,7 @@ function contentCode(
     return Number(value);
 }
 
-function uintFrom(
+export function uintFrom(
     decoder: Decoder,
     minimum: bigint,
     maximum = UINT_MAX,
@@ -98,20 +98,20 @@ function uintFrom(
     return value;
 }
 
-function integer(decoder: Decoder): bigint {
+export function integer(decoder: Decoder): bigint {
     return decoder.peekByte() >> 5 === 1
         ? -1n - decoder.head(1)
         : decoder.head(0);
 }
 
-function list<T>(decoder: Decoder, read: () => T): T[] {
+export function list<T>(decoder: Decoder, read: () => T): T[] {
     const count = decoder.head(4);
     const items: T[] = [];
     for (let index = 0n; index < count; index++) items.push(read());
     return items;
 }
 
-function end(decoder: Decoder): void {
+export function end(decoder: Decoder): void {
     if (decoder.offset !== decoder.bytes.length) {
         fail("wrong_length", decoder.offset);
     }
@@ -255,7 +255,14 @@ function readForms(decoder: Decoder): NonNullable<Block["forms"]> {
     return { forms, datatypes: datatypes.length, indexes };
 }
 
-function readValue(decoder: Decoder): void {
+/** A typed value of a `terms` block or a summary bound: its kind and its comparable key. */
+export interface ReadValue {
+    kind: number;
+    /** The value as a pair that orders like the value: seconds and nanoseconds for a time. */
+    key: readonly [bigint, bigint];
+}
+
+export function readValue(decoder: Decoder): ReadValue {
     const offset = decoder.offset;
     const size = decoder.head(4);
     if (size === 0n) fail("wrong_length", offset);
@@ -263,14 +270,11 @@ function readValue(decoder: Decoder): void {
     if (size !== (kind === 4 ? 3n : 2n)) fail("wrong_length", offset);
     switch (kind) {
         case 1:
-            decoder.boolean();
-            break;
+            return { kind, key: [decoder.boolean() ? 1n : 0n, 0n] };
         case 2:
-            decoder.uint();
-            break;
+            return { kind, key: [decoder.uint(), 0n] };
         case 3:
-            integer(decoder);
-            break;
+            return { kind, key: [integer(decoder), 0n] };
         case 4: {
             const secondsAt = decoder.offset;
             const seconds = integer(decoder);
@@ -278,11 +282,13 @@ function readValue(decoder: Decoder): void {
                 fail("out_of_range", secondsAt);
             }
             const nanosAt = decoder.offset;
-            if (decoder.uint() > MAX_NANOSECOND) fail("out_of_range", nanosAt);
-            break;
+            const nanoseconds = decoder.uint();
+            if (nanoseconds > MAX_NANOSECOND) fail("out_of_range", nanosAt);
+            return { kind, key: [seconds, nanoseconds] };
         }
         default:
             decoder.byteString();
+            return { kind, key: [0n, 0n] };
     }
 }
 

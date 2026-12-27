@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier' ],
 	#category : #'Gts-Core'
 }
 
@@ -57,6 +57,28 @@ GtsV2WireEvent >> unknownItemKind [
 { #category : #initialization }
 GtsV2WireEvent >> unknownItemKind: code [
 	unknownItemKind := code
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> isSuppressItem [
+	"Whether the event is a frame item of type suppress that no header makes readable, which is delimited and never folded (P7 1.3, VISIBILITY)."
+	^ suppressItem == true
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> isFramedSuppress [
+	"Whether the item is a frame item whose frame type is the uint 7, suppress, whatever its envelope holds (PF-container check 1 counts such items of a readable segment)."
+	^ framedSuppress == true
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> framedSuppress: aBoolean [
+	framedSuppress := aBoolean
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> suppressItem: aBoolean [
+	suppressItem := aBoolean
 ]
 
 { #category : #accessing }
@@ -133,6 +155,44 @@ GtsV2WireEvent >> failsFraming [
 { #category : #initialization }
 GtsV2WireEvent >> framingFailure: failed [
 	framingFailure := failed
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> framingOpener: anOpener frame: aFrame [
+	"The opener or the frame envelope as a reader of registry version 1 reads it, by which framing is judged (P1 6.7)."
+	framingOpener := anOpener.
+	framingFrame := aFrame
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingFrame [
+	^ framingFrame
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingRegistry [
+	"The version of the segment that the item opens, or nil when a reader of registry version 1 checks no link there."
+	^ self framingIdentifier ifNotNil: [ (framingOpener ifNil: [ opener ]) registry ]
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingLink [
+	"The link state of a frame in the chain that decides framing, or nil for another item."
+	^ framingLink
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> framingIdentifier [
+	"The identifier that the item gives to the chain that decides framing, or nil."
+	^ self startsSegment
+		ifTrue: [ (framingOpener ifNil: [ opener ]) ifNotNil: [ :read | read identifier ] ]
+		ifFalse: [ framingIdentifier ]
+]
+
+{ #category : #initialization }
+GtsV2WireEvent >> framingLink: state identifier: identifier [
+	framingLink := state.
+	framingIdentifier := identifier
 ]
 
 { #category : #initialization }

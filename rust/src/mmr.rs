@@ -12,8 +12,8 @@ use std::fmt::Write as _;
 use ciborium::value::Value;
 
 use crate::wire::{
-    blake3_256, canonical, content_id, header_id, hex, iter_items, map_get, unwrap_header, MAGIC,
-    VERSION,
+    blake3_256, canonical, content_id, header_id, hex, iter_items, map_get, uint, unwrap_header,
+    MAGIC, VERSION,
 };
 
 /// Stable detached proof schema tag emitted by [`Proof::to_json`].
@@ -84,10 +84,6 @@ struct Node {
     hash: Vec<u8>,
     left: Option<Box<Node>>,
     right: Option<Box<Node>>,
-}
-
-fn uint(n: usize) -> Value {
-    Value::from(n as u64)
 }
 
 fn leaf_hash(index: usize, frame_id: &[u8]) -> Vec<u8> {

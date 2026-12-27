@@ -425,7 +425,7 @@ def test_closing_index_checks_digest_claims_after_a_transparent_stop() -> None:
     root = RangeAccumulator(head).root().digest
     payload = cbor2.dumps([[], [], [1, 0, 0, []], root, [2, bytes(32)], []])
     index = encode_plain_frame(head, 15, [0, head], payload)
-    result = read_content(opener + transparent + index)
+    result = read_content(opener + transparent + index, registry_version=1)
     assert any(finding.code == "unsupported_critical" for finding in result.findings)
     assert {
         (finding.position, finding.reason)
@@ -495,7 +495,7 @@ def test_reader_matches_parity_diagnostics(part: str, name: str) -> None:
                             value(length),
                         )
                     ] += 1
-        result = read_content(raw, capacity)
+        result = read_content(raw, capacity, registry_version=1)
         parity_positions = {
             (ordinal, frame.position)
             for ordinal, segment in enumerate(result.wire.segments)
@@ -648,7 +648,7 @@ def test_own_fold_consumes_its_weight_before_the_file_fold(
 )
 def test_whole_content_findings(part: str, name: str) -> None:
     for raw, file_result, capacity in _read_results(part, name):
-        result = read_content(raw, capacity)
+        result = read_content(raw, capacity, registry_version=1)
         assert result.fold is not None
         expected = Counter(
             (segment, position, "labelling_refused", reason, None)
@@ -954,7 +954,7 @@ def test_transparent_stop_blocks_state_via_a_stopped_ordinary_frame(
     later.append(6, [1], cbor2.dumps([[[1, 0], [3, commit]]]))
 
     raw = first_header + transparent + stopped_frame + later.to_bytes()
-    result = read_content(raw)
+    result = read_content(raw, registry_version=1)
     if ordinary_after_stop:
         assert not result.states
         assert any(f.reason == "state_unavailable" for f in result.findings)

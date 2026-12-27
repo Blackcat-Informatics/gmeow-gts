@@ -26,7 +26,7 @@ func (b *resultBuild) integrity(index int, seg SegmentResult) IntegrityState {
 			if item.Reason != UnknownItemKind {
 				return IntegrityDamaged
 			}
-		case OffsetsItem, LocatorItem:
+		case OffsetsItem, LocatorItem, SnapshotLocatorItem:
 			if item.Reason != "" {
 				return IntegrityDamaged
 			}

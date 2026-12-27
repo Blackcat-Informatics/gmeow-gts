@@ -36,6 +36,7 @@ else
     --user "$(id -u):$(id -g)" \
     -e COMPOSER_HOME=/tmp/composer \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     --entrypoint composer \
     "${COMPOSER_IMAGE}" \
@@ -61,10 +62,11 @@ else
   fi
   docker build -t "${PHP_FFI_IMAGE}" php
   docker run --rm \
-    -e GTS_LIBGTS=/workspace/rust/target/debug/libgts.so \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e GTS_LIBGTS=/gts-capi-target/libgts.so \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${PHP_FFI_IMAGE}" \
     php -d ffi.enable=1 php/tests/smoke.php \

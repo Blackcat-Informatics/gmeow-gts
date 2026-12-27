@@ -56,7 +56,7 @@ test("an option is absent as [1] and present as [2, value]; [0] and a mismatched
 
 test("the scanner accepts the resync opener of the segment and agrees with the walk", () => {
     const budget = new PayloadBudget();
-    const found = new ResyncScanner(input).scan(0, input.length, budget);
+    const found = new ResyncScanner(input, 1n).scan(0, input.length, budget);
     assert.equal(found?.kind, "accepted");
     if (found?.kind !== "accepted") return;
     assert.equal(found.value.claimedOffset, BigInt(found.offset));
@@ -73,10 +73,10 @@ test("the scanner accepts the resync opener of the segment and agrees with the w
 test("a candidate whose bytes are damaged is not accepted", () => {
     const damaged = input.slice();
     const budget = new PayloadBudget();
-    const found = new ResyncScanner(input).scan(0, input.length, budget);
+    const found = new ResyncScanner(input, 1n).scan(0, input.length, budget);
     assert.ok(found?.kind === "accepted");
     damaged[found.value.nextOffset - 1] ^= 1;
-    const again = new ResyncScanner(damaged).scan(
+    const again = new ResyncScanner(damaged, 1n).scan(
         0,
         damaged.length,
         new PayloadBudget(),

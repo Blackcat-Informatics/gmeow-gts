@@ -11,16 +11,42 @@ type keyUses struct {
 	count   uint64
 }
 
+// keyUseTable holds the uses of each key index. A projection adds its own uses
+// over those of the live reader, which stay readable and unchanged below them.
+// The live reader then records the same uses without meeting them.
+type keyUseTable struct {
+	below *keyUseTable
+	own   map[uint64]keyUses
+}
+
+func (t *keyUseTable) get(index uint64) (keyUses, bool) {
+	for ; t != nil; t = t.below {
+		if use, ok := t.own[index]; ok {
+			return use, true
+		}
+	}
+	return keyUses{}, false
+}
+
+func (t *keyUseTable) set(index uint64, use keyUses) {
+	if t.own == nil {
+		t.own = make(map[uint64]keyUses)
+	}
+	t.own[index] = use
+}
+
 type segmentKeyTable struct {
 	projection *forwardJournal
-	newer      bool
-	entries    []keyEntry
-	byID       map[[32]byte]uint64
-	uses       map[uint64]keyUses
+	// private is true when no other table shares the array of entries.
+	private bool
+	newer   bool
+	entries []keyEntry
+	byID    map[[32]byte]uint64
+	uses    *keyUseTable
 }
 
 func newSegmentKeyTable(newer bool) *segmentKeyTable {
-	return &segmentKeyTable{newer: newer, byID: make(map[[32]byte]uint64), uses: make(map[uint64]keyUses)}
+	return &segmentKeyTable{newer: newer, byID: make(map[[32]byte]uint64), uses: &keyUseTable{}}
 }
 
 func (s Segment) keyTable(reader uint64) *segmentKeyTable {
@@ -36,19 +62,12 @@ func (table *segmentKeyTable) observeUse(item Item, position int) {
 	if !ok {
 		return
 	}
-	use := table.uses[index]
+	use, _ := table.uses.get(index)
 	if use.count == 0 {
 		use.first = position
 	}
 	use.count++
-	table.setUse(index, use)
-}
-
-func (table *segmentKeyTable) setUse(index uint64, use keyUses) {
-	if table.projection != nil {
-		saveMapEntry(table.projection, table.uses, index)
-	}
-	table.uses[index] = use
+	table.uses.set(index, use)
 }
 
 // apply judges the frame under P8 sections 4.2 and 4.3. Only a structurally
@@ -143,7 +162,7 @@ func (table *segmentKeyTable) install(frame *Frame, next int, declaration *keyDe
 	}
 	entry, wrappers := declaration.key, declaration.wrappers
 	n := uint64(len(table.entries))
-	use, seen := table.uses[n]
+	use, seen := table.uses.get(n)
 	if !seen || use.first != next {
 		return UnorderedOrRepeated
 	}

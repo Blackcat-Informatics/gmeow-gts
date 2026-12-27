@@ -361,10 +361,9 @@ func (s Segment) foldedSuppress(keys sealKeys, payloads *payloadBudget, failed m
 // valid commits). A frame is authenticated when its link holds and either a
 // valid authenticating commit stands at or after it, or an authenticating
 // signature on a later or the same frame that is not a commit covers it through
-// an unbroken run of frames whose links hold. A frame is detached only where
-// reading resumes at a parity frame after a damaged region, which this reader
-// does not do, so no frame is detached here. The retirement of an algorithm is
-// not judged: the reader keeps no retirement table.
+// an unbroken run of frames whose links hold. A detached frame begins a run, so
+// no signature after it covers a frame before it. The retirement of an algorithm
+// is not judged: the reader keeps no retirement table.
 func (s Segment) authenticatedFrames(trusted map[Digest]bool, valid map[int]bool) []bool {
 	authenticated := make([]bool, len(s.Items))
 	var commitAfter, covered bool
@@ -389,6 +388,9 @@ func (s Segment) authenticatedFrames(trusted map[Digest]bool, valid map[int]bool
 			}
 		}
 		authenticated[i] = commitAfter || covered
+		if frame.detached {
+			covered = false
+		}
 	}
 	return authenticated
 }
