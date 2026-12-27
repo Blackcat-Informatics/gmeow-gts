@@ -15,7 +15,7 @@ from ._decode import WireError, _Decoder
 
 _REGISTRY_VERSION = 1
 # A writer sets registry version 3 in every new opener (P2-15). Version 1 is
-# re-encoded only to recompute the identifier of a registry 1 segment read.
+# re-encoded only to recompute the identifier of a stored registry 1 segment.
 _WRITER_REGISTRY_VERSION = 3
 _BLAKE3_256 = 1
 _CANONICAL_FORM = 1
@@ -37,7 +37,13 @@ class Lineage:
 
 @dataclass(frozen=True, slots=True)
 class Header:
-    registry_version: int = _REGISTRY_VERSION
+    """The fields of a segment opener.
+
+    The default registry version is the one a writer writes (P2-15). A decoded
+    header holds the version its stored opener declares.
+    """
+
+    registry_version: int = _WRITER_REGISTRY_VERSION
     hash_algorithm: int = _BLAKE3_256
     profile: int | None = None
     canonical: int | None = None
@@ -113,8 +119,18 @@ def decode_header(
     return DecodedHeader(header, decoder.offset, identifier)
 
 
+def _check_writer_registry(header: Header) -> None:
+    """Refuse a new opener that declares a registry version other than 3 (P2-15)."""
+    version = header.registry_version
+    if type(version) is not int or version != _WRITER_REGISTRY_VERSION:
+        raise ValueError(
+            f"a writer writes registry version {_WRITER_REGISTRY_VERSION} only "
+            f"(P2-15), not {version!r}; leave registry_version at its default"
+        )
+
+
 def _encode_opener_fields(
-    header: Header, registry_version: int = _WRITER_REGISTRY_VERSION
+    header: Header, registry_version: int
 ) -> tuple[int, int, list[object], list[object]]:
     if registry_version not in (_REGISTRY_VERSION, _WRITER_REGISTRY_VERSION):
         raise ValueError("only registry versions 1 and 3 can be encoded")
@@ -137,22 +153,20 @@ def _encode_opener_fields(
 
 
 def encode_header(header: Header) -> bytes:
-    """Encode the opener of a new segment at registry version 3 (P2-15).
+    """Encode the opener of a new segment, which declares registry version 3.
 
-    The header's `registry_version` is not consulted: no writer option changes
-    the registry of a new segment. A caller sets lineage from the preceding
+    Raises ValueError when `header.registry_version` is not 3 (P2-15) or when
+    another field cannot be written. A caller sets lineage from the preceding
     segment and sets the canonical claim only when it has produced the
     corresponding canonical file.
     """
+    _check_writer_registry(header)
     return _encode_opener(header, _WRITER_REGISTRY_VERSION)
 
 
-def reencode_header(header: Header) -> bytes:
-    """Re-encode a decoded registry 1 or 3 header at its declared registry.
-
-    A reader uses this to recompute the identifier of a segment it has read. It
-    is not a writer: a new segment goes through `encode_header`.
-    """
+def _reencode_header(header: Header) -> bytes:
+    # Re-encode a registry 1 or 3 header at its declared version, so that a
+    # check can recompute the identifier of a stored segment. It writes nothing.
     if type(header.registry_version) is not int:
         raise ValueError("registry version must be an integer")
     return _encode_opener(header, header.registry_version)

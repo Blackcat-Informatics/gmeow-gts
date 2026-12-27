@@ -4,6 +4,7 @@
 package v2
 
 import (
+	"bytes"
 	"testing"
 )
 
@@ -21,10 +22,7 @@ func TestAuthBrokenMiddleIsDerivedFromAWrittenSegment(t *testing.T) {
 	}
 	honest := storedFrames(t, vectorBytes(t, "auth-two-commits-two-signers.bin"))
 	keyA, keyB := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	if _, err := writer.Append(honest[0].frameType, honest[0].content, honest[0].payload); err != nil {
 		t.Fatal(err)
 	}
@@ -44,5 +42,7 @@ func TestAuthBrokenMiddleIsDerivedFromAWrittenSegment(t *testing.T) {
 	unit := hash("gts2 unit", f3.payload)
 	altered := hash("gts2 unit", []byte("altered"))
 	written := replaceOnce(t, writer.Bytes(), append([]byte{0x58, 0x20}, unit[:]...), append([]byte{0x58, 0x20}, altered[:]...))
-	requireFixtureLayout(t, written, stored)
+	if !bytes.Equal(written, stored) {
+		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", written, stored)
+	}
 }

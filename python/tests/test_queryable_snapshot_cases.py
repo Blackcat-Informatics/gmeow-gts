@@ -27,6 +27,7 @@ TRAILER_LENGTH = 33
 
 
 def load_generator() -> Any:
+    sys.path.insert(0, str(PYTHON / "scripts"))  # the script imports its sibling helper
     spec = importlib.util.spec_from_file_location(
         "gen_snapshot_vectors", PYTHON / "scripts" / "gen_snapshot_vectors.py"
     )

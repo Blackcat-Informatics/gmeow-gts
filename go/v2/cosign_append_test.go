@@ -6,7 +6,6 @@ package v2
 import (
 	"bytes"
 	"crypto/ed25519"
-	"slices"
 	"testing"
 )
 
@@ -117,20 +116,10 @@ func storedFramesFrom(t *testing.T, data []byte, start int) ([]frameSpan, int) {
 // writeAppendSegment writes the segment of P6/cosign-append-commit.bin: the two ordinary frames
 // stored in `stored`, then one commit signed with the key of seed 01 x32 and one commit signed
 // with the key of seed 02 x32. They are the two recovered seeds that sign this file.
-func writeAppendSegment(t *testing.T, stored []byte) []byte {
+func writeAppendSegment(t *testing.T, writer *SegmentWriter, stored []byte) []byte {
 	t.Helper()
 	first := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
 	second := fixtureKey(bytes.Repeat([]byte{0x02}, ed25519.SeedSize))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	headerEnd, _ := itemEnd(stored, 0)
-	// The writer declares registry version 3; the corpus header declares registry version 1 and
-	// is otherwise the same bytes.
-	if got := writer.Bytes(); len(got) != headerEnd || got[3] != 3 || stored[3] != 1 || !bytes.Equal(got[4:], stored[4:headerEnd]) || !bytes.Equal(got[:3], stored[:3]) {
-		t.Fatalf("the header differs: % x", got)
-	}
 	frames := storedFrames(t, stored)
 	if len(frames) != 4 {
 		t.Fatalf("got %d frames, want 4", len(frames))
@@ -149,36 +138,30 @@ func writeAppendSegment(t *testing.T, stored []byte) []byte {
 	return writer.Bytes()
 }
 
-// TestCosignAppendCommitIsWrittenWithLayout rebuilds P6/cosign-append-commit.bin.
-func TestCosignAppendCommitIsWrittenWithLayout(t *testing.T) {
+// TestCosignAppendCommitIsWrittenByteForByte rebuilds P6/cosign-append-commit.bin.
+func TestCosignAppendCommitIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "cosign-append-commit.bin")
-	got := writeAppendSegment(t, stored)
-	requireFixtureLayout(t, got, stored)
+	requireWrittenBytes(t, func(writer *SegmentWriter) []byte { return writeAppendSegment(t, writer, stored) }, stored)
 }
 
-// TestCosignCapacityFilesAreWrittenWithLayout rebuilds P6/cosign-capacity-spent.bin and
+// TestCosignCapacityFilesAreWrittenByteForByte rebuilds P6/cosign-capacity-spent.bin and
 // P6/cosign-item-limit.bin. The two files hold the same bytes: two ordinary frames, then one
 // commit signed with the key of seed 01 x32. The cases differ in the limit they set on the
 // co-signer, which is recorded in their case files and not in the segment.
-func TestCosignCapacityFilesAreWrittenWithLayout(t *testing.T) {
+func TestCosignCapacityFilesAreWrittenByteForByte(t *testing.T) {
 	for _, name := range []string{"cosign-capacity-spent.bin", "cosign-item-limit.bin"} {
 		t.Run(name, func(t *testing.T) {
 			stored := vectorBytes(t, name)
-			got := writeCapacitySegment(t, stored)
-			requireFixtureLayout(t, got, stored)
+			requireWrittenBytes(t, func(writer *SegmentWriter) []byte { return writeCapacitySegment(t, writer, stored) }, stored)
 		})
 	}
 }
 
 // writeCapacitySegment writes the two ordinary frames stored in `stored` and one commit signed
 // with the key of seed 01 x32.
-func writeCapacitySegment(t *testing.T, stored []byte) []byte {
+func writeCapacitySegment(t *testing.T, writer *SegmentWriter, stored []byte) []byte {
 	t.Helper()
 	publisher := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	frames := storedFrames(t, stored)
 	if len(frames) != 3 {
 		t.Fatalf("got %d frames, want 3", len(frames))
@@ -201,19 +184,14 @@ func writeCapacitySegment(t *testing.T, stored []byte) []byte {
 // which starts no item.
 func TestCosignAfterTornFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	const tornLength = 415
-	appended := writeAppendSegment(t, vectorBytes(t, "cosign-append-commit.bin"))
+	appended := writeAppendSegment(t, readerInputOpener(1), vectorBytes(t, "cosign-append-commit.bin"))
 	torn := vectorBytes(t, "cosign-after-torn-nothing.torn.bin")
-	if len(torn) != tornLength || !slices.Equal(itemEnds(torn), itemEnds(appended[:tornLength])) {
-		t.Fatalf("the torn file does not have the layout of the first %d bytes of the written append segment", tornLength)
-	}
-	if source := vectorBytes(t, "cosign-append-commit.bin"); !bytes.Equal(torn, source[:tornLength]) {
+	if len(torn) != tornLength || !bytes.Equal(torn, appended[:tornLength]) {
 		t.Fatalf("the torn file is not the first %d bytes of cosign-append-commit.bin", tornLength)
 	}
 	capacity := vectorBytes(t, "cosign-capacity-spent.bin")
-	stored := vectorBytes(t, "cosign-after-torn-nothing.undelimitable.bin")
-	if want := append(slices.Clone(capacity), 0x1c); !bytes.Equal(stored, want) {
-		t.Fatalf("the undelimitable file is not cosign-capacity-spent.bin followed by 0x1c:\n got % x\nwant % x", stored, want)
+	written := append(writeCapacitySegment(t, readerInputOpener(1), capacity), 0x1c)
+	if stored := vectorBytes(t, "cosign-after-torn-nothing.undelimitable.bin"); !bytes.Equal(written, stored) {
+		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", written, stored)
 	}
-	written := append(writeCapacitySegment(t, capacity), 0x1c)
-	requireFixtureLayout(t, written, stored)
 }

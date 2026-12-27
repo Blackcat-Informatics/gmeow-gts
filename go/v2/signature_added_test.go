@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-// TestSignatureAddedOtherKeyTrustedIsWrittenWithLayout rebuilds the two files of
+// TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte rebuilds the two files of
 // P6/signature-added-other-key-trusted. Each holds a blob, a commit and an index frame, then the
 // offsets item and the locator. The commit of the first file is signed by composite key B
 // alone; the commit of the second file is signed by composite keys A and B, the
 // key of the added signature being the one that is trusted in the read. The writer produces the
 // commit, the index frame as stored, and the closing items.
-func TestSignatureAddedOtherKeyTrustedIsWrittenWithLayout(t *testing.T) {
+func TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte(t *testing.T) {
 	keyA, keyB := recoveredKeys()
 	cases := []struct {
 		name   string
@@ -29,27 +29,25 @@ func TestSignatureAddedOtherKeyTrustedIsWrittenWithLayout(t *testing.T) {
 			if len(frames) != 3 {
 				t.Fatalf("got %d frames, want 3", len(frames))
 			}
-			writer, err := NewSegmentWriter(SegmentOptions{})
-			if err != nil {
-				t.Fatal(err)
+			build := func(writer *SegmentWriter) []byte {
+				if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.CommitSignedWith(c.signed...); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.Append(frames[2].frameType, frames[2].content, frames[2].payload); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.WriteOffsets(); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.WriteLocator(); err != nil {
+					t.Fatal(err)
+				}
+				return writer.Bytes()
 			}
-			if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.CommitSignedWith(c.signed...); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.Append(frames[2].frameType, frames[2].content, frames[2].payload); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.WriteOffsets(); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.WriteLocator(); err != nil {
-				t.Fatal(err)
-			}
-			got := writer.Bytes()
-			requireFixtureLayout(t, got, stored)
+			requireWrittenBytes(t, build, stored)
 		})
 	}
 }

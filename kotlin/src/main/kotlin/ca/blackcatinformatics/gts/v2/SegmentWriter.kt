@@ -48,7 +48,7 @@ class V2SegmentWriter @JvmOverloads constructor(
     val head: ByteArray
         get() = predecessor.bytes.copyOf()
 
-    /** An independent snapshot. A prefix needs [structuralIndex] before publication under P2-15. */
+    /** An independent copy of the bytes written so far. */
     fun toBytes(): ByteArray = output.toByteArray()
 
     /** Append an envelope with a deterministic CBOR content record and decoded payload. */

@@ -7,38 +7,36 @@ import (
 	"testing"
 )
 
-// TestAuthTwoCommitsTwoSignersIsWrittenWithLayout rebuilds P6/auth-two-commits-two-signers.bin.
+// TestAuthTwoCommitsTwoSignersIsWrittenByteForByte rebuilds P6/auth-two-commits-two-signers.bin.
 // Each frame is written in the order of the stored file. The signatures of each frame are those
 // its stored signature list names: the commit of the first frame is signed by composite key B, the second commit by composite keys A and B, and the ordinary frame
 // after it by composite key B. The other frames carry no signature.
-func TestAuthTwoCommitsTwoSignersIsWrittenWithLayout(t *testing.T) {
+func TestAuthTwoCommitsTwoSignersIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "auth-two-commits-two-signers.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 6 {
 		t.Fatalf("got %d frames, want 6", len(frames))
 	}
 	keyA, keyB := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	appendFrame := func(frame frameSpan) {
-		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+	build := func(writer *SegmentWriter) []byte {
+		appendFrame := func(frame frameSpan) {
+			if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		appendFrame(frames[0])
+		if _, err := writer.CommitSignedWith(keyB); err != nil {
 			t.Fatal(err)
 		}
+		appendFrame(frames[2])
+		if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.AppendSignedWith(frames[4].frameType, frames[4].content, frames[4].payload, keyB); err != nil {
+			t.Fatal(err)
+		}
+		appendFrame(frames[5])
+		return writer.Bytes()
 	}
-	appendFrame(frames[0])
-	if _, err := writer.CommitSignedWith(keyB); err != nil {
-		t.Fatal(err)
-	}
-	appendFrame(frames[2])
-	if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.AppendSignedWith(frames[4].frameType, frames[4].content, frames[4].payload, keyB); err != nil {
-		t.Fatal(err)
-	}
-	appendFrame(frames[5])
-	got := writer.Bytes()
-	requireFixtureLayout(t, got, stored)
+	requireWrittenBytes(t, build, stored)
 }

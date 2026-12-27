@@ -3,7 +3,7 @@
 """Exercise the P1 resync grammar and its P7 opener fields."""
 
 import json
-from dataclasses import replace
+import sys
 from pathlib import Path
 
 import cbor2
@@ -21,6 +21,9 @@ from gts.v2.resync import (
     decode_resync,
     encode_resync,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import historical_resync  # noqa: E402
 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 _MALFORMED = {
@@ -89,27 +92,27 @@ def test_resync_opener_matches_corpus(name: str) -> None:
 
 
 @pytest.mark.parametrize("name", ["resync-minimal", "marks-torn-tail-recorded"])
-def test_writer_rewrites_registry_one_resync_opener_as_registry_three(
-    name: str,
-) -> None:
-    # The fixture opener declares registry 1: reader input. A writer sets
-    # registry 3 in every opener, a resync item included (P2-15).
+def test_writer_reproduces_resync_opener(name: str) -> None:
     data = (P1 / f"{name}.bin").read_bytes()
     start = data.index(RESYNC_PATTERN)
     opener = decode_resync(data, start)
-    assert opener.header.registry_version == 1
-    encoded = encode_resync(
-        opener.header,
-        offset=opener.offset,
-        past=opener.past,
-        marks=[cbor2.loads(mark.encoded) for mark in reversed(opener.marks)],
+    # The stored opener declares registry version 1. The fixture encoder takes
+    # the writer's fields and mark order and declares that version.
+    assert (
+        historical_resync(
+            opener.header,
+            offset=opener.offset,
+            past=opener.past,
+            marks=[cbor2.loads(mark.encoded) for mark in reversed(opener.marks)],
+        )
+        == data[start : opener.next_offset]
     )
-    rewritten = decode_resync(encoded)
-    assert rewritten.header.registry_version == 3
-    assert replace(rewritten.header, registry_version=1) == opener.header
-    assert rewritten.offset == opener.offset
-    assert rewritten.past == opener.past
-    assert [m.encoded for m in rewritten.marks] == [m.encoded for m in opener.marks]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_writer_refuses_a_resync_opener_below_registry_three(version: int) -> None:
+    with pytest.raises(ValueError, match="registry version 3 only"):
+        encode_resync(Header(registry_version=version), offset=0)
 
 
 def test_writer_requires_filler_to_reach_opener() -> None:

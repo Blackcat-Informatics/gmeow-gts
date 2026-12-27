@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Reproduce committed and indexed v2 segments from the published corpus."""
 
+import sys
 from pathlib import Path
 
 import cbor2
@@ -14,6 +15,9 @@ from gts.v2.items import classify_item
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import AnnotationRow, EmptyGraphRow, QuadRow, encode_rows
 from gts.v2.writer import SegmentWriter, filler
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import HistoricalSegmentWriter  # noqa: E402
 
 P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
 P7 = P5.parent / "P7"
@@ -53,42 +57,29 @@ def test_first_item_of_a_file_takes_no_filler() -> None:
 @pytest.mark.parametrize(
     ("name", "closing"), [("commit-valid", False), ("index-intact", True)]
 )
-def test_segment_writer_replays_registry_one_fixture_as_registry_three(
-    name: str, closing: bool
-) -> None:
-    # The fixture is a registry 1 segment: reader input. A writer sets registry 3
-    # in every new opener (P2-15), so identifiers differ and bytes cannot match.
-    # The replay checks that each frame's type, content and payload survive.
+def test_segment_writer_reproduces_golden_bytes(name: str, closing: bool) -> None:
     data = (P5 / f"{name}.bin").read_bytes()
+    # The stored segments declare registry version 1. The fixture writer opens
+    # at that version and the frames, links and closing items are the writer's.
     opener = decode_header(data)
-    assert opener.header.registry_version == 1
-    writer = SegmentWriter(opener.header)
+    writer = HistoricalSegmentWriter(opener.header)
     offset = opener.next_offset
-    expected = []
     while offset < len(data) and classify_item(data, offset).kind == "frame":
         frame = decode_frame(data, offset)
         assert frame.storage is None and not frame.signatures
         if frame.frame_type == 14:
-            writer.commit()
+            identifier = writer.commit()
         else:
-            writer.append(
+            identifier = writer.append(
                 frame.frame_type,
                 cbor2.loads(frame.content),
                 bytes(frame.stored_payload),
             )
-        expected.append((frame.frame_type, frame.content, bytes(frame.stored_payload)))
+        assert identifier == frame.identifier
+        if not frame.transparent:
+            assert writer.head == identifier
         offset = frame.next_offset
-    written = writer.to_bytes(offsets=closing, locator=closing)
-    rewritten = decode_header(written)
-    assert rewritten.header.registry_version == 3
-    offset = rewritten.next_offset
-    for frame_type, content, payload in expected:
-        frame = decode_frame(written, offset, registry_version=3)
-        assert frame.frame_type == frame_type
-        if frame_type != 14:
-            assert frame.content == content
-            assert bytes(frame.stored_payload) == payload
-        offset = frame.next_offset
+    assert writer.to_bytes(offsets=closing, locator=closing) == data
 
 
 def test_locator_without_index_cannot_be_written() -> None:

@@ -29,13 +29,12 @@ func replaceOnce(t *testing.T, data, old, replacement []byte) []byte {
 	return bytes.Replace(data, old, replacement, 1)
 }
 
-// TestCovNotValidIsWrittenWithLayout rebuilds P6/cov-not-valid.bin. The frame is written by the
+// TestCovNotValidIsWrittenByteForByte rebuilds P6/cov-not-valid.bin. The frame is written by the
 // writer, signed by composite keys A and B; both signature values are then
 // byte-edited into the stored values, which are not signatures: the first is zero, and the
 // second holds 00..3f, which the reader refuses as a non-canonical scalar. The identifiers do
-// not depend on signature values, so the edit changes no other byte. The test checks the item
-// layout of the edited bytes against the stored file, not byte equality.
-func TestCovNotValidIsWrittenWithLayout(t *testing.T) {
+// not depend on signature values, so the edit changes no other byte.
+func TestCovNotValidIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "cov-not-valid.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) != 1 {
@@ -43,28 +42,27 @@ func TestCovNotValidIsWrittenWithLayout(t *testing.T) {
 	}
 	keyA, keyB := recoveredKeys()
 
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame := frames[0]
-	if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
-		t.Fatal(err)
-	}
-	written := writer.Bytes()
+	build := func(writer *SegmentWriter) []byte {
+		frame := frames[0]
+		if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
+			t.Fatal(err)
+		}
+		written := writer.Bytes()
 
-	idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
-	idB := KeyIdentifier(CompositeAlgorithm, keyB.PublicKey())
-	signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
-	signedB := signatureValueAfter(t, written, signatureRecordPrefix(idB))
+		idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
+		idB := KeyIdentifier(CompositeAlgorithm, keyB.PublicKey())
+		signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
+		signedB := signatureValueAfter(t, written, signatureRecordPrefix(idB))
 
-	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
-	second := make([]byte, 64)
-	for i := range second {
-		second[i] = byte(i)
+		edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
+		second := make([]byte, 64)
+		for i := range second {
+			second[i] = byte(i)
+		}
+		edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), append(bytes.Clone(signedB[:mldsa65ValueLength]), second...)...))
+		return edited
 	}
-	edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), append(bytes.Clone(signedB[:mldsa65ValueLength]), second...)...))
-	requireFixtureLayout(t, edited, stored)
+	requireWrittenBytes(t, build, stored)
 }
 
 // recoveredKeys returns the deterministic composite fixture signers A and B.

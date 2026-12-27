@@ -58,11 +58,11 @@ func NewSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
 	return newSegmentWriter(options)
 }
 
-// NewStructuralSegmentWriter starts a registry version 3 segment for
-// AppendStructuralIndex. To satisfy the minimum registry rule, call
-// AppendStructuralIndex before finishing the segment. The constructor
-// rejects canonical claims, which require a full index, and the same
-// invalid profiles and lineages as NewSegmentWriter.
+// NewStructuralSegmentWriter starts a segment that takes a structural index, with
+// the opener that NewSegmentWriter writes. The segment refuses offsets, a locator,
+// Finish and Resync until AppendStructuralIndex has been called. The constructor
+// rejects canonical claims, which require a full index, and the same invalid
+// profiles and lineages as NewSegmentWriter.
 func NewStructuralSegmentWriter(options SegmentOptions) (*SegmentWriter, error) {
 	if options.Canonical {
 		return nil, fmt.Errorf("canonical segments require a full index")
@@ -213,7 +213,7 @@ func (w *SegmentWriter) AppendStructuralIndex() (Digest, error) {
 }
 
 // Resync starts a new segment at the end of the file. It appends a resync opener of registry
-// version 1 with BLAKE3-256, no profile and no canonical claim. Its lineage is present, with
+// version 3 with BLAKE3-256, no profile and no canonical claim. Its lineage is present, with
 // previous_head the head of the file and ordinal one more than the ordinal of the previous segment,
 // or 1 when the previous segment has no lineage (P1-85, LINEAGE OF AN APPENDED SEGMENT). It records
 // the offset at which the opener lands. Frames written after it are predecessored by the opener's
@@ -221,6 +221,11 @@ func (w *SegmentWriter) AppendStructuralIndex() (Digest, error) {
 // unchanged. It returns an error, and writes nothing, when the lineage ordinal of the current
 // segment is at its maximum or the segment still requires a structural index.
 func (w *SegmentWriter) Resync() error {
+	return w.resync(writerRegistry)
+}
+
+// resync is Resync with the registry version that the resync opener declares.
+func (w *SegmentWriter) resync(registry uint64) error {
 	if err := w.checkRegistryUse(); err != nil {
 		return err
 	}
@@ -233,7 +238,7 @@ func (w *SegmentWriter) Resync() error {
 	elements := appendUint(nil, 5)
 	elements = appendUint(elements, 2)
 	elements = appendBytes(elements, marker[:16])
-	elements = appendUint(elements, 1)
+	elements = appendUint(elements, registry)
 	elements = appendUint(elements, 1)
 	elements = append(elements, 0x81, 0x01)
 	elements = append(elements, arrayHead(2)...)

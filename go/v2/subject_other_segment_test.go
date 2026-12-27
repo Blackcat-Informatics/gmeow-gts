@@ -38,10 +38,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 		t.Fatalf("the second segment has %d frames ending at %d, want 3 ending at %d", len(second), secondEnd, len(stored))
 	}
 	signer := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	for _, frame := range first[:2] {
 		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
 			t.Fatal(err)
@@ -50,7 +47,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 	if _, err := writer.CommitSignedWith(signer); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Resync(); err != nil {
+	if err := writer.resync(1); err != nil {
 		t.Fatal(err)
 	}
 	for _, frame := range second[:2] {
@@ -66,5 +63,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 		t.Fatalf("the segment does not end with the empty signature list of its unsigned commit: % x", last)
 	}
 	edited := append(bytes.Clone(written[:len(written)-1]), first[2].signatures...)
-	requireFixtureLayout(t, edited, stored)
+	if !bytes.Equal(edited, stored) {
+		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", edited, stored)
+	}
 }

@@ -75,11 +75,12 @@ index payload claims, parity claims and repair, cross-segment lineage, and
 signature authentication require separate support. The command reports resync
 openers as unsupported. The `--key` option is unavailable for v2 files.
 
-For a registry version 3 structural index, create a `V2SegmentWriter` with
-`structuralIndex: true`. Append the ordinary frames, call `commit()`, then
+A `V2SegmentWriter` writes a registry version 3 segment. For a structural
+index, append the ordinary frames, call `commit()`, then
 `appendStructuralIndex()` and `finishIndexed()`. Use `readWire` with reader
 version `3n` to check the closing claims. An unavailable directory or member
-comparison is `undefined`. The CLI verifier supports registry version 1.
+comparison is `undefined`. The CLI verifier reads segments that declare
+registry version 1 or 3.
 
 `readWire` reads the registry version 3 `string_index` frame (P5 section 4.6) and the
 `stored_reference` payload storage (P1 section 3.1a). Each segment reports its string

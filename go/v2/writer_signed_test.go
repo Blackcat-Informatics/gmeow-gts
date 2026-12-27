@@ -12,50 +12,48 @@ import (
 )
 
 // TestCompositeCommitIsReproduced rebuilds the corpus file P6/auth-all.bin: its
-// header, its blob frame and its commit signed with composite key B. The writer declares registry
-// version 3 and the stored file declares registry version 1, so the test checks the item layout of
-// the written bytes against the stored file, which the verifier also accepts.
+// header, its blob frame and its commit signed with composite key B. The writer's bytes
+// must equal the stored file, which the verifier also accepts.
 func TestCompositeCommitIsReproduced(t *testing.T) {
 	stored := vectorBytes(t, "auth-all.bin")
 	_, key := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
+	build := func(writer *SegmentWriter) []byte {
+		const headerLength = 11
+		frame := stored[headerLength:]
+		if frame[0] != 0x8b || frame[1] != 2 {
+			t.Fatalf("the blob frame does not start at the header end: % x", frame[:2])
+		}
+		// The blob frame: 8b 02, type, critical, transparent, content, decoded length, payload digest,
+		// storage [1], payload, identifier, signatures.
+		position := 2 + 3
+		contentEnd, reason := itemEnd(frame, position)
+		if reason != "" {
+			t.Fatalf("content: %s", reason)
+		}
+		content := frame[position:contentEnd]
+		position = contentEnd + 1 // decoded length: one byte, the payload length of two
+		digestEnd, reason := itemEnd(frame, position)
+		if reason != "" {
+			t.Fatalf("payload digest: %s", reason)
+		}
+		position = digestEnd + 2 // storage [1]
+		if frame[position] != 0x42 {
+			t.Fatalf("the payload is not a two byte string: % x", frame[position])
+		}
+		payload := frame[position+1 : position+3]
+		if _, err := writer.Append(9, content, payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.CommitSignedWith(key); err != nil {
+			t.Fatal(err)
+		}
+		return writer.Bytes()
 	}
-	const headerLength = 11
-	frame := stored[headerLength:]
-	if frame[0] != 0x8b || frame[1] != 2 {
-		t.Fatalf("the blob frame does not start at the header end: % x", frame[:2])
-	}
-	// The blob frame: 8b 02, type, critical, transparent, content, decoded length, payload digest,
-	// storage [1], payload, identifier, signatures.
-	position := 2 + 3
-	contentEnd, reason := itemEnd(frame, position)
-	if reason != "" {
-		t.Fatalf("content: %s", reason)
-	}
-	content := frame[position:contentEnd]
-	position = contentEnd + 1 // decoded length: one byte, the payload length of two
-	digestEnd, reason := itemEnd(frame, position)
-	if reason != "" {
-		t.Fatalf("payload digest: %s", reason)
-	}
-	position = digestEnd + 2 // storage [1]
-	if frame[position] != 0x42 {
-		t.Fatalf("the payload is not a two byte string: % x", frame[position])
-	}
-	payload := frame[position+1 : position+3]
-	if _, err := writer.Append(9, content, payload); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.CommitSignedWith(key); err != nil {
-		t.Fatal(err)
-	}
-	got := writer.Bytes()
-	requireFixtureLayout(t, got, stored)
+	want := [][]byte{stored}
 	for _, name := range honestSegmentFiles {
-		requireFixtureLayout(t, got, vectorBytes(t, name))
+		want = append(want, vectorBytes(t, name))
 	}
+	requireWrittenBytes(t, build, want...)
 }
 
 // honestSegmentFiles are the P6 input files that hold the honest segment of

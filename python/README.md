@@ -34,7 +34,9 @@ An SPDX SBOM is also generated for each release and attached as a workflow artif
 In the source tree, `gts.v2.decode_header(data, offset=0)` decodes one P1 header
 and returns its fields, the next byte offset and the header identifier when
 the hash algorithm is supported. `gts.v2.encode_header(header)` writes the
-registry version 1 header record for a segment writer.
+header record of a new segment, which declares registry version 3, and refuses
+a header that declares any other version. Readers still read stored segments
+that declare version 1 or 2.
 Use `gts.v2.item_end(data, offset=0)` to walk a CBOR item at a known boundary and
 `gts.v2.generation_field(data)` to identify the first item's generation prefix.
 `gts.v2.decode_frame(data, offset=0)` reads a frame envelope, preserves its exact

@@ -26,6 +26,7 @@ from typing import Any
 
 import cbor2
 
+from _historical import REGISTRY_1, HistoricalSegmentWriter
 from gts.v2.compaction import Written
 from gts.v2.content import ContentFold, _read_content_raising
 from gts.v2.dictionary import Blank, Iri, LanguageLiteral, Term, Triple, TypedLiteral
@@ -1390,8 +1391,9 @@ def build_embedded(snapshot: Snapshot) -> bytes:
     Each block of the external object is one blob frame whose content is its unit digest
     with no media type, and whose payload is the block. The segment ends with a commit.
     Discovery of the manifest inside the segment is not settled by the proposal.
+    The stored segment declares registry version 1.
     """
-    writer = SegmentWriter()
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     for block in snapshot.blocks:
         writer.append(BLOB_FRAME, [block.identity, MEDIA_TYPE_ABSENT], block.data)
     writer.commit()

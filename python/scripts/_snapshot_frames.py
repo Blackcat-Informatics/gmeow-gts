@@ -7,9 +7,7 @@ from __future__ import annotations
 import cbor2
 
 from gts.v2.frame import _identifier, _payload_digest
-from gts.v2.header import Header, decode_header, reencode_header
-from gts.v2.range import RangeAccumulator
-from gts.v2.writer import SegmentWriter
+from gts.v2.header import decode_header
 
 # P2 §9b assigns the frame type. P10 §4.1 assigns its payload roles.
 REGISTRY = 3
@@ -51,23 +49,3 @@ def snapshot_frame(predecessor: bytes, role: int, body: object) -> bytes:
         + cbor2.dumps(identifier)
         + b"\x80"
     )
-
-
-class HistoricalSegmentWriter(SegmentWriter):
-    """Build a registry 1 segment that the corpus stores as a historical input.
-
-    A writer opens every new segment at registry 3 (P2-15). The stored sources
-    and histories of the snapshot publication set open at registry 1, so the
-    generator rebuilds them here and nowhere else.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        encoded = reencode_header(Header(registry_version=1))
-        identifier = decode_header(encoded).identifier
-        assert identifier is not None
-        self._registry_version = 1
-        self._items = [encoded]
-        self._opener = identifier
-        self._head = identifier
-        self._range = RangeAccumulator(identifier)

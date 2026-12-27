@@ -49,7 +49,7 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 	source, proof := conversionExample(t)
 	for _, c := range []struct{ credit, stage uint64 }{{24730, 7}, {24731, 8}, {49461, 8}, {49462, 7}, {123639, 7}, {123640, 0}} {
 		capacity := DefaultReadCapacity()
-		capacity.RegistryVersion, capacity.LabellingUnits = 3, c.credit
+		capacity.RegistryVersion, capacity.LabellingUnits = 2, c.credit
 		got, spent, err := Convert(context.Background(), source, capacity)
 		if c.stage != 0 {
 			var stopped *ReadStopped
@@ -59,6 +59,20 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 		} else if err != nil || got.Stopped != nil || hex.EncodeToString(got.Proof.Encode()) != proof || spent.Labelling != c.credit {
 			t.Fatalf("exact credit: %+v %v, proof %x, spent %+v", got.Stopped, err, got.Proof.Encode(), spent)
 		}
+	}
+}
+
+// The default capacity declares a registry 1 reader, and the candidate is judged at the
+// registry version the writer writes, so the file equals that of a registry 3 capacity.
+func TestConversionAtDefaultCapacityJudgesItsOwnOutput(t *testing.T) {
+	source, _ := conversionExample(t)
+	got, _, err := Convert(context.Background(), source, DefaultReadCapacity())
+	if err != nil || got.Stopped != nil || len(got.File) == 0 {
+		t.Fatalf("default capacity: stop %v, error %v", got.Stopped, err)
+	}
+	want, _, err := Convert(context.Background(), source, ReaderCapacity())
+	if err != nil || want.Stopped != nil || !bytes.Equal(got.File, want.File) || got.Proof != want.Proof {
+		t.Fatalf("registry 3 capacity: stop %v, error %v, file % x, want % x", want.Stopped, err, got.File, want.File)
 	}
 }
 

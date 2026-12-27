@@ -24,10 +24,7 @@ func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 	signer := key
 	newWriter := func(t *testing.T) *SegmentWriter {
 		t.Helper()
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		return writer
 	}
 	appendFrame := func(t *testing.T, w *SegmentWriter, frame frameSpan) {
@@ -146,10 +143,7 @@ func TestParityCraftedFilesAreDerivedFromTheEncoder(t *testing.T) {
 		// and the locator.
 		data := vectorBytes(t, "auth-canonical-end.bin")
 		frames, _ := storedFramesBeforeClosing(t, data)
-		writer, err := NewSegmentWriter(SegmentOptions{Canonical: true})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := ReaderInputSegment(t, 1, SegmentOptions{Canonical: true})
 		for _, frame := range frames[:4] {
 			appendFrame(t, writer, frame)
 		}

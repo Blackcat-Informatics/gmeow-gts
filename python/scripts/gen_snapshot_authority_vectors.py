@@ -11,6 +11,7 @@ import cbor2
 
 import gen_native_snapshot_vectors as native
 from _fixture_composite import FixtureCompositeKey
+from _historical import HistoricalSegmentWriter
 from _snapshot_frames import AUTHORITY, HEADER, REGISTRY, opener, snapshot_frame
 from gts.v2.content import _read_content_raising
 from gts.v2.frame import Frame, decode_frame, encode_plain_frame
@@ -18,7 +19,6 @@ from gts.v2.header import Header, Lineage
 from gts.v2.range import RangeAccumulator
 from gts.v2.rebuild import unit_digest
 from gts.v2.signatures import key_identifier, signature_message
-from gts.v2.writer import SegmentWriter
 
 ROOT = Path(__file__).resolve().parents[2] / "vectors/v2/P10"
 OUT = ROOT / "snapshot-authority"
@@ -155,7 +155,10 @@ def vectors() -> tuple[dict[str, Any], dict[str, bytes]]:
     read = _read_content_raising(source)
     head = read.wire.segments[-1].head
     assert head is not None
-    appended = SegmentWriter(Header(lineage=Lineage(head, 1)))
+    # The stored appended segment declares registry version 1.
+    appended = HistoricalSegmentWriter(
+        Header(registry_version=1, lineage=Lineage(head, 1))
+    )
     later = appended.commit()
     after = appended.to_bytes()
     joined = _read_content_raising(source + after)

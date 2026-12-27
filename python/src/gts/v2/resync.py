@@ -16,7 +16,9 @@ from ._decode import WireError, WireReason, _Decoder
 from .framing import ItemFramingError, _head
 from .header import (
     _BLAKE3_256,
+    _WRITER_REGISTRY_VERSION,
     Header,
+    _check_writer_registry,
     _decode_lineage,
     _decode_opener_fields,
     _encode_opener_fields,
@@ -407,7 +409,10 @@ def encode_resync(
     """Encode an opener in bytewise mark order using the caller's append data.
 
     The appender supplies the measured offset and the data for any advice.
+    Raises ValueError when `header.registry_version` is not 3 (P2-15) or when
+    another argument cannot be written.
     """
+    _check_writer_registry(header)
     if type(offset) is not int or not 0 <= offset < 1 << 64:
         raise ValueError("resync offset must be a uint")
     if header.canonical is not None:
@@ -416,7 +421,9 @@ def encode_resync(
         raise ValueError("past must be a 32-byte digest")
     if len(marks) > _RESYNC_MARKS_MAX:
         raise ValueError("resync mark count exceeds 64")
-    registry, algorithm, profile, lineage = _encode_opener_fields(header)
+    registry, algorithm, profile, lineage = _encode_opener_fields(
+        header, _WRITER_REGISTRY_VERSION
+    )
     ordered = sorted(marks, key=cbor2.dumps)
     body = cbor2.dumps(
         [

@@ -131,10 +131,7 @@ func TestFrozenCarrierChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	write := func(payloads [][]byte, oldSignature bool) []byte {
-		w, err := NewSegmentWriter(SegmentOptions{Lineage: &Lineage{r.Subject.Release[:], 1}})
-		if err != nil {
-			t.Fatal(err)
-		}
+		w := ReaderInputSegment(t, 1, SegmentOptions{Lineage: &Lineage{r.Subject.Release[:], 1}})
 		if _, err := w.Append(9, obs[0].content, obs[0].payload); err != nil {
 			t.Fatal(err)
 		}
@@ -160,13 +157,9 @@ func TestFrozenCarrierChanges(t *testing.T) {
 		return slices.Concat(data[:offset], w.Bytes())
 	}
 	statement := obs[1].payload
-	// The carrier segment of the file declares registry version 1, and the writer declares
-	// registry version 3, so the bytes differ. The file is read as reader input and the written
-	// carrier has its item layout (the check is of layout, not bytes).
-	if j := frozenCheck(t, data, r); !j.Accepted {
-		t.Fatalf("the corpus carrier is not accepted: %+v", j)
+	if !bytes.Equal(data, write([][]byte{statement}, false)) {
+		t.Fatal("signed carrier did not reproduce")
 	}
-	requireDerivedLayout(t, write([][]byte{statement}, false), data)
 	altered := bytes.Replace(statement, []byte("accept cargo"), []byte("reject cargo"), 1)
 	if j := frozenCheck(t, write([][]byte{altered}, true), r); j.Accepted || j.Signature != "invalid" {
 		t.Fatalf("mutation %+v", j)

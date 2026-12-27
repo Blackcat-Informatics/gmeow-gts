@@ -7,31 +7,28 @@ import (
 	"testing"
 )
 
-// TestCosignAddSignatureIsWrittenWithLayout rebuilds P6/cosign-add-signature.bin: the ordinary
+// TestCosignAddSignatureIsWrittenByteForByte rebuilds P6/cosign-add-signature.bin: the ordinary
 // frames of the stored file, then one commit signed by composite keys A and B.
 // The commit carries two signatures, the one the first commit of the file held and a second one
 // added by the same frame. P6/cosign-remove-signature.two-signatures.bin, the input from which a
 // signature is removed, is the same written segment.
-func TestCosignAddSignatureIsWrittenWithLayout(t *testing.T) {
+func TestCosignAddSignatureIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "cosign-add-signature.bin")
 	frames := storedFrames(t, stored)
 	if len(frames) < 2 {
 		t.Fatalf("got %d frames, want at least 2", len(frames))
 	}
 	keyA, keyB := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, frame := range frames[:len(frames)-1] {
-		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+	build := func(writer *SegmentWriter) []byte {
+		for _, frame := range frames[:len(frames)-1] {
+			if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
 			t.Fatal(err)
 		}
+		return writer.Bytes()
 	}
-	if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
-		t.Fatal(err)
-	}
-	got := writer.Bytes()
-	requireFixtureLayout(t, got, stored)
-	requireFixtureLayout(t, got, vectorBytes(t, "cosign-remove-signature.two-signatures.bin"))
+	requireWrittenBytes(t, build, stored, vectorBytes(t, "cosign-remove-signature.two-signatures.bin"))
 }

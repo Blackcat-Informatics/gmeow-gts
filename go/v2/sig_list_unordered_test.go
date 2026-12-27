@@ -26,10 +26,7 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	if _, err := writer.AppendSignedWith(frames[0].frameType, frames[0].content, frames[0].payload, keyA, keyB, composite); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +42,9 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	unordered := bytes.Clone(ordered)
 	copy(unordered[positionA:positionA+len(recordA)], recordB)
 	copy(unordered[positionB:positionB+len(recordB)], recordA)
-	requireFixtureLayout(t, unordered, stored)
+	if !bytes.Equal(unordered, stored) {
+		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", unordered, stored)
+	}
 }
 
 // fixtureRecord returns the encoded signature record of key within data: its prefix and its

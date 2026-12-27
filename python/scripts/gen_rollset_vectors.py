@@ -34,6 +34,7 @@ from pathlib import Path
 import cbor2
 from blake3 import blake3
 
+from _historical import HistoricalSegmentWriter
 from gts.v2._rollset_profile import ROLLSET_CHECKS, ROLLSET_PROFILE
 from gts.v2.compaction import Written
 from gts.v2.content import ContentCapacity, ContentRead, _fold_content
@@ -56,7 +57,6 @@ from gts.v2.terms import (
     encode_terms,
 )
 from gts.v2.typed_file import file_result
-from gts.v2.writer import SegmentWriter
 
 CORPUS = Path(__file__).resolve().parents[2] / "vectors" / "v2"
 DIRECTORY = CORPUS / "PF-rollset"
@@ -128,7 +128,7 @@ def _time(seconds: int) -> TypedValueTerm:
 
 def _graph(
     statements: list[_Statement],
-    header: Header | None = None,
+    header: Header,
     hidden: tuple[_Statement, ...] = (),
 ) -> bytes:
     """Write one committed segment holding the statements of the default graph.
@@ -140,7 +140,8 @@ def _graph(
     for statement in statements:
         for term in statement:
             ids.setdefault(term, len(ids))
-    writer = SegmentWriter(header)
+    # The stored members and catalogues declare registry version 1.
+    writer = HistoricalSegmentWriter(header)
     writer.append(1, *encode_terms(list(ids)))
     writer.append(
         *encode_rows([QuadRow(ids[s], ids[p], ids[o]) for s, p, o in statements])
