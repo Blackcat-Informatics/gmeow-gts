@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -19,22 +18,19 @@ func TestCosignRemoveSecondRemovedIsWrittenByteForByte(t *testing.T) {
 		t.Fatalf("got %d frames, want at least 2", len(frames))
 	}
 	keyA, _ := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, frame := range frames[:len(frames)-1] {
-		if frame.frameType == commitType {
-			t.Fatalf("an ordinary frame of type %d is a commit", frame.frameType)
+	build := func(writer *SegmentWriter) []byte {
+		for _, frame := range frames[:len(frames)-1] {
+			if frame.frameType == commitType {
+				t.Fatalf("an ordinary frame of type %d is a commit", frame.frameType)
+			}
+			if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+		if _, err := writer.CommitSignedWith(keyA); err != nil {
 			t.Fatal(err)
 		}
+		return writer.Bytes()
 	}
-	if _, err := writer.CommitSignedWith(keyA); err != nil {
-		t.Fatal(err)
-	}
-	if got := writer.Bytes(); !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	requireWrittenBytes(t, build, stored)
 }

@@ -51,6 +51,15 @@ func DefaultReadCapacity() ReadCapacity {
 	}
 }
 
+// ReaderCapacity returns DefaultReadCapacity with RegistryVersion 3, for a reader of
+// registries 1, 2 and 3. The writers declare registry 3, so this capacity reads their output
+// without unsupported_registry_version, which a read at DefaultReadCapacity reports.
+func ReaderCapacity() ReadCapacity {
+	capacity := DefaultReadCapacity()
+	capacity.RegistryVersion = 3
+	return capacity
+}
+
 // PayloadState identifies whether the decoded bytes could be verified.
 type PayloadState string
 

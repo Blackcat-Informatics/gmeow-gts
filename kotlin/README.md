@@ -35,7 +35,7 @@ In `ca.blackcatinformatics.gts.v2.read`, `readResult` takes the file bytes, a `C
 Use `convert` in the same package with a repeatable source of first-generation bytes and a `ConversionCapacity`. The source fold, compaction and independent candidate read share the labelling credit. A successful `Converted` carries the v2 bytes and detached P9 proof. `ConversionRefused` and `ConversionCancelled` return no bytes or proof. `ConversionStop` reports a conversion reason and source offset.
 
 Use `V2SegmentWriter` to write header-led segments with plain frames and
-generate commits. Set `registryVersion = 3` and call `structuralIndex()` to append a closing index derived from the ordinary frames. A version 3 snapshot from `toBytes()` is a prefix until that call. Canonical segments require the full index. The caller supplies the encoded payload and values for
+generate commits. Every segment opens at registry version 3; call `structuralIndex()` to append a closing index derived from the ordinary frames. A snapshot from `toBytes()` is a prefix until that call. A canonical segment closes with the full index, not `structuralIndex()`. The caller supplies the encoded payload and values for
 the frame type. Use `head` when starting a subsequent segment with lineage.
 
 Use the [v2 reader requirements](https://github.com/Blackcat-Informatics/gmeow-gts/blob/main/docs/v2/P7.md) and the [v2 conformance corpus](https://github.com/Blackcat-Informatics/gmeow-gts/tree/main/vectors/v2) when implementing the current format.

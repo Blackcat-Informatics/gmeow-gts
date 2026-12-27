@@ -42,30 +42,27 @@ func TestCovNotValidIsWrittenByteForByte(t *testing.T) {
 	}
 	keyA, keyB := recoveredKeys()
 
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame := frames[0]
-	if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
-		t.Fatal(err)
-	}
-	written := writer.Bytes()
+	build := func(writer *SegmentWriter) []byte {
+		frame := frames[0]
+		if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
+			t.Fatal(err)
+		}
+		written := writer.Bytes()
 
-	idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
-	idB := KeyIdentifier(CompositeAlgorithm, keyB.PublicKey())
-	signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
-	signedB := signatureValueAfter(t, written, signatureRecordPrefix(idB))
+		idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
+		idB := KeyIdentifier(CompositeAlgorithm, keyB.PublicKey())
+		signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
+		signedB := signatureValueAfter(t, written, signatureRecordPrefix(idB))
 
-	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
-	second := make([]byte, 64)
-	for i := range second {
-		second[i] = byte(i)
+		edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
+		second := make([]byte, 64)
+		for i := range second {
+			second[i] = byte(i)
+		}
+		edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), append(bytes.Clone(signedB[:mldsa65ValueLength]), second...)...))
+		return edited
 	}
-	edited = replaceOnce(t, edited, append(signatureRecordPrefix(idB), signedB...), append(signatureRecordPrefix(idB), append(bytes.Clone(signedB[:mldsa65ValueLength]), second...)...))
-	if !bytes.Equal(edited, stored) {
-		t.Fatalf("the edited segment differs from the stored file:\n got % x\nwant % x", edited, stored)
-	}
+	requireWrittenBytes(t, build, stored)
 }
 
 // recoveredKeys returns the deterministic composite fixture signers A and B.

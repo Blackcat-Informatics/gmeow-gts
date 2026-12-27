@@ -199,7 +199,7 @@ def _write(
         source.terms, source.lines.lines, source.records, source.values, blank_positions
     )
     writer = SegmentWriter(
-        Header(registry_version=3, profile=profile, canonical=1),
+        Header(profile=profile, canonical=1),
         collect_index=True,
         compress=True,
     )

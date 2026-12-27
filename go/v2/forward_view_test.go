@@ -84,7 +84,7 @@ func TestForwardHeldItemsKeepTheirResults(t *testing.T) {
 	// so no prefix result has read it when the live reader releases it. The next
 	// frame has a literal whose datatype is that term.
 	termFrames := func(list ...rdfTerm) (data []byte, ends []int) {
-		w, err := newSegmentWriter(SegmentOptions{}, 3)
+		w, err := newSegmentWriter(SegmentOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

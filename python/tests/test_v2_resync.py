@@ -3,6 +3,7 @@
 """Exercise the P1 resync grammar and its P7 opener fields."""
 
 import json
+import sys
 from pathlib import Path
 
 import cbor2
@@ -20,6 +21,9 @@ from gts.v2.resync import (
     decode_resync,
     encode_resync,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import historical_resync  # noqa: E402
 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 _MALFORMED = {
@@ -92,8 +96,10 @@ def test_writer_reproduces_resync_opener(name: str) -> None:
     data = (P1 / f"{name}.bin").read_bytes()
     start = data.index(RESYNC_PATTERN)
     opener = decode_resync(data, start)
+    # The stored opener declares registry version 1. The fixture encoder takes
+    # the writer's fields and mark order and declares that version.
     assert (
-        encode_resync(
+        historical_resync(
             opener.header,
             offset=opener.offset,
             past=opener.past,
@@ -101,6 +107,12 @@ def test_writer_reproduces_resync_opener(name: str) -> None:
         )
         == data[start : opener.next_offset]
     )
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_writer_refuses_a_resync_opener_below_registry_three(version: int) -> None:
+    with pytest.raises(ValueError, match="registry version 3 only"):
+        encode_resync(Header(registry_version=version), offset=0)
 
 
 def test_writer_requires_filler_to_reach_opener() -> None:

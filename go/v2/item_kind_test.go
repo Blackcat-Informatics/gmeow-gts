@@ -42,10 +42,7 @@ func TestItemKindOutsideTheRegistry(t *testing.T) {
 		{"older header", 2, 3, 7, malformed(ReasonUnregisteredValue)},
 		{"reader without a version", 1, 0, 7, malformed(ReasonUnregisteredValue)},
 	} {
-		w, err := newSegmentWriter(SegmentOptions{}, c.header)
-		if err != nil {
-			t.Fatal(err)
-		}
+		w := readerInputOpener(c.header)
 		data := slices.Concat(w.data, []byte{0x82, c.kind, 1})
 		capacity := DefaultReadCapacity()
 		capacity.RegistryVersion = uint64(c.reader)
@@ -94,10 +91,7 @@ func TestItemKindLosesFraming(t *testing.T) {
 		{"malformed snapshot locator", 3, 3, 6, 1, false},
 		{"unreadable first header", 1, 3, 7, 1, true},
 	} {
-		w, err := newSegmentWriter(SegmentOptions{}, c.header)
-		if err != nil {
-			t.Fatal(err)
-		}
+		w := readerInputOpener(c.header)
 		if c.unreadable {
 			w.data[len(w.data)-1] = 0 // The last option has no tag 0.
 		}

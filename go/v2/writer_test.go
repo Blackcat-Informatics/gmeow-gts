@@ -29,13 +29,21 @@ func TestSegmentWriterReproducesCommittedCorpusSegments(t *testing.T) {
 				t.Fatalf("invalid source vector: %s at %d", result.Stop, result.StopOffset)
 			}
 			for _, segment := range result.Segments {
-				writer, err := v2.NewSegmentWriter(v2.SegmentOptions{
+				options := v2.SegmentOptions{
 					Profile: segment.Opener.Profile, Canonical: segment.Opener.Canonical == 1,
 					Lineage: segment.Opener.Lineage,
-				})
+				}
+				written, err := v2.NewSegmentWriter(options)
 				if err != nil {
 					t.Fatal(err)
 				}
+				// The public writer's header is the corpus header under registry version 3.
+				header := bytes.Clone(data[segment.Items[0].Offset:segment.Items[0].End])
+				header[3] = 3
+				if !bytes.Equal(written.Bytes(), header) {
+					t.Fatalf("the written header is % x, want % x", written.Bytes(), header)
+				}
+				writer := v2.ReaderInputSegment(t, 1, options)
 				for _, item := range segment.Items[1:] {
 					frame := item.Frame
 					if frame == nil || frame.Payload.State != v2.Verified || frame.StoredID == nil {
@@ -64,6 +72,21 @@ func TestSegmentWriterReproducesCommittedCorpusSegments(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A resync item is a segment opener, so the writer declares registry version 3 in it (P2-15).
+func TestResyncOpenerDeclaresRegistry3(t *testing.T) {
+	writer, err := v2.NewSegmentWriter(v2.SegmentOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Resync(); err != nil {
+		t.Fatal(err)
+	}
+	result := v2.ReadWire(writer.Bytes(), v2.ReaderCapacity())
+	if len(result.Segments) != 2 || result.Segments[1].Opener.Registry != 3 {
+		t.Fatalf("the resync opener does not declare registry version 3: %+v", result.Segments)
 	}
 }
 

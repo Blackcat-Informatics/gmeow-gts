@@ -22,10 +22,7 @@ func TestAuthBrokenMiddleIsDerivedFromAWrittenSegment(t *testing.T) {
 	}
 	honest := storedFrames(t, vectorBytes(t, "auth-two-commits-two-signers.bin"))
 	keyA, keyB := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	if _, err := writer.Append(honest[0].frameType, honest[0].content, honest[0].payload); err != nil {
 		t.Fatal(err)
 	}
