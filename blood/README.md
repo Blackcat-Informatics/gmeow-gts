@@ -26,13 +26,20 @@ No release tag for this package exists. Until one does, give a full commit hash 
 ```blood
 namespace app
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let args = std.sys.Env.args()
-    let bytes = std.sys.Fs.read(args[1]) catch { e => { println("cannot read: $e"); return } }
-    let report = gts.read_sound(bytes, gts.ReadOptions {}) catch {
-        .Refused { finding } => { println("refused with finding code ${finding.code.code()}"); return }
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: app FILE")
+        return
     }
-    println("${report.segments.len} segments")
+    let bytes = std.sys.Fs.read(args[0])?
+    let report = gts.read_sound(bytes, gts.ReadOptions {}) catch {
+        gts.Refused { finding } => {
+            std.sys.Stdio.write_out("refused with finding code ${finding.code.code()}\n")?
+            return
+        }
+    }
+    std.sys.Stdio.write_out("${report.segments.len()} segments\n")?
 }
 ```
 

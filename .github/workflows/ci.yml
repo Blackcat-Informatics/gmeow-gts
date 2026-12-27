@@ -330,6 +330,40 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -tags zstdref ./...
 
+  # Blood engine: the compiler is a pinned release archive, checked against its digest. The
+  # archive holds the compiler and its standard library, which stay in one folder.
+  blood:
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_VERSION: "0.0.23"
+      BLOOD_SHA256: 22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned compiler
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum --check -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+
+      - name: Check
+        working-directory: blood
+        run: blood check
+
+      - name: Test
+        working-directory: blood
+        run: blood test
+
+      - name: Lint
+        working-directory: blood
+        run: blood lint
+
   # TypeScript engine: build + test on every OS; lint once on Linux.
   ts:
     strategy:
