@@ -42,7 +42,7 @@ Le titulaire conserve le droit d'offrir séparément des licences commerciales o
 
 ## Contributions
 
-Les contributions sont acceptées sous la licence applicable ci-dessus et, selon la CLA, sous des modalités permettant une licence commerciale ou propriétaire distincte. Une entente peut être exigée avant l'intégration de contributions importantes. Voir [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
+Les contributions sont acceptées sous la licence applicable ci-dessus et, selon la CLA, sous des modalités permettant une licence commerciale ou propriétaire distincte. Toute demande de fusion vers `main` doit réussir la vérification `license/cla` de CLA Assistant. Voir [`CONTRIBUTING.md`](../../../CONTRIBUTING.md).
 
 ## Avis de droit d'auteur
 
