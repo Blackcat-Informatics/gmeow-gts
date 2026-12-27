@@ -67,8 +67,10 @@ uses implying endorsement or origin are not.
 
 Contributions are accepted under the applicable open-source grant above and,
 under the project CLA, terms permitting separate commercial or proprietary
-licensing. A Contributor License Agreement may be required before substantial
-contributions are merged. See [`CONTRIBUTING.md`](./CONTRIBUTING.md).
+licensing.
+
+Every pull request into `main` must pass CLA Assistant’s `license/cla` check.
+See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the agreement and signing instructions.
 
 ## Copyright notice
 
