@@ -42,15 +42,19 @@ const STEP_PARITY: u8 = 8
 /// What a later step needs of a frame besides its report.
 priv struct FrameState {
     envelope: Envelope
-    term_base: Option<u64>
+    term_base: Option<u64> = .Some(0)
+    pending: Option<PendingPayload> = .None
     ordinary: bool
     detached: bool
     has_id: bool
-    members: Vec<Member>
-    key: Option<KeyRecord>
+    members: Vec<Member> = []
+    key: Option<KeyRecord> = .None
     admitted: bool
     foreign_parity: bool
     valid_commit: bool = false
+    inner: Option<u64> = .None
+    seal_index: Option<u64> = .None
+    member_index: Option<SealedMembers> = .None
     unreadable_refs: Vec<ValuePair> = []
 }
 
@@ -72,7 +76,6 @@ priv struct Chain {
     /// Whether the next ordinary frame takes the anchor of a parity frame that is not its own.
     detach: bool
     stopped: bool
-    term_base: Option<u64> = .Some(0)
     /// The offset of the last closing index frame.
     index: Option<u64>
 }
@@ -151,11 +154,9 @@ priv fn Excluded.frame(mut e: Excluded, kind: Option<u64>) {
 }
 
 priv struct State {
-    spellings: Spellings = Spellings {}
     excluded: Excluded = Excluded {}
     capacity: Capacity
     formed: Budget
-    before_heal: Option<Budget> = .None
     failed: bool
     filler: u64 = 0
     work: Vec<u8> = []
@@ -522,36 +523,20 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
         if target < s.ordinals.len() { original_source(s, s.ordinals[target]) } else { .None }
     }
     let findings: Vec<Finding> = []
-    let base = s.chain.term_base
-    let runs: Vec<Reservation> = []
-    if e.frame_type == .Some(1) && e.content_available {
-        let reserved = try { reserve_terms(mut w, d[e.at[4]..e.at[5]], s.registry != REGISTRY_VERSION, base, mut runs)? }
-        if reserved is .Ok(next) { s.chain.term_base = next } else { runs.clear() }
-    }
-    if link == .Healed { r.before_heal = .Some(r.formed) }
-    let members: Vec<Member> = []
-    let key: Option<KeyRecord> = .None
-    let admitted = false
-    let facts = FrameFacts {}
+    let admitted = check.state == .Verified && link != .Broken && e.fault == .None && type_rule(e) == .None
+        && (!s.chain.stopped || e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
+    let pending: Option<PendingPayload> = .None
     if check.state == .Verified {
-        admitted = link != .Broken && e.fault == .None && type_rule(e) == .None
-            && (!s.chain.stopped || e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
-        let issue = if check.plain is .Some(p) {
-            inspect_payload(mut w, d, e, d[p.from..p.to], s.registry, admitted, base, mut r.formed,
-                mut members, mut key, mut r.spellings, mut facts)
-        } else {
-            inspect_payload(mut w, d, e, r.decoded, s.registry, admitted, base, mut r.formed,
-                mut members, mut key, mut r.spellings, mut facts)
+        let t = e.frame_type ?? 0
+        let cut = if check.plain is .Some(p) {
+            refused_head(mut w, d[p.from..p.to], t)
+        } else { refused_head(mut w, r.decoded, t) }
+        if admitted && holds_type(t) && t != COMMIT && t != STATE_PAGE && t != PARITY {
+            let saved = PendingPayload { plain: check.plain, cut }
+            if check.plain == .None { saved.decoded = std.mem.replace(mut r.decoded, []) }
+            pending = .Some(move saved)
         }
-        if issue is .Some(f) {
-            admitted = false
-            if f.reason == .Some(.NestingDepth) {
-                check = over_capacity(.NestingDepth, gts.cbor.NESTING_LIMIT + 1)
-            } else {
-                if f.code == .UnsupportedCritical { s.chain.stopped = true }
-                findings.push(f)
-            }
-        }
+        if cut < (e.decoded_length ?? 0) { check = over_capacity(.NestingDepth, gts.cbor.NESTING_LIMIT + 1) }
     }
     let foreign_parity = false
     if is_parity(e) {
@@ -582,13 +567,8 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let fails = e.fault is .Some(_) || link == .Broken
     if ordinary && effective is .Some(_) { s.ordinals.push(s.states.len()) }
-    facts.reserved = move runs
-    if !facts.reserved.is_empty() || facts.claims is .Some(_) || facts.size.count != 0 {
-        s.facts.insert(s.states.len(), move facts)
-    }
     s.states.push(FrameState {
-        envelope: e, term_base: base, ordinary, detached, has_id: effective is .Some(_),
-        members: move members, key: move key, admitted, foreign_parity,
+        envelope: e, pending: move pending, ordinary, detached, has_id: effective is .Some(_), admitted, foreign_parity,
     })
     fails
 }
@@ -827,7 +807,6 @@ priv fn check_past(mut r: State, d: [u8], at: u64, f: OpenerFields, links: bool)
 
 /// Opens the segment of the opener `d[at..end]`.
 priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgement, scanned: bool) {
-    r.spellings = Spellings {}
     let s = empty_segment()
     let f = j.fields
     let ordinal = r.segments.len()
@@ -960,10 +939,7 @@ priv fn break_healed(mut r: State, d: [u8]) {
     let i = r.segments[n].states.len() - 1
     let e = r.segments[n].states[i].envelope
     r.segments[n].report.frames[i].link = .Broken
-    r.segments[n].states[i].members.clear()
     r.segments[n].states[i].admitted = false
-    if r.before_heal is .Some(b) { r.formed = b }
-    r.segments[n].report.frames[i].findings.retain { f => f.step != 11 }
     let malformed = false
     for f in r.segments[n].report.frames[i].findings {
         if f.code == .MalformedValue { malformed = true }
@@ -1279,7 +1255,7 @@ priv struct PendingRead {
     visible_content: Option<VisibleContent>
 }
 
-priv fn prepare_read(d: [u8], options: ReadOptions) -> PendingRead {
+priv fn walk_input(d: [u8], options: ReadOptions) -> State {
     let failed = options.failure is .Some(_)
     let limit = d.len()
     if options.failure is .Some(f) { limit = std.num.min(limit, f.offset) }
@@ -1290,11 +1266,15 @@ priv fn prepare_read(d: [u8], options: ReadOptions) -> PendingRead {
     let w = gts.cbor.Walker.new()
     read_items(mut r, mut w, d[..limit], options)
     sort_findings(mut r.findings)
+    r
+}
+
+priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRead {
+    let failed = r.failed
+    let limit = if options.failure is .Some(f) { std.num.min(d.len(), f.offset) } else { d.len() }
     let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
     for s in mut r.segments {
         if s.report.outcome == .Readable {
-            check_sealed_segment(mut s)
-            check_key_table(d, mut s)
             fold_frames(mut s)
             check_ranges(d, mut s)
             rebuild_segment(r.keys, mut s, mut rebuilt)
@@ -1356,12 +1336,15 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
     }
     for s in move r.segments {
         s.report.integrity = segment_integrity(s.report, s.damaged_region)
+        let i: u64 = 0
         for f in mut s.report.frames {
+            let suppression = f.frame_type == .Some(SUPPRESS) || s.states[i].inner == .Some(SUPPRESS)
+            i += 1
             if pending.unavailable { f.verified.clear() }
             if f.fold is .Opaque(_) {
                 r.excluded.count += 1
                 r.excluded.frame(f.frame_type)
-            } else if f.fold == .Folded && f.frame_type == .Some(SUPPRESS) && !f.authenticated {
+            } else if f.fold == .Folded && suppression && !f.authenticated {
                 r.excluded.visible.unauthenticated_suppress += 1
             }
         }
@@ -1384,8 +1367,12 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
 /// Read a file without verification keys. Empty key lists and unverified
 /// signatures incur no cryptographic debit, even at zero credit.
 pub fn read(d: [u8], options: ReadOptions) -> Report {
-    let pending = prepare_read(d, options)
+    let r = walk_input(d, options)
     let v = Verifier { remaining: options.capacity.cryptographic_units }
+    let openings = Openings {}
+    let tables = try { open_tables(d, mut r, mut v, [], mut openings)? }
+    assert tables is .Ok(_)
+    let pending = prepare_read(d, options, move r)
     let result = try { verify_read(d, mut pending, mut v)? }
     assert result is .Ok(_)
     finish_read(d, move pending, move v.keys)
@@ -1395,9 +1382,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
 /// debit returns only ReadStopped, before the corresponding operation.
 pub fn read_with_keys(d: [u8], options: ReadOptions, keys: VerificationKeys) -> Report fails { ReadStopped } {
     let v = verifier(keys, options.capacity.cryptographic_units)?
-    let pending = prepare_read(d, options)
-    verify_read(d, mut pending, mut v)?
-    finish_read(d, move pending, move v.keys)
+    read_validated(d, options, move v, [], Openings {})?
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.

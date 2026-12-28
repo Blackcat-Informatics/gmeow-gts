@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct SealedMembers {
+    first: u64
+    entries: Vec<PackLocation>
+}
+
+priv fn member_claims(header: [u8], p: [u8], ordinal: u64) -> SealedMembers fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(header, mut at, 2)?
+    let first = gts.cbor.read_uint(header, mut at)?
+    let count = gts.cbor.read_uint(header, mut at)?
+    if first >= ordinal { refuse(at, .OutOfRange)? }
+    at = 0
+    let n = gts.cbor.read_array(p, mut at)?
+    let entries: Vec<PackLocation> = []
+    let ordered = true
+    for j in 0..n {
+        gts.cbor.read_record(p, mut at, 3)?
+        let digest = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
+        let frame = gts.cbor.read_uint(p, mut at)?
+        let member = gts.cbor.read_uint(p, mut at)?
+        let loc = PackLocation { digest, frame, member }
+        if j > 0 && location_order(entries[j - 1], loc) != .Less { ordered = false }
+        entries.push(loc)
+    }
+    exact_end(p, at)?
+    if count != n { refuse(at, .InconsistentCounts)? }
+    if !ordered { refuse(at, .UnorderedOrRepeated)? }
+    SealedMembers { first, entries: move entries }
+}
+
+const SEALED_RUN: u64 = 1048576
+
+priv struct MemberRun {
+    previous: u64 = 0
+    unresolved: u64 = 0
+    uncertain: bool = false
+    count: u64 = 0
+    units: u64 = 0
+    locations: Vec<PackLocation> = []
+    last_pack: Option<u64> = .None
+    run_units: u64 = 0
+}
+
+priv fn missing_member_index(mut s: Segment, last: Option<u64>) {
+    let .Some(i) = last else { return }
+    for j in i + 1..s.states.len() {
+        if !s.states[j].ordinary { continue }
+        if s.states[j].inner == .Some(10) && s.states[j].seal_index == s.states[i].seal_index { return }
+        break
+    }
+    false_claim(mut s.report.frames[i], .SealedMembers)
+    sort_findings(mut s.report.frames[i].findings)
+}
+
+/// Compare each distinct entry and occurrence once in their common order.
+priv fn compare_members(mut frame: FrameReport, mut actual: Vec<PackLocation>, expected: [PackLocation]) {
+    sort_locations(mut actual)
+    let j: u64 = 0
+    for entry in expected {
+        while j < actual.len() && location_order(actual[j], entry) == .Less {
+            false_claim(mut frame, .SealedMembers)
+            j += 1
+        }
+        if j < actual.len() && actual[j] == entry { j += 1 }
+        else { false_claim(mut frame, .SealedMembers) }
+    }
+    for i in j..actual.len() { false_claim(mut frame, .SealedMembers) }
+}
+
+priv fn eligible_neighbour(s: Segment, previous: Option<u64>, index: u64) -> bool {
+    let .Some(i) = previous else { return false }
+    let state = s.states[i]
+    if !state.has_id || state.envelope.frame_type != .Some(SEALED) { return false }
+    if state.seal_index == .None { return true }
+    state.seal_index == .Some(index) && (state.inner == .Some(9) || state.inner == .None)
+}
+
+/// P8-62 tracks layout even for a partially visible key. Only a full
+/// view of that key permits comparison of the actual member locations.
+priv fn check_member_indexes(mut s: Segment) {
+    let incomplete: Map<u64, bool> = Map.new()
+    for state in s.states {
+        if state.seal_index is .Some(index) && state.inner == .None { incomplete.insert(index, true) }
+    }
+    let runs: Map<u64, MemberRun> = Map.new()
+    let previous: Option<u64> = .None
+    let latest: u64 = 0
+    let ordinal: u64 = 0
+    for i in 0..s.states.len() {
+        if !s.states[i].ordinary { continue }
+        let neighbour = previous
+        previous = .Some(i)
+        if !s.states[i].has_id { continue }
+        let here = ordinal
+        ordinal += 1
+        if s.states[i].envelope.frame_type != .Some(SEALED) { continue }
+        let .Some(index) = s.states[i].seal_index else {
+            latest = here
+            continue
+        }
+        let complete = !incomplete.contains(index)
+        let run = runs.take_or(index, MemberRun {})
+        if latest > run.previous && latest > run.unresolved {
+            run.unresolved = latest
+            run.count = 0
+            run.units = 0
+        }
+        if s.states[i].inner == .None {
+            run.unresolved = here
+            run.count = 0
+            run.units = 0
+        } else if s.states[i].inner == .Some(9) {
+            let units: u64 = 0
+            for m in s.states[i].members {
+                if m.kind != CHUNK && m.kind != BLOB { continue }
+                units += 1
+                if complete {
+                    run.locations.push(PackLocation { digest: m.digest, frame: here, member: m.index ?? 0 })
+                }
+            }
+            if s.states[i].members.is_empty() { run.uncertain = true }
+            else {
+                run.count = std.num.min(2, run.count + 1)
+                run.units = std.num.min(SEALED_RUN + 1, run.units + units)
+                if complete {
+                    if run.run_units + units > SEALED_RUN {
+                        missing_member_index(mut s, run.last_pack)
+                        run.run_units = 0
+                    }
+                    run.run_units += units
+                    run.last_pack = .Some(i)
+                }
+            }
+        } else if s.states[i].member_index is .Some(claim) {
+            let first = claim.first
+            let adjacent = neighbour is .Some(n) && s.states[n].has_id && first > 0 && first + 1 == here
+            let misplaced = if run.unresolved == 0 { first != run.previous }
+                else { first < run.previous || first > run.unresolved }
+            if adjacent || misplaced || !eligible_neighbour(s, neighbour, index)
+                || run.count >= 2 && run.units > SEALED_RUN
+                || run.unresolved == 0 && !run.uncertain && run.count == 0 {
+                malformed_at(mut s.report.frames[i], .UnorderedOrRepeated)
+            } else {
+                if complete {
+                    compare_members(mut s.report.frames[i], mut run.locations, claim.entries)
+                }
+                run.previous = here
+                run.count = 0
+                run.units = 0
+                run.uncertain = false
+                run.unresolved = 0
+                run.locations.clear()
+            }
+            sort_findings(mut s.report.frames[i].findings)
+        }
+        runs.insert(index, move run)
+    }
+    for run in runs.values_view() { missing_member_index(mut s, run.last_pack) }
+}

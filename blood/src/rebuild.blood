@@ -79,6 +79,7 @@ priv fn digest_key(d: [u8; 32]) -> DigestKey {
 
 priv struct UnitIndex {
     first: Map<DigestKey, (u64, u64)>
+    clear: Map<DigestKey, u64>
     named: Map<DigestKey, bool>
 }
 
@@ -90,7 +91,7 @@ priv fn damage_at(mut f: FrameReport, reason: Reason) {
 }
 
 priv fn index_units(k: gts.hash.Contexts, mut s: Segment) -> UnitIndex {
-    let index = UnitIndex { first: Map.new(), named: Map.new() }
+    let index = UnitIndex { first: Map.new(), clear: Map.new(), named: Map.new() }
     for i in 0..s.states.len() {
         for j in 0..s.states[i].members.len() {
             let m = s.states[i].members[j]
@@ -101,7 +102,9 @@ priv fn index_units(k: gts.hash.Contexts, mut s: Segment) -> UnitIndex {
                 damage_at(mut s.report.frames[i], .PayloadDigest)
                 continue
             }
-            if !index.first.contains(digest_key(m.digest)) { index.first.insert(digest_key(m.digest), (i, j)) }
+            let key = digest_key(m.digest)
+            if !index.first.contains(key) { index.first.insert(key, (i, j)) }
+            if s.states[i].inner == .None && !index.clear.contains(key) { index.clear.insert(key, i) }
             s.states[i].members[j].verified = true
         }
     }
@@ -148,15 +151,33 @@ priv fn rebuild(
     .Verified
 }
 
+/// P8-42 applies to all named units, even if the rebuild stops early.
+/// A later clear copy does not supply this declaration.
+priv fn sealed_only(index: UnitIndex, i: u64, m: Member) -> bool {
+    for entry in m.entries {
+        let key = digest_key(entry.digest)
+        if index.clear.get_cloned(key) is .Some(at) && at <= i { continue }
+        if index.first.get_cloned(key) is .Some(loc) && loc.0 <= i { return true }
+    }
+    false
+}
+
 priv fn rebuild_segment(k: gts.hash.Contexts, mut s: Segment, mut budget: Budget) {
     let index = index_units(k, mut s)
     for i in 0..s.states.len() {
+        let disclosed = false
         for m in s.states[i].members {
             if m.kind == CHUNK && !index.named.contains(digest_key(m.digest)) {
                 s.report.frames[i].findings.push(Finding {
                     code: .UnreferencedUnit, position: .Some(s.report.frames[i].position), step: 14,
                 })
             } else if m.kind == RECIPE || m.kind == VALUE {
+                if !disclosed && s.states[i].inner == .None && sealed_only(index, i, m) {
+                    disclosed = true
+                    s.report.frames[i].findings.push(Finding {
+                        code: .SealScopeViolated, position: .Some(s.report.frames[i].position), step: 14,
+                    })
+                }
                 let state = rebuild(k, index, s.states, i, m, mut budget, mut s.report.frames[i])
                 s.report.frames[i].rebuilds.push(Rebuild { member: m.index, state })
             } else if m.kind == BLOB && m.verified {

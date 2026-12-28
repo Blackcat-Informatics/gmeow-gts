@@ -37,6 +37,7 @@ pub fn VerificationKeys.encode(keys: VerificationKeys, mut out: std.bytes.Bytes)
 @derive(Copy, Eq, Show)
 pub enum ReadStopped {
     KeyInputValidation
+    FrameOpening
     SignatureVerification
 }
 
@@ -44,7 +45,7 @@ pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
     put_array(mut out, 3)
     put_uint(mut out, 1)
     put_uint(mut out, 1)
-    put_uint(mut out, if stop == .KeyInputValidation { 9 } else { 5 })
+    put_uint(mut out, match stop { .KeyInputValidation => 9, .FrameOpening => 2, .SignatureVerification => 5 })
 }
 
 /// The P6 identifier of the entire algorithm and public key pair.

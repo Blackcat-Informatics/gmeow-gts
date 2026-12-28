@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A direct key supplied by the caller for a key entry with the given id.
+/// No key bytes enter a Report.
+pub struct SegmentKey {
+    pub key_id: [u8; 32]
+    pub segment_key: [u8; 32]
+}
+
+/// The first repeated direct key identifier in caller order, zero based.
+/// Refusal precedes all file processing.
+@derive(Copy, Eq, Show)
+pub struct DuplicateSegmentKey {
+    pub index: u64
+}
+
+priv struct Openings {
+    by_id: Map<DigestKey, u64> = Map.new()
+    failures: Map<u64, u64> = Map.new()
+    aliases: Map<u64, u64> = Map.new()
+    decoded: Budget = Budget { limit: 0 }
+}
+
+priv fn direct_inputs(mut v: Verifier, keys: [SegmentKey]) -> Openings fails { ReadStopped, DuplicateSegmentKey } {
+    // E([bytes32, bytes32]) takes 69 bytes. Tag 9 pays for the entire
+    // scan and all merge rounds before the first duplicate is reported.
+    let before = v.remaining
+    for i in 0..keys.len() { key_debit(mut v, 10)? }
+    let scan = before - v.remaining
+    ordering_debit(mut v, keys.len(), scan)?
+    let opening = Openings {}
+    for i in 0..keys.len() {
+        let key = digest_key(keys[i].key_id)
+        if opening.by_id.contains(key) { fail DuplicateSegmentKey { index: i } }
+        opening.by_id.insert(key, i)
+    }
+    opening
+}
+
+/// Two independent public identifiers can name the same secret. Charge
+/// failed openings to the key across the read, including across segments.
+priv fn failure_bucket(mut o: Openings, keys: [SegmentKey], index: u64) -> u64 {
+    if o.aliases.get_cloned(index) is .Some(bucket) { return bucket }
+    let bucket = index
+    for old in o.failures.keys_view() {
+        if std.crypto.ct_eq_fixed(keys[old].segment_key, keys[index].segment_key) { bucket = old }
+    }
+    if bucket == index { o.failures.insert(bucket, 0) }
+    o.aliases.insert(index, bucket)
+    bucket
+}
+
+priv fn open_tables(
+    d: [u8], mut r: State, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
+) fails { ReadStopped } {
+    o.decoded = Budget { limit: r.capacity.decoded_bytes_per_read, total: r.total, refused: r.refused }
+    for s in mut r.segments {
+        if s.report.outcome != .Readable { continue }
+        check_sealed_segment(mut s)
+        check_key_table(d, mut s, mut v, keys, mut o, r.capacity, mut r.formed, r.keys)?
+    }
+    r.refused = o.decoded.refused
+}
+
+priv fn read_validated(
+    d: [u8], options: ReadOptions, move v: Verifier, keys: [SegmentKey], move o: Openings,
+) -> Report fails { ReadStopped } {
+    let r = walk_input(d, options)
+    open_tables(d, mut r, mut v, keys, mut o)?
+    let pending = prepare_read(d, options, move r)
+    verify_read(d, mut pending, mut v)?
+    finish_read(d, move pending, move v.keys)
+}
+
+/// Read with P6 verification keys and direct P8 segment keys. Reject
+/// duplicate key ids before reading the input. A failed cryptographic
+/// debit yields only a ReadStopped. No recipient unwrap is attempted.
+pub fn read_with_segment_keys(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, keys: [SegmentKey],
+) -> Report fails { ReadStopped, DuplicateSegmentKey } {
+    let v = verifier(verification, options.capacity.cryptographic_units)?
+    let o = direct_inputs(mut v, keys)?
+    read_validated(d, options, move v, keys, move o)?
+}
+
+priv struct SealInput {
+    key: u64
+    ad: std.bytes.Bytes
+    sv: [u8; 32]
+    payload: gts.cbor.Span
+}
+
+priv fn opening_input(
+    s: Segment, d: [u8], o: Openings, source: u64, i: u64, index: u64, ordinal: u64,
+) -> Option<SealInput> {
+    let .Some(k) = s.states[source].key else { return .None }
+    if !k.known { return .None }
+    let .Some(key) = o.by_id.get_cloned(digest_key(k.id)) else { return .None }
+    let e = s.states[i].envelope
+    let .Some(payload) = e.payload else { return .None }
+    // seal_values and the envelope shape have already verified this field.
+    let sv = stored_id(d, gts.cbor.Span { from: e.at[5] - 32, to: e.at[5] })
+    .Some(SealInput { key, ad: seal_ad(s.id, k.id, k.context, index, ordinal), sv, payload })
+}
+
+priv fn opening_finding(mut frame: FrameReport, code: FindingCode, reason: Reason, count: Option<u64>) {
+    frame.findings.push(Finding {
+        code, reason: .Some(reason), count, position: .Some(frame.position),
+        offset: .Some(frame.offset), length: .Some(frame.length), step: 11,
+    })
+}
+
+priv fn decrypt_frame(
+    mut v: Verifier, keys: [SegmentKey], mut o: Openings, d: [u8], data: SealInput, mut frame: FrameReport,
+) -> Option<std.bytes.Bytes> fails { ReadStopped } {
+    let bucket = failure_bucket(mut o, keys, data.key)
+    let failed = o.failures.get_cloned(bucket) ?? 0
+    if failed == 1024 {
+        opening_finding(mut frame, .ExceedsCapacity, .FailedOpenings, .Some(failed))
+        return .None
+    }
+    let cost = 8 + blocks_of_eight(data.payload.len())
+    if cost > v.remaining { fail .FrameOpening }
+    v.remaining -= cost
+    let ciphertext = d[data.payload.from..data.payload.to]
+    let result = try { open_ciphertext(keys[data.key].segment_key, data.ad, data.sv, ciphertext)? }
+    match result {
+        .Ok(p) => .Some(move p)
+        .Err(e) => {
+            o.failures.insert(bucket, failed + 1)
+            frame.payload = .Damaged
+            opening_finding(mut frame, .SealFailed, if e == .Aead { .Aead } else { .Commitment }, .None)
+            .None
+        }
+    }
+}

@@ -181,7 +181,7 @@ value. The reader charges the raw caller lists before ordering, the
 distinct held keys before hashing, and each eligible signature before
 verification. A failed debit returns only `ReadStopped.KeyInputValidation`
 or `ReadStopped.SignatureVerification`. The stop encodes the resource and
-stage of P7 §2.2. The reader takes no opening keys.
+stage of P7 §2.2.
 
 `FrameReport.signatures` preserves record order. Each result gives the
 status, the half-open interval of ordinary positions it covers and whether
@@ -196,6 +196,29 @@ commit's root across a chain break. A broken frame remains unauthenticated.
 other than the two closing index types. `SegmentReport.authenticity`
 summarizes the counted frames. Authentication of an identifier alone
 says nothing about damage to the stored payload.
+
+### Read with direct segment keys
+
+`gts.read_with_segment_keys(bytes, options, verification, keys)` takes the
+P6 verifier inputs and a list of `SegmentKey` entries. Each pairs a 32-byte
+`key_id` with a 32-byte `segment_key`. The reader charges the whole list
+before checking for duplicate identifiers. `DuplicateSegmentKey.index` names
+the first repeated entry in caller order, counting from zero. A failed
+opening debit returns `ReadStopped.FrameOpening` without a report.
+The caller owns the key material and must wipe it after use.
+
+The reader checks the ciphertext, authenticates it and checks the full
+synthetic value before interpreting any plaintext. It limits failed
+openings to 1024 per key across the read, including uses under different
+identifiers. Clear and opened dictionaries reserve ids in item order.
+An unopened dictionary reserves none. Opened packs supply units and
+declarations to the same rebuild pass as clear packs. A clear declaration
+that names a unit held only in an opened pack gets one `SealScopeViolated`
+finding on its frame. This leaves the fold unchanged.
+
+Keep the entire report private to parties entitled to the plaintext.
+The report omits the opening keys. Rebuilt bytes, graph content and
+findings on clear frames can all reveal sealed content.
 
 ### Bind a whole read to its bytes
 
@@ -240,7 +263,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report, exact-byte binding, whole-observation checkpoint policy, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
-| P8 | Clear key tables, recipient fields, sealed envelopes, direct-key pack writing, missing keys and clear index restrictions |
+| P8 | Clear key tables, recipient fields, sealed envelopes, direct-key pack writing and opening, inner frames, encrypted member indexes and seal scope |
 
 The reader checks the size of each segment fold and the file fold before
 labelling. It counts rows, entries, blob declarations, typed values and nested
@@ -290,7 +313,8 @@ An unknown signature algorithm under a foreign declaration takes precedence
 over a missing key. The findings follow the order of P7 §1.4. A valid commit
 at the end of content gives `AtAuthenticatedCommit` when it carries an
 authenticating signature and `AtValidCommit` otherwise. Visibility counts
-folded suppression frames that lack authentication. Every sealed frame is unopened.
+folded suppression frames that lack authentication, including opened inner frames.
+Each sealed frame that fails to fold counts as unopened.
 Even under an unreadable opener, the reader counts typed suppression and sealed envelopes
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
@@ -305,7 +329,7 @@ missing commit. It does not yet deliver the selected state's fold.
 
 The engine lacks canonical writing and verification,
 summary, string and source index checks, signing,
-recipient wrapping, general sealing, keyed reading, forward and sparse
+recipient wrapping and unwrapping, general sealing, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
@@ -408,8 +432,9 @@ including when an earlier field already differs. It reads the supplied key lists
 in caller order when present. Otherwise it uses the verifier inputs in the
 stored read result. It compares the canonical key lists, signature results
 and segment authentication, including the count of authenticated frames.
-It also checks whole-read cryptographic stops for signature cases without
-sealing inputs.
+It supplies direct segment keys for whole reads. Cases with recipient keys
+are counted separately and compared without opening keys. It also checks
+whole-read cryptographic stops for signature cases without sealing inputs.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. It compares binding and suppression findings, index findings and
 repair findings independently. It also compares supplied repaired files

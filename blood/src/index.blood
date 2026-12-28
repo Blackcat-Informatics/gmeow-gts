@@ -186,13 +186,14 @@ priv fn graph_matches(covered: Covered, c: Claims) -> bool {
     ranges == c.graphs
 }
 
+priv fn location_order(a: PackLocation, b: PackLocation) -> Ordering {
+    if a.digest != b.digest { return byte_order(a.digest, b.digest) }
+    if a.frame != b.frame { return a.frame.cmp(b.frame) }
+    a.member.cmp(b.member)
+}
+
 priv fn sort_locations(mut packs: Vec<PackLocation>) {
-    packs.sort_by { a, b => {
-        if precedes(a.digest, b.digest) { Ordering.Less }
-        else if precedes(b.digest, a.digest) { Ordering.Greater }
-        else if a.frame != b.frame { a.frame.cmp(b.frame) }
-        else { a.member.cmp(b.member) }
-    } }
+    packs.sort_by { a, b => location_order(a, b) }
 }
 
 priv fn pack_matches(covered: Covered, c: Claims) -> bool {

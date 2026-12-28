@@ -56,3 +56,127 @@ test "P8 reserves two uses before sealing a pack and rejects an oversized contex
     let q = example_pack()
     assert try { q.finish_sealed(sk, id, context, 0)? } is .Err(.ContextTooLong)
 }
+
+test "P8 direct keys admit sealed units, the index and the exact tag 2 budget" {
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let keys: Vec<SegmentKey> = [SegmentKey { key_id: id, segment_key: sk }]
+    let file = example_pack().finish_sealed(sk, id, b"file-1", 0)?
+    // Tag 9 costs 10. The two ciphertexts of 112 and 104 bytes cost 22 and 21.
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 53 } }
+    let report = read_with_segment_keys(file, options, VerificationKeys {}, keys)?
+    let s = report.segments[0]
+    assert s.integrity == .Intact && report.visible.complete()
+    assert s.frames[1].fold == .Folded && s.frames[1].findings.len() == 1
+    assert s.frames[1].findings[0].code == .UnreferencedUnit
+    assert s.frames[2].fold == .Folded && s.frames[2].findings.is_empty()
+    options.capacity.cryptographic_units = 52
+    let _ = read_with_segment_keys(file, options, VerificationKeys {}, keys) catch {
+        ReadStopped.FrameOpening => { return }
+        _ => ?
+    }
+    assert false
+}
+
+test "P8 a wrong direct key releases no blob and leaves the outer commit valid" {
+    let sk: [u8; 32] = [1; 32]
+    let id: [u8; 32] = [2; 32]
+    let pack = Pack.new()
+    let digest = pack.blob(b"sealed", .None)
+    let bytes = pack.finish_sealed(sk, id, b"file-2", 0)?
+    let keys: Vec<SegmentKey> = [SegmentKey { key_id: id, segment_key: sk }]
+    let opened = read_with_segment_keys(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    assert opened.blobs is .Some(list) && list.len() == 1 && list[0].digest == digest
+    assert opened.segments[0].frames[1].verified[0].bytes == b"sealed"
+    keys[0].segment_key[0] = 3
+    let rejected = read_with_segment_keys(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    assert rejected.end == .AtValidCommit && rejected.visible.unopened_sealed == 2
+    assert rejected.blobs is .Some(list) && list.is_empty()
+    let frame = rejected.segments[0].frames[1]
+    assert frame.payload == .Damaged && frame.verified.is_empty()
+    assert frame.findings[0].code == .SealFailed && frame.findings[0].reason == .Some(.Aead)
+}
+
+priv fn direct_key_stop(options: ReadOptions, keys: [SegmentKey]) fails { ReadStopped } {
+    let _ = read_with_segment_keys(b"", options, VerificationKeys {}, keys) catch {
+        DuplicateSegmentKey { index } => { return }
+        _ => ?
+    }
+}
+
+test "P8 charges the complete direct key list before refusing its first repeated id" {
+    let id: [u8; 32] = [7; 32]
+    let keys: Vec<SegmentKey> = [
+        SegmentKey { key_id: id, segment_key: [3; 32] },
+        SegmentKey { key_id: id, segment_key: [4; 32] },
+        SegmentKey { key_id: id, segment_key: [3; 32] },
+    ]
+    // Three 10-unit entries, followed by two ordering rounds.
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 89 } }
+    let result = try { direct_key_stop(options, keys)? }
+    assert result is .Err(.KeyInputValidation)
+    options.capacity.cryptographic_units = 90
+    let _ = read_with_segment_keys(b"", options, VerificationKeys {}, keys) catch {
+        DuplicateSegmentKey { index } => {
+            assert index == 1
+            return
+        }
+        _ => ?
+    }
+    assert false
+}
+
+test "P8 an opened malformed inner dictionary reserves ids between two clear dictionaries" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let keys: Vec<SegmentKey> = [SegmentKey { key_id: id, segment_key: sk }]
+    let w = Writer.new()
+    write_iris(mut w, ["first"])
+    write_key(mut w, id, b"terms")
+    // Base one, one IRI and no blocks in the payload.
+    let padded = sealed_record(w.keys, 1, b"\x84\x01\x81\x82\x01\x01\x02\x01", b"\x82\x80\x80")?
+    write_seal(mut w, sk, id, b"terms", move padded)
+    w.term_base = 2
+    write_iris(mut w, ["last"])
+    write_empty_graphs(mut w, 2, [0])
+    let _ = w.commit()
+    let bytes = w.finish()
+    let held = read_with_segment_keys(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    let frames = held.segments[0].frames
+    assert frames[2].fold == .Opaque(.Malformed) && frames[2].findings[0].reason == .Some(.InconsistentCounts)
+    assert frames[3].fold == .Folded && frames[4].findings.is_empty()
+    assert held.iri_graph is .Some(g) && g.iris.len() == 1 && g.iris[0] == "last"
+    let public = read(bytes, ReadOptions {})
+    assert public.segments[0].frames[2].fold == .Opaque(.MissingKey)
+    assert public.segments[0].frames[3].fold == .Opaque(.Malformed)
+}
+
+test "P8 a refused clear rebuild still discloses a sealed digest once until a clear unit arrives" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let keys: Vec<SegmentKey> = [SegmentKey { key_id: id, segment_key: sk }]
+    let w = Writer.new()
+    write_key(mut w, id, b"scope")
+    let pack = example_pack()
+    let fields = pack_fields(pack)
+    let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
+    write_seal(mut w, sk, id, b"scope", move padded)
+    write_seal(mut w, sk, id, b"scope", pack_member_index(mut pack)?)
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 2)
+    let digest = w.keys.unit_digest(b"abc")
+    let chunk = describe_unit(digest, 3, mut p)
+    let _ = describe_unit(digest, 3, mut p)
+    let c = describe_entries(VALUE, w.keys.unit_digest(b"abcabc"), 6, 2, .None)
+    let _ = emit(mut w, VALUE, c, p)
+    let _ = emit(mut w, CHUNK, chunk, b"abc")
+    let _ = emit(mut w, VALUE, c, p)
+    let _ = w.commit()
+    let options = ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } }
+    let report = read_with_segment_keys(w.finish(), options, VerificationKeys {}, keys)?
+    let frames = report.segments[0].frames
+    assert frames[3].fold == .Folded && frames[3].rebuilds[0].state == .Refused
+    assert frames[3].findings.len() == 2 && frames[3].findings[1].code == .SealScopeViolated
+    assert frames[5].findings.len() == 1 && frames[5].findings[0].reason == .Some(.TotalRebuilt)
+}

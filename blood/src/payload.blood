@@ -92,47 +92,111 @@ priv fn refused_head(mut w: gts.cbor.Walker, bytes: [u8], t: u64) -> u64 {
     bytes.len()
 }
 
-/// The depth walk sees a single decoded root. A typed decision only wins if its deciding
-/// bytes precede the refused head. Never parse bytes of a binary unit as CBOR.
+/// Keep the verified source through the wire and repair passes. A
+/// reference to a plain frame points directly into the input.
+priv struct PendingPayload {
+    plain: Option<gts.cbor.Span>
+    decoded: Vec<u8> = []
+    cut: u64
+}
+
+/// Clear and opened frames share one P3 dictionary in item order.
+priv struct SegmentTerms {
+    next: Option<u64> = .Some(0)
+    spellings: Spellings = Spellings {}
+    stopped: bool = false
+}
+
+priv fn reserve_header(
+    mut w: gts.cbor.Walker, header: [u8], foreign: bool, mut terms: SegmentTerms,
+) -> Vec<Reservation> {
+    let runs: Vec<Reservation> = []
+    let result = try { reserve_terms(mut w, header, foreign, terms.next, mut runs)? }
+    if result is .Ok(next) { terms.next = next } else { runs.clear() }
+    runs
+}
+
+/// A typed decision only wins if its deciding bytes precede the
+/// refused head. Unknown payload tags do not end the depth walk.
 priv fn inspect_payload(
-    mut w: gts.cbor.Walker, d: [u8], e: Envelope, bytes: [u8], registry: u64, admitted: bool,
-    base: Option<u64>, mut budget: Budget, mut members: Vec<Member>, mut key: Option<KeyRecord>,
-    mut spellings: Spellings, mut facts: FrameFacts,
+    d: [u8], e: Envelope, bytes: [u8], cut: u64, foreign: bool, base: Option<u64>,
+    mut budget: Budget, mut spellings: Spellings, mut result: Content,
 ) -> Option<Finding> {
     let t = e.frame_type ?? 0
-    if !holds_type(t) || t == COMMIT || t == STATE_PAGE { return .None }
-    let foreign = registry != REGISTRY_VERSION
-    if t == SEALED {
-        if admitted && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
-        return .None
+    if (t == SEALED || t == KEYS) && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
+    if t == SEALED { return .None }
+    let c = d[e.at[4]..e.at[5]]
+    let content = inspect_content(c, t, foreign, base) catch {
+        gts.cbor.Violation { at, reason } => { return .Some(content_fault(t, reason)) }
     }
-    let cut = refused_head(mut w, bytes, t)
-    if admitted && t != PARITY {
-        if t == KEYS && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
-        let c = d[e.at[4]..e.at[5]]
-        let content = inspect_content(c, t, foreign, base) catch {
-            gts.cbor.Violation { at, reason } => { return .Some(content_fault(t, reason)) }
-        }
-        let check = try {
-            typed_payload(mut content, c, bytes[..cut], t, foreign, mut budget, mut spellings, cut == bytes.len())?
-        }
-        if check is .Err(v) {
-            // A foreign payload tag ends type checking without a typed failure.
-            // Its remaining bytes still incur the independent depth walk.
-            if cut == bytes.len() || v.at < cut && v.reason != .UnknownFrameType {
-                return .Some(content_fault(t, v.reason))
-            }
-        } else if cut == bytes.len() {
-            if content.refused is .Some(n) {
-                return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 })
-            }
-            members = move content.members
-            key = move content.key
-            facts = move content.facts
-        }
+    let check = try {
+        typed_payload(mut content, c, bytes[..cut], t, foreign, mut budget, mut spellings, cut == bytes.len())?
     }
-    if cut < bytes.len() {
-        return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.NestingDepth), step: 7 })
+    if check is .Err(v) {
+        if cut == bytes.len() || v.at < cut && v.reason != .UnknownFrameType {
+            return .Some(content_fault(t, v.reason))
+        }
+    } else if cut == bytes.len() {
+        if content.refused is .Some(n) {
+            return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 })
+        }
+        result = move content
     }
     .None
+}
+
+priv fn content_finding(mut frame: FrameReport, finding: Finding) {
+    let f = finding
+    f.position = .Some(frame.position)
+    if !(f.code is .UnknownEnumerationValue | .UnsupportedCritical) {
+        f.offset = .Some(frame.offset)
+        f.length = .Some(frame.length)
+    }
+    if frame.payload == .Unchecked(.ExceedsCapacity) {
+        frame.payload = .Verified
+        frame.findings.retain { old => old.reason != .Some(.NestingDepth) }
+    }
+    frame.findings.push(f)
+    sort_findings(mut frame.findings)
+}
+
+/// Reserve clear term runs even on a broken link. Opened term runs
+/// enter the same sequence only after P8 step 9 succeeds.
+priv fn judge_content(
+    mut w: gts.cbor.Walker, d: [u8], mut s: Segment, i: u64, mut terms: SegmentTerms, mut budget: Budget,
+) {
+    let e = s.states[i].envelope
+    let base = terms.next
+    s.states[i].term_base = base
+    let foreign = s.registry != REGISTRY_VERSION
+    let runs: Vec<Reservation> = []
+    if e.frame_type == .Some(1) && e.content_available {
+        runs = reserve_header(mut w, d[e.at[4]..e.at[5]], foreign, mut terms)
+    }
+    if terms.stopped && e.frame_type != .Some(INDEX) && e.frame_type != .Some(STRUCTURAL_INDEX) {
+        s.states[i].admitted = false
+    }
+    let content = Content {}
+    let saved = std.mem.replace(mut s.states[i].pending, .None)
+    if s.states[i].admitted && saved is .Some(p) {
+        let issue = if p.plain is .Some(span) {
+            inspect_payload(d, e, d[span.from..span.to], p.cut, foreign, base, mut budget, mut terms.spellings, mut content)
+        } else {
+            inspect_payload(d, e, p.decoded, p.cut, foreign, base, mut budget, mut terms.spellings, mut content)
+        }
+        if issue is .Some(f) {
+            if f.code == .UnsupportedCritical { terms.stopped = true }
+            s.states[i].admitted = false
+            content_finding(mut s.report.frames[i], f)
+        } else if s.report.frames[i].payload != .Verified {
+            s.states[i].admitted = false
+        } else {
+            s.states[i].members = move content.members
+            s.states[i].key = move content.key
+        }
+    }
+    content.facts.reserved = move runs
+    if !content.facts.reserved.is_empty() || content.facts.claims is .Some(_) || content.facts.size.count != 0 {
+        s.facts.insert(i, move content.facts)
+    }
 }

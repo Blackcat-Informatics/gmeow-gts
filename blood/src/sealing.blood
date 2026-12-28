@@ -6,6 +6,8 @@ namespace gts
 /// Only public identifiers and validation results survive the payload check.
 priv struct KeyRecord {
     id: [u8; 32]
+    known: bool
+    context: Vec<u8>
     recipients: Vec<Recipient>
 }
 
@@ -29,12 +31,15 @@ priv fn key_payload(
     let n = gts.cbor.read_array(p, mut at)?
     let id: [u8; 32] = [0; 32]
     let long_context = false
+    let known = false
+    let label: Vec<u8> = []
     for i in 0..n {
         gts.cbor.read_record(p, mut at, 3)?
         id = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
-        let _ = known_algorithm(p, mut at, foreign)?
+        known = known_algorithm(p, mut at, foreign)?
         let context = gts.cbor.read_bytes(p, mut at)?
         if context.len() > 64 { long_context = true }
+        else if n == 1 { for byte in p[context.from..context.to] { label.push(byte) } }
     }
     let count = gts.cbor.read_array(p, mut at)?
     let list: Vec<Recipient> = []
@@ -51,7 +56,7 @@ priv fn key_payload(
     if n != entries || count != recipients { refuse(at, .InconsistentCounts)? }
     if long_context { refuse(at, .WrongLength)? }
     if n != 1 { refuse(at, .UnorderedOrRepeated)? }
-    KeyRecord { id, recipients: move list }
+    KeyRecord { id, known, context: move label, recipients: move list }
 }
 
 priv fn recipient_order(a: Recipient, b: Recipient) -> bool {
@@ -112,15 +117,22 @@ priv fn follows(d: [u8], s: Segment, i: u64, index: u64) -> bool {
     false
 }
 
-/// A read without a sealing input resolves a key only when a valid frame reaches
-/// step 3. P8 §9.4 places the finding at its first use, even if that frame failed.
-priv fn check_key_table(d: [u8], mut s: Segment) {
+/// Resolve a key only when a valid frame reaches step 3. P8 §9.4
+/// places the finding at first use, even when that earlier frame failed.
+priv fn check_key_table(
+    d: [u8], mut s: Segment, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
+    cap: Capacity, mut formed: Budget, hashes: gts.hash.Contexts,
+) fails { ReadStopped } {
+    let sources: Vec<u64> = []
+    let terms = SegmentTerms {}
+    let w = gts.cbor.Walker.new()
     let assigned: Map<DigestKey, u64> = Map.new()
     let first: Map<u64, u64> = Map.new()
     let counts: Map<u64, u64> = Map.new()
     let needed: Map<u64, bool> = Map.new()
     let ordinal: u64 = 0
     for i in 0..s.states.len() {
+        judge_content(mut w, d, mut s, i, mut terms, mut formed)
         let e = s.states[i].envelope
         if s.states[i].admitted && s.states[i].key is .Some(k) {
             let index = assigned.len()
@@ -129,26 +141,35 @@ priv fn check_key_table(d: [u8], mut s: Segment) {
                 malformed_at(mut s.report.frames[i], .UnorderedOrRepeated)
             } else {
                 assigned.insert(digest_key(k.id), index)
+                sources.push(i)
                 judge_recipients(k, assigned, mut s.report.frames[i])
             }
             sort_findings(mut s.report.frames[i].findings)
         }
         if seal_index(d, e) is .Some(index) {
+            s.states[i].seal_index = .Some(index)
             if !first.contains(index) { first.insert(index, i) }
             let n = counts.get_cloned(index) ?? 0
             counts.insert(index, n + 1)
             if s.states[i].admitted {
                 let check = try { seal_values(d, e, ordinal, assigned.len())? }
-                if check is .Err(v) {
-                    malformed_at(mut s.report.frames[i], v.reason)
+                if check is .Err(violation) {
+                    malformed_at(mut s.report.frames[i], violation.reason)
                     sort_findings(mut s.report.frames[i].findings)
-                } else {
-                    needed.insert(index, true)
-                }
+                } else if opening_input(s, d, o, sources[index], i, index, ordinal) is .Some(data) {
+                    let result = decrypt_frame(mut v, keys, mut o, d, data, mut s.report.frames[i])?
+                    if result is .Some(plain) {
+                        let bytes = move plain
+                        open_inner(mut s, i, ordinal, bytes, mut o, cap, mut terms, mut formed, hashes)
+                        bytes.zeroize()
+                    }
+                    sort_findings(mut s.report.frames[i].findings)
+                } else { needed.insert(index, true) }
             }
         }
         if s.states[i].ordinary && s.states[i].has_id { ordinal += 1 }
     }
+    if !keys.is_empty() { check_member_indexes(mut s) }
     for index in needed.keys_view() {
         if first.get_cloned(index) is .Some(i) {
             let position = s.report.frames[i].position

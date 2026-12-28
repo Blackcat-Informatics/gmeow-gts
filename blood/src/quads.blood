@@ -393,7 +393,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
             if !term.readable && t.reference is .Some(pair) { s.states[i].unreadable_refs.push(pair) }
             d.terms.insert(t.id, term)
         }
-        let kind = s.report.frames[i].frame_type ?? 0
+        let kind = s.states[i].inner ?? (s.report.frames[i].frame_type ?? 0)
         if kind == 2 || kind == 4 {
             for j in 0..facts.quads.len() {
                 let count = if kind == 4 { facts.counts[j] } else { 0u64 }

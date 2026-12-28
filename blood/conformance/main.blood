@@ -9,6 +9,7 @@ priv struct Tally {
     matched: u64 = 0
     mismatched: u64 = 0
     beyond: u64 = 0
+    recipient_inputs: u64 = 0
     observations: u64 = 0
     binding_refusals: u64 = 0
     observation_errors: u64 = 0
@@ -159,6 +160,54 @@ priv fn signature_stop(
     }
 }
 
+/// A direct key is an input of the invocation only. Never try a
+/// candidate when a possible recipient conflict remains unchecked.
+priv fn segment_keys(c: std.json.Cursor, mut unsupported: bool) -> Vec<gts.SegmentKey> fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let .Some(read) = c.opt_field("read")? else { return [] }
+    let .Some(input) = read.opt_field("sealing_input")? else { return [] }
+    if input.kind()? == .Array {
+        let empty = input
+        if empty.next_elem()? is .Some(_) { fail BadExpectation {} }
+        return []
+    }
+    let recipients = input.field("recipient_keys")?
+    if recipients.next_elem()? is .Some(_) {
+        unsupported = true
+        return []
+    }
+    let entries = input.field("segment_keys")?
+    let keys: Vec<gts.SegmentKey> = []
+    while entries.next_elem()? is .Some(item) {
+        let entry = item
+        if entry.kind()? == .Object {
+            keys.push(gts.SegmentKey {
+                key_id: key_id(std.enc.hex_decode_vec(entry.field("key_id")?.as_str()?)?)?,
+                segment_key: key_id(std.enc.hex_decode_vec(entry.field("segment_key")?.as_str()?)?)?,
+            })
+        } else {
+            let .Some(id) = entry.next_elem()? else { fail BadExpectation {} }
+            let digest = key_id(std.enc.hex_decode_vec(id.as_str()?)?)?
+            let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
+            let key = key_id(std.enc.hex_decode_vec(value.as_str()?)?)?
+            if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
+            keys.push(gts.SegmentKey { key_id: digest, segment_key: key })
+        }
+    }
+    keys
+}
+
+priv fn read_direct(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, direct: [gts.SegmentKey],
+) -> Result<gts.Report, gts.ReadStopped> fails { BadExpectation } {
+    let report = gts.read_with_segment_keys(input, options, keys, direct) catch {
+        gts.DuplicateSegmentKey { index } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move report)
+}
+
 priv fn secure_policy(c: std.json.Cursor) -> gts.SecurePolicy fails {
     std.json.Bad, std.Malformed, BadExpectation,
 } {
@@ -179,14 +228,17 @@ priv fn secure_policy(c: std.json.Cursor) -> gts.SecurePolicy fails {
 /// Keep the candidate separate for the independent P7-145 check.
 priv fn observed_read(
     dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys,
-    mut error: Option<str>, mut acceptance_error: Option<str>,
+    mut error: Option<str>, mut acceptance_error: Option<str>, mut unsupported: bool,
 ) -> Result<gts.Report, gts.ReadStopped> needs { std.sys.Fs } fails {
     std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
 } {
     let source = c.opt_str("observation_result_file")?
     if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None
         && c.opt_str("acceptance_result")? == .None {
-        return try { gts.read_with_keys(input, options, keys)? }
+        let direct = segment_keys(c, mut unsupported)?
+        let result = read_direct(input, options, keys, direct)?
+        for k in mut direct { std.mem.volatile_zero(mut k.segment_key) }
+        return result
     }
     if options.failure != .None { fail BadExpectation {} }
     let observation = if source is .Some(path) {
@@ -277,7 +329,11 @@ priv fn run_case(
     if offered_keys(c)? is .Some(raw) { reader.keys = move raw }
     let current = reader.registry == gts.REGISTRY_VERSION
     let acceptance_error: Option<str> = .None
-    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error)?
+    let unsupported = false
+    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error, mut unsupported)?
+    if unsupported {
+        if current { run.current.recipient_inputs += 1 } else { run.historical.recipient_inputs += 1 }
+    }
     if outcome is .Err(stop) {
         let label = c.str_or("label", "")?
         let group = if current { "current" } else { "historical" }
@@ -443,6 +499,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
+    if t.recipient_inputs > 0 {
+        out.push_str("$part $group unsupported recipient inputs: ${t.recipient_inputs} compared without opening keys\n")
+    }
     if t.observations > 0 {
         out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
     }
