@@ -92,6 +92,7 @@ priv fn whole_fields(
     let examples = false
     let signatures = false
     let diagnostics = false
+    let recovery = false
     let fragments = false
     let plain = false
     let blobs = false
@@ -117,6 +118,12 @@ priv fn whole_fields(
         else if name == "output_sha256" || name == "output_read_result" { continue }
         else if name == "projection" { blobs = true }
         else if name == "result" {
+            if description == "P5/parity-append-open-span.json" || description == "P5/recover-chain-witness.json"
+                || description == "P5/recover-check-charge.json" || description == "P5/recover-rounds-straddle.json"
+                || description == "P5/recover-foreign.json" || description == "P5/recover-scan-witness.json" {
+                recovery = true
+                continue
+            }
             if description.starts_with("P7/read__content-order") {
                 delivery = true
                 continue
@@ -232,6 +239,7 @@ priv fn whole_fields(
             if kinds && !registry_kinds(mut out, description, report, input)? { return false }
             if examples && !registry_example(mut out, description, report) { return false }
             if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
+            if recovery && !recovery_projection(mut out, description, input, report)? { return false }
             if delivery && !delivery_fields(mut out, report) { return false }
             if plain && !plain_lines(mut out, report) { return false }
             if blobs && !blob_projection(mut out, report) { return false }

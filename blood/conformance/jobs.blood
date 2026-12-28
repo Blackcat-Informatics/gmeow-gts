@@ -186,8 +186,10 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
+    let repair = access == "whole" && names.len() == 1 && names[0] == "result"
+        && (parts.before == "P5/recover-a.json" || parts.before == "P5/recover-c.json")
     let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
-    if !carrier && !search && !primitive && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !carrier && !search && !primitive && !repair && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
@@ -210,6 +212,25 @@ priv fn job_row(
         && (parts.before == "P1/continue-close.json" || parts.before == "P1/equal-heads-different-bytes.json") {
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
+    }
+    if repair {
+        if index != 1 || c.field("label")?.as_str()? != "repaired-copy" { fail BadExpectation {} }
+        let original = std.json.Cursor.new(table.rows[0].view_of())
+        let damaged = checked_load(root, m, resolve_input(m, parts.before, original.field("input_file")?.as_str()?)?)?
+        let capacity = read_capacity(original.field("capacity")?)?
+        if capacity != read_capacity(c.field("capacity")?)? { fail BadExpectation {} }
+        let report = gts.read(damaged.bytes, gts.ReadOptions { capacity }) catch { _ => { fail BadExpectation {} } }
+        let .Some(copy) = report.repaired_copy else { return false }
+        if parts.before == "P5/recover-a.json" {
+            let same = copy.view_of() == input.view_of()
+            out.push_str(",\"result\":{\"repaired_copy_equals_original\":${std.json.encode(same)}}")
+        } else {
+            if copy.view_of() != input.view_of() || report.segments.is_empty() || report.segments[0].frames.len() < 3 { return false }
+            let positions: Vec<u64> = []
+            for frame in report.segments[0].frames[..3] { positions.push(frame.position) }
+            out.push_str(",\"result\":{\"f3_position\":${std.json.encode(positions)}}")
+        }
+        return true
     }
     if carrier { return carrier_fields(mut out, root, m, c, names)? }
     if search { return search_fields(mut out, root, m, parts.before, c, input, access)? }

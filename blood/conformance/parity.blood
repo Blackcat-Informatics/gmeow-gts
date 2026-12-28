@@ -227,3 +227,83 @@ priv fn short_run(mut out: std.bytes.Bytes, input: [u8], intact: [u8], c: std.js
     out.push_str(",\"result\":{\"damaged\":[$first,${end - first}],\"outcome\":\"$outcome\"}")
     true
 }
+
+/// Compare the parity produced at each request with the immediately
+/// following transparent frames. The stored frames never enter S.
+priv fn continued_parity(mut out: std.bytes.Bytes, input: [u8], s: gts.SegmentReport) -> bool {
+    let .Some(header) = s.header_identifier else { return false }
+    if s.frames.is_empty() || s.offset != 0 { return false }
+    let stream = gts.OpenParity.new(header)
+    let emitted = std.bytes.Bytes.new()
+    let first = s.frames[0].offset
+    if !stream.append(input[..first], header, mut emitted) { return false }
+    let requests: u64 = 1
+    let ends: Vec<u64> = []
+    let at = first
+    let i: u64 = 0
+    while i < s.frames.len() {
+        let f = s.frames[i]
+        let .Some(head) = f.effective_identifier else { return false }
+        if f.transparent || f.offset != at { return false }
+        if !stream.append(input[at..at + f.length], head, mut emitted) { return false }
+        at += f.length
+        i += 1
+        requests += 1
+        let start = at
+        while i < s.frames.len() && s.frames[i].transparent {
+            let parity = s.frames[i]
+            if parity.frame_type != .Some(16) || parity.offset != at { return false }
+            ends.push((ends.len() + 1) * 4194304)
+            at += parity.length
+            i += 1
+        }
+        if emitted.view_of() != input[start..at] { return false }
+        emitted.clear()
+    }
+    if at != input.len() { return false }
+    out.push_str(",\"result\":{\"requests\":$requests,\"span_ends\":${std.json.encode(ends)}}")
+    true
+}
+
+priv fn recovery_projection(
+    mut out: std.bytes.Bytes, name: str, input: [u8], report: gts.Report,
+) -> bool fails { BadExpectation } {
+    if report.segments.is_empty() { return false }
+    let s = report.segments[0]
+    if name == "P5/parity-append-open-span.json" { return continued_parity(mut out, input, s) }
+    if name == "P5/recover-chain-witness.json" {
+        out.push_str(",\"result\":{\"input_bytes\":${input.len()}}")
+    } else if name == "P5/recover-check-charge.json" {
+        if s.frames.is_empty() { return false }
+        let base = s.frames[s.frames.len() - 1].charged_through_item
+        out.push_str(",\"result\":{\"base\":$base}")
+    } else if name == "P5/recover-rounds-straddle.json" {
+        let positions: Vec<u64> = []
+        let starts: Vec<u64> = []
+        for frame in s.frames {
+            if frame.frame_type != .Some(16) { continue }
+            let fields = record(input, gts.cbor.Span { from: frame.offset, to: frame.offset + frame.length }, 11)?
+            let span = record(input, fields[4], 5)?
+            starts.push(number(input, span[1])?)
+            positions.push(frame.position)
+        }
+        if starts.len() != 2 || report.repaired_copy is .Some(_) { return false }
+        out.push_str(",\"result\":{\"span_0_first\":${starts[0]},\"span_1_first\":${starts[1]},\"parity_positions\":${std.json.encode(positions)}}")
+    } else {
+        if report.findings.len() != 1 || report.findings[0].code != .UndelimitableInput { return false }
+        let .Some(length) = report.findings[0].length else { return false }
+        if name == "P5/recover-scan-witness.json" {
+            out.push_str(",\"result\":{\"region_bytes\":$length}")
+        } else if name == "P5/recover-foreign.json" {
+            let .Some(offset) = report.findings[0].offset else { return false }
+            let resumed = offset + length
+            let parity: Vec<u64> = []
+            for frame in s.frames {
+                if frame.frame_type == .Some(16) { parity.push(frame.offset) }
+            }
+            if parity.len() != 1 { return false }
+            out.push_str(",\"result\":{\"resumed_at_offset\":[$resumed],\"own_parity_offset\":${parity[0]}}")
+        } else { return false }
+    }
+    true
+}

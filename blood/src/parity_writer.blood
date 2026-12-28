@@ -102,3 +102,44 @@ pub fn Writer.finish_with_parity(move w: Writer) -> Vec<u8> {
     }
     w.finish()
 }
+
+/// Accumulate the nontransparent items of one segment in wire order.
+/// Each request emits all full spans completed by that item. An open
+/// span retains its bytes across requests and emits no short parity.
+pub struct OpenParity {
+    priv field: ParityField
+    priv header: [u8; 32]
+    priv first: u64 = 0
+    priv pending: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Start with the identifier of the segment opener. Supply its
+/// encoded bytes as the first request.
+pub fn OpenParity.new(header: [u8; 32]) -> OpenParity {
+    OpenParity { field: ParityField.new(), header }
+}
+
+/// Supply one complete nontransparent item and its effective head.
+/// Append the resulting parity frames to the output in span order.
+/// Refuse an empty item or a segment length beyond the uint domain.
+pub fn OpenParity.append(
+    mut stream: OpenParity, item: [u8], head: [u8; 32], mut out: std.bytes.Bytes,
+) -> bool {
+    if item.is_empty() || item.len() > std.u64.MAX - stream.first - stream.pending.len() { return false }
+    let at: u64 = 0
+    while at < item.len() {
+        let take = std.num.min(SPAN_MAX - stream.pending.len(), item.len() - at)
+        stream.pending.push_bytes(item[at..at + take])
+        at += take
+        if stream.pending.len() == SPAN_MAX {
+            let w = Writer.new()
+            w.out.clear()
+            w.last = head
+            write_span(mut w, stream.field, stream.header, stream.pending, stream.first)
+            out.push_bytes(w.out)
+            stream.pending.clear()
+            stream.first += SPAN_MAX
+        }
+    }
+    true
+}
