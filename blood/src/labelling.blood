@@ -154,15 +154,19 @@ priv fn line_digest(
         if graph.values.get_cloned(id) is .Some(kind) { lines.push(value_line(dataset, id, kind)) }
     }
     for entry in entries { lines.push(blob_line(entry)) }
+    let digest = canonical_line_digest(mut lines)
+    if labels.capture { labels.digest = .Some(digest) }
+    if graph.held { .Absent } else { .Present(digest) }
+}
+
+priv fn canonical_line_digest(mut lines: Vec<std.bytes.Bytes>) -> [u8; 32] {
     lines.sort_by { a, b => byte_order(a, b) }
     let count = std.bytes.Bytes.new()
     count.push_u64_be(lines.len())
     let h = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
     h.update(count)
     for line in lines { h.update(line) }
-    let digest = h.finish()
-    if labels.capture { labels.digest = .Some(digest) }
-    if graph.held { .Absent } else { .Present(digest) }
+    h.finish()
 }
 
 priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> ContentDigest {
