@@ -1223,7 +1223,7 @@ with the specification, corpus and Rust engine to compare. Set it to
 `.` when working in a single checkout.
 
 ```bash
-python3 blood/check_spec_lines.py "$SPEC_ROOT" --inventory > .stage/spec-lines.csv
+python3 blood/check_spec_lines.py "$SPEC_ROOT" --observer .stage/blood-observe --inventory > .stage/spec-lines.csv
 python3 blood/check_crypto.py "$SPEC_ROOT" .stage/blood-observe
 ```
 
@@ -1238,7 +1238,9 @@ absent test fails the check. Omit `--inventory` to fail on any unmapped
 nonblank line.
 
 The cryptographic check runs Blood and Rust against the same P6 and P8
-examples. Both compare against the published answers. For key wrap,
+examples. Both compare against the published answers. The line report
+counts a shared vector only when `--observer` runs both engines successfully.
+Omit that option for a report limited to Blood package tests. For key wrap,
 Blood reads the wrapped file and Rust also reproduces the encapsulation.
 The comparison covers the selected examples only. It gives no assurance
 about timing or key handling in a deployment.

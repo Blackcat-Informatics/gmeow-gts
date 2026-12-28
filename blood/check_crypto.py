@@ -14,6 +14,56 @@ SIGNATURES = (
     "sig-record-valid",
     "composite-honest",
     "composite-hedged",
+    "composite-ed25519-zeroed",
+    "proc-case-5",
+    "proc-case-6",
+    "proc-case-7",
+    "proc-case-8",
+    "proc-case-9",
+    "proc-case-10",
+    "proc-case-11",
+    "proc-case-13",
+    "proc-case-12",
+    "composite-length-3372",
+    "composite-length-3374",
+    "composite-key-1983",
+    "composite-key-1985",
+    "key-length-short",
+    "proc-lengths-key-first",
+    "proc-length-before-policy",
+    "proc-value-length",
+    "proc-case-14",
+    "composite-ed25519-key-only",
+    "proc-unknown-algorithm",
+    "proc-unknown-algorithm-long",
+    "reg-unknown-algorithm-version",
+    "proc-key-not-held",
+    "key-trusted-not-held",
+    "composite-key-mismatch-ed25519",
+    "proc-key-mismatch",
+    "key-mismatch-algorithm",
+    "key-mismatch-bytes",
+    "subject-relabel-algorithm",
+    "proc-mismatch-before-length",
+    "key-mismatch-two-entries",
+    "auth-commit-malformed",
+    "parity-transparent-not-bool-signed",
+    "composite-both",
+    "composite-classical-nonce",
+    "composite-classical-scalar",
+    "composite-classical-small-order",
+    "composite-halves-two-keys",
+    "composite-halves-two-subjects",
+    "composite-label-wrong",
+    "composite-prehash-wrong",
+    "composite-context-nonempty",
+    "composite-stripped-half",
+    "composite-post-quantum",
+    "composite-mldsa-context",
+    "composite-hint-count-above-omega",
+    "composite-hint-count-decreasing",
+    "composite-hint-indices-unordered",
+    "composite-hint-padding-nonzero",
     "subject-healed-frame",
     "subject-other-frame",
     "subject-other-segment",
@@ -22,6 +72,24 @@ SIGNATURES = (
     "cov-broken-signed-frame",
     "sig-list-independence",
     "sig-same-key-two-values",
+)
+NO_RESULT = (
+    "sig-grammar-not-array",
+    "sig-grammar-element-not-array",
+    "sig-grammar-two-fields",
+    "sig-grammar-four-fields",
+    "sig-grammar-algorithm-text",
+    "sig-grammar-algorithm-zero",
+    "sig-grammar-algorithm-unregistered",
+    "sig-grammar-key-id-text",
+    "sig-grammar-key-id-short",
+    "sig-grammar-value-text",
+    "sig-grammar-long-head",
+    "sig-list-unordered",
+    "sig-list-grammar-first",
+    "sig-duplicate-records",
+    "sig-transparent-signature",
+    "proc-no-hash",
 )
 SEALING = (
     "xwing-kat",
@@ -33,6 +101,15 @@ SEALING = (
 )
 RUST = (
     "honest_composite_signatures_are_valid",
+    "a_key_or_value_of_the_wrong_length_is_value_length_before_any_algorithm_check",
+    "algorithm_and_held_key_steps_come_before_the_lengths",
+    "a_frame_with_a_malformed_envelope_but_signatures_in_grammar_has_results",
+    "frames_without_a_subject_or_in_grammar_carry_no_signature_result",
+    "wire_authenticity_matches_signed_and_unsigned_prefixes",
+    "wire_signature_credit_uses_raw_offers_and_stops_before_verification",
+    "a_sealing_input_offered_below_the_sealed_registry_is_a_typed_error",
+    "composite_reports_the_classical_half_over_the_representative_before_the_post_quantum_half",
+    "composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context",
     "the_subject_binds_the_opener_and_the_effective_identifier_of_the_frame",
     "xwing_reproduces_the_first_vector_of_the_draft",
     "aes_256_gcm_siv_reproduces_the_rfc_8452_answers",
@@ -60,7 +137,11 @@ def main():
     )
     parser.add_argument("observer", type=Path, help="built Blood conformance.main")
     args = parser.parse_args()
-    root = args.checkout.resolve()
+    check(args.checkout, args.observer)
+
+
+def check(checkout, observer):
+    root = checkout.resolve()
     corpus = root / "vectors/v2"
     manifest = corpus / "SHA256SUMS"
     revision = manifest.read_bytes()
@@ -71,7 +152,7 @@ def main():
         )
     }
     entries = {}
-    for part, names in (("P6", SIGNATURES), ("P8", SEALING)):
+    for part, names in (("P6", SIGNATURES + NO_RESULT), ("P8", SEALING)):
         for name in names:
             path = f"{part}/{name}.json"
             raw = (corpus / path).read_bytes()
@@ -87,9 +168,9 @@ def main():
                     if hashlib.sha256(source.read_bytes()).hexdigest() != hashes[key]:
                         raise SystemExit(f"Changed input {key}")
             entries[path] = len(cases)
-    blood = run([args.observer.resolve(), corpus, *entries], root)
+    blood = run([observer.resolve(), corpus, *entries], root)
     for path, count in entries.items():
-        if path.startswith("P6/"):
+        if Path(path).stem in SIGNATURES:
             lists = re.search(
                 rf"^{re.escape(path)} current signatures: (\d+) nonempty lists compared, 0 mismatched$",
                 blood,
@@ -131,6 +212,7 @@ def main():
     print(
         f"Both engines passed {len(entries)} shared descriptions at {hashlib.sha256(revision).hexdigest()}"
     )
+    return set(entries)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 """Report every specification line, including lines with no executable witness."""
 
 import argparse
+import contextlib
 import csv
 import hashlib
 import json
@@ -11,6 +12,8 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+
+import check_crypto
 
 HERE = Path(__file__).resolve().parent
 
@@ -54,6 +57,9 @@ def main():
         action="store_true",
         help="allow unmapped lines in a development report",
     )
+    parser.add_argument(
+        "--observer", type=Path, help="run shared cryptographic vectors"
+    )
     args = parser.parse_args()
     docs = args.checkout / "docs"
     roster = json.loads((docs / "documentation-roster.json").read_bytes())
@@ -63,17 +69,24 @@ def main():
     ]
     sources = {p.stem: p.read_text().splitlines() for p in paths}
     passed = tests()
+    if args.observer:
+        with contextlib.redirect_stdout(sys.stderr):
+            passed.update(check_crypto.check(args.checkout, args.observer))
     witnesses = defaultdict(list)
     for row in json.loads((HERE / "line_witnesses.json").read_bytes()):
         part, start, end, digest, test = row
         lines = sources[part]
-        if not 1 <= start <= end <= len(lines) or test not in passed:
+        if not 1 <= start <= end <= len(lines):
             raise SystemExit(f"Invalid witness {row}")
         excerpt = "\n".join(lines[start - 1 : end]).encode()
         if hashlib.sha256(excerpt).hexdigest() != digest:
             raise SystemExit(
                 f"Review changed text at {part} lines {start} through {end} against {test}"
             )
+        if not args.observer and test.endswith(".json"):
+            continue
+        if test not in passed:
+            raise SystemExit(f"Missing test for {row}")
         for line in range(start, end + 1):
             witnesses[part, line].append(test)
     out = csv.writer(sys.stdout)
