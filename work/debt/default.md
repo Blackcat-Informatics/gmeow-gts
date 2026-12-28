@@ -1801,8 +1801,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_wire_reader::frames_without_a_subject_or_in_grammar_carry_no_signature_result
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_wire_reader::items_held_before_the_scan_decision_count_toward_the_limit
@@ -3257,8 +3255,6 @@ lines:
     orphans: 46
   - item: gmeow_gts::test_crate::v2_wire_reader::composite_post_quantum_half_is_ml_dsa_verify_with_the_label_context
     orphans: 15
-  - item: gmeow_gts::test_crate::v2_wire_reader::frames_without_a_subject_or_in_grammar_carry_no_signature_result
-    orphans: 34
   - item: gmeow_gts::test_crate::v2_wire_reader::held_keys_are_a_set_whatever_order_or_repetition_the_caller_gives
     orphans: 21
   - item: gmeow_gts::test_crate::v2_wire_reader::items_held_before_the_scan_decision_count_toward_the_limit

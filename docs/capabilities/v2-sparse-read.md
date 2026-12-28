@@ -41,7 +41,7 @@ A query of one segment reads the locator at its end, the `offsets` item before i
 <!-- raf:tested-by gmeow_gts::test_crate::v2_access::every_sparse_vector_reads_as_recorded -->
 - A sparse read takes no key input and runs no labelling or cryptographic operation, so it debits nothing from the work budget.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_access::every_sparse_vector_reads_as_recorded -->
-- The locator may name either index kind when the reader and segment both hold registry version 3. Either closing gives the same graph and unit answers. A structural index under an earlier opener fails the header check.
+- The locator may name either index kind. Both give the same graph and unit answers. At the header check, a sparse reader requires a readable generation 2 opener declaring registry 3. A foreign declaration fails this check with reason `header`.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_access::every_sparse_vector_reads_as_recorded -->
 
 ## Explanation

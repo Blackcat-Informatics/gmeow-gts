@@ -1073,6 +1073,7 @@ fn bytes(value: &Value) -> &[u8] {
 /// outcomes of each signed frame, keyed by the byte offset of the frame.
 struct SignatureCase {
     input_file: String,
+    registry_version: u64,
     input: Vec<u8>,
     held: Vec<HeldKey>,
     trusted: Vec<[u8; 32]>,
@@ -1189,6 +1190,7 @@ fn signature_cases(name: &str) -> Vec<SignatureCase> {
                 })
                 .collect();
             SignatureCase {
+                registry_version: uint(&record[1]),
                 input: vector_in(part, &input_file),
                 input_file,
                 held,
@@ -1206,7 +1208,10 @@ fn read_signature_case<'a>(
 ) -> gmeow_gts::v2::reader::WireRead<'a> {
     read_wire_with_trust(
         &case.input,
-        ReadCapacity::default(),
+        ReadCapacity {
+            registry_version: case.registry_version,
+            ..ReadCapacity::default()
+        },
         &case.trusted,
         held,
         u64::MAX,
@@ -1529,6 +1534,7 @@ fn frames_without_a_subject_or_in_grammar_carry_no_signature_result() {
         "sig-grammar-four-fields",
         "sig-grammar-algorithm-text",
         "sig-grammar-algorithm-zero",
+        "sig-grammar-algorithm-before-key-id",
         "sig-grammar-algorithm-unregistered",
         "sig-grammar-key-id-text",
         "sig-grammar-key-id-short",
