@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn value_example(name: str) -> bool {
+    name == "P3/deltas-value-dependency.json" || name == "P3/terms-literal-ref-value-after.json"
+        || name == "P3/suppress-value-segment-order.json" || name == "P3/terms-formed-witness.json"
+}
+
+priv fn formed_boundary(mut out: std.bytes.Bytes, r: gts.Report, input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let charge: Option<u64> = .None
+    for segment in r.segments {
+        for frame in segment.frames {
+            if frame.frame_type != .Some(1) || frame.fold != .Opaque(.ExceedsCapacity) { continue }
+            for f in frame.findings {
+                if f.code == .IllFormedTerm { return false }
+                if f.code == .ExceedsCapacity && f.reason == .Some(.TotalFormed) { charge = f.count }
+            }
+        }
+    }
+    let .Some(n) = charge else { return false }
+    let limits = c.field("capacities_read")?
+    let exact = false
+    while limits.next_elem()? is .Some(cap) {
+        let capacity = read_capacity(cap)?
+        if capacity.formed_bytes_per_read != n { continue }
+        let .Ok(full) = try { gts.read(input, gts.ReadOptions { capacity: move capacity })? } else { return false }
+        for segment in full.segments {
+            for frame in segment.frames {
+                if frame.frame_type == .Some(1) && frame.fold == .Folded { exact = true }
+            }
+        }
+    }
+    out.push_str(",\"result\":{\"charge\":$n}")
+    exact
+}
+
+priv fn value_result(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: [u8], c: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation,
+} {
+    if name == "P3/terms-formed-witness.json" { return formed_boundary(mut out, r, input, c)? }
+    let .Some(content) = r.content else { return false }
+    let missing: Option<u64> = .None
+    let opaque = false
+    let entry = false
+    let rebuilt = false
+    let tails: Vec<str> = []
+    for s in r.segments {
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code == .MissingDependency && f.reason == .Some(.Value) && frame.frame_type == .Some(1) {
+                    missing = .Some(s.ordinal)
+                }
+                if f.code == .OpaqueTerm && frame.frame_type == .Some(2) { opaque = true }
+                if f.code == .OpaqueTerm && frame.frame_type == .Some(7) { entry = true }
+                if f.code == .UncommittedTail && f.count is .Some(n) && f.position is .Some(p) {
+                    tails.push("{\"code\":\"${f.code.label()}\",\"position\":$p,\"count\":$n}")
+                }
+            }
+            if frame.frame_type == .Some(11) {
+                for value in frame.rebuilds {
+                    if value.state == .Verified { rebuilt = true }
+                }
+            }
+        }
+    }
+    if missing is .Some(ordinal) {
+        if !opaque || content.held_rows != 1 || !content.lines.is_empty() || r.content_digest != .Absent { return false }
+        if name == "P3/suppress-value-segment-order.json" {
+            if !entry || !content.suppression.is_empty() { return false }
+            out.push_str(",\"result\":{\"term\":\"unreadable\",\"missing_dependency\":\"value\",\"row_and_entry\":\"held\",\"hidden\":\"nothing\"}")
+        } else if name == "P3/deltas-value-dependency.json" {
+            let where = if r.segments.len() > 1 { " of segment $ordinal" } else { "" }
+            out.push_str(",\"result\":{\"lines\":[],\"held\":[\"quad(s, p, literal_ref)\"],\"findings\":[\"missing_dependency/value at the terms frame$where\",\"opaque_term at its quads frame\"]}")
+        } else {
+            if !rebuilt { return false }
+            out.push_str(",\"result\":{\"missing_dependency\":\"value at the terms frame\",\"opaque_term\":\"at the frame of the row\",\"value_rebuild\":\"verified\",\"content_digest\":\"absent\"}")
+        }
+        return true
+    }
+    if opaque || content.held_rows > 0 || content.lines.len() != 1 { return false }
+    let .Quad(q) = content.lines[0] else { return false }
+    let .Typed { lexical, .. } = content.terms[q.object] else { return false }
+    if name == "P3/suppress-value-segment-order.json" {
+        if !content.visible_lines.is_empty() || content.suppression.len() != 1 { return false }
+        out.push_str(",\"result\":{\"term\":\"readable\",\"line\":\"hidden\"}")
+    } else if name == "P3/deltas-value-dependency.json" {
+        let s = example_term(content.terms[q.subject])?
+        let p = example_term(content.terms[q.predicate])?
+        let line = "quad($s, $p, literal_ref $lexical)"
+        out.push_str(",\"result\":{\"lines\":[${std.json.encode(line)}]}")
+    } else {
+        out.push_str(",\"result\":{\"terms\":\"readable\",\"findings\":")
+        rdf_array(mut out, mut tails)
+        out.push_str("}")
+    }
+    true
+}
