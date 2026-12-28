@@ -32,10 +32,12 @@ pub enum Reason {
     BlobLength
     BlobDigest
     Chunk
+    Value
     TotalRebuilt
     TotalFormed
     RefusalSize
     RefusalWeight
+    RefusalWidth
     SealedOrdinal
     DecodeFailed
     IndexHead
@@ -81,10 +83,12 @@ pub fn Reason.code(r: Reason) -> u64 {
         .BlobLength => 14
         .BlobDigest => 15
         .Chunk => 24
+        .Value => 26
         .TotalRebuilt => 89
         .TotalFormed => 90
         .RefusalSize => 85
         .RefusalWeight => 91
+        .RefusalWidth => 32
         .SealedOrdinal => 94
         .DecodeFailed => 16
         .IndexHead => 17
@@ -132,6 +136,10 @@ pub enum FindingCode {
     UnreferencedUnit
     ConflictingDeclaration
     ExceedsCapacity
+    ForwardReference
+    PositionConstraint
+    IllFormedTerm
+    OpaqueTerm
     LabellingRefused
     ParityDamaged
     ParityMismatch
@@ -171,6 +179,10 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .UnreferencedUnit => 44
         .ConflictingDeclaration => 45
         .ExceedsCapacity => 20
+        .ForwardReference => 22
+        .PositionConstraint => 23
+        .IllFormedTerm => 24
+        .OpaqueTerm => 25
         .LabellingRefused => 26
         .ParityDamaged => 30
         .ParityMismatch => 31

@@ -16,6 +16,8 @@ pub struct Writer {
     priv boundaries: Vec<(u64, [u8; 32])> = []
     priv types: Vec<(u64, u64)> = []
     priv locations: Vec<PackLocation> = []
+    priv directory: Directory = Directory {}
+    priv term_base: u64 = 0
     priv references: bool
     priv sources: Map<SourceKey, DirectUnit>
 }
@@ -106,7 +108,7 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
     put_bytes(mut w.out, id)
     put_array(mut w.out, 0)
     if !is_transparent(kind) {
-        add_type(mut w.types, kind)
+        push_run(mut w.types, kind)
         push_leaf(mut w.peaks, id)
         w.last = id
         while w.boundaries.len() < (w.out.len() - w.padding) / SPAN_MAX {

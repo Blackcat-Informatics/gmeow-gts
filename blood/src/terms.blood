@@ -80,12 +80,25 @@ priv fn advance_base(base: Option<u64>, count: u64) -> Option<u64> fails { gts.c
     fail gts.cbor.Violation { at: 0, reason: .OutOfRange }
 }
 
+/// An interval of ids, including those reserved by opaque frames.
+/// Store the inclusive end so the final possible id fits.
+@derive(Copy)
+priv struct Reservation {
+    last: u64
+    kind: u64
+}
+
 /// Reserve well-formed runs even for a broken link or a refused payload (P3-5).
 /// Unknown positive kinds in foreign segments still occupy ids.
-priv fn reserve_terms(c: [u8], foreign: bool, base: Option<u64>) -> Option<u64> fails { gts.cbor.Violation } {
+priv fn reserve_terms(
+    mut w: gts.cbor.Walker, c: [u8], foreign: bool, base: Option<u64>, mut runs: Vec<Reservation>,
+) -> Option<u64> fails { gts.cbor.Violation } {
     let at: u64 = 0
-    gts.cbor.read_record(c, mut at, 4)?
-    let _ = gts.cbor.read_uint(c, mut at)?
+    if gts.cbor.read_array(c, mut at)? < 2 { refuse(0, .WrongLength)? }
+    // Reservation depends on the runs alone. Even an ill-typed base
+    // leaves those ids occupied when the runs are well formed.
+    let .Complete { end: base_end } = w.walk(c, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    at = base_end
     let n = positive_runs(c, mut at)?
     let end = base
     let previous: u64 = 0
@@ -94,6 +107,9 @@ priv fn reserve_terms(c: [u8], foreign: bool, base: Option<u64>) -> Option<u64> 
         let kind = enumeration(c, mut at, if foreign { std.u64.MAX } else { 7 }, false)?
         if previous == kind { refuse(at, .NotDeterministic)? }
         end = advance_base(end, positive(c, mut at)?)?
+        let last = std.u64.MAX
+        if end is .Some(next) { last = next - 1 }
+        runs.push(Reservation { last, kind })
         previous = kind
     }
     end
@@ -127,7 +143,7 @@ priv fn term_header(c: [u8], foreign: bool, base: Option<u64>) -> TermHeader fai
 
 priv fn term_payload(
     header: TermHeader, p: [u8], foreign: bool, mut budget: Budget, mut refused: Option<u64>,
-    mut spellings: Spellings, complete: bool, mut facts: SizeFacts,
+    mut spellings: Spellings, complete: bool, mut facts: FrameFacts,
 ) fails { gts.cbor.Violation } {
     let group = header.group
     let declared = header.runs

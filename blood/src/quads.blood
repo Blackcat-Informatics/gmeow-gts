@@ -1,0 +1,383 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A row of IRI terms. Each number indexes the returned graph's IRI
+/// list. An absent graph name denotes the default graph.
+@derive(Copy, Eq, Hash)
+pub struct Quad {
+    pub subject: u64
+    pub predicate: u64
+    pub object: u64
+    pub graph: Option<u64>
+}
+
+/// Quads, annotations and empty named graphs whose terms are IRIs.
+/// Every id indexes the local IRI list, independently of wire ids.
+pub struct IriGraph {
+    pub iris: Vec<str> = []
+    pub quads: Vec<Quad> = []
+    pub annotations: Vec<Annotation> = []
+    pub empty_graphs: Vec<u64> = []
+}
+
+/// A counted statement about a reifier. The fields of the row use
+/// the same IRI list as the quads. The subject slot holds the reifier.
+@derive(Copy, Eq)
+pub struct Annotation {
+    pub row: Quad
+    pub count: u64
+}
+
+/// A checked quads payload has a complete predicate run column and
+/// equal numbers of objects and subjects. Decode deltas in wire order.
+priv fn quad_rows(
+    d: [u8], starts: [u64; 4], runs: [GraphRun], mut out: Vec<Quad>,
+) fails { gts.cbor.Violation } {
+    let at = starts
+    let _ = gts.cbor.read_array(d, mut at[1])?
+    let left: u64 = 0
+    let predicate: u64 = 0
+    let subject: u64 = 0
+    let object: u64 = 0
+    for run in runs {
+        for i in 0..run.count {
+            if left == 0 {
+                gts.cbor.read_record(d, mut at[1], 2)?
+                predicate = gts.cbor.read_uint(d, mut at[1])?
+                left = positive(d, mut at[1])?
+            }
+            left -= 1
+            object = delta(d, mut at[2], object)?
+            subject = delta(d, mut at[3], subject)?
+            out.push(Quad { subject, predicate, object, graph: run.graph })
+        }
+    }
+}
+
+/// A segment counts each accepted predicate occurrence by the original
+/// id. Identity and the file union instead use the complete IRI text.
+priv struct Ground {
+    quads: Map<Quad, bool> = Map.new()
+    annotations: Map<Quad, u64> = Map.new()
+    empty: Map<u64, bool> = Map.new()
+    counts: Map<u64, u64> = Map.new()
+    held: bool = false
+    overflow: bool = false
+    complete: bool = true
+}
+
+priv struct Dataset {
+    names: Map<str, u64> = Map.new()
+    graph: Ground = Ground {}
+}
+
+priv fn add_row(mut g: Ground, q: Quad, count: u64) {
+    if count == 0 {
+        g.quads.insert(q, true)
+    } else {
+        let previous = g.annotations.get_cloned(q) ?? 0
+        if count > std.u64.MAX - previous { g.overflow = true }
+        g.annotations.insert(q, add(previous, count))
+    }
+}
+
+priv fn remove_carried(mut g: Ground) {
+    if g.empty.is_empty() { return }
+    for q in g.quads.keys_view() {
+        if q.graph is .Some(id) { let _ = g.empty.remove(id) }
+    }
+    for q in g.annotations.keys_view() {
+        if q.graph is .Some(id) { let _ = g.empty.remove(id) }
+    }
+}
+
+priv fn mark_row(mut used: Vec<bool>, row: Quad) {
+    used[row.subject] = true
+    used[row.predicate] = true
+    used[row.object] = true
+    if row.graph is .Some(id) { used[id] = true }
+}
+
+priv fn renumber(q: Quad, ids: [u64]) -> Quad {
+    let graph: Option<u64> = .None
+    if q.graph is .Some(id) { graph = .Some(ids[id]) }
+    Quad { subject: ids[q.subject], predicate: ids[q.predicate], object: ids[q.object], graph }
+}
+
+/// Report just the names in the fold, ordered by text. P3 §11.2 uses
+/// different keys for quads and annotations, independent of L1 order.
+priv fn to_iri_graph(dataset: Dataset) -> IriGraph {
+    let result = IriGraph {}
+    let used: Vec<bool> = []
+    let ids: Vec<u64> = []
+    for i in 0..dataset.names.len() {
+        used.push(false)
+        ids.push(0)
+    }
+    let g = dataset.graph
+    for row in g.quads.keys_view() { mark_row(mut used, row) }
+    for row in g.annotations.keys_view() { mark_row(mut used, row) }
+    for id in g.empty.keys_view() { used[id] = true }
+    let names = dataset.names.keys_view()
+    let order: Vec<u64> = []
+    for i in 0..names.len() {
+        if used[i] { order.push(i) }
+    }
+    order.sort_by { a, b => names[a].cmp(names[b]) }
+    for i in order {
+        ids[i] = result.iris.len()
+        result.iris.push(names[i].clone())
+    }
+    for q in g.quads.keys_view() { result.quads.push(renumber(q, ids)) }
+    for q in g.annotations.keys_view() {
+        if g.annotations.get_cloned(q) is .Some(count) {
+            result.annotations.push(Annotation { row: renumber(q, ids), count })
+        }
+    }
+    for id in g.empty.keys_view() { result.empty_graphs.push(ids[id]) }
+    result.quads.sort_by { a, b => {
+        if a.graph != b.graph { graph_order(a.graph, b.graph) }
+        else if a.predicate != b.predicate { a.predicate.cmp(b.predicate) }
+        else if a.object != b.object { a.object.cmp(b.object) }
+        else { a.subject.cmp(b.subject) }
+    } }
+    result.annotations.sort_by { a, b => {
+        if a.row.graph != b.row.graph { graph_order(a.row.graph, b.row.graph) }
+        else if a.row.subject != b.row.subject { a.row.subject.cmp(b.row.subject) }
+        else if a.row.predicate != b.row.predicate { a.row.predicate.cmp(b.row.predicate) }
+        else { a.row.object.cmp(b.row.object) }
+    } }
+    result.empty_graphs.sort_by { a, b => a.cmp(b) }
+    result
+}
+
+/// An absent bound is 2^64. A broken link applies to earlier ids alone,
+/// unless a later valid commit covers the row. Doubt always holds.
+@derive(Copy)
+priv struct Scope {
+    base: Option<u64>
+    broken: Option<u64> = .Some(0)
+    doubt: bool
+}
+
+priv fn before(id: u64, bound: Option<u64>) -> bool {
+    let .Some(n) = bound else { return true }
+    id < n
+}
+
+/// P3 §4.2 orders the tests over the whole row, never per id.
+/// The first pass drops a forward reference even when another id
+/// would hold the row. Only a fully readable row reaches the slot test.
+priv fn check_ids(
+    d: Dictionary, ids: [u64], scope: Scope, mut issues: Resolution, mut graph: Ground, mut file: Ground,
+) -> bool {
+    for id in ids {
+        if !before(id, scope.base) {
+            issues.forward = true
+            return false
+        }
+    }
+    for id in ids {
+        let term = definition(d, id)
+        if scope.doubt || before(id, scope.broken) || !term.readable {
+            issues.held = true
+            graph.held = true
+            file.held = true
+            return false
+        }
+        if !term.own { graph.held = true }
+    }
+    true
+}
+
+priv fn collect_statement(
+    d: Dictionary, row: Quad, count: u64, scope: Scope, mut issues: Resolution, mut graph: Ground, mut file: Ground,
+) {
+    let name = row.graph ?? row.subject
+    let ids = [row.subject, row.predicate, row.object, name]
+    if !check_ids(d, ids, scope, mut issues, mut graph, mut file) { return }
+    let s = definition(d, row.subject)
+    let p = definition(d, row.predicate)
+    let o = definition(d, row.object)
+    let g = definition(d, name)
+    if !resource(s.kind) || p.kind != 1 || !resource(g.kind) {
+        issues.position = true
+        return
+    }
+    if s.iri is .Some(subject) && p.iri is .Some(predicate) && o.iri is .Some(object) && g.iri is .Some(id) {
+        let q = Quad { subject, predicate, object, graph: if row.graph == .None { .None } else { .Some(id) } }
+        add_row(mut graph, q, count)
+        add_row(mut file, q, count)
+        if count == 0 {
+            let prior = graph.counts.get_cloned(row.predicate) ?? 0
+            graph.counts.insert(row.predicate, prior + 1)
+        }
+    } else {
+        file.complete = false
+        if o.own { graph.complete = false }
+    }
+}
+
+priv fn collect_graphs(
+    d: Dictionary, facts: FrameFacts, scope: Scope, mut issues: Resolution, mut graph: Ground, mut file: Ground,
+) {
+    let row: u64 = 0
+    for run in facts.rows {
+        if facts.reifiers.is_empty() {
+            let .Some(id) = run.graph else { continue }
+            if !check_ids(d, [id], scope, mut issues, mut graph, mut file) { continue }
+            let name = definition(d, id)
+            if !resource(name.kind) {
+                issues.position = true
+            } else if name.iri is .Some(index) {
+                graph.empty.insert(index, true)
+                file.empty.insert(index, true)
+            } else {
+                graph.complete = false
+                file.complete = false
+            }
+            continue
+        }
+        for j in 0..run.count {
+            let (reifier, triple) = facts.reifiers[row]
+            row += 1
+            let name = run.graph ?? reifier
+            if !check_ids(d, [reifier, triple, name], scope, mut issues, mut graph, mut file) { continue }
+            let t = definition(d, triple)
+            if !resource(definition(d, reifier).kind) || t.kind != 4 || !resource(definition(d, name).kind) {
+                issues.position = true
+            } else {
+                if t.own { graph.complete = false }
+                file.complete = false
+            }
+        }
+    }
+}
+
+priv fn collect_entries(
+    d: Dictionary, facts: FrameFacts, scope: Scope, mut issues: Resolution, mut graph: Ground, mut file: Ground,
+) {
+    let start: u64 = 0
+    for entry in facts.entries {
+        let forward = false
+        let held = entry.unreadable
+        let own = true
+        for leaf in facts.leaves[start..entry.end] {
+            if !before(leaf.id, scope.base) {
+                forward = true
+                break
+            }
+            let term = definition(d, leaf.id)
+            if !term.own { own = false }
+            if scope.doubt || before(leaf.id, scope.broken) || !term.readable
+                || leaf.slot == .Subject && !resource(term.kind) || leaf.slot == .Predicate && term.kind != 1 { held = true }
+        }
+        start = entry.end
+        if forward {
+            issues.forward = true
+        } else if held {
+            issues.held = true
+            graph.held = true
+            file.held = true
+        } else {
+            if own { graph.complete = false } else { graph.held = true }
+            file.complete = false
+        }
+    }
+}
+
+priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut file: Dataset) {
+    let d = Dictionary {}
+    let graph = Ground {}
+    let broken: Option<u64> = .Some(0)
+    let closing: u64 = 0
+    for i in 0..s.states.len() {
+        let position = s.report.frames[i].position
+        while closing < s.closing.len() && s.closing[closing].position < position { closing += 1 }
+        let base = s.states[i].term_base
+        if s.states[i].ordinary && s.report.frames[i].link == .Broken { broken = base }
+        if s.facts.get_view(i) is .Some(data) {
+            for run in data.reserved { d.reserved.push(run) }
+        }
+        if s.report.frames[i].fold != .Folded { continue }
+        if !s.states[i].members.is_empty() { provide_values(mut values, segment, s.states[i], s.report.frames[i]) }
+        let .Some(facts) = s.facts.get_view(i) else { continue }
+        let scope = Scope {
+            base, doubt: position != i + 1 + closing,
+            broken: if position < (s.last_commit ?? 0) { .Some(0) } else { broken },
+        }
+        let issues = Resolution {}
+        for t in facts.terms {
+            let term = judge_term(d, t, segment, scope.doubt, mut values, mut issues)
+            if term.readable && t.iri is .Some(text) {
+                let id = file.names.get_cloned(text) ?? file.names.len()
+                if id == file.names.len() { file.names.insert(text.clone(), id) }
+                term.iri = .Some(id)
+            }
+            if t.kind == 6 || t.kind == 7 {
+                if term.own { graph.complete = false }
+                if term.readable { file.graph.complete = false }
+            }
+            d.terms.insert(t.id, term)
+        }
+        let kind = s.report.frames[i].frame_type ?? 0
+        if kind == 2 || kind == 4 {
+            for j in 0..facts.quads.len() {
+                let count = if kind == 4 { facts.counts[j] } else { 0u64 }
+                collect_statement(d, facts.quads[j], count, scope, mut issues, mut graph, mut file.graph)
+            }
+        } else if kind == 3 || kind == 5 {
+            collect_graphs(d, facts, scope, mut issues, mut graph, mut file.graph)
+        } else if kind == 6 || kind == 7 {
+            collect_entries(d, facts, scope, mut issues, mut graph, mut file.graph)
+        }
+        report_resolution(mut s.report.frames[i], issues)
+    }
+    remove_carried(mut graph)
+    s.graph = move graph
+}
+
+priv fn collect_ground(mut segments: Vec<Segment>) -> Dataset {
+    let file = Dataset {}
+    let values = Values {}
+    for i in 0..segments.len() {
+        if segments[i].report.outcome == .Readable { collect_segment(mut segments[i], i, mut values, mut file) }
+    }
+    remove_carried(mut file.graph)
+    file
+}
+
+priv fn quad_weight(names: [str], q: Quad) -> u64 {
+    let n = 2 + 3 * 9 + names[q.subject].len() + names[q.predicate].len() + names[q.object].len()
+    if q.graph is .Some(id) { n += 9 + names[id].len() }
+    n
+}
+
+priv fn iri_bytes(mut line: std.bytes.Bytes, text: str) {
+    line.push_byte(1)
+    line.push_u64_be(text.len())
+    line.push_str(text)
+}
+
+priv fn statement_line(names: [str], q: Quad, count: u64) -> std.bytes.Bytes {
+    let line = std.bytes.Bytes.with_capacity(quad_weight(names, q) + (if count == 0 { 0u64 } else { 8 }))
+    if count == 0 {
+        line.push_byte(0x40)
+    } else {
+        line.push_byte(0x42)
+        line.push_u64_be(count)
+    }
+    iri_bytes(mut line, names[q.subject])
+    iri_bytes(mut line, names[q.predicate])
+    iri_bytes(mut line, names[q.object])
+    if q.graph is .Some(id) {
+        line.push_byte(0x21)
+        iri_bytes(mut line, names[id])
+    } else {
+        line.push_byte(0x20)
+    }
+    line
+}

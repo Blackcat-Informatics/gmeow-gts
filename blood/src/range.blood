@@ -85,12 +85,18 @@ priv fn check_ranges(d: [u8], mut s: Segment) {
             tail = 0
         }
         if indexes {
-            let data = s.facts.remove(i) ?? FrameFacts {}
-            if state.admitted && data.claims is .Some(c) {
-                check_index(peaks, covered, c, peaks.count == s.ordinals.len(),
-                    s.report.content_digest, s.records, mut s.report.frames[i])
+            if state.admitted && s.facts.get_view(i) is .Some(data) && data.claims is .Some(c) {
+                check_index(peaks, covered, c, mut s.report.frames[i])
+                if t == INDEX && peaks.count == s.ordinals.len() && covered.check_fold
+                    && s.report.frames[i].fold != .Opaque(.Malformed) {
+                    s.final_index = .Some(i)
+                }
             }
-            cover(mut covered, peaks.count - 1, t, s.report.frames[i].fold, state.members, data)
+            if s.facts.get_view(i) is .Some(data) {
+                cover(mut covered, peaks.count - 1, t, s.report.frames[i].fold, state.members, data)
+            } else {
+                cover(mut covered, peaks.count - 1, t, s.report.frames[i].fold, state.members, FrameFacts {})
+            }
             covered.head = id
         }
         push_leaf(mut peaks, id)

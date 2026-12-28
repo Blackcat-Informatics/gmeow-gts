@@ -4,8 +4,34 @@
 namespace gts
 
 
-/// The writer emits blob and value declarations, units, packs and
-/// commits. Their graph directory is empty, including for repeated packs.
+/// Ranges are maximal in the sequence of each row type. Within a
+/// graph the directory uses the position of each range's first row.
+priv fn put_directory(mut payload: std.bytes.Bytes, mut ranges: Vec<GraphRange>) {
+    sort_ranges(mut ranges)
+    let n: u64 = 0
+    for i in 0..ranges.len() {
+        if i == 0 || ranges[i].graph != ranges[i - 1].graph { n += 1 }
+    }
+    put_array(mut payload, n)
+    let start: u64 = 0
+    while start < ranges.len() {
+        let end = start + 1
+        while end < ranges.len() && ranges[end].graph == ranges[start].graph { end += 1 }
+        put_array(mut payload, 2)
+        encode_option(mut payload, ranges[start].graph)
+        put_array(mut payload, end - start)
+        for i in start..end {
+            let r = ranges[i]
+            put_array(mut payload, 4)
+            put_uint(mut payload, r.kind)
+            put_uint(mut payload, r.frame)
+            put_uint(mut payload, r.row)
+            put_uint(mut payload, r.count)
+        }
+        start = end
+    }
+}
+
 priv fn structural_index(mut w: Writer) {
     let content = std.bytes.Bytes.new()
     put_array(mut content, 2)
@@ -19,7 +45,7 @@ priv fn structural_index(mut w: Writer) {
         put_uint(mut payload, run.0)
         put_uint(mut payload, run.1)
     }
-    put_array(mut payload, 0)
+    put_directory(mut payload, mut w.directory.graphs)
     put_bytes(mut payload, range_root(w.peaks))
     sort_locations(mut w.locations)
     put_array(mut payload, w.locations.len())

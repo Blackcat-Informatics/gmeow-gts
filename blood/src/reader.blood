@@ -41,6 +41,7 @@ const STEP_PARITY: u8 = 8
 /// What a later step needs of a frame besides its report.
 priv struct FrameState {
     envelope: Envelope
+    term_base: Option<u64>
     ordinary: bool
     detached: bool
     has_id: bool
@@ -79,6 +80,13 @@ priv struct FrameFacts {
     rows: Vec<GraphRun> = []
     claims: Option<Claims> = .None
     size: SizeFacts = SizeFacts {}
+    terms: Vec<TermFact> = []
+    reserved: Vec<Reservation> = []
+    quads: Vec<Quad> = []
+    counts: Vec<u64> = []
+    reifiers: Vec<(u64, u64)> = []
+    leaves: Vec<LeafUse> = []
+    entries: Vec<EntryEnd> = []
 }
 
 priv struct Segment {
@@ -91,6 +99,8 @@ priv struct Segment {
     states: Vec<FrameState>
     facts: Map<u64, FrameFacts> = Map.new()
     records: u64 = 0
+    graph: Ground = Ground {}
+    final_index: Option<u64> = .None
     ordinals: Vec<u64> = []
     last_commit: Option<u64> = .None
     closing: Vec<Closing>
@@ -509,9 +519,10 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let findings: Vec<Finding> = []
     let base = s.chain.term_base
+    let runs: Vec<Reservation> = []
     if e.frame_type == .Some(1) && e.content_available {
-        let reserved = try { reserve_terms(d[e.at[4]..e.at[5]], s.registry != REGISTRY_VERSION, base)? }
-        if reserved is .Ok(next) { s.chain.term_base = next }
+        let reserved = try { reserve_terms(mut w, d[e.at[4]..e.at[5]], s.registry != REGISTRY_VERSION, base, mut runs)? }
+        if reserved is .Ok(next) { s.chain.term_base = next } else { runs.clear() }
     }
     if link == .Healed { r.before_heal = .Some(r.formed) }
     let members: Vec<Member> = []
@@ -567,11 +578,13 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let fails = e.fault is .Some(_) || link == .Broken
     if ordinary && effective is .Some(_) { s.ordinals.push(s.states.len()) }
-    if facts.claims is .Some(_) || facts.size.count != 0 || !facts.size.triples.is_empty() {
+    facts.reserved = move runs
+    if !facts.reserved.is_empty() || facts.claims is .Some(_) || facts.size.count != 0 {
         s.facts.insert(s.states.len(), move facts)
     }
     s.states.push(FrameState {
-        envelope: e, ordinary, detached, has_id: effective is .Some(_), members: move members, key: move key, admitted, foreign_parity,
+        envelope: e, term_base: base, ordinary, detached, has_id: effective is .Some(_),
+        members: move members, key: move key, admitted, foreign_parity,
     })
     fails
 }
@@ -1262,6 +1275,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             check_sealed_segment(mut s)
             check_key_table(d, mut s)
             fold_frames(mut s)
+            check_ranges(d, mut s)
             rebuild_segment(r.keys, mut s, mut rebuilt)
         }
     }
@@ -1277,15 +1291,18 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     let unavailable = r.segments.is_empty() || read_stopped(r.findings)
     let blobs: Option<Vec<BlobEntry>> = .None
     let content_digest = ContentDigest.Absent
+    let iri_graph: Option<IriGraph> = .None
     if !unavailable {
         blobs = .Some(blob_set(mut r.segments))
         if blobs is .Some(entries) {
-            content_digest = label_folds(mut r.segments, entries, r.capacity, mut r.findings)
+            let dataset = collect_ground(mut r.segments)
+            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)
+            if dataset.graph.complete { iri_graph = .Some(to_iri_graph(dataset)) }
         }
     }
     for s in mut r.segments {
         if s.report.outcome == .Readable {
-            check_ranges(d, mut s)
+            check_final_index(mut s)
             check_signatures_of_segment(d, mut s)
         }
     }
@@ -1318,7 +1335,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     }
     let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     Report {
-        content_digest, blobs, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count,
+        content_digest, blobs, iri_graph, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count,
         repaired_copy, predecessor, filler: if complete && end == .Torn { r.filler } else { 0 },
     }
 }

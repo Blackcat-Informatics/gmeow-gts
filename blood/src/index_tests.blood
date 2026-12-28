@@ -133,3 +133,36 @@ test "P5 a final full index describes this segment and compares no digest on a l
 
 @derive(Copy)
 priv struct BadIndexFixture {}
+
+test "P5 statistics count original predicates before alias collapse and require ascending ids" {
+    for order in [0u8, 1, 2] {
+        let w = Writer.new()
+        let a = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+        let b = Quad { subject: 0, predicate: 3, object: 2, graph: .None }
+        w.iri_graph(IriGraph { iris: ["s", "p", "o", "p"], quads: [b, a, a] })?
+        let _ = w.commit()
+        let r = read(w.out, ReadOptions {})
+        let .Present(digest) = r.content_digest else { fail BadIndexFixture {} }
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x82\x03")
+        put_bytes(mut c, w.last)
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x86\x83\x82\x01\x01\x82\x02\x01\x82\x0e\x01")
+        p.push_bytes(b"\x81\x82\x81\x01\x81\x84\x02\x01\x00\x03\x84\x01\x00\x00")
+        if order == 0 { p.push_bytes(b"\x82\x82\x01\x02\x82\x03\x01") }
+        if order == 1 { p.push_bytes(b"\x82\x82\x03\x01\x82\x01\x02") }
+        if order == 2 { p.push_bytes(b"\x81\x82\x01\x03") }
+        put_bytes(mut p, range_root(w.peaks))
+        p.push_bytes(b"\x82\x02")
+        put_bytes(mut p, digest)
+        p.push_byte(0x80)
+        let _ = emit(mut w, INDEX, c, p)
+        let got = read(w.finish(), ReadOptions {})
+        let findings = got.segments[0].frames[3].findings
+        if order == 0 {
+            assert findings.is_empty()
+        } else {
+            assert findings.len() == 1 && findings[0].reason == .Some(.IndexDirectory)
+        }
+    }
+}

@@ -43,6 +43,11 @@ pub fn main() fails { gts.Refused } {
 `Writer.with_references()` permits direct storage references to earlier equal nonempty
 payloads of the same eligible type. This discloses equality and distance within the segment.
 
+- `iri_graph` writes an IRI dictionary, quads, annotations and empty named graphs.
+  Each call numbers its own names from zero. The writer checks all ids and
+  annotation counts before writing. It rejects duplicate annotation keys
+  within a call, including keys that use different ids for the same text.
+  The dictionary uses arrival order and restarts every 64 names.
 - `blob` writes one unit. `content_defined_blob` cuts the bytes with the P4 fingerprint.
   `chunked_blob` takes a positive maximum chunk size. A single unit uses a blob frame.
 - `external` computes the name and length from the supplied bytes and stores the declaration alone.
@@ -57,7 +62,24 @@ payloads of the same eligible type. This discloses equality and distance within 
 - `finish_indexed(parity)` adds a structural index, then writes parity if requested.
   It closes the segment with item lengths and a locator. The lengths include
   transparent frames. The index counts ordinary frames and records the position
-  of each pack occurrence, including a pack stored by reference.
+  of each pack occurrence, including a pack stored by reference. Its graph
+  directory counts rows as written, before the reader combines them.
+
+### Write IRI rows
+
+`Quad` indexes the `iris` list. An absent graph selects the default graph.
+An `Annotation` uses the subject slot for its reifier and has a positive count.
+`empty_graphs` lists the ids of named graphs.
+
+```blood
+let writer = gts.Writer.new()
+let row = gts.Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+writer.iri_graph(gts.IriGraph { iris: ["s", "p", "o", "g"], quads: [row], empty_graphs: [3] })?
+let _ = writer.commit()
+let file = writer.finish_indexed(true)?
+let report = gts.read_sound(file, gts.ReadOptions {})?
+assert report.iri_graph is .Some(g) && g.quads.len() == 1 && g.empty_graphs.len() == 1
+```
 
 ### Append a segment
 
@@ -86,6 +108,14 @@ rebuilt and labelled byte limits, a line limit for each fold and an optional inp
 The reader uses registry 3. A different positive registry declaration gives
 `UnsupportedRegistryVersion` and the reader applies the foreign declaration rules.
 
+`Report.iri_graph` gives the accepted IRI rows in P3 order. The list of names
+contains only used IRIs, sorted by text. Equal quads collapse, annotation
+counts add and a graph with statements loses its empty declaration. If the
+count overflows, the reader reports a width refusal after weight admission
+and delivers the largest unsigned 64-bit count. A held row leaves the other
+rows available and withholds the digest. A stopped read or a contribution
+outside the supported fold leaves the graph absent.
+
 `Report.blobs` lists distinct blob names, minimum declared lengths, media types and availability.
 `FrameReport.verified` supplies complete bytes by declaration, including the directory index
 for pack members. A failed unit or rebuild supplies no bytes. A missing dependency leaves the
@@ -99,7 +129,7 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | Part | Implemented scope |
 |---|---|
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
-| P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings, suppression grammar and fold size |
+| P3 | Term blocks, ID reservation, front coding, value references, row checks, IRI graph reading and writing, binding and suppression grammar, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
@@ -111,10 +141,11 @@ labelling. It counts rows, entries, blob declarations, typed values and nested
 triple candidates before union. This includes components that name a triple
 reserved later in the same segment. A size refusal spends no labelled bytes.
 
-For empty folds and folds containing only blob declarations, the reader gives
-the L1 content digest. Unused dictionary terms alone contribute no lines.
-The byte limit charges each distinct record in the segment folds and then in
-the file fold. A refusal leaves the blob set available. `ContentDigest.Unsupported`
+The reader computes the L1 digest for empty folds and folds containing any
+combination of IRI quads, IRI annotations, empty IRI graphs and blob declarations.
+Unused ordinary dictionary terms contribute no lines. The byte limit charges
+each distinct line and record in the segment folds and then in the file fold.
+A refusal leaves the graph and blob set available. `ContentDigest.Unsupported`
 marks a fold that still needs graph or value resolution and later folds whose
 remaining byte allowance depends on that work. The reader does not yet meter
 labelling work units.
@@ -128,7 +159,9 @@ Even under an unreadable opener, the reader counts typed suppression and sealed 
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
 
-The engine lacks the RDF graph fold, blank node labelling, canonical writing and verification,
+The engine lacks the fold for literals, blank nodes, triple terms, reifier bindings,
+binding records, suppression and typed values. It also lacks blank node labelling,
+canonical writing and verification,
 summary, string and source index checks, signature verification, sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
@@ -153,14 +186,24 @@ For both closing index types the reader checks the frame count, head, range
 root and maximal type runs. It compares the graph directory and pack member
 positions independently when the covered frames of the relevant types fold.
 A final full index can also claim statistics and a digest. Blood checks these
-for empty and blob-only segment folds when labelling succeeds and no covered
-frame is opaque. The file digest never substitutes for the segment digest.
+for supported segment folds when labelling succeeds and no covered frame is
+opaque. The line count describes the union. The predicate counts include
+every accepted quad row under its original id. A held row requires an absent
+digest claim. The file digest never substitutes for the segment digest.
 A failed claim adds a finding without changing the fold.
 
 The reader checks repeated annotations within a frame after validating the counts.
 It compares the terms as written, including the components of triples, the text in
 each language table and the storage form of a literal. It can therefore reject a
-duplicate before rebuilding any values. It does not yet add counts in the graph fold.
+duplicate before rebuilding any values.
+
+The reader checks the dictionary in term order. It distinguishes a missing
+value from a declaration that failed to rebuild. A literal can use a value
+from an earlier segment in the file fold. The segment fold can use only
+local declarations. For rows, bindings and suppression entries an undefined
+id drops the item before an unreadable term can hold it. The reader also
+checks the positions inside nested leaves and the dictionary rules after
+an opaque item or broken link.
 
 ## Design
 
@@ -206,7 +249,8 @@ directly. Zero means the writer appends no filler.
 The whole-input comparison checks selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
 omitted items even on damaged inputs. It compares supported content digests and their
-labelling refusals and counts unsupported digest fields separately. It reports differences when an expected result
+labelling refusals. It counts digest mismatches and unsupported fields separately,
+including when an earlier field already differs. It reports differences when an expected result
 requires a held key.
 An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists

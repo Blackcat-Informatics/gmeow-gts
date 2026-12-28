@@ -54,13 +54,13 @@ priv fn typed_payload(
     mut spellings: Spellings, complete: bool,
 ) fails { gts.cbor.Violation } {
     if t == 1 {
-        term_payload(c.terms, p, foreign, mut budget, mut c.refused, mut spellings, complete, mut c.facts.size)?
+        term_payload(c.terms, p, foreign, mut budget, mut c.refused, mut spellings, complete, mut c.facts)?
     } else if t >= 2 && t <= 5 {
         c.facts.size.count = c.count
-        row_payload(p, t, c.count, foreign, spellings, mut c.facts.rows)?
+        row_payload(p, t, c.count, foreign, spellings, mut c.facts)?
     } else if t == 6 || t == 7 {
         c.facts.size.count = c.count
-        entries(p, c.count, t == 7, foreign, mut c.facts.size)?
+        entries(p, c.count, t == 7, foreign, mut c.facts)?
     } else if t >= CHUNK && t <= EXTERNAL {
         read_body(mut c.members[0], p)?
     } else if t == KEYS {

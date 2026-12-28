@@ -334,3 +334,134 @@ test "P3 every nested component of a binding counts whether inline or named by i
     let at_limit = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 3 } })
     assert at_limit.findings.is_empty() && at_limit.segments[0].findings.is_empty()
 }
+
+priv fn three_iris(mut w: Writer, text: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x81\x82\x01\x03\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x01\x83\x00\x00\x00\x83\x01\x01\x01")
+    put_bytes(mut p, text)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+priv fn quad_frame(mut w: Writer, count: u64, payload: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x02")
+    put_uint(mut c, count)
+    let _ = emit(mut w, 2, c, payload)
+}
+
+test "IRI quads count occurrences before union and bytes after union across dictionaries" {
+    let w = Writer.new()
+    three_iris(mut w, b"spo")
+    quad_frame(mut w, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x00")
+    let _ = w.commit()
+    let file = w.finish()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    three_iris(mut next, b"pos")
+    quad_frame(mut next, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x02")
+    let _ = next.commit()
+    append(mut file, next.finish())
+    // Two own folds and one file fold each have one 32-byte line.
+    let cap = Capacity { labelled_bytes_per_read: 96, labelled_lines: 3 }
+    let r = read_sound(file, ReadOptions { capacity: cap })?
+    assert r.content_digest is .Present(_)
+    assert r.content_digest == r.segments[0].content_digest && r.content_digest == r.segments[1].content_digest
+    assert r.iri_graph is .Some(g) && g.quads.len() == 1 && g.iris.len() == 3
+        && g.iris[g.quads[0].subject] == "s" && g.iris[g.quads[0].object] == "o"
+        && g.iris[g.quads[0].predicate] == "p" && g.quads[0].graph == .None
+    cap.labelled_bytes_per_read = 95
+    let short = read(file, ReadOptions { capacity: cap })
+    assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
+    assert short.iri_graph is .Some(g) && g.quads.len() == 1
+    cap.labelled_lines = 2
+    let size = read(file, ReadOptions { capacity: cap })
+    assert size.findings[0].reason == .Some(.RefusalSize)
+}
+
+test "R16 drops a forward row before holding an unreadable row and keeps accepted statements" {
+    let w = Writer.new()
+    three_iris(mut w, b"s\xffo")
+    // Row one has an undefined subject and unreadable object. Row two
+    // names only defined ids. The last row is readable.
+    quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x01\x00\x01\x83\x03\x22\x00")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})
+    let f = r.segments[0].frames
+    assert f[0].fold == .Folded && f[0].findings[0].code == .IllFormedTerm
+    assert f[1].findings.len() == 2
+    assert f[1].findings[0].code == .ForwardReference && f[1].findings[1].code == .OpaqueTerm
+    assert r.iri_graph is .Some(g) && g.quads.len() == 1 && g.iris.len() == 2
+    assert r.content_digest == .Absent && r.segments[0].content_digest == .Absent
+}
+
+test "P3 an annotation carries a graph across segments and sums counts before width refusal" {
+    for overflow in [false, true] {
+        let w = Writer.new()
+        three_iris(mut w, b"spo")
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x81\x02")
+        let _ = emit(mut w, 5, c, b"\x81\x82\x00\x01")
+        let _ = w.commit()
+        let file = w.finish()
+        let next = Writer.for_append(mut file, ReadOptions {})?
+        three_iris(mut next, b"spo")
+        for count in [1u64, if overflow { std.u64.MAX } else { 2 }] {
+            let p = std.bytes.Bytes.new()
+            p.push_bytes(b"\x85\x81\x82\x82\x02\x01\x01\x81\x00\x81\x01\x81\x02\x81")
+            put_uint(mut p, count)
+            annotation_rows(mut next, 1, p)
+        }
+        let _ = next.commit()
+        append(mut file, next.finish())
+        let r = read(file, ReadOptions {})
+        assert r.iri_graph is .Some(g) && g.empty_graphs.len() == 1 && g.iris[g.empty_graphs[0]] == "s"
+            && g.annotations.len() == 1 && g.annotations[0].count == (if overflow { std.u64.MAX } else { 3 })
+        if overflow {
+            assert r.content_digest == .Absent && r.findings[0].reason == .Some(.RefusalWidth)
+            assert r.segments[1].findings[0].reason == .Some(.RefusalWidth)
+        } else {
+            assert r.content_digest is .Present(_) && r.content_digest != r.segments[1].content_digest
+        }
+    }
+}
+
+priv fn reference_text(mut w: Writer, base: u64, digest: [u8; 32], length: u64) {
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0x84)
+    put_uint(mut c, base)
+    c.push_bytes(b"\x81\x82\x05\x01\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x86\x05\x81")
+    put_bytes(mut p, digest)
+    p.push_byte(0x81)
+    put_uint(mut p, length)
+    p.push_bytes(b"\x81\x02\x80\x81\x00\x81\x62en")
+    let _ = emit(mut w, 1, c, p)
+}
+
+test "P3 literal references distinguish missing pairs, earlier invalid UTF-8 and failed rebuilds" {
+    let w = Writer.new()
+    let digest = w.keys.unit_digest(b"\xff")
+    reference_text(mut w, 0, digest, 1)
+    reference_text(mut w, 1, digest, 1)
+    let _ = w.value(b"\xff")?
+    let _ = w.commit()
+    let file = w.finish()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    reference_text(mut next, 0, digest, 1)
+    reference_text(mut next, 1, digest, 2)
+    let _ = next.commit()
+    append(mut file, next.finish())
+    let r = read(file, ReadOptions {})
+    assert r.segments[0].frames[0].findings[0].reason == .Some(.Value)
+    assert r.segments[0].frames[1].findings.is_empty()
+    assert r.segments[1].frames[0].findings[0].code == .IllFormedTerm
+    assert r.segments[1].frames[1].findings[0].reason == .Some(.Value)
+    assert r.content_digest == read(PLAIN, ReadOptions {}).content_digest
+    let refused = read(file, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })
+    assert refused.segments[0].frames[3].rebuilds[0].state == .Refused
+    assert refused.segments[1].frames[0].findings.is_empty()
+    assert refused.segments[1].frames[1].findings[0].reason == .Some(.Value)
+}

@@ -118,3 +118,46 @@ test "invalid chunk size writes nothing" {
     assert result is .Err(_)
     assert w.finish().len() == 11
 }
+
+test "IRI graphs round trip through references, multibyte prefixes, a structural index and parity" {
+    let w = Writer.with_references()
+    let a = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(3) }
+    let b = Quad { subject: 2, predicate: 0, object: 1, graph: .None }
+    let graph = IriGraph {
+        iris: ["é", "ê", "a", "g", "empty", "unused"],
+        quads: [a, a, b],
+        annotations: [Annotation { row: b, count: 5 }, Annotation { row: a, count: 1 }],
+        empty_graphs: [4, 3, 4],
+    }
+    w.iri_graph(graph)?
+    w.iri_graph(graph)?
+    let _ = w.commit()
+    let encoded = w.finish_indexed(true)?
+    let r = read_sound(encoded, ReadOptions {})?
+    assert r.content_digest is .Present(_) && r.end == .AtValidCommit
+    assert r.segments[0].frames[4].length < r.segments[0].frames[0].length
+    let .Some(g) = r.iri_graph else { fail BadIndexFixture {} }
+    assert g.iris.len() == 5 && g.quads.len() == 2 && g.quads[0].graph == .None
+    assert g.quads[1].graph is .Some(id) && g.iris[id] == "g"
+    assert g.iris[g.quads[1].subject] == "é" && g.iris[g.quads[1].predicate] == "ê"
+    assert g.iris[g.quads[0].object] == "ê" && g.iris[g.quads[0].subject] == "a"
+    assert g.empty_graphs.len() == 1 && g.iris[g.empty_graphs[0]] == "empty"
+    assert g.annotations.len() == 2 && g.annotations[0].count == 10 && g.annotations[1].count == 2
+    let direct = Writer.new()
+    direct.iri_graph(g)?
+    let _ = direct.commit()
+    assert read_sound(direct.finish(), ReadOptions {})?.content_digest == r.content_digest
+}
+
+test "writer rejects undefined ids and repeated annotation aliases before emitting the dictionary" {
+    let w = Writer.new()
+    let a = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    let b = Quad { subject: 0, predicate: 3, object: 2, graph: .None }
+    let g = IriGraph { iris: ["s", "p", "o"], quads: [b] }
+    assert try { w.iri_graph(g)? } is .Err(_)
+    g.iris.push("p")
+    g.annotations.push(Annotation { row: a, count: 1 })
+    g.annotations.push(Annotation { row: b, count: 2 })
+    assert try { w.iri_graph(g)? } is .Err(_)
+    assert w.finish() == PLAIN
+}

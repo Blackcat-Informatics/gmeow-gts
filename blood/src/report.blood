@@ -196,6 +196,9 @@ pub struct Report {
     pub left_out: u64
     /// Absent when there is no segment or a whole read stops before the file fold.
     pub blobs: Option<Vec<BlobEntry>>
+    /// The file's accepted IRI rows. Absent when the read stops or
+    /// any contribution still needs term or record resolution.
+    pub iri_graph: Option<IriGraph>
     pub segments: Vec<SegmentReport>
     pub findings: Vec<Finding>
 }

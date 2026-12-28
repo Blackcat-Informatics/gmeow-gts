@@ -10,6 +10,7 @@ priv struct Tally {
     mismatched: u64 = 0
     beyond: u64 = 0
     compared_digests: u64 = 0
+    digest_errors: u64 = 0
     unsupported_digests: u64 = 0
     filler_checks: u64 = 0
     restarts: u64 = 0
@@ -182,6 +183,7 @@ priv fn run_case(
                 }
                 o.beyond += repaired.beyond
                 o.compared_digests += repaired.compared_digests
+                o.digest_errors += repaired.digest_errors
                 o.unsupported_digests += repaired.unsupported_digests
             }
         } else {
@@ -193,6 +195,10 @@ priv fn run_case(
         if o.difference == .None { o.difference = .Some("repaired copy presence") }
     }
     tally.beyond += o.beyond
+    if o.digest_errors > 0 {
+        run.lines.push_str("digest mismatch $group $name [$label] ${o.digest_errors} of ${o.compared_digests}\n")
+    }
+    tally.digest_errors += o.digest_errors
     tally.compared_digests += o.compared_digests
     tally.unsupported_digests += o.unsupported_digests
     if o.difference is .Some(what) {
@@ -264,7 +270,7 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     if t.restarts > 0 { out.push_str("$part $group filler and restart bytes: ${t.restarts} compared\n") }
     if t.filler_checks > 0 { out.push_str("$part $group filler lengths: ${t.filler_checks} compared\n") }
     out.push_str("$part $group: $matched matched, $mismatched mismatched, $beyond expected findings of other layers\n")
-    out.push_str("$part $group digests: ${t.compared_digests} compared, ${t.unsupported_digests} unsupported\n")
+    out.push_str("$part $group digests: ${t.compared_digests} compared, ${t.unsupported_digests} unsupported, ${t.digest_errors} mismatched\n")
 }
 
 /// Exits with 1 when a result of a reader of the current registry version differs, and with 2 when

@@ -20,19 +20,14 @@ priv struct SizeFacts {
     components: Vec<u64> = []
 }
 
-/// The second result says whether the labelled set can contain lines
-/// beyond the blob declarations. An unused dictionary of ordinary terms
-/// adds no record, even if it contains private blank labels.
-priv fn fold_size(s: Segment) -> (u64, bool) {
+priv fn fold_size(s: Segment) -> u64 {
     let triples: Set<u64> = Set.new()
     let count: u64 = 0
-    let other = false
     for i in 0..s.states.len() {
         if s.report.frames[i].fold != .Folded { continue }
         if s.facts.get_view(i) is .Some(facts) {
             for id in facts.size.triples { triples.insert(id) }
             count = add(count, facts.size.count)
-            if facts.size.count != 0 { other = true }
         }
         for m in s.states[i].members {
             if m.kind != CHUNK && m.kind != VALUE { count += 1 }
@@ -48,7 +43,7 @@ priv fn fold_size(s: Segment) -> (u64, bool) {
             }
         }
     }
-    (count, other)
+    count
 }
 
 /// L1 tag and two 8-byte lengths, then the constant 40 bytes of the CBOR
@@ -79,8 +74,18 @@ priv fn blob_line(entry: BlobEntry) -> std.bytes.Bytes {
 
 /// L1 §7.6 orders all ground lines by their complete encodings. The
 /// eight-byte count enters the hash but contributes no labelled weight.
-priv fn ground_digest(entries: [BlobEntry]) -> [u8; 32] {
+priv fn ground_digest(entries: [BlobEntry], names: [str], graph: Ground) -> [u8; 32] {
     let lines: Vec<std.bytes.Bytes> = []
+    for q in graph.quads.keys_view() { lines.push(statement_line(names, q, 0)) }
+    for q in graph.annotations.keys_view() {
+        if graph.annotations.get_cloned(q) is .Some(count) { lines.push(statement_line(names, q, count)) }
+    }
+    for id in graph.empty.keys_view() {
+        let line = std.bytes.Bytes.new()
+        line.push_byte(0x43)
+        iri_bytes(mut line, names[id])
+        lines.push(move line)
+    }
     for entry in entries { lines.push(blob_line(entry)) }
     lines.sort_by { a, b => {
         if precedes(a, b) { Ordering.Less }
@@ -101,19 +106,25 @@ priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> Conten
     .Absent
 }
 
-priv fn label_blobs(
-    entries: [BlobEntry], mut budget: Budget, step: u8, mut findings: Vec<Finding>,
+priv fn label_ground(
+    entries: [BlobEntry], names: [str], graph: Ground,
+    mut budget: Budget, step: u8, mut findings: Vec<Finding>,
 ) -> ContentDigest {
     let weight: u64 = 0
+    for q in graph.quads.keys_view() { weight = add(weight, quad_weight(names, q)) }
+    for q in graph.annotations.keys_view() { weight = add(weight, 8 + quad_weight(names, q)) }
+    for id in graph.empty.keys_view() { weight = add(weight, 10 + names[id].len()) }
     for entry in entries { weight = add(weight, record_weight(entry)) }
-    if spend(mut budget, weight) == .None { return .Present(ground_digest(entries)) }
-    no_label(.RefusalWeight, step, mut findings)
+    if spend(mut budget, weight) != .None { return no_label(.RefusalWeight, step, mut findings) }
+    if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }
+    let digest = ground_digest(entries, names, graph)
+    if graph.held { .Absent } else { .Present(digest) }
 }
 
 /// The file and each segment have distinct sets, sizes and
 /// refusal outcomes. They share a single cumulative labelled-byte budget.
 priv fn label_folds(
-    mut segments: Vec<Segment>, file: [BlobEntry], capacity: Capacity, mut findings: Vec<Finding>,
+    mut segments: Vec<Segment>, file: [BlobEntry], dataset: Dataset, capacity: Capacity, mut findings: Vec<Finding>,
 ) -> ContentDigest {
     let budget = Budget { limit: capacity.labelled_bytes_per_read }
     let limit = capacity.labelled_lines
@@ -121,7 +132,7 @@ priv fn label_folds(
     let supported = true
     for i in 0..segments.len() {
         if segments[i].report.outcome != .Readable { continue }
-        let (size, other) = fold_size(segments[i])
+        let size = fold_size(segments[i])
         total = add(total, size)
         // Size comes before weight. A refusal here consumes no bytes
         // and needs no graph resolution, even after an unsupported fold.
@@ -129,24 +140,36 @@ priv fn label_folds(
             segments[i].report.content_digest = no_label(.RefusalSize, 15, mut segments[i].report.findings)
             continue
         }
-        if other { supported = false }
+        if budget.refused {
+            segments[i].report.content_digest = no_label(.RefusalWeight, 15, mut segments[i].report.findings)
+            continue
+        }
+        if !segments[i].graph.complete { supported = false }
         if !supported {
             segments[i].report.content_digest = .Unsupported
             continue
         }
         let digest = ContentDigest.Absent
+        let own_findings: Vec<Finding> = []
         if segments.len() == 1 {
             segments[i].records = file.len()
-            digest = label_blobs(file, mut budget, 15, mut segments[i].report.findings)
+            digest = label_ground(file, dataset.names.keys_view(), segments[i].graph,
+                mut budget, 15, mut own_findings)
         } else {
             let by_name: Map<DigestKey, u64> = Map.new()
             let own = collect_blobs(segments[i..i + 1], mut by_name)
             segments[i].records = own.len()
-            digest = label_blobs(own, mut budget, 15, mut segments[i].report.findings)
+            digest = label_ground(own, dataset.names.keys_view(), segments[i].graph,
+                mut budget, 15, mut own_findings)
+        }
+        if !own_findings.is_empty() {
+            for f in move own_findings { segments[i].report.findings.push(f) }
+            sort_findings(mut segments[i].report.findings)
         }
         segments[i].report.content_digest = digest
     }
     if total > limit { return no_label(.RefusalSize, 18, mut findings) }
-    if !supported { return .Unsupported }
-    label_blobs(file, mut budget, 18, mut findings)
+    if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
+    if !supported || !dataset.graph.complete { return .Unsupported }
+    label_ground(file, dataset.names.keys_view(), dataset.graph, mut budget, 18, mut findings)
 }
