@@ -84,20 +84,34 @@ the engine was not traced for the behavior; the regenerated corpus decides.
 
 ### B. Registry version 3 as the only registry
 
-**B-1. The depth bound applies to every reader** (P1 Notation, NESTING IS BOUNDED, P1-84, 6.3a,
-P1-115; P2 section 9b on `nesting_depth`, P2-101).
+**B-1. The depth bound applies to every reader** (P1 Notation, NESTING IS BOUNDED, P1-84, 6.3a with
+ROOTS AND DEPTH and SHALLOW FINDINGS, P1-115; P2 section 9b on `nesting_depth`, P2-101; P3 1.4
+step 2; P7 section 3, `R11`, P7-93; P8 7.2 DEPTH).
 
 - Defect: the bound and the reason `nesting_depth` are scoped to "a reader that declares registry
   version `3` or later", so a reader of version `1` or `2` reads an item at depth `1025` as an
-  ordinary item.
+  ordinary item. The text also leaves open which payloads are roots, and which finding a frame has
+  when a rule of its part and the refusal both apply.
 - Rule: the limit, the refusal and the reason apply to every item a reader decodes, in a segment of
   any declared registry version; a segment's declared version does not switch off a reader limit.
+  A decoded payload is a root where the reader's registry holds the frame type and its payload is
+  CBOR; in a sealed frame, `inner` and the decoded inner payload of a type that the reader holds are
+  roots.
+- Order: a rule on the content record stands before the refusal, and so does a typed failure that
+  the bytes before the refusal point decide. The refusal stands where no rule of the part is judged.
+  It is not made for a payload that the payload check leaves `damaged` or `unchecked`. A value that
+  the reader does not hold, in a newer segment, is no typed failure; a later typed failure stands
+  before the refusal only where the part continues the judging past the value, as `P8-59` does. In a
+  sealed frame the refusal is a result of step 8 for `inner` and of step 10 for the inner payload.
 - New identifiers: none.
-- Corpus: the registry-2 reader case of `P1/nesting-wire` is removed; the `nesting-*` and
-  `nesting-precedence-*` cases agree. `docs/v2/FIXTURES.md` FX-109 and `ietf/README.md` drop the
-  version-2 reader sentence.
-- Engines: Python gates the bound on the reader's version and disagrees; the constant `1024`
-  agrees in Python, Rust and TypeScript.
+- Corpus: nine historical reader cases are removed from `P1/nesting-wire`, `P1/ser-deep-list`,
+  `P1/torn-deep`, `P1/delimited-deep`, `P1/undelimitable-deep` and `P3/bindings-leaf-deep`. The
+  cases `P8/p8-nesting-depth`, `P1/nesting-precedence-shallow-*`,
+  `P1/nesting-precedence-damaged-payload` and `P1/nesting-precedence-trailing-chain` are added, with
+  further cases in `P1/nesting-wire`, `P1/nesting-payload` and `P3/bindings-leaf-deep`.
+  `docs/v2/FIXTURES.md` FX-109, FX-110 and FX-123 and `ietf/README.md` follow.
+- Engines: the six engines judge the bound with no reader-version input, in clear and in sealed
+  payloads.
 
 **B-2. The framing test is judged by registry version 3** (P1 6.7 THE RULE, THE FRAMING TEST tests
 1 and 3, NOT PART OF THE TEST, THE LIMITS, THE CANDIDATE TEST part 2, P1-100; P1 2.1a; P2-64).
