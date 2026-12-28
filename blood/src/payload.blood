@@ -112,6 +112,8 @@ priv struct SegmentTerms {
     next: Option<u64> = .Some(0)
     spellings: Spellings = Spellings {}
     stopped: bool = false
+    ordinal: u64 = 0
+    summary_end: u64 = 0
 }
 
 priv fn reserve_header(
@@ -173,6 +175,8 @@ priv fn judge_content(
     mut w: gts.cbor.Walker, d: [u8], mut s: Segment, i: u64, mut terms: SegmentTerms, mut budget: Budget,
 ) {
     let e = s.states[i].envelope
+    let ordinal = terms.ordinal
+    if s.states[i].ordinary && s.states[i].has_id { terms.ordinal += 1 }
     let base = terms.next
     s.states[i].term_base = base
     let foreign = s.registry != REGISTRY_VERSION
@@ -186,6 +190,32 @@ priv fn judge_content(
     let content = Content {}
     let saved = std.mem.replace(mut s.states[i].pending, .None)
     if s.states[i].admitted && saved is .Some(p) {
+        if e.frame_type == .Some(SUMMARY) {
+            let interval = check_interval(d[e.at[4]..e.at[5]], ordinal, terms.summary_end, e.decoded_length ?? 0) catch {
+                gts.cbor.Violation { at, reason } => {
+                    s.states[i].admitted = false
+                    content_finding(mut s.report.frames[i], content_fault(SUMMARY, reason))
+                    return
+                }
+            }
+            let summary = move interval
+            let check = try {
+                if p.plain is .Some(span) { read_summary(mut summary, d[span.from..span.from + p.cut], foreign)? }
+                else { read_summary(mut summary, p.decoded[..p.cut], foreign)? }
+            }
+            if check is .Err(v) {
+                s.states[i].admitted = false
+                if s.report.frames[i].payload == .Verified || v.at < p.cut && v.reason != .UnknownFrameType {
+                    content_finding(mut s.report.frames[i], content_fault(SUMMARY, v.reason))
+                }
+            } else if s.report.frames[i].payload == .Verified {
+                terms.summary_end = summary.first + summary.count
+                summary.frame = i
+                summary.position = s.report.frames[i].position
+                s.report.summaries.push(move summary)
+            } else { s.states[i].admitted = false }
+            return
+        }
         let issue = if p.plain is .Some(span) {
             inspect_payload(d, e, d[span.from..span.to], p.cut, foreign, base, mut budget, mut terms.spellings, mut content)
         } else {

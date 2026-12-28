@@ -418,6 +418,29 @@ every acceptance dimension as unevaluated. A successful binding alone
 establishes no trust or policy decision. `into_report()` consumes the
 observation and returns the read result.
 
+### Select rows by segment summary
+
+`SegmentReport.summaries` lists the admitted summaries in item order.
+The reader checks each range and membership claim independently against
+the original rows, before suppression or duplicate removal. It compares
+predicates by identity and checks the object's own inline storage form.
+A reference to a value, even inside a triple, leaves membership unverified.
+A contradiction gives an `IndexClaimFailed` finding and leaves the rows
+unchanged.
+
+Call `observation.select_summary(object_digest, segment, position, query)`
+with the digest of the current immutable object, the segment ordinal and
+the summary's item position. Keep the original trust inputs and limits.
+Use `SummaryTest.Range` with a predicate IRI and inclusive endpoints of
+one kind, or `SummaryTest.Member` with a top-level `SummaryTerm`. A blank
+node needs its segment ordinal. A triple tests only the triple itself.
+
+`SummarySelection.encode` writes the P7 selection record. Scan everything
+on `Unknown`. A `Possible` result keeps the entire interval. Only `Exclude`
+permits skipping its row frames. It requires a verified negative test,
+an attested law and one authenticated signature over the whole prefix
+through the summary. Scan uncovered rows independently.
+
 ### Select and scan unit occurrences
 
 `SegmentReport.unit_indexes` lists the admitted P5 filters in target order.
@@ -483,7 +506,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
 | P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
-| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
+| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries and substring filters |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report and ordered content, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
@@ -607,7 +630,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
-The engine lacks summary and source index checks, signing,
+The engine lacks summary writing, source indexes, signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
@@ -704,6 +727,8 @@ The observer accepts inline read results and separate binary result files.
 A selection without current whole reads, work budget stops,
 sealing or wrap refusals or append outcomes exits with status 2.
 
+For P5 segment summaries the observer compares the individual claims,
+findings, delivered terms and encoded selections under whole access.
 For the P5 substring corpus the observer compares key lists, whole-read
 claims and findings, encoded unit selections and exact scan offsets.
 It checks matches that cross several short units separately. It skips

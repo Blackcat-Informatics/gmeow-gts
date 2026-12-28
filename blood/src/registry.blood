@@ -78,6 +78,8 @@ pub enum Reason {
     SnapshotLocator
     NestingDepth
     ReferenceTarget
+    SummaryRange
+    SummaryMembership
     StringIndex
     Canonical(CanonicalCheck)
 }
@@ -151,6 +153,8 @@ pub fn Reason.code(r: Reason) -> u64 {
         .ItemCount => 87
         .SnapshotLocator => 99
         .NestingDepth => 100
+        .SummaryRange => 101
+        .SummaryMembership => 102
         .ReferenceTarget => 103
         .StringIndex => 104
         .Canonical(check) => 64 + check.code()
@@ -290,6 +294,7 @@ const PARITY: u64 = 16
 const KEYS: u64 = 17
 const SEALED: u64 = 18
 const STRUCTURAL_INDEX: u64 = 21
+const SUMMARY: u64 = 22
 const STATE_PAGE: u64 = 23
 const STRING_INDEX: u64 = 25
 const LAST_FRAME_TYPE: u64 = 26

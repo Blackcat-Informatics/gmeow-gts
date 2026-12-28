@@ -73,6 +73,7 @@ priv struct Defined {
     kind: u64
     readable: bool = false
     own: bool = false
+    indirect: bool = false
     name: Option<u64> = .None
 }
 
@@ -122,7 +123,7 @@ priv fn report_resolution(mut frame: FrameReport, r: Resolution) {
 priv fn judge_term(
     d: Dictionary, t: TermFact, segment: u64, doubt: bool, mut values: Values, mut issues: Resolution,
 ) -> Defined {
-    let result = Defined { kind: t.kind }
+    let result = Defined { kind: t.kind, indirect: t.kind == 5 || t.kind == 7 }
     let candidate: Option<Candidate> = .None
     if t.reference is .Some(pair) { candidate = values.candidates.get_cloned(pair) }
     if t.invalid || t.kind == 5 && candidate is .Some(c) && c.segment != .None && c.text == .None {
@@ -157,6 +158,7 @@ priv fn judge_term(
         }
         let object = definition(d, t.parts[2])
         if !subject.readable || !predicate.readable || !object.readable { return result }
+        result.indirect = subject.indirect || predicate.indirect || object.indirect
         own = subject.own && predicate.own && object.own
     }
     if t.reference is .Some(pair) {

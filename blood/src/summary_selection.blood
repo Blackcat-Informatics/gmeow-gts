@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A closed interval of one inline value kind, or a top-level term.
+pub enum SummaryTest {
+    Range { predicate: str, low: TypedValue, high: TypedValue }
+    Member(SummaryTerm)
+}
+
+/// The interval and authority of one P7 §3.9a decision. Unknown
+/// requires a full scan. Possible keeps every row of the interval.
+pub struct SummarySelection {
+    pub decision: UnitDecision = .Unknown
+    pub first: u64 = 0
+    pub count: u64 = 0
+    pub kind: Option<u64> = .None
+    pub summary_id: Option<[u8; 32]> = .None
+    pub signer: Option<[u8; 32]> = .None
+}
+
+/// Append the P7 summary_selection in deterministic field order.
+pub fn SummarySelection.encode(s: SummarySelection, mut out: std.bytes.Bytes) {
+    put_array(mut out, 6)
+    put_uint(mut out, match s.decision { .Unknown => 1, .Possible => 2, .Exclude => 3 })
+    put_uint(mut out, s.first)
+    put_uint(mut out, s.count)
+    encode_option(mut out, s.kind)
+    put_result_digest(mut out, s.summary_id)
+    put_result_digest(mut out, s.signer)
+}
+
+priv fn evaluate_summary(
+    segment: u64, summary: SegmentSummary, id: [u8; 32], query: SummaryTest,
+) -> SummarySelection {
+    let result = SummarySelection {
+        decision: .Possible, first: summary.first, count: summary.count, summary_id: .Some(id),
+    }
+    let negative = false
+    match query {
+        .Range { predicate, low, high } => {
+            let .Some(b) = summary.bounds else { return SummarySelection {} }
+            if summary.range == .Some(.Contradicted) || !(b.iri is .Some(iri) && iri == predicate) || !valid_endpoint(low)
+                || !valid_endpoint(high) || value_kind(low) != value_kind(b.low) || value_kind(low) != value_kind(high)
+                || value_before(high, low) { return SummarySelection {} }
+            result.kind = .Some(1)
+            negative = b.attested && summary.range == .Some(.Verified)
+                && (value_before(high, b.low) || value_before(b.high, low))
+        }
+        .Member(term) => {
+            let .Some(f) = decoded_membership(summary.filter) else { return SummarySelection {} }
+            if summary.membership == .Some(.Contradicted) || term.segment is .Some(i) && i != segment {
+                return SummarySelection {}
+            }
+            result.kind = .Some(2)
+            negative = f.attested && summary.membership == .Some(.Verified) && !membership_positive(f, term.digest)
+        }
+    }
+    if negative && summary.signer != .None {
+        result.decision = .Exclude
+        result.signer = summary.signer
+    }
+    result
+}
+
+/// Test a summary at its item position. Supply the current object's
+/// whole-byte digest. Keep the observation only while the original
+/// trust inputs and limits apply. No signature is rechecked here.
+pub fn WholeObservation.select_summary(
+    o: WholeObservation, object_digest: [u8; 32], segment: u64, position: u64, query: SummaryTest,
+) -> SummarySelection {
+    if o.digest != object_digest || o.report.end == .NotRead || segment >= o.report.segments.len() {
+        return SummarySelection {}
+    }
+    let s = o.report.segments[segment]
+    if s.outcome != .Readable || s.registry_version != .Some(REGISTRY_VERSION) { return SummarySelection {} }
+    let lo: u64 = 0
+    let hi = s.summaries.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let summary = s.summaries[mid]
+        if summary.position < position { lo = mid + 1 }
+        else if summary.position > position { hi = mid }
+        else {
+            let frame = s.frames[summary.frame]
+            if frame.fold == .NotContent && frame.effective_identifier is .Some(id) {
+                return evaluate_summary(segment, summary, id, query)
+            }
+            break
+        }
+    }
+    SummarySelection {}
+}

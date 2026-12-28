@@ -117,6 +117,8 @@ priv fn same_issue(
         "wrong_length" => gts.Reason.WrongLength
         "unregistered_value" => gts.Reason.UnregisteredValue
         "forbidden_combination" => gts.Reason.ForbiddenCombination
+        "summary_range" => gts.Reason.SummaryRange
+        "summary_membership" => gts.Reason.SummaryMembership
         "string_index" => gts.Reason.StringIndex
         "decoded_size" => gts.Reason.DecodedSize
         _ => { fail BadExpectation {} }

@@ -331,6 +331,8 @@ priv fn collect_entries(
 
 priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut file: Dataset, report: bool) {
     let d = Dictionary {}
+    let summary_keys = SummaryKeys {}
+    let summaries = report && !s.report.summaries.is_empty()
     let graph = GraphFold {}
     let broken: Option<u64> = .Some(0)
     let closing: u64 = 0
@@ -392,6 +394,9 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
                     order_finding(mut s.report.frames[i])
                 } else { literal_kinds.insert(id, t.kind) }
             }
+            if summaries && !term.indirect && term.name is .Some(id) {
+                summary_key(mut summary_keys, file, id, segment)
+            }
             d.terms.insert(t.id, term)
         }
         let kind = s.states[i].inner ?? (s.report.frames[i].frame_type ?? 0)
@@ -407,6 +412,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
         }
         if report { report_resolution(mut s.report.frames[i], issues) }
     }
+    if summaries { check_summaries(mut s, d, file, summary_keys) }
     remove_carried(mut graph)
     graph.uses = term_uses(file.names.keys_view(), graph)
     s.graph = move graph

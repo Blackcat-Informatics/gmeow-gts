@@ -71,9 +71,10 @@ pub fn UnitSelection.encode(s: UnitSelection, mut out: std.bytes.Bytes) {
 
 /// In ordinary order, the first authenticated signature starting at
 /// zero covers all as yet unsigned indexes up to its exclusive end.
-priv fn sign_unit_claims(mut report: SegmentReport) {
-    if report.unit_indexes.is_empty() { return }
+priv fn sign_index_claims(mut report: SegmentReport) {
+    if report.unit_indexes.is_empty() && report.summaries.is_empty() { return }
     let next: u64 = 0
+    let summary: u64 = 0
     for f in report.frames {
         for signature in f.signatures {
             if !signature.authenticated || signature.coverage_first != 0 { continue }
@@ -81,7 +82,11 @@ priv fn sign_unit_claims(mut report: SegmentReport) {
                 report.unit_indexes[next].signer = .Some(signature.key_id)
                 next += 1
             }
-            if next == report.unit_indexes.len() { return }
+            while summary < report.summaries.len() && report.summaries[summary].ordinal < signature.coverage_end {
+                report.summaries[summary].signer = .Some(signature.key_id)
+                summary += 1
+            }
+            if next == report.unit_indexes.len() && summary == report.summaries.len() { return }
         }
     }
 }

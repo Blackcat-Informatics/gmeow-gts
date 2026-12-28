@@ -1349,7 +1349,7 @@ priv fn verify_read(d: [u8], mut pending: PendingRead, mut v: Verifier) needs { 
     for s in mut pending.state.segments {
         if s.report.outcome == .Readable {
             check_signatures_of_segment(d, mut s, mut v)?
-            sign_unit_claims(mut s.report)
+            sign_index_claims(mut s.report)
         }
     }
 }
