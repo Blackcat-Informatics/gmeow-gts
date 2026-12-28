@@ -138,13 +138,13 @@ priv fn read_validated(
 ) -> Report fails { ReadStopped } {
     let r = walk_input(d, options)
     open_tables(d, mut r, mut v, keys, mut o)?
-    let pending = prepare_read(d, options, move r)
+    let pending = prepare_read(d, options, move r)?
     verify_read(d, mut pending, mut v)?
     finish_read(d, move pending, move v.keys)
 }
 
 /// Read with P6 verification keys and the P8 sealing input. Validate
-/// all caller keys before reading any bytes. A failed cryptographic
+/// all caller keys before reading any bytes. A failed work
 /// debit returns ReadStopped without a partial report.
 pub fn read_with_sealing(
     d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,

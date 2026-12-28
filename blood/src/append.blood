@@ -134,12 +134,12 @@ priv fn terminal_tear(report: Report, length: u64) -> Option<u64> {
 /// bytes and length are unchanged on return. Append the finished suffix in
 /// one write at this same length. Refuses another generation, a failed read
 /// or an ordinal that cannot be incremented.
-pub fn Writer.for_append(mut file: Vec<u8>, options: ReadOptions) -> Writer fails { AppendError } {
+pub fn Writer.for_append(mut file: Vec<u8>, options: ReadOptions) -> Writer fails { AppendError, ReadStopped } {
     let decision = check_append(file, options.failure)
     if decision == .RefusedGeneration { fail .RefusedGeneration }
     if decision == .RefusedRead || options.failure is .Some(_) { fail .RefusedRead }
     let length = file.len()
-    let report = read(file, options)
+    let report = read(file, options)?
     let pad = report.filler
     let torn = terminal_tear(report, length)
     let previous = report.predecessor
@@ -148,9 +148,9 @@ pub fn Writer.for_append(mut file: Vec<u8>, options: ReadOptions) -> Writer fail
     let past: [u8; 32] = [0; 32]
     if need_restart {
         for i in 0..pad { file.push(0) }
-        if pad > 0 { previous = read(file, options).predecessor }
+        defer file.truncate(length)
+        if pad > 0 { previous = read(file, options)?.predecessor }
         past = keys.unit_digest(file)
-        file.truncate(length)
     }
     if previous is .Some(p) && p.ordinal == std.u64.MAX { fail .OrdinalOverflow }
     if !need_restart { return header_writer(move keys, false, previous) }

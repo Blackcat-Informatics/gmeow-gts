@@ -17,7 +17,7 @@ priv fn put_capacity(mut out: std.bytes.Bytes, cap: Capacity) {
     put_array(mut out, 11)
     put_uint(mut out, cap.stored_bytes_per_frame)
     put_uint(mut out, cap.decoded_bytes_per_frame)
-    put_uint(mut out, std.u64.MAX)
+    put_uint(mut out, cap.labelling_units)
     put_uint(mut out, cap.cryptographic_units)
     put_uint(mut out, cap.labelled_lines)
     put_uint(mut out, cap.decoded_bytes_per_read)
@@ -94,8 +94,8 @@ priv fn put_segment_result(mut out: std.bytes.Bytes, s: SegmentReport) {
 }
 
 /// Append a whole read_result with the reader's original capacity,
-/// maximum labelling credit, no profiles or honoured marks and the
-/// canonical verification key sets. A recognized canonical claim or
+/// no profiles or honoured marks and the canonical verification key
+/// sets. A recognized canonical claim or
 /// unsupported digest fails with ResultUnavailable before any write.
 pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUnavailable } {
     for s in report.segments {

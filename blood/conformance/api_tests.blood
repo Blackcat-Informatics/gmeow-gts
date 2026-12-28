@@ -40,7 +40,7 @@ test "an extra registry finding fails the case and preserves a later difference"
 test "the complete whole-read encoding distinguishes a changed record from another reader claim" {
     let expected = std.enc.hex_decode_vec("870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870280818708810181018101820200820201810181018201000600")?
     let reader = reader_of(expected)?
-    let report = gts.read(b"\x1c", gts.ReadOptions { capacity: move reader.capacity })
+    let report = gts.read(b"\x1c", gts.ReadOptions { capacity: move reader.capacity })?
     let outcome = compare(expected, report)?
     assert outcome.result == .Exact && outcome.difference == .None
     expected[expected.len() - 1] = 1

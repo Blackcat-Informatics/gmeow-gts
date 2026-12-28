@@ -12,6 +12,7 @@ namespace gts
 priv struct Incidence {
     vertex: u64
     label: u64
+    elements: u64
 }
 
 priv fn connect_line(mut edges: Vec<Vec<Incidence>>, line: u64, ids: [u64]) {
@@ -30,8 +31,9 @@ priv fn connect_line(mut edges: Vec<Vec<Incidence>>, line: u64, ids: [u64]) {
             label |= (j + 1) << shift
         }
         if repeated { continue }
-        edges[node].push(Incidence { vertex: line, label })
-        edges[line].push(Incidence { vertex: node, label })
+        let elements = (32 - shift) / 4
+        edges[node].push(Incidence { vertex: line, label, elements })
+        edges[line].push(Incidence { vertex: node, label, elements })
     }
 }
 
@@ -111,35 +113,67 @@ priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<u64>]) {
 
 /// L1 §5.5. Freeze the splitter before visiting the other side. Sort
 /// just the incident vertices of cells that can still split.
-priv fn refine(mut p: Partition, edges: [Vec<Incidence>]) {
+priv fn refine(
+    mut p: Partition, edges: [Vec<Incidence>], occurrences: [u64], mut credit: LabellingCredit,
+) fails { ReadStopped } {
     let keys: Vec<Vec<u64>> = []
     for i in 0..edges.len() { keys.push([]) }
     let touched: Vec<u64> = []
+    let lengths: Vec<u64> = Vec.filled(edges.len(), 0)
+    let sizes: Vec<u64> = Vec.filled(edges.len(), 0)
     while p.queue.pop() is .Some(item) {
         let c = std.u64.MAX - item
+        for i in c..c + p.size[c] { debit(mut credit, occurrences[p.order[i]])? }
         p.pending[c] = false
         touched.clear()
         for i in c..c + p.size[c] {
             for edge in edges[p.order[i]] {
                 let v = edge.vertex
                 if p.size[p.colour[v]] == 1 { continue }
-                if keys[v].is_empty() { touched.push(v) }
-                keys[v].push(edge.label)
+                if lengths[v] == 0 { touched.push(v) }
+                lengths[v] += 1
+                sizes[v] += edge.elements
             }
         }
-        for v in touched { keys[v].sort() }
-        touched.sort_by { a, b => {
-            if p.colour[a] != p.colour[b] { p.colour[a].cmp(p.colour[b]) }
-            else { key_order(keys[a], keys[b]) }
-        } }
+        // L1 §8.6 item 4. Account for every nonempty key, even
+        // when the split will leave the cell unchanged.
+        touched.sort_by { a, b => p.colour[a].cmp(p.colour[b]) }
         let start: u64 = 0
         while start < touched.len() {
             let next = start + 1
             while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
-            split_cell(mut p, touched[start..next], keys)
+            let bucket: u64 = if next - start < p.size[p.colour[touched[start]]] { 1 } else { 0 }
+            let scan = 2 * bucket
+            for j in start..next {
+                let v = touched[j]
+                let t = lengths[v]
+                debit_product(mut credit, rounds(t), 2 * t + sizes[v])?
+                scan += 2 + t + sizes[v]
+            }
+            debit_product(mut credit, 1 + rounds(next - start + bucket), scan)?
             start = next
         }
-        for v in touched { keys[v].clear() }
+        for i in c..c + p.size[c] {
+            for edge in edges[p.order[i]] {
+                let v = edge.vertex
+                if lengths[v] != 0 { keys[v].push(edge.label) }
+            }
+        }
+        for v in touched { keys[v].sort() }
+        start = 0
+        while start < touched.len() {
+            let next = start + 1
+            while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
+            let group = touched.slice(start, next)
+            group.sort_by { a, b => key_order(keys[a], keys[b]) }
+            split_cell(mut p, group, keys)
+            start = next
+        }
+        for v in touched {
+            keys[v].clear()
+            lengths[v] = 0
+            sizes[v] = 0
+        }
     }
 }
 
@@ -169,7 +203,9 @@ priv fn add_cells(mut p: Partition, side: [Vertex], start: u64, fresh: bool) {
 /// Individualisation splits just the first node cell and enqueues
 /// the smaller fragment. On a tie the second fragment enters the queue.
 /// Rebuild incidences from the free occurrences of this call alone.
-priv fn refine_cells(lines: [MaskedLine], mut cells: Cells, choice: Option<u64>) {
+priv fn refine_cells(
+    lines: [MaskedLine], mut cells: Cells, choice: Option<u64>, mut credit: LabellingCredit,
+) fails { ReadStopped } {
     let p = Partition {}
     let n = cells.nodes.len()
     if choice is .Some(id) {
@@ -188,16 +224,21 @@ priv fn refine_cells(lines: [MaskedLine], mut cells: Cells, choice: Option<u64>)
     add_cells(mut p, cells.lines, 0, choice == .None)
     let nodes: Map<u64, u64> = Map.new()
     for i in 0..n { nodes.insert(cells.nodes[i].id, i) }
+    let occurrences: Vec<u64> = Vec.filled(p.order.len(), 0)
     let edges: Vec<Vec<Incidence>> = []
     for i in 0..p.order.len() { edges.push([]) }
     for i in 0..cells.lines.len() {
         let ids: Vec<u64> = []
         for id in lines[cells.lines[i].id].nodes {
-            if nodes.get_cloned(id) is .Some(local) { ids.push(local) }
+            if nodes.get_cloned(id) is .Some(local) {
+                ids.push(local)
+                occurrences[local] += 1
+                occurrences[n + i] += 1
+            }
         }
         connect_line(mut edges, n + i, ids)
     }
-    refine(mut p, edges)
+    refine(mut p, edges, occurrences, mut credit)?
     let ordered = Cells {}
     for i in 0..n {
         let v = p.order[i]
@@ -212,7 +253,7 @@ priv fn refine_cells(lines: [MaskedLine], mut cells: Cells, choice: Option<u64>)
 
 /// Only a top component starts from one node cell and the complete
 /// masked-line encodings. Nested calls inherit a stable pair.
-priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>) -> Cells {
+priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>, mut credit: LabellingCredit) -> Cells fails { ReadStopped } {
     selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
     let seen: Set<u64> = Set.new()
     let cells = Cells {}
@@ -225,6 +266,6 @@ priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>) -> Cells {
             if seen.insert(node) { cells.nodes.push(Vertex { id: node, colour: 0 }) }
         }
     }
-    refine_cells(lines, mut cells, .None)
+    refine_cells(lines, mut cells, .None, mut credit)?
     cells
 }

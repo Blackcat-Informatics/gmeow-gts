@@ -33,7 +33,7 @@ test "P3 a thousand nested triples at both sides of the exact labelled weight" {
     assert r.content_digest is .Present(digest) && digest[..] == expected
     assert r.segments[0].content_digest == r.content_digest && r.iri_graph is .None
     cap.labelled_bytes_per_read = 171935
-    let short = read(file, ReadOptions { capacity: cap.clone() })
+    let short = read(file, ReadOptions { capacity: cap.clone() })?
     assert short.segments[0].findings[0].reason == .Some(.RefusalWeight)
     assert short.findings[0].reason == .Some(.RefusalWeight)
 }
@@ -51,7 +51,7 @@ test "P3 repeated reifier bindings carry their graph once and displace its empty
     let bytes = w.finish()
     let ok = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 106 } })?
     assert ok.content_digest is .Present(_) && ok.iri_graph is .None
-    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 105 } })
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 105 } })?
     assert short.segments[0].content_digest == ok.content_digest && short.findings[0].reason == .Some(.RefusalWeight)
 }
 

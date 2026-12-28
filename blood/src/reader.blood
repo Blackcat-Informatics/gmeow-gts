@@ -3,11 +3,12 @@
 
 namespace gts
 
-/// The limits that a caller sets on a read, in bytes and in items.
+/// The byte, item, line and work limits that a caller sets on a read.
 @derive(Eq, Show)
 pub struct Capacity {
     pub stored_bytes_per_frame: u64 = 67108864
     pub decoded_bytes_per_frame: u64 = 67108864
+    pub labelling_units: u64 = std.u64.MAX
     pub cryptographic_units: u64 = std.u64.MAX
     pub decoded_bytes_per_read: u64 = 4294967296
     pub items_per_read: u64 = 16777216
@@ -1270,7 +1271,7 @@ priv fn walk_input(d: [u8], options: ReadOptions) -> State {
     r
 }
 
-priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRead {
+priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRead fails { ReadStopped } {
     let failed = r.failed
     let limit = if options.failure is .Some(f) { std.num.min(d.len(), f.offset) } else { d.len() }
     let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
@@ -1301,7 +1302,7 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
         if blobs is .Some(entries) {
             let dataset = collect_dataset(mut r.segments)
             if dataset.graph.complete { visible_content = .Some(resolve_content(mut r.segments, dataset, entries)) }
-            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)
+            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)?
             if dataset.graph.complete && dataset.graph.uses.iris_only
                 && dataset.graph.records.is_empty() && dataset.graph.values.is_empty() {
                 if visible_content is .Some(content) { iri_graph = content.iri_graph.clone() }
@@ -1367,19 +1368,12 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
 
 /// Read a file without verification keys. Empty key lists and unverified
 /// signatures incur no cryptographic debit, even at zero credit.
-pub fn read(d: [u8], options: ReadOptions) -> Report {
-    let r = walk_input(d, options)
-    let v = Verifier { remaining: options.capacity.cryptographic_units }
-    let openings = Openings {}
-    let tables = try { open_tables(d, mut r, mut v, [], mut openings)? }
-    assert tables is .Ok(_)
-    let pending = prepare_read(d, options, move r)
-    let result = try { verify_read(d, mut pending, mut v)? }
-    assert result is .Ok(_)
-    finish_read(d, move pending, move v.keys)
+/// A failed labelling debit returns ReadStopped without a report.
+pub fn read(d: [u8], options: ReadOptions) -> Report fails { ReadStopped } {
+    read_with_keys(d, options, VerificationKeys {})?
 }
 
-/// Read with caller-supplied verification keys. A failed cryptographic
+/// Read with caller-supplied verification keys. A failed work
 /// debit returns only ReadStopped, before the corresponding operation.
 pub fn read_with_keys(d: [u8], options: ReadOptions, keys: VerificationKeys) -> Report fails { ReadStopped } {
     let v = verifier(keys, options.capacity.cryptographic_units)?
@@ -1399,8 +1393,8 @@ pub fn Finding.is_information(f: Finding) -> bool {
 
 /// Reads a file that has to be sound and fails with the first finding that is not information. The
 /// error carries the finding, with the code and the reason that the registry gives it.
-pub fn read_sound(d: [u8], options: ReadOptions) -> Report fails { Refused } {
-    let report = read(d, options)
+pub fn read_sound(d: [u8], options: ReadOptions) -> Report fails { Refused, ReadStopped } {
+    let report = read(d, options)?
     for f in report.findings {
         if !f.is_information() { fail Refused { finding: f } }
     }

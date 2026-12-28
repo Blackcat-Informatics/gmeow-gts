@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// P7 §2.2. The credit travels through every fold of the read.
+/// The walk limit in L1 §8.3 is a separate quantity.
+priv struct LabellingCredit {
+    remaining: u64
+    stage: ReadStopped = .OwnFoldLabelling
+}
+
+priv fn debit(mut credit: LabellingCredit, n: u64) fails { ReadStopped } {
+    if n > credit.remaining { fail credit.stage }
+    credit.remaining -= n
+}
+
+priv fn debit_product(mut credit: LabellingCredit, a: u64, b: u64) fails { ReadStopped } {
+    if a != 0 && b > credit.remaining / a { fail credit.stage }
+    credit.remaining -= a * b
+}
+
+priv fn rounds(n: u64) -> u64 {
+    let count: u64 = 0
+    let remaining = n
+    while remaining > 1 {
+        count += 1
+        remaining = remaining / 2 + remaining % 2
+    }
+    count
+}
+
+/// Start cost of one line with every blank leaf free.
+priv fn start_cost(line: MaskedLine) -> u64 { 1 + blocks_of_eight(line.bytes.len()) }
+
+/// Per-item comparison terms for the one global final line sort.
+@derive(Copy)
+priv struct LineCost {
+    count: u64 = 0
+    scan: u64 = 0
+    weight: u64 = 0
+}
+
+priv fn include_line(mut cost: LineCost, size: u64) {
+    cost.weight = add(cost.weight, size)
+    cost.count += 1
+    cost.scan += 1 + blocks_of_eight(size)
+}
+
+priv fn final_debit(mut credit: LabellingCredit, cost: LineCost) fails { ReadStopped } {
+    debit_product(mut credit, 1 + rounds(cost.count), cost.scan)?
+}

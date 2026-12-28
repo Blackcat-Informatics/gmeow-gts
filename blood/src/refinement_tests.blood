@@ -33,7 +33,7 @@ test "L1 section 12.1 path digest is independent of blank labels and row order" 
         let report = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 180 } })?
         assert report.content_digest is .Present(digest) && digest[..] == expected
         assert report.iri_graph is .None
-        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 179 } })
+        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 179 } })?
         assert short.segments[0].content_digest == report.content_digest
         assert short.findings[0].reason == .Some(.RefusalWeight)
     }
@@ -121,7 +121,80 @@ test "L1 K4PAIR skips the first source when its certificate does not attain" {
             lines.push(statement_line(file, Quad { subject: s, predicate: p, object: o, graph: .None }, 0))
         }
     }
-    let cells = fresh(lines, mut selected)
-    let result = search_component(file.names.keys_view(), TermNodes {}, lines, move cells)
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let ranks = source_ranks(file.names.keys_view(), TermNodes {}, lines, mut credit)?
+    let cells = fresh(lines, mut selected, mut credit)?
+    let result = search_component(ranks, lines, move cells, false, mut credit)?
     assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8
+}
+
+test "L1 section 8.6 charges 55 units per fold and returns only the first failed stage" {
+    let writer = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x03\x01\x82\x01\x02\x02\x18\x40")
+    let _ = emit(mut writer, 1, c, b"\x82\x82\x82\x03\x81\x41a\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:po\x80")
+    quad_frame(mut writer, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let bytes = writer.finish()
+    for units in [0u64, 54, 55, 109] {
+        let options = ReadOptions { capacity: Capacity { labelling_units: units } }
+        let result = try { read(bytes, options)? }
+        let out = std.bytes.Bytes.new()
+        if result is .Err(stop) { stop.encode(mut out) }
+        if units < 55 { assert out.view_of() == b"\x83\x01\x00\x03" }
+        else { assert out.view_of() == b"\x83\x01\x00\x04" }
+    }
+    let exact = read(bytes, ReadOptions { capacity: Capacity { labelling_units: 110 } })?
+    assert exact.content_digest is .Present(_) && exact.content_digest == exact.segments[0].content_digest
+}
+
+test "L1 one global sort charges ground quads and a weight refusal spends no labelling units" {
+    let cap = Capacity { labelling_units: 0 }
+    assert read(PLAIN, ReadOptions { capacity: cap.clone() })?.content_digest is .Present(_)
+    let w = Writer.new()
+    three_iris(mut w, b"spo")
+    quad_frame(mut w, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x02")
+    let bytes = w.finish()
+    cap.labelled_bytes_per_read = 63
+    assert read(bytes, ReadOptions { capacity: cap.clone() })?.content_digest == .Absent
+    cap.labelled_bytes_per_read = 128
+    // Two distinct 32-byte lines, five units each for formation and
+    // five for the single merge round. Repeat in the file fold.
+    cap.labelling_units = 39
+    assert try { observe(bytes, cap)? } is .Err(.FileLabelling)
+    cap.labelling_units = 40
+    assert observe(bytes, cap)?.into_report().content_digest is .Present(_)
+}
+
+test "L1 the 13-node Paley graph walks checked maps at the exact two-fold credit" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x0d\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x8d")
+    for i in 0..13 {
+        p.push_byte(0x43)
+        p.push_str(if i < 10 { "b0$i" } else { "b$i" })
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    let rows = std.bytes.Bytes.new()
+    rows.push_bytes(b"\x84\x81\x82\x81\x01\x18\x4e\x81\x82\x00\x18\x4e\x98\x4e")
+    let subjects = std.bytes.Bytes.new()
+    subjects.push_bytes(b"\x98\x4e")
+    let subject: u64 = 0
+    let object: u64 = 0
+    for i in 0..13 {
+        for step in [1u64, 3, 4, 9, 10, 12] {
+            put_delta(mut rows, (i + step) % 13 + 1, mut object)
+            put_delta(mut subjects, i + 1, mut subject)
+        }
+    }
+    rows.push_bytes(subjects)
+    quad_frame(mut w, 78, rows)
+    let file = w.finish()
+    let options = ReadOptions { capacity: Capacity { labelling_units: 151317 } }
+    assert try { read(file, options)? } is .Err(.FileLabelling)
+    options.capacity.labelling_units += 1
+    let report = read(file, options)?
+    assert report.content_digest is .Present(_) && report.content_digest == report.segments[0].content_digest
 }

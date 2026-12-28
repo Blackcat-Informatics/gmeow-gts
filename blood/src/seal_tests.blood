@@ -42,7 +42,7 @@ test "P8 section 13.4 emits the complete sealed pack, member index and commit" {
     assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Commitment)
     sv[0] = sv[0] ^ 1
     assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Aead)
-    let public = read(file, ReadOptions {})
+    let public = read(file, ReadOptions {})?
     assert public.visible.unopened_sealed == 2 && public.end == .AtValidCommit
     assert public.segments[0].integrity == .Intact
 }
@@ -147,7 +147,7 @@ test "P8 an opened malformed inner dictionary reserves ids between two clear dic
     assert frames[2].fold == .Opaque(.Malformed) && frames[2].findings[0].reason == .Some(.InconsistentCounts)
     assert frames[3].fold == .Folded && frames[4].findings.is_empty()
     assert held.iri_graph is .Some(g) && g.iris.len() == 1 && g.iris[0] == "last"
-    let public = read(bytes, ReadOptions {})
+    let public = read(bytes, ReadOptions {})?
     assert public.segments[0].frames[2].fold == .Opaque(.MissingKey)
     assert public.segments[0].frames[3].fold == .Opaque(.Malformed)
 }

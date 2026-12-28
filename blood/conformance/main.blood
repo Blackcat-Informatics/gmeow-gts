@@ -48,6 +48,8 @@ priv struct Run {
     input_refusals: u64 = 0
     refusal_errors: u64 = 0
     crypto_stops: u64 = 0
+    label_stops: u64 = 0
+    label_errors: u64 = 0
     stop_errors: u64 = 0
     appends: u64 = 0
     append_errors: u64 = 0
@@ -134,8 +136,8 @@ priv fn offered_keys(c: std.json.Cursor) -> Option<gts.VerificationKeys> fails {
 }
 
 /// A stopped P7 invocation supplies raw keys and capacity outside the
-/// result. Defer cases that require the forward or labelling schedule.
-priv fn crypto_stop(
+/// result. Defer cases that require the forward schedule.
+priv fn budget_stop(
     mut run: Run, dir: str, name: str, c: std.json.Cursor, expected: str,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let cap = c.field("capacity")?
@@ -143,11 +145,15 @@ priv fn crypto_stop(
         skip(mut run, "the stop requires forward access")
         return
     }
-    let .Some(keys) = offered_keys(c)? else { fail BadExpectation {} }
+    let labelling = expected.starts_with("830100")
+    let offered = offered_keys(c)?
+    if !labelling && offered is .None { fail BadExpectation {} }
+    let keys = offered ?? gts.VerificationKeys {}
     let input = load(dir, c.field("input_file")?.as_str()?)?
     let options = gts.ReadOptions { capacity: gts.Capacity {
         stored_bytes_per_frame: cap.field("stored_bytes_per_frame")?.as_u64()?,
         decoded_bytes_per_frame: cap.field("decoded_bytes_per_frame")?.as_u64()?,
+        labelling_units: cap.field("labelling_units")?.as_u64()?,
         cryptographic_units: cap.field("cryptographic_units")?.as_u64()?,
         labelled_lines: cap.field("labelled_lines")?.as_u64()?,
         decoded_bytes_per_read: cap.field("decoded_bytes_per_read")?.as_u64()?,
@@ -162,12 +168,12 @@ priv fn crypto_stop(
     let result = sealed_read(input, options, keys, sealing)?
     let encoded = std.bytes.Bytes.new()
     if result is .Err(stop) { stop.encode(mut encoded) }
-    run.crypto_stops += 1
+    if labelling { run.label_stops += 1 } else { run.crypto_stops += 1 }
     let wanted = std.enc.hex_decode_vec(expected)?
     if encoded.view_of() != wanted.view_of() {
         let label = c.str_or("label", "")?
         run.lines.push_str("mismatch stop $name [$label] expected $expected actual ${std.enc.hex_str(encoded)}\n")
-        run.stop_errors += 1
+        if labelling { run.label_errors += 1 } else { run.stop_errors += 1 }
     }
 }
 
@@ -378,8 +384,9 @@ priv fn run_case(
     } else if c.opt_str("read_result_file")? is .Some(file) {
         load(dir, file)?
     } else {
-        if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102") {
-            crypto_stop(mut run, dir, name, c, stop)?
+        if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102"
+            || stop == "83010003" || stop == "83010004") {
+            budget_stop(mut run, dir, name, c, stop)?
         } else if name == "p8-wrap-pk-length.json" {
             wrap_refusal(mut run, c)?
         } else if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
@@ -676,6 +683,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if run.input_refusals > 0 {
             run.lines.push_str("$part sealing refusals: ${run.input_refusals} compared, ${run.refusal_errors} mismatched\n")
         }
+        if run.label_stops > 0 {
+            run.lines.push_str("$part labelling stops: ${run.label_stops} compared, ${run.label_errors} mismatched\n")
+        }
         if run.crypto_stops > 0 {
             run.lines.push_str("$part cryptographic stops: ${run.crypto_stops} compared, ${run.stop_errors} mismatched\n")
         }
@@ -688,9 +698,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.crypto_stops + run.input_refusals + run.wrap_refusals == 0 {
-            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, cryptographic stops, sealing or wrap refusals or append outcomes")
+        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.crypto_stops + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
+            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, budget stops, sealing or wrap refusals or append outcomes")
             status = 2
         }
     }

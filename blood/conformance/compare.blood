@@ -373,7 +373,7 @@ pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
         keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: marks.len() == 2, access: n[10],
         capacity: gts.Capacity {
             stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
-            cryptographic_units: n[3], decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
+            labelling_units: n[2], cryptographic_units: n[3], decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
             formed_bytes_per_read: n[8], labelled_lines: n[4], labelled_bytes_per_read: n[9],
         },
     }
@@ -426,7 +426,7 @@ priv fn compare_record(
     if number(d, e[0])? != 1 || number(d, e[1])? != gts.REGISTRY_VERSION || !profiles.is_empty()
         || d[e[4].from..e[4].to] != b"\x81\x01" { return .DifferentParameters }
     let capacity = record(d, e[3], 11)?
-    if number(d, capacity[10])? != 1 || number(d, capacity[2])? != std.u64.MAX { return .DifferentParameters }
+    if number(d, capacity[10])? != 1 { return .DifferentParameters }
     let encoded = std.bytes.Bytes.new()
     report.encode(mut encoded) catch { reason => { return .Unavailable(reason) } }
     let actual = encoded.view_of()

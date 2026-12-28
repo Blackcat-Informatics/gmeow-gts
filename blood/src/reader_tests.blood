@@ -66,38 +66,38 @@ priv fn resync_item(offset: u64) -> std.bytes.Bytes {
 }
 
 /// The code, the reason, the offset and the length of the first finding of the file.
-priv fn file_finding(tail: [u8]) -> (FindingCode, Option<u64>, Option<u64>) {
+priv fn file_finding(tail: [u8]) -> (FindingCode, Option<u64>, Option<u64>) fails { ReadStopped } {
     let d: Vec<u8> = []
     append(mut d, PLAIN)
     append(mut d, tail)
-    let r = read(d, ReadOptions {})
+    let r = read(d, ReadOptions {})?
     if r.findings.len() == 0 { return (.EmptyInput, .None, .None) }
     (r.findings[0].code, r.findings[0].offset, r.findings[0].length)
 }
 
 /// The reason of the first finding of the one segment, for a tail that is one opaque item.
-priv fn item_reason(tail: [u8]) -> Option<Reason> {
+priv fn item_reason(tail: [u8]) -> Option<Reason> fails { ReadStopped } {
     let d: Vec<u8> = []
     append(mut d, PLAIN)
     append(mut d, tail)
-    let r = read(d, ReadOptions {})
+    let r = read(d, ReadOptions {})?
     if r.segments[0].findings.len() == 0 { return .None }
     r.segments[0].findings[0].reason
 }
 
 test "the worked examples of framing give their outcomes" {
-    assert file_finding(b"\x8b\x02\x0e") == (FindingCode.TornTail, Option.Some(11u64), Option.Some(3u64))
-    assert file_finding(b"\x1c") == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(1u64))
-    assert file_finding(b"\x82\x01\x1c") == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
-    assert file_finding(b"\x82\x01") == (FindingCode.TornTail, Option.Some(11u64), Option.Some(2u64))
-    assert file_finding(b"\xbf\x00\xff") == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
-    assert item_reason(b"\xa0") == .Some(.WrongType)
-    assert item_reason(b"\x9f\x02\xff") == .Some(.NotDeterministic)
-    assert item_reason(b"\x82\x02\x00") == .Some(.WrongLength)
-    assert item_reason(b"\x82\x03\x19\x01\x21") == .Some(.NotDeterministic)
-    assert item_reason(b"\x81\x00") == .Some(.UnregisteredValue)
-    assert read(b"", ReadOptions {}).findings[0].code == .EmptyInput
-    assert read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {}).findings[0].code == .UnsupportedGeneration
+    assert file_finding(b"\x8b\x02\x0e")? == (FindingCode.TornTail, Option.Some(11u64), Option.Some(3u64))
+    assert file_finding(b"\x1c")? == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(1u64))
+    assert file_finding(b"\x82\x01\x1c")? == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
+    assert file_finding(b"\x82\x01")? == (FindingCode.TornTail, Option.Some(11u64), Option.Some(2u64))
+    assert file_finding(b"\xbf\x00\xff")? == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
+    assert item_reason(b"\xa0")? == .Some(.WrongType)
+    assert item_reason(b"\x9f\x02\xff")? == .Some(.NotDeterministic)
+    assert item_reason(b"\x82\x02\x00")? == .Some(.WrongLength)
+    assert item_reason(b"\x82\x03\x19\x01\x21")? == .Some(.NotDeterministic)
+    assert item_reason(b"\x81\x00")? == .Some(.UnregisteredValue)
+    assert read(b"", ReadOptions {})?.findings[0].code == .EmptyInput
+    assert read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {})?.findings[0].code == .UnsupportedGeneration
 }
 
 test "a sound file reads with every frame linked and verified" {
@@ -116,14 +116,16 @@ test "a refusal reaches the caller as an error with the code and the reason of t
     // The last byte of the payload of the first frame.
     let at = s.offsets[2] - 36
     s.bytes[at] = s.bytes[at] ^ 1
-    match try { read_sound(s.bytes, ReadOptions {})? } {
-        .Ok(_) => { assert false }
-        .Err(e) => {
-            assert e.finding.code.code() == 13
-            assert e.finding.reason == .Some(.PayloadDigest)
-            assert e.finding.position == .Some(1)
+    let _ = read_sound(s.bytes, ReadOptions {}) catch {
+        Refused { finding } => {
+            assert finding.code.code() == 13
+            assert finding.reason == .Some(.PayloadDigest)
+            assert finding.position == .Some(1)
+            return
         }
+        _ => ?
     }
+    assert false
 }
 
 test "a damaged identifier is healed by the next frame and broken without one" {
@@ -132,7 +134,7 @@ test "a damaged identifier is healed by the next frame and broken without one" {
     let last = s.bytes.len() - 2
     s.bytes[first] = s.bytes[first] ^ 1
     s.bytes[last] = s.bytes[last] ^ 1
-    let r = read(s.bytes, ReadOptions {})
+    let r = read(s.bytes, ReadOptions {})?
     assert r.segments[0].frames[0].link == .Healed
     assert r.segments[0].frames[1].link == .Linked
     assert r.segments[0].integrity == .Damaged
@@ -146,18 +148,18 @@ test "a resync item with a true place is found after a torn item and one with a 
     let cut = s.bytes.len()
     let nested = s.bytes.clone()
     append(mut s.bytes, resync_item(cut))
-    let r = read(s.bytes, ReadOptions {})
+    let r = read(s.bytes, ReadOptions {})?
     assert r.segments.len() == 2
     assert r.segments[1].offset == cut
     assert r.segments[1].opener == .Resync { scanned: true, displaced: false, past: .Absent, marks_ignored: 0 }
     assert r.findings[0].code == .TornTail
     append(mut nested, resync_item(cut - 1))
-    assert read(nested, ReadOptions {}).segments.len() == 1
+    assert read(nested, ReadOptions {})?.segments.len() == 1
 }
 
 test "the total of the read refuses a frame before it is hashed and every frame after it" {
     let s = sample(3)
-    let r = read(s.bytes, ReadOptions { capacity: Capacity { decoded_bytes_per_read: 5 } })
+    let r = read(s.bytes, ReadOptions { capacity: Capacity { decoded_bytes_per_read: 5 } })?
     assert r.segments[0].integrity == .IntactUnchecked
     assert r.segments[0].frames[0].payload == .Verified
     assert r.segments[0].frames[1].payload == .Unchecked(.ExceedsCapacity)
@@ -178,7 +180,7 @@ test "append checks the first two fields by value and stops at the first lost bo
     d.push(0x1c)
     let start = d.len()
     append(mut d, resync_item(start))
-    let r = read(d, ReadOptions {})
+    let r = read(d, ReadOptions {})?
     assert r.segments.len() == 2 && r.filler == 0
     assert check_append(d, .None) == .AppendedResync
     let failure = ReadFailure { offset: 11, length: 1 }
@@ -186,25 +188,25 @@ test "append checks the first two fields by value and stops at the first lost bo
 }
 
 test "P1-108 requires a complete read and a noninitial tear" {
-    assert read(PLAIN[..3], ReadOptions {}).filler == 0
+    assert read(PLAIN[..3], ReadOptions {})?.filler == 0
     let d = sample(1).bytes
     append(mut d, b"\x82\x44\x01")
-    assert read(d, ReadOptions {}).filler == 4
+    assert read(d, ReadOptions {})?.filler == 4
     let failed = ReadFailure { offset: d.len(), length: 1 }
-    assert read(d, ReadOptions { failure: .Some(failed) }).filler == 0
+    assert read(d, ReadOptions { failure: .Some(failed) })?.filler == 0
     for cap in [Capacity { items_per_read: 2 }, Capacity { decoded_bytes_per_read: 2 }] {
-        assert read(d, ReadOptions { capacity: cap.clone() }).filler == 0
+        assert read(d, ReadOptions { capacity: cap.clone() })?.filler == 0
     }
     for cap in [Capacity { stored_bytes_per_frame: 1 }, Capacity { labelled_lines: 0 }, Capacity { rebuilt_bytes_per_read: 0 }] {
-        assert read(d, ReadOptions { capacity: cap.clone() }).filler == 4
+        assert read(d, ReadOptions { capacity: cap.clone() })?.filler == 4
     }
     append(mut d, b"\x00\x00\x00\x00")
-    assert read(d, ReadOptions {}).filler == 0
+    assert read(d, ReadOptions {})?.filler == 0
     d.push(0x1c)
-    assert read(d, ReadOptions {}).filler == 0
+    assert read(d, ReadOptions {})?.filler == 0
     append(mut d, resync_item(d.len()))
     append(mut d, b"\x82\x00")
-    assert read(d, ReadOptions {}).filler == 1
+    assert read(d, ReadOptions {})?.filler == 1
 }
 
 test "a refused term or value prevents filler even after the wire walk reaches the tear" {
@@ -213,22 +215,22 @@ test "a refused term or value prevents filler even after the wire walk reaches t
     let _ = writer.value(b"value")?
     let d = writer.finish()
     append(mut d, b"\x82\x00")
-    assert read(d, ReadOptions {}).filler == 1
+    assert read(d, ReadOptions {})?.filler == 1
     for cap in [Capacity { formed_bytes_per_read: 2 }, Capacity { rebuilt_bytes_per_read: 4 }] {
-        let r = read(d, ReadOptions { capacity: cap.clone() })
+        let r = read(d, ReadOptions { capacity: cap.clone() })?
         assert r.end == .Torn && r.filler == 0
     }
 }
 
 test "a read stops at the item limit and at a wire depth past the bound" {
     let s = sample(3)
-    let r = read(s.bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })
+    let r = read(s.bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })?
     assert r.segments[0].items == 2
     assert r.findings[0].reason == .Some(.ItemCount)
     let deep: Vec<u8> = []
     append(mut deep, PLAIN)
     for i in 0..1025 { deep.push(0x81) }
-    let refused = read(deep, ReadOptions {})
+    let refused = read(deep, ReadOptions {})?
     assert refused.findings[0].reason == .Some(.NestingDepth)
     assert refused.findings[0].offset == .Some(1035)
 }
@@ -239,15 +241,21 @@ test "every prefix and every changed byte has a result, and no changed frame rea
     let item = resync_item(s.bytes.len())
     append(mut s.bytes, item)
     for n in 0..s.bytes.len() {
-        let cut = read(s.bytes[..n], ReadOptions {})
+        let cut = read(s.bytes[..n], ReadOptions {})?
         assert n == 0 || cut.segments.len() > 0 || cut.findings.len() > 0
     }
     for i in 0..s.bytes.len() {
         let kept = s.bytes[i]
         s.bytes[i] = kept ^ 0x41
-        let sound = try { read_sound(s.bytes, ReadOptions {})? } is .Ok(_)
+        let sound = read_sound(s.bytes, ReadOptions {}) catch {
+            Refused { finding } => {
+                s.bytes[i] = kept
+                continue
+            }
+            _ => ?
+        }
         // A changed place or stored identifier of a resync item is no finding.
-        assert !sound || i >= frames
+        assert i >= frames && !sound.segments.is_empty()
         s.bytes[i] = kept
     }
 }
@@ -272,7 +280,7 @@ test "visibility counts typed envelopes even when their opener prevents a frame 
                     for _ in 2..count { d.push(0) }
                 }
             }
-            let r = read(d, ReadOptions {})
+            let r = read(d, ReadOptions {})?
             let s = r.segments[0]
             let unknown = registry != 0 && registry != 3 && hash != 0
             assert s.outcome == (if unknown { Outcome.LinksUnavailable } else { Outcome.Unreadable })
@@ -289,12 +297,12 @@ test "only a resumed undelimitable region counts as an omission, while a torn ta
         let d: Vec<u8> = []
         append(mut d, PLAIN)
         d.push(tail)
-        let prefix = read(d, ReadOptions {})
+        let prefix = read(d, ReadOptions {})?
         assert prefix.segments[0].integrity == .Intact
         assert prefix.left_out == (if tail == 0x1c { 0u64 } else { 1 })
         let opener = resync_item(d.len())
         append(mut d, opener)
-        let full = read(d, ReadOptions {})
+        let full = read(d, ReadOptions {})?
         assert full.segments.len() == 2 && full.left_out == 1
         assert full.segments[0].integrity == (if tail == 0x1c { Integrity.Damaged } else { Integrity.Intact })
         assert full.segments[1].integrity == .Intact
@@ -307,22 +315,22 @@ test "closing items, lost framing and a new opener decide the end of a committed
     let writer = Writer.new()
     let _ = writer.commit()
     let d = writer.finish()
-    assert read(d, ReadOptions {}).end == .AtValidCommit
+    assert read(d, ReadOptions {})?.end == .AtValidCommit
     // A misplaced snapshot locator has a finding but carries no content.
     append(mut d, b"\x81\x06")
-    let closing = read(d, ReadOptions {})
+    let closing = read(d, ReadOptions {})?
     assert closing.end == .AtValidCommit && closing.left_out == 0
     append(mut d, b"\x81\x07")
-    let opaque = read(d, ReadOptions {})
+    let opaque = read(d, ReadOptions {})?
     assert opaque.end == .AfterCommit && opaque.left_out == 1
     append(mut d, PLAIN)
-    assert read(d, ReadOptions {}).end == .NoCommit
+    assert read(d, ReadOptions {})?.end == .NoCommit
     d.push(0x82)
-    assert read(d, ReadOptions {}).end == .Torn
+    assert read(d, ReadOptions {})?.end == .Torn
     d.push(0x1c)
-    assert read(d, ReadOptions {}).end == .Undelimitable
+    assert read(d, ReadOptions {})?.end == .Undelimitable
     let cut = ReadFailure { offset: d.len() - 1, length: 1 }
-    assert read(d, ReadOptions { failure: .Some(cut) }).end == .NotRead
+    assert read(d, ReadOptions { failure: .Some(cut) })?.end == .NotRead
 }
 
 priv fn add_signature(mut d: Vec<u8>, algorithm: u8, key: u8) {
@@ -344,7 +352,7 @@ test "P6 a foreign algorithm precedes a missing key in findings but follows it i
     d[d.len() - 1] = 0x82
     add_signature(mut d, 2, 7)
     add_signature(mut d, 3, 6)
-    let r = read(d, ReadOptions {})
+    let r = read(d, ReadOptions {})?
     let f = r.segments[0].frames[1]
     assert f.position == 3 && f.link == .Linked
     assert f.signatures.len() == 2
@@ -370,14 +378,14 @@ test "P6 the entire list must fit and pass grammar before any result is produced
     add_signature(mut s.bytes, 2, 2)
     let size = s.bytes.len() - at
     let options = ReadOptions { capacity: Capacity { stored_bytes_per_frame: size } }
-    let fits = read(s.bytes, options)
+    let fits = read(s.bytes, options)?
     assert fits.segments[0].frames[0].signatures.len() == 2
     options.capacity.stored_bytes_per_frame -= 1
-    let short = read(s.bytes, options)
+    let short = read(s.bytes, options)?
     assert short.segments[0].frames[0].signatures.is_empty()
     assert short.segments[0].frames[0].findings[0].count == .Some(size)
     s.bytes[at + 39] = 3
-    let malformed = read(s.bytes, ReadOptions {})
+    let malformed = read(s.bytes, ReadOptions {})?
     assert malformed.segments[0].frames[0].signatures.is_empty()
     assert malformed.segments[0].frames[0].findings[0].reason == .Some(.UnregisteredValue)
 }
@@ -387,7 +395,7 @@ test "P7 a whole observation binds its own bytes and refuses equal-length substi
     let _ = w.blob(b"one", .None)
     let _ = w.commit()
     let file = w.finish()
-    let observation = observe(file, Capacity {})
+    let observation = observe(file, Capacity {})?
     observation.check_binding(file)?
     assert observation.length() == file.len()
     assert (try { observation.check_binding(file[..file.len() - 1])? }) is .Err(.InputNotComplete)
@@ -396,15 +404,15 @@ test "P7 a whole observation binds its own bytes and refuses equal-length substi
     assert (try { observation.check_binding(other)? }) is .Err(.ObservationNotBound)
     let report = observation.into_report()
     assert report.end == .AtValidCommit
-    let stopped = observe(file, Capacity { items_per_read: 1 })
+    let stopped = observe(file, Capacity { items_per_read: 1 })?
     assert (try { stopped.check_binding(file)? }) is .Err(.InputNotComplete)
 }
 
 test "P1-102 and P7-79 count a resumed damaged region before the first opener" {
     let d: Vec<u8> = [0xff, 0xd8]
-    assert read(d, ReadOptions {}).left_out == 0
+    assert read(d, ReadOptions {})?.left_out == 0
     append(mut d, resync_item(2))
-    let report = read(d, ReadOptions {})
+    let report = read(d, ReadOptions {})?
     assert report.segments.len() == 1 && report.segments[0].offset == 2
     assert report.segments[0].registry_version == .Some(REGISTRY_VERSION)
     assert report.segments[0].integrity == .Intact && report.segments[0].items == 1
@@ -415,7 +423,7 @@ test "P1-102 and P7-79 count a resumed damaged region before the first opener" {
 
 test "P7 result encoding leaves the caller buffer intact for an unevaluated canonical claim" {
     let d = b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01"
-    let report = read(d, ReadOptions {})
+    let report = read(d, ReadOptions {})?
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"prefix")
     assert try { report.encode(mut out)? } is .Err(.CanonicalCheck(0))

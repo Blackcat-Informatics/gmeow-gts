@@ -29,7 +29,7 @@ test "P5 repeated packs have distinct index positions and parity contributes to 
         let distance = read_distance(bytes, locator)?
         assert distance == locator - s.frames[3].offset
         bytes[bytes.len() - 1] ^= 1
-        let changed = read(bytes, ReadOptions {})
+        let changed = read(bytes, ReadOptions {})?
         assert changed.segments[0].findings[0].reason == .Some(.IndexLocator)
         assert changed.content_digest == r.content_digest
     }
@@ -54,7 +54,7 @@ test "P5 index reasons are unique and fold claims require the last ordinary posi
         let _ = emit(mut w, INDEX, c, p)
         if later { let _ = w.commit() }
         let bytes = w.finish()
-        let r = read(bytes, ReadOptions {})
+        let r = read(bytes, ReadOptions {})?
         let f = r.segments[0].frames[2]
         assert f.fold == .NotContent && r.segments[0].integrity == .Intact
         assert r.content_digest is .Present(_)
@@ -67,7 +67,7 @@ test "P5 index reasons are unique and fold claims require the last ordinary posi
         for finding in f.findings {
             assert finding.code == .IndexClaimFailed && finding.position == .Some(3)
         }
-        let stopped = read(bytes, ReadOptions { failure: .Some(ReadFailure { offset: bytes.len(), length: 1 }) })
+        let stopped = read(bytes, ReadOptions { failure: .Some(ReadFailure { offset: bytes.len(), length: 1 }) })?
         assert stopped.segments[0].frames[2].findings.len() == 4
     }
 }
@@ -89,7 +89,7 @@ test "P5 graph ranges continue into the next frame of a type across a commit" {
         put_bytes(mut p, range_root(w.peaks))
         p.push_byte(0x80)
         let _ = emit(mut w, STRUCTURAL_INDEX, c, p)
-        let r = read(w.finish(), ReadOptions {})
+        let r = read(w.finish(), ReadOptions {})?
         let f = r.segments[0].frames[3]
         assert f.fold == .NotContent
         if count == 2 {
@@ -109,7 +109,7 @@ test "P5 a final full index describes this segment and compares no digest on a l
     let _ = w.blob(b"last", .None)
     let _ = w.blob(b"last", .None)
     let _ = w.commit()
-    let f = read(w.out, ReadOptions {})
+    let f = read(w.out, ReadOptions {})?
     let .Present(digest) = f.content_digest else { fail BadIndexFixture {} }
     let c = std.bytes.Bytes.new()
     c.push_bytes(b"\x82\x03")
@@ -126,7 +126,7 @@ test "P5 a final full index describes this segment and compares no digest on a l
     let r = read_sound(d, ReadOptions {})?
     assert r.content_digest != .Present(digest)
     assert r.segments[1].content_digest == .Present(digest)
-    let exhausted = read(d, ReadOptions { capacity: Capacity { labelled_lines: 1 } })
+    let exhausted = read(d, ReadOptions { capacity: Capacity { labelled_lines: 1 } })?
     assert exhausted.segments[1].content_digest == .Absent
     assert exhausted.segments[1].frames[3].findings.is_empty()
 }
@@ -141,7 +141,7 @@ test "P5 statistics count original predicates before alias collapse and require 
         let b = Quad { subject: 0, predicate: 3, object: 2, graph: .None }
         w.iri_graph(IriGraph { iris: ["s", "p", "o", "p"], quads: [b, a, a] })?
         let _ = w.commit()
-        let r = read(w.out, ReadOptions {})
+        let r = read(w.out, ReadOptions {})?
         let .Present(digest) = r.content_digest else { fail BadIndexFixture {} }
         let c = std.bytes.Bytes.new()
         c.push_bytes(b"\x82\x03")
@@ -157,7 +157,7 @@ test "P5 statistics count original predicates before alias collapse and require 
         put_bytes(mut p, digest)
         p.push_byte(0x80)
         let _ = emit(mut w, INDEX, c, p)
-        let got = read(w.finish(), ReadOptions {})
+        let got = read(w.finish(), ReadOptions {})?
         let findings = got.segments[0].frames[3].findings
         if order == 0 {
             assert findings.is_empty()

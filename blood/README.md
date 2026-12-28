@@ -24,7 +24,7 @@ the input and stores the output. This example needs no host access.
 ```blood
 namespace app
 
-pub fn main() fails { gts.Refused } {
+pub fn main() fails { gts.Refused, gts.ReadStopped } {
     let writer = gts.Writer.new()
     let pack = gts.Pack.new()
     let digest = pack.blob(b"payload", .Some("application/octet-stream"))
@@ -130,14 +130,15 @@ and leaves its bytes and length unchanged on return.
 Keep exclusive access from the check through the write. Append the entire output
 of `finish` or `finish_with_parity` in one call at the original length. The output
 contains only the suffix. When a filler is required, it precedes the resync item.
-The writer computes the new lineage and the digest of the preceding bytes after
+A labelling budget stop during append preparation returns `ReadStopped`
+and restores the original buffer. The writer computes the new lineage and the digest of the preceding bytes after
 padding. It records the original tear and the filler in separate marks. The
 filler belongs to the preceding bytes and contributes nothing to the new parity
 stream. A terminal wire depth refusal can still prevent discovery of a restart.
 
 ### Read a file
 
-`gts.read` returns a `Report` even for damaged input. `gts.read_sound` fails with `Refused`
+When the work budget permits, `gts.read` returns a `Report` even for damaged input. `gts.read_sound` fails with `Refused`
 on the first finding above information in the implemented checks. A successful call cannot
 establish authenticity, a complete graph fold or full conformance.
 
@@ -148,7 +149,7 @@ The reader uses registry 3. A different positive registry declaration gives
 
 Call `report.encode(mut out)` to append a P7 `read_result` for a whole
 read. It records `second_only`, registry 3, no implemented profiles, the
-caller's capacity with maximum labelling credit, absent marks and the
+caller's capacity including both initial credits, absent marks and the
 canonical verification inputs. It omits opening inputs, delivered content
 and repaired bytes. A readable segment claiming canonical form 1 or an
 unsupported digest returns `ResultUnavailable` and leaves the buffer
@@ -344,8 +345,22 @@ Unused ordinary dictionary terms contribute no lines. The byte limit charges
 each distinct line and record in the segment folds and then in the file fold.
 A refusal leaves the graph and blob set available. `ContentDigest.Unsupported`
 marks a fold that still needs graph or value resolution and later folds whose
-remaining byte allowance depends on that work. The reader does not yet meter
-labelling work units. Search can be expensive on symmetric graphs.
+remaining byte allowance depends on that work.
+
+`Capacity.labelling_units` sets the L1 work credit. It defaults to the
+largest unsigned 64-bit value. The segment folds in file order and then
+the file fold share that credit. A size or weight refusal skips the
+labelling run. An empty fold costs zero. Ground lines pay for the same
+final sort as lines with blank nodes. Each nonempty component pays for
+the search-free pass and the walk, including refinement, fixing, twin
+tests, certificate comparisons and checks of maps between equal children.
+Source ranks and component identities break ties.
+
+A failed debit returns `ReadStopped.OwnFoldLabelling` at stage 3 or
+`ReadStopped.FileLabelling` at stage 4. It returns no report, delivered
+content or observation. The labelling stages precede signature verification.
+The reader does not yet check canonical claims at stage 6 or accept
+cancellation signals. Search can be expensive on symmetric graphs.
 
 An unknown signature algorithm under a foreign declaration takes precedence
 over a missing key. The findings follow the order of P7 §1.4. A valid commit
@@ -460,7 +475,7 @@ so those two variants are excluded.
 To replay one description, give its path relative to the expanded corpus directory in place of a part.
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
 The observer accepts inline read results and separate binary result files.
-A selection without current whole reads, cryptographic budget stops,
+A selection without current whole reads, work budget stops,
 sealing or wrap refusals or append outcomes exits with status 2.
 
 The observer compares the append decisions separately from reads. For the P1
@@ -475,8 +490,8 @@ carries the result of reading that source and tests it against a separate
 candidate. For whole observations the observer compares the complete encoded
 acceptance record independently of any differences in the read result.
 
-For a whole read under the same reader claim, registry, profiles, marks and
-labelling credit, the observer compares the complete encoded result byte
+For a whole read under the same reader claim, registry, profiles and
+marks, the observer compares the complete encoded result byte
 for byte. It reports the first differing byte offset and counts exact matches,
 differences, unavailable encodings and incompatible parameters separately.
 These counts include fresh reads of supplied repaired files.
@@ -491,7 +506,8 @@ stored read result. It compares the canonical key lists, signature results
 and segment authentication, including the count of authenticated frames.
 It supplies both lists of opening keys for whole reads and observations.
 It checks the refusal of invalid sealing inputs and public key lengths.
-It compares whole-read cryptographic budget stops for key validation,
+It compares whole-read labelling budget stops separately for segment and
+file folds. It checks cryptographic budget stops for key validation,
 recipient unwrapping, frame opening and signature verification.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. Each unexpected registry finding fails the comparison. The observer

@@ -10,7 +10,7 @@ test "registry 3 alone is current and the actual header bytes govern every forei
         d[3] = version
         let header = gts.hash.Contexts.new().header_id(d)
         let _ = push_blob(mut d, header, 0xff)
-        let r = read(d, ReadOptions {})
+        let r = read(d, ReadOptions {})?
         let segment = r.segments[0]
         assert segment.registry_version == .Some(version.to_u64())
         assert segment.header_identifier == .Some(header)
@@ -30,7 +30,7 @@ test "closed grammar violations of unknown foreign items retain both findings" {
     append(mut d, PLAIN)
     d[3] = 2
     append(mut d, b"\x82\x07\xa0")
-    let r = read(d, ReadOptions {})
+    let r = read(d, ReadOptions {})?
     assert r.segments.len() == 1 && r.segments[0].items == 2
     let findings = r.segments[0].findings
     assert findings.len() == 3
@@ -58,7 +58,7 @@ test "term ids survive a bad base and a refusal precedes front coding without ch
     iri_run(mut w, 4, 10)
     iri_run(mut w, 6, 0)
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions { capacity: Capacity { formed_bytes_per_read: 3 } })
+    let r = read(w.finish(), ReadOptions { capacity: Capacity { formed_bytes_per_read: 3 } })?
     let frames = r.segments[0].frames
     assert frames[0].findings[0].reason == .Some(.InconsistentCounts)
     assert frames[1].findings.is_empty()
@@ -86,7 +86,7 @@ test "P3-27 resolves graph aliases across terms frames and ignores counts and in
     let row = b"\x85\x81\x82\x81\x01\x01\x81\x00\x81\x01\x81\x01\x81\x01"
     annotation_rows(mut w, 1, row)
     annotation_rows(mut w, 1, row)
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let frames = r.segments[0].frames
     assert frames[2].fold == .Opaque(.Malformed)
     assert frames[2].findings[0].reason == .Some(.UnorderedOrRepeated)
@@ -100,7 +100,7 @@ test "P3-27 compares undeclared ids directly and follows count validation" {
     annotation_rows(mut w, 3, repeat)
     annotation_rows(mut w, 2, b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x00\x82\x01\x20")
     annotation_rows(mut w, 2, b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x01\x82\x01\x00")
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let frames = r.segments[0].frames
     assert frames[0].findings[0].reason == .Some(.UnorderedOrRepeated)
     assert frames[1].findings[0].reason == .Some(.InconsistentCounts)
@@ -119,7 +119,7 @@ test "a binary blob bypasses depth checks and a shallow payload decision wins be
     let _ = emit(mut w, 6, c, deep)
     let _ = emit(mut w, 6, c, b"\xff")
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let frames = r.segments[0].frames
     assert frames[0].verified[0].bytes == deep.view_of()
     assert frames[1].payload == .Verified
@@ -151,7 +151,7 @@ test "an unknown foreign binding leaf does not suppress a later depth refusal or
     frame.push_byte(0x80)
     append(mut d, frame)
     let _ = push_blob(mut d, id, 1)
-    let report = read(d, ReadOptions {})
+    let report = read(d, ReadOptions {})?
     let first = report.segments[0].frames[0]
     assert first.payload == .Unchecked(.ExceedsCapacity)
     assert first.findings[0].reason == .Some(.NestingDepth)
@@ -177,7 +177,7 @@ test "an oversized content record reserves no ids and supplies no key index" {
     let _ = emit(mut w, KEYS, keys, p)
     ciphertext(mut w, std.u64.MAX)
     let _ = w.commit()
-    let report = read(w.finish(), ReadOptions { capacity: Capacity { stored_bytes_per_frame: 40 } })
+    let report = read(w.finish(), ReadOptions { capacity: Capacity { stored_bytes_per_frame: 40 } })?
     let frames = report.segments[0].frames
     assert frames[0].findings[0].reason == .Some(.StoredSize)
     assert frames[1].fold == .Folded
@@ -215,7 +215,7 @@ test "P8 a bad recipient costs only the entry and a later resolution reports the
     ciphertext(mut w, 5)
     ciphertext(mut w, 2)
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let frames = r.segments[0].frames
     assert frames[0].findings[0].reason == .Some(.WrongLength)
     assert frames[0].fold == .Folded
@@ -238,12 +238,12 @@ test "outer sealed reference bytes are checked as ciphertext before storage admi
     append(mut changed, bytes[..e.at[7]])
     append(mut changed, b"\x82\x03\x00")
     append(mut changed, bytes[e.at[8]..])
-    let linked = read(changed, ReadOptions {})
+    let linked = read(changed, ReadOptions {})?
     let f = linked.segments[0].frames[0]
     assert f.payload == .Verified && f.findings[0].reason == .Some(.ForbiddenCombination)
     assert f.findings[0].step == 11
     changed[changed.len() - 2] ^= 1
-    let broken = read(changed, ReadOptions {})
+    let broken = read(changed, ReadOptions {})?
     let g = broken.segments[0].frames[0]
     assert g.payload == .Verified && g.fold == .Opaque(.ChainBreak)
     for issue in g.findings { assert issue.code != .MalformedValue }
@@ -259,7 +259,7 @@ test "a later keys frame prohibits a clear closing index even with a broken link
     clear_keys(mut w)
     let d = w.finish()
     d[d.len() - 2] ^= 1
-    let r = read(d, ReadOptions {})
+    let r = read(d, ReadOptions {})?
     let frames = r.segments[0].frames
     assert frames[1].link == .Broken
     let found = false
@@ -285,10 +285,10 @@ test "P3 folded triple objects count by reservation even when the object comes l
     }
     let _ = w.commit()
     let bytes = w.finish()
-    let empty = read(PLAIN, ReadOptions {})
-    let ok = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 1 } })
+    let empty = read(PLAIN, ReadOptions {})?
+    let ok = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 1 } })?
     assert ok.content_digest == empty.content_digest
-    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 0 } })
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 0 } })?
     assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
     assert short.findings[0].reason == .Some(.RefusalSize)
     assert short.content_digest == .Absent
@@ -302,7 +302,7 @@ test "P3 size counts typed values before union and gives size precedence over we
     let _ = w.commit()
     let bytes = w.finish()
     let cap = Capacity { labelled_lines: 1, labelled_bytes_per_read: 0 }
-    let short = read(bytes, ReadOptions { capacity: cap.clone() })
+    let short = read(bytes, ReadOptions { capacity: cap.clone() })?
     assert short.segments[0].frames[0].fold == .Folded
     assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
     assert short.findings[0].reason == .Some(.RefusalSize)
@@ -327,11 +327,11 @@ test "P3 every nested component of a binding counts whether inline or named by i
     let _ = emit(mut w, 6, c, p)
     let _ = w.commit()
     let bytes = w.finish()
-    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 2 } })
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 2 } })?
     assert short.segments[0].frames[1].fold == .Folded
     assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
     assert short.findings[0].reason == .Some(.RefusalSize)
-    let at_limit = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 3 } })
+    let at_limit = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 3 } })?
     assert at_limit.findings.is_empty() && at_limit.segments[0].findings.is_empty()
 }
 
@@ -372,11 +372,11 @@ test "IRI quads count occurrences before union and bytes after union across dict
         && g.iris[g.quads[0].subject] == "s" && g.iris[g.quads[0].object] == "o"
         && g.iris[g.quads[0].predicate] == "p" && g.quads[0].graph == .None
     cap.labelled_bytes_per_read = 95
-    let short = read(file, ReadOptions { capacity: cap.clone() })
+    let short = read(file, ReadOptions { capacity: cap.clone() })?
     assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
     assert short.iri_graph is .Some(g) && g.quads.len() == 1
     cap.labelled_lines = 2
-    let size = read(file, ReadOptions { capacity: cap.clone() })
+    let size = read(file, ReadOptions { capacity: cap.clone() })?
     assert size.findings[0].reason == .Some(.RefusalSize)
 }
 
@@ -387,7 +387,7 @@ test "R16 drops a forward row before holding an unreadable row and keeps accepte
     // names only defined ids. The last row is readable.
     quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x01\x00\x01\x83\x03\x22\x00")
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let f = r.segments[0].frames
     assert f[0].fold == .Folded && f[0].findings[0].code == .IllFormedTerm
     assert f[1].findings.len() == 2
@@ -415,7 +415,7 @@ test "P3 an annotation carries a graph across segments and sums counts before wi
         }
         let _ = next.commit()
         append(mut file, next.finish())
-        let r = read(file, ReadOptions {})
+        let r = read(file, ReadOptions {})?
         assert r.iri_graph is .Some(g) && g.empty_graphs.len() == 1 && g.iris[g.empty_graphs[0]] == "s"
             && g.annotations.len() == 1 && g.annotations[0].count == (if overflow { std.u64.MAX } else { 3 })
         if overflow {
@@ -454,13 +454,13 @@ test "P3 literal references distinguish missing pairs, earlier invalid UTF-8 and
     reference_text(mut next, 1, digest, 2)
     let _ = next.commit()
     append(mut file, next.finish())
-    let r = read(file, ReadOptions {})
+    let r = read(file, ReadOptions {})?
     assert r.segments[0].frames[0].findings[0].reason == .Some(.Value)
     assert r.segments[0].frames[1].findings.is_empty()
     assert r.segments[1].frames[0].findings[0].code == .IllFormedTerm
     assert r.segments[1].frames[1].findings[0].reason == .Some(.Value)
-    assert r.content_digest == read(PLAIN, ReadOptions {}).content_digest
-    let refused = read(file, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })
+    assert r.content_digest == read(PLAIN, ReadOptions {})?.content_digest
+    let refused = read(file, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })?
     assert refused.segments[0].frames[3].rebuilds[0].state == .Refused
     assert refused.segments[1].frames[0].findings.is_empty()
     assert refused.segments[1].frames[1].findings[0].reason == .Some(.Value)
@@ -496,7 +496,7 @@ test "P3 language literals from text and a value have one identity and distinct 
         let weight = if form == 2 { 210u64 } else { 218 }
         let r = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight } })?
         assert (r.content_digest == reference.content_digest) == (form == 2)
-        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight - 1 } })
+        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight - 1 } })?
         assert short.findings[0].reason == .Some(.RefusalWeight)
     }
 }
@@ -520,9 +520,9 @@ test "P3 binding and suppression records collapse repeated slots and share the f
     let _ = w.commit()
     let bytes = w.finish()
     // One 68-byte binding and one 33-byte suppression, charged twice.
-    let r = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 202 } })
+    let r = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 202 } })?
     assert r.content_digest is .Present(_) && r.iri_graph is .None
-    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 201 } })
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 201 } })?
     assert short.segments[0].content_digest == r.content_digest
     assert short.findings[0].reason == .Some(.RefusalWeight)
 }
@@ -539,7 +539,7 @@ test "P3 order compares ids across quads frames, stops at unordered rows and lea
         let _ = emit(mut writer, 2, header, row)
     }
     let _ = writer.commit()
-    let report = read(writer.finish(), ReadOptions {})
+    let report = read(writer.finish(), ReadOptions {})?
     let frames = report.segments[0].frames
     assert frames[1].findings.is_empty() && frames[2].fold == .Folded
     assert frames[2].findings.len() == 1 && frames[2].findings[0].code == .DeclaredOrderViolated
@@ -555,7 +555,7 @@ test "P3 order skips a forward datatype and compares the surrounding IRI bytes" 
     let _ = emit(mut w, 1, header,
         b"\x82\x83\x84\x01\x81\x00\x81\x01\x41z\x87\x02\x81\x00\x81\x01\x41x\x81\x01\x81\x01\x80\x84\x01\x81\x00\x81\x01\x41a\x80")
     let _ = w.commit()
-    let report = read(w.finish(), ReadOptions {})
+    let report = read(w.finish(), ReadOptions {})?
     let frame = report.segments[0].frames[0]
     assert frame.fold == .Folded && frame.findings.len() == 2
     assert frame.findings[0].code == .DeclaredOrderViolated && frame.findings[1].code == .ForwardReference
@@ -574,7 +574,7 @@ test "P3 a generated literal duplicates an inline spelling only in a canonical f
         payload.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41\x37\x81\x01\x81\x00\x80\x82\x06\x81\x82\x02\x07\x80")
         let _ = emit(mut w, 1, header, payload)
         let _ = w.commit()
-        let report = read(w.finish(), ReadOptions {})
+        let report = read(w.finish(), ReadOptions {})?
         let frame = report.segments[0].frames[0]
         assert frame.fold == .Folded && report.values is .Some(values) && values.len() == 1
         if order == 1 {

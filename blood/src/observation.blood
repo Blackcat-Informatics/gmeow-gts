@@ -20,12 +20,12 @@ priv fn exact_digest(bytes: [u8]) -> [u8; 32] {
 
 /// Read the supplied bytes and compute their unkeyed BLAKE3 digest.
 /// A read that stops at a capacity limit cannot bind a candidate.
-pub fn observe(bytes: [u8], capacity: Capacity) -> WholeObservation {
-    let report = read(bytes, ReadOptions { capacity: capacity.clone() })
+pub fn observe(bytes: [u8], capacity: Capacity) -> WholeObservation fails { ReadStopped } {
+    let report = read(bytes, ReadOptions { capacity: capacity.clone() })?
     WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
 }
 
-/// Observe a whole input with P6 verification keys. A cryptographic
+/// Observe a whole input with P6 verification keys. A work
 /// budget refusal yields no observation.
 pub fn observe_with_keys(
     bytes: [u8], capacity: Capacity, keys: VerificationKeys,

@@ -34,14 +34,14 @@ test "P3 a pair skips its own segment and never looks beyond the first other hol
     suppress_term(mut entry, leaf)
     let _ = entry.commit()
     let bytes = entry.finish()
-    let unnamed = read(bytes, ReadOptions {}).content_digest
+    let unnamed = read(bytes, ReadOptions {})?.content_digest
     assert unnamed is .Present(_)
     let local = Writer.new()
     local.iri_graph(IriGraph { iris: ["p"] })?
     add_label(mut local, 'u')
     suppress_term(mut local, b"\x82\x01\x01")
     let _ = local.commit()
-    let named = read(local.finish(), ReadOptions {}).content_digest
+    let named = read(local.finish(), ReadOptions {})?.content_digest
     assert named is .Present(_) && named != unnamed
     let labels: [u8; 2] = ['u', 'v']
     for label in labels {
@@ -54,7 +54,7 @@ test "P3 a pair skips its own segment and never looks beyond the first other hol
             let _ = holder.commit()
             append(mut file, holder.finish())
         }
-        let r = read(file, ReadOptions {})
+        let r = read(file, ReadOptions {})?
         assert r.segments.len() == 3 && r.segments[0].content_digest == unnamed
         assert r.content_digest == (if label == 'u' { named } else { unnamed })
     }
@@ -76,7 +76,7 @@ test "P3 a foreign triple leaf becomes one term only when all its slots resolve"
     suppress_term(mut entry, leaf)
     let _ = entry.commit()
     append(mut file, entry.finish())
-    let r = read(file, ReadOptions {})
+    let r = read(file, ReadOptions {})?
     assert r.segments[1].content_digest is .Present(_) && r.content_digest != r.segments[1].content_digest
     let local = Writer.new()
     local.iri_graph(IriGraph { iris: ["p"] })?
@@ -86,5 +86,5 @@ test "P3 a foreign triple leaf becomes one term only when all its slots resolve"
     let _ = emit(mut local, 1, c, b"\x82\x81\x84\x04\x81\x01\x81\x00\x81\x00\x80")
     suppress_term(mut local, b"\x82\x01\x02")
     let _ = local.commit()
-    assert r.content_digest is .Present(_) && r.content_digest == read(local.finish(), ReadOptions {}).content_digest
+    assert r.content_digest is .Present(_) && r.content_digest == read(local.finish(), ReadOptions {})?.content_digest
 }

@@ -33,7 +33,7 @@ test "P4 chooses the first good unit at or before the declaration and withholds 
     test_value(mut w, b"abc", 3, b"bad")
     test_value(mut w, b"abc", 3, b"abc")
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let frames = r.segments[0].frames
     assert r.blobs is .Some(blobs) && blobs.is_empty()
     assert frames[0].payload == .Verified
@@ -65,7 +65,7 @@ test "P4 unit scope ends at the segment and the rebuild budget persists after a 
     d.push_bytes(first.finish())
     d.push_bytes(second.finish())
     d.push_bytes(third.finish())
-    let r = read(d, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 6 } })
+    let r = read(d, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 6 } })?
     assert r.segments[0].frames[0].findings[0].code == .UnreferencedUnit
     assert r.segments[1].frames[0].rebuilds[0].state == .Incomplete(.Chunk)
     let f = r.segments[1].frames[4]
@@ -108,7 +108,7 @@ test "a pack serves its own value and a malformed member excludes every member" 
     let f = ok.segments[0].frames[0]
     assert f.rebuilds[0].member == .Some(0)
     assert f.verified[0].bytes == b"abc"
-    let bad = read(packed_value(true), ReadOptions {})
+    let bad = read(packed_value(true), ReadOptions {})?
     let rejected = bad.segments[0].frames[0]
     assert rejected.findings.len() == 1
     assert rejected.findings[0].reason == .Some(.WrongLength)
@@ -131,7 +131,7 @@ test "blob names merge across segments with bytewise media ordering and minimum 
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(a.finish())
     bytes.push_bytes(b.finish())
-    let report = read(bytes, ReadOptions {})
+    let report = read(bytes, ReadOptions {})?
     assert report.blobs is .Some(blobs) && blobs.len() == 1
     if report.blobs is .Some(set) {
         let entry = set[0]
@@ -149,10 +149,10 @@ test "blob names merge across segments with bytewise media ordering and minimum 
 
     // Each stop preserves frame checks but prevents R16 and content delivery.
     let failure = ReadFailure { offset: bytes.len(), length: 1 }
-    stopped_blob_read(read(bytes, ReadOptions { failure: .Some(failure) }))
-    stopped_blob_read(read(bytes, ReadOptions { capacity: Capacity { items_per_read: 9 } }))
+    stopped_blob_read(read(bytes, ReadOptions { failure: .Some(failure) })?)
+    stopped_blob_read(read(bytes, ReadOptions { capacity: Capacity { items_per_read: 9 } })?)
     for i in 0..1025 { bytes.push_byte(0x81) }
-    stopped_blob_read(read(bytes, ReadOptions {}))
+    stopped_blob_read(read(bytes, ReadOptions {})?)
 }
 
 priv fn stopped_blob_read(r: Report) {
@@ -174,11 +174,11 @@ test "P3 counts duplicate declarations before union and charges a file after its
     let ok = read_sound(bytes, ReadOptions { capacity: cap.clone() })?
     assert ok.content_digest is .Present(_) && ok.content_digest == ok.segments[0].content_digest
     cap.labelled_bytes_per_read = 117
-    let short = read(bytes, ReadOptions { capacity: cap.clone() })
+    let short = read(bytes, ReadOptions { capacity: cap.clone() })?
     assert short.segments[0].content_digest == ok.content_digest
     assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
     cap.labelled_lines = 1
-    let size = read(bytes, ReadOptions { capacity: cap.clone() })
+    let size = read(bytes, ReadOptions { capacity: cap.clone() })?
     assert size.segments[0].findings[0].reason == .Some(.RefusalSize)
     assert size.findings[0].reason == .Some(.RefusalSize)
     assert size.content_digest == .Absent && size.segments[0].content_digest == .Absent

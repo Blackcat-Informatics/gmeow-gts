@@ -72,7 +72,7 @@ test "P3 missing targets are distinct by kind and reported once at the first bin
     bind_name(mut w, 3, frame)
     bind_name(mut w, 1, frame)
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions {})
+    let r = read(w.finish(), ReadOptions {})?
     let frames = r.segments[0].frames
     assert frames[1].findings.is_empty() && frames[3].findings.is_empty()
     assert frames[2].findings.len() == 1 && frames[2].findings[0].reason == .Some(.GraphState)
@@ -93,7 +93,7 @@ test "P3 a refused value disqualifies only the state after the unreadable term" 
     let bytes = w.finish()
     let sound = read_sound(bytes, ReadOptions {})?
     assert sound.visible_content is .Some(v) && v.bindings == 2
-    let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })
+    let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })?
     let frames = short.segments[0].frames
     assert frames[6].findings.is_empty()
     assert frames[7].findings.len() == 1 && frames[7].findings[0].reason == .Some(.StateUnavailable)

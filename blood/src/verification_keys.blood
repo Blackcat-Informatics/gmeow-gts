@@ -33,20 +33,29 @@ pub fn VerificationKeys.encode(keys: VerificationKeys, mut out: std.bytes.Bytes)
     }
 }
 
-/// A P7 cryptographic budget refusal. No partial report is returned.
+/// A P7 work budget refusal. No partial report is returned.
 @derive(Copy, Eq, Show)
 pub enum ReadStopped {
     KeyInputValidation
     RecipientUnwrap
     FrameOpening
     SignatureVerification
+    OwnFoldLabelling
+    FileLabelling
 }
 
 pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
     put_array(mut out, 3)
     put_uint(mut out, 1)
-    put_uint(mut out, 1)
-    put_uint(mut out, match stop { .KeyInputValidation => 9, .RecipientUnwrap => 1, .FrameOpening => 2, .SignatureVerification => 5 })
+    put_uint(mut out, if stop is .OwnFoldLabelling | .FileLabelling { 0 } else { 1 })
+    put_uint(mut out, match stop {
+        .KeyInputValidation => 9
+        .RecipientUnwrap => 1
+        .FrameOpening => 2
+        .SignatureVerification => 5
+        .OwnFoldLabelling => 3
+        .FileLabelling => 4
+    })
 }
 
 /// The P6 identifier of the entire algorithm and public key pair.

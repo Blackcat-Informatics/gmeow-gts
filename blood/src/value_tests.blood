@@ -59,8 +59,8 @@ test "P3 repeated typed definitions spend one record per fold even when no row u
     // Tag, lengths and payload cost 23. The literal costs 19 + 1 + 51.
     let ok = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 188 } })?
     assert ok.values is .Some(list) && list.len() == 1
-    assert ok.content_digest is .Present(_) && ok.content_digest != read(PLAIN, ReadOptions {}).content_digest
-    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 187 } })
+    assert ok.content_digest is .Present(_) && ok.content_digest != read(PLAIN, ReadOptions {})?.content_digest
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 187 } })?
     assert short.segments[0].content_digest == ok.content_digest
     assert short.findings[0].reason == .Some(.RefusalWeight) && short.content_digest == .Absent
     assert short.values == ok.values
@@ -87,8 +87,8 @@ test "P3 a binary reference can use an earlier segment but its own fold has no p
     let _ = inline.commit()
     let expected = read_sound(inline.finish(), ReadOptions {})?
     assert r.values == expected.values && r.content_digest == expected.content_digest
-    assert r.segments[1].content_digest == read(PLAIN, ReadOptions {}).content_digest
-    let failed = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })
+    assert r.segments[1].content_digest == read(PLAIN, ReadOptions {})?.content_digest
+    let failed = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })?
     assert failed.values is .Some(list) && list.is_empty()
     assert failed.segments[1].frames[0].findings.is_empty()
 }
@@ -101,7 +101,7 @@ test "P3 octets at the threshold follow inline values and require a rebuilt decl
     let bytes = w.finish()
     let r = read_sound(bytes, ReadOptions {})?
     assert r.values is .Some(list) && list.len() == 2 && list[0].lexical == "FF" && list[1].value == large
-    let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 524287 } })
+    let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 524287 } })?
     assert short.values is .Some(list) && list.len() == 1 && list[0].lexical == "FF"
 }
 

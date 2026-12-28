@@ -6,7 +6,7 @@ namespace gts
 test "P7 refuses duplicate signers, malformed checkpoints and changed observations before evaluation" {
     let id: [u8; 32] = [1; 32]
     let other: [u8; 32] = [2; 32]
-    let o = observe(PLAIN, Capacity {})
+    let o = observe(PLAIN, Capacity {})?
     let invalid = SecurePolicy { required_key_ids: [id, id] }
     let refusal = o.accept(PLAIN, invalid, other)
     assert refusal.decision == .Refused && refusal.findings[0].code == .PolicyInvalid
@@ -27,7 +27,7 @@ test "P7 empty input fails integrity with vacuous signer coverage and a matching
     let checkpoint = std.enc.hex_decode_vec("db307fa0194fc4d5555a7b3de40cbb03c3c343a25a7d6541c2649bb5fa6361b8") ?? []
     let key: [u8; 32] = [0; 32]
     for i in 0..32 { key[i] = id[i] }
-    let o = observe(b"", Capacity {})
+    let o = observe(b"", Capacity {})?
     let result = o.accept(b"", SecurePolicy { required_key_ids: [key] }, checkpoint)
     assert result.decision == .Rejected && result.integrity == .DoesNotMeet
     assert result.checkpoint == .Matches && result.cryptographic_validity == .Meets

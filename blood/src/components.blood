@@ -84,29 +84,74 @@ priv struct Component {
     positions: Map<u64, u64>
 }
 
-/// Use path positions for the certificate and preorder positions for
-/// the component's contribution to the canonical line sequence.
-priv fn label_component(
-    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], move selected: Vec<u64>, key: [u32; 8],
-) -> Option<Component> {
-    let cells = fresh(lines, mut selected)
-    let .Some(c) = search_component(names, nodes, lines, move cells) else { return .None }
-    let positions: Map<u64, u64> = Map.new()
-    for i in 0..c.order.len() { positions.insert(c.order[i], i) }
-    .Some(Component { identity: component_identity(c, key), first: c.first, selected: move selected, positions: move positions })
+/// Assign source ranks once. Every comparison in both passes uses
+/// the integer rank, including ties of nested and top components.
+priv fn source_ranks(
+    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut credit: LabellingCredit,
+) -> Map<u64, u64> fails { ReadStopped } {
+    let seen: Set<u64> = Set.new()
+    let ordered: Vec<u64> = []
+    let scan: u64 = 0
+    for line in lines {
+        for id in line.nodes {
+            if !seen.insert(id) { continue }
+            let length = if nodes.sources.get_view(id) is .Some(source) { source.len() } else { names[id].source.len() }
+            scan += 1 + blocks_of_eight(length)
+            ordered.push(id)
+        }
+    }
+    debit_product(mut credit, rounds(ordered.len()), scan)?
+    ordered.sort_by { a, b => source_order(names, nodes, a, b) }
+    let ranks: Map<u64, u64> = Map.new()
+    for i in 0..ordered.len() { ranks.insert(ordered[i], i) }
+    ranks
 }
 
-priv fn fix_components(names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>) -> bool {
+priv struct Top {
+    first: u64
+    selected: Vec<u64>
+}
+
+/// L1 §8.6. Complete the search-free pass over the entire input
+/// before beginning the walk. Split and start are charged only once.
+priv fn fix_components(
+    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>,
+    cost: LineCost, mut credit: LabellingCredit,
+) -> bool fails { ReadStopped } {
+    let ranks = source_ranks(names, nodes, lines, mut credit)?
+    debit(mut credit, ranks.len() + lines.len())?
+    let tops: Vec<Top> = []
+    for selected in move connected(lines) {
+        let first = std.u64.MAX
+        for i in selected {
+            for id in lines[i].nodes { first = std.num.min(first, ranks.get_cloned(id) ?? std.u64.MAX) }
+        }
+        assert first != std.u64.MAX
+        tops.push(Top { first, selected: move selected })
+    }
+    tops.sort_by { a, b => a.first.cmp(b.first) }
+    for top in mut tops {
+        for i in top.selected { debit(mut credit, start_cost(lines[i]))? }
+        let cells = fresh(lines, mut top.selected, mut credit)?
+        let _ = search_component(ranks, lines, move cells, true, mut credit)?
+    }
     let components: Vec<Component> = []
     let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
-    for selected in move connected(lines) {
-        let .Some(c) = label_component(names, nodes, lines, move selected, key) else { return false }
-        components.push(move c)
+    for top in move tops {
+        let cells = fresh(lines, mut top.selected, mut credit)?
+        let .Some(c) = search_component(ranks, lines, move cells, false, mut credit)? else { return false }
+        let positions: Map<u64, u64> = Map.new()
+        for i in 0..c.order.len() { positions.insert(c.order[i], i) }
+        components.push(Component {
+            identity: component_identity(c, key), first: top.first, selected: move top.selected, positions: move positions,
+        })
     }
+    debit_product(mut credit, rounds(components.len()), 6 * components.len())?
     components.sort_by { a, b => {
         if a.identity != b.identity { byte_order(a.identity, b.identity) }
-        else { source_order(names, nodes, a.first, b.first) }
+        else { a.first.cmp(b.first) }
     } }
+    final_debit(mut credit, cost)?
     let offset: u64 = 0
     for c in components {
         for i in c.selected {

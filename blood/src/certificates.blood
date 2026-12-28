@@ -13,6 +13,8 @@ priv struct Level {
 }
 
 priv struct Certificate {
+    bytes: u64
+    maps: Classes = Classes {}
     first: u64
     order: Vec<u64> = []
     levels: Vec<Level> = []
@@ -74,13 +76,32 @@ priv struct Fixing {
     nested: Vec<Certificate> = []
 }
 
-priv fn assemble(names: [Symbol], nodes: TermNodes, first: u64, move work: Fixing) -> Certificate {
+priv fn assemble(
+    lines: [MaskedLine], cells: Cells, first: u64, move work: Fixing, mut maps: Classes, mut credit: LabellingCredit,
+) -> Certificate fails { ReadStopped } {
+    let bytes: u64 = 24
+    for e in work.entries { bytes += e.len() }
+    let scan: u64 = 0
+    for c in work.nested {
+        bytes += c.bytes
+        scan += 2 + blocks_of_eight(c.bytes)
+        inherit(mut maps, c.maps)
+    }
+    debit_product(mut credit, rounds(work.nested.len()), scan)?
     work.nested.sort_by { a, b => {
         let order = certificate_order(a, b)
-        if order == .Equal { source_order(names, nodes, a.first, b.first) } else { order }
+        if order == .Equal { a.first.cmp(b.first) } else { order }
     } }
+    for i in 1..work.nested.len() {
+        let a = work.nested[i - 1]
+        let b = work.nested[i]
+        if certificate_order(a, b) == .Equal {
+            check_map(lines, cells, a.order, b.order, true, mut maps, mut credit)?
+        }
+    }
+    debit(mut credit, 1 + blocks_of_eight(bytes))?
     let level = Level { count: work.fixed.len(), entries: move work.entries, children: work.nested.len() }
-    let result = Certificate { first, order: move work.fixed, levels: [move level] }
+    let result = Certificate { first, bytes, order: move work.fixed, levels: [move level] }
     for child in move work.nested {
         for id in child.order { result.order.push(id) }
         for part in move child.levels { result.levels.push(move part) }
