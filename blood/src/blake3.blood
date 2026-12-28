@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-/// BLAKE3 with a 32-byte output, in the hash mode and the key-derivation mode.
+/// BLAKE3 in the hash and key-derivation modes, including extended root output.
 namespace gts.blake3
 
 const IV: [u32; 8] = [
@@ -43,6 +43,11 @@ priv fn mix(mut v: [u32; 16], a: u64, b: u64, c: u64, d: u64, x: u32, y: u32) {
 
 /// The first eight output words of the compression function.
 priv fn compress(cv: [u32; 8], m: [u32; 16], counter: u64, len: u64, flags: u32) -> [u32; 8] {
+    let w = compress_block(cv, m, counter, len, flags)
+    [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]
+}
+
+priv fn compress_block(cv: [u32; 8], m: [u32; 16], counter: u64, len: u64, flags: u32) -> [u32; 16] {
     let v: [u32; 16] = [
         cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
         IV[0], IV[1], IV[2], IV[3],
@@ -62,6 +67,8 @@ priv fn compress(cv: [u32; 8], m: [u32; 16], counter: u64, len: u64, flags: u32)
     [
         v[0] ^ v[8], v[1] ^ v[9], v[2] ^ v[10], v[3] ^ v[11],
         v[4] ^ v[12], v[5] ^ v[13], v[6] ^ v[14], v[7] ^ v[15],
+        v[8] ^ cv[0], v[9] ^ cv[1], v[10] ^ cv[2], v[11] ^ cv[3],
+        v[12] ^ cv[4], v[13] ^ cv[5], v[14] ^ cv[6], v[15] ^ cv[7],
     ]
 }
 
@@ -173,10 +180,15 @@ pub fn Hasher.update(mut h: Hasher, d: [u8]) {
 }
 
 priv fn root_words(h: Hasher) -> [u32; 8] {
+    let w = root_block(h, 0)
+    [w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]]
+}
+
+priv fn root_block(h: Hasher, counter: u64) -> [u32; 16] {
     let m = words(h.block, 0, h.block_len)
     let flags = block_flags(h, true)
     if h.depth == 0 {
-        return compress(h.cv, m, 0, h.block_len, flags | ROOT)
+        return compress_block(h.cv, m, counter, h.block_len, flags | ROOT)
     }
     let node = compress(h.cv, m, h.chunk, h.block_len, flags)
     let i = h.depth
@@ -184,7 +196,17 @@ priv fn root_words(h: Hasher) -> [u32; 8] {
         i -= 1
         node = compress(h.key, parent_words(h.stack[i], node), 0, BLOCK_LEN, h.flags | PARENT)
     }
-    compress(h.key, parent_words(h.stack[0], node), 0, BLOCK_LEN, h.flags | PARENT | ROOT)
+    compress_block(h.key, parent_words(h.stack[0], node), counter, BLOCK_LEN, h.flags | PARENT | ROOT)
+}
+
+/// A 64-byte block of the extended output stream, numbered from zero.
+pub fn Hasher.output_block(h: Hasher, counter: u64) -> [u8; 64] {
+    let w = root_block(h, counter)
+    let out: [u8; 64] = [0; 64]
+    for i in 0..64 {
+        out[i] = (w[i >> 2] >> ((i & 3) * 8).to_u32()).to_u8()
+    }
+    out
 }
 
 /// The first 32 bytes of the output.

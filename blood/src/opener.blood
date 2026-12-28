@@ -13,6 +13,7 @@ priv struct OpenerFields {
     registry_version: u64 = 0
     hash_algorithm: u64 = 0
     profile: Option<u64> = .None
+    canonical: Option<u64> = .None
     previous_head: Option<gts.cbor.Span> = .None
     ordinal: u64 = 0
     offset: Option<u64> = .None
@@ -44,7 +45,7 @@ priv fn read_claims(d: [u8], mut at: u64, mut f: OpenerFields) fails { gts.cbor.
     if f.registry_version == 0 { refuse(start, .OutOfRange)? }
     start = at
     f.hash_algorithm = gts.cbor.read_uint(d, mut at)?
-    if f.hash_algorithm == 0 || f.hash_algorithm > 1 && f.registry_version <= REGISTRY_VERSION {
+    if f.hash_algorithm == 0 || f.hash_algorithm > 1 && f.registry_version == REGISTRY_VERSION {
         refuse(start, .UnregisteredValue)?
     }
     if gts.cbor.read_option(d, mut at)? {
@@ -80,7 +81,8 @@ priv fn read_header(d: [u8], from: u64, mut f: OpenerFields) fails { gts.cbor.Vi
     if gts.cbor.read_option(d, mut at)? {
         let start = at
         let form = gts.cbor.read_uint(d, mut at)?
-        if form == 0 || form > 1 && f.registry_version <= REGISTRY_VERSION {
+        f.canonical = .Some(form)
+        if form == 0 || form > 1 && f.registry_version == REGISTRY_VERSION {
             refuse(start, .UnregisteredValue)?
         }
     }

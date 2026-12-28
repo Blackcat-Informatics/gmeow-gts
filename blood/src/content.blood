@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// An unassigned positive enum in a foreign segment ends type checking at that field.
+priv fn enumeration(d: [u8], mut at: u64, largest: u64, foreign: bool) -> u64 fails { gts.cbor.Violation } {
+    let place = at
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if tag == 0 || tag > largest {
+        refuse(place, if foreign && tag > 0 { .UnknownFrameType } else { .UnregisteredValue })?
+    }
+    tag
+}
+
+priv fn positive(d: [u8], mut at: u64) -> u64 fails { gts.cbor.Violation } {
+    let place = at
+    let count = gts.cbor.read_uint(d, mut at)?
+    if count == 0 { refuse(place, .OutOfRange)? }
+    count
+}
+
+priv fn exact_end(d: [u8], at: u64) fails { gts.cbor.Violation } {
+    if at != d.len() { refuse(at, .WrongLength)? }
+}
+
+priv fn qualified(d: [u8], mut at: u64, foreign: bool) fails { gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, 2)?
+    let _ = enumeration(d, mut at, 1, foreign)?
+    let _ = gts.cbor.read_fixed(d, mut at, 32)?
+}
+
+priv fn variant(d: [u8], mut at: u64, largest: u64, foreign: bool) -> u64 fails { gts.cbor.Violation } {
+    let start = at
+    let n = gts.cbor.read_array(d, mut at)?
+    if n == 0 { refuse(start, .WrongLength)? }
+    let tag = enumeration(d, mut at, largest, foreign)?
+    if n != 2 { refuse(start, .WrongLength)? }
+    tag
+}
+
+/// A preorder stack of remaining children avoids recursive calls for nested triples.
+/// A triple contains a foreign blank exactly when the count increased in its subtree.
+priv fn leaf(d: [u8], mut at: u64, foreign: bool, mut bad_triple: bool) fails { gts.cbor.Violation } {
+    let stack: Vec<(u64, u64)> = [(1, 0)]
+    let blanks: u64 = 0
+    while !stack.is_empty() {
+        let i = stack.len() - 1
+        let top = stack[i]
+        if top.0 == 0 {
+            if i > 0 && top.1 == blanks { bad_triple = true }
+            stack.truncate(i)
+            continue
+        }
+        stack[i] = (top.0 - 1, top.1)
+        let tag = variant(d, mut at, 3, foreign)?
+        if tag == 1 {
+            let _ = gts.cbor.read_uint(d, mut at)?
+        } else if tag == 2 {
+            gts.cbor.read_record(d, mut at, 2)?
+            let _ = gts.cbor.read_fixed(d, mut at, 32)?
+            let _ = gts.cbor.read_bytes(d, mut at)?
+            blanks += 1
+        } else {
+            gts.cbor.read_record(d, mut at, 3)?
+            stack.push((3, blanks))
+        }
+    }
+}
+
+priv fn binding(d: [u8], mut at: u64, foreign: bool, mut invalid: bool) fails { gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, 2)?
+    leaf(d, mut at, foreign, mut invalid)?
+    if variant(d, mut at, 3, foreign)? == 1 {
+        qualified(d, mut at, foreign)?
+    } else {
+        let _ = gts.cbor.read_fixed(d, mut at, 32)?
+    }
+}
+
+priv fn entries(d: [u8], count: u64, suppress: bool, foreign: bool) fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    let n = gts.cbor.read_array(d, mut at)?
+    let invalid = false
+    for i in 0..n {
+        let kind = if suppress { variant(d, mut at, 8, foreign)? } else { 8u64 }
+        if kind == 8 {
+            binding(d, mut at, foreign, mut invalid)?
+        } else if kind == 5 {
+            qualified(d, mut at, foreign)?
+        } else if kind == 2 || kind == 6 || kind == 7 {
+            let size: u64 = if kind == 6 { 3 } else { 4 }
+            gts.cbor.read_record(d, mut at, size)?
+            for j in 1..size { leaf(d, mut at, foreign, mut invalid)? }
+            let start = at
+            let fields = gts.cbor.read_array(d, mut at)?
+            if fields == 0 { refuse(start, .WrongLength)? }
+            let option = enumeration(d, mut at, 2, foreign)?
+            if fields != option { refuse(start, .WrongLength)? }
+            if option == 2 { leaf(d, mut at, foreign, mut invalid)? }
+        } else {
+            leaf(d, mut at, foreign, mut invalid)?
+        }
+    }
+    exact_end(d, at)?
+    if n != count { refuse(at, .InconsistentCounts)? }
+    if invalid { refuse(at, .ForbiddenCombination)? }
+}
+
+priv fn delta(d: [u8], mut at: u64, last: u64) -> u64 fails { gts.cbor.Violation } {
+    let .Whole(h) = gts.cbor.read_head(d, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    if h.major <= gts.cbor.ARRAY && !h.is_shortest() { refuse(at, .NotDeterministic)? }
+    if h.major == gts.cbor.NEGATIVE {
+        if h.arg >= last { refuse(at, .OutOfRange)? }
+        at += h.size
+        return last - h.arg - 1
+    }
+    let start = at
+    let n = gts.cbor.read_uint(d, mut at)?
+    if n > std.u64.MAX - last { refuse(start, .OutOfRange)? }
+    last + n
+}
+
+/// Decode runs without materializing the expanded column, even at the maximum count.
+priv fn runs(d: [u8], mut at: u64, graphs: bool, rows: u64, foreign: bool) -> bool fails { gts.cbor.Violation } {
+    let previous: Option<u64> = .None
+    let left = rows
+    let fits = true
+    for i in 0..gts.cbor.read_array(d, mut at)? {
+        gts.cbor.read_record(d, mut at, 2)?
+        let start = at
+        let value: Option<u64> = .None
+        if graphs {
+            let n = gts.cbor.read_array(d, mut at)?
+            if n == 0 { refuse(start, .WrongLength)? }
+            let tag = enumeration(d, mut at, 2, foreign)?
+            if n != tag { refuse(start, .WrongLength)? }
+            if tag == 2 { value = .Some(gts.cbor.read_uint(d, mut at)?) }
+        } else {
+            value = .Some(gts.cbor.read_uint(d, mut at)?)
+        }
+        let count = positive(d, mut at)?
+        if i > 0 && value == previous { refuse(start, .NotDeterministic)? }
+        previous = value
+        if count > left { fits = false } else { left -= count }
+    }
+    fits && left == 0
+}
+
+priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool) fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    let columns: u64 = if t == 2 { 4 } else if t == 3 { 3 } else if t == 4 { 5 } else { 1 }
+    gts.cbor.read_record(d, mut at, columns)?
+    let equal = true
+    for i in 0..columns {
+        if i == 0 && t != 5 || i == 1 && t == 2 {
+            if !runs(d, mut at, i == 0, count, foreign)? { equal = false }
+        } else {
+            let n = gts.cbor.read_array(d, mut at)?
+            if n != count { equal = false }
+            let last: u64 = 0
+            for j in 0..n {
+                let start = at
+                last = delta(d, mut at, last)?
+                if t == 4 && i == 4 && last == 0 { refuse(start, .OutOfRange)? }
+            }
+        }
+    }
+    exact_end(d, at)?
+    if !equal { refuse(at, .InconsistentCounts)? }
+}
+
+/// P8-28 uses envelope types from the entire segment, including frames excluded by a fold stop.
+priv fn check_sealed_segment(mut s: Segment) {
+    let protected = false
+    for f in s.report.frames {
+        if f.frame_type == .Some(KEYS) || f.frame_type == .Some(SEALED) { protected = true }
+    }
+    if !protected { return }
+    if s.report.canonical is .Some(_) {
+        s.report.findings.push(Finding {
+            code: .MalformedValue, reason: .Some(.ForbiddenCombination), position: .Some(0),
+            offset: .Some(s.report.offset), length: .Some(s.lengths[0]), step: 11,
+        })
+        sort_findings(mut s.report.findings)
+    }
+    for f in mut s.report.frames {
+        if f.frame_type == .Some(INDEX) || f.frame_type == .Some(STRUCTURAL_INDEX) {
+            f.findings.push(Finding {
+                code: .MalformedValue, reason: .Some(.ForbiddenCombination), position: .Some(f.position),
+                offset: .Some(f.offset), length: .Some(f.length), step: 11,
+            })
+            sort_findings(mut f.findings)
+        }
+    }
+}

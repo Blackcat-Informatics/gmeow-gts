@@ -60,9 +60,14 @@ pub struct FrameReport {
     pub length: u64
     pub frame_type: Option<u64>
     pub transparent: bool
+    pub effective_identifier: Option<[u8; 32]>
     pub link: Link
     pub payload: Payload
     pub stored: Option<Stored>
+    pub fold: Fold = .NotContent
+    pub rebuilds: Vec<Rebuild> = []
+    /// Complete bytes of verified blob and value declarations in directory order.
+    pub verified: Vec<VerifiedBytes> = []
     pub findings: Vec<Finding>
 }
 
@@ -99,7 +104,9 @@ pub struct SegmentReport {
     pub header_identifier: Option<[u8; 32]>
     pub registry_version: Option<u64>
     pub hash_algorithm: Option<u64>
+    pub canonical: Option<u64> = .None
     pub profile: Option<u64>
+    pub committed_frames: u64 = 0
     pub anchored_frames: u64
     /// The number of items of the segment, the opener and each damaged region included.
     pub items: u64
@@ -109,6 +116,7 @@ pub struct SegmentReport {
 
 /// The wire result of a file.
 pub struct Report {
+    pub blobs: Vec<BlobEntry>
     pub segments: Vec<SegmentReport>
     pub findings: Vec<Finding>
 }

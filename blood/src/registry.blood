@@ -23,6 +23,12 @@ pub enum Reason {
     CodecConstraint
     PayloadDigest
     DecodedLength
+    BlobLength
+    BlobDigest
+    Chunk
+    TotalRebuilt
+    TotalFormed
+    SealedOrdinal
     DecodeFailed
     IndexOffsets
     IndexLocator
@@ -53,6 +59,12 @@ pub fn Reason.code(r: Reason) -> u64 {
         .CodecConstraint => 11
         .PayloadDigest => 12
         .DecodedLength => 13
+        .BlobLength => 14
+        .BlobDigest => 15
+        .Chunk => 24
+        .TotalRebuilt => 89
+        .TotalFormed => 90
+        .SealedOrdinal => 94
         .DecodeFailed => 16
         .IndexOffsets => 19
         .IndexLocator => 23
@@ -86,12 +98,19 @@ pub enum FindingCode {
     HealedLink
     DamagedFrame
     StoredCheckMismatch
+    CommitCountMismatch
+    CommitRootMismatch
+    UncommittedTail
     IndexClaimFailed
+    MissingDependency
+    UnreferencedUnit
+    ConflictingDeclaration
     ExceedsCapacity
     ParityDamaged
     LineageBegins
     LineageMismatch
     ProfileNotChecked
+    SegmentKeyNotHeld
 }
 
 pub fn FindingCode.code(c: FindingCode) -> u64 {
@@ -110,12 +129,19 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .HealedLink => 12
         .DamagedFrame => 13
         .StoredCheckMismatch => 14
+        .CommitCountMismatch => 15
+        .CommitRootMismatch => 16
+        .UncommittedTail => 17
         .IndexClaimFailed => 18
+        .MissingDependency => 19
+        .UnreferencedUnit => 44
+        .ConflictingDeclaration => 45
         .ExceedsCapacity => 20
         .ParityDamaged => 30
         .LineageBegins => 42
         .LineageMismatch => 43
         .ProfileNotChecked => 48
+        .SegmentKeyNotHeld => 49
     }
 }
 
@@ -135,11 +161,14 @@ const SNAPSHOT_LOCATOR: u64 = 6
 /// The frame types that a rule of the wire names.
 const PACK: u64 = 13
 const CHUNK: u64 = 8
+const BLOB: u64 = 9
+const RECIPE: u64 = 10
 const VALUE: u64 = 11
 const EXTERNAL: u64 = 12
 const COMMIT: u64 = 14
 const INDEX: u64 = 15
 const PARITY: u64 = 16
+const KEYS: u64 = 17
 const SEALED: u64 = 18
 const STRUCTURAL_INDEX: u64 = 21
 const STATE_PAGE: u64 = 23
@@ -153,11 +182,6 @@ const CONTENT: [str; 27] = [
     "", "uruu", "uu", "uu", "uu", "u", "u", "u", "d", "dt", "dutu", "duu", "qut", "uu", "ud", "ud",
     "uuudd", "uu", "uud", "", "", "ud", "uu", "udpuuu", "u", "uoquuu", "uuuuu",
 ]
-
-/// The registry version that adds a frame type.
-priv fn introduced(frame_type: u64) -> u64 {
-    if frame_type <= PARITY { 1 } else if frame_type <= SEALED { 2 } else { 3 }
-}
 
 priv fn is_critical(frame_type: u64) -> bool { frame_type <= PACK || frame_type == SEALED }
 

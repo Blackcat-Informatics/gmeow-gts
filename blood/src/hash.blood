@@ -64,6 +64,9 @@ pub fn Contexts.stored_hash(c: Contexts, codec: u64, payload: [u8]) -> [u8; 32] 
     one(c.stored, prefix, payload)
 }
 
+/// The name of a complete blob or a chunk, independent of storage.
+pub fn Contexts.unit_digest(c: Contexts, bytes: [u8]) -> [u8; 32] { one(c.unit, b"", bytes) }
+
 /// An incremental unit digest.
 pub fn Contexts.unit_hasher(c: Contexts) -> gts.blake3.Hasher { gts.blake3.Hasher.derive(c.unit) }
 

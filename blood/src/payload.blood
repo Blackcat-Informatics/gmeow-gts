@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Grammar of an index is checked even after a fold stop. Checking the claims is a separate step.
+priv fn index_payload(p: [u8], structural: bool, foreign: bool) fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(p, mut at, if structural { 4 } else { 6 })?
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 2)?
+        let _ = enumeration(p, mut at, LAST_FRAME_TYPE, foreign)?
+        let _ = gts.cbor.read_uint(p, mut at)?
+    }
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 2)?
+        if read_optional(p, mut at, foreign)? { let _ = gts.cbor.read_uint(p, mut at)? }
+        for j in 0..gts.cbor.read_array(p, mut at)? {
+            gts.cbor.read_record(p, mut at, 4)?
+            let _ = enumeration(p, mut at, LAST_FRAME_TYPE, foreign)?
+            for k in 0..3 { let _ = gts.cbor.read_uint(p, mut at)? }
+        }
+    }
+    if !structural {
+        gts.cbor.read_record(p, mut at, 4)?
+        for i in 0..3 { let _ = gts.cbor.read_uint(p, mut at)? }
+        for i in 0..gts.cbor.read_array(p, mut at)? {
+            gts.cbor.read_record(p, mut at, 2)?
+            let _ = gts.cbor.read_uint(p, mut at)?
+            let _ = gts.cbor.read_uint(p, mut at)?
+        }
+    }
+    let _ = gts.cbor.read_fixed(p, mut at, 32)?
+    if !structural && read_optional(p, mut at, foreign)? { let _ = gts.cbor.read_fixed(p, mut at, 32)? }
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 3)?
+        let _ = gts.cbor.read_fixed(p, mut at, 32)?
+        let _ = gts.cbor.read_uint(p, mut at)?
+        let _ = gts.cbor.read_uint(p, mut at)?
+    }
+    exact_end(p, at)?
+}
+
+priv fn read_optional(d: [u8], mut at: u64, foreign: bool) -> bool fails { gts.cbor.Violation } {
+    let start = at
+    let n = gts.cbor.read_array(d, mut at)?
+    if n == 0 { refuse(start, .WrongLength)? }
+    let tag = enumeration(d, mut at, 2, foreign)?
+    if n != tag { refuse(start, .WrongLength)? }
+    tag == 2
+}
+
+priv struct Content {
+    count: u64 = 0
+    units: u64 = 0
+    terms: TermHeader = TermHeader { runs: [], group: 1 }
+    members: Vec<Member> = []
+    key: Option<KeyRecord> = .None
+    refused: Option<u64> = .None
+}
+
+/// These decisions depend only on the content record and precede any payload depth refusal.
+priv fn inspect_content(c: [u8], t: u64, foreign: bool, base: Option<u64>) -> Content fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    let result = Content {}
+    if t == 1 {
+        result.terms = term_header(c, foreign, base)?
+    } else if t >= 2 && t <= 7 {
+        let _ = gts.cbor.read_array(c, mut at)?
+        if t < 5 { let _ = enumeration(c, mut at, 2, foreign)? }
+        result.count = if t <= 5 { positive(c, mut at)? } else { gts.cbor.read_uint(c, mut at)? }
+    } else if t >= CHUNK && t <= EXTERNAL {
+        let m = read_member(c, mut at, t, foreign)?
+        member_count(m)?
+        result.members.push(move m)
+    } else if t == KEYS {
+        gts.cbor.read_record(c, mut at, 2)?
+        result.count = gts.cbor.read_uint(c, mut at)?
+        result.units = gts.cbor.read_uint(c, mut at)?
+        if result.count == 0 && result.units == 0 { refuse(0, .OutOfRange)? }
+    } else if t == PACK {
+        gts.cbor.read_record(c, mut at, 2)?
+        result.count = positive(c, mut at)?
+        result.units = gts.cbor.read_uint(c, mut at)?
+    }
+    result
+}
+
+priv fn typed_payload(mut c: Content, p: [u8], t: u64, foreign: bool, mut budget: Budget) fails { gts.cbor.Violation } {
+    if t == 1 {
+        term_payload(c.terms, p, foreign, mut budget, mut c.refused)?
+    } else if t >= 2 && t <= 5 {
+        row_payload(p, t, c.count, foreign)?
+    } else if t == 6 || t == 7 {
+        entries(p, c.count, t == 7, foreign)?
+    } else if t >= CHUNK && t <= EXTERNAL {
+        read_body(mut c.members[0], p)?
+    } else if t == KEYS {
+        c.key = .Some(key_payload(p, c.count, c.units, foreign)?)
+    } else if t == PACK {
+        c.members = read_pack(p, c.count, c.units, foreign)?
+    } else if t == INDEX || t == STRUCTURAL_INDEX {
+        index_payload(p, t == STRUCTURAL_INDEX, foreign)?
+    }
+}
+
+priv fn content_fault(t: u64, reason: Reason) -> Finding {
+    if reason == .UnknownFrameType {
+        if is_critical(t) {
+            return Finding { code: .UnsupportedCritical, subject: .Some(.FrameType(t)), step: 11 }
+        }
+        return Finding {
+            code: .UnknownEnumerationValue, reason: .Some(reason), subject: .Some(.FrameType(t)), step: 11,
+        }
+    }
+    Finding { code: .MalformedValue, reason: .Some(reason), step: 11 }
+}
+
+/// The depth walk sees a single decoded root. A typed decision only wins if its deciding
+/// bytes precede the refused head. Never parse bytes of a binary unit as CBOR.
+priv fn inspect_payload(
+    mut w: gts.cbor.Walker, d: [u8], e: Envelope, bytes: [u8], registry: u64, admitted: bool,
+    base: Option<u64>, mut budget: Budget, mut members: Vec<Member>, mut key: Option<KeyRecord>,
+) -> Option<Finding> {
+    let t = e.frame_type ?? 0
+    if !holds_type(t) || t == COMMIT || t == STATE_PAGE { return .None }
+    let foreign = registry != REGISTRY_VERSION
+    if t == SEALED {
+        if admitted && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
+        return .None
+    }
+    let binary = t == CHUNK || t == BLOB || t == EXTERNAL
+    let cut = bytes.len()
+    if !binary && w.walk(bytes, 0) is .TooDeep { at } { cut = at }
+    if admitted && t != PARITY {
+        if t == KEYS && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
+        let c = d[e.at[4]..e.at[5]]
+        let content = inspect_content(c, t, foreign, base) catch {
+            gts.cbor.Violation { at, reason } => { return .Some(content_fault(t, reason)) }
+        }
+        let check = try { typed_payload(mut content, bytes[..cut], t, foreign, mut budget)? }
+        if check is .Err(v) {
+            if cut == bytes.len() || v.at < cut { return .Some(content_fault(t, v.reason)) }
+        } else if cut == bytes.len() {
+            if content.refused is .Some(n) {
+                return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 })
+            }
+            members = move content.members
+            key = move content.key
+        }
+    }
+    if cut < bytes.len() {
+        return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.NestingDepth), step: 7 })
+    }
+    .None
+}

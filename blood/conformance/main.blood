@@ -15,6 +15,7 @@ priv struct Tally {
 priv struct Run {
     current: Tally = Tally {}
     historical: Tally = Tally {}
+    unavailable: bool = false
     not_run: std.OrderedMap<str, u64>
     lines: std.bytes.Bytes
 }
@@ -39,25 +40,17 @@ priv fn run_case(
         skip(mut run, "the case stores no read result")
         return
     }
-    let capacity = c.field("capacity")?
-    if capacity.str_or("access", "whole")? != "whole" {
+    let expected = std.enc.hex_decode_vec(stored)?
+    let reader = reader_of(expected)?
+    if reader.access != 1 {
         skip(mut run, "the read is not of the whole input")
         return
     }
-    let expected = std.enc.hex_decode_vec(stored)?
-    let reader = reader_of(expected)?
-    if reader.1 {
+    if reader.marks {
         skip(mut run, "the reader honours marks")
         return
     }
-    let options = gts.ReadOptions {
-        capacity: gts.Capacity {
-            stored_bytes_per_frame: capacity.field("stored_bytes_per_frame")?.as_u64()?,
-            decoded_bytes_per_frame: capacity.field("decoded_bytes_per_frame")?.as_u64()?,
-            decoded_bytes_per_read: capacity.field("decoded_bytes_per_read")?.as_u64()?,
-            items_per_read: capacity.field("items_per_read")?.as_u64()?,
-        },
-    }
+    let options = gts.ReadOptions { capacity: reader.capacity }
     if c.opt_field("read")? is .Some(read) {
         if read.opt_field("read_failure")? is .Some(f) {
             options.failure = .Some(gts.ReadFailure {
@@ -65,9 +58,32 @@ priv fn run_case(
             })
         }
     }
-    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let source = ""
+    let prefix: Option<u64> = .None
+    if c.opt_str("input_file")? is .Some(path) {
+        source = path.clone()
+    } else if c.opt_field("input_cut")? is .Some(cut) {
+        source = cut.field("file")?.as_str()?.clone()
+        prefix = .Some(cut.field("length")?.as_u64()?)
+    } else if c.opt_field("input_edit")? is .Some(_) {
+        skip(mut run, "the input requires edits")
+        return
+    } else {
+        fail BadExpectation {}
+    }
+    let full = std.path.join(dir, source)
+    if !std.sys.Fs.exists(full)? && !std.sys.Fs.exists("$full.zst")? {
+        run.unavailable = true
+        skip(mut run, "missing input $source")
+        return
+    }
+    let input = load(dir, source)?
+    if prefix is .Some(n) {
+        if n > input.len() { fail BadExpectation {} }
+        input.truncate(n)
+    }
     let o = compare(expected, gts.read(input, options))?
-    let current = reader.0 == gts.REGISTRY_VERSION
+    let current = reader.registry == gts.REGISTRY_VERSION
     let tally = if current { run.current } else { run.historical }
     tally.beyond += o.beyond
     if o.difference is .Some(what) {
@@ -118,9 +134,10 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: conformance VECTORS PART...")
+        std.sys.Stdio.eprintln("usage: conformance VECTORS PART... | conformance VECTORS --chunking")
         return 2
     }
+    if args.len() == 2 && args[1] == "--chunking" { return chunking(args[0]) }
     let status: u8 = 0
     for i in 1..args.len() {
         let part = args[i]
@@ -137,7 +154,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if run.current.mismatched > 0 { status = 1 }
+        if run.current.mismatched > 0 && status == 0 { status = 1 }
+        if run.unavailable { status = 2 }
     }
     status
 }

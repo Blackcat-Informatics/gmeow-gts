@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P4 gear table and first and last output blocks match the published unit digest" {
+    let gear = gear_table()
+    assert gear[0] == 7842018827555255875
+    assert gear[1] == 3644910796753074783
+    assert gear[255] == 6917329612555417042
+    let bytes = std.bytes.Bytes.new()
+    for word in gear { bytes.push_u64_be(word) }
+    let digest = gts.hash.Contexts.new().unit_digest(bytes)
+    assert std.enc.hex_str(digest) == "9af5e48b1e33a801ddea4512a5710dfe374ba21fe0175bbe8f0a0ed1ab2342ac"
+}
+
+test "P4 golden stream reaches both masks and the writer restarts the window for each declaration" {
+    let h = gts.blake3.Hasher.new()
+    h.update(b"gts2 P4 chunker golden stream")
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..4096 { bytes.push_bytes(h.output_block(i)) }
+    let expected: Vec<u64> = [73744, 68431, 108217, 11752]
+    assert chunk_lengths(bytes) == expected
+    let w = Writer.with_references()
+    let blob = w.content_defined_blob(bytes, .None)
+    assert w.value(bytes)? == blob
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    assert r.blobs.len() == 1 && r.blobs[0].state == .Complete
+    let frames = r.segments[0].frames
+    assert frames[4].verified[0].kind == .Blob
+    assert frames[9].verified[0].kind == .Value
+    assert frames[9].verified[0].bytes == bytes.view_of()
+}
+
+test "P4 no cut on empty input and a forced cut at the maximum" {
+    let zeros = std.bytes.Bytes.new()
+    for i in 0..262145 { zeros.push_byte(0) }
+    assert chunk_lengths(b"").is_empty()
+    let sizes = chunk_lengths(zeros)
+    assert sizes.len() == 2 && sizes[0] == 262144 && sizes[1] == 1
+}

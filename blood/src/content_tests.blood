@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "registry 3 alone is current and the actual header bytes govern every foreign link" {
+    for version in [1u8, 2, 3, 4] {
+        let d: Vec<u8> = []
+        append(mut d, PLAIN)
+        d[3] = version
+        let header = gts.hash.Contexts.new().header_id(d)
+        let _ = push_blob(mut d, header, 0xff)
+        let r = read(d, ReadOptions {})
+        let segment = r.segments[0]
+        assert segment.registry_version == .Some(version.to_u64())
+        assert segment.header_identifier == .Some(header)
+        assert segment.frames[0].link == .Linked && segment.frames[0].payload == .Verified
+        assert r.blobs.len() == 1
+        if version == 3 {
+            assert segment.findings.is_empty()
+        } else {
+            assert segment.findings.len() == 1
+            assert segment.findings[0].code == .UnsupportedRegistryVersion
+        }
+    }
+}
+
+priv fn iri_run(mut w: Writer, base: u64, prefix: u64) {
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0x84)
+    put_uint(mut c, base)
+    c.push_bytes(b"\x81\x82\x01\x02\x01\x02")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x01\x82\x00")
+    put_uint(mut p, prefix)
+    p.push_bytes(b"\x82\x03\x01\x44abcd\x80")
+    let _ = emit(mut w, 1, c, p)
+}
+
+test "term ids survive a bad base and a refusal precedes front coding without charging malformed headers" {
+    let w = Writer.new()
+    iri_run(mut w, 1, 100)
+    iri_run(mut w, 2, 3)
+    iri_run(mut w, 4, 10)
+    iri_run(mut w, 6, 0)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions { capacity: Capacity { formed_bytes_per_read: 3 } })
+    let frames = r.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.InconsistentCounts)
+    assert frames[1].findings.is_empty()
+    assert frames[2].payload == .Verified
+    assert frames[2].fold == .Opaque(.ExceedsCapacity)
+    assert frames[2].findings[0].reason == .Some(.TotalFormed)
+    assert frames[2].findings[0].count == .Some(13)
+    assert frames[3].findings[0].reason == .Some(.TotalFormed)
+    assert frames[3].findings[0].count == .Some(3)
+}
+
+test "a binary blob bypasses depth checks and a shallow payload decision wins before depth" {
+    let w = Writer.new()
+    let deep = std.bytes.Bytes.new()
+    for i in 0..1024 { deep.push_byte(0x81) }
+    deep.push_byte(0)
+    let _ = w.blob(deep, .None)
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let _ = emit(mut w, 6, c, deep)
+    let _ = emit(mut w, 6, c, b"\xff")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})
+    let frames = r.segments[0].frames
+    assert frames[0].verified[0].bytes == deep.view_of()
+    assert frames[1].payload == .Verified
+    assert frames[1].findings[0].reason == .Some(.WrongLength)
+    assert frames[2].findings[0].reason == .Some(.WrongLength)
+}
+
+priv fn clear_keys(mut w: Writer) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x01\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x83")
+    let id: [u8; 32] = [23; 32]
+    put_bytes(mut p, id)
+    p.push_bytes(b"\x01\x40\x81\x85\x01")
+    put_bytes(mut p, id)
+    put_bytes(mut p, id)
+    p.push_bytes(b"\x40\x40")
+    let _ = emit(mut w, KEYS, c, p)
+}
+
+priv fn ciphertext(mut w: Writer, ordinal: u64) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x83\x00")
+    put_uint(mut c, ordinal)
+    let sv: [u8; 32] = [0; 32]
+    put_bytes(mut c, sv)
+    let payload: [u8; 17] = [0xff; 17]
+    let _ = emit(mut w, SEALED, c, payload)
+}
+
+test "P8 a bad recipient costs only the entry and a later resolution reports the first use" {
+    let w = Writer.new()
+    clear_keys(mut w)
+    ciphertext(mut w, 5)
+    ciphertext(mut w, 2)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})
+    let frames = r.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.WrongLength)
+    assert frames[0].fold == .Folded
+    assert frames[1].fold == .Opaque(.Malformed)
+    assert frames[2].fold == .Opaque(.MissingKey)
+    assert frames[1].findings[0].reason == .Some(.SealedOrdinal)
+    assert frames[1].findings[1].code == .SegmentKeyNotHeld
+    assert frames[1].findings[1].count == .Some(2)
+    assert frames[2].payload == .Verified && frames[2].findings.is_empty()
+    assert frames[2].verified.is_empty()
+}
+
+test "a later keys frame prohibits a clear closing index even with a broken link" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x00")
+    let hash: [u8; 32] = [0; 32]
+    put_bytes(mut c, hash)
+    let _ = emit(mut w, INDEX, c, b"\x80")
+    clear_keys(mut w)
+    let d = w.finish()
+    d[d.len() - 2] ^= 1
+    let r = read(d, ReadOptions {})
+    let frames = r.segments[0].frames
+    assert frames[1].link == .Broken
+    let found = false
+    for f in frames[0].findings {
+        if f.reason == .Some(.ForbiddenCombination) { found = true }
+    }
+    assert found
+}

@@ -10,6 +10,8 @@ pub struct Capacity {
     pub decoded_bytes_per_frame: u64 = 67108864
     pub decoded_bytes_per_read: u64 = 4294967296
     pub items_per_read: u64 = 16777216
+    pub rebuilt_bytes_per_read: u64 = 4294967296
+    pub formed_bytes_per_read: u64 = 4294967296
 }
 
 /// A read of the input that failed: the offset and the length that the caller asked for.
@@ -19,7 +21,7 @@ pub struct ReadFailure {
     pub length: u64
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct ReadOptions {
     pub capacity: Capacity = Capacity {}
     /// Set when the input ends because reading it failed and not because the file ends.
@@ -40,6 +42,10 @@ priv struct FrameState {
     ordinary: bool
     detached: bool
     has_id: bool
+    members: Vec<Member>
+    key: Option<KeyRecord>
+    admitted: bool
+    foreign_parity: bool
 }
 
 @derive(Copy)
@@ -60,6 +66,7 @@ priv struct Chain {
     /// Whether the next ordinary frame takes the anchor of a parity frame that is not its own.
     detach: bool
     stopped: bool
+    term_base: Option<u64> = .Some(0)
     /// The offset of the last closing index frame.
     index: Option<u64>
 }
@@ -72,6 +79,7 @@ priv struct Segment {
     chain: Chain
     lengths: Vec<u64>
     states: Vec<FrameState>
+    ordinals: Vec<u64> = []
     closing: Vec<Closing>
     spans: Vec<ParitySpan>
     /// Whether the end of the segment is fixed.
@@ -103,6 +111,8 @@ priv struct Ahead {
 
 priv struct State {
     capacity: Capacity
+    formed: Budget
+    before_heal: Option<Budget> = .None
     failed: bool
     keys: gts.hash.Contexts
     /// The items delimited so far.
@@ -151,7 +161,7 @@ priv fn add(a: u64, b: u64) -> u64 { if a > std.u64.MAX - b { std.u64.MAX } else
 
 /// Charges `n` bytes to the total of the read. A refused charge refuses every later one.
 priv fn charge(mut r: State, n: u64) -> bool {
-    if r.refused || add(r.total, n) > r.capacity.decoded_bytes_per_read {
+    if r.refused || n > r.capacity.decoded_bytes_per_read - r.total {
         r.refused = true
         return false
     }
@@ -303,6 +313,8 @@ priv fn has_codec_header(payload: [u8], n: u64) -> bool {
 priv struct PayloadCheck {
     state: Payload
     finding: Option<Finding> = .None
+    /// Direct source of verified bytes. Compressed bytes reside in the decoder buffer.
+    plain: Option<gts.cbor.Span> = .None
 }
 
 priv fn damage(reason: Reason) -> PayloadCheck {
@@ -333,7 +345,7 @@ priv fn check_decoded(k: gts.hash.Contexts, d: [u8], e: Envelope, decoded: [u8])
 priv fn check_payload(mut r: State, s: Segment, d: [u8], e: Envelope) -> PayloadCheck {
     let .Some(n) = e.decoded_length else { return PayloadCheck { state: .Damaged } }
     let .Some(payload) = e.payload else { return PayloadCheck { state: .Damaged } }
-    if e.spoiled || e.digest == .None || e.storage == .Invalid { return PayloadCheck { state: .Damaged } }
+    if e.digest == .None || e.frame_type != .Some(SEALED) && (e.spoiled || e.storage == .Invalid) { return PayloadCheck { state: .Damaged } }
     for size in [payload.len(), element_length(e, 4), element_length(e, 10)] {
         if size > r.capacity.stored_bytes_per_frame { return over_capacity(.StoredSize, size) }
     }
@@ -343,8 +355,13 @@ priv fn check_payload(mut r: State, s: Segment, d: [u8], e: Envelope) -> Payload
         if !charge(mut r, n) { return over_capacity(.TotalDecoded, count) }
     }
     let stored = d[payload.from..payload.to]
-    match e.storage {
-        .Plain => check_decoded(r.keys, d, e, stored)
+    let storage = if e.frame_type == .Some(SEALED) { Storage.Plain } else { e.storage }
+    match storage {
+        .Plain => {
+            let checked = check_decoded(r.keys, d, e, stored)
+            checked.plain = .Some(payload)
+            checked
+        }
         .Compressed { codec, known, check } => {
             if !known { return unknown_codec(codec) }
             if !has_codec_header(stored, n) {
@@ -376,29 +393,25 @@ priv fn unknown_codec(code: u64) -> PayloadCheck {
 
 /// Checks a frame whose payload is that of the `target`-th ordinary frame of its segment.
 priv fn check_reference(mut r: State, s: Segment, d: [u8], e: Envelope, target: u64) -> PayloadCheck {
-    let ordinal: u64 = 0
-    for i in 0..s.states.len() {
-        let t = s.states[i]
-        if !t.ordinary || !t.has_id { continue }
-        if ordinal < target {
-            ordinal += 1
-            continue
-        }
-        let f = s.report.frames[i].payload
-        let link = s.report.frames[i].link
-        let direct = t.envelope.storage is .Plain | .Compressed { .. }
-        if t.envelope.frame_type != e.frame_type || !direct || t.envelope.fault is .Some(_) || link == .Broken {
-            break
-        }
-        let .Some(payload) = t.envelope.payload else { break }
-        if f == .Damaged { break }
-        if f is .Unchecked(why) { return PayloadCheck { state: .Unchecked(why) } }
-        let stored = d[payload.from..payload.to]
-        if t.envelope.storage == .Plain { return check_decoded(r.keys, d, e, stored) }
-        if !inflate(stored, t.envelope.decoded_length ?? 0, mut r.decoded) { break }
-        return check_decoded(r.keys, d, e, r.decoded)
+    if target >= s.ordinals.len() { return damage(.ReferenceTarget) }
+    let i = s.ordinals[target]
+    let source = s.states[i].envelope
+    let f = s.report.frames[i]
+    let direct = source.storage is .Plain | .Compressed { .. }
+    if source.frame_type != e.frame_type || !direct || source.fault is .Some(_) || f.link == .Broken {
+        return damage(.ReferenceTarget)
     }
-    damage(.ReferenceTarget)
+    let .Some(payload) = source.payload else { return damage(.ReferenceTarget) }
+    if f.payload == .Damaged { return damage(.ReferenceTarget) }
+    if f.payload is .Unchecked(why) { return PayloadCheck { state: .Unchecked(why) } }
+    let stored = d[payload.from..payload.to]
+    if source.storage == .Plain {
+        let checked = check_decoded(r.keys, d, e, stored)
+        checked.plain = .Some(payload)
+        return checked
+    }
+    if !inflate(stored, source.decoded_length ?? 0, mut r.decoded) { return damage(.ReferenceTarget) }
+    check_decoded(r.keys, d, e, r.decoded)
 }
 
 /// Whether the item at `at` is a frame that witnesses the identifier `id` of the frame before it.
@@ -441,8 +454,36 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let check = check_payload(mut r, s, d, e)
     let findings: Vec<Finding> = []
+    let base = s.chain.term_base
+    if e.frame_type == .Some(1) {
+        let reserved = try { reserve_terms(d[e.at[4]..e.at[5]], s.registry != REGISTRY_VERSION, base)? }
+        if reserved is .Ok(next) { s.chain.term_base = next }
+    }
+    if link == .Healed { r.before_heal = .Some(r.formed) }
+    let members: Vec<Member> = []
+    let key: Option<KeyRecord> = .None
+    let admitted = false
+    if check.state == .Verified {
+        admitted = link != .Broken && e.fault == .None && type_rule(e) == .None
+            && (!s.chain.stopped || e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
+        let issue = if check.plain is .Some(p) {
+            inspect_payload(mut w, d, e, d[p.from..p.to], s.registry, admitted, base, mut r.formed, mut members, mut key)
+        } else {
+            inspect_payload(mut w, d, e, r.decoded, s.registry, admitted, base, mut r.formed, mut members, mut key)
+        }
+        if issue is .Some(f) {
+            admitted = false
+            if f.reason == .Some(.NestingDepth) {
+                check = over_capacity(.NestingDepth, gts.cbor.NESTING_LIMIT + 1)
+            } else {
+                if f.code == .UnsupportedCritical { s.chain.stopped = true }
+                findings.push(f)
+            }
+        }
+    }
+    let foreign_parity = false
     if is_parity(e) {
-        judge_parity(r.keys, d, mut s, e, link, check, position, mut findings)
+        foreign_parity = judge_parity(r.keys, d, mut s, e, link, check, position, mut findings)
     } else {
         judge_fields(e, mut s, link, stored, check, mut findings)
     }
@@ -456,7 +497,7 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     sort_findings(mut findings)
     s.report.frames.push(FrameReport {
         position, offset: at, length: end - at, frame_type: e.frame_type, transparent: !ordinary, link,
-        payload: check.state, stored, findings: move findings,
+        payload: check.state, stored, effective_identifier: effective, findings: move findings,
     })
     s.lengths.push(end - at)
     if ordinary {
@@ -468,7 +509,10 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
         if e.frame_type is .Some(t) && (t == INDEX || t == STRUCTURAL_INDEX) { s.chain.index = .Some(at) }
     }
     let fails = e.fault is .Some(_) || link == .Broken
-    s.states.push(FrameState { envelope: e, ordinary, detached, has_id: effective is .Some(_) })
+    if ordinary && effective is .Some(_) { s.ordinals.push(s.states.len()) }
+    s.states.push(FrameState {
+        envelope: e, ordinary, detached, has_id: effective is .Some(_), members: move members, key: move key, admitted, foreign_parity,
+    })
     fails
 }
 
@@ -481,7 +525,7 @@ priv fn judge_fields(
     if fault is .Some(reason) {
         findings.push(Finding { code: .MalformedValue, reason: .Some(reason), step: STEP_ITEM })
     }
-    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && s.registry > REGISTRY_VERSION && !s.chain.stopped {
+    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && s.registry != REGISTRY_VERSION {
         if e.critical is .Some(critical) && e.transparent is .Some(_) {
             if critical {
                 findings.push(Finding {
@@ -504,17 +548,17 @@ priv fn judge_fields(
 }
 
 /// Judges a parity frame by itself: it has the one finding of damage, that of a refused capacity, or
-/// that of a geometry of a later registry version.
+/// that of an unassigned geometry under a foreign declaration.
 priv fn judge_parity(
     k: gts.hash.Contexts, d: [u8], mut s: Segment, e: Envelope, link: Link, check: PayloadCheck, position: u64,
     mut findings: Vec<Finding>,
-) {
+) -> bool {
     let sound = e.fault == .None && e.critical == .Some(false) && e.transparent == .Some(true)
         && e.storage == .Plain && e.signatures == 0
     let at = e.at[4]
     let content: Option<ParityContent> = .None
     if e.shaped && try { read_parity_content(d, mut at)? } is .Ok(c) { content = .Some(c) }
-    if sound && link != .Broken && s.registry > REGISTRY_VERSION && content is .Some(c) && c.geometry > 1 {
+    if sound && link != .Broken && s.registry != REGISTRY_VERSION && content is .Some(c) && c.geometry > 1 {
         if check.state == .Verified {
             if !s.chain.stopped {
                 findings.push(Finding {
@@ -525,7 +569,7 @@ priv fn judge_parity(
         } else if check.finding is .Some(f) {
             findings.push(f)
         }
-        return
+        return true
     }
     let whole = sound && link == .Linked
     if link != .Broken && content is .Some(c) {
@@ -542,6 +586,7 @@ priv fn judge_parity(
     } else if check.finding is .Some(f) {
         findings.push(f)
     }
+    false
 }
 
 /// Reads the list of an `offsets` item and tells whether it names the lengths of the items before it.
@@ -641,20 +686,23 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
                 return judge_frame(mut r, mut w, d, mut s, at, end)
             }
         } else if readable && k > SNAPSHOT_LOCATOR {
-            if s.registry > REGISTRY_VERSION {
+            if s.registry != REGISTRY_VERSION {
                 s.report.findings.push(Finding {
                     code: .UnknownEnumerationValue, reason: .Some(.UnknownItemKind), subject: .Some(.ItemKind(k)),
                     position: .Some(s.lengths.len()), step: STEP_ITEM,
                 })
+                // P1-10 is independent of the framing test. Keep both findings without a scan.
+                if try { gts.cbor.check_closed(d, at, end)? } is .Err(v) {
+                    s.report.findings.push(Finding {
+                        code: .MalformedValue, reason: .Some(v.reason), position: .Some(s.lengths.len()),
+                        offset: .Some(at), length: .Some(end - at), step: STEP_ITEM,
+                    })
+                }
             } else {
                 reason = .Some(.UnregisteredValue)
             }
         } else if readable {
-            if k == SNAPSHOT_LOCATOR && s.registry < 3 {
-                reason = .Some(.ForbiddenCombination)
-            } else {
-                return judge_closing(d, mut s, k, at, end)
-            }
+            return judge_closing(d, mut s, k, at, end)
         }
     } else {
         reason = .Some(.WrongType)
@@ -719,7 +767,8 @@ priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgemen
         s.report.registry_version = .Some(f.registry_version)
         s.report.hash_algorithm = .Some(f.hash_algorithm)
         s.report.profile = f.profile
-        if f.registry_version > REGISTRY_VERSION {
+        s.report.canonical = f.canonical
+        if f.registry_version != REGISTRY_VERSION {
             s.report.findings.push(Finding { code: .UnsupportedRegistryVersion, step: STEP_OPENER })
         }
         if readable {
@@ -770,7 +819,7 @@ priv fn close_segment(mut r: State, end: u64) {
     s.report.items = s.lengths.len()
     s.closed = true
     for i in 0..s.states.len() {
-        if !s.states[i].ordinary { continue }
+        if !s.states[i].ordinary || !s.states[i].has_id { continue }
         if s.states[i].detached || s.report.frames[i].link == .Broken { break }
         s.report.anchored_frames += 1
     }
@@ -805,6 +854,8 @@ priv fn drop_item(mut s: Segment, move chain: Chain, findings: u64) {
     s.report.findings.truncate(findings)
     let n = s.states.len()
     if n > 0 && s.report.frames[n - 1].position == position {
+        let count = s.ordinals.len()
+        if count > 0 && s.ordinals[count - 1] == n - 1 { s.ordinals.truncate(count - 1) }
         s.states.truncate(n - 1)
         s.report.frames.truncate(n - 1)
     }
@@ -820,6 +871,10 @@ priv fn break_healed(mut r: State, d: [u8]) {
     let i = r.segments[n].states.len() - 1
     let e = r.segments[n].states[i].envelope
     r.segments[n].report.frames[i].link = .Broken
+    r.segments[n].states[i].members.clear()
+    r.segments[n].states[i].admitted = false
+    if r.before_heal is .Some(b) { r.formed = b }
+    r.segments[n].report.frames[i].findings.retain { f => f.step != 11 }
     let malformed = false
     for f in r.segments[n].report.frames[i].findings {
         if f.code == .MalformedValue { malformed = true }
@@ -835,6 +890,7 @@ priv fn break_healed(mut r: State, d: [u8]) {
     if e.identifier is .Some(span) {
         r.segments[n].chain.last = stored_id(d, span)
         r.segments[n].chain.head = r.segments[n].chain.last
+        r.segments[n].report.frames[i].effective_identifier = .Some(r.segments[n].chain.last)
     }
 }
 
@@ -1050,13 +1106,27 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     let failed = options.failure is .Some(_)
     let limit = d.len()
     if options.failure is .Some(f) { limit = std.num.min(limit, f.offset) }
-    let r = State { capacity: options.capacity, failed, keys: gts.hash.Contexts.new() }
+    let r = State {
+        capacity: options.capacity, failed, keys: gts.hash.Contexts.new(),
+        formed: Budget { limit: options.capacity.formed_bytes_per_read },
+    }
     let w = gts.cbor.Walker.new()
     read_items(mut r, mut w, d[..limit], options)
     sort_findings(mut r.findings)
     let segments: Vec<SegmentReport> = []
+    let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
+    for s in mut r.segments {
+        if s.report.outcome == .Readable {
+            check_sealed_segment(mut s)
+            check_key_table(d, mut s)
+            fold_frames(mut s)
+            check_commits(d, mut s, r.capacity.stored_bytes_per_frame)
+            rebuild_segment(r.keys, mut s, mut rebuilt)
+        }
+    }
+    let blobs = blob_set(mut r.segments)
     for s in move r.segments { segments.push(s.report) }
-    Report { segments, findings: r.findings }
+    Report { blobs, segments, findings: r.findings }
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.
@@ -1065,7 +1135,7 @@ pub struct Refused {
 }
 
 /// Whether the finding only informs: it reports nothing that is wrong with the bytes.
-pub fn Finding.is_information(f: Finding) -> bool { f.code is .LineageBegins | .ProfileNotChecked }
+pub fn Finding.is_information(f: Finding) -> bool { f.code is .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit }
 
 /// Reads a file that has to be sound and fails with the first finding that is not information. The
 /// error carries the finding, with the code and the reason that the registry gives it.

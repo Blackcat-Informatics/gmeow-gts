@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Exercise the public package boundary with the runner's empty grant to gts.
+test "a consumer writes and extracts a committed blob without any host access" {
+    let writer = gts.Writer.new()
+    let pack = gts.Pack.new()
+    let digest = pack.blob(b"payload", .Some("application/octet-stream"))
+    let _ = writer.pack(move pack)?
+    let _ = writer.commit()
+    let bytes = writer.finish()
+    let report = gts.read_sound(bytes, gts.ReadOptions {})?
+    assert report.segments[0].committed_frames == 2
+    assert report.blobs[0].digest == digest
+    let item = report.segments[0].frames[0].verified[0]
+    assert item.kind == .Blob && item.member == .Some(0)
+    assert item.bytes == b"payload"
+}

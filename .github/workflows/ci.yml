@@ -364,6 +364,13 @@ jobs:
         working-directory: blood
         run: blood lint
 
+      - name: Build the Blood corpus reader
+        working-directory: blood
+        run: blood build conformance.main -o "$RUNNER_TEMP/blood-observe"
+
+      - name: Compare P4 chunking with the stored cut lengths
+        run: '"$RUNNER_TEMP/blood-observe" vectors/v2 --chunking'
+
   # TypeScript engine: build + test on every OS; lint once on Linux.
   ts:
     strategy:

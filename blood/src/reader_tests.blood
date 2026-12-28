@@ -22,7 +22,7 @@ priv fn push_blob(mut d: Vec<u8>, last: [u8; 32], n: u8) -> [u8; 32] {
     let payload: [u8; 3] = [n, n, n]
     let identity = std.bytes.Bytes.new()
     identity.push_bytes(b"\x09\xf5\xf4\x82\x58\x20")
-    identity.push_bytes(k.payload_digest(b"a unit"))
+    identity.push_bytes(k.unit_digest(payload))
     identity.push_bytes(b"\x81\x01\x03\x58\x20")
     identity.push_bytes(k.payload_digest(payload))
     let id = k.frame_id(last, identity)

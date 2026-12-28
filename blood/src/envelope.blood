@@ -12,7 +12,7 @@ priv enum Storage {
     /// `known` is whether the reader holds the codec, and `check` the place of the stored check.
     Compressed { codec: u64, known: bool, check: gts.cbor.Span }
     Reference(u64)
-    /// A storage tag of a later registry version.
+    /// An unassigned storage tag in a foreign segment.
     Unknown(u64)
     /// The element is outside its grammar.
     Invalid
@@ -61,6 +61,9 @@ priv fn note(mut e: Envelope, element: u64, reason: Reason) {
 }
 
 priv fn read_truth(d: [u8], from: u64) -> bool fails { gts.cbor.Violation } {
+    if from >= d.len() || d[from] == 0xff || !(gts.cbor.read_head(d, from) is .Whole(_)) {
+        refuse(from, .WrongLength)?
+    }
     if d[from] == 0xf4 || d[from] == 0xf5 { return d[from] == 0xf5 }
     if gts.cbor.read_head(d, from) is .Whole(h) && h.major <= gts.cbor.ARRAY && !h.is_shortest() {
         refuse(from, .NotDeterministic)?
@@ -133,7 +136,7 @@ priv fn check_signatures(d: [u8], from: u64, registry: u64) -> u64 fails { gts.c
         gts.cbor.read_record(d, mut at, 3)?
         let algorithm_at = at
         let algorithm = gts.cbor.read_uint(d, mut at)?
-        if algorithm < 2 || algorithm > 2 && registry <= REGISTRY_VERSION {
+        if algorithm < 2 || algorithm > 2 && registry == REGISTRY_VERSION {
             refuse(algorithm_at, .UnregisteredValue)?
         }
         let _ = gts.cbor.read_fixed(d, mut at, 32)?
@@ -165,30 +168,29 @@ priv fn read_storage(d: [u8], mut e: Envelope, registry: u64) fails { gts.cbor.V
         if n != 3 { refuse(e.at[7], .WrongLength)? }
         let codec_at = at
         let codec = gts.cbor.read_uint(d, mut at)?
-        if codec == 0 || codec > 1 && registry <= REGISTRY_VERSION { refuse(codec_at, .UnregisteredValue)? }
+        if codec == 0 || codec > 1 && registry == REGISTRY_VERSION { refuse(codec_at, .UnregisteredValue)? }
         let check = gts.cbor.read_fixed(d, mut at, 16)?
         e.storage = .Compressed { codec, known: codec == 1, check }
-        if e.decoded_length == .Some(0) { note(mut e, 7, .ForbiddenCombination) }
-    } else if tag == 3 {
-        if registry < 3 {
+        if e.decoded_length == .Some(0) {
             e.spoiled = true
-            refuse(tag_at, .ForbiddenCombination)?
+            note(mut e, 7, .ForbiddenCombination)
         }
+    } else if tag == 3 {
         if n != 2 { refuse(e.at[7], .WrongLength)? }
         e.storage = .Reference(gts.cbor.read_uint(d, mut at)?)
-        let refers = t > 0 && t <= PACK && t != EXTERNAL || !holds_type(t) && registry > REGISTRY_VERSION
+        let refers = t > 0 && t <= PACK && t != EXTERNAL
         if !refers || e.decoded_length == .Some(0) {
             e.spoiled = true
             note(mut e, 7, .ForbiddenCombination)
         }
     } else {
-        if registry <= REGISTRY_VERSION { refuse(tag_at, .UnregisteredValue)? }
+        if registry == REGISTRY_VERSION { refuse(tag_at, .UnregisteredValue)? }
         gts.cbor.check_closed(d, at, e.at[8])?
         e.storage = .Unknown(tag)
         return
     }
     if t >= STATE_PAGE && t <= LAST_FRAME_TYPE {
-        if t >= STRING_INDEX { e.spoiled = true }
+        e.spoiled = true
         note(mut e, 7, .ForbiddenCombination)
     }
 }
@@ -209,10 +211,8 @@ priv fn read_envelope(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, reg
     match try { gts.cbor.read_uint(d, mut at)? } {
         .Ok(t) => {
             e.frame_type = .Some(t)
-            if t == 0 || t > LAST_FRAME_TYPE && registry <= REGISTRY_VERSION {
+            if t == 0 || t > LAST_FRAME_TYPE && registry == REGISTRY_VERSION {
                 note(mut e, 1, .UnregisteredValue)
-            } else if holds_type(t) && introduced(t) > registry {
-                note(mut e, 1, .ForbiddenCombination)
             }
         }
         .Err(v) => { note(mut e, 1, v.reason) }

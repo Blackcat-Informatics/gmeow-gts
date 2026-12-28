@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn test_unit(mut w: Writer, stated: [u8], actual: [u8]) {
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 1)
+    put_bytes(mut c, gts.hash.Contexts.new().unit_digest(stated))
+    let _ = emit(mut w, CHUNK, c, actual)
+}
+
+priv fn test_value(mut w: Writer, unit: [u8], length: u64, whole: [u8]) {
+    let k = gts.hash.Contexts.new()
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 3)
+    put_bytes(mut c, k.unit_digest(whole))
+    put_uint(mut c, length)
+    put_uint(mut c, 1)
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x81\x82")
+    put_bytes(mut body, k.unit_digest(unit))
+    put_uint(mut body, length)
+    let _ = emit(mut w, VALUE, c, body)
+}
+
+test "P4 chooses the first good unit at or before the declaration and withholds failed bytes" {
+    let w = Writer.new()
+    test_unit(mut w, b"abc", b"bad")
+    test_value(mut w, b"abc", 3, b"abc")
+    test_unit(mut w, b"abc", b"abc")
+    test_value(mut w, b"abc", 4, b"abc")
+    test_value(mut w, b"abc", 3, b"bad")
+    test_value(mut w, b"abc", 3, b"abc")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})
+    let frames = r.segments[0].frames
+    assert r.blobs.is_empty()
+    assert frames[0].payload == .Verified
+    assert frames[0].findings.len() == 1
+    assert frames[0].findings[0].reason == .Some(.PayloadDigest)
+    assert frames[1].findings[0].code == .MissingDependency
+    assert frames[1].findings[0].offset == .None
+    assert frames[1].rebuilds[0].state == .Incomplete(.Chunk)
+    assert frames[3].rebuilds[0].state == .Incomplete(.BlobLength)
+    assert frames[4].rebuilds[0].state == .Incomplete(.BlobDigest)
+    for i in 0..5 { assert frames[i].verified.is_empty() }
+    assert frames[5].rebuilds[0].state == .Verified
+    assert frames[5].verified[0].kind == .Value
+    assert frames[5].verified[0].bytes == b"abc"
+}
+
+test "P4 unit scope ends at the segment and the rebuild budget persists after a failed lookup and refusal" {
+    let first = Writer.new()
+    test_unit(mut first, b"abc", b"abc")
+    let _ = first.commit()
+    let second = Writer.new()
+    test_value(mut second, b"abc", 3, b"abc")
+    let _ = second.chunked_blob(b"aaaab", 2, .None)?
+    let _ = second.commit()
+    let third = Writer.new()
+    let _ = third.chunked_blob(b"ab", 1, .None)?
+    let _ = third.commit()
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(first.finish())
+    d.push_bytes(second.finish())
+    d.push_bytes(third.finish())
+    let r = read(d, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 6 } })
+    assert r.segments[0].frames[0].findings[0].code == .UnreferencedUnit
+    assert r.segments[1].frames[0].rebuilds[0].state == .Incomplete(.Chunk)
+    let f = r.segments[1].frames[4]
+    assert f.rebuilds[0].state == .Refused
+    assert f.findings[0].count == .Some(8)
+    assert f.verified.is_empty()
+    let last = r.segments[2].frames[2]
+    assert last.rebuilds[0].state == .Refused
+    assert last.findings[0].count == .Some(5)
+    assert r.blobs.len() == 2
+    for b in r.blobs { assert b.state == .Unchecked }
+}
+
+priv fn packed_value(trailing: bool) -> Vec<u8> {
+    let w = Writer.new()
+    let digest = gts.hash.Contexts.new().unit_digest(b"abc")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x02\x03")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x83\x04\x83")
+    put_bytes(mut p, digest)
+    p.push_bytes(b"\x03\x01")
+    put_uint(mut p, if trailing { 38 } else { 37 })
+    p.push_bytes(b"\x83\x01\x81")
+    put_bytes(mut p, digest)
+    put_uint(mut p, 3)
+    let bodies = std.bytes.Bytes.new()
+    bodies.push_bytes(b"\x81\x82")
+    put_bytes(mut bodies, digest)
+    put_uint(mut bodies, 3)
+    if trailing { bodies.push_byte(0) }
+    bodies.push_bytes(b"abc")
+    put_bytes(mut p, bodies)
+    let _ = emit(mut w, PACK, c, p)
+    let _ = w.commit()
+    w.finish()
+}
+
+test "a pack serves its own value and a malformed member excludes every member" {
+    let ok = read_sound(packed_value(false), ReadOptions {})?
+    let f = ok.segments[0].frames[0]
+    assert f.rebuilds[0].member == .Some(0)
+    assert f.verified[0].bytes == b"abc"
+    let bad = read(packed_value(true), ReadOptions {})
+    let rejected = bad.segments[0].frames[0]
+    assert rejected.findings.len() == 1
+    assert rejected.findings[0].reason == .Some(.WrongLength)
+    assert rejected.verified.is_empty() && rejected.rebuilds.is_empty()
+}
+
+test "blob names merge across segments with bytewise media ordering and minimum length" {
+    let a = Writer.new()
+    let name = a.chunked_blob(b"abcdef", 3, .Some("aa"))?
+    let _ = a.commit()
+    let b = Writer.new()
+    let _ = b.external(b"abcdef", .Some("Z"))
+    let _ = b.blob(b"abcdef", .Some("aa"))
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x83\x82\x01")
+    put_bytes(mut c, name)
+    c.push_bytes(b"\x07\x81\x01")
+    let _ = emit(mut b, EXTERNAL, c, b"")
+    let _ = b.commit()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(a.finish())
+    bytes.push_bytes(b.finish())
+    let report = read(bytes, ReadOptions {})
+    assert report.blobs.len() == 1
+    let entry = report.blobs[0]
+    assert entry.state == .Complete && entry.length == 6
+    assert entry.media_types.len() == 2 && entry.media_types[0] == "Z" && entry.media_types[1] == "aa"
+    assert report.segments[0].frames[2].verified[0].bytes == b"abcdef"
+    assert report.segments[1].frames[1].verified[0].bytes == b"abcdef"
+    assert report.segments[1].frames[2].findings[0].code == .ConflictingDeclaration
+}

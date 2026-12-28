@@ -219,6 +219,7 @@ pub fn check_closed(d: [u8], from: u64, to: u64) fails { Violation } {
 /// Reads the head of an item of major type `major` at `at`, which it moves past the head.
 priv fn expect(d: [u8], mut at: u64, major: u8) -> u64 fails { Violation } {
     let .Whole(h) = read_head(d, at) else { fail Violation { at, reason: .WrongLength } }
+    if h.major == SIMPLE && h.info == INDEFINITE { fail Violation { at, reason: .WrongLength } }
     if h.major <= ARRAY && !h.is_shortest() { fail Violation { at, reason: .NotDeterministic } }
     if h.major != major { fail Violation { at, reason: .WrongType } }
     at += h.size

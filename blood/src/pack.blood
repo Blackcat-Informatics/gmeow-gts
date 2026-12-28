@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A noncanonical pack under construction. Each declaration contributes its own
+/// unit bodies and directory entries. The writer supplies the envelope and chain.
+pub struct Pack {
+    priv keys: gts.hash.Contexts
+    priv count: u64 = 0
+    priv units: u64 = 0
+    priv directory: std.bytes.Bytes
+    priv bodies: std.bytes.Bytes
+}
+
+pub fn Pack.new() -> Pack {
+    Pack {
+        keys: gts.hash.Contexts.new(), directory: std.bytes.Bytes.new(), bodies: std.bytes.Bytes.new(),
+    }
+}
+
+/// Adds one blob, including an empty blob, cut by the P4 fingerprint.
+pub fn Pack.blob(mut p: Pack, bytes: [u8], media: Option<str>) -> [u8; 32] {
+    let lengths = chunk_lengths(bytes)
+    if lengths.len() < 2 {
+        let digest = p.keys.unit_digest(bytes)
+        let content = std.bytes.Bytes.new()
+        put_array(mut content, 2)
+        put_bytes(mut content, digest)
+        put_media(mut content, media)
+        pack_member(mut p, BLOB, content, bytes)
+        return digest
+    }
+    pack_entries(mut p, RECIPE, bytes, lengths, media)
+}
+
+/// Adds a value and its units. An empty value is refused without adding any member.
+pub fn Pack.value(mut p: Pack, bytes: [u8]) -> [u8; 32] fails { Refused } {
+    if bytes.len() == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    pack_entries(mut p, VALUE, bytes, chunk_lengths(bytes), .None)
+}
+
+priv fn pack_member(mut p: Pack, kind: u64, content: std.bytes.Bytes, body: [u8]) {
+    put_array(mut p.directory, 3)
+    put_uint(mut p.directory, kind - CHUNK + 1)
+    p.directory.push_bytes(content)
+    put_uint(mut p.directory, body.len())
+    p.bodies.push_bytes(body)
+    if kind == CHUNK || kind == BLOB { p.units += body.len() }
+    p.count += 1
+}
+
+priv fn pack_entries(mut p: Pack, kind: u64, bytes: [u8], lengths: [u64], media: Option<str>) -> [u8; 32] {
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, lengths.len())
+    let at: u64 = 0
+    for n in lengths {
+        let unit = bytes[at..at + n]
+        let chunk = describe_unit(p.keys, unit, mut payload)
+        pack_member(mut p, CHUNK, chunk, unit)
+        at += n
+    }
+    let digest = p.keys.unit_digest(bytes)
+    let content = describe_entries(kind, digest, bytes.len(), lengths.len(), media)
+    pack_member(mut p, kind, content, payload)
+    digest
+}
+
+/// Writes one complete pack and returns its frame identifier. No frame is
+/// written for an empty directory, which fails with out_of_range.
+pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
+    if p.count == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_uint(mut content, p.count)
+    put_uint(mut content, p.units)
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, 2)
+    put_array(mut payload, p.count)
+    payload.push_bytes(p.directory)
+    put_bytes(mut payload, p.bodies)
+    emit(mut w, PACK, content, payload)
+}

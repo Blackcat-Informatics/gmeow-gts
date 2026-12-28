@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn read_integer(p: [u8], mut at: u64) -> gts.cbor.Head fails { gts.cbor.Violation } {
+    let .Whole(h) = gts.cbor.read_head(p, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    if p[at] == 0xff { refuse(at, .WrongLength)? }
+    if h.major <= gts.cbor.ARRAY && !h.is_shortest() { refuse(at, .NotDeterministic)? }
+    if h.major > gts.cbor.NEGATIVE { refuse(at, .WrongType)? }
+    at += h.size
+    h
+}
+
+priv fn typed_value(p: [u8], mut at: u64, foreign: bool) fails { gts.cbor.Violation } {
+    let start = at
+    let n = gts.cbor.read_array(p, mut at)?
+    if n == 0 { refuse(start, .WrongLength)? }
+    let tag = enumeration(p, mut at, 5, foreign)?
+    if n != (if tag == 4 { 3u64 } else { 2 }) { refuse(start, .WrongLength)? }
+    if tag == 1 {
+        if at == p.len() { refuse(at, .WrongLength)? }
+        let _ = read_truth(p, at)?
+        at += 1
+    } else if tag == 2 {
+        let _ = gts.cbor.read_uint(p, mut at)?
+    } else if tag == 3 {
+        let _ = read_integer(p, mut at)?
+    } else if tag == 4 {
+        let time = read_integer(p, mut at)?
+        if time.major == gts.cbor.UINT && time.arg > 253402300799
+            || time.major == gts.cbor.NEGATIVE && time.arg >= 62135596800 { refuse(start, .OutOfRange)? }
+        if gts.cbor.read_uint(p, mut at)? >= 1000000000 { refuse(start, .OutOfRange)? }
+    } else {
+        let _ = gts.cbor.read_bytes(p, mut at)?
+    }
+}
+
+priv struct Front {
+    prefix: Vec<u64> = []
+    suffix: Vec<u64> = []
+    data: gts.cbor.Span
+}
+
+/// Only the most recent text is needed for P3-12. A prefix can split a UTF-8 sequence.
+priv fn check_front(p: [u8], f: Front, group: u64) fails { gts.cbor.Violation } {
+    let left = f.data.len()
+    for length in f.suffix {
+        if length > left { refuse(f.data.from, .InconsistentCounts)? }
+        left -= length
+    }
+    if left != 0 { refuse(f.data.from, .InconsistentCounts)? }
+    let prior: Vec<u8> = []
+    let at = f.data.from
+    for i in 0..f.prefix.len() {
+        let keep = f.prefix[i]
+        if i > 0 && keep > prior.len() { refuse(at, .OutOfRange)? }
+        if i % group == 0 {
+            if keep > 0 { refuse(at, .ForbiddenCombination)? }
+        } else if keep < prior.len() && f.suffix[i] > 0 && prior[keep] == p[at] {
+            refuse(at, .NotDeterministic)?
+        }
+        prior.truncate(keep)
+        for j in 0..f.suffix[i] { prior.push(p[at + j]) }
+        at += f.suffix[i]
+    }
+}
+
+priv struct TermHeader {
+    runs: Vec<(u64, u64)>
+    group: u64
+}
+
+/// The absent base denotes exactly 2^64. It remains distinct from the last valid id.
+priv fn advance_base(base: Option<u64>, count: u64) -> Option<u64> fails { gts.cbor.Violation } {
+    let .Some(n) = base else { fail gts.cbor.Violation { at: 0, reason: .OutOfRange } }
+    if count <= std.u64.MAX - n { return .Some(n + count) }
+    if count - 1 == std.u64.MAX - n { return .None }
+    fail gts.cbor.Violation { at: 0, reason: .OutOfRange }
+}
+
+/// Reserve well-formed runs even for a broken link or a refused payload (P3-5).
+/// Unknown positive kinds in foreign segments still occupy ids.
+priv fn reserve_terms(c: [u8], foreign: bool, base: Option<u64>) -> Option<u64> fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(c, mut at, 4)?
+    let _ = gts.cbor.read_uint(c, mut at)?
+    let n = positive_runs(c, mut at)?
+    let end = base
+    let previous: u64 = 0
+    for i in 0..n {
+        gts.cbor.read_record(c, mut at, 2)?
+        let kind = enumeration(c, mut at, if foreign { std.u64.MAX } else { 7 }, false)?
+        if previous == kind { refuse(at, .NotDeterministic)? }
+        end = advance_base(end, positive(c, mut at)?)?
+        previous = kind
+    }
+    end
+}
+
+priv fn positive_runs(c: [u8], mut at: u64) -> u64 fails { gts.cbor.Violation } {
+    let n = gts.cbor.read_array(c, mut at)?
+    if n == 0 { refuse(0, .OutOfRange)? }
+    n
+}
+
+priv fn term_header(c: [u8], foreign: bool, base: Option<u64>) -> TermHeader fails { gts.cbor.Violation } {
+    let field: u64 = 0
+    gts.cbor.read_record(c, mut field, 4)?
+    if base != .Some(gts.cbor.read_uint(c, mut field)?) { refuse(0, .InconsistentCounts)? }
+    let run_count = positive_runs(c, mut field)?
+    let declared: Vec<(u64, u64)> = []
+    for i in 0..run_count {
+        gts.cbor.read_record(c, mut field, 2)?
+        let kind = enumeration(c, mut field, 7, foreign)?
+        if i > 0 && kind == declared[i - 1].0 { refuse(0, .NotDeterministic)? }
+        let length = positive(c, mut field)?
+        declared.push((kind, length))
+    }
+    let end = base
+    for run in declared { end = advance_base(end, run.1)? }
+    let _ = enumeration(c, mut field, 2, foreign)?
+    TermHeader { runs: move declared, group: positive(c, mut field)? }
+}
+
+priv fn term_payload(
+    header: TermHeader, p: [u8], foreign: bool, mut budget: Budget, mut refused: Option<u64>,
+) fails { gts.cbor.Violation } {
+    let group = header.group
+    let declared = header.runs
+    let run_count = declared.len()
+    let at: u64 = 0
+    gts.cbor.read_record(p, mut at, 2)?
+    let n = gts.cbor.read_array(p, mut at)?
+    let wrong_count = n != run_count
+    let wrong_kind = false
+    let fronts: Vec<Front> = []
+    let language_ids: Vec<u64> = []
+    // Each pattern gives the body fields in wire order. A list count is checked
+    // only after the complete grammar, independently of a mismatched block tag.
+    let layouts: [str; 8] = ["", "psb", "psbfdl", "x", "uuu", "hufdl", "v", "hu"]
+    for i in 0..n {
+        let head = at
+        let fields = gts.cbor.read_array(p, mut at)?
+        if fields == 0 { refuse(head, .WrongLength)? }
+        let tag = enumeration(p, mut at, 7, foreign)?
+        let layout = layouts[tag]
+        if fields != layout.len() + 1 { refuse(head, .WrongLength)? }
+        let size = if i < run_count { declared[i].1 } else { 0u64 }
+        if i < run_count && declared[i].0 != tag { wrong_kind = true }
+        let datatypes: u64 = 0
+        let languages: u64 = 0
+        let front = Front { data: gts.cbor.Span { from: 0, to: 0 } }
+        for j in 0..layout.len() {
+            let key = layout.byte(j)
+            if key == 'b' {
+                front.data = gts.cbor.read_bytes(p, mut at)?
+                continue
+            }
+            let count = gts.cbor.read_array(p, mut at)?
+            let expected = if key == 'd' { datatypes } else if key == 'l' { languages } else { size }
+            if count != expected { wrong_count = true }
+            for k in 0..count {
+                if key == 'x' {
+                    let _ = gts.cbor.read_bytes(p, mut at)?
+                } else if key == 'h' {
+                    let _ = gts.cbor.read_fixed(p, mut at, 32)?
+                } else if key == 'v' {
+                    typed_value(p, mut at, foreign)?
+                } else if key == 'f' {
+                    if enumeration(p, mut at, 4, foreign)? == 1 { datatypes += 1 } else { languages += 1 }
+                } else {
+                    let value = gts.cbor.read_uint(p, mut at)?
+                    if key == 'p' { front.prefix.push(value) }
+                    if key == 's' { front.suffix.push(value) }
+                    if key == 'l' { language_ids.push(value) }
+                }
+            }
+        }
+        if tag == 1 || tag == 2 { fronts.push(move front) }
+    }
+    let table = gts.cbor.read_array(p, mut at)?
+    let names: Vec<gts.cbor.Span> = []
+    for i in 0..table { names.push(gts.cbor.read_text(p, mut at)?) }
+    exact_end(p, at)?
+    if wrong_count { refuse(at, .InconsistentCounts)? }
+    if wrong_kind { refuse(at, .ForbiddenCombination)? }
+    let charge: u64 = 0
+    for f in fronts {
+        for n in f.prefix {
+            if n > std.u64.MAX - charge {
+                budget.refused = true
+                refused = .Some(std.u64.MAX)
+                return
+            }
+            charge += n
+        }
+    }
+    refused = spend(mut budget, charge)
+    if refused is .Some(_) { return }
+    for f in fronts { check_front(p, f, group)? }
+    let next: u64 = 0
+    let ordered = true
+    for id in language_ids {
+        if id >= table { refuse(at, .OutOfRange)? }
+        if id > next { ordered = false }
+        if id == next { next += 1 }
+    }
+    if next != table || !ordered { refuse(at, .NotDeterministic)? }
+    names.sort_by { a, b => {
+        if precedes(p[a.from..a.to], p[b.from..b.to]) { Ordering.Less }
+        else if precedes(p[b.from..b.to], p[a.from..a.to]) { Ordering.Greater }
+        else { Ordering.Equal }
+    } }
+    for i in 1..names.len() {
+        let a = names[i - 1]
+        let b = names[i]
+        if p[a.from..a.to] == p[b.from..b.to] { refuse(at, .NotDeterministic)? }
+    }
+}

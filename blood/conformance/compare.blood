@@ -19,7 +19,14 @@ priv fn elements(d: [u8], at: gts.cbor.Span) -> Vec<gts.cbor.Span> fails { BadEx
         list.push(gts.cbor.Span { from: p, to: end })
         p = end
     }
+    if p != at.to { fail BadExpectation {} }
     list
+}
+
+priv fn record(d: [u8], at: gts.cbor.Span, size: u64) -> Vec<gts.cbor.Span> fails { BadExpectation } {
+    let e = elements(d, at)?
+    if e.len() != size { fail BadExpectation {} }
+    e
 }
 
 priv fn number(d: [u8], at: gts.cbor.Span) -> u64 fails { BadExpectation } {
@@ -30,7 +37,9 @@ priv fn number(d: [u8], at: gts.cbor.Span) -> u64 fails { BadExpectation } {
 /// The value of an option of a uint.
 priv fn optional(d: [u8], at: gts.cbor.Span) -> Option<u64> fails { BadExpectation } {
     let e = elements(d, at)?
-    if e.len() == 2 { .Some(number(d, e[1])?) } else { .None }
+    if e.len() == 1 && number(d, e[0])? == 1 { return .None }
+    if e.len() != 2 || number(d, e[0])? != 2 { fail BadExpectation {} }
+    .Some(number(d, e[1])?)
 }
 
 /// What the comparison of one case found.
@@ -70,20 +79,20 @@ priv fn same_option(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actu
 priv enum Place {
     File
     Segment
-    /// A frame, and whether the content rules of its type apply to it.
-    Frame { typed: bool }
+    Frame
 }
 
 /// Whether the wire layers produce a finding of this code and reason in this list. The others
-/// belong to the content of frames, signatures, commits, indexes, repair and profiles.
+/// belong to the content of frames, signatures, indexes, repair and profiles.
 priv fn is_claimed(place: Place, code: u64, reason: u64) -> bool {
     match place {
         .File => code <= 3 || code >= 8 && code <= 10 || code == 20 && (reason == 86 || reason == 87 || reason == 100)
         .Segment => code == 4 || code == 5 || code == 7 || code == 42 || code == 43 || code == 48
             || code == 18 && (reason == 19 || reason == 23 || reason == 99) || code == 20 && reason == 86
-        .Frame { typed } => code >= 5 && code <= 7 || code == 11 || code == 12 || code == 14 || code == 30
-            || code == 13 && (reason == 12 || reason == 13 || reason == 16 || reason == 103)
-            || code == 20 && (reason == 30 || reason == 31 || reason == 86)
+        .Frame => code >= 5 && code <= 7 || code == 11 || code == 12 || code >= 14 && code <= 17 || code == 30
+            || code == 13 && (reason >= 12 && reason <= 16 || reason == 103)
+            || code == 19 && reason == 24 || code == 44 || code == 45 || code == 49
+            || code == 20 && (reason == 30 || reason == 31 || reason == 86 || reason == 89 || reason == 90 || reason == 100)
     }
 }
 
@@ -100,26 +109,19 @@ priv fn same_findings(
     mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: [gts.Finding], place: Place, profiles: [u64],
 ) fails { BadExpectation } {
     let mine: Vec<std.bytes.Bytes> = []
-    let malformed = false
-    let unknown = false
     for f in actual {
         // A profile that the stored reader implements is one that this engine does not check.
         if f.code == .ProfileNotChecked && f.subject is .Some(.Profile(p)) && is_among(profiles, p) { continue }
-        if f.code == .MalformedValue { malformed = true }
-        if f.code is .UnknownEnumerationValue | .UnsupportedCritical { unknown = true }
         let b = std.bytes.Bytes.new()
         f.encode(mut b)
         mine.push(move b)
     }
     let next: u64 = 0
     for e in elements(d, at)? {
-        let fields = elements(d, e)?
+        let fields = record(d, e, 7)?
         let code = number(d, fields[0])?
         let reason = optional(d, fields[1])? ?? 0
-        // The content rules of a frame type are judged for a linked frame whose payload is verified.
-        let content = place == .Frame { typed: true }
-            && (code == 7 && !malformed || (code == 5 && reason == 2 || code == 6) && !unknown)
-        if !is_claimed(place, code, reason) || content {
+        if !is_claimed(place, code, reason) {
             o.beyond += 1
             continue
         }
@@ -136,7 +138,7 @@ priv fn same_findings(
 priv fn same_frame(
     mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, f: gts.FrameReport,
 ) fails { BadExpectation } {
-    let e = elements(d, at)?
+    let e = record(d, at, 11)?
     same_number(mut o, "$field position", d, e[0], f.position)
     same_number(mut o, "$field offset", d, e[1], f.offset)
     same_number(mut o, "$field length", d, e[2], f.length)
@@ -146,14 +148,20 @@ priv fn same_frame(
     f.payload.encode(mut payload)
     same(mut o, "$field payload", d, e[5], payload)
     same_option(mut o, "$field stored", d, e[6], match f.stored { .Some(s) => Option.Some(s.code()), .None => .None })
-    let typed = f.link != .Broken && f.payload == .Verified
-    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame { typed }, [])?
+    let fold = std.bytes.Bytes.new()
+    f.fold.encode(mut fold)
+    same(mut o, "$field fold", d, e[8], fold)
+    let results = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut results, gts.cbor.ARRAY, f.rebuilds.len())
+    for r in f.rebuilds { r.encode(mut results) }
+    same(mut o, "$field rebuilds", d, e[9], results)
+    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame, [])?
 }
 
 priv fn same_segment(
     mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, s: gts.SegmentReport, profiles: [u64],
 ) fails { BadExpectation } {
-    let e = elements(d, at)?
+    let e = record(d, at, 18)?
     same_number(mut o, "$field ordinal", d, e[0], s.ordinal)
     same_number(mut o, "$field offset", d, e[1], s.offset)
     same_number(mut o, "$field length", d, e[2], s.length)
@@ -172,6 +180,7 @@ priv fn same_segment(
     same_option(mut o, "$field hash_algorithm", d, e[6], s.hash_algorithm)
     same_option(mut o, "$field profile", d, e[7], s.profile)
     same_number(mut o, "$field anchored_frames", d, e[10], s.anchored_frames)
+    same_number(mut o, "$field committed_frames", d, e[11], s.committed_frames)
     let transparent = std.bytes.Bytes.new()
     let positions: Vec<u64> = []
     for f in s.frames {
@@ -191,19 +200,38 @@ priv fn same_segment(
     same_findings(mut o, "$field findings", d, e[17], s.findings, .Segment, profiles)?
 }
 
-/// The registry version of the reader whose result is `d`, and whether that reader honoured marks.
-pub fn reader_of(d: [u8]) -> (u64, bool) fails { BadExpectation } {
-    let e = elements(d, gts.cbor.Span { from: 0, to: d.len() })?
-    (number(d, e[1])?, e[4].len() > 2)
+/// The recorded read parameters are present even when a case omits their JSON rendering.
+pub struct Reader {
+    pub registry: u64
+    pub marks: bool
+    pub capacity: gts.Capacity
+    pub access: u64
+}
+
+pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
+    let e = record(d, gts.cbor.Span { from: 0, to: d.len() }, 7)?
+    let fields = record(d, e[3], 11)?
+    let n: [u64; 11] = [0; 11]
+    for i in 0..11 { n[i] = number(d, fields[i])? }
+    let marks = elements(d, e[4])?
+    if marks.is_empty() || marks.len() > 2 || number(d, marks[0])? != marks.len() { fail BadExpectation {} }
+    Reader {
+        registry: number(d, e[1])?, marks: marks.len() == 2, access: n[10],
+        capacity: gts.Capacity {
+            stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
+            decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
+            formed_bytes_per_read: n[8],
+        },
+    }
 }
 
 /// Compares `report` with the stored result `d`, field by field.
 pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } {
     let o = Outcome {}
-    let e = elements(d, gts.cbor.Span { from: 0, to: d.len() })?
+    let e = record(d, gts.cbor.Span { from: 0, to: d.len() }, 7)?
     let profiles: Vec<u64> = []
-    for p in elements(d, e[2])? { profiles.push(number(d, elements(d, p)?[0])?) }
-    let file = elements(d, e[6])?
+    for p in elements(d, e[2])? { profiles.push(number(d, record(d, p, 2)?[0])?) }
+    let file = record(d, e[6], 7)?
     if number(d, file[0])? != 2 { fail BadExpectation {} }
     let segments = elements(d, file[1])?
     if segments.len() != report.segments.len() {

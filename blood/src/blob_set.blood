@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+@derive(Copy, Eq, Show)
+pub enum BlobState {
+    External
+    Incomplete
+    Unchecked
+    Complete
+}
+
+/// One entry per qualified blob name. The only supported algorithm is BLAKE3-256.
+pub struct BlobEntry {
+    pub digest: [u8; 32]
+    pub length: u64
+    pub media_types: Vec<str>
+    pub state: BlobState
+}
+
+priv fn combine_state(current: BlobState, next: BlobState) -> BlobState {
+    if current == .Complete || next == .Complete { return .Complete }
+    if current == .Unchecked || next == .Unchecked { return .Unchecked }
+    if current == .Incomplete || next == .Incomplete { return .Incomplete }
+    .External
+}
+
+priv fn count_conflicts(members: [Member], by_name: Map<DigestKey, u64>, blobs: [BlobEntry]) -> u64 {
+    let conflicts: u64 = 0
+    for m in members {
+        if m.kind == CHUNK || m.kind == VALUE { continue }
+        if by_name.get_cloned(digest_key(m.digest)) is .Some(j) && m.length != blobs[j].length {
+            conflicts += 1
+        }
+    }
+    conflicts
+}
+
+/// A recipe remains present when its rebuild fails. A value contributes no blob.
+priv fn add_declaration(mut entry: BlobEntry, m: Member, result: RebuildState) {
+    entry.length = std.num.min(entry.length, m.length)
+    if m.media is .Some(media) { entry.media_types.push(media.clone()) }
+    if m.kind == EXTERNAL { return }
+    let state = if m.kind == BLOB {
+        if m.verified { BlobState.Complete } else { BlobState.Incomplete }
+    } else {
+        match result {
+            .Verified => BlobState.Complete
+            .Refused => BlobState.Unchecked
+            .Incomplete(_) => BlobState.Incomplete
+        }
+    }
+    entry.state = combine_state(entry.state, state)
+}
+
+/// The encoded order of text compares length first and bytes second.
+priv fn order_media(mut types: Vec<str>) {
+    types.sort_by { a, b => {
+        if a.len() != b.len() { a.len().cmp(b.len()) } else { a.cmp(b) }
+    } }
+    let distinct: Vec<str> = []
+    for media in types {
+        if distinct.is_empty() || media != distinct[distinct.len() - 1] { distinct.push(media.clone()) }
+    }
+    types = move distinct
+}
+
+priv fn blob_set(mut segments: Vec<Segment>) -> Vec<BlobEntry> {
+    let by_name: Map<DigestKey, u64> = Map.new()
+    let blobs: Vec<BlobEntry> = []
+    for s in segments {
+        for i in 0..s.states.len() {
+            let r: u64 = 0
+            for m in s.states[i].members {
+                if m.kind == CHUNK { continue }
+                if m.kind == VALUE {
+                    r += 1
+                    continue
+                }
+                let state = RebuildState.Verified
+                if m.kind == RECIPE {
+                    state = s.report.frames[i].rebuilds[r].state
+                    r += 1
+                }
+                let index = by_name.get_cloned(digest_key(m.digest)) ?? blobs.len()
+                if index == blobs.len() {
+                    by_name.insert(digest_key(m.digest), index)
+                    blobs.push(BlobEntry { digest: m.digest, length: m.length, media_types: [], state: .External })
+                }
+                add_declaration(mut blobs[index], m, state)
+            }
+        }
+    }
+    for k in 0..segments.len() {
+        for i in 0..segments[k].states.len() {
+            let position = segments[k].report.frames[i].position
+            let conflicts = count_conflicts(segments[k].states[i].members, by_name, blobs)
+            for j in 0..conflicts {
+                segments[k].report.frames[i].findings.push(Finding {
+                    code: .ConflictingDeclaration, position: .Some(position), step: 16,
+                })
+            }
+        }
+    }
+    for entry in mut blobs { order_media(mut entry.media_types) }
+    blobs.sort_by { a, b => {
+        if precedes(a.digest, b.digest) { Ordering.Less }
+        else if precedes(b.digest, a.digest) { Ordering.Greater }
+        else { Ordering.Equal }
+    } }
+    blobs
+}
