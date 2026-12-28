@@ -40,3 +40,31 @@ test "P4 no cut on empty input and a forced cut at the maximum" {
     let sizes = chunk_lengths(zeros)
     assert sizes.len() == 2 && sizes[0] == 262144 && sizes[1] == 1
 }
+
+test "P4 small instance checks every register and the change of mask at length eight" {
+    let gear: [u64; 4] = [3, 9, 6, 12]
+    let input: [u64; 19] = [0, 0, 2, 2, 1, 2, 1, 3, 3, 0, 1, 0, 0, 1, 2, 0, 0, 3, 1]
+    let registers: [u64; 18] = [3, 9, 8, 6, 5, 0, 9, 14, 8, 3, 15, 1, 5, 3, 6, 15, 1, 14]
+    let lengths: Vec<u64> = []
+    let fp: u64 = 0
+    let start: u64 = 0
+    for i in 0..input.len() {
+        let length = i + 1 - start
+        if i + 1 == input.len() {
+            lengths.push(length)
+            break
+        }
+        fp = fingerprint(fp, gear[input[i]]) & 15
+        assert fp == registers[i]
+        if length < 4 { continue }
+        let window: u64 = 0
+        for k in 0..4 { window += gear[input[i - k]] << k.to_u32() }
+        assert window % 16 == fp
+        if length == 12 || (if length < 8 { fp == 0 } else { fp < 4 }) {
+            lengths.push(length)
+            start = i + 1
+            fp = 0
+        }
+    }
+    assert lengths == [6, 8, 5]
+}
