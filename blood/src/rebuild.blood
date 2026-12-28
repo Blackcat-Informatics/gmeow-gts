@@ -8,6 +8,7 @@ pub enum RebuildState {
     Verified
     Incomplete(Reason)
     Refused
+    NotRun
 }
 
 @derive(Copy, Eq, Show)
@@ -27,6 +28,7 @@ pub fn Rebuild.encode(r: Rebuild, mut out: std.bytes.Bytes) {
             put_uint(mut out, reason.code())
         }
         .Refused => out.push_bytes(b"\x81\x03")
+        .NotRun => out.push_bytes(b"\x81\x04")
     }
 }
 

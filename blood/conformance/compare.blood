@@ -292,6 +292,7 @@ priv fn same_canonical(
         let actual = match levels[i] {
             .Unavailable => continue
             .NotClaimed => "820205"
+            .Access => "820206"
             .ReadFailed => "820207"
             .ExceedsCapacity => "820202"
             .LabellingRefused => "820203"

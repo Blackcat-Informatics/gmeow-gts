@@ -18,6 +18,7 @@ pub struct FrameArrival {
 /// recovery decides the run starting at that offset.
 pub struct FrameBatch {
     pub items: Vec<Arrival> = []
+    priv content: Vec<ForwardCheck> = []
     /// R19 comparisons released in delivery order. A later P8-28
     /// finding at the same position removes the comparison from
     /// that prefix result, while its earlier arrivals stand.
@@ -58,6 +59,8 @@ priv struct FrameOrder {
     keys: Vec<ForwardKey> = []
     header: [u8; 32] = [0; 32]
     terms: SegmentTerms = SegmentTerms {}
+    declared: ForwardTerms = ForwardTerms {}
+    rows: [Option<Quad>; 3] = [.None; 3]
     dictionary: Dictionary = Dictionary {}
     scope: Scope = Scope { base: .Some(0), doubt: false }
     used: Set<u64> = Set.new()

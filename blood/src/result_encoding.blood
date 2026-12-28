@@ -102,23 +102,31 @@ pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUna
         if s.content_digest == .Unsupported { fail .SegmentDigest(s.ordinal) }
     }
     if report.content_digest == .Unsupported { fail .FileDigest }
+    put_read_result(mut out, report.capacity, 1, report.marks, report.verification_keys, report.segments,
+        report.findings, report.content_digest, report.visible, report.end, report.left_out)
+}
+
+priv fn put_read_result(
+    mut out: std.bytes.Bytes, cap: Capacity, access: u64, marks: Option<MarkLimits>, keys: VerificationKeys,
+    segments: [SegmentReport], findings: [Finding], digest: ContentDigest, visible: Visibility, end: FileEnd, left_out: u64,
+) {
     put_array(mut out, 7)
     put_uint(mut out, 1)
     put_uint(mut out, REGISTRY_VERSION)
     put_array(mut out, 0)
-    put_capacity(mut out, report.capacity, 1)
-    if report.marks is .Some(limits) {
+    put_capacity(mut out, cap, access)
+    if marks is .Some(limits) {
         out.push_bytes(b"\x82\x02")
         limits.encode(mut out)
     } else { encode_option(mut out, .None) }
-    report.verification_keys.encode(mut out)
+    keys.encode(mut out)
     put_array(mut out, 7)
     put_uint(mut out, 2)
-    put_array(mut out, report.segments.len())
-    for s in report.segments { put_segment_result(mut out, s) }
-    put_findings(mut out, report.findings)
-    put_content_digest(mut out, report.content_digest)
-    report.visible.encode(mut out)
-    put_uint(mut out, report.end.code())
-    put_uint(mut out, report.left_out)
+    put_array(mut out, segments.len())
+    for s in segments { put_segment_result(mut out, s) }
+    put_findings(mut out, findings)
+    put_content_digest(mut out, digest)
+    visible.encode(mut out)
+    put_uint(mut out, end.code())
+    put_uint(mut out, left_out)
 }

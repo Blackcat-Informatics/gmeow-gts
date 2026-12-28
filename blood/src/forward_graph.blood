@@ -43,7 +43,7 @@ priv fn arrival_term(move term: TermFact, languages: [str]) -> ArrivalTerm {
 /// Apply P3 tests across the row in order. An unreserved id drops
 /// even a row whose first id would otherwise hold it. Only a fully
 /// readable row can fail a slot constraint.
-priv fn row_status(d: Dictionary, scope: Scope, row: ContentLine) -> u64 {
+priv fn row_status(d: Dictionary, scope: Scope, row: ContentLine, mut issues: Resolution) -> u64 {
     let ids: [u64; 4] = [0; 4]
     let n: u64 = 4
     match row {
@@ -66,27 +66,35 @@ priv fn row_status(d: Dictionary, scope: Scope, row: ContentLine) -> u64 {
     let kinds: [u64; 4] = [0; 4]
     for i in 0..n {
         let id = ids[i]
-        if !before(id, scope.base) { return 3 }
+        if !before(id, scope.base) {
+            issues.forward = true
+            return 3
+        }
         let term = definition(d, id)
         if unreadable_at(scope, term, id) { held = true }
         if term.indirect { indirect = true }
         kinds[i] = term.kind
     }
-    if held { return 2 }
-    if !resource(kinds[0]) || !resource(kinds[n - 1]) { return 3 }
-    if n == 4 && kinds[1] != 1 || n == 3 && kinds[1] != 4 { return 3 }
+    if held {
+        issues.held = true
+        return 2
+    }
+    if !resource(kinds[0]) || !resource(kinds[n - 1]) || n == 4 && kinds[1] != 1 || n == 3 && kinds[1] != 4 {
+        issues.position = true
+        return 3
+    }
     if indirect { 5 } else { 1 }
 }
 
 priv fn deliver_row(
-    order: FrameOrder, mut batch: FrameBatch, frame: FrameArrival, index: u64, row: ContentLine,
+    order: FrameOrder, mut batch: FrameBatch, frame: FrameArrival, index: u64, row: ContentLine, mut issues: Resolution,
 ) {
-    let status = row_status(order.dictionary, order.scope, row)
+    let status = row_status(order.dictionary, order.scope, row, mut issues)
     deliver_status(mut batch, frame, index, status, .Row(row))
 }
 
 priv fn deliver_entries(
-    order: FrameOrder, mut batch: FrameBatch, frame: FrameArrival, entries: [EntryEnd], leaves: [LeafUse],
+    order: FrameOrder, mut batch: FrameBatch, frame: FrameArrival, entries: [EntryEnd], leaves: [LeafUse], mut issues: Resolution,
 ) {
     let first: u64 = 0
     for i in 0..entries.len() {
@@ -108,6 +116,7 @@ priv fn deliver_entries(
             if t.indirect { indirect = true }
         }
         first = e.end
+        if forward { issues.forward = true } else if held { issues.held = true }
         let status: u64 = if forward { 3 } else if held { 2 } else if indirect { 5 } else { 1 }
         let record = ArrivalEntry {
             suppression: e.suppression, slots: move slots, target: record_target(e.target), foreign_blank: e.foreign_blank,
@@ -121,7 +130,7 @@ priv fn deliver_entries(
 /// every opener, while declared value pairs survive across segments.
 priv fn deliver_graph(
     mut order: FrameOrder, mut values: Values, mut batch: FrameBatch, frame: FrameArrival, move facts: FrameFacts,
-) {
+) -> Resolution {
     let issues = Resolution {}
     let index: u64 = 0
     for t in move facts.terms {
@@ -133,23 +142,24 @@ priv fn deliver_graph(
     }
     for i in 0..facts.quads.len() {
         let q = facts.quads[i]
-        if facts.counts.is_empty() { deliver_row(order, mut batch, frame, i, .Quad(q)) }
-        else { deliver_row(order, mut batch, frame, i, .Annotation(Annotation { row: q, count: facts.counts[i] })) }
+        if facts.counts.is_empty() { deliver_row(order, mut batch, frame, i, .Quad(q), mut issues) }
+        else { deliver_row(order, mut batch, frame, i, .Annotation(Annotation { row: q, count: facts.counts[i] }), mut issues) }
     }
     if facts.quads.is_empty() {
         let row: u64 = 0
         for run in facts.rows {
             if facts.reifiers.is_empty() {
-                if run.graph is .Some(id) { deliver_row(order, mut batch, frame, row, .EmptyGraph(id)) }
+                if run.graph is .Some(id) { deliver_row(order, mut batch, frame, row, .EmptyGraph(id), mut issues) }
                 row += 1
             } else {
                 for j in 0..run.count {
                     let (reifier, triple) = facts.reifiers[row]
-                    deliver_row(order, mut batch, frame, row, .Reifier { reifier, triple, graph: run.graph })
+                    deliver_row(order, mut batch, frame, row, .Reifier { reifier, triple, graph: run.graph }, mut issues)
                     row += 1
                 }
             }
         }
     }
-    deliver_entries(order, mut batch, frame, facts.entries, facts.leaves)
+    deliver_entries(order, mut batch, frame, facts.entries, facts.leaves, mut issues)
+    issues
 }

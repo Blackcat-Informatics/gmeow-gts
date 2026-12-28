@@ -119,13 +119,8 @@ priv fn admission_claims(mut out: std.bytes.Bytes, input: [u8], names: [str]) ->
     let .Some(records) = admission_records(input, false) else { return false }
     let .Some(single) = admission_records(input, true) else { return false }
     if records != single { return false }
-    out.push_str(",\"claims\":[")
-    for i in 0..records.len() {
-        if i != 0 { out.push_str(",") }
-        let r = records[i]
-        out.push_str("[${r.kind},${r.segment},${r.position},${r.index},${r.status},[1]]")
-    }
-    out.push_str("]")
+    out.push_str(",\"claims\":")
+    arrival_json(mut out, records)
     // Both walks completed with no labelling credit.
     for name in names { if name == "labelling_debits" { out.push_str(",\"labelling_debits\":0") } }
     true

@@ -101,10 +101,22 @@ priv fn deliver_status(
     batch.items.push(Arrival { record: move r, value: move value })
 }
 
+/// Frame-local evidence collected before the typed values move to the caller.
+priv struct ForwardCheck {
+    position: u64
+    issues: Resolution = Resolution {}
+    fault: Option<Finding> = .None
+    unordered: bool = false
+    damaged: u64 = 0
+    rebuilds: Vec<Rebuild> = []
+}
+
 priv fn deliver_members(
     mut batch: FrameBatch, frame: FrameArrival, keys: gts.hash.Contexts, mut values: Values, move members: Vec<Member>,
-) {
+) -> ForwardCheck {
+    let check = ForwardCheck { position: frame.position }
     for m in move members {
+        if m.kind == RECIPE || m.kind == VALUE { check.rebuilds.push(Rebuild { member: m.index, state: .NotRun }) }
         if m.kind == VALUE {
             values.candidates.insert(ValuePair { digest: digest_key(m.digest), length: m.length }, Candidate {})
         }
@@ -117,10 +129,13 @@ priv fn deliver_members(
             }
             deliver(mut batch, frame, i, .Declaration(move d))
         }
-        if (m.kind == BLOB || m.kind == CHUNK) && keys.unit_digest(m.unit) == m.digest {
-            deliver(mut batch, frame, i, .Unit { digest: m.digest, bytes: move m.unit })
+        if m.kind == BLOB || m.kind == CHUNK {
+            if keys.unit_digest(m.unit) == m.digest {
+                deliver(mut batch, frame, i, .Unit { digest: m.digest, bytes: move m.unit })
+            } else { check.damaged += 1 }
         }
     }
+    check
 }
 
 priv fn deliver_claims(mut batch: FrameBatch, frame: FrameArrival, move c: Claims, structural: bool) {
@@ -153,9 +168,15 @@ priv fn deliver_content(
     let bytes = f.direct[source].bytes
     if t == INDEX || t == STRUCTURAL_INDEX {
         if f.order.prohibited { return }
-        if basis is .Some(covered) && try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } is .Ok(c) {
-            batch.indexes.push(compare_index(covered, c, frame.position))
-            deliver_claims(mut batch, frame, move c, t == STRUCTURAL_INDEX)
+        let .Some(covered) = basis else { return }
+        match try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } {
+            .Ok(c) => {
+                batch.indexes.push(compare_index(covered, c, frame.position))
+                deliver_claims(mut batch, frame, move c, t == STRUCTURAL_INDEX)
+            }
+            .Err(v) => {
+                batch.content.push(ForwardCheck { position: frame.position, fault: .Some(content_fault(t, v.reason)) })
+            }
         }
         return
     }
@@ -167,13 +188,37 @@ priv fn deliver_content(
     }
     match move result {
         .Ok(c) => {
-            if c.refused is .Some(_) { return }
+            if c.refused is .Some(n) {
+                f.order.declared.last = .None
+                let issue = Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 }
+                batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+                return
+            }
             if t <= SUPPRESS {
-                deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts)
+                let unordered = false
+                if t >= 2 && t <= 4 {
+                    if c.facts.ordered { unordered = !rows_ascend(c.facts, t, mut f.order.rows[t - 2]) }
+                    else { f.order.rows[t - 2] = .None }
+                }
+                let ordered = t == 1 && c.facts.ordered
+                if t == 1 {
+                    unordered = !forward_terms_ascend(mut f.order.declared, f.order.dictionary, c.facts, frame.position)
+                }
+                let first = batch.items.len()
+                let issues = deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts)
+                if ordered && repeated_literal(f.order.declared, batch.items[first..]) { unordered = true }
+                batch.content.push(ForwardCheck { position: frame.position, issues, unordered })
             } else {
-                deliver_members(mut batch, frame, f.links.keys, mut f.values, move c.members)
+                let check = deliver_members(mut batch, frame, f.links.keys, mut f.values, move c.members)
+                batch.content.push(move check)
             }
         }
-        .Err(v) => { if v.reason == .UnknownFrameType { f.order.stopped = true } }
+        .Err(v) => {
+            let issue = content_fault(t, v.reason)
+            if issue.code == .UnsupportedCritical { f.order.stopped = true }
+            if t == 1 { f.order.declared.last = .None }
+            if t >= 2 && t <= 4 { f.order.rows[t - 2] = .None }
+            batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+        }
     }
 }

@@ -54,18 +54,17 @@ priv struct TermSlot {
 priv struct OrderIndex {
     iris: Map<u64, TermSlot> = Map.new()
     depths: Map<u64, u64> = Map.new()
-    runs: Dictionary = Dictionary {}
     last: Option<TermSlot> = .None
 }
 
-priv fn order_slot(mut index: OrderIndex, t: TermFact, frame: u64, i: u64) -> Option<TermSlot> {
+priv fn order_slot(mut index: OrderIndex, runs: Dictionary, t: TermFact, frame: u64, i: u64) -> Option<TermSlot> {
     let loc = TermSlot { frame, index: i }
     if t.kind == 1 { index.iris.insert(t.id, loc) }
     if t.datatype is .Some(id) && (id >= t.id || !index.iris.contains(id)) { return .None }
     if t.kind == 4 {
         for id in t.parts {
             if id >= t.id { return .None }
-            if definition(index.runs, id).kind == 4 {
+            if definition(runs, id).kind == 4 {
                 let .Some(depth) = index.depths.get_cloned(id) else { return .None }
                 loc.depth = std.num.max(loc.depth, depth)
             }
@@ -102,25 +101,31 @@ priv fn term_rank(kind: u64) -> u64 {
     kind - 2
 }
 
+/// None leaves a tie that the datatype spelling or language decides.
+priv fn term_key_order(a: TermFact, b: TermFact, left: u64, right: u64) -> Option<Ordering> {
+    if a.kind != b.kind { return .Some(term_rank(a.kind).cmp(term_rank(b.kind))) }
+    if a.kind == 3 { return .Some(byte_order(a.raw, b.raw)) }
+    if a.kind == 4 {
+        if left != right { return .Some(left.cmp(right)) }
+        for i in 0..3 {
+            if a.parts[i] != b.parts[i] { return .Some(a.parts[i].cmp(b.parts[i])) }
+        }
+        return .Some(.Equal)
+    }
+    if a.typed is .Some(v) && b.typed is .Some(w) { return .Some(byte_order(inline_value_key(v), inline_value_key(w))) }
+    let value = if a.reference is .Some(u) && b.reference is .Some(v) { pair_order(u, v) }
+        else { spelling_order(a, b) }
+    if value != .Equal || a.kind == 1 || a.kind == 7 { return .Some(value) }
+    if a.form != b.form { return .Some(a.form.cmp(b.form)) }
+    .None
+}
+
 priv fn term_order(s: Segment, index: OrderIndex, x: TermSlot, y: TermSlot) -> Ordering fails { NotFound } {
     let .Some(left) = s.facts.get_view(x.frame) else { fail NotFound {} }
     let .Some(right) = s.facts.get_view(y.frame) else { fail NotFound {} }
     let a = left.terms[x.index]
     let b = right.terms[y.index]
-    if a.kind != b.kind { return term_rank(a.kind).cmp(term_rank(b.kind)) }
-    if a.kind == 3 { return byte_order(a.raw, b.raw) }
-    if a.kind == 4 {
-        if x.depth != y.depth { return x.depth.cmp(y.depth) }
-        for i in 0..3 {
-            if a.parts[i] != b.parts[i] { return a.parts[i].cmp(b.parts[i]) }
-        }
-        return .Equal
-    }
-    if a.typed is .Some(v) && b.typed is .Some(w) { return byte_order(inline_value_key(v), inline_value_key(w)) }
-    let value = if a.reference is .Some(u) && b.reference is .Some(v) { pair_order(u, v) }
-        else { spelling_order(a, b) }
-    if value != .Equal || a.kind == 1 || a.kind == 7 { return value }
-    if a.form != b.form { return a.form.cmp(b.form) }
+    if term_key_order(a, b, x.depth, y.depth) is .Some(order) { return order }
     if a.datatype is .Some(p) && b.datatype is .Some(q) {
         let u = index.iris.get(p)?
         let v = index.iris.get(q)?
@@ -131,12 +136,12 @@ priv fn term_order(s: Segment, index: OrderIndex, x: TermSlot, y: TermSlot) -> O
     left.languages[a.language].cmp(right.languages[b.language])
 }
 
-priv fn terms_ascend(s: Segment, frame: u64, facts: FrameFacts, mut index: OrderIndex) -> bool {
-    for run in facts.reserved { index.runs.reserved.push(run) }
+priv fn terms_ascend(s: Segment, frame: u64, facts: FrameFacts, mut index: OrderIndex, mut runs: Dictionary) -> bool {
+    for run in facts.reserved { runs.reserved.push(run) }
     let good = true
     let last: Option<TermSlot> = .None
     for i in 0..facts.terms.len() {
-        let .Some(slot) = order_slot(mut index, facts.terms[i], frame, i) else { continue }
+        let .Some(slot) = order_slot(mut index, runs, facts.terms[i], frame, i) else { continue }
         if facts.ordered && index.last is .Some(prev) {
             // Both slots and every required datatype are already indexed.
             let comparison = try { term_order(s, index, prev, slot)? }
@@ -159,6 +164,7 @@ priv fn check_declared_order(mut s: Segment) {
         }
     } else { false }
     let terms = OrderIndex {}
+    let runs = Dictionary {}
     let rows: [Option<Quad>; 3] = [.None; 3]
     for i in 0..s.states.len() {
         let kind = s.states[i].inner ?? (s.report.frames[i].frame_type ?? 0)
@@ -166,7 +172,7 @@ priv fn check_declared_order(mut s: Segment) {
         let good = true
         if kind == 1 {
             if !need_terms { continue }
-            if s.facts.get_view(i) is .Some(facts) { good = terms_ascend(s, i, facts, mut terms) }
+            if s.facts.get_view(i) is .Some(facts) { good = terms_ascend(s, i, facts, mut terms, mut runs) }
             else { terms.last = .None }
         } else if s.facts.get_view(i) is .Some(facts) && facts.ordered {
             good = rows_ascend(facts, kind, mut rows[kind - 2])

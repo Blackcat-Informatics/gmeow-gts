@@ -541,8 +541,11 @@ test "P3 order compares ids across quads frames, stops at unordered rows and lea
         let _ = emit(mut writer, 2, header, row)
     }
     let _ = writer.commit()
-    let report = read(writer.finish(), ReadOptions {})?
+    let bytes = writer.finish()
+    let report = read(bytes, ReadOptions {})?
+    let live = capture_forward(bytes, Capacity {})?
     let frames = report.segments[0].frames
+    for i in 1..5 { assert live.segments[0].frames[i].findings == frames[i].findings }
     assert frames[1].findings.is_empty() && frames[2].fold == .Folded
     assert frames[2].findings.len() == 1 && frames[2].findings[0].code == .DeclaredOrderViolated
     assert frames[3].findings.is_empty() && frames[4].findings.is_empty()
@@ -557,8 +560,10 @@ test "P3 order skips a forward datatype and compares the surrounding IRI bytes" 
     let _ = emit(mut w, 1, header,
         b"\x82\x83\x84\x01\x81\x00\x81\x01\x41z\x87\x02\x81\x00\x81\x01\x41x\x81\x01\x81\x01\x80\x84\x01\x81\x00\x81\x01\x41a\x80")
     let _ = w.commit()
-    let report = read(w.finish(), ReadOptions {})?
+    let bytes = w.finish()
+    let report = read(bytes, ReadOptions {})?
     let frame = report.segments[0].frames[0]
+    assert capture_forward(bytes, Capacity {})?.segments[0].frames[0].findings == frame.findings
     assert frame.fold == .Folded && frame.findings.len() == 2
     assert frame.findings[0].code == .DeclaredOrderViolated && frame.findings[1].code == .ForwardReference
 }
@@ -576,8 +581,10 @@ test "P3 a generated literal duplicates an inline spelling only in a canonical f
         payload.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41\x37\x81\x01\x81\x00\x80\x82\x06\x81\x82\x02\x07\x80")
         let _ = emit(mut w, 1, header, payload)
         let _ = w.commit()
-        let report = read(w.finish(), ReadOptions {})?
+        let bytes = w.finish()
+        let report = read(bytes, ReadOptions {})?
         let frame = report.segments[0].frames[0]
+        assert capture_forward(bytes, Capacity {})?.segments[0].frames[0].findings == frame.findings
         assert frame.fold == .Folded && report.values is .Some(values) && values.len() == 1
         if order == 1 {
             assert frame.findings.len() == 1 && frame.findings[0].code == .DeclaredOrderViolated

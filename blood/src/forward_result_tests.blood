@@ -1,0 +1,112 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+test "P7 a forward result holds its boundary until the byte closing the commit" {
+    let w = Writer.new()
+    let _ = w.blob(b"alpha", .None)
+    let _ = w.blob(b"beta", .None)
+    let prefix = w.out.len()
+    let _ = w.commit()
+    let bytes = w.finish_indexed(false)?
+    let live = ForwardRead.new(Capacity { labelling_units: 0 })
+    let at: u64 = 0
+    let previous = std.bytes.Bytes.new()
+    while at < bytes.len() {
+        let end = at + 1
+        let next = live.next(bytes[..end], mut at)?
+        let current = std.bytes.Bytes.new()
+        live.visit({ view => view.encode(mut current) })?
+        if at == prefix {
+            live.visit({ view =>
+                let s = view.segments[0]
+                assert s.length == prefix && s.items == 3 && s.anchored_frames == 2
+                assert s.frames[0].findings.len() == 1 && s.frames[0].findings[0].count == .Some(2)
+                assert s.committed_frames == 0 && view.end == .NoCommit
+            })?
+            previous = move current
+        } else if at > prefix && next is .None && previous.len() > 0 {
+            assert previous.view_of() == current.view_of()
+        } else if at > prefix && next is .Some(_) { previous.clear() }
+    }
+    let result = live.finish()?
+    assert result.end == .AtValidCommit && result.findings.is_empty()
+    let s = result.segments[0]
+    assert s.frames.len() == 4 && s.items == 7 && s.committed_frames == 3
+    assert s.frames[0].findings.is_empty() && s.frames[3].findings.is_empty() && s.findings.is_empty()
+    assert s.integrity == .Intact && s.content_digest == .Absent
+}
+
+test "P7 forward results exclude a failed step and reject a torn terminal projection" {
+    let w = Writer.new()
+    let _ = w.blob(b"alpha", .None)
+    let bytes = w.finish()
+    let cap = Capacity { items_per_read: 1 }
+    let live = ForwardRead.new(cap)
+    let at: u64 = 0
+    let _ = live.next(bytes, mut at)?
+    let refused: Option<Option<FrameBatch>> = try { live.next(bytes, mut at)? }
+    assert refused is .None
+    assert try { live.finish()? } is .Err(.Terminated)
+    let torn = ForwardRead.new(Capacity {})
+    at = 0
+    let _ = torn.next(bytes[..1], mut at)?
+    assert try { torn.finish()? } is .Err(.InFlight)
+}
+
+priv fn capture_forward(d: [u8], cap: Capacity) -> ForwardResult fails {
+    ForwardUnavailable, WireStop, LinkError, ReadStopped,
+} {
+    let live = ForwardRead.new(cap)
+    let at: u64 = 0
+    while at < d.len() { let _ = live.next(d, mut at)? }
+    live.finish()?
+}
+
+test "P7 header boundaries preserve earlier rebuild and tail states and reset the dictionary" {
+    let first = Writer.new()
+    let _ = first.value(b"lexical")?
+    let before = first.finish()
+    let second = Writer.new()
+    write_iris(mut second, ["first"])
+    let _ = second.commit()
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(before)
+    bytes.push_bytes(second.finish())
+    let r = capture_forward(bytes, Capacity {})?
+    assert r.end == .AtValidCommit && r.segments.len() == 2
+    let s = r.segments[0]
+    assert s.integrity == .IntactUnchecked && s.length == before.len()
+    assert s.frames[1].rebuilds[0].state == .NotRun
+    assert s.frames[0].findings[0].code == .UncommittedTail
+    let next = r.segments[1]
+    assert next.findings.len() == 1 && next.findings[0].code == .LineageBegins
+    assert next.frames[0].findings.is_empty() && next.frames[0].fold == .Folded
+    assert next.committed_frames == 2 && next.offset == before.len()
+}
+
+test "P7 a later frame replaces an offsets claim with a placement error" {
+    let w = Writer.new()
+    let _ = w.commit()
+    let offset = w.out.len()
+    w.out.push_bytes(b"\x82\x04\x80")
+    let _ = w.blob(b"after", .None)
+    let bytes = w.finish()
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    for i in 0..3 { let _ = walk.next(bytes, mut at)? }
+    walk.visit({ view =>
+        assert view.end == .AtValidCommit && view.segments[0].integrity == .Intact
+        assert view.segments[0].findings[0].reason == .Some(.IndexOffsets)
+    })?
+    let _ = walk.next(bytes, mut at)?
+    let view = walk.finish()?
+    let s = view.segments[0]
+    assert view.end == .AfterCommit && s.integrity == .Damaged
+    assert s.findings.len() == 1 && s.findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert s.findings[0].offset == .Some(offset) && s.findings[0].length == .Some(3)
+    assert s.frames[1].findings[0].code == .UncommittedTail && s.frames[1].findings[0].position == .Some(3)
+}

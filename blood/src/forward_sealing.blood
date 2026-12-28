@@ -132,9 +132,9 @@ priv fn deliver_sealed(
     }
     if f.order.terms.stopped { f.order.stopped = true }
     let members = std.mem.replace(mut s.states[0].members, [])
-    deliver_members(mut batch, frame, f.links.keys, mut f.values, move members)
+    let _ = deliver_members(mut batch, frame, f.links.keys, mut f.values, move members)
     if s.facts.remove(0) is .Some(facts) {
         for run in facts.reserved { f.order.dictionary.reserved.push(run) }
-        deliver_graph(mut f.order, mut f.values, mut batch, frame, move facts)
+        let _ = deliver_graph(mut f.order, mut f.values, mut batch, frame, move facts)
     }
 }

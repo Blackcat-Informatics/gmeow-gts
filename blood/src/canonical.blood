@@ -44,11 +44,13 @@ pub struct Difference {
     pub position: u64
 }
 
-/// A level of the whole-input canonical check. Unavailable means
+/// A level of the canonical check. Access skips the level on a
+/// forward read. Unavailable means
 /// the engine cannot judge this level and has no wire value for it.
 @derive(Copy, Eq, Show)
 pub enum CanonicalLevel {
     NotClaimed
+    Access
     ReadFailed
     ExceedsCapacity
     LabellingRefused
@@ -88,6 +90,7 @@ priv fn put_level(mut out: std.bytes.Bytes, level: CanonicalLevel) {
         .LabellingRefused => out.push_bytes(b"\x82\x02\x03")
         .EncoderNotHeld => out.push_bytes(b"\x82\x02\x04")
         .NotClaimed => out.push_bytes(b"\x82\x02\x05")
+        .Access => out.push_bytes(b"\x82\x02\x06")
         .ReadFailed => out.push_bytes(b"\x82\x02\x07")
         .Unavailable => { assert false }
     }

@@ -47,7 +47,7 @@ priv fn add_declaration(mut entry: BlobEntry, m: Member, result: RebuildState) {
     } else {
         match result {
             .Verified => BlobState.Complete
-            .Refused => BlobState.Unchecked
+            .Refused | .NotRun => BlobState.Unchecked
             .Incomplete(_) => BlobState.Incomplete
         }
     }

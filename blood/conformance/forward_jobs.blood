@@ -1,0 +1,173 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn arrival_json(mut out: std.bytes.Bytes, records: [gts.ArrivalRecord]) {
+    out.push_str("[")
+    for i in 0..records.len() {
+        if i != 0 { out.push_str(",") }
+        let r = records[i]
+        out.push_str("[${r.kind},${r.segment},${r.position},${r.index},${r.status},")
+        if r.open.is_empty() { out.push_str("[1]]") }
+        else { out.push_str("[2,${std.json.encode(r.open)}]]") }
+    }
+    out.push_str("]")
+}
+
+priv fn coordinate(mut out: std.bytes.Bytes, value: Option<u64>) {
+    out.push_str(",")
+    if value is .Some(n) { out.push_u64(n) } else { out.push_str("null") }
+}
+
+priv fn point_findings(mut out: std.bytes.Bytes, list: [gts.Finding]) -> bool {
+    out.push_str("[")
+    for i in 0..list.len() {
+        if i != 0 { out.push_str(",") }
+        let f = list[i]
+        let name = match f.code {
+            .UnsupportedRegistryVersion => "unsupported_registry_version"
+            .UncommittedTail => "uncommitted_tail"
+            .LineageBegins => "lineage_begins"
+            .LineageMismatch => "lineage_mismatch"
+            .StoredCheckMismatch => "stored_check_mismatch"
+            .CommitCountMismatch => "commit_count_mismatch"
+            .CommitRootMismatch => "commit_root_mismatch"
+            .IndexClaimFailed => "index_claim_failed"
+            .DeclaredOrderViolated => "declared_order_violated"
+            .ForwardReference => "forward_reference"
+            .IllFormedTerm => "ill_formed_term"
+            .PositionConstraint => "position_constraint"
+            .OpaqueTerm => "opaque_term"
+            .MissingDependency => "missing_dependency"
+            .DamagedFrame => "damaged_frame"
+            .MalformedValue => "malformed_value"
+            .ExceedsCapacity => "exceeds_capacity"
+            _ => { return false }
+        }
+        let reason = match f.reason {
+            .None => "null"
+            .Some(.Value) => "\"value\""
+            .Some(.Ordinal) => "\"ordinal\""
+            .Some(.Head) => "\"head\""
+            .Some(.IndexHead) => "\"index_head\""
+            .Some(.IndexRoot) => "\"index_root\""
+            .Some(.IndexOffsets) => "\"index_offsets\""
+            .Some(.IndexLocator) => "\"index_locator\""
+            .Some(.PayloadDigest) => "\"payload_digest\""
+            .Some(.TotalFormed) => "\"total_formed\""
+            .Some(.TotalDecoded) => "\"total_decoded\""
+            .Some(.StoredSize) => "\"stored_size\""
+            .Some(.DecodedSize) => "\"decoded_size\""
+            .Some(.DecodedLength) => "\"decoded_length\""
+            .Some(.InconsistentCounts) => "\"inconsistent_counts\""
+            .Some(.UnorderedOrRepeated) => "\"unordered_or_repeated\""
+            .Some(.OutOfRange) => "\"out_of_range\""
+            .Some(.ForbiddenCombination) => "\"forbidden_combination\""
+            .Some(.ReferenceTarget) => "\"reference_target\""
+            _ => { return false }
+        }
+        out.push_str("[\"$name\",$reason")
+        coordinate(mut out, f.position)
+        coordinate(mut out, f.count)
+        coordinate(mut out, f.offset)
+        coordinate(mut out, f.length)
+        out.push_str("]")
+    }
+    out.push_str("]")
+    true
+}
+
+/// Project the live typed result and hash its encoding at the
+/// requested input point. Listings come only from handovers.
+priv fn point_json(
+    mut out: std.bytes.Bytes, r: gts.ForwardResult, history: [gts.ArrivalRecord], at: u64, end: bool,
+) -> bool {
+    let bytes = std.bytes.Bytes.new()
+    r.encode(mut bytes)
+    let sha = std.enc.hex_str(std.crypto.sha256(bytes))
+    out.push_str("{\"at\":$at,\"end\":$end,\"tag\":\"second_generation\",\"result_sha256\":\"$sha\",\"file_findings\":")
+    if !point_findings(mut out, r.findings) { return false }
+    out.push_str(",\"segments\":[")
+    for i in 0..r.segments.len() {
+        if i != 0 { out.push_str(",") }
+        let s = r.segments[i]
+        out.push_str("{\"ordinal\":${s.ordinal},\"findings\":")
+        if !point_findings(mut out, s.findings) { return false }
+        out.push_str(",\"frames\":[")
+        for j in 0..s.frames.len() {
+            if j != 0 { out.push_str(",") }
+            let f = s.frames[j]
+            let link = match f.link { .Linked => "linked", .Healed => "healed", .Broken => "broken" }
+            let fold = match f.fold {
+                .Folded => "[\"folded\"]"
+                .NotContent => "[\"not_content\"]"
+                .Opaque(.Damaged) => "[\"opaque\",\"damaged\"]"
+                .Opaque(.Malformed) => "[\"opaque\",\"malformed\"]"
+                .Opaque(.ExceedsCapacity) => "[\"opaque\",\"exceeds_capacity\"]"
+                .Opaque(.UnknownCodec) => "[\"opaque\",\"unknown_codec\"]"
+                .Opaque(_) => { return false }
+            }
+            out.push_str("{\"position\":${f.position},\"link\":\"$link\",\"fold\":$fold,\"findings\":")
+            if !point_findings(mut out, f.findings) { return false }
+            out.push_str("}")
+        }
+        out.push_str("]}")
+    }
+    out.push_str("],\"listing\":")
+    arrival_json(mut out, history)
+    out.push_str("}")
+    true
+}
+
+priv fn feed_forward(
+    mut walk: gts.ForwardRead, input: [u8], mut at: u64, mut history: Vec<gts.ArrivalRecord>, keep: bool,
+) -> bool {
+    while at < input.len() {
+        let result: Option<Option<gts.FrameBatch>> = try { walk.next(input, mut at)? }
+        let .Some(batch) = result else { return false }
+        if keep && batch is .Some(b) {
+            for item in move b.items { history.push(move item.record) }
+        }
+    }
+    true
+}
+
+priv fn forward_fields(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str],
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    if failure_of(c)? is .Some(_) || c.opt_field("read")? is .Some(_) { return false }
+    let reader = reader_of(hex_field(c, "read_result")?)?
+    if reader.registry != gts.REGISTRY_VERSION || reader.access != 2 || reader.marks is .Some(_)
+        || !reader.keys.trusted_keys.is_empty() || !reader.keys.held_keys.is_empty() { return false }
+    let cap = read_capacity(c.field("capacity")?)?
+    if cap != reader.capacity { fail BadExpectation {} }
+    let walk = gts.ForwardRead.new(cap)
+    let history: Vec<gts.ArrivalRecord> = []
+    let at: u64 = 0
+    if names.len() == 2 {
+        let points = c.field("stream_points")?
+        out.push_str(",\"stream_points\":[")
+        let first = true
+        while points.next_elem()? is .Some(point) {
+            let to = point.field("at")?.as_u64()?
+            let end = point.field("end")?.as_bool()?
+            if to < at || to > input.len() { fail BadExpectation {} }
+            if !feed_forward(mut walk, input[..to], mut at, mut history, true) { return false }
+            if end && (at == 0 || !walk.at_boundary()) { return false }
+            if !first { out.push_str(",") }
+            first = false
+            let complete = false
+            walk.visit({ r => complete = point_json(mut out, r, history, at, end) }) catch { _ => { fail BadExpectation {} } }
+            if !complete { return false }
+        }
+        out.push_str("]")
+    }
+    if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
+    let .Ok(report) = try { walk.finish()? } else { return false }
+    let bytes = std.bytes.Bytes.new()
+    report.encode(mut bytes)
+    out.push_str(",\"read_result\":\"${std.enc.hex_str(bytes)}\"")
+    true
+}

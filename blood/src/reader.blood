@@ -906,23 +906,32 @@ priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgemen
 
 /// Compares the lineage of an opener with the segment before it.
 priv fn judge_lineage(r: State, d: [u8], f: OpenerFields, readable: bool, mut s: Segment) {
-    let first = r.segments.len() == 0
+    let n = r.segments.len()
+    let previous = n != 0 && r.segments[n - 1].report.outcome == .Readable
+    let head = if previous { Option.Some(r.segments[n - 1].chain.head) } else { Option<[u8; 32]>.None }
+    let ordinal = if previous { r.segments[n - 1].lineage } else { Option<u64>.None }
+    compare_lineage(mut s.report, d, f, readable, head, ordinal)
+}
+
+priv fn compare_lineage(
+    mut report: SegmentReport, d: [u8], f: OpenerFields, readable: bool, head: Option<[u8; 32]>, ordinal: Option<u64>,
+) {
+    let first = report.ordinal == 0
     let .Some(claimed) = f.previous_head else {
-        if !first { s.report.findings.push(Finding { code: .LineageBegins, step: STEP_OPENER }) }
+        if !first { report.findings.push(Finding { code: .LineageBegins, step: STEP_OPENER }) }
         return
     }
     if !readable { return }
     if first {
-        s.report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Ordinal), step: STEP_OPENER })
+        report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Ordinal), step: STEP_OPENER })
         return
     }
-    let n = r.segments.len() - 1
-    if r.segments[n].report.outcome != .Readable { return }
-    if r.segments[n].chain.head != stored_id(d, claimed) {
-        s.report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Head), step: STEP_OPENER })
+    let .Some(id) = head else { return }
+    if id != stored_id(d, claimed) {
+        report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Head), step: STEP_OPENER })
     }
-    if r.segments[n].lineage is .Some(before) && (before == std.u64.MAX || f.ordinal != before + 1) {
-        s.report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Ordinal), step: STEP_OPENER })
+    if ordinal is .Some(before) && (before == std.u64.MAX || f.ordinal != before + 1) {
+        report.findings.push(Finding { code: .LineageMismatch, reason: .Some(.Ordinal), step: STEP_OPENER })
     }
 }
 
@@ -1277,18 +1286,25 @@ priv fn segment_integrity(report: SegmentReport, damaged_region: bool) -> Integr
     for finding in report.findings {
         if finding.code == .MalformedValue { return .Damaged }
     }
-    let unchecked = false
+    let result = Integrity.Intact
     for f in report.frames {
         if f.transparent { continue }
-        if f.link == .Broken || f.payload == .Damaged { return .Damaged }
-        if f.payload is .Unchecked(_) { unchecked = true }
-        for finding in f.findings {
-            if finding.code is .MalformedValue | .DamagedFrame { return .Damaged }
-            if finding.reason == .Some(.TotalFormed) { unchecked = true }
-        }
-        for rebuild in f.rebuilds {
-            if rebuild.state == .Refused { unchecked = true }
-        }
+        let frame = frame_integrity(f)
+        if frame == .Damaged { return .Damaged }
+        if frame == .IntactUnchecked { result = frame }
+    }
+    result
+}
+
+priv fn frame_integrity(f: FrameReport) -> Integrity {
+    if f.link == .Broken || f.payload == .Damaged { return .Damaged }
+    let unchecked = f.payload is .Unchecked(_)
+    for finding in f.findings {
+        if finding.code is .MalformedValue | .DamagedFrame { return .Damaged }
+        if finding.reason == .Some(.TotalFormed) { unchecked = true }
+    }
+    for rebuild in f.rebuilds {
+        if rebuild.state is .Refused | .NotRun { unchecked = true }
     }
     if unchecked { .IntactUnchecked } else { .Intact }
 }

@@ -143,9 +143,13 @@ priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport)
         if finding.code == .MalformedValue { return .None }
     }
     let .Some(comparison) = compare_commit(d, e, peaks) else { return .None }
+    apply_commit(comparison, mut frame)
+}
+
+priv fn apply_commit(comparison: CommitComparison, mut frame: FrameReport) -> Option<ProofRoot> {
     if !comparison.count_matches {
         frame.findings.push(Finding {
-            code: .CommitCountMismatch, count: .Some(peaks.count - 1), position: .Some(frame.position), step: 13,
+            code: .CommitCountMismatch, count: .Some(comparison.observed.count - 1), position: .Some(frame.position), step: 13,
         })
     }
     if !comparison.root_matches {
