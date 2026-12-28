@@ -217,6 +217,10 @@ priv fn budget_stop(
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let cap = c.field("capacity")?
     if cap.field("access")?.as_str()? != "whole" {
+        if cap.field("access")?.as_str()? == "forward" && c.opt_field("stream_points")? is .Some(_) {
+            let input = forward_input(dir, c)?
+            link_points(mut run, c, input, read_capacity(cap)?, name, false)?
+        }
         skip(mut run, "the stop requires forward access")
         return
     }
@@ -548,7 +552,7 @@ priv fn run_case(
     if reader.access == 2 {
         let input = forward_input(dir, c)?
         forward_wire_case(mut run, name, c, expected, input, reader.capacity)?
-        skip(mut run, "forward result and arrival listing")
+        skip(mut run, "complete forward read result")
         return
     }
     if reader.access != 1 {

@@ -30,6 +30,7 @@ pub struct LinkStep {
     priv envelope: Option<Envelope> = .None
     priv opener: bool = false
     priv lost: bool = false
+    priv opaque: bool = false
 }
 
 /// Link state for a forward walk. The stored payload can exceed
@@ -101,6 +102,8 @@ priv fn link_item(
     }
     let .Some(e) = envelope else {
         step.malformed_head = malformed_item_head(d, kind, c.registry)
+        step.opaque = step.malformed_head || kind != .Some(OFFSETS) && kind != .Some(LOCATOR)
+            && kind != .Some(SNAPSHOT_LOCATOR)
         if c.registry != 0 && !step.malformed_head {
             if kind == .Some(OFFSETS) {
                 step.lost = try { read_offsets(d, 0, [])? } is .Err(_)

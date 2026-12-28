@@ -69,7 +69,7 @@ priv fn LinkHistory.matches(h: LinkHistory, expected: std.json.Cursor, mut check
     segments.next_elem()? is .None
 }
 
-/// Compare supported kinds together, preserving their order across
+/// Compare all kinds together, preserving their order across
 /// frames, including the two items a verified blob contributes.
 priv fn arrival_listing(
     history: LinkHistory, listing: std.json.Cursor, mut checked: u64,
@@ -78,7 +78,6 @@ priv fn arrival_listing(
     while rows.next_elem()? is .Some(row) {
         let values = row
         let kind = next_part(mut values)?.as_u64()?
-        if kind >= 1 && kind <= 4 { continue }
         if checked >= history.arrivals.len() { return false }
         let a = history.arrivals[checked]
         if kind != a.kind || next_part(mut values)?.as_u64()? != a.segment
@@ -100,10 +99,61 @@ priv fn arrival_listing(
     checked == history.arrivals.len()
 }
 
+/// Feed the exact bytes of a completed item to the scan observer.
+/// The payload step uses the wire reader's retained fields.
+priv fn observe_boundary(
+    mut h: LinkHistory, mut chain: gts.ForwardFrames, mut recovery: gts.ForwardRecovery,
+    mut ledger: gts.ForwardRecovery, move item: gts.WireItem, count: u64, cap: gts.Capacity, bytes: [u8],
+) fails { BadExpectation } {
+    let step = chain.step(item, count == cap.items_per_read, mut recovery) catch {
+        gts.LinkError.NotKept => {
+            h.delivery.unavailable = true
+            return
+        }
+        _ => { fail BadExpectation {} }
+    }
+    let segments = h.segments.len()
+    if !h.apply(item, step.links) { fail BadExpectation {} }
+    update_listing(mut h.delivery, mut ledger, bytes, move item, count, segments, step, mut h.arrivals) catch {
+        _ => { fail BadExpectation {} }
+    }
+}
+
+/// The replay buffer starts at the accepted opener. Consume it before
+/// the next input byte, with the count and charges at acceptance.
+priv fn replay_decision(
+    mut history: LinkHistory, mut wire: gts.ForwardWire, mut chain: gts.ForwardFrames,
+    mut recovery: gts.ForwardRecovery, mut ledger: gts.ForwardRecovery, cap: gts.Capacity,
+    decision: gts.ForwardDecision, survivors: u64,
+) fails { BadExpectation } {
+    let .Some(opener) = decision.opener else { fail BadExpectation {} }
+    wire = gts.ForwardWire.resume(cap, decision) catch { _ => { fail BadExpectation {} } }
+    chain.resume(opener.from, survivors)
+    history.segments.truncate(survivors)
+    history.pending = false
+    history.delivery = FrameQueue {}
+    let at: u64 = 0
+    while at < decision.replay.len() {
+        let start = at
+        let next = try { wire.next(decision.replay, mut at)? }
+        if next is .Err(.ItemCount { .. }) { return }
+        let .Ok(.Some(item)) = next else {
+            history.delivery.unavailable = true
+            return
+        }
+        observe_boundary(mut history, mut chain, mut recovery, mut ledger, move item, wire.item_count(), cap,
+            decision.replay[start..at])?
+        if history.delivery.accepted is .Some(_) || history.delivery.unavailable {
+            history.delivery.unavailable = true
+            return
+        }
+    }
+}
+
 /// Stop at each supplied input point. Do not read the next item
 /// to settle a pending link. A repeated point consumes no bytes.
 priv fn link_points(
-    mut run: Run, c: std.json.Cursor, input: [u8], cap: gts.Capacity, name: str,
+    mut run: Run, c: std.json.Cursor, input: [u8], cap: gts.Capacity, name: str, compare_links: bool,
 ) fails { std.json.Bad, BadExpectation } {
     let .Some(list) = c.opt_field("stream_points")? else { return }
     let points = list
@@ -122,43 +172,81 @@ priv fn link_points(
     let ledger = gts.ForwardRecovery.new(cap)
     let at: u64 = 0
     let stopped = false
+    let damage_search: Option<gts.ForwardRegion> = .None
+    let damaged_at: u64 = 0
     while points.next_elem()? is .Some(point) {
         if point.kind()? != .Object { continue }
-        let .Some(segments) = point.opt_field("segments")? else { continue }
+        if point.opt_field("segments")? is .None && point.opt_field("listing")? is .None { continue }
         let target = point.field("at")?.as_u64()?
         if target > input.len() || target < at { fail BadExpectation {} }
         while !stopped && at < target {
+            if std.mem.replace(mut damage_search, .None) is .Some(search) {
+                let result = recovery.search(mut search, input[..target], mut at, false) catch {
+                    _ => { fail BadExpectation {} }
+                }
+                let .Some(decision) = move result else {
+                    damage_search = .Some(move search)
+                    break
+                }
+                let .Some(opener) = decision.opener else {
+                    stopped = true
+                    break
+                }
+                if opener.from < damaged_at || opener.to != decision.point || history.pending {
+                    skip(mut run, "resumption displaces an earlier item")
+                    return
+                }
+                ledger = recovery.clone()
+                let survivors = history.segments.len()
+                replay_decision(mut history, mut wire, mut chain, mut recovery, mut ledger, cap, decision, survivors)?
+                if history.delivery.unavailable {
+                    skip(mut run, "stream replay needs another recovery decision")
+                    return
+                }
+                continue
+            }
             let next = try { wire.next(input[..target], mut at)? }
+            if next is .Err(.Undelimitable { offset, decided }) && history.delivery.run is .None {
+                damaged_at = offset
+                let count = wire.item_count()
+                let halted = std.mem.replace(mut wire, gts.ForwardWire.new(cap))
+                let .Some(suffix) = halted.finish() else { fail BadExpectation {} }
+                let n = history.segments.len()
+                let pos = if n == 0 { 0 } else { history.segments[n - 1].position + 1 }
+                let search = recovery.damaged(history.delivery.previous, suffix, count, pos) catch {
+                    _ => { fail BadExpectation {} }
+                }
+                damage_search = .Some(move search)
+                continue
+            }
             if next is .Err(_) {
                 stopped = true
                 break
             }
             let .Ok(.Some(item)) = next else { break }
-            let step = chain.step(item, wire.item_count() == cap.items_per_read, mut recovery) catch {
-                gts.LinkError.NotKept => {
-                    skip(mut run, "further stream links need fields beyond the retained bytes")
-                    return
-                }
-                _ => { fail BadExpectation {} }
+            let from = item.offset
+            observe_boundary(mut history, mut chain, mut recovery, mut ledger, move item, wire.item_count(), cap,
+                input[from..at])?
+            if std.mem.replace(mut history.delivery.accepted, .None) is .Some(decision) {
+                let survivors = history.delivery.surviving
+                recovery = ledger.clone()
+                replay_decision(mut history, mut wire, mut chain, mut recovery, mut ledger, cap, decision, survivors)?
             }
-            if !history.apply(item, step.links) { fail BadExpectation {} }
-            if !history.delivery.unavailable {
-                let accepted = try {
-                    update_listing(mut history.delivery, mut ledger, input[..at], move item, wire.item_count(),
-                        step, mut history.arrivals)?
-                }
-                if accepted is .Err(_) { fail BadExpectation {} }
-                if history.delivery.unavailable { skip(mut run, "arrivals after a displaced or overlapping run") }
+            if history.delivery.unavailable {
+                skip(mut run, "stream points need further recovery or fields beyond the retained bytes")
+                return
             }
         }
-        let checked: u64 = 0
-        run.link_points += 1
-        if !history.matches(segments, mut checked)? {
-            let label = c.str_or("label", "")?
-            run.lines.push_str("stream links differ $name [$label] at $target after $checked frames\n")
-            run.link_errors += 1
+        if compare_links && point.opt_field("segments")? is .Some(segments) {
+            let checked: u64 = 0
+            run.link_points += 1
+            if !history.matches(segments, mut checked)? {
+                let label = c.str_or("label", "")?
+                run.lines.push_str("stream links differ $name [$label] at $target after $checked frames\n")
+                run.link_errors += 1
+            }
+            run.point_links += checked
         }
-        run.point_links += checked
         if !history.delivery.unavailable && point.opt_field("listing")? is .Some(listing) {
             let count: u64 = 0
             run.arrival_points += 1

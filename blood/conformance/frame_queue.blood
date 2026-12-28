@@ -3,66 +3,101 @@
 
 namespace conformance
 
-
-/// The observer projects only walks without an accepted resumption.
-/// A second charge counter preserves the scan order independently
-/// of the payload projections at the earlier prefix boundaries.
+/// Hold arrivals behind the first undecided scan. The caller keeps
+/// the earlier records. Scan charges use a separate ledger until the
+/// order of the later payload checks is known.
 priv struct FrameQueue {
     before: Option<gts.WireItem> = .None
     previous: Option<gts.WireItem> = .None
     run: Option<gts.ForwardRun> = .None
+    lost: u64 = 0
+    surviving: u64 = 0
+    displaced: Option<gts.FrameArrival> = .None
     held: Vec<gts.ArrivalRecord> = []
     debits: Vec<u64> = []
+    overlapping: bool = false
     unavailable: bool = false
+    accepted: Option<gts.ForwardDecision> = .None
 }
 
-priv fn update_listing(
-    mut q: FrameQueue, mut ledger: gts.ForwardRecovery, received: [u8], move item: gts.WireItem,
-    count: u64, step: gts.FrameStep, mut frames: Vec<gts.ArrivalRecord>,
+/// A decision at this boundary precedes any new failure of the
+/// successor. Its bytes can start a fresh scan if the first fails.
+priv fn advance_run(
+    mut q: FrameQueue, mut ledger: gts.ForwardRecovery, bytes: [u8], end: u64, mut records: Vec<gts.ArrivalRecord>,
 ) fails { gts.ScanError } {
-    let first = item.offset
-    let debit: Option<u64> = .None
-    if step.links.frame is .Some(frame) { debit = frame.debit }
-    // The witness cannot bring its healed predecessor into a run.
-    if step.links.prior is .Some(prior) && prior.link == .Healed { q.previous = .None }
-    if step.arrivals.scan is .Some(lost) {
-        if q.run is .Some(_) {
+    let .Some(waiting) = std.mem.replace(mut q.run, .None) else { return }
+    let run = move waiting
+    let cursor: u64 = 0
+    run.feed(bytes, mut cursor)?
+    if !run.ready() {
+        q.run = .Some(move run)
+        return
+    }
+    let decision = ledger.decide(move run, false)?
+    if decision.opener is .Some(opener) {
+        // Displacing an earlier item, or replaying a charged content
+        // frame, needs a rollback of more than the segment ordinal.
+        if opener.from < q.lost || decision.point != end || !q.debits.is_empty() {
             q.unavailable = true
             return
         }
-        // In the absence of an acceptance only the charge and
-        // decision point matter here. Position labels the refusal.
-        let pos = if step.payload is .Some(p) { p.position } else { 0 }
-        if lost == item.offset {
-            if debit is .Some(n) { let _ = ledger.charge(n) }
-            debit = .None
-            q.run = .Some(ledger.start(q.previous, item, count, pos)?)
-            first = item.end
-        } else {
-            let .Some(prior) = q.previous else { fail gts.ScanError.InvalidRun }
-            if prior.offset != lost || count < 2 { fail gts.ScanError.InvalidRun }
-            q.run = .Some(ledger.start(q.before, prior, count - 1, pos - std.num.min(pos, 1))?)
+        if q.displaced is .Some(frame) {
+            records.push(gts.ArrivalRecord { kind: 8, segment: frame.segment, position: frame.position, index: 0 })
+        }
+        q.accepted = .Some(move decision)
+        return
+    }
+    if q.overlapping {
+        q.unavailable = true
+        return
+    }
+    for n in q.debits { let _ = ledger.charge(n) }
+    let released = std.mem.replace(mut q.held, [])
+    for record in move released { records.push(move record) }
+    q.debits.clear()
+}
+
+priv fn update_listing(
+    mut q: FrameQueue, mut ledger: gts.ForwardRecovery, bytes: [u8], move item: gts.WireItem,
+    count: u64, segments: u64, step: gts.FrameStep, mut records: Vec<gts.ArrivalRecord>,
+) fails { gts.ScanError } {
+    if item.end - item.offset != bytes.len() { fail gts.ScanError.InvalidRun }
+    advance_run(mut q, mut ledger, bytes, item.end, mut records)?
+    if q.accepted is .Some(_) && step.payload is .Some(_) {
+        q.unavailable = true
+        q.accepted = .None
+    }
+    if q.unavailable || q.accepted is .Some(_) { return }
+    let debit: Option<u64> = .None
+    if step.links.frame is .Some(frame) { debit = frame.debit }
+    if step.links.prior is .Some(prior) && prior.link == .Healed { q.previous = .None }
+    if step.arrivals.scan is .Some(lost) {
+        if q.run is .Some(_) { q.overlapping = true }
+        else {
+            q.lost = lost
+            q.surviving = segments
+            q.displaced = step.arrivals.displaced
+            let pos = if step.payload is .Some(p) { p.position } else { 0 }
+            if lost == item.offset {
+                if debit is .Some(n) { let _ = ledger.charge(n) }
+                debit = .None
+                q.run = .Some(ledger.start(q.previous, item, count, pos)?)
+                advance_run(mut q, mut ledger, bytes[..0], item.end, mut records)?
+            } else {
+                let .Some(prior) = q.previous else { fail gts.ScanError.InvalidRun }
+                if prior.offset != lost || count < 2 { fail gts.ScanError.InvalidRun }
+                q.run = .Some(ledger.start(q.before, prior, count - 1, pos - std.num.min(pos, 1))?)
+                advance_run(mut q, mut ledger, bytes, item.end, mut records)?
+            }
+            if q.unavailable || q.accepted is .Some(_) { return }
         }
     }
-    if std.mem.replace(mut q.run, .None) is .Some(waiting) {
-        let run = waiting
-        for frame in step.arrivals.items { q.held.push(frame.record.clone()) }
+    if q.run is .Some(_) {
+        for arrival in step.arrivals.items { q.held.push(arrival.record.clone()) }
         if debit is .Some(n) { q.debits.push(n) }
-        run.feed(received, mut first)?
-        if run.ready() {
-            let decision = ledger.decide(move run, false)?
-            if decision.opener is .Some(_) {
-                q.unavailable = true
-                return
-            }
-            for n in q.debits { let _ = ledger.charge(n) }
-            let released = std.mem.replace(mut q.held, [])
-            for record in move released { frames.push(move record) }
-            q.debits.clear()
-            } else { q.run = .Some(move run) }
     } else {
         if debit is .Some(n) { let _ = ledger.charge(n) }
-        for frame in step.arrivals.items { frames.push(frame.record.clone()) }
+        for arrival in step.arrivals.items { records.push(arrival.record.clone()) }
     }
     q.before = std.mem.replace(mut q.previous, .Some(move item))
 }

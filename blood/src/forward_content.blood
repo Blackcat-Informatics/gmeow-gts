@@ -40,6 +40,10 @@ pub enum IndexClaim {
 }
 
 pub enum ArrivalValue {
+    Term(ArrivalTerm)
+    Row(ContentLine)
+    Binding(ArrivalEntry)
+    Entry(ArrivalEntry)
     Frame([u8; 32])
     Declaration(ArrivalDeclaration)
     Unit { digest: [u8; 32], bytes: Vec<u8> }
@@ -53,9 +57,37 @@ pub struct Arrival {
 }
 
 priv fn deliver(mut batch: FrameBatch, frame: FrameArrival, index: u64, move value: ArrivalValue) {
-    let r = ArrivalRecord { segment: frame.segment, position: frame.position, index, kind: 8 }
+    deliver_status(mut batch, frame, index, 1, move value)
+}
+
+priv fn deliver_status(
+    mut batch: FrameBatch, frame: FrameArrival, index: u64, status: u64, move value: ArrivalValue,
+) {
+    let r = ArrivalRecord { segment: frame.segment, position: frame.position, index, kind: 8, status }
+    let active = status == 1 || status == 5
     match value {
         .Frame(_) => {}
+        .Term(_) => { r.kind = 1 }
+        .Row(row) => {
+            r.kind = 2
+            if active {
+                r.open.push(3)
+                if row is .Annotation(_) { r.open.push(4) }
+                if row is .EmptyGraph(_) { r.open.push(5) }
+            }
+        }
+        .Binding(record) => {
+            r.kind = 3
+            if active {
+                if record.foreign_blank { r.open.push(1) }
+                r.open.push(2)
+                r.open.push(3)
+            }
+        }
+        .Entry(record) => {
+            r.kind = 4
+            if active && record.foreign_blank { r.open.push(1) }
+        }
         .Declaration(d) => {
             r.kind = 5
             if d.kind != VALUE && !(d.body_length is .Some(_) && d.kind == 4) { r.open = [3, 6] }
@@ -69,8 +101,13 @@ priv fn deliver(mut batch: FrameBatch, frame: FrameArrival, index: u64, move val
     batch.items.push(Arrival { record: move r, value: move value })
 }
 
-priv fn deliver_members(mut batch: FrameBatch, frame: FrameArrival, keys: gts.hash.Contexts, move members: Vec<Member>) {
+priv fn deliver_members(
+    mut batch: FrameBatch, frame: FrameArrival, keys: gts.hash.Contexts, mut values: Values, move members: Vec<Member>,
+) {
     for m in move members {
+        if m.kind == VALUE {
+            values.candidates.insert(ValuePair { digest: digest_key(m.digest), length: m.length }, Candidate {})
+        }
         let i = m.index ?? 0
         if m.kind != CHUNK {
             let packed = m.index is .Some(_)
@@ -120,16 +157,20 @@ priv fn deliver_content(
         return
     }
     if f.order.stopped { return }
-    let members = try {
-        let content = inspect_content(header, t, foreign, .None)?
-        if t == PACK { read_pack(bytes, content.count, content.units, foreign)? }
-        else {
-            read_body(mut content.members[0], bytes)?
-            move content.members
-        }
+    let result = try {
+        let c = inspect_content(header, t, foreign, f.order.scope.base)?
+        typed_payload(mut c, header, bytes, t, foreign, mut f.formed, mut f.order.terms.spellings, true)?
+        move c
     }
-    match move members {
-        .Ok(values) => { deliver_members(mut batch, frame, f.links.keys, move values) }
+    match move result {
+        .Ok(c) => {
+            if c.refused is .Some(_) { return }
+            if t <= SUPPRESS {
+                deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts)
+            } else {
+                deliver_members(mut batch, frame, f.links.keys, mut f.values, move c.members)
+            }
+        }
         .Err(v) => { if v.reason == .UnknownFrameType { f.order.stopped = true } }
     }
 }

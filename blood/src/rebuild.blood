@@ -93,6 +93,15 @@ priv fn digest_key(d: [u8; 32]) -> DigestKey {
     }
 }
 
+priv fn digest_octets(k: DigestKey) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.with_capacity(32)
+    bytes.push_u64_be(k.a)
+    bytes.push_u64_be(k.b)
+    bytes.push_u64_be(k.c)
+    bytes.push_u64_be(k.d)
+    stored_id(bytes, gts.cbor.Span { from: 0, to: 32 })
+}
+
 priv struct UnitIndex {
     first: Map<DigestKey, (u64, u64)>
     clear: Map<DigestKey, u64>

@@ -189,6 +189,10 @@ priv fn before(id: u64, bound: Option<u64>) -> bool {
     id < n
 }
 
+priv fn unreadable_at(scope: Scope, term: Defined, id: u64) -> bool {
+    scope.doubt || before(id, scope.broken) || !term.readable
+}
+
 /// P3 §4.2 orders the tests over the whole row, never per id.
 /// The first pass drops a forward reference even when another id
 /// would hold the row. Only a fully readable row reaches the slot test.
@@ -203,7 +207,7 @@ priv fn check_ids(
     }
     for id in ids {
         let term = definition(d, id)
-        if scope.doubt || before(id, scope.broken) || !term.readable {
+        if unreadable_at(scope, term, id) {
             issues.held = true
             graph.held = true
             file.held = true
@@ -309,7 +313,7 @@ priv fn collect_entries(
             let term = definition(d, local)
             if term.name is .Some(id) { slots.push(.Term(id)) }
             if !term.own { own = false }
-            if scope.doubt || before(local, scope.broken) || !term.readable
+            if unreadable_at(scope, term, local)
                 || leaf.slot == .Subject && !resource(term.kind) || leaf.slot == .Predicate && term.kind != 1 { held = true }
         }
         let count = entry.end - start
@@ -361,7 +365,7 @@ priv fn collect_segment(
         for language in facts.languages { languages.push(intern_text(mut file, language.clone())) }
         let literal_kinds: Map<u64, u64> = Map.new()
         for t in facts.terms {
-            let term = judge_term(d, t, segment, scope.doubt, false, mut values, mut issues)
+            let term = judge_term(d, t, segment, scope.doubt, .Whole, mut values, mut issues)
             if term.readable && (t.kind == 2 || t.kind == 5) {
                 term.name = literal_id(mut file, values, d, t, languages)
             } else if term.readable && t.text is .Some(text) {

@@ -43,6 +43,8 @@ priv struct FrameOrder {
     keys: Vec<ForwardKey> = []
     header: [u8; 32] = [0; 32]
     terms: SegmentTerms = SegmentTerms {}
+    dictionary: Dictionary = Dictionary {}
+    scope: Scope = Scope { base: .Some(0), doubt: false }
     used: Set<u64> = Set.new()
 }
 
@@ -64,7 +66,10 @@ priv fn waiting_key(f: ForwardFrames, d: [u8], e: Envelope, p: ForwardPayload) -
 priv fn settle_identifier(
     mut f: ForwardFrames, mut batch: FrameBatch, prior: ForwardLink, mut recovery: ForwardRecovery,
 ) needs { ReadSignal } fails { ReadStopped } {
-    if prior.link == .Broken { batch.scan = .Some(prior.offset) }
+    if prior.link == .Broken {
+        batch.scan = .Some(prior.offset)
+        f.order.scope.broken = f.order.scope.base
+    }
     let .Some(waiting) = std.mem.replace(mut f.order.witness, .None) else { return }
     let frame = waiting
     if prior.link == .Healed && batch.scan is .Some(_) { batch.displaced = .Some(frame.arrival) }
@@ -110,9 +115,17 @@ priv fn frame_arrivals(
         let ordinal = if f.order.opened { f.order.ordinal + 1 } else { f.order.ordinal }
         f.order = FrameOrder { ordinal, opened: true, header: f.links.last }
     }
+    if step.links.opaque { f.order.scope.doubt = true }
     let .Some(link) = step.links.frame else { return batch }
     let .Some(e) = step.links.envelope else { return batch }
     let .Some(p) = step.payload else { return batch }
+    f.order.scope.base = f.order.terms.next
+    if link.link == .Broken && !link.pending && !link.transparent { f.order.scope.broken = f.order.scope.base }
+    if e.frame_type == .Some(1) && element_length(e, 4) <= f.links.stored_limit {
+        let w = gts.cbor.Walker.new()
+        let runs = reserve_header(mut w, d[e.at[4]..e.at[5]], f.links.registry != REGISTRY_VERSION, mut f.order.terms)
+        for run in runs { f.order.dictionary.reserved.push(run) }
+    }
     if e.frame_type == .Some(KEYS) || e.frame_type == .Some(SEALED) { f.order.prohibited = true }
     if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && f.links.registry != REGISTRY_VERSION
         && e.critical == .Some(true) && e.transparent is .Some(_) { f.order.stopped = true }
@@ -121,7 +134,7 @@ priv fn frame_arrivals(
     let arrival = FrameArrival { segment: f.order.ordinal, position: p.position, identifier: id }
     let key = if at_limit { Option<ForwardKey>.None } else { waiting_key(f, d, e, p) }
     let kind = e.frame_type ?? 0
-    let typed = (kind >= CHUNK && kind <= PACK || kind == INDEX || kind == STRUCTURAL_INDEX)
+    let typed = (kind >= 1 && kind <= PACK || kind == INDEX || kind == STRUCTURAL_INDEX)
         && e.fault is .None && type_rule(e) is .None && p.state == .Verified
     let seal: Option<ForwardSeal> = .None
     if kind == SEALED && p.state == .Verified && e.fault is .None && f.current is .Direct(source) {

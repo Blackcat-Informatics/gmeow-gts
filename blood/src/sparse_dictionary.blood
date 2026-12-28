@@ -18,12 +18,7 @@ priv struct RangeDictionary {
 priv fn reference_name(
     mut dict: RangeDictionary, t: TermFact, pair: ValuePair, languages: [str],
 ) -> u64 fails { RangeReason } {
-    let bytes = std.bytes.Bytes.new()
-    bytes.push_u64_be(pair.digest.a)
-    bytes.push_u64_be(pair.digest.b)
-    bytes.push_u64_be(pair.digest.c)
-    bytes.push_u64_be(pair.digest.d)
-    let digest = stored_id(bytes, gts.cbor.Span { from: 0, to: 32 })
+    let digest = digest_octets(pair.digest)
     let length = pair.length
     // The internal key is disjoint from the two-field blank source.
     let key = std.bytes.Bytes.new()
@@ -61,7 +56,7 @@ priv fn range_terms(
     let languages: Vec<u64> = []
     for text in facts.languages { languages.push(intern_text(mut dict.file, text.clone())) }
     for t in facts.terms {
-        let term = judge_term(dict.ids, t, 0, false, true, mut values, mut issues)
+        let term = judge_term(dict.ids, t, 0, false, .Sparse, mut values, mut issues)
         if term.readable {
             if t.reference is .Some(pair) {
                 term.name = .Some(reference_name(mut dict, t, pair, facts.languages)?)

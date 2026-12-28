@@ -201,8 +201,9 @@ priv fn forward_wire_case(
             run.recovery_errors += 1
         }
     }
-    let .Some(positions) = forward_positions(expected)? else { return }
-    link_points(mut run, c, input, cap, name)?
+    let final_positions = forward_positions(expected)?
+    link_points(mut run, c, input, cap, name, final_positions is .Some(_))?
+    let .Some(positions) = final_positions else { return }
     run.wire_files += 1
     run.wire_frames += positions.frames.len()
     let checks = BoundaryChecks {}

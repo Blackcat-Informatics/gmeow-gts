@@ -46,6 +46,7 @@ pub struct ForwardFrames {
     priv order: FrameOrder = FrameOrder {}
     priv sealing: ForwardSealing
     priv formed: Budget
+    priv values: Values = Values {}
     priv position: u64 = 0
     priv direct: Vec<DirectPayload> = []
     priv current: PayloadLocation = .Absent

@@ -101,8 +101,7 @@ priv fn direct_term(file: Dataset, ids: [u64], symbol: u64, labels: OwnLabels) -
     .Iri(name.text.clone())
 }
 
-priv fn delivered_target(record: FoldRecord) -> Option<RecordTarget> {
-    let bytes = record.target
+priv fn record_target(bytes: [u8]) -> Option<RecordTarget> {
     if bytes.is_empty() { return .None }
     let id = stored_id(bytes, gts.cbor.Span { from: bytes.len() - 32, to: bytes.len() })
     if bytes[1] == 1 { return .Some(.Blob(id)) }
@@ -125,7 +124,7 @@ priv fn deliver_records(mut content: FoldContent, g: GraphFold, ids: [u64], sele
                 else { slots.push(slot.clone()) }
             }
             let record = ContentRecord {
-                kind: kinds[r.suppression], slots: move slots, target: delivered_target(r), encoded: pair.0.into_vec(),
+                kind: kinds[r.suppression], slots: move slots, target: record_target(r.target), encoded: pair.0.into_vec(),
             }
             if suppress { content.suppression.push(move record) }
             else {

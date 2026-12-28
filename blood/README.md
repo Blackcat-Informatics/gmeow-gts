@@ -356,6 +356,16 @@ owns the plaintext returned in earlier batches.
   its witness. Eligible keys wait for a layout decision across transparent
   frames, including a parity frame that heals the keys. A declared end
   adds no arrival for a frame still waiting.
+- Terms carry their original ids and storage tags. The reader reserves
+  the ids of a well-formed run even if its payload is refused. A value
+  reference needs a preceding declaration with the same digest and
+  length. Declarations survive an opener and the term dictionary resets.
+  A later declaration leaves earlier unreadable terms unchanged.
+- Rows retain their column ids and annotation counts, including held
+  and dropped rows. Bindings and suppression entries use leaf preorder.
+  Forward references take precedence over unreadable ids. A commit
+  leaves earlier rows held after a broken link. The open kinds identify
+  the effects that later items can change.
 - Declarations carry the frame type or pack member kind. A pack
   contributes nothing until its entire directory and all bodies pass
   their grammar checks. A blob keeps its declaration when the unit
@@ -1236,22 +1246,29 @@ framing findings. It feeds the input in slices of increasing size.
 It checks each link, including those after a refused stored payload,
 each payload and stored state, the committed frame count and the
 encoded uncommitted tail finding of each segment.
-At each supplied stream point the observer
-checks segment ordinals, frame positions and links against the bytes
-available so far. A repeated point consumes no input. A successor
-can change a pending link only once it arrives. The observer compares
-the frame, declaration, unit and index claim items of each supplied
-listing in delivery order, including their index, status and finality. It holds the items until the scan
-decides the run and skips this comparison after an accepted opener
-or an overlapping run. Engine tests check the accompanying identifiers,
-declaration fields, verified bytes and claim values.
+Where the stream point supplies segment details and the walk needs
+no resumption, the observer checks ordinals, frame positions and links
+against the bytes available so far. A repeated point consumes no input.
+A successor can change a pending link only once it arrives.
+
+The observer compares all eight kinds of arrival together in delivery
+order, including the index, status and finality of each item. A point
+can carry a listing without segment details. The observer holds items
+during a scan and feeds the replay bytes of an accepted opener before
+consuming further input. It reports a skip if replay would require
+undoing earlier content charges, displacing an earlier item, or
+resolving another scan inside the replay. Engine tests check the
+values that accompany the records, including term ids, row columns,
+foreign leaves, declaration fields, verified bytes and claim values.
 
 The P7 resync examples also check the first
 scan decision against the stored opener offset, gap and refused
 charge. The recovered-segment budget example compares these fields
 at the supplied prefix boundaries and at the end, where a long
-successor can rule out the earlier recovery. The full forward result
-and the remaining kinds of arrival are outside these comparisons.
+successor can rule out the earlier recovery. The observer does not yet
+encode the full forward result or compare the digest of that result at
+each point. A listing comparison alone cannot satisfy a job that also
+requires those fields.
 
 For P7 sparse reads the observer uses the query and limits supplied
 with each case. It compares the entire encoded answer, each range in
