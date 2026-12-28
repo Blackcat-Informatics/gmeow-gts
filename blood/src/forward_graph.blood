@@ -129,12 +129,25 @@ priv fn deliver_entries(
 /// A declaration serves only later terms. The dictionary resets at
 /// every opener, while declared value pairs survive across segments.
 priv fn deliver_graph(
-    mut order: FrameOrder, mut values: Values, mut batch: FrameBatch, frame: FrameArrival, move facts: FrameFacts,
+    mut order: FrameOrder, mut values: Values, mut batch: FrameBatch, frame: FrameArrival, move facts: FrameFacts, clear: bool,
 ) -> Resolution {
     let issues = Resolution {}
     let index: u64 = 0
+    let languages: Vec<u64> = []
+    if clear && order.clear_prefix {
+        for text in facts.languages { languages.push(intern_text(mut order.names, text.clone())) }
+    }
     for t in move facts.terms {
         let term = judge_term(order.dictionary, t, frame.segment, order.scope.doubt, .Forward, mut values, mut issues)
+        if clear && !term.indirect && order.clear_prefix {
+            name_definition(mut term, mut order.names, values, order.dictionary, t, languages, frame.segment)
+            if term.name is .Some(id) {
+                summary_key(mut order.hashes, order.names, id, frame.segment)
+                if t.typed is .Some(value) && !order.hashes.ordered.contains(id) {
+                    order.hashes.ordered.insert(id, ordered_source_key(value))
+                }
+            }
+        }
         order.dictionary.terms.insert(t.id, term)
         let status: u64 = if !term.readable { 4 } else if term.indirect { 5 } else { 1 }
         deliver_status(mut batch, frame, index, status, .Term(arrival_term(move t, facts.languages)))

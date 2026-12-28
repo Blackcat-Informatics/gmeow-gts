@@ -124,7 +124,7 @@ pub struct ForwardObservation {
 pub fn observe_forward(
     input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool,
 ) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
-    observe_stream(input, capacity, profiles, keys, end, false)?
+    observe_stream(input, capacity, profiles, keys, end, false, { _ => {} })?
 }
 
 /// Retain authorized clear occurrences for scans at declared end.
@@ -132,12 +132,21 @@ pub fn observe_forward(
 pub fn observe_forward_units(
     input: [u8], capacity: Capacity, keys: VerificationKeys, audience: [u8; 32],
 ) -> ForwardUnitEvidence fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
-    let observation = observe_stream(input, capacity, ProfileChecks {}, keys, true, true)?
+    observe_forward_search(input, capacity, keys, audience, { _ => {} })?
+}
+
+/// Deliver arrivals as they become available during a forward search read.
+/// Earlier arrivals remain provisional if a later step fails.
+pub fn observe_forward_search(
+    input: [u8], capacity: Capacity, keys: VerificationKeys, audience: [u8; 32], visit: Arrival -> (),
+) -> ForwardUnitEvidence fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let observation = observe_stream(input, capacity, ProfileChecks {}, keys, true, true, visit)?
     ForwardUnitEvidence { observation: move observation, audience }
 }
 
 priv fn observe_stream(
     input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool, retain: bool,
+    visit: Arrival -> (),
 ) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     let walk = ForwardRead.with_keys(capacity, keys)?
     defer walk.wipe()
@@ -147,7 +156,9 @@ priv fn observe_stream(
     let hash = gts.blake3.Hasher.new()
     while at < input.len() {
         let start = at
-        let _ = walk.next(input, mut at)?
+        if walk.next(input, mut at)? is .Some(batch) {
+            for item in batch.items { visit(item) }
+        }
         if at <= start { fail ForwardUnavailable.InFlight }
         hash.update(input[start..at])
     }

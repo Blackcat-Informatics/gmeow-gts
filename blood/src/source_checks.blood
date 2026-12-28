@@ -13,6 +13,15 @@ priv fn contributes_to_source(family: u64, kind: u64) -> bool {
     kind == 1
 }
 
+priv fn source_facts(
+    mut set: DerivedPostings, position: u64, kind: u64, facts: FrameFacts, d: Dictionary,
+    file: Dataset, keys: SummaryKeys, base: Option<u64>,
+) {
+    if kind == 1 { definition_postings(mut set, position, facts, d, file, keys) }
+    else if kind <= 5 { row_postings(mut set, position, kind, facts, d, file, keys, base) }
+    else { entry_postings(mut set, position, facts, d, keys, base) }
+}
+
 priv fn derive_postings(
     s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys, index: SourceIndex,
 ) -> DerivedPostings {
@@ -35,9 +44,7 @@ priv fn derive_postings(
                 add_tuple(mut set, location, target_tuple("decl", qualified_source(m.digest)))
             }
         } else if s.facts.get_view(i) is .Some(facts) {
-            if kind == 1 { definition_postings(mut set, position, facts, d, file, keys) }
-            else if kind <= 5 { row_postings(mut set, position, kind, facts, d, file, keys, base) }
-            else { entry_postings(mut set, position, facts, d, keys, base) }
+            source_facts(mut set, position, kind, facts, d, file, keys, base)
         }
     }
     set.postings.sort_by { a, b => posting_order(a, b) }

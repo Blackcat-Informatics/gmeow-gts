@@ -1730,5 +1730,18 @@
   ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#10/forward"],
   ["P7", 2521, 2535, "70f3f17231a351f7b34d9129061b38343e655c774699f5e5025134adaf4910df", "P5/string-index.json#3/forward"],
   ["P7", 2521, 2535, "70f3f17231a351f7b34d9129061b38343e655c774699f5e5025134adaf4910df", "P5/string-index.json#4/forward"],
-  ["P7", 2542, 2543, "ac2488b8da74e8954f7a8cf1d3957753b6673604224ceed1b1d32601493fd97d", "P5/string-index.json#7/forward"]
+  ["P7", 2542, 2543, "ac2488b8da74e8954f7a8cf1d3957753b6673604224ceed1b1d32601493fd97d", "P5/string-index.json#7/forward"],
+  ["P5", 788, 790, "22233ce0646cde11378aea00bc3f81c403ba0a31254c3c8dbffd5ffeb90aaee4", "gts.P5 a refused summary reserves no interval and a contradicted claim still reserves its own"],
+  ["P5", 818, 821, "e7a1a0810a5a4f42be1107762fb0f2610a86680038c783e785daf5b7d8004cb0", "P5/segment-summary.json#0/forward"],
+  ["P5", 818, 821, "e7a1a0810a5a4f42be1107762fb0f2610a86680038c783e785daf5b7d8004cb0", "P5/segment-summary.json#8/forward"],
+  ["P5", 822, 825, "42df1291f8f86e5fd75414f5b78fc2c5ecee4696194b1fe49a953ae253afb6ce", "P5/segment-summary.json#9/forward"],
+  ["P5", 957, 965, "0a9cd8fdb856e6bbe2ee3fc460066900d1ed0df6c965c45b5523afe7f6d4269c", "P5/source-index.json#7/forward"],
+  ["P5", 1048, 1049, "7cdaaf9d77b1c83d57c600d699faf046dd6625057b715fd05e563652d6017881", "P5/source-index.json#8/forward"],
+  ["P5", 1050, 1054, "2b54bb9c093baa8318ca284c82fe5d482ea3ff11a5dcca14839cf4bb0df67711", "P5/source-index.json#6/forward"],
+  ["P5", 1050, 1054, "2b54bb9c093baa8318ca284c82fe5d482ea3ff11a5dcca14839cf4bb0df67711", "P5/source-index.json#0/forward"],
+  ["P7", 1922, 1923, "dbea834413e5279c661fcd64d5dfdde602f9012b06bf670a5af1bf1961f2ef5d", "P5/source-index.json#0/forward"],
+  ["P7", 2554, 2556, "4c13a65218b0867d17edda1acf21c79d9372e48b01400ccd621cbb41f3a90e0b", "P5/source-index.json#1/forward"],
+  ["P7", 2554, 2556, "4c13a65218b0867d17edda1acf21c79d9372e48b01400ccd621cbb41f3a90e0b", "P5/source-index.json#2/forward"],
+  ["P7", 2554, 2556, "4c13a65218b0867d17edda1acf21c79d9372e48b01400ccd621cbb41f3a90e0b", "P5/source-index.json#3/forward"],
+  ["P7", 2549, 2549, "3aa6461626ddb45700243815f40315c1fdb59bd2228591aa28f090734b76c228", "P5/source-index.json#4/forward"]
 ]

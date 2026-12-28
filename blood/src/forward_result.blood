@@ -282,6 +282,11 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
         }
         let check = batch.content.pop() catch { _ => { fail ForwardUnavailable.Content } }
         if check.position != f.position { fail .Content }
+        if kind == SUMMARY || kind == SOURCE_INDEX {
+            if try { forward_interval(mut r, mut f, check, kind)? } is .Err(v) {
+                check.fault = .Some(content_fault(kind, v.reason))
+            } else { return }
+        }
         if check.fault is .Some(issue) {
             f.fold = match issue.code {
                 .MalformedValue => .Opaque(.Malformed)
@@ -296,6 +301,7 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
                 return
             }
             if kind > PACK { fail .Content }
+            if check.facts is .Some(facts) { keep_forward_facts(mut r, check.base, move facts) }
             if !check.members.is_empty() {
                 forward_units(mut r, check.source, move check.members)
             }
@@ -310,6 +316,7 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
 
 priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
     let segment = r.result.segments.len() - 1
+    if f.frame_type == .Some(SEALED) || f.fold == .Opaque(.UnknownFrameType) { r.frames.order.clear_prefix = false }
     if f.effective_identifier is .Some(_) {
         r.frames.direct[r.ordinary].frame = .Some(r.result.segments[segment].frames.len())
         forward_authentication(mut r, f)
@@ -392,7 +399,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
     }
     if link.transparent
         || e.signatures != 0 && !item.kept_whole() && item.spill.order is .None
-        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != CERTIFICATION { fail .Frame }
+        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != SUMMARY && kind != SOURCE_INDEX && kind != CERTIFICATION { fail .Frame }
     let f = FrameReport {
         position: p.position, offset: item.offset, length: item.end - item.offset, frame_type: e.frame_type,
         transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,

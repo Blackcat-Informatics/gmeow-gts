@@ -216,6 +216,7 @@ priv fn check_unit_indexes(mut s: Segment) {
 /// A referenced pack uses its own ordinal and its source's byte slices.
 @derive(Copy)
 priv struct UnitSlice {
+    kind: u64
     unit: bool
     verified: bool
     start: u64
@@ -235,6 +236,12 @@ priv fn forward_units(mut r: ForwardRead, source: u64, move members: Vec<UnitSli
             }
             let bytes = range_bytes(r.frames.direct[source].bytes[m.start..m.start + m.length])
             r.result.segments[segment].clear_units.push(ClearUnit { target, body: .Chunk(move bytes) })
+        }
+    }
+    for i in 0..members.len() {
+        let m = members[i]
+        if m.kind == BLOB || m.kind == RECIPE || m.kind == EXTERNAL {
+            r.frames.direct[r.ordinary].declarations.push((i, m.digest))
         }
     }
     let indexes = r.result.segments[r.result.segments.len() - 1].unit_indexes

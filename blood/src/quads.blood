@@ -333,6 +333,35 @@ priv fn collect_entries(
     }
 }
 
+priv fn name_definition(
+    mut term: Defined, mut file: Dataset, values: Values, d: Dictionary, t: TermFact, languages: [u64], segment: u64,
+) {
+    if term.readable && (t.kind == 2 || t.kind == 5) {
+        term.name = literal_id(mut file, values, d, t, languages)
+    } else if term.readable && t.text is .Some(text) {
+        term.name = .Some(intern_symbol(mut file, Symbol { text: text.clone() }))
+    } else if term.readable && t.kind == 3 {
+        term.name = .Some(intern_symbol(mut file, blank_symbol(segment, t.raw)))
+    }
+    if term.readable && t.kind == 4 {
+        let a = definition(d, t.parts[0])
+        let p = definition(d, t.parts[1])
+        let o = definition(d, t.parts[2])
+        if a.name is .Some(subject) && p.name is .Some(predicate) && o.name is .Some(object) {
+            let triple = Triple { subject, predicate, object }
+            term.name = .Some(intern_symbol(mut file, Symbol { triple: .Some(triple) }))
+        }
+    }
+    if term.readable && (t.kind == 6 || t.kind == 7) {
+        if t.typed is .Some(value) {
+            term.name = .Some(intern_value(mut file, value.clone()))
+        } else if t.reference is .Some(pair) && values.candidates.get_cloned(pair) is .Some(candidate) {
+            term.name = candidate.octets
+        }
+        assert term.name != .None
+    }
+}
+
 priv fn collect_segment(
     mut s: Segment, segment: u64, mut values: Values, mut file: Dataset, report: bool, writing: bool,
 ) -> (Dictionary, SummaryKeys) {
@@ -366,31 +395,9 @@ priv fn collect_segment(
         let literal_kinds: Map<u64, u64> = Map.new()
         for t in facts.terms {
             let term = judge_term(d, t, segment, scope.doubt, .Whole, mut values, mut issues)
-            if term.readable && (t.kind == 2 || t.kind == 5) {
-                term.name = literal_id(mut file, values, d, t, languages)
-            } else if term.readable && t.text is .Some(text) {
-                term.name = .Some(intern_symbol(mut file, Symbol { text: text.clone() }))
-            } else if term.readable && t.kind == 3 {
-                term.name = .Some(intern_symbol(mut file, blank_symbol(segment, t.raw)))
-            }
-            if term.readable && t.kind == 4 {
-                let a = definition(d, t.parts[0])
-                let p = definition(d, t.parts[1])
-                let o = definition(d, t.parts[2])
-                if a.name is .Some(subject) && p.name is .Some(predicate) && o.name is .Some(object) {
-                    let triple = Triple { subject, predicate, object }
-                    term.name = .Some(intern_symbol(mut file, Symbol { triple: .Some(triple) }))
-                }
-            }
+            name_definition(mut term, mut file, values, d, t, languages, segment)
             if term.readable && (t.kind == 6 || t.kind == 7) {
-                let kind: u64 = 5
-                if t.typed is .Some(value) {
-                    kind = value_kind(value)
-                    term.name = .Some(intern_value(mut file, value.clone()))
-                } else if t.reference is .Some(pair) && values.candidates.get_cloned(pair) is .Some(candidate) {
-                    term.name = candidate.octets
-                }
-                assert term.name != .None
+                let kind = if t.typed is .Some(value) { value_kind(value) } else { 5u64 }
                 if term.name is .Some(id) {
                     file.graph.values.insert(id, kind)
                     if term.own { graph.values.insert(id, kind) }

@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The active dictionary contains definition names and their digests.
+/// The result keeps only the query keys for the authorized audience.
+priv fn keep_forward_facts(mut r: ForwardRead, base: Option<u64>, move facts: FrameFacts) {
+    if !r.frames.order.clear_prefix { return }
+    let segment = r.result.segments.len() - 1
+    if r.retain_units {
+        for t in facts.terms {
+            let def = definition(r.frames.order.dictionary, t.id)
+            if def.indirect { continue }
+            if def.name is .Some(id) && r.frames.order.hashes.digests.get_cloned(id) is .Some(digest) {
+                let kind = if t.kind == 6 { 2u64 } else { t.kind }
+                r.result.segments[segment].source_terms.insert(t.id, SummaryTerm { digest, kind, segment: .Some(segment) })
+            }
+        }
+    }
+    r.frames.direct[r.ordinary].base = base
+    r.frames.direct[r.ordinary].facts = .Some(move facts)
+}
+
+priv fn compare_forward_summary(
+    frames: ForwardFrames, s: SegmentReport, base: Option<u64>, mut summary: SegmentSummary,
+) {
+    let order = frames.order
+    if !order.clear_prefix { return }
+    let checks = start_summary(order.dictionary, order.names, mut summary, base)
+    let membership = decoded_membership(summary.filter)
+    for ordinal in summary.first..summary.first + summary.count {
+        let entry = frames.direct[ordinal]
+        let .Some(i) = entry.frame else { return }
+        let frame = s.frames[i]
+        let kind = frame.frame_type ?? 0
+        if kind < 2 || kind > 5 { continue }
+        if frame.fold != .Folded {
+            checks.membership_available = false
+            if kind == 2 { checks.range_available = false }
+            continue
+        }
+        let .Some(facts) = entry.facts else { return }
+        check_summary_facts(mut checks, order.dictionary, order.names, order.hashes, summary, membership, kind, facts, entry.base)
+    }
+    finish_summary(mut summary, checks)
+}
+
+priv fn compare_forward_source(frames: ForwardFrames, s: SegmentReport, index: SourceIndex) -> IndexComparison {
+    let order = frames.order
+    if !order.clear_prefix { return .Unverified }
+    let family = index.family
+    let set = DerivedPostings { family, residual: residual_key(family) }
+    for position in index.first..index.first + index.count {
+        let entry = frames.direct[position]
+        let .Some(i) = entry.frame else { return .Unverified }
+        let frame = s.frames[i]
+        let kind = frame.frame_type ?? 0
+        if !contributes_to_source(family, kind) { continue }
+        if frame.fold != .Folded {
+            set.frames.insert(position)
+            continue
+        }
+        if kind >= BLOB {
+            for pair in entry.declarations {
+                let location = SourceLocation { position, ordinal: pair.0 }
+                add_tuple(mut set, location, target_tuple("decl", qualified_source(pair.1)))
+            }
+        } else if entry.facts is .Some(facts) {
+            source_facts(mut set, position, kind, facts, order.dictionary, order.names, order.hashes, entry.base)
+        } else { set.frames.insert(position) }
+    }
+    set.postings.sort_by { a, b => posting_order(a, b) }
+    compare_postings(index, set)
+}
+
+/// Advance the applicable interval only after the complete grammar passes.
+priv fn forward_interval(
+    mut r: ForwardRead, mut f: FrameReport, check: ForwardCheck, kind: u64,
+) fails { gts.cbor.Violation } {
+    let segment = r.result.segments.len() - 1
+    let foreign = r.frames.links.registry != REGISTRY_VERSION
+    let bytes = r.frames.direct[check.source].bytes
+    if kind == SUMMARY {
+        let summary = check_interval(check.header, r.ordinary, r.frames.order.terms.summary_end, bytes.len())?
+        read_summary(mut summary, bytes, foreign)?
+        r.frames.order.terms.summary_end = summary.first + summary.count
+        summary.position = f.position
+        summary.frame = r.result.segments[segment].frames.len()
+        compare_forward_summary(r.frames, r.result.segments[segment], check.base, mut summary)
+        if summary.range == .Some(.Contradicted) { false_claim(mut f, .SummaryRange) }
+        if summary.membership == .Some(.Contradicted) { false_claim(mut f, .SummaryMembership) }
+        r.result.segments[segment].summaries.push(move summary)
+    } else {
+        let index = source_header(check.header, r.ordinary, r.frames.order.terms.source_ends, foreign)?
+        read_postings(mut index, bytes)?
+        r.frames.order.terms.source_ends[index.family - 1] = index.first + index.count
+        index.position = f.position
+        index.frame = r.result.segments[segment].frames.len()
+        index.comparison = compare_forward_source(r.frames, r.result.segments[segment], index)
+        if index.comparison == .Contradicted { false_claim(mut f, .SourceIndex) }
+        r.result.segments[segment].source_indexes.push(move index)
+    }
+}

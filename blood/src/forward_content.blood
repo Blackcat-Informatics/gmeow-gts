@@ -110,6 +110,9 @@ priv struct ForwardCheck {
     damaged: u64 = 0
     source: u64 = 0
     members: Vec<UnitSlice> = []
+    header: Vec<u8> = []
+    base: Option<u64> = .None
+    facts: Option<FrameFacts> = .None
     claim: Option<UnitIndexClaim> = .None
     rebuilds: Vec<Rebuild> = []
 }
@@ -134,7 +137,7 @@ priv fn deliver_members(
         }
         let unit = m.kind == BLOB || m.kind == CHUNK
         let verified = unit && keys.unit_digest(m.unit) == m.digest
-        check.members.push(UnitSlice { unit, verified, start: m.body_start, length: m.length, digest: m.digest })
+        check.members.push(UnitSlice { kind: m.kind, unit, verified, start: m.body_start, length: m.length, digest: m.digest })
         if unit {
             if verified {
                 deliver(mut batch, frame, i, .Unit { digest: m.digest, bytes: move m.unit })
@@ -172,6 +175,12 @@ priv fn deliver_content(
 ) {
     let foreign = f.links.registry != REGISTRY_VERSION
     let bytes = f.direct[source].bytes
+    if t == SUMMARY || t == SOURCE_INDEX {
+        batch.content.push(ForwardCheck {
+            position: frame.position, header: range_bytes(header), source, base: f.order.scope.base,
+        })
+        return
+    }
     if t == INDEX || t == STRUCTURAL_INDEX {
         if f.order.prohibited { return }
         let .Some(covered) = basis else { return }
@@ -211,9 +220,14 @@ priv fn deliver_content(
                     unordered = !forward_terms_ascend(mut f.order.declared, f.order.dictionary, c.facts, frame.position)
                 }
                 let first = batch.items.len()
-                let issues = deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts)
+                let retained = FrameFacts {
+                    rows: c.facts.rows.clone(), quads: c.facts.quads.clone(), reifiers: c.facts.reifiers.clone(),
+                    entries: c.facts.entries.clone(), leaves: c.facts.leaves.clone(),
+                }
+                for term in c.facts.terms { retained.terms.push(TermFact { id: term.id, kind: term.kind }) }
+                let issues = deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts, true)
                 if ordered && repeated_literal(f.order.declared, batch.items[first..]) { unordered = true }
-                batch.content.push(ForwardCheck { position: frame.position, issues, unordered })
+                batch.content.push(ForwardCheck { position: frame.position, issues, unordered, base: f.order.scope.base, facts: .Some(move retained) })
             } else if c.target is .Some(pair) && c.filter is .Some(filter) {
                 let claim = UnitIndexClaim {
                     position: frame.position, target: pair.0, attested: pair.1, filter: move filter, frame: 0,

@@ -63,20 +63,7 @@ priv fn check_range_row(
 priv fn summary_rows(
     s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys, mut summary: SegmentSummary, usable: bool,
 ) {
-    let checks = SummaryChecks {}
-    if summary.bounds is .Some(bounds) {
-        let predicate = definition(d, bounds.predicate)
-        if !before(bounds.predicate, s.states[summary.frame].term_base) || !predicate.readable {
-            checks.range_available = false
-        } else if predicate.kind != 1 {
-            checks.range_wrong = true
-        } else if predicate.name is .Some(id) {
-            checks.predicate = .Some(id)
-            let resolved = bounds.clone()
-            resolved.iri = .Some(file.names.keys_view()[id].text.clone())
-            summary.bounds = .Some(move resolved)
-        }
-    }
+    let checks = start_summary(d, file, mut summary, s.states[summary.frame].term_base)
     if !usable { return }
     let membership = decoded_membership(summary.filter)
     for ordinal in summary.first..summary.first + summary.count {
@@ -91,22 +78,51 @@ priv fn summary_rows(
         }
         let .Some(facts) = s.facts.get_view(i) else { continue }
         let base = s.states[i].term_base
-        if kind == 2 && summary.bounds is .Some(bounds) {
-            for q in facts.quads { check_range_row(mut checks, d, file, bounds, base, q) }
-        }
-        let .Some(filter) = membership else { continue }
-        for q in facts.quads {
-            for id in [q.subject, q.predicate, q.object] { check_occurrence(mut checks, d, keys, filter, base, id) }
-        }
-        for pair in facts.reifiers {
-            check_occurrence(mut checks, d, keys, filter, base, pair.0)
-            check_occurrence(mut checks, d, keys, filter, base, pair.1)
-        }
-        // A repeated graph run tests the same membership bits.
-        for run in facts.rows {
-            if run.graph is .Some(id) { check_occurrence(mut checks, d, keys, filter, base, id) }
+        check_summary_facts(mut checks, d, file, keys, summary, membership, kind, facts, base)
+    }
+    finish_summary(mut summary, checks)
+}
+
+priv fn start_summary(d: Dictionary, file: Dataset, mut summary: SegmentSummary, base: Option<u64>) -> SummaryChecks {
+    let checks = SummaryChecks {}
+    if summary.bounds is .Some(bounds) {
+        let predicate = definition(d, bounds.predicate)
+        if !before(bounds.predicate, base) || !predicate.readable {
+            checks.range_available = false
+        } else if predicate.kind != 1 {
+            checks.range_wrong = true
+        } else if predicate.name is .Some(id) {
+            checks.predicate = .Some(id)
+            let resolved = bounds.clone()
+            resolved.iri = .Some(file.names.keys_view()[id].text.clone())
+            summary.bounds = .Some(move resolved)
         }
     }
+    checks
+}
+
+priv fn check_summary_facts(
+    mut checks: SummaryChecks, d: Dictionary, file: Dataset, keys: SummaryKeys, summary: SegmentSummary,
+    membership: Option<Membership>, kind: u64, facts: FrameFacts, base: Option<u64>,
+) {
+    if kind == 2 && summary.bounds is .Some(bounds) {
+        for q in facts.quads { check_range_row(mut checks, d, file, bounds, base, q) }
+    }
+    let .Some(filter) = membership else { return }
+    for q in facts.quads {
+        for id in [q.subject, q.predicate, q.object] { check_occurrence(mut checks, d, keys, filter, base, id) }
+    }
+    for pair in facts.reifiers {
+        check_occurrence(mut checks, d, keys, filter, base, pair.0)
+        check_occurrence(mut checks, d, keys, filter, base, pair.1)
+    }
+    // A repeated graph run tests the same membership bits.
+    for run in facts.rows {
+        if run.graph is .Some(id) { check_occurrence(mut checks, d, keys, filter, base, id) }
+    }
+}
+
+priv fn finish_summary(mut summary: SegmentSummary, checks: SummaryChecks) {
     if summary.bounds is .Some(_) && checks.range_available {
         let ok = !checks.range_wrong && checks.saw_low && checks.saw_high
         summary.range = .Some(if ok { IndexComparison.Verified } else { .Contradicted })

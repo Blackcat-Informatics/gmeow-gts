@@ -155,6 +155,6 @@ priv fn deliver_sealed(
     batch.openings[batch.openings.len() - 1].report.rebuilds = move check.rebuilds
     if s.facts.remove(0) is .Some(facts) {
         for run in facts.reserved { f.order.dictionary.reserved.push(run) }
-        let _ = deliver_graph(mut f.order, mut f.values, mut batch, frame, move facts)
+        let _ = deliver_graph(mut f.order, mut f.values, mut batch, frame, move facts, false)
     }
 }

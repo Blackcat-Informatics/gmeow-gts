@@ -22,7 +22,15 @@ test "P5 a refused summary reserves no interval and a contradicted claim still r
     summary_frame(mut w, 1, all)
     summary_frame(mut w, 2, all)
     let _ = w.commit()
-    let observation = observe(w.finish(), Capacity {})?
+    let wire = w.finish()
+    let forward = capture_forward(wire, Capacity {})?
+    let fs = forward.segments[0]
+    assert fs.summaries.len() == 2
+    assert fs.frames[2].findings[0].reason == .Some(.WrongLength)
+    assert fs.frames[3].findings[0].reason == .Some(.SummaryMembership)
+    assert fs.frames[4].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert fs.summaries[1].membership == .Some(.Verified)
+    let observation = observe(wire, Capacity {})?
     let query = SummaryTest.Member(SummaryTerm.iri("urn:g"))
     let digest = observation.digest()
     assert observation.select_summary(digest, 0, 4, query).decision == .Unknown
