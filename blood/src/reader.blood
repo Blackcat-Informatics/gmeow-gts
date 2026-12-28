@@ -1311,7 +1311,7 @@ priv fn prepare_read(
     if !unavailable {
         blobs = .Some(blob_set(mut r.segments))
         if blobs is .Some(entries) {
-            let dataset = collect_dataset(mut r.segments)
+            let dataset = collect_dataset(mut r.segments, true)
             let selection = Selection {}
             if dataset.graph.complete {
                 visible_content = .Some(resolve_content(mut r.segments, dataset, entries, mut selection))

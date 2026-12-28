@@ -94,7 +94,57 @@ test "P3 a refused value disqualifies only the state after the unreadable term" 
     let sound = read_sound(bytes, ReadOptions {})?
     assert sound.visible_content is .Some(v) && v.bindings == 2
     let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })?
+    let limited = ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } }
+    assert graph_state(bytes, limited, before)? is .Found(_)
+    assert graph_state(bytes, limited, after)? is .Unavailable
     let frames = short.segments[0].frames
     assert frames[6].findings.is_empty()
     assert frames[7].findings.len() == 1 && frames[7].findings[0].reason == .Some(.StateUnavailable)
+}
+
+test "P3 a state stops at its commit and keeps only the checked lineage and original blank ordinals" {
+    let unrelated = Writer.new()
+    let _ = unrelated.blob(b"other", .None)
+    let _ = unrelated.commit()
+    let bytes = unrelated.finish()
+    let local = Writer.new()
+    path_dictionary(mut local, b"abcd")
+    quad_frame(mut local, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x01")
+    let local_id = local.commit()
+    append(mut bytes, local.finish())
+    let next = Writer.for_append(mut bytes, ReadOptions {})?
+    let _ = next.blob(b"before", .None)
+    let before = next.commit()
+    let _ = next.blob(b"after", .None)
+    next.literal_values([TypedValue.Uint(3)])?
+    let _ = next.commit()
+    append(mut bytes, next.finish())
+    let .Found(state) = graph_state(bytes, ReadOptions {}, before)? else { fail BadIndexFixture {} }
+    assert state.first_segment == 1 && state.segment == 2 && state.position == 2
+    assert state.blobs.len() == 1 && state.values.is_empty() && state.verified.len() == 1
+    assert state.verified[0].segment == 2 && state.verified[0].declaration.bytes == b"before"
+    assert state.content.lines.len() == 1
+    assert state.content.terms[1] is .Blank { source, position: .None } && source == b"\x82\x01\x41a"
+    let .Found(first) = graph_state(bytes, ReadOptions {}, local_id)? else { fail BadIndexFixture {} }
+    assert first.first_segment == 1 && first.segment == 1 && first.blobs.is_empty()
+    assert graph_state(bytes, ReadOptions {}, [0; 32])? is .Missing
+    let failed = ReadOptions { failure: .Some(ReadFailure { offset: bytes.len(), length: 1 }) }
+    assert graph_state(bytes, failed, before)? is .NoFold
+}
+
+test "P3 a later readable copy can name a state when the first occurrence cannot" {
+    let w = Writer.new()
+    let _ = w.blob(b"value", .None)
+    let name = w.commit()
+    let intact = w.finish()
+    let broken = intact.clone()
+    let r = read_sound(intact, ReadOptions {})?
+    let frame = r.segments[0].frames[0]
+    broken[frame.offset + frame.length - 36] ^= 1
+    assert graph_state(broken, ReadOptions {}, name)? is .Unavailable
+    append(mut broken, intact)
+    append(mut broken, intact)
+    let .Found(state) = graph_state(broken, ReadOptions {}, name)? else { fail BadIndexFixture {} }
+    assert state.segment == 1 && state.verified.len() == 1
+    assert state.verified[0].declaration.bytes == b"value"
 }

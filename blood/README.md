@@ -264,6 +264,25 @@ refusals. An external declaration alone supplies no bytes. When the source fails
 reader stops at the item or wire depth limit, the blob set is absent and no verified
 content is delivered. The frame results retain the outcomes of checks already performed.
 
+### Select a graph state
+
+`gts.graph_state(bytes, options, name)` takes the 32-byte effective
+identifier of a commit. `graph_state_with_sealing` also takes verification
+and opening keys before the name. Both run a whole read and return the
+first occurrence that names a state for that read. `Missing` means no
+commit has the identifier. `Unavailable` means every such occurrence
+failed a P3 state condition. A stopped source read gives `NoFold`.
+A contribution the engine cannot resolve gives `UnsupportedFold`.
+Neither a failed selection nor a work budget stop gives a partial state.
+
+`Found` contains the fold of the selected run through the commit.
+A resync or absent lineage starts a new run. Checked lineage extends
+the previous run. Earlier segments retain their file ordinals and
+a foreign pair can resolve only within this prefix. The state has
+no content digest. Its blank nodes use source order and have no final
+positions. The result includes visibility, ordered values, blob entries
+and verified declarations with their original segment and item positions.
+
 ### Inspect a canonical claim
 
 `SegmentReport.canonical_result` gives separate structure, labelling and
@@ -488,7 +507,7 @@ frame. A state referent needs an eligible commit in a readable run. An
 absent lineage or a resync starts a new run. An opaque ordinary frame,
 a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
-missing commit. It does not yet deliver the selected state's fold.
+missing commit.
 
 The engine lacks summary, string and source index checks, signing,
 sealing arbitrary frames, forward and sparse

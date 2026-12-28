@@ -329,7 +329,7 @@ priv fn collect_entries(
     }
 }
 
-priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut file: Dataset) {
+priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut file: Dataset, report: bool) {
     let d = Dictionary {}
     let graph = GraphFold {}
     let broken: Option<u64> = .Some(0)
@@ -385,9 +385,9 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
                     if term.own { graph.values.insert(id, kind) }
                 }
             }
-            if !term.readable && t.reference is .Some(pair) { s.states[i].unreadable_refs.push(pair) }
+            if report && !term.readable && t.reference is .Some(pair) { s.states[i].unreadable_refs.push(pair) }
             // P3-89 compares resolved literals only within this frame.
-            if facts.ordered && term.name is .Some(id) && (t.kind == 2 || t.kind >= 5) {
+            if report && facts.ordered && term.name is .Some(id) && (t.kind == 2 || t.kind >= 5) {
                 if literal_kinds.get_cloned(id) is .Some(prior) && prior != t.kind {
                     order_finding(mut s.report.frames[i])
                 } else { literal_kinds.insert(id, t.kind) }
@@ -405,21 +405,21 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
         } else if kind == 6 || kind == 7 {
             collect_entries(d, facts, scope, segment, i, mut issues, mut graph, mut file)
         }
-        report_resolution(mut s.report.frames[i], issues)
+        if report { report_resolution(mut s.report.frames[i], issues) }
     }
     remove_carried(mut graph)
     graph.uses = term_uses(file.names.keys_view(), graph)
     s.graph = move graph
 }
 
-priv fn collect_dataset(mut segments: Vec<Segment>) -> Dataset {
+priv fn collect_dataset(mut segments: Vec<Segment>, report: bool) -> Dataset {
     let file = Dataset {}
     let values = Values {}
     // Retain just the requested forms of rebuilt values. Candidate selection
     // still follows file order and never looks ahead to a later value.
     for s in segments {
         for i in s.facts.keys_view() {
-            if s.report.frames[i].fold != .Folded { continue }
+            if i >= s.states.len() || s.report.frames[i].fold != .Folded { continue }
             if s.facts.get_view(i) is .Some(facts) {
                 for t in facts.terms {
                     if t.kind == 5 && t.reference is .Some(pair) { values.lexical.insert(pair) }
@@ -429,7 +429,7 @@ priv fn collect_dataset(mut segments: Vec<Segment>) -> Dataset {
         }
     }
     for i in 0..segments.len() {
-        if segments[i].report.outcome == .Readable { collect_segment(mut segments[i], i, mut values, mut file) }
+        if segments[i].report.outcome == .Readable { collect_segment(mut segments[i], i, mut values, mut file, report) }
     }
     resolve_pairs(mut file, segments)
     remove_carried(mut file.graph)

@@ -89,6 +89,12 @@ test "P8 a wrong direct key releases no blob and leaves the outer commit valid" 
     let opened = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
     assert opened.blobs is .Some(list) && list.len() == 1 && list[0].digest == digest
     assert opened.segments[0].frames[1].verified[0].bytes == b"sealed"
+    let .Some(name) = opened.segments[0].frames[3].effective_identifier else { fail BadIndexFixture {} }
+    assert graph_state(bytes, ReadOptions {}, name)? is .Unavailable
+    let .Found(state) = graph_state_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys, name)? else {
+        fail BadIndexFixture {}
+    }
+    assert state.blobs.len() == 1 && state.verified[0].declaration.bytes == b"sealed"
     keys.segment_keys[0].segment_key[0] = 3
     let rejected = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
     assert rejected.end == .AtValidCommit && rejected.visible.unopened_sealed == 2

@@ -7,6 +7,7 @@ namespace gts
 /// identifier, even a broken or opaque one. The first occurrence wins.
 @derive(Copy)
 priv struct FrameAddress {
+    first: u64
     segment: u64
     frame: u64
 }
@@ -29,7 +30,7 @@ priv fn referents(segments: [Segment], blobs: [BlobEntry]) -> Referents {
             continue
         }
         if s.lineage == .None || s.report.opener is .Resync { .. } {
-            run = StateRun { available: true }
+            run = StateRun { available: true, first: i }
         } else {
             for finding in s.report.findings {
                 if finding.code == .LineageMismatch { run.available = false }
@@ -38,7 +39,7 @@ priv fn referents(segments: [Segment], blobs: [BlobEntry]) -> Referents {
         for j in 0..s.states.len() {
             if !s.states[j].ordinary { continue }
             let frame = s.report.frames[j]
-            let address = FrameAddress { segment: i, frame: j }
+            let address = FrameAddress { first: run.first, segment: i, frame: j }
             if frame.effective_identifier is .Some(id) {
                 let key = digest_key(id)
                 if !targets.frames.contains(key) { targets.frames.insert(key, address) }
@@ -120,6 +121,7 @@ priv fn resolve_content(
 /// The first unavailable prefix disqualifies later commits in the
 /// same run. Resync and absent lineage each start an independent run.
 priv struct StateRun {
+    first: u64 = 0
     available: bool = false
     verified: Set<ValuePair> = Set.new()
     refused: Set<ValuePair> = Set.new()
