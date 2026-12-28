@@ -937,9 +937,15 @@ blood build conformance.main -o ../.stage/blood-observe
 ../.stage/blood-observe ../vectors/v2 P1 P2 P3 P4 P5 P6 P7 P8
 ```
 
-The chunking check compares the gear table, cut boundaries, restarts, end cases, byte step
-and golden stream. The golden description omits the insertion details and the text input,
-so those two variants are excluded.
+The P4 replay checks the gear table, cut boundaries, restarts, end cases,
+one-byte step and golden stream. The `--chunking` option runs just these
+checks. Both compare the supplied golden stream with its BLAKE3
+definition when the file is present. The golden description omits the
+insertion details and the text input, so both runs list those exclusions.
+
+The P4 replay also checks unit and payload digests for `abc`, the empty
+input and the supplied 1 MiB stream. It reproduces every byte of the
+stream from its BLAKE3 definition before checking the digests.
 
 To replay one description, give its path relative to the expanded corpus directory in place of a part.
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.

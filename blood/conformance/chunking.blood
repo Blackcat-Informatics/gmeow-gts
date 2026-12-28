@@ -16,13 +16,20 @@ priv fn same_lengths(input: [u8], expected: std.json.Cursor) -> bool fails { std
 }
 
 /// The suite specifies the unshipped golden input by its BLAKE3 stream and SHA-256.
-priv fn golden(expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+priv fn golden(dir: str, name: str, expected: std.json.Cursor) -> bool needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error,
+} {
     let h = gts.blake3.Hasher.new()
     h.update(b"gts2 P4 chunker golden stream")
     let stream = std.bytes.Bytes.new()
     for i in 0..65536 { stream.push_bytes(h.output_block(i)) }
     let digest = std.enc.hex_str(std.crypto.sha256(stream))
     if digest != "f07f91e1376601061ced3044d6f6f0bee5470211fc381bf3d720a34fc0f1d7d7" { return false }
+    let path = std.path.join(dir, name)
+    if std.sys.Fs.exists(path)? || std.sys.Fs.exists("$path.zst")? {
+        let supplied = load(dir, name)?
+        if supplied.view_of() != stream.view_of() { return false }
+    }
     if !same_lengths(b"", expected.field("empty")?)? { return false }
     for n in [63u64, 64, 65, 16384, 16385] {
         if !same_lengths(stream.view_of()[..n], expected.field("first$n")?)? { return false }
@@ -32,12 +39,37 @@ priv fn golden(expected: std.json.Cursor) -> bool fails { std.json.Bad } {
     same_lengths(zeros, expected.field("zeros1MiB")?)? && same_lengths(stream, expected.field("stream")?)?
 }
 
+/// Compare the P4 worked example, the empty input and the supplied
+/// 1 MiB stream, in that order and under both hash contexts.
+priv fn unit_digests(input: [u8], expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if input.len() != 1048576 { return false }
+    let stream = gts.blake3.Hasher.new()
+    stream.update(b"P4 unit-digest")
+    for i in 0..16384 {
+        let block = stream.output_block(i)
+        if block[..] != input[i * 64..i * 64 + 64] { return false }
+    }
+    let keys = gts.hash.Contexts.new()
+    let units = expected.field("unit")?
+    let payloads = expected.field("payload")?
+    for i in 0..3 {
+        let .Some(u) = units.next_elem()? else { return false }
+        let .Some(p) = payloads.next_elem()? else { return false }
+        let bytes: [u8] = if i == 0 { b"abc" } else if i == 1 { b"" } else { input }
+        if std.enc.hex_str(keys.unit_digest(bytes)) != u.as_str()?
+            || std.enc.hex_str(keys.payload_digest(bytes)) != p.as_str()? { return false }
+    }
+    units.next_elem()? is .None && payloads.next_elem()? is .None
+}
+
 priv fn chunk_case(
     dir: str, c: std.json.Cursor, name: str,
 ) -> bool needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error } {
     let expected = c.field("result")?
-    if name == "chunker-golden.json" { return golden(expected)? }
-    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let file = c.field("input_file")?.as_str()?
+    if name == "chunker-golden.json" { return golden(dir, file, expected)? }
+    let input = load(dir, file)?
+    if name == "unit-digest.json" { return unit_digests(input, expected)? }
     if name == "chunker-end.json" {
         return input.len() == 16385 && same_lengths(input[..16384], expected.field("16384")?)?
             && same_lengths(input, expected.field("16385")?)?
@@ -52,7 +84,9 @@ priv fn chunk_case(
             && table[0] == expected.field("G0")?.as_u64()? && table[1] == expected.field("G1")?.as_u64()?
             && table[255] == expected.field("G255")?.as_u64()?
     }
-    if name == "chunker-two-byte-step.json" { return same_lengths(input, expected.field("one_byte")?)? }
+    if name == "chunker-two-byte-step.json" {
+        return same_lengths(input, expected.field("one_byte")?)? && !same_lengths(input, expected.field("two_byte")?)?
+    }
     same_lengths(input, expected.field("lengths")?)?
 }
 
