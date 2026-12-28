@@ -18,6 +18,7 @@ priv struct OmittedBody {
 priv struct FrameSpill {
     omitted: Option<OmittedBody> = .None
     fields: std.bytes.Bytes = std.bytes.Bytes.new()
+    stored: Option<gts.blake3.Hasher> = .None
     room: u64 = 0
 }
 
@@ -27,7 +28,9 @@ priv fn start_spill(mut s: FrameSpill, prefix: [u8], limit: u64) {
     if prefix.len() < 2 || prefix[..2] != b"\x8b\x02" { return }
     let w = gts.cbor.Walker.new()
     let at: u64 = 2
+    let storage: u64 = 0
     for i in 1..=8 {
+        if i == 7 { storage = at }
         let .Whole(h) = gts.cbor.read_head(prefix, at) else { return }
         let from = at + h.size
         let scalar = i <= 3 && (h.major == gts.cbor.BYTES || h.major == gts.cbor.TEXT)
@@ -35,6 +38,14 @@ priv fn start_spill(mut s: FrameSpill, prefix: [u8], limit: u64) {
             if h.info > 27 || h.arg > std.u64.MAX - from { return }
             s.omitted = .Some(OmittedBody { field: i, from, to: from + h.arg })
             s.fields.push_bytes(prefix[..from])
+            if i == 8 && h.is_shortest() {
+                let e = Envelope { start: 0, end: at, at: [0; 12] }
+                e.at[7] = storage
+                e.at[8] = at
+                if try { read_storage(prefix, mut e, 0, false)? } is .Ok(_) && e.storage is .Compressed { codec, .. } {
+                    s.stored = .Some(gts.hash.Contexts.new().stored_hasher(codec))
+                }
+            }
             // Allow for fixed heads, digests and the identifier.
             // After the payload only the signatures remain variable.
             s.room = if scalar { add(limit, 128) } else { add(41, std.num.max(limit, 1)) }
@@ -61,6 +72,10 @@ priv fn feed_spill(mut s: FrameSpill, bytes: [u8], offset: u64) {
     if s.room == 0 { return }
     let first: u64 = 0
     if s.omitted is .Some(p) && offset < p.to { first = std.num.min(p.to - offset, bytes.len()) }
+    if first > 0 && std.mem.replace(mut s.stored, .None) is .Some(hash) {
+        hash.update(bytes[..first])
+        s.stored = .Some(move hash)
+    }
     let count = std.num.min(s.room, bytes.len() - first)
     s.fields.push_bytes(bytes[first..first + count])
     s.room -= count
@@ -92,8 +107,10 @@ priv fn forward_envelope(
     envelope_head(mut w, d, mut e, registry, false)
     if p.field == 8 {
         let .Whole(h) = gts.cbor.read_head(d, e.at[8]) else { fail .Incomplete }
-        if h.is_shortest() { set_payload(mut e, gts.cbor.Span { from: p.from, to: p.to }) }
-        else { note(mut e, 8, .NotDeterministic) }
+        if h.is_shortest() {
+            if e.storage is .Compressed { .. } && item.spill.stored is .None { fail .NotKept }
+            set_payload(mut e, gts.cbor.Span { from: p.from, to: p.to })
+        } else { note(mut e, 8, .NotDeterministic) }
     } else {
         if e.typed { fail .Incomplete }
         envelope_body(d, mut e)

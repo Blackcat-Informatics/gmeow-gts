@@ -428,17 +428,29 @@ priv fn check_payload(
     }
     let n = a.length
     let sizes = a.sizes
-    let payload = a.payload
     if r.charged != .Some(e.start) {
         let count = add(r.total, n)
         if !charge(mut r, n) { return over_capacity(.TotalDecoded, count) }
     }
     if scope_check(mut r.active, sizes, n) is .Some(refusal) { return over_capacity(refusal.0, refusal.1) }
+    if e.frame_type != .Some(SEALED) && e.storage is .Reference(target) {
+        return check_reference(mut r, lookup(target), d, e)
+    }
+    check_direct_payload(r.keys, d, e, a, mut r.decoded)
+}
+
+/// Check direct bytes only after both the frame and read limits
+/// admit them. Sealed outer storage always takes the plain path.
+priv fn check_direct_payload(
+    keys: gts.hash.Contexts, d: [u8], e: Envelope, a: PayloadAdmission, mut decoded: Vec<u8>,
+) -> PayloadCheck {
+    let n = a.length
+    let payload = a.payload
     let stored = d[payload.from..payload.to]
     let storage = if e.frame_type == .Some(SEALED) { Storage.Plain } else { e.storage }
     match storage {
         .Plain => {
-            let checked = check_decoded(r.keys, d, e, stored)
+            let checked = check_decoded(keys, d, e, stored)
             checked.plain = .Some(payload)
             checked
         }
@@ -452,10 +464,10 @@ priv fn check_payload(
                     }),
                 }
             }
-            if !inflate(stored, n, mut r.decoded) { return damage(.DecodeFailed) }
-            check_decoded(r.keys, d, e, r.decoded)
+            if !inflate(stored, n, mut decoded) { return damage(.DecodeFailed) }
+            check_decoded(keys, d, e, decoded)
         }
-        .Reference(target) => check_reference(mut r, lookup(target), d, e)
+        .Reference(_) => damage(.ReferenceTarget)
         .Unknown(tag) => unknown_codec(tag)
         .Invalid => PayloadCheck { state: .Damaged }
     }
@@ -511,6 +523,14 @@ priv fn check_reference(mut r: State, target: Option<ReferenceSource>, d: [u8], 
     check_decoded(r.keys, d, e, r.decoded)
 }
 
+/// Compare the compressed bytes even if admission will refuse the frame.
+priv fn stored_check(keys: gts.hash.Contexts, d: [u8], e: Envelope, streamed: Option<[u8; 32]>) -> Option<Stored> {
+    let .Compressed { codec, check, .. } = e.storage else { return .None }
+    let .Some(p) = e.payload else { return .None }
+    let hash = if streamed is .Some(h) { h } else { keys.stored_hash(codec, d[p.from..p.to]) }
+    .Some(if hash[..16] == d[check.from..check.to] { .Matches } else { .Mismatch })
+}
+
 /// Whether the item at `at` is a frame that witnesses the identifier `id` of the frame before it.
 priv fn is_witness(r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, id: [u8; 32], registry: u64) -> bool {
     if r.count >= r.capacity.items_per_read || at + 2 > d.len() { return false }
@@ -545,11 +565,7 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
         }
     }
     let detached = ordinary && s.chain.detach
-    let stored: Option<Stored> = .None
-    if e.storage is .Compressed { codec, known, check } && e.payload is .Some(p) {
-        let hash = r.keys.stored_hash(codec, d[p.from..p.to])
-        stored = .Some(if hash[..16] == d[check.from..check.to] { .Matches } else { .Mismatch })
-    }
+    let stored = stored_check(r.keys, d, e, .None)
     let check = check_payload(mut r, d, e) { target =>
         if target < s.ordinals.len() { original_source(s, s.ordinals[target]) } else { .None }
     }

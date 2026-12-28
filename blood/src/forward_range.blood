@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The peaks include every settled effective ordinary identifier.
+/// A pending leaf waits for its witness. The tail already counts it
+/// because the prefix result treats its link as broken.
+priv struct ForwardRange {
+    peaks: Peaks = empty_peaks()
+    pending: Option<CommitComparison> = .None
+    accepted: Option<ProofRoot> = .None
+    first: u64 = 0
+    tail: u64 = 0
+}
+
+/// Last valid commit in the current segment at this input point.
+/// Its leaf count is the number of committed ordinary frames,
+/// including the commit. The root covers the opener and prior frames.
+pub fn ForwardFrames.last_commit(f: ForwardFrames) -> Option<ProofRoot> { f.range.accepted }
+
+/// The current segment's uncommitted tail at this input point.
+/// Its first position and count can change at the next boundary.
+pub fn ForwardFrames.uncommitted_tail(f: ForwardFrames) -> Option<Finding> {
+    if f.range.tail == 0 { return .None }
+    .Some(Finding { code: .UncommittedTail, position: .Some(f.range.first), count: .Some(f.range.tail), step: 13 })
+}
+
+priv fn accept_range(mut r: ForwardRange, comparison: CommitComparison, link: Link) {
+    if comparison.accepted(link) is .Some(root) {
+        r.accepted = .Some(root)
+        r.tail = 0
+    }
+}
+
+priv fn settle_range(mut r: ForwardRange, prior: ForwardLink) {
+    if r.pending is .Some(comparison) { accept_range(mut r, comparison, prior.link) }
+    r.pending = .None
+    if prior.effective is .Some(id) { push_leaf(mut r.peaks, id) }
+}
+
+priv fn advance_range(
+    mut r: ForwardRange, d: [u8], link: ForwardLink, e: Envelope, p: ForwardPayload, limit: u64,
+) -> Option<CommitComparison> {
+    if link.transparent { return .None }
+    let .Some(id) = link.effective else { return .None }
+    let kind = e.frame_type ?? 0
+    if kind != INDEX && kind != STRUCTURAL_INDEX {
+        if r.tail == 0 { r.first = p.position }
+        r.tail += 1
+    }
+    let result: Option<CommitComparison> = .None
+    if kind == COMMIT && e.fault is .None && type_rule(e) is .None && element_length(e, 4) <= limit
+        && !(p.finding is .Some(finding) && finding.code == .MalformedValue) {
+        result = compare_commit(d, e, r.peaks)
+        if result is .Some(c) { accept_range(mut r, c, link.link) }
+    }
+    if link.pending { r.pending = result }
+    else { push_leaf(mut r.peaks, id) }
+    result
+}

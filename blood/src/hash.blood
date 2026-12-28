@@ -60,10 +60,19 @@ pub fn Contexts.payload_digest(c: Contexts, decoded: [u8]) -> [u8; 32] { one(c.p
 
 /// The full hash whose first 16 bytes are the stored check of a compressed payload.
 pub fn Contexts.stored_hash(c: Contexts, codec: u64, payload: [u8]) -> [u8; 32] {
+    let h = c.stored_hasher(codec)
+    h.update(payload)
+    h.finish()
+}
+
+/// Begin a stored check before consuming the payload octets.
+pub fn Contexts.stored_hasher(c: Contexts, codec: u64) -> gts.blake3.Hasher {
     let prefix = std.bytes.Bytes.new()
     gts.cbor.push_head(mut prefix, gts.cbor.ARRAY, 1)
     gts.cbor.push_head(mut prefix, gts.cbor.UINT, codec)
-    one(c.stored, prefix, payload)
+    let h = gts.blake3.Hasher.derive(c.stored)
+    h.update(prefix)
+    h
 }
 
 /// The name of a complete blob or a chunk, independent of storage.

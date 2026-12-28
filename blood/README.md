@@ -295,7 +295,7 @@ framing finding for a declared end. Use `finish()` to take the
 retained suffix. `item_count()` counts every completed item even
 when a later scan changes the result.
 
-### Check links and resume a forward walk
+### Check forward links
 
 Start `ForwardLinks.new(0, capacity)` at byte zero. Pass every complete
 item in order to `step(item, at_limit)`. Set `at_limit` when the item
@@ -314,9 +314,44 @@ stays the same size. If the remaining fields exceed the retained
 space or a required head is unavailable, the step fails with
 `LinkError.NotKept`.
 
-Keep one `ForwardRecovery.new(capacity)` for the read. Charge each
-frame's `debit`, when present, before scanning its run. Defer the
-charges of later held items until the scan decides their order. Include
+### Check forward payloads and commits
+
+Use `ForwardFrames.new(0, capacity)` for links, stored checks, payloads
+and commits together. Keep one `ForwardRecovery.new(capacity)` for
+the entire read. Pass each complete item in wire order to
+`frames.step(item, at_limit, mut recovery)`. This call charges the
+payload against the same total as recovery candidates.
+
+- `step.links` reports the current and preceding link decisions.
+  `step.payload` gives the position, stored check, payload state and
+  first payload finding for a frame. Blood hashes compressed bytes
+  as they pass, even when the stored size rules out a decode.
+- Call `frames.with_verified` with a visitor for the current payload
+  before advancing. It returns false for a non-frame, a refusal or
+  damaged bytes. The visitor receives a verified empty payload too.
+  A payload can verify on a broken link. Check the link separately.
+- A direct reference pays the full decoded length before lookup.
+  It uses only the verified bytes of an eligible earlier direct frame
+  in this segment. The reader decides a pending source link before
+  checking a reference that witnesses it. A new opener clears the
+  store and leaves the read total intact.
+- `step.commit` gives the observed root and both comparisons when
+  the commit is eligible for checking. `frames.last_commit()` gives
+  the last valid root in this segment. Its count includes the opener
+  in the range and equals the committed frame count. A pending
+  commit enters the committed prefix only if its witness heals it.
+  `frames.uncommitted_tail()` reports the current tail finding.
+
+The caller still directs recovery and holds items until their scan
+decides the order. These calls supply individual fields of the forward
+result. They do not apply hostile marks or produce a full stream point.
+
+### Resume a forward walk
+
+For a links-only walk, charge each frame's `debit`, when present, to
+`ForwardRecovery` before scanning its run. With `ForwardFrames` this
+charge has already been made. Defer the charges of later held items
+until the scan decides their order. Include
 the preceding item in the scan unless it healed or the failing item
 witnesses its healing. Use the next position for a damaged region or
 an incomplete item.
@@ -1107,7 +1142,10 @@ and lengths, and adjacent tear and filler ranges ending at the opener.
 For whole reads of payload references it checks the decoded unit bytes,
 ordinary identifiers, commit root, charges and findings where supplied.
 It checks the parity span, repaired file digest and a fresh read of the
-copy. It lists the forward part and the historical reader separately.
+copy. When a case supplies both capacities, the observer also reads the
+forward stream in slices and compares the decoded reference bytes,
+payload and stored states, ordinary identifiers, accepted commit root
+and committed frame count. It lists the historical reader separately.
 
 For P5 geometry the observer checks the field powers, the digest of all
 65,536 products, the Cauchy matrix and the payload lengths of two spans.
@@ -1148,7 +1186,9 @@ directly. Zero means the writer appends no filler.
 For forward results without a scanned opener, the observer checks
 frame offsets, lengths and types in readable segments and terminal
 framing findings. It feeds the input in slices of increasing size.
-It checks each link, including those after a refused stored payload.
+It checks each link, including those after a refused stored payload,
+each payload and stored state, the committed frame count and the
+encoded uncommitted tail finding of each segment.
 At each supplied stream point the observer
 checks segment ordinals, frame positions and links against the bytes
 available so far. A repeated point consumes no input. A successor

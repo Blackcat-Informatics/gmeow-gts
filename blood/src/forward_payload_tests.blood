@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn checked_step(
+    mut wire: ForwardWire, mut frames: ForwardFrames, mut credit: ForwardRecovery, d: [u8], mut at: u64,
+) -> FrameStep fails { LinkError, WireStop } {
+    let .Some(item) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+    frames.step(item, false, mut credit)?
+}
+
+test "P1 a reference can heal its source before lookup and pays even when refused" {
+    let writer = Writer.with_references()
+    let _ = writer.blob(b"abc", .None)
+    let _ = writer.blob(b"abc", .None)
+    let _ = writer.commit()
+    let d = writer.finish()
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, PLAIN.len()) else { fail LinkError.Incomplete }
+    d[end - 2] ^= 1
+    for budget in [5u64, 6] {
+        let cap = Capacity { decoded_bytes_per_read: budget }
+        let frames = ForwardFrames.new(0, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let start = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        assert start.links.frame is .Some(link) && link.pending && credit.charged() == 3
+        let step = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        assert step.links.prior is .Some(link) && link.link == .Healed
+        let .Some(payload) = step.payload else { fail LinkError.Incomplete }
+        let visited = frames.with_verified { bytes => assert bytes == b"abc" }
+        if budget == 6 {
+            assert payload.state == .Verified && visited && credit.charged() == 6
+        } else {
+            assert payload.state == .Unchecked(.ExceedsCapacity) && !visited && credit.charged() == 3
+            assert payload.finding is .Some(f) && f.reason == .Some(.TotalDecoded) && f.count == .Some(6)
+        }
+        let commit = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        assert commit.payload is .Some(p) && (p.state == .Verified) == (budget == 6)
+    }
+}
+
+test "P1 no reference can chain or cross an opener and failed lookups still charge" {
+    let writer = Writer.with_references()
+    for i in 0..3 { let _ = writer.blob(b"abc", .None) }
+    let d = writer.finish()
+    let w = gts.cbor.Walker.new()
+    let .Complete { end: first } = w.walk(d, PLAIN.len()) else { fail LinkError.Incomplete }
+    let .Complete { end: second } = w.walk(d, first) else { fail LinkError.Incomplete }
+    let e = read_envelope(mut w, d, second, d.len(), REGISTRY_VERSION, 0)
+    d[e.at[8] - 1] = 1
+    let again = d.slice(first, second)
+    append(mut d, PLAIN)
+    append(mut d, again)
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    for i in 0..6 {
+        let step = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        if i == 3 || i == 5 {
+            let .Some(p) = step.payload else { fail LinkError.Incomplete }
+            assert p.state == .Damaged && p.finding is .Some(f) && f.reason == .Some(.ReferenceTarget)
+            assert p.position == (if i == 3 { 3 } else { 1 })
+            assert !frames.with_verified { _ => assert false }
+        }
+    }
+    assert credit.charged() == 12
+}
+
+test "P1 the compressed stored check covers omitted octets before a size refusal" {
+    let s = sample(1)
+    let w = gts.cbor.Walker.new()
+    let e = read_envelope(mut w, s.bytes, PLAIN.len(), s.bytes.len(), REGISTRY_VERSION, 0)
+    let body = Vec.filled(8192, 42u8)
+    let hash = gts.hash.Contexts.new().stored_hash(1, body)
+    let d = s.bytes.slice(0, e.at[7])
+    append(mut d, b"\x83\x02\x01\x50")
+    append(mut d, hash[..16])
+    append(mut d, b"\x59\x20\x00")
+    let start = d.len()
+    append(mut d, body)
+    append(mut d, s.bytes[e.at[9]..])
+    let cap = Capacity { stored_bytes_per_frame: 64 }
+    for corrupt in [false, true] {
+        if corrupt { d[start + 6000] ^= 1 }
+        let frames = ForwardFrames.new(0, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        assert wire.next(d[..start + 5000], mut at)? is .None
+        let frame = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let .Some(p) = frame.payload else { fail LinkError.Incomplete }
+        assert p.state == .Unchecked(.ExceedsCapacity) && credit.charged() == 0
+        assert p.finding is .Some(f) && f.reason == .Some(.StoredSize) && f.count == .Some(8192)
+        assert p.stored == (if corrupt { Option.Some(Stored.Mismatch) } else { Option.Some(Stored.Matches) })
+    }
+}
+
+test "P5 healing a commit closes the prior tail before adding the witness to the range" {
+    let writer = Writer.new()
+    let _ = writer.blob(b"prefix", .None)
+    let _ = writer.commit()
+    let _ = writer.blob(b"witness", .None)
+    let _ = writer.commit()
+    let d = writer.finish()
+    let w = gts.cbor.Walker.new()
+    let .Complete { end: first } = w.walk(d, PLAIN.len()) else { fail LinkError.Incomplete }
+    let .Complete { end } = w.walk(d, first) else { fail LinkError.Incomplete }
+    d[end - 2] ^= 1
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
+    let pending = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert pending.commit is .Some(c) && c.root_matches && c.count_matches && frames.last_commit() is .None
+    assert frames.uncommitted_tail() is .Some(t) && t.position == .Some(1) && t.count == .Some(2)
+    let witness = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert witness.links.prior is .Some(p) && p.link == .Healed
+    assert frames.last_commit() is .Some(root) && root.count == 2
+    assert frames.uncommitted_tail() is .Some(t) && t.position == .Some(3) && t.count == .Some(1)
+    let last = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert last.commit is .Some(c) && c.root_matches && c.count_matches
+    assert frames.last_commit() is .Some(root) && root.count == 4 && frames.uncommitted_tail() is .None
+}

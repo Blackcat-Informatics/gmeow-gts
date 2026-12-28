@@ -167,16 +167,13 @@ priv fn wire_case(mut run: Run, dir: str, name: str, c: std.json.Cursor) needs {
             skip(mut run, "payload reference for a historical reader")
             return
         }
-        if c.field("label")?.as_str()? == "reference-whole-and-forward" {
-            skip(mut run, "forward half of payload reference")
-        }
     }
     let input = load(dir, c.field("input_file")?.as_str()?)?
     let result = c.field("result")?
     let ok = if name.starts_with("ser-") { serialization(name, input, result)? }
         else if name == "boundary-hint-embedded.json" { boundary_hints(input, result)? }
         else if name == "resync-writer-fits.json" { check_mark_sizes(mut run, input, result)? }
-        else if name == "payload-reference.json" { check_reference_case(input, read_capacity(c.field("capacity")?)?, result)? }
+        else if name == "payload-reference.json" { reference_accesses(input, c, result)? }
         else if name.starts_with("hctx-") { context_case(name, input, result)? }
         else { preimage(name, input, result)? }
     run.wire += 1

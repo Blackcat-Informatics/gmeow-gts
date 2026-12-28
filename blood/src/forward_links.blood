@@ -27,6 +27,8 @@ pub struct LinkStep {
     pub malformed_head: bool = false
     pub prior: Option<ForwardLink> = .None
     pub frame: Option<ForwardLink> = .None
+    priv envelope: Option<Envelope> = .None
+    priv opener: bool = false
 }
 
 /// Link state for a forward walk. The stored payload can exceed
@@ -81,6 +83,7 @@ priv fn link_item(
     let at: u64 = 0
     let kind = loose_kind(d, mut at)
     if kind == .Some(HEADER) || kind == .Some(RESYNC) {
+        step.opener = true
         c.registry = 0
         if !item.kept_whole() { return step }
         let j = judge_opener(mut w, d, 0, d.len(), kind == .Some(RESYNC))
@@ -116,6 +119,7 @@ priv fn link_item(
     if !transparent && effective is .Some(id) { c.last = id }
     if link.pending { c.pending = .Some(link.clone()) }
     step.frame = .Some(move link)
+    step.envelope = move envelope
     step
 }
 

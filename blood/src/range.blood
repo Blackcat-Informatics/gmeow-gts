@@ -142,6 +142,33 @@ priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport)
     for finding in frame.findings {
         if finding.code == .MalformedValue { return .None }
     }
+    let .Some(comparison) = compare_commit(d, e, peaks) else { return .None }
+    if !comparison.count_matches {
+        frame.findings.push(Finding {
+            code: .CommitCountMismatch, count: .Some(peaks.count - 1), position: .Some(frame.position), step: 13,
+        })
+    }
+    if !comparison.root_matches {
+        frame.findings.push(Finding { code: .CommitRootMismatch, position: .Some(frame.position), step: 13 })
+    }
+    comparison.accepted(frame.link)
+}
+
+/// Both tests use the observed range, even when the written
+/// count is wrong. The observed root includes the opener.
+@derive(Copy, Eq)
+pub struct CommitComparison {
+    pub observed: ProofRoot
+    pub count_matches: bool
+    pub root_matches: bool
+}
+
+/// The commit covers this root only with a linked or healed identifier.
+pub fn CommitComparison.accepted(c: CommitComparison, link: Link) -> Option<ProofRoot> {
+    if link != .Broken && c.count_matches && c.root_matches { .Some(c.observed) } else { .None }
+}
+
+priv fn compare_commit(d: [u8], e: Envelope, peaks: Peaks) -> Option<CommitComparison> {
     let at = e.at[4]
     let fields = try {
         gts.cbor.read_record(d, mut at, 2)?
@@ -150,17 +177,9 @@ priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport)
         (count, stored_id(d, root))
     }
     let .Ok(pair) = fields else { return .None }
-    let ordinal = peaks.count - 1
-    let valid = frame.link != .Broken
-    if pair.0 != ordinal {
-        frame.findings.push(Finding {
-            code: .CommitCountMismatch, count: .Some(ordinal), position: .Some(frame.position), step: 13,
-        })
-        valid = false
-    }
-    if pair.1 != range_root(peaks) {
-        frame.findings.push(Finding { code: .CommitRootMismatch, position: .Some(frame.position), step: 13 })
-        valid = false
-    }
-    if valid { .Some(ProofRoot { count: peaks.count, digest: pair.1 }) } else { .None }
+    let digest = range_root(peaks)
+    .Some(CommitComparison {
+        observed: ProofRoot { count: peaks.count, digest },
+        count_matches: pair.0 == peaks.count - 1, root_matches: pair.1 == digest,
+    })
 }

@@ -130,3 +130,68 @@ priv fn check_reference_case(
     }
     true
 }
+
+/// End the forward walk at the last supplied byte. Check each
+/// ordinary identifier and the accepted root on that same walk.
+priv fn forward_reference_case(
+    input: [u8], cap: gts.Capacity, expected: std.json.Cursor,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let wire = gts.ForwardWire.new(cap)
+    let frames = gts.ForwardFrames.new(0, cap)
+    let recovery = gts.ForwardRecovery.new(cap)
+    let ids = expected.field("identifiers")?
+    let target = expected.u64_or("item", 2)?
+    let bytes = std.enc.hex_decode_vec(expected.field("decoded_hex")?.as_str()?)?
+    let received = false
+    let at: u64 = 0
+    let roots: u64 = 0
+    while at < input.len() {
+        let end = at + std.num.min(17, input.len() - at)
+        let next = try { wire.next(input[..end], mut at)? }
+        if next is .Err(_) { return false }
+        let .Ok(.Some(item)) = next else { continue }
+        let result = try { frames.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
+        let .Ok(step) = result else { return false }
+        let .Some(link) = step.links.frame else { continue }
+        if link.transparent { continue }
+        let .Some(id) = link.effective else { return false }
+        if link.link != .Linked || std.enc.hex_str(id) != next_part(mut ids)?.as_str()? { return false }
+        if step.commit is .Some(c) && c.accepted(link.link) is .Some(_) { roots += 1 }
+        let .Some(p) = step.payload else { return false }
+        if p.position == target {
+            if p.state != .Verified || expected.field("payload")?.as_str()? != "verified"
+                || p.stored is .Some(_) || expected.field("stored")?.as_str()? != "absent" { return false }
+            let visited = frames.with_verified { actual => received = actual == bytes.view_of() }
+            if !visited || !received { return false }
+        }
+    }
+    let .Some(root) = frames.last_commit() else { return false }
+    received && roots == 1 && ids.next_elem()? is .None && wire.finish() is .None
+        && root.count == expected.field("committed_frames")?.as_u64()?
+        && std.enc.hex_str(root.digest) == expected.field("commit_root")?.as_str()?
+}
+
+priv fn reference_accesses(
+    input: [u8], c: std.json.Cursor, expected: std.json.Cursor,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let .Some(accesses) = c.opt_field("capacities_read")? else {
+        return check_reference_case(input, read_capacity(c.field("capacity")?)?, expected)?
+    }
+    let whole = false
+    let forward = false
+    while accesses.next_elem()? is .Some(capacity) {
+        let cap = read_capacity(capacity)?
+        match capacity.field("access")?.as_str()? {
+            "whole" => {
+                if whole || !check_reference_case(input, cap, expected)? { return false }
+                whole = true
+            }
+            "forward" => {
+                if forward || !forward_reference_case(input, cap, expected)? { return false }
+                forward = true
+            }
+            _ => { fail BadExpectation {} }
+        }
+    }
+    whole && forward
+}
