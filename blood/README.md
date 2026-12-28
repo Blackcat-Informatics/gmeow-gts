@@ -1074,6 +1074,10 @@ or output file accompanies it.
 
 ### Whole-read findings
 
+Use `FindingCode.label()` and `Reason.label()` for registry spellings.
+`FindingCode.severity()` returns the P2 or P8 severity. A sound read
+accepts only findings whose severity is `Information`.
+
 An unknown signature algorithm under a foreign declaration takes precedence
 over a missing key. The findings follow the order of P7 §1.4. A valid commit
 at the end of content gives `AtAuthenticatedCommit` when it carries an
@@ -1209,6 +1213,13 @@ parameters from the stored record and encodes the actual reader claim.
 A fixture that requires both generations differs from a second-only read.
 The observer rejects conflicting or out-of-range capacity fields.
 
+For P2 readings the observer binds the primary input to the matching
+inline byte string and reads every companion with the same limits.
+It emits the complete finding list in file, segment and frame order.
+The selected code, reason, severity and encoded finding bytes come
+from those reports. The list retains other findings, including those
+for a foreign registry.
+
 For compaction jobs the observer encodes the source read and the
 compactor's result separately. When requested it hashes the written
 bytes and reads those bytes with the output reader's parameters.
@@ -1249,7 +1260,10 @@ missing key finding and count of unopened seals.
 The whole-read observations include compact file findings, the file
 ending, the greatest wire depth and the append filler length where
 requested. The observer measures wire depth with a separate forward
-walk. A decoded payload starts its own walk and has a separate depth.
+walk. The nesting examples for a decoded payload start a fresh CBOR
+walk over the verified bytes, including after decompression. Frame
+projections report the payload state, the fold and the finding that
+decides a typed failure or depth refusal.
 For a completed append the observer reconstructs the original cut from
 the two marks, runs the writer on that prefix and measures the zero
 bytes before the resync marker. The landing offset of the resync item

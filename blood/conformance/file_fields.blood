@@ -13,14 +13,16 @@ priv fn read_projection(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad, st
     while result.next_field()? is .Some(field) {
         let name = std.text.from_utf8_slice(field.key_raw)?
         if name != "result_hex" && name != "filler" && name != "file" && name != "end" && name != "greatest_depth"
-            && name != "landing_offset" && name != "outcome" {
+            && name != "landing_offset" && name != "outcome" && name != "fold" && name != "frames"
+            && name != "frame" && name != "header_outcome" && name != "suppress_frames"
+            && name != "no_depth_finding" && name != "items" {
             return []
         }
         if fields.contains(name) { return [] }
         fields.push(move name)
     }
     // The depth of a decoded payload has a different root.
-    if fields.contains("greatest_depth") && !fields.contains("file") { return [] }
+    if fields.contains("greatest_depth") && !fields.contains("file") && !fields.contains("frame") { return [] }
     fields
 }
 
@@ -49,7 +51,7 @@ priv fn file_members(
         let fields = members
         while fields.next_field()? is .Some(field) {
             let name = std.text.from_utf8_slice(field.key_raw)?
-            if name != "offset" && name != "length" && name != "count" { return false }
+            if name != "offset" && name != "length" && name != "count" && name != "position" { return false }
             keys.push(move name)
         }
         if parts.next_elem()? is .Some(_) { return false }
@@ -63,7 +65,8 @@ priv fn file_members(
         if i > 0 { out.push_str(",") }
         let key = keys[i]
         out.push_str("\"$key\":")
-        let value = if key == "offset" { f.offset } else if key == "length" { f.length } else { f.count }
+        let value = if key == "offset" { f.offset } else if key == "length" { f.length }
+            else if key == "position" { f.position } else { f.count }
         if value is .Some(n) { out.push_u64(n) } else { out.push_str("null") }
     }
     out.push_str("}")
@@ -78,16 +81,7 @@ priv fn file_list(
     for i in 0..findings.len() {
         if i > 0 { out.push_str(",") }
         let f = findings[i]
-        let code = match f.code {
-            .ExceedsCapacity => "exceeds_capacity"
-            .UndelimitableInput => "undelimitable_input"
-            .TornTail => "torn_tail"
-            .ReadFailed => "read_failed"
-            .NotThisFormat => "not_this_format"
-            .EmptyInput => "empty_input"
-            .UnsupportedGeneration => "unsupported_generation"
-            _ => { return false }
-        }
+        let code = f.code.label()
         let expected = rows.next_elem()?
         if expected is .Some(row) && row.kind()? != .Array {
             let _ = row.as_str()?
@@ -95,11 +89,8 @@ priv fn file_list(
             continue
         }
         out.push_str("[\"$code\",")
-        if f.reason == .Some(.NestingDepth) { out.push_str("\"nesting_depth\"") }
-        else if f.reason == .Some(.ItemCount) { out.push_str("\"item_count\"") }
-        else if f.reason == .Some(.TotalDecoded) { out.push_str("\"total_decoded\"") }
-        else if f.reason is .None { out.push_str("null") }
-        else { return false }
+        if f.reason is .Some(reason) { out.push_str(std.json.encode(reason.label())) }
+        else { out.push_str("null") }
         out.push_str(",")
         if !file_members(mut out, f, expected)? { return false }
         out.push_str("]")
@@ -142,8 +133,41 @@ priv fn project_read(
             out.push_str(std.json.encode(append_word(outcome)))
         }
         else if key == "end" { out.push_str("\"${end_name(report.end)}\"") }
-        else if key == "file" {
+        else if key == "items" {
+            if !item_list(mut out, input, options.capacity) { return false }
+        } else if key == "header_outcome" {
+            if report.segments.len() != 1 { return false }
+            let word = match report.segments[0].outcome {
+                .Readable => "readable"
+                .Unreadable => "unreadable"
+                .LinksUnavailable => "links_unavailable"
+            }
+            out.push_str("\"$word\"")
+        } else if key == "suppress_frames" {
+            let count: u64 = 0
+            for segment in report.segments {
+                for f in segment.frames {
+                    if f.frame_type == .Some(7) { count += 1 }
+                }
+            }
+            out.push_u64(count)
+        } else if key == "frames" {
+            if report.segments.len() != 1 { return false }
+            frame_list(mut out, report.segments[0].frames)
+        } else if key == "fold" || key == "no_depth_finding" {
+            if report.segments.len() != 1 || report.segments[0].frames.is_empty() { return false }
+            let f = report.segments[0].frames[0]
+            if key == "fold" {
+                if report.segments[0].frames.len() != 1 { return false }
+                out.push_str(fold_text(f.fold))
+            } else { out.push_str(std.json.encode(!depth_finding(f))) }
+        } else if key == "frame" {
+            if !frame_detail(mut out, report, c.field("result")?.field("frame")?)? { return false }
+        } else if key == "file" {
             if !file_list(mut out, c.field("result")?.field("file")?, report.findings)? { return false }
+        } else if key == "greatest_depth" && fields.contains("frame") {
+            let .Some(depth) = payload_depth(input, options.capacity) else { return false }
+            out.push_u64(depth)
         } else if key == "greatest_depth" {
             let wire = gts.ForwardWire.new(options.capacity)
             let at: u64 = 0

@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The P2 severity of a finding. The severity depends on the
+/// code alone, including for the additional findings of P8.
+@derive(Copy, Eq, Show)
+pub enum Severity {
+    Fatal
+    Error
+    Warning
+    Information
+}
+
+/// Return the severity assigned to this code by registry 3.
+pub fn FindingCode.severity(c: FindingCode) -> Severity {
+    match c {
+        .EmptyInput | .NotThisFormat | .UnsupportedGeneration | .UndelimitableInput | .ReadFailed => .Fatal
+        .UnsupportedRegistryVersion | .UnsupportedCritical | .MalformedValue | .ChainBreak
+            | .DamagedFrame | .CommitCountMismatch | .CommitRootMismatch | .ConflictingDeclaration
+            | .DeclaredOrderViolated | .ForwardReference | .PositionConstraint | .IllFormedTerm
+            | .CanonicalViolated | .ParityMismatch | .RepairFailed | .ProofMalformed | .ProofFailed
+            | .SignatureInvalid | .KeyConflict | .SealFailed => .Error
+        .UnknownEnumerationValue | .TornTail | .HealedLink | .StoredCheckMismatch
+            | .IndexClaimFailed | .MissingDependency | .ExceedsCapacity | .OpaqueTerm | .LabellingRefused
+            | .ParityDamaged | .ParityUnexplained | .ParityStale | .SignatureUnverified
+            | .LineageMismatch | .SegmentKeyNotHeld | .UnwrapFailed | .SealScopeViolated => .Warning
+        .UncommittedTail | .UnreferencedUnit | .SuppressionUnmatched | .BindingUnanchored
+            | .Repaired | .UnprotectedTail | .ProofHolds | .LineageBegins | .ProfileNotChecked => .Information
+    }
+}
+
+/// Return the registry spelling of this finding code.
+pub fn FindingCode.label(c: FindingCode) -> str {
+    match c {
+        .EmptyInput => "empty_input"
+        .NotThisFormat => "not_this_format"
+        .UnsupportedGeneration => "unsupported_generation"
+        .UnsupportedRegistryVersion => "unsupported_registry_version"
+        .UnknownEnumerationValue => "unknown_enumeration_value"
+        .UnsupportedCritical => "unsupported_critical"
+        .MalformedValue => "malformed_value"
+        .UndelimitableInput => "undelimitable_input"
+        .TornTail => "torn_tail"
+        .ReadFailed => "read_failed"
+        .ChainBreak => "chain_break"
+        .HealedLink => "healed_link"
+        .DamagedFrame => "damaged_frame"
+        .StoredCheckMismatch => "stored_check_mismatch"
+        .CommitCountMismatch => "commit_count_mismatch"
+        .CommitRootMismatch => "commit_root_mismatch"
+        .UncommittedTail => "uncommitted_tail"
+        .IndexClaimFailed => "index_claim_failed"
+        .MissingDependency => "missing_dependency"
+        .UnreferencedUnit => "unreferenced_unit"
+        .ConflictingDeclaration => "conflicting_declaration"
+        .ExceedsCapacity => "exceeds_capacity"
+        .DeclaredOrderViolated => "declared_order_violated"
+        .ForwardReference => "forward_reference"
+        .PositionConstraint => "position_constraint"
+        .IllFormedTerm => "ill_formed_term"
+        .OpaqueTerm => "opaque_term"
+        .LabellingRefused => "labelling_refused"
+        .CanonicalViolated => "canonical_violated"
+        .SuppressionUnmatched => "suppression_unmatched"
+        .BindingUnanchored => "binding_unanchored"
+        .ParityDamaged => "parity_damaged"
+        .ParityMismatch => "parity_mismatch"
+        .ParityUnexplained => "parity_unexplained"
+        .ParityStale => "parity_stale"
+        .RepairFailed => "repair_failed"
+        .Repaired => "repaired"
+        .UnprotectedTail => "unprotected_tail"
+        .ProofMalformed => "proof_malformed"
+        .ProofFailed => "proof_failed"
+        .ProofHolds => "proof_holds"
+        .SignatureInvalid => "signature_invalid"
+        .SignatureUnverified => "signature_unverified"
+        .LineageBegins => "lineage_begins"
+        .LineageMismatch => "lineage_mismatch"
+        .ProfileNotChecked => "profile_not_checked"
+        .SegmentKeyNotHeld => "segment_key_not_held"
+        .UnwrapFailed => "unwrap_failed"
+        .KeyConflict => "key_conflict"
+        .SealFailed => "seal_failed"
+        .SealScopeViolated => "seal_scope_violated"
+    }
+}
+
+/// Return the registry spelling of this reason, including the
+/// specific canonical check when reporting a first difference.
+pub fn Reason.label(r: Reason) -> str {
+    match r {
+        .DataShard => "data"
+        .ParityShard => "parity"
+        .TooManyErasures => "too_many_erasures"
+        .VerifyFailed => "verify_failed"
+        .Count => "count"
+        .Length => "length"
+        .Order => "order"
+        .Inclusion => "inclusion"
+        .ConsistencyOldRoot => "consistency_old_root"
+        .ConsistencyNewRoot => "consistency_new_root"
+        .ConsistencyDiverged => "consistency_diverged"
+        .Range => "range"
+        .Consistency => "consistency"
+        .UnknownCodec => "unknown_codec"
+        .UnknownFrameType => "unknown_frame_type"
+        .UnknownSignatureAlgorithm => "unknown_signature_algorithm"
+        .KeyNotHeld => "key_not_held"
+        .KeyMismatch => "key_mismatch"
+        .ValueLength => "value_length"
+        .CompositeClassicalFailed => "composite_classical_failed"
+        .CompositePostQuantumFailed => "composite_post_quantum_failed"
+        .NotDeterministic => "not_deterministic"
+        .WrongType => "wrong_type"
+        .WrongLength => "wrong_length"
+        .OutOfRange => "out_of_range"
+        .UnregisteredValue => "unregistered_value"
+        .UnorderedOrRepeated => "unordered_or_repeated"
+        .InconsistentCounts => "inconsistent_counts"
+        .ForbiddenCombination => "forbidden_combination"
+        .CodecConstraint => "codec_constraint"
+        .PayloadDigest => "payload_digest"
+        .DecodedLength => "decoded_length"
+        .BlobLength => "blob_length"
+        .BlobDigest => "blob_digest"
+        .Chunk => "chunk"
+        .Term => "term"
+        .Value => "value"
+        .Blob => "blob"
+        .Frame => "frame"
+        .GraphState => "state"
+        .StateUnavailable => "state_unavailable"
+        .Quad => "quad"
+        .Reifier => "reifier"
+        .Graph => "graph"
+        .ReifierBinding => "reifier_binding"
+        .Annotation => "annotation"
+        .Binding => "binding"
+        .TotalRebuilt => "total_rebuilt"
+        .TotalFormed => "total_formed"
+        .RefusalSize => "refusal_size"
+        .RefusalWeight => "refusal_weight"
+        .RefusalWidth => "refusal_width"
+        .RefusalLimit => "refusal_limit"
+        .RefusalTermNode => "refusal_term_node"
+        .Padding => "padding"
+        .SealedOrdinal => "sealed_ordinal"
+        .SealedMembers => "sealed_members"
+        .FailedOpenings => "failed_openings"
+        .Aead => "aead"
+        .Commitment => "commitment"
+        .DecodeFailed => "decode_failed"
+        .IndexHead => "index_head"
+        .IndexRoot => "index_root"
+        .IndexOffsets => "index_offsets"
+        .IndexDigest => "index_digest"
+        .IndexMembers => "index_members"
+        .IndexDirectory => "index_directory"
+        .IndexLocator => "index_locator"
+        .DecodedSize => "decoded_size"
+        .StoredSize => "stored_size"
+        .Head => "head"
+        .Ordinal => "ordinal"
+        .UnknownItemKind => "unknown_item_kind"
+        .TotalDecoded => "total_decoded"
+        .ItemCount => "item_count"
+        .SnapshotLocator => "snapshot_locator"
+        .NestingDepth => "nesting_depth"
+        .SummaryRange => "summary_range"
+        .SummaryMembership => "summary_membership"
+        .ReferenceTarget => "reference_target"
+        .StringIndex => "string_index"
+        .SourceIndex => "source_index"
+        .Canonical(.Header) => "header"
+        .Canonical(.FrameSequence) => "frame_sequence"
+        .Canonical(.Terms) => "terms"
+        .Canonical(.Rows) => "rows"
+        .Canonical(.ValueRegion) => "value_region"
+        .Canonical(.BlobRegion) => "blob_region"
+        .Canonical(.Bindings) => "bindings"
+        .Canonical(.Suppression) => "suppression"
+        .Canonical(.Commit) => "commit"
+        .Canonical(.Index) => "index"
+        .Canonical(.Labelling) => "labelling"
+        .Canonical(.ContentDigest) => "content_digest"
+    }
+}

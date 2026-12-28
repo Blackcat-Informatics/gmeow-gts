@@ -171,10 +171,9 @@ priv fn job_row(
         let original = checked_load(root, m, source_file)?
         if original.hash != request.field("source_sha256")?.as_str()? { fail BadExpectation {} }
         if !separate_compaction(mut out, c, original.bytes)? { return false }
-        return whole_fields(mut out, c, input, ["read_result"], false)?
+        return whole_fields(mut out, c, input, ["read_result"], parts.before)?
     }
-    let compact_hex = parts.before == "P7/canonical__compaction__missing-unit.json"
-    whole_fields(mut out, c, input, names, compact_hex)?
+    whole_fields(mut out, c, input, names, parts.before)?
 }
 
 priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
