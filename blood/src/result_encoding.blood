@@ -85,8 +85,7 @@ priv fn put_segment_result(mut out: std.bytes.Bytes, s: SegmentReport) {
     for frame in s.frames { if frame.transparent { count += 1 } }
     put_array(mut out, count)
     for frame in s.frames { if frame.transparent { put_uint(mut out, frame.position) } }
-    // P7-25. The three levels are unchecked with reason not_claimed.
-    out.push_bytes(b"\x85\xf4\x82\x02\x05\x82\x02\x05\x82\x02\x05\x81\x01")
+    put_canonical(mut out, s.canonical_result)
     put_content_digest(mut out, s.content_digest)
     put_array(mut out, s.frames.len())
     for frame in s.frames { frame.encode(mut out) }
@@ -95,11 +94,11 @@ priv fn put_segment_result(mut out: std.bytes.Bytes, s: SegmentReport) {
 
 /// Append a whole read_result with the reader's original capacity,
 /// no profiles or honoured marks and the canonical verification key
-/// sets. A recognized canonical claim or
+/// sets. An unavailable canonical level or
 /// unsupported digest fails with ResultUnavailable before any write.
 pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUnavailable } {
     for s in report.segments {
-        if s.outcome == .Readable && s.canonical == .Some(1) { fail .CanonicalCheck(s.ordinal) }
+        if !s.canonical_result.available() { fail .CanonicalCheck(s.ordinal) }
         if s.content_digest == .Unsupported { fail .SegmentDigest(s.ordinal) }
     }
     if report.content_digest == .Unsupported { fail .FileDigest }

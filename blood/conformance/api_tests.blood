@@ -29,11 +29,11 @@ test "an extra registry finding fails the case and preserves a later difference"
     bytes.push_byte(0x81)
     actual[1].encode(mut bytes)
     let at = gts.cbor.Span { from: 0, to: bytes.len() }
-    same_findings(mut o, "segment findings", bytes, at, actual, .Segment, [], false)?
+    same_findings(mut o, "segment findings", bytes, at, actual, .Segment, [], false, false)?
     assert o.difference is .Some(_) && o.extra_registry == 1 && o.other_difference == .None
     actual[1].code = .LineageMismatch
     let second = Outcome {}
-    same_findings(mut second, "segment findings", bytes, at, actual, .Segment, [], false)?
+    same_findings(mut second, "segment findings", bytes, at, actual, .Segment, [], false, false)?
     assert second.extra_registry == 1 && second.other_difference is .Some(_)
 }
 

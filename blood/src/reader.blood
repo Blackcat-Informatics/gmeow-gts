@@ -109,6 +109,7 @@ priv struct Segment {
     facts: Map<u64, FrameFacts> = Map.new()
     records: u64 = 0
     graph: GraphFold = GraphFold {}
+    labels: OwnLabels = OwnLabels {}
     final_index: Option<u64> = .None
     ordinals: Vec<u64> = []
     last_commit: Option<u64> = .None
@@ -1247,6 +1248,8 @@ priv fn segment_integrity(report: SegmentReport, damaged_region: bool) -> Integr
 /// delivered if a signature debit stops the read.
 priv struct PendingRead {
     state: State
+    dataset: Option<Dataset>
+    credit: LabellingCredit
     limit: u64
     unavailable: bool
     complete: bool
@@ -1291,6 +1294,8 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
             r.excluded.count += 1
         }
     }
+    let credit = LabellingCredit { remaining: r.capacity.labelling_units }
+    let retained: Option<Dataset> = .None
     let unavailable = r.segments.is_empty() || read_stopped(r.findings)
     let blobs: Option<Vec<BlobEntry>> = .None
     let content_digest = ContentDigest.Absent
@@ -1302,12 +1307,18 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
         if blobs is .Some(entries) {
             let dataset = collect_dataset(mut r.segments)
             if dataset.graph.complete { visible_content = .Some(resolve_content(mut r.segments, dataset, entries)) }
-            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)?
+            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings, mut credit)?
             if dataset.graph.complete && dataset.graph.uses.iris_only
                 && dataset.graph.records.is_empty() && dataset.graph.values.is_empty() {
                 if visible_content is .Some(content) { iri_graph = content.iri_graph.clone() }
             }
             values = .Some(deliver_values(mut dataset, r.keys))
+            for s in r.segments {
+                if claimed(s.report) {
+                    retained = .Some(move dataset)
+                    break
+                }
+            }
         }
     }
     for s in mut r.segments {
@@ -1315,7 +1326,7 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
     }
     let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     PendingRead {
-        state: move r, limit, unavailable, complete, blobs, content_digest, iri_graph, values, visible_content,
+        state: move r, dataset: move retained, credit: move credit, limit, unavailable, complete, blobs, content_digest, iri_graph, values, visible_content,
     }
 }
 

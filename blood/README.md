@@ -151,8 +151,8 @@ Call `report.encode(mut out)` to append a P7 `read_result` for a whole
 read. It records `second_only`, registry 3, no implemented profiles, the
 caller's capacity including both initial credits, absent marks and the
 canonical verification inputs. It omits opening inputs, delivered content
-and repaired bytes. A readable segment claiming canonical form 1 or an
-unsupported digest returns `ResultUnavailable` and leaves the buffer
+and repaired bytes. An unavailable canonical level or an unsupported
+digest returns `ResultUnavailable` and leaves the buffer
 unchanged. The encoded findings can still reveal sealed content.
 
 `Report.iri_graph` gives the accepted IRI rows in P3 order. The list of names
@@ -187,6 +187,30 @@ declaration in the blob set. `FrameReport.rebuilds` records every charged declar
 refusals. An external declaration alone supplies no bytes. When the source fails or the
 reader stops at the item or wire depth limit, the blob set is absent and no verified
 content is delivered. The frame results retain the outcomes of checks already performed.
+
+### Inspect a canonical claim
+
+`SegmentReport.canonical_result` gives separate structure, labelling and
+storage levels. A source failure takes precedence over a capacity refusal.
+A stopped wire read leaves all three levels unchecked on a claimed segment.
+A refused rebuild prevents structural verification. Only a refused value
+rebuild also prevents labelling. The reader does not hold the reference
+encoder, so storage reports `EncoderNotHeld` when no earlier rule applies.
+
+The labelling level checks whether the stored labels name a permutation
+that preserves the entire segment fold. This includes nested triples,
+annotation counts, bindings and suppression entries. It also compares the
+last usable full index's digest. The reader retains the positions, digest
+and exact charge of the segment's own labelling run. It charges the same
+amount at stage 6 after signature verification, before checking the labels.
+
+The structure level detects a wrong header, an opener with no following
+item and a first value, chunk, blob or recipe outside a pack. A comparison
+that needs further reconstruction gives `Unavailable`. This state has no
+wire encoding. When all levels are available, `first_difference()` names
+the first violation. The finding belongs to the frame at that position
+or to the segment when the position names no frame. It leaves the fold
+unchanged.
 
 ### Verify ordinary signatures
 
@@ -358,8 +382,8 @@ Source ranks and component identities break ties.
 
 A failed debit returns `ReadStopped.OwnFoldLabelling` at stage 3 or
 `ReadStopped.FileLabelling` at stage 4. It returns no report, delivered
-content or observation. The labelling stages precede signature verification.
-The reader does not yet check canonical claims at stage 6 or accept
+content or observation. A failed canonical debit returns
+`ReadStopped.CanonicalLabelling` at stage 6. The reader does not accept
 cancellation signals. Search can be expensive on symmetric graphs.
 
 An unknown signature algorithm under a foreign declaration takes precedence
@@ -380,7 +404,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit. It does not yet deliver the selected state's fold.
 
-The engine lacks canonical writing and verification,
+The engine lacks canonical writing and full structure verification,
 summary, string and source index checks, signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks
@@ -494,7 +518,11 @@ For a whole read under the same reader claim, registry, profiles and
 marks, the observer compares the complete encoded result byte
 for byte. It reports the first differing byte offset and counts exact matches,
 differences, unavailable encodings and incompatible parameters separately.
-These counts include fresh reads of supplied repaired files.
+These counts include fresh reads of supplied repaired files. A stored
+storage result of verified or differs requires a reader holding the
+reference encoder. The observer counts that difference in reader parameters
+separately. It compares the available canonical levels and the first
+difference independently of the whole record.
 
 The observer also compares selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
@@ -506,8 +534,8 @@ stored read result. It compares the canonical key lists, signature results
 and segment authentication, including the count of authenticated frames.
 It supplies both lists of opening keys for whole reads and observations.
 It checks the refusal of invalid sealing inputs and public key lengths.
-It compares whole-read labelling budget stops separately for segment and
-file folds. It checks cryptographic budget stops for key validation,
+It compares whole-read labelling budget stops for the segment folds, file
+fold and canonical check. It checks cryptographic budget stops for key validation,
 recipient unwrapping, frame opening and signature verification.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. Each unexpected registry finding fails the comparison. The observer

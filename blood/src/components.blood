@@ -116,7 +116,7 @@ priv struct Top {
 /// before beginning the walk. Split and start are charged only once.
 priv fn fix_components(
     names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>,
-    cost: LineCost, mut credit: LabellingCredit,
+    cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
 ) -> bool fails { ReadStopped } {
     let ranks = source_ranks(names, nodes, lines, mut credit)?
     debit(mut credit, ranks.len() + lines.len())?
@@ -154,6 +154,11 @@ priv fn fix_components(
     final_debit(mut credit, cost)?
     let offset: u64 = 0
     for c in components {
+        if labels.capture {
+            for id in c.positions.keys_view() {
+                if c.positions.get_cloned(id) is .Some(local) { labels.positions.insert(id, local + offset) }
+            }
+        }
         for i in c.selected {
             let largest: u64 = 0
             let .Some(bytes) = fixed_line(lines[i], c.positions, offset, mut largest) else { return false }

@@ -60,6 +60,9 @@ pub struct Outcome {
     pub other_difference: Option<str> = .None
     /// The expected findings that belong to a layer that the engine does not implement.
     pub beyond: u64 = 0
+    pub canonical_levels: u64 = 0
+    pub canonical_errors: u64 = 0
+    pub other_encoder: bool = false
     pub signature_checks: u64 = 0
     pub signature_errors: u64 = 0
     pub authenticity_checks: u64 = 0
@@ -167,7 +170,7 @@ priv fn is_among(list: [u64], n: u64) -> bool {
 /// implement is counted and left out; a finding that the engine reports is always compared.
 priv fn same_findings(
     mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: [gts.Finding], place: Place, profiles: [u64],
-    labelled: bool,
+    labelled: bool, canonical: bool,
 ) fails { BadExpectation } {
     let mine: Vec<std.bytes.Bytes> = []
     let registry: Option<u64> = .None
@@ -193,7 +196,7 @@ priv fn same_findings(
         let fields = record(d, e, 7)?
         let code = number(d, fields[0])?
         let reason = optional(d, fields[1])? ?? 0
-        if !is_claimed(place, code, reason) && !(code == 26 && (labelled || reason == 85)) {
+        if !is_claimed(place, code, reason) && !(canonical && code == 27) && !(code == 26 && (labelled || reason == 85)) {
             o.beyond += 1
             continue
         }
@@ -237,7 +240,7 @@ priv fn same_findings(
 }
 
 priv fn same_frame(
-    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, f: gts.FrameReport,
+    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, f: gts.FrameReport, canonical: bool,
 ) fails { BadExpectation } {
     let e = record(d, at, 11)?
     same_number(mut o, "$field position", d, e[0], f.position)
@@ -265,7 +268,52 @@ priv fn same_frame(
     gts.cbor.push_head(mut results, gts.cbor.ARRAY, f.rebuilds.len())
     for r in f.rebuilds { r.encode(mut results) }
     same(mut o, "$field rebuilds", d, e[9], results)
-    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame, [], false)?
+    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame, [], false, canonical)?
+}
+
+/// Check supported levels independently. A verified or differing
+/// storage comparison requires the reference encoder in the reader.
+priv fn same_canonical(
+    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, result: gts.CanonicalResult,
+) fails { BadExpectation } {
+    let e = record(d, at, 5)?
+    let claim = d[e[0].from..e[0].to]
+    if claim != b"\xf4" && claim != b"\xf5" { fail BadExpectation {} }
+    if (claim == b"\xf5") != result.claimed { note_difference(mut o, "$field canonical claim") }
+    if !result.claimed { return }
+    let levels = [result.structure, result.labelling, result.storage]
+    for i in 0..3 {
+        let span = e[i + 1]
+        let expected = d[span.from..span.to]
+        if i == 2 && (expected == b"\x81\x01" || expected == b"\x81\x03") {
+            o.other_encoder = true
+            if levels[i] == .EncoderNotHeld { continue }
+        }
+        let actual = match levels[i] {
+            .Unavailable => continue
+            .NotClaimed => "820205"
+            .ReadFailed => "820207"
+            .ExceedsCapacity => "820202"
+            .LabellingRefused => "820203"
+            .EncoderNotHeld => "820204"
+            .Verified => "8101"
+            .Failed(_) => "8103"
+        }
+        o.canonical_levels += 1
+        let wanted = std.enc.hex_str(expected)
+        if wanted != actual {
+            o.canonical_errors += 1
+            note_difference(mut o, "$field canonical level $i expected $wanted actual $actual")
+        }
+    }
+    if !result.available() { return }
+    let first = std.bytes.Bytes.new()
+    if result.first_difference() is .Some(diff) {
+        first.push_bytes(b"\x82\x02\x82")
+        gts.cbor.push_head(mut first, gts.cbor.UINT, diff.check.code())
+        gts.cbor.push_head(mut first, gts.cbor.UINT, diff.position)
+    } else { first.push_bytes(b"\x81\x01") }
+    same(mut o, "$field first canonical difference", d, e[4], first)
 }
 
 priv fn same_segment(
@@ -313,8 +361,10 @@ priv fn same_segment(
         note_difference(mut o, "$field frames expected $expected actual $actual")
         return
     }
-    for i in 0..frames.len() { same_frame(mut o, "$field frame $i", d, frames[i], s.frames[i])? }
-    same_findings(mut o, "$field findings", d, e[17], s.findings, .Segment, profiles, s.content_digest != .Unsupported)?
+    for i in 0..frames.len() { same_frame(mut o, "$field frame $i", d, frames[i], s.frames[i], s.canonical_result.available())? }
+    same_canonical(mut o, field, d, e[14], s.canonical_result)?
+    same_findings(mut o, "$field findings", d, e[17], s.findings, .Segment, profiles,
+        s.content_digest != .Unsupported, s.canonical_result.available())?
     same_digest(mut o, "$field content_digest", d, e[15], s.content_digest)
 }
 
@@ -447,16 +497,18 @@ pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } 
     for p in elements(d, e[2])? { profiles.push(number(d, record(d, p, 2)?[0])?) }
     let file = record(d, e[6], 7)?
     if number(d, file[0])? != 2 { fail BadExpectation {} }
-    o.result = compare_record(d, e, report, profiles)?
     let segments = elements(d, file[1])?
     if segments.len() != report.segments.len() {
         let expected = segments.len()
         let actual = report.segments.len()
+        o.result = compare_record(d, e, report, profiles)?
         note_difference(mut o, "segments expected $expected actual $actual")
         return o
     }
     for i in 0..segments.len() { same_segment(mut o, "segment $i", d, segments[i], report.segments[i], profiles)? }
-    same_findings(mut o, "file findings", d, file[2], report.findings, .File, profiles, report.content_digest != .Unsupported)?
+    o.result = compare_record(d, e, report, profiles)?
+    if o.other_encoder && o.result is .Different(_) { o.result = .DifferentParameters }
+    same_findings(mut o, "file findings", d, file[2], report.findings, .File, profiles, report.content_digest != .Unsupported, false)?
     same_digest(mut o, "file content_digest", d, file[3], report.content_digest)
     let visible = std.bytes.Bytes.new()
     report.visible.encode(mut visible)

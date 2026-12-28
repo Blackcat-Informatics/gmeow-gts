@@ -94,7 +94,7 @@ priv fn has_row_leaf(file: Dataset, q: Quad) -> bool {
 /// the masked component inputs before the final sequence debit.
 priv fn line_digest(
     entries: [BlobEntry], dataset: Dataset, graph: GraphFold, nodes: TermNodes,
-    cost: LineCost, mut credit: LabellingCredit,
+    cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
 ) -> ContentDigest fails { ReadStopped } {
     let lines: Vec<std.bytes.Bytes> = []
     let free: Vec<MaskedLine> = []
@@ -136,7 +136,7 @@ priv fn line_digest(
                 if dataset.names.keys_view()[id].triple is .Some(t) { free.push(nested_line(dataset, id, t)) }
             }
             assert lines.is_empty() && !free.is_empty()
-            if !fix_components(dataset.names.keys_view(), nodes, free, mut lines, cost, mut credit)? { return .Unsupported }
+            if !fix_components(dataset.names.keys_view(), nodes, free, mut lines, cost, mut credit, mut labels)? { return .Unsupported }
             free.clear()
         }
     }
@@ -152,6 +152,7 @@ priv fn line_digest(
     h.update(count)
     for line in lines { h.update(line) }
     let digest = h.finish()
+    if labels.capture { labels.digest = .Some(digest) }
     if graph.held { .Absent } else { .Present(digest) }
 }
 
@@ -163,7 +164,7 @@ priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> Conten
 
 priv fn label_set(
     entries: [BlobEntry], dataset: Dataset, graph: GraphFold,
-    mut budget: Budget, step: u8, mut findings: Vec<Finding>, mut credit: LabellingCredit,
+    mut budget: Budget, step: u8, mut findings: Vec<Finding>, mut credit: LabellingCredit, mut labels: OwnLabels,
 ) -> ContentDigest fails { ReadStopped } {
     let cost = LineCost {}
     for q in graph.quads.keys_view() {
@@ -195,15 +196,15 @@ priv fn label_set(
         return no_label(.RefusalTermNode, step, mut findings)
     }
     if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }
-    line_digest(entries, dataset, graph, nodes, cost, mut credit)?
+    line_digest(entries, dataset, graph, nodes, cost, mut credit, mut labels)?
 }
 
 /// The file and each segment have distinct sets, sizes and
 /// refusal outcomes. They share a single cumulative labelled-byte budget.
 priv fn label_folds(
     mut segments: Vec<Segment>, file: [BlobEntry], dataset: Dataset, capacity: Capacity, mut findings: Vec<Finding>,
+    mut credit: LabellingCredit,
 ) -> ContentDigest fails { ReadStopped } {
-    let credit = LabellingCredit { remaining: capacity.labelling_units }
     let budget = Budget { limit: capacity.labelled_bytes_per_read }
     let limit = capacity.labelled_lines
     let total: u64 = 0
@@ -227,28 +228,33 @@ priv fn label_folds(
             segments[i].report.content_digest = .Unsupported
             continue
         }
+        let before = credit.remaining
+        let labels = OwnLabels { capture: claimed(segments[i].report) }
         let digest = ContentDigest.Absent
         let own_findings: Vec<Finding> = []
         if segments.len() == 1 {
             segments[i].records = file.len()
             digest = label_set(file, dataset, segments[i].graph,
-                mut budget, 15, mut own_findings, mut credit)?
+                mut budget, 15, mut own_findings, mut credit, mut labels)?
         } else {
             let by_name: Map<DigestKey, u64> = Map.new()
             let own = collect_blobs(segments[i..i + 1], mut by_name)
             segments[i].records = own.len()
             digest = label_set(own, dataset, segments[i].graph,
-                mut budget, 15, mut own_findings, mut credit)?
+                mut budget, 15, mut own_findings, mut credit, mut labels)?
         }
         if !own_findings.is_empty() {
             for f in move own_findings { segments[i].report.findings.push(f) }
             sort_findings(mut segments[i].report.findings)
         }
+        labels.units = before - credit.remaining
+        segments[i].labels = move labels
         segments[i].report.content_digest = digest
     }
     if total > limit { return no_label(.RefusalSize, 18, mut findings) }
     if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
     if !supported || !dataset.graph.complete { return .Unsupported }
     credit.stage = .FileLabelling
-    label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit)?
+    let labels = OwnLabels {}
+    label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut labels)?
 }

@@ -421,11 +421,94 @@ test "P1-102 and P7-79 count a resumed damaged region before the first opener" {
     assert report.left_out == 1 && report.end == .NoCommit
 }
 
+priv fn claimed_writer() -> Writer {
+    let w = Writer.new()
+    w.out.clear()
+    w.out.push_bytes(b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01")
+    w.last = w.keys.header_id(w.out)
+    w.opener_id = w.last
+    w.peaks = new_peaks(w.last)
+    w
+}
+
 test "P7 result encoding leaves the caller buffer intact for an unevaluated canonical claim" {
-    let d = b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01"
-    let report = read(d, ReadOptions {})?
+    let w = claimed_writer()
+    let _ = w.commit()
+    let report = read(w.finish(), ReadOptions {})?
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"prefix")
     assert try { report.encode(mut out)? } is .Err(.CanonicalCheck(0))
     assert out.view_of() == b"prefix"
+}
+
+test "P7 a missing canonical commit is a sequence violation unless source failure or capacity intervenes" {
+    let header = claimed_writer().finish()
+    let report = read(header, ReadOptions {})?
+    let segment = report.segments[0]
+    let claim = segment.canonical_result
+    assert claim.claimed && claim.labelling == .Verified && claim.storage == .EncoderNotHeld
+    assert claim.first_difference() == .Some(Difference { check: .FrameSequence, position: 1 })
+    assert segment.findings.len() == 1 && segment.findings[0].code == .CanonicalViolated
+    assert segment.findings[0].reason == .Some(.Canonical(.FrameSequence))
+    let encoded = std.bytes.Bytes.new()
+    put_canonical(mut encoded, claim)
+    assert std.enc.hex_str(encoded) == "85f5810381018202048202820201"
+    let failed = read(header, ReadOptions { failure: .Some(ReadFailure { offset: header.len(), length: 1 }) })?
+    let levels = failed.segments[0].canonical_result
+    assert levels.structure == .ReadFailed && levels.labelling == .ReadFailed && levels.storage == .ReadFailed
+    assert levels.first_difference() == .None
+    let w = claimed_writer()
+    let _ = w.commit()
+    let limited = read(w.finish(), ReadOptions { capacity: Capacity { items_per_read: 1 } })?
+    let stopped = limited.segments[0].canonical_result
+    assert stopped.structure == .ExceedsCapacity && stopped.labelling == .ExceedsCapacity
+    assert stopped.storage == .ExceedsCapacity && stopped.first_difference() == .None
+}
+
+test "P7 the separate canonical labelling charge follows the own and file folds" {
+    let w = claimed_writer()
+    three_iris(mut w, b"spo")
+    quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let bytes = w.finish()
+    let options = ReadOptions { capacity: Capacity { labelling_units: 14 } }
+    let .Err(stop) = try { read(bytes, options)? } else {
+        assert false
+        return
+    }
+    assert stop == .CanonicalLabelling
+    let encoded = std.bytes.Bytes.new()
+    stop.encode(mut encoded)
+    assert encoded.view_of() == b"\x83\x01\x00\x06"
+    options.capacity.labelling_units += 1
+    let report = read(bytes, options)?
+    assert report.segments[0].canonical_result.labelling == .Verified
+}
+
+test "P7 a stored blank label must name a position even when its wire order is valid" {
+    for label in [0u8, 1] {
+        let w = claimed_writer()
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x00\x82\x82\x03\x01\x82\x01\x02\x02\x18\x40")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x82\x82\x03\x81\x41")
+        p.push_byte(label)
+        p.push_bytes(b"\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:po\x80")
+        let _ = emit(mut w, 1, c, p)
+        quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+        let result = read(w.finish(), ReadOptions {})?
+        let level = result.segments[0].canonical_result.labelling
+        if label == 0 { assert level == .Verified }
+        else { assert level == .Failed(Difference { check: .Labelling, position: 1 }) }
+    }
+}
+
+test "P4 a blob outside a pack carries its own canonical violation" {
+    let writer = claimed_writer()
+    let _ = writer.blob(b"abc", .None)
+    let _ = writer.commit()
+    let report = read(writer.finish(), ReadOptions {})?
+    let s = report.segments[0]
+    assert s.findings.is_empty() && s.canonical_result.structure == .Failed(Difference { check: .BlobRegion, position: 1 })
+    assert s.frames[0].findings.len() == 1 && s.frames[0].findings[0].reason == .Some(.Canonical(.BlobRegion))
+    assert s.frames[0].fold == .Folded && report.left_out == 0
 }

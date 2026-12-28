@@ -131,6 +131,7 @@ pub struct SegmentReport {
     pub registry_version: Option<u64>
     pub hash_algorithm: Option<u64>
     pub canonical: Option<u64> = .None
+    pub canonical_result: CanonicalResult = CanonicalResult {}
     pub profile: Option<u64>
     pub committed_frames: u64 = 0
     pub anchored_frames: u64

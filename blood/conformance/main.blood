@@ -19,6 +19,8 @@ priv struct Tally {
     observation_errors: u64 = 0
     acceptance_checks: u64 = 0
     acceptance_errors: u64 = 0
+    canonical_levels: u64 = 0
+    canonical_errors: u64 = 0
     signature_checks: u64 = 0
     signature_errors: u64 = 0
     authenticity_checks: u64 = 0
@@ -385,7 +387,7 @@ priv fn run_case(
         load(dir, file)?
     } else {
         if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102"
-            || stop == "83010003" || stop == "83010004") {
+            || stop == "83010003" || stop == "83010004" || stop == "83010006") {
             budget_stop(mut run, dir, name, c, stop)?
         } else if name == "p8-wrap-pk-length.json" {
             wrap_refusal(mut run, c)?
@@ -489,6 +491,8 @@ priv fn run_case(
         if report.filler != n { note_difference(mut o, "append filler expected $n actual ${report.filler}") }
         tally.filler_checks += 1
     }
+    tally.canonical_levels += o.canonical_levels
+    tally.canonical_errors += o.canonical_errors
     tally.signature_checks += o.signature_checks
     tally.signature_errors += o.signature_errors
     tally.authenticity_checks += o.authenticity_checks
@@ -630,6 +634,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     }
     if t.acceptance_checks > 0 {
         out.push_str("$part $group secure acceptance: ${t.acceptance_checks} compared, ${t.acceptance_errors} mismatched\n")
+    }
+    if t.canonical_levels > 0 {
+        out.push_str("$part $group canonical levels: ${t.canonical_levels} compared, ${t.canonical_errors} mismatched\n")
     }
     if t.signature_checks > 0 {
         out.push_str("$part $group signatures: ${t.signature_checks} nonempty lists compared, ${t.signature_errors} mismatched\n")

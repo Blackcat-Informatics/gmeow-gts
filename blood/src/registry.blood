@@ -78,6 +78,7 @@ pub enum Reason {
     SnapshotLocator
     NestingDepth
     ReferenceTarget
+    Canonical(CanonicalCheck)
 }
 
 pub fn Reason.code(r: Reason) -> u64 {
@@ -150,6 +151,7 @@ pub fn Reason.code(r: Reason) -> u64 {
         .SnapshotLocator => 99
         .NestingDepth => 100
         .ReferenceTarget => 103
+        .Canonical(check) => 64 + check.code()
     }
 }
 
@@ -184,6 +186,7 @@ pub enum FindingCode {
     IllFormedTerm
     OpaqueTerm
     LabellingRefused
+    CanonicalViolated
     SuppressionUnmatched
     BindingUnanchored
     ParityDamaged
@@ -235,6 +238,7 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .IllFormedTerm => 24
         .OpaqueTerm => 25
         .LabellingRefused => 26
+        .CanonicalViolated => 27
         .SuppressionUnmatched => 28
         .BindingUnanchored => 29
         .ParityDamaged => 30
