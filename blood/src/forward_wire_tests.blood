@@ -46,8 +46,10 @@ test "P1 forward depth refuses the initial byte except for breaks and string chu
         let result = try { w.next(tail, mut at)? }
         if tail[0] == 0x5f {
             assert result is .Ok(.Some(_)) && at == 3
+            assert w.greatest_depth() == 1024
         } else if tail[1] == 0x1b {
             assert result is .Err(.NestingDepth { offset: 1024 }) && at == 2
+            assert w.greatest_depth() == 1025
         } else {
             assert result is .Err(.Undelimitable { offset: 0, decided: 1025 }) && at == 2
         }

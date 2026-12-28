@@ -56,6 +56,9 @@ pub fn ForwardWire.boundary(w: ForwardWire) -> u64 { w.boundary }
 /// framing test has yet to be decided.
 pub fn ForwardWire.item_count(w: ForwardWire) -> u64 { w.items }
 
+/// Greatest CBOR depth reached across the items of this walk.
+pub fn ForwardWire.greatest_depth(w: ForwardWire) -> u64 { w.walk.greatest_depth() }
+
 /// The next input point, including the byte that decided a stop.
 pub fn ForwardWire.received(w: ForwardWire) -> u64 { w.received }
 

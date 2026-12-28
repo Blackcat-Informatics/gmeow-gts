@@ -442,9 +442,7 @@ pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
 /// Replay the original tear of each P1 filler table entry. The two marks
 /// name the filler and the preceding torn item. Their common boundary is
 /// the end of the writer's input, before either filler or restart exists.
-priv fn check_filler(
-    mut o: Outcome, input: [u8], start: u64, label: str, options: gts.ReadOptions,
-) fails { BadExpectation } {
+priv fn filler_cut(input: [u8], start: u64) -> (u64, u64, u64) fails { BadExpectation } {
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(input, start) else { fail BadExpectation {} }
     let opener = record(input, gts.cbor.Span { from: start, to: end }, 11)?
@@ -461,18 +459,30 @@ priv fn check_filler(
     let cut = number(input, after[1])?
     let item = number(input, before[1])?
     let count = number(input, before[2])?
-    if cut >= start || item >= cut || count != cut - item || label != "cut-$count"
+    if cut >= start || item >= cut || count != cut - item
         || number(input, after[2])? != start - cut {
         fail BadExpectation {}
     }
     for b in input[cut..start] {
         if b != 0 { fail BadExpectation {} }
     }
+    (cut, count, end)
+}
+
+priv fn regenerate(input: [u8], cut: u64, options: gts.ReadOptions) -> Vec<u8> fails { BadExpectation } {
     let prefix: Vec<u8> = []
     for b in input[..cut] { prefix.push(b) }
     let writer = gts.Writer.for_append(mut prefix, options) catch { _ => { fail BadExpectation {} } }
     if prefix.view_of() != input[..cut] { fail BadExpectation {} }
-    let suffix = writer.finish()
+    writer.finish()
+}
+
+priv fn check_filler(
+    mut o: Outcome, input: [u8], start: u64, label: str, options: gts.ReadOptions,
+) fails { BadExpectation } {
+    let (cut, count, end) = filler_cut(input, start)?
+    if label != "cut-$count" { fail BadExpectation {} }
+    let suffix = regenerate(input, cut, options)?
     if suffix.view_of() != input[cut..end] {
         differ(mut o, "filler and restart", input[cut..end], suffix)
     }

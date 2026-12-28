@@ -279,7 +279,9 @@ For each input slice start `at` at zero and call `wire.next(slice, mut at)`
 until the slice is consumed. The cursor advances through at most one
 item. A partial item gives `.None` and resumes in the next slice.
 `wire.received()` includes partial bytes. `wire.boundary()` is the
-end of the last complete item.
+end of the last complete item. `wire.greatest_depth()` reports the
+maximum CBOR depth reached across all items, including the initial
+byte of a depth refusal. String chunks and breaks add no level.
 
 A `WireItem` supplies its offsets and at most
 `stored_bytes_per_frame + 4096` bytes of prefix. Use `kept_whole()`
@@ -1055,6 +1057,15 @@ sparse queries with a single input file. It takes implicit invocation
 parameters from the stored record and encodes the actual reader claim.
 A fixture that requires both generations differs from a second-only read.
 The observer rejects conflicting or out-of-range capacity fields.
+
+The whole-read observations include compact file findings, the file
+ending, the greatest wire depth and the append filler length where
+requested. The observer measures wire depth with a separate forward
+walk. A decoded payload starts its own walk and has a separate depth.
+For a completed append the observer reconstructs the original cut from
+the two marks, runs the writer on that prefix and measures the zero
+bytes before the resync marker. The landing offset of the resync item
+is the original length plus that measured filler length.
 
 Unsupported operations, recipes and incomplete field sets produce a
 diagnostic on standard error and no observation for that job. Exit status

@@ -12,10 +12,15 @@ pub struct Framer {
     priv have: u64 = 0
     priv left: u64 = 0
     priv closes: bool = false
+    priv greatest: u64 = 0
 }
 
 /// Start a fresh CBOR root at an established boundary.
 pub fn Framer.new() -> Framer { Framer {} }
+
+/// Greatest depth reached since construction, counting the first
+/// byte of a refused item. String chunks and breaks add no level.
+pub fn Framer.greatest_depth(f: Framer) -> u64 { f.greatest }
 
 /// A partial item needs more bytes. A complete item leaves the
 /// framer ready for the next one. A refusal ends this walk.
@@ -52,6 +57,10 @@ pub fn Framer.consume(mut f: Framer, d: [u8], mut at: u64) -> Progress {
         let byte = d[at]
         at += 1
         if f.have == 0 {
+            let depth = f.walker.depth
+            if byte != BREAK && (depth == 0 || f.walker.kind[depth - 1] != OPEN_STRING) {
+                f.greatest = std.num.max(f.greatest, depth + 1)
+            }
             let status = initial(f.walker, byte)
             if status != .InFlight { return status }
         }

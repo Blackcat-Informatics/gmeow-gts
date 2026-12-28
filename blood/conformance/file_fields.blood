@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// Project only the requested members. The report still supplies
+/// the complete encoded result, including any additional finding.
+priv fn read_projection(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad, std.Malformed } {
+    let fields: Vec<str> = []
+    let result = c.field("result")?
+    if result.kind()? != .Object { return [] }
+    while result.next_field()? is .Some(field) {
+        let name = std.text.from_utf8_slice(field.key_raw)?
+        if name != "result_hex" && name != "filler" && name != "file" && name != "end" && name != "greatest_depth"
+            && name != "landing_offset" && name != "outcome" {
+            return []
+        }
+        if fields.contains(name) { return [] }
+        fields.push(move name)
+    }
+    // The depth of a decoded payload has a different root.
+    if fields.contains("greatest_depth") && !fields.contains("file") { return [] }
+    fields
+}
+
+priv fn end_name(end: gts.FileEnd) -> str {
+    match end {
+        .AtAuthenticatedCommit => "at_authenticated_commit"
+        .AtValidCommit => "at_valid_commit"
+        .AfterCommit => "after_commit"
+        .NoCommit => "no_commit"
+        .Torn => "torn"
+        .Undelimitable => "undelimitable"
+        .NotRead => "not_read"
+    }
+}
+
+/// The compact file lists name only selected coordinates. When an
+/// unexpected finding has no corresponding shape, emit all of them.
+priv fn file_members(
+    mut out: std.bytes.Bytes, f: gts.Finding, shape: Option<std.json.Cursor>,
+) -> bool fails { std.json.Bad, std.Malformed } {
+    let keys: Vec<str> = []
+    if shape is .Some(row) {
+        let parts = row
+        if parts.next_elem()? is .None || parts.next_elem()? is .None { return false }
+        let .Some(members) = parts.next_elem()? else { return false }
+        let fields = members
+        while fields.next_field()? is .Some(field) {
+            let name = std.text.from_utf8_slice(field.key_raw)?
+            if name != "offset" && name != "length" && name != "count" { return false }
+            keys.push(move name)
+        }
+        if parts.next_elem()? is .Some(_) { return false }
+    } else {
+        if f.offset is .Some(_) { keys.push("offset") }
+        if f.length is .Some(_) { keys.push("length") }
+        if f.count is .Some(_) { keys.push("count") }
+    }
+    out.push_str("{")
+    for i in 0..keys.len() {
+        if i > 0 { out.push_str(",") }
+        let key = keys[i]
+        out.push_str("\"$key\":")
+        let value = if key == "offset" { f.offset } else if key == "length" { f.length } else { f.count }
+        if value is .Some(n) { out.push_u64(n) } else { out.push_str("null") }
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn file_list(
+    mut out: std.bytes.Bytes, list: std.json.Cursor, findings: [gts.Finding],
+) -> bool fails { std.json.Bad, std.Malformed } {
+    let rows = list
+    out.push_str("[")
+    for i in 0..findings.len() {
+        if i > 0 { out.push_str(",") }
+        let f = findings[i]
+        let code = match f.code {
+            .ExceedsCapacity => "exceeds_capacity"
+            .UndelimitableInput => "undelimitable_input"
+            .TornTail => "torn_tail"
+            .ReadFailed => "read_failed"
+            .NotThisFormat => "not_this_format"
+            .EmptyInput => "empty_input"
+            .UnsupportedGeneration => "unsupported_generation"
+            _ => { return false }
+        }
+        let expected = rows.next_elem()?
+        if expected is .Some(row) && row.kind()? != .Array {
+            let _ = row.as_str()?
+            out.push_str("\"$code\"")
+            continue
+        }
+        out.push_str("[\"$code\",")
+        if f.reason == .Some(.NestingDepth) { out.push_str("\"nesting_depth\"") }
+        else if f.reason == .Some(.ItemCount) { out.push_str("\"item_count\"") }
+        else if f.reason == .Some(.TotalDecoded) { out.push_str("\"total_decoded\"") }
+        else if f.reason is .None { out.push_str("null") }
+        else { return false }
+        out.push_str(",")
+        if !file_members(mut out, f, expected)? { return false }
+        out.push_str("]")
+    }
+    out.push_str("]")
+    true
+}
+
+priv fn project_read(
+    mut out: std.bytes.Bytes, fields: Vec<str>, c: std.json.Cursor, report: gts.Report, input: [u8],
+    hex: str, options: gts.ReadOptions,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let filler = report.filler
+    let original = input.len()
+    if !report.segments.is_empty() {
+        let last = report.segments[report.segments.len() - 1]
+        if fields.contains("filler") && last.opener is .Resync { scanned: false, .. } {
+            let (cut, _, _) = filler_cut(input, last.offset)?
+            let suffix = regenerate(input, cut, options)?
+            original = cut
+            filler = 0
+            while filler < suffix.len() && suffix[filler] == 0 { filler += 1 }
+            if suffix.len() - filler < 20 || suffix[filler..filler + 20] != gts.hash.SCAN_PATTERN[..] {
+                fail BadExpectation {}
+            }
+        } else if fields.contains("outcome") && last.opener is .Resync { scanned: true, .. } {
+            original = last.offset
+        }
+    }
+    out.push_str(",\"result\":{")
+    for i in 0..fields.len() {
+        if i > 0 { out.push_str(",") }
+        let key = fields[i]
+        out.push_str("\"$key\":")
+        if key == "result_hex" { out.push_str("\"$hex\"") }
+        else if key == "filler" { out.push_u64(filler) }
+        else if key == "landing_offset" { out.push_u64(original + filler) }
+        else if key == "outcome" {
+            let outcome = gts.check_append(input[..original], options.failure)
+            out.push_str(std.json.encode(append_word(outcome)))
+        }
+        else if key == "end" { out.push_str("\"${end_name(report.end)}\"") }
+        else if key == "file" {
+            if !file_list(mut out, c.field("result")?.field("file")?, report.findings)? { return false }
+        } else if key == "greatest_depth" {
+            let wire = gts.ForwardWire.new(options.capacity)
+            let at: u64 = 0
+            while at < input.len() {
+                if try { wire.next(input, mut at)? } is .Err(_) { break }
+            }
+            out.push_u64(wire.greatest_depth())
+        } else { return false }
+    }
+    out.push_str("}")
+    true
+}

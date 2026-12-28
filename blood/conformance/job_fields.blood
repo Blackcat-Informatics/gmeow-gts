@@ -56,21 +56,12 @@ priv fn sparse_fields(mut out: std.bytes.Bytes, a: gts.RangeAnswer, names: [str]
     true
 }
 
-/// A description can require several independent observations inside
-/// result. Only emit the object when every member is available.
-priv fn only_hex(c: std.json.Cursor) -> bool fails { std.json.Bad } {
-    let result = c.field("result")?
-    if result.kind()? != .Object { return false }
-    let .Some(first) = result.next_field()? else { return false }
-    first.key_raw == b"result_hex" && result.next_field()? is .None
-}
-
 priv fn whole_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str],
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
     let stop = false
     let read = false
-    let alias = false
+    let projection: Vec<str> = []
     for name in names {
         if name == "append_outcome" {
             let outcome = gts.check_append(input, failure_of(c)?)
@@ -79,10 +70,14 @@ priv fn whole_fields(
             out.push_str("}")
         } else if name == "read_result" { read = true }
         else if name == "read_stopped" { stop = true }
-        else if name == "result" && only_hex(c)? { alias = true }
+        else if name == "result" {
+            projection = read_projection(c)?
+            if projection.is_empty() { return false }
+        }
         else { return false }
     }
-    if !read && !stop { return !alias }
+    if !read && !projection.is_empty() { return false }
+    if !read && !stop { return true }
     if read && stop { fail BadExpectation {} }
     let keys = gts.VerificationKeys {}
     let options = gts.ReadOptions { failure: failure_of(c)? }
@@ -115,6 +110,10 @@ priv fn whole_fields(
         .Ok(report) => {
             if !read { return false }
             if try { report.encode(mut encoded)? } is .Err(_) { return false }
+            if !projection.is_empty() {
+                let hex = std.enc.hex_str(encoded)
+                if !project_read(mut out, projection, c, report, input, hex, options)? { return false }
+            }
         }
         .Err(stopped) => {
             if !stop { return false }
@@ -124,6 +123,5 @@ priv fn whole_fields(
     let hex = std.enc.hex_str(encoded)
     let key = if stop { "read_stopped" } else { "read_result" }
     out.push_str(",\"$key\":\"$hex\"")
-    if alias { out.push_str(",\"result\":{\"result_hex\":\"$hex\"}") }
     true
 }
