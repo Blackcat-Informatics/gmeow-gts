@@ -16,6 +16,9 @@ type forwardSegmentReader struct {
 	decisions forwardDecisions
 	links     forwardLinks
 	progress  *forwardProgress
+	// certified is true while the segment opens with an admitted certification and no item
+	// after it breaks step 4 of P11 section 1.1.
+	certified bool
 }
 
 type forwardBatch struct {
@@ -42,7 +45,9 @@ func (b *forwardBatch) finish() error {
 }
 
 type forwardEvent struct {
-	leftOut        bool
+	leftOut bool
+	// enveloped is the type of the frame that the item left out holds, or 0.
+	enveloped      uint64
 	end            FileEnd
 	damaged        bool
 	closeAt        *uint64
@@ -62,6 +67,8 @@ type forwardEvent struct {
 	onFrame bool
 	opened  *SegmentResult
 	frame   *forwardFrameDelta
+	// misplaced refuses the certification of the current segment for the items after it.
+	misplaced bool
 }
 
 func newForwardSegmentReader(ctx context.Context, capacity ReadCapacity, in ReadInputs) (*forwardSegmentReader, error) {
@@ -70,6 +77,10 @@ func newForwardSegmentReader(ctx context.Context, capacity ReadCapacity, in Read
 }
 
 func (r *forwardSegmentReader) start(ordinal int, item Item, opener Opener, result SegmentResult, batch *forwardBatch) {
+	if r.awaitsCommit() {
+		batch.events = append(batch.events, forwardEvent{misplaced: true})
+	}
+	r.certified = false
 	r.decisions.begin(ordinal, item, opener)
 	r.links = forwardLinks{head: opener.ID, framing: opener.framing}
 	next := forwardProgress{end: EndNoCommit}
@@ -84,12 +95,31 @@ func (r *forwardSegmentReader) start(ordinal int, item Item, opener Opener, resu
 // A caller holds a complete batch until all releases at its boundary succeed.
 func (r *forwardSegmentReader) release(item Item, atLimit bool, batch *forwardBatch) error {
 	var handovers []frameHandover
+	position := r.decisions.position
 	if err := r.decisions.observe(item, atLimit, &handovers); err != nil {
 		return err
 	}
 	r.describe(handovers, batch)
+	r.place(item, position, handovers, batch)
 	return nil
 }
+
+// place applies step 4 of P11 section 1.1 as each item arrives: the item after an admitted
+// certification is its closing commit, and no other item follows.
+func (r *forwardSegmentReader) place(item Item, position int, handovers []frameHandover, batch *forwardBatch) {
+	switch {
+	case position == 1 && item.Frame != nil && item.Frame.Type == certificationType && len(handovers) == 1:
+		_, opaque := handovers[0].checks.content.opaque[position]
+		r.certified = !opaque
+	case r.certified && (position > 2 || !item.closesCertification()):
+		r.certified = false
+		batch.events = append(batch.events, forwardEvent{misplaced: true})
+	}
+}
+
+// awaitsCommit reports whether the last item of the segment is an admitted certification. The
+// next opener or the declared end then refuses it.
+func (r *forwardSegmentReader) awaitsCommit() bool { return r.certified && r.decisions.position == 2 }
 
 func (r *forwardSegmentReader) endKeys(batch *forwardBatch) error {
 	var handovers []frameHandover
@@ -127,9 +157,12 @@ func (r *forwardResults) receive(batch forwardBatch) {
 		switch {
 		case event.leftOut:
 			r.result.File.LeftOut++
+			r.result.File.Visible.countUnfolded(event.enveloped, r.result.RegistryVersion)
 			if event.end != 0 {
 				r.result.File.End = event.end
 			}
+		case event.misplaced:
+			r.misplaceCertification()
 		case event.profile != nil:
 			r.placeProfile(profileNote{*event.profile, event.restate, event.onFrame})
 		case event.publish:
@@ -177,13 +210,17 @@ func (r *forwardResults) receive(batch forwardBatch) {
 	}
 }
 
-// Malformed physical items belong to the opener or item step. Content-level
-// findings at segment scope, including forbidden canonical sealing, use R11.
-func segmentStepped(f Finding) stepFinding {
+// stepped places a finding of the segment. A malformed item belongs to the step ITEMS and
+// an unreadable opener to the step OPENER. An opener with an identifier is readable, so its
+// malformed value is the canonical field that P8-28 forbids at the step CONTENT.
+func (s *SegmentResult) stepped(f Finding) stepFinding {
 	note := stepped(f)
 	if f.Code == FindingMalformedValue && f.Position != nil && f.Offset != nil {
 		note.step = 4
-		if *f.Position == 0 {
+		switch {
+		case *f.Position == 0 && s.HeaderIdentifier != nil:
+			note.step = sealedFindingStep
+		case *f.Position == 0:
 			note.step = 3
 		}
 	}
@@ -198,7 +235,7 @@ func (r *forwardResults) replaceTail(s *SegmentResult, note *stepFinding) {
 	step, at := wireStep[FindingUnprotectedTail], 0
 	if r.ordered {
 		at, _ = slices.BinarySearchFunc(s.Findings, step, func(f Finding, step int) int {
-			return cmp.Compare(segmentStepped(f).step, step)
+			return cmp.Compare(s.stepped(f).step, step)
 		})
 	} else {
 		at = slices.IndexFunc(s.Findings, func(f Finding) bool { return f.Code == FindingUnprotectedTail })
@@ -221,7 +258,7 @@ func (r *forwardResults) replaceTail(s *SegmentResult, note *stepFinding) {
 func (r *forwardResults) noteSegment(s *SegmentResult, next stepFinding) {
 	if r.ordered {
 		at, _ := slices.BinarySearchFunc(s.Findings, next, func(f Finding, next stepFinding) int {
-			if compareStepped(segmentStepped(f), next) > 0 {
+			if compareStepped(s.stepped(f), next) > 0 {
 				return 1
 			}
 			return -1
@@ -230,9 +267,9 @@ func (r *forwardResults) noteSegment(s *SegmentResult, next stepFinding) {
 	} else {
 		all := make([]stepFinding, 0, len(s.Findings)+1)
 		for _, f := range s.Findings {
-			all = append(all, segmentStepped(f))
+			all = append(all, s.stepped(f))
 		}
 		s.Findings = mergeFindings(append(all, next), nil)
 	}
-	r.ordered = segmentStepped(next.Finding).step == next.step
+	r.ordered = s.stepped(next.Finding).step == next.step
 }

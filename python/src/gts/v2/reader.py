@@ -8,6 +8,7 @@ from bisect import bisect_left, bisect_right
 from collections import deque
 from copy import copy
 from dataclasses import InitVar, dataclass, field, replace
+from functools import partial
 from itertools import groupby
 from typing import Literal
 
@@ -16,7 +17,6 @@ from ._parity_repair import _Patch
 from ._parity_verify import SegmentParity, check_parity
 from .frame import (
     _PARITY,
-    _REGISTRY_3_LAST_FRAME_TYPE,
     _SEALED,
     Frame,
     FrameError,
@@ -61,6 +61,7 @@ from .resync import (
     ResyncScanner,
     decode_resync,
 )
+from .snapshot_close import close_holds
 
 type _OpenerKind = Literal["header", "resync"]
 type _Dispatch = (
@@ -506,7 +507,16 @@ class _Segment:
         closing = (
             ()
             if self.head is None
-            else tuple(check_closing_items(data, self.items, registry))
+            else tuple(
+                check_closing_items(
+                    data,
+                    self.items,
+                    registry,
+                    lambda distance: close_holds(
+                        data, opened, self.items, self.frames, distance
+                    ),
+                )
+            )
         )
         return WireSegment(
             self.opener,
@@ -1034,7 +1044,7 @@ def _resolve_reference(
         return ReferenceTarget("damaged")
     payload = entry.payload.finish()
     if payload.state == "unchecked":
-        return ReferenceTarget("unchecked", None, payload.reason, payload.count)
+        return ReferenceTarget("unchecked", None, payload.reason)
     if payload.state == "damaged" or payload.decoded is None:
         return ReferenceTarget("damaged")
     return ReferenceTarget("verified", payload.decoded)
@@ -1108,7 +1118,8 @@ def _read_frame(
             data,
             starts,
             newer=newer,
-            reference=known >= _REGISTRY_3_LAST_FRAME_TYPE,
+            known=known,
+            resolve=partial(_resolve_reference, segment),
             segment_version=segment.registry_version,
         )
         try:
@@ -1121,6 +1132,7 @@ def _read_frame(
             decoded,
             _resolve_reference(segment, decoded.storage.target, decoded.frame_type)
             if isinstance(decoded.storage, ReferenceStorage)
+            and decoded.frame_type != _SEALED
             else None,
         )
         frame_type = decoded.frame_type
@@ -1183,13 +1195,13 @@ def _judge_framing(
         _, link, _ = _link_frame(data, walk, offset, starts, predecessor, None)
     if link.state == "broken":
         return True, link
-    if frame is not None:
-        if isinstance(frame.envelope, Frame):
-            return False, link
-        if segment.registry_version == 1:
-            return True, link
+    if frame is not None and isinstance(frame.envelope, Frame):
+        return False, link
     try:
-        _decode_frame_at(data, offset, newer=True)
+        # A value that no version above 1 can add fails at every version (P1 2.7).
+        _decode_frame_at(
+            data, offset, newer=segment.registry_version != 1, part_rules=False
+        )
     except FrameError:
         return True, link
     return False, link

@@ -938,7 +938,7 @@ class _Reader:
                 entries = decode_suppression(
                     body, decoded, registry_version=self.registry
                 )
-            except WireError as error:
+            except (WireError, UnknownContentCode) as error:
                 raise RangeStop("payload") from error
             # The ids defined at this frame are those that the terms frames before it
             # reserve.

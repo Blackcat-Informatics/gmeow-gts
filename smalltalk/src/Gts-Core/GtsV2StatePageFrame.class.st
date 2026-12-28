@@ -12,25 +12,25 @@ GtsV2StatePageFrame class >> frameType [
 ]
 
 { #category : #validation }
-GtsV2StatePageFrame class >> check: content length: length newer: newer [
-	"The checks of P12-4 that a generic read runs on a page frame whose payload of length bytes has verified: the revision first, then the release, definition pin, bank, coordinate and slot length in order. content is a GtsV2Field. newer tells whether the segment names a later registry version than the reader's. Answers false for a revision that only such a segment can hold, which is a frame of unknown type (P2-62), and true otherwise. Signals GtsV2EnvelopeError with the reason of the first violation. No slot is opened."
-	| fields revision pin name slotLength |
+GtsV2StatePageFrame class >> check: content length: length registry: registry reader: reader [
+	"The checks of P12-4 that a generic read runs on a page frame whose payload of length bytes has verified: the revision first, then the release, definition pin, bank, coordinate and slot length in order. content is a GtsV2Field. registry is the version of the segment and reader that of the reader. Signals GtsV2EnvelopeError with the reason of the first violation, or GtsV2UnknownContentCode at a revision or a hash algorithm that only a later registry version than the reader's can hold, which makes the frame one of unknown type (P2-62). No slot is opened."
+	| fields revision pin name algorithm slotLength |
 	fields := content fields: 6.
 	revision := fields next uint.
-	(newer and: [ revision > 2 ]) ifTrue: [ ^ false ].
+	(registry > reader and: [ revision > 2 ]) ifTrue: [ GtsV2UnknownContentCode signal ].
 	self require: revision from: 1 to: 2.
 	fields next byteBodyOfSize: 32.
 	pin := fields next fields: 2.
 	name := pin next fields: 2.
-	self require: name next uint from: 1 to: 1.
+	algorithm := name next uint.
+	algorithm = 1 ifFalse: [ GtsV2UnknownContentCode signalCode: algorithm segment: registry reader: reader introduced: 0 ].
 	name next byteBodyOfSize: 32.
 	pin next uint.
 	self require: fields next uint from: 0 to: 1.
 	self require: fields next uint from: 0 to: 4096.
 	slotLength := fields next uint.
 	self require: slotLength from: 9 to: 65872.
-	slotLength = length ifFalse: [ GtsV2EnvelopeError signal: 'inconsistent_counts' ].
-	^ true
+	slotLength = length ifFalse: [ GtsV2EnvelopeError signal: 'inconsistent_counts' ]
 ]
 
 { #category : #private }

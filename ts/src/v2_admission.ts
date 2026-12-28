@@ -294,7 +294,7 @@ function summaryPayload(payload: Uint8Array): void {
 function pin(decoder: Decoder): void {
     decoder.record(2);
     decoder.record(2);
-    uintFrom(decoder, 1n, 1n);
+    contentCode(decoder, 1);
     decoder.byteString(32);
     decoder.uint();
 }
@@ -404,10 +404,15 @@ function operationFrame(
     type: bigint,
     content: Uint8Array,
     payload: Uint8Array,
+    newer: boolean,
 ): void {
     const decoder = new Decoder(content, 0);
     decoder.record(type === EXECUTABLE ? 1 : 6);
-    uintFrom(decoder, 1n, type === STATE_PAGE ? 2n : 1n);
+    // A revision above the range is a value of a later version in a newer segment; revision 0
+    // is out of the range at every version (P12-4).
+    const last = type === STATE_PAGE ? 2 : 1;
+    if (newer && decoder.peekByte() !== 0) contentCode(decoder, last);
+    else uintFrom(decoder, 1n, BigInt(last));
     if (type === EXECUTABLE) {
         descriptor(payload);
         return;
@@ -546,24 +551,28 @@ const ADMITTED = new Set<bigint>([
 ]);
 
 /**
+ * A frame of a newer segment whose content or payload holds an enumeration value that the reader
+ * does not: a frame of unknown type, handled by its own `critical` flag (P1 section 3.3).
+ */
+export const UNKNOWN_VALUE = "unknown_value";
+
+/** The first violation of a frame's content record or payload, or its value of a later version. */
+export type AdmissionFailure = HeaderReason | typeof UNKNOWN_VALUE;
+
+/**
  * The first violation of each admitted frame of `segment`, by position, under a header of registry
  * version `headerVersion` read by a reader of `readerVersion`. A frame whose link is broken or
- * whose payload did not verify is not judged, and neither is a segment above the reader's version
- * (P2-62). The ordinary position and the admitted intervals advance in item order (P5-23a, P5-23g).
+ * whose payload did not verify is not judged. A segment above the reader's version is judged too,
+ * with an unknown value given as {@link UNKNOWN_VALUE} (P2-62). The ordinary position and the admitted intervals advance in item order (P5-23a, P5-23g).
  */
 export function admissionFailures(
     segment: WireSegment,
     headerVersion: bigint,
     readerVersion: bigint,
-): Map<number, HeaderReason> {
-    const failures = new Map<number, HeaderReason>();
-    if (
-        headerVersion < 3n ||
-        readerVersion < 3n ||
-        headerVersion > readerVersion
-    ) {
-        return failures;
-    }
+): Map<number, AdmissionFailure> {
+    const failures = new Map<number, AdmissionFailure>();
+    if (headerVersion < 3n || readerVersion < 3n) return failures;
+    const newer = headerVersion > readerVersion;
     let ordinary = 0;
     let summaryEnd = 0n;
     const sourceEnds = new Map<number, bigint>();
@@ -611,11 +620,13 @@ export function admissionFailures(
                     break;
                 }
                 default:
-                    operationFrame(type, content, payload);
+                    operationFrame(type, content, payload, newer);
             }
         } catch (error) {
             if (error instanceof HeaderError) {
                 failures.set(frame.position, error.reason);
+            } else if (error instanceof UnknownCode && newer) {
+                failures.set(frame.position, UNKNOWN_VALUE);
             } else if (error instanceof UnknownCode) {
                 const failure = unknownCode(
                     error,

@@ -44,6 +44,8 @@ export interface MemberPassInput {
     keyIndexOf: (frame: WireFrame) => bigint | undefined;
     /** The offset and length of the item at a position (P2 5.1). */
     spanOf: (position: number) => { offset: number; length: number };
+    /** A forward read makes no claim of P8-44 or P8-45 (P7 R19); the layout stays judged. */
+    forward?: boolean;
 }
 
 export interface MemberPassResult {
@@ -74,8 +76,11 @@ interface PackRecord {
 /** The neighbour of a frame: the nearest ordinary frame before it (P8-62). */
 interface Neighbour {
     ordinal: bigint | undefined;
-    /** The key index when the neighbour is a resolved pack under that key. */
-    packOf: bigint | undefined;
+    /**
+     * What admits a member index of a key index (P8-62): that key index for a resolved pack or an
+     * unresolved sealed frame under it, `unattributed` for every key index, `undefined` for none.
+     */
+    admits: bigint | "unattributed" | undefined;
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -109,6 +114,8 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
     const incomplete = new Set<bigint>();
     for (const frame of frames) {
         if (frame.frameType !== SEALED_FRAME) continue;
+        // A frame with no identifier is no unresolved sealed frame and hides no pack (P8-62).
+        if (frame.link.effectiveIdentifier === undefined) continue;
         const key = keyIndexOf(frame);
         if (key === undefined) continue;
         if (outcomes.get(frame.position)?.resolved !== true)
@@ -132,7 +139,7 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
     /** The ordinal of each admitted member index and the key index it is under. */
     const admittedUnder = new Map<bigint, bigint>();
     let unattributed: bigint | undefined;
-    let neighbour: Neighbour = { ordinal: undefined, packOf: undefined };
+    let neighbour: Neighbour = { ordinal: undefined, admits: undefined };
     let ordinal = 0n;
 
     const claimFailed = (position: number): void => {
@@ -158,7 +165,10 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
         }
         if (frame.transparent) continue;
         const current = neighbour;
-        neighbour = { ordinal: own, packOf: undefined };
+        neighbour = { ordinal: own, admits: undefined };
+        // A frame with no identifier has no ordinal: it changes no value of this pass, and as
+        // a neighbour it breaks the layout (P8-62).
+        if (own === undefined) continue;
         if (frame.frameType !== SEALED_FRAME) continue;
 
         const outcome = outcomes.get(frame.position);
@@ -166,11 +176,13 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
         if (outcome === undefined) continue;
         if (key === undefined) {
             unattributed = thisOrdinal;
+            neighbour.admits = "unattributed";
             continue;
         }
         const state = stateOf(key);
         if (!outcome.resolved) {
             state.unresolved = thisOrdinal;
+            neighbour.admits = key;
             continue;
         }
         if (outcome.innerType === PACK_INNER) {
@@ -180,7 +192,7 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
                 members: outcome.packMembers,
             });
             if (outcome.packMembers === undefined) state.suspect = true;
-            neighbour = { ordinal: own, packOf: key };
+            neighbour.admits = key;
             continue;
         }
         if (
@@ -217,7 +229,7 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
                 current.ordinal !== undefined &&
                 p === current.ordinal) ||
             (c === undefined ? p !== a : p < a || p > c) ||
-            current.packOf !== key ||
+            (current.admits !== key && current.admits !== "unattributed") ||
             (n >= 2n && s >= RUN_MEMBERS + 1n) ||
             (c === undefined && !state.suspect && n === 0n);
         if (breaks) {
@@ -238,7 +250,7 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
         admittedUnder.set(thisOrdinal, key);
 
         // P8-44: the claims of the admitted frame, when its key index is complete.
-        if (incomplete.has(key)) continue;
+        if (input.forward || incomplete.has(key)) continue;
         const byOrdinal = new Map<bigint, PackRecord>();
         for (const pack of state.packs) byOrdinal.set(pack.ordinal, pack);
         const inCoverage = (o: bigint): boolean => o >= p && o < thisOrdinal;
@@ -293,7 +305,7 @@ export function judgeMemberLayout(input: MemberPassInput): MemberPassResult {
         return false;
     };
     for (const [key, state] of states) {
-        if (incomplete.has(key)) continue;
+        if (input.forward || incomplete.has(key)) continue;
         const counted = state.packs.filter(
             (pack) => pack.members !== undefined,
         );

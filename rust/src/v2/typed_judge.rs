@@ -6,13 +6,19 @@
 //! the grammar of one decoded payload.
 
 use super::{
-    frame::{holds_structural_index, last_frame_type, SNAPSHOT, STRUCTURAL_INDEX},
+    attachments::EXTERNAL,
+    frame::{
+        holds_structural_index, last_frame_type, EXECUTABLE, SNAPSHOT, SOURCE_INDEX, STATE_PAGE,
+        STRING_INDEX, STRUCTURAL_INDEX,
+    },
+    operations::LAST_EXECUTABLE_REVISION,
+    rdf::terms_content,
     Decoder, HeaderError, MalformedReason,
 };
 
-const BINDINGS: u64 = 6;
-const SUPPRESSION: u64 = 7;
-const TERMS: u64 = 1;
+pub(super) const BINDINGS: u64 = 6;
+pub(super) const SUPPRESSION: u64 = 7;
+pub(super) const TERMS: u64 = 1;
 const ROWS: u64 = 2;
 const EMPTY_GRAPHS: u64 = 5;
 const RECIPE: u64 = 10;
@@ -29,10 +35,32 @@ const BLOCK_SIZES: [u64; 7] = [4, 7, 2, 4, 6, 2, 3];
 /// payload-relative offset the grammar decides it at. The walk reads the records only and stops at
 /// `cutoff`: a read that needs bytes at or after it ends the walk without a finding. A code that
 /// the segment's version does not hold is judged by P1 2.7 against the reader's version `reader`
-/// (see [`unknown_code`]). `content` is the content record of a row frame: its failure is decided
-/// before any payload byte and is reported at offset 0. The checks that need the whole payload (the count of records, trailing bytes, the pairs of
-/// triple leaves) are not part of it.
+/// (see [`unknown_code`]). `content` is the content record of the frame: that of a row frame and
+/// the least count of a recipe, a value or a pack are judged before any payload byte, and a failure
+/// is reported at offset 0. The checks that need the whole payload (the count of records, trailing
+/// bytes, the pairs of triple leaves) are not part of it.
+///
+/// In a segment above the reader's version, a value that the reader does not know is returned at its
+/// place as `unregistered_value`, and [`later_value`] tells it from a malformed one (P2-62). Such a
+/// value is no failure of its own, so it does not replace the refusal of a payload that is cut off
+/// (P1 6.3a), and the checker of the index judges the one of an index.
 pub(super) fn typed_failure(
+    frame_type: u64,
+    decoded: &[u8],
+    content: Option<&[u8]>,
+    cutoff: usize,
+    registry: u64,
+    reader: u64,
+) -> Option<HeaderError> {
+    let undecided = registry > reader
+        && (cutoff < decoded.len() || matches!(frame_type, INDEX | STRUCTURAL_INDEX));
+    first_failure(frame_type, decoded, content, cutoff, registry, reader).filter(|&failure| {
+        !(undecided && later_value(frame_type, content.unwrap_or_default(), decoded, failure))
+    })
+}
+
+/// The first failure of the walk of [`typed_failure`], an unknown value of a later version included.
+fn first_failure(
     frame_type: u64,
     decoded: &[u8],
     content: Option<&[u8]>,
@@ -57,6 +85,12 @@ pub(super) fn typed_failure(
             Err(WalkStop::Silent) => return None,
             Ok(()) => {}
         }
+    }
+    if content.is_some_and(|content| short_count(frame_type, content)) {
+        return Some(HeaderError {
+            reason: MalformedReason::OutOfRange,
+            offset: 0,
+        });
     }
     let mut walk = RecordWalk {
         data: &decoded[..cutoff.min(decoded.len())],
@@ -84,13 +118,33 @@ pub(super) fn typed_failure(
     }
 }
 
+/// Whether the count of a content record is below its least value, which is judged before the
+/// payload: `entry_count` of a recipe (P4-16) and of a value (P4-17), `member_count` of a pack
+/// (P4-21).
+fn short_count(frame_type: u64, content: &[u8]) -> bool {
+    let (arity, before, least) = match frame_type {
+        RECIPE => (4, 3, 2),
+        VALUE => (3, 2, 1),
+        PACK => (2, 0, 1),
+        _ => return false,
+    };
+    let mut fields = Decoder::new(content, 0);
+    let mut count = || {
+        fields.record(arity)?;
+        for _ in 0..before {
+            fields.closed_item()?;
+        }
+        fields.uint()
+    };
+    count().is_ok_and(|count| count < least)
+}
+
 /// The first failure of the decoded payload of a `snapshot`, `E([role, body])` (P10 4.1): exactly
 /// one two-element record, a role from 1 to 3 (`unregistered_value` otherwise) and one item of the
-/// closed grammar of P1 1.1 as its body, with nothing after it (`wrong_length`). The body nests to
-/// the bound (P1 1.1): when an item of it is too deep (`cutoff` before the end), only the record
-/// and the role before it are judged and the refusal of its depth stands for the rest.
+/// closed grammar of P1 1.1 as its body, with nothing after it (`wrong_length`). When an item is too
+/// deep, `cutoff` is its first byte: each violation that the bytes before it decide stands in place
+/// of the refusal, and a check that needs a byte at or after it decides nothing (P1 6.3a).
 fn snapshot_failure(decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
-    let complete = cutoff >= decoded.len();
     let mut walk = Decoder::new(&decoded[..cutoff.min(decoded.len())], 0);
     let mut judge = || {
         walk.record(2)?;
@@ -98,13 +152,14 @@ fn snapshot_failure(decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
         if !(1..=3).contains(&walk.uint()?) {
             return Err(unregistered);
         }
-        if complete {
-            walk.closed_item()?;
-            walk.end()?;
-        }
-        Ok(())
+        walk.closed_item()?;
+        walk.end()
     };
-    judge().err()
+    // INVARIANT: each item before `cutoff` is complete up to it, so the walk runs out of bytes only
+    // at `cutoff` itself, and a failure at an earlier offset is decided by the bytes before it.
+    judge()
+        .err()
+        .filter(|failure| cutoff >= decoded.len() || failure.offset < cutoff)
 }
 
 /// How the walk of a payload ends early.
@@ -135,16 +190,19 @@ pub(super) const fn frame_type_since(code: u64) -> u64 {
 
 /// Judges a code above the last code of registry version 1 in a segment of registry version
 /// `segment`, for a reader that implements `reader` (P1 2.7). `introduced` is the version that
-/// registers the code, or 0 when none does. A segment above the reader's version decides nothing,
-/// and neither does a code that the segment's own version registers and the grammar does not read
-/// (`None`). Otherwise the code is `forbidden_combination` when a later version that the reader
-/// implements registers it, and `unregistered_value` when none does.
+/// registers the code, or 0 when none does. In a segment above the reader's version the code is
+/// `unregistered_value`, which [`later_value`] reads as a value of a later version. A code that the
+/// segment's own version registers and the grammar does not read decides nothing (`None`).
+/// Otherwise the code is `forbidden_combination` when a later version that the reader implements
+/// registers it, and `unregistered_value` when none does.
 pub(super) const fn unknown_code(
     segment: u64,
     reader: u64,
     introduced: u64,
 ) -> Option<MalformedReason> {
-    if segment > reader || (introduced != 0 && introduced <= segment) {
+    if segment > reader {
+        Some(MalformedReason::UnregisteredValue)
+    } else if introduced != 0 && introduced <= segment {
         None
     } else if introduced != 0 && introduced <= reader {
         Some(MalformedReason::ForbiddenCombination)
@@ -156,6 +214,60 @@ pub(super) const fn unknown_code(
 /// A typed failure of the walk at `offset`.
 fn stop(reason: MalformedReason, offset: usize) -> WalkStop {
     WalkStop::Failure(HeaderError { reason, offset })
+}
+
+/// Whether the failure `error` of a value of the record `content` or of the decoded `payload` of a
+/// frame of type `kind` is a value that a later registry version may register, so that a segment
+/// above the reader's version makes the frame one of unknown type (P2-62). A code below the lower
+/// bound of its enumeration is none (P2-63), and neither is the role of a snapshot (P10 4.1).
+pub(super) fn later_value(kind: u64, content: &[u8], payload: &[u8], error: HeaderError) -> bool {
+    if error.reason != MalformedReason::UnregisteredValue || kind == SNAPSHOT {
+        return false;
+    }
+    // The content record is judged before the payload, so its unregistered code is the failure. A
+    // failure of this reason leaves the `id_base` equal to the expected base (P3 1.4, step 1).
+    if kind == TERMS {
+        let mut fields = Decoder::new(content, 0);
+        let Ok(base) = fields.record(4).and_then(|()| fields.uint()) else {
+            return false;
+        };
+        return match terms_content(content, u128::from(base)) {
+            Err(record) => {
+                record.reason == MalformedReason::UnregisteredValue
+                    && content.get(record.offset) != Some(&0)
+            }
+            Ok(_) => payload.get(error.offset) != Some(&0),
+        };
+    }
+    if let Some(code) = unheld_content_code(kind, content) {
+        return code != 0;
+    }
+    let source = match kind {
+        EXTERNAL | STATE_PAGE | STRING_INDEX | SOURCE_INDEX => content,
+        _ => payload,
+    };
+    source.get(error.offset) != Some(&0)
+}
+
+/// The order of a row frame, or the revision of an `executable`, when the reader does not
+/// hold it: the one enumeration of the content record of a frame whose payload has others.
+fn unheld_content_code(kind: u64, content: &[u8]) -> Option<u64> {
+    let mut fields = Decoder::new(content, 0);
+    let last = match kind {
+        ROWS..EMPTY_GRAPHS => {
+            fields.record(2).ok()?;
+            2
+        }
+        EXECUTABLE => {
+            fields.record(1).ok()?;
+            LAST_EXECUTABLE_REVISION
+        }
+        _ => return None,
+    };
+    fields
+        .uint()
+        .ok()
+        .filter(|&code| !(1..=last).contains(&code))
 }
 
 impl RecordWalk<'_> {
@@ -741,12 +853,18 @@ mod tests {
     /// The first failure of a snapshot payload, read by a reader of registry version 3 in a
     /// segment of that version.
     fn snapshot(payload: &[u8]) -> Option<(MalformedReason, usize)> {
-        typed_failure(SNAPSHOT, payload, None, payload.len(), 3, 3)
+        cut(payload, payload.len())
+    }
+
+    /// The first failure of a snapshot payload whose item at `cutoff` is too deep.
+    fn cut(payload: &[u8], cutoff: usize) -> Option<(MalformedReason, usize)> {
+        typed_failure(SNAPSHOT, payload, None, cutoff, 3, 3)
             .map(|failure| (failure.reason, failure.offset))
     }
 
     /// INVARIANT: a snapshot payload is one record `[role, body]` with a role from 1 to 3 and one
-    /// item of the closed grammar as its body, and nothing after it (P10 4.1; P1 1.4).
+    /// item of the closed grammar as its body, and nothing after it (P10 4.1; P1 1.4). A violation
+    /// that the bytes before a too-deep item decide stands, and none after them does (P1 6.3a).
     #[test]
     fn a_snapshot_payload_is_one_role_tagged_pair() {
         assert_eq!(
@@ -780,6 +898,16 @@ mod tests {
             snapshot(&[0x82, 0x01, 0xa0]),
             Some((MalformedReason::WrongType, 2)),
             "a map as the body"
+        );
+        assert_eq!(
+            cut(&[0x82, 0x02, 0xa1, 0x00, 0x81], 4),
+            Some((MalformedReason::WrongType, 2)),
+            "a map before a too-deep item"
+        );
+        assert_eq!(
+            cut(&[0x82, 0x02, 0x82, 0x81, 0xa0, 0xf6], 4),
+            None,
+            "a map as the too-deep item, and a null after it"
         );
     }
 }

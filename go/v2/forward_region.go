@@ -38,9 +38,8 @@ func (r *ForwardReader) beginRegion(batch *forwardBatch) error {
 		run.remaining--
 		return r.finishIfReady(batch)
 	}
-	if p := r.segment.links.pending; p != nil && p.framing.link == Linked {
-		r.segment.links.witness(nil)
-		if err := r.release(p.item, false, batch); err != nil {
+	if p := r.segment.links.pending; p != nil && !p.losesFraming() {
+		if err := r.releaseUnwitnessed(p, false, batch); err != nil {
 			return err
 		}
 	}
@@ -205,6 +204,8 @@ func (g *forwardRegion) scan(r *ForwardReader, from int, data []byte) (*Segment,
 func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int, batch *forwardBatch) error {
 	item := s.Items[0]
 	pos := uint64(item.Offset)
+	// An accepted item inside the item before the region leaves that item in its segment,
+	// which ends at the accepted item and has no torn tail (P1-102, P1-103).
 	closeAt := pos
 	if pos > region.start {
 		_, why := itemEnd(region.prefix[:pos-region.start], 0)
@@ -219,17 +220,11 @@ func (r *ForwardReader) recoverRegion(region *forwardRegion, s Segment, end int,
 				if err := r.release(gap, false, batch); err != nil {
 					return err
 				}
+				r.parity.region(region.start, pos)
 				batch.events = append(batch.events, forwardEvent{damaged: true})
 			}
 		}
 		note := Finding{Code: code, Offset: uintPointer(region.start), Length: uintPointer(length)}
-		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
-	}
-	if r.ordinal >= 0 && pos < region.start && region.before != nil {
-		// The bytes between the previous item and the accepted item are a torn tail of the
-		// previous segment (P1-103); the segment closes at the start of those bytes.
-		closeAt = region.before.start
-		note := Finding{Code: FindingTornTail, Offset: uintPointer(region.before.start), Length: uintPointer(pos - region.before.start)}
 		batch.events = append(batch.events, forwardEvent{note: &stepFinding{note, 2}, fileNote: true})
 	}
 	if r.ordinal >= 0 {

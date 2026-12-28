@@ -17,8 +17,12 @@ import pytest
 import zstandard
 
 from gts.v2.access import Access
-from gts.v2.content import ContentCapacity
+from gts.v2.content import ContentCapacity, read_content
+from gts.v2.header import Header
+from gts.v2.index_claims import IndexStatistics
+from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.sparse import Query, encode_answer, read_by_range
+from gts.v2.writer import SegmentWriter
 
 P7 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P7"
 
@@ -105,3 +109,26 @@ def test_sparse_frame_type_precedes_placement(kind: int, reason: str) -> None:
     capacity = ContentCapacity(**(case["capacity"] | {"access": Access.SPARSE}))
     answer, _ = read_by_range(bytes(raw), _query(case), capacity, registry_version=3)
     assert answer.reason == reason
+
+
+@pytest.mark.parametrize("version", [1, 3])
+def test_an_unregistered_suppression_code_fails_the_payload_check(version: int) -> None:
+    """A frame that a full read leaves opaque is not verified (P7 3.9, check 4)."""
+    writer = SegmentWriter(Header(registry_version=version), collect_index=True)
+    iri = cbor2.dumps([[[1, [0], [3], b"a:b"]], []])
+    writer.append(1, [0, [[1, 1]], 2, 1], iri)
+    writer.append(*encode_rows([QuadRow(0, 0, 0)]))
+    writer.append(7, [1], cbor2.dumps([[9, 0]]))
+    writer.commit()
+    writer.append_index(IndexStatistics(1, 1, 1), content_digest=None)
+    data = writer.to_bytes(offsets=True, locator=True)
+
+    full = read_content(data, ContentCapacity(), registry_version=3)
+    found = [(note.code, note.reason) for note in full.findings if note.position == 3]
+    assert found == [("malformed_value", "unregistered_value")]
+    assert full.opaque_reasons[0, 3] == "malformed"
+    capacity = ContentCapacity(access=Access.SPARSE)
+    for suppression, reason in ((False, None), (True, "payload")):
+        query = Query(len(data), ("graph", None), suppression)
+        answer, _ = read_by_range(data, query, capacity, registry_version=3)
+        assert answer.reason == reason

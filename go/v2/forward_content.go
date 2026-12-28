@@ -12,7 +12,7 @@ type forwardContent struct {
 	crypto *forwardCrypto
 	formed *formedBudget
 	fold   segmentFold
-	// stores are the string indexes of every segment of the stream, in order.
+	// stores are the string indexes and the judged claims of every segment of the stream, in order.
 	stores []*stringIndexStore
 }
 
@@ -34,7 +34,7 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 		graph: newGraphContent(r.formed, opener.Registry > reader),
 	}
 	if min(opener.Registry, reader) >= 3 {
-		r.fold.strings = &stringIndexStore{segment: ordinal}
+		r.fold.strings = &stringIndexStore{segment: ordinal, claims: newClaimStore(r.graph.dictionary)}
 		r.stores = append(r.stores, r.fold.strings)
 	}
 }
@@ -44,14 +44,18 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 type decidedContent struct {
 	indexRoot    *Digest
 	firstSealing bool
-	arrivals     []ArrivalItem
-	sealing      bool
-	content      *segmentContent
-	findings     []contentFinding
-	sealFindings []stepFinding
-	sealed       sealedFrameOutcome
-	resolution   *KeyResolution
-	resolutionAt int
+	// canonicalConflict is the finding of a header with canonical present, at the first
+	// keys or sealed frame of its segment (P8-28).
+	canonicalConflict *stepFinding
+	arrivals          []ArrivalItem
+	sealing           bool
+	reader            uint64 // The registry version of the reader.
+	content           *segmentContent
+	findings          []contentFinding
+	sealFindings      []stepFinding
+	sealed            sealedFrameOutcome
+	resolution        *KeyResolution
+	resolutionAt      int
 }
 
 // decide runs only after its wire frame and, for a keys frame, its layout witness
@@ -59,10 +63,14 @@ type decidedContent struct {
 func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position, next int, wireOrdinal uint64) (decidedContent, error) {
 	wire := item.Frame
 	fold := &r.fold
-	out := decidedContent{sealing: r.crypto.payloads.capacity.RegistryVersion >= 2, content: newSegmentContent(fold.segment.Opener.Registry)}
+	out := decidedContent{sealing: r.crypto.payloads.capacity.RegistryVersion >= 2, reader: fold.build.registry, content: newSegmentContent(fold.segment.Opener.Registry)}
 	opened := newSealedOpening()
-	if r.crypto.table != nil && (wire.Type == keysType || wire.Type == sealedType) {
+	if out.sealing && (wire.Type == keysType || wire.Type == sealedType) {
 		out.firstSealing = !fold.sealedSegment
+		if header := fold.segment.Items[0]; out.firstSealing && fold.segment.Opener.Canonical != 0 {
+			note := at(FindingMalformedValue, ReasonForbiddenCombination, 0, header.Offset, header.End, sealedFindingStep)
+			out.canonicalConflict = &note
+		}
 		fold.sealedSegment = true
 	}
 	var previous int
@@ -95,26 +103,18 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 			out.sealFindings = append(out.sealFindings, stepFinding{found.Finding, sealedFindingStep})
 		}
 	}
-	if sealed.frame != nil {
-		opened.inner[position] = sealed.frame
-	}
-	if sealed.isMember {
-		opened.members[position] = sealed.member
-	}
-	if sealed.reason != 0 {
-		opened.reasons[position] = sealed.reason
-	}
+	opened.hold(position, sealed)
 	if sealed.finding.Code != 0 {
 		found := sealed.finding
 		found.Position = uintPointer(uint64(position))
-		if found.Code != FindingUnknownEnumerationValue {
+		if statesExtent(found.Code) {
 			found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
 		}
 		out.sealFindings = append(out.sealFindings, stepFinding{found, sealedFindingStep})
 	}
-	fold.out, fold.findings, fold.opened = out.content, &out.findings, opened
-	err = fold.foldDecided(frameAt{position: position, frame: wire})
-	fold.out, fold.findings, fold.opened = nil, nil, nil
+	fold.out, fold.findings, fold.opened, fold.table = out.content, &out.findings, opened, r.crypto.table
+	err = fold.foldDecided(frameAt{position: position, frame: wire}, wireOrdinal)
+	fold.out, fold.findings, fold.opened, fold.table = nil, nil, nil, nil
 	fold.segment.foldedSuppressItems = nil
 	if err != nil {
 		return decidedContent{}, err

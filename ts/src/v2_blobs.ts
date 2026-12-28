@@ -193,6 +193,8 @@ export interface BlobFinding {
         | "total_rebuilt"
         | undefined;
     readonly count: bigint | undefined;
+    /** The positions of the frames that name the unit of an `unreferenced_unit` candidate. */
+    readonly namers?: readonly number[];
 }
 
 /** Whether a refused rebuild stays refused in a graph state: all its units stand before the commit. */
@@ -367,7 +369,12 @@ export class BlobRead {
         const units = new Map<string, { position: number; data: Uint8Array }>();
         const findings: BlobFinding[] = [];
         const chunks: { digest: string; position: number }[] = [];
-        const referenced = new Set<string>();
+        const namers = new Map<string, number[]>();
+        const name = (digest: string, position: number): void => {
+            const list = namers.get(digest);
+            if (list === undefined) namers.set(digest, [position]);
+            else list.push(position);
+        };
         const verifiedBlobs = new Set<Location>();
         for (const { location, content } of records) {
             if ("tag" in content || content.kind > 9) continue;
@@ -390,7 +397,7 @@ export class BlobRead {
             if (content.kind === 8) {
                 chunks.push({ digest, position: location.position });
             } else {
-                referenced.add(digest);
+                name(digest, location.position);
                 if (verified) verifiedBlobs.add(location);
             }
         }
@@ -424,7 +431,9 @@ export class BlobRead {
                 });
                 continue;
             }
-            for (const entry of content.entries) referenced.add(entry.digest);
+            for (const entry of content.entries) {
+                name(entry.digest, location.position);
+            }
             const outcome = this.rebuild(units, location.position, content);
             rebuilds.push([location, outcome]);
             let state: BlobState;
@@ -487,15 +496,15 @@ export class BlobRead {
             }
         }
         if (this.whole) {
+            // Whether a namer is folded is known only after the content fold (P4-41).
             for (const { digest, position } of chunks) {
-                if (!referenced.has(digest)) {
-                    findings.push({
-                        position,
-                        code: "unreferenced_unit",
-                        reason: undefined,
-                        count: undefined,
-                    });
-                }
+                findings.push({
+                    position,
+                    code: "unreferenced_unit",
+                    reason: undefined,
+                    count: undefined,
+                    namers: namers.get(digest) ?? [],
+                });
             }
         }
         return { declarations, rebuilds, findings, refusedUnits };

@@ -7,7 +7,7 @@ import ca.blackcatinformatics.gts.WireBytes
 
 /** CBOR item boundaries and the first-item generation field (P1 sections 2.3 and 6). */
 
-enum class FramingReason { TORN_TAIL, UNDELIMITABLE_INPUT }
+enum class FramingReason { TORN_TAIL, UNDELIMITABLE_INPUT, NESTING_DEPTH }
 
 /** A framing failure with the offset of the first byte of the item. */
 class ItemFramingError(
@@ -56,9 +56,10 @@ fun readHead(data: WireBytes, offset: Long, itemStart: Long, limit: Long = data.
 
 /**
  * Walks one CBOR item at a known boundary and returns its exclusive end. The walk checks
- * well-formedness without decoding values; the field decoder checks UTF-8 and determinism.
+ * well-formedness without decoding values; the field decoder checks UTF-8 and determinism. With a [depthLimit] the
+ * first item deeper than it raises [FramingReason.NESTING_DEPTH], with the offset of that item as `examinedEnd`.
  */
-fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size): Long {
+fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size, depthLimit: Int? = null): Long {
     require(start in 0..limit) { "item offset is outside the input" }
     var offset = start
     val parents = ArrayList<Long>()
@@ -71,6 +72,12 @@ fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size): Long {
             if (octet != 0xFF && (octet ushr 5 != chunkMajor || octet and 31 == 31)) {
                 throw ItemFramingError(FramingReason.UNDELIMITABLE_INPUT, start, offset + 1)
             }
+        }
+        // A chunk of an indefinite-length string and a break are no items of their own.
+        if (depthLimit != null && offset < limit && parents.size > depthLimit && parent != BYTES && parent != TEXT &&
+            !(data.octet(offset) == 0xFF && (parent < 0 && parent != MAP_VALUE))
+        ) {
+            throw ItemFramingError(FramingReason.NESTING_DEPTH, start, offset)
         }
         val head = readHead(data, offset, start, limit)
         val major = head.major

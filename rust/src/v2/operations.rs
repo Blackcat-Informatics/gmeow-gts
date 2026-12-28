@@ -20,7 +20,7 @@ const IRI_BYTES: usize = 4096;
 /// The last revision of a `state_page` and of an `executable` that a reader of registry version 3
 /// reads.
 const LAST_PAGE_REVISION: u64 = 2;
-const LAST_EXECUTABLE_REVISION: u64 = 1;
+pub(super) const LAST_EXECUTABLE_REVISION: u64 = 1;
 const LAST_BANK: u64 = 1;
 const LAST_COORDINATE: u64 = 4096;
 const MIN_SLOT: u64 = 9;
@@ -35,10 +35,7 @@ const INTEGER_WIDTHS: [u64; 4] = [1, 2, 4, 8];
 fn pin(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
     cursor.record(2)?;
     cursor.record(2)?;
-    let refused = cursor.error(MalformedReason::OutOfRange);
-    if cursor.uint()? != 1 {
-        return Err(refused);
-    }
+    cursor.code(1)?;
     cursor.fixed::<32>()?;
     cursor.uint()?;
     Ok(())
@@ -173,7 +170,8 @@ fn descriptor(payload: &[u8]) -> Result<(), HeaderError> {
 /// # Errors
 ///
 /// Returns the first violation: `out_of_range` for a bound or a revision, `inconsistent_counts`
-/// for a slot length that is not the decoded length, `unordered_or_repeated` for an order or a
+/// for a slot length that is not the decoded length, `unregistered_value` for a name algorithm
+/// that the reader does not hold, `unordered_or_repeated` for an order or a
 /// repeat and `forbidden_combination` for any other local violation.
 pub(super) fn check(
     frame_type: u64,

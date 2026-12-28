@@ -11,6 +11,8 @@ import { test } from "node:test";
 import { decodeFrame, FrameError, lastFrameType } from "../src/v2_frame.js";
 import type { ReadCapacity } from "../src/v2_payload.js";
 import { decodePack } from "../src/v2_rdf_rebuild.js";
+import { encodeCanonical } from "../src/browser_wire.js";
+import { contextHash } from "../src/v2_integrity.js";
 import { readWire, type WireFrame, type WireRead } from "../src/v2_segment.js";
 import {
     selectStringIndex,
@@ -20,6 +22,7 @@ import {
     type StringIndexPlan,
     type StringIndexTarget,
 } from "../src/v2_string_index.js";
+import { Segment } from "./v2_state_release_fixture.js";
 import type { HeldKey } from "../src/v2_verifier_keys.js";
 
 const P5 = new URL("../../../vectors/v2/P5/", import.meta.url);
@@ -594,4 +597,37 @@ test("P5 string index zero-body exclusion names the plain row", () => {
     assert.equal(plan.decision, "exclude");
     assert.notEqual(plan.signer, undefined, "the exclusion names its signer");
     assert.deepEqual(scan(unitOf(wire, target), literal), []);
+});
+
+test("an unknown frame beside the target leaves a proved string_index contradiction (P5-23f)", () => {
+    const body = new TextEncoder().encode("needle");
+    const digest = contextHash("gts2 unit", body);
+    const segment = new Segment(
+        { keyId: new Uint8Array(32), segmentKey: new Uint8Array(32) },
+        new Uint8Array(32),
+        4n,
+    );
+    segment.put(8n, [digest], body);
+    segment.put(99n, [], body);
+    // The index names the chunk with a length that the unit does not have.
+    segment.put(
+        25n,
+        [0n, [1n], [1n, digest], BigInt(body.length + 1), 1n, 1n],
+        encodeCanonical([0n, 4n, 1n, new Uint8Array(24)]),
+    );
+    const wire = read(segment.data, {
+        capacity: capacityOf({
+            stored_bytes_per_frame: 4096,
+            decoded_bytes_per_frame: 4096,
+            decoded_bytes_per_read: 4096,
+            items_per_read: 16,
+        }),
+        readerVersion: 3n,
+        trustedKeys: [],
+        heldKeys: [],
+    });
+    assert.deepEqual(
+        wire.segments[0].stringIndexes.indexes.map((index) => index.status),
+        ["contradicted"],
+    );
 });

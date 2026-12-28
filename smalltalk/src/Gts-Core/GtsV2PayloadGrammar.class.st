@@ -10,39 +10,42 @@ Class {
 { #category : #decoding }
 GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
-	11) or index (15 or 21) payload over the bytes before the one-based position, or nil when the walk reaches no
-	failure or stops at a code of a later registry version. The registry is that of the segment that holds
+	11), snapshot (19) or index (15, 21 or 25) payload over the bytes before the one-based position, or nil when the
+	walk reaches no failure. A code of a later registry version signals a GtsV2UnknownContentCode, which the caller
+	handles. The registry is that of the segment that holds
 	the frame and the reader is the registry version that the reader declares: an unknown code is judged by
 	P1 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
 	does for the payload. The walk has no side effect and judges no check that needs a count of an earlier
 	frame. A read of the byte at that position or a later byte signals a GtsV2FramingError with the reason
 	nesting_depth, which the caller handles."
-	^ [ self walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader.
-		nil ]
-		on: GtsV2UnknownContentCode
-		do: [ :unknown | nil ]
+	self walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader.
+	^ nil
 ]
 
 { #category : #private }
 GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	| grammar |
-	type = 1 ifTrue: [ self checkTermsContent: content ].
+	type = 1 ifTrue: [ self checkTermsContent: content newer: registry > reader ].
 	(type = 10 or: [ type = 11 ]) ifTrue: [ self checkEntriesContent: content type: type ].
 	grammar := self new cursor: (GtsV2PayloadCursor on: bytes refusedAt: position); registry: registry; reader: reader; yourself.
 	type = 1 ifTrue: [ ^ grammar terms ].
 	(#(15 21) includes: type) ifTrue: [ ^ grammar indexStructural: type = 21 ].
 	type = 25 ifTrue: [ ^ grammar stringIndex ].
+	type = 19 ifTrue: [ ^ grammar snapshot ].
 	^ grammar entries
 ]
 
 { #category : #private }
-GtsV2PayloadGrammar class >> checkTermsContent: content [
+GtsV2PayloadGrammar class >> checkTermsContent: content newer: newer [
 	"The content record of a terms frame stands apart from the running term count, which only the content
 	stage holds: the base is the frame's own."
 	| base problem |
 	base := [ (content fields: 4) next uint ] on: GtsV2EnvelopeError do: [ :error | 0 ].
-	problem := (GtsV2TermsContent read: content expecting: base newer: true) problem.
-	problem ifNotNil: [ GtsV2EnvelopeError signal: problem asString ]
+	problem := (GtsV2TermsContent read: content expecting: base newer: newer) problem.
+	problem ifNil: [ ^ self ].
+	"A value of a later registry version is no failure of the record (P2-62)."
+	problem asSymbol = #unsupported_critical ifTrue: [ ^ GtsV2UnknownContentCode signal ].
+	GtsV2EnvelopeError signal: problem asString
 ]
 
 { #category : #private }
@@ -205,6 +208,15 @@ GtsV2PayloadGrammar >> entries [
 		cursor requireArray: 2.
 		cursor readDigest.
 		cursor readHead: 0 ].
+	cursor requireEnd
+]
+
+{ #category : #walking }
+GtsV2PayloadGrammar >> snapshot [
+	"The payload of a snapshot (P10 4.1): a role from 1 to 3 at every registry version and one item of the closed grammar."
+	cursor requireArray: 2.
+	((cursor readHead: 0) between: 1 and: 3) ifFalse: [ self fail: 'unregistered_value' ].
+	cursor readClosedItem.
 	cursor requireEnd
 ]
 

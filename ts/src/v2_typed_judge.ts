@@ -33,7 +33,8 @@ const INDEX = 15n;
 const UINT_MAX = (1n << 64n) - 1n;
 import {
     lastFrameType,
-    STRING_INDEX as STRING_INDEX,
+    SNAPSHOT,
+    STRING_INDEX,
     STRUCTURAL_INDEX,
 } from "./v2_frame.js";
 const OLDEST_SECOND = -62135596800n;
@@ -778,6 +779,17 @@ export function firstPayloadFailure(
             case STRING_INDEX:
                 if (content !== undefined) stringIndexContent(content);
                 judge = (bytes) => void stringIndexPayload(bytes);
+                break;
+            case SNAPSHOT:
+                // The content record fails before any payload byte; the body is one item of
+                // the closed grammar (P1 6.3a, P10 4.1).
+                if (content !== undefined) new Decoder(content, 0).record(0);
+                judge = (bytes) => {
+                    const decoder = new Decoder(bytes, 0);
+                    decoder.record(2);
+                    uintFrom(decoder, 1n, 3n);
+                    decoder.closedItem();
+                };
                 break;
             case INDEX:
             case STRUCTURAL_INDEX:

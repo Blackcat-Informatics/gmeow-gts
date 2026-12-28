@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use super::{
+    index::before_stop,
     payload::PayloadState,
     reader::{LinkState, WireFrame},
     Decoder, HeaderError,
@@ -149,13 +150,14 @@ fn read_entries(
     Ok(entries)
 }
 
-/// The unit digests that the clear frames of a segment name (P4-41): the unit of each `blob` frame
+/// The unit digests that the folded clear frames of a segment name (P4-41): the unit of each `blob` frame
 /// and `blob` member of a pack, and each entry of a `recipe` or `value` frame or member. A frame
 /// whose link is broken, a transparent frame and a frame whose payload is not verified or fails
-/// its typed checks name nothing.
-pub(super) fn named_units(frames: &[WireFrame<'_>]) -> HashSet<[u8; 32]> {
+/// its typed checks name nothing, and neither does the frame that stops the fold or a later one.
+/// `newer` is whether the segment is of a later registry version than the reader's.
+pub(super) fn named_units(frames: &[WireFrame<'_>], newer: bool) -> HashSet<[u8; 32]> {
     let mut digests = HashSet::new();
-    for frame in frames {
+    for frame in before_stop(frames, newer) {
         let (Ok(envelope), PayloadState::Verified(bytes)) = (&frame.envelope, &frame.payload.state)
         else {
             continue;
@@ -197,28 +199,29 @@ pub(super) fn decode_attachment<'a>(
 
 /// The declaration of an `external` frame (P4 3): the blob it names, without bytes.
 pub(super) struct External {
-    /// The `algorithm` of the `qualified_name`.
-    pub algorithm: u64,
-    /// The `digest` of the `qualified_name`, of the length its algorithm fixes when the reader
-    /// holds the algorithm.
-    pub digest: Vec<u8>,
+    /// The digest of the name of the blob, under the algorithm `blake3_256`.
+    pub digest: [u8; 32],
     /// The length that the frame states for the blob.
     pub length: u64,
     pub media_type: Option<String>,
 }
 
 /// Decode the content record `[name, length, media_type]` of an `external` frame (P1, P4 3).
+///
+/// # Errors
+///
+/// Returns `unregistered_value` for a name algorithm that the reader does not hold, whatever the
+/// length of its digest, and the first violation of the grammar otherwise.
 pub(super) fn decode_external(content: &[u8]) -> Result<External, HeaderError> {
     let mut fields = Decoder::new(content, 0);
     fields.record(3)?;
     fields.record(2)?;
-    let algorithm = fields.uint()?;
-    let digest = fields.byte_string((algorithm == 1).then_some(32))?.to_vec();
+    fields.code(1)?;
+    let digest = *fields.fixed::<32>()?;
     let length = fields.uint()?;
     let media_type = fields.option(Decoder::text)?.map(str::to_owned);
     fields.end()?;
     Ok(External {
-        algorithm,
         digest,
         length,
         media_type,

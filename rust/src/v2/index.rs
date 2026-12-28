@@ -4,13 +4,16 @@
 //! Index grammar and the claims the wire reader can check (P5 §§4.1, 4.1a, 4.3).
 
 use super::{
-    attachments::PACK,
+    attachments::{decode_external, decode_pack, EXTERNAL, PACK},
     frame::{is_closing_index, last_frame_type, INDEX},
     index_claims::CoveredClaims,
     payload::PayloadState,
     range::{decode_claim, Digest, Range},
+    rdf::{decode_terms, reserved_ids, terms_content, TermsFault},
     reader::{LinkState, WireFrame},
-    typed_judge::{frame_type_since, unknown_code},
+    sealing::SealedOutcome,
+    sparse::{decode_bindings, decode_rows, decode_suppression},
+    typed_judge::{frame_type_since, later_value, unknown_code, BINDINGS, SUPPRESSION, TERMS},
     Decoder, HeaderError, MalformedReason,
 };
 use crate::wire;
@@ -246,8 +249,121 @@ pub(super) fn index_bytes<'a, 'b>(
     })
 }
 
+/// The frames of a segment that stand before the one that stops its fold, or all of them: the
+/// stopping frame and every later one are not folded (P7 1.3, FOLD, rule 1). `newer` is whether the
+/// segment is of a later registry version than the reader's.
+pub(super) fn before_stop<'s, 'a>(frames: &'s [WireFrame<'a>], newer: bool) -> &'s [WireFrame<'a>] {
+    let mut stop = FoldStop::new(newer);
+    let end = frames.iter().position(|frame| stop.observe(frame));
+    &frames[..end.unwrap_or(frames.len())]
+}
+
+/// Where the fold of one segment stops, judged frame by frame in item order: at a critical frame of
+/// unknown type, by its type or by a value of a later registry version (P2-59 and P2-62), in the
+/// inner frame of a sealed frame once it is opened (P8-33). A value of a later version counts only
+/// when no earlier violation of the same frame stands before it.
+#[derive(Default)]
+pub(super) struct FoldStop {
+    newer: bool,
+    stopped: bool,
+    /// The expected base of the next `terms` frame (P3 2.1).
+    base: u128,
+}
+
+impl FoldStop {
+    /// The judge of a segment, `newer` when its registry version is above the reader's.
+    pub(super) fn new(newer: bool) -> Self {
+        Self {
+            newer,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the fold has stopped at a frame that was observed.
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped
+    }
+
+    /// Take in the next frame of the segment and give whether the fold stops at it or before it. A
+    /// `terms` frame adds its run counts to the expected base whether or not it is folded.
+    pub(super) fn observe(&mut self, frame: &WireFrame<'_>) -> bool {
+        self.stopped = self.stopped
+            || frame.stops_by_type()
+            || (self.newer && later_content(frame, self.base));
+        if self.newer {
+            self.base += terms_record(frame)
+                .and_then(|content| reserved_ids(content, self.base, true))
+                .unwrap_or(0);
+        }
+        self.stopped
+    }
+}
+
+/// The content record of `frame` when it is a `terms` frame or a sealed frame whose inner frame is
+/// one, whatever its envelope, link and payload checks give (P3 2.1; P8 6.7).
+pub(super) fn terms_record<'f>(frame: &'f WireFrame<'_>) -> Option<&'f [u8]> {
+    if let Some(SealedOutcome::Opened(inner)) = &frame.sealed {
+        return (inner.frame_type == Some(TERMS)).then_some(&*inner.content);
+    }
+    if let Some(unread) = &frame.unread {
+        return (unread.frame_type == Some(TERMS)).then_some(&*unread.content);
+    }
+    if frame.frame_type != Some(TERMS) {
+        return None;
+    }
+    frame.written_content()
+}
+
+/// Whether a value of a later registry version makes `frame` a critical frame of unknown type, which
+/// stops the fold of its segment (P2-62; P7 1.3, FOLD, rule 1). `base` is the expected base of the
+/// frame if it is a `terms` frame: another `id_base` stands before every other value (P3 1.4).
+fn later_content(frame: &WireFrame<'_>, base: u128) -> bool {
+    let (Ok(envelope), PayloadState::Verified(payload)) = (&frame.envelope, &frame.payload.state)
+    else {
+        return false;
+    };
+    if !envelope.critical || frame.link.state == LinkState::Broken {
+        return false;
+    }
+    let (kind, content, payload) = match &frame.sealed {
+        Some(SealedOutcome::Opened(inner)) => match inner.frame_type {
+            Some(kind) if inner.unfolded.is_none() => (kind, &*inner.content, &*inner.payload),
+            _ => return false,
+        },
+        _ => (envelope.frame_type, envelope.content, payload.as_ref()),
+    };
+    let record = (kind == TERMS)
+        .then(|| terms_content(content, base).err())
+        .flatten();
+    let decoded = || match kind {
+        TERMS => match decode_terms(
+            content,
+            payload,
+            u64::try_from(base).unwrap_or(u64::MAX),
+            &mut 0,
+            u64::MAX,
+        ) {
+            Err(TermsFault::Malformed(error)) => Some(error),
+            _ => None,
+        },
+        kind @ 2..=5 => decode_rows(kind, content, payload, &|id| (true, id)).err(),
+        BINDINGS => decode_bindings(content, payload).err(),
+        SUPPRESSION => decode_suppression(content, payload).err(),
+        EXTERNAL => decode_external(content).err(),
+        PACK => decode_pack(content, payload).err(),
+        _ => None,
+    };
+    record
+        .or(frame.typed_failure())
+        .or_else(decoded)
+        .is_some_and(|error| later_value(kind, content, payload, error))
+}
+
 pub(super) struct IndexPrefix {
     registry: Registry,
+    /// Where the fold of the segment stops, over the frames as the wire phase reads them. No sealed
+    /// frame is opened yet, and none stands before an index that is judged (P8-28).
+    stop: FoldStop,
     /// The last frame type that the reader holds for the segment, in a type run or a range.
     last_type: u64,
     head: Digest,
@@ -273,6 +389,7 @@ impl IndexPrefix {
                 segment: registry_version,
                 reader,
             },
+            stop: FoldStop::new(registry_version > known),
             last_type: last_frame_type(known),
             head: opener,
             runs: Vec::new(),
@@ -293,9 +410,15 @@ impl IndexPrefix {
     ) -> Result<Option<IndexCheck>, HeaderError> {
         let (count, head) = decode_claim(index.content)?;
         let readable = &index.payload[..index.refused_at.unwrap_or(index.payload.len())];
+        // The payload check is made whatever the fold (P5 4.3), so a stop does not make an unknown
+        // value of a refused payload a value.
+        let registry = Registry {
+            stopped: self.registry.stopped && index.refused_at.is_none(),
+            ..self.registry
+        };
         let claims = payload_claims(
             readable,
-            &self.registry,
+            &registry,
             &self.runs,
             index.structural,
             self.last_type,
@@ -356,7 +479,7 @@ impl IndexPrefix {
     }
 
     pub(super) fn observe(&mut self, frame: &WireFrame<'_>) {
-        self.registry.stopped |= frame.unknown_type_stops_fold;
+        self.registry.stopped = self.stop.observe(frame);
         if let Some(identifier) = frame.link.effective_identifier {
             self.head = identifier;
             match self.runs.last_mut() {

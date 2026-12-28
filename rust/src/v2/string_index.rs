@@ -25,8 +25,7 @@ const MIN_SEGMENT: u64 = 4;
 const MAX_SEGMENT: u64 = 262_144;
 const WINDOW: usize = 16;
 const WINDOW_GRAMS: usize = 11;
-/// The last frame type that keeps an occurrence from being compared: later types may be ordinary
-/// frames of a registry that this reader does not hold.
+/// The last frame type that a comparison knows: a target of a later type cannot be compared.
 const LAST_COMPARABLE_FRAME_TYPE: u64 = 26;
 
 fn mix(value: u64, shifts: [u32; 3], multipliers: [u64; 2]) -> u64 {
@@ -319,7 +318,8 @@ impl WireSegment<'_> {
         if !holds_string_index(registry, reader) {
             return result;
         }
-        let doubt_at = self
+        // The ordinary positions are unknown from the first lost item on.
+        let gap = self
             .items
             .iter()
             .position(|item| {
@@ -332,7 +332,6 @@ impl WireSegment<'_> {
                 )
             })
             .unwrap_or(self.items.len());
-        let mut blocked = false;
         let mut last: Option<(u64, Option<u64>)> = None;
         // The ordinary frames so far, as indexes into `frames`.
         let mut ordinary: Vec<&WireFrame<'_>> = Vec::new();
@@ -344,19 +343,8 @@ impl WireSegment<'_> {
                 continue;
             };
             if frame.frame_type == Some(STRING_INDEX) {
-                Self::admit(
-                    frame,
-                    identifier,
-                    &ordinary,
-                    blocked,
-                    &mut last,
-                    &mut result,
-                );
+                Self::admit(frame, identifier, &ordinary, gap, &mut last, &mut result);
             }
-            blocked |= frame
-                .frame_type
-                .is_none_or(|kind| kind > LAST_COMPARABLE_FRAME_TYPE)
-                || frame.position >= doubt_at;
             ordinary.push(frame);
         }
         result
@@ -366,7 +354,7 @@ impl WireSegment<'_> {
         frame: &'f WireFrame<'_>,
         identifier: [u8; 32],
         ordinary: &[&'f WireFrame<'_>],
-        blocked: bool,
+        gap: usize,
         last: &mut Option<(u64, Option<u64>)>,
         result: &mut StringIndexRead<'f>,
     ) {
@@ -405,7 +393,7 @@ impl WireSegment<'_> {
             return;
         }
         *last = Some(order);
-        let status = compare(&content, &filter, ordinary, blocked);
+        let status = compare(&content, &filter, ordinary, (gap, frame.position));
         result.indexes.push(StringIndex {
             position: frame.position,
             ordinary: ordinary.len() as u64,
@@ -417,23 +405,33 @@ impl WireSegment<'_> {
     }
 }
 
-/// Compare an index with its retained target occurrence (P5-23f).
+/// Compare the index at the position `index` with its retained target occurrence (P5-23f). A target
+/// that a lost item at the position `gap` may have moved or held cannot be compared, and neither
+/// can one of a type that the reader does not know.
 fn compare(
     binding: &StringIndexContent,
     filter: &UnitFilter<'_>,
     ordinary: &[&WireFrame<'_>],
-    blocked: bool,
+    (gap, index): (usize, usize),
 ) -> Verdict {
-    if blocked {
-        return Verdict::Unverified;
-    }
     let Some(target) = usize::try_from(binding.target_position)
         .ok()
         .and_then(|at| ordinary.get(at))
     else {
-        return Verdict::Contradicted;
+        return if gap < index {
+            Verdict::Unverified
+        } else {
+            Verdict::Contradicted
+        };
     };
-    let kind = target.frame_type.unwrap_or(0);
+    let known = |kind: &u64| *kind <= LAST_COMPARABLE_FRAME_TYPE;
+    let Some(kind) = target
+        .frame_type
+        .filter(known)
+        .filter(|_| target.position < gap)
+    else {
+        return Verdict::Unverified;
+    };
     match (kind, binding.member) {
         (CHUNK | BLOB, None) | (PACK, Some(_)) => {}
         _ => return Verdict::Contradicted,

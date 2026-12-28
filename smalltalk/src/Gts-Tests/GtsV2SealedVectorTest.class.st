@@ -106,7 +106,8 @@ GtsV2SealedVectorTest >> readCase: case [
 		recipientKeys: (self recipientEntriesOf: sealingInput)
 		work: work
 		payloadBudget: payload
-		registry: registry ]
+		registry: registry
+		forward: false ]
 		on: GtsV2BudgetExhausted, GtsV2ReadCancelled, GtsV2SealedInputRefused
 		do: [ :stop | stop ]
 ]
@@ -294,4 +295,126 @@ GtsV2SealedVectorTest >> testUnsupportedInnerStopsFurtherOpeningDebits [
 	reader := self readCase: case.
 	self assert: (reader isKindOf: GtsV2SealedReader).
 	self assert: (lastWork ledger count: [ :debit | debit third = 'sealed_opening' ]) equals: 1
+]
+
+{ #category : #tests }
+GtsV2SealedVectorTest >> testAnInnerSuppressFrameIsAuthenticatedByItsSealedFrame [
+	"P7 1.3, VISIBILITY: a folded suppress frame that a sealed frame opened to counts as unauthenticated unless the sealed frame is an authenticated frame."
+	| case read bytes |
+	case := ((self vectorNamed: 'p8-audiences-suppress') at: 'cases') detect: [ :each | (each at: 'label') = 'every-key' ].
+	read := case at: 'read'.
+	bytes := self inputNamed: (case at: 'input_file').
+	{ (read at: 'trusted_keys') -> #(1 0). #() -> #(1 1) } do: [ :row |
+		| reader |
+		reader := GtsV2ContentRead on: bytes.
+		reader readers: 1 registryVersion: 3.
+		reader capacity: (GtsV2ReadCapacity fromDictionary: (case at: 'capacity')).
+		reader
+			trusted: (row key collect: [ :entry | GtsHex decode: entry ])
+			held: ((read at: 'held_keys') collect: [ :entry | GtsV2ReadCorpus decodeHeldKey: entry ]).
+		GtsV2ReadCorpus sealingOf: read into: reader.
+		self assert: (reader result seventh at: 5) equals: row value ]
+]
+
+{ #category : #tests }
+GtsV2SealedVectorTest >> testAnOpenedTermsFrameReservesItsIdsForTheClearFramesAfterIt [
+	"P3 2.1 and P8 6.7: the expected base of a clear terms frame counts the terms frames that sealed frames before it opened to, and no unopened one."
+	((self vectorNamed: 'p8-private-dictionary') at: 'cases') do: [ :case |
+		| reader frames |
+		reader := GtsV2ContentRead on: (self inputNamed: (case at: 'input_file')).
+		reader readers: 1 registryVersion: 3.
+		reader capacity: (GtsV2ReadCapacity fromDictionary: (case at: 'capacity')).
+		GtsV2ReadCorpus sealingOf: (case at: 'read') into: reader.
+		frames := [ :result | ((result seventh at: 2) first at: 17) collect: [ :frame | { frame at: 9. frame at: 11 } ] ].
+		self
+			assert: (GtsHex encode: (GtsCborWriter encode: (frames value: reader result) asArray))
+			equals: (GtsHex encode: (GtsCborWriter encode: (frames value: (self expectedOf: case)) asArray)) ]
+]
+
+{ #category : #tests }
+GtsV2SealedVectorTest >> testACompressedSnapshotIsRefusedOnlyByAReaderThatHoldsTheType [
+	"P8-66 at step 8 of P8 7.2, in a segment of version 3."
+	| plain |
+	plain := GtsHex decode: '860b80035820' , (String new: 64 withAll: $0) , '82020143820180'.
+	{ 2 -> nil. 3 -> 'forbidden_combination' } do: [ :row |
+		| record |
+		record := GtsV2SealedInnerRecord new parse: plain registry: 3 reader: row key refusedAt: nil.
+		self assert: (record envelopeProblemFor: row key) equals: row value ]
+]
+
+{ #category : #tests }
+GtsV2SealedVectorTest >> testAnUnknownInnerCodecIsTheSubjectOfItsFinding [
+	"P2-46: the finding names the code and the position, and has no offset and no length."
+	self
+		assert: (GtsV2SealedFinding unknownCodec: 4 position: 2) asTyped
+		equals: #( 5 #(2 1) #(2 #(1 4)) #(2 2) #(1) #(1) #(1) )
+]
+
+{ #category : #private }
+GtsV2SealedVectorTest >> viewOf: frame position: position [
+	"The frame of a logical trace as the judge of the member indexes sees it. Every member of a counted pack is given one unit digest, since the layout reads only the number of members."
+	| view inner index |
+	view := GtsV2SealedView
+		position: position
+		ordinal: (frame at: 'o')
+		transparent: (frame at: 'transparent' ifAbsent: [ false ]).
+	(frame at: 'outer') = 'sealed' ifFalse: [ ^ view ].
+	inner := frame at: 'inner'.
+	view markSealedUnder: (frame at: 'key').
+	(#( 'unresolved' 'unattributed' ) includes: inner) ifTrue: [ ^ view ].
+	view markResolved.
+	inner = 'pack' ifTrue: [
+		| units |
+		(frame at: 'counted') ifTrue: [
+			units := Dictionary new: (frame at: 'members').
+			1 to: (frame at: 'members') do: [ :member | units at: member put: #[] ] ].
+		view markPackUnits: units ].
+	inner = 'sealed_members' ifTrue: [
+		index := ((frame at: 'count_ok') and: [ frame at: 'order_ok' ]) ifTrue: [
+			GtsV2SealedMemberIndex
+				position: position
+				ordinal: (frame at: 'o')
+				keyIndex: (frame at: 'key')
+				first: (frame at: 'first')
+				entries: #() ].
+		view markMemberFrame: index ].
+	^ view
+]
+
+{ #category : #private }
+GtsV2SealedVectorTest >> refusedOrdinalsOf: frames [
+	"The ordinals of the member indexes whose layout the judge refuses, over the segments of a trace."
+	| segments refused |
+	segments := OrderedCollection with: OrderedCollection new.
+	frames do: [ :frame |
+		(frame includesKey: 'opener')
+			ifTrue: [ segments add: OrderedCollection new ]
+			ifFalse: [ segments last add: (self viewOf: frame position: segments last size + 1) ] ].
+	refused := OrderedCollection new.
+	segments do: [ :views |
+		(GtsV2SealedMemberJudge judge: views) broken keys asSortedCollection do: [ :position |
+			refused add: (views at: position) ordinal ] ].
+	^ refused asArray
+]
+
+{ #category : #tests }
+GtsV2SealedVectorTest >> testTheLayoutOfAMemberIndexFollowsEachLogicalTrace [
+	"P8-62: the candidate is the later of the last unresolved frame of the key and the last unattributed frame, and either alone makes one. A frame with no ordinal is as a neighbour none of the three kinds that an index can follow."
+	| traces |
+	traces := (STONJSON fromString:
+		'/workspace/vectors/v2/proposals/sealed-member-partial-reads/cases.json' asFileReference contents) at: 'cases'.
+	self assert: traces size equals: 31.
+	traces do: [ :trace |
+		self
+			assert: (self refusedOrdinalsOf: (trace at: 'frames'))
+			equals: ((((trace at: 'expect') at: 'findings')
+				select: [ :finding | (finding at: 'reason') = 'unordered_or_repeated' ])
+				collect: [ :finding | finding at: 'ordinal' ]) asArray ].
+	#( 1 nil ) do: [ :ordinal |
+		| frames |
+		frames := {
+			Dictionary new at: 'outer' put: 'sealed'; at: 'key' put: 0; at: 'inner' put: 'unresolved'; at: 'o' put: ordinal; yourself.
+			Dictionary new at: 'outer' put: 'sealed'; at: 'key' put: 0; at: 'inner' put: 'sealed_members'; at: 'first' put: 0;
+				at: 'count_ok' put: true; at: 'order_ok' put: true; at: 'o' put: 2; yourself }.
+		self assert: (self refusedOrdinalsOf: frames) equals: (ordinal ifNil: [ #( 2 ) ] ifNotNil: [ #() ]) ]
 ]

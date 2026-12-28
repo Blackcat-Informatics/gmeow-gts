@@ -11,10 +11,13 @@ import {
     signatureOrderKey,
     type HeaderReason,
 } from "./v2_decoder.js";
+import { contextHash } from "./v2_integrity.js";
 
 const FRAME = 2n;
 const CHUNK = 8n;
 const EXTERNAL = 12n;
+const KEYS = 17n;
+export const SEALED = 18n;
 export const COMMIT = 14n;
 export const INDEX = 15n;
 export const STRUCTURAL_INDEX = 21n;
@@ -363,10 +366,13 @@ export function frameIdentity(
         newer !== undefined &&
         (frameType <= PARITY ||
             closingIndex(frameType, version) ||
+            (readerVersion >= 2n &&
+                (frameType === KEYS || frameType === SEALED)) ||
             (newer && versionThree(frameType, readerVersion)));
     let error = decoder.error("forbidden_combination");
     const critical = decoder.boolean();
-    if (checkFlags && critical !== frameType < COMMIT) throw error;
+    if (checkFlags && critical !== (frameType < COMMIT || frameType === SEALED))
+        throw error;
     error = decoder.error("forbidden_combination");
     const transparent = decoder.boolean();
     if (
@@ -439,17 +445,22 @@ export function decodeEnvelope(
         readerVersion >= 3n,
         readerVersion >= 3n && registryVersion < 3n,
     );
+    // The storage rules of a sealed frame are those of P8-19, judged after its payload check.
+    const sealedFrame = readerVersion >= 2n && identity.frameType === SEALED;
     if (
         storage.kind === "reference" &&
+        !sealedFrame &&
         (!referenceEligible(identity.frameType) ||
             identity.decodedLength === 0n)
     ) {
         throw error;
     }
+    // A storage tag of a later version is no field failure but for parity (P1 section 3.3).
     if (
         storage.kind !== "plain" &&
         (identity.frameType === PARITY ||
-            (readerVersion >= 3n &&
+            (storage.kind !== "unknown" &&
+                readerVersion >= 3n &&
                 (identity.frameType === CERTIFICATION ||
                     identity.frameType === STATE_PAGE ||
                     identity.frameType === EXECUTABLE ||
@@ -460,8 +471,27 @@ export function decodeEnvelope(
     }
     const payloadError = decoder.error("forbidden_combination");
     const storedPayload = decoder.byteString();
-    if (storage.kind === "reference" && storedPayload.length !== 0) {
+    if (
+        storage.kind === "reference" &&
+        !sealedFrame &&
+        storedPayload.length !== 0
+    ) {
         throw payloadError;
+    }
+    // A sealed frame is stored plain (P8-19). The rule is judged once the payload check of its
+    // bytes holds, and a frame that fails that check is judged no further (P8 7.2 step 1).
+    // From version 2 the opening of the segment judges it, which leaves a stopped frame alone.
+    if (
+        storage.kind !== "plain" &&
+        sealedFrame &&
+        registryVersion < 2n &&
+        BigInt(storedPayload.length) === identity.decodedLength &&
+        compareBytes(
+            contextHash("gts2 payload", storedPayload),
+            identity.payloadDigest,
+        ) === 0
+    ) {
+        throw error;
     }
     const identifier = decoder.byteString(32);
     error = decoder.error("forbidden_combination");

@@ -66,6 +66,9 @@ pub(super) const AEAD: u64 = 97;
 /// The reason `commitment`.
 pub(super) const COMMITMENT: u64 = 98;
 
+/// The reason `nesting_depth`.
+pub(super) const NESTING_DEPTH: u64 = 100;
+
 /// The code of a P1 malformed-value reason (P2 6.1).
 #[must_use]
 pub(crate) const fn malformed_code(reason: MalformedReason) -> u64 {

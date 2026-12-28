@@ -54,11 +54,12 @@ cancellation returns `read_stopped`. An invalid sealing input returns
 `sealing_input_refused` before the reader examines the file. Encode a
 completed result with `encodeReadResult` or a stop with `encodeReadStopped`.
 
-The result API supports one linked segment with graph rows, blob declarations,
-commits and checked closing indexes. Whole reads also open sealed chunk packs.
-Forward reads return the final point with both content digests absent.
-Unsupported content, damaged segments and intermediate stream points require
-additional support. A read outside the implemented scope raises `RangeError`.
+The result API reads every segment of a file, with damaged items, sealed frames
+and the frame types of registry version 3. Forward reads return the final point
+with both content digests absent and form no intermediate stream point.
+A forward read checks the stream profile only and reports `profile_not_checked`
+for any other. A whole read raises `RangeError` when `profiles` claims checks of
+a profile that the engine does not implement.
 
 ---
 

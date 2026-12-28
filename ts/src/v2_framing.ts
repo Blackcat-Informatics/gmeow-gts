@@ -23,7 +23,7 @@ export const NESTING_LIMIT = 1024;
 
 /**
  * The frame types whose decoded payload is a CBOR root of its own (P1 section 6.3a): the
- * `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
+ * `terms` to `suppress` frames, `recipe`, `value`, `pack`, `index` and `snapshot`.
  */
 export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     1n,
@@ -37,6 +37,7 @@ export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     11n,
     13n,
     15n,
+    19n,
     21n,
     25n,
 ]);

@@ -21,6 +21,8 @@ export type ClaimVerdict = "verified" | "unverified" | "contradicted";
 export interface CapturedRow {
     readonly ids: readonly bigint[];
     readonly readable: readonly boolean[];
+    /** Whether the own definition of a term that the row may name is of tag 5 or 7. */
+    readonly residual: readonly boolean[];
 }
 
 /** The ordered pair that a typed value of the kinds `bool`, `uint`, `int` and `time` takes in a bound. */
@@ -146,7 +148,7 @@ export class TermDigests {
             }
             const slot = this.dictionary.slot(next);
             const definition = this.dictionary.definitions[slot];
-            const kind = this.dictionary.kinds[slot];
+            const kind = this.dictionary.kindOf(next);
             if (kind === 5 || kind === 7) {
                 this.cache.set(next, "residual");
                 stack.pop();
@@ -306,6 +308,11 @@ export function compareSummary(
             if (!row.readable[1]) {
                 unknownRange = true;
             } else if (dictionary.alike(row.ids[1]) === selected) {
+                // A tag 5 or 7 definition has the wrong object form, whatever a rebuild gives.
+                if (row.residual[2]) {
+                    badRange = true;
+                    continue;
+                }
                 if (!row.readable[2]) {
                     unknownRange = true;
                     continue;

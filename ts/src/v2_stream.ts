@@ -15,7 +15,6 @@
 //! P7-61) is not formed here. Every input outside the scope of the whole pipeline is refused by
 //! the pipeline with a RangeError that names the feature, as for the access `whole`.
 
-import { notImplemented } from "./v2_scope.js";
 import type { ReadResult, SegmentResult } from "./v2_read_result.js";
 
 /**
@@ -27,18 +26,16 @@ import type { ReadResult, SegmentResult } from "./v2_read_result.js";
  */
 export function forwardFields(result: ReadResult): ReadResult {
     const { file } = result;
-    if (file.tag !== "second_generation") {
-        throw notImplemented(
-            "a forward read of a first-generation file (P7 3.8, the generation dispatch)",
-        );
-    }
+    const capacity = { ...result.capacity, access: "forward" as const };
+    // A first-generation result has no field that the access changes.
+    if (file.tag !== "second_generation") return { ...result, capacity };
     const segments: SegmentResult[] = file.segments.map((segment) => ({
         ...segment,
         contentDigest: undefined,
     }));
     return {
         ...result,
-        capacity: { ...result.capacity, access: "forward" },
+        capacity,
         file: {
             ...file,
             contentDigest: undefined,

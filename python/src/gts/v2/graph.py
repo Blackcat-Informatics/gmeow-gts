@@ -43,9 +43,17 @@ class GraphFrame:
 class GraphContent:
     """Check one segment's graph payloads before rebuilding any values."""
 
-    def __init__(self, budget: FormedBudget, *, registry_version: int = 1) -> None:
+    def __init__(
+        self,
+        budget: FormedBudget,
+        *,
+        registry_version: int = 1,
+        newer: bool = False,
+    ) -> None:
         self._budget = budget
         self._registry = registry_version
+        # Whether the segment's version is above the reader's (P3-5).
+        self._newer = newer
         self._next_id = 0
         self._by_id: dict[int, int] = {}
         self._written: dict[tuple[object, ...], int] = {}
@@ -64,7 +72,7 @@ class GraphContent:
             ()
             if content is None
             else reserved_term_runs(
-                content, expected_base=self._next_id, registry_version=self._registry
+                content, expected_base=self._next_id, newer=self._newer
             )
         )
         self._next_id += sum(length for _, length in runs)

@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FramePayload,
 	#superclass : #Object,
-	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault' ],
+	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault', 'container' ],
 	#category : #'Gts-Core'
 }
 
@@ -28,6 +28,19 @@ GtsV2FramePayload >> initializeLength: length digest: aDigest storage: aStorage 
 GtsV2FramePayload >> referenceFault: aBoolean [
 	"Whether the envelope breaks a rule of stored_reference (P1-40b) or the plain storage of an index (P1 3.2), which leaves the payload damaged at step 0 of P1 5.4."
 	referenceFault := aBoolean
+]
+
+{ #category : #accessing }
+GtsV2FramePayload >> container: aBoolean [
+	"Whether the payload is the ciphertext of a sealed frame. Its check takes the stored bytes, whatever form or codec a storage field inside its grammar names (P8 7.2 step 1, P1 5.4 step 0)."
+	container := aBoolean
+]
+
+{ #category : #testing }
+GtsV2FramePayload >> isIllTyped [
+	"Whether a field that the payload check reads breaks its rule, which leaves the payload damaged without a check (P1 3.1)."
+	^ decodedLength isNil or: [ digest isNil or: [ bodyStart isNil or: [
+		container ~= true and: [ storage isNil or: [ referenceFault = true ] ] ] ] ]
 ]
 
 { #category : #testing }
@@ -75,14 +88,13 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed
 	that the bytes before that position decide, or nil. That failure stands, without a depth refusal;
 	otherwise the payload is unchecked for the reason nesting_depth."
 	| storedSize refusal computed keep |
-	(decodedLength isNil or: [ digest isNil or: [ storage isNil or: [ bodyStart isNil or: [ referenceFault = true ] ] ] ])
-		ifTrue: [ ^ self damaged: nil ].
+	self isIllTyped ifTrue: [ ^ self damaged: nil ].
 	storedSize := stored end - bodyStart.
 	refusal := budget admit: decodedLength stored: storedSize content: contentSize signatures: signaturesSize.
 	refusal ifNotNil: [ ^ refusal ].
 	keep := retain or: [ typed notNil ].
-	storage isReference ifTrue: [ ^ self checkReference: lookup retaining: retain nestingTyped: typed ].
-	storage tag = 1 ifTrue: [
+	(container ~= true and: [ storage isReference ]) ifTrue: [ ^ self checkReference: lookup retaining: retain nestingTyped: typed ].
+	(container = true or: [ storage tag = 1 ]) ifTrue: [
 		storedSize = decodedLength ifFalse: [ ^ self damaged: 'decoded_length' ].
 		computed := stored deriveWith: 'gts2 payload' prefix: #[] from: bodyStart to: stored end.
 		^ self resultForDigest: computed nestingTyped: typed retaining: retain decoded: [

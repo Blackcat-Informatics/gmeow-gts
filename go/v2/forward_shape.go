@@ -50,11 +50,21 @@ var shapeByType = [...][]shapeField{
 	14: {shapeArray2, shapeUint, shapeDigest},
 	15: {shapeArray2, shapeUint, shapeDigest},
 	16: {shapeArray5, shapeUint, shapeUint, shapeUint, shapeDigest, shapeDigest},
+	// Registry version 2 (P8 sections 4.2 and 6.1).
+	keysType:   {shapeArray2, shapeUint, shapeUint},
+	sealedType: {shapeArray3, shapeUint, shapeUint, shapeDigest},
+	// Registry version 3 (P1 section 3.2).
+	snapshotType:        {shapeArray0},
+	certificationType:   {shapeArray0},
+	structuralIndexType: {shapeArray2, shapeUint, shapeDigest},
+	summaryType:         {shapeArray2, shapeUint, shapeUint},
+	statePageType: {shapeArray6, shapeUint, shapeDigest, shapeArray2, shapeArray2, shapeNameAlgorithm, shapeNameDigest, shapeUint,
+		shapeUint, shapeUint, shapeUint},
+	executableType: {shapeArray1, shapeUint},
+	stringIndexType: {shapeArray6, shapeUint, shapeOptionU, shapeOptionTag, shapeArray2, shapeNameAlgorithm, shapeNameDigest,
+		shapeUint, shapeUint, shapeUint},
+	sourceIndexType: {shapeArray5, shapeUint, shapeUint, shapeUint, shapeUint, shapeUint},
 }
-
-// stringIndexShape is the envelope shape of the content record of a string index
-// frame: position, option(member), name, length, scheme and law.
-var stringIndexShape = []shapeField{shapeArray6, shapeUint, shapeOptionU, shapeOptionTag, shapeArray2, shapeNameAlgorithm, shapeNameDigest, shapeUint, shapeUint, shapeUint}
 
 type contentShape struct {
 	uintOption, optionNumber bool
@@ -74,29 +84,17 @@ type contentShape struct {
 	reason          Reason
 }
 
-// checkStringIndexContent judges the shape of the content record of a string index.
-func checkStringIndexContent(item []byte) Reason {
-	shape := contentShape{fields: stringIndexShape}
-	shape.feed(item)
-	return shape.verdict()
-}
-
+// shapeOf is the envelope shape that a reader of registry version 1 judges.
 func shapeOf(kind uint64) contentShape {
 	return shapeFor(kind, 1)
 }
 
 // shapeFor is the envelope shape of the content record of a frame type for a
-// reader of registry version reader: the records of keys and sealed frames
-// (P8 4.2, 6.1) are known to a reader of version 2 or later, which judges
-// them at element 4 whatever the segment's version (P1 3.1).
+// reader of registry version reader. The reader judges the record of every type
+// that it holds at element 4, whatever version the segment states (P1-42), and
+// takes one item of the closed grammar for any other type (P1-45).
 func shapeFor(kind, reader uint64) contentShape {
-	if reader >= 2 && kind == keysType {
-		return contentShape{fields: []shapeField{shapeArray2, shapeUint, shapeUint}}
-	}
-	if reader >= 2 && kind == sealedType {
-		return contentShape{fields: []shapeField{shapeArray3, shapeUint, shapeUint, shapeDigest}}
-	}
-	if kind < uint64(len(shapeByType)) && shapeByType[kind] != nil {
+	if kind >= 1 && kind <= parityType || heldFrameType(kind, reader) {
 		return contentShape{fields: shapeByType[kind]}
 	}
 	return contentShape{anyLow: 1}
@@ -105,7 +103,7 @@ func shapeFor(kind, reader uint64) contentShape {
 // versionedShape reports whether shapeFor differs for the type from the shape that a
 // reader of registry version 1 judges.
 func versionedShape(kind, reader uint64) bool {
-	return reader >= 2 && (kind == keysType || kind == sealedType)
+	return heldFrameType(kind, reader)
 }
 
 func (s *contentShape) nextField() (shapeField, bool) {

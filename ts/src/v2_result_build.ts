@@ -63,7 +63,11 @@ const PAYLOAD_SIZE = new Set([
     "nesting_depth",
 ]);
 
-const INDEX_CLAIM_REASONS = new Set(["index_offsets", "index_locator"]);
+const INDEX_CLAIM_REASONS = new Set([
+    "index_offsets",
+    "index_locator",
+    "snapshot_locator",
+]);
 
 /** The inputs that the results of one segment are built from. */
 export interface SegmentInput {
@@ -199,6 +203,8 @@ function frameWireFindings(
         out.push(
             frame.critical
                 ? found("unsupported_critical", {
+                      // The items step judges an envelope's frame type (P7 R4).
+                      step: 4,
                       subject,
                       position: BigInt(frame.position),
                   })
@@ -224,7 +230,13 @@ function frameWireFindings(
             ),
         );
     }
-    if (state.kind === "unchecked" && PAYLOAD_SIZE.has(state.refusal.kind)) {
+    // A refusal that a reference repeats has its finding at the target only (P1-40c).
+    const own = state.kind === "unchecked" && !state.ofTarget;
+    if (
+        state.kind === "unchecked" &&
+        own &&
+        PAYLOAD_SIZE.has(state.refusal.kind)
+    ) {
         const refusal = state.refusal as { kind: Reason; count: bigint };
         out.push(
             found("exceeds_capacity", {
@@ -236,7 +248,11 @@ function frameWireFindings(
             }),
         );
     }
-    if (state.kind === "unchecked" && state.refusal.kind === "unknown_codec") {
+    if (
+        state.kind === "unchecked" &&
+        own &&
+        state.refusal.kind === "unknown_codec"
+    ) {
         out.push(
             found("unknown_enumeration_value", {
                 reason: "unknown_codec",
@@ -401,6 +417,8 @@ function segmentFindings(
             } else {
                 out.push(
                     found("index_claim_failed", {
+                        // P7 R4 judges the closing index claims, R13 the publication claim.
+                        step: note.kind === "snapshot_locator" ? 13 : 4,
                         reason: note.kind,
                         position: BigInt(note.position),
                     }),
@@ -528,6 +546,14 @@ function integrityOf(
         if (frame.link === "broken" || frame.payload.state === "damaged")
             return "damaged";
         if (frame.payload.state === "unchecked") unchecked = true;
+        // A declared rebuild that was refused or not run leaves the segment unchecked (P7 1.3).
+        if (
+            frame.rebuilds.some(
+                ({ state }) =>
+                    state.state === "not_run" || state.state === "refused",
+            )
+        )
+            unchecked = true;
     }
     const judge = (list: readonly Finding[]): boolean => {
         for (const finding of list) {

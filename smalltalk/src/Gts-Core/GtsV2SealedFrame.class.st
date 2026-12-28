@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedFrame,
 	#superclass : #Object,
-	#instVars : [ 'position', 'offset', 'length', 'frameType', 'applied', 'opaqueReason', 'payloadState', 'findings', 'inner', 'ordinal', 'packUnits', 'memberIndex', 'externalFindings', 'rebuilds', 'unsupported' ],
+	#instVars : [ 'position', 'offset', 'length', 'frameType', 'applied', 'opaqueReason', 'payloadState', 'findings', 'inner', 'ordinal', 'packUnits', 'memberIndex', 'externalFindings', 'rebuilds', 'unsupported', 'envelopeFault', 'innerSteps' ],
 	#category : #'Gts-Core'
 }
 
@@ -21,6 +21,8 @@ GtsV2SealedFrame >> setPosition: aPosition offset: anOffset length: aLength fram
 	ordinal := anOrdinal.
 	applied := false.
 	unsupported := false.
+	envelopeFault := false.
+	innerSteps := IdentityDictionary new.
 	externalFindings := OrderedCollection new.
 	rebuilds := #().
 	findings := OrderedCollection new
@@ -80,7 +82,7 @@ GtsV2SealedFrame >> markApplied [
 
 { #category : #accessing }
 GtsV2SealedFrame >> opaqueReason [
-	"The opaque_reason code this layer gives the frame (1 damaged, 2 malformed, 4 unsupported_critical, 6 chain_break, 7 exceeds_capacity, 8 unknown_codec, 9 missing_key), or nil."
+	"The opaque_reason code this layer gives the frame (1 damaged, 2 malformed, 4 unsupported_critical, 5 stopped, 6 chain_break, 7 exceeds_capacity, 8 unknown_codec, 9 missing_key), or nil."
 	^ opaqueReason
 ]
 
@@ -151,6 +153,11 @@ GtsV2SealedFrame >> add: code reason: reason count: count [
 ]
 
 { #category : #reporting }
+GtsV2SealedFrame >> addUnknownCodec: codec [
+	findings add: (GtsV2SealedFinding unknownCodec: codec position: position)
+]
+
+{ #category : #reporting }
 GtsV2SealedFrame >> addAtPosition: code count: count [
 	"The findings of P8 3.4 that name only a position (and a count)."
 	findings add: (GtsV2SealedFinding code: code reason: nil position: position offset: nil length: nil count: count)
@@ -172,9 +179,25 @@ GtsV2SealedFrame >> typedFindings [
 ]
 
 { #category : #reporting }
-GtsV2SealedFrame >> addInnerFindings: records [
-	"Findings of the rules of step 10 (P8 7.2), as P7 records."
-	externalFindings addAll: records
+GtsV2SealedFrame >> addInnerFinding: record step: step [
+	"A finding of the rules of step 10 (P8 7.2), as a P7 record, with the number of the step of the reading that produces it."
+	externalFindings add: record.
+	innerSteps at: record put: step
+]
+
+{ #category : #reporting }
+GtsV2SealedFrame >> envelopeMalformed: reasonName [
+	"A violation of a field rule of the envelope, which the step ITEMS judges (P7 3.6, CONTENT)."
+	envelopeFault := true.
+	self malformed: reasonName
+]
+
+{ #category : #reporting }
+GtsV2SealedFrame >> stepOf: record [
+	"The number of the step of the reading that produces one of the typedFindings (P7 3.6): CONTENT for all that P8 defines, but for the envelope, the claims of the member indexes and the findings of a folded inner frame."
+	innerSteps at: record ifPresent: [ :step | ^ step ].
+	record first = 18 ifTrue: [ ^ 19 ].
+	^ (envelopeFault and: [ record first = 7 ]) ifTrue: [ 4 ] ifFalse: [ 11 ]
 ]
 
 { #category : #accessing }

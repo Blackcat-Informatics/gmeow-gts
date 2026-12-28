@@ -38,7 +38,10 @@ type OperationDescriptor struct {
 	Limits                           OperationLimits
 }
 
-type descriptorCursor struct{ *foldCursor }
+type descriptorCursor struct {
+	*foldCursor
+	newer bool
+}
 
 func (c descriptorCursor) label(max int) string {
 	s := c.text()
@@ -53,7 +56,7 @@ func (c descriptorCursor) asset(named bool) (a OperationAsset) {
 	}
 	c.record(2)
 	c.record(2)
-	c.uintBetween(1, 1, OutOfRange)
+	c.contentCode(1, c.newer)
 	copy(a.Pin.Digest[:], c.bytesOf(32))
 	a.Pin.Length = c.uint()
 	return a
@@ -124,11 +127,11 @@ func (c descriptorCursor) grants() (out []FrozenField) {
 	return out
 }
 
-func parseDescriptor(data []byte) (OperationDescriptor, Reason) {
+func parseDescriptor(data []byte, newer bool) (OperationDescriptor, *contentFailure) {
 	if len(data) > 1<<20 {
-		return OperationDescriptor{}, OutOfRange
+		return OperationDescriptor{}, &contentFailure{reason: OutOfRange}
 	}
-	c := descriptorCursor{newFoldCursor(data)}
+	c := descriptorCursor{newFoldCursor(data), newer}
 	c.record(15)
 	d := OperationDescriptor{
 		Operation: c.label(4096), Code: c.asset(true), Entry: c.label(255), Runtime: c.label(255), ABI: c.positive(),
@@ -137,23 +140,27 @@ func parseDescriptor(data []byte) (OperationDescriptor, Reason) {
 	}
 	c.record(5)
 	d.Limits = OperationLimits{c.uint(), c.uint(), c.uint(), c.uint(), c.uint()}
-	return d, c.end()
+	return d, c.done()
 }
 
-func checkP12Frame(kind uint64, content, decoded []byte, future bool) Reason {
-	if kind == statePageType {
-		return checkStatePage(content, uint64(len(decoded)), future)
+// revision reads a revision in 1 to last. A greater one is an unknown value in a segment
+// newer than the reader (P12-4, P2-62) and out of range otherwise.
+func (c *foldCursor) revision(last uint64, newer bool) {
+	revision := c.uint()
+	if c.reason == "" && newer && revision > last {
+		c.reason, c.unknown = UnregisteredValue, true
 	}
+	c.check(revision >= 1 && revision <= last, OutOfRange)
+}
+
+// checkExecutable checks the revision and then the descriptor record of an executable (P12-4).
+func checkExecutable(content, decoded []byte, newer bool) *contentFailure {
 	c := newFoldCursor(content)
 	c.record(1)
-	rev := c.positive()
-	if future && rev > 1 {
-		return UnregisteredValue
+	c.revision(1, newer)
+	if failure := c.done(); failure != nil {
+		return failure
 	}
-	c.check(rev == 1, OutOfRange)
-	if why := c.end(); why != "" {
-		return why
-	}
-	_, why := parseDescriptor(decoded)
-	return why
+	_, failure := parseDescriptor(decoded, newer)
+	return failure
 }

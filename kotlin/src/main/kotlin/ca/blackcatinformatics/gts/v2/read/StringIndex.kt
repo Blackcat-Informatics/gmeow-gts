@@ -184,7 +184,7 @@ class StringIndex(
     val status: StringIndexStatus,
 )
 
-private class Occurrence(val frameType: ULong, val unit: BlobContent?)
+private class Occurrence(val frameType: ULong?, val unit: BlobContent?, val lost: Boolean)
 
 /** The P5-23d order of a binding: absent members precede present ones. */
 private fun orderOf(left: StringIndexContent, right: StringIndexContent): Int {
@@ -207,35 +207,38 @@ private fun orderOf(left: StringIndexContent, right: StringIndexContent): Int {
 class StringIndexStore(private val segment: Int) {
     var ordinary = 0
         private set
-    private var blocked = false
     private var last: StringIndexContent? = null
     private val occurrences = ArrayList<Occurrence>()
     val indexes = ArrayList<StringIndex>()
 
-    /** Advances one ordinary position, retaining a decoded blob, chunk or pack. */
-    fun observe(frameType: ULong?, unit: BlobContent?, doubt: Boolean) {
-        if (frameType == null || frameType > LAST_KNOWN_FRAME || doubt) blocked = true
-        occurrences.add(Occurrence(frameType ?: 0uL, unit))
+    /** Advances one ordinary position, retaining a decoded blob, chunk or pack; `lost` when a lost item stands before it. */
+    fun observe(frameType: ULong?, unit: BlobContent?, lost: Boolean) {
+        occurrences.add(Occurrence(frameType, unit, lost))
         ordinary += 1
     }
 
-    /** Checks, orders and compares one index. Throws [ContentError] or [UnknownContentCode] for a fault. */
-    fun admit(position: Int, identifier: ByteString, content: WireBytes, payload: WireBytes): StringIndex {
+    /**
+     * Checks, orders and compares one index; `lost` when a lost item stands before it. Throws [ContentError] or
+     * [UnknownContentCode] for a fault.
+     */
+    fun admit(position: Int, identifier: ByteString, content: WireBytes, payload: WireBytes, lost: Boolean): StringIndex {
         val binding = checkStringIndexContent(content)
         val filter = checkStringIndexPayload(payload)
         val previous = last
         if (previous != null && orderOf(binding, previous) <= 0) throw ContentError(WireReason.UNORDERED_OR_REPEATED, 0)
         last = binding
-        val index = StringIndex(segment, position, ordinary, identifier, binding, filter, compare(binding, filter))
+        val index = StringIndex(segment, position, ordinary, identifier, binding, filter, compare(binding, filter, lost))
         indexes.add(index)
         return index
     }
 
-    private fun compare(binding: StringIndexContent, filter: UnitFilter): StringIndexStatus {
-        if (blocked) return StringIndexStatus.UNVERIFIED
-        if (binding.targetPosition >= ordinary.toULong()) return StringIndexStatus.CONTRADICTED
+    private fun compare(binding: StringIndexContent, filter: UnitFilter, lost: Boolean): StringIndexStatus {
+        // A lost frame may have held a target that is not among the ordinary frames read.
+        if (binding.targetPosition >= ordinary.toULong()) return if (lost) StringIndexStatus.UNVERIFIED else StringIndexStatus.CONTRADICTED
         val occurrence = occurrences[binding.targetPosition.toInt()]
         val kind = occurrence.frameType
+        // P5-23f: only the target makes the comparison unavailable, as an unknown frame or one after a lost item.
+        if (occurrence.lost || kind == null || kind > LAST_KNOWN_FRAME) return StringIndexStatus.UNVERIFIED
         if (kind == CHUNK_FRAME || kind == BLOB_FRAME) {
             if (binding.member != null) return StringIndexStatus.CONTRADICTED
         } else if (kind != PACK_FRAME_TYPE || binding.member == null) {

@@ -108,8 +108,8 @@ func (i *Inspection) inventory(v *frozenView, req InspectionRequest, file FileRe
 			if !v.debit("decoded_bytes", &v.report.Spent.DecodedBytes, req.Limits.DecodedBytes, uint64(len(payload))) {
 				return v.stop
 			}
-			d, why := parseDescriptor(payload)
-			if why != "" {
+			d, failure := parseDescriptor(payload, false)
+			if failure != nil {
 				return errors.New("invalid descriptor")
 			}
 			if d.Operation == req.Operation {

@@ -3,19 +3,25 @@
 Class {
 	#name : #GtsV2SealedInnerRecord,
 	#superclass : #Object,
-	#instVars : [ 'type', 'content', 'decodedLength', 'digest', 'storageTag', 'codec', 'payload', 'itemLength' ],
+	#instVars : [ 'type', 'content', 'decodedLength', 'digest', 'storageTag', 'codec', 'payload', 'itemLength', 'cursor' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #parsing }
-GtsV2SealedInnerRecord class >> parse: plain newer: newer maxType: maxType [
-	"sealed_inner of P8 6.6 from the padded plaintext P: its first item, judged by P8-32; maxType is the largest sealed_inner_type the reader's registry assigns. Signals GtsV2EnvelopeError with the reason of the first violation in the order of the bytes."
-	^ self new parse: plain newer: newer maxType: maxType
+GtsV2SealedInnerRecord class >> parse: plain registry: registry reader: reader refusedAt: position [
+	"sealed_inner of P8 6.6 from the padded plaintext P: its first item, judged by P8-32 in the order of its bytes for a segment of version registry and a reader of version reader. Signals GtsV2EnvelopeError with the reason of the first violation, or GtsV2FramingError with the reason nesting_depth where the item reaches the one-based position, that of the first item above the depth of the reader, before any violation. A nil position bounds no depth."
+	^ self new parse: plain registry: registry reader: reader refusedAt: position
+]
+
+{ #category : #constants }
+GtsV2SealedInnerRecord class >> lastTypeFor: version [
+	"The last sealed_inner_type that a registry version assigns: snapshot is of version 3 (P8 6.8)."
+	^ version >= 3 ifTrue: [ 11 ] ifFalse: [ 10 ]
 ]
 
 { #category : #constants }
 GtsV2SealedInnerRecord class >> contentRolesOf: type [
-	"The content record of each inner type (P8 3.2): that of the frame type of the same label, the member index and the snapshot."
+	"The shape of the content record of each inner type (P8 3.2): that of the frame type of the same label, the member index and the snapshot."
 	^ #(
 		#(#uint #runs #uint #uint)
 		#(#uint #uint)
@@ -37,50 +43,105 @@ GtsV2SealedInnerRecord class >> frameTypeOf: innerType [
 ]
 
 { #category : #parsing }
-GtsV2SealedInnerRecord >> parse: plain newer: newer maxType: maxType [
-	| walker finish fields contentField |
-	walker := GtsV2CborWalker on: plain.
-	finish := [ walker itemEndAt: 1 limit: plain size + 1 ]
-		on: GtsV2FramingError do: [ :error |
-			GtsV2EnvelopeError signal: (error messageText = 'torn_tail' ifTrue: [ 'wrong_length' ] ifFalse: [ 'wrong_type' ]) ].
-	itemLength := finish - 1.
-	fields := (GtsV2Field walker: walker from: 1 to: finish) fields: 6.
-	type := fields next uint.
-	(type = 0 or: [ newer not and: [ type > maxType ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-	contentField := fields next.
-	type <= 11
-		ifTrue: [
-			(self class contentRolesOf: type) ifNotEmpty: [ :roles |
-				| parts |
-				parts := contentField fields: roles size.
-				roles do: [ :role | GtsV2SealedTyped field: parts next role: role ] ]
-			ifEmpty: [ contentField fields: 0 ] ]
-		ifFalse: [ contentField checkGrammarUpTo: contentField end ].
-	content := contentField encodedBytes.
-	decodedLength := fields next uint.
-	digest := GtsV2SealedTyped bytes: fields next size: 32.
-	self readStorage: fields next newer: newer.
-	payload := GtsV2SealedTyped bytes: fields next.
+GtsV2SealedInnerRecord >> parse: plain registry: registry reader: reader refusedAt: position [
+	| start |
+	cursor := GtsV2PayloadCursor on: plain refusedAt: position.
+	[
+		cursor requireArray: 6.
+		type := cursor readHead: 0.
+		self checkTypeFor: registry reader: reader.
+		start := cursor offset.
+		type <= (self class lastTypeFor: reader)
+			ifTrue: [ self readContent ]
+			ifFalse: [ cursor readClosedItem ].
+		content := plain copyFrom: start to: cursor offset - 1.
+		decodedLength := cursor readHead: 0.
+		start := cursor readDigest.
+		digest := plain copyFrom: start to: start + 31.
+		self readStorageNewer: registry > reader reader: reader.
+		payload := self readOctets ]
+		on: GtsV2FramingError
+		do: [ :error |
+			error messageText = 'nesting_depth' ifTrue: [ error pass ].
+			GtsV2EnvelopeError signal: 'wrong_length' ].
+	itemLength := cursor offset - 1.
+	cursor := nil.
 	^ self
 ]
 
 { #category : #parsing }
-GtsV2SealedInnerRecord >> readStorage: field newer: newer [
-	| head parts |
-	head := field typedHead: 4.
-	head argument = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-	parts := field list.
-	storageTag := parts next uint.
+GtsV2SealedInnerRecord >> checkTypeFor: registry reader: reader [
+	"P8-32, P2-57 and P2-63: an inner type that no version up to that of the reader holds is unknown in a newer segment alone; one that the reader holds and the version of the segment does not is a forbidden combination."
+	type = 0 ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	(registry > reader or: [ type <= (self class lastTypeFor: registry) ]) ifTrue: [ ^ self ].
+	GtsV2EnvelopeError signal: (type <= (self class lastTypeFor: reader)
+		ifTrue: [ 'forbidden_combination' ]
+		ifFalse: [ 'unregistered_value' ])
+]
+
+{ #category : #parsing }
+GtsV2SealedInnerRecord >> readContent [
+	"The shape of the content record of a type that the reader holds. Its values are judged at step 10 of P8 7.2."
+	| roles |
+	roles := self class contentRolesOf: type.
+	cursor requireArray: roles size.
+	roles do: [ :role |
+		role caseOf: {
+			[ #uint ] -> [ cursor readHead: 0 ].
+			[ #runs ] -> [
+				(cursor readHead: 4) timesRepeat: [
+					cursor requireArray: 2.
+					2 timesRepeat: [ cursor readHead: 0 ] ] ].
+			[ #name ] -> [
+				cursor requireArray: 2.
+				(cursor readHead: 0) = 1
+					ifTrue: [ cursor readDigest ]
+					ifFalse: [ self readOctets ] ].
+			[ #media ] -> [ self readMediaOption ] } ]
+]
+
+{ #category : #parsing }
+GtsV2SealedInnerRecord >> readMediaOption [
+	| count tag |
+	count := cursor readHead: 4.
+	count = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	tag := cursor readHead: 0.
+	(tag between: 1 and: 2) ifFalse: [ ^ count - 1 timesRepeat: [ cursor readClosedItem ] ].
+	tag = count ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	tag = 2 ifTrue: [ cursor readText ]
+]
+
+{ #category : #parsing }
+GtsV2SealedInnerRecord >> readStorageNewer: newer reader: reader [
+	"sealed_storage of P8 6.6. A tag or codec that the reader does not hold is unknown in a newer segment alone, and is judged at step 9 of P8 7.2 (P8-32). A reader of registry version 3 holds the reference form, which no sealed_inner admits (P1-40b)."
+	| count |
+	count := cursor readHead: 4.
+	count = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	storageTag := cursor readHead: 0.
+	(storageTag = 3 and: [ reader >= 3 ]) ifTrue: [ GtsV2EnvelopeError signal: 'forbidden_combination' ].
 	(storageTag = 0 or: [ newer not and: [ storageTag > 2 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-	storageTag = 1 ifTrue: [
-		head argument = 1 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-		^ self ].
-	storageTag = 2 ifTrue: [
-		head argument = 2 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-		codec := parts next uint.
-		(codec = 0 or: [ newer not and: [ codec ~= 1 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-		^ self ].
-	field checkGrammarUpTo: field end
+	storageTag > 2 ifTrue: [ ^ count - 1 timesRepeat: [ cursor readClosedItem ] ].
+	count = storageTag ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	storageTag = 1 ifTrue: [ ^ self ].
+	codec := cursor readHead: 0.
+	(codec = 0 or: [ newer not and: [ codec ~= 1 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ]
+]
+
+{ #category : #parsing }
+GtsV2SealedInnerRecord >> readOctets [
+	| length start |
+	length := cursor readHead: 2.
+	start := cursor offset.
+	cursor skip: length.
+	^ cursor bytes copyFrom: start to: start + length - 1
+]
+
+{ #category : #testing }
+GtsV2SealedInnerRecord >> envelopeProblemFor: reader [
+	"The rules of P8-33 that read the fields of the envelope alone, judged after the padding (P8 7.2, step 8): the reason of the first violation, or nil. Only a reader that holds the snapshot type refuses its compressed storage (P8-66)."
+	(type = 8 and: [ decodedLength > 0 ]) ifTrue: [ ^ 'out_of_range' ].
+	(storageTag = 2 and: [ decodedLength = 0 or: [ type = 11 and: [ (self class lastTypeFor: reader) >= 11 ] ] ]) ifTrue: [ ^ 'forbidden_combination' ].
+	^ nil
 ]
 
 { #category : #accessing }

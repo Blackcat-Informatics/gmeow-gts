@@ -17,6 +17,7 @@ from .frame import (
     Frame,
     ReferenceStorage,
     UnknownStorage,
+    _compressed_index,
     _payload_digest,
     _PayloadFields,
     _read_payload_fields,
@@ -52,14 +53,13 @@ class ReferenceTarget:
     """The result of looking up the target of a `stored_reference` (P1 §3.1a).
 
     A `verified` target carries its decoded bytes. An `unchecked` target carries
-    its own reason and count, which the referring frame repeats. Any other
-    outcome of the lookup is `damaged`.
+    its own reason, which the referring frame repeats. Any other outcome of the
+    lookup is `damaged`.
     """
 
     state: Literal["verified", "unchecked", "damaged"]
     decoded: bytes | memoryview | None = None
     reason: PayloadReason | None = None
-    count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +71,9 @@ class PayloadCheck:
     decoded: bytes | memoryview | None = None
     # The codec or storage tag of an unknown codec: the subject of its finding.
     codec: int | None = None
+    # The reason is that of a reference's target, whose own finding identifies the
+    # refusal: the referring frame gets none for it (P1-40c, item 2).
+    inherited: bool = False
     pending: "_PendingPayload | None" = field(default=None, compare=False, repr=False)
 
     def finish(self) -> "PayloadCheck":
@@ -259,23 +262,37 @@ class PayloadBudget:
         starts: tuple[int, ...],
         *,
         newer: bool,
-        reference: bool = False,
+        known: int,
+        resolve: Callable[[int, int], ReferenceTarget],
         segment_version: int = 1,
     ) -> PayloadCheck:
+        """Check the payload of a frame whose envelope breaks a field rule (P1-65).
+
+        Only a fault that step 0 of P1 5.4 names damages the payload. `resolve` looks
+        up the target of a reference for a frame type (P1-40c).
+        """
         fields, stored = _read_payload_fields(
             data,
             starts,
             newer=newer,
-            reference=reference,
+            known=known,
             segment_version=segment_version,
         )
         if fields is None:
             return PayloadCheck("damaged", stored)
-        if isinstance(fields.storage, ReferenceStorage):
-            # P1-40b: an envelope fault on a reference leaves its payload damaged.
-            return PayloadCheck("damaged", None)
+        if _compressed_index(data, starts, known):
+            return PayloadCheck(
+                "damaged", _storage_matches(fields.storage, fields.stored_payload)
+            )
+        target = (
+            resolve(fields.storage.target, fields.frame_type)
+            if isinstance(fields.storage, ReferenceStorage)
+            and fields.frame_type is not None
+            and fields.frame_type != _SEALED_FRAME_TYPE
+            else None
+        )
         result = self._check(
-            fields, _storage_matches(fields.storage, fields.stored_payload)
+            fields, _storage_matches(fields.storage, fields.stored_payload), target
         )
         if result.pending is not None:
 
@@ -294,7 +311,9 @@ class PayloadBudget:
             return PayloadCheck(result.state, result.stored_matches)
         return result
 
-    def _check_sealed(self, frame: Frame, stored: bool | None) -> PayloadCheck:
+    def _check_sealed(
+        self, frame: Frame | _PayloadFields, stored: bool | None
+    ) -> PayloadCheck:
         """Check a sealed frame's stored bytes as its container payload (P8 6.1)."""
         payload = frame.stored_payload
         if frame.decoded_length != len(payload):
@@ -373,7 +392,8 @@ class PayloadBudget:
         target: ReferenceTarget | None = None,
     ) -> PayloadCheck:
         length = frame.decoded_length
-        if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
+        if frame.frame_type == _SEALED_FRAME_TYPE and self.reader_version >= 2:
+            # A reader of version 1 does not hold the type (P1 3.3).
             # P7-44 counts ciphertext here and its inner payload at P8 step 9.
             return self._check_sealed(frame, stored)
 
@@ -409,7 +429,7 @@ class PayloadBudget:
             if target is None or target.state == "damaged":
                 return PayloadCheck("damaged", stored, "reference_target")
             if target.state == "unchecked":
-                return PayloadCheck("unchecked", stored, target.reason, target.count)
+                return PayloadCheck("unchecked", stored, target.reason, inherited=True)
             assert target.decoded is not None
             decoded = target.decoded
             if len(decoded) != length:

@@ -65,6 +65,9 @@ GtsV2BlobFold class >> memberOfType: type content: content bytes: bytes [
 GtsV2BlobFold class >> entriesOf: bytes count: count total: length minimum: minimum [
 	| entries sum |
 	count < minimum ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
+	"The grammar of the list in the order of its bytes comes before the counts (P1 3.1)."
+	[ (GtsV2PayloadGrammar new cursor: (GtsV2PayloadCursor on: bytes)) entries ]
+		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
 	entries := GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :entry |
 		| pair |
 		pair := entry fields: 2.
@@ -102,8 +105,8 @@ GtsV2BlobFold >> forward: aBoolean [
 
 { #category : #folding }
 GtsV2BlobFold >> foldSegment: frames [
-	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil. the verified unit bodies or nil. the position of the last unit of a refused rebuild or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
-	| units records result chunks referenced values |
+	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack. whether a sealed frame opened to it }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil. the verified unit bodies or nil. the position of the last unit of a refused rebuild or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
+	| units records result chunks referenced values sealedOnly |
 	values := OrderedCollection new.
 	units := Dictionary new.
 	result := Dictionary new.
@@ -113,6 +116,7 @@ GtsV2BlobFold >> foldSegment: frames [
 	frames do: [ :frame |
 		frame second doWithIndex: [ :member :index |
 			records add: { frame first. (frame third ifTrue: [ index - 1 ] ifFalse: [ nil ]). member } ] ].
+	sealedOnly := self sealedOnlyUnitsOf: frames.
 	records do: [ :record |
 		| member verified |
 		member := record third.
@@ -136,11 +140,30 @@ GtsV2BlobFold >> foldSegment: frames [
 				(outcome first = 3 ifTrue: [ self lastUnitOf: member in: units ]) }.
 			member first = 4 ifTrue: [ values add: { member second. member third. record first. outcome } ].
 			self findingsOf: outcome into: (self entryAt: record first in: result) second ] ].
+	sealedOnly ifNotEmpty: [
+		frames do: [ :frame |
+			(frame fourth not and: [ frame second anySatisfy: [ :member |
+				member first >= 3 and: [ member fifth anySatisfy: [ :entry | sealedOnly includes: entry first ] ] ] ])
+				ifTrue: [ (self entryAt: frame first in: result) second add: { 53. nil. nil } ] ] ].
 	result at: #values put: values.
 	result at: #unreferenced put: (forward
 		ifTrue: [ #() ]
 		ifFalse: [ (chunks reject: [ :chunk | referenced includes: chunk first ]) collect: [ :chunk | chunk second ] ]).
 	^ result
+]
+
+{ #category : #private }
+GtsV2BlobFold >> sealedOnlyUnitsOf: frames [
+	"The digests of the units of a segment that only its opened sealed packs hold (P8-42). A read with the access forward judges the units alone (P7 3.7, R14)."
+	| clear sealed |
+	clear := Set new.
+	sealed := Set new.
+	(forward or: [ frames noneSatisfy: [ :frame | frame fourth ] ]) ifTrue: [ ^ sealed ].
+	frames do: [ :frame |
+		frame second do: [ :member |
+			(member first between: 1 and: 2) ifTrue: [
+				(frame fourth ifTrue: [ sealed ] ifFalse: [ clear ]) add: member second ] ] ].
+	^ sealed reject: [ :digest | clear includes: digest ]
 ]
 
 { #category : #private }

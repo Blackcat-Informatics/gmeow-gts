@@ -299,6 +299,32 @@ func (s Segment) unknownCriticalStop(frame *Frame, reader uint64) bool {
 	return since == 0 || since > reader
 }
 
+// stopsFold reports whether the content of a frame other than suppress stops the fold of the
+// segment: a value that the reader does not hold in a segment above its version (P2-62). It
+// reads the frames in item order, since a row frame rests on the terms before it.
+func (g *graphContent) stopsFold(f *Frame) bool {
+	if !g.newer {
+		return false
+	}
+	holds := envelopeHolds(f) && f.Link != Broken && f.Payload.State == Verified
+	var failure *contentFailure
+	switch {
+	case f.Type >= 1 && f.Type <= 5:
+		// A terms frame that does not verify still takes its ids.
+		var content []byte
+		if f.contentWithinCapacity {
+			content = f.Content
+		}
+		failure = g.read(f.Type, content, f.Payload.Decoded, holds).failure
+	case !holds:
+	case f.Type == 6:
+		_, failure = decodeRecords(f.Content, f.Payload.Decoded, true, false)
+	case f.Type >= 8 && f.Type <= 13:
+		_, failure = decodeBlobContent(f.Type, f.Content, f.Payload.Decoded, f.DecodedLength, true)
+	}
+	return failure != nil && failure.unknown
+}
+
 // foldedSuppress returns the item index of every folded suppress frame of the
 // segment, clear or the inner frame of an opened sealed frame, in item order.
 // A clear suppress frame is folded when its link holds, its payload is verified,
@@ -314,12 +340,14 @@ func (s Segment) foldedSuppress(keys sealKeys, payloads *payloadBudget, failed m
 	table := s.keyTable(reader)
 	var ordinal uint64
 	stopped := false
+	graph := newGraphContent(&formedBudget{limit: payloads.capacity.FormedBytesPerRead}, s.Opener.Registry > reader)
 	for i, item := range s.Items {
 		frame := item.Frame
 		if frame == nil {
 			continue
 		}
 		if !stopped {
+			stopped = graph.stopsFold(frame)
 			switch {
 			case frame.Type == suppressType:
 				if frame.Malformed == "" && (frame.Link == Linked || frame.Link == Healed) &&
@@ -343,7 +371,10 @@ func (s Segment) foldedSuppress(keys sealKeys, payloads *payloadBudget, failed m
 				if opened {
 					folded = append(folded, i)
 				}
-				stopped = stopped || stops
+				if outcome.terms != nil {
+					graph.read(1, outcome.terms, nil, false)
+				}
+				stopped = stops || outcome.frame != nil && graph.stopsFold(outcome.frame)
 			}
 			stopped = stopped || s.unknownCriticalStop(frame, reader)
 		}

@@ -144,7 +144,7 @@ func (b *resultBuild) wireSegmentFindings(index int) []stepFinding {
 				out = append(out, stepFinding{Finding{
 					Code: FindingIndexClaimFailed, Reason: reasonCode(item.ClosingClaimFailure),
 					Position: uintPointer(uint64(position)),
-				}, findingStep(FindingIndexClaimFailed, 0)})
+				}, findingStep(FindingIndexClaimFailed, reasonCode(item.ClosingClaimFailure))})
 			}
 		}
 	}

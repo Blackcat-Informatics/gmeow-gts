@@ -13,6 +13,30 @@ type pendingLink struct {
 	fields  *frameFields
 	before  Digest
 	framing framingLink
+	// scanned is true once the scan that the loss of framing at this frame starts has
+	// accepted no candidate: only the link still waits.
+	scanned bool
+	// witnessed is the frame before this one when this one healed it. A candidate that the
+	// scan at this frame accepts takes the healing back.
+	witnessed *pendingLink
+}
+
+// losesFraming reports whether the frame fails the framing test with the link it has now
+// and its scan has not run (P1 section 6.7, test 3).
+func (p *pendingLink) losesFraming() bool {
+	return !p.scanned && (p.fields.framingFailed || p.framing.link == Broken)
+}
+
+// healed reports whether the item after the frame healed its link, for this reader or for
+// the framing test.
+func (p *pendingLink) healed() bool { return p.framing.link == Healed || p.fields.Link == Healed }
+
+// offset is the start of the first item that waits with the frame.
+func (p *pendingLink) offset() int {
+	if p.witnessed != nil {
+		return p.witnessed.item.Offset
+	}
+	return p.item.Offset
 }
 
 type forwardLinks struct {
@@ -48,7 +72,7 @@ func (r *forwardLinks) witness(next *frameFields) {
 // observe checks this frame without its later witness, for the framing test and, in a
 // segment whose opener this reader read, for the result. R6 and R7 run once,
 // independently of whether that witness changes its link. lost is true when the frame
-// fails the framing test at its own end.
+// fails the framing test at its own end and waits for no witness.
 func (r *forwardLinks) observe(o *wireObservation, item Item, budget *payloadBudget, segment *Segment, atLimit bool) (observed Item, lost bool) {
 	f := o.fields
 	p := pendingLink{fields: f}
@@ -60,12 +84,11 @@ func (r *forwardLinks) observe(o *wireObservation, item Item, budget *payloadBud
 	}
 	p.item, p.framing = item, f.checkFraming(*r.framing, nil)
 	waits := !atLimit && f.awaitsWitness(p.framing)
-	if f.framingFailed || !waits && p.framing.link == Broken {
-		lost = true
-	} else if waits {
+	if waits {
 		r.pending = &p
 		return item, false
 	}
+	lost = p.losesFraming()
 	if f.EffectiveID != nil {
 		r.head = f.EffectiveID
 	}

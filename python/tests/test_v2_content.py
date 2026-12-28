@@ -32,10 +32,12 @@ from gts.v2.items import check_closing_items, encode_locator, encode_offsets
 from gts.v2.parity_write import _place_parity
 from gts.v2.range import RangeAccumulator
 from gts.v2.read_encoding import encode_file
+from gts.v2.read_result import ReadDeclaration
 from gts.v2.reader import read_wire
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import QuadRow, encode_rows
 from gts.v2.signatures import HeldKey
+from gts.v2.stream import StreamPoint, stream_point
 from gts.v2.terms import IriTerm, TypedValueTerm, ValueReference, encode_terms
 from gts.v2.writer import SegmentWriter
 
@@ -1130,6 +1132,48 @@ def test_structural_index_with_false_claims_fails_each_one() -> None:
     assert {f.reason for f in extra.findings if f.code == "index_claim_failed"} >= {
         "index_directory"
     }
+
+
+@pytest.mark.parametrize(("kind", "claims"), [(15, [2, 3, 4, 6, 7]), (21, [2, 3, 7])])
+def test_a_forward_read_compares_no_directory_or_member_claim(
+    kind: int, claims: list[int]
+) -> None:
+    """It delivers those claims as unverified and gives no finding (P7 3.7, R19)."""
+    writer = SegmentWriter(Header(registry_version=3), collect_index=True)
+    writer.append(*encode_rows([QuadRow(1, 4, 2)]))
+    writer.commit()
+    held = writer._index_claims
+    assert held is not None
+    # A frame type and a pack member that the prefix does not hold, and a false root.
+    held.type_runs.append((4, 1))
+    held._members.append((bytes(32), 1, 0))
+    payload = (
+        held.structural_payload(bytes(32))
+        if kind == 21
+        else held.payload(IndexStatistics(1, 0, 0), bytes(32), None)
+    )
+    writer.append(kind, [2, writer.head], payload)
+    data = writer.to_bytes()
+    whole = {"index_root", "index_directory", "index_members"}
+    if kind == 15:
+        whole.add("index_digest")
+    for access, reasons in (
+        (Access.WHOLE, whole),
+        (Access.FORWARD, {"index_root"}),
+    ):
+        read = read_content(data, ContentCapacity(access=access), registry_version=3)
+        found = [f.reason for f in read.findings if f.code == "index_claim_failed"]
+        assert set(found) == reasons
+    point = stream_point(
+        data,
+        len(data),
+        end=True,
+        capacity=ContentCapacity(access=Access.FORWARD),
+        declaration=ReadDeclaration(registry_version=3),
+    )
+    assert isinstance(point, StreamPoint)
+    items = [item for item in point.listing if item[0] == 7]
+    assert items == [[7, 0, 3, code, 6, [1]] for code in claims]
 
 
 def test_structural_index_carrying_statistics_is_malformed() -> None:

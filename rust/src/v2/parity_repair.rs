@@ -285,7 +285,10 @@ impl<'s> Judge<'s> {
             }
         }
         if frame.is_some_and(|frame| frame.transparent)
-            || matches!(item.kind, ItemKind::Offsets | ItemKind::Locator)
+            || matches!(
+                item.kind,
+                ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator
+            )
         {
             return;
         }

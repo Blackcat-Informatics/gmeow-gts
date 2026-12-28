@@ -38,6 +38,7 @@ func clonePending(p *pendingLink) *pendingLink {
 	}
 	n := *p
 	n.fields = cloneOption(p.fields)
+	n.witnessed = clonePending(p.witnessed)
 	if p.item.Frame != nil {
 		n.item.Frame = &n.fields.Frame
 	}
@@ -103,22 +104,7 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, *forwardJourn
 
 	content.graph.projection = &journal
 	if dict := content.graph.dictionary; dict != nil {
-		d := *dict
-		// appendEntry can grow the last existing range in place.
-		if n := len(d.ranges); n != 0 {
-			last := &d.ranges[n-1]
-			old := *last
-			journal.save(func() { *last = old })
-		}
-		pool := *d.pool
-		existing := len(pool.terms)
-		journal.save(func() {
-			for _, added := range pool.terms[existing:] {
-				delete(pool.ids, added)
-			}
-		})
-		d.pool = &pool
-		content.graph.dictionary = &d
+		content.graph.dictionary = dict.fork(&journal)
 	}
 	if formed := content.formed; formed != nil {
 		content.formed = cloneOption(formed)
@@ -140,6 +126,8 @@ func (r *ForwardReader) prefixFork(terminal bool) (*ForwardReader, *forwardJourn
 		// index again, so this one advances its own cursor.
 		if fold.strings != nil {
 			fold.strings = cloneOption(fold.strings)
+			fold.strings.claims = cloneOption(fold.strings.claims)
+			fold.strings.claims.dictionary = content.graph.dictionary
 			content.stores = slices.Clone(content.stores)
 			content.stores[len(content.stores)-1] = fold.strings
 		}

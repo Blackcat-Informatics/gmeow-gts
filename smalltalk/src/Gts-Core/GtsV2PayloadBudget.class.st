@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadBudget,
 	#superclass : #Object,
-	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted', 'rebuiltLimit', 'registryVersion' ],
+	#instVars : [ 'storedLimit', 'frameLimit', 'readLimit', 'itemLimit', 'total', 'exhausted', 'formedLimit', 'formed', 'formedExhausted', 'rebuiltLimit', 'registryVersion', 'resumesAtParity' ],
 	#category : #'Gts-Core'
 }
 
@@ -25,7 +25,8 @@ GtsV2PayloadBudget >> initialize [
 	formed := 0.
 	formedExhausted := false.
 	rebuiltLimit := 1 bitShift: 37.
-	registryVersion := 1
+	registryVersion := 1.
+	resumesAtParity := true
 ]
 
 { #category : #initialization }
@@ -83,6 +84,23 @@ GtsV2PayloadBudget >> registryVersion: version [
 { #category : #accessing }
 GtsV2PayloadBudget >> registryVersion [
 	^ registryVersion
+]
+
+{ #category : #initialization }
+GtsV2PayloadBudget >> resumeAtResyncOnly [
+	"The access forward resumes at no parity frame (P5 7.1)."
+	resumesAtParity := false
+]
+
+{ #category : #accessing }
+GtsV2PayloadBudget >> keptPrefix [
+	"The bytes of an item that a read with the access forward keeps for the search of a resync item (P7 3.8), or nil for a read that keeps its input."
+	^ resumesAtParity ifFalse: [ storedLimit + 4096 ]
+]
+
+{ #category : #testing }
+GtsV2PayloadBudget >> resumesAtParity [
+	^ resumesAtParity
 ]
 
 { #category : #accessing }

@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedOpening,
 	#superclass : #Object,
-	#instVars : [ 'input', 'work', 'failedOpenings', 'totalBudget', 'headerIdentifier', 'newer', 'items', 'table', 'under', 'resolved', 'frames', 'keyCache', 'views', 'maxInnerType' ],
+	#instVars : [ 'input', 'work', 'failedOpenings', 'totalBudget', 'headerIdentifier', 'registry', 'reader', 'items', 'table', 'under', 'resolved', 'frames', 'keyCache', 'views', 'nextOrdinal' ],
 	#category : #'Gts-Core'
 }
 
@@ -34,65 +34,76 @@ GtsV2SealedOpening >> setInput: anInput work: aWork failedOpenings: failed total
 	failedOpenings := failed.
 	totalBudget := budget.
 	keyCache := Dictionary new.
-	maxInnerType := 10
+	reader := 2
 ]
 
 { #category : #initialization }
 GtsV2SealedOpening >> readerRegistry: version [
-	"The registry version of the reader decides the largest sealed_inner_type it assigns: 11, snapshot, is registry version 3 (P8 6.8)."
-	maxInnerType := version >= 3 ifTrue: [ 11 ] ifFalse: [ 10 ]
+	"The registry version that the reader implements."
+	reader := version
 ]
 
-{ #category : #opening }
-GtsV2SealedOpening >> openSegmentItems: segmentItems header: h0 newer: isNewer [
-	"Apply the keys frames of a segment and open its sealed frames (P8 4.3, 7.2). segmentItems holds position -> wire event in item order; h0 is the header identifier. Answers the GtsV2SealedFrame of each keys and sealed frame by position, in order."
-	| ordinal stopped |
-	stopped := false.
+{ #category : #initialization }
+GtsV2SealedOpening >> items: segmentItems header: h0 registry: version [
+	"The items of the segment to open, position -> wire event in item order from position 1; h0 is the header identifier and version the registry version of the segment."
 	items := segmentItems.
 	headerIdentifier := h0.
-	newer := isNewer.
+	registry := version.
 	table := OrderedCollection new.
 	resolved := Dictionary new.
 	frames := OrderedCollection new.
 	under := self sealedUnderEachEntry.
 	views := OrderedCollection new.
-	ordinal := 0.
-	items doWithIndex: [ :item :index | | event envelope thisOrdinal view |
-		event := item value.
-		envelope := event frame.
-		thisOrdinal := ordinal.
-		(envelope notNil and: [ envelope isTransparent not and: [ event effectiveIdentifier notNil ] ])
-			ifTrue: [ ordinal := ordinal + 1 ]
-			ifFalse: [ thisOrdinal := nil ].
-		view := GtsV2SealedView
-			position: item key
-			ordinal: thisOrdinal
-			transparent: (envelope notNil and: [ envelope isTransparent ]).
-		views add: view.
-		envelope ifNotNil: [
-			(stopped and: [ #(17 18) includes: envelope frameType ])
-				ifTrue: [ self stoppedFrame: item ordinal: thisOrdinal ]
-				ifFalse: [
-					envelope frameType = 17 ifTrue: [ self keysFrame: item at: index ordinal: thisOrdinal ].
-					envelope frameType = 18 ifTrue: [
-						self sealedFrame: item at: index ordinal: thisOrdinal.
-						stopped := frames last isUnsupported.
-						self describe: view as: frames last of: event ] ] ] ].
-	self judgeMemberIndexes.
+	nextOrdinal := 0
+]
+
+{ #category : #testing }
+GtsV2SealedOpening >> holdsSealing [
+	"Whether the segment holds a keys or a sealed frame."
+	^ items anySatisfy: [ :item |
+		item value frame notNil and: [ #(17 18) includes: item value frame frameType ] ]
+]
+
+{ #category : #accessing }
+GtsV2SealedOpening >> frames [
+	"The GtsV2SealedFrame of each keys and sealed frame taken so far, in item order."
 	^ frames
+]
+
+{ #category : #opening }
+GtsV2SealedOpening >> openItemAt: index stopped: stopped [
+	"Take the next item of the segment: apply a keys frame or open a sealed frame (P8 4.3, 7.2), unless an earlier frame has stopped the fold. Answers its GtsV2SealedFrame, or nil for another item. Every item is taken once, in item order."
+	| item event envelope ordinal view |
+	item := items at: index.
+	event := item value.
+	envelope := event frame.
+	(envelope notNil and: [ envelope isTransparent not and: [ event effectiveIdentifier notNil ] ]) ifTrue: [
+		ordinal := nextOrdinal.
+		nextOrdinal := nextOrdinal + 1 ].
+	view := GtsV2SealedView
+		position: item key
+		ordinal: ordinal
+		transparent: (envelope notNil and: [ envelope isTransparent ]).
+	views add: view.
+	(envelope notNil and: [ #(17 18) includes: envelope frameType ]) ifFalse: [ ^ nil ].
+	stopped
+		ifTrue: [ self stoppedFrame: item ordinal: ordinal ]
+		ifFalse: [
+			envelope frameType = 17
+				ifTrue: [ self keysFrame: item at: index ordinal: ordinal ]
+				ifFalse: [ self sealedFrame: item at: index ordinal: ordinal ] ].
+	envelope frameType = 18 ifTrue: [ self describe: view as: frames last of: event ].
+	^ frames last
 ]
 
 { #category : #private }
 GtsV2SealedOpening >> stoppedFrame: item ordinal: ordinal [
-	"After P8-33 the outer checks still apply. Never resolve a key or charge an opening for this frame."
+	"A keys or sealed frame after the frame that stops the fold (P7 3.3, R11): the checks of its envelope, link and payload stand, and no rule of P8 is judged on it, no entry applied, no key resolved and no opening counted or charged."
 	| frame event |
 	event := item value.
 	frame := self newFrameFor: item ordinal: ordinal.
-	(self envelopeFindingsOf: frame event: event) ifTrue: [ ^ self ].
-	event frame problem ifNotNil: [ :reason | frame malformed: reason. ^ self ].
-	frame opaqueReason: (event link = #broken ifTrue: [ 6 ] ifFalse: [ 5 ]).
-	event payload state = #damaged ifTrue: [ frame payloadState: #damaged ].
-	event payload state = #unchecked ifTrue: [ frame payloadState: { #unchecked. event payload reason } ]
+	(self isMalformed: frame event: event) ifTrue: [ ^ self ].
+	frame opaqueReason: (event link = #broken ifTrue: [ 6 ] ifFalse: [ 5 ])
 ]
 
 { #category : #'member indexes' }
@@ -106,14 +117,14 @@ GtsV2SealedOpening >> describe: view as: frame of: event [
 ]
 
 { #category : #'member indexes' }
-GtsV2SealedOpening >> judgeMemberIndexes [
-	"P8-62, P8-44 and P8-45 over the segment: a member index that breaks the layout is opaque with malformed, and each failed claim is one index_claim_failed at the position of the frame it names."
+GtsV2SealedOpening >> judgeMemberIndexesComparing: comparesClaims [
+	"P8-62, P8-44 and P8-45 over the segment: a member index that breaks the layout is opaque with malformed, and each failed claim is one index_claim_failed at the position of the frame it names. A read with the access forward compares no claim of a member index (P7 3.7, R19)."
 	| judge |
 	judge := GtsV2SealedMemberJudge judge: views.
 	judge broken keysDo: [ :position |
 		(frames detect: [ :each | each position = position ]) malformed: 'unordered_or_repeated' ].
-	judge claims do: [ :position |
-		(frames detect: [ :each | each position = position ]) addClaimFailed ]
+	comparesClaims ifTrue: [ judge claims do: [ :position |
+		(frames detect: [ :each | each position = position ]) addClaimFailed ] ]
 ]
 
 { #category : #private }
@@ -141,31 +152,27 @@ GtsV2SealedOpening >> sealedUnderEachEntry [
 
 { #category : #private }
 GtsV2SealedOpening >> newFrameFor: item ordinal: ordinal [
-	| event |
+	"A frame with the state that the payload check of its container gives it."
+	| event frame |
 	event := item value.
-	^ frames add: (GtsV2SealedFrame
+	frame := GtsV2SealedFrame
 		position: item key
 		offset: event offset
 		length: event end - event offset
 		frameType: event frame frameType
-		ordinal: ordinal)
+		ordinal: ordinal.
+	event payload state = #damaged ifTrue: [ frame payloadState: #damaged ].
+	event payload state = #unchecked ifTrue: [
+		frame payloadState: { #unchecked. (event payload reason = 'unknown_codec' ifTrue: [ 1 ] ifFalse: [ 2 ]) } ].
+	^ frames add: frame
 ]
 
-{ #category : #'keys frames' }
-GtsV2SealedOpening >> envelopeFindingsOf: frame event: event [
-	"The envelope-level judgement of P8-6 and of the content record; answers true when the frame is malformed. The flags are earlier in the bytes than every other field the envelope checks."
-	| envelope critical transparent expectedCritical |
-	envelope := event frame.
-	critical := envelope sealedCritical.
-	transparent := envelope sealedTransparentFlag.
-	expectedCritical := envelope frameType = 18.
-	(critical isNil or: [ transparent isNil ]) ifTrue: [
-		envelope problem ifNotNil: [ :reason | frame malformed: reason. ^ true ].
-		^ false ].
-	(critical ~= expectedCritical or: [ transparent ~= false ]) ifTrue: [
-		frame malformed: 'forbidden_combination'.
-		^ true ].
-	^ false
+{ #category : #private }
+GtsV2SealedOpening >> isMalformed: frame event: event [
+	"The field rules of the envelope (P1 3.1), which a reader judges for the frame types of P8-6 as for every type that it holds. The link and payload checks stand beside the violation."
+	event frame problem ifNil: [ ^ false ].
+	frame envelopeMalformed: event frame problem.
+	^ true
 ]
 
 { #category : #'keys frames' }
@@ -174,15 +181,13 @@ GtsV2SealedOpening >> keysFrame: item at: index ordinal: ordinal [
 	event := item value.
 	envelope := event frame.
 	frame := self newFrameFor: item ordinal: ordinal.
-	(self envelopeFindingsOf: frame event: event) ifTrue: [ ^ self ].
-	counts := [ GtsV2SealedTyped keysContent: envelope content ]
-		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
-	envelope problem ifNotNil: [ :reason | frame malformed: reason. ^ self ].
+	(self isMalformed: frame event: event) ifTrue: [ ^ self ].
+	counts := GtsV2SealedTyped keysContent: envelope content.
 	(event link = #broken or: [ event payload state ~= #verified ]) ifTrue: [ ^ self ].
 	envelope payload sealedStorageTag = 1 ifFalse: [ frame malformed: 'forbidden_combination'. ^ self ].
 	counts first + counts second >= 1 ifFalse: [ frame malformed: 'out_of_range'. ^ self ].
 	payload := event payload decoded.
-	parsed := [ GtsV2SealedTyped keysPayload: payload newer: newer ]
+	parsed := [ GtsV2SealedTyped keysPayload: payload newer: registry > reader ]
 		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
 	entries := parsed first.
 	recipients := parsed second.
@@ -235,11 +240,11 @@ GtsV2SealedOpening >> sealedFrameBefore: position hasKeyIndex: keyIndex [
 
 { #category : #'keys frames' }
 GtsV2SealedOpening >> admitRecipients: recipients of: frame into: admitted key: keyId at: position [
-	"The rules of one recipient entry (P8 9.3, in the order P8-48, P8-49, P8-49 first use, P8-57); a refused entry costs only itself."
+	"The rules of one recipient entry (P8 9.3, in the order P8-48, P8-49, P8-49 first use, P8-57); a refused entry costs only itself. No rule is judged on an entry whose suite the reader does not hold, and that entry still is the entry before for P8-57 (P8-59)."
 	| previous |
 	recipients do: [ :each | | pair targetIndex |
+		pair := each second, each third.
 		each first = 1 ifTrue: [
-			pair := each second, each third.
 			(each fourth size = 1120 and: [ each fifth size = 48 ])
 				ifFalse: [ frame add: 7 reason: (GtsV2SealedFinding reasonCodeOf: 'wrong_length') ]
 				ifTrue: [
@@ -252,8 +257,8 @@ GtsV2SealedOpening >> admitRecipients: recipients of: frame into: admitted key: 
 								ifFalse: [
 									(previous notNil and: [ self bytes: pair isNotAbove: previous ])
 										ifTrue: [ frame add: 7 reason: (GtsV2SealedFinding reasonCodeOf: 'unordered_or_repeated') ]
-										ifFalse: [ admitted add: each ] ] ] ].
-			previous := pair ] ]
+										ifFalse: [ admitted add: each ] ] ] ] ].
+		previous := pair ]
 ]
 
 { #category : #'keys frames' }
@@ -263,40 +268,17 @@ GtsV2SealedOpening >> bytes: left isNotAbove: right [
 ]
 
 { #category : #'sealed frames' }
-GtsV2SealedOpening >> outerPayloadOf: event [
-	"The payload state of a sealed frame after step 1 of P8 7.2: the container's check over the stored bytes, whatever the storage field says. Answers #verified, #damaged or { #unchecked. reason name }."
-	| result payload bytes |
-	result := event payload.
-	payload := event frame payload.
-	(result state = #unchecked and: [ #('stored_size' 'decoded_size' 'total_decoded') includes: result reason ])
-		ifTrue: [ ^ { #unchecked. result reason } ].
-	payload sealedStorageTag = 1 ifTrue: [
-		^ result state = #unchecked ifTrue: [ { #unchecked. result reason } ] ifFalse: [ result state ] ].
-	bytes := payload sealedStoredBytes.
-	(bytes isNil or: [ payload sealedDecodedLength isNil or: [ payload sealedDigest isNil ] ]) ifTrue: [ ^ #damaged ].
-	bytes size = payload sealedDecodedLength ifFalse: [ ^ #damaged ].
-	^ (GtsBlake3 deriveWith: 'gts2 payload' bytes: bytes) = payload sealedDigest
-		ifTrue: [ #verified ]
-		ifFalse: [ #damaged ]
-]
-
-{ #category : #'sealed frames' }
 GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 	"The procedure of P8 7.2 for one sealed frame."
-	| event envelope frame outer content storageTag ciphertext keyIndex key entry associated derived plain |
+	| event envelope frame content storageTag ciphertext keyIndex key entry associated derived plain |
 	event := item value.
 	envelope := event frame.
 	frame := self newFrameFor: item ordinal: ordinal.
-	(self envelopeFindingsOf: frame event: event) ifTrue: [ ^ self ].
-	envelope problem ifNotNil: [ :reason | frame malformed: reason. ^ self ].
+	(self isMalformed: frame event: event) ifTrue: [ ^ self ].
 	"Step 1: the link and the payload check, which need no key."
 	event link = #broken ifTrue: [ frame opaqueReason: 6. ^ self ].
-	outer := self outerPayloadOf: event.
-	outer == #damaged ifTrue: [ frame payloadState: #damaged. frame opaqueReason: 1. ^ self ].
-	outer isSymbol ifFalse: [
-		frame payloadState: { #unchecked. 2 }.
-		frame opaqueReason: 7.
-		^ self ].
+	event payload state = #damaged ifTrue: [ frame opaqueReason: 1. ^ self ].
+	event payload state = #unchecked ifTrue: [ frame opaqueReason: 7. ^ self ].
 	"Step 2: the clear content, P8-19 to P8-22 in order."
 	content := [ GtsV2SealedTyped sealedContent: envelope content ]
 		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
@@ -339,7 +321,7 @@ GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 		frame payloadState: #damaged.
 		frame opaqueReason: 1.
 		^ self ].
-	self openInner: plain of: frame keyIndex: keyIndex
+	self openInner: plain of: frame event: event keyIndex: keyIndex
 ]
 
 { #category : #'sealed frames' }
@@ -422,19 +404,17 @@ GtsV2SealedOpening >> zstdHeaderFor: decodedLength [
 ]
 
 { #category : #'inner frame' }
-GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
+GtsV2SealedOpening >> openInner: plain of: frame event: event keyIndex: keyIndex [
 	"Steps 8 to 10 of P8 7.2 on the padded plaintext P of a sealed frame that the cipher and the commitment accepted."
 	| record padding length refusal decoded header |
-	record := [ GtsV2SealedInnerRecord parse: plain newer: newer maxType: maxInnerType ]
+	record := [ [ GtsV2SealedInnerRecord parse: plain registry: registry reader: reader refusedAt: (self depthRefusalIn: plain) ]
+		on: GtsV2FramingError do: [ :error | ^ self tooDeep: frame ] ]
 		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
 	padding := plain copyFrom: record itemLength + 1 to: plain size.
 	(padding size = ((GtsV2SealedTyped padme: record itemLength) - record itemLength)
 		and: [ padding allSatisfy: [ :byte | byte = 0 ] ])
 		ifFalse: [ frame malformed: 'padding'. ^ self ].
-	(record storageTag = 2 and: [ record decodedLength = 0 ])
-		ifTrue: [ frame malformed: 'forbidden_combination'. ^ self ].
-	(record type = 8 and: [ record decodedLength ~= 0 ])
-		ifTrue: [ frame malformed: 'out_of_range'. ^ self ].
+	(record envelopeProblemFor: reader) ifNotNil: [ :reason | frame malformed: reason. ^ self ].
 	"Step 9: the payload check of P1 5.4, steps 1 to 7, on the inner values."
 	length := record decodedLength.
 	refusal := totalBudget admitDecoded: length.
@@ -444,7 +424,7 @@ GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
 		frame opaqueReason: 7.
 		^ self ].
 	(record storageTag > 2 or: [ record storageTag = 2 and: [ record codec ~= 1 ] ]) ifTrue: [
-		frame add: 5 reason: (GtsV2SealedFinding reasonCodeOf: 'unknown_codec').
+		frame addUnknownCodec: (record storageTag > 2 ifTrue: [ record storageTag ] ifFalse: [ record codec ]).
 		frame payloadState: { #unchecked. 1 }.
 		frame opaqueReason: 8.
 		^ self ].
@@ -463,47 +443,66 @@ GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
 			decoded := record payload ].
 	(GtsBlake3 deriveWith: 'gts2 payload' bytes: decoded) = record digest
 		ifFalse: [ self damaged: frame reason: 'payload_digest'. ^ self ].
+	"The inner frame stands once steps 8 and 9 have passed (P8 6.7), so a terms frame refused for its depth reserves its ids (P3 2.1)."
 	frame inner: (GtsV2SealedInner record: record payload: decoded).
-	self foldInner: record decoded: decoded of: frame keyIndex: keyIndex
+	(self isTooDeep: decoded record: record event: event) ifTrue: [ ^ self tooDeep: frame ].
+	self foldInner: record decoded: decoded of: frame event: event keyIndex: keyIndex
+]
+
+{ #category : #'inner frame' }
+GtsV2SealedOpening >> depthRefusalIn: root [
+	"The one-based position of the first item of a root above the depth that a reader of registry version 3 or later admits (P8 7.2, DEPTH), or nil."
+	^ reader >= 3 ifTrue: [ GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: root ]
+]
+
+{ #category : #'inner frame' }
+GtsV2SealedOpening >> tooDeep: frame [
+	"P8 7.2, DEPTH: a refusal for depth is no failed opening."
+	frame add: 20 reason: (GtsV2SealedFinding reasonCodeOf: 'nesting_depth') count: GtsV2CborWalker nestingLimit + 1.
+	frame payloadState: { #unchecked. 2 }.
+	frame opaqueReason: 7
+]
+
+{ #category : #'inner frame' }
+GtsV2SealedOpening >> isTooDeep: decoded record: record event: event [
+	"Whether the decoded inner payload is refused for its depth: as for a clear frame, a failure of the typed grammar that the bytes before the refused item decide stands without a refusal. The grammar of a member index is shallower than the bound."
+	| position clear |
+	(record type = 10 or: [ record type > (GtsV2SealedInnerRecord lastTypeFor: reader) ]) ifTrue: [ ^ false ].
+	position := self depthRefusalIn: decoded.
+	position ifNil: [ ^ false ].
+	clear := self clearEventOf: record decoded: decoded for: event.
+	^ clear hasTypedPayload and: [ (clear typedFailureIn: decoded before: position reader: reader) isNil ]
+]
+
+{ #category : #'inner frame' }
+GtsV2SealedOpening >> clearEventOf: record decoded: decoded for: event [
+	"The clear frame that the inner frame of a sealed frame stands for (P8 6.7), a snapshot frame for the inner type of that label (P8-66)."
+	| type |
+	type := record type = 11 ifTrue: [ 19 ] ifFalse: [ GtsV2SealedInnerRecord frameTypeOf: record type ].
+	^ event sealedInnerFrame: (event frame sealedInnerType: type content: record content critical: true) decoded: decoded
 ]
 
 { #category : #'sealed frames' }
-GtsV2SealedOpening >> foldInner: record decoded: decoded of: frame keyIndex: keyIndex [
-	"Step 10 of P8 7.2. A pack, the rows frames and a sealed member index are judged here by P4-21 and P4-22, the rows rules of P3 and P8-43; an inner type above the registry of the reader is critical and unsupported (P8-33). The other inner types are judged as the clear frame of the same type by the typed fold of the reader (GtsV2SealedReader)."
-	record type > maxInnerType ifTrue: [ ^ frame markUnsupported ].
-	record type = 9 ifTrue: [ ^ self foldPack: record decoded: decoded of: frame ].
+GtsV2SealedOpening >> foldInner: record decoded: decoded of: frame event: event keyIndex: keyIndex [
+	"Step 10 of P8 7.2 for the inner types that are no frame types: a member index by P8-43 and a snapshot by P8-66. An inner type above the registry of the reader is critical and unsupported (P8-33). The other inner types are judged as the clear frame of the same type by the typed fold of the reader (GtsV2SealedReader), and the members of a pack are counted here for P8-62."
+	record type > (GtsV2SealedInnerRecord lastTypeFor: reader) ifTrue: [ ^ frame markUnsupported ].
+	record type = 9 ifTrue: [ ^ self countPack: record decoded: decoded of: frame ].
 	record type = 10 ifTrue: [ ^ self foldMembers: record decoded: decoded of: frame keyIndex: keyIndex ].
-	(record type between: 2 and: 5) ifTrue: [ ^ self foldRows: record decoded: decoded of: frame ]
+	record type = 11 ifTrue: [
+		((self clearEventOf: record decoded: decoded for: event) typedOutcomeIn: decoded before: nil reader: reader)
+			ifNotNil: [ :reason | reason == #unknown ifTrue: [ frame markUnsupported ] ifFalse: [ frame malformed: reason ] ] ]
 ]
 
 { #category : #'sealed frames' }
-GtsV2SealedOpening >> contentFieldOf: record [
-	^ GtsV2Field walker: (GtsV2CborWalker on: record content) from: 1 to: record content size + 1
-]
-
-{ #category : #'sealed frames' }
-GtsV2SealedOpening >> foldRows: record decoded: decoded of: frame [
-	"The grammar of a rows frame as a clear frame of the same type has it. A value of the order above those registered is unsupported when the segment declares a newer registry (P2 values against registry versions)."
-	| content |
-	content := self contentFieldOf: record.
-	(record type ~= 5 and: [ newer ]) ifTrue: [
-		([ (content fields: 2) next uint ] on: GtsV2EnvelopeError do: [ :error | 0 ]) > 2
-			ifTrue: [ ^ frame markUnsupported ] ].
-	[ [ GtsV2RdfRows decodeColumns: record type content: content bytes: decoded ]
-		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
-		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText ]
-]
-
-{ #category : #'sealed frames' }
-GtsV2SealedOpening >> foldPack: record decoded: decoded of: frame [
-	"A pack by P4-21 and P4-22; the members of a pack that passes are counted for P8-62. The digests of the members and the declarations are judged with the typed fold."
-	| pack units |
-	pack := [ [ GtsV2Pack read: (self contentFieldOf: record) bytes: decoded ]
-		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
-		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
+GtsV2SealedOpening >> countPack: record decoded: decoded of: frame [
+	"The chunk and blob members of a pack that P4-21 and P4-22 admit; a pack that they refuse has none."
+	| pack units content |
+	content := GtsV2Field walker: (GtsV2CborWalker on: record content) from: 1 to: record content size + 1.
+	pack := [ GtsV2Pack read: content bytes: decoded ]
+		on: GtsV2EnvelopeError , GtsV2FramingError do: [ :error | ^ self ].
 	units := Dictionary new.
-	pack membersDo: [ :type :content :start :size :index |
-		type <= 9 ifTrue: [ units at: index put: (GtsV2RdfColumns body: content list next size: 32) ] ].
+	pack membersDo: [ :type :fields :start :size :index |
+		type <= 9 ifTrue: [ units at: index put: (GtsV2RdfColumns body: fields list next size: 32) ] ].
 	frame packUnits: units
 ]
 

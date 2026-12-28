@@ -16,52 +16,38 @@ GtsV2SealedTyped class >> bytes: field size: size [
 	^ field bytesStartingAt: (field byteBodyOfSize: size)
 ]
 
-{ #category : #fields }
-GtsV2SealedTyped class >> field: field role: role [
-	"The role names of the clear frame shapes of P1, checked by the envelope's own routines (wrong_type, wrong_length, not_deterministic)."
-	GtsV2FrameEnvelope new checkField: field role: role
-]
-
 { #category : #parsing }
 GtsV2SealedTyped class >> keysPayload: bytes newer: newer [
-	"keys_payload = [ list(key_entry), list(recipient_entry) ] (P8 4.2); answers { entries. recipients } as arrays of values, or signals GtsV2EnvelopeError with the reason of the first violation in the order of its bytes."
-	| walker limit finish whole fields entries recipients list |
-	walker := GtsV2CborWalker on: bytes.
-	limit := bytes size + 1.
-	finish := [ walker itemEndAt: 1 limit: limit ]
-		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
-	whole := GtsV2Field walker: walker from: 1 to: finish.
-	fields := whole fields: 2.
+	"keys_payload = [ list(key_entry), list(recipient_entry) ] (P8 4.2); answers { entries. recipients } as arrays of values, or signals GtsV2EnvelopeError with the reason of the first violation in the order of its bytes. A cipher or a suite that only a newer segment can hold is no violation (P8-59)."
+	| grammar cursor entries recipients |
+	cursor := GtsV2PayloadCursor on: bytes.
+	grammar := GtsV2MetadataGrammar new cursor: cursor; yourself.
 	entries := OrderedCollection new.
-	list := fields next list.
-	[ list hasNext ] whileTrue: [ | entry |
-		entry := list next fields: 3.
-		entries add: { self bytes: entry next size: 32. self cipherOf: entry next newer: newer. self bytes: entry next } ].
 	recipients := OrderedCollection new.
-	list := fields next list.
-	[ list hasNext ] whileTrue: [ | entry |
-		entry := list next fields: 5.
-		recipients add: {
-			self suiteOf: entry next newer: newer.
-			self bytes: entry next size: 32.
-			self bytes: entry next size: 32.
-			self bytes: entry next.
-			self bytes: entry next } ].
-	finish = limit ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	[
+		cursor requireArray: 2.
+		(cursor readHead: 4) timesRepeat: [
+			| key cipher |
+			cursor requireArray: 3.
+			key := grammar octetsOfSize: 32.
+			cipher := self assigned: (cursor readHead: 0) newer: newer.
+			entries add: { key. cipher. (grammar octetsOfSize: nil) } ].
+		(cursor readHead: 4) timesRepeat: [
+			| suite |
+			cursor requireArray: 5.
+			suite := self assigned: (cursor readHead: 0) newer: newer.
+			recipients add: { suite. (grammar octetsOfSize: 32). (grammar octetsOfSize: 32).
+				(grammar octetsOfSize: nil). (grammar octetsOfSize: nil) } ].
+		cursor requireEnd ]
+		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
 	^ { entries asArray. recipients asArray }
 ]
 
 { #category : #parsing }
-GtsV2SealedTyped class >> cipherOf: field newer: newer [
-	| code |
-	code := field uint.
+GtsV2SealedTyped class >> assigned: code newer: newer [
+	"A cipher or suite code: 1, or a later code in a newer segment."
 	(code = 0 or: [ newer not and: [ code ~= 1 ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
 	^ code
-]
-
-{ #category : #parsing }
-GtsV2SealedTyped class >> suiteOf: field newer: newer [
-	^ self cipherOf: field newer: newer
 ]
 
 { #category : #parsing }

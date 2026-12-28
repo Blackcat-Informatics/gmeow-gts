@@ -86,7 +86,9 @@ graph directory, range root and pack members of a structural index.
 The Smalltalk engine has no forward or sparse read interface.
 With registry 3 declared by both segment and reader, a whole read judges the envelope,
 content record, revision, bank, coordinate and slot length of a `state_page` frame.
-It opens no slot. The reader does not judge the descriptor in an `executable` frame.
+It opens no slot. The read judges the descriptor in an `executable` frame, compares the claims
+of `summary` and `source_index` frames with the clear records before them, and judges a
+`certification` carrier and a snapshot locator by the generic checks of a reader.
 The working-state classes judge the P12 state operations that need no descriptor inspection,
 guest runtime, signed observation, forward read or range read.
 A reader of registry 3 reads the `string_index` frame of P5 section 4.6 and the

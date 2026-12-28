@@ -17,9 +17,11 @@ use sha2::{Digest, Sha256};
 use super::{
     summary::{rows_of, verified_bytes, Arrival},
     Context, FoldState, Records, ResultError, SealedFinding, WireFrame, WireItem, WireSegment,
+    SEALED,
 };
 use crate::v2::{
     attachments::{decode_attachment, decode_external, decode_pack, BLOB, EXTERNAL, PACK, RECIPE},
+    frame::last_frame_type,
     index_claims::digest as digest_value,
     rdf::{ValueKey, WireTerm},
     reader::PayloadState,
@@ -67,10 +69,23 @@ enum Terms {
     Unknown,
 }
 
-/// The source keys of one frame, with the ordinal of the record that each names.
-enum Derived {
-    Keys(Keys),
-    Unknown,
+/// What one frame gives the comparison: the keys of its source records, each with the ordinal of the
+/// record that it names, and the ordinals of the records whose keys cannot be determined.
+#[derive(Default)]
+struct Derived {
+    keys: Keys,
+    undetermined: BTreeSet<u64>,
+}
+
+impl Derived {
+    /// Whether `posted`, the postings at the frame, holds a posting that the records do not give or
+    /// lacks one that they give. No posting at an undetermined record is proved wrong (P5-23h).
+    fn contradicts(&self, posted: &Keys) -> bool {
+        !self.keys.is_subset(posted)
+            || posted.iter().any(|posting| {
+                !self.keys.contains(posting) && !self.undetermined.contains(&posting.1)
+            })
+    }
 }
 
 fn name_value(algorithm: u64, digest: &[u8]) -> Value {
@@ -188,31 +203,36 @@ impl Context {
     }
 
     /// The keys of the frame of `arrival` for `family`, each with the ordinal of its source record
-    /// (P5 4.7). A frame that holds none of the family gives no key, and a frame that the fold did
-    /// not read, or whose terms cannot be determined, gives none that can be compared.
+    /// (P5 4.7), or `None` when the frame cannot be compared: a sealed frame, a frame of a type that
+    /// the reader does not hold, and a frame of the family that the fold did not read or that
+    /// stands where the dictionary is in doubt. A frame that holds none of the family gives no key.
     fn derive(
         &mut self,
         segment: &WireSegment<'_>,
         arrival: &Arrival,
         family: u64,
-    ) -> Result<Derived, ResultError> {
-        let Some(kind) = arrival.kind.filter(|&kind| holds(family, kind)) else {
-            return Ok(Derived::Keys(Keys::new()));
+    ) -> Result<Option<Derived>, ResultError> {
+        let last = last_frame_type(self.reader_registry);
+        let Some(kind) = arrival.kind.filter(|&kind| kind != SEALED && kind <= last) else {
+            return Ok(None);
         };
-        if !arrival.folded {
-            return Ok(Derived::Unknown);
+        if !holds(family, kind) {
+            return Ok(Some(Derived::default()));
+        }
+        if !arrival.folded || self.doubt.is_some_and(|at| arrival.position > at) {
+            return Ok(None);
         }
         let place = (arrival.position, arrival.next, arrival.hidden_before);
-        let mut keys = Keys::new();
+        let mut derived = Derived::default();
+        let Derived { keys, undetermined } = &mut derived;
         let residual = || key(Vec::new());
-        let known = match kind {
-            TERMS => self.definitions(arrival, family, place, &mut keys),
+        match kind {
+            TERMS => self.definitions(arrival, family, place, &mut derived),
             BINDINGS if family == BINDING => {
                 let (content, bytes) = verified_bytes(segment, arrival.position)?;
                 let bindings = decode_bindings(content, bytes).map_err(|_error| {
                     ResultError::Unsupported("a folded bindings frame whose records do not decode")
                 })?;
-                let mut known = true;
                 for (ordinal, (leaf, referent)) in (0..).zip(&bindings) {
                     match self.leaf(leaf, place) {
                         Terms::Digests(digests) => {
@@ -226,10 +246,11 @@ impl Context {
                         Terms::Residual => {
                             keys.insert((residual(), ordinal));
                         }
-                        Terms::Unknown => known = false,
+                        Terms::Unknown => {
+                            undetermined.insert(ordinal);
+                        }
                     }
                 }
-                known
             }
             BLOB | RECIPE | EXTERNAL | PACK => {
                 let (content, bytes) = verified_bytes(segment, arrival.position)?;
@@ -237,7 +258,7 @@ impl Context {
                     let external = decode_external(content).map_err(|_error| {
                         ResultError::Unsupported("a folded external frame that does not decode")
                     })?;
-                    vec![(external.algorithm, external.digest)]
+                    vec![(1, external.digest.to_vec())]
                 } else {
                     let members = if kind == PACK {
                         decode_pack(content, bytes)
@@ -259,14 +280,12 @@ impl Context {
                         ordinal,
                     ));
                 }
-                true
             }
             SUPPRESS => {
                 let (content, bytes) = verified_bytes(segment, arrival.position)?;
                 let entries = decode_suppression(content, bytes).map_err(|_error| {
                     ResultError::Unsupported("a folded suppress frame whose entries do not decode")
                 })?;
-                let mut known = true;
                 for (ordinal, entry) in (0..).zip(&entries) {
                     match self.entry(entry, place) {
                         Terms::Digests(digests) => {
@@ -276,21 +295,18 @@ impl Context {
                         Terms::Residual => {
                             keys.insert((residual(), ordinal));
                         }
-                        Terms::Unknown => known = false,
+                        Terms::Unknown => {
+                            undetermined.insert(ordinal);
+                        }
                     }
                 }
-                known
             }
             _ => {
                 let rows = rows_of(segment, kind, arrival)?;
-                self.rows(kind, family, &rows, place, &mut keys)
+                self.rows(kind, family, &rows, place, &mut derived);
             }
-        };
-        Ok(if known {
-            Derived::Keys(keys)
-        } else {
-            Derived::Unknown
-        })
+        }
+        Ok(Some(derived))
     }
 
     /// The digests of the leaves of `entry`, the graph last, in the order that `entry_value`
@@ -313,15 +329,14 @@ impl Context {
     }
 
     /// The keys of the definitions of a `terms` frame for the families `dictionary` and
-    /// `typed_value`; whether every one could be determined.
+    /// `typed_value`.
     fn definitions(
         &mut self,
         arrival: &Arrival,
         family: u64,
         place: Place,
-        keys: &mut Keys,
-    ) -> bool {
-        let mut known = true;
+        Derived { keys, undetermined }: &mut Derived,
+    ) {
         for (ordinal, id) in (0..).zip(arrival.before..arrival.next) {
             if family == TYPED_VALUE {
                 match self.dictionary.wire(id) {
@@ -350,23 +365,23 @@ impl Context {
                 Terms::Residual => {
                     keys.insert((key(Vec::new()), ordinal));
                 }
-                Terms::Unknown => known = false,
+                Terms::Unknown => {
+                    undetermined.insert(ordinal);
+                }
             }
         }
-        known
     }
 
     /// The keys of the rows of a row frame of type `kind` for the families `statement` and
-    /// `adjacency`; whether every one could be determined.
+    /// `adjacency`.
     fn rows(
         &mut self,
         kind: u64,
         family: u64,
         rows: &[SourceRow],
         place: Place,
-        keys: &mut Keys,
-    ) -> bool {
-        let mut known = true;
+        Derived { keys, undetermined }: &mut Derived,
+    ) {
         for (ordinal, row) in (0..).zip(rows) {
             let (first, second, third) = row.terms();
             let mut ids = vec![first];
@@ -384,7 +399,7 @@ impl Context {
                     continue;
                 }
                 Terms::Unknown => {
-                    known = false;
+                    undetermined.insert(ordinal);
                     continue;
                 }
             };
@@ -406,13 +421,12 @@ impl Context {
                 found.push(named("r", &[graph_key, digest_value(subject)]));
                 if kind == REIFIER_BINDINGS {
                     found.push(named("target", &[digest_value(object)]));
-                    match self.parts(second) {
-                        Some(parts) => {
-                            for (at, part) in (0..).zip(parts) {
-                                found.push(named("part", &[Value::from(at), digest_value(part)]));
-                            }
-                        }
-                        None => known = false,
+                    let Some(parts) = self.parts(second) else {
+                        undetermined.insert(ordinal);
+                        continue;
+                    };
+                    for (at, part) in (0..).zip(parts) {
+                        found.push(named("part", &[Value::from(at), digest_value(part)]));
                     }
                 } else {
                     found.push(named("ap", &[digest_value(predicate)]));
@@ -442,7 +456,6 @@ impl Context {
             }
             keys.extend(found.into_iter().map(|found| (found, ordinal)));
         }
-        known
     }
 
     /// The admission at `R11` of a `source_index` whose payload has verified, and the comparison
@@ -483,7 +496,7 @@ impl Context {
         self.summaries.source_ends[usize::try_from(content.family).unwrap_or(0)] =
             content.first + content.count;
         let verdict = self.compare_postings(
-            segment,
+            (segment, self.in_doubt(frame)),
             content.family,
             content.first..content.first + content.count,
             &postings,
@@ -504,21 +517,18 @@ impl Context {
         Ok(FoldState::NotContent)
     }
 
-    /// Compare the postings with the keys that the covered frames give. A frame that gives keys
-    /// other than those posted at its position, or a posting at a frame that gives none, proves
-    /// the claim false even when another frame cannot be derived; only a complete equality
-    /// verifies it (P5-23h).
+    /// Compare the postings with the keys that the covered frames give. A missing or an extra
+    /// posting proves the claim false whatever else cannot be compared; only a complete equality
+    /// verifies it, and none is complete beside a sealed or unknown ordinary frame or a lost item,
+    /// which `lost` states, before the index (P5-23h).
     fn compare_postings(
         &mut self,
-        segment: &WireSegment<'_>,
+        (segment, lost): (&WireSegment<'_>, bool),
         family: u64,
         covered: std::ops::Range<u64>,
         postings: &Postings,
     ) -> Result<ClaimVerdict, ResultError> {
-        if self.summaries.blocked {
-            return Ok(ClaimVerdict::Unverified);
-        }
-        let mut unknown = false;
+        let mut unknown = self.summaries.blocked || lost;
         let none = Keys::new();
         for ordinary in covered {
             let arrival = usize::try_from(ordinary)
@@ -528,14 +538,14 @@ impl Context {
                 .ok_or(ResultError::Unsupported(
                     "a source index whose interval holds no ordinary frame",
                 ))?;
-            match self.derive(segment, &arrival, family)? {
-                Derived::Unknown => unknown = true,
-                Derived::Keys(keys) => {
-                    if &keys != postings.get(&ordinary).unwrap_or(&none) {
-                        return Ok(ClaimVerdict::Contradicted);
-                    }
-                }
+            let Some(derived) = self.derive(segment, &arrival, family)? else {
+                unknown = true;
+                continue;
+            };
+            if derived.contradicts(postings.get(&ordinary).unwrap_or(&none)) {
+                return Ok(ClaimVerdict::Contradicted);
             }
+            unknown |= !derived.undetermined.is_empty();
         }
         Ok(if unknown {
             ClaimVerdict::Unverified

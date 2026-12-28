@@ -87,7 +87,7 @@ GtsV2ResolvedTerms >> blankId: label [
 
 { #category : #adding }
 GtsV2ResolvedTerms >> addPayload: payload values: valueBlock inDoubt: inDoubt canonical: canonical [
-	"Resolve the terms of a verified terms payload. valueBlock answers the rebuilt octets of a { digest. length } reference, nil where it is declared but did not rebuild, or #absent where nothing declares it. The answer is { findings. missing references. whether the declared order holds, nil when the frame declares none }, the findings being those of the literals that name a value, among #ill, #forward and #position."
+	"Resolve the terms of a verified terms payload. valueBlock answers the rebuilt octets of a { digest. length } reference, nil where it is declared but did not rebuild, #unread where it is declared and the access of the read runs no rebuild, or #absent where nothing declares it. A term whose value is unread stands by its reference (P7 3.8, by_reference). The answer is { findings. missing references. whether the declared order holds, nil when the frame declares none }, the findings being those of the literals that name a value, among #ill, #forward and #position."
 	^ self addWireTerms: (self wireTermsOf: payload) values: valueBlock inDoubt: inDoubt canonical: canonical
 ]
 
@@ -294,6 +294,7 @@ GtsV2ResolvedTerms >> octets: reference values: valueBlock [
 	octets := valueBlock value: reference first value: reference second.
 	octets == #absent ifTrue: [ ^ { nil. reference } ].
 	octets ifNil: [ ^ { nil. nil } ].
+	octets == #unread ifTrue: [ ^ { { #reference. reference }. nil } ].
 	^ { { #typed. (GtsV2RdfTypedValue hexOf: { octets } length: octets size). GtsV2RdfTypedValue hexBinary }. nil }
 ]
 
@@ -304,7 +305,7 @@ GtsV2ResolvedTerms >> literal: wire text: literalText reference: reference value
 	form := wire at: 4.
 	reference ifNil: [ text ifNil: [ ^ { nil. #ill } ] ] ifNotNil: [
 		octets := valueBlock value: reference first value: reference second.
-		(octets == #absent or: [ octets isNil ]) ifFalse: [
+		(octets isNil or: [ octets isSymbol ]) ifFalse: [
 			text := self textOf: octets.
 			text ifNil: [ ^ { nil. #ill } ] ] ].
 	form = 1 ifTrue: [
@@ -315,6 +316,7 @@ GtsV2ResolvedTerms >> literal: wire text: literalText reference: reference value
 		resolved := self resolvedId: local.
 		resolved ifNil: [ ^ { nil. nil } ].
 		datatype := (fold keyAt: resolved) second ].
+	octets == #unread ifTrue: [ ^ { { #reference. reference. form. datatype. (wire at: 6). (wire at: 7) }. nil } ].
 	text ifNil: [
 		^ { nil. (octets == #absent ifTrue: [ reference ] ifFalse: [ nil ]) } ].
 	^ form = 1

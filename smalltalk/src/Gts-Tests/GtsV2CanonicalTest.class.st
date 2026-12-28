@@ -51,7 +51,7 @@ GtsV2CanonicalTest >> canonicalOf: bytes capacity: capacity holdsEncoder: holds 
 		readerGenerations: 1;
 		typedWireFindingsHeld: #() trusted: #() work: work beforeEvents: [ :found |
 			found readerRegistry: 3.
-			found sealedReader: (GtsV2SealedReader read: bytes segmentKeys: #() recipientKeys: #() work: work payloadBudget: budget copy registry: 3) ].
+			found sealedReader: (GtsV2SealedReader read: bytes segmentKeys: #() recipientKeys: #() work: work payloadBudget: budget copy registry: 3 forward: false) ].
 	source := GtsV2LabellingSource on: report work: work capacity: capacity.
 	feed := GtsV2CanonicalFeed report: report bytes: bytes holdsEncoder: holds capacity: capacity.
 	^ ((0 to: report segmentCount - 1) select: [ :ordinal | report segmentFact: #claimsCanonical at: ordinal ])

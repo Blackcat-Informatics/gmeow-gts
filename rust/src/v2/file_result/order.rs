@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{positioned_finding, FoldState, ResultError, SealedFinding, WireFrame, WireItem};
 use crate::v2::{
-    rdf::{decode_terms, LiteralShape, ValueKey, WireTerm},
+    rdf::{decode_terms, reserved_runs, Gaps, LiteralShape, Located, ValueKey, WireTerm},
     reader::PayloadState,
     sparse::decode_rows,
     Decoder,
@@ -19,6 +19,9 @@ const DECLARED_ORDER_VIOLATED: u64 = 21;
 /// The code `canonical` of `term_order` and of `row_order` (P2, section 4.3).
 const CANONICAL: u64 = 1;
 const TERMS: u64 = 1;
+/// The code `triple` of `term_kind` and the last code of that enumeration (P2, section 4.3).
+const TRIPLE: u64 = 4;
+const LAST_TERM_KIND: u64 = 7;
 
 /// The key of a term under the order of P3 11.1: the kind order first, then the key of the kind.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -33,10 +36,10 @@ enum Key {
 }
 
 /// What a later term needs of a term of a decoded frame: the text of an `iri`, which a datatype
-/// names, and the depth of a `triple` whose key can be formed.
+/// names, and the depth of a `triple`, or `None` for a `triple` that is skipped.
 enum Slot {
     Iri(Vec<u8>),
-    Triple(u64),
+    Triple(Option<u64>),
     Other,
 }
 
@@ -44,8 +47,13 @@ enum Slot {
 /// frame of the type follows when it declares `canonical`.
 #[derive(Default)]
 pub(super) struct Order {
-    /// The terms by id; `None` for a term of a frame that is not decoded or that was refused.
-    slots: Vec<Option<Slot>>,
+    /// The terms of the folded frames, in the order of their ids.
+    slots: Vec<Slot>,
+    /// The ids of the frames that are not decoded or are refused, which name no term here.
+    gaps: Gaps,
+    /// The first and the last of the ids of each run of those frames whose terms are triples or of a
+    /// kind that the reader does not know, in ascending order.
+    unread_triples: Vec<(u64, u64)>,
     /// The last term of the nearest earlier `terms` frame, when it is decoded and canonical.
     last_term: Option<Key>,
     /// The last row of the nearest earlier frame of each row type, when it is decoded and canonical.
@@ -90,14 +98,68 @@ fn form(shape: &LiteralShape) -> (u8, Vec<u8>) {
 }
 
 impl Order {
+    /// The first id that no earlier `terms` frame reserves.
+    fn next(&self) -> u64 {
+        u64::try_from(self.slots.len() as u128 + self.gaps.total()).unwrap_or(u64::MAX)
+    }
+
+    /// Reserve the ids below `next`, the next id of the segment after a frame, that the frame does
+    /// not define (P3 2.1). The runs of its `terms` content record `record` give their kinds.
+    pub(super) fn reserve_to(&mut self, next: u64, record: Option<&[u8]>) {
+        let mut first = self.next();
+        if next <= first {
+            return;
+        }
+        self.gaps.reserve(first.into(), (next - first).into());
+        let runs = record.and_then(|content| reserved_runs(content, first.into(), true));
+        for (kind, count) in runs.unwrap_or_default() {
+            let last = first.saturating_add(count - 1);
+            if kind == TRIPLE || kind > LAST_TERM_KIND {
+                self.unread_triples.push((first, last));
+            }
+            first = last.saturating_add(1);
+        }
+    }
+
+    /// The depth of the component `id` of a `triple`, 0 for a term that is no `triple`, or `None` for
+    /// a `triple` that is skipped or stands in a frame that is not decoded (P3 2.9).
+    fn depth(&self, id: u64) -> Option<u64> {
+        match self.slot(id) {
+            Some(Slot::Triple(depth)) => *depth,
+            Some(_) => Some(0),
+            None => {
+                let at = self.unread_triples.partition_point(|&(_, last)| last < id);
+                let unread = self.unread_triples.get(at);
+                unread.is_none_or(|&(first, _)| id < first).then_some(0)
+            }
+        }
+    }
+
+    /// Take in an inner frame of type `kind` that is not decoded: the next frame of the type has no
+    /// earlier term or row to follow (P3-79).
+    pub(super) fn skip(&mut self, kind: u64) {
+        if kind == TERMS {
+            self.last_term = None;
+        }
+        self.last_row.remove(&kind);
+    }
+
+    /// The term with the id `id`, or `None` for an id that names no term here.
+    fn slot(&self, id: u64) -> Option<&Slot> {
+        match self.gaps.locate(id) {
+            Located::Reserved => None,
+            Located::Entry(index) => self.slots.get(index),
+        }
+    }
+
     /// The text of the datatype `id` of a typed literal that is defined as `own`, when it names an
     /// `iri` of a decoded frame that precedes the term.
     fn datatype(&self, id: u64, own: u64) -> Option<Vec<u8>> {
         if id >= own {
             return None;
         }
-        match self.slots.get(usize::try_from(id).ok()?)? {
-            Some(Slot::Iri(text)) => Some(text.clone()),
+        match self.slot(id)? {
+            Slot::Iri(text) => Some(text.clone()),
             _ => None,
         }
     }
@@ -130,19 +192,15 @@ impl Order {
             }
             WireTerm::Blank(label) => (Some(Key::Blank(label.clone())), Slot::Other),
             WireTerm::Triple(parts) => {
-                let mut depth = 0;
-                for &part in parts {
-                    if part >= own {
-                        return (None, Slot::Other);
-                    }
-                    match usize::try_from(part).ok().and_then(|at| self.slots.get(at)) {
-                        Some(Some(Slot::Triple(inner))) => depth = depth.max(*inner),
-                        Some(_) => {}
-                        None => return (None, Slot::Other),
-                    }
-                }
-                let depth = depth + 1;
-                (Some(Key::Triple(depth, *parts)), Slot::Triple(depth))
+                let depth = parts
+                    .iter()
+                    .map(|&part| self.depth(part).filter(|_| part < own))
+                    .try_fold(0, |depth, part| part.map(|part| depth.max(part)))
+                    .map(|depth| depth + 1);
+                (
+                    depth.map(|depth| Key::Triple(depth, *parts)),
+                    Slot::Triple(depth),
+                )
             }
         }
     }
@@ -161,17 +219,16 @@ impl Order {
             self.last_term = None;
             return Ok(());
         };
-        let base = self.slots.len() as u64;
+        if !matches!(fold, FoldState::Folded) {
+            self.last_term = None;
+            return Ok(());
+        }
+        let base = self.next();
         let mut formed = 0;
         let Ok(terms) = decode_terms(envelope.content, bytes, base, &mut formed, u64::MAX) else {
             self.last_term = None;
             return Ok(());
         };
-        if !matches!(fold, FoldState::Folded) {
-            self.slots.extend(terms.iter().map(|_| None));
-            self.last_term = None;
-            return Ok(());
-        }
         let canonical = terms_order(envelope.content) == Some(CANONICAL);
         let mut previous = self.last_term.take();
         let mut broken = false;
@@ -180,7 +237,7 @@ impl Order {
         for (index, term) in terms.iter().enumerate() {
             let own = base + index as u64;
             let (key, slot) = self.key(own, term);
-            self.slots.push(Some(slot));
+            self.slots.push(slot);
             if let Some(key) = key {
                 // One literal stored in two kinds is one term (P3-89): the typed literal as text
                 // and as a typed value have one lexical form and one datatype.

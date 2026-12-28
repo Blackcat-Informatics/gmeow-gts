@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireEvent,
 	#superclass : #Object,
-	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedSuppress', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier' ],
+	#instVars : [ 'kind', 'offset', 'end', 'problem', 'opener', 'frame', 'link', 'effectiveIdentifier', 'storedMatches', 'payload', 'closingClaimFailure', 'scanned', 'framingFailure', 'parityDamaged', 'parityFinding', 'parityShardFindings', 'resumptionAnchor', 'openedSealed', 'parityGap', 'detached', 'unknownItemKind', 'suppressItem', 'framedType', 'unreadableOpenerOffset', 'unknownParityGeometry', 'segmentRegistry', 'framingOpener', 'framingFrame', 'framingLink', 'framingIdentifier', 'itemOffset' ],
 	#category : #'Gts-Core'
 }
 
@@ -68,12 +68,18 @@ GtsV2WireEvent >> isSuppressItem [
 { #category : #accessing }
 GtsV2WireEvent >> isFramedSuppress [
 	"Whether the item is a frame item whose frame type is the uint 7, suppress, whatever its envelope holds (PF-container check 1 counts such items of a readable segment)."
-	^ framedSuppress == true
+	^ framedType = 7
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> isSealedItem [
+	"Whether the item is a frame item whose frame type is the uint 18, sealed, whatever its envelope and the opener of its segment hold (P7 1.3, VISIBILITY)."
+	^ framedType = 18
 ]
 
 { #category : #initialization }
-GtsV2WireEvent >> framedSuppress: aBoolean [
-	framedSuppress := aBoolean
+GtsV2WireEvent >> framedType: aType [
+	framedType := aType
 ]
 
 { #category : #initialization }
@@ -206,6 +212,17 @@ GtsV2WireEvent >> resyncRefusal: result [
 ]
 
 { #category : #accessing }
+GtsV2WireEvent >> itemOffset [
+	"The offset of the item at which the read stops. It is below the offset of the stop where a byte inside the item stops the read (P1 6.3a)."
+	^ itemOffset ifNil: [ offset ]
+]
+
+{ #category : #accessing }
+GtsV2WireEvent >> itemOffset: anOffset [
+	itemOffset := anOffset
+]
+
+{ #category : #accessing }
 GtsV2WireEvent >> resumptionAnchor [
 	^ resumptionAnchor
 ]
@@ -274,43 +291,58 @@ GtsV2WireEvent >> segmentRegistry: version [
 { #category : #validation }
 GtsV2WireEvent >> typedFailureIn: bytes before: position reader: reader [
 	"The reason of the first failure of the typed grammar of the frame type that the bytes before the
-	one-based position decide, or nil when the grammar reaches that position first or the frame type has
-	no payload grammar here. An unknown code is judged by P1 section 2.7 against the segment's registry
-	version and the reader's."
-	(problem isNil and: [ self hasTypedPayload ]) ifFalse: [ ^ nil ].
-	^ [ [ self frameType = 6
-			ifTrue: [ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ]
-			ifFalse: [
-				self frameType = 7
-					ifTrue: [ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ]
-					ifFalse: [
-						self frameType = 13
-							ifTrue: [ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position registry: self segmentRegistry reader: reader ]
-							ifFalse: [
-								(self frameType between: 2 and: 5)
-									ifTrue: [
-										[ GtsV2RdfRows
-											decodeType: self frameType
-											content: frame content
-											bytes: bytes
-											refusedAt: position
-											registry: self segmentRegistry
-											reader: reader.
-										nil ]
-											on: GtsV2UnknownContentCode
-											do: [ :unknown | nil ] ]
-									ifFalse: [
-										GtsV2PayloadGrammar
-											firstFailureOfType: self frameType
-											content: frame content
-											bytes: bytes
-											refusedAt: position
-											registry: self segmentRegistry
-											reader: reader ] ] ] ] ]
-		on: GtsV2EnvelopeError
-		do: [ :error | error messageText ] ]
+	one-based position decide, or nil when the grammar reaches that position first, stops at a code of a
+	later registry version or the frame type has no payload grammar here. The content record comes before every
+	byte of the payload, so a failure of its shape is such a failure; another failure of the envelope is none
+	(P1 6.3a, SHALLOW FINDINGS)."
+	| outcome |
+	self hasTypedPayload ifFalse: [ ^ nil ].
+	outcome := self class
+		outcomeOf: [
+			frame checkContent: frame content.
+			self typedFailureOf: bytes before: position reader: reader ]
+		before: position.
+	^ outcome == #unknown ifFalse: [ outcome ]
+]
+
+{ #category : #validation }
+GtsV2WireEvent >> typedOutcomeIn: bytes before: position reader: reader [
+	"The reason of the first failure of the typed grammar of the frame type over the bytes before the
+	one-based position, over all of them for nil; #unknown at a code that only a later registry version than
+	the reader's can register (P2-62); nil when the grammar holds."
+	^ self class outcomeOf: [ self typedFailureOf: bytes before: position reader: reader ] before: position
+]
+
+{ #category : #validation }
+GtsV2WireEvent class >> outcomeOf: aBlock before: position [
+	"The failure that a grammar gives over the bytes before the position: the reason of a violation, #unknown at a code of a later registry version, or nil."
+	^ [ [ aBlock value ]
+		on: GtsV2UnknownContentCode , GtsV2EnvelopeError
+		do: [ :error | (error isKindOf: GtsV2EnvelopeError) ifTrue: [ error messageText ] ifFalse: [ #unknown ] ] ]
 		on: GtsV2FramingError
-		do: [ :error | error messageText = 'nesting_depth' ifFalse: [ 'wrong_length' ] ]
+		do: [ :error | (position notNil and: [ error messageText = 'nesting_depth' ]) ifFalse: [ 'wrong_length' ] ]
+]
+
+{ #category : #private }
+GtsV2WireEvent >> typedFailureOf: bytes before: position reader: reader [
+	| type |
+	type := self frameType.
+	type = 6 ifTrue: [
+		^ GtsV2BindingRecords firstFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ].
+	type = 7 ifTrue: [
+		^ GtsV2BindingRecords firstSuppressionFailureIn: bytes refusedAt: position registry: self segmentRegistry reader: reader ].
+	type = 13 ifTrue: [
+		^ GtsV2Pack firstFailureIn: bytes content: frame content refusedAt: position registry: self segmentRegistry reader: reader ].
+	(type between: 2 and: 5) ifTrue: [
+		GtsV2RdfRows decodeType: type content: frame content bytes: bytes refusedAt: position registry: self segmentRegistry reader: reader.
+		^ nil ].
+	^ GtsV2PayloadGrammar
+		firstFailureOfType: type
+		content: frame content
+		bytes: bytes
+		refusedAt: position
+		registry: self segmentRegistry
+		reader: reader
 ]
 
 { #category : #testing }
@@ -382,8 +414,15 @@ GtsV2WireEvent >> sealedInnerFrame: envelope decoded: bytes [
 	^ copy
 ]
 
+{ #category : #testing }
+GtsV2WireEvent >> isOpenedSealed [
+	"Whether the event stands for a sealed frame of the wire (P8 6.7)."
+	^ openedSealed == true
+]
+
 { #category : #private }
 GtsV2WireEvent >> sealedAdopt: envelope decoded: bytes identifier: identifier [
+	openedSealed := true.
 	frame := envelope.
 	effectiveIdentifier := identifier.
 	payload := (GtsV2PayloadResult state: #verified reason: nil count: nil) keepDecoded: bytes
@@ -408,5 +447,6 @@ GtsV2WireEvent >> isIndex [
 
 { #category : #testing }
 GtsV2WireEvent >> hasTypedPayload [
-	^ self isIndex or: [ (frame notNil and: [ frame isStringIndex ]) or: [ #(1 2 3 4 5 6 7 10 11 13) includes: self frameType ] ]
+	"Whether the nesting bound of P1 6.3a can decide the payload. The grammars of certification, summary, executable and source_index are shallower than the bound, so a deep payload fails them before it."
+	^ self isIndex or: [ (frame notNil and: [ frame isStringIndex or: [ frame isSnapshot ] ]) or: [ #(1 2 3 4 5 6 7 10 11 13) includes: self frameType ] ]
 ]

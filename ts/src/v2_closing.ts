@@ -12,7 +12,7 @@ import { closingIndex } from "./v2_frame.js";
 
 /** The kinds of item that the closing checks read. Other items are `other`. */
 export interface ClosingItem {
-    kind: "offsets" | "locator" | "other";
+    kind: "offsets" | "locator" | "snapshot_locator" | "other";
     offset: number;
     end: number;
 }
@@ -27,7 +27,8 @@ export interface ClosingFrame {
 export type ClosingFinding =
     | { kind: "malformed"; position: number; error: HeaderError }
     | { kind: "index_offsets"; position: number }
-    | { kind: "index_locator"; position: number };
+    | { kind: "index_locator"; position: number }
+    | { kind: "snapshot_locator"; position: number };
 
 /**
  * Reads an offsets item, calling `visit` with each ordinal and the length it records, and
@@ -65,6 +66,12 @@ function locator(data: Uint8Array, item: ClosingItem): bigint {
 }
 
 /**
+ * The claim of a snapshot locator that records `distance` (P1 section 2.6a step 3): false when a
+ * check establishes a contradiction. A check that capacity prevents establishes none.
+ */
+export type SnapshotClaim = (distance: bigint) => boolean;
+
+/**
  * Checks the grammar of a closing item of the kind the offsets and locator items take
  * (the `check_closing_grammar` of the reference reader).
  *
@@ -81,7 +88,8 @@ export function checkClosingGrammar(data: Uint8Array, item: ClosingItem): void {
 /**
  * Checks the placement and claims of the closing items of a segment (the `check_closing`
  * of the reference reader). An offsets item must follow the ordinary items it covers and
- * come last, or be followed only by the locator; a locator must come last. A claim that
+ * come last, or be followed only by the locator; a locator must come last. A snapshot locator
+ * is the fourth and last item of its segment with no earlier closing item. A claim that
  * does not hold is a finding at its item's position.
  */
 export function checkClosing(
@@ -89,10 +97,12 @@ export function checkClosing(
     items: readonly ClosingItem[],
     frames: readonly ClosingFrame[],
     version = 1n,
+    snapshot: SnapshotClaim = () => true,
 ): ClosingFinding[] {
     const findings: ClosingFinding[] = [];
     let offsetsSeen = false;
     let locatorSeen = false;
+    let snapshotSeen = false;
     // The offset of the index frame that the closing locator points at, if any.
     let lastIndexOffset: bigint | undefined;
     const lastItem = items[items.length - 1];
@@ -114,11 +124,19 @@ export function checkClosing(
             const placeHolds =
                 rest.length === 0 ||
                 (rest.length === 1 && rest[0].kind === "locator");
-            misplaced = offsetsSeen || locatorSeen || !placeHolds;
+            misplaced =
+                offsetsSeen || locatorSeen || snapshotSeen || !placeHolds;
             offsetsSeen = true;
         } else if (item.kind === "locator") {
-            misplaced = locatorSeen || rest.length !== 0;
+            misplaced = locatorSeen || snapshotSeen || rest.length !== 0;
             locatorSeen = true;
+        } else if (item.kind === "snapshot_locator") {
+            misplaced =
+                position !== 3 ||
+                rest.length !== 0 ||
+                offsetsSeen ||
+                locatorSeen;
+            snapshotSeen = true;
         } else {
             continue;
         }
@@ -130,7 +148,16 @@ export function checkClosing(
             });
             continue;
         }
-        if (item.kind === "offsets") {
+        if (item.kind === "snapshot_locator") {
+            try {
+                if (!snapshot(locator(data, item))) {
+                    findings.push({ kind: "snapshot_locator", position });
+                }
+            } catch (error) {
+                if (!(error instanceof HeaderError)) throw error;
+                findings.push({ kind: "malformed", position, error });
+            }
+        } else if (item.kind === "offsets") {
             let holds = true;
             try {
                 const count = offsets(data, item, (ordinal, length) => {

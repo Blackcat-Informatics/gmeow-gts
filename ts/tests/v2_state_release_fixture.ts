@@ -112,7 +112,8 @@ function header(registry: bigint): Uint8Array {
     return encodeCanonical([1n, 2n, registry, 1n, [1n], [1n], [1n]]);
 }
 
-class Segment {
+/** A writer of one segment with clear frames and sealed frames under one segment key. */
+export class Segment {
     readonly opener: Uint8Array;
     data: Uint8Array;
     previous: Uint8Array;

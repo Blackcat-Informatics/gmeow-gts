@@ -15,9 +15,10 @@ from ._decode import WireError, _Decoder
 from .blobs import decode_blob_content
 from .frame import Frame
 from .index import check_index_payload
-from .operations import check_operation
+from .operations import check_operation, check_snapshot
 from .records import decode_bindings, decode_suppression
 from .rows import _PAYLOAD_SIZES, decode_rows
+from .source_index import check_source_index_content, check_source_index_payload
 from .string_index import check_string_index_payload
 from .summary import check_summary_payload
 from .terms import FormedBudget, FormedCapacityError, decode_terms
@@ -44,31 +45,43 @@ def _terms_grammar(frame: Frame, registry_version: int) -> _Grammar:
     )
 
 
-def _grammar(frame: Frame, registry_version: int) -> _Grammar:
+def _grammar(frame: Frame, segment_version: int, reader_version: int) -> _Grammar:
+    # The lower version holds the frame types; the segment's own version decides whether
+    # a code above version 1 is unknown (P1 2.7).
+    registry_version = min(segment_version, reader_version)
     kind = frame.frame_type
     if kind == 1:
-        return _terms_grammar(frame, registry_version)
+        return _terms_grammar(frame, segment_version)
     if kind in _PAYLOAD_SIZES:
         return lambda payload: decode_rows(
-            kind, frame.content, payload, registry_version=registry_version
+            kind, frame.content, payload, registry_version=segment_version
         )
     if kind in (6, 7):
         decode_records = decode_bindings if kind == 6 else decode_suppression
         return lambda payload: decode_records(
-            frame.content, payload, registry_version=registry_version
+            frame.content, payload, registry_version=segment_version
         )
+    if kind == 19 and registry_version >= 3:
+        return check_snapshot
     if kind == 24 and registry_version >= 3:
         return lambda payload: check_operation(kind, frame.content, payload)
     if kind == 22 and registry_version >= 3:
         return check_summary_payload
     if kind == 25 and registry_version >= 3:
         return check_string_index_payload
-    if kind == 15:
+    if kind == 26 and registry_version >= 3:
+        return lambda payload: check_source_index_payload(
+            payload, check_source_index_content(frame.content)
+        )
+    if kind == 15 or (kind == 21 and registry_version >= 3):
         return lambda payload: check_index_payload(
-            payload, registry_version=registry_version
+            payload,
+            registry_version=registry_version,
+            newer=segment_version > reader_version,
+            structural=kind == 21,
         )
     return lambda payload: decode_blob_content(
-        frame, payload, registry_version=registry_version
+        frame, payload, registry_version=segment_version
     )
 
 
@@ -108,7 +121,7 @@ def fails_before_refusal(
     segment's registry version does not hold is judged by P1 2.7 against the
     reader's version.
     """
-    grammar = _grammar(frame, min(segment_version, reader_version))
+    grammar = _grammar(frame, segment_version, reader_version)
     first = _failure(grammar, bytes(decoded[:refusal]), segment_version, reader_version)
     if first is None:
         return False

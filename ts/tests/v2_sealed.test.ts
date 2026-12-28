@@ -26,6 +26,14 @@ import {
     sealPlaintext,
 } from "../src/v2_sealed.js";
 import { openSealedSegment } from "../src/v2_sealed_segment.js";
+import { INNER_SEALED_MEMBERS } from "../src/v2_sealed.js";
+import {
+    judgeMemberLayout,
+    type MemberPassOutcome,
+} from "../src/v2_sealed_members.js";
+import type { WireFrame } from "../src/v2_segment.js";
+import { encodeCanonical } from "../src/browser_wire.js";
+import { Segment } from "./v2_state_release_fixture.js";
 
 const P8 = new URL("../../../vectors/v2/P8/", import.meta.url);
 const hex = (value: string): Uint8Array =>
@@ -363,6 +371,222 @@ test("the sealed member index of P8 8.3 gives the recorded layout and claim find
     }
 });
 
+const PARTIAL = new URL(
+    "../../../vectors/v2/proposals/sealed-member-partial-reads/",
+    import.meta.url,
+);
+
+interface TraceFrame {
+    o: number;
+    outer: string;
+    transparent?: boolean;
+    key?: string | null;
+    inner?: string;
+    counted?: boolean;
+    members?: number;
+    first?: number;
+    count_ok?: boolean;
+    order_ok?: boolean;
+    opener?: boolean;
+    unidentified?: boolean;
+}
+
+test("the member layout admits and breaks the frames of the partial-read traces (P8-62)", () => {
+    const traces = JSON.parse(
+        readFileSync(new URL("cases.json", PARTIAL), "utf8"),
+    ) as {
+        cases: {
+            name: string;
+            frames: TraceFrame[];
+            expect: { admitted: number[]; findings: { ordinal: number }[] };
+        }[];
+    };
+    // An unresolved frame with no identifier is no candidate and admits no index (P8-62).
+    const unidentified = {
+        name: "frame-with-no-identifier-before-an-index",
+        frames: [
+            { o: 1, outer: "sealed", key: "K", inner: "pack", members: 1 },
+            { o: 2, outer: "sealed", key: "K", inner: "unresolved" },
+            {
+                o: 2,
+                outer: "sealed",
+                key: "K",
+                inner: "sealed_members",
+                first: 0,
+                count_ok: true,
+                order_ok: true,
+            },
+        ].map((f, i): TraceFrame => ({
+            ...f,
+            counted: true,
+            unidentified: i === 1,
+        })),
+        expect: { admitted: [], findings: [{ ordinal: 2 }] },
+    };
+    for (const c of [...traces.cases, unidentified]) {
+        // A trace across two segments is judged by the reader, not by one pass.
+        if (c.frames.some((f) => f.opener)) continue;
+        const frames: WireFrame[] = [];
+        const outcomes = new Map<number, MemberPassOutcome>();
+        const keys = new Map<number, bigint | undefined>();
+        const ordinals = new Map<number, number>();
+        const add = (
+            frameType: bigint,
+            transparent: boolean,
+            ordinal: number,
+            unidentified = false,
+        ): number => {
+            const position = frames.length;
+            frames.push({
+                position,
+                frameType,
+                transparent,
+                link: {
+                    effectiveIdentifier: unidentified
+                        ? undefined
+                        : new Uint8Array(32),
+                },
+            } as unknown as WireFrame);
+            ordinals.set(position, ordinal);
+            return position;
+        };
+        add(17n, false, 0);
+        for (const f of c.frames) {
+            const sealed = f.outer === "sealed";
+            const position = add(
+                sealed ? 18n : 99n,
+                f.transparent === true,
+                f.o,
+                f.unidentified,
+            );
+            if (!sealed) continue;
+            keys.set(
+                position,
+                f.key === null ? undefined : BigInt(f.key === "K2" ? 1 : 0),
+            );
+            const resolved =
+                f.inner !== "unresolved" && f.inner !== "unattributed";
+            outcomes.set(position, {
+                resolved,
+                innerType:
+                    f.inner === "pack"
+                        ? 9n
+                        : f.inner === "sealed_members"
+                          ? INNER_SEALED_MEMBERS
+                          : 1n,
+                packMembers:
+                    f.inner === "pack" && f.counted
+                        ? new Array(f.members).fill({
+                              kind: 1n,
+                              digest: new Uint8Array(32),
+                          })
+                        : undefined,
+                memberIndex:
+                    f.inner === "sealed_members" && f.count_ok && f.order_ok
+                        ? { first: BigInt(f.first ?? 0), entries: [] }
+                        : undefined,
+            });
+        }
+        const { broken } = judgeMemberLayout({
+            frames,
+            outcomes,
+            keyIndexOf: (frame) => keys.get(frame.position),
+            spanOf: (position) => ({ offset: position, length: 1 }),
+            forward: true,
+        });
+        // A count or order mismatch is refused by P8-43, before the layout.
+        const local = c.frames
+            .filter((f) => f.count_ok === false || f.order_ok === false)
+            .map((f) => f.o);
+        assert.deepEqual(
+            broken.map((position) => ordinals.get(position)),
+            c.expect.findings
+                .map((f) => f.ordinal)
+                .filter((o) => !local.includes(o)),
+            c.name,
+        );
+    }
+});
+
+interface Expected {
+    opening: { reason: string; position: number }[];
+    index: { reason: string; position: number }[];
+    claims: { position: number }[];
+}
+
+test("a forward read of the partial-read inputs gives the layout findings and no member claim (P7 R19)", () => {
+    const physical = new URL("physical/", PARTIAL);
+    const { cases, sealing_input } = JSON.parse(
+        readFileSync(new URL("cases.json", physical), "utf8"),
+    ) as {
+        sealing_input: NonNullable<Case["read"]>["sealing_input"];
+        cases: {
+            name: string;
+            input: { file?: string };
+            // A case over two segments gives one expectation for each of them.
+            expect: Expected | { segments: Expected[] };
+        }[];
+    };
+    for (const c of cases) {
+        if (c.input.file === undefined) continue;
+        const parts = "segments" in c.expect ? c.expect.segments : [c.expect];
+        const data = Uint8Array.from(
+            readFileSync(new URL(c.input.file, physical)),
+        );
+        for (const forward of [false, true]) {
+            const findings = readWire(
+                data,
+                DEFAULT_CAPACITY,
+                [],
+            ).segments.flatMap(
+                (segment) =>
+                    openSealedSegment({
+                        segment,
+                        sealing: sealingOf({
+                            label: c.name,
+                            read: {
+                                sealing_input: {
+                                    recipient_keys: [],
+                                    ...sealing_input,
+                                },
+                            },
+                        } as Case),
+                        budget: new WorkBudget(UINT_MAX, UINT_MAX),
+                        read: { failedOpenings: new Map() },
+                        decodedLimit: DEFAULT_CAPACITY.decodedBytesPerFrame,
+                        readerRegistry: READER_REGISTRY_VERSION,
+                        decodedTotalLimit: DEFAULT_CAPACITY.decodedBytesPerRead,
+                        innerDecoded: { total: 0n },
+                        forward,
+                    }).findings,
+            );
+            const positions = (code: string, reason: string): number[] =>
+                findings
+                    .filter((x) => x.code === code && x.reason === reason)
+                    .map((x) => x.position ?? -1)
+                    .sort((a, b) => a - b);
+            const label = `${c.name} forward=${forward}`;
+            assert.deepEqual(
+                positions("malformed_value", "unordered_or_repeated"),
+                // A `keys` frame out of place is a finding of the opening procedure (P8-61).
+                parts
+                    .flatMap((e) => [...e.opening, ...e.index])
+                    .filter((f) => f.reason === "unordered_or_repeated")
+                    .map((f) => f.position)
+                    .sort((a, b) => a - b),
+                label,
+            );
+            assert.deepEqual(
+                positions("index_claim_failed", "sealed_members"),
+                forward
+                    ? []
+                    : parts.flatMap((e) => e.claims.map((f) => f.position)),
+                label,
+            );
+        }
+    }
+});
+
 test("padme of P8 6.5 gives the values of its examples and of the table of 13.6", () => {
     assert.equal(padmeLength(82), 88);
     assert.equal(padmeLength(100), 104);
@@ -396,4 +620,147 @@ test("P8 step 8 checks the segment registry and snapshot storage before decoding
         reason: "unregistered_value",
     });
     assert.equal(parseSealedInner(future, 4n).tag, "unknown");
+    // A tag or a codec that the reader does not hold waits for step 9 in a newer segment only,
+    // codec 0 never does, and a compressed record has a decoded length (P8-32, P8-33).
+    const unregistered = { tag: "malformed", reason: "unregistered_value" };
+    assert.equal(parseSealedInner(inner(11, "820405"), 4n).tag, "record");
+    assert.deepEqual(parseSealedInner(inner(11, "820405"), 3n), unregistered);
+    assert.deepEqual(parseSealedInner(inner(11, "820200"), 4n), unregistered);
+    assert.deepEqual(parseSealedInner(inner(11, "820202"), 3n), unregistered);
+    assert.deepEqual(parseSealedInner(inner(12, "820201"), 4n), forbidden);
+    // The record is a root of its own: the content of an unknown type is admitted with its
+    // deepest item at depth 1024 and refused at 1025 (P8 7.2, DEPTH).
+    for (const [arrays, tag] of [
+        [1022, "unknown"],
+        [1023, "too_deep"],
+    ] as const) {
+        const raw = hex(
+            `860c${"81".repeat(arrays)}00005820${"00".repeat(32)}810140`,
+        );
+        const padded = new Uint8Array(padmeLength(raw.length));
+        padded.set(raw);
+        assert.equal(parseSealedInner(padded, 4n).tag, tag, `${arrays}`);
+    }
+});
+
+// The decoded inner payload is a root of its own too.
+test("a sealed payload past the nesting limit is refused and the fold goes on", () => {
+    const key = {
+        keyId: new Uint8Array(32).fill(1),
+        segmentKey: new Uint8Array(32).fill(2),
+    };
+    const context = new Uint8Array(16);
+    // A violation that stands before the refused item replaces the refusal.
+    for (const [body, arrays, outcome] of [
+        ["", 1022, ["folded", []]],
+        ["", 1023, ["opaque", ["nesting_depth"]]],
+        ["82a0", 1023, ["opaque", ["wrong_type"]]],
+    ] as const) {
+        const segment = new Segment(key, context, 3n);
+        segment.put(
+            17n,
+            [1n, 0n],
+            encodeCanonical([[[key.keyId, 1n, context]], []]),
+        );
+        // A snapshot body `[role, item]`; the arrays wrap the one value of `item`.
+        segment.seal(11n, [], hex(`8201${body}${"81".repeat(arrays)}00`));
+        const wire = readWire(segment.data, DEFAULT_CAPACITY, []);
+        const opened = openSealedSegment({
+            segment: wire.segments[0],
+            sealing: { segmentKeys: [key], recipientKeys: [] },
+            budget: new WorkBudget(UINT_MAX, UINT_MAX),
+            read: { failedOpenings: new Map() },
+            decodedLimit: DEFAULT_CAPACITY.decodedBytesPerFrame,
+            readerRegistry: READER_REGISTRY_VERSION,
+            decodedTotalLimit: DEFAULT_CAPACITY.decodedBytesPerRead,
+            innerDecoded: { total: 0n },
+        });
+        assert.deepEqual(
+            [
+                opened.frames[0].fold.state,
+                opened.findings.map((finding) => finding.reason),
+            ],
+            outcome,
+            `${arrays}`,
+        );
+    }
+});
+
+// The stop is found in item order with the expected `id_base`, which the opened `terms` frames
+// move too (P1 3.3, P3 1.4). A frame with another `id_base` is malformed and stops nothing.
+test("a later value after an opened terms frame stops the sealed frames after it", () => {
+    const key = {
+        keyId: new Uint8Array(32).fill(1),
+        segmentKey: new Uint8Array(32).fill(2),
+    };
+    const context = new Uint8Array(16);
+    const terms = encodeCanonical([
+        [[1n, [0n], [1n], new TextEncoder().encode("a")]],
+        [],
+    ]);
+    for (const [base, fold] of [
+        [1n, "opaque"],
+        [0n, "folded"],
+    ] as const) {
+        const segment = new Segment(key, context, 4n);
+        segment.put(
+            17n,
+            [1n, 0n],
+            encodeCanonical([[[key.keyId, 1n, context]], []]),
+        );
+        segment.seal(1n, [0n, [[1n, 1n]], 2n, 1n], terms);
+        // The order 9 is a value of a later version.
+        segment.put(1n, [base, [[1n, 1n]], 9n, 1n], terms);
+        segment.seal(1n, [1n, [[1n, 1n]], 2n, 1n], terms);
+        const wire = readWire(segment.data, DEFAULT_CAPACITY, []);
+        const opened = openSealedSegment({
+            segment: wire.segments[0],
+            sealing: { segmentKeys: [key], recipientKeys: [] },
+            budget: new WorkBudget(UINT_MAX, UINT_MAX),
+            read: { failedOpenings: new Map() },
+            decodedLimit: DEFAULT_CAPACITY.decodedBytesPerFrame,
+            readerRegistry: READER_REGISTRY_VERSION,
+            decodedTotalLimit: DEFAULT_CAPACITY.decodedBytesPerRead,
+            innerDecoded: { total: 0n },
+        });
+        assert.deepEqual(
+            opened.frames.map((one) => one.fold.state),
+            ["folded", fold],
+            `id_base ${base}`,
+        );
+    }
+});
+
+// An inner frame exists once steps 8 and 9 have passed, so its runs reserve (P8 6.7, P3 2.1).
+test("a sealed terms frame refused for depth still reserves its ids", () => {
+    const key = {
+        keyId: new Uint8Array(32).fill(1),
+        segmentKey: new Uint8Array(32).fill(2),
+    };
+    const context = new Uint8Array(16);
+    const segment = new Segment(key, context, 4n);
+    segment.put(
+        17n,
+        [1n, 0n],
+        encodeCanonical([[[key.keyId, 1n, context]], []]),
+    );
+    // A block of a term kind that only a newer registry holds, with a value past the limit.
+    segment.seal(
+        1n,
+        [0n, [[9n, 1n]], 2n, 1n],
+        hex(`82818209${"81".repeat(1022)}8080`),
+    );
+    const wire = readWire(segment.data, DEFAULT_CAPACITY, []);
+    const opened = openSealedSegment({
+        segment: wire.segments[0],
+        sealing: { segmentKeys: [key], recipientKeys: [] },
+        budget: new WorkBudget(UINT_MAX, UINT_MAX),
+        read: { failedOpenings: new Map() },
+        decodedLimit: DEFAULT_CAPACITY.decodedBytesPerFrame,
+        readerRegistry: READER_REGISTRY_VERSION,
+        decodedTotalLimit: DEFAULT_CAPACITY.decodedBytesPerRead,
+        innerDecoded: { total: 0n },
+    });
+    assert.equal(opened.frames[0].fold.state, "opaque");
+    assert.ok(opened.frames[0].reserves !== undefined);
 });

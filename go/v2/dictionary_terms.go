@@ -80,6 +80,11 @@ type dictEntry struct {
 	resolved    int
 	depth       int
 	firstSource uint64
+	// byReference is true when the term is defined by a value reference or is a triple that
+	// holds such a term at any depth (P5-23g).
+	byReference bool
+	// sealed is true when a sealed frame defines the term or a term that it names.
+	sealed bool
 }
 
 // idRange is a run of identifiers: the decoded terms of a frame, or an opaque run
@@ -87,7 +92,9 @@ type dictEntry struct {
 type idRange struct {
 	start, count uint64
 	kind         uint64
-	entries      []dictEntry
+	// sealed is true for the identifiers that the inner frame of a sealed frame reserved.
+	sealed  bool
+	entries []dictEntry
 }
 
 // orderPart is one element of the order key of a term.
@@ -221,10 +228,10 @@ func (d *termDictionary) entry(id uint64) *dictEntry {
 }
 
 // reserve reserves the identifiers of an opaque terms frame from its runs without
-// expanding their counts.
-func (d *termDictionary) reserve(runs []termRun) {
+// expanding their counts. sealed states that the frame is an inner frame.
+func (d *termDictionary) reserve(runs []termRun, sealed bool) {
 	for _, run := range runs {
-		d.ranges = append(d.ranges, idRange{start: d.next.low, count: run.count, kind: run.kind})
+		d.ranges = append(d.ranges, idRange{start: d.next.low, count: run.count, kind: run.kind, sealed: sealed})
 		d.next, _ = d.next.plus(run.count)
 	}
 	d.hasPrevious = false
@@ -469,7 +476,10 @@ func (d *termDictionary) add(batch *decodedTerms, values map[valueRef]valueOctet
 				firstSource = min(firstSource, d.entry(component).firstSource)
 			}
 		}
-		d.appendEntry(id, dictEntry{wire: wire, resolved: resolved, depth: depth, firstSource: firstSource, arrival: arrival, term: value})
+		entry := dictEntry{wire: wire, resolved: resolved, depth: depth, firstSource: firstSource, arrival: arrival, term: value}
+		entry.byReference, entry.sealed = d.dependencies(wire, id)
+		entry.sealed = entry.sealed || batch.sealed
+		d.appendEntry(id, entry)
 		d.next, _ = d.next.plus(1)
 	}
 	d.previous, d.hasPrevious = nil, false
@@ -478,6 +488,51 @@ func (d *termDictionary) add(batch *decodedTerms, values map[valueRef]valueOctet
 		out.orderHolds = &holds
 	}
 	return out
+}
+
+// dependencies reports whether the definition of the term id depends on a value reference and
+// whether it names a term of a sealed frame.
+func (d *termDictionary) dependencies(wire wireTerm, id uint64) (byReference, sealed bool) {
+	var named []uint64
+	switch {
+	case wire.kind == 4:
+		named = wire.triple[:]
+	case (wire.kind == 2 || wire.kind == 5) && wire.form == 1:
+		named = []uint64{wire.datatype}
+	}
+	byReference = wire.kind == 5 || wire.kind == 7
+	for _, component := range named {
+		run := d.find(component)
+		switch {
+		case component >= id || run == nil:
+		case run.entries == nil:
+			byReference = byReference || run.kind == 5 || run.kind == 7
+			sealed = sealed || run.sealed
+		default:
+			e := &run.entries[component-run.start]
+			byReference, sealed = byReference || e.byReference, sealed || e.sealed
+		}
+	}
+	return byReference, sealed
+}
+
+// fork is the dictionary for a read of the prefix that journal reverses. appendEntry can grow
+// the last range in place, and the pool is shared but for its cursor.
+func (d *termDictionary) fork(journal *forwardJournal) *termDictionary {
+	copied, pool := *d, *d.pool
+	if n := len(d.ranges); n != 0 {
+		last := &d.ranges[n-1]
+		old := *last
+		journal.save(func() { *last = old })
+	}
+	existing := len(pool.terms)
+	journal.save(func() {
+		for _, added := range pool.terms[existing:] {
+			delete(pool.ids, added)
+		}
+	})
+	copied.pool = &pool
+	return &copied
 }
 
 func (d *termDictionary) appendEntry(id uint64, entry dictEntry) {

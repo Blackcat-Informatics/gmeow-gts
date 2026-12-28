@@ -1,8 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""P1 item classification, offsets, and locators (§§2.1, 2.2, 2.5–2.6)."""
+"""P1 item classification, offsets, and locators (§§2.1, 2.2, 2.5–2.6a)."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -18,7 +18,15 @@ _STRUCTURAL_INDEX_PREFIX = b"\x8b\x02\x15"
 _LOCATOR_SIZE = 11
 _UINT_MAX = (1 << 64) - 1
 
-type ItemKind = Literal["header", "resync", "frame", "offsets", "locator", "opaque"]
+type ItemKind = Literal[
+    "header",
+    "resync",
+    "frame",
+    "offsets",
+    "locator",
+    "snapshot_locator",
+    "opaque",
+]
 type ItemReason = Literal[
     "wrong_type",
     "not_deterministic",
@@ -27,7 +35,9 @@ type ItemReason = Literal[
     "forbidden_combination",
     "unknown_item_kind",
 ]
-type ClosingReason = WireReason | Literal["index_offsets", "index_locator"]
+type ClosingReason = (
+    WireReason | Literal["index_offsets", "index_locator", "snapshot_locator"]
+)
 
 
 _SNAPSHOT_LOCATOR = 6
@@ -105,13 +115,13 @@ def _classify_item_at(
         return Item("offsets", offset, end)
     if tag == 0:
         return Item("opaque", offset, end, "unregistered_value")
-    if registry_version <= reader_version:
-        # P2-57 judges the kind against the version of the segment. This reader does
-        # not read the snapshot locator, a kind that registry version 3 adds.
-        if tag != _SNAPSHOT_LOCATOR or reader_version < 3:
-            return Item("opaque", offset, end, "unregistered_value", tag)
+    if tag == _SNAPSHOT_LOCATOR and reader_version >= 3:
+        # P2-57 judges the kind against the version of the segment.
         if registry_version < 3:
             return Item("opaque", offset, end, "forbidden_combination", tag)
+        return Item("snapshot_locator", offset, end)
+    if registry_version <= reader_version:
+        return Item("opaque", offset, end, "unregistered_value", tag)
     return Item("opaque", offset, end, "unknown_item_kind", tag)
 
 
@@ -172,7 +182,7 @@ def _offsets_hold(
 def _locator_distance(data: bytes, item: Item) -> int:
     decoder = _Decoder(data, item.offset, WireError)
     decoder.record(2)
-    decoder.uint(minimum=3, maximum=3)
+    decoder.uint()
     offset = decoder.offset
     if data[offset] != 0x1B:
         decoder.uint()
@@ -190,17 +200,23 @@ def _check_closing_grammar(data: bytes, item: Item) -> None:
 
 
 def check_closing_items(
-    data: bytes, items: Sequence[Item | DamagedRegion], registry_version: int
+    data: bytes,
+    items: Sequence[Item | DamagedRegion],
+    registry_version: int,
+    close_holds: Callable[[int], bool] | None = None,
 ) -> list[ClosingFinding]:
     """Check closing items against one segment's observed item sequence.
 
     The sequence starts with the opener and includes opaque and transparent
     items. Use actual item boundaries so storage claims cannot move the walk.
     The caller supplies a readable segment after framing and recovery.
+    `close_holds` judges the distance of a placed snapshot locator against the
+    publication close before it (2.6a, step 3); without it no claim is judged.
     """
     results = []
     offsets_seen = False
     locator_seen = False
+    snapshot_seen = False
     last_index = None
     # A structural index is a closing index only at registry version 3 (P5 4.1a).
     index_prefixes = (
@@ -217,7 +233,10 @@ def check_closing_items(
                 position == len(items) - 2 and items[-1].kind == "locator"
             )
             misplaced = (
-                offsets_seen or locator_seen or not (final or followed_only_by_locator)
+                offsets_seen
+                or locator_seen
+                or snapshot_seen
+                or not (final or followed_only_by_locator)
             )
             offsets_seen = True
             if misplaced:
@@ -231,7 +250,7 @@ def check_closing_items(
                 if not holds:
                     results.append(ClosingFinding(position, "index_offsets"))
         elif item.kind == "locator":
-            misplaced = locator_seen or not final
+            misplaced = locator_seen or snapshot_seen or not final
             locator_seen = True
             if misplaced:
                 results.append(ClosingFinding(position, "unordered_or_repeated"))
@@ -243,4 +262,23 @@ def check_closing_items(
             else:
                 if not distance or item.offset - distance != last_index:
                     results.append(ClosingFinding(position, "index_locator"))
+        elif item.kind == "snapshot_locator":
+            misplaced = (
+                position != 3
+                or not final
+                or offsets_seen
+                or locator_seen
+                or snapshot_seen
+            )
+            snapshot_seen = True
+            if misplaced:
+                results.append(ClosingFinding(position, "unordered_or_repeated"))
+                continue
+            try:
+                distance = _locator_distance(data, item)
+            except WireError as error:
+                results.append(ClosingFinding(position, error.reason))
+            else:
+                if close_holds is not None and not close_holds(distance):
+                    results.append(ClosingFinding(position, "snapshot_locator"))
     return results

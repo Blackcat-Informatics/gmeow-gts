@@ -235,7 +235,7 @@ func (j *parityJudge) judge(frame *Frame, item Item, raw []byte, position int, p
 	if !ok {
 		return nil, &damaged
 	}
-	if read.geometry > 1 && j.newer && frame.cleanParity {
+	if read.geometry > 1 && j.newer && frame.cleanParity && valid {
 		return nil, nil
 	}
 	length := read.end - read.first

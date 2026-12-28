@@ -243,13 +243,15 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	}
 	decoded := f.storedPayload
 	switch {
-	case f.Type == sealedType && s.Opener.Registry >= 2 && b.capacity.RegistryVersion >= 2:
+	case f.Type == sealedType && b.capacity.RegistryVersion >= 2:
 		// P8 7.2 step 1: the payload of a sealed frame is the ciphertext, checked
 		// against decoded_length and payload_digest whatever its storage holds;
 		// no step that decodes a payload runs, and P8-19 judges the storage.
 		if uint64(len(decoded)) != f.DecodedLength {
 			return Payload{State: Damaged, Reason: DecodedLength}
 		}
+	case !f.storage.reference && (f.storage.tag > 2 || f.storage.codec > 1):
+		return Payload{State: Unchecked, Reason: UnknownCodec}
 	case f.storage.reference:
 		target, found := s.referenced(f)
 		if found != nil {
@@ -264,7 +266,7 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		if uint64(len(decoded)) != f.DecodedLength {
 			return Payload{State: Damaged, Reason: DecodedLength}
 		}
-	case f.storage.tag == 2 && f.storage.codec == 1:
+	default:
 		header := zstdHeader(f.DecodedLength)
 		blocks, ok := bytes.CutPrefix(decoded, header)
 		if f.DecodedLength == 0 || !ok {
@@ -277,15 +279,15 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		if decoded == nil {
 			return Payload{State: Damaged, Reason: DecodeFailed}
 		}
-	default:
-		return Payload{State: Unchecked, Reason: UnknownCodec}
 	}
 
 	digest := hash("gts2 payload", decoded)
 	if !bytes.Equal(digest[:], f.payloadDigest) {
 		return Payload{State: Damaged, Reason: PayloadDigest}
 	}
-	if cborPayload(f.Type) || f.structural {
+	// The payload of a type that the reader does not hold for the segment has no grammar.
+	held := f.Type <= lastRegisteredFrame || heldFrameType(f.Type, min(s.Opener.Registry, b.capacity.RegistryVersion))
+	if held && (cborPayload(f.Type) || f.Type == structuralIndexType || f.Type == snapshotType) {
 		// The grammar decides only what stands before the first item deeper than the
 		// limit, at every registry version; a payload that holds no such item has no
 		// refusal to precede, and the wire read judges no content.

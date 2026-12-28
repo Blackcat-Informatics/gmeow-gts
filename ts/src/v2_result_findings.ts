@@ -43,22 +43,23 @@ const STEPS: Record<FindingCode, number> = {
     repair_failed: 9,
     repaired: 9,
     unprotected_tail: 10,
-    declared_order_violated: 15,
-    forward_reference: 15,
-    position_constraint: 15,
-    ill_formed_term: 15,
-    opaque_term: 15,
+    declared_order_violated: 11,
+    forward_reference: 16,
+    position_constraint: 16,
+    ill_formed_term: 16,
+    opaque_term: 16,
     commit_count_mismatch: 13,
     commit_root_mismatch: 13,
     uncommitted_tail: 13,
     unreferenced_unit: 14,
-    conflicting_declaration: 14,
+    conflicting_declaration: 16,
     missing_dependency: 17,
     suppression_unmatched: 17,
     binding_unanchored: 17,
-    labelling_refused: 18,
+    // The segment's list; the file's list gives its own step.
+    labelling_refused: 15,
     index_claim_failed: 19,
-    seal_scope_violated: 11,
+    seal_scope_violated: 14,
     signature_invalid: 20,
     signature_unverified: 20,
     profile_violation: 21,
@@ -99,7 +100,12 @@ export function stepOf(code: FindingCode, reason: Reason | undefined): number {
         // The items step judges an envelope's frame type and an item's kind.
         return 4;
     }
-    if (code === "missing_dependency" && reason === "chunk") return 11;
+    if (code === "missing_dependency") {
+        if (reason === "chunk") return 14;
+        if (reason === "value") return 16;
+    }
+    // A rebuild whose bytes disagree with its declaration (P7 3, R14).
+    if (reason === "blob_length" || reason === "blob_digest") return 14;
     return STEPS[code];
 }
 

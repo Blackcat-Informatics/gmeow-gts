@@ -63,8 +63,8 @@ internal class RecordWalk(
     private val data: ByteArray,
     start: Int,
     internal val end: Int,
-    private val registry: ULong = 1uL,
-    private val reader: ULong = 1uL,
+    internal val registry: ULong = 1uL,
+    internal val reader: ULong = 1uL,
 ) {
     internal var offset = start
 

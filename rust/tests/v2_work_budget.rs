@@ -591,10 +591,30 @@ fn check_vectors(names: &[String], known: Known<'_>) {
 }
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
-/// wording of the outcome (see [`Known::outcomes`]). Each wording names a case that records no
-/// result.
-const SEALED_OUTCOMES: &[(&str, &[&str])] =
-    &[("the case records no result", &["P8/p8-input-precedence#"])];
+/// wording of the outcome (see [`Known::outcomes`]). A case that records no result in its document
+/// has nothing to compare. The two cases that differ record, for a fold with no line and no record,
+/// a `content_digest` other than the digest of the empty sequence that `L1` states (P3 8.1).
+const SEALED_OUTCOMES: &[(&str, &[&str])] = &[
+    (
+        "the case records no result",
+        &[
+            "P8/p8-input-precedence#",
+            "P8/p8-members-layout-cut#",
+            "P8/p8-members-layout-missing#absent",
+            "P8/p8-members-layout-missing#after-next-pack",
+            "P8/p8-members-layout-missing#boundary-fits",
+            "P8/p8-members-layout-missing#clear-between",
+            "P8/p8-members-layout-pass#",
+        ],
+    ),
+    (
+        "the computed result is not the recorded result",
+        &[
+            "P8/p8-members-first-below-boundary#",
+            "P8/p8-members-first-names-neighbour#",
+        ],
+    ),
+];
 
 const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[(
     "the case records no result",
@@ -710,27 +730,9 @@ fn every_labelling_vector_stops_or_reads_as_recorded() {
     check_vectors(&names, Known::default());
 }
 
-/// The P8 vectors that read a file with sealed frames, by the start of their names: the key wrap, the
-/// seal and its key table, the sealed frame itself, the two-key, recipient and private-dictionary
-/// shapes, and the cases of the cipher, the commitment, the context, a lifted segment and a state
-/// held in sealed blobs. The sealed member index, the sealed snapshot and the converter are later
-/// milestones and are not in the list.
-const SEALED_CASE_PREFIXES: [&str; 14] = [
-    "p8-input-",
-    "p8-wrap-",
-    "p8-seal-",
-    "p8-keys-",
-    "p8-sealed-",
-    "p8-two-keys",
-    "p8-recipient-",
-    "p8-private-dictionary",
-    "p8-aead",
-    "p8-context",
-    "p8-commitment",
-    "p8-committing-ciphertext",
-    "p8-segment-lift",
-    "p8-state-sealed-blob",
-];
+/// The P8 vectors of the frames and of the sealed frames of a file, by the start of their names. A
+/// vector whose cases read no file is left out by [`sealed_case_vectors`].
+const SEALED_CASE_PREFIXES: [&str; 2] = ["p8-", "sealed-"];
 
 /// The names of the P8 case vectors of [`SEALED_CASE_PREFIXES`]: those whose cases read a file.
 fn sealed_case_vectors() -> Vec<String> {
@@ -745,8 +747,8 @@ fn sealed_case_vectors() -> Vec<String> {
 }
 
 /// INVARIANT: every P8 case vector that reads sealed frames gives the recorded `read_result` byte for
-/// byte, or is a named gap: a read whose findings of P8 3.4 or whose inner pack, compressed payload
-/// or sealed member index the encoder does not decide yet is not checked.
+/// byte, or is one of the named cases of [`SEALED_OUTCOMES`]. A `suppress` frame opened
+/// from a sealed frame that no trusted key signs is counted as unauthenticated (P3 9.4).
 #[test]
 fn every_sealed_case_vector_reads_as_recorded_or_is_a_named_gap() {
     check_vectors(
@@ -756,11 +758,26 @@ fn every_sealed_case_vector_reads_as_recorded_or_is_a_named_gap() {
             ..Known::default()
         },
     );
+    let name = "P8/p8-audiences-suppress";
+    let mut case = corpus(name)["cases"]
+        .as_array()
+        .expect("the cases of the vector")
+        .iter()
+        .find(|case| case["label"] == "every-key")
+        .expect("the case with every key")
+        .clone();
+    case["read"]["trusted_keys"] = Value::Array(Vec::new());
+    let read = read_case(name, &case, None, ReadAccess::Whole);
+    let result = read.result.expect("a read result");
+    // The fields `visible`, `end` and `left_out` end the result, and the last commit has no
+    // authenticated signature either.
+    assert_eq!(result[result.len() - 5..], [0x82, 1, 1, 2, 0]);
 }
 
 /// The `opaque_reason` codes that P8 7.2 gives a sealed frame that is not opened (P8 3.6).
 const OPAQUE_DAMAGED: u64 = 1;
 const OPAQUE_MALFORMED: u64 = 2;
+const OPAQUE_UNSUPPORTED_CRITICAL: u64 = 4;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
 const OPAQUE_MISSING_KEY: u64 = 9;
@@ -818,16 +835,15 @@ fn check_sealed_outcomes(name: &str, case: &Value, read: &gmeow_gts::v2::reader:
             (17, 1, _, Some(SealedOutcome::KeysApplied { .. }))
             | (17, 3, Some(OPAQUE_MALFORMED), Some(SealedOutcome::KeysRefused))
             | (18, 1, _, Some(SealedOutcome::Opened(InnerFrame { unfolded: None, .. })))
-            // A frame that no judgement reaches: its link is broken or its payload unchecked.
-            | (_, 3, Some(_), None)
+            // An inner frame that the judgement of its type refuses (P8 7.2, step 10).
             | (
                 18,
                 3,
-                Some(OPAQUE_MALFORMED),
-                Some(SealedOutcome::Opened(InnerFrame {
-                    unfolded: Some(_), ..
-                })),
-            ) => true,
+                Some(OPAQUE_MALFORMED | OPAQUE_UNSUPPORTED_CRITICAL),
+                Some(SealedOutcome::Opened(_)),
+            )
+            // A frame that no judgement reaches: its link is broken or its payload unchecked.
+            | (_, 3, Some(_), None) => true,
             (18, 3, Some(code), Some(SealedOutcome::NotOpened(not_opened))) => {
                 matches!(
                     (code, not_opened),
@@ -836,9 +852,13 @@ fn check_sealed_outcomes(name: &str, case: &Value, read: &gmeow_gts::v2::reader:
                             OPAQUE_MALFORMED,
                             NotOpened::Malformed | NotOpened::MalformedPayload
                         )
-                        | (OPAQUE_EXCEEDS_CAPACITY, NotOpened::ExceedsCapacity)
-                        | (OPAQUE_UNKNOWN_CODEC, NotOpened::UnknownCodec)
+                        | (
+                            OPAQUE_EXCEEDS_CAPACITY,
+                            NotOpened::ExceedsCapacity | NotOpened::PayloadCapacity
+                        )
+                        | (OPAQUE_UNKNOWN_CODEC, NotOpened::UnknownCodec(_))
                         | (OPAQUE_MISSING_KEY, NotOpened::MissingKey)
+                        | (OPAQUE_UNSUPPORTED_CRITICAL, NotOpened::UnknownInner)
                 )
             }
             _ => false,
@@ -863,6 +883,7 @@ fn the_p7_sealed_vectors_read_as_recorded_or_are_named_gaps() {
             "P7/read__capacity__rebuilt-sealed".to_owned(),
             "P7/read__capacity__total-sealed".to_owned(),
             "P7/read__capacity__total-sealed-at-capacity".to_owned(),
+            "P7/read__sealed-snapshot".to_owned(),
         ],
         Known {
             outcomes: P7_SEALED_OUTCOMES,

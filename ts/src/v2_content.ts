@@ -32,6 +32,7 @@ import {
 } from "./v2_labelling.js";
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented, unknownType } from "./v2_scope.js";
+import { UNKNOWN_VALUE, type AdmissionFailure } from "./v2_admission.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import {
     compareSummary,
@@ -47,6 +48,7 @@ import {
     sourceClaims,
     type SourceDeclaration,
 } from "./v2_source_index.js";
+import { closingIndex, PARITY } from "./v2_frame.js";
 import type { FindingCode, OpaqueReason, Reason } from "./v2_read_result.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 import {
@@ -277,15 +279,20 @@ export interface ContentContext {
     /** The reason that the content of each frame of the blob part is malformed, by position (P4 3). */
     readonly blobErrors: ReadonlyMap<number, string>;
     /** The first violation of the admitted frames of registry version 3 that fold no content, by position (P7 R11). */
-    readonly admitted: ReadonlyMap<number, Reason>;
+    readonly admitted: ReadonlyMap<number, AdmissionFailure>;
     /** The findings of the admission and comparison of the string indexes, by position (P5 4.6). */
     readonly stringIndexFindings: readonly {
         readonly position: number;
         readonly code: FindingCode;
         readonly reason: Reason;
     }[];
+    /** Whether the segment holds a `keys` or `sealed` frame, and whether its header has `canonical` (P8-28). */
+    readonly sealedSegment: boolean;
+    readonly canonicalClaimed: boolean;
     /** The positions of the sealed frames whose critical inner type stops the fold (P8-33). */
     readonly stops: ReadonlySet<number>;
+    /** The content of each sealed `terms` frame refused for depth, by position (P3 2.1). */
+    readonly reserves: ReadonlyMap<number, Uint8Array>;
     /** The blob declarations of the segment, by the position of the frame that gives them (P4 5). */
     readonly declarations: ReadonlyMap<number, readonly SourceDeclaration[]>;
     /** The values that stand before the frame at a position of this segment (P3 2.6). */
@@ -586,6 +593,7 @@ function digestOf(cursor: RdfCursor): Uint8Array {
 /** Reads one block as its own tag shapes it (P3 2.2, step 2 of 1.4); the tag is judged against its run later (P3-9). */
 function readBlock(cursor: RdfCursor): Block {
     const arity = cursor.array();
+    requireRdf(arity > 0n, "wrong_length");
     const kind = cursor.code(7n);
     switch (kind) {
         case KIND_IRI: {
@@ -833,44 +841,82 @@ export class Dictionary {
     }
 
     /**
-     * The count of ids that a reservation too large to hold stands for: they come first, hold no
-     * definition and are read as unreadable terms of the kind of their run (P3 2.1, AN ID IS A uint).
-     * The arrays of the dictionary start at the id `base`.
+     * The runs of ids that opaque `terms` frames reserve, in id order. No array holds such an id:
+     * it is an unreadable term of the kind of its run, and a run takes one entry whatever its count
+     * (P3 2.1, AN ID IS A uint). `slot` is the number of held ids before the run and `held` the
+     * number of reserved ids up to its end.
      */
-    base = 0n;
+    private readonly gaps: {
+        readonly start: bigint;
+        readonly end: bigint;
+        readonly kind: number;
+        readonly slot: number;
+        readonly held: bigint;
+    }[] = [];
 
-    /** The kind of each run of the ids before `base`, with the first id after the run. */
-    private readonly gaps: { readonly end: bigint; readonly kind: number }[] =
-        [];
-
-    /** Reserves `count` ids of `kind` that no array holds, before any id that an array holds. */
+    /** Reserves the next `count` ids for a run of `kind` that no array holds. */
     reserveGap(count: bigint, kind: number): void {
-        this.base += count;
-        this.gaps.push({ end: this.base, kind });
+        const start = this.reserved;
+        this.gaps.push({
+            start,
+            end: start + count,
+            kind,
+            slot: this.definitions.length,
+            held: this.gapTotal + count,
+        });
     }
 
-    /** The index in the arrays of an id, which is negative for an id before `base`. */
+    private get gapTotal(): bigint {
+        return this.gaps.length === 0
+            ? 0n
+            : this.gaps[this.gaps.length - 1].held;
+    }
+
+    /** The number of leading runs that `before` accepts; it accepts a prefix of them. */
+    private runsBefore(
+        before: (gap: { start: bigint; slot: number }) => boolean,
+    ): number {
+        let low = 0;
+        let high = this.gaps.length;
+        while (low < high) {
+            const middle = (low + high) >> 1;
+            if (before(this.gaps[middle])) low = middle + 1;
+            else high = middle;
+        }
+        return low;
+    }
+
+    /** The index in the arrays of an id, which is negative for an id of a reserved run. */
     slot(id: bigint): number {
-        return Number(id - this.base);
+        const count = this.runsBefore((gap) => gap.start <= id);
+        if (count === 0) return Number(id);
+        const gap = this.gaps[count - 1];
+        return id < gap.end ? -1 : Number(id - gap.held);
     }
 
-    /** The `term_kind` of an id, for the ids before `base` as well. */
+    /** The id that the array index `slot` holds. */
+    idOf(slot: number): bigint {
+        const count = this.runsBefore((gap) => gap.slot <= slot);
+        return BigInt(slot) + (count === 0 ? 0n : this.gaps[count - 1].held);
+    }
+
+    /** The `term_kind` of an id, for the ids of the reserved runs as well. */
     kindOf(id: bigint): number | undefined {
-        if (id >= this.base) return this.kinds[this.slot(id)];
-        return this.gaps.find((gap) => id < gap.end)?.kind;
+        const count = this.runsBefore((gap) => gap.start <= id);
+        const gap = count === 0 ? undefined : this.gaps[count - 1];
+        if (gap !== undefined && id < gap.end) return gap.kind;
+        return this.kinds[this.slot(id)];
     }
 
     /** Whether the term `id` draws on an id before `cutoff` (P3 2.8). */
     drawnBefore(id: bigint, cutoff: bigint): boolean {
         const source = this.sources[this.slot(id)];
-        return source === undefined
-            ? id < cutoff
-            : this.base + BigInt(source) < cutoff;
+        return source === undefined ? id < cutoff : this.idOf(source) < cutoff;
     }
 
     /** The id that the next `terms` frame expects as its base (P3 2.1). */
     get reserved(): bigint {
-        return this.base + BigInt(this.definitions.length);
+        return BigInt(this.definitions.length) + this.gapTotal;
     }
 
     /**
@@ -1132,6 +1178,15 @@ class Fold {
                     !this.inDoubt &&
                     !this.dictionary.drawnBefore(id, this.cutoff),
             ),
+            residual: ids.map((id) => {
+                if (id >= this.dictionary.reserved || this.inDoubt)
+                    return false;
+                const kind = this.dictionary.kindOf(id);
+                return (
+                    (kind === 5 || kind === 7) &&
+                    !this.dictionary.drawnBefore(id, this.cutoff)
+                );
+            }),
         });
     }
 
@@ -2515,7 +2570,7 @@ export function foldContent(
     }
     // Each readable typed value gives one record line, the pair of VALUES (P3 5.1, 6.2).
     for (const { id, kind } of dictionary.values) {
-        const label = fold.term(dictionary.base + BigInt(id));
+        const label = fold.term(dictionary.idOf(id));
         const payload = fromUint8(
             encodeCanonical([RECORD_VALUE, [BigInt(kind), [1n]]]),
         );
@@ -2687,6 +2742,14 @@ function judgeFrames(
 ): TrailFrame[] {
     let hiddenBefore = 0n;
     let stopped = false;
+    if (context.sealedSegment && context.canonicalClaimed) {
+        // A sealed segment claims no canonical form, with any value of the claim (P8-28).
+        findings.push({
+            position: 0,
+            code: "malformed_value",
+            reason: "forbidden_combination",
+        });
+    }
     const trail: TrailFrame[] = [];
     let ordinary = 0;
     for (const frame of segment.frames) {
@@ -2722,8 +2785,40 @@ function judgeFrames(
             }
             continue;
         }
-        if (stopped && !frame.transparent) {
-            // A frame after a stop is opaque and folds nothing (P3 7.2).
+        if (context.sealedSegment && closingIndex(type, context.registry)) {
+            // A sealed segment holds no closing index, before a stop or after it (P8-28).
+            // An item has one `malformed_value`, so an earlier one stands for this (P1-9).
+            const reported =
+                "error" in frame.envelope ||
+                (frame.payload.state.kind === "damaged" &&
+                    frame.payload.state.damage === "codec_constraint");
+            if (!reported) {
+                findings.push({
+                    position: frame.position,
+                    code: "malformed_value",
+                    reason: "forbidden_combination",
+                });
+            }
+            applies.set(frame.position, new Set(["malformed"]));
+            if (frame.link.state === "broken" && !frame.transparent) {
+                hiddenBefore = dictionary.reserved;
+            }
+            continue;
+        }
+        if (stopped && type !== PARITY) {
+            // Every later frame but parity is opaque and folds nothing, transparent or not (P7 1.3).
+            const after = segment.indexes.find(
+                (index) => index.position === frame.position,
+            );
+            if (after?.outcome.kind === "malformed_payload") {
+                findings.push({
+                    position: frame.position,
+                    code: "malformed_value",
+                    reason: after.outcome.error.reason,
+                });
+                applies.set(frame.position, new Set(["malformed", "stopped"]));
+                continue;
+            }
             applies.set(frame.position, new Set(["stopped"]));
             continue;
         }
@@ -2765,7 +2860,43 @@ function judgeFrames(
             if (critical) stopped = true;
             continue;
         }
+        // A value of a later version makes the frame one of unknown type (P2-62).
+        const unknownValue = (held: bigint, critical: boolean): void => {
+            findings.push({
+                position: frame.position,
+                code: critical
+                    ? "unsupported_critical"
+                    : "unknown_enumeration_value",
+                ...(critical ? {} : { reason: "unknown_frame_type" }),
+                subject: { kind: "frame_type", code: held },
+            });
+            applies.set(
+                frame.position,
+                new Set([
+                    critical ? "unsupported_critical" : "unknown_frame_type",
+                ]),
+            );
+            if (critical) stopped = true;
+        };
+        if (
+            check?.outcome.kind === "unknown_enumeration" &&
+            type !== undefined &&
+            "frame" in frame.envelope
+        ) {
+            // An index with a value of a later version is a frame of unknown type (P2-62).
+            unknownValue(type, frame.envelope.frame.critical);
+            continue;
+        }
         const blobError = context.blobErrors.get(frame.position);
+        const judged = blobError ?? context.admitted.get(frame.position);
+        if (
+            judged === UNKNOWN_VALUE &&
+            type !== undefined &&
+            "frame" in frame.envelope
+        ) {
+            unknownValue(type, frame.envelope.frame.critical);
+            continue;
+        }
         if (blobError !== undefined) {
             findings.push({
                 position: frame.position,
@@ -2780,7 +2911,7 @@ function judgeFrames(
             findings.push({
                 position: frame.position,
                 code: "malformed_value",
-                reason: admitted,
+                reason: admitted as Reason,
             });
             applies.set(frame.position, new Set(["malformed"]));
             continue;
@@ -2788,6 +2919,16 @@ function judgeFrames(
         const indexFindings = context.stringIndexFindings.filter(
             (finding) => finding.position === frame.position,
         );
+        if (
+            type !== undefined &&
+            "frame" in frame.envelope &&
+            indexFindings.some(
+                (finding) => finding.code === "unknown_enumeration_value",
+            )
+        ) {
+            unknownValue(type, frame.envelope.frame.critical);
+            continue;
+        }
         if (indexFindings.length > 0) {
             for (const finding of indexFindings) {
                 findings.push({ ...finding, position: frame.position });
@@ -2800,6 +2941,14 @@ function judgeFrames(
                 applies.set(frame.position, new Set(["malformed"]));
             }
             continue;
+        }
+        const sealedRuns = context.reserves.get(frame.position);
+        if (sealedRuns !== undefined) {
+            reserveRuns(
+                sealedRuns,
+                dictionary,
+                (context.segmentRegistry ?? 0n) > context.registry,
+            );
         }
         if (
             type !== TERMS_FRAME &&
@@ -2823,24 +2972,7 @@ function judgeFrames(
                 (context.segmentRegistry ?? 0n) > context.registry &&
                 "frame" in frame.envelope
             ) {
-                const critical = frame.envelope.frame.critical;
-                findings.push({
-                    position: frame.position,
-                    code: critical
-                        ? "unsupported_critical"
-                        : "unknown_enumeration_value",
-                    ...(critical ? {} : { reason: "unknown_frame_type" }),
-                    subject: { kind: "frame_type", code: type },
-                });
-                applies.set(
-                    frame.position,
-                    new Set([
-                        critical
-                            ? "unsupported_critical"
-                            : "unknown_frame_type",
-                    ]),
-                );
-                if (critical) stopped = true;
+                unknownValue(type, frame.envelope.frame.critical);
                 return;
             }
             findings.push({
@@ -2890,17 +3022,29 @@ function judgeFrames(
                             frame.position,
                             new Set(["exceeds_capacity"]),
                         );
-                        reserveRuns(frame, dictionary);
+                        reserveRuns(
+                            frame.content,
+                            dictionary,
+                            (context.segmentRegistry ?? 0n) > context.registry,
+                        );
                         dictionary.previousKey = undefined;
                         continue;
                     }
                     if (!(error instanceof RdfProjectionError)) throw error;
                     malformed(error);
-                    reserveRuns(frame, dictionary);
+                    reserveRuns(
+                        frame.content,
+                        dictionary,
+                        (context.segmentRegistry ?? 0n) > context.registry,
+                    );
                     dictionary.previousKey = undefined;
                 }
             } else {
-                reserveRuns(frame, dictionary);
+                reserveRuns(
+                    frame.content,
+                    dictionary,
+                    (context.segmentRegistry ?? 0n) > context.registry,
+                );
                 dictionary.previousKey = undefined;
             }
         } else if (decoded !== undefined) {
@@ -3042,7 +3186,12 @@ function judgeIndexClaims(
                         rows: one.rows,
                         terms: one.terms,
                         record: records.get(one.frame.position),
-                        opaque: applies.has(one.frame.position),
+                        unavailable:
+                            one.frame.link.state === "broken" ||
+                            decodedOf(one.frame) === undefined ||
+                            applies.has(one.frame.position) ||
+                            context.stops.has(one.frame.position) ||
+                            one.frame.position >= context.doubtAt,
                     })),
                 blocked,
                 {
@@ -3109,67 +3258,92 @@ function judgeIndexClaims(
     if (added) findings.sort((left, right) => left.position - right.position);
 }
 
-/** The most ids that one malformed `terms` frame may reserve in the dictionary of this reader. */
-const MAX_HELD_RESERVATION = 1n << 22n;
+/** The number of `term_kind` values of the registry (P2-86). */
+const TERM_KINDS = 7n;
+
+/**
+ * The runs of the content record of a `terms` frame and the ids they reserve after `reserved`, or
+ * `undefined` for a record without them. A `term_kind` outside the registry makes them not well
+ * formed, except a nonzero one in a segment `newer` than the reader (P3-5).
+ *
+ * @throws RdfProjectionError when the runs are not well formed.
+ */
+function runsOf(
+    content: Uint8Array,
+    reserved: bigint,
+    newer: boolean,
+): { runs: { kind: bigint; count: bigint }[]; total: bigint } | undefined {
+    const cursor = new RdfCursor(content);
+    const size = cursor.array();
+    if (size < 2n) return undefined;
+    // The `id_base` is judged by the frame, not by its reservation (P3-6).
+    cursor.skip();
+    const runs = cursor.list(() => {
+        cursor.record(2);
+        const kind = cursor.uint();
+        const count = cursor.positive();
+        return { kind, count };
+    });
+    if (runs.length === 0) return undefined;
+    let total = 0n;
+    runs.forEach((run, index) => {
+        requireRdf(
+            run.kind !== 0n && (run.kind <= TERM_KINDS || newer),
+            "unregistered_value",
+        );
+        requireRdf(
+            index === 0 || run.kind !== runs[index - 1].kind,
+            "not_deterministic",
+        );
+        total += run.count;
+    });
+    requireRdf(reserved + total <= 1n << 64n, "out_of_range");
+    return { runs, total };
+}
+
+/**
+ * The first id that no `terms` frame reserves after one with this content record, when `reserved`
+ * was that id before it. Every frame with well-formed runs reserves, folded or not (P3 2.1).
+ */
+export function reservedAfter(
+    content: Uint8Array,
+    reserved: bigint,
+    newer: boolean,
+): bigint {
+    try {
+        return reserved + (runsOf(content, reserved, newer)?.total ?? 0n);
+    } catch (error) {
+        if (!(error instanceof RdfProjectionError)) throw error;
+        return reserved;
+    }
+}
+
+/** Whether the content record of a `terms` frame states `reserved` as its `id_base` (P3 1.4). */
+export function statesIdBase(content: Uint8Array, reserved: bigint): boolean {
+    try {
+        const cursor = new RdfCursor(content);
+        cursor.record(4);
+        return cursor.uint() === reserved;
+    } catch (error) {
+        if (!(error instanceof RdfProjectionError)) throw error;
+        return false;
+    }
+}
 
 /**
  * Reserves the ids that the runs of the content record of a `terms` frame name, for a frame that is
  * opaque or malformed: its terms are unknown but the ids of the frames after it are not moved.
  */
-function reserveRuns(frame: WireFrame, dictionary: Dictionary): void {
+function reserveRuns(
+    content: Uint8Array,
+    dictionary: Dictionary,
+    newer: boolean,
+): void {
     try {
-        const cursor = new RdfCursor(frame.content);
-        const size = cursor.array();
-        if (size < 2n) return;
-        // The `id_base` is judged by the frame, not by its reservation (P3-6).
-        cursor.skip();
-        const runs = cursor.list(() => {
-            cursor.record(2);
-            const kind = cursor.uint();
-            const count = cursor.positive();
-            return { kind, count };
-        });
-        if (runs.length === 0) return;
-        let total = 0n;
-        runs.forEach((run, index) => {
-            requireRdf(
-                index === 0 || run.kind !== runs[index - 1].kind,
-                "not_deterministic",
-            );
-            total += run.count;
-        });
-        requireRdf(dictionary.reserved + total <= 1n << 64n, "out_of_range");
-        // A run too large to hold stands for ids that no array holds; only the ids before every held
-        // term can be such a gap (P3 2.1).
-        let dense = 0n;
-        for (const run of runs) {
-            if (run.count <= MAX_HELD_RESERVATION) {
-                dense += run.count;
-            } else if (dictionary.definitions.length > 0 || dense > 0n) {
-                throw notImplemented(
-                    "a reservation of more ids than the dictionary holds after terms that it holds (P3 2.1, AN ID IS A uint)",
-                );
-            }
-        }
-        if (dense > MAX_HELD_RESERVATION) {
-            throw notImplemented(
-                "a reservation of more ids than the dictionary holds (P3 2.1, AN ID IS A uint)",
-            );
-        }
-        for (const run of runs) {
-            if (run.count > MAX_HELD_RESERVATION) {
-                dictionary.reserveGap(run.count, Number(run.kind));
-                continue;
-            }
-            for (let index = 0n; index < run.count; index++) {
-                dictionary.push(
-                    Number(run.kind),
-                    undefined,
-                    undefined,
-                    undefined,
-                    false,
-                );
-            }
+        const listed = runsOf(content, dictionary.reserved, newer);
+        if (listed === undefined) return;
+        for (const run of listed.runs) {
+            dictionary.reserveGap(run.count, Number(run.kind));
         }
     } catch (error) {
         if (!(error instanceof RdfProjectionError)) throw error;

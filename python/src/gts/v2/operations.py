@@ -4,14 +4,9 @@
 
 from dataclasses import dataclass
 
-from ._content import ContentError, UnknownContentCode
+from ._content import ContentError, UnknownContentCode, content_code
 from ._decode import _Decoder
-from .frame import Frame
-from .framing import ItemFramingError, item_end
 from .state_image import Pin
-
-_CERTIFICATION = 20
-_CERTIFICATION_BYTES = 1 << 20
 
 type Grant = tuple[int, int, int]
 type Parameter = tuple[str, str, str, int]
@@ -39,7 +34,7 @@ class Descriptor:
 def _pin(cursor: _Decoder) -> Pin:
     cursor.record(2)
     cursor.record(2)
-    cursor.uint(minimum=1, maximum=1)
+    content_code(cursor, 1, 3)
     return Pin(bytes(cursor.bytes(32)), cursor.uint())
 
 
@@ -124,7 +119,11 @@ def _limits(cursor: _Decoder) -> tuple[int, ...]:
 
 
 def descriptor(payload: bytes | memoryview) -> Descriptor:
-    """Read a closed operation descriptor without loading its assets or runtime."""
+    """Read a closed operation descriptor without loading its assets or runtime.
+
+    Raise `UnknownContentCode` for a digest algorithm that registry version 3 lacks;
+    the caller judges it by the version of the segment (P1 2.7).
+    """
     if len(payload) > 1 << 20:
         raise ContentError("out_of_range", 0)
     cursor = _Decoder(payload, 0, ContentError)
@@ -151,47 +150,17 @@ def descriptor(payload: bytes | memoryview) -> Descriptor:
     return result
 
 
-def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
-    """Check only the carrier of a snapshot or certification frame.
+def check_snapshot(payload: bytes | memoryview) -> None:
+    """Check the role and the body item of a snapshot payload (P10 4.1).
 
-    The operation that uses the frame judges the evidence it carries.
+    A role that no version holds is `unregistered_value` at every registry version.
     """
-    certification = frame.frame_type == _CERTIFICATION
-    if (
-        frame.critical
-        or frame.transparent
-        or (certification and (frame.storage is not None or frame.signatures))
-    ):
-        raise ContentError("forbidden_combination", 0)
-    _Decoder(frame.content, 0, ContentError).record(0)
-    try:
-        whole = item_end(bytes(payload)) == len(payload)
-    except ItemFramingError:
-        whole = False
-    if not whole:
-        raise ContentError("wrong_length", 0)
-    _Decoder(payload, 0, ContentError).closed_item()
     cursor = _Decoder(payload, 0, ContentError)
-    if not certification:
-        cursor.record(2)
-        cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
-        return
-    if len(payload) > _CERTIFICATION_BYTES:
-        raise ContentError("out_of_range", 0)
-    cursor.record(4)
-    cursor.bytes()
-    _byte_strings(cursor, 1, 2)
-    cursor.option(cursor.bytes)
-    _byte_strings(cursor, 0, 16)
-
-
-def _byte_strings(cursor: _Decoder, minimum: int, maximum: int) -> None:
-    offset = cursor.offset
-    count = cursor.array()
-    if not minimum <= count <= maximum:
-        raise ContentError("out_of_range", offset)
-    for _ in range(count):
-        cursor.bytes()
+    cursor.record(2)
+    cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
+    cursor.closed_item()
+    if cursor.offset != len(payload):
+        raise ContentError("wrong_length", cursor.offset)
 
 
 def check_operation(

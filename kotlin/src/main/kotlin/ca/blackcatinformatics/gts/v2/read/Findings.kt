@@ -91,6 +91,7 @@ val REASON_CODES: Map<String, Int> =
         "index_members" to 21,
         "index_directory" to 22,
         "index_locator" to 23,
+        "snapshot_locator" to 99,
         "chunk" to 24,
         "term" to 25,
         "value" to 26,
@@ -172,6 +173,8 @@ val REASON_CODES: Map<String, Int> =
         "summary_membership" to 102,
         "reference_target" to 103,
         "string_index" to 104,
+        "nesting_depth" to 100,
+        "source_index" to 105,
     )
 
 /**
@@ -232,8 +235,8 @@ private val STEPS: Map<String, Int> =
         "binding_unanchored" to 17,
         "labelling_refused" to 18,
         "index_claim_failed" to 19,
-        // P8 3.4: a clear frame that names a unit only sealed packs hold (P8-42, CONTENT).
-        "seal_scope_violated" to 11,
+        // A clear frame that names a unit only sealed packs hold (P8-42) is judged with the units (P7 3.6).
+        "seal_scope_violated" to 14,
         "signature_invalid" to 20,
         "signature_unverified" to 20,
         "profile_violation" to 21,
@@ -249,11 +252,16 @@ private val CAPACITY_STEPS: Map<String, Int> =
         "total_decoded" to 7,
         "total_rebuilt" to 14,
         "total_formed" to 11,
+        "nesting_depth" to 7,
     )
 
 /** Returns the step of the procedure that produces a finding of `code` and `reason`. */
 fun findingStep(code: String, reason: String?): Int {
     if (code == "exceeds_capacity") return CAPACITY_STEPS[reason.toString()] ?: 11
+    // An offsets item and an index locator are judged where they stand (R4).
+    if (code == "index_claim_failed" && (reason == "index_offsets" || reason == "index_locator")) return 4
+    // The claim of a snapshot locator is judged with the commits (R13).
+    if (code == "index_claim_failed" && reason == "snapshot_locator") return 13
     // The items step (R4) judges an envelope's frame type and an item's kind.
     if (code == "unknown_enumeration_value" && (reason == "unknown_frame_type" || reason == "unknown_item_kind")) return 4
     // R14 produces the missing chunk of a rebuild, R16 the missing value of a term, R17 the other missing dependencies.
@@ -377,7 +385,7 @@ private fun ownFoldStep(finding: ContentFinding): Int? = if (finding.code == "la
 private val PAYLOAD_DAMAGE = setOf("decode_failed", "decoded_length", "payload_digest", "reference_target")
 
 // The payload checks that a size limit refuses; each is an `exceeds_capacity` reason.
-private val PAYLOAD_SIZE = setOf("stored_size", "decoded_size", "total_decoded")
+private val PAYLOAD_SIZE = setOf("stored_size", "decoded_size", "total_decoded", "nesting_depth")
 
 private fun spanRecord(code: String, reason: String?, position: Int, span: Span): FindingRecord = extentRecord(code, reason, position, span.offset, span.end)
 
@@ -404,7 +412,7 @@ fun frameFindings(read: ContentRead, segment: Int, frame: WireFrame): List<Findi
         val reason = frame.payload.reason?.text
         var malformed: String? = null
         val envelope = frame.envelope
-        if (envelope is FrameError) {
+        if (envelope is FrameError && !frame.endsAtPayload) {
             malformed = wireText(envelope.reason)
         } else if (frame.payload.state == PayloadState.DAMAGED && reason == "codec_constraint") {
             malformed = reason
@@ -424,7 +432,8 @@ fun frameFindings(read: ContentRead, segment: Int, frame: WireFrame): List<Findi
         if (frame.payload.state == PayloadState.DAMAGED && reason in PAYLOAD_DAMAGE) {
             found.add(spanRecord("damaged_frame", reason, frame.position, item))
         }
-        if (frame.payload.state == PayloadState.UNCHECKED && reason in PAYLOAD_SIZE) {
+        // P1-40c: a reference repeats the reason of its unchecked target and adds no finding.
+        if (frame.payload.state == PayloadState.UNCHECKED && !frame.payload.inherited && reason in PAYLOAD_SIZE) {
             found.add(
                 FindingRecord(
                     FINDING_CODES.getValue("exceeds_capacity"),
@@ -437,7 +446,7 @@ fun frameFindings(read: ContentRead, segment: Int, frame: WireFrame): List<Findi
                 ),
             )
         }
-        if (frame.payload.state == PayloadState.UNCHECKED && reason == "unknown_codec") {
+        if (frame.payload.state == PayloadState.UNCHECKED && !frame.payload.inherited && reason == "unknown_codec") {
             // The codec is the subject, and the payload check (R7) judges it.
             val codec = checkNotNull(frame.payload.codec) { "an unknown codec carries its codec" }
             found.add(
@@ -526,8 +535,8 @@ fun totalDecodedRecord(position: Int, offset: Long, length: Long, count: ULong):
 
 private val LINEAGE_REASONS = setOf(LineageFinding.HEAD, LineageFinding.ORDINAL)
 
-// The closing reasons that claim the offsets or the locator of an index frame.
-private val CLAIM_REASONS = setOf(ClosingReason.INDEX_OFFSETS, ClosingReason.INDEX_LOCATOR)
+// The closing reasons that are a false claim of an offsets item or of a locator.
+private val CLAIM_REASONS = setOf(ClosingReason.INDEX_OFFSETS, ClosingReason.INDEX_LOCATOR, ClosingReason.SNAPSHOT_LOCATOR)
 
 private fun segmentRecord(code: String, reason: String?): FindingRecord =
     FindingRecord(
@@ -549,7 +558,7 @@ private fun claimRecord(reason: String, position: Int): FindingRecord =
         null,
         null,
         null,
-        step = findingStep("index_claim_failed", null),
+        step = findingStep("index_claim_failed", reason),
     )
 
 /** Returns the finding of an opaque item whose kind this reader does not know; its subject is the item's CBOR tag. */

@@ -17,7 +17,9 @@ type graphFrame struct {
 	rows           *decodedRows
 	reservation    []termRun
 	hasReservation bool
-	failure        *contentFailure
+	// sealed is true for the inner frame of a sealed frame.
+	sealed  bool
+	failure *contentFailure
 }
 
 // graphContent checks one segment's graph payloads before rebuilding any value.
@@ -183,7 +185,7 @@ func newGraphFold(pool *termPool, segment int, lines *lineFold) *graphFold {
 func (g *graphFold) add(frame graphFrame, values map[valueRef]valueOctets, inDoubt bool, hiddenBefore idBound) (*termResolution, *rowResolution) {
 	switch {
 	case frame.hasReservation && frame.terms == nil:
-		g.dictionary.reserve(frame.reservation)
+		g.dictionary.reserve(frame.reservation, frame.sealed)
 	case frame.terms != nil:
 		resolution := g.dictionary.add(frame.terms, values, inDoubt)
 		return &resolution, nil

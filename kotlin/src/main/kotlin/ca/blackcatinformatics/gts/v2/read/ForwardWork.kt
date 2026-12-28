@@ -93,7 +93,7 @@ private data class SignedSubject(val opener: ByteString, val subject: ByteString
  * end, gain its witness at the next end, or lose that witness when more outer items consume its slot.
  * If a second opener can change the path, let the ordinary recovery walk decide each prefix.
  */
-private class RecoveryChanges(data: WireBytes, val opener: Long, start: Long, last: Long) {
+private class RecoveryChanges(data: WireBytes, val opener: Long, start: Long, last: Long, holdsSealed: Boolean) {
     private val nested = indexOfPattern(data, RESYNC_PATTERN, opener + 1, last) >= 0
     private val ends = TreeSet<Long>()
     private val slots = HashSet<ULong>()
@@ -109,7 +109,8 @@ private class RecoveryChanges(data: WireBytes, val opener: Long, start: Long, la
             var paid = false
             if (data.octet(offset) == 0x8b && data.octet(offset + 1) == 2) {
                 val fields = frameFieldOffsets(data, offset)
-                paid = data.octet(fields.first()) == SEALED_FRAME.toInt() || data.octet(fields[fields.lastIndex - 1]) != 0x80
+                paid = (holdsSealed && data.octet(fields.first()) == SEALED_FRAME.toInt()) ||
+                    data.octet(fields[fields.lastIndex - 1]) != 0x80
             }
             if (paid) slots.add(slot)
             if (paid || witness) ends.add(end)
@@ -218,7 +219,7 @@ internal class ForwardWork(
                 val observation = cursor.next
                 val opener = observation.opener.offset.toLong()
                 if (cursor.run.lastEnd > observation.through && cursor.changes?.opener != opener) {
-                    cursor.changes = RecoveryChanges(data, opener, observation.opener.nextOffset, cursor.run.lastEnd)
+                    cursor.changes = RecoveryChanges(data, opener, observation.opener.nextOffset, cursor.run.lastEnd, lastFrameType(registry) >= SEALED_FRAME)
                 }
                 val changes = cursor.changes?.takeIf { it.opener == opener }
                 if (changes == null || changes.due(observation.through, limits.itemsPerRead - observation.count)) project(observation, before)

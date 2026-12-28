@@ -119,7 +119,7 @@ impl Context {
         self.summaries.ordinary += 1;
     }
 
-    /// The malformed value of a frame of registry version 3: the outcome of a value of a newer
+    /// The failure of a value of a content record or of a decoded payload: the outcome of a value of a newer
     /// registry version, or `malformed_value` with the reason of the failure, and the frame is
     /// `opaque` with `malformed`.
     pub(super) fn refuse(
@@ -133,7 +133,10 @@ impl Context {
             return Ok(fold);
         }
         records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
-        self.integrity = 3;
+        // No transparent frame decides the integrity of its segment (P7 1.3).
+        if !frame.transparent {
+            self.integrity = 3;
+        }
         Ok(FoldState::Opaque(2))
     }
 
@@ -284,7 +287,8 @@ impl Context {
         covered: std::ops::Range<u64>,
         entries: &Payload<'_>,
     ) -> Result<(Option<ClaimVerdict>, Option<ClaimVerdict>), ResultError> {
-        let blocked = self.summaries.blocked;
+        // A lost item before the summary may have held terms or rows, as an unknown frame may.
+        let blocked = self.summaries.blocked || self.in_doubt(summary);
         let (mut unknown_range, mut unknown_membership) = (blocked, blocked);
         let (mut bad_range, mut bad_membership) = (false, false);
         let mut selected = None;
@@ -354,19 +358,17 @@ impl Context {
                 if !self.readable_at(predicate, place) {
                     unknown_range = true;
                 } else if self.dictionary.resolved_id(predicate) == Some(chosen) {
-                    if !self.readable_at(object, place) {
-                        unknown_range = true;
-                    } else if let Some(WireTerm::Inline(_, _, value)) = self.dictionary.wire(object)
-                    {
-                        if value.kind() == bounds.kind {
+                    let defined = object < arrival.next
+                        && self.dictionary.resolved_id(object).is_some()
+                        && !self.hidden_at(object, arrival.position, arrival.hidden_before);
+                    match self.dictionary.wire(object).filter(|_| defined) {
+                        None => unknown_range = true,
+                        Some(WireTerm::Inline(_, _, value)) if value.kind() == bounds.kind => {
                             low = low.into_iter().chain([value]).min();
                             high = high.into_iter().chain([value]).max();
-                        } else {
-                            bad_range = true;
                         }
-                    } else {
-                        // The object of a matching quad has another form than an inline value.
-                        bad_range = true;
+                        // The encoded definition has another form, whatever a rebuild gives.
+                        Some(_) => bad_range = true,
                     }
                 }
             }

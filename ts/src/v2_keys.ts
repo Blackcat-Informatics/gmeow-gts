@@ -32,7 +32,7 @@ export interface SealFinding {
     offset?: number;
     length?: number;
     /** The subject of a finding that names a value, such as the frame type of `unsupported_critical`. */
-    subject?: { kind: "frame_type"; code: bigint };
+    subject?: { kind: "frame_type" | "codec"; code: bigint };
 }
 
 /** A recipient entry that the rules of P8 9.3 admit, with the fields of P8 9.2. */
@@ -131,10 +131,11 @@ function decodePayload(
             decoder.record(3);
             const keyId = decoder.byteString(DIGEST_LENGTH);
             const cipher = decoder.uint();
-            const context = decoder.byteString();
-            if (cipher !== AES_256_GCM_SIV && !newer) {
+            // Code 0 is never a value of a later version (P8-59).
+            if (cipher === 0n || (cipher !== AES_256_GCM_SIV && !newer)) {
                 throw decoder.error("unregistered_value");
             }
+            const context = decoder.byteString();
             entries.push({ keyId, cipher, context });
         }
         const recipientCount = decoder.head(4);
@@ -142,13 +143,13 @@ function decodePayload(
         for (let index = 0n; index < recipientCount; index++) {
             decoder.record(5);
             const suite = decoder.uint();
+            if (suite === 0n || (suite !== HPKE_BASE_XWING && !newer)) {
+                throw decoder.error("unregistered_value");
+            }
             const recipientKeyId = decoder.byteString(DIGEST_LENGTH);
             const targetKeyId = decoder.byteString(DIGEST_LENGTH);
             const encapsulation = decoder.byteString();
             const wrapped = decoder.byteString();
-            if (suite !== HPKE_BASE_XWING && !newer) {
-                throw decoder.error("unregistered_value");
-            }
             recipients.push({
                 suite,
                 recipientKeyId,

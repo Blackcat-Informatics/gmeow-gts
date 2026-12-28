@@ -91,6 +91,8 @@ type Item struct {
 	Kind   Kind
 	Reason Reason
 	Frame  *Frame
+	// enveloped is the type of the frame that an unchecked item of a forward read holds, or 0.
+	enveloped uint64
 	// kind is the kind number of an opaque item whose kind decided its reason.
 	kind uint64
 	// healed is true for a frame whose link the framing test judges as healed.

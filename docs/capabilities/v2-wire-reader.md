@@ -44,6 +44,23 @@ bindings:
     - gmeow_gts::test_crate::v2_registry_versions::a_frame_value_is_unknown_only_above_the_version_of_the_reader
     - gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader
     - gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing
+    - gmeow_gts::test_crate::v2_registry_versions::a_key_entry_of_a_later_version_is_added_without_a_key
+    - gmeow_gts::test_crate::v2_registry_versions::a_malformed_envelope_keeps_the_link_and_payload_results
+    - gmeow_gts::test_crate::v2_registry_versions::the_storage_of_a_sealed_frame_does_not_decide_its_payload
+    - gmeow_gts::test_crate::v2_registry_versions::a_sealed_frame_forbids_a_canonical_claim_and_a_closing_index
+    - gmeow_gts::test_crate::v2_registry_versions::a_damaged_region_is_not_an_unopened_sealed_frame
+    - gmeow_gts::test_crate::v2_registry_versions::a_snapshot_locator_is_judged_against_its_publication_close
+    - gmeow_gts::test_crate::v2_registry_versions::an_undelimitable_region_at_the_item_limit_is_not_searched
+    - gmeow_gts::test_crate::v2_registry_versions::an_inner_record_is_judged_at_the_step_of_its_field
+    - gmeow_gts::test_crate::v2_registry_versions::the_storage_of_an_inner_snapshot_is_judged_by_a_reader_that_holds_it
+    - gmeow_gts::test_crate::v2_registry_versions::an_unknown_frame_does_not_hide_a_contradicted_index
+    - gmeow_gts::test_crate::v2_registry_versions::a_summary_is_compared_with_the_encoded_objects_before_it
+    - gmeow_gts::test_crate::v2_registry_versions::a_record_entry_is_judged_by_the_dictionary_at_its_frame_under_every_access
+    - gmeow_gts::test_crate::v2_registry_versions::a_sealed_frame_is_under_its_key_whenever_its_key_index_can_be_read
+    - gmeow_gts::test_crate::v2_registry_versions::a_triple_on_a_triple_without_a_key_is_not_compared
+    - gmeow_gts::test_crate::v2_registry_versions::a_frame_that_is_not_decoded_keeps_its_place_for_the_frames_after_it
+    - gmeow_gts::test_crate::v2_registry_versions::an_index_after_a_stop_is_refused_for_its_depth
+    - gmeow_gts::v2::sealing::members::tests::the_layout_traces_of_a_member_index_are_judged_as_recorded
   examples:
     - gmeow_gts::v2::reader::read_wire
 depends: []
@@ -60,11 +77,29 @@ A caller that holds the bytes of a file needs to know which format generation wr
 **Dispatch by generation.** The reader decides the generation from the typed generation field of the opening item. A first-generation file and a header of an unsupported generation each give a dispatch result and no segments, with no read stop, so the caller can refuse the file by name instead of misreading it.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field -->
 
-**Registry version of a value.** The reader compares the registry version of the segment with its own. In a segment above its version, a value that it does not hold is unknown: a storage tag, a codec, a frame type, the row order of a terms frame, an item kind, a parity geometry and a header field each take the result of an unknown value. In every other segment such a value is malformed, with `forbidden_combination` when a later version that the reader holds registers it and `unregistered_value` when none does. A parity geometry is parity damage there.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_frame_value_is_unknown_only_above_the_version_of_the_reader,gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader -->
+**Registry version of a value.** The reader compares the registry version of the segment with its own. In a segment above its version, a value that it does not hold is unknown: a storage tag, a codec, a frame type, the row order of a terms frame, an item kind, a parity geometry and a header field each take the result of an unknown value. In every other segment such a value is malformed, with `forbidden_combination` when a later version that the reader holds registers it and `unregistered_value` when none does. A parity geometry is parity damage there. A key entry whose cipher or whose recipient suite only a later version registers is added to the key table without a key, and the frames sealed under it stay unopened.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_frame_value_is_unknown_only_above_the_version_of_the_reader,gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader,gmeow_gts::test_crate::v2_registry_versions::a_key_entry_of_a_later_version_is_added_without_a_key -->
 
 **Framing test.** The framing test judges every item as a reader of registry version 1 does. The content of a frame type that version 1 does not hold is not judged. An opener that only a later reader finds unreadable begins its segment and starts no scan. The items of that segment are delimited and counted. When its hash algorithm is one of version 1, the links, the field rules and the grammar of the closing items still decide where framing is lost in it. The segment reports none of these judgements.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing -->
+
+**Malformed envelope.** A frame whose envelope breaks a field rule keeps the results of its link and of its payload. Each of them is judged from the fields that it reads, and the frame is not folded.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_malformed_envelope_keeps_the_link_and_payload_results -->
+
+**Sealed frames.** The payload check of a sealed frame takes the stored bytes, whatever its storage form holds, and the storage form is judged after it. A segment that holds a `keys` or a `sealed` frame states no canonical form and holds no clear closing index. The inner record of an opened frame is judged field by field, by the registry versions of the segment and of the reader, and the frames after it are read as if the inner frame stood in its place. A damaged region is never counted as an unopened sealed frame. A sealed frame is under its key entry whenever its key index can be read, whatever its other fields hold. The layout of a member index is judged under both accesses, from the packs and the unresolved frames under its key.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::the_storage_of_a_sealed_frame_does_not_decide_its_payload,gmeow_gts::test_crate::v2_registry_versions::a_sealed_frame_forbids_a_canonical_claim_and_a_closing_index,gmeow_gts::test_crate::v2_registry_versions::a_damaged_region_is_not_an_unopened_sealed_frame,gmeow_gts::test_crate::v2_registry_versions::an_inner_record_is_judged_at_the_step_of_its_field,gmeow_gts::test_crate::v2_registry_versions::the_storage_of_an_inner_snapshot_is_judged_by_a_reader_that_holds_it,gmeow_gts::test_crate::v2_registry_versions::a_sealed_frame_is_under_its_key_whenever_its_key_index_can_be_read,gmeow_gts::v2::sealing::members::tests::the_layout_traces_of_a_member_index_are_judged_as_recorded -->
+
+**Snapshot locator.** A snapshot locator is the last of the four items of a publication segment. In its place, its distance and the header, root and commit before it are compared with the close that it claims, and any contradiction gives `index_claim_failed` with the reason `snapshot_locator`.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_snapshot_locator_is_judged_against_its_publication_close -->
+
+**Claims over content.** The claims of a `summary`, a `string_index` and a `source_index` are compared with the clear records before them under both accesses. A sealed or unknown frame, or a lost item, before the claim leaves it unverified where nothing contradicts it, and a contradiction that the readable frames prove is still reported. A summary is compared with the encoded definition of each object, whatever a rebuild gives.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::an_unknown_frame_does_not_hide_a_contradicted_index,gmeow_gts::test_crate::v2_registry_versions::a_summary_is_compared_with_the_encoded_objects_before_it -->
+
+**Record entries.** The entries of `bindings` and `suppress` frames are resolved in the dictionary as it stands at the frame. An entry that names an undefined or an unreadable term gives its finding under both accesses.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_record_entry_is_judged_by_the_dictionary_at_its_frame_under_every_access -->
+
+**Declared order.** The declared order of a `terms` frame is checked under both accesses. A frame that is not decoded still reserves the term ids that its runs state, so the frames after it keep their meaning. A triple whose component is a triple without a known key is not compared.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_frame_that_is_not_decoded_keeps_its_place_for_the_frames_after_it,gmeow_gts::test_crate::v2_registry_versions::a_triple_on_a_triple_without_a_key_is_not_compared -->
 
 **Stored reference.** A frame stored as a reference takes the payload of an earlier ordinary frame of its segment: the target has the same frame type, carries its own payload and is linked or healed. A target that is missing, of another type, itself a reference or unlinked leaves the payload of the referring frame damaged, and a target payload that is unchecked leaves it unchecked for the same reason.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment -->
@@ -84,8 +119,12 @@ A first-generation header gives the first-generation dispatch and an empty segme
 
 - A torn tail and an undelimitable tail are different framing reasons. The reader reports the offset and length of the tail in both cases and keeps every complete item before it, so a caller can repair or discard the tail knowingly.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails -->
+- An undelimitable region at which the item limit is reached is not searched for a resync item. The read stops at the region with the framing reason.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::an_undelimitable_region_at_the_item_limit_is_not_searched -->
 - A reader that declares registry version 3 or later refuses the first item deeper than 1024 levels, wherever the depth lies. In the wire framing the refusal ends the read at the first byte of that item. In a frame whose decoded payload is CBOR it leaves the payload unchecked with the reason `nesting_depth`, except that a typed failure decided by bytes before the refused item stands in its place. A reader of an earlier version applies no bound.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads -->
+- An index after a frame that stopped the fold is judged for depth like any other index, under both accesses: an item deeper than the bound that follows a frame type of a newer registry version leaves its payload unchecked.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::an_index_after_a_stop_is_refused_for_its_depth -->
 - The segment writer refuses to write an item deeper than the bound, so that it never writes what a reader of registry version 3 refuses, and a refusal writes nothing.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound -->
 - From registry version 3 a closing index frame is an `index` or a `structural_index` (P5 4.1a). A reader that holds version 3 for the segment reads the payload of a structural index as four fields and checks its type runs, its graph directory, its range root, its pack members and its head against the frames it covers by the claims of an index.
@@ -137,9 +176,25 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_index_writer::a_structural_index_that_covers_an_earlier_closing_index_verifies` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::a_version_1_writer_refuses_a_structural_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_damaged_region_is_not_an_unopened_sealed_frame` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_frame_that_is_not_decoded_keeps_its_place_for_the_frames_after_it` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::a_frame_value_is_unknown_only_above_the_version_of_the_reader` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_key_entry_of_a_later_version_is_added_without_a_key` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_malformed_envelope_keeps_the_link_and_payload_results` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_record_entry_is_judged_by_the_dictionary_at_its_frame_under_every_access` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_sealed_frame_forbids_a_canonical_claim_and_a_closing_index` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_sealed_frame_is_under_its_key_whenever_its_key_index_can_be_read` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_snapshot_locator_is_judged_against_its_publication_close` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_summary_is_compared_with_the_encoded_objects_before_it` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::a_triple_on_a_triple_without_a_key_is_not_compared` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::an_index_after_a_stop_is_refused_for_its_depth` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_registry_versions::an_inner_record_is_judged_at_the_step_of_its_field` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::an_undelimitable_region_at_the_item_limit_is_not_searched` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_registry_versions::an_unknown_frame_does_not_hide_a_contradicted_index` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::the_storage_of_a_sealed_frame_does_not_decide_its_payload` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::the_storage_of_an_inner_snapshot_is_judged_by_a_reader_that_holds_it` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index` | test | [Constraints](#constraints) |
@@ -161,5 +216,6 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::operations::tests::a_state_page_is_judged_in_field_order_against_its_decoded_length` | test | [Verification](#verification) |
 | `gmeow_gts::v2::reader::read_wire` | doctest | [Usage](#usage) |
+| `gmeow_gts::v2::sealing::members::tests::the_layout_traces_of_a_member_index_are_judged_as_recorded` | test | [Contract](#contract) |
 | `gmeow_gts::v2::typed_judge::tests::a_snapshot_payload_is_one_role_tagged_pair` | test | [Verification](#verification) |
 <!-- raf:generated:end -->

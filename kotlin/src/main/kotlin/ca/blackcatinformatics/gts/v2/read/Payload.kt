@@ -6,6 +6,12 @@ package ca.blackcatinformatics.gts.v2.read
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.WireInputStream
+import ca.blackcatinformatics.gts.v2.CborField
+import ca.blackcatinformatics.gts.v2.NESTING_REFUSED_DEPTH
+import ca.blackcatinformatics.gts.v2.RegistryVersions
+import ca.blackcatinformatics.gts.v2.NESTING_LIMIT
+import ca.blackcatinformatics.gts.v2.cborPayloadTypes
+import ca.blackcatinformatics.gts.v2.firstTypedFailure
 import com.github.luben.zstd.ZstdInputStream
 import java.io.IOException
 
@@ -28,6 +34,7 @@ enum class PayloadReason {
     DECODED_LENGTH,
     PAYLOAD_DIGEST,
     REFERENCE_TARGET,
+    NESTING_DEPTH,
     ;
 
     val text: String get() = name.lowercase()
@@ -57,6 +64,8 @@ data class PayloadCheck(
     val count: ULong? = null,
     val decoded: ByteString? = null,
     val codec: ULong? = null,
+    /** The reason is that of the target of a `stored_reference`, whose finding names the refusal (P1-40c). */
+    val inherited: Boolean = false,
 )
 
 /**
@@ -128,14 +137,18 @@ class PayloadBudget(
      * Admits a frame against the capacity now and returns the decoding of its payload. `target` looks up the payload of
      * the frame that a `stored_reference` names, when the frame has one (P1 3.1a).
      */
-    internal fun prepare(frame: Frame, scope: PayloadBudget?, target: (() -> ReferenceTarget)? = null): () -> PayloadCheck =
-        prepareFields(frame.payloadFields(), frame.checkStorage(), frame, scope, target)
+    internal fun prepare(
+        frame: Frame,
+        scope: PayloadBudget?,
+        target: (() -> ReferenceTarget)? = null,
+        sealed: Boolean = frame.frameType == SEALED_FRAME,
+    ): () -> PayloadCheck = prepareFields(frame.payloadFields(), frame.checkStorage(), sealed, scope, target)
 
     /** Requires a matching stored check before charging a repair's payload. */
-    fun recheck(frame: Frame): Boolean {
+    fun recheck(frame: Frame, sealed: Boolean = frame.frameType == SEALED_FRAME): Boolean {
         val stored = frame.checkStorage()
         if (frame.storage != null && stored != true) return false
-        val checked = checkFields(frame.payloadFields(), stored, frame)
+        val checked = prepareFields(frame.payloadFields(), stored, sealed, null)()
         return checked.state == PayloadState.VERIFIED || (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
     }
 
@@ -144,13 +157,31 @@ class PayloadBudget(
         starts: List<Long>,
         newer: Boolean,
         scope: PayloadBudget?,
-        reference: Boolean = false,
+        storage: StorageRules = StorageRules(),
     ): () -> PayloadCheck {
-        val (fields, stored) = readPayloadFields(data, starts, newer, reference)
+        val (fields, stored) = readPayloadFields(data, starts, newer, storage.reference, storage.sealed)
         if (fields == null) return { PayloadCheck(PayloadState.DAMAGED, stored) }
-        // P1-40b: an envelope fault on a reference leaves its payload damaged.
-        if (fields.storage is ReferenceStorage) return { PayloadCheck(PayloadState.DAMAGED, null) }
-        val check = prepareFields(fields, storageMatches(fields.storage, fields.storedPayload.view), null, scope)
+        // P8 7.2 step 1, before P1 5.4 step 0: the length and digest of the payload bytes of a sealed frame, whatever its storage holds.
+        if (storage.sealed) {
+            // P1 5.3: a codec outside the grammar of the segment's version has no stored check.
+            val checked = fields.storage.takeIf { newer || it !is CompressedStorage || it.codec == ZSTD_CODEC }
+            return prepareFields(fields.copy(storage = null), storageMatches(checked, fields.storedPayload.view), false, scope)
+        }
+        // P1 5.4 step 0: of the rules of a reference only those of P1-40b damage its payload; another fault of the envelope does not.
+        val reference = fields.storage
+        if (reference is ReferenceStorage) {
+            val lookup = storage.lookup
+            if (lookup == null || fields.decodedLength == 0uL || fields.storedPayload.view.size != 0L) {
+                return { PayloadCheck(PayloadState.DAMAGED, null) }
+            }
+            return prepareFields(fields, null, false, scope, lookup(reference.target))
+        }
+        // P1 5.4 step 0: the stored check stands and nothing is decoded.
+        if (storage.plainOnly && fields.storage is CompressedStorage) {
+            val matches = storageMatches(fields.storage, fields.storedPayload.view)
+            return { PayloadCheck(PayloadState.DAMAGED, matches) }
+        }
+        val check = prepareFields(fields, storageMatches(fields.storage, fields.storedPayload.view), false, scope)
         return {
             val result = check()
             if (result.reason == PayloadReason.CODEC_CONSTRAINT) PayloadCheck(result.state, result.storedMatches) else result
@@ -158,7 +189,7 @@ class PayloadBudget(
     }
 
     fun checkInvalidEnvelope(data: WireBytes, starts: List<Long>, newer: Boolean, scope: PayloadBudget? = null, reference: Boolean = false): PayloadCheck =
-        prepareInvalidEnvelope(data, starts, newer, scope, reference)()
+        prepareInvalidEnvelope(data, starts, newer, scope, StorageRules(reference))()
 
     /**
      * The stored size, the decoded size and the total, in that order: the refusal of a frame that exceeds this budget, or
@@ -182,34 +213,35 @@ class PayloadBudget(
      * stays in the total of the read (P7 2.1).
      */
     fun checkFields(frame: PayloadFields, stored: Boolean?, whole: Frame? = null, scope: PayloadBudget? = null): PayloadCheck =
-        prepareFields(frame, stored, whole, scope)()
+        prepareFields(frame, stored, whole?.frameType == SEALED_FRAME, scope)()
 
     private fun prepareFields(
         frame: PayloadFields,
         stored: Boolean?,
-        whole: Frame?,
+        sealed: Boolean,
         scope: PayloadBudget?,
         target: (() -> ReferenceTarget)? = null,
     ): () -> PayloadCheck {
         val refused = admit(frame, stored) ?: scope?.admit(frame, stored)
         if (refused != null) return { refused }
-        return { verifyFields(frame, stored, whole, target) }
+        return { verifyFields(frame, stored, sealed, target) }
     }
 
-    private fun verifyFields(frame: PayloadFields, stored: Boolean?, whole: Frame?, target: (() -> ReferenceTarget)? = null): PayloadCheck {
+    private fun verifyFields(frame: PayloadFields, stored: Boolean?, sealed: Boolean, target: (() -> ReferenceTarget)? = null): PayloadCheck {
         val length = frame.decodedLength
         val payload = frame.storedPayload.view
         val storage = frame.storage
         val decoded = if (storage is ReferenceStorage) {
             when (val resolved = target?.invoke() ?: ReferenceTarget.Damaged) {
                 is ReferenceTarget.Damaged -> return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.REFERENCE_TARGET)
-                is ReferenceTarget.Unchecked -> return PayloadCheck(PayloadState.UNCHECKED, stored, resolved.reason, resolved.count, codec = resolved.codec)
+                is ReferenceTarget.Unchecked ->
+                    return PayloadCheck(PayloadState.UNCHECKED, stored, resolved.reason, resolved.count, codec = resolved.codec, inherited = true)
                 is ReferenceTarget.Verified -> {
                     if (resolved.decoded.view.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
                     resolved.decoded
                 }
             }
-        } else if (storage == null || whole?.frameType == 18uL) {
+        } else if (storage == null || sealed) {
             if (payload.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
             frame.storedPayload
         } else {
@@ -228,6 +260,18 @@ class PayloadBudget(
         return PayloadCheck(PayloadState.VERIFIED, stored, decoded = decoded)
     }
 }
+
+/**
+ * How the storage of a refused envelope is read: whether the reader holds `stored_reference`, whether the type is an
+ * index of types 25 or 26, which allow `stored_plain` alone, and whether it is a `sealed` frame. `lookup` finds the
+ * target of a `stored_reference`; it is null when P1-40b allows the frame none.
+ */
+internal class StorageRules(
+    val reference: Boolean = false,
+    val plainOnly: Boolean = false,
+    val sealed: Boolean = false,
+    val lookup: ((ULong) -> () -> ReferenceTarget)? = null,
+)
 
 /** Decode a single frame into bounded chunks and verify the exact admitted output length, including EOF. */
 private fun decompressExactly(payload: WireBytes, headerSize: Int, length: ULong): ByteString? {
@@ -272,4 +316,57 @@ private fun singleFrame(payload: WireBytes, firstBlock: Int): Boolean {
         if ((header and 1) != 0) return offset == payload.size
     }
     return false
+}
+
+/**
+ * Whether the decoded payload of a frame is refused for its depth: it holds an item deeper than the nesting limit and
+ * no typed failure is decided before that item (P1 6.3a, SHALLOW FINDINGS). A null [frameType] is a member index.
+ */
+internal fun depthRefused(frameType: ULong?, payload: WireBytes, content: WireBytes, versions: RegistryVersions): Boolean {
+    if (frameType != null && frameType != SNAPSHOT_FRAME && frameType !in cborPayloadTypes) return false
+    val refusal = depthRefusalOf(payload) ?: return false
+    val shallow = payload.slice(0, refusal)
+    return try {
+        when (frameType) {
+            null -> {
+                readMemberEntries(Decoder(shallow, 0))
+                true
+            }
+            SNAPSHOT_FRAME -> {
+                checkSnapshotPayload(shallow)
+                true
+            }
+            // The typed walk takes one array; a prefix that no array holds is not walked.
+            else -> refusal > Int.MAX_VALUE || typedFailure(frameType, shallow.toByteArray(), content.toByteArray(), versions) == null
+        }
+    } catch (error: WireError) {
+        error.offset >= refusal
+    }
+}
+
+/** The offset of the first item of a payload deeper than the nesting limit, or null. The walk allocates nothing by size. */
+private fun depthRefusalOf(payload: WireBytes): Long? {
+    var offset = 0L
+    while (offset < payload.size) {
+        offset =
+            try {
+                itemEnd(payload, offset, payload.size, NESTING_LIMIT)
+            } catch (error: ItemFramingError) {
+                return error.examinedEnd.takeIf { error.reason == FramingReason.NESTING_DEPTH }
+            }
+    }
+    return null
+}
+
+private fun typedFailure(frameType: ULong, shallow: ByteArray, content: ByteArray, versions: RegistryVersions) =
+    firstTypedFailure(frameType, CborField(shallow, 0, shallow.size), versions, CborField(content, 0, content.size))
+
+/** The payload check of a clear frame after the nesting limit: a refused payload is `unchecked` and gives nothing. */
+internal fun depthJudged(check: PayloadCheck, frame: Frame, registry: ULong, reader: ULong): PayloadCheck {
+    val decoded = check.decoded
+    if (check.state != PayloadState.VERIFIED || decoded == null) return check
+    // A type that the reader does not hold for the segment is an unknown type and nothing else (P1 2.7).
+    if (frame.frameType > lastFrameType(minOf(registry, reader))) return check
+    if (!depthRefused(frame.frameType, decoded.view, frame.content.view, RegistryVersions(registry, reader))) return check
+    return PayloadCheck(PayloadState.UNCHECKED, check.storedMatches, PayloadReason.NESTING_DEPTH, NESTING_REFUSED_DEPTH.toULong())
 }

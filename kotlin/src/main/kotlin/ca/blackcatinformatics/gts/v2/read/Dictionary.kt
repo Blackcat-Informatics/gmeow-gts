@@ -292,7 +292,7 @@ class TermDictionary(private val pool: TermPool, private val segment: Int, priva
     fun blankId(label: ByteArray): Int? = blankId(ByteKey(label))
     internal fun blankId(label: ByteKey): Int? = pool.lookup(Blank(segment, label))
 
-    private fun kindAt(termId: Int): ULong? {
+    internal fun kindAt(termId: Int): ULong? {
         val entry = entries[termId.toLong()]
         if (entry != null) return termKind(entry.wire).toULong()
         val index = bisectRight(opaqueStarts, termId.toULong()) - 1

@@ -6,8 +6,9 @@
 use super::{
     frame::{is_closing_index, COMMIT},
     index::{index_bytes, IndexCheck, IndexPrefix},
+    publication,
     range::{decode_claim, Digest, Range, RangeFull},
-    reader::{ItemKind, LinkState, WireFrame, WireItem},
+    reader::{ItemKind, LinkState, Opener, WireFrame, WireItem},
     Decoder, HeaderError, MalformedReason,
 };
 
@@ -31,6 +32,11 @@ pub enum ClosingFinding {
         /// The position of the index frame.
         position: usize,
     },
+    /// The publication close that a snapshot locator claims is contradicted (P1 2.6a).
+    SnapshotLocator {
+        /// The position of the snapshot locator.
+        position: usize,
+    },
 }
 
 fn offsets(
@@ -48,6 +54,7 @@ fn offsets(
     Ok(count)
 }
 
+/// The distance of a `locator` or a `snapshot_locator`, whose records are alike (P1 2.6 and 2.6a).
 #[expect(
     clippy::map_err_ignore,
     reason = "the conversion error carries no detail, so the typed error replaces it"
@@ -82,11 +89,13 @@ pub(super) fn check_closing(
     data: &[u8],
     items: &[WireItem],
     frames: &[WireFrame<'_>],
+    opener: &Opener<'_>,
     known: u64,
 ) -> Vec<ClosingFinding> {
     let mut findings = Vec::new();
     let mut offsets_seen = false;
     let mut locator_seen = false;
+    let mut snapshot_seen = false;
     let last_index = items
         .last()
         .filter(|item| item.kind == ItemKind::Locator)
@@ -103,14 +112,19 @@ pub(super) fn check_closing(
             ItemKind::Offsets => {
                 let place_holds =
                     rest.is_empty() || matches!(rest, [next] if next.kind == ItemKind::Locator);
-                let misplaced = offsets_seen || locator_seen || !place_holds;
+                let misplaced = offsets_seen || locator_seen || snapshot_seen || !place_holds;
                 offsets_seen = true;
                 misplaced
             }
             ItemKind::Locator => {
-                let misplaced = locator_seen || !rest.is_empty();
+                let misplaced = locator_seen || snapshot_seen || !rest.is_empty();
                 locator_seen = true;
                 misplaced
+            }
+            ItemKind::SnapshotLocator => {
+                let earlier = offsets_seen || locator_seen || snapshot_seen;
+                snapshot_seen = true;
+                position != 3 || !rest.is_empty() || earlier
             }
             _ => continue,
         };
@@ -124,7 +138,14 @@ pub(super) fn check_closing(
             });
             continue;
         }
-        let (check, mismatch) = if item.kind == ItemKind::Offsets {
+        let (check, mismatch) = if item.kind == ItemKind::SnapshotLocator {
+            (
+                locator(data, item).map(|distance| {
+                    !publication::contradicted(data, items, frames, opener, distance)
+                }),
+                ClosingFinding::SnapshotLocator { position },
+            )
+        } else if item.kind == ItemKind::Offsets {
             let mut holds = true;
             let count = offsets(data, item, |ordinal, length| {
                 holds &= usize::try_from(ordinal)

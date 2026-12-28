@@ -119,7 +119,7 @@ def _intact(read: ContentRead, segment: WireSegment, ordinal: int) -> bool:
             for _, outcome in _rebuilds(read, ordinal)
         )
         and all(
-            finding.reason in ("index_offsets", "index_locator")
+            finding.reason in ("index_offsets", "index_locator", "snapshot_locator")
             for finding in segment.closing
         )
     )
@@ -188,7 +188,9 @@ def _read_result(
     return ResultRead(
         segments=tuple(segments),
         content_digest=None if read.fold is None else read.fold.content_digest,
-        visible_complete=read.visibility is not None and read.visibility.complete,
+        visible_complete=read.fold is not None
+        and read.visibility is not None
+        and read.visibility.complete,
         capacity_refused=False,
         error_or_fatal=error,
     )

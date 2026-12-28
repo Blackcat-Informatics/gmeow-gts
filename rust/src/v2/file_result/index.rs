@@ -4,16 +4,17 @@
 //! P5 section 4.3 findings for checked closing indexes and the P7 fold state of each index.
 
 use super::{
-    count, forward::Context, positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError,
-    SealedFinding, WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
+    count, forward::Context, positioned_finding, Claim, FoldOutcome, FoldState, ReadAccess,
+    ResultError, SealedFinding, WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE,
+    OPAQUE_MALFORMED, OPAQUE_UNKNOWN_FRAME_TYPE,
 };
 use crate::v2::{
     frame::{INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
     index::{IndexOutcome, IndexWireClaims},
     index_claims::CoveredClaims,
     reader::{ClosingFinding, ItemKind, PayloadState},
-    sealing::{malformed_code, SEALED},
-    Decoder, HeaderError,
+    sealing::{malformed_code, KEYS, SEALED},
+    Decoder, Header, HeaderError, MalformedReason, SEALED_REGISTRY,
 };
 use crate::wire;
 
@@ -25,6 +26,8 @@ const INDEX_DIGEST: u64 = 20;
 const INDEX_MEMBERS: u64 = 21;
 const INDEX_DIRECTORY: u64 = 22;
 const INDEX_LOCATOR: u64 = 23;
+/// The reason `snapshot_locator` of `index_claim_failed` (P2 9b).
+const SNAPSHOT_LOCATOR: u64 = 99;
 /// The reasons `unknown_frame_type` and `unknown_item_kind` of `unknown_enumeration_value`, and the
 /// subject kinds of a frame type and an item kind (P2, the reason table and the subjects).
 const UNKNOWN_FRAME_TYPE: u64 = 2;
@@ -52,11 +55,6 @@ fn compare_fold(
     for frame in &segment.frames {
         if frame.position == index.position {
             break;
-        }
-        if frame.frame_type == Some(SEALED) {
-            return Err(ResultError::Unsupported(
-                "index statistics over sealed content",
-            ));
         }
         if frame.frame_type == Some(2) {
             let (Ok(envelope), PayloadState::Verified(bytes)) =
@@ -195,6 +193,8 @@ pub(super) fn closing(
                 position,
                 SealedFinding::with_reason(position, CLAIM_FAILED, INDEX_LOCATOR),
             ),
+            // The step R13 gives this one ([`content`]).
+            ClosingFinding::SnapshotLocator { .. } => continue,
             ClosingFinding::Malformed { position, error } => (
                 position,
                 SealedFinding::at_item(position, MALFORMED_VALUE, malformed_code(error.reason)),
@@ -209,6 +209,42 @@ pub(super) fn closing(
     positioned.sort();
     found.extend(positioned.into_iter().map(|(_, record)| record));
     Ok(())
+}
+
+/// Whether the segment holds a `keys` or a `sealed` frame, which forbids its closing indexes
+/// (P8-28). The type of a frame is its element 1 alone, so the reader's registry version decides
+/// whether it knows the type, whatever version the segment states. Adds the findings of the segment from the steps CONTENT and COMMITS
+/// (P7 R11 and R13): a canonical claim beside such a frame, and a snapshot locator that disagrees
+/// with the close.
+pub(super) fn content(
+    segment: &WireSegment<'_>,
+    header: &Header<'_>,
+    claim: &Claim,
+    context: &mut Context,
+    found: &mut Vec<Vec<u8>>,
+) -> Result<bool, ResultError> {
+    let sealed = claim.registry_version >= SEALED_REGISTRY
+        && segment
+            .frames
+            .iter()
+            .any(|frame| matches!(frame.frame_type, Some(KEYS | SEALED)));
+    if let (true, Some(_), Some(item)) = (sealed, header.canonical, segment.items.first()) {
+        context.integrity = 3;
+        let reason = malformed_code(MalformedReason::ForbiddenCombination);
+        let finding = SealedFinding::at_item(0, MALFORMED_VALUE, reason);
+        found.push(positioned_finding(&finding, item)?);
+    }
+    for finding in &segment.closing_findings {
+        if let ClosingFinding::SnapshotLocator { position } = *finding {
+            let item = segment
+                .items
+                .get(position)
+                .ok_or(ResultError::Unsupported("a missing closing item"))?;
+            let finding = SealedFinding::with_reason(position, CLAIM_FAILED, SNAPSHOT_LOCATOR);
+            found.push(positioned_finding(&finding, item)?);
+        }
+    }
+    Ok(sealed)
 }
 
 /// The finding `unknown_enumeration_value` at `position` with `reason`, whose subject is the
@@ -283,8 +319,15 @@ pub(super) fn judge(
             found.push((11, positioned_finding(&finding, item)?));
             Ok(FoldState::Opaque(OPAQUE_MALFORMED))
         }
-        IndexOutcome::UnknownEnumeration { .. } => Err(ResultError::Unsupported(
-            "an unknown value in an index payload",
-        )),
+        // An index is never critical, so an unknown value of its payload makes it a noncritical
+        // frame of unknown type (P1 3.3, P2-62).
+        IndexOutcome::UnknownEnumeration { .. } => {
+            let kind = frame.frame_type.unwrap_or(INDEX);
+            found.push((
+                11,
+                unknown_enumeration(position, UNKNOWN_FRAME_TYPE, FRAME_TYPE_SUBJECT, kind)?,
+            ));
+            Ok(FoldState::Opaque(OPAQUE_UNKNOWN_FRAME_TYPE))
+        }
     }
 }

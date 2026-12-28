@@ -138,21 +138,16 @@ def _judge_layout(
     assert member is not None and frame.ordinal is not None
     first = member.first
     admitted = state.admitted_ordinal
-    candidates = [
-        ordinal
-        for ordinal in (state.unresolved_ordinal, unattributed)
-        if ordinal is not None
-    ]
-    # C: the later of U and L when L is above A, or none.
-    candidate = (
-        max(candidates)
-        if unattributed is not None and unattributed > admitted
-        else None
+    # C: the later of U and of L when L is above A, or none. U always stands after A.
+    candidate = max(
+        (
+            ordinal
+            for ordinal in (state.unresolved_ordinal, unattributed)
+            if ordinal is not None and ordinal > admitted
+        ),
+        default=None,
     )
-    if candidate is None:
-        threshold = admitted
-    else:
-        threshold = candidate
+    threshold = admitted if candidate is None else candidate
     counted = [
         pack
         for pack in state.packs
@@ -162,14 +157,15 @@ def _judge_layout(
     ]
     n = min(len(counted), 2)
     s = min(sum(len(pack.pack_units or {}) for pack in counted), RUN_MEMBERS + 1)
-    if neighbour is None:
+    if neighbour is None or not neighbour.sealed or neighbour.ordinal is None:
+        # A frame with no effective identifier has no ordinal and breaks the layout.
         neighbour_ok = False
-    elif neighbour.sealed and neighbour.key_index is None:
-        neighbour_ok = neighbour.ordinal is not None  # an unattributed sealed frame
-    elif neighbour.sealed and neighbour.key_index == member.key_index:
-        neighbour_ok = neighbour.is_pack or not neighbour.resolved
+    elif neighbour.key_index is None:
+        neighbour_ok = True  # an unattributed sealed frame
     else:
-        neighbour_ok = False
+        neighbour_ok = neighbour.key_index == member.key_index and (
+            neighbour.is_pack or not neighbour.resolved
+        )
     breaks = (
         (first > 0 and neighbour is not None and neighbour.ordinal == first)
         or (candidate is None and first != admitted)

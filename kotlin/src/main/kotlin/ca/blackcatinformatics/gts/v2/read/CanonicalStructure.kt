@@ -315,7 +315,8 @@ fun checkStructure(header: Header, items: List<StructureItem>, source: Structure
     checkNotNull(opener)
     val comparison = Comparison(items)
     for ((position, item) in items.withIndex()) {
-        if (item.countedFailure && item.frameType != PARITY) return firstWithIncompleteFold(comparison, position)
+        // P7-41: position 0 differs only in the header itself; a finding there is of no frame.
+        if (position > 0 && item.countedFailure && item.frameType != PARITY) return firstWithIncompleteFold(comparison, position)
     }
     requireNotNull(source) { "structure check requires the segment's own fold" }
     try {

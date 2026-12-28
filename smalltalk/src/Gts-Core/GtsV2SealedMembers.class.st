@@ -9,28 +9,24 @@ Class {
 { #category : #parsing }
 GtsV2SealedMembers class >> entriesOf: payload content: content ordinal: ordinal [
 	"The member entries of a sealed member index (P8 8.3) judged by P8-43: the payload is E of list(member_entry) with every entry typed, entry_count equals the length of the list, first is below the frame's ordinal, and the entries stand in order without repetition. Answers { first. entries } with entries as { unit digest. pack ordinal. member index }, or signals GtsV2EnvelopeError with the reason of the first violation."
-	| walker finish whole list entries fields first count |
+	| cursor entries fields first count |
 	fields := (GtsV2Field
 		walker: (GtsV2CborWalker on: content)
 		from: 1
 		to: content size + 1) fields: 2.
 	first := fields next uint.
 	count := fields next uint.
-	walker := GtsV2CborWalker on: payload.
-	finish := [ walker itemEndAt: 1 limit: payload size + 1 ]
-		on: GtsV2FramingError
-		do: [ :error | GtsV2EnvelopeError signal: (error messageText = 'torn_tail' ifTrue: [ 'wrong_length' ] ifFalse: [ 'wrong_type' ]) ].
-	whole := GtsV2Field walker: walker from: 1 to: finish.
-	whole checkGrammarUpTo: finish.
-	finish = (payload size + 1) ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-	list := whole list.
 	entries := OrderedCollection new.
-	[ list hasNext ] whileTrue: [ | entry |
-		entry := list next fields: 3.
-		entries add: {
-			GtsV2SealedTyped bytes: entry next size: 32.
-			entry next uint.
-			entry next uint } ].
+	cursor := GtsV2PayloadCursor on: payload.
+	[
+		(cursor readHead: 4) timesRepeat: [
+			| start |
+			cursor requireArray: 3.
+			start := cursor readDigest.
+			entries add: { payload copyFrom: start to: start + 31. cursor readHead: 0. cursor readHead: 0 } ].
+		cursor requireEnd ]
+		on: GtsV2FramingError
+		do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ].
 	count = entries size ifFalse: [ GtsV2EnvelopeError signal: 'inconsistent_counts' ].
 	first >= ordinal ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
 	entries overlappingPairsDo: [ :before :after |

@@ -3,20 +3,12 @@
 
 package ca.blackcatinformatics.gts.v2
 
+import ca.blackcatinformatics.gts.v2.read.lastFrameType
 import java.math.BigInteger
 
 private val UINT_MAX: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 private val BLOCK_SIZES = intArrayOf(4, 7, 2, 4, 6, 2, 3)
-private const val LAST_FRAME_TYPE = 16
-private val UINT_32_LIMIT: ULong = 1uL shl 32
 
-/** Registry versions for keys, sealed, snapshot, certification and structural index (P2). */
-private fun frameTypeSince(code: Int): Int =
-    when (code) {
-        17, 18 -> 2
-        in 19..24 -> 3
-        else -> 0
-    }
 private val ROW_PAYLOAD_SIZES = mapOf(2 to 4, 3 to 3, 4 to 5, 5 to 1)
 
 /**
@@ -62,12 +54,24 @@ internal class PayloadWalk(private val w: RecordWalk) {
         w.offset += size.toInt()
     }
 
-    private fun code(last: Int, since: (Int) -> Int = { 0 }): Int {
+    private fun code(last: Int): Int {
         val at = w.offset
         val value = w.head(0)
         if (value < 1uL) w.fail("unregistered_value", at)
-        if (value > last.toULong()) w.beyondRegistry(at, if (value < UINT_32_LIMIT) since(value.toInt()) else 0)
+        if (value > last.toULong()) w.beyondRegistry(at)
         return value.toInt()
+    }
+
+    /**
+     * A frame type. One that the reader does not hold is judged by P1 section 2.7; one that it holds and a version that
+     * it implements does not is `forbidden_combination` (P2-57).
+     */
+    private fun frameTypeCode() {
+        val at = w.offset
+        val value = w.head(0)
+        if (value < 1uL) w.fail("unregistered_value", at)
+        if (value > lastFrameType(w.reader)) w.beyondRegistry(at)
+        if (w.registry <= w.reader && value > lastFrameType(w.registry)) w.fail("forbidden_combination", at)
     }
 
     /** The content record of a row frame of type 2 to 4: the order code, then the count (P3 section 3). */
@@ -221,7 +225,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
         w.record(if (structural) 4 else 6)
         list {
             w.record(2)
-            code(LAST_FRAME_TYPE, ::frameTypeSince)
+            frameTypeCode()
             uint()
         }
         list {
@@ -229,7 +233,7 @@ internal class PayloadWalk(private val w: RecordWalk) {
             graph()
             list {
                 w.record(4)
-                code(LAST_FRAME_TYPE, ::frameTypeSince)
+                frameTypeCode()
                 uint()
                 uint()
                 uint()

@@ -144,7 +144,9 @@ func (w *itemWalk) delimit(limit int) (boundary, bool) {
 	if reason != "" {
 		end = len(w.data)
 	}
-	if reason != TornTail {
+	// An incomplete item is no item, and a reader does not count the item that it refuses for
+	// its depth (P1 section 6.3a, STOP RULE).
+	if reason != TornTail && reason != NestingDepth {
 		w.count++
 	}
 	w.offset, w.examined = end, end
@@ -199,6 +201,11 @@ func (w *itemWalk) recover(s *resyncScanner, start int, failed boundary, budget 
 	}
 	if w.count == w.limit {
 		return nil, nil, nil
+	}
+	if failed.reason == TornTail && w.limit-w.count < 2 {
+		// The damaged region before a parity candidate and the candidate count one item each,
+		// so its acceptance would pass the limit (P1 section 6.7, THE ORDER, 4).
+		parity = nil
 	}
 	segment, resumed, refusal := w.scanBoth(s, start, failed, budget, parity)
 	switch {

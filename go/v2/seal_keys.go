@@ -6,6 +6,7 @@ package v2
 import "bytes"
 
 type keyUses struct {
+	layout  memberLayout
 	missing bool
 	first   int
 	count   uint64
@@ -43,6 +44,10 @@ type segmentKeyTable struct {
 	entries []keyEntry
 	byID    map[[32]byte]uint64
 	uses    *keyUseTable
+	// neighbour and unattributed are the values of P8-62 that the whole segment has: the last
+	// ordinary frame, and L, the ordinal of the last unattributed sealed frame.
+	neighbour    layoutNeighbour
+	unattributed uint64
 }
 
 func newSegmentKeyTable(newer bool) *segmentKeyTable {

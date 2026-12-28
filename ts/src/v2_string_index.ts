@@ -167,6 +167,8 @@ interface Occurrence {
     frameType: bigint;
     /** The unit of a chunk or blob frame, the members of a pack, or none when undecoded. */
     unit: Unit | Unit[] | undefined;
+    /** Whether the frame stands after a lost item, so that its ordinary position is unknown. */
+    afterLost: boolean;
 }
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
@@ -220,13 +222,16 @@ function compare(
     binding: StringIndexBinding,
     filter: UnitFilter,
     occurrences: readonly Occurrence[],
-    blocked: boolean,
+    lost: boolean,
 ): Verdict {
-    if (blocked) return "unverified";
+    // A lost frame may have held a target that the frames read do not reach (P5-23f).
     if (binding.targetPosition >= BigInt(occurrences.length))
-        return "contradicted";
+        return lost ? "unverified" : "contradicted";
     const occurrence = occurrences[Number(binding.targetPosition)];
     const kind = occurrence.frameType;
+    if (occurrence.afterLost || kind === 0n || kind > LAST_KNOWN_FRAME) {
+        return "unverified";
+    }
     if (kind === CHUNK || kind === BLOB) {
         if (binding.member !== undefined) return "contradicted";
     } else if (kind !== PACK || binding.member === undefined) {
@@ -274,13 +279,16 @@ export function readStringIndexes(
 ): SegmentStringIndexes {
     const result: SegmentStringIndexes = { indexes: [], findings: [] };
     if (headerVersion < 3n || readerVersion < 3n) return result;
-    const doubtAt = segment.items.findIndex((item) =>
-        ["malformed", "unknown", "unchecked", "damaged_region"].includes(
-            item.kind,
-        ),
+    // The first lost item: an opaque item that is not a frame, or a damaged region (P3 2.8).
+    const lostAt = segment.items.findIndex(
+        ({ kind }) =>
+            kind === "malformed" ||
+            kind === "unknown" ||
+            kind === "damaged_region",
     );
+    const lostBefore = (position: number): boolean =>
+        lostAt >= 0 && position > lostAt;
     const occurrences: Occurrence[] = [];
-    let blocked = false;
     let stopped = false;
     let last: readonly [bigint, bigint] | undefined;
     for (const frame of segment.frames) {
@@ -315,7 +323,12 @@ export function readStringIndexes(
                     fields.segmentCount,
                     fields.fingerprints,
                 );
-                const status = compare(binding, filter, occurrences, blocked);
+                const status = compare(
+                    binding,
+                    filter,
+                    occurrences,
+                    lostBefore(frame.position),
+                );
                 result.indexes.push({
                     position: frame.position,
                     ordinary: occurrences.length,
@@ -374,14 +387,8 @@ export function readStringIndexes(
             !frame.transparent &&
             frame.link.effectiveIdentifier !== undefined
         ) {
-            if (
-                frame.frameType === undefined ||
-                frame.frameType > LAST_KNOWN_FRAME ||
-                (doubtAt >= 0 && frame.position >= doubtAt)
-            ) {
-                blocked = true;
-            }
             occurrences.push({
+                afterLost: lostBefore(frame.position),
                 frameType: frame.frameType ?? 0n,
                 unit:
                     envelope !== undefined &&

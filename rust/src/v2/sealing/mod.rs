@@ -19,6 +19,7 @@ pub use crypto::{
     associated_data, pad, padme, OpenFailure, SealKeys, SealRefused, AES256_GCM_SIV, DIGEST_LENGTH,
     TAG_LENGTH,
 };
+pub(in crate::v2) use inner::UnreadInner;
 pub use inner::{InnerDetail, InnerFrame, MemberEntry, MemberIndex, PackUnits, Unit};
 pub(crate) use input::{validate, ValidatedSealing};
 pub use input::{InputStop, RecipientKey, RefusalReason, SealingInput, SealingRefusal, SegmentKey};

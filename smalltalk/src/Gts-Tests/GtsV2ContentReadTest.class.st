@@ -38,6 +38,12 @@ GtsV2ContentReadTest >> testWorkBudgetCasesAreReadByTheContentReader [
 ]
 
 { #category : #tests }
+GtsV2ContentReadTest >> testP1ReadResultsAreRebuiltExceptTheRecordedGaps [
+	"P1: framing, openers, links and healing, the nesting bound and resynchronisation. The five gaps are records that disagree with the text for the reader version or the code that they name: a hash algorithm that no version registers, in an opener of registry version 2, is unregistered_value for a reader of version 3 (P1 2.7), before the lineage is read; the signature algorithm 1 is below the lower bound of its enumeration, so it is unregistered_value (P2-1, P2-63), before the type of the next field; and a mark that names the finding 50 is applicable for a reader of version 3 (P1-96), so it is not counted as ignored."
+	self assertPart: 'P1' failsOnlyIn: #( 'header-previous-head-unheld-algorithm.json' 'resync-previous-head-unheld-algorithm.json' 'marks-filler-no-effect.json' 'marks-torn-tail-recorded.json' 'marks-registry-version-not-raised.json' )
+]
+
+{ #category : #tests }
 GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps [
 	"P2: one case per finding and per registry value of the whole access. The reader skips honoured marks. The two gaps are the storage tag 3 and the item kind 6, which the vectors record as unregistered_value for a segment of registry 1 read at registry 3, where P1-40b, P1 2.4 and P2-57 give forbidden_combination because registry 3 defines both."
 	self assertPart: 'P2' failsOnlyIn: #( 'registry__unknown__item_kind.json' 'registry__unknown__storage_kind.json' )
@@ -50,9 +56,29 @@ GtsV2ContentReadTest >> testP5ReadResultsAreRebuiltExceptTheRecordedGaps [
 ]
 
 { #category : #tests }
-GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
-	"P7: every whole-access case with a recorded result, including the work-budget cases, the sealed cases and the compaction sources, is rebuilt byte for byte. The labelling is the reader's own; only the canonical results come from the vector's record."
-	self assertPart: 'P7' failsOnlyIn: #()
+GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltExceptTheRecordedGaps [
+	"P7: every case with a recorded result, whole or forward, including the work-budget cases, the sealed cases and the compaction sources, is rebuilt byte for byte. The labelling is the reader's own; only the canonical results come from the vector's record. The two entries with a gap hold read_stopped cases whose debits belong to the result at an earlier input point: a signature before the witness of its frame arrives, and a recovered segment that a later item excludes. This reader takes the whole input as one point, so those cases, named here, give a result. Every other case of the entries is rebuilt."
+	| gaps |
+	gaps := {
+		'stream-pending-signature-budget.json' -> #( 'healed-subject-640' ).
+		'stream-recovered-segment-budget.json' -> #( 'credit-595' 'credit-663' ) }.
+	self assertPart: 'P7' failsOnlyIn: (gaps collect: [ :gap | gap key ]).
+	gaps do: [ :gap |
+		| failing |
+		failing := (GtsV2ReadCorpus casesOf: (GtsV2ReadCorpus root / 'P7' / gap key)) reject: [ :aCase |
+			aCase at: 'input_edit' ifPresent: [ :edit |
+				"The one edit: the bytes before the healed frame's witness, then the opener of the file again."
+				| bytes |
+				bytes := GtsV2ReadCorpus inputOf: (Dictionary newFrom: { 'input_file' -> (edit at: 'file') }) in: 'P7'.
+				aCase at: 'input_bytes' put: (bytes first: 3540) , (bytes first: 11) ].
+			(GtsV2ReadCorpus run: aCase in: 'P7') first = #pass ].
+		self assert: (failing collect: [ :aCase | aCase at: 'label' ]) asArray equals: gap value ]
+]
+
+{ #category : #tests }
+GtsV2ContentReadTest >> testP8ReadResultsAreRebuiltExceptTheRecordedGaps [
+	"P8: every case with a recorded result, the inner records in byte order, the scope of a seal and the sealed packs among them, is rebuilt byte for byte. The two gaps are vectors whose folds hold no line and whose recorded content digest is not that of the empty sequence (P3 8.1)."
+	self assertPart: 'P8' failsOnlyIn: #( 'p8-members-first-below-boundary.json' 'p8-members-first-names-neighbour.json' )
 ]
 
 { #category : #tests }
@@ -83,9 +109,9 @@ GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
 ]
 
 { #category : #tests }
-GtsV2ContentReadTest >> testP4BlobReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P4: units, recipes, values and packs of the whole access. The entry listed is the gap of the reader: the finding that a pack member names a unit twice."
-	self assertPart: 'P4' failsOnlyIn: #( 'pack-member-digest.json' )
+GtsV2ContentReadTest >> testP4BlobReadResultsAreRebuiltInFull [
+	"P4: units, recipes, values and packs, with one finding for each pack member whose unit fails its digest."
+	self assertPart: 'P4' failsOnlyIn: #()
 ]
 
 { #category : #tests }

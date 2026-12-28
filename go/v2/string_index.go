@@ -25,7 +25,8 @@ const (
 	lastKnownFrameType = 26
 )
 
-// StringIndexStatus is the verdict of the P5-23f comparison of an index.
+// StringIndexStatus is the verdict of the R19 comparison of an index claim: of a string index
+// (P5-23f), of a claim of a summary (P5-23c) or of a source index (P5-23h).
 type StringIndexStatus string
 
 // The verdicts of the comparison.
@@ -164,20 +165,18 @@ func (b stringIndexBinding) order() [2]uint64 {
 	return [2]uint64{b.target, *b.member + 1}
 }
 
-func checkStringIndexRecord(content []byte) (stringIndexBinding, *contentFailure) {
+func checkStringIndexRecord(content []byte, newer bool) (stringIndexBinding, *contentFailure) {
 	c := newFoldCursor(content)
 	var b stringIndexBinding
 	c.record(6)
 	b.target = c.uint()
-	if c.option(func() { member := c.uint(); b.member = &member }) && c.reason != "" {
-		b.member = nil
-	}
+	c.option(func() { member := c.uint(); b.member = &member })
 	c.record(2)
-	b.name.Algorithm = c.uintBetween(1, blake3Name, UnregisteredValue)
+	b.name.Algorithm = c.contentCode(blake3Name, newer)
 	copy(b.name.Digest[:], c.bytesOf(32))
 	b.length = c.uint()
-	c.uintBetween(1, binaryFuse16W11, UnregisteredValue)
-	b.law = c.uintBetween(1, exclusionAttested, UnregisteredValue)
+	c.contentCode(binaryFuse16W11, newer)
+	b.law = c.contentCode(exclusionAttested, newer)
 	if failure := c.failure(); failure != nil {
 		return stringIndexBinding{}, failure
 	}
@@ -195,7 +194,10 @@ type stringIndex struct {
 
 type stringOccurrence struct {
 	frameType uint64
-	unit      *blobContent
+	known     bool
+	// doubt is true after a lost item, where the ordinary position of the frame is unknown.
+	doubt bool
+	unit  *blobContent
 }
 
 // stringIndexStore admits the string indexes of one segment and compares them as
@@ -203,23 +205,22 @@ type stringOccurrence struct {
 type stringIndexStore struct {
 	segment     int
 	ordinary    int
-	blocked     bool
 	last        *[2]uint64
 	occurrences []stringOccurrence
 	indexes     []*stringIndex
+	// claims judges the summaries and the source indexes of the segment.
+	claims *claimStore
 }
 
 func (s *stringIndexStore) observe(frameType uint64, known bool, unit *blobContent, doubt bool) {
-	if !known || frameType > lastKnownFrameType || doubt {
-		s.blocked = true
-	}
-	s.occurrences = append(s.occurrences, stringOccurrence{frameType, unit})
+	s.occurrences = append(s.occurrences, stringOccurrence{frameType, known, doubt, unit})
 	s.ordinary++
 }
 
-// admit checks, orders and compares one index. A failure is a content failure of the frame.
-func (s *stringIndexStore) admit(position int, identifier Digest, content, payload []byte) (*stringIndex, *contentFailure) {
-	binding, failure := checkStringIndexRecord(content)
+// admit checks, orders and compares one index; doubt is true where a lost item precedes it. A
+// failure is a content failure of the frame.
+func (s *stringIndexStore) admit(position int, identifier Digest, content, payload []byte, newer, doubt bool) (*stringIndex, *contentFailure) {
+	binding, failure := checkStringIndexRecord(content, newer)
 	if failure != nil {
 		return nil, failure
 	}
@@ -233,20 +234,26 @@ func (s *stringIndexStore) admit(position int, identifier Digest, content, paylo
 	}
 	s.last = &order
 	index := &stringIndex{segment: s.segment, position: position, ordinary: s.ordinary, identifier: identifier,
-		binding: binding, filter: filter, status: s.compare(binding, filter)}
+		binding: binding, filter: filter, status: s.compare(binding, filter, doubt)}
 	s.indexes = append(s.indexes, index)
 	return index, nil
 }
 
-func (s *stringIndexStore) compare(b stringIndexBinding, filter unitFilter) StringIndexStatus {
-	if s.blocked {
-		return StringIndexUnverified
-	}
+// compare judges a binding against the occurrence that it names (P5-23f). A lost item before the
+// index can have held a target that is not below the number of the ordinary frames read, and
+// leaves the position of each frame after it unknown (P3 section 2.8).
+func (s *stringIndexStore) compare(b stringIndexBinding, filter unitFilter, doubt bool) StringIndexStatus {
 	if b.target >= uint64(s.ordinary) {
+		if doubt {
+			return StringIndexUnverified
+		}
 		return StringIndexContradicts
 	}
 	occurrence := s.occurrences[b.target]
 	switch kind := occurrence.frameType; {
+	case occurrence.doubt || !occurrence.known:
+		// The reader cannot tell what a type that it does not hold offers.
+		return StringIndexUnverified
 	case kind == chunkFrameType || kind == blobFrameType:
 		if b.member != nil {
 			return StringIndexContradicts

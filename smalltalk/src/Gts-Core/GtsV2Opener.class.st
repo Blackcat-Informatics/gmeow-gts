@@ -49,6 +49,18 @@ GtsV2Opener >> claimsCanonical [
 	^ canonicalClaim = 1
 ]
 
+{ #category : #testing }
+GtsV2Opener >> statesCanonicalForm [
+	"Whether the canonical field is present, with a form that the reader holds or not."
+	^ canonicalClaim notNil
+]
+
+{ #category : #testing }
+GtsV2Opener >> isMinimal [
+	"Whether a header states no profile, canonical form or lineage under blake3_256 (P11 section 1, P10 QD-3)."
+	^ hashAlgorithm = 1 and: [ profile isNil and: [ canonicalClaim isNil and: [ lineage isNil ] ] ]
+]
+
 { #category : #accessing }
 GtsV2Opener >> statedOffset [
 	^ statedOffset

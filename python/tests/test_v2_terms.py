@@ -99,7 +99,6 @@ def test_term_storage_and_formation_match_corpus(name: str) -> None:
                 base += reserved_term_count(
                     frame.content,
                     expected_base=base,
-                    registry_version=registry,
                 )
                 if link == 3 or payload_state[0] != 1:
                     continue

@@ -13,25 +13,23 @@ import (
 
 const statePageType = 23
 
-func checkStatePage(content []byte, length uint64, future bool) Reason {
+// checkStatePage checks the content record of a state page of length decoded bytes in field
+// order (P12-4): the algorithm of the definition pin comes before the slot fields.
+func checkStatePage(content []byte, length uint64, newer bool) *contentFailure {
 	c := newFoldCursor(content)
 	c.record(6)
-	revision := c.uint()
-	if future && revision > 2 {
-		return UnregisteredValue
-	}
-	c.check(revision > 0 && revision <= 2, OutOfRange)
+	c.revision(2, newer)
 	c.bytesOf(32)
 	c.record(2)
 	c.record(2)
-	c.code(1)
+	c.contentCode(1, newer)
 	c.bytesOf(32)
 	c.uint()
 	c.uintBetween(0, 1, OutOfRange)
 	c.uintBetween(0, 4096, OutOfRange)
 	n := c.uintBetween(9, 65872, OutOfRange)
 	c.check(n == length, inconsistentCounts)
-	return c.end()
+	return c.done()
 }
 
 // StateStorage supplies a stable locked file. LockState(false) takes a shared

@@ -18,6 +18,7 @@ import { decodeZstd, zstdHeader } from "./v2_integrity.js";
 import { READER_REGISTRY_VERSION } from "./v2_scope.js";
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
 import { frameContent } from "./v2_frame.js";
+import { FramingError, itemEnd, NESTING_LIMIT } from "./v2_framing.js";
 
 /** The one sealing cipher of registry version 2, `aes256_gcm_siv` (P8 3.2). */
 export const AES_256_GCM_SIV = 1n;
@@ -351,7 +352,7 @@ export type InnerReason =
 /**
  * A sealed inner record of P8 6.6, judged by its grammar: the inner type, the content record,
  * the decoded length, the payload digest, the storage and the payload. `codec` is `undefined`
- * for `stored_plain`.
+ * for `stored_plain`, and the tag itself for a storage that the reader does not hold.
  */
 export interface InnerRecord {
     innerType: bigint;
@@ -375,7 +376,19 @@ export interface InnerRecord {
 export type InnerParse =
     | { tag: "record"; record: InnerRecord }
     | { tag: "unknown"; record: InnerRecord }
-    | { tag: "malformed"; reason: InnerReason };
+    | { tag: "malformed"; reason: InnerReason }
+    | { tag: "too_deep" };
+
+/** The first byte of the first item of the inner record deeper than the nesting limit. */
+function refusedDepth(plaintext: Uint8Array): number | undefined {
+    try {
+        itemEnd(plaintext, 0, NESTING_LIMIT);
+    } catch (error) {
+        if (!(error instanceof FramingError)) throw error;
+        if (error.reason === "nesting_depth") return error.examinedEnd;
+    }
+    return undefined;
+}
 
 export function parseSealedInner(
     plaintext: Uint8Array,
@@ -385,6 +398,9 @@ export function parseSealedInner(
     const decoder = new Decoder(plaintext, 0);
     let record: InnerRecord;
     let unknown = false;
+    let compressed = false;
+    // For a reader of version 3 the record is a root of its own for the depth count (P8 7.2).
+    const refused = readerVersion >= 3n ? refusedDepth(plaintext) : undefined;
     try {
         decoder.record(6);
         const innerType = decoder.uint();
@@ -409,19 +425,33 @@ export function parseSealedInner(
         const content = plaintext.subarray(contentStart, decoder.offset);
         const decodedLength = decoder.uint();
         const payloadDigest = decoder.byteString(DIGEST_LENGTH);
+        // The storage record: its tag is judged before the length that the tag fixes (P8-32).
         const storageLength = decoder.head(4);
+        if (storageLength === 0n) throw decoder.error("wrong_length");
+        const tagError = decoder.error("unregistered_value");
+        const tag = decoder.uint();
+        if (tag === 0n) throw tagError;
+        const newer = registryVersion > readerVersion;
         let codec: bigint | undefined;
-        if (storageLength === 1n) {
-            if (decoder.uint() !== 1n)
-                throw decoder.error("unregistered_value");
-        } else if (storageLength === 2n) {
-            const tag = decoder.uint();
-            if (tag === 3n)
-                return { tag: "malformed", reason: "forbidden_combination" };
-            if (tag !== 2n) throw decoder.error("unregistered_value");
+        if (tag === 3n && readerVersion >= 3n) {
+            return { tag: "malformed", reason: "forbidden_combination" };
+        } else if (tag === 1n) {
+            if (storageLength !== 1n) throw decoder.error("wrong_length");
+        } else if (tag === 2n) {
+            if (storageLength !== 2n) throw decoder.error("wrong_length");
+            const codecError = decoder.error("unregistered_value");
             codec = decoder.uint();
+            if (codec === 0n || (codec !== ZSTD_CODEC && !newer)) {
+                throw codecError;
+            }
+            compressed = true;
         } else {
-            throw decoder.error("wrong_length");
+            // A tag that the reader does not hold is judged at step 9 in a newer segment.
+            if (!newer) throw tagError;
+            for (let item = 1n; item < storageLength; item++) {
+                decoder.closedItem();
+            }
+            codec = tag;
         }
         const payload = decoder.byteString();
         record = {
@@ -434,22 +464,33 @@ export function parseSealedInner(
         };
     } catch (error) {
         if (error instanceof HeaderError) {
-            return { tag: "malformed", reason: error.reason };
+            // A violation that the bytes before the refused item decide stands.
+            return refused !== undefined && error.offset >= refused
+                ? { tag: "too_deep" }
+                : { tag: "malformed", reason: error.reason };
         }
         throw error;
     }
+    if (refused !== undefined) return { tag: "too_deep" };
     const end = decoder.offset;
     const padding = padmeLength(end) - end;
     const rest = plaintext.subarray(end);
     if (rest.length !== padding || rest.some((byte) => byte !== 0)) {
         return { tag: "malformed", reason: "padding" };
     }
-    if (unknown) return { tag: "unknown", record };
-    if (record.innerType === INNER_SNAPSHOT && record.codec !== undefined)
-        return { tag: "malformed", reason: "forbidden_combination" };
-    if (record.innerType === 8n && record.decodedLength !== 0n) {
-        return { tag: "malformed", reason: "out_of_range" };
+    // The field rules that read the envelope alone (P8-33).
+    if (!unknown) {
+        if (record.innerType === 8n && record.decodedLength !== 0n) {
+            return { tag: "malformed", reason: "out_of_range" };
+        }
+        if (record.innerType === INNER_SNAPSHOT && compressed) {
+            return { tag: "malformed", reason: "forbidden_combination" };
+        }
     }
+    if (compressed && record.decodedLength === 0n) {
+        return { tag: "malformed", reason: "forbidden_combination" };
+    }
+    if (unknown) return { tag: "unknown", record };
     return { tag: "record", record };
 }
 

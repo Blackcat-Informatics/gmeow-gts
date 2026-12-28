@@ -20,8 +20,8 @@ private const val MAX_PURPOSE_BYTES = 255
 private const val ARCHIVAL = 2uL
 private const val COMMIT_COUNT = 1uL
 
-/** The minimal opener `[1, 2, 3, 1, [1], [1], [1]]` that a certification carrier requires (P11 1.1 step 1). */
-private val CARRIER_HEADER = byteArrayOf(0x87.toByte(), 1, 2, 3, 1, 0x81.toByte(), 1, 0x81.toByte(), 1, 0x81.toByte(), 1)
+/** The minimal registry 3 header `[1, 2, 3, 1, [1], [1], [1]]` of a certification carrier and a publication close (P11 1.1, P10 QD-3). */
+internal val CARRIER_HEADER = byteArrayOf(0x87.toByte(), 1, 2, 3, 1, 0x81.toByte(), 1, 0x81.toByte(), 1, 0x81.toByte(), 1)
 
 /**
  * Checks the placement of a certification relative to its opener (P11 1.1 step 1): the minimal header, read from a header

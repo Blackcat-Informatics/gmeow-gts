@@ -13,6 +13,8 @@ type StringEvidence struct {
 	digest       *Digest
 	literalLimit uint64
 	registry     uint64
+	// claims are the verdicts on the summaries and the source indexes, by segment.
+	claims [][]indexClaim
 }
 
 // StringIndexTarget is the target tuple of a probe: an occurrence by ordinary position
@@ -42,9 +44,11 @@ func collectStringEvidence(stores []*stringIndexStore, capacity ReadCapacity, da
 		return nil
 	}
 	evidence := &StringEvidence{literalLimit: capacity.DecodedBytesPerFrame, registry: capacity.RegistryVersion, data: data, digest: digest}
-	for _, store := range stores {
+	evidence.claims = make([][]indexClaim, len(stores))
+	for i, store := range stores {
 		if store != nil {
 			evidence.indexes = append(evidence.indexes, store.indexes...)
+			evidence.claims[i] = store.claims.claims
 		}
 	}
 	return evidence

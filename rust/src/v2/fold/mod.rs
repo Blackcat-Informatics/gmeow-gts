@@ -282,7 +282,7 @@ pub(crate) fn fold_projection<'w>(
         for frame in wire
             .frames
             .iter()
-            .take_while(|frame| !frame.unknown_type_stops_fold)
+            .take_while(|frame| !frame.stops_by_type())
         {
             let Ok(envelope) = &frame.envelope else {
                 continue;

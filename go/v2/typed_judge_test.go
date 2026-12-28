@@ -28,6 +28,8 @@ func TestTypedFailureBeforeTheRefusedItemStandsForEveryCborType(t *testing.T) {
 		{"recipe entries", 10, join([]byte{0x84}, digest, []byte{2, 0x81, 1, 2}), join([]byte{0x82, 0x80}, chain), 1},
 		{"value entries", 11, join([]byte{0x83}, digest, []byte{1, 1}), join([]byte{0x82, 0x80}, chain), 1},
 		{"pack directory", 13, []byte{0x82, 1, 0}, join([]byte{0x82, 0x81, 0x80}, chain), 2},
+		{"suppress content", suppressType, []byte{0x80}, join([]byte{0x81}, chain), 0},
+		{"snapshot content", snapshotType, []byte{0x81, 0}, join([]byte{0x82, 1}, chain), 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

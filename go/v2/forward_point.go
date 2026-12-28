@@ -22,6 +22,7 @@ type StreamPoint struct {
 // boundary, so it travels separately from the permanent findings of the frame.
 type forwardFrameDelta struct {
 	firstSealing                       bool
+	canonicalConflict                  *stepFinding
 	unfoldedSuppress, unopenedSealed   bool
 	unauthenticatedSuppress            uint64
 	integrity                          IntegrityState
@@ -66,7 +67,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 		fold = FoldRecord{Tag: FoldTagOpaque, Reason: reason}
 	} else {
 		switch wire.Type {
-		case commitType, indexType, parityType, 19, 20, structuralIndexType, statePageType, executableType, stringIndexType:
+		case commitType, indexType, parityType, snapshotType, certificationType, structuralIndexType, summaryType, statePageType, executableType, stringIndexType, sourceIndexType:
 			fold.Tag = FoldTagNotContent
 		}
 	}
@@ -88,7 +89,8 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 	frame := FrameResult{
 		Position: uint64(pos), Offset: uint64(h.frame.item.Offset), Length: uint64(h.frame.item.End - h.frame.item.Offset),
 		FrameType: h.frame.item.frameType(), Link: linkState(wire.Link), Payload: payloadRecord(payload), Stored: storedState(wire.StoredMatches),
-		Signatures: signatures, Fold: fold, Findings: joinFrameFindings(pos, wire.Type, wireFindings, h.checks.sealFindings, contentNotes),
+		Signatures: signatures, Fold: fold, Findings: joinFrameFindings(pos, h.checks.reader, wire.Type, wireFindings, h.checks.sealFindings, contentNotes),
+		refusedBeforeContent: wire.refusedBeforeContent(),
 	}
 	for _, entry := range content.blobs {
 		b := entry.content
@@ -115,7 +117,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 		}
 	}
 	_, foldedRecord := content.foldedRecords[pos]
-	return forwardFrameDelta{firstSealing: h.checks.firstSealing, position: pos, frame: frame, arrivals: h.blobArrivals(segment), transparency: wire.Transparent,
+	return forwardFrameDelta{firstSealing: h.checks.firstSealing, canonicalConflict: h.checks.canonicalConflict, position: pos, frame: frame, arrivals: h.blobArrivals(segment), transparency: wire.Transparent,
 		integrity: integrity, unfoldedSuppress: wire.Type == suppressType && !foldedRecord, unopenedSealed: h.checks.sealing && wire.Type == sealedType && fold.Tag == FoldTagOpaque,
 		unauthenticatedSuppress: p.eligible.suppress - p.authenticated.suppress, resolution: h.checks.resolution, resolutionAt: h.checks.resolutionAt,
 		tailStart: p.commits.tailStart, tailCount: p.commits.tailCount, anchored: p.anchored, committed: p.commits.committed,
@@ -164,7 +166,7 @@ func (r *forwardResults) placeProfile(note profileNote) {
 			return old.Code == FindingProfileViolation && old.Subject != nil && f.Subject != nil && *old.Subject.Check == *f.Subject.Check
 		})
 	}
-	frame.Findings = mergeFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
+	frame.Findings = placeFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
 }
 
 func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults {
@@ -222,8 +224,8 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		})
 	}
 	if delta.firstSealing {
-		if s.Canonical.Claimed {
-			r.noteSegment(s, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
+		if note := delta.canonicalConflict; note != nil {
+			r.noteSegment(s, *note)
 			s.Integrity = IntegrityDamaged
 		}
 		for i := range s.Frames {
@@ -238,9 +240,17 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 			if index.Fold.Tag != FoldTagOpaque {
 				file.LeftOut++
 			}
+			// The prohibited index is not checked, so what its payload and its claims gave
+			// is withdrawn. A malformed_value of an earlier check stays, and is then the
+			// only one of the item (P8-28, P1-9).
+			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool {
+				return f.Code == FindingIndexClaimFailed || f.Code == FindingUnknownEnumerationValue && f.Reason == ReasonUnknownFrameType ||
+					f.Code == FindingMalformedValue && !index.refusedBeforeContent
+			})
 			index.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
-			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool { return f.Code == FindingIndexClaimFailed })
-			index.Findings = mergeFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(index.Position)}, 11}}, index.Findings)
+			if !index.refusedBeforeContent {
+				index.forbid()
+			}
 			s.Integrity = IntegrityDamaged
 		}
 	}
@@ -258,7 +268,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	if delta.tailCount != 0 {
 		at, _ := locate(uint64(delta.tailStart))
 		finding := Finding{Code: FindingUncommittedTail, Position: uintPointer(uint64(delta.tailStart)), Count: uintPointer(delta.tailCount)}
-		s.Frames[at].Findings = mergeFindings([]stepFinding{{finding, 13}}, s.Frames[at].Findings)
+		s.Frames[at].Findings = placeFindings([]stepFinding{{finding, 13}}, s.Frames[at].Findings)
 		r.tailPosition = delta.tailStart
 	}
 	if frame.Fold.Tag == FoldTagOpaque {
@@ -269,7 +279,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		if found {
 			target := &s.Frames[at]
 			target.Findings = slices.DeleteFunc(slices.Clone(target.Findings), func(f Finding) bool { return f.Code == FindingSegmentKeyMissing })
-			target.Findings = mergeFindings(keyResolutionFindings(nil, delta.resolutionAt, resolution), target.Findings)
+			target.Findings = placeFindings(keyResolutionFindings(nil, delta.resolutionAt, resolution), target.Findings)
 		}
 	}
 	r.listing = append(r.listing, delta.arrivals...)
@@ -278,6 +288,24 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	for _, note := range waiting {
 		r.placeProfile(note)
 	}
+}
+
+// forbid adds the malformed_value of forbidden_combination that the content phase gives the
+// frame for the items around it.
+func (f *FrameResult) forbid() {
+	f.Findings = placeFindings([]stepFinding{at(FindingMalformedValue, ReasonForbiddenCombination, int(f.Position), int(f.Offset), int(f.Offset+f.Length), sealedFindingStep)}, f.Findings)
+}
+
+// misplaceCertification refuses the admitted certification of the last segment, which is the
+// first item after the opener, for the items after it (P11 section 1.1, step 4).
+func (r *forwardResults) misplaceCertification() {
+	file := &r.result.File
+	s := &file.Segments[len(file.Segments)-1]
+	frame := &s.Frames[0]
+	frame.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
+	frame.forbid()
+	file.LeftOut++
+	s.Integrity = IntegrityDamaged
 }
 
 // Snapshot copying belongs to the consumer. The parser never copies its

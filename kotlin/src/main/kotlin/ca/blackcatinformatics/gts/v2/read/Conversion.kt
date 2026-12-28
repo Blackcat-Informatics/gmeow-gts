@@ -30,7 +30,7 @@ val ERROR_FINDINGS: Set<String> =
 val UNCHECKED_ERROR_CODES: Set<String> =
     setOf("chain_break", "proof_malformed", "proof_failed", "signature_invalid", "profile_violation")
 
-private val CAPACITY_REASONS = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED)
+private val CAPACITY_REASONS = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED, PayloadReason.NESTING_DEPTH)
 
 /** The conversion refused by the work budget: the refusal that the debit order gives. */
 data class ConversionRefused(val refusal: BudgetRefusal) : ConversionResult
@@ -63,7 +63,9 @@ private fun intact(read: ContentRead, segment: WireSegment, ordinal: Int): Boole
             it.segment != ordinal || (it.code != "malformed_value" && it.code != "damaged_frame" && it.reason != "total_formed")
         } &&
         rebuilds(read, ordinal).all { (_, outcome) -> outcome !is RefusedRebuild && outcome !is UncheckedRebuild } &&
-        segment.closing.all { it.reason == ClosingReason.INDEX_OFFSETS || it.reason == ClosingReason.INDEX_LOCATOR }
+        segment.closing.all {
+            it.reason == ClosingReason.INDEX_OFFSETS || it.reason == ClosingReason.INDEX_LOCATOR || it.reason == ClosingReason.SNAPSHOT_LOCATOR
+        }
 }
 
 private fun contentCapacity(capacity: ConversionCapacity): ContentCapacity =

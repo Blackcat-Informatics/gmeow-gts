@@ -69,7 +69,8 @@ export type PayloadDamage =
 export type PayloadState =
     | { kind: "verified"; decoded: Uint8Array }
     | { kind: "damaged"; damage: PayloadDamage }
-    | { kind: "unchecked"; refusal: PayloadRefusal };
+    /** `ofTarget` marks the refusal that a `stored_reference` repeats from its target. */
+    | { kind: "unchecked"; refusal: PayloadRefusal; ofTarget?: true };
 
 /**
  * The result of the lookup of the target of a `stored_reference` (P1 section 3.1a): the decoded
@@ -122,7 +123,7 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
  * 1025 (P1 section 6.3a). The scan only locates the refused item; a typed failure that the
  * grammar finds at an earlier offset stands, and no refusal is made for the payload.
  */
-function nestingRefusal(
+export function nestingRefusal(
     frameType: bigint,
     decoded: Uint8Array,
     content: Uint8Array | undefined,
@@ -182,7 +183,11 @@ export function checkPayload(
             return { kind: "damaged", damage: "reference_target" };
         }
         if (target.kind === "unchecked") {
-            return { kind: "unchecked", refusal: target.refusal };
+            return {
+                kind: "unchecked",
+                refusal: target.refusal,
+                ofTarget: true,
+            };
         }
         decoded = target.decoded;
         if (BigInt(decoded.length) !== length) {

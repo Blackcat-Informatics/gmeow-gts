@@ -9,7 +9,7 @@ use ciborium::value::Value;
 
 use super::{
     sealing::open::{KEYS, SEALED},
-    Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
+    Decoder, HeaderError, MalformedReason, REGISTRY_VERSION, SEALED_REGISTRY,
 };
 use crate::wire;
 
@@ -138,6 +138,17 @@ pub struct Frame<'a> {
     pub identity_fields: &'a [u8],
     /// The offset of the first byte after the frame.
     pub next_offset: usize,
+}
+
+impl Storage<'_> {
+    /// The code that the reader does not hold: that of a codec, or the tag of a storage form.
+    pub(super) const fn unknown_codec(self) -> Option<u64> {
+        match self {
+            Self::Compressed { codec: 1, .. } | Self::Plain | Self::Reference { .. } => None,
+            Self::Compressed { codec, .. } => Some(codec),
+            Self::Unknown { tag, .. } => Some(tag),
+        }
+    }
 }
 
 impl Frame<'_> {
@@ -607,9 +618,10 @@ impl<'a> Decoder<'a> {
     }
 
     /// Read the identity fields of a frame. `versions` holds the registry version of the segment and
-    /// that of the reader, by which the type is judged; without it the type is any. `held` states that the reader holds the registry
-    /// version 3 frame types (19 to 26) for the segment, so that each has its own flags and content
-    /// record (P1 3.2, P2 9b); otherwise the type is unknown and its content stays opaque.
+    /// that of the reader, by which the type is judged; without it the type is any and its flags are
+    /// not judged. `held` states that the reader holds the registry version 3 frame types (19 to 26),
+    /// so that each has its own flags and content record (P1 3.2, P2 9b); otherwise the type is
+    /// unknown and its content stays opaque.
     /// `sealing` states that the reader implements registry version 2 ([`Self::frame_content`]).
     pub(super) fn frame_identity(
         &mut self,
@@ -623,10 +635,12 @@ impl<'a> Decoder<'a> {
             None => self.uint()?,
         };
         let version_three = held && (SNAPSHOT..=SOURCE_INDEX).contains(&frame_type);
-        let check_flags = versions.is_some() && (frame_type <= PARITY || version_three);
+        let sealed_type = sealing && matches!(frame_type, KEYS | SEALED);
+        let check_flags =
+            versions.is_some() && (frame_type <= PARITY || sealed_type || version_three);
         let error = self.error(MalformedReason::ForbiddenCombination);
         let critical = self.boolean()?;
-        if check_flags && critical != (frame_type < COMMIT) {
+        if check_flags && critical != (frame_type < COMMIT || frame_type == SEALED) {
             return Err(error);
         }
         let error = self.error(MalformedReason::ForbiddenCombination);
@@ -774,30 +788,32 @@ fn decode_envelope(
         return Err(error.into());
     }
     let held = holds_string_index(registry_version, reader_version);
-    let storage = decoder.storage(
-        newer,
-        decoded_length,
-        reference_storage(registry_version, reader_version),
-    )?;
+    // The container checks of a sealed frame precede the rules of a reference (P1-40b): P8-19
+    // judges its storage once its payload is verified.
+    let sealed = reader_version >= SEALED_REGISTRY && frame_type == SEALED;
+    let reference = reference_storage(registry_version, reader_version);
+    let storage = decoder.storage(newer, decoded_length, reference)?;
     // A parity frame, and from registry version 3 a certification, a state slot, an operation
-    // descriptor and both unit and source indexes, are stored plain (P1 3.2; P11 1.1).
-    let plain_only = frame_type == PARITY
-        || (held
-            && matches!(
-                frame_type,
-                CERTIFICATION | STATE_PAGE | EXECUTABLE | STRING_INDEX | SOURCE_INDEX
-            ));
+    // descriptor and both unit and source indexes, are stored plain (P1 3.2; P11 1.1). A storage tag
+    // that the reader does not hold is no violation of that rule: its payload stays unchecked
+    // (P1 3.3, P2-60). Parity is the exception (P1 3.1).
+    let plain_only = match frame_type {
+        PARITY => true,
+        CERTIFICATION | STATE_PAGE | EXECUTABLE | STRING_INDEX | SOURCE_INDEX => {
+            held && !matches!(storage, Storage::Unknown { .. })
+        }
+        _ => false,
+    };
     if plain_only && storage != Storage::Plain {
         return Err(error.into());
     }
-    if matches!(storage, Storage::Reference { .. })
-        && (!reference_eligible(frame_type) || decoded_length == 0)
-    {
+    let refers = matches!(storage, Storage::Reference { .. }) && !sealed;
+    if refers && (!reference_eligible(frame_type) || decoded_length == 0) {
         return Err(error.into());
     }
     let payload_error = decoder.error(MalformedReason::ForbiddenCombination);
     let stored_payload = decoder.byte_string(None)?;
-    if matches!(storage, Storage::Reference { .. }) && !stored_payload.is_empty() {
+    if refers && !stored_payload.is_empty() {
         return Err(payload_error.into());
     }
     let identifier = decoder.fixed::<32>()?;

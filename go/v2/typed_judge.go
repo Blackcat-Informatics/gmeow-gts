@@ -18,9 +18,9 @@ import (
 // trailing bytes and the checks between the fields of the payload are failures
 // too. A smaller cutoff is the offset of the first item deeper than the
 // nesting limit: only a failure decided at an offset before it stands, and a
-// read that needs a byte at or after it decides nothing. A failure of the content record is
-// decided before any payload byte and always stands; it is reported at offset
-// 0. A code the segment's version does not hold is judged by P1 section 2.7
+// read that needs a byte at or after it decides nothing. A failure of the content
+// record is decided before any payload byte and always stands; it is reported at
+// offset 0. A code the segment's version does not hold is judged by P1 section 2.7
 // against the reader's version: in a segment above the reader's it decides
 // nothing; otherwise it is forbidden_combination when a later version that the
 // reader implements registers it, and unregistered_value when none does. The
@@ -28,16 +28,31 @@ import (
 // no running term count, no earlier frame and no term identity enter it. It
 // has no effect on any state.
 func firstTypedFailure(frameType uint64, content, decoded []byte, cutoff int, registryVersion, readerVersion uint64) *PayloadFailure {
+	judge := func(data []byte, run func(*cursor)) *cursorStop {
+		c := &cursor{data: data, version: registryVersion, reader: readerVersion}
+		run(c)
+		return c.stop
+	}
+	// These payloads have walks of their own, after a content record of uints alone.
+	fields, walked := map[uint64]uint64{bindingsType: 1, suppressType: 1, snapshotType: 0}[frameType]
+	if walked {
+		if stop := judge(content, func(p *cursor) {
+			p.record(fields)
+			for range fields {
+				p.uint()
+			}
+			p.end()
+		}); stop != nil {
+			return &PayloadFailure{Reason: stop.reason}
+		}
+	}
 	switch frameType {
 	case bindingsType:
 		return bindingsFailure(decoded, cutoff, registryVersion, readerVersion)
 	case suppressType:
 		return suppressionFailure(decoded, cutoff, registryVersion, readerVersion)
-	}
-	judge := func(data []byte, run func(*cursor)) *cursorStop {
-		c := &cursor{data: data, version: registryVersion, reader: readerVersion}
-		run(c)
-		return c.stop
+	case snapshotType:
+		return snapshotFailure(decoded, min(cutoff, len(decoded)))
 	}
 	var payloadGrammar func(*cursor)
 	contentGrammar := func(p *cursor) {}

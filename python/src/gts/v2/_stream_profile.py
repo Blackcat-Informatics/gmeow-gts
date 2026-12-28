@@ -54,7 +54,7 @@ def violations(
             cursor += 1
             if frame.transparent:
                 continue
-        if item.kind in ("offsets", "locator"):
+        if item.kind in ("offsets", "locator", "snapshot_locator"):
             continue
         first_span = stream_size // SPAN_LENGTH
         stream_size += item.end - item.offset

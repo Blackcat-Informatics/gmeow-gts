@@ -20,7 +20,7 @@ internal const val READER_LAST_FRAME_TYPE = 18uL
 /** The `string_index` frame of registry version 3 (P2 9b, P5 4.6). */
 internal const val STRING_INDEX_FRAME = 25uL
 
-/** The `source_index` frame of registry version 3 (P2 9b, P5 4.7). Its envelope is judged; no reader of its content exists, so it stays an unknown type. */
+/** The `source_index` frame of registry version 3 (P2 9b, P5 4.7). Its comparison (P5-23h) is not made. */
 internal const val SOURCE_INDEX_FRAME = 26uL
 
 /** The `snapshot` frame of registry version 3 (P2 9b, P10 4.1). */
@@ -63,7 +63,8 @@ private const val DIGEST_SIZE = 32
 private const val SIGNATURE_VALUE_CAP = 3373
 
 /** The first envelope field violation in wire order. */
-class FrameError(reason: WireReason, offset: Long) : WireError(reason, offset)
+/** A field rule of the envelope. `sealedStorage`: the storage of a `sealed` frame, which P8 7.2 judges after its payload. */
+class FrameError(reason: WireReason, offset: Long, val sealedStorage: Boolean = false) : WireError(reason, offset)
 
 sealed interface Storage
 
@@ -170,7 +171,7 @@ private fun registryCode(decoder: Decoder, last: ULong, newer: Boolean, known: U
 private val SHAPES = arrayOf("uu", "uu", "uu", "u", "u", "u", "d", "dm", "dumu", "duu", "num", "uu", "ud", "ud", "uuudd", "uu", "uud")
 
 /** P1 section 3.2 checks the shape here and leaves values to the part that owns the type. */
-private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
+internal fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
     if (frameType == STRING_INDEX_FRAME && known >= frameType) {
         decoder.record(6)
         decoder.uint()
@@ -200,8 +201,8 @@ private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
                 decoder.bytes(DIGEST_SIZE)
                 decoder.record(2)
                 decoder.record(2)
-                decoder.uint()
-                decoder.bytes(DIGEST_SIZE)
+                val algorithm = decoder.uint()
+                decoder.byteView(if (algorithm == 1uL) DIGEST_SIZE else null)
                 repeat(4) { decoder.uint() }
             }
             else -> {
@@ -299,6 +300,36 @@ fun decodeStorage(decoder: Decoder, newer: Boolean, reference: Boolean = false, 
     return CompressedStorage(codec, ByteString(check))
 }
 
+/**
+ * The `storage_form` of a `sealed` frame by its shape alone (P8 7.2 step 1): no value of a tag or codec keeps its
+ * payload from being checked.
+ */
+private fun sealedStorageShape(decoder: Decoder): Storage? {
+    val start = decoder.offset
+    val size = decoder.array()
+    if (size == 0uL) throw FrameError(WireReason.WRONG_LENGTH, start)
+    val tag = decoder.uint()
+    val length = when (tag) {
+        1uL -> 1uL
+        2uL -> 3uL
+        STORED_REFERENCE -> 2uL
+        else -> size
+    }
+    if (size != length) throw FrameError(WireReason.WRONG_LENGTH, start)
+    return when (tag) {
+        1uL -> null
+        2uL -> {
+            val codec = decoder.uint()
+            CompressedStorage(codec, ByteString(decoder.bytes(16)))
+        }
+        STORED_REFERENCE -> ReferenceStorage(decoder.uint())
+        else -> {
+            closeItems(decoder, size - 1uL)
+            UnknownStorage(tag, ByteString(decoder.data.slice(start, decoder.offset)))
+        }
+    }
+}
+
 fun decodeSignatures(decoder: Decoder, newer: Boolean): List<Signature> {
     var previous = ByteArray(0)
     val signatures = ArrayList<Signature>()
@@ -369,7 +400,11 @@ fun decodeFrame(data: WireBytes, offset: Long = 0, registryVersion: ULong = 1uL)
     return decodeFrameAt(data, offset, registryVersion, maxOf(DEFAULT_READER_REGISTRY, registryVersion))
 }
 
-fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong = DEFAULT_READER_REGISTRY): Frame {
+fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong = DEFAULT_READER_REGISTRY): Frame =
+    decodeFrameAt(data, offset, registry, reader, partRules = true)
+
+/** As above; without `partRules` the `decoded_length` rules of the parts that define a type are not judged (P1 6.7). */
+internal fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong, partRules: Boolean): Frame {
     val newer = registry > reader
     val decoder = Decoder(data, offset, ::FrameError)
     decoder.record(11)
@@ -382,12 +417,13 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
     val known = lastFrameType(reader)
     val storage = decodeStorage(decoder, newer, reference = known >= STRING_INDEX_FRAME, forbidden = registry < 3uL)
     if (storage is ReferenceStorage && (!referenceEligible(identity.frameType) || identity.decodedLength == 0uL)) {
-        throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
+        throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark, identity.frameType == SEALED_FRAME)
     }
+    // P1 3.3: above the reader's version an unknown storage tag is no field failure, on every type but parity.
     if (storage != null &&
         (
             identity.frameType == PARITY ||
-                plainStorageOnly(identity.frameType, known) ||
+                (storage !is UnknownStorage && plainStorageOnly(identity.frameType, known)) ||
                 (storage is CompressedStorage && identity.decodedLength == 0uL)
             )
     ) {
@@ -402,8 +438,11 @@ fun decodeFrameAt(data: WireBytes, offset: Long, registry: ULong, reader: ULong 
     if ((identity.frameType == PARITY || (identity.frameType == CERTIFICATION_FRAME && known >= CERTIFICATION_FRAME) ||
             (identity.frameType == STATE_PAGE_FRAME && known >= STATE_PAGE_FRAME)) && signatures.isNotEmpty()
     ) throw FrameError(WireReason.FORBIDDEN_COMBINATION, mark)
-    if (((identity.frameType == COMMIT || identity.frameType == EXTERNAL) && identity.decodedLength != 0uL) ||
-        (identity.frameType == CHUNK && identity.decodedLength == 0uL)
+    if (partRules &&
+        (
+            ((identity.frameType == COMMIT || identity.frameType == EXTERNAL) && identity.decodedLength != 0uL) ||
+                (identity.frameType == CHUNK && identity.decodedLength == 0uL)
+            )
     ) {
         throw FrameError(WireReason.OUT_OF_RANGE, identity.decodedLengthOffset)
     }
@@ -433,12 +472,15 @@ fun frameFieldOffsets(data: WireBytes, offset: Long): List<Long> {
 }
 
 /** Reads the payload inputs independently of earlier envelope errors; the second value is the stored check when known. */
-fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, reference: Boolean = false): Pair<PayloadFields?, Boolean?> {
+fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, reference: Boolean = false): Pair<PayloadFields?, Boolean?> =
+    readPayloadFields(data, starts, newer, reference, sealed = false)
+
+internal fun readPayloadFields(data: WireBytes, starts: List<Long>, newer: Boolean, reference: Boolean, sealed: Boolean): Pair<PayloadFields?, Boolean?> {
     val decoded = Decoder(data, starts[4], ::FrameError)
     val stored = Decoder(data, starts[6], ::FrameError)
     val storage =
         try {
-            decodeStorage(stored, newer, reference)
+            if (sealed) sealedStorageShape(stored) else decodeStorage(stored, newer, reference)
         } catch (_: FrameError) {
             return Pair(null, null)
         }

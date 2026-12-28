@@ -249,7 +249,7 @@ func (r *ForwardReader) ingest(data []byte, batch *forwardBatch) (int, bool, err
 func (r *ForwardReader) forgetReceipts() {
 	floor := int(r.wire.input.start)
 	if p := r.segment.links.pending; p != nil {
-		floor = min(floor, p.item.Offset)
+		floor = min(floor, p.offset())
 	}
 	if p := r.segment.decisions.keys; p != nil {
 		floor = min(floor, p.item.Offset)
@@ -321,14 +321,17 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 	var witnessed *pendingLink
 	if p := r.segment.links.pending; p != nil {
 		r.segment.links.witness(o.fields)
-		if p.framing.link == Broken {
-			r.startRecovery(r.beforePrevious, r.previous, p.item, nil, nil)
-			return r.holdWitness(o, batch)
-		}
 		if r.previous != nil {
 			r.previous.healed = p.framing.link == Healed
 		}
-		if p.framing.link == Healed || p.fields.Link == Healed {
+		if p.losesFraming() {
+			r.startRecovery(r.beforePrevious, r.previous, p.item, nil, p.witnessed)
+			if p.healed() {
+				r.run.awaits = p
+			}
+			return r.holdWitness(o, batch)
+		}
+		if p.healed() {
 			witnessed = p
 		} else if err := r.release(p.item, false, batch); err != nil {
 			return err
@@ -383,7 +386,7 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		failed = item.Reason != "" && item.Kind != SnapshotLocatorItem
 	}
 	if cur.Opener.ID == nil {
-		item = Item{Offset: item.Offset, End: item.End, Kind: UncheckedItem}
+		item = Item{Offset: item.Offset, End: item.End, Kind: UncheckedItem, enveloped: envelopedType(o.prefix)}
 		if p := r.segment.links.pending; p != nil {
 			p.item = item
 		}
@@ -392,13 +395,17 @@ func (r *ForwardReader) boundary(o *wireObservation, batch *forwardBatch) error 
 		r.startRecovery(r.previous, o, item, nil, witnessed)
 		return r.finishIfReady(batch)
 	}
+	pending := r.segment.links.pending
+	if witnessed != nil && pending != nil && pending.fields.framingFailed {
+		pending.witnessed, witnessed = witnessed, nil
+	}
 	if witnessed != nil {
 		if err := r.release(witnessed.item, false, batch); err != nil {
 			return err
 		}
 	}
 	r.remember(o)
-	if r.segment.links.pending != nil {
+	if pending != nil {
 		return nil
 	}
 	return r.release(item, atLimit, batch)
@@ -467,7 +474,7 @@ func describeWireItem(item Item, pos int, progress *forwardProgress, batch *forw
 	}
 	if item.Kind == OpaqueItem || item.Kind == DamagedRegion || item.Kind == UncheckedItem {
 		i := len(batch.events)
-		batch.events = append(batch.events, forwardEvent{leftOut: true})
+		batch.events = append(batch.events, forwardEvent{leftOut: true, enveloped: item.enveloped})
 		batch.deferred = append(batch.deferred, func() error {
 			progress.observe(item, pos, false, nil)
 			batch.events[i].end = progress.end
@@ -595,11 +602,12 @@ func (r *ForwardReader) Point(end bool, h *ForwardHistory) (StreamPoint, error) 
 type forwardWireProjection struct {
 	// run holds the events of the settled items and tail those of the items
 	// that a following item can still change.
-	run, tail       *forwardBatch
-	extra           []stepFinding
-	end             FileEnd
-	leftOut         uint64
-	clearVisibility bool
+	run, tail *forwardBatch
+	extra     []stepFinding
+	end       FileEnd
+	leftOut   uint64
+	// misplaced refuses the certification that the declared end leaves without its commit.
+	misplaced bool
 }
 
 func (w forwardWireProjection) finish() error {
@@ -637,16 +645,18 @@ func (w forwardWireProjection) apply(p *StreamPoint, h *ForwardHistory) {
 		result.receive(batch)
 		p.Result = result.result
 	}
+	if w.misplaced {
+		result := forwardResults{result: p.Result}
+		result.misplaceCertification()
+		p.Result = result.result
+	}
 	f := &p.Result.File
 	if w.end != 0 {
 		f.End = w.end
 	}
-	if w.clearVisibility {
-		f.Visible = Visibility{Complete: true}
-	}
 	f.LeftOut += w.leftOut
 	if len(w.extra) != 0 {
-		f.Findings = cloneFindings(mergeFindings(w.extra, f.Findings))
+		f.Findings = cloneFindings(placeFindings(w.extra, f.Findings))
 	}
 }
 
@@ -664,6 +674,7 @@ func (r *ForwardReader) wireProjection(end bool, failure *ReadFailure) (forwardW
 	if err != nil {
 		return p, err
 	}
+	p.misplaced = end && endpoint.awaitsCommit
 	switch endpoint.dispatch {
 	case UnsupportedGeneration, FirstGeneration:
 		if r.dispatch != FirstGeneration || r.legacy == nil {
@@ -685,7 +696,6 @@ func (r *ForwardReader) wireProjection(end bool, failure *ReadFailure) (forwardW
 		}
 		p.extra = append(p.extra, stepFinding{note, 2})
 		p.end = EndNotRead
-		p.clearVisibility = true
 	case endpoint.terminal == UndelimitableInput:
 		p.extra = append(p.extra, stepFinding{finding(FindingUndelimitableInput, endpoint.terminalAt, r.at-endpoint.terminalAt), 2})
 		p.end = EndUndelimitable
