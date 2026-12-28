@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn bind_name(mut w: Writer, kind: u8, name: [u8; 32]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x81\x82\x82\x01\x00\x82")
+    p.push_byte(kind)
+    if kind == 1 { p.push_bytes(b"\x82\x01") }
+    put_bytes(mut p, name)
+    let _ = emit(mut w, 6, c, p)
+}
+
+test "P3 suppression matches overlapping selectors against the original fold" {
+    let w = Writer.new()
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(3) }
+    let other = Quad { subject: 3, predicate: 1, object: 2, graph: .None }
+    w.iri_graph(IriGraph { iris: ["s", "p", "o", "g"], quads: [q, other], empty_graphs: [3] })?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x04")
+    let p = std.bytes.Bytes.new()
+    p.push_byte(0x84)
+    // Each of graph g and term s hides q. The mentions of g and o
+    // in the default graph hide nothing under a graph selector.
+    p.push_bytes(b"\x82\x04\x82\x01\x03\x82\x01\x82\x01\x00")
+    p.push_bytes(b"\x82\x04\x82\x01\x02\x82\x04\x82\x01\x02")
+    let _ = emit(mut w, 7, c, p)
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    let findings = r.segments[0].frames[3].findings
+    assert findings.len() == 1 && findings[0].code == .SuppressionUnmatched && findings[0].reason == .Some(.Graph)
+    assert r.visible_content is .Some(v) && v.lines == 1 && v.iri_graph is .Some(g)
+        && g.empty_graphs.is_empty() && g.quads.len() == 1 && g.quads[0].graph == .None
+    assert r.content_digest is .Present(_)
+}
+
+test "P3 suppression hides a nested binding and its blob without withdrawing the declaration" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["s", "p", "o"] })?
+    let name = w.keys.unit_digest(b"present")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x03\x81\x82\x04\x01\x02\x01")
+    let _ = emit(mut w, 1, c, b"\x82\x81\x84\x04\x81\x00\x81\x01\x81\x02\x80")
+    let one = std.bytes.Bytes.new()
+    one.push_bytes(b"\x81\x01")
+    let binding = std.bytes.Bytes.new()
+    binding.push_bytes(b"\x81\x82\x82\x01\x03\x82\x01\x82\x01")
+    put_bytes(mut binding, name)
+    let _ = emit(mut w, 6, one, binding)
+    suppress_term(mut w, b"\x82\x01\x02")
+    let blob = std.bytes.Bytes.new()
+    blob.push_bytes(b"\x81\x82\x05\x82\x01")
+    put_bytes(mut blob, name)
+    let _ = emit(mut w, 7, one, blob)
+    let _ = w.external(b"present", .None)
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    assert r.blobs is .Some(entries) && entries.len() == 1 && entries[0].digest == name
+    assert r.visible_content is .Some(v) && v.bindings == 0 && v.blobs.is_empty()
+    for f in r.segments[0].frames { assert f.findings.is_empty() }
+}
+
+test "P3 missing targets are distinct by kind and reported once at the first binding" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["t"] })?
+    let frame = w.last
+    bind_name(mut w, 2, frame)
+    bind_name(mut w, 3, frame)
+    bind_name(mut w, 3, frame)
+    bind_name(mut w, 1, frame)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})
+    let frames = r.segments[0].frames
+    assert frames[1].findings.is_empty() && frames[3].findings.is_empty()
+    assert frames[2].findings.len() == 1 && frames[2].findings[0].reason == .Some(.GraphState)
+    assert frames[4].findings.len() == 1 && frames[4].findings[0].reason == .Some(.Blob)
+    assert r.visible_content is .Some(v) && v.bindings == 3
+}
+
+test "P3 a refused value disqualifies only the state after the unreadable term" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["t"] })?
+    let digest = w.value(b"x")?
+    let before = w.commit()
+    reference_text(mut w, 1, digest, 1)
+    let after = w.commit()
+    bind_name(mut w, 3, before)
+    bind_name(mut w, 3, after)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let sound = read_sound(bytes, ReadOptions {})?
+    assert sound.visible_content is .Some(v) && v.bindings == 2
+    let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })
+    let frames = short.segments[0].frames
+    assert frames[6].findings.is_empty()
+    assert frames[7].findings.len() == 1 && frames[7].findings[0].reason == .Some(.StateUnavailable)
+}

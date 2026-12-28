@@ -58,7 +58,7 @@ priv fn term_uses(names: [Symbol], graph: GraphFold) -> TermUses {
         if r.graph is .Some(id) { trace_term(mut uses, names, id) }
     }
     for id in graph.empty.keys_view() { trace_term(mut uses, names, id) }
-    for record in graph.records.items_view() {
+    for record in graph.records.keys_view() {
         for slot in record.slots {
             if slot is .Term(id) { trace_term(mut uses, names, id) }
         }

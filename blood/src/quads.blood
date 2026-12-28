@@ -66,7 +66,7 @@ priv struct GraphFold {
     reifiers: Set<ReifierBinding> = Set.new()
     counts: Map<u64, u64> = Map.new()
     uses: TermUses = TermUses {}
-    records: Set<FoldRecord> = Set.new()
+    records: Map<FoldRecord, u64> = Map.new()
     values: Map<u64, u64> = Map.new()
     held: bool = false
     overflow: bool = false
@@ -89,6 +89,7 @@ priv struct Dataset {
     typed: Map<u64, TypedValue> = Map.new()
     graph: GraphFold = GraphFold {}
     pending: Vec<PendingRecord> = []
+    origins: Vec<RecordOrigin> = []
 }
 
 priv fn intern_symbol(mut file: Dataset, move symbol: Symbol) -> u64 {
@@ -136,7 +137,7 @@ priv fn renumber(q: Quad, ids: [u64]) -> Quad {
 
 /// Report just the names in the fold, ordered by text. P3 §11.2 uses
 /// different keys for quads and annotations, independent of L1 order.
-priv fn to_iri_graph(dataset: Dataset) -> IriGraph {
+priv fn to_iri_graph(dataset: Dataset, g: GraphFold) -> IriGraph {
     let result = IriGraph {}
     let used: Vec<bool> = []
     let ids: Vec<u64> = []
@@ -144,7 +145,6 @@ priv fn to_iri_graph(dataset: Dataset) -> IriGraph {
         used.push(false)
         ids.push(0)
     }
-    let g = dataset.graph
     for row in g.quads.keys_view() { mark_row(mut used, row) }
     for row in g.annotations.keys_view() { mark_row(mut used, row) }
     for id in g.empty.keys_view() { used[id] = true }
@@ -294,7 +294,7 @@ priv fn collect_graphs(
 }
 
 priv fn collect_entries(
-    d: Dictionary, facts: FrameFacts, scope: Scope, segment: u64, mut issues: Resolution,
+    d: Dictionary, facts: FrameFacts, scope: Scope, segment: u64, frame: u64, mut issues: Resolution,
     mut graph: GraphFold, mut file: Dataset,
 ) {
     let start: u64 = 0
@@ -329,12 +329,8 @@ priv fn collect_entries(
         } else {
             assert slots.len() == count
             let record = FoldRecord { suppression: entry.suppression, slots: move slots, target: entry.target.clone() }
-            if own { graph.records.insert(record.clone()) } else { graph.held = true }
-            if entry.foreign_blank {
-                file.pending.push(PendingRecord { segment, record: move record })
-            } else {
-                file.graph.records.insert(move record)
-            }
+            if own { graph.records.insert(record.clone(), 0) } else { graph.held = true }
+            file.pending.push(PendingRecord { segment, frame, foreign: entry.foreign_blank, record: move record })
         }
     }
 }
@@ -394,6 +390,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
                     if term.own { graph.values.insert(id, kind) }
                 }
             }
+            if !term.readable && t.reference is .Some(pair) { s.states[i].unreadable_refs.push(pair) }
             d.terms.insert(t.id, term)
         }
         let kind = s.report.frames[i].frame_type ?? 0
@@ -405,7 +402,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
         } else if kind == 3 || kind == 5 {
             collect_graphs(d, facts, scope, mut issues, mut graph, mut file.graph)
         } else if kind == 6 || kind == 7 {
-            collect_entries(d, facts, scope, segment, mut issues, mut graph, mut file)
+            collect_entries(d, facts, scope, segment, i, mut issues, mut graph, mut file)
         }
         report_resolution(mut s.report.frames[i], issues)
     }

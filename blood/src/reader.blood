@@ -49,6 +49,8 @@ priv struct FrameState {
     key: Option<KeyRecord>
     admitted: bool
     foreign_parity: bool
+    valid_commit: bool = false
+    unreadable_refs: Vec<ValuePair> = []
 }
 
 @derive(Copy)
@@ -1294,14 +1296,16 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     let content_digest = ContentDigest.Absent
     let iri_graph: Option<IriGraph> = .None
     let values: Option<Vec<ValueLiteral>> = .None
+    let visible_content: Option<VisibleContent> = .None
     if !unavailable {
         blobs = .Some(blob_set(mut r.segments))
         if blobs is .Some(entries) {
             let dataset = collect_dataset(mut r.segments)
+            if dataset.graph.complete { visible_content = .Some(resolve_content(mut r.segments, dataset, entries)) }
             content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)
             if dataset.graph.complete && dataset.graph.uses.iris_only
                 && dataset.graph.records.is_empty() && dataset.graph.values.is_empty() {
-                iri_graph = .Some(to_iri_graph(dataset))
+                if visible_content is .Some(content) { iri_graph = content.iri_graph.clone() }
             }
             values = .Some(deliver_values(mut dataset, r.keys))
         }
@@ -1341,7 +1345,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     }
     let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     Report {
-        content_digest, blobs, values, iri_graph, segments, findings: r.findings, visible: r.excluded.visible,
+        content_digest, blobs, values, iri_graph, visible_content, segments, findings: r.findings, visible: r.excluded.visible,
         end, left_out: r.excluded.count,
         repaired_copy, predecessor, filler: if complete && end == .Torn { r.filler } else { 0 },
     }
@@ -1354,7 +1358,7 @@ pub struct Refused {
 
 /// Whether the finding only informs: it reports nothing that is wrong with the bytes.
 pub fn Finding.is_information(f: Finding) -> bool {
-    f.code is .Repaired | .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit | .UnprotectedTail
+    f.code is .SuppressionUnmatched | .BindingUnanchored | .Repaired | .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit | .UnprotectedTail
 }
 
 /// Reads a file that has to be sound and fails with the first finding that is not information. The

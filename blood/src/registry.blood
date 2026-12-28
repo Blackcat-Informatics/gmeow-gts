@@ -32,7 +32,18 @@ pub enum Reason {
     BlobLength
     BlobDigest
     Chunk
+    Term
     Value
+    Blob
+    Frame
+    GraphState
+    StateUnavailable
+    Quad
+    Reifier
+    Graph
+    ReifierBinding
+    Annotation
+    Binding
     TotalRebuilt
     TotalFormed
     RefusalSize
@@ -84,7 +95,18 @@ pub fn Reason.code(r: Reason) -> u64 {
         .BlobLength => 14
         .BlobDigest => 15
         .Chunk => 24
+        .Term => 25
         .Value => 26
+        .Blob => 27
+        .Frame => 28
+        .GraphState => 29
+        .StateUnavailable => 88
+        .Quad => 34
+        .Reifier => 35
+        .Graph => 36
+        .ReifierBinding => 37
+        .Annotation => 38
+        .Binding => 39
         .TotalRebuilt => 89
         .TotalFormed => 90
         .RefusalSize => 85
@@ -143,6 +165,8 @@ pub enum FindingCode {
     IllFormedTerm
     OpaqueTerm
     LabellingRefused
+    SuppressionUnmatched
+    BindingUnanchored
     ParityDamaged
     ParityMismatch
     ParityUnexplained
@@ -186,6 +210,8 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .IllFormedTerm => 24
         .OpaqueTerm => 25
         .LabellingRefused => 26
+        .SuppressionUnmatched => 28
+        .BindingUnanchored => 29
         .ParityDamaged => 30
         .ParityMismatch => 31
         .ParityUnexplained => 32

@@ -192,6 +192,8 @@ pub struct Report {
     pub content_digest: ContentDigest = .Absent
     pub end: FileEnd
     pub visible: Visibility
+    /// The visible subset after suppression. Absent when the file fold is unavailable.
+    pub visible_content: Option<VisibleContent>
     /// Opaque frames, excluded items, damaged regions and torn tails (P7-79).
     pub left_out: u64
     /// Absent when there is no segment or a whole read stops before the file fold.

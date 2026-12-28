@@ -121,6 +121,13 @@ outside the supported fold leaves the graph absent. A fold using blank nodes, li
 triples, bindings or suppression records also leaves this IRI result absent, even
 when the reader computes its digest.
 
+`Report.visible_content` gives the visible RDF line count, binding count and
+blob names after applying the suppression record to the file fold. Its
+`iri_graph` lists the visible rows when every visible line uses only IRIs.
+An entry can match a hidden item. Hiding the last line of a named graph
+never recreates an empty graph. The reader keeps hidden declarations in
+`Report.blobs` and all records in the digest.
+
 `Report.values` lists each readable VALUES pair once, including literals that
 no row uses. Each pair contains the typed value, generated lexical form and
 datatype. The order follows the canonical dictionary even after a labelling
@@ -153,7 +160,7 @@ observation and returns the read result.
 | Part | Implemented scope |
 |---|---|
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
-| P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression grammar, fold size |
+| P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
@@ -213,8 +220,15 @@ Even under an unreadable opener, the reader counts typed suppression and sealed 
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
 
-Binding target checks and suppression matching and hiding remain incomplete.
-The engine also lacks canonical writing and verification,
+The reader checks binding referents across the file. It reports a missing
+referent at its first binding. A frame referent can name a broken ordinary
+frame. A state referent needs an eligible commit in a readable run. An
+absent lineage or a resync starts a new run. An opaque ordinary frame,
+a broken link or an unreadable term with a refused value candidate can
+make a state unavailable. The reader distinguishes that case from a
+missing commit. It does not yet deliver the selected state's fold.
+
+The engine lacks canonical writing and verification,
 summary, string and source index checks, signature verification, secure acceptance policy,
 sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
@@ -313,8 +327,9 @@ including when an earlier field already differs. It reports differences when an 
 requires a held key.
 An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists
-skips. It also reports index and repair findings, byte comparisons against supplied repaired
-files and fresh reads of those files separately. A difference elsewhere in the
+skips. It compares binding and suppression findings, index findings and
+repair findings independently. It also compares supplied repaired files
+byte for byte and checks fresh reads of those files. A difference elsewhere in the
 original read leaves these comparisons visible. It counts expectations for historical readers separately. Exit status 1 indicates
 a mismatch for a current reader or append decision. Status 2 indicates a missing input or unreadable case.
 A match covers only the compared fields. Cases that expect a draft registry to be current

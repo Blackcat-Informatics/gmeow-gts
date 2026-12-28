@@ -54,6 +54,8 @@ pub struct Outcome {
     pub repair_checks: u64 = 0
     pub repair_errors: u64 = 0
     pub accepted: bool = false
+    pub resolution_checks: u64 = 0
+    pub resolution_errors: u64 = 0
     pub index_checks: u64 = 0
     pub index_errors: u64 = 0
 }
@@ -119,7 +121,9 @@ priv fn is_claimed(place: Place, code: u64, reason: u64) -> bool {
         .Frame => code >= 5 && code <= 7 || code == 11 || code == 12 || code >= 14 && code <= 17 || code >= 30 && code <= 35
             || code == 13 && (reason >= 12 && reason <= 16 || reason == 103)
             || code == 18 && (reason == 17 || reason == 18 || reason >= 20 && reason <= 22)
-            || code == 19 && (reason == 24 || reason == 26) || code >= 22 && code <= 25 || code == 40 || code == 41 || code == 44 || code == 45 || code == 49
+            || code == 19 && (reason == 24 || reason >= 26 && reason <= 29 || reason == 88)
+            || code >= 22 && code <= 25 || code == 28 || code == 29 || code == 40 || code == 41
+            || code == 44 || code == 45 || code == 49
             || code == 20 && (reason == 30 || reason == 31 || reason == 86 || reason == 89 || reason == 90 || reason == 100)
     }
 }
@@ -138,6 +142,8 @@ priv fn same_findings(
     labelled: bool,
 ) fails { BadExpectation } {
     let mine: Vec<std.bytes.Bytes> = []
+    let resolution = std.bytes.Bytes.new()
+    let expected_resolution = std.bytes.Bytes.new()
     let indexes = std.bytes.Bytes.new()
     let expected_index = std.bytes.Bytes.new()
     let repairs = std.bytes.Bytes.new()
@@ -147,6 +153,7 @@ priv fn same_findings(
         if f.code == .ProfileNotChecked && f.subject is .Some(.Profile(p)) && is_among(profiles, p) { continue }
         let b = std.bytes.Bytes.new()
         f.encode(mut b)
+        if place == .Frame && f.step == 17 { resolution.push_bytes(b) }
         if place == .Frame && f.code == .IndexClaimFailed { indexes.push_bytes(b) }
         if f.code is .Repaired | .RepairFailed { repairs.push_bytes(b) }
         mine.push(move b)
@@ -159,6 +166,9 @@ priv fn same_findings(
         if !is_claimed(place, code, reason) && !(code == 26 && (labelled || reason == 85)) {
             o.beyond += 1
             continue
+        }
+        if place == .Frame && (code == 28 || code == 29 || code == 19 && (reason >= 27 && reason <= 29 || reason == 88)) {
+            expected_resolution.push_bytes(d[e.from..e.to])
         }
         if place == .Frame && code == 18 { expected_index.push_bytes(d[e.from..e.to]) }
         if place == .Frame && (code == 34 || code == 35) {
@@ -174,6 +184,10 @@ priv fn same_findings(
     }
     if next < mine.len() { differ(mut o, "$field extra", b"", mine[next]) }
     // Report the outcome independently when a different field already differs.
+    if !expected_resolution.is_empty() || !resolution.is_empty() {
+        o.resolution_checks += 1
+        if expected_resolution.view_of() != resolution.view_of() { o.resolution_errors += 1 }
+    }
     if !expected_index.is_empty() || !indexes.is_empty() {
         o.index_checks += 1
         if expected_index.view_of() != indexes.view_of() { o.index_errors += 1 }

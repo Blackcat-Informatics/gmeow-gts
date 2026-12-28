@@ -21,6 +21,8 @@ priv struct Tally {
     wrong_copies: u64 = 0
     copy_reads: u64 = 0
     wrong_reads: u64 = 0
+    resolution_checks: u64 = 0
+    resolution_errors: u64 = 0
     index_checks: u64 = 0
     index_errors: u64 = 0
     repair_checks: u64 = 0
@@ -199,12 +201,17 @@ priv fn run_case(
         }
         tally.filler_checks += 1
     }
+    tally.resolution_checks += o.resolution_checks
+    tally.resolution_errors += o.resolution_errors
     tally.index_checks += o.index_checks
     tally.index_errors += o.index_errors
     tally.repair_checks += o.repair_checks
     tally.repair_errors += o.repair_errors
     let label = c.str_or("label", "")?
     let group = if current { "current" } else { "historical" }
+    if o.resolution_errors > 0 {
+        run.lines.push_str("resolution mismatch $group $name [$label] ${o.resolution_errors} of ${o.resolution_checks}\n")
+    }
     if o.index_errors > 0 {
         run.lines.push_str("index finding mismatch $group $name [$label] ${o.index_errors} of ${o.index_checks}\n")
     }
@@ -309,6 +316,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let beyond = t.beyond
     if t.observations > 0 {
         out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
+    }
+    if t.resolution_checks > 0 {
+        out.push_str("$part $group resolution findings: ${t.resolution_checks} frames compared, ${t.resolution_errors} mismatched\n")
     }
     if t.index_checks > 0 {
         out.push_str("$part $group index findings: ${t.index_checks} frames compared, ${t.index_errors} mismatched\n")

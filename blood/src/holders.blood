@@ -7,7 +7,18 @@ namespace gts
 /// In the segment fold every pair remains unnamed.
 priv struct PendingRecord {
     segment: u64
+    frame: u64
+    foreign: bool
     record: FoldRecord
+}
+
+/// Resolution findings belong to their frames even when equal entries
+/// collapse in the file fold.
+@derive(Copy)
+priv struct RecordOrigin {
+    segment: u64
+    frame: u64
+    record: u64
 }
 
 priv fn blank_symbol(segment: u64, label: [u8]) -> Symbol {
@@ -86,10 +97,20 @@ priv fn resolve_record(
 
 priv fn resolve_pairs(mut file: Dataset, segments: [Segment]) {
     if file.pending.is_empty() { return }
-    let holders = frame_holders(segments)
+    let holders: Map<DigestKey, Holders> = Map.new()
+    for item in file.pending {
+        if item.foreign {
+            holders = frame_holders(segments)
+            break
+        }
+    }
     let pending = std.mem.replace(mut file.pending, [])
     for item in move pending {
-        let record = resolve_record(mut file, holders, item.segment, move item.record)
-        file.graph.records.insert(move record)
+        let record = if item.foreign {
+            resolve_record(mut file, holders, item.segment, move item.record)
+        } else { move item.record }
+        let id = file.graph.records.get_cloned(record) ?? file.graph.records.len()
+        if id == file.graph.records.len() { file.graph.records.insert(move record, id) }
+        file.origins.push(RecordOrigin { segment: item.segment, frame: item.frame, record: id })
     }
 }

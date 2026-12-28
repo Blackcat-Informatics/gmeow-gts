@@ -1,0 +1,146 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The visible RDF line and binding counts and visible blob names.
+/// The IRI view is absent when any visible RDF line needs other terms.
+/// Hiding leaves the original fold and every VALUES pair intact.
+pub struct VisibleContent {
+    pub lines: u64 = 0
+    pub bindings: u64 = 0
+    pub blobs: Vec<[u8; 32]> = []
+    pub iri_graph: Option<IriGraph> = .None
+}
+
+priv fn suppression_reason(kind: u64) -> Reason {
+    let reasons: [Reason; 8] = [.Term, .Quad, .Reifier, .Graph, .Blob, .ReifierBinding, .Annotation, .Binding]
+    reasons[kind - 1]
+}
+
+/// Test every selector independently, including ones whose targets
+/// are already hidden. Only fully resolved slots can match.
+priv fn hides(
+    g: GraphFold, mut matched: Set<u64>, kind: u64, ids: [u64], graph: Option<u64>, target: [u8],
+) -> bool {
+    let record = FoldRecord { suppression: kind, slots: [], target: [] }
+    for id in ids { record.slots.push(.Term(id)) }
+    if graph is .Some(id) { record.slots.push(.Term(id)) }
+    for b in target { record.target.push(b) }
+    let .Some(i) = g.records.get_cloned(record) else { return false }
+    matched.insert(i)
+    true
+}
+
+/// Only actual RDF and binding occurrences count. Neither a datatype
+/// field nor a dictionary definition alone makes a term occur.
+/// Traverse interned terms once in each direction to avoid expanding
+/// a shared chain for every line that points into it.
+priv fn hidden_terms(file: Dataset, mut matched: Set<u64>) -> Vec<bool> {
+    let names = file.names.keys_view()
+    let g = file.graph
+    let used = Vec.filled<bool>(names.len(), false)
+    for q in g.quads.keys_view() { mark_row(mut used, q) }
+    for q in g.annotations.keys_view() { mark_row(mut used, q) }
+    for id in g.empty.keys_view() { used[id] = true }
+    for r in g.reifiers.items_view() {
+        used[r.reifier] = true
+        used[r.triple] = true
+        if r.graph is .Some(id) { used[id] = true }
+    }
+    for record in g.records.keys_view() {
+        if record.suppression == 0 && record.slots[0] is .Term(id) { used[id] = true }
+    }
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        if used[i] && names[i].triple is .Some(t) {
+            used[t.subject] = true
+            used[t.predicate] = true
+            used[t.object] = true
+        }
+    }
+    let hidden = Vec.filled<bool>(names.len(), false)
+    for id in 0..names.len() {
+        if !used[id] { continue }
+        hidden[id] = hides(g, mut matched, 1, [id], .None, b"")
+        if names[id].triple is .Some(t) && (hidden[t.subject] || hidden[t.predicate] || hidden[t.object]) {
+            hidden[id] = true
+        }
+    }
+    hidden
+}
+
+priv fn hidden_graph(g: GraphFold, mut matched: Set<u64>, hidden: [bool], graph: Option<u64>) -> bool {
+    let .Some(id) = graph else { return false }
+    hides(g, mut matched, 4, [id], .None, b"") || hidden[id]
+}
+
+priv fn hidden_row(g: GraphFold, mut matched: Set<u64>, hidden: [bool], row: Quad, kind: u64) -> bool {
+    let exact = hides(g, mut matched, kind, [row.subject, row.predicate, row.object], row.graph, b"")
+    let reifier = kind == 7 && hides(g, mut matched, 3, [row.subject], .None, b"")
+    let graph = hidden_graph(g, mut matched, hidden, row.graph)
+    exact || reifier || graph || hidden[row.subject] || hidden[row.predicate] || hidden[row.object]
+}
+
+priv fn visible_rows(file: Dataset, hidden: [bool], mut matched: Set<u64>) -> GraphFold {
+    let g = file.graph
+    let shown = GraphFold {}
+    for q in g.quads.keys_view() {
+        if !hidden_row(g, mut matched, hidden, q, 2) { add_row(mut shown, q, 0) }
+    }
+    for q in g.annotations.keys_view() {
+        if !hidden_row(g, mut matched, hidden, q, 7) && g.annotations.get_cloned(q) is .Some(n) {
+            add_row(mut shown, q, n)
+        }
+    }
+    for r in g.reifiers.items_view() {
+        let exact = hides(g, mut matched, 6, [r.reifier, r.triple], r.graph, b"")
+        let reifier = hides(g, mut matched, 3, [r.reifier], .None, b"")
+        let graph = hidden_graph(g, mut matched, hidden, r.graph)
+        if !exact && !reifier && !graph && !hidden[r.reifier] && !hidden[r.triple] { shown.reifiers.insert(r) }
+    }
+    // Empty declarations were removed before hiding. Losing the
+    // last visible statement never recreates an empty graph.
+    for id in g.empty.keys_view() {
+        if !hidden_graph(g, mut matched, hidden, .Some(id)) { shown.empty.insert(id, true) }
+    }
+    shown.uses = term_uses(file.names.keys_view(), shown)
+    shown
+}
+
+priv fn line_count(g: GraphFold) -> u64 {
+    g.quads.len() + g.annotations.len() + g.reifiers.len() + g.empty.len()
+}
+
+priv fn visible_content(file: Dataset, blobs: [BlobEntry], mut matched: Set<u64>) -> VisibleContent {
+    let g = file.graph
+    let result = VisibleContent {}
+    let suppress = false
+    for record in g.records.keys_view() {
+        if record.suppression != 0 { suppress = true }
+        else { result.bindings += 1 }
+    }
+    if !suppress {
+        result.lines = line_count(g)
+        if g.uses.iris_only { result.iri_graph = .Some(to_iri_graph(file, g)) }
+        for blob in blobs { result.blobs.push(blob.digest) }
+        return result
+    }
+    let hidden = hidden_terms(file, mut matched)
+    let rows = visible_rows(file, hidden, mut matched)
+    result.lines = line_count(rows)
+    if rows.uses.iris_only { result.iri_graph = .Some(to_iri_graph(file, rows)) }
+    for record in g.records.keys_view() {
+        if record.suppression == 0 && record.slots[0] is .Term(id) {
+            if hides(g, mut matched, 8, [id], .None, record.target) || hidden[id] { result.bindings -= 1 }
+        }
+    }
+    for blob in blobs {
+        let name = std.bytes.Bytes.new()
+        name.push_bytes(b"\x82\x01")
+        put_bytes(mut name, blob.digest)
+        if !hides(g, mut matched, 5, [], .None, name) { result.blobs.push(blob.digest) }
+    }
+    result
+}
