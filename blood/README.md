@@ -146,6 +146,14 @@ rebuilt and labelled byte limits, a line limit for each fold and an optional inp
 The reader uses registry 3. A different positive registry declaration gives
 `UnsupportedRegistryVersion` and the reader applies the foreign declaration rules.
 
+Call `report.encode(mut out)` to append a P7 `read_result` for a whole
+read. It records `second_only`, registry 3, no implemented profiles, the
+caller's capacity with maximum labelling credit, absent marks and the
+canonical verification inputs. It omits opening inputs, delivered content
+and repaired bytes. A readable segment claiming canonical form 1 or an
+unsupported digest returns `ResultUnavailable` and leaves the buffer
+unchanged. The encoded findings can still reveal sealed content.
+
 `Report.iri_graph` gives the accepted IRI rows in P3 order. The list of names
 contains only used IRIs, sorted by text. Equal quads collapse, annotation
 counts add and a graph with statements loses its empty declaration. If the
@@ -360,8 +368,8 @@ missing commit. It does not yet deliver the selected state's fold.
 The engine lacks canonical writing and verification,
 summary, string and source index checks, signing,
 sealing arbitrary frames, forward and sparse
-access, honoured marks, conversion from the first generation, later part and profile checks,
-and the full result encoding. The reader refuses first-generation files with
+access, honoured marks, conversion from the first generation and checks
+for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
 
 The reader checks data and parity shards against their stored digest lists. A
@@ -458,7 +466,13 @@ carries the result of reading that source and tests it against a separate
 candidate. For whole observations the observer compares the complete encoded
 acceptance record independently of any differences in the read result.
 
-The whole-input comparison checks selected fields and findings of stored read results.
+For a whole read under the same reader claim, registry, profiles, marks and
+labelling credit, the observer compares the complete encoded result byte
+for byte. It reports the first differing byte offset and counts exact matches,
+differences, unavailable encodings and incompatible parameters separately.
+These counts include fresh reads of supplied repaired files.
+
+The observer also compares selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
 omitted items even on damaged inputs. It compares supported content digests and their
 labelling refusals. It lists digest mismatches and unsupported fields by case,
@@ -471,12 +485,13 @@ It checks the refusal of invalid sealing inputs and public key lengths.
 It compares whole-read cryptographic budget stops for key validation,
 recipient unwrapping, frame opening and signature verification.
 It prints the first difference per case, counts findings outside its coverage and lists
-skips. It compares binding and suppression findings, index findings and
+skips. Each unexpected registry finding fails the comparison. The observer
+aligns the remaining findings and reports the first additional difference. It compares binding and suppression findings, index findings and
 repair findings independently. It also compares supplied repaired files
 byte for byte and checks fresh reads of those files. A difference elsewhere in the
 original read leaves these comparisons visible. It counts expectations for historical readers separately. Exit status 1 indicates
 a mismatch for a current reader, budget stop, refusal or append decision. Status 2 indicates a missing input or unreadable case.
-A match covers only the compared fields. Cases that expect a draft registry to be current
+Only an exact match covers the entire record. Cases that expect a draft registry to be current
 differ from a registry 3 read.
 
 ## License

@@ -189,6 +189,7 @@ pub fn FileEnd.code(e: FileEnd) -> u64 {
 
 /// The wire result of a file.
 pub struct Report {
+    priv capacity: Capacity
     pub verification_keys: VerificationKeys = VerificationKeys {}
     /// Bytes of zero filler required immediately before an appended resync item (P1-108).
     pub filler: u64

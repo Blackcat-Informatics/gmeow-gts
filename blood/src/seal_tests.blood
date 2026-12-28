@@ -180,3 +180,26 @@ test "P8 a refused clear rebuild still discloses a sealed digest once until a cl
     assert frames[3].findings.len() == 2 && frames[3].findings[1].code == .SealScopeViolated
     assert frames[5].findings.len() == 1 && frames[5].findings[0].reason == .Some(.TotalRebuilt)
 }
+
+test "P8 sealed pack read_result matches the complete keyed fixture and omits opening inputs" {
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let file = example_pack().finish_sealed(sk, id, b"file-1", 0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let options = ReadOptions { capacity: Capacity {
+        decoded_bytes_per_read: 68719476736, items_per_read: 67108864,
+        rebuilt_bytes_per_read: 137438953472, formed_bytes_per_read: 137438953472,
+    } }
+    let report = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    let bytes = std.bytes.Bytes.new()
+    report.encode(mut bytes)?
+    // SHA-256 of the complete read_result from p8-seal-kat.
+    assert std.enc.hex_str(std.crypto.sha256(bytes)) == "79f5e658b2434b8ac0efc4cf8ff6d85b1407e332e736d0428232ff603394a9e8"
+    keys.segment_keys.push(SegmentKey { key_id: [2; 32], segment_key: [3; 32] })
+    let again = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    let other = std.bytes.Bytes.new()
+    again.encode(mut other)?
+    assert other.view_of() == bytes.view_of()
+}

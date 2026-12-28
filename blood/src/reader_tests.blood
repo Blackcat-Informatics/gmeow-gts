@@ -399,3 +399,25 @@ test "P7 a whole observation binds its own bytes and refuses equal-length substi
     let stopped = observe(file, Capacity { items_per_read: 1 })
     assert (try { stopped.check_binding(file)? }) is .Err(.InputNotComplete)
 }
+
+test "P1-102 and P7-79 count a resumed damaged region before the first opener" {
+    let d: Vec<u8> = [0xff, 0xd8]
+    assert read(d, ReadOptions {}).left_out == 0
+    append(mut d, resync_item(2))
+    let report = read(d, ReadOptions {})
+    assert report.segments.len() == 1 && report.segments[0].offset == 2
+    assert report.segments[0].registry_version == .Some(REGISTRY_VERSION)
+    assert report.segments[0].integrity == .Intact && report.segments[0].items == 1
+    assert report.findings.len() == 1 && report.findings[0].code == .UndelimitableInput
+    assert report.findings[0].offset == .Some(0) && report.findings[0].length == .Some(2)
+    assert report.left_out == 1 && report.end == .NoCommit
+}
+
+test "P7 result encoding leaves the caller buffer intact for an unevaluated canonical claim" {
+    let d = b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01"
+    let report = read(d, ReadOptions {})
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"prefix")
+    assert try { report.encode(mut out)? } is .Err(.CanonicalCheck(0))
+    assert out.view_of() == b"prefix"
+}

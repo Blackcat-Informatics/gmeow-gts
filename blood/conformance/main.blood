@@ -8,6 +8,11 @@ namespace conformance
 priv struct Tally {
     matched: u64 = 0
     mismatched: u64 = 0
+    registry_only: u64 = 0
+    exact_records: u64 = 0
+    different_records: u64 = 0
+    unavailable_records: u64 = 0
+    other_parameters: u64 = 0
     beyond: u64 = 0
     observations: u64 = 0
     binding_refusals: u64 = 0
@@ -350,6 +355,21 @@ priv fn wrap_refusal(mut run: Run, c: std.json.Cursor) fails { std.json.Bad, Bad
     if !(result is .Err(.InvalidRecipientKey)) { run.wrap_errors += 1 }
 }
 
+priv fn tally_record(mut tally: Tally, mut lines: std.bytes.Bytes, name: str, result: RecordMatch) {
+    match result {
+        .Exact => tally.exact_records += 1
+        .Different(offset) => {
+            tally.different_records += 1
+            lines.push_str("read_result mismatch $name at byte $offset\n")
+        }
+        .Unavailable(reason) => {
+            tally.unavailable_records += 1
+            lines.push_str("read_result unavailable $name $reason\n")
+        }
+        .DifferentParameters => tally.other_parameters += 1
+    }
+}
+
 priv fn run_case(
     mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<str>,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
@@ -439,7 +459,7 @@ priv fn run_case(
         if c.opt_str("observation_result_file")? is .Some(_) { tally.binding_refusals += 1 }
         if binding_error is .Some(message) {
             tally.observation_errors += 1
-            if o.difference == .None { o.difference = .Some(message.clone()) }
+            note_difference(mut o, message)
         }
     }
     if c.opt_str("acceptance_result")? is .Some(_) {
@@ -448,7 +468,7 @@ priv fn run_case(
             let label = c.str_or("label", "")?
             tally.acceptance_errors += 1
             run.lines.push_str("acceptance mismatch $name [$label] $message\n")
-            if o.difference == .None { o.difference = .Some("secure acceptance") }
+            note_difference(mut o, "secure acceptance")
         }
     }
     if name.starts_with("resync-filler-table-") && o.difference == .None {
@@ -459,9 +479,7 @@ priv fn run_case(
     }
     if name == "append-filler-limits.json" && c.opt_field("result")? is .Some(result) {
         let n = result.field("filler")?.as_u64()?
-        if report.filler != n && o.difference == .None {
-            o.difference = .Some("append filler expected $n actual ${report.filler}")
-        }
+        if report.filler != n { note_difference(mut o, "append filler expected $n actual ${report.filler}") }
         tally.filler_checks += 1
     }
     tally.signature_checks += o.signature_checks
@@ -476,6 +494,7 @@ priv fn run_case(
     tally.repair_errors += o.repair_errors
     let label = c.str_or("label", "")?
     let group = if current { "current" } else { "historical" }
+    tally_record(mut tally, mut run.lines, "$group $name [$label]", o.result)
     if o.signature_errors > 0 || o.authenticity_errors > 0 {
         run.lines.push_str("P6 mismatch $group $name [$label] ${o.signature_errors} signature lists, ${o.authenticity_errors} segments\n")
     }
@@ -497,16 +516,19 @@ priv fn run_case(
             if copy != wanted {
                 tally.wrong_copies += 1
                 run.lines.push_str("repair bytes differ $group $name [$label]\n")
-                if o.difference == .None { o.difference = .Some("repaired bytes differ") }
+                note_difference(mut o, "repaired bytes differ")
             }
             if c.opt_str("repaired_copy_read_result")? is .Some(result) {
                 let .Ok(fresh) = sealed_read(copy, options, reader.keys, sealing)? else { fail BadExpectation {} }
                 let repaired = compare(std.enc.hex_decode_vec(result)?, fresh)?
                 tally.copy_reads += 1
+                tally_record(mut tally, mut run.lines, "$group $name [$label] repaired copy", repaired.result)
                 if repaired.difference is .Some(what) {
                     tally.wrong_reads += 1
                     run.lines.push_str("repaired read mismatch $group $name [$label] $what\n")
                     if o.difference == .None { o.difference = .Some("repaired copy $what") }
+                    o.extra_registry += repaired.extra_registry
+                    if repaired.other_difference is .Some(other) { note_difference(mut o, "repaired copy $other") }
                 }
                 o.beyond += repaired.beyond
                 o.compared_digests += repaired.compared_digests
@@ -516,10 +538,10 @@ priv fn run_case(
         } else {
             tally.wrong_copies += 1
             run.lines.push_str("missing repaired copy $group $name [$label]\n")
-            if o.difference == .None { o.difference = .Some("missing repaired copy") }
+            note_difference(mut o, "missing repaired copy")
         }
     } else if o.repair_checks > 0 && report.end != .NotRead && o.accepted != (report.repaired_copy is .Some(_)) {
-        if o.difference == .None { o.difference = .Some("repaired copy presence") }
+        note_difference(mut o, "repaired copy presence")
     }
     tally.beyond += o.beyond
     if o.digest_errors > 0 {
@@ -533,6 +555,11 @@ priv fn run_case(
     tally.unsupported_digests += o.unsupported_digests
     if o.difference is .Some(what) {
         tally.mismatched += 1
+        if o.extra_registry > 0 {
+            if o.other_difference is .Some(other) {
+                run.lines.push_str("additional difference $group $name [$label] $other\n")
+            } else { tally.registry_only += 1 }
+        }
         run.lines.push_str("mismatch $group $name [$label] $what\n")
     } else {
         tally.matched += 1
@@ -585,6 +612,12 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
+    if t.exact_records + t.different_records + t.unavailable_records + t.other_parameters > 0 {
+        out.push_str("$part $group read_result: ${t.exact_records} exact, ${t.different_records} differing, ${t.unavailable_records} unavailable, ${t.other_parameters} different parameters\n")
+    }
+    if t.registry_only > 0 {
+        out.push_str("$part $group mismatches with only extra registry findings: ${t.registry_only}\n")
+    }
     if t.observations > 0 {
         out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
     }

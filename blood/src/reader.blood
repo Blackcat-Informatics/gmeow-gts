@@ -1356,7 +1356,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
         repaired_copy = .Some(move r.work)
     }
     Report {
-        verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
+        capacity: move r.capacity, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
         values: move pending.values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
         segments, findings: r.findings, visible: r.excluded.visible,
         end, left_out: r.excluded.count,

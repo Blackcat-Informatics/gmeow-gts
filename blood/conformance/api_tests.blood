@@ -18,3 +18,35 @@ test "a consumer writes and extracts a committed blob without any host access" {
     assert item.kind == .Blob && item.member == .Some(0)
     assert item.bytes == b"payload"
 }
+
+test "an extra registry finding fails the case and preserves a later difference" {
+    let o = Outcome {}
+    let actual: Vec<gts.Finding> = [
+        gts.Finding { code: .UnsupportedRegistryVersion },
+        gts.Finding { code: .LineageBegins },
+    ]
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(0x81)
+    actual[1].encode(mut bytes)
+    let at = gts.cbor.Span { from: 0, to: bytes.len() }
+    same_findings(mut o, "segment findings", bytes, at, actual, .Segment, [], false)?
+    assert o.difference is .Some(_) && o.extra_registry == 1 && o.other_difference == .None
+    actual[1].code = .LineageMismatch
+    let second = Outcome {}
+    same_findings(mut second, "segment findings", bytes, at, actual, .Segment, [], false)?
+    assert second.extra_registry == 1 && second.other_difference is .Some(_)
+}
+
+test "the complete whole-read encoding distinguishes a changed record from another reader claim" {
+    let expected = std.enc.hex_decode_vec("870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870280818708810181018101820200820201810181018201000600")?
+    let reader = reader_of(expected)?
+    let report = gts.read(b"\x1c", gts.ReadOptions { capacity: move reader.capacity })
+    let outcome = compare(expected, report)?
+    assert outcome.result == .Exact && outcome.difference == .None
+    expected[expected.len() - 1] = 1
+    let changed = compare(expected, report)?
+    assert changed.result == .Different(expected.len() - 1) && changed.difference is .Some(_)
+    expected[1] = 2
+    let other = compare(expected, report)?
+    assert other.result == .DifferentParameters && other.difference is .Some(_)
+}
