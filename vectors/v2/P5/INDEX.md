@@ -106,8 +106,8 @@
 | `structural-index-statistics-malformed` | built and matches | a structural index payload that carries a statistics field is malformed |
 | `structural-index-unread-by-version-2` | built and matches | a version 3 file read by a reader of registry version 2, which does not hold frame type 21: the frame is an unknown type and an uncommitted tail for it |
 | `segment-summary` | derived from the text | Range and filter comparison, hostile parameters and attested selection under P5 §4.5 |
-| [`collection-search`](collection-search.json) sha256:e051d151d3617908bf9444db113d9d888f096969bd7b93fcdf441ee517c72666 | derived from the text | P7 §3.9d batch decisions and exact joins |
-| [`source-index`](source-index.json) sha256:b87c8b0e67f7c1314ecd567f12d25411ba65e041af42d0ff4f8cd60d5aff174e | derived from the text | P5 §4.7 and P7 §3.9c signed source postings, hostile lists and scoped selection |
-| [`string-index`](string-index.json) sha256:29a376bffd5e0313a8fd712baebec1afd73db59ffaa7f241f5cbb4cc4021befb | derived from the text | P5 §4.6 unit keys, occurrence checks and P7 §3.9b plans with exact scans and joins |
+| [`collection-search`](collection-search.json) sha256:862d64b5f4f1ccfde722b34e22be7708c8730215a904dae90bf57ce1073c04fc | derived from the text | P7 §3.9d batch decisions and exact joins |
+| [`source-index`](source-index.json) sha256:93df58439ff8db3682255e099f863b6468e357fa866533b79203c9209d469415 | derived from the text | P5 §4.7 and P7 §3.9c signed source postings, hostile lists and scoped selection |
+| [`string-index`](string-index.json) sha256:09c292fce8859cce16c2a0b1c41ca4a56f69dbe19748a6ee3945b7ce8724493d | derived from the text | P5 §4.6 unit keys, occurrence checks and P7 §3.9b plans with exact scans and joins |
 
 Of 104 entries, 96 are built and match and 8 are derived from the text.

@@ -2,7 +2,7 @@
   "name": "collection-search",
   "section": "P4 §1.1 and P7 §3.9d",
   "status": "derived from the text",
-  "note": "For ordered-repeat use the named string-index case including its audience and trust. Other inputs give individual decisions. Join consecutive units as one stream unless marked independent. Null indicates unavailable bytes.",
+  "note": "For ordered-repeat and short-output use the three-unit-join evidence from string-index with the stated probe and output limits. Charge the six encoded unit results in order. Join consecutive units as one stream unless marked independent. Null indicates unavailable bytes.",
   "cases": [
     {
       "label": "ordered-repeat",
@@ -18,13 +18,13 @@
         ],
         "literal_hex": "79616b",
         "probe_limit": 1,
-        "output_limit": 732
+        "output_limit": 690
       },
       "result": {
         "plans": [
           {
             "literal_hex": "79616b",
-            "probe_limit": 100,
+            "probe_limit": 1,
             "plan": [
               "exclude",
               [
@@ -47,11 +47,12 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "840384008101820158206f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c0182025820221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
-            "probe_limit": 100,
+            "probe_limit": 1,
             "plan": [
               "exclude",
               [
@@ -74,11 +75,12 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038401810182015820d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac5401820258204fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
-            "probe_limit": 100,
+            "probe_limit": 1,
             "plan": [
               "exclude",
               [
@@ -101,11 +103,12 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038402810182015820a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f01820258204d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
-            "probe_limit": 100,
+            "probe_limit": 1,
             "plan": [
               "exclude",
               [
@@ -128,11 +131,12 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "840384008101820158206f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c0182025820221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
-            "probe_limit": 100,
+            "probe_limit": 1,
             "plan": [
               "exclude",
               [
@@ -155,11 +159,12 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038401810182015820d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac5401820258204fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
-            "probe_limit": 100,
+            "probe_limit": 1,
             "plan": [
               "exclude",
               [
@@ -182,13 +187,15 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038402810182015820a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f01820258204d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           }
         ],
         "offsets": [
           0,
           3
-        ]
+        ],
+        "selection_hex": "820186840384008101820158206f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c0182025820221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c11384038401810182015820d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac5401820258204fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c11384038402810182015820a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f01820258204d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113840384008101820158206f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c0182025820221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c11384038401810182015820d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac5401820258204fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c11384038402810182015820a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f01820258204d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
       }
     },
     {
@@ -345,11 +352,11 @@
         ],
         "literal_hex": "79616b",
         "probe_limit": 1,
-        "output_limit": 731
+        "output_limit": 689
       },
       "result": {
-        "outcome": "limit",
-        "returned_plans": 0
+        "returned_plans": 0,
+        "selection_hex": "8102"
       }
     }
   ]

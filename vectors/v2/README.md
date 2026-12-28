@@ -104,6 +104,9 @@ A case states every further input of its read or judgement:
   (`segment_end`, `target`, `suppression`), the hexadecimal of the deterministic encoding of the answer in place of
   `read_result`, the ranges `[offset, length]` that the read reads in order, and the total it charges to
   `decoded_bytes_per_read`.
+- `selection_hex`: the hexadecimal encoding of the complete P7-141 record. In each
+  `plan`, decision names denote the local codes of P7-141 and hexadecimal digests denote byte strings.
+  In a collection result, compare the outer record as well as every returned unit record.
 - `stream_points`: the stream points of a read with the access `forward`, one for each input point: its offset `at`, `end`,
   the SHA-256 of the encoded `read_result` of the point and its `listing` in plain values; the last is the `read_result` of
   the case. `failed_read_result` and `whole_read_result`: the `read_result` at the point where a forward read fails, and that
@@ -191,7 +194,7 @@ Inputs that are not in this directory. The inputs listed in `ABSENT.md` are reco
 expected results, and a case whose input is a prefix or an edit of such a file states it by `input_cut` or `input_edit`. A
 reader of this corpus checks those cases only with the release archive that `ABSENT.md` names.
 
-Values computed a second time. The [sealed snapshot reads](P7/read__sealed-snapshot.json), `string-index`, `collection-search`, `source-index` and P10 paged cases give specification-derived
+Values computed a second time. The [sealed snapshot reads](P7/read__sealed-snapshot.json), `segment-summary`, `string-index`, `collection-search`, `source-index`, P11 certification results and P10 paged cases give specification-derived
 expectations for cross-engine comparison. For the other entries a reader independent of
 the program that wrote them checked the values against the text. These values were also computed a second time from the text, with library primitives and code written from the text and
 not with that program, and agree with the recorded values:

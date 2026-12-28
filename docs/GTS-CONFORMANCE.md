@@ -27,7 +27,11 @@ such bytes. Compare exact scan offsets separately, including matches across join
 
 For registry 3 compare [source selection](v2/P7.md#39c-source-occurrence-selection)
 for every family, including signed omissions, residual postings and
-both encodings. Compare collection probes with individual decisions.
+both encodings. For [P7-141](v2/P7.md#39a-sparse-selection-by-attested-summary) compare each
+`selection_hex` with the deterministic bytes of the observed record. A matching
+decision alone cannot establish the encoding. Compare collection probes with
+individual decisions in order, including duplicates. Charge the individual
+encodings and exclude the collection wrapper from the charge.
 For a [paged snapshot claim](v2/P10.md#87-paged-query-descriptors)
 identify the supported kinds and revisions and test withheld pages,
 shard mappings and equality with the unaccelerated solution bag.
@@ -70,7 +74,7 @@ Never turn an out-of-memory termination into a format finding.
 
 The [suite index](v2/SUITE.json) binds the expanded manifest,
 counts by part and one witness per part, including L1 under P3. The full
-inventory contains 5,050 jobs across 2,212 descriptions. Three supporting
+inventory contains 5,054 jobs across 2,212 descriptions. Three supporting
 documents supply authority and recipient materials and Unicode data.
 They contribute no passes. Examples and proposal directories have separate
 manifests. Use the same checkout for the specification, suite and adapter inputs.
@@ -178,7 +182,7 @@ last columns of the row. For example, `derivations/0` returns `integrity`,
 | P10 native layout | Use the certification, query or lookup row. For `graph_scoped` use its nested queries. Return the observed lookup fields inside `lookup_result`. For `layout` return the named layout structures. |
 | P10 shards | Compare each scenario separately. For `inventory` include the join's `projected_rows` alongside the named inventories and blank queries. |
 | P10 publication | Use each discovery key as its own result field. For locator suffixes run both accesses. |
-| P11 | Check successful certification, including `valid` set to true and the named facts. For a negative case apply its source and mutations before reporting `expect` from the observed judgment. |
+| P11 | Check successful certification, including `valid` set to true and the named facts. For a negative case apply its source and mutations before reporting `expect` from the observed judgment. Compare `certification_hex` with the complete encoded P11-15 result where supplied. Preserve status codes, checkpoint relation and every evidence outcome. |
 
 ### What a match establishes
 

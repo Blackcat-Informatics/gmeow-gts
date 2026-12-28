@@ -92,7 +92,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3058202582028ba4e7d2f13b4e2eb1b232586c68210e8c2fd71e61e7e6b221629de0e4c0a71820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
@@ -118,7 +119,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84028400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3058202582028ba4e7d2f13b4e2eb1b232586c68210e8c2fd71e61e7e6b221629de0e4c0a718101"
           },
           {
             "literal_hex": "7961",
@@ -143,7 +145,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30581018101"
           },
           {
             "literal_hex": "79616d",
@@ -168,7 +171,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30581018101"
           },
           {
             "literal_hex": "00c6e3",
@@ -194,7 +198,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84028400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3058202582028ba4e7d2f13b4e2eb1b232586c68210e8c2fd71e61e7e6b221629de0e4c0a718101"
           }
         ],
         "scan_offsets": [
@@ -298,7 +303,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3058202582028ba4e7d2f13b4e2eb1b232586c68210e8c2fd71e61e7e6b221629de0e4c0a71820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
@@ -324,7 +330,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84028400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3058202582028ba4e7d2f13b4e2eb1b232586c68210e8c2fd71e61e7e6b221629de0e4c0a718101"
           }
         ],
         "scan_offsets": [
@@ -422,7 +429,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30581018101"
           }
         ]
       }
@@ -510,7 +518,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30581018101"
           }
         ]
       }
@@ -597,7 +606,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a3058202582028ba4e7d2f13b4e2eb1b232586c68210e8c2fd71e61e7e6b221629de0e4c0a718101"
           }
         ]
       }
@@ -753,7 +763,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018401810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30582025820c39b0d6e9de899bc1f324b52acf01ce87fddc44b97338fdba0baca93487def768101"
           },
           {
             "literal_hex": "79616b",
@@ -779,7 +790,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84028401810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30582025820c39b0d6e9de899bc1f324b52acf01ce87fddc44b97338fdba0baca93487def768101"
           },
           {
             "literal_hex": "79616d",
@@ -807,7 +819,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "8403840282020182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30582025820b3b02c983208da934bf79ede6b5779ca55ddb1ecd716d05666f12d5555981340820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           }
         ]
       }
@@ -906,7 +919,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "840384008101820158206f200fe743a169b9f35fb3b033e7bcab858cbc850e45d22b408af2d3e653f01c0182025820221960e4895873dd6eee905542c58aa3482638115ef94cc850e41f93b6ec81e0820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
@@ -933,7 +947,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038401810182015820d9b755696e4099eaa7cca01594e575a9d99d907d7a2c95d4b6240e4832e9ac5401820258204fe61f26520f746b7ce905b7ce2a35138f84549c9e31e7a0340f6f1c5531ca69820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "79616b",
@@ -960,7 +975,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038402810182015820a2b8ec7b943ba6fb6a6289f8991463d358d8827e37bdea330e9c6a93f453a09f01820258204d66a1b27a1292eadc837321cb9934c9b5a69b7d32bc8b368ed07409a8c4bf4f820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           }
         ],
         "stream_match_offsets": [
@@ -1110,7 +1126,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30581018101"
           }
         ]
       }
@@ -1192,7 +1209,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018404810182015820b3d46473fbcf78c0d340cdefceeede369f94c1e7eece75f28eb09a337880c3a30581018101"
           }
         ]
       }
@@ -1282,7 +1300,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84028400810182015820c1555656fbcfc0b8e7c7b6afe56c7c445983ae617ffb95ddf5ba77159329e0ab138202582010c98526d84a5aa089c288edb8e17f915018b3a98c6256411975759de301744c8101"
           },
           {
             "literal_hex": "30313233343536373839616263646566",
@@ -1309,7 +1328,8 @@
                 "6e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84038400810182015820c1555656fbcfc0b8e7c7b6afe56c7c445983ae617ffb95ddf5ba77159329e0ab138202582010c98526d84a5aa089c288edb8e17f915018b3a98c6256411975759de301744c820258206e99687f153048f0a2e27a5bc2758ff1169224343c8e1d213d15a34c87b6c113"
           },
           {
             "literal_hex": "30313233343536373839616263646566",
@@ -1334,7 +1354,8 @@
                 1
               ]
             ],
-            "target_body_bytes": 0
+            "target_body_bytes": 0,
+            "selection_hex": "84018400810182015820c1555656fbcfc0b8e7c7b6afe56c7c445983ae617ffb95ddf5ba77159329e0ab1381018101"
           }
         ],
         "scan_offsets": [

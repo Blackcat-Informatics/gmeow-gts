@@ -84,7 +84,7 @@ def substitute(pattern: list[Any], solution: Solution) -> list[Any]:
 
 
 def binding_key(binding: dict[str, Any]) -> str:
-    """Return the P10 §3 binding shared by all layouts of the same snapshot."""
+    """The binding of a scan. The snapshot identity is not part of it (section 1)."""
     return json.dumps(
         {k: v for k, v in binding.items() if k != "snapshot"}, sort_keys=True
     )
@@ -109,7 +109,7 @@ class Run:
 
     def read(self, name: str) -> Result:
         scan = self.scans[name]
-        key = binding_key(self.bindings[scan["snapshot"]])
+        key = binding_key(self.bindings[scan["binding"]])
         if self.query_key is None:
             self.query_key = key
         elif key != self.query_key:
@@ -294,7 +294,16 @@ VECTOR = json.loads((VECTORS / "cases.json").read_text(encoding="utf-8"))
 
 @pytest.mark.parametrize("case", VECTOR["cases"], ids=lambda case: case["name"])
 def test_case_outcome_follows_the_composition_laws(case: dict[str, Any]) -> None:
-    assert outcome(case, VECTOR["snapshots"]) == case["expected"]
+    expected = dict(case["expected"])
+    if "solutions" in expected:
+        expected["solutions"] = canonical(expected["solutions"])
+    if "undecided" in expected:
+        expected["undecided"] = canonical(expected["undecided"])
+    if "witnesses" in expected:
+        expected["witnesses"] = sorted(
+            expected["witnesses"], key=lambda w: json.dumps(w, sort_keys=True)
+        )
+    assert outcome(case, VECTOR["bindings"]) == expected
 
 
 def test_case_names_are_unique() -> None:

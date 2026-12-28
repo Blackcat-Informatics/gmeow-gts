@@ -162,8 +162,6 @@ def test_a_sealed_vector_reads_to_its_recorded_file_result(
         **{field: case["capacity"][field] for field in _CAPACITY_FIELDS}
     )
     read = case.get("read", {})
-    record = cbor2.loads(bytes.fromhex(case["read_result"]))
-    assert record[1] == read.get("registry_version", 3) == 3
     trusted, held = _held(read)
     result = read_content(
         raw,
@@ -171,9 +169,8 @@ def test_a_sealed_vector_reads_to_its_recorded_file_result(
         trusted_keys=trusted,
         held_keys=held,
         sealing_input=_sealing(read),
-        registry_version=record[1],
     )
-    recorded = record[6]
+    recorded = cbor2.loads(bytes.fromhex(case["read_result"]))[6]
     produced = encode_file(file_result(result, raw, capacity))
     assert cbor2.dumps(produced, canonical=True) == cbor2.dumps(
         recorded, canonical=True

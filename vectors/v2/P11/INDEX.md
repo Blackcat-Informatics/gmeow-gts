@@ -34,10 +34,21 @@ behind the two archival signature families. Compare the reported OIDs for each u
    as directed. `grant_bounds` replaces the inclusive sequence interval for its named
    certificate. `aligned_crls`, `max_crl_age_seconds` and `limits` override the caller's inputs.
 3. Compare the result with `expect.status` and the retained head with `expect.head`. A null
-   head means no verified head is available. `invalid_policy` means the caller's proposed grants
-   assign the same public key to incompatible roles and must be rejected before acceptance.
-   A named `checkpoint` supplies that positive case's complete head independently.
-   Compare the reported relationship with `expect.checkpoint_relation`.
+   head means no verified head is available. Incompatible role grants give `invalid` before
+   any file read. A named `checkpoint` supplies that positive case's sequence, offset,
+   encoded length and both carrier digests independently. Compare the reported relationship
+   with `expect.checkpoint_relation`, which defaults to `not_supplied`.
+4. Where `expect.certification_hex` is present, compare all eleven fields of the encoded
+   [certification result](../../../docs/v2/P11.md#4-reading-and-resource-bounds) byte for byte.
+   The evidence offset and lists describe the last matching carrier admitted to verification.
+   The head, extents, time, authorities and infrastructure describe only the retained head.
+   Preserve the original signed prefix even when an opener has a foreign declaration.
+
+The `uncertified-suffix` cut ends after a complete ordinary segment. The checkpoint matches
+the earlier head exactly, but acceptance fails. The `torn-successor` cut is inside the next
+commit. The `withdrawn-checkpoint` case supplies the previous head and requires `unseen`
+after its withdrawal. In `zero-scan-budget`, refusal precedes the first read. The checkpoint
+is `unseen` with status `refused` and no evidence offset.
 
 The revoked-signer, revoked-TSA, expired-certificate and retrospective-invalidity cases carry
 signed evidence and complete outer commits. The two altered archival signatures and the swapped

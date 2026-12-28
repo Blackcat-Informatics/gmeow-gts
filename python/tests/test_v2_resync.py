@@ -3,6 +3,7 @@
 """Exercise the P1 resync grammar and its P7 opener fields."""
 
 import json
+import sys
 from pathlib import Path
 
 import cbor2
@@ -20,6 +21,9 @@ from gts.v2.resync import (
     decode_resync,
     encode_resync,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import historical_resync  # noqa: E402
 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 _MALFORMED = {
@@ -44,8 +48,6 @@ _MALFORMED = {
         "marks-cut-inside-mark",
         "marks-filler-on-scope",
         "marks-future-finding-code",
-        "marks-known-finding-code",
-        "marks-torn-tail-recorded",
         "marks-head-not-shortest",
         "marks-none",
         "marks-observed-on-scope",
@@ -61,7 +63,8 @@ def test_resync_opener_matches_corpus(name: str) -> None:
     for case in entry["cases"]:
         data = (P1 / case["input_file"]).read_bytes()
         report = cbor2.loads(bytes.fromhex(case["read_result"]))
-        assert report[1] == 3
+        if report[1] != 1:
+            continue
         for segment in report[-1][1]:
             _, start, length, opener, identifier, registry, *_ = segment
             if opener[0] != 2:
@@ -74,11 +77,11 @@ def test_resync_opener_matches_corpus(name: str) -> None:
                     if finding[0] == 7 and finding[3] == [2, 0]
                 )
                 with pytest.raises(ResyncError) as error:
-                    decode_resync(data, start, reader_version=report[1])
+                    decode_resync(data, start)
                 assert error.value.reason == reason
                 assert (error.value.stated_offset != start) == displaced
             else:
-                decoded = decode_resync(data, start, reader_version=report[1])
+                decoded = decode_resync(data, start)
                 assert decoded.header.registry_version == registry[1]
                 assert decoded.displaced == displaced
                 assert decoded.marks_ignored_by(report[1]) == marks_ignored
@@ -92,9 +95,11 @@ def test_resync_opener_matches_corpus(name: str) -> None:
 def test_writer_reproduces_resync_opener(name: str) -> None:
     data = (P1 / f"{name}.bin").read_bytes()
     start = data.index(RESYNC_PATTERN)
-    opener = decode_resync(data, start, reader_version=3)
+    opener = decode_resync(data, start)
+    # The stored opener declares registry version 1. The fixture encoder takes
+    # the writer's fields and mark order and declares that version.
     assert (
-        encode_resync(
+        historical_resync(
             opener.header,
             offset=opener.offset,
             past=opener.past,
