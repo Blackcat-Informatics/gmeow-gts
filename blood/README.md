@@ -69,6 +69,36 @@ payloads of the same eligible type. This discloses equality and distance within 
   of each pack occurrence, including a pack stored by reference. Its graph
   directory counts rows as written, before the reader combines them.
 
+### Write summaries and source indexes
+
+Call `writer.index_interval(plan, capacity)` before committing the
+indexed prefix. The writer checks the clear segment once per call and
+prepares all the requested frames before writing any of them. Each
+call adds at most one summary, then the source indexes in the order
+of `plan.families`. The default law is `Candidate`. These frames disclose
+bounds and allow tests of guessed terms. Restrict access accordingly.
+
+`IndexPlan.first` and `count` select a nonempty interval of ordinary
+frames. Use `writer.ordinary_count()` for the current end. Keep intervals
+ascending and disjoint for summaries and for each source family separately.
+A rejected plan, an unavailable source or a capacity refusal raises
+`IndexRefusal` and leaves the segment unchanged.
+
+- Set `predicate` to a segment term id to summarize inline boolean,
+  integer or time objects. Every matching quad must use one common kind.
+  Use `writer.value_quads(iris, values, rows)` for typed quads. The
+  object indexes `values` and the other ids index `iris`. Add the returned
+  base to the local predicate id for the summary.
+- Set `membership` to `MembershipOptions` with an eight-byte seed,
+  one through eight hashes and a positive multiple of eight bits.
+  The entire summary must fit in 65536 bytes. Indirect definitions
+  prevent the writer from forming a membership claim.
+- Set `families` to a list of P5 source family codes. Choose 1 for
+  bindings and declarations, 2 for statements, 3 for suppression,
+  4 for adjacency, 5 for definitions and 6 for typed values.
+  The writer uses a bitmap only when it encodes fewer bytes than
+  the difference list.
+
 ### Write searchable units
 
 Use `writer.searchable_blob(bytes, media, law)` or
@@ -478,6 +508,40 @@ Check `complete` before relying on an absence. A gap interrupts matching
 and preserves the offsets of later units. Call
 `evidence.into_observation()` to recover the whole observation.
 
+### Select source occurrences
+
+`SegmentReport.source_indexes` gives each admitted index, its interval,
+family and verification result. The reader compares every posting with
+the original source records. A proved omission or extra posting gives
+`IndexClaimFailed` with reason `SourceIndex`, even if a different record
+is unavailable. A sealed or unknown frame in the prefix leaves the
+comparison unverified.
+
+Use the same `UnitEvidence` and `SelectionScope` as for unit filters.
+Call `evidence.select_source(scope, request)` with a `SourceRequest`
+naming the segment and the index's item position. Set `byte_limit`
+for the entire decoded index payload and `location_limit` for the
+number of distinct results. Exact fits succeed. Lookup reads no source
+bodies and repeats no signature checks.
+
+Choose the `SourceTest` in `query`. For a typed range provide inclusive
+endpoints of one kind. Octet endpoints must be equal. For other tests
+list `SourceTerm` definitions in dependency order under `terms`.
+Use `Local` for a segment id or supply an external IRI, blank, literal
+or triple. Each triple component indexes an earlier definition.
+List the definition indexes in `slots` in P5 tuple order. For example,
+an outgoing edge in the default graph has predicate and subject slots.
+Prepend the graph slot for a named graph. For suppression put a named
+graph last.
+
+`SourceSelection.encode` writes the P7 record. A missing binding, a
+failed comparison or an exceeded limit returns `Scan` without partial
+results. `Order` permits prioritization only. `Restrict` requires an
+attested law and one authenticated signature over the entire prefix.
+Both lists include residual occurrences and use ordinary position
+then record ordinal. Check the actual records for every match and
+scan all uncovered intervals.
+
 ### Judge a whole observation
 
 Call `observation.accept(candidate, policy, checkpoint)` before consuming
@@ -506,7 +570,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
 | P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
-| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries and substring filters |
+| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report and ordered content, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
@@ -630,7 +694,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
-The engine lacks summary writing, source indexes, signing,
+The engine lacks signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
@@ -727,6 +791,9 @@ The observer accepts inline read results and separate binary result files.
 A selection without current whole reads, work budget stops,
 sealing or wrap refusals or append outcomes exits with status 2.
 
+For P5 source indexes the observer compares admitted claims, findings,
+commit identifiers, the supplied fold counts and encoded selections.
+It resolves the fixture's term digests to query terms before selection.
 For P5 segment summaries the observer compares the individual claims,
 findings, delivered terms and encoded selections under whole access.
 For the P5 substring corpus the observer compares key lists, whole-read

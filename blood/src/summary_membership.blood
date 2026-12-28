@@ -13,6 +13,10 @@ pub struct SummaryTerm {
     priv kind: u64
 }
 
+/// The 32 bytes of D for this term. A blank's segment scope is
+/// separate from this local digest.
+pub fn SummaryTerm.key(t: SummaryTerm) -> [u8; 32] { t.digest }
+
 pub fn SummaryTerm.iri(iri: str) -> SummaryTerm {
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(b"\x82\x01")
@@ -68,6 +72,7 @@ pub fn SummaryTerm.triple(subject: SummaryTerm, predicate: SummaryTerm, object: 
 /// of symbols and the hashes of shared datatype and language strings.
 priv struct SummaryKeys {
     digests: Map<u64, [u8; 32]> = Map.new()
+    ordered: Map<u64, [u8; 32]> = Map.new()
     datatype: Map<u64, [u8; 32]> = Map.new()
     language: Map<u64, [u8; 32]> = Map.new()
 }
@@ -104,17 +109,20 @@ priv fn summary_key(mut keys: SummaryKeys, file: Dataset, id: u64, segment: u64)
     keys.digests.insert(id, digest)
 }
 
+priv fn membership_bit(seed: [u8; 8], digest: [u8; 32], i: u64, bits: u64) -> u64 {
+    let input: [u8; 41] = [0; 41]
+    input[0] = i.to_u8()
+    for j in 0..8 { input[1 + j] = seed[j] }
+    for j in 0..32 { input[9 + j] = digest[j] }
+    let mod: u64 = 0
+    for byte in std.crypto.sha256(input) { mod = (mod * 256 + byte.to_u64()) % bits }
+    mod
+}
+
 priv fn membership_positive(filter: Membership, digest: [u8; 32]) -> bool {
-    let bits = filter.bytes.len() * 8
-    let input = std.bytes.Bytes.new()
     for i in 0..filter.hashes {
-        input.clear()
-        input.push_byte(i.to_u8())
-        input.push_bytes(filter.seed)
-        input.push_bytes(digest)
-        let mod: u64 = 0
-        for byte in std.crypto.sha256(input) { mod = (mod * 256 + byte.to_u64()) % bits }
-        if (filter.bytes[mod / 8] & (1u8 << (mod % 8).to_u8())) == 0 { return false }
+        let j = membership_bit(filter.seed, digest, i, filter.bytes.len() * 8)
+        if (filter.bytes[j / 8] & (1u8 << (j % 8).to_u8())) == 0 { return false }
     }
     true
 }

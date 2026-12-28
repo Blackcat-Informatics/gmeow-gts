@@ -120,6 +120,8 @@ priv fn same_issue(
         "summary_range" => gts.Reason.SummaryRange
         "summary_membership" => gts.Reason.SummaryMembership
         "string_index" => gts.Reason.StringIndex
+        "source_index" => gts.Reason.SourceIndex
+        "not_deterministic" => gts.Reason.NotDeterministic
         "decoded_size" => gts.Reason.DecodedSize
         _ => { fail BadExpectation {} }
     }
@@ -134,7 +136,7 @@ priv fn same_issue(
     false
 }
 
-priv fn compare_claims(
+priv fn compare_index_findings(
     mut run: Run, label: str, result: std.json.Cursor, s: gts.SegmentReport,
 ) -> bool fails { std.json.Bad, BadExpectation } {
     let ok = true
@@ -158,6 +160,13 @@ priv fn compare_claims(
         let reason = next_part(mut fields)?.as_str()?
         if !same_issue(s, item, code, reason)? { ok = false }
     }
+    ok
+}
+
+priv fn compare_claims(
+    mut run: Run, label: str, result: std.json.Cursor, s: gts.SegmentReport,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let ok = compare_index_findings(mut run, label, result, s)?
     let verified: Vec<u64> = []
     for index in s.unit_indexes {
         if index.comparison == .Verified { verified.push(index.position) }

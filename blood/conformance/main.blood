@@ -56,6 +56,9 @@ priv struct Run {
     wrap_errors: u64 = 0
     input_refusals: u64 = 0
     refusal_errors: u64 = 0
+    source_cases: u64 = 0
+    source_tests: u64 = 0
+    source_errors: u64 = 0
     summary_cases: u64 = 0
     summary_tests: u64 = 0
     summary_errors: u64 = 0
@@ -659,7 +662,8 @@ priv fn run_file(
     }
     let cases = list
     while cases.next_elem()? is .Some(c) {
-        if name == "segment-summary.json" { summary_case(mut run, dir, c)? }
+        if name == "source-index.json" { source_case(mut run, dir, c)? }
+        else if name == "segment-summary.json" { summary_case(mut run, dir, c)? }
         else if name == "string-index.json" { substring_case(mut run, dir, c)? }
         else { run_case(mut run, dir, name, c, companion)? }
     }
@@ -760,6 +764,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
+        if run.source_cases > 0 {
+            run.lines.push_str("$part source indexes: ${run.source_cases} cases, ${run.source_tests} selections, ${run.source_errors} mismatched\n")
+        }
         if run.summary_cases > 0 {
             run.lines.push_str("$part summaries: ${run.summary_cases} cases, ${run.summary_tests} selections, ${run.summary_errors} mismatched\n")
         }
@@ -790,8 +797,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.summary_errors > 0 || run.substring_errors > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.cancellation_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.substring_cases + run.summary_cases + run.appends + run.crypto_stops + run.cancellations + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
+        if (run.current.mismatched > 0 || run.source_errors > 0 || run.summary_errors > 0 || run.substring_errors > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.cancellation_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.substring_cases + run.source_cases + run.summary_cases + run.appends + run.crypto_stops + run.cancellations + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
             std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, budget stops, sealing or wrap refusals or append outcomes")
             status = 2
         }

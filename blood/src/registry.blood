@@ -81,6 +81,7 @@ pub enum Reason {
     SummaryRange
     SummaryMembership
     StringIndex
+    SourceIndex
     Canonical(CanonicalCheck)
 }
 
@@ -157,6 +158,7 @@ pub fn Reason.code(r: Reason) -> u64 {
         .SummaryMembership => 102
         .ReferenceTarget => 103
         .StringIndex => 104
+        .SourceIndex => 105
         .Canonical(check) => 64 + check.code()
     }
 }
@@ -297,7 +299,8 @@ const STRUCTURAL_INDEX: u64 = 21
 const SUMMARY: u64 = 22
 const STATE_PAGE: u64 = 23
 const STRING_INDEX: u64 = 25
-const LAST_FRAME_TYPE: u64 = 26
+const SOURCE_INDEX: u64 = 26
+const LAST_FRAME_TYPE: u64 = SOURCE_INDEX
 
 /// The fields of the content record of each frame type, by code: `u` a uint, `d` a digest or a
 /// `bytes` of 32 bytes, `t` an optional text, `o` an optional uint, `q` a qualified name, `r` the

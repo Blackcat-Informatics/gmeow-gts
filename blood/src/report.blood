@@ -135,6 +135,9 @@ pub struct SegmentReport {
     pub canonical: Option<u64> = .None
     pub canonical_result: CanonicalResult = CanonicalResult {}
     pub profile: Option<u64>
+    /// Admitted P5 source indexes in item order.
+    pub source_indexes: Vec<SourceIndex> = []
+    priv source_terms: Map<u64, SummaryTerm> = Map.new()
     /// Admitted P5 summaries, in item order.
     pub summaries: Vec<SegmentSummary> = []
     /// Admitted clear P5 substring filters in increasing target order.

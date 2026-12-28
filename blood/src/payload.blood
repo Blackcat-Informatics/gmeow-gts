@@ -114,6 +114,7 @@ priv struct SegmentTerms {
     stopped: bool = false
     ordinal: u64 = 0
     summary_end: u64 = 0
+    source_ends: [u64; 6] = [0; 6]
 }
 
 priv fn reserve_header(
@@ -190,30 +191,42 @@ priv fn judge_content(
     let content = Content {}
     let saved = std.mem.replace(mut s.states[i].pending, .None)
     if s.states[i].admitted && saved is .Some(p) {
-        if e.frame_type == .Some(SUMMARY) {
-            let interval = check_interval(d[e.at[4]..e.at[5]], ordinal, terms.summary_end, e.decoded_length ?? 0) catch {
-                gts.cbor.Violation { at, reason } => {
-                    s.states[i].admitted = false
-                    content_finding(mut s.report.frames[i], content_fault(SUMMARY, reason))
-                    return
+        if e.frame_type == .Some(SUMMARY) || e.frame_type == .Some(SOURCE_INDEX) {
+            let t = e.frame_type ?? 0
+            let header = d[e.at[4]..e.at[5]]
+            let verified = s.report.frames[i].payload == .Verified
+            let body = false
+            let result = try {
+                if t == SUMMARY {
+                    let summary = check_interval(header, ordinal, terms.summary_end, e.decoded_length ?? 0)?
+                    body = true
+                    if p.plain is .Some(span) { read_summary(mut summary, d[span.from..span.from + p.cut], foreign)? }
+                    else { read_summary(mut summary, p.decoded[..p.cut], foreign)? }
+                    if verified {
+                        terms.summary_end = summary.first + summary.count
+                        summary.frame = i
+                        summary.position = s.report.frames[i].position
+                        s.report.summaries.push(move summary)
+                    }
+                } else {
+                    let index = source_header(header, ordinal, terms.source_ends, foreign)?
+                    body = true
+                    if p.plain is .Some(span) { read_postings(mut index, d[span.from..span.from + p.cut])? }
+                    else { refuse(0, .ForbiddenCombination)? }
+                    if verified {
+                        terms.source_ends[index.family - 1] = index.first + index.count
+                        index.frame = i
+                        index.position = s.report.frames[i].position
+                        s.report.source_indexes.push(move index)
+                    }
                 }
             }
-            let summary = move interval
-            let check = try {
-                if p.plain is .Some(span) { read_summary(mut summary, d[span.from..span.from + p.cut], foreign)? }
-                else { read_summary(mut summary, p.decoded[..p.cut], foreign)? }
-            }
-            if check is .Err(v) {
+            if result is .Err(v) {
                 s.states[i].admitted = false
-                if s.report.frames[i].payload == .Verified || v.at < p.cut && v.reason != .UnknownFrameType {
-                    content_finding(mut s.report.frames[i], content_fault(SUMMARY, v.reason))
+                if !body || verified || v.at < p.cut && v.reason != .UnknownFrameType {
+                    content_finding(mut s.report.frames[i], content_fault(t, v.reason))
                 }
-            } else if s.report.frames[i].payload == .Verified {
-                terms.summary_end = summary.first + summary.count
-                summary.frame = i
-                summary.position = s.report.frames[i].position
-                s.report.summaries.push(move summary)
-            } else { s.states[i].admitted = false }
+            } else if !verified { s.states[i].admitted = false }
             return
         }
         let issue = if p.plain is .Some(span) {

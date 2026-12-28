@@ -329,15 +329,20 @@ priv fn collect_entries(
     }
 }
 
-priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut file: Dataset, report: bool) {
+priv fn collect_segment(
+    mut s: Segment, segment: u64, mut values: Values, mut file: Dataset, report: bool, writing: bool,
+) -> (Dictionary, SummaryKeys) {
     let d = Dictionary {}
     let summary_keys = SummaryKeys {}
     let summaries = report && !s.report.summaries.is_empty()
+    let sources = report && !s.report.source_indexes.is_empty()
+    let clear = true
     let graph = GraphFold {}
     let broken: Option<u64> = .Some(0)
     let closing: u64 = 0
     for i in 0..s.states.len() {
         let position = s.report.frames[i].position
+        if s.report.frames[i].frame_type == .Some(SEALED) { clear = false }
         while closing < s.closing.len() && s.closing[closing].position < position { closing += 1 }
         let base = s.states[i].term_base
         if s.states[i].ordinary && s.report.frames[i].link == .Broken { broken = base }
@@ -394,8 +399,15 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
                     order_finding(mut s.report.frames[i])
                 } else { literal_kinds.insert(id, t.kind) }
             }
-            if summaries && !term.indirect && term.name is .Some(id) {
+            if clear && (sources || summaries || writing) && !term.indirect && term.name is .Some(id) {
                 summary_key(mut summary_keys, file, id, segment)
+                if (sources || writing) && t.typed is .Some(value) && !summary_keys.ordered.contains(id) {
+                    summary_keys.ordered.insert(id, ordered_source_key(value))
+                }
+                if sources && summary_keys.digests.get_cloned(id) is .Some(digest) {
+                    let kind = if t.kind == 6 { 2u64 } else { t.kind }
+                    s.report.source_terms.insert(t.id, SummaryTerm { digest, kind, segment: .Some(segment) })
+                }
             }
             d.terms.insert(t.id, term)
         }
@@ -413,9 +425,11 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
         if report { report_resolution(mut s.report.frames[i], issues) }
     }
     if summaries { check_summaries(mut s, d, file, summary_keys) }
+    if sources { check_source_indexes(mut s, d, file, summary_keys) }
     remove_carried(mut graph)
     graph.uses = term_uses(file.names.keys_view(), graph)
     s.graph = move graph
+    (move d, move summary_keys)
 }
 
 priv fn collect_dataset(mut segments: Vec<Segment>, report: bool) -> Dataset {
@@ -435,7 +449,9 @@ priv fn collect_dataset(mut segments: Vec<Segment>, report: bool) -> Dataset {
         }
     }
     for i in 0..segments.len() {
-        if segments[i].report.outcome == .Readable { collect_segment(mut segments[i], i, mut values, mut file, report) }
+        if segments[i].report.outcome == .Readable {
+            let _ = collect_segment(mut segments[i], i, mut values, mut file, report, false)
+        }
     }
     resolve_pairs(mut file, segments)
     remove_carried(mut file.graph)

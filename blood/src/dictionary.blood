@@ -157,8 +157,8 @@ priv fn judge_term(
             return result
         }
         let object = definition(d, t.parts[2])
-        if !subject.readable || !predicate.readable || !object.readable { return result }
         result.indirect = subject.indirect || predicate.indirect || object.indirect
+        if !subject.readable || !predicate.readable || !object.readable { return result }
         own = subject.own && predicate.own && object.own
     }
     if t.reference is .Some(pair) {

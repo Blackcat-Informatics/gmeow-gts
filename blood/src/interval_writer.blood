@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Cover one interval of ordinary frames in the current segment.
+/// Request a range by predicate id, a membership filter or both.
+/// Source families use the registry codes 1 through 6.
+pub struct IndexPlan {
+    pub first: u64
+    pub count: u64
+    pub law: IndexLaw = .Candidate
+    pub predicate: Option<u64> = .None
+    pub membership: Option<MembershipOptions> = .None
+    pub families: Vec<u64> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum IndexRefusal {
+    Empty
+    InvalidInterval
+    Overlap
+    InvalidFamily
+    InvalidMembership
+    InvalidRange
+    SummaryTooLarge
+    Unavailable
+    Capacity
+}
+
+priv struct PreparedIndex {
+    kind: u64
+    header: std.bytes.Bytes
+    payload: std.bytes.Bytes
+}
+
+/// Reuse the wire and dictionary checks on the clear prefix before
+/// parity placement. Source indexes use the original definitions and
+/// residuals. They require no labelling or value reconstruction.
+priv fn prepare_indexes(
+    bytes: [u8], plan: IndexPlan, capacity: Capacity, ordinary: u64,
+) -> Vec<PreparedIndex> fails { IndexRefusal } {
+    let summary = plan.predicate != .None || plan.membership != .None
+    if !summary && plan.families.is_empty() { fail .Empty }
+    if plan.count == 0 || plan.first > ordinary || plan.count > ordinary - plan.first { fail .InvalidInterval }
+    let state = walk_input(bytes, ReadOptions { capacity: capacity.clone() })
+    if read_stopped(state.findings) || state.refused { fail .Capacity }
+    if state.segments.len() != 1 { fail .Unavailable }
+    let .Some(s) = (try state.segments.pop()).ok() else { fail .Unavailable }
+    if s.report.outcome != .Readable || s.ordinals.len() != ordinary { fail .Unavailable }
+    let terms = SegmentTerms {}
+    let walker = gts.cbor.Walker.new()
+    for i in 0..s.states.len() {
+        if s.report.frames[i].frame_type == .Some(SEALED) { fail .Unavailable }
+        judge_content(mut walker, bytes, mut s, i, mut terms, mut state.formed)
+        if state.formed.refused || s.report.frames[i].payload is .Unchecked(_) { fail .Capacity }
+        if !s.states[i].admitted { fail .Unavailable }
+    }
+    if summary && plan.first < terms.summary_end { fail .Overlap }
+    for family in plan.families {
+        if family < 1 || family > 6 { fail .InvalidFamily }
+        if plan.first < terms.source_ends[family - 1] { fail .Overlap }
+        terms.source_ends[family - 1] = plan.first + plan.count
+    }
+    fold_frames(mut s)
+    let file = Dataset {}
+    let values = Values {}
+    let (d, keys) = collect_segment(mut s, 0, mut values, mut file, false, true)
+    let frames: Vec<PreparedIndex> = []
+    if summary { frames.push(summary_output(s, d, file, keys, plan)?) }
+    for family in plan.families {
+        let index = SourceIndex {
+            first: plan.first, count: plan.count, family, revision: 1,
+            attested: plan.law == .ExclusionAttested, ordinal: ordinary + frames.len(),
+        }
+        frames.push(source_frame(s, d, file, keys, index)?)
+    }
+    if state.count > capacity.items_per_read || frames.len() > capacity.items_per_read - state.count { fail .Capacity }
+    let total = state.total
+    for frame in frames {
+        let n = frame.payload.len()
+        if n > capacity.decoded_bytes_per_frame || n > capacity.stored_bytes_per_frame
+            || n > capacity.decoded_bytes_per_read - total { fail .Capacity }
+        total += n
+    }
+    frames
+}
+
+/// The number of ordinary frames in this segment before the next write.
+pub fn Writer.ordinary_count(w: Writer) -> u64 { w.peaks.count - 1 }
+
+/// Write the requested summary followed by source indexes in caller
+/// order. No refusal changes the writer. Indexes disclose source facts
+/// and permit tests of guessed values. No signature or commit is added.
+pub fn Writer.index_interval(mut w: Writer, plan: IndexPlan, capacity: Capacity) fails { IndexRefusal } {
+    let frames = prepare_indexes(w.out.view_of()[w.padding..], plan, capacity, w.ordinary_count())?
+    for frame in frames { let _ = emit(mut w, frame.kind, frame.header, frame.payload) }
+}

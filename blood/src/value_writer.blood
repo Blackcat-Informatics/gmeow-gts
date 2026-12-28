@@ -58,11 +58,8 @@ priv fn write_value_run(mut w: Writer, values: [TypedValue], reference: bool) fa
     w.term_base += values.len()
 }
 
-/// Write typed literal terms in arrival order. Octets of at least
-/// 524288 bytes use preceding value declarations. An empty list adds
-/// nothing. An invalid time or id exhaustion fails before writing.
-pub fn Writer.literal_values(mut w: Writer, values: [TypedValue]) fails { Refused } {
-    if values.len() > std.u64.MAX - w.term_base {
+priv fn validate_values(values: [TypedValue], base: u64) fails { Refused } {
+    if values.len() > std.u64.MAX - base {
         fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
     }
     for value in values {
@@ -71,6 +68,17 @@ pub fn Writer.literal_values(mut w: Writer, values: [TypedValue]) fails { Refuse
             fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
         }
     }
+}
+
+/// Write typed literal terms in arrival order. Octets of at least
+/// 524288 bytes use preceding value declarations. An empty list adds
+/// nothing. An invalid time or id exhaustion fails before writing.
+pub fn Writer.literal_values(mut w: Writer, values: [TypedValue]) fails { Refused } {
+    validate_values(values, w.term_base)?
+    write_values(mut w, values)?
+}
+
+priv fn write_values(mut w: Writer, values: [TypedValue]) fails { Refused } {
     let first: u64 = 0
     while first < values.len() {
         let reference = by_reference(values[first])
@@ -79,4 +87,30 @@ pub fn Writer.literal_values(mut w: Writer, values: [TypedValue]) fails { Refuse
         write_value_run(mut w, values[first..end], reference)?
         first = end
     }
+}
+
+/// Write IRI names and typed values followed by quads. Each object
+/// indexes values. Every other id indexes iris. Return the first
+/// segment id of this block for subsequent predicate summaries.
+/// Invalid ids, times or an exhausted id range fail before writing.
+pub fn Writer.value_quads(mut w: Writer, iris: [str], values: [TypedValue], rows: [Quad]) -> u64 fails { Refused } {
+    let base = w.term_base
+    if iris.len() > std.u64.MAX - base {
+        fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
+    }
+    validate_values(values, base + iris.len())?
+    let graph = IriGraph {}
+    for row in rows {
+        if row.subject >= iris.len() || row.predicate >= iris.len() || row.object >= values.len()
+            || row.graph is .Some(id) && id >= iris.len() {
+            fail Refused { finding: Finding { code: .ForwardReference } }
+        }
+        let q = row
+        q.object += iris.len()
+        graph.quads.push(q)
+    }
+    if !iris.is_empty() { write_iris(mut w, iris) }
+    write_values(mut w, values)?
+    write_statements(mut w, base, graph, false, 0, rows.len())
+    base
 }

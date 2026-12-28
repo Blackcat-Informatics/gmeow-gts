@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Choose the membership bit count, hash count and seed explicitly.
+/// The 65536-byte payload limit also includes the entry headers.
+@derive(Copy, Eq, Show)
+pub struct MembershipOptions {
+    pub bits: u64
+    pub hashes: u64
+    pub seed: [u8; 8]
+}
+
+priv fn insert_term(
+    mut filter: Membership, d: Dictionary, keys: SummaryKeys, id: u64, base: Option<u64>,
+) fails { IndexRefusal } {
+    let def = definition(d, id)
+    if !before(id, base) || def.indirect { fail .Unavailable }
+    let .Some(name) = def.name else { fail .Unavailable }
+    let .Some(hash) = keys.digests.get_cloned(name) else { fail .Unavailable }
+    for i in 0..filter.hashes {
+        let j = membership_bit(filter.seed, hash, i, filter.bytes.len() * 8)
+        filter.bytes[j / 8] |= 1u8 << (j % 8).to_u8()
+    }
+}
+
+priv fn make_membership(
+    s: Segment, d: Dictionary, keys: SummaryKeys, plan: IndexPlan, options: MembershipOptions,
+) -> Membership fails { IndexRefusal } {
+    if options.bits < 8 || options.bits > 524288 || options.bits % 8 != 0
+        || options.hashes < 1 || options.hashes > 8 { fail .InvalidMembership }
+    let filter = Membership {
+        attested: plan.law == .ExclusionAttested, hashes: options.hashes, seed: options.seed,
+        bytes: Vec.filled<u8>(options.bits / 8, 0),
+    }
+    for position in plan.first..plan.first + plan.count {
+        let i = s.ordinals[position]
+        let kind = s.report.frames[i].frame_type ?? 0
+        if kind < 2 || kind > 5 { continue }
+        let .Some(facts) = s.facts.get_view(i) else { fail .Unavailable }
+        let base = s.states[i].term_base
+        for q in facts.quads {
+            for id in [q.subject, q.predicate, q.object] { insert_term(mut filter, d, keys, id, base)? }
+        }
+        for pair in facts.reifiers {
+            insert_term(mut filter, d, keys, pair.0, base)?
+            insert_term(mut filter, d, keys, pair.1, base)?
+        }
+        for run in facts.rows {
+            if run.graph is .Some(id) { insert_term(mut filter, d, keys, id, base)? }
+        }
+    }
+    filter
+}
+
+priv fn make_bounds(
+    s: Segment, d: Dictionary, file: Dataset, plan: IndexPlan, predicate: u64,
+) -> ValueBounds fails { IndexRefusal } {
+    let def = definition(d, predicate)
+    if def.kind != 1 || def.name == .None { fail .InvalidRange }
+    let bounds: Option<ValueBounds> = .None
+    for position in plan.first..plan.first + plan.count {
+        let i = s.ordinals[position]
+        if s.report.frames[i].frame_type != .Some(2) { continue }
+        let .Some(facts) = s.facts.get_view(i) else { fail .Unavailable }
+        let base = s.states[i].term_base
+        for q in facts.quads {
+            let p = definition(d, q.predicate)
+            if !before(q.predicate, base) || p.name == .None { fail .Unavailable }
+            if p.name != def.name { continue }
+            let object = definition(d, q.object)
+            if !before(q.object, base) || object.kind != 6 { fail .InvalidRange }
+            let .Some(name) = object.name else { fail .Unavailable }
+            let .Some(value) = file.typed.get_view(name) else { fail .Unavailable }
+            if !valid_endpoint(value) { fail .InvalidRange }
+            if bounds is .Some(b) {
+                if value_kind(b.low) != value_kind(value) { fail .InvalidRange }
+                if value_before(value, b.low) || value_before(b.high, value) {
+                    let next = b.clone()
+                    if value_before(value, b.low) { next.low = value.to_owned() } else { next.high = value.to_owned() }
+                    bounds = .Some(move next)
+                }
+            } else {
+                bounds = .Some(ValueBounds {
+                    predicate, attested: plan.law == .ExclusionAttested, low: value.to_owned(), high: value.to_owned(),
+                })
+            }
+        }
+    }
+    let .Some(b) = move bounds else { fail .InvalidRange }
+    move b
+}
+
+priv fn summary_output(
+    s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys, plan: IndexPlan,
+) -> PreparedIndex fails { IndexRefusal } {
+    let header = std.bytes.Bytes.new()
+    put_array(mut header, 2)
+    put_uint(mut header, plan.first)
+    put_uint(mut header, plan.count)
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, if plan.predicate != .None && plan.membership != .None { 2 } else { 1 })
+    if plan.predicate is .Some(predicate) {
+        let b = make_bounds(s, d, file, plan, predicate)?
+        p.push_bytes(b"\x83\x01")
+        put_uint(mut p, if b.attested { 2 } else { 1 })
+        put_array(mut p, 4)
+        put_uint(mut p, predicate)
+        source_text(mut p, value_datatype(value_kind(b.low)))
+        put_typed_value(mut p, b.low)
+        put_typed_value(mut p, b.high)
+    }
+    if plan.membership is .Some(options) {
+        let f = make_membership(s, d, keys, plan, options)?
+        p.push_bytes(b"\x83\x02")
+        put_uint(mut p, if f.attested { 2 } else { 1 })
+        put_array(mut p, 4)
+        put_uint(mut p, options.bits)
+        put_uint(mut p, f.hashes)
+        put_bytes(mut p, f.seed)
+        put_bytes(mut p, f.bytes)
+    }
+    if p.len() > 65536 { fail .SummaryTooLarge }
+    PreparedIndex { kind: SUMMARY, header: move header, payload: move p }
+}
