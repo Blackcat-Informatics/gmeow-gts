@@ -161,7 +161,8 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
-    if !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
+    if !registry && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
@@ -184,6 +185,9 @@ priv fn job_row(
         && (parts.before == "P1/continue-close.json" || parts.before == "P1/equal-heads-different-bytes.json") {
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
+    }
+    if registry {
+        return registry_tables(mut out, input)?
     }
     if wire { return wire_projection(mut out, parts.before, c, input)? }
     if example { return profile_example(mut out, c)? }

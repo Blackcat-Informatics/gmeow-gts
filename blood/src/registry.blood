@@ -357,3 +357,10 @@ const CONTENT: [str; 27] = [
 priv fn is_critical(frame_type: u64) -> bool { frame_type <= PACK || frame_type == SEALED }
 
 priv fn is_transparent(frame_type: u64) -> bool { frame_type == PARITY || frame_type == STATE_PAGE }
+
+/// Return the required critical and transparent flags of a registered
+/// frame type. Zero and unassigned types have no flag pair.
+pub fn frame_flags(kind: u64) -> Option<(bool, bool)> {
+    if kind == 0 || kind > LAST_FRAME_TYPE { return .None }
+    .Some((is_critical(kind), is_transparent(kind)))
+}
