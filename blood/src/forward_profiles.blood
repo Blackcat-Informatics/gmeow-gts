@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Choose the profile prefixes before the first byte. Only stream
+/// checks run under forward access. Other profiles remain unchecked.
+pub fn ForwardRead.select_profiles(mut r: ForwardRead, p: ProfileChecks) fails { ForwardUnavailable } {
+    if r.failed || r.wire.received() != 0 { fail .Terminated }
+    r.result.profiles = p
+}
+
+@derive(Copy)
+priv struct ForwardStreamChecks {
+    excess: Option<u64> = .None
+    item: u64 = 0
+    parity: u64 = 0
+    frame: u64 = 0
+}
+
+/// The interval ends at a valid commit. If the commit just healed,
+/// remove its provisional contribution to the preceding interval.
+priv fn stream_boundary(
+    mut cursor: ForwardStreamChecks, mut s: SegmentReport, p: ForwardProtection, ordinary: u64, checks: u64,
+) {
+    let last = s.frames.len() - 1
+    if s.frames[last].effective_identifier is .None { return }
+    let length = ordinary - s.committed_frames
+    if length == 0 {
+        if s.frames[last].link == .Healed && cursor.excess is .Some(i) && i == last {
+            s.frames[i].findings.retain { f => f.subject != .Some(.ProfileCheck { profile: 3, check: 1 }) }
+        } else if s.frames[last].link == .Healed && cursor.excess is .Some(i) && i < last {
+            for finding in mut s.frames[i].findings {
+                if finding.subject == .Some(.ProfileCheck { profile: 3, check: 1 }) && finding.count is .Some(n) {
+                    finding.count = .Some(n - 1)
+                }
+            }
+        }
+        cursor.excess = .None
+    } else if length > 200 {
+        if length == 201 { cursor.excess = .Some(last) }
+        if cursor.excess is .Some(i) {
+            let pos = s.frames[i].position
+            s.frames[i].findings.retain { f => f.subject != .Some(.ProfileCheck { profile: 3, check: 1 }) }
+            s.frames[i].findings.push(violation(3, 1, .Some(pos), .Some(length)))
+            sort_findings(mut s.frames[i].findings)
+        }
+    }
+    if checks < 2 { return }
+    // Only a later ordinary frame makes a full span due. Examine
+    // each reached item and each possible parity position once.
+    while cursor.item < p.items.len() {
+        let item = p.items[cursor.item]
+        if item.position >= s.frames[last].position { break }
+        cursor.item += 1
+        let before = item.start / SPAN_MAX
+        if before == item.end / SPAN_MAX { continue }
+        while cursor.frame < last && s.frames[cursor.frame].position < item.position { cursor.frame += 1 }
+        let next = cursor.frame
+        let missing: u64 = 0
+        for j in before..item.end / SPAN_MAX {
+            let due = item.position + 1 + (j - before)
+            while cursor.parity < p.spans.len() && p.spans[cursor.parity].position < due { cursor.parity += 1 }
+            while next < last && s.frames[next].position < due { next += 1 }
+            let found = cursor.parity < p.spans.len() && p.spans[cursor.parity].position == due
+                && p.spans[cursor.parity].first == j * SPAN_MAX && p.spans[cursor.parity].end == (j + 1) * SPAN_MAX
+                && s.frames[next].position == due
+            if found {
+                for f in s.frames[next].findings {
+                    if f.code == .ParityDamaged { found = false }
+                }
+            }
+            if !found { missing += 1 }
+        }
+        if missing == 0 { continue }
+        let f = violation(3, 2, .Some(item.position), .Some(missing))
+        if s.frames[cursor.frame].position == item.position {
+            s.frames[cursor.frame].findings.push(move f)
+            sort_findings(mut s.frames[cursor.frame].findings)
+        } else {
+            s.findings.push(move f)
+            sort_findings(mut s.findings)
+        }
+    }
+}

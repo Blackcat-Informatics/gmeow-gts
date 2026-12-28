@@ -39,6 +39,16 @@ test "stream parity becomes due after the reaching item only for check two" {
     let full = read(bytes, ReadOptions { profiles: p })?
     let list = full.segments[0].frames[0].findings
     assert list.len() == 1 && list[0] == violation(3, 2, .Some(1), .Some(2))
+    let walk = ForwardRead.new(Capacity {})
+    walk.select_profiles(p)?
+    let at: u64 = 0
+    while at < end { let _ = walk.next(bytes[..end], mut at)? }
+    walk.visit({ point =>
+        for f in point.segments[0].frames[0].findings { assert f.code != .ProfileViolation }
+    })?
+    while at < bytes.len() { let _ = walk.next(bytes, mut at)? }
+    let result = walk.finish()?
+    assert result.segments[0].frames[0].findings == list
 }
 
 priv fn evidence_writer() -> Writer {
@@ -111,4 +121,31 @@ test "evidence counts a long tail and places one suppression finding on the last
     assert issues.contains(violation(2, 7, .None, .Some(1)))
     assert issues.contains(violation(2, 8, .None, .None))
     assert !r.segments[2].findings.contains(violation(2, 7, .None, .Some(1)))
+}
+
+test "stream interval reports the first excess position and final count through commit healing" {
+    let p = ProfileChecks.new()
+    assert p.select(3, 1)
+    for count in 199..203 {
+        let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+        for _ in 0..count { let _ = w.blob(b"x", .None) }
+        let _ = w.commit()
+        let id = w.out.len() - 2
+        let bytes = w.finish_with_parity()
+        bytes[id] ^= 1
+        let whole = read(bytes, ReadOptions { profiles: p })?
+        let forward = observe_forward(bytes, Capacity {}, p, VerificationKeys {}, true)?.into_report()
+        let frames = forward.segments[0].frames
+        assert frames[count].link == .Healed
+        let hits: u64 = 0
+        for i in 0..frames.len() {
+            for f in frames[i].findings {
+                if f.code != .ProfileViolation { continue }
+                hits += 1
+                assert i == 200 && f == violation(3, 1, .Some(201), .Some(count))
+                assert whole.segments[0].frames[i].findings.contains(f)
+            }
+        }
+        assert hits == (if count > 200 { 1 } else { 0 })
+    }
 }

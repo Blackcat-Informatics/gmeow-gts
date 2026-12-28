@@ -430,8 +430,9 @@ gives `empty_input`. Use `result.encode(mut bytes)` for the P7 record
 with forward access. The digest fields stay absent. The caller owns
 the accumulated frame and segment reports.
 
-The walk accepts readable headers except those declaring the stream
-profile. It reports `profile_not_checked` for other declared profiles.
+Call `select_profiles(profiles)` before the first byte to select stream
+commit intervals or both interval and parity checks. The walk reports
+`profile_not_checked` for other declared profiles.
 It reads P3 and P4 frames, commits, closing indexes, offsets and
 locators. It checks
 declared order, references, unit digests and the changing commit tail.
@@ -861,7 +862,13 @@ Keep the entire report private to parties entitled to the plaintext.
 The report omits the opening keys. Rebuilt bytes, graph content and
 findings on clear frames can all reveal sealed content.
 
-### Bind a whole read to its bytes
+### Bind a read to its bytes
+
+`gts.observe_forward(input, capacity, profiles, keys, end)` binds a stream
+point to its input length and digest. Use `accept(candidate, policy, checkpoint)`
+with an independently issued checkpoint. A live point returns
+`input_not_complete` with all six dimensions unevaluated. Use
+`into_report()` to consume the observation and keep its forward result.
 
 `gts.observe(bytes, capacity)` computes one whole read, its byte count and
 the BLAKE3 digest of the exact input. Use `gts.observe_with_keys(bytes, capacity, keys)`
@@ -1366,8 +1373,8 @@ observations were produced. Run the comparison to check their values.
 The P4 replay checks the gear table, cut boundaries, restarts, end cases,
 one-byte step and golden stream. The `--chunking` option runs just these
 checks. Both compare the supplied golden stream with its BLAKE3
-definition when the file is present. The golden description omits the
-insertion details and the text input, so both runs list those exclusions.
+definition and check the cuts after a one-byte insertion and in the
+lowercase hexadecimal text derived from the stream.
 
 The P4 replay also checks unit and payload digests for `abc`, the empty
 input and the supplied 1 MiB stream. It reproduces every byte of the

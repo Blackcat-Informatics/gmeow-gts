@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Keep the candidate and observation separate. Only the reader
+/// supplies the digest, length and report of the observation.
+priv fn secure_job(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, c: std.json.Cursor, input: [u8],
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let policy = secure_policy(c.field("policy")?)?
+    let checkpoint = hex_field(c, "checkpoint")?
+    let reader = reader_of(hex_field(c, "read_result")?)?
+    if reader.registry != gts.REGISTRY_VERSION || reader.marks is .Some(_) { return false }
+    let other: Vec<u8> = []
+    let substituted = false
+    if c.opt_str("observation_result_file")? is .Some(path) {
+        let file = resolve_input(m, "P7/secure-acceptance.json", path)?
+        if job.field("references")?.field("observation_result_file")?.as_str()? != file { fail BadExpectation {} }
+        other = checked_load(root, m, file)?.bytes
+        substituted = true
+    }
+    let source = if substituted { other.view_of() } else { input }
+    let result = std.bytes.Bytes.new()
+    let record = std.bytes.Bytes.new()
+    if reader.access == 2 {
+        let end = c.field("stream_end")?.as_bool()?
+        let observation: Option<gts.ForwardObservation> = try {
+            gts.observe_forward(source, reader.capacity, reader.profiles, reader.keys, end)?
+        }
+        let .Some(o) = observation else { return false }
+        o.accept(input, policy, checkpoint).encode(mut result)
+        out.push_str(",\"observed_length\":${o.length()},\"observed_digest\":\"${std.enc.hex_str(o.digest())}\"")
+        o.into_report().encode(mut record)
+    } else {
+        if reader.access != 1 || reader.profiles != gts.ProfileChecks.new() { return false }
+        let .Ok(o) = try { gts.observe_with_keys(source, reader.capacity, reader.keys)? } else { return false }
+        o.accept(input, policy, checkpoint).encode(mut result)
+        out.push_str(",\"observed_length\":${o.length()},\"observed_digest\":\"${std.enc.hex_str(o.digest())}\"")
+        let report = o.into_report()
+        if try { report.encode(mut record)? } is .Err(_) { return false }
+    }
+    out.push_str(",\"read_result\":\"${std.enc.hex_str(record)}\",\"acceptance_result\":\"${std.enc.hex_str(result)}\"")
+    true
+}

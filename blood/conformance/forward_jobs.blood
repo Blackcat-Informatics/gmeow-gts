@@ -94,7 +94,7 @@ priv fn feed_forward(
 /// result still comes from an uninterrupted walk of the file.
 priv fn forward_failure(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], cap: gts.Capacity, failure: gts.ReadFailure,
-    keys: gts.VerificationKeys, sealing: gts.SealingInput,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput, profiles: gts.ProfileChecks,
 ) -> bool fails { std.json.Bad, std.Malformed } {
     let points = c.field("stream_points")?
     let .Some(point) = points.next_elem()? else { return false }
@@ -103,6 +103,7 @@ priv fn forward_failure(
     let started: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
     let .Some(walk) = started else { return false }
     defer walk.wipe()
+    if try { walk.select_profiles(profiles)? } is .Err(_) { return false }
     let at: u64 = 0
     let history: Vec<gts.ArrivalRecord> = []
     if !feed_forward(mut walk, input[..failure.offset], mut at, mut history, true) { return false }
@@ -131,8 +132,9 @@ priv fn forward_failure(
 
 /// Measure each input point after framing is lost, including the
 /// points between two requested listings.
-priv fn forward_lengths(mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity) -> bool fails { BadExpectation } {
+priv fn forward_lengths(mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity, profiles: gts.ProfileChecks) -> bool fails { BadExpectation } {
     let walk = gts.ForwardRead.new(cap)
+    if try { walk.select_profiles(profiles)? } is .Err(_) { return false }
     let at: u64 = 0
     let history: Vec<gts.ArrivalRecord> = []
     let first = true
@@ -156,6 +158,7 @@ priv fn forward_lengths(mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity
 priv fn forward_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str],
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let selection = gts.ProfileChecks.new()
     if c.opt_field("read")? is .Some(params) {
         let fields = params
         while fields.next_field()? is .Some(field) {
@@ -164,7 +167,14 @@ priv fn forward_fields(
                 || key == "trusted_keys" || key == "held_keys" { continue }
             if key == "profiles" {
                 let profiles = params.field(key)?
-                if profiles.next_elem()? is .None { continue }
+                while profiles.next_elem()? is .Some(pair) {
+                    let row = pair
+                    let .Some(code) = row.next_elem()? else { fail BadExpectation {} }
+                    let number = code.as_u64()?
+                    let .Some(count) = row.next_elem()? else { fail BadExpectation {} }
+                    if !selection.select(number, count.as_u64()?) || row.next_elem()? is .Some(_) { return false }
+                }
+                continue
             }
             if key == "sealing_input" || key == "marks" && params.field(key)?.kind()? == .Null { continue }
             if key == "holds_reference_encoder" {
@@ -177,6 +187,7 @@ priv fn forward_fields(
     }
     let reader = reader_of(hex_field(c, "read_result")?)?
     if reader.registry != gts.REGISTRY_VERSION || reader.access != 2 || reader.marks is .Some(_) { return false }
+    if selection != gts.ProfileChecks.new() && selection != reader.profiles { fail BadExpectation {} }
     let cap = read_capacity(c.field("capacity")?)?
     if cap != reader.capacity { fail BadExpectation {} }
     let keys = offered_keys(c)? ?? reader.keys.clone()
@@ -187,14 +198,15 @@ priv fn forward_fields(
     let .Some(walk) = started else { return false }
     defer walk.wipe()
     let history: Vec<gts.ArrivalRecord> = []
+    if try { walk.select_profiles(reader.profiles)? } is .Err(_) { return false }
     let terminal = false
     let detailed = false
     let at: u64 = 0
     let failed = names.len() == 3 && names[2] == "failed_read_result"
     if failure_of(c)? is .Some(failure) {
-        if !failed || !forward_failure(mut out, c, input, cap, failure, keys, sealing)? { return false }
+        if !failed || !forward_failure(mut out, c, input, cap, failure, keys, sealing, reader.profiles)? { return false }
     } else if failed { return false }
-    if names.len() == 3 && names[2] == "lengths" && !forward_lengths(mut out, input, cap)? { return false }
+    if names.len() == 3 && names[2] == "lengths" && !forward_lengths(mut out, input, cap, reader.profiles)? { return false }
     let listing = names.len() > 1 && !failed
     if listing {
         let points = c.field("stream_points")?
@@ -217,6 +229,7 @@ priv fn forward_fields(
                 let independent: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
                 let .Some(prefix) = independent else { return false }
                 defer prefix.wipe()
+                if try { prefix.select_profiles(reader.profiles)? } is .Err(_) { return false }
                 let cursor: u64 = 0
                 if !feed_forward(mut prefix, input[..to], mut cursor, mut history, false) { return false }
                 let .Ok(snapshot) = try { std.mem.replace(mut prefix, gts.ForwardRead.new(cap)).finish()? } else { return false }
@@ -230,6 +243,11 @@ priv fn forward_fields(
     let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
     if terminal { point_json(mut out, report, history, at, true, detailed) }
     if listing { out.push_str("]") }
+    if names.len() > 2 && !failed && names[2] != "lengths" {
+        let options = gts.ReadOptions { capacity: cap.clone(), profiles: reader.profiles }
+        let .Ok(whole) = sealed_read(input, options, keys, sealing)? else { return false }
+        if !paired_projection(mut out, names[2], whole, input, cap) { return false }
+    }
     let bytes = std.bytes.Bytes.new()
     report.encode(mut bytes)
     out.push_str(",\"read_result\":\"${std.enc.hex_str(bytes)}\"")
@@ -266,5 +284,140 @@ priv fn signature_fragments(
     report.encode(mut bytes)
     let hash = std.enc.hex_str(std.crypto.sha256(bytes))
     out.push_str(",\"forward_end_result_sha256\":\"$hash\"")
+    true
+}
+
+priv fn collect_labels(mut labels: Vec<str>, findings: [gts.Finding]) {
+    for f in findings {
+        let name = f.code.label()
+        if !labels.contains(name) { labels.push(name.clone()) }
+    }
+}
+
+/// Compare arrival order against the whole fold for a single
+/// dictionary of IRIs and distinct default-graph quads.
+priv fn order_positions(mut out: std.bytes.Bytes, fold: gts.FoldContent, input: [u8], cap: gts.Capacity) -> bool {
+    let walk = gts.ForwardRead.new(cap)
+    let terms: Map<u64, str> = Map.new()
+    let positions: Vec<u64> = []
+    for _ in fold.lines { positions.push(0) }
+    let at: u64 = 0
+    while at < input.len() {
+        let result: Option<Option<gts.FrameBatch>> = try { walk.next(input, mut at)? }
+        let .Some(batch) = result else { return false }
+        if batch is .Some(b) {
+            for item in b.items {
+                if item.value is .Term(t) && t.text is .Some(text) { terms.insert(t.id, text.clone()) }
+                if item.value is .Row(.Quad(q)) {
+                    if q.graph != .None { return false }
+                    let found = false
+                    for i in 0..fold.lines.len() {
+                        let .Quad(line) = fold.lines[i] else { return false }
+                        if line.graph != .None { return false }
+                        let wire = [q.subject, q.predicate, q.object]
+                        let ids = [line.subject, line.predicate, line.object]
+                        let same = true
+                        for j in 0..3 {
+                            let .Iri(iri) = fold.terms[ids[j]] else { return false }
+                            if terms.get_cloned(wire[j]) != .Some(iri.clone()) { same = false }
+                        }
+                        if same {
+                            if found || positions[i] != 0 { return false }
+                            positions[i] = item.record.position
+                            found = true
+                        }
+                    }
+                    if !found { return false }
+                }
+            }
+        }
+    }
+    if positions.contains(0) { return false }
+    out.push_str(std.json.encode(positions))
+    true
+}
+
+priv fn paired_projection(
+    mut out: std.bytes.Bytes, name: str, r: gts.Report, input: [u8], cap: gts.Capacity,
+) -> bool {
+    out.push_str(",\"$name\":")
+    if name == "whole_findings_sample" {
+        let labels: Vec<str> = []
+        collect_labels(mut labels, r.findings)
+        for s in r.segments {
+            collect_labels(mut labels, s.findings)
+            for f in s.frames { collect_labels(mut labels, f.findings) }
+        }
+        labels.sort()
+        out.push_str(std.json.encode(labels))
+        return true
+    }
+    if name == "whole_read_result" {
+        let bytes = std.bytes.Bytes.new()
+        if try { r.encode(mut bytes)? } is .Err(_) { return false }
+        let classes: Vec<str> = []
+        for s in r.segments {
+            if s.ordinal != 0 || s.header_identifier is .None { return false }
+            classes.push("header")
+            for f in s.frames {
+                if f.position < classes.len() || f.position >= s.items { return false }
+                classes.reserve(f.position - classes.len() + 1)
+                while classes.len() < f.position { classes.push("region") }
+                classes.push("frame")
+            }
+            if classes.len() != s.items { return false }
+        }
+        out.push_str("\"${std.enc.hex_str(bytes)}\",\"whole_item_classes\":${std.json.encode(classes)}")
+        return true
+    }
+    let .Some(content) = r.content else { return false }
+    if name == "fold_lines" {
+        out.push_u64(content.lines.len())
+        return true
+    }
+    name == "whole_lines_order_positions" && order_positions(mut out, content, input, cap)
+}
+
+/// Check placement on the forward walk and compare the shards
+/// independently with whole access at the same numerical limits.
+priv fn oversized_parity(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8],
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let cap = read_capacity(c.field("capacity")?)?
+    let params = c.field("read")?
+    if params.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION
+        || params.field("readers")?.as_u64()? != 1 { return false }
+    let walk = gts.ForwardRead.new(cap)
+    let at: u64 = 0
+    let history: Vec<gts.ArrivalRecord> = []
+    let points = c.field("input_points")?
+    while points.next_elem()? is .Some(point) {
+        let end = point.as_u64()?
+        if end <= at || end > input.len() { fail BadExpectation {} }
+        if !feed_forward(mut walk, input[..end], mut at, mut history, false) { return false }
+    }
+    if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
+    let .Ok(result) = try { walk.finish()? } else { return false }
+    let bytes = std.bytes.Bytes.new()
+    result.encode(mut bytes)
+    let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+    out.push_str(",\"forward_end_result_sha256\":\"$hash\",\"whole_parity_findings\":[")
+    let .Ok(whole) = try { gts.read(input, gts.ReadOptions { capacity: cap.clone() })? } else { return false }
+    let first = true
+    for s in whole.segments {
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code != .ParityMismatch && f.code != .Repaired { continue }
+                if !first { out.push_str(",") }
+                first = false
+                let .Some(pos) = f.position else { return false }
+                let .Some(n) = f.count else { return false }
+                out.push_str("{\"code\":\"${f.code.label()}\",\"position\":$pos,\"count\":$n")
+                if f.reason is .Some(reason) { out.push_str(",\"reason\":\"${reason.label()}\"") }
+                out.push_str("}")
+            }
+        }
+    }
+    out.push_str("]")
     true
 }

@@ -16,9 +16,10 @@ priv fn same_lengths(input: [u8], expected: std.json.Cursor) -> bool fails { std
 }
 
 /// The suite specifies the unshipped golden input by its BLAKE3 stream and SHA-256.
-priv fn golden(dir: str, name: str, expected: std.json.Cursor) -> bool needs { std.sys.Fs } fails {
+priv fn golden(dir: str, name: str, c: std.json.Cursor) -> bool needs { std.sys.Fs } fails {
     std.json.Bad, std.sys.IoError, std.compress.zstd.Error,
 } {
+    let expected = c.field("result")?
     let h = gts.blake3.Hasher.new()
     h.update(b"gts2 P4 chunker golden stream")
     let stream = std.bytes.Bytes.new()
@@ -30,6 +31,11 @@ priv fn golden(dir: str, name: str, expected: std.json.Cursor) -> bool needs { s
         let supplied = load(dir, name)?
         if supplied.view_of() != stream.view_of() { return false }
     }
+    let changed = std.bytes.Bytes.new()
+    let text = std.bytes.Bytes.new()
+    if !golden_variants(c, stream, mut changed, mut text)?
+        || !same_lengths(changed, expected.field("stream_insert")?)?
+        || !same_lengths(text, expected.field("text")?)? { return false }
     if !same_lengths(b"", expected.field("empty")?)? { return false }
     for n in [63u64, 64, 65, 16384, 16385] {
         if !same_lengths(stream.view_of()[..n], expected.field("first$n")?)? { return false }
@@ -67,7 +73,7 @@ priv fn chunk_case(
 ) -> bool needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error } {
     let expected = c.field("result")?
     let file = c.field("input_file")?.as_str()?
-    if name == "chunker-golden.json" { return golden(dir, file, expected)? }
+    if name == "chunker-golden.json" { return golden(dir, file, c)? }
     let input = load(dir, file)?
     if name == "unit-digest.json" { return unit_digests(input, expected)? }
     if name == "chunker-end.json" {
@@ -122,7 +128,7 @@ priv fn chunking(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         }
         total += t.matched
     }
-    if try { std.sys.Stdio.write_out("P4 chunking: $total cases matched. The insertion and text variants are excluded.\n")? } is .Err(_) {
+    if try { std.sys.Stdio.write_out("P4 chunking: $total cases matched.\n")? } is .Err(_) {
         return 2
     }
     status

@@ -21,6 +21,7 @@ pub enum ForwardUnavailable {
 /// Caller-owned fields at the current input point. The arrival
 /// records and their values are separate from the read result.
 pub struct ForwardResult {
+    priv profiles: ProfileChecks = ProfileChecks {}
     pub marks: Option<MarkLimits> = .None
     priv verifier: Verifier = Verifier { remaining: 0 }
     priv capacity: Capacity
@@ -34,7 +35,7 @@ pub struct ForwardResult {
 /// Append the P7 read_result with forward access, mark limits, canonical verification keys,
 /// absent content digests and the original caller limits.
 pub fn ForwardResult.encode(r: ForwardResult, mut out: std.bytes.Bytes) {
-    put_read_result(mut out, r.capacity, 2, ProfileChecks {}, r.marks, r.verifier.keys, r.segments, r.findings,
+    put_read_result(mut out, r.capacity, 2, r.profiles, r.marks, r.verifier.keys, r.segments, r.findings,
         .Absent, r.visible, r.end, r.left_out)
 }
 
@@ -61,6 +62,7 @@ priv fn feed_past(mut past: ForwardPast, offset: u64, bytes: [u8]) {
 /// keeps the report and any earlier batches it needs. The wire
 /// reader retains the preceding prefix for candidate scans.
 pub struct ForwardRead {
+    priv stream: ForwardStreamChecks = ForwardStreamChecks {}
     priv layout: ForwardLayout = ForwardLayout {}
     priv protection: ForwardProtection = ForwardProtection {}
     priv past: ForwardPast
@@ -137,7 +139,7 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
         r.result.end = .NoCommit
         return
     }
-    if j.outcome != .Readable || f.profile == .Some(3) { fail .Opener }
+    if j.outcome != .Readable { fail .Opener }
     let s = SegmentReport {
         ordinal: r.result.segments.len(), offset: item.offset, length: item.end - item.offset,
         opener: .Header, outcome: .Readable, integrity: .Intact,
@@ -168,7 +170,7 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
     if f.registry_version != REGISTRY_VERSION {
         s.findings.push(Finding { code: .UnsupportedRegistryVersion, step: STEP_OPENER })
     }
-    if f.profile is .Some(profile) {
+    if f.profile is .Some(profile) && (profile != 3 || r.result.profiles.stream == 0) {
         s.findings.push(Finding { code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: 21 })
     }
     if f.canonical is .Some(_) {
@@ -178,6 +180,7 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
     let head: Option<[u8; 32]> = if n > 0 && r.result.segments[n - 1].outcome == .Readable { .Some(previous) } else { .None }
     compare_lineage(mut s, item.prefix, f, true, head, r.lineage)
     sort_findings(mut s.findings)
+    r.stream = ForwardStreamChecks {}
     r.signed_commit = false
     r.unanchored = false
     r.ordinary = 0
@@ -309,6 +312,9 @@ priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
     sort_findings(mut f.findings)
     if f.link != .Broken && !r.unanchored { r.result.segments[segment].anchored_frames += 1 }
     r.result.segments[segment].frames.push(move f)
+    if r.result.profiles.stream > 0 && r.result.segments[segment].profile == .Some(3) {
+        stream_boundary(mut r.stream, mut r.result.segments[segment], r.protection, r.ordinary, r.result.profiles.stream)
+    }
 }
 
 /// Only the immediately preceding frame can change. Preserve its
@@ -624,7 +630,9 @@ priv fn publish_boundary(
         }
         else if step.links.malformed_head {
             displace_closing(mut r)
-            if !item.kept_whole() { fail .Frame }
+            // A non-array head is malformed from its first byte, even
+            // when the opaque body exceeds the retained prefix.
+            if !item.kept_whole() && (item.prefix.is_empty() || item.prefix[0] >> 5 == 4) { fail .Frame }
             let at: u64 = 0
             let kind = loose_kind(item.prefix, mut at)
             let cursor: u64 = 0

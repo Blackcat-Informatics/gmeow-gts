@@ -8,39 +8,68 @@ priv fn hex_field(c: std.json.Cursor, name: str) -> Vec<u8> fails { std.json.Bad
     std.enc.hex_decode_vec(c.field(name)?.as_str()?)?
 }
 
+priv fn emit_hex(mut out: std.bytes.Bytes, field: str, value: [u8]) {
+    out.push_str(",\"$field\":\"${std.enc.hex_str(value)}\"")
+}
+
 /// Check the GTS schedule with the engine and both RFC 5869 examples
 /// with the library primitives also used for recipient wrapping.
-priv fn schedule_case(c: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+priv fn schedule_case(mut out: std.bytes.Bytes, c: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
     let salt = hex_field(c, "salt")?
     let prk = key_id(hex_field(c, "prk")?)?
     if c.opt_field("segment_key")? is .Some(_) {
         let sk = key_id(hex_field(c, "segment_key")?)?
         let zero: [u8; 32] = [0; 32]
-        return salt.view_of() == zero[..] && std.crypto.hmac_sha256(salt, sk) == prk
+        let extract = std.crypto.hmac_sha256(salt, sk)
+        emit_hex(mut out, "prk", extract)
+        return salt.view_of() == zero[..] && extract == prk
             && hex_field(c, "info_aead")?.view_of() == b"\x82\x01\x01"
             && hex_field(c, "info_commit")?.view_of() == b"\x82\x01\x02"
-            && gts.check_schedule_vector(sk, key_id(hex_field(c, "k_aead")?)?, key_id(hex_field(c, "k_commit")?)?)
+            && gts.check_schedule_vector(sk, key_id(hex_field(c, "k_aead")?)?, key_id(hex_field(c, "k_commit")?)?,
+                { aead, commit =>
+                    emit_hex(mut out, "k_aead", aead)
+                    emit_hex(mut out, "k_commit", commit)
+                })
     }
     let input = hex_field(c, "ikm")?
     let info = hex_field(c, "info")?
     let expected = hex_field(c, "okm")?
-    if std.crypto.hmac_sha256(salt, input) != prk || expected.len() != c.field("length")?.as_u64()? { return false }
+    let extracted = std.crypto.hmac_sha256(salt, input)
+    if extracted != prk || expected.len() != c.field("length")?.as_u64()? { return false }
     let actual: Vec<u8> = Vec.filled(expected.len(), 0)
-    let result = try { std.crypto.hkdf_sha256_expand_into(prk, info, mut actual)? }
-    result is .Ok(_) && actual == expected
+    let result = try { std.crypto.hkdf_sha256_expand_into(extracted, info, mut actual)? }
+    if result is .Err(_) || actual != expected { return false }
+    emit_hex(mut out, "prk", extracted)
+    emit_hex(mut out, "okm", actual)
+    true
 }
 
 priv fn check_sealing_case(name: str, c: std.json.Cursor) -> bool fails {
     std.json.Bad, std.Malformed, BadExpectation,
 } {
-    if name == "p8-key-schedule.json" { return schedule_case(c)? }
+    let out = std.bytes.Bytes.new()
+    sealing_fields(mut out, name, c)?
+}
+
+priv fn sealing_fields(mut out: std.bytes.Bytes, name: str, c: std.json.Cursor) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    if name == "p8-wrap-pk-length.json" {
+        if !invalid_recipient(c)? { return false }
+        out.push_str(",\"result\":{\"error_of_the_wrap_call\":true,\"entry_written\":false}")
+        return true
+    }
+    if name == "p8-key-schedule.json" { return schedule_case(mut out, c)? }
     if name == "p8-hmac-kat.json" {
         let key = key_id(hex_field(c, "key")?)?
-        return std.crypto.hmac_sha256(key, hex_field(c, "message")?) == key_id(hex_field(c, "hmac_sha256")?)?
+        let mac = std.crypto.hmac_sha256(key, hex_field(c, "message")?)
+        emit_hex(mut out, "hmac_sha256", mac)
+        return mac == key_id(hex_field(c, "hmac_sha256")?)?
     }
     if name == "p8-aead-kat.json" {
         return gts.check_aead_vector(key_id(hex_field(c, "key")?)?, hex_field(c, "nonce")?,
-            hex_field(c, "aad")?, hex_field(c, "plaintext")?, hex_field(c, "result")?)
+            hex_field(c, "aad")?, hex_field(c, "plaintext")?, hex_field(c, "result")?,
+            { encrypted => emit_hex(mut out, "result", encrypted) })
     }
     if name != "xwing-kat.json" { fail BadExpectation {} }
     let raw = hex_field(c, "eseed")?
@@ -48,7 +77,13 @@ priv fn check_sealing_case(name: str, c: std.json.Cursor) -> bool fails {
     let coins: [u8; 64] = [0; 64]
     for i in 0..64 { coins[i] = raw[i] }
     gts.check_xwing_vector(key_id(hex_field(c, "seed")?)?, coins, hex_field(c, "pk")?, hex_field(c, "ct")?,
-        key_id(hex_field(c, "ss")?)?, key_id(hex_field(c, "recipient_key_id")?)?)
+        key_id(hex_field(c, "ss")?)?, key_id(hex_field(c, "recipient_key_id")?)?,
+        { pk, ct, ss, id =>
+            emit_hex(mut out, "pk", pk)
+            emit_hex(mut out, "ct", ct)
+            emit_hex(mut out, "ss", ss)
+            emit_hex(mut out, "recipient_key_id", id)
+        })
 }
 
 /// P8 §13 uses a single pack containing the chunk "abc". Rebuild the
@@ -80,4 +115,107 @@ priv fn record_sealing(mut run: Run, name: str, c: std.json.Cursor, matched: boo
         run.sealing_errors += 1
         run.lines.push_str("mismatch sealing $name [$label]\n")
     }
+}
+
+priv fn state_findings(mut out: std.bytes.Bytes, mut first: bool, findings: [gts.Finding]) {
+    for f in findings {
+        if !first { out.push_str(",") }
+        first = false
+        let reason = if f.reason is .Some(r) { std.json.encode(r.label()) } else { "null" }
+        out.push_str("[\"${f.code.label()}\",$reason")
+        coordinate(mut out, f.position)
+        coordinate(mut out, f.count)
+        out.push_str("]")
+    }
+}
+
+/// P3 §7.2 selects the same final commit on each read. A named
+/// state must actually deliver the single 17-byte blob.
+priv fn sealed_state_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8]) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
+    let keys = gts.VerificationKeys {}
+    for label in ["keyless", "key", "conflict"] {
+        let sealing = gts.SealingInput {}
+        defer sealing.wipe()
+        let request = if label == "keyless" { c } else { c.field("companion_reads")?.field(label)? }
+        sealing_input(request, mut sealing)?
+        let .Ok(report) = sealed_read(input, options, keys, sealing)? else { return false }
+        if report.segments.len() != 1 { return false }
+        let s = report.segments[0]
+        if s.frames.is_empty() || s.integrity != .Intact { return false }
+        let last = s.frames[s.frames.len() - 1]
+        if last.frame_type != .Some(14) { return false }
+        let .Some(id) = last.effective_identifier else { return false }
+        let selection: Option<gts.StateSelection> = try {
+            gts.graph_state_with_sealing(input, options, keys, sealing, id)?
+        }
+        let outcome = "unavailable"
+        if selection is .Some(.Found(state)) {
+            if state.blobs.len() != 1 || state.blobs[0].length != 17 { return false }
+            outcome = "named"
+        } else if !(selection is .Some(.Unavailable)) { return false }
+        if label == "keyless" {
+            let bytes = std.bytes.Bytes.new()
+            if try { report.encode(mut bytes)? } is .Err(_) { return false }
+            emit_hex(mut out, "read_result", bytes)
+            out.push_str(",\"result\":{")
+        } else { out.push_str(",") }
+        out.push_str("\"$label\":{\"folds\":[")
+        let first = true
+        for f in s.frames {
+            if f.frame_type != .Some(18) { continue }
+            if !first { out.push_str(",") }
+            first = false
+            out.push_str(fold_text(f.fold))
+        }
+        let v = report.visible
+        out.push_str("],\"integrity\":\"intact\",\"outcome\":\"$outcome\",\"visible\":")
+        if v.complete() { out.push_str("[1,${v.unauthenticated_suppress}]") }
+        else { out.push_str("[2,${v.unfolded_suppress},${v.unopened_sealed},${v.unauthenticated_suppress}]") }
+        out.push_str(",\"findings\":[")
+        first = true
+        state_findings(mut out, mut first, report.findings)
+        state_findings(mut out, mut first, s.findings)
+        for f in s.frames { state_findings(mut out, mut first, f.findings) }
+        out.push_str("]}")
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn wrap_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8]) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
+    let .Ok(report) = sealed_read(input, options, gts.VerificationKeys {}, sealing)? else { return false }
+    if report.segments.len() != 1 || !report_field(mut out, "read_result", report) { return false }
+    let s = report.segments[0]
+    let .Some(header) = s.header_identifier else { return false }
+    if s.frames.is_empty() || s.frames[0].frame_type != .Some(17) { return false }
+    let f = s.frames[0]
+    let fields = record(input, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
+    let table = record(input, octets(input, fields[8])?, 2)?
+    let recipients = record(input, table[1], 1)?
+    let entry = recipients[0]
+    let row = record(input, entry, 5)?
+    let target = octets(input, row[2])?
+    let id = key_id(input[target.from..target.to])?
+    gts.check_wrap_example(header, id, input[entry.from..entry.to],
+        { pk, recipient, info, shared, key, nonce, enc, wrapped, opened =>
+            out.push_str(",\"result\":{\"pk\":\"${std.enc.hex_str(pk)}\"")
+            emit_hex(mut out, "recipient_key_id", recipient)
+            emit_hex(mut out, "info", info)
+            emit_hex(mut out, "shared_secret", shared)
+            emit_hex(mut out, "key", key)
+            emit_hex(mut out, "base_nonce", nonce)
+            emit_hex(mut out, "encapsulation", enc)
+            emit_hex(mut out, "wrapped", wrapped)
+            emit_hex(mut out, "unwrapped_sk", opened)
+            out.push_str("}")
+        })
 }

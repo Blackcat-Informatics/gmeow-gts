@@ -35,3 +35,31 @@ test "P7 empty input fails integrity with vacuous signer coverage and a matching
     assert result.findings.len() == 2 && result.findings[0].code == .SegmentRequired
     assert result.findings[1].code == .EndNotAuthenticatedCommit
 }
+
+test "P7 forward acceptance requires finality, bound bytes and a matching checkpoint" {
+    let seeds: [u8; 64] = [7; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held.clone()] }
+    let policy = SecurePolicy { required_key_ids: [held.key_id] }
+    let w = Writer.new()
+    let _ = w.blob(b"proof", .None)
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish_with_parity()
+    let checkpoint = policy_checkpoint(policy, exact_digest(bytes))
+    let live = observe_forward(bytes, Capacity {}, ProfileChecks.new(), keys, false)?
+    let refusal = live.accept(bytes, policy, checkpoint)
+    assert refusal.decision == .Refused && refusal.checkpoint == .NotEvaluated
+    assert refusal.findings[0].code == .InputNotComplete
+    let final = observe_forward(bytes, Capacity {}, ProfileChecks.new(), keys, true)?
+    assert final.digest() == exact_digest(bytes) && final.length() == bytes.len()
+    assert final.accept(bytes, policy, checkpoint).decision == .Accepted
+    let wrong = checkpoint
+    wrong[0] ^= 1
+    assert final.accept(bytes, policy, wrong).decision == .Rejected
+    assert final.accept(bytes[1..], policy, checkpoint).findings[0].code == .InputNotComplete
+    bytes[0] ^= 1
+    assert final.accept(bytes, policy, checkpoint).findings[0].code == .ObservationNotBound
+}

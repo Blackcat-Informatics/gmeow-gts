@@ -244,20 +244,26 @@ pub fn WholeObservation.accept(
     if checkpoint.len() != 32 { return secure_refusal(.CheckpointInvalid) }
     let result = try { o.check_binding(candidate)? }
     if result is .Err(reason) { return secure_refusal(refusal_code(reason)) }
+    evaluate_checkpoint(o.report.segments, o.report.end, o.report.left_out, o.report.visible, o.digest, policy, checkpoint)
+}
+
+priv fn evaluate_checkpoint(
+    segments: [SegmentReport], end: FileEnd, left_out: u64, visible: Visibility, digest: [u8; 32],
+    policy: SecurePolicy, checkpoint: [u8],
+) -> SecureAcceptance {
     let a = SecureAcceptance {
         decision: .Accepted, integrity: .Meets, cryptographic_validity: .Meets,
         deployment_trust: .Meets, visibility: .Meets, sealed_content: .Meets, checkpoint: .Matches, findings: [],
     }
-    let r = o.report
-    if r.segments.is_empty() { reject(mut a, .SegmentRequired, .None, .None) }
-    for s in r.segments { judge_segment(mut a, s, policy) }
-    if r.end != .AtAuthenticatedCommit { reject(mut a, .EndNotAuthenticatedCommit, .None, .None) }
-    if r.left_out != 0 { reject(mut a, .ContentLeftOut, .None, .None) }
-    if !r.visible.complete() { reject(mut a, .VisibilityIncomplete, .None, .None) }
-    if r.visible.unfolded_suppress != 0 { reject(mut a, .SuppressNotFolded, .None, .None) }
-    if r.visible.unauthenticated_suppress != 0 { reject(mut a, .UnauthenticatedSuppress, .None, .None) }
-    if r.visible.unopened_sealed != 0 { reject(mut a, .SealedContentUnopened, .None, .None) }
-    let computed = policy_checkpoint(policy, o.digest)
+    if segments.is_empty() { reject(mut a, .SegmentRequired, .None, .None) }
+    for s in segments { judge_segment(mut a, s, policy) }
+    if end != .AtAuthenticatedCommit { reject(mut a, .EndNotAuthenticatedCommit, .None, .None) }
+    if left_out != 0 { reject(mut a, .ContentLeftOut, .None, .None) }
+    if !visible.complete() { reject(mut a, .VisibilityIncomplete, .None, .None) }
+    if visible.unfolded_suppress != 0 { reject(mut a, .SuppressNotFolded, .None, .None) }
+    if visible.unauthenticated_suppress != 0 { reject(mut a, .UnauthenticatedSuppress, .None, .None) }
+    if visible.unopened_sealed != 0 { reject(mut a, .SealedContentUnopened, .None, .None) }
+    let computed = policy_checkpoint(policy, digest)
     if checkpoint != computed[..] { reject(mut a, .CheckpointMismatch, .None, .None) }
     a
 }

@@ -108,6 +108,9 @@ priv fn job_row(
     if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
     let access = job.field("access")?.as_str()?.clone()
     let names = fields_of(job)?
+    let primitive = access == "operation" && (parts.before == "P8/p8-aead-kat.json"
+        || parts.before == "P8/p8-hmac-kat.json" || parts.before == "P8/p8-key-schedule.json"
+        || parts.before == "P8/xwing-kat.json" || parts.before == "P8/p8-wrap-pk-length.json")
     let chunks = names.len() == 1 && names[0] == "result" && (
         access == "whole" && (parts.before.starts_with("P4/chunker-") || parts.before == "P4/unit-digest.json")
         || access == "operation" && parts.before == "P4/chunker-restart.json")
@@ -137,12 +140,19 @@ priv fn job_row(
                 || parts.before == "P6/composite-message-representative.json"))
     }
     let reference = parts.before == "P1/payload-reference.json"
+    let secure = parts.before == "P7/secure-acceptance.json" && access == "record"
+        && names.len() == 4 && names.contains("read_result") && names.contains("acceptance_result")
+        && names.contains("observed_length") && names.contains("observed_digest")
     let admission = parts.before == "P7/admission.json" && (access == "forward" || access == "whole")
     let budget = access == "forward" && (parts.before == "P7/stream-budget-fragmentation.json"
         || parts.before == "P7/stream-pending-signature-budget.json")
-    let forward = budget || access == "forward" && names[0] == "read_result"
+    let long_item = access == "forward" && parts.before == "P7/stream-parity-long-item.json"
+        && names.len() == 2 && names.contains("forward_end_result_sha256") && names.contains("whole_parity_findings")
+    let forward = long_item || budget || access == "forward" && names[0] == "read_result"
         && (names.len() == 1 || names[1] == "stream_points" && (names.len() == 2
-            || names.len() == 3 && (names[2] == "lengths" || names[2] == "failed_read_result")))
+            || names.len() == 3 && (names[2] == "lengths" || names[2] == "failed_read_result"
+                || names[2] == "fold_lines" || names[2] == "whole_findings_sample" || names[2] == "whole_lines_order_positions")
+            || names.len() == 4 && names[2] == "whole_read_result" && names[3] == "whole_item_classes"))
     let selector = parts.after.split("/")
     if selector.len() != 1 {
         if !reference { return false }
@@ -151,12 +161,13 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
-        if example || proofs || signing || admission || forward { continue }
+        if primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
+            || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
             || name == "output_sha256" || name == "output_read_result"
             || name == "projection" && parts.before.starts_with("P4/")) { continue }
         if access == "sparse" {
@@ -165,12 +176,12 @@ priv fn job_row(
             && name != "append_outcome" { return false }
     }
     let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
-    if !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !primitive && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
     let file = job.field("input_file")?.as_str()?.clone()
-    if (example || reasons || proofs || geometry) && access == "operation" {
+    if (primitive || example || reasons || proofs || geometry) && access == "operation" {
         if file != parts.before { fail BadExpectation {} }
     } else if reproduce {
         if !signing || file != parts.before { fail BadExpectation {} }
@@ -189,6 +200,16 @@ priv fn job_row(
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
     }
+    if primitive { return sealing_fields(mut out, parts.before[3..], c)? }
+    if parts.before == "P8/p8-wrap-kat.json" && access == "whole"
+        && names.len() == 2 && names.contains("read_result") && names.contains("result") {
+        return wrap_fields(mut out, c, input)?
+    }
+    if parts.before == "P8/p8-state-sealed-blob.json" && access == "whole"
+        && names.len() == 2 && names.contains("read_result") && names.contains("result") {
+        return sealed_state_fields(mut out, c, input)?
+    }
+    if secure { return secure_job(mut out, root, m, job, c, input)? }
     if chunks { return chunk_projection(mut out, parts.before, c, input)? }
     if registry {
         return registry_tables(mut out, input)?
@@ -214,6 +235,7 @@ priv fn job_row(
         }
     }
     if signing { return signing_operation(mut out, root, m, job, parts.before, c, input)? }
+    if long_item { return oversized_parity(mut out, c, input)? }
     if budget { return signed_budget(mut out, c, input)? }
     if forward { return forward_fields(mut out, c, input, names)? }
     if admission {

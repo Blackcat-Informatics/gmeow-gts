@@ -25,6 +25,21 @@ priv fn odd_cuts(input: [u8]) -> Vec<u64> {
     lengths
 }
 
+priv fn golden_variants(
+    c: std.json.Cursor, input: [u8], mut changed: std.bytes.Bytes, mut text: std.bytes.Bytes,
+) -> bool fails { std.json.Bad } {
+    let params = c.field("parameters")?
+    let at = params.field("insert_offset")?.as_u64()?
+    let byte = params.field("insert_byte")?.as_u64()?
+    let n = params.field("hex_prefix_bytes")?.as_u64()?
+    if at > input.len() || n > input.len() || byte > 255 || input.len() < 16385 { return false }
+    changed.push_bytes(input[..at])
+    changed.push_byte(byte.to_u8())
+    changed.push_bytes(input[at..])
+    text.push_str(std.enc.hex_str(input[..n]))
+    true
+}
+
 priv fn chunk_projection(
     mut out: std.bytes.Bytes, name: str, c: std.json.Cursor, input: [u8],
 ) -> bool fails { std.json.Bad } {
@@ -52,17 +67,9 @@ priv fn chunk_projection(
         out.push_str("\"16384\":${std.json.encode(gts.chunk_lengths(input[..16384]))},")
         out.push_str("\"16385\":${std.json.encode(gts.chunk_lengths(input))}")
     } else if name == "P4/chunker-golden.json" {
-        let params = c.field("parameters")?
-        let at = params.field("insert_offset")?.as_u64()?
-        let byte = params.field("insert_byte")?.as_u64()?
-        let n = params.field("hex_prefix_bytes")?.as_u64()?
-        if at > input.len() || n > input.len() || byte > 255 || input.len() < 16385 { return false }
         let changed = std.bytes.Bytes.new()
-        changed.push_bytes(input[..at])
-        changed.push_byte(byte.to_u8())
-        changed.push_bytes(input[at..])
         let text = std.bytes.Bytes.new()
-        text.push_str(std.enc.hex_str(input[..n]))
+        if !golden_variants(c, input, mut changed, mut text)? { return false }
         let zeros = std.bytes.Bytes.new()
         for i in 0..1048576 { zeros.push_byte(0) }
         out.push_str("\"empty\":${std.json.encode(gts.chunk_lengths(b""))}")

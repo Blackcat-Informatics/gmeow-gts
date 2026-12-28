@@ -53,14 +53,20 @@ pub enum ObservationRefusal {
 /// Check byte identity and coverage only. A successful check says
 /// nothing about policy, authenticity, trust or the external checkpoint.
 pub fn WholeObservation.check_binding(o: WholeObservation, candidate: [u8]) fails { ObservationRefusal } {
-    if o.count != candidate.len() || o.report.end == .NotRead { fail .InputNotComplete }
-    if o.digest != exact_digest(candidate) { fail .ObservationNotBound }
+    check_observed_ranges(o.count, o.digest, o.report.end, o.report.segments, candidate)?
+}
+
+priv fn check_observed_ranges(
+    count: u64, digest: [u8; 32], state: FileEnd, segments: [SegmentReport], candidate: [u8],
+) fails { ObservationRefusal } {
+    if count != candidate.len() || state == .NotRead { fail .InputNotComplete }
+    if digest != exact_digest(candidate) { fail .ObservationNotBound }
     let end: u64 = 0
-    for segment in o.report.segments {
-        if segment.offset != end || segment.length > o.count - end { fail .InputNotComplete }
+    for segment in segments {
+        if segment.offset != end || segment.length > count - end { fail .InputNotComplete }
         end += segment.length
     }
-    if end != o.count { fail .InputNotComplete }
+    if end != count { fail .InputNotComplete }
 }
 
 priv fn refusal_code(r: ObservationRefusal) -> SecureCode {
@@ -101,4 +107,65 @@ pub fn observe_with_marks(
 ) -> WholeObservation needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
     let report = read_cancellable(bytes, ReadOptions { capacity: capacity.clone(), marks }, keys, input)?
     WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
+}
+
+/// A stream point, its finality and the identity of the input
+/// consumed in the same forward session.
+pub struct ForwardObservation {
+    priv count: u64
+    priv digest: [u8; 32]
+    priv end: bool
+    priv report: ForwardResult
+}
+
+/// Observe one forward request with verification keys. Pass end
+/// only at a declared end. Any wire, work or result failure yields
+/// no observation. A live point cannot establish acceptance.
+pub fn observe_forward(
+    input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool,
+) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let walk = ForwardRead.with_keys(capacity, keys)?
+    defer walk.wipe()
+    walk.select_profiles(profiles)?
+    let at: u64 = 0
+    let hash = gts.blake3.Hasher.new()
+    while at < input.len() {
+        let start = at
+        let _ = walk.next(input, mut at)?
+        if at <= start { fail ForwardUnavailable.InFlight }
+        hash.update(input[start..at])
+    }
+    let report = if end {
+        std.mem.replace(mut walk, ForwardRead.new(capacity)).finish()?
+    } else {
+        let snapshot: Option<ForwardResult> = .None
+        walk.visit({ view => snapshot = .Some(view.clone()) })?
+        let .Some(result) = snapshot else { fail ForwardUnavailable.InFlight }
+        move result
+    }
+    ForwardObservation { count: at, digest: hash.finish(), end, report: move report }
+}
+
+/// Number of bytes consumed through the observed input point.
+pub fn ForwardObservation.length(o: ForwardObservation) -> u64 { o.count }
+
+/// BLAKE3-256 of all bytes through the input point.
+pub fn ForwardObservation.digest(o: ForwardObservation) -> [u8; 32] { o.digest }
+
+/// Release the forward result without its binding.
+pub fn ForwardObservation.into_report(move o: ForwardObservation) -> ForwardResult { move o.report }
+
+/// Return an unevaluated refusal for a live point. A final point
+/// requires an external checkpoint and a complete, byte-bound result.
+pub fn ForwardObservation.accept(
+    o: ForwardObservation, candidate: [u8], policy: SecurePolicy, checkpoint: [u8],
+) -> SecureAcceptance {
+    if !o.end { return secure_refusal(.InputNotComplete) }
+    if !valid_policy(policy) { return secure_refusal(.PolicyInvalid) }
+    if checkpoint.len() != 32 { return secure_refusal(.CheckpointInvalid) }
+    let r = o.report
+    if try { check_observed_ranges(o.count, o.digest, r.end, r.segments, candidate)? } is .Err(reason) {
+        return secure_refusal(refusal_code(reason))
+    }
+    evaluate_checkpoint(r.segments, r.end, r.left_out, r.visible, o.digest, policy, checkpoint)
 }

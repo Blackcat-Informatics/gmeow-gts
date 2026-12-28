@@ -83,6 +83,8 @@ priv fn whole_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str,
 ) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
+    let copy_hash = false
+    let copy_read = false
     let compact = compact_hex
     let units = false
     let kinds = false
@@ -107,6 +109,9 @@ priv fn whole_fields(
         else if name == "compaction_result" || name == "compaction_outcome" { compact = true }
         else if name == "forward_end_result_sha256" { fragments = true }
         else if name == "lines_plain" { plain = true }
+        else if name == "repaired_copy_sha256" || name == "repaired_copy_read_result" {
+            if name == "repaired_copy_sha256" { copy_hash = true } else { copy_read = true }
+        }
         else if name == "output_sha256" || name == "output_read_result" { continue }
         else if name == "projection" { blobs = true }
         else if name == "result" {
@@ -147,7 +152,7 @@ priv fn whole_fields(
         else { return false }
     }
     if (fragments || plain || examples || signatures) && (!read || names.len() != 2) { return false }
-    if !read && (!projection.is_empty() || compact || blobs || diagnostics) { return false }
+    if !read && (copy_hash || copy_read || !projection.is_empty() || compact || blobs || diagnostics) { return false }
     for name in names {
         if (name == "output_sha256" || name == "output_read_result") && !compact { return false }
     }
@@ -196,6 +201,20 @@ priv fn whole_fields(
             if stream && !stream_projection(mut out, report, read) { return false }
             if !read { return stream }
             check_storage(mut report, input, c, "read")?
+            if copy_hash || copy_read {
+                let .Some(copy) = report.repaired_copy else { return false }
+                if copy_hash {
+                    let hash = std.enc.hex_str(std.crypto.sha256(copy))
+                    out.push_str(",\"repaired_copy_sha256\":\"$hash\"")
+                }
+                if copy_read {
+                    let .Ok(fresh) = sealed_read(copy, options, keys, sealing)? else { return false }
+                    check_storage(mut fresh, copy, c, "read")?
+                    let bytes = std.bytes.Bytes.new()
+                    if try { fresh.encode(mut bytes)? } is .Err(_) { return false }
+                    out.push_str(",\"repaired_copy_read_result\":\"${std.enc.hex_str(bytes)}\"")
+                }
+            }
             if units && !blob_job(mut out, description, input, report)? { return false }
             if kinds && !registry_kinds(mut out, description, report, input)? { return false }
             if examples && !registry_example(mut out, description, report) { return false }

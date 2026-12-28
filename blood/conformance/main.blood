@@ -432,18 +432,25 @@ priv fn input_refusal(mut run: Run, c: std.json.Cursor, expected: std.json.Curso
 
 /// P8-60 refuses an invalid length at the writer's public-key boundary.
 priv fn wrap_refusal(mut run: Run, c: std.json.Cursor) fails { std.json.Bad, BadExpectation } {
-    let request = c.field("writer_request")?
     let expected = c.field("result")?
+    if !expected.field("error_of_the_wrap_call")?.as_bool()? || expected.field("entry_written")?.as_bool()? {
+        fail BadExpectation {}
+    }
+    run.wrap_refusals += 1
+    if !invalid_recipient(c)? { run.wrap_errors += 1 }
+}
+
+priv fn invalid_recipient(c: std.json.Cursor) -> bool fails { std.json.Bad, BadExpectation } {
+    let request = c.field("writer_request")?
     let size = request.field("recipient_public_key_length")?.as_u64()?
     if request.field("operation")?.as_str()? != "wrap"
         || request.field("recipient_public_key")?.as_str()? != "bytes of $size zero octets"
-        || !expected.field("error_of_the_wrap_call")?.as_bool()? || expected.field("entry_written")?.as_bool()? {
+        || size != 1215 && size != 1217 {
         fail BadExpectation {}
     }
     let bytes: Vec<u8> = Vec.filled(size, 0)
     let result = try { gts.WrapRecipient.new(bytes)? }
-    run.wrap_refusals += 1
-    if !(result is .Err(.InvalidRecipientKey)) { run.wrap_errors += 1 }
+    result is .Err(.InvalidRecipientKey)
 }
 
 priv fn tally_record(mut tally: Tally, mut lines: std.bytes.Bytes, name: str, result: RecordMatch) {
@@ -524,10 +531,6 @@ priv fn run_case(
                 let label = c.str_or("label", "")?
                 run.lines.push_str("mismatch chunking or unit digest $name [$label]\n")
                 run.chunk_errors += 1
-            }
-            if name == "chunker-golden.json" {
-                skip(mut run, "golden stream insertion lacks the offset and byte")
-                skip(mut run, "golden text lacks the input")
             }
         } else if name == "subject-composite.json" || name == "key-id-composite.json"
             || name == "sign-composite-reproduce.json" || name == "composite-message-representative.json" {
