@@ -184,3 +184,16 @@ test "P5 a rejected span removes a shared run but leaves an independent repair i
     assert other.segments[0].frames[4].findings[1].code == .RepairFailed
     assert other.segments[0].frames[7].findings[1].code == .Repaired
 }
+
+test "P5 invalid erasure systems leave the supplied parity rows untouched" {
+    let field = ParityField.new()
+    let rhs: Vec<u8> = [11, 22, 33, 44]
+    let original = rhs.clone()
+    assert !field.solve([0, 0], [0, 1], mut rhs)
+    assert !field.solve([0, 1], [3, 3], mut rhs)
+    assert !field.solve([0, 64], [0, 1], mut rhs)
+    assert !field.solve([0, 1], [0, 4], mut rhs)
+    assert !field.solve([0, 1], [0], mut rhs)
+    assert !field.solve([0, 1, 2], [0, 1, 2], mut rhs)
+    assert rhs == original
+}

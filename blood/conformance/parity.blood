@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn field_tables(field: gts.ParityField, result: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let powers = std.bytes.Bytes.new()
+    let x: u8 = 1
+    for i in 0..255 {
+        powers.push_byte(x)
+        x = field.product(x, 2)
+    }
+    let table = std.bytes.Bytes.with_capacity(65536)
+    for a in 0..256 {
+        for b in 0..256 { table.push_byte(field.product(a.to_u8(), b.to_u8())) }
+    }
+    std.enc.hex_str(powers) == result.field("exp")?.as_str()?
+        && table.len() == result.field("product_table_len")?.as_u64()?
+        && std.enc.hex_str(std.crypto.sha256(table)) == result.field("product_table_sha256")?.as_str()?
+}
+
+priv fn parity_rows(field: gts.ParityField, result: std.json.Cursor) -> bool fails { std.json.Bad, BadExpectation } {
+    let rows = result.field("rows")?
+    for row in 0..4 {
+        let values = next_part(mut rows)?
+        for col in 0..64 {
+            let .Some(k) = field.coefficient(row, col) else { fail BadExpectation {} }
+            if k.to_u64() != next_part(mut values)?.as_u64()? { return false }
+        }
+        if values.next_elem()? is .Some(_) { fail BadExpectation {} }
+    }
+    rows.next_elem()? is .None
+}
+
+/// Form each row from the supplied shards. Use the stored parity and
+/// surviving columns alone to solve for the missing data.
+priv fn toy_geometry(
+    field: gts.ParityField, given: std.json.Cursor, result: std.json.Cursor,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let data: Vec<Vec<u8>> = []
+    let erased: Vec<u64> = []
+    let shards = given.field("data_shards")?
+    while shards.next_elem()? is .Some(item) { data.push(std.enc.hex_decode_vec(item.as_str()?)?) }
+    let missing = given.field("erased")?
+    while missing.next_elem()? is .Some(item) { erased.push(item.as_u64()?) }
+    let rows = result.field("rows")?
+    let rhs: Vec<u8> = []
+    let equations: Vec<u64> = []
+    while rows.next_elem()? is .Some(row) {
+        let i = equations.len()
+        equations.push(i)
+        let values = row
+        let parity = std.enc.hex_decode_vec(result.field("P$i")?.as_str()?)?
+        let predicted = Vec.filled<u8>(parity.len(), 0)
+        let remaining = parity.clone()
+        for j in 0..data.len() {
+            let .Some(k) = field.coefficient(i, j) else { fail BadExpectation {} }
+            if std.enc.hex_str([k]) != next_part(mut values)?.as_str()? { return false }
+            if data[j].len() != parity.len() { fail BadExpectation {} }
+            for at in 0..parity.len() {
+                let v = field.product(k, data[j][at])
+                predicted[at] ^= v
+                if !erased.contains(j) { remaining[at] ^= v }
+            }
+        }
+        if predicted != parity || values.next_elem()? is .Some(_) { return false }
+        for b in remaining { rhs.push(b) }
+    }
+    if !field.solve(erased, equations, mut rhs) { return false }
+    let solved = result.field("solved")?
+    let size = rhs.len() / erased.len()
+    for i in 0..erased.len() {
+        let recovered = rhs[i * size..(i + 1) * size]
+        if erased[i] >= data.len() || recovered != data[erased[i]].view_of()
+            || std.enc.hex_str(recovered) != next_part(mut solved)?.as_str()? { return false }
+    }
+    solved.next_elem()? is .None
+}
+
+priv fn parity_case(mut run: Run, name: str, c: std.json.Cursor) fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let result = c.field("result")?
+    let field = gts.ParityField.new()
+    let ok = match name {
+        "gf-tables.json" => field_tables(field, result)?
+        "gf-toy.json" => toy_geometry(field, c.field("given")?, result)?
+        "parity-matrix.json" => parity_rows(field, result)?
+        "parity-span-full.json" => gts.parity_payload_length(4194304) == .Some(result.field("full")?.as_u64()?)
+            && gts.parity_payload_length(65536) == .Some(result.field("short")?.as_u64()?)
+        _ => { fail BadExpectation {} }
+    }
+    run.geometry += 1
+    if !ok {
+        run.lines.push_str("mismatch parity geometry $name\n")
+        run.geometry_errors += 1
+    }
+}

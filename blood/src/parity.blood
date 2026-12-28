@@ -127,3 +127,10 @@ priv fn read_parity_candidate(
     if k.frame_id(content.anchor, d[from + 2..identity_end]) != id { refuse(from, .Head)? }
     ParityCandidate { end: at, content, payload, digest }
 }
+
+/// Size of the complete geometry 1 payload for a nonempty span.
+/// A span beyond the 4194304-byte limit has no encoding.
+pub fn parity_payload_length(span: u64) -> Option<u64> {
+    if span == 0 || span > SPAN_MAX { return .None }
+    .Some(shards_of(span).payload_length())
+}

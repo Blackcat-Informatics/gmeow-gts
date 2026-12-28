@@ -5,13 +5,14 @@ namespace gts
 
 /// P5 §6.1 uses powers of x modulo x^8 + x^4 + x^3 + x^2 + 1.
 /// Duplicate the exponent table to avoid reduction in the inner loop.
-priv struct Field {
-    log: [u8; 256] = [0; 256]
-    exp: [u8; 510] = [0; 510]
+pub struct ParityField {
+    priv log: [u8; 256]
+    priv exp: [u8; 510]
 }
 
-priv fn field_tables() -> Field {
-    let field = Field {}
+/// Construct the P5 geometry 1 field tables.
+pub fn ParityField.new() -> ParityField {
+    let field = ParityField { log: [0; 256], exp: [0; 510] }
     let value: u64 = 1
     for i in 0..255 {
         field.log[value] = i.to_u8()
@@ -24,7 +25,7 @@ priv fn field_tables() -> Field {
 }
 
 /// Add one data shard times the Cauchy coefficient for this row and column.
-priv fn add_shard(field: Field, column: u64, row: u64, bytes: [u8], mut result: Vec<u8>, offset: u64) {
+priv fn add_shard(field: ParityField, column: u64, row: u64, bytes: [u8], mut result: Vec<u8>, offset: u64) {
     let power = 255 - field.log[(255 - row) ^ column].to_u64()
     for i in 0..bytes.len() {
         if bytes[i] != 0 {
@@ -33,7 +34,7 @@ priv fn add_shard(field: Field, column: u64, row: u64, bytes: [u8], mut result: 
     }
 }
 
-priv fn write_span(mut w: Writer, field: Field, header: [u8; 32], data: [u8], first: u64) {
+priv fn write_span(mut w: Writer, field: ParityField, header: [u8; 32], data: [u8], first: u64) {
     let layout = shards_of(data.len())
     let depth = layout.parity / 4
     let parity: Vec<u8> = []
@@ -78,7 +79,7 @@ priv fn write_span(mut w: Writer, field: Field, header: [u8; 32], data: [u8], fi
 /// Finish with P5 parity after each item that reaches one or more full spans,
 /// followed by a short span for any remainder. Preserve ordinary bytes and references.
 pub fn Writer.finish_with_parity(move w: Writer) -> Vec<u8> {
-    let field = field_tables()
+    let field = ParityField.new()
     let stream = std.mem.replace(mut w.out, std.bytes.Bytes.new())
     let data = stream.view_of()
     let header = w.opener_id

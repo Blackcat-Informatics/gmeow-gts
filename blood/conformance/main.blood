@@ -39,6 +39,8 @@ priv struct Tally {
     restarts: u64 = 0
     copies: u64 = 0
     wrong_copies: u64 = 0
+    position_checks: u64 = 0
+    position_errors: u64 = 0
     copy_reads: u64 = 0
     wrong_reads: u64 = 0
     resolution_checks: u64 = 0
@@ -56,6 +58,10 @@ priv struct Run {
     wrap_errors: u64 = 0
     input_refusals: u64 = 0
     refusal_errors: u64 = 0
+    geometry: u64 = 0
+    geometry_errors: u64 = 0
+    collections: u64 = 0
+    collection_errors: u64 = 0
     proofs: u64 = 0
     produced: u64 = 0
     proof_errors: u64 = 0
@@ -419,8 +425,48 @@ priv fn tally_record(mut tally: Tally, mut lines: std.bytes.Bytes, name: str, re
     }
 }
 
+/// Some P5 cases store the original bytes separately. Positions refer
+/// to the damaged input, up to and including the first frame after resumption.
+priv struct Companion {
+    file: str
+    positions: Vec<u64> = []
+}
+
+priv fn repair_companion(name: str, list: std.json.Cursor) -> Option<Companion> fails {
+    std.json.Bad, BadExpectation,
+} {
+    let short = name == "parity-short-run.json"
+    if !short && name != "recover-a.json" && name != "recover-c.json" { return .None }
+    let label = if short { "intact" } else { "repaired-copy" }
+    let scan = list
+    let found: Option<Companion> = .None
+    while scan.next_elem()? is .Some(c) {
+        if c.str_or("label", "")? != label { continue }
+        if found is .Some(_) { fail BadExpectation {} }
+        let original = Companion { file: c.field("input_file")?.as_str()?.clone() }
+        if name == "recover-a.json" {
+            if !c.field("result")?.field("repaired_copy_equals_original")?.as_bool()? { fail BadExpectation {} }
+        } else if name == "recover-c.json" {
+            let positions = c.field("result")?.field("f3_position")?
+            while positions.next_elem()? is .Some(p) { original.positions.push(p.as_u64()?) }
+            if original.positions.len() != 3 { fail BadExpectation {} }
+        }
+        found = .Some(move original)
+    }
+    if found is .None { fail BadExpectation {} }
+    move found
+}
+
+priv fn same_positions(report: gts.Report, expected: [u64]) -> bool {
+    if report.segments.is_empty() || report.segments[0].frames.len() < expected.len() { return false }
+    for i in 0..expected.len() {
+        if report.segments[0].frames[i].position != expected[i] { return false }
+    }
+    true
+}
+
 priv fn run_case(
-    mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<str>,
+    mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<Companion>,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let expected = if c.opt_str("read_result")? is .Some(stored) {
         std.enc.hex_decode_vec(stored)?
@@ -588,7 +634,20 @@ priv fn run_case(
         run.lines.push_str("repair finding mismatch $group $name [$label] ${o.repair_errors} of ${o.repair_checks}\n")
     }
     let path = c.opt_str("repaired_copy_file")?
-    if path == .None && o.accepted { path = companion.clone() }
+    if companion is .Some(original) && (o.accepted || name != "parity-short-run.json") {
+        if path is .Some(file) {
+            if file != original.file { fail BadExpectation {} }
+        }
+        path = .Some(original.file.clone())
+        if !original.positions.is_empty() {
+            tally.position_checks += 1
+            if !same_positions(report, original.positions) {
+                tally.position_errors += 1
+                run.lines.push_str("recovery positions differ $group $name [$label]\n")
+                note_difference(mut o, "recovery positions differ")
+            }
+        }
+    }
     if path is .Some(file) {
         let wanted = load(dir, file)?
         tally.copies += 1
@@ -653,18 +712,13 @@ priv fn run_file(
     let text = std.sys.Fs.read(std.path.join(dir, name))?
     let doc = std.json.Cursor.new(text)
     let .Some(list) = doc.opt_field("cases")? else { return }
-    // Some P5 descriptions store the comparison bytes as a separate case.
-    let companion: Option<str> = .None
-    if name == "parity-short-run.json" || name == "recover-a.json" || name == "recover-c.json" {
-        let scan = list
-        while scan.next_elem()? is .Some(c) {
-            let label = c.str_or("label", "")?
-            if label == "intact" || label == "repaired-copy" { companion = .Some(c.field("input_file")?.as_str()?.clone()) }
-        }
-        if companion == .None { fail BadExpectation {} }
-    }
+    let companion = repair_companion(name, list)?
     let cases = list
     while cases.next_elem()? is .Some(c) {
+        if companion is .Some(_) && c.str_or("label", "")? == "repaired-copy"
+            && c.opt_field("read_result")? is .None && c.opt_field("read_result_file")? is .None {
+            continue
+        }
         if name == "range-roots-1-17.json" || name.starts_with("proof-")
             && (c.opt_field("proof_file")? is .Some(_) || c.opt_field("proofs")? is .Some(_)) {
             proof_case(mut run, dir, name, c) catch {
@@ -672,7 +726,10 @@ priv fn run_file(
             }
             if c.opt_field("read_result")? is .None && c.opt_field("read_result_file")? is .None { continue }
         }
-        if name == "source-index.json" { source_case(mut run, dir, c)? }
+        if name == "gf-tables.json" || name == "gf-toy.json" || name == "parity-matrix.json" || name == "parity-span-full.json" {
+            parity_case(mut run, name, c)?
+        } else if name == "collection-search.json" { collection_case(mut run, dir, c)? }
+        else if name == "source-index.json" { source_case(mut run, dir, c)? }
         else if name == "segment-summary.json" { summary_case(mut run, dir, c)? }
         else if name == "string-index.json" { substring_case(mut run, dir, c)? }
         else { run_case(mut run, dir, name, c, companion)? }
@@ -746,6 +803,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     if t.copies > 0 {
         out.push_str("$part $group repaired bytes: ${t.copies} expected, ${t.wrong_copies} different or missing\n")
     }
+    if t.position_checks > 0 {
+        out.push_str("$part $group recovery position lists: ${t.position_checks} compared, ${t.position_errors} mismatched\n")
+    }
     if t.copy_reads > 0 {
         out.push_str("$part $group repaired reads: ${t.copy_reads} compared, ${t.wrong_reads} mismatched\n")
     }
@@ -755,8 +815,21 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     out.push_str("$part $group digests: ${t.compared_digests} compared, ${t.unsupported_digests} unsupported, ${t.digest_errors} mismatched\n")
 }
 
-/// Exits with 1 when a result of a reader of the current registry version differs, and with 2 when
-/// the corpus cannot be read.
+priv fn Run.has_errors(r: Run) -> bool {
+    r.current.mismatched > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
+        || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
+        || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
+        || r.wrap_errors > 0
+}
+
+priv fn Run.has_checks(r: Run) -> bool {
+    r.current.matched + r.current.mismatched + r.substring_cases + r.geometry + r.collections
+        + r.proofs + r.produced + r.source_cases + r.summary_cases + r.appends + r.crypto_stops
+        + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals > 0
+}
+
+/// Exit with 1 for a current read or standalone operation mismatch and
+/// with 2 for unreadable input or a selection without such checks.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 {
@@ -774,6 +847,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
+        if run.geometry > 0 {
+            run.lines.push_str("$part parity geometry: ${run.geometry} cases, ${run.geometry_errors} mismatched\n")
+        }
+        if run.collections > 0 {
+            run.lines.push_str("$part collections: ${run.collections} cases, ${run.collection_errors} mismatched\n")
+        }
         if run.proofs + run.produced > 0 {
             run.lines.push_str("$part proofs: ${run.proofs} findings, ${run.produced} encodings and roots, ${run.proof_errors} mismatched\n")
         }
@@ -810,9 +889,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.proof_errors > 0 || run.source_errors > 0 || run.summary_errors > 0 || run.substring_errors > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.cancellation_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.substring_cases + run.proofs + run.produced + run.source_cases + run.summary_cases + run.appends + run.crypto_stops + run.cancellations + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
-            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, budget stops, sealing or wrap refusals or append outcomes")
+        if run.has_errors() && status == 0 { status = 1 }
+        if run.unavailable || !run.has_checks() {
+            std.sys.Stdio.eprintln("$part: missing input or no current reads or standalone operations checked")
             status = 2
         }
     }

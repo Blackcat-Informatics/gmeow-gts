@@ -20,42 +20,64 @@ priv struct Repair {
     dependents: Vec<u64> = []
 }
 
-priv fn product(field: Field, a: u8, b: u8) -> u8 {
+/// Multiply two P5 field elements.
+pub fn ParityField.product(field: ParityField, a: u8, b: u8) -> u8 {
     if a == 0 || b == 0 { return 0 }
     field.exp[field.log[a.to_u64()].to_u64() + field.log[b.to_u64()].to_u64()]
 }
 
-priv fn inverse(field: Field, a: u8) -> u8 {
+priv fn inverse(field: ParityField, a: u8) -> u8 {
     field.exp[255 - field.log[a.to_u64()].to_u64()]
 }
 
-/// Solve all byte offsets with the same row operations. Every leading
-/// square submatrix of the selected Cauchy matrix is invertible (P5 §6.4).
-priv fn solve_columns(field: Field, columns: [u64], rows: [u64], size: u64, mut rhs: Vec<u8>) {
+/// Return a Cauchy coefficient for a geometry 1 row and column.
+/// Indices outside the four rows or 64 data columns have no value.
+pub fn ParityField.coefficient(field: ParityField, row: u64, column: u64) -> Option<u8> {
+    if row >= 4 || column >= 64 { return .None }
+    .Some(inverse(field, ((255 - row) ^ column).to_u8()))
+}
+
+/// Solve one to four missing columns from equally many distinct
+/// parity rows. Subtract known data contributions before supplying
+/// consecutive equal-size rows. The resulting shards follow column
+/// order. Invalid dimensions or indices leave the buffer unchanged.
+pub fn ParityField.solve(field: ParityField, columns: [u64], rows: [u64], mut rhs: Vec<u8>) -> bool {
     let n = columns.len()
+    if n == 0 || n > 4 || n != rows.len() || rhs.is_empty() || rhs.len() % n != 0 { return false }
+    for i in 0..n {
+        if columns[i] >= 64 || rows[i] >= 4 { return false }
+        for j in 0..i {
+            if columns[i] == columns[j] || rows[i] == rows[j] { return false }
+        }
+    }
+    let size = rhs.len() / n
+    // Every leading square submatrix of the selected Cauchy matrix
+    // is invertible (P5 §6.4). Share row operations across offsets.
     let matrix: [u8; 16] = [0; 16]
     for i in 0..n {
         for j in 0..n {
-            matrix[4 * i + j] = inverse(field, ((255 - rows[i]) ^ columns[j]).to_u8())
+            let .Some(value) = field.coefficient(rows[i], columns[j]) else { return false }
+            matrix[4 * i + j] = value
         }
     }
     for j in 0..n {
         let factor = inverse(field, matrix[4 * j + j])
-        for k in j..n { matrix[4 * j + k] = product(field, factor, matrix[4 * j + k]) }
-        for b in 0..size { rhs[j * size + b] = product(field, factor, rhs[j * size + b]) }
+        for k in j..n { matrix[4 * j + k] = field.product(factor, matrix[4 * j + k]) }
+        for b in 0..size { rhs[j * size + b] = field.product(factor, rhs[j * size + b]) }
         for i in 0..n {
             if i == j { continue }
             let m = matrix[4 * i + j]
-            for k in j..n { matrix[4 * i + k] ^= product(field, m, matrix[4 * j + k]) }
-            for b in 0..size { rhs[i * size + b] ^= product(field, m, rhs[j * size + b]) }
+            for k in j..n { matrix[4 * i + k] ^= field.product(m, matrix[4 * j + k]) }
+            for b in 0..size { rhs[i * size + b] ^= field.product(m, rhs[j * size + b]) }
         }
     }
+    true
 }
 
 /// Rebuild the unknown columns first, then use them for missing parity
 /// rows. A failed shard is never an input to the solution.
 priv fn solve_stripe(
-    field: Field, layout: Shards, stripe: u64, unknown: [u8], missing: Vec<u64>,
+    field: ParityField, layout: Shards, stripe: u64, unknown: [u8], missing: Vec<u64>,
     mut data: Vec<u8>, mut parity: Vec<u8>,
 ) {
     let depth = layout.parity / 4
@@ -82,7 +104,10 @@ priv fn solve_stripe(
         rows.push(row)
         for b in 0..size { rhs.push(parity[p * size + b] ^ sums[row * size + b]) }
     }
-    solve_columns(field, columns, rows, size, mut rhs)
+    if !columns.is_empty() {
+        let solved = field.solve(columns, rows, mut rhs)
+        assert solved
+    }
     for j in 0..columns.len() {
         let start = (stripe + columns[j] * depth) * size
         for b in 0..size { data[start + b] = rhs[j * size + b] }
@@ -120,7 +145,7 @@ priv fn solve_span(
         pos += n
         j += 1
     }
-    let field = field_tables()
+    let field = ParityField.new()
     for stripe in 0..layout.parity / 4 {
         if counts[stripe] > 0 { solve_stripe(field, layout, stripe, unknown, missing, mut data, mut parity) }
     }

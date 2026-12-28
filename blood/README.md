@@ -733,6 +733,15 @@ access, honoured marks, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
 
+Use `ParityField.new()` for P5 field products, geometry 1 coefficients and
+erasure recovery. For `field.solve(columns, rows, mut rhs)`, subtract the
+known shard contributions from each surviving parity row and concatenate
+the residuals in row order. Supply one distinct row per missing column,
+up to four. Success replaces the residuals with the shards in column order.
+Invalid indices, repetitions and invalid dimensions return false and leave
+the buffer unchanged. `parity_payload_length(span)` gives the encoded
+payload size for spans of 1 through 4,194,304 bytes.
+
 The reader checks data and parity shards against their stored digest lists. A
 damaged payload can still supply the table when its layout and table digest
 pass. For each eligible stripe the reader solves up to four unknown shards,
@@ -821,8 +830,14 @@ so those two variants are excluded.
 To replay one description, give its path relative to the expanded corpus directory in place of a part.
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
 The observer accepts inline read results and separate binary result files.
-A selection without current whole reads, work budget stops,
-sealing or wrap refusals or append outcomes exits with status 2.
+A selection without current reads or standalone operation checks exits with status 2.
+
+For P5 geometry the observer checks the field powers, the digest of all
+65,536 products, the Cauchy matrix and the payload lengths of two spans.
+It recomputes the toy parity rows and recovers the two erased shards
+from the supplied parity and surviving data. The recovery cases compare
+the original bytes with the repaired copy and check the supplied list
+of positions in the damaged input.
 
 The P5 proof checks compare the supplied roots, generated inclusion and
 consistency paths and the complete encoded verification findings.
@@ -837,8 +852,11 @@ For P5 segment summaries the observer compares the individual claims,
 findings, delivered terms and encoded selections under whole access.
 For the P5 substring corpus the observer compares key lists, whole-read
 claims and findings, encoded unit selections and exact scan offsets.
-It checks matches that cross several short units separately. It skips
-the historical reader and forward access.
+For ordered collections it checks repeated selections, the exact output
+limit and refusal one byte below that limit. It compares offsets across
+unit boundaries, preserves independent streams and checks incomplete
+coverage when an occurrence is unavailable. It skips index cases for
+historical readers and forward access.
 
 The observer compares the append decisions separately from reads. For the P1
 filler tables it reconstructs each original cut from the two marks and checks
@@ -894,7 +912,8 @@ aligns the remaining findings and reports the first additional difference. It co
 repair findings independently. It also compares supplied repaired files
 byte for byte and checks fresh reads of those files. A difference elsewhere in the
 original read leaves these comparisons visible. It counts expectations for historical readers separately. Exit status 1 indicates
-a mismatch for a current reader, budget stop, refusal or append decision. Status 2 indicates a missing input or unreadable case.
+a mismatch for a current reader or standalone operation. A missing input
+or unreadable case also gives status 2.
 Only an exact match covers the entire record. Cases that expect a draft registry to be current
 differ from a registry 3 read.
 
