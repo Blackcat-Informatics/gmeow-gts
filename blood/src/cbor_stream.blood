@@ -1,0 +1,70 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts.cbor
+
+
+/// A walk that can pause inside any head or string body. The state
+/// contains one bounded enclosure stack, a head and two counters.
+pub struct Framer {
+    priv walker: Walker = Walker.new()
+    priv head: [u8; 9] = [0; 9]
+    priv have: u64 = 0
+    priv left: u64 = 0
+    priv closes: bool = false
+}
+
+/// Start a fresh CBOR root at an established boundary.
+pub fn Framer.new() -> Framer { Framer {} }
+
+/// A partial item needs more bytes. A complete item leaves the
+/// framer ready for the next one. A refusal ends this walk.
+@derive(Copy, Eq, Show)
+pub enum Progress {
+    InFlight
+    Complete
+    Undelimitable
+    TooDeep
+}
+
+/// An invalid string chunk is known at its initial byte. Breaks
+/// and legal chunks do not occupy another enclosure level.
+priv fn initial(w: Walker, first: u8) -> Progress {
+    if first == BREAK { return .InFlight }
+    if w.depth > 0 && w.kind[w.depth - 1] == OPEN_STRING {
+        if (first >> 5).to_u64() != w.left[w.depth - 1] || (first & 31) == INDEFINITE { return .Undelimitable }
+    } else if w.depth == NESTING_LIMIT { return .TooDeep }
+    .InFlight
+}
+
+/// Consume up to one item in d[at..]. Advance at by the bytes
+/// taken, including the byte deciding a refusal. Resume an in-flight
+/// item with the next slice. No input slice is retained.
+pub fn Framer.consume(mut f: Framer, d: [u8], mut at: u64) -> Progress {
+    while at < d.len() {
+        if f.left > 0 {
+            let n = std.num.min(d.len() - at, f.left)
+            at += n
+            f.left -= n
+            if f.left == 0 && f.closes { return .Complete }
+            continue
+        }
+        let byte = d[at]
+        at += 1
+        if f.have == 0 {
+            let status = initial(f.walker, byte)
+            if status != .InFlight { return status }
+        }
+        f.head[f.have] = byte
+        f.have += 1
+        let head = read_head(f.head[..f.have], 0)
+        if head == .Cut { continue }
+        let .Whole(h) = head else { return .Undelimitable }
+        f.have = 0
+        let .Some(done) = f.walker.step(h, 0) else { return .Undelimitable }
+        if (h.major == BYTES || h.major == TEXT) && h.info != INDEFINITE { f.left = h.arg }
+        f.closes = done
+        if done && f.left == 0 { return .Complete }
+    }
+    .InFlight
+}

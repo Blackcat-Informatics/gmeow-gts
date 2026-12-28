@@ -272,6 +272,27 @@ The writer sorts and deduplicates the records. To fit the P1 limits it
 drops measurements first, then byte targets, preserving the exact filler
 and tear records.
 
+### Frame a byte stream
+
+Use `gts.ForwardWire.new(capacity)` to delimit items incrementally.
+For each input slice start `at` at zero and call `wire.next(slice, mut at)`
+until the slice is consumed. The cursor advances through at most one
+item. A partial item gives `.None` and resumes in the next slice.
+`wire.received()` includes partial bytes. `wire.boundary()` is the
+end of the last complete item.
+
+A `WireItem` supplies its offsets and at most
+`stored_bytes_per_frame + 4096` bytes of prefix. Use `kept_whole()`
+to test whether the entire item fits. For a complete item,
+`opens_readable()` identifies a segment opener and `frame()` applies
+the P1 envelope test.
+
+A `WireStop` identifies the first framing loss or refusal. Without
+resumption or a failed read, use `end_finding(length)` to project the
+framing finding for a declared end. Use `finish()` to take the
+retained suffix. This interface covers wire framing only. It does
+not scan for a restart or produce the P7 stream point.
+
 ### Read by range
 
 Use `gts.read_by_range(length, move query, move capacity)` for a P7
@@ -881,7 +902,7 @@ make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
 The engine lacks multi-key and mixed clear and sealed writing,
-forward access, conversion from the first generation and checks
+full forward access, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
 
@@ -1038,6 +1059,12 @@ filler tables it reconstructs each original cut from the two marks and checks
 the complete suffix through the resync identifier byte for byte. The
 `append-filler-limits` cases compare the required length in `Report.filler`
 directly. Zero means the writer appends no filler.
+
+For forward results without a scanned opener, the observer checks
+frame offsets, lengths and types in readable segments and terminal
+framing findings. It feeds the input in slices of increasing size.
+These checks cover cases with frames or a terminal framing finding.
+It reports the full forward result and arrival listing as untested.
 
 For P7 sparse reads the observer uses the query and limits supplied
 with each case. It compares the entire encoded answer, each range in

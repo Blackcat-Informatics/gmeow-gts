@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// One item of the P7 forward walk. A complete item occupies
+/// [offset, end). The prefix ends at the smaller of the item's
+/// end and its P7 retained byte bound.
+pub struct WireItem {
+    pub offset: u64
+    pub end: u64
+    pub prefix: Vec<u8>
+}
+
+/// The bytes needed for a candidate scan are available exactly
+/// when the retained prefix covers the item.
+pub fn WireItem.kept_whole(item: WireItem) -> bool { item.prefix.len() == item.end - item.offset }
+
+/// The end of ordinary framing. A framing loss must go to resync
+/// scanning before another root starts. Depth and count are terminal.
+@derive(Copy, Eq, Show)
+pub enum WireStop {
+    Undelimitable { offset: u64, decided: u64 }
+    NestingDepth { offset: u64 }
+    ItemCount { offset: u64 }
+    InputTooLong
+    InvalidLength
+}
+
+/// The current item's framing state. Keep no completed items.
+/// The holder takes each item and any bytes needed for field checks
+/// from the input as it is consumed.
+pub struct ForwardWire {
+    priv walk: gts.cbor.Framer = gts.cbor.Framer.new()
+    priv limit: u64
+    priv items: u64 = 0
+    priv max_items: u64
+    priv boundary: u64 = 0
+    priv received: u64 = 0
+    priv prefix: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv stopped: Option<WireStop> = .None
+}
+
+/// Start at the beginning of the input. The retained prefix bound
+/// includes the maximum resync item and saturates at the file limit.
+pub fn ForwardWire.new(cap: Capacity) -> ForwardWire {
+    ForwardWire { limit: add(cap.stored_bytes_per_frame, RESYNC_MAX), max_items: cap.items_per_read }
+}
+
+/// The last complete item boundary. An in-flight suffix does not
+/// move it, even when that suffix fills the retained prefix.
+pub fn ForwardWire.boundary(w: ForwardWire) -> u64 { w.boundary }
+
+/// The next input point, including the byte that decided a stop.
+pub fn ForwardWire.received(w: ForwardWire) -> u64 { w.received }
+
+/// Consume through the next boundary or refusal in d[at..]. Move
+/// at past the consumed bytes. None means more input is needed.
+/// A stopped walk repeats its reason without consuming bytes.
+pub fn ForwardWire.next(
+    mut w: ForwardWire, d: [u8], mut at: u64,
+) -> Option<WireItem> fails { WireStop } {
+    if w.stopped is .Some(reason) { fail reason }
+    if at >= d.len() { return .None }
+    if w.received == std.u64.MAX {
+        w.stopped = .Some(.InputTooLong)
+        fail .InputTooLong
+    }
+    if w.items == w.max_items {
+        let stop = WireStop.ItemCount { offset: w.received }
+        w.stopped = .Some(stop)
+        at += 1
+        w.received += 1
+        fail stop
+    }
+    let start = at
+    let available = std.num.min(d.len() - at, std.u64.MAX - w.received)
+    let status = w.walk.consume(d[..at + available], mut at)
+    let n = at - start
+    w.received += n
+    let keep = std.num.min(n, w.limit - w.prefix.len())
+    w.prefix.push_bytes(d[start..start + keep])
+    if status == .InFlight {
+        if at < d.len() {
+            w.stopped = .Some(.InputTooLong)
+            fail .InputTooLong
+        }
+        return .None
+    }
+    if status == .Complete {
+        let item = take_wire_item(mut w)
+        w.boundary = w.received
+        w.items += 1
+        return .Some(move item)
+    }
+    let reason: WireStop = if status == .TooDeep {
+        .NestingDepth { offset: w.received - 1 }
+    } else { .Undelimitable { offset: w.boundary, decided: w.received } }
+    w.stopped = .Some(reason)
+    fail reason
+}
+
+priv fn take_wire_item(mut w: ForwardWire) -> WireItem {
+    let bytes = std.mem.replace(mut w.prefix, std.bytes.Bytes.new())
+    WireItem { offset: w.boundary, end: w.received, prefix: bytes.into_vec() }
+}
+
+/// Close the walk and return its unframed suffix for the caller's
+/// terminal checks. A suffix at a declared end is a tear only after
+/// the resync decision. A failed read never declares an end.
+pub fn ForwardWire.finish(move w: ForwardWire) -> Option<WireItem> {
+    if w.received == w.boundary || w.stopped is .Some(.ItemCount { .. }) { return .None }
+    .Some(take_wire_item(mut w))
+}
+
+/// The type of a frame is absent if the second field is not
+/// a shortest unsigned integer. An unknown number remains a value.
+@derive(Copy, Eq, Show)
+pub struct WireFrame {
+    pub frame_type: Option<u64>
+}
+
+/// Apply the P1 envelope test at a complete boundary. The shortest
+/// array head, kind and full type head fit in every kept prefix.
+pub fn WireItem.frame(item: WireItem) -> Option<WireFrame> {
+    let d = item.prefix
+    if d.len() < 2 || d[..2] != b"\x8b\x02" { return .None }
+    let at: u64 = 2
+    let result = try { gts.cbor.read_uint(d, mut at)? }
+    .Some(WireFrame { frame_type: match result { .Ok(n) => Option.Some(n), .Err(_) => .None } })
+}
+
+/// For a complete item, return whether it starts a readable segment,
+/// or None for any other item kind. A readable header has a fixed
+/// digest width and fits the retained prefix. A resync item has its
+/// own size bound. An unreadable opener never contributes frames.
+pub fn WireItem.opens_readable(item: WireItem) -> Option<bool> {
+    let at: u64 = 0
+    let kind = loose_kind(item.prefix, mut at)
+    if kind != .Some(HEADER) && kind != .Some(RESYNC) { return .None }
+    if !item.kept_whole() { return .Some(false) }
+    let walker = gts.cbor.Walker.new()
+    let j = judge_opener(mut walker, item.prefix, 0, item.prefix.len(), kind == .Some(RESYNC))
+    .Some(j.outcome == .Readable)
+}
+
+/// The terminal framing finding at a declared end without resumption
+/// or input failure. A count refusal and lost framing cover the rest
+/// of the input. A depth refusal covers only the byte that decided it.
+/// The length must be at least the received point, and equal to it
+/// during ordinary framing. An impossible length fails with InvalidLength.
+pub fn ForwardWire.end_finding(w: ForwardWire, length: u64) -> Option<Finding> fails { WireStop } {
+    if length < w.received { fail .InvalidLength }
+    if w.stopped is .Some(reason) {
+        match reason {
+            .InvalidLength => fail .InvalidLength
+            .InputTooLong => fail .InputTooLong
+            .ItemCount { offset } => .Some(Finding {
+                code: .ExceedsCapacity, reason: .Some(.ItemCount), offset: .Some(offset),
+                length: .Some(length - offset), count: .Some(add(w.items, 1)), step: STEP_ITEM,
+            })
+            .NestingDepth { offset } => .Some(Finding {
+                code: .ExceedsCapacity, reason: .Some(.NestingDepth), offset: .Some(offset),
+                length: .Some(1), count: .Some(gts.cbor.NESTING_LIMIT + 1), step: STEP_ITEM,
+            })
+            .Undelimitable { offset, .. } => .Some(Finding {
+                code: .UndelimitableInput, offset: .Some(offset), length: .Some(length - offset), step: STEP_ITEM,
+            })
+        }
+    } else {
+        if length != w.received { fail .InvalidLength }
+        if w.received == w.boundary { return .None }
+        .Some(Finding {
+            code: .TornTail, offset: .Some(w.boundary), length: .Some(length - w.boundary), step: STEP_ITEM,
+        })
+    }
+}

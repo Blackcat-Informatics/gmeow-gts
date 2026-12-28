@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 a stream boundary is independent of splits inside heads, strings, maps and tags" {
+    let d = b"\x9f\xc1\xbf\x01\x5f\x42\xff\x00\x40\xff\xff\x7f\x61a\xff\x1b\x00\x00\x00\x00\x00\x00\x00\x01\xff"
+    for cut in 0..=d.len() {
+        let wire = ForwardWire.new(Capacity {})
+        let at: u64 = 0
+        let item = wire.next(d[..cut], mut at)?
+        assert wire.received() == cut && at == cut
+        if cut < d.len() {
+            assert item is .None && wire.boundary() == 0
+            at = 0
+            item = wire.next(d[cut..], mut at)?
+        }
+        assert item is .Some(i) && i.offset == 0 && i.end == d.len() && i.prefix.view_of() == d[..]
+        assert wire.boundary() == d.len() && wire.finish() is .None
+    }
+}
+
+test "P7 forward framing keeps exactly one prefix through the resync bound and counts the next byte" {
+    for n in [4125u64, 4126] {
+        let d: Vec<u8> = [0x59, 0x10, (n - 4096).to_u8()]
+        for i in 0..n { d.push(42) }
+        d.push(0xff)
+        let w = ForwardWire.new(Capacity { stored_bytes_per_frame: 32, items_per_read: 1 })
+        let at: u64 = 0
+        let first = w.next(d, mut at)?
+        assert first is .Some(item) && item.prefix.len() == 4128 && item.kept_whole() == (n == 4125)
+        assert w.boundary() == n + 3 && at == n + 3
+        assert try { w.next(d, mut at)? } is .Err(.ItemCount { offset }) && offset == n + 3
+        assert at == d.len() && w.received() == d.len()
+    }
+}
+
+test "P1 forward depth refuses the initial byte except for breaks and string chunks" {
+    let d: Vec<u8> = Vec.filled(1023, 0x81)
+    for tail in [b"\x5f\x40\xff", b"\x81\xff\x00", b"\x81\x1b\x00", b"\x7f\x59\x00"] {
+        let w = ForwardWire.new(Capacity {})
+        let at: u64 = 0
+        assert w.next(d, mut at)? is .None
+        at = 0
+        let result = try { w.next(tail, mut at)? }
+        if tail[0] == 0x5f {
+            assert result is .Ok(.Some(_)) && at == 3
+        } else if tail[1] == 0x1b {
+            assert result is .Err(.NestingDepth { offset: 1024 }) && at == 2
+        } else {
+            assert result is .Err(.Undelimitable { offset: 0, decided: 1025 }) && at == 2
+        }
+    }
+}
+
+test "P7 in-flight strings are distinct from a malformed simple value" {
+    let w = ForwardWire.new(Capacity {})
+    let at: u64 = 0
+    assert w.next(b"\x43a", mut at)? is .None
+    assert w.finish() is .Some(tail) && tail.prefix.view_of() == b"\x43a"
+    let other = ForwardWire.new(Capacity {})
+    at = 0
+    assert other.next(b"\xf8", mut at)? is .None
+    at = 0
+    assert try { other.next(b"\x00\x00", mut at)? } is .Err(.Undelimitable { offset: 0, decided: 2 })
+    assert at == 1 && other.boundary() == 0
+}
