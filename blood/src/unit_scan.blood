@@ -66,6 +66,28 @@ priv fn clear_unit(s: SegmentReport, target: UnitTarget) -> Option<u64> {
     .None
 }
 
+/// Visit a verified clear unit at an ordinary position, numbered
+/// from zero. Supply a member index for a pack. Return false without
+/// visiting for a stale scope, a failed read or an unavailable unit.
+pub fn UnitEvidence.with_unit(
+    e: UnitEvidence, scope: SelectionScope, segment: u64, position: u64, member: Option<u64>, visit: [u8] -> (),
+) -> bool {
+    let r = e.observation.report
+    if scope.object_digest != e.observation.digest || scope.audience != e.audience || r.end == .NotRead
+        || segment >= r.segments.len() { return false }
+    let s = r.segments[segment]
+    for unit in s.clear_units {
+        if unit.target.position > position { break }
+        if unit.target.position != position || unit.target.member != member { continue }
+        match unit.body {
+            .Chunk(bytes) => { visit(bytes) }
+            .Blob { frame, declaration } => { visit(s.frames[frame].verified[declaration].bytes) }
+        }
+        return true
+    }
+    false
+}
+
 /// KMP keeps the longest matching prefix across any number of unit
 /// boundaries and resumes after a match at its longest proper border.
 priv fn borders(literal: [u8]) -> Vec<u64> {

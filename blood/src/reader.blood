@@ -601,7 +601,7 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     sort_findings(mut findings)
     s.report.frames.push(FrameReport {
         position, offset: at, length: end - at, frame_type: e.frame_type, transparent: !ordinary, link,
-        payload: check.state, stored, effective_identifier: effective, findings: move findings,
+        payload: check.state, charged_through_item: r.total, stored, effective_identifier: effective, findings: move findings,
     })
     s.lengths.push(end - at)
     if ordinary {

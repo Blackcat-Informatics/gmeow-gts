@@ -768,6 +768,12 @@ Change it when any of those inputs change. Compute
 object. Recompute the scope after any change to the bytes, including a
 change to storage or signatures.
 
+Use `evidence.with_unit(scope, segment, position, member, visit)`
+to visit the verified clear bytes of one occurrence. The position
+counts ordinary frames from zero. Supply a member index for a pack.
+A missing unit, wrong member or stale scope gives false without
+calling the visitor.
+
 `evidence.select(scope, request, literal)` takes a `UnitRequest` with the
 segment ordinal, target and probe limit. It reads no unit bodies. The
 result is `Unknown`, `Possible` or `Exclude`. Only a negative filter test
@@ -1100,6 +1106,14 @@ sparse queries with a single input file. It takes implicit invocation
 parameters from the stored record and encodes the actual reader claim.
 A fixture that requires both generations differs from a second-only read.
 The observer rejects conflicting or out-of-range capacity fields.
+
+For P1 payload references the observer accepts both whole and forward
+jobs. It selects each capacity by its access and measures the reference
+bytes and commit on that read. Under whole access it also reports the
+payload findings, parity, repairs and the result of reading the repaired
+copy when requested. `FrameReport.charged_through_item` gives the running
+decoded byte charge at the payload check, including earlier candidate
+charges. It stays outside the P7 encoding.
 
 The whole-read observations include compact file findings, the file
 ending, the greatest wire depth and the append filler length where

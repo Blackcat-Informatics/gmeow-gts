@@ -90,3 +90,29 @@ test "the job adapter measures bytes and reports its own claim and result" {
         assert invalid == .None
     }
 }
+
+test "payload reference observations measure each access independently of the expected fields" {
+    let writer = gts.Writer.with_references()
+    let _ = writer.blob(b"abc", .None)
+    let _ = writer.blob(b"abc", .None)
+    let _ = writer.commit()
+    let input = writer.finish()
+    let shape = std.json.Cursor.new(b"{\"payload\":\"damaged\",\"decoded_hex\":\"00\",\"charged_through_item\":0,\"committed_frames\":0}")
+    for access in ["whole", "forward"] {
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"id\":0")
+        assert reference_result(mut out, input, gts.Capacity {}, access, shape)?
+        out.push_str("}")
+        let measured = std.json.Cursor.new(out).field("result")?
+        assert measured.field("payload")?.as_str()? == "verified"
+        assert measured.field("decoded_hex")?.as_str()? == "616263"
+        assert measured.field("charged_through_item")?.as_u64()? == 6
+        assert measured.field("committed_frames")?.as_u64()? == 3
+    }
+    let seen = gts.observe(input, gts.Capacity {})?
+    let scope = gts.SelectionScope { object_digest: seen.digest(), audience: [0; 32] }
+    let evidence = seen.unit_evidence(scope.audience)
+    assert !evidence.with_unit(scope, 0, 1, .Some(0)) { _ => assert false }
+    scope.audience[0] = 1
+    assert !evidence.with_unit(scope, 0, 1, .None) { _ => assert false }
+}

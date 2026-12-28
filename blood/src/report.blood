@@ -64,6 +64,9 @@ pub struct FrameReport {
     pub effective_identifier: Option<[u8; 32]>
     pub link: Link
     pub payload: Payload
+    /// Decoded byte credit consumed through this frame's payload
+    /// check, including earlier candidate charges. Outside P7 encoding.
+    pub charged_through_item: u64
     pub stored: Option<Stored>
     pub signatures: Vec<SignatureResult> = []
     /// Whether an authenticating signature binds this ordinary frame.

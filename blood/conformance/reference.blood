@@ -29,6 +29,18 @@ priv fn same_protection(
     let first = next_part(mut span)?.as_u64()?
     let end = next_part(mut span)?.as_u64()?
     if span.next_elem()? is .Some(_) { fail BadExpectation {} }
+    let .Some(protection) = reference_protection(input, s)? else { return false }
+    first == protection.first && end == protection.end && expected.field("parity_mismatch")?.as_bool()? == protection.mismatch
+}
+
+@derive(Copy)
+priv struct ReferenceProtection {
+    first: u64
+    end: u64
+    mismatch: bool
+}
+
+priv fn reference_protection(input: [u8], s: gts.SegmentReport) -> Option<ReferenceProtection> fails { BadExpectation } {
     for f in s.frames {
         if !f.transparent || f.frame_type != .Some(16) { continue }
         let fields = record(input, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
@@ -36,12 +48,13 @@ priv fn same_protection(
         let mismatch = false
         for finding in f.findings {
             if finding.code == .ParityMismatch { mismatch = true }
-            if finding.code == .ParityDamaged { return false }
+            if finding.code == .ParityDamaged { return .None }
         }
-        return f.payload == .Verified && number(input, content[1])? == first && number(input, content[2])? == end
-            && f.offset == end && expected.field("parity_mismatch")?.as_bool()? == mismatch
+        let end = number(input, content[2])?
+        if f.payload != .Verified || f.offset != end { return .None }
+        return .Some(ReferenceProtection { first: number(input, content[1])?, end, mismatch })
     }
-    false
+    .None
 }
 
 priv fn same_reference_error(f: gts.FrameReport, expected: std.json.Cursor) -> bool fails {
@@ -109,7 +122,7 @@ priv fn check_reference_case(
         if stored != "absent" || f.stored != .None || !same_commit(s, expected)? { return false }
     }
     if expected.opt_u64("charged_through_item")? is .Some(n) {
-        if capacity.decoded_bytes_per_read != n || n == 0 { return false }
+        if f.charged_through_item != n || capacity.decoded_bytes_per_read != n || n == 0 { return false }
         let short = capacity.clone()
         short.decoded_bytes_per_read = n - 1
         let limited = gts.read(input, gts.ReadOptions { capacity: short }) catch { _ => { fail BadExpectation {} } }
@@ -131,42 +144,75 @@ priv fn check_reference_case(
     true
 }
 
-/// End the forward walk at the last supplied byte. Check each
-/// ordinary identifier and the accepted root on that same walk.
-priv fn forward_reference_case(
-    input: [u8], cap: gts.Capacity, expected: std.json.Cursor,
-) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+/// The same fields are measured independently under each access.
+priv struct ReferenceData {
+    identifiers: Vec<str> = []
+    root: Option<gts.ProofRoot> = .None
+    decoded: Option<str> = .None
+    payload: gts.Payload
+    stored: Option<gts.Stored>
+    charged: u64
+}
+
+/// End the forward walk at the last supplied byte. Only the
+/// selector and capacity enter this read.
+priv fn measure_forward_reference(
+    input: [u8], cap: gts.Capacity, target: u64,
+) -> Option<ReferenceData> {
     let wire = gts.ForwardWire.new(cap)
     let frames = gts.ForwardFrames.new(0, cap)
     let recovery = gts.ForwardRecovery.new(cap)
-    let ids = expected.field("identifiers")?
-    let target = expected.u64_or("item", 2)?
-    let bytes = std.enc.hex_decode_vec(expected.field("decoded_hex")?.as_str()?)?
-    let received = false
+    let ids: Vec<str> = []
+    let measured: Option<ReferenceData> = .None
     let at: u64 = 0
     let roots: u64 = 0
+    let opened = false
     while at < input.len() {
         let end = at + std.num.min(17, input.len() - at)
         let next = try { wire.next(input[..end], mut at)? }
-        if next is .Err(_) { return false }
+        if next is .Err(_) { return .None }
         let .Ok(.Some(item)) = next else { continue }
+        if item.opens_readable() is .Some(readable) {
+            if opened || !readable { return .None }
+            opened = true
+        }
         let result = try { frames.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
-        let .Ok(step) = result else { return false }
+        let .Ok(step) = result else { return .None }
         let .Some(link) = step.links.frame else { continue }
         if link.transparent { continue }
-        let .Some(id) = link.effective else { return false }
-        if link.link != .Linked || std.enc.hex_str(id) != next_part(mut ids)?.as_str()? { return false }
+        let .Some(id) = link.effective else { return .None }
+        if link.link != .Linked { return .None }
+        ids.push(std.enc.hex_str(id))
         if step.commit is .Some(c) && c.accepted(link.link) is .Some(_) { roots += 1 }
-        let .Some(p) = step.payload else { return false }
+        let .Some(p) = step.payload else { return .None }
         if p.position == target {
-            if p.state != .Verified || expected.field("payload")?.as_str()? != "verified"
-                || p.stored is .Some(_) || expected.field("stored")?.as_str()? != "absent" { return false }
-            let visited = frames.with_verified { actual => received = actual == bytes.view_of() }
-            if !visited || !received { return false }
+            let decoded: Option<str> = .None
+            let _ = frames.with_verified { actual => decoded = .Some(std.enc.hex_str(actual)) }
+            measured = .Some(ReferenceData {
+                decoded: move decoded, payload: p.state, stored: p.stored, charged: recovery.charged(),
+            })
         }
     }
-    let .Some(root) = frames.last_commit() else { return false }
-    received && roots == 1 && ids.next_elem()? is .None && wire.finish() is .None
+    let .Some(data) = measured else { return .None }
+    if wire.finish() is .Some(_) || roots != 1 { return .None }
+    data.identifiers = move ids
+    data.root = frames.last_commit()
+    .Some(move data)
+}
+
+priv fn forward_reference_case(
+    input: [u8], cap: gts.Capacity, expected: std.json.Cursor,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let .Some(data) = measure_forward_reference(input, cap, expected.u64_or("item", 2)?) else { return false }
+    let ids = expected.field("identifiers")?
+    for id in data.identifiers {
+        if id != next_part(mut ids)?.as_str()? { return false }
+    }
+    let .Some(root) = data.root else { return false }
+    let .Some(decoded) = data.decoded else { return false }
+    ids.next_elem()? is .None && decoded == expected.field("decoded_hex")?.as_str()?
+        && data.payload == .Verified && expected.field("payload")?.as_str()? == "verified"
+        && data.stored is .None && expected.field("stored")?.as_str()? == "absent"
         && root.count == expected.field("committed_frames")?.as_u64()?
         && std.enc.hex_str(root.digest) == expected.field("commit_root")?.as_str()?
 }
