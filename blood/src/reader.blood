@@ -1432,7 +1432,7 @@ pub struct Refused {
 
 /// Whether the finding only informs: it reports nothing that is wrong with the bytes.
 pub fn Finding.is_information(f: Finding) -> bool {
-    f.code is .SuppressionUnmatched | .BindingUnanchored | .Repaired | .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit | .UnprotectedTail
+    f.code is .ProofHolds | .SuppressionUnmatched | .BindingUnanchored | .Repaired | .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit | .UnprotectedTail
 }
 
 /// Reads a file that has to be sound and fails with the first finding that is not information. The

@@ -14,6 +14,15 @@ pub enum Reason {
     ParityShard
     TooManyErasures
     VerifyFailed
+    Count
+    Length
+    Order
+    Inclusion
+    ConsistencyOldRoot
+    ConsistencyNewRoot
+    ConsistencyDiverged
+    Range
+    Consistency
     UnknownCodec
     UnknownFrameType
     UnknownSignatureAlgorithm
@@ -91,6 +100,15 @@ pub fn Reason.code(r: Reason) -> u64 {
         .ParityShard => 41
         .TooManyErasures => 42
         .VerifyFailed => 43
+        .Count => 44
+        .Length => 45
+        .Order => 46
+        .Inclusion => 47
+        .ConsistencyOldRoot => 48
+        .ConsistencyNewRoot => 49
+        .ConsistencyDiverged => 50
+        .Range => 51
+        .Consistency => 52
         .UnknownCodec => 1
         .UnknownFrameType => 2
         .UnknownSignatureAlgorithm => 53
@@ -204,6 +222,9 @@ pub enum FindingCode {
     RepairFailed
     Repaired
     UnprotectedTail
+    ProofMalformed
+    ProofFailed
+    ProofHolds
     SignatureInvalid
     SignatureUnverified
     LineageBegins
@@ -256,6 +277,9 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .RepairFailed => 34
         .Repaired => 35
         .UnprotectedTail => 36
+        .ProofMalformed => 37
+        .ProofFailed => 38
+        .ProofHolds => 39
         .SignatureInvalid => 40
         .SignatureUnverified => 41
         .LineageBegins => 42

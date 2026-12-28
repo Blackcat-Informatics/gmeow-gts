@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// A P5 root always travels with its leaf count, including the opener.
+@derive(Copy, Eq)
+pub struct ProofRoot {
+    pub count: u64
+    pub digest: [u8; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProofRefusal {
+    InvalidInterval
+    Unavailable
+    BrokenSource
+    Diverged
+}
+
+@derive(Copy)
+priv struct Subtree {
+    first: u64
+    width: u64
+    height: u64
+}
+
+/// Both alignment and remaining length constrain every doubling.
+/// This also covers a verified leaf count of 2^64 - 1.
+priv fn decompose(first: u64, end: u64) -> Vec<Subtree> {
+    let result: Vec<Subtree> = []
+    let at = first
+    while at < end {
+        let width: u64 = 1
+        let height: u64 = 0
+        while width <= (end - at) / 2 && (at & width) == 0 {
+            width *= 2
+            height += 1
+        }
+        result.push(Subtree { first: at, width, height })
+        at += width
+    }
+    result
+}
+
+priv fn containing_peak(peaks: [Subtree], index: u64) -> u64 {
+    let i: u64 = 0
+    while index >= peaks[i].first + peaks[i].width { i += 1 }
+    i
+}
+
+/// Validate the complete deterministic encoding before testing order
+/// and counts. Keep only a span of the supplied digest sequence.
+@derive(Copy)
+priv struct ProofPath {
+    first: u64
+    end: u64
+    count: u64
+    offset: u64
+    length: u64
+}
+
+priv fn decode_path(d: [u8], mut at: u64, interval: bool) -> ProofPath fails { gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, if interval { 4 } else { 3 })?
+    let first = gts.cbor.read_uint(d, mut at)?
+    let end = gts.cbor.read_uint(d, mut at)?
+    let count = if interval { gts.cbor.read_uint(d, mut at)? } else { 0u64 }
+    let length = gts.cbor.read_array(d, mut at)?
+    let offset = at
+    if length > (d.len() - at) / 34 { refuse(at, .WrongLength)? }
+    for i in 0..length { let _ = gts.cbor.read_fixed(d, mut at, 32)? }
+    ProofPath { first, end, count, offset, length }
+}
+
+priv fn one_path(d: [u8], interval: bool) -> Option<ProofPath> {
+    let at: u64 = 0
+    let result = try { decode_path(d, mut at, interval)? }
+    if at != d.len() { return .None }
+    result.ok()
+}
+
+priv fn path_element(d: [u8], path: ProofPath, i: u64) -> [u8; 32] {
+    let from = path.offset + 34 * i + 2
+    stored_id(d, gts.cbor.Span { from, to: from + 32 })
+}
+
+priv fn aggregate(mut p: Peaks, d: [u8], path: ProofPath, offset: u64, parts: [Subtree]) {
+    for i in 0..parts.len() {
+        push_tree(mut p, parts[i].width, path_element(d, path, offset + i))
+    }
+}
+
+priv fn malformed_proof(reason: Reason) -> Finding {
+    Finding { code: .ProofMalformed, reason: .Some(reason) }
+}
+
+priv fn failed_proof(reason: Reason) -> Finding {
+    Finding { code: .ProofFailed, reason: .Some(reason) }
+}
+
+priv fn holds(reason: Reason) -> Finding {
+    Finding { code: .ProofHolds, reason: .Some(reason) }
+}
+
+priv fn inclusion(root: ProofRoot, id: [u8; 32], d: [u8], path: ProofPath) -> Finding {
+    let count = path.first
+    let index = path.end
+    if index >= count { return malformed_proof(.Order) }
+    if count != root.count { return malformed_proof(.Count) }
+    let peaks = decompose(0, count)
+    let t = containing_peak(peaks, index)
+    let h = peaks[t].height
+    if path.length != h + peaks.len() - 1 { return malformed_proof(.Length) }
+    let p = empty_peaks()
+    let x = leaf_hash(p, id)
+    let offset = index - peaks[t].first
+    for i in 0..h {
+        let sibling = path_element(d, path, i)
+        if offset & 1 == 0 { x = node_hash(p, x, sibling) } else { x = node_hash(p, sibling, x) }
+        offset = offset >> 1
+    }
+    let at = h
+    for i in 0..peaks.len() {
+        if i == t { p.hashes.push(x) }
+        else {
+            p.hashes.push(path_element(d, path, at))
+            at += 1
+        }
+    }
+    p.count = count
+    if range_root(p) == root.digest { holds(.Inclusion) } else { failed_proof(.Inclusion) }
+}
+
+/// Verify one deterministic P5 §3.2 inclusion proof. The proof states
+/// its own leaf index. Success alone establishes no authentication.
+pub fn verify_inclusion(root: ProofRoot, id: [u8; 32], proof: [u8]) -> Finding {
+    let .Some(path) = one_path(proof, false) else { return malformed_proof(.Length) }
+    inclusion(root, id, proof, path)
+}
+
+/// Verify a prefix extension. A failed old root takes precedence over
+/// a later divergence, including when the counts are equal.
+pub fn verify_consistency(old: ProofRoot, later: ProofRoot, proof: [u8]) -> Finding {
+    let .Some(path) = one_path(proof, false) else { return malformed_proof(.Length) }
+    if path.first == 0 || path.first > path.end { return malformed_proof(.Order) }
+    if path.first != old.count || path.end != later.count { return malformed_proof(.Count) }
+    let prefix = decompose(0, old.count)
+    let suffix = decompose(old.count, later.count)
+    if path.length != prefix.len() + suffix.len() { return malformed_proof(.Length) }
+    let p = empty_peaks()
+    aggregate(mut p, proof, path, 0, prefix)
+    if range_root(p) != old.digest { return failed_proof(.ConsistencyOldRoot) }
+    if old.count == later.count {
+        if old.digest != later.digest { return failed_proof(.ConsistencyDiverged) }
+        return holds(.Consistency)
+    }
+    aggregate(mut p, proof, path, prefix.len(), suffix)
+    if range_root(p) != later.digest { return failed_proof(.ConsistencyNewRoot) }
+    holds(.Consistency)
+}
+
+/// Verify the consecutive leaves named by a P5 §3.4 proof against a
+/// root. Supply exactly the identifiers in the stated interval.
+pub fn verify_range(root: ProofRoot, ids: [[u8; 32]], proof: [u8]) -> Finding {
+    let .Some(path) = one_path(proof, true) else { return malformed_proof(.Length) }
+    if path.first >= path.end || path.end > path.count { return malformed_proof(.Order) }
+    if path.count != root.count { return malformed_proof(.Count) }
+    if ids.len() != path.end - path.first { return malformed_proof(.Length) }
+    let left = decompose(0, path.first)
+    let right = decompose(path.end, path.count)
+    if path.length != left.len() + right.len() { return malformed_proof(.Length) }
+    let p = empty_peaks()
+    aggregate(mut p, proof, path, 0, left)
+    for id in ids { push_leaf(mut p, id) }
+    aggregate(mut p, proof, path, left.len(), right)
+    if range_root(p) != root.digest { return failed_proof(.Range) }
+    holds(.Range)
+}

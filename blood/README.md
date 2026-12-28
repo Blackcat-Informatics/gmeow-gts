@@ -312,6 +312,39 @@ refusals. An external declaration alone supplies no bytes. When the source fails
 reader stops at the item or wire depth limit, the blob set is absent and no verified
 content is delivered. The frame results retain the outcomes of checks already performed.
 
+### Prove an identifier or a prefix
+
+Pass the opener identifier followed by the effective ordinary identifiers
+in order to `gts.proof_root(ids)`. Each `ProofRoot` carries a digest and
+a leaf count. `SegmentReport.commit_roots` lists the roots of valid commits
+in item order. A commit covers the leaves before itself.
+
+| Produce deterministic bytes | Verify a supplied proof |
+|---|---|
+| `gts.inclusion_proof(ids, index)` | `gts.verify_inclusion(root, id, proof)` |
+| `gts.consistency_proof(ids, old_count)` | `gts.verify_consistency(old_root, root, proof)` |
+| `gts.range_proof(ids, first, end)` | `gts.verify_range(root, ids[first..end], proof)` |
+
+The opener has index zero. Use a nonempty sequence, a nonempty prefix
+and a nonempty half-open range. The prover refuses invalid bounds with
+`ProofRefusal.InvalidInterval`. Verification returns one P2 finding
+with its reason. The verifier checks the complete encoding, order,
+counts and path length before hashing. A proof alone authenticates
+no frame and establishes no payload integrity.
+
+Use `source.file_source()` on a whole observation to save the ordinary
+counts and heads for a later extension check. A broken or detached
+ordinary frame prevents retention. Call `saved.prove_file(later)` to
+produce the file proof or `saved.verify_file(later, proof)` to verify
+one. The first valid commit covering each old head supplies its root.
+Only the last source segment may grow. Extra target segments are outside
+the proof. A stopped read cannot supply evidence.
+
+Use `source.verify_file(later, proof)` directly to check a proof against
+a damaged source. This checks the proof shape, ordinals, heads and
+commit selection before reporting a broken source. The operation
+keeps no reusable source heads.
+
 ### Select a graph state
 
 `gts.graph_state(bytes, options, name)` takes the 32-byte effective
@@ -570,7 +603,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
 | P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
-| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
+| P5 | Commit counts and roots, committed prefixes, inclusion, consistency, range and file proofs, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report and ordered content, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
@@ -790,6 +823,12 @@ For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimita
 The observer accepts inline read results and separate binary result files.
 A selection without current whole reads, work budget stops,
 sealing or wrap refusals or append outcomes exits with status 2.
+
+The P5 proof checks compare the supplied roots, generated inclusion and
+consistency paths and the complete encoded verification findings.
+File proofs use whole observations of both files. The observer reproduces
+the bytes of successful file proofs and checks the named finding when
+a case supplies only its code and reason.
 
 For P5 source indexes the observer compares admitted claims, findings,
 commit identifiers, the supplied fold counts and encoded selections.

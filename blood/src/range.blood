@@ -23,34 +23,53 @@ priv fn range_hash(key: [u32; 8], b: std.bytes.Bytes) -> [u8; 32] {
     h.finish()
 }
 
-priv fn new_peaks(header: [u8; 32]) -> Peaks {
-    let peaks = Peaks {
+priv fn empty_peaks() -> Peaks {
+    Peaks {
         leaf: gts.blake3.context_key("gts2 range leaf"),
         node: gts.blake3.context_key("gts2 range node"),
         root_key: gts.blake3.context_key("gts2 range root"),
     }
+}
+
+priv fn new_peaks(header: [u8; 32]) -> Peaks {
+    let peaks = empty_peaks()
     push_leaf(mut peaks, header)
     peaks
 }
 
-priv fn push_leaf(mut p: Peaks, id: [u8; 32]) {
-    let message = std.bytes.Bytes.with_capacity(69)
+priv fn leaf_hash(p: Peaks, id: [u8; 32]) -> [u8; 32] {
+    let message = std.bytes.Bytes.with_capacity(35)
     put_array(mut message, 1)
     put_bytes(mut message, id)
-    let right = range_hash(p.leaf, message)
-    let n = p.count
+    range_hash(p.leaf, message)
+}
+
+priv fn node_hash(p: Peaks, left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let message = std.bytes.Bytes.with_capacity(69)
+    put_array(mut message, 2)
+    put_bytes(mut message, left)
+    put_bytes(mut message, right)
+    range_hash(p.node, message)
+}
+
+/// Push an aligned perfect subtree. The occupied heights above its
+/// base are the bits of the leaf count divided by the subtree width.
+priv fn push_tree(mut p: Peaks, width: u64, hash: [u8; 32]) {
+    let right = hash
+    let n = p.count / width
     while n & 1 == 1 {
         let top = p.hashes.len() - 1
-        message.clear()
-        put_array(mut message, 2)
-        put_bytes(mut message, p.hashes[top])
-        put_bytes(mut message, right)
-        right = range_hash(p.node, message)
+        right = node_hash(p, p.hashes[top], right)
         p.hashes.truncate(top)
         n = n >> 1
     }
     p.hashes.push(right)
-    p.count += 1
+    p.count += width
+}
+
+priv fn push_leaf(mut p: Peaks, id: [u8; 32]) {
+    let hash = leaf_hash(p, id)
+    push_tree(mut p, 1, hash)
 }
 
 priv fn range_root(p: Peaks) -> [u8; 32] {
@@ -78,9 +97,12 @@ priv fn check_ranges(d: [u8], mut s: Segment) {
             if tail == 0 { first = s.report.frames[i].position }
             tail += 1
         }
-        let valid = t == COMMIT && state.envelope.content_available
-            && check_commit(d, state.envelope, peaks, mut s.report.frames[i])
-        if valid {
+        let commit: Option<ProofRoot> = .None
+        if t == COMMIT && state.envelope.content_available {
+            commit = check_commit(d, state.envelope, peaks, mut s.report.frames[i])
+        }
+        if commit is .Some(root) {
+            s.report.commit_roots.push(root)
             s.report.committed_frames = peaks.count
             s.last_commit = .Some(s.report.frames[i].position)
             tail = 0
@@ -100,7 +122,7 @@ priv fn check_ranges(d: [u8], mut s: Segment) {
             }
             covered.head = id
         }
-        s.states[i].valid_commit = valid
+        s.states[i].valid_commit = commit != .None
         push_leaf(mut peaks, id)
     }
     if tail != 0 {
@@ -116,9 +138,9 @@ priv fn check_ranges(d: [u8], mut s: Segment) {
     }
 }
 
-priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport) -> bool {
+priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport) -> Option<ProofRoot> {
     for finding in frame.findings {
-        if finding.code == .MalformedValue { return false }
+        if finding.code == .MalformedValue { return .None }
     }
     let at = e.at[4]
     let fields = try {
@@ -127,7 +149,7 @@ priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport)
         let root = gts.cbor.read_fixed(d, mut at, 32)?
         (count, stored_id(d, root))
     }
-    let .Ok(pair) = fields else { return false }
+    let .Ok(pair) = fields else { return .None }
     let ordinal = peaks.count - 1
     let valid = frame.link != .Broken
     if pair.0 != ordinal {
@@ -140,5 +162,5 @@ priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport)
         frame.findings.push(Finding { code: .CommitRootMismatch, position: .Some(frame.position), step: 13 })
         valid = false
     }
-    valid
+    if valid { .Some(ProofRoot { count: peaks.count, digest: pair.1 }) } else { .None }
 }
