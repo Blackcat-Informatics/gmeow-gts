@@ -35,6 +35,7 @@ priv struct Envelope {
     identifier: Option<gts.cbor.Span> = .None
     /// The number of signature records, when the element is an array.
     signatures: u64 = 0
+    malformed_signatures: bool = false
     /// P6 needs the algorithm and key ID only after the entire list passes.
     signers: Vec<Signer> = []
     /// Whether elements 1 to 6 are well typed.
@@ -318,6 +319,7 @@ priv fn envelope_tail(d: [u8], mut e: Envelope, registry: u64, stored_limit: u64
         }
         .Err(v) => {
             e.signatures = 1
+            e.malformed_signatures = true
             e.signers.clear()
             note(mut e, 10, v.reason)
         }

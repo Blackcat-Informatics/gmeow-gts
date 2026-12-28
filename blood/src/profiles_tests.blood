@@ -10,7 +10,7 @@ test "distribution checks respect the selected prefix across segments" {
     let other = Writer.new()
     for byte in other.finish() { bytes.push(byte) }
     let p = ProfileChecks.new()
-    assert !p.select(1, 0) && !p.select(2, 1)
+    assert !p.select(1, 0) && !p.select(2, 9)
     assert p.select(1, 1)
     let first = read(bytes, ReadOptions { profiles: p })?
     let a = first.segments[0].findings
@@ -39,4 +39,76 @@ test "stream parity becomes due after the reaching item only for check two" {
     let full = read(bytes, ReadOptions { profiles: p })?
     let list = full.segments[0].frames[0].findings
     assert list.len() == 1 && list[0] == violation(3, 2, .Some(1), .Some(2))
+}
+
+priv fn evidence_writer() -> Writer {
+    start_segment(gts.hash.Contexts.new(), false, .None, .Some(2), false)
+}
+
+test "evidence distinguishes an unsigned commit from a malformed list and an untrusted signature" {
+    let p = ProfileChecks.new()
+    assert p.select(2, 8)
+    let w = evidence_writer()
+    let _ = w.commit()
+    let plain = read(w.out, ReadOptions { profiles: p })?
+    assert plain.segments[0].frames[0].findings == [violation(2, 4, .Some(1), .None)]
+    let bytes = w.out.clone().into_vec()
+    bytes[bytes.len() - 1] = 0
+    let malformed = read(bytes, ReadOptions { profiles: p })?
+    let frame = malformed.segments[0].frames[0]
+    assert frame.findings[0].code == .MalformedValue && frame.signatures.is_empty()
+    for issue in frame.findings {
+        assert issue != violation(2, 4, .Some(1), .None) && issue != violation(2, 5, .Some(1), .None)
+    }
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    w.sign_last_deterministic(key)?
+    let algorithm = w.signature_start + 2
+    let signed = w.finish()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let capacity = Capacity { cryptographic_units: 640 }
+    let trusted = read_with_keys(signed, ReadOptions { profiles: p, capacity }, keys)?
+    assert trusted.segments[0].frames[0].authenticated
+    assert trusted.segments[0].frames[0].findings.is_empty()
+    let unknown = read(signed, ReadOptions { profiles: p })?
+    let f = unknown.segments[0].frames[0]
+    assert f.signatures.len() == 1 && !f.signatures[0].authenticated
+    assert f.findings[f.findings.len() - 1] == violation(2, 5, .Some(1), .None)
+    assert p.select(2, 4)
+    let limited = read(signed, ReadOptions { profiles: p })?
+    for finding in limited.segments[0].frames[0].findings { assert finding.code != .ProfileViolation }
+    assert p.select(2, 6)
+    // A foreign registry can carry a signature algorithm unknown here.
+    signed[3] = 4
+    signed[algorithm] = 3
+    let foreign = read(signed, ReadOptions { profiles: p })?
+    let findings = foreign.segments[0].frames[0].findings
+    assert findings.contains(violation(2, 6, .Some(1), .Some(1)))
+    assert findings.contains(violation(2, 4, .Some(1), .None))
+}
+
+test "evidence counts a long tail and places one suppression finding on the last evidence segment" {
+    let w = evidence_writer()
+    for i in 0..1026 { let _ = w.external(b"source", .None) }
+    let bytes = w.finish()
+    let next = evidence_writer()
+    append(mut bytes, next.finish())
+    let other = Writer.new()
+    other.iri_graph(IriGraph { iris: ["p"] })?
+    suppress_term(mut other, b"\x82\x01\x01")
+    append(mut bytes, other.finish())
+    let p = ProfileChecks.new()
+    assert p.select(2, 8)
+    let r = read(bytes, ReadOptions { profiles: p })?
+    let s = r.segments[0]
+    assert s.frames[1024].findings.contains(violation(2, 2, .Some(1025), .Some(1026)))
+    assert s.frames[0].findings.contains(violation(2, 3, .Some(1), .Some(1026)))
+    assert s.findings == [violation(2, 8, .None, .None)]
+    let issues = r.segments[1].findings
+    assert issues.contains(violation(2, 1, .None, .None))
+    assert issues.contains(violation(2, 7, .None, .Some(1)))
+    assert issues.contains(violation(2, 8, .None, .None))
+    assert !r.segments[2].findings.contains(violation(2, 7, .None, .Some(1)))
 }

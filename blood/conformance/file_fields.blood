@@ -15,7 +15,7 @@ priv fn read_projection(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad, st
         if name != "result_hex" && name != "filler" && name != "file" && name != "end" && name != "greatest_depth"
             && name != "landing_offset" && name != "outcome" && name != "fold" && name != "frames"
             && name != "frame" && name != "header_outcome" && name != "suppress_frames"
-            && name != "marks_applicable" && name != "marks_ignored" && name != "identifier"
+            && name != "marks_in_item" && name != "marks_applicable" && name != "marks_ignored" && name != "identifier"
             && name != "length_expected" && name != "lineage_previous_head" && name != "lineage_ordinal"
             && name != "no_depth_finding" && name != "items" {
             return []
@@ -129,7 +129,7 @@ priv fn project_read(
         out.push_str("\"$key\":")
         if key == "result_hex" { out.push_str("\"$hex\"") }
         else if key == "filler" { out.push_u64(filler) }
-        else if key == "marks_applicable" || key == "marks_ignored" || key == "identifier"
+        else if key == "marks_in_item" || key == "marks_applicable" || key == "marks_ignored" || key == "identifier"
             || key == "length_expected" || key == "lineage_previous_head" || key == "lineage_ordinal" {
             if report.segments.is_empty() { return false }
             let last = report.segments[report.segments.len() - 1]
@@ -157,7 +157,7 @@ priv fn project_read(
                     let opener = record(input, span, 11)?
                     let marks = elements(input, opener[9])?
                     if marks_ignored > marks.len() { fail BadExpectation {} }
-                    out.push_u64(marks.len() - marks_ignored)
+                    out.push_u64(if key == "marks_in_item" { marks.len() } else { marks.len() - marks_ignored })
                 }
             }
         }

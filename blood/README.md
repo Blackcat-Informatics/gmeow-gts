@@ -572,7 +572,10 @@ overlapping frames. The frames keep their payload and fold states.
 Whole reads default to no profile checks. Use `ProfileChecks.new()` and
 `select(profile, n)` to request checks 1 through `n`. Set
 `ReadOptions.profiles` to that selection. Distribution (1) supports
-checks 1 through 5 and stream (3) supports checks 1 and 2. An invalid
+checks 1 through 5, evidence (2) supports checks 1 through 8 and
+stream (3) supports checks 1 and 2. Evidence checks reuse the
+signature results. The last readable evidence segment reports the
+file-wide count of unauthenticated folded suppressions. An invalid
 selection returns false and preserves the previous selection. A declared
 profile without a selection gives `profile_not_checked`.
 

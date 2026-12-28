@@ -1461,7 +1461,8 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
     }
     let segment_count = r.segments.len()
     for s in move r.segments {
-        profile_checks(mut s, r.profiles, segment_count)
+        let previous = !segments.is_empty() && segments[segments.len() - 1].outcome == .Readable
+        profile_checks(mut s, r.profiles, segment_count, previous)
         s.report.integrity = segment_integrity(s.report, s.damaged_region)
         let i: u64 = 0
         for f in mut s.report.frames {
@@ -1480,6 +1481,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
         s.report.labelling_limit = move s.labels.refusal
         segments.push(s.report)
     }
+    if r.profiles.evidence >= 7 { evidence_suppressions(mut segments, r.excluded.visible.unauthenticated_suppress) }
     let repaired_copy: Option<Vec<u8>> = .None
     if r.repaired && !r.failed && end != .NotRead {
         for b in d[r.work.len()..] { r.work.push(b) }

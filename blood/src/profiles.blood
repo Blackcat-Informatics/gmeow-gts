@@ -8,6 +8,7 @@ namespace gts
 @derive(Copy, Eq, Show)
 pub struct ProfileChecks {
     priv distribution: u64 = 0
+    priv evidence: u64 = 0
     priv stream: u64 = 0
 }
 
@@ -19,22 +20,23 @@ pub fn ProfileChecks.new() -> ProfileChecks { ProfileChecks {} }
 pub fn ProfileChecks.select(mut p: ProfileChecks, profile: u64, n: u64) -> bool {
     if n == 0 { return false }
     if profile == 1 && n <= 5 { p.distribution = n }
+    else if profile == 2 && n <= 8 { p.evidence = n }
     else if profile == 3 && n <= 2 { p.stream = n }
     else { return false }
     true
 }
 
 priv fn check_count(p: ProfileChecks, profile: u64) -> u64 {
-    match profile { 1 => p.distribution, 3 => p.stream, _ => 0 }
+    match profile { 1 => p.distribution, 2 => p.evidence, 3 => p.stream, _ => 0 }
 }
 
 priv fn put_profiles(p: ProfileChecks, mut out: std.bytes.Bytes) {
     let n: u64 = 0
-    for code in [1u64, 3] {
+    for code in [1u64, 2, 3] {
         if check_count(p, code) > 0 { n += 1 }
     }
     put_array(mut out, n)
-    for code in [1u64, 3] {
+    for code in [1u64, 2, 3] {
         if check_count(p, code) == 0 { continue }
         put_array(mut out, 2)
         put_uint(mut out, code)
@@ -77,25 +79,25 @@ priv fn distribution_checks(mut s: Segment, count: u64, segments: u64) {
     }
 }
 
-priv fn commit_intervals(mut s: Segment) {
+priv fn commit_intervals(mut s: Segment, profile: u64, check: u64, limit: u64) {
     let total: u64 = 0
     let excess: u64 = 0
     for i in 0..s.states.len() {
         if !s.states[i].ordinary || !s.states[i].has_id { continue }
         if s.states[i].valid_commit {
-            if total > 200 {
+            if total > limit {
                 let pos = s.report.frames[excess].position
-                s.report.frames[excess].findings.push(violation(3, 1, .Some(pos), .Some(total)))
+                s.report.frames[excess].findings.push(violation(profile, check, .Some(pos), .Some(total)))
             }
             total = 0
         } else {
             total += 1
-            if total == 201 { excess = i }
+            if total == limit + 1 { excess = i }
         }
     }
-    if total > 200 {
+    if total > limit {
         let pos = s.report.frames[excess].position
-        s.report.frames[excess].findings.push(violation(3, 1, .Some(pos), .Some(total)))
+        s.report.frames[excess].findings.push(violation(profile, check, .Some(pos), .Some(total)))
     }
 }
 
@@ -149,16 +151,73 @@ priv fn stream_spans(mut s: Segment) {
     }
 }
 
-priv fn profile_checks(mut s: Segment, profiles: ProfileChecks, segments: u64) {
+priv fn profile_checks(mut s: Segment, profiles: ProfileChecks, segments: u64, previous_readable: bool) {
     if s.report.outcome != .Readable { return }
     let .Some(code) = s.report.profile else { return }
     let count = check_count(profiles, code)
     if count == 0 { return }
     if code == 1 { distribution_checks(mut s, count, segments) }
+    if code == 2 { evidence_checks(mut s, count, previous_readable) }
     if code == 3 {
-        commit_intervals(mut s)
+        commit_intervals(mut s, 3, 1, 200)
         if count >= 2 { stream_spans(mut s) }
     }
     sort_findings(mut s.report.findings)
     for frame in mut s.report.frames { sort_findings(mut frame.findings) }
+}
+
+/// Use only the core signature verdicts. The validity of a commit
+/// and the presence of an authenticating signature are separate checks.
+priv fn evidence_checks(mut s: Segment, count: u64, previous_readable: bool) {
+    let checked = previous_readable && s.lineage is .Some(_)
+    for finding in s.report.findings {
+        if finding.code == .LineageMismatch { checked = false }
+    }
+    if s.report.ordinal != 0 && !checked { s.report.findings.push(violation(2, 1, .None, .None)) }
+    if count < 2 { return }
+    commit_intervals(mut s, 2, 2, 1024)
+    if count < 3 { return }
+    for i in 0..s.states.len() {
+        let frame = s.report.frames[i]
+        let pos = Option.Some(frame.position)
+        let tail: Option<u64> = .None
+        for f in frame.findings {
+            if f.code == .UncommittedTail { tail = f.count }
+        }
+        let commit = frame.frame_type == .Some(COMMIT) && !s.states[i].envelope.malformed_signatures
+        let signed = false
+        let authenticated = false
+        let other: u64 = 0
+        for verdict in frame.signatures {
+            if verdict.algorithm != 2 { other += 1 }
+            else {
+                signed = true
+                if verdict.authenticated { authenticated = true }
+            }
+        }
+        if tail is .Some(_) { s.report.frames[i].findings.push(violation(2, 3, pos, tail)) }
+        if count < 4 { continue }
+        if commit {
+            if !signed { s.report.frames[i].findings.push(violation(2, 4, pos, .None)) }
+            else if count >= 5 && !authenticated { s.report.frames[i].findings.push(violation(2, 5, pos, .None)) }
+        }
+        if count >= 6 && other > 0 && s.states[i].ordinary && s.states[i].has_id {
+            s.report.frames[i].findings.push(violation(2, 6, pos, .Some(other)))
+        }
+    }
+    if count >= 8 && s.last_commit is .None { s.report.findings.push(violation(2, 8, .None, .None)) }
+}
+
+/// R21 reports one file-wide suppression count at the last readable
+/// evidence opener, even when the affected frames occur after it.
+priv fn evidence_suppressions(mut segments: Vec<SegmentReport>, count: u64) {
+    if count == 0 { return }
+    for j in 0..segments.len() {
+        let i = segments.len() - j - 1
+        if segments[i].outcome == .Readable && segments[i].profile == .Some(2) {
+            segments[i].findings.push(violation(2, 7, .None, .Some(count)))
+            sort_findings(mut segments[i].findings)
+            return
+        }
+    }
 }
