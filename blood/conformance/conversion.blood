@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn envelope_example(name: str) -> bool {
+    name == "P9/convert__capacity-items.json" || name == "P9/convert__capacity-total.json"
+        || name == "P9/convert__order-earlier-item-wins.json" || name == "P9/convert__not-first-generation.json"
+        || name == "P9/convert__later-header-v2.json" || name == "P9/convert__torn-tail.json"
+}
+
+priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let rows = c.field("result")?.field("conversions")?
+    let multiple = c.opt_field("capacities_read")? is .Some(_)
+    let list = if multiple { c.field("capacities_read")? } else { c.field("result")? }
+    let count: u64 = 0
+    out.push_str(",\"result\":{\"conversions\":[")
+    while rows.next_elem()? is .Some(row) {
+        let source = hex_field(row.field("source")?, "hex")?
+        if count == 0 && source.view_of() != input { fail BadExpectation {} }
+        let capacity = read_capacity(c.field("capacity")?)?
+        if multiple {
+            let .Some(cap) = list.next_elem()? else { fail BadExpectation {} }
+            let current = read_capacity(cap)?
+            if count == 0 && current != capacity { fail BadExpectation {} }
+            capacity = move current
+        }
+        let result: Option<Option<gts.SourceStop>> = try { gts.source_envelope_stop(source, capacity)? }
+        let .Some(.Some(stop)) = result else { return false }
+        if count > 0 { out.push_str(",") }
+        count += 1
+        out.push_str("{\"source\":{\"hex\":\"${std.enc.hex_str(source)}\"},\"stopped\":{\"reason\":\"${stop.reason}\",\"offset\":${stop.offset}}}")
+    }
+    if multiple && list.next_elem()? is .Some(_) { fail BadExpectation {} }
+    out.push_str("]}")
+    count > 0
+}

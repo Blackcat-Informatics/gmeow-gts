@@ -2146,5 +2146,19 @@
   ["L1", 1132, 1134, "20956c8a591cccef404ce4606917599cc650ef0733027ddf545041732a9cfab8", "P3/lowering-two-depths.json#0"],
   ["L1", 1135, 1142, "75e23d632adc61aa2d23480ea4cb06a11d37d0b78d0154f03dd4a0a4b8ba9c21", "P3/lowering-nested-term.json#0"],
   ["L1", 1135, 1142, "75e23d632adc61aa2d23480ea4cb06a11d37d0b78d0154f03dd4a0a4b8ba9c21", "P3/lowering-twins-one-component.json#0"],
-  ["L1", 1151, 1153, "ec558e6e613eea22a3edd4ccb11b14e6b28f4219cb42fe159a0f2506e12541f2", "P3/lowering-twins-one-component.json#0"]
+  ["L1", 1151, 1153, "ec558e6e613eea22a3edd4ccb11b14e6b28f4219cb42fe159a0f2506e12541f2", "P3/lowering-twins-one-component.json#0"],
+  ["P9", 86, 88, "200125df4fc2802dfef8c04c904adbd5a5cf3db6d45029c7108a375bcf564b47", "P9/reader__second-only.json#0"],
+  ["P9", 90, 91, "847ce8a8d76f53c8b8acec9a63652b458ad07cc5d80b2940b8c0f1d930f119be", "P9/reader__second-only.json#0"],
+  ["P9", 103, 104, "6f7adb92278b912d48b52a6d554b54b24ee7d4ffdc41e5ce1cec2c7b87c73dd4", "P9/reader__header-late.json#0"],
+  ["P9", 910, 913, "6ae6dbfdf219b92a340b3130ae60a7503796273d174b6b37db2276b0e1111e07", "P9/convert__capacity-items.json#0"],
+  ["P9", 910, 913, "6ae6dbfdf219b92a340b3130ae60a7503796273d174b6b37db2276b0e1111e07", "P9/convert__capacity-total.json#0"],
+  ["P9", 910, 913, "6ae6dbfdf219b92a340b3130ae60a7503796273d174b6b37db2276b0e1111e07", "P9/convert__order-earlier-item-wins.json#0"],
+  ["P9", 1078, 1081, "952fc2b272501616829f8334a99da6be54554d1cb7e87910677551a051669fb0", "P9/convert__order-earlier-item-wins.json#0"],
+  ["P9", 1087, 1090, "afc6f7099482eeeef50732cd8426ec28a485f52c97599637719257f51373eb6b", "P9/convert__not-first-generation.json#0"],
+  ["P9", 1087, 1090, "afc6f7099482eeeef50732cd8426ec28a485f52c97599637719257f51373eb6b", "P9/convert__later-header-v2.json#0"],
+  ["P9", 1093, 1094, "6f7d581113d3d0a39391324ef32753a1c3ac4dd6c42a798e38fabc4d5db5f5a8", "P9/convert__order-earlier-item-wins.json#0"],
+  ["P9", 1099, 1099, "bf38a622d10fdb3caf8afc504c5b837d468c52d742f893866665705b58b5923f", "P9/convert__torn-tail.json#0"],
+  ["P9", 1166, 1169, "aea9a57d609c0580c7453b37f6d6e6b2a7a7a26f55030b0f9c9a12c15bf01193", "P9/convert__capacity-items.json#0"],
+  ["P9", 1166, 1169, "aea9a57d609c0580c7453b37f6d6e6b2a7a7a26f55030b0f9c9a12c15bf01193", "P9/convert__capacity-total.json#0"],
+  ["P9", 1183, 1185, "882072d2d1dfa1c29d6087ed38abfdd1e2a7b6837758bd66812f1913d7d11d6c", "P9/convert__capacity-total.json#0"]
 ]

@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A P9 source stop that precedes building the conversion fold.
+@derive(Eq, Show)
+pub struct SourceStop {
+    pub reason: str
+    pub offset: u64
+}
+
+priv struct LegacyMap {
+    fields: Map<str, gts.cbor.Span> = Map.new()
+    pairs: Vec<(u8, gts.cbor.Span)> = []
+}
+
+/// An item requires a source representation outside the direct map view.
+@derive(Copy)
+pub struct OutsideSourceView {}
+
+priv fn legacy_map(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64) -> LegacyMap fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = start
+    let .Whole(head) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+    if head.major == 6 && head.arg == 55799 { at += head.size }
+    let .Whole(h) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+    if h.major != 5 || h.info >= 28 || h.size != gts.cbor.head_size(h.arg) { fail OutsideSourceView {} }
+    at += h.size
+    let map = LegacyMap {}
+    let prior = gts.cbor.Span { from: at, to: at }
+    for i in 0..h.arg {
+        let from = at
+        let key = gts.cbor.read_text(d, mut at)?
+        if byte_order(d[prior.from..prior.to], d[from..at]) != .Less { fail OutsideSourceView {} }
+        prior = gts.cbor.Span { from, to: at }
+        let text = std.text.from_utf8_slice(d[key.from..key.to]) catch { _ => { fail OutsideSourceView {} } }
+        let .Complete { end: next } = w.walk(d, at) else { fail OutsideSourceView {} }
+        let omit: u8 = if text == "id" { 1 } else if text == "sig" { 2 } else { 0 }
+        map.fields.insert(text, gts.cbor.Span { from: at, to: next })
+        map.pairs.push((omit, gts.cbor.Span { from, to: next }))
+        at = next
+    }
+    if at != end { fail OutsideSourceView {} }
+    move map
+}
+
+priv fn legacy_digest(d: [u8], map: LegacyMap, header: bool) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.new()
+    let count = map.pairs.len() - 1
+    if !header && map.fields.contains("sig") { count -= 1 }
+    gts.cbor.push_head(mut bytes, 5, count)
+    for pair in map.pairs {
+        if pair.0 == 1 || !header && pair.0 == 2 { continue }
+        bytes.push_bytes(d[pair.1.from..pair.1.to])
+    }
+    let h = gts.blake3.Hasher.new()
+    h.update(bytes)
+    h.finish()
+}
+
+priv fn legacy_id(d: [u8], map: LegacyMap, key: str) -> [u8; 32] fails { OutsideSourceView, gts.cbor.Violation } {
+    let .Some(field) = map.fields.get_cloned(key) else { fail OutsideSourceView {} }
+    let at = field.from
+    let span = gts.cbor.read_fixed(d, mut at, 32)?
+    let id: [u8; 32] = [0; 32]
+    for i in 0..32 { id[i] = d[span.from + i] }
+    id
+}
+
+priv fn direct_size(d: [u8], map: LegacyMap) -> u64 fails { OutsideSourceView, gts.cbor.Violation } {
+    if map.fields.contains("x") { fail OutsideSourceView {} }
+    let .Some(value) = map.fields.get_cloned("d") else { return 0 }
+    let .Whole(h) = gts.cbor.read_head(d, value.from) else { fail OutsideSourceView {} }
+    if h.major != 2 { return value.to - value.from }
+    let at = value.from
+    let bytes = gts.cbor.read_bytes(d, mut at)?
+    bytes.to - bytes.from
+}
+
+/// Inspect the envelope of a deterministic, directly carried S1 source.
+/// None means that the envelope checks give no stop. This does not
+/// establish that the payload is convertible or validate its term ids.
+/// Supply deterministic CBOR maps with text keys. A transform or an
+/// unsupported envelope returns OutsideSourceView. Invalid typed fields
+/// return a CBOR violation.
+pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> fails { OutsideSourceView, gts.cbor.Violation } {
+    let at: u64 = 0
+    let w = gts.cbor.Walker.new()
+    let items = capacity.items_per_read
+    let decoded = capacity.decoded_bytes_per_read
+    let prior: Option<[u8; 32]> = .None
+    if d.is_empty() { return .Some(SourceStop { reason: "source_damaged", offset: 0 }) }
+    while at < d.len() {
+        let limit = SourceStop { reason: "source_exceeds_capacity", offset: at }
+        let damaged = SourceStop { reason: "source_damaged", offset: at }
+        if items == 0 { return .Some(limit) }
+        items -= 1
+        let .Complete { end } = w.walk(d, at) else {
+            if d.len() - at > capacity.stored_bytes_per_frame { return .Some(limit) }
+            return .Some(damaged)
+        }
+        if end - at > capacity.stored_bytes_per_frame { return .Some(limit) }
+        let .Whole(h) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+        if h.major != 5 && h.major != 6 { return .Some(damaged) }
+        let map = legacy_map(mut w, d, at, end)?
+        let header = map.fields.contains("gts") && !map.fields.contains("t")
+        if header {
+            let .Some(v) = map.fields.get_cloned("v") else { return .Some(damaged) }
+            if d[v.from..v.to] != b"\x01" { return .Some(damaged) }
+        } else {
+            let .Some(previous) = prior else { return .Some(damaged) }
+            let size = direct_size(d, map)?
+            if size > capacity.decoded_bytes_per_frame || size > decoded { return .Some(limit) }
+            decoded -= size
+            if legacy_id(d, map, "prev")? != previous { return .Some(damaged) }
+        }
+        let id = legacy_id(d, map, "id")?
+        if legacy_digest(d, map, header) != id { return .Some(damaged) }
+        prior = .Some(id)
+        at = end
+    }
+    .None
+}
