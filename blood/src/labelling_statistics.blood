@@ -60,6 +60,16 @@ pub struct ComponentStatistics {
     pub group_order: Vec<GroupFactor> = []
 }
 
+/// L1 limited walk charges across all branches, including discarded ones.
+@derive(Copy, Eq, Show)
+pub struct WalkCharges {
+    pub start: u64 = 0
+    pub refine: u64 = 0
+    pub fix_sum: u64 = 0
+    pub split: u64 = 0
+    pub twin: u64 = 0
+}
+
 /// One successful labelling of a lowered set. Components follow L1
 /// identity order. The size histogram gives (floor(log2(nodes)), count).
 /// The statistics have no wire encoding. Units describe the result path
@@ -69,6 +79,7 @@ pub struct LabellingStatistics {
     pub lines: u64 = 0
     pub weight: u64 = 0
     /// L1 §8.3 units of the completed walk, excluding the search-free pass.
+    pub charges: WalkCharges = WalkCharges {}
     pub limited_units: u64 = 0
     pub components: Vec<ComponentStatistics> = []
     pub top_components: u64 = 0

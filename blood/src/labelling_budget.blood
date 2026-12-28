@@ -75,6 +75,7 @@ pub struct LabellingLimit {
 /// second pass makes walk charges. Each charge saturates before testing.
 @derive(Copy)
 priv struct Walk {
+    charges: WalkCharges = WalkCharges {}
     limit: u64 = std.u64.MAX
     units: u64 = 0
 }

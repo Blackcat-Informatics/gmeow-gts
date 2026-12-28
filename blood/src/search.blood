@@ -235,11 +235,19 @@ priv fn search_component(
                 let id = call.choices[call.next]
                 call.next += 1
                 refine_cells(lines, mut current, .Some(id), mut credit)?
-                if !first_pass && !walk_charge(mut walk, current.refine_units) { return .None }
+                if !first_pass {
+                    walk.charges.refine = add(walk.charges.refine, current.refine_units)
+                    if !walk_charge(mut walk, current.refine_units) { return .None }
+                }
             }
             let charge: u64 = 0
             let fixed = fix_singletons(ranks, lines, current, mut path, call.best, mut credit, mut charge)?
-            if !first_pass && !walk_charge(mut walk, charge) { return .None }
+            if !first_pass {
+                let split = if fixed is .Some(w) { w.split_units } else { 0 }
+                walk.charges.split = add(walk.charges.split, split)
+                walk.charges.fix_sum = add(walk.charges.fix_sum, charge - split)
+                if !walk_charge(mut walk, charge) { return .None }
+            }
             let .Some(work) = fixed else {
                 assert call.best is .Some(_)
                 skip_known(mut call, twins.classes)
@@ -253,6 +261,7 @@ priv fn search_component(
             call.work = move work
             if !first_pass && call.next == 1 {
                 let _ = test_twins(mut twins, lines, call.choices, false, mut credit, mut twin_units)?
+                walk.charges.twin = add(walk.charges.twin, twin_units)
                 if !walk_charge(mut walk, twin_units) { return .None }
             }
         }

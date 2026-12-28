@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn blank_example(name: str) -> bool {
+    name == "P3/lowering-blank-inside.json" || name == "P3/lowering-twins.json"
+}
+
+priv struct BlankNodeExample {
+    tag: str
+    label: str
+    blank: u64
+    position: u64
+    h: str
+    d: str
+    quad: str
+    record: str
+    detail: str
+    lines: Vec<std.bytes.Bytes>
+}
+
+priv fn fixed_at(mut bytes: std.bytes.Bytes, position: u64) {
+    bytes.push_byte(5)
+    bytes.push_u64_be(position)
+}
+
+priv fn derive_blank(content: gts.FoldContent, row: gts.ContentLine) -> BlankNodeExample fails { BadExpectation } {
+    let .Quad(q) = row else { fail BadExpectation {} }
+    if q.graph != .None { fail BadExpectation {} }
+    let terms = content.terms.view_of()
+    let .Triple { subject: a, predicate: p, object: id } = terms[q.object] else { fail BadExpectation {} }
+    let .Some(position) = content.nested_positions.get_cloned(id) else { fail BadExpectation {} }
+    let .Triple { subject, predicate, object } = terms[id] else { fail BadExpectation {} }
+    let .Blank { source, position: .Some(blank) } = terms[subject] else { fail BadExpectation {} }
+    let pair = record(source, gts.cbor.Span { from: 0, to: source.len() }, 2)?
+    let ordinal = number(source, pair[0])?
+    let span = octets(source, pair[1])?
+    let text = std.text.from_utf8_slice(source[span.from..span.to]) catch { _ => { fail BadExpectation {} } }
+    let label = "_:($ordinal,$text)"
+    let hp = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 nested term"))
+    hp.update(source)
+    let hu = hp.finish()
+    let k = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut k, 4, 2)
+    snap_uint(mut k, 0)
+    snap_bytes(mut k, hu)
+    let message = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut message, 4, 3)
+    snap_bytes(mut message, k)
+    let sources: Vec<str> = [std.enc.hex_str(k)]
+    for part in [predicate, object] {
+        let .Iri(text) = terms[part] else { fail BadExpectation {} }
+        let v = std.bytes.Bytes.new()
+        gts.cbor.push_head(mut v, 4, 2)
+        snap_uint(mut v, 1)
+        snap_text(mut v, text)
+        let iri = std.bytes.Bytes.new()
+        snap_bytes(mut iri, v)
+        sources.push(std.enc.hex_str(iri))
+        snap_bytes(mut message, iri)
+    }
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 nested term"))
+    h.update(message)
+    let d = h.finish()
+    let node = "n#${std.enc.hex_str(d[0..4])}"
+    let detail = "{\"node\":\"$node\",\"K\":[\"${sources[0]}\",\"${sources[1]}\",\"${sources[2]}\"],\"preimage\":\"${std.enc.hex_str(message)}\",\"preimage_bytes\":${message.len()},\"d\":\"${std.enc.hex_str(d)}\",\"source_identifier\":\"815820${std.enc.hex_str(d)}\",\"position\":$position}"
+    let line = std.bytes.Bytes.new()
+    line.push_byte(0x40)
+    let s = simple_iri(mut line, terms[q.subject])?
+    let pred = simple_iri(mut line, terms[q.predicate])?
+    line.push_byte(3)
+    let left = simple_iri(mut line, terms[a])?
+    let mid = simple_iri(mut line, terms[p])?
+    fixed_at(mut line, position)
+    line.push_byte(0x20)
+    let rec = std.bytes.Bytes.new()
+    rec.push_byte(0x44)
+    rec.push_u64_be(11)
+    rec.push_bytes(b"\x82\x05\x84\x81\x01\x81\x01\x81\x01\x81\x01")
+    rec.push_u64_be(4)
+    fixed_at(mut rec, position)
+    fixed_at(mut rec, blank)
+    let inner = simple_iri(mut rec, terms[predicate])?
+    let end = simple_iri(mut rec, terms[object])?
+    let quad = "quad($s, $pred, <<$left $mid $node>>, -)"
+    let record = "record(P8205848101810181018101, $node, $label, $inner, $end)"
+    BlankNodeExample { tag: node, label, blank, position, h: std.enc.hex_str(hu), d: std.enc.hex_str(d), quad, record, detail, lines: [move line, move rec] }
+}
+
+priv fn paired_nodes(r: gts.Report) -> Vec<BlankNodeExample> fails { BadExpectation } {
+    let .Some(content) = r.content else { fail BadExpectation {} }
+    if content.lines.len() != content.nested_positions.len() || content.lines.len() > 2 { fail BadExpectation {} }
+    let nodes: Vec<BlankNodeExample> = []
+    for row in content.lines { nodes.push(derive_blank(content, row)?) }
+    nodes.sort_by { a, b => a.label.cmp(b.label) }
+    nodes
+}
+
+priv fn blank_result(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: [u8]) -> bool fails { BadExpectation } {
+    let pair = name == "P3/lowering-blank-inside.json"
+    let cut = input.len()
+    if pair {
+        if r.segments.len() != 2 { return false }
+        cut = r.segments[1].offset
+        if input[..cut] != input[cut..] { return false }
+    }
+    let .Ok(base) = try { gts.read(input[..cut], gts.ReadOptions {})? } else { return false }
+    if base.segments.len() != 1 || !base.findings.is_empty() || !base.segments[0].findings.is_empty() { return false }
+    let .Present(digest) = base.content_digest else { return false }
+    let .Some(stats) = base.labelling else { return false }
+    let .Some(size) = base.segments[0].fold_size else { return false }
+    let nodes = paired_nodes(base)?
+    let n = nodes.len()
+    if n != (if pair { 1 } else { 2 }) || nodes[0].label != "_:(0,u)" { return false }
+    if !stats.guaranteed || stats.unsettled != 0 || stats.top_components != n || stats.blank_nodes != 2 * n { return false }
+    let encoded: Vec<std.bytes.Bytes> = []
+    out.push_str(",\"result\":{\"term_nodes\":[")
+    for i in 0..n {
+        if i > 0 { out.push_str(",") }
+        out.push_str(nodes[i].detail)
+        for line in nodes[i].lines { encoded.push(line.clone()) }
+    }
+    encoded.sort_by { a, b => std.enc.hex_str(a).cmp(std.enc.hex_str(b)) }
+    let sequence = std.bytes.Bytes.new()
+    sequence.push_u64_be(encoded.len())
+    for line in encoded { sequence.push_bytes(line) }
+    let oracle = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
+    oracle.update(sequence)
+    let checked = oracle.finish()
+    if checked != digest || sequence.len() != stats.weight + 8 { return false }
+    out.push_str("],\"blank_positions\":{")
+    for i in 0..n {
+        if i > 0 { out.push_str(",") }
+        out.push_str("\"${nodes[i].label}\":${nodes[i].blank}")
+    }
+    out.push_str("},\"labelled_set\":[")
+    for i in 0..n {
+        if i > 0 { out.push_str(",") }
+        out.push_str("\"${nodes[i].quad}\"")
+    }
+    for node in nodes { out.push_str(",\"${node.record}\"") }
+    out.push_str("],\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input[..cut]))}\",\"bytes\":$cut,\"size\":$size")
+    out.push_str(",\"refusal\":null,\"lines\":$n,\"records\":0,\"nested_terms\":$n,\"labelled\":${stats.lines}")
+    out.push_str(",\"max_depth_of_a_triple_term\":1,\"weight\":${stats.weight},\"content_digest\":\"${std.enc.hex_str(digest)}\",\"guaranteed\":true")
+    out.push_str(",\"oracle_digest\":\"${std.enc.hex_str(checked)}\",\"oracle_guaranteed\":true")
+    if !simple_walk(mut out, stats) { return false }
+    if pair {
+        let full = paired_nodes(r)?
+        if full.len() != 2 || full[0].label != nodes[0].label || full[1].label != "_:(1,u)" { return false }
+        let .Present(both) = r.content_digest else { return false }
+        out.push_str(",\"findings\":[],\"Hu\":\"${nodes[0].h}\",\"Dblank\":\"${nodes[0].d}\"")
+        out.push_str(",\"file_of_two_segments\":{\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"content_digest\":\"${std.enc.hex_str(both)}\"")
+        out.push_str(",\"term_node_digests\":[\"${full[0].d}\",\"${full[1].d}\"],\"positions\":{\"${full[0].label}\":${full[0].blank},\"${full[1].label}\":${full[1].blank}}")
+        out.push_str(",\"node_positions\":[${full[0].position},${full[1].position}]}")
+    } else {
+        if nodes[1].label != "_:(0,w)" || r.content_digest != base.content_digest { return false }
+        out.push_str(",\"Dtwins\":\"${std.enc.hex_str(digest)}\",\"positions_by_name\":{\"u\":${nodes[0].blank},\"w\":${nodes[1].blank},\"n_u\":${nodes[0].position},\"n_w\":${nodes[1].position}}")
+    }
+    out.push_str("}")
+    true
+}

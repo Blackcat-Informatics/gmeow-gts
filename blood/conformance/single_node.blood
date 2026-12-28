@@ -99,15 +99,10 @@ priv fn single_result(mut out: std.bytes.Bytes, name: str, r: gts.Report, input:
     let checked = oracle.finish()
     if checked != digest || sequence.len() != stats.weight + 8 { return false }
     let hex = std.enc.hex_str(digest)
-    let start = stats.units[0]
-    let refine = stats.units[1]
-    let fix = stats.units[2] + stats.units[3]
-    if start + refine + fix != stats.limited_units { return false }
     out.push_str(",\"term_nodes\":[{\"node\":\"$node\",\"K\":[\"${sources[0]}\",\"${sources[1]}\",\"${sources[2]}\"]")
     out.push_str(",\"preimage\":\"${std.enc.hex_str(message)}\",\"preimage_bytes\":${message.len()},\"d\":\"${std.enc.hex_str(d)}\"")
     out.push_str(",\"source_identifier\":\"${std.enc.hex_str(source)}\",\"position\":0}],\"blank_positions\":{}")
-    out.push_str(",\"walk\":{\"total\":${stats.limited_units},\"allowance\":${stats.allowance},\"broken_by\":${stats.broken_by.len()}")
-    out.push_str(",\"kinds\":{\"START\":$start,\"REFINE\":$refine,\"FIX-SUM\":$fix,\"SPLIT\":0,\"TWIN\":0}}")
+    if !simple_walk(mut out, stats) { return false }
     out.push_str(",\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"bytes\":${input.len()},\"size\":$size")
     out.push_str(",\"refusal\":null,\"lines\":${content.lines.len()},\"records\":0,\"nested_terms\":1,\"labelled\":${stats.lines}")
     out.push_str(",\"max_depth_of_a_triple_term\":1,\"weight\":${stats.weight},\"content_digest\":\"$hex\",\"guaranteed\":true")

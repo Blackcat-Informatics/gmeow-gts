@@ -168,6 +168,7 @@ priv fn fix_components(
         failures.clear()
     }
     let split = ranks.len() + lines.len() - largest
+    walk.charges.split = split
     walk.units = split
     walk.limit = std.num.max(labels.limits.labelling_units, add(allowance, split))
     let components: Vec<Component> = []
@@ -175,8 +176,10 @@ priv fn fix_components(
     for top in move tops {
         let statistics = move top.stats
         let result: Option<Certificate> = .None
+        walk.charges.start = add(walk.charges.start, statistics.units[0])
         if walk_charge(mut walk, statistics.units[0]) {
             let cells = fresh(lines, mut top.selected, mut credit)?
+            walk.charges.refine = add(walk.charges.refine, cells.refine_units)
             if walk_charge(mut walk, cells.refine_units) {
                 result = search_component(ranks, lines, move cells, false, mut failures, mut credit, mut walk)?
             }
@@ -228,6 +231,7 @@ priv fn fix_components(
         }
         offset += c.positions.len()
     }
+    stats.charges = walk.charges
     stats.limited_units = walk.units
     summarize(mut stats)
     labels.statistics = .Some(move stats)

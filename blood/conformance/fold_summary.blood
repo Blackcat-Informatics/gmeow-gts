@@ -4,7 +4,7 @@
 namespace conformance
 
 priv fn fold_description(name: str) -> bool {
-    single_example(name) || name == "P3/lowering-deep.json" || name.starts_with("P3/lowering-doubling") || state_example(name) || audit_example(name) || value_example(name) || name == "P3/project__quad-lines.json" || name == "P3/labelling-held-fold.json" || name.starts_with("P3/labelling-weight-") || name.starts_with("P3/replayed-segment-")
+    name == "P3/lowering-twins-one-component.json" || name == "P3/lowering-literal-source.json" || name == "P3/lowering-none.json" || blank_example(name) || single_example(name) || name == "P3/lowering-deep.json" || name.starts_with("P3/lowering-doubling") || state_example(name) || audit_example(name) || value_example(name) || name == "P3/project__quad-lines.json" || name == "P3/labelling-held-fold.json" || name.starts_with("P3/labelling-weight-") || name.starts_with("P3/replayed-segment-")
         || name == "P3/segment-orders-three-independent.json" || name == "P3/suppress-before-content-repeated.json"
         || name == "P3/suppress-by-untrusted-party.json" || name == "P3/assertions-and-decision-keys.json"
 }
@@ -49,6 +49,10 @@ priv fn fold_trust(r: gts.Report) -> Vec<str> {
 }
 
 priv fn fold_summary(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: [u8], cse: std.json.Cursor) -> bool fails { BadExpectation, std.json.Bad } {
+    if name == "P3/lowering-twins-one-component.json" { return symmetric_result(mut out, r, input, cse)? }
+    if name == "P3/lowering-literal-source.json" { return literal_result(mut out, r, input)? }
+    if name == "P3/lowering-none.json" { return flat_result(mut out, r, input)? }
+    if blank_example(name) { return blank_result(mut out, name, r, input)? }
     if single_example(name) { return single_result(mut out, name, r, input)? }
     if name == "P3/lowering-deep.json" { return deep_result(mut out, input, cse)? }
     if name.starts_with("P3/lowering-doubling") {
