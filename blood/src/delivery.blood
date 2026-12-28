@@ -65,6 +65,8 @@ pub struct ContentRecord {
 pub struct FoldContent {
     /// Rows held for unreadable terms before union, excluding record entries.
     pub held_rows: u64 = 0
+    /// Canonical term ids of nested triples and their L1 positions.
+    pub nested_positions: Map<u64, u64> = Map.new()
     pub terms: Vec<ContentTerm> = []
     pub lines: Vec<ContentLine> = []
     pub bindings: Vec<ContentRecord> = []
@@ -166,6 +168,9 @@ priv fn deliver_fold(keys: gts.hash.Contexts, file: Dataset, labels: OwnLabels, 
     let dict = canonical_dictionary(keys, file, file.graph, labels)
     let value: u64 = 0
     for term in dict.terms {
+        if file.graph.uses.nested.contains(term.symbol) && labels.positions.get_cloned(term.symbol) is .Some(position) {
+            content.nested_positions.insert(content.terms.len(), position)
+        }
         content.terms.push(delivered_term(file, dict.ids, term, labels, mut value))
     }
     let rows = IriGraph {}
