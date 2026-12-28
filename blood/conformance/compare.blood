@@ -183,6 +183,7 @@ priv fn same_segment(
     same_option(mut o, "$field registry_version", d, e[5], s.registry_version)
     same_option(mut o, "$field hash_algorithm", d, e[6], s.hash_algorithm)
     same_option(mut o, "$field profile", d, e[7], s.profile)
+    same_number(mut o, "$field integrity", d, e[8], s.integrity.code())
     same_number(mut o, "$field anchored_frames", d, e[10], s.anchored_frames)
     same_number(mut o, "$field committed_frames", d, e[11], s.committed_frames)
     let transparent = std.bytes.Bytes.new()

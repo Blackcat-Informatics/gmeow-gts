@@ -96,6 +96,24 @@ pub enum Outcome {
     Unreadable
 }
 
+/// P7 §1.3 judges the opener, ordinary frames, item grammar and damaged regions.
+@derive(Copy, Eq, Show)
+pub enum Integrity {
+    Intact
+    IntactUnchecked
+    Damaged
+    NotChecked
+}
+
+pub fn Integrity.code(i: Integrity) -> u64 {
+    match i {
+        .Intact => 1
+        .IntactUnchecked => 2
+        .Damaged => 3
+        .NotChecked => 4
+    }
+}
+
 /// The wire result of one segment.
 pub struct SegmentReport {
     pub ordinal: u64
@@ -103,6 +121,7 @@ pub struct SegmentReport {
     pub length: u64
     pub opener: Opener
     pub outcome: Outcome
+    pub integrity: Integrity = .NotChecked
     pub header_identifier: Option<[u8; 32]>
     pub registry_version: Option<u64>
     pub hash_algorithm: Option<u64>

@@ -135,6 +135,7 @@ test "a damaged identifier is healed by the next frame and broken without one" {
     let r = read(s.bytes, ReadOptions {})
     assert r.segments[0].frames[0].link == .Healed
     assert r.segments[0].frames[1].link == .Linked
+    assert r.segments[0].integrity == .Damaged
     assert r.segments[0].frames[2].link == .Broken
     assert r.segments[0].frames[2].findings[0].code == .ChainBreak
 }
@@ -157,6 +158,7 @@ test "a resync item with a true place is found after a torn item and one with a 
 test "the total of the read refuses a frame before it is hashed and every frame after it" {
     let s = sample(3)
     let r = read(s.bytes, ReadOptions { capacity: Capacity { decoded_bytes_per_read: 5 } })
+    assert r.segments[0].integrity == .IntactUnchecked
     assert r.segments[0].frames[0].payload == .Verified
     assert r.segments[0].frames[1].payload == .Unchecked(.ExceedsCapacity)
     assert r.segments[0].frames[2].payload == .Unchecked(.ExceedsCapacity)
@@ -219,6 +221,7 @@ test "visibility counts typed envelopes even when their opener prevents a frame 
             let s = r.segments[0]
             let unknown = registry != 0 && registry != 3 && hash != 0
             assert s.outcome == (if unknown { Outcome.LinksUnavailable } else { Outcome.Unreadable })
+            assert s.integrity == (if unknown { Integrity.NotChecked } else { Integrity.Damaged })
             assert s.frames.is_empty() && s.items == 11 && s.findings.len() == 1
             assert r.left_out == 10 && !r.visible.complete()
             assert r.visible == Visibility { unfolded_suppress: 1, unopened_sealed: 1 }
@@ -232,11 +235,14 @@ test "only a resumed undelimitable region counts as an omission, while a torn ta
         append(mut d, PLAIN)
         d.push(tail)
         let prefix = read(d, ReadOptions {})
+        assert prefix.segments[0].integrity == .Intact
         assert prefix.left_out == (if tail == 0x1c { 0u64 } else { 1 })
         let opener = resync_item(d.len())
         append(mut d, opener)
         let full = read(d, ReadOptions {})
         assert full.segments.len() == 2 && full.left_out == 1
+        assert full.segments[0].integrity == (if tail == 0x1c { Integrity.Damaged } else { Integrity.Intact })
+        assert full.segments[1].integrity == .Intact
         assert full.segments[0].items == (if tail == 0x1c { 2u64 } else { 1 })
         assert full.visible.complete()
     }

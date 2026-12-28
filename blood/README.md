@@ -83,7 +83,7 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, unprotected tails and selected index checks |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
-| P7 | Whole-input report with frame fold states, rebuilds, visibility, omitted items and file end |
+| P7 | Whole-input report with segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
 The reader admits no signing or opening keys. It reports an unverified signature
@@ -147,7 +147,7 @@ For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimita
 A selection with no current whole reads exits with status 2.
 
 The whole-input comparison checks selected fields and findings of stored read results.
-It compares complete signature lists, the visibility counts, file end and number of
+It compares segment integrity, complete signature lists, visibility, file end and the number of
 omitted items even on damaged inputs. It reports differences when an expected result
 requires a held key.
 An expected authenticated end differs until the reader verifies the signature.

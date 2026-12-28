@@ -62,6 +62,7 @@ test "one packed payload can be referenced and rebuilt twice with occurrence-spe
     assert frames[1].rebuilds[0].member == .Some(3)
     assert frames[1].verified[2].bytes == b"word"
     let r = read(d, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 4 } })
+    assert r.segments[0].integrity == .IntactUnchecked
     let second = r.segments[0].frames[1]
     assert second.fold == .Folded && second.verified.len() == 2
     assert second.rebuilds[0].state == .Refused && second.findings[0].count == .Some(8)

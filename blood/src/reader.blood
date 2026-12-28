@@ -85,6 +85,8 @@ priv struct Segment {
     spans: Vec<ParitySpan>
     /// Whether the end of the segment is fixed.
     closed: bool
+    /// Lost bytes followed by a resumption point (P5 §7.2A).
+    damaged_region: bool = false
 }
 
 /// The unit digest of a range that begins at `from`, as far as the read has hashed it.
@@ -957,7 +959,10 @@ priv fn accept(mut r: State, mut w: gts.cbor.Walker, d: [u8], previous: Option<P
         step: STEP_ITEM,
     })
     let n = r.segments.len()
-    if n > 0 && !torn { r.segments[n - 1].lengths.push(o - at) }
+    if n > 0 && !torn {
+        r.segments[n - 1].lengths.push(o - at)
+        r.segments[n - 1].damaged_region = true
+    }
     close_segment(mut r, if torn { at } else { o })
 }
 
@@ -1026,6 +1031,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
                     if o > at {
                         stop(mut r, .UndelimitableInput, at, o - at)
                         r.segments[segments - 1].lengths.push(o - at)
+                        r.segments[segments - 1].damaged_region = true
                     }
                     let c = o + 5
                     if try { read_parity_content(d, mut c)? } is .Ok(content) {
@@ -1169,6 +1175,31 @@ priv fn file_end(r: State, limit: u64) -> FileEnd {
     if accounted == s.report.items { .AtValidCommit } else { .AfterCommit }
 }
 
+/// An ordinary frame's failed link or damage takes priority over any
+/// incomplete check. A refusal to rebuild or form a term can leave all
+/// payloads verified and still prevent a claim of intact data.
+priv fn segment_integrity(report: SegmentReport, damaged_region: bool) -> Integrity {
+    if report.outcome == .LinksUnavailable { return .NotChecked }
+    if report.outcome == .Unreadable || damaged_region { return .Damaged }
+    for finding in report.findings {
+        if finding.code == .MalformedValue { return .Damaged }
+    }
+    let unchecked = false
+    for f in report.frames {
+        if f.transparent { continue }
+        if f.link == .Broken || f.payload == .Damaged { return .Damaged }
+        if f.payload is .Unchecked(_) { unchecked = true }
+        for finding in f.findings {
+            if finding.code is .MalformedValue | .DamagedFrame { return .Damaged }
+            if finding.reason == .Some(.TotalFormed) { unchecked = true }
+        }
+        for rebuild in f.rebuilds {
+            if rebuild.state == .Refused { unchecked = true }
+        }
+    }
+    if unchecked { .IntactUnchecked } else { .Intact }
+}
+
 /// Reads a file. Every input has a result, damaged input included.
 pub fn read(d: [u8], options: ReadOptions) -> Report {
     let failed = options.failure is .Some(_)
@@ -1208,6 +1239,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     let blobs: Option<Vec<BlobEntry>> = .None
     if !unavailable { blobs = .Some(blob_set(mut r.segments)) }
     for s in move r.segments {
+        s.report.integrity = segment_integrity(s.report, s.damaged_region)
         for f in mut s.report.frames {
             if unavailable { f.verified.clear() }
             if f.fold is .Opaque(_) {

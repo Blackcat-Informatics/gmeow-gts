@@ -38,12 +38,14 @@ test "P5 a damaged parity shard retains coverage when the table holds" {
     let s = r.segments[0]
     assert s.findings.is_empty()
     let f = s.frames[2]
+    assert s.integrity == .Intact
     assert f.payload == .Damaged && f.fold == .NotContent
     assert f.findings[0].code == .ParityDamaged
     assert f.findings[1].code == .ParityMismatch
     assert f.findings[1].reason == .Some(.ParityShard) && f.findings[1].count == .Some(1)
     let limited = read(d, ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 16 } })
     let segment = limited.segments[0]
+    assert segment.integrity == .Intact
     assert segment.frames[2].findings[0].code == .ExceedsCapacity
     assert segment.findings[0].code == .UnprotectedTail
     assert segment.findings[0].offset == .Some(PLAIN.len())
