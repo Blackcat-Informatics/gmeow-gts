@@ -10,6 +10,9 @@ pub struct Writer {
     priv out: std.bytes.Bytes
     priv last: [u8; 32]
     priv peaks: Peaks
+    priv header_length: u64
+    /// The item end and predecessor for each full span in S.
+    priv boundaries: Vec<(u64, [u8; 32])> = []
     priv references: bool
     priv sources: Map<SourceKey, DirectUnit>
 }
@@ -44,7 +47,7 @@ priv fn start_writer(references: bool) -> Writer {
     put_uint(mut out, 1)
     for i in 0..3 { encode_option(mut out, .None) }
     let last = keys.header_id(out)
-    Writer { keys, out: move out, last, peaks: new_peaks(last), references, sources: Map.new() }
+    Writer { keys, header_length: out.len(), out: move out, last, peaks: new_peaks(last), references, sources: Map.new() }
 }
 
 priv fn put_media(mut out: std.bytes.Bytes, media: Option<str>) {
@@ -101,6 +104,9 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
     if !is_transparent(kind) {
         push_leaf(mut w.peaks, id)
         w.last = id
+        while w.boundaries.len() < w.out.len() / SPAN_MAX {
+            w.boundaries.push((w.out.len(), id))
+        }
     }
     id
 }

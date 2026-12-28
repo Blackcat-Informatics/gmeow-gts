@@ -18,6 +18,7 @@ pub struct Contexts {
     priv stored: [u32; 8]
     priv unit: [u32; 8]
     priv table: [u32; 8]
+    priv shard: [u32; 8]
 }
 
 pub fn Contexts.new() -> Contexts {
@@ -28,6 +29,7 @@ pub fn Contexts.new() -> Contexts {
         stored: gts.blake3.context_key("gts2 stored"),
         unit: gts.blake3.context_key("gts2 unit"),
         table: gts.blake3.context_key("gts2 parity table"),
+        shard: gts.blake3.context_key("gts2 shard"),
     }
 }
 
@@ -69,6 +71,9 @@ pub fn Contexts.unit_digest(c: Contexts, bytes: [u8]) -> [u8; 32] { one(c.unit, 
 
 /// An incremental unit digest.
 pub fn Contexts.unit_hasher(c: Contexts) -> gts.blake3.Hasher { gts.blake3.Hasher.derive(c.unit) }
+
+/// The full hash of a padded data shard or a parity shard. P5 uses the first 16 bytes.
+pub fn Contexts.shard_hash(c: Contexts, bytes: [u8]) -> [u8; 32] { one(c.shard, b"", bytes) }
 
 /// The digest of a parity table, over the header identifier and the two digest lists as written.
 pub fn Contexts.table_digest(c: Contexts, header_id: [u8], lists: [u8]) -> [u8; 32] {

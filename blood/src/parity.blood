@@ -19,6 +19,7 @@ priv struct ParityContent {
 @derive(Copy)
 priv struct ParitySpan {
     position: u64
+    usable: bool
     first: u64
     end: u64
 }

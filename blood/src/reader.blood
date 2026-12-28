@@ -594,10 +594,13 @@ priv fn judge_parity(
         whole = whole && e.shaped
     } else if link != .Broken && content is .Some(c) {
         if !has_valid_span(c) || c.anchor != s.chain.last || is_covered(s.spans, c.first) { whole = false }
-        if whole && check.state == .Verified && e.payload is .Some(p) {
+        // Damage to the parity bytes alone leaves a verified table usable.
+        let usable = false
+        if whole && !(check.state is .Unchecked(_)) && e.payload is .Some(p) {
             whole = holds_table(k, d[p.from..p.to], c, s.id)
+            usable = whole
         }
-        s.spans.push(ParitySpan { position, first: c.first, end: c.end })
+        s.spans.push(ParitySpan { position, usable, first: c.first, end: c.end })
     } else {
         whole = false
     }
@@ -1182,6 +1185,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
     for s in mut r.segments {
         if s.report.outcome == .Readable {
+            check_protection(r.keys, d, mut s)
             check_sealed_segment(mut s)
             check_key_table(d, mut s)
             fold_frames(mut s)
@@ -1224,7 +1228,9 @@ pub struct Refused {
 }
 
 /// Whether the finding only informs: it reports nothing that is wrong with the bytes.
-pub fn Finding.is_information(f: Finding) -> bool { f.code is .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit }
+pub fn Finding.is_information(f: Finding) -> bool {
+    f.code is .LineageBegins | .ProfileNotChecked | .UncommittedTail | .UnreferencedUnit | .UnprotectedTail
+}
 
 /// Reads a file that has to be sound and fails with the first finding that is not information. The
 /// error carries the finding, with the code and the reason that the registry gives it.

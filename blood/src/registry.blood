@@ -10,6 +10,8 @@ pub const REGISTRY_VERSION: u64 = 3
 /// The reason of a finding. `code` gives its value in the registry.
 @derive(Copy, Eq, Show)
 pub enum Reason {
+    DataShard
+    ParityShard
     UnknownCodec
     UnknownFrameType
     NotDeterministic
@@ -46,6 +48,8 @@ pub enum Reason {
 
 pub fn Reason.code(r: Reason) -> u64 {
     match r {
+        .DataShard => 40
+        .ParityShard => 41
         .UnknownCodec => 1
         .UnknownFrameType => 2
         .NotDeterministic => 3
@@ -107,6 +111,10 @@ pub enum FindingCode {
     ConflictingDeclaration
     ExceedsCapacity
     ParityDamaged
+    ParityMismatch
+    ParityUnexplained
+    ParityStale
+    UnprotectedTail
     LineageBegins
     LineageMismatch
     ProfileNotChecked
@@ -138,6 +146,10 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .ConflictingDeclaration => 45
         .ExceedsCapacity => 20
         .ParityDamaged => 30
+        .ParityMismatch => 31
+        .ParityUnexplained => 32
+        .ParityStale => 33
+        .UnprotectedTail => 36
         .LineageBegins => 42
         .LineageMismatch => 43
         .ProfileNotChecked => 48

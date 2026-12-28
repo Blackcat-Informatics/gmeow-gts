@@ -51,6 +51,9 @@ payloads of the same eligible type. This discloses equality and distance within 
   one frame. An empty directory fails with `Refused`.
 - `commit` covers the prefix up to that point. `finish` consumes the writer and returns the
   encoded bytes. It adds no implicit commit, index or signature.
+- `finish_with_parity` writes the same ordinary bytes with P5 parity. Each item
+  that reaches a full span is followed by its parity frames in span order.
+  The final frame protects any remaining bytes, including the opener.
 
 ### Read a file
 
@@ -78,7 +81,7 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
 | P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings and suppression grammar |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
-| P5 | Commit counts and roots, committed prefixes, tail findings, envelope and parity checks, selected index checks |
+| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, unprotected tails and selected index checks |
 | P7 | Whole-input report with frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
@@ -93,6 +96,11 @@ complete indexes and repair, signature verification, sealing and opening, forwar
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
+
+The reader checks data and parity shards against their stored digest lists. A
+damaged payload can still supply the table when its layout and table digest
+pass. The reader reports stale spans and unexplained mismatches. It does
+not yet recover bytes or report repair outcomes.
 
 The reader checks repeated annotations within a frame after validating the counts.
 It compares the terms as written, including the components of triples, the text in

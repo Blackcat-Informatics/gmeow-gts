@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P5 §6.1 uses powers of x modulo x^8 + x^4 + x^3 + x^2 + 1.
+/// Duplicate the exponent table to avoid reduction in the inner loop.
+priv struct Field {
+    log: [u8; 256] = [0; 256]
+    exp: [u8; 510] = [0; 510]
+}
+
+priv fn field_tables() -> Field {
+    let field = Field {}
+    let value: u64 = 1
+    for i in 0..255 {
+        field.log[value] = i.to_u8()
+        field.exp[i] = value.to_u8()
+        field.exp[i + 255] = value.to_u8()
+        value *= 2
+        if value >= 256 { value ^= 0x11d }
+    }
+    field
+}
+
+/// Add one data shard times the Cauchy coefficient for this row and column.
+priv fn add_shard(field: Field, column: u64, row: u64, bytes: [u8], mut result: Vec<u8>, offset: u64) {
+    let power = 255 - field.log[(255 - row) ^ column].to_u64()
+    for i in 0..bytes.len() {
+        if bytes[i] != 0 {
+            result[offset + i] ^= field.exp[power + field.log[bytes[i]].to_u64()]
+        }
+    }
+}
+
+priv fn write_span(mut w: Writer, field: Field, header: [u8; 32], data: [u8], first: u64) {
+    let layout = shards_of(data.len())
+    let depth = layout.parity / 4
+    let parity: Vec<u8> = []
+    for i in 0..layout.parity * layout.size { parity.push(0) }
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, 3)
+    put_array(mut payload, layout.data)
+    let padded: [u8; 4096] = [0; 4096]
+    for i in 0..layout.data {
+        let start = i * layout.size
+        let shard = data[start..std.num.min(data.len(), start + layout.size)]
+        let hash: [u8; 32] = [0; 32]
+        if shard.len() == layout.size {
+            hash = w.keys.shard_hash(shard)
+        } else {
+            for j in 0..shard.len() { padded[j] = shard[j] }
+            hash = w.keys.shard_hash(padded[..layout.size])
+        }
+        put_bytes(mut payload, hash[..16])
+        for row in 0..4 {
+            add_shard(field, i / depth, row, shard, mut parity, (4 * (i % depth) + row) * layout.size)
+        }
+    }
+    put_array(mut payload, layout.parity)
+    for i in 0..layout.parity {
+        let at = i * layout.size
+        let hash = w.keys.shard_hash(parity[at..at + layout.size])
+        put_bytes(mut payload, hash[..16])
+    }
+    let table = w.keys.table_digest(header, payload.view_of()[1..])
+    put_bytes(mut payload, parity)
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 5)
+    put_uint(mut content, 1)
+    put_uint(mut content, first)
+    put_uint(mut content, first + data.len())
+    put_bytes(mut content, w.last)
+    put_bytes(mut content, table)
+    let _ = emit(mut w, PARITY, content, payload)
+}
+
+/// Finish with P5 parity after each item that reaches one or more full spans,
+/// followed by a short span for any remainder. Preserve ordinary bytes and references.
+pub fn Writer.finish_with_parity(move w: Writer) -> Vec<u8> {
+    let field = field_tables()
+    let stream = std.mem.replace(mut w.out, std.bytes.Bytes.new())
+    let data = stream.view_of()
+    let header = w.keys.header_id(data[..w.header_length])
+    let last = w.last
+    let first: u64 = 0
+    let copied: u64 = 0
+    let boundaries = std.mem.replace(mut w.boundaries, [])
+    for item in boundaries {
+        w.out.push_bytes(data[copied..item.0])
+        copied = item.0
+        w.last = item.1
+        write_span(mut w, field, header, data[first..first + SPAN_MAX], first)
+        first += SPAN_MAX
+    }
+    w.out.push_bytes(data[copied..])
+    if first < data.len() {
+        w.last = last
+        write_span(mut w, field, header, data[first..], first)
+    }
+    w.finish()
+}

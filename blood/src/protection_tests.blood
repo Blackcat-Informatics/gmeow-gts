@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn protected_blob(size: u64) -> Vec<u8> {
+    let w = Writer.new()
+    let data: Vec<u8> = []
+    for i in 0..size { data.push(71) }
+    let _ = w.blob(data, .None)
+    let _ = w.commit()
+    w.finish_with_parity()
+}
+
+test "P5 parity covers a padded shard and two full spans reached by one item" {
+    let k = gts.hash.Contexts.new()
+    // Independent encodings from the Cauchy matrix and the ordinary frame identities.
+    for row in [
+        (4u64, "2c3eb4ce59df86f979f25740102ceaedd10300628d454a90766881a3bc3d088c"),
+        (2 * SPAN_MAX, "41dc59b7f5747eaa1eadc23fa19de9119585c87135fc02f2eb1e4f24beab7bb8"),
+    ] {
+        let d = protected_blob(row.0)
+        assert std.enc.hex_str(k.unit_digest(d)) == row.1
+        let r = read(d, ReadOptions {})
+        assert r.end == .AtValidCommit
+        let s = r.segments[0]
+        assert s.findings.is_empty() && s.committed_frames == 2
+        assert s.frames.len() == 3 + row.0 / SPAN_MAX
+        for f in s.frames { assert f.findings.is_empty() }
+    }
+}
+
+test "P5 a damaged parity shard retains coverage when the table holds" {
+    let d = protected_blob(4)
+    // The frame ends in its 32-byte identifier and the empty signatures list.
+    d[d.len() - 36] ^= 1
+    let r = read(d, ReadOptions {})
+    let s = r.segments[0]
+    assert s.findings.is_empty()
+    let f = s.frames[2]
+    assert f.payload == .Damaged && f.fold == .NotContent
+    assert f.findings[0].code == .ParityDamaged
+    assert f.findings[1].code == .ParityMismatch
+    assert f.findings[1].reason == .Some(.ParityShard) && f.findings[1].count == .Some(1)
+    let limited = read(d, ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 16 } })
+    let segment = limited.segments[0]
+    assert segment.frames[2].findings[0].code == .ExceedsCapacity
+    assert segment.findings[0].code == .UnprotectedTail
+    assert segment.findings[0].offset == .Some(PLAIN.len())
+    assert segment.findings[0].length == .Some(f.offset - PLAIN.len())
+}
