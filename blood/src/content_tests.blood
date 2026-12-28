@@ -15,7 +15,7 @@ test "registry 3 alone is current and the actual header bytes govern every forei
         assert segment.registry_version == .Some(version.to_u64())
         assert segment.header_identifier == .Some(header)
         assert segment.frames[0].link == .Linked && segment.frames[0].payload == .Verified
-        assert r.blobs.len() == 1
+        assert r.blobs is .Some(blobs) && blobs.len() == 1
         if version == 3 {
             assert segment.findings.is_empty()
         } else {
@@ -23,6 +23,20 @@ test "registry 3 alone is current and the actual header bytes govern every forei
             assert segment.findings[0].code == .UnsupportedRegistryVersion
         }
     }
+}
+
+test "closed grammar violations of unknown foreign items retain both findings" {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    d[3] = 2
+    append(mut d, b"\x82\x07\xa0")
+    let r = read(d, ReadOptions {})
+    assert r.segments.len() == 1 && r.segments[0].items == 2
+    let findings = r.segments[0].findings
+    assert findings.len() == 3
+    assert findings[0].code == .UnsupportedRegistryVersion
+    assert findings[1].reason == .Some(.UnknownItemKind)
+    assert findings[2].reason == .Some(.WrongType)
 }
 
 priv fn iri_run(mut w: Writer, base: u64, prefix: u64) {
@@ -75,6 +89,64 @@ test "a binary blob bypasses depth checks and a shallow payload decision wins be
     assert frames[2].findings[0].reason == .Some(.WrongLength)
 }
 
+test "an unknown foreign binding leaf does not suppress a later depth refusal or stop the next frame" {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    d[3] = 4
+    let k = gts.hash.Contexts.new()
+    let header = k.header_id(d)
+    let nested = std.bytes.Bytes.new()
+    nested.push_bytes(b"\x81\x82\x82\x04")
+    for i in 0..1024 { nested.push_byte(0x81) }
+    nested.push_bytes(b"\x00\x00")
+    let identity = std.bytes.Bytes.new()
+    identity.push_bytes(b"\x06\xf5\xf4\x81\x01")
+    put_uint(mut identity, nested.len())
+    put_bytes(mut identity, k.payload_digest(nested))
+    let id = k.frame_id(header, identity)
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x8b\x02")
+    frame.push_bytes(identity)
+    frame.push_bytes(b"\x81\x01")
+    put_bytes(mut frame, nested)
+    put_bytes(mut frame, id)
+    frame.push_byte(0x80)
+    append(mut d, frame)
+    let _ = push_blob(mut d, id, 1)
+    let report = read(d, ReadOptions {})
+    let first = report.segments[0].frames[0]
+    assert first.payload == .Unchecked(.ExceedsCapacity)
+    assert first.findings[0].reason == .Some(.NestingDepth)
+    assert report.segments[0].frames[1].fold == .Folded
+    assert report.blobs is .Some(blobs) && blobs.len() == 1
+}
+
+test "an oversized content record reserves no ids and supplies no key index" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x8e")
+    for i in 0..7 { c.push_bytes(b"\x82\x01\x01\x82\x02\x01") }
+    c.push_bytes(b"\x01\x02")
+    let _ = emit(mut w, 1, c, b"\x80")
+    iri_run(mut w, 0, 1)
+    let keys = std.bytes.Bytes.new()
+    keys.push_bytes(b"\x82\x01\x00")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x83")
+    let id: [u8; 32] = [11; 32]
+    put_bytes(mut p, id)
+    p.push_bytes(b"\x01\x40\x80")
+    let _ = emit(mut w, KEYS, keys, p)
+    ciphertext(mut w, std.u64.MAX)
+    let _ = w.commit()
+    let report = read(w.finish(), ReadOptions { capacity: Capacity { stored_bytes_per_frame: 40 } })
+    let frames = report.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.StoredSize)
+    assert frames[1].fold == .Folded
+    assert frames[2].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert frames[3].findings[0].reason == .Some(.StoredSize)
+}
+
 priv fn clear_keys(mut w: Writer) {
     let c = std.bytes.Bytes.new()
     c.push_bytes(b"\x82\x01\x01")
@@ -116,6 +188,27 @@ test "P8 a bad recipient costs only the entry and a later resolution reports the
     assert frames[1].findings[1].count == .Some(2)
     assert frames[2].payload == .Verified && frames[2].findings.is_empty()
     assert frames[2].verified.is_empty()
+}
+
+test "outer sealed reference bytes are checked as ciphertext before storage admission" {
+    let w = Writer.new()
+    ciphertext(mut w, 0)
+    let bytes = w.finish()
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker, bytes, PLAIN.len(), bytes.len(), REGISTRY_VERSION)
+    let changed: Vec<u8> = []
+    append(mut changed, bytes[..e.at[7]])
+    append(mut changed, b"\x82\x03\x00")
+    append(mut changed, bytes[e.at[8]..])
+    let linked = read(changed, ReadOptions {})
+    let f = linked.segments[0].frames[0]
+    assert f.payload == .Verified && f.findings[0].reason == .Some(.ForbiddenCombination)
+    assert f.findings[0].step == 11
+    changed[changed.len() - 2] ^= 1
+    let broken = read(changed, ReadOptions {})
+    let g = broken.segments[0].frames[0]
+    assert g.payload == .Verified && g.fold == .Opaque(.ChainBreak)
+    for issue in g.findings { assert issue.code != .MalformedValue }
 }
 
 test "a later keys frame prohibits a clear closing index even with a broken link" {

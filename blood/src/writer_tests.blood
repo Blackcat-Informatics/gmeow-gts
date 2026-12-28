@@ -56,7 +56,7 @@ test "one packed payload can be referenced and rebuilt twice with occurrence-spe
     let _ = w.commit()
     let d = w.finish()
     let ok = read_sound(d, ReadOptions {})?
-    assert ok.blobs.len() == 2
+    assert ok.blobs is .Some(blobs) && blobs.len() == 2
     let frames = ok.segments[0].frames
     assert frames[1].length < frames[0].length
     assert frames[1].rebuilds[0].member == .Some(3)

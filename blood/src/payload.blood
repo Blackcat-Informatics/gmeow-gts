@@ -140,7 +140,11 @@ priv fn inspect_payload(
         }
         let check = try { typed_payload(mut content, bytes[..cut], t, foreign, mut budget)? }
         if check is .Err(v) {
-            if cut == bytes.len() || v.at < cut { return .Some(content_fault(t, v.reason)) }
+            // A foreign payload tag ends type checking without a typed failure.
+            // Its remaining bytes still incur the independent depth walk.
+            if cut == bytes.len() || v.at < cut && v.reason != .UnknownFrameType {
+                return .Some(content_fault(t, v.reason))
+            }
         } else if cut == bytes.len() {
             if content.refused is .Some(n) {
                 return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 })

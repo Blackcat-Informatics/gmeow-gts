@@ -32,7 +32,7 @@ pub fn main() fails { gts.Refused } {
     let _ = writer.commit()
     let bytes = writer.finish()
     let report = gts.read_sound(bytes, gts.ReadOptions {})?
-    assert report.blobs[0].digest == digest
+    assert report.blobs is .Some(blobs) && blobs[0].digest == digest
     assert report.segments[0].frames[0].verified[0].bytes == b"payload"
 }
 ```
@@ -67,7 +67,9 @@ The reader uses registry 3. A different positive registry declaration gives
 `FrameReport.verified` supplies complete bytes by declaration, including the directory index
 for pack members. A failed unit or rebuild supplies no bytes. A missing dependency leaves the
 declaration in the blob set. `FrameReport.rebuilds` records every charged declaration, including
-refusals. An external declaration alone supplies no bytes.
+refusals. An external declaration alone supplies no bytes. When the source fails or the
+reader stops at the item or wire depth limit, the blob set is absent and no verified
+content is delivered. The frame results retain the outcomes of checks already performed.
 
 ## Coverage
 

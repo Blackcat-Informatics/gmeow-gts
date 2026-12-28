@@ -82,7 +82,7 @@ priv fn judge_recipients(k: KeyRecord, assigned: Map<DigestKey, u64>, mut f: Fra
 }
 
 priv fn seal_index(d: [u8], e: Envelope) -> Option<u64> {
-    if e.frame_type != .Some(SEALED) { return .None }
+    if !e.content_available || e.frame_type != .Some(SEALED) { return .None }
     let at = e.at[4]
     let c = d[..e.at[5]]
     let read = try {

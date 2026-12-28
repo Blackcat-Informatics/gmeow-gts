@@ -63,7 +63,7 @@ priv fn range_root(p: Peaks) -> [u8; 32] {
 }
 
 /// Recompute after resynchronization, when every effective identifier is final.
-priv fn check_commits(d: [u8], mut s: Segment, limit: u64) {
+priv fn check_commits(d: [u8], mut s: Segment) {
     let peaks = new_peaks(s.id)
     let tail: u64 = 0
     let first: u64 = 0
@@ -76,7 +76,7 @@ priv fn check_commits(d: [u8], mut s: Segment, limit: u64) {
             if tail == 0 { first = s.report.frames[i].position }
             tail += 1
         }
-        if t == COMMIT && element_length(state.envelope, 4) <= limit
+        if t == COMMIT && state.envelope.content_available
             && check_commit(d, state.envelope, peaks, mut s.report.frames[i]) {
             s.report.committed_frames = peaks.count
             tail = 0

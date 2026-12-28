@@ -13,7 +13,7 @@ test "a consumer writes and extracts a committed blob without any host access" {
     let bytes = writer.finish()
     let report = gts.read_sound(bytes, gts.ReadOptions {})?
     assert report.segments[0].committed_frames == 2
-    assert report.blobs[0].digest == digest
+    assert report.blobs is .Some(blobs) && blobs[0].digest == digest
     let item = report.segments[0].frames[0].verified[0]
     assert item.kind == .Blob && item.member == .Some(0)
     assert item.bytes == b"payload"

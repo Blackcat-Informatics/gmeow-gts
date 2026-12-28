@@ -39,6 +39,8 @@ priv struct Envelope {
     typed: bool = true
     /// Whether the content record has the shape of the frame type.
     shaped: bool = false
+    /// Field grammar and identity still use the wire bytes when the content limit refuses values.
+    content_available: bool = true
     /// Whether a rule on a value of element 7 or 8 damages the payload.
     spoiled: bool = false
     /// The first field rule of the envelope that the frame breaks.
@@ -179,7 +181,8 @@ priv fn read_storage(d: [u8], mut e: Envelope, registry: u64) fails { gts.cbor.V
         if n != 2 { refuse(e.at[7], .WrongLength)? }
         e.storage = .Reference(gts.cbor.read_uint(d, mut at)?)
         let refers = t > 0 && t <= PACK && t != EXTERNAL
-        if !refers || e.decoded_length == .Some(0) {
+        // P1-40b defers outer sealed storage to P8-19. Only R11 can reject it.
+        if t != SEALED && (!refers || e.decoded_length == .Some(0)) {
             e.spoiled = true
             note(mut e, 7, .ForbiddenCombination)
         }
@@ -256,7 +259,7 @@ priv fn read_envelope(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, reg
     match try { gts.cbor.read_bytes(d, mut at)? } {
         .Ok(s) => {
             e.payload = .Some(s)
-            if e.storage is .Reference(_) && s.len() > 0 {
+            if t != SEALED && e.storage is .Reference(_) && s.len() > 0 {
                 e.spoiled = true
                 note(mut e, 8, .ForbiddenCombination)
             }

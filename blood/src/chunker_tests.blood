@@ -26,7 +26,7 @@ test "P4 golden stream reaches both masks and the writer restarts the window for
     assert w.value(bytes)? == blob
     let _ = w.commit()
     let r = read_sound(w.finish(), ReadOptions {})?
-    assert r.blobs.len() == 1 && r.blobs[0].state == .Complete
+    assert r.blobs is .Some(blobs) && blobs.len() == 1 && blobs[0].state == .Complete
     let frames = r.segments[0].frames
     assert frames[4].verified[0].kind == .Blob
     assert frames[9].verified[0].kind == .Value

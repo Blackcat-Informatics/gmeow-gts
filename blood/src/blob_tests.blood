@@ -35,7 +35,7 @@ test "P4 chooses the first good unit at or before the declaration and withholds 
     let _ = w.commit()
     let r = read(w.finish(), ReadOptions {})
     let frames = r.segments[0].frames
-    assert r.blobs.is_empty()
+    assert r.blobs is .Some(blobs) && blobs.is_empty()
     assert frames[0].payload == .Verified
     assert frames[0].findings.len() == 1
     assert frames[0].findings[0].reason == .Some(.PayloadDigest)
@@ -75,8 +75,7 @@ test "P4 unit scope ends at the segment and the rebuild budget persists after a 
     let last = r.segments[2].frames[2]
     assert last.rebuilds[0].state == .Refused
     assert last.findings[0].count == .Some(5)
-    assert r.blobs.len() == 2
-    for b in r.blobs { assert b.state == .Unchecked }
+    assert r.blobs is .Some(blobs) && blobs.len() == 2 && blobs[0].state == .Unchecked && blobs[1].state == .Unchecked
 }
 
 priv fn packed_value(trailing: bool) -> Vec<u8> {
@@ -133,11 +132,27 @@ test "blob names merge across segments with bytewise media ordering and minimum 
     bytes.push_bytes(a.finish())
     bytes.push_bytes(b.finish())
     let report = read(bytes, ReadOptions {})
-    assert report.blobs.len() == 1
-    let entry = report.blobs[0]
-    assert entry.state == .Complete && entry.length == 6
-    assert entry.media_types.len() == 2 && entry.media_types[0] == "Z" && entry.media_types[1] == "aa"
+    assert report.blobs is .Some(blobs) && blobs.len() == 1
+    if report.blobs is .Some(set) {
+        let entry = set[0]
+        assert entry.state == .Complete && entry.length == 6
+        assert entry.media_types.len() == 2 && entry.media_types[0] == "Z" && entry.media_types[1] == "aa"
+    }
     assert report.segments[0].frames[2].verified[0].bytes == b"abcdef"
     assert report.segments[1].frames[1].verified[0].bytes == b"abcdef"
     assert report.segments[1].frames[2].findings[0].code == .ConflictingDeclaration
+
+    // Each stop preserves frame checks but prevents R16 and content delivery.
+    let failure = ReadFailure { offset: bytes.len(), length: 1 }
+    stopped_blob_read(read(bytes, ReadOptions { failure: .Some(failure) }))
+    stopped_blob_read(read(bytes, ReadOptions { capacity: Capacity { items_per_read: 9 } }))
+    for i in 0..1025 { bytes.push_byte(0x81) }
+    stopped_blob_read(read(bytes, ReadOptions {}))
+}
+
+priv fn stopped_blob_read(r: Report) {
+    assert r.blobs is .None
+    assert r.segments[0].frames[2].rebuilds[0].state == .Verified
+    assert r.segments[0].frames[2].verified.is_empty()
+    for finding in r.segments[1].frames[2].findings { assert finding.code != .ConflictingDeclaration }
 }
