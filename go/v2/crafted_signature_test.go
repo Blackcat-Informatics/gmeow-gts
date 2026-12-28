@@ -121,18 +121,12 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	})
 	t.Run("unsigned auth files", func(t *testing.T) {
 		// auth-empty-segment is the header alone: a segment with no counted frame.
-		empty, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		empty := readerInputOpener(1)
 		compareDerived(t, empty.Bytes(), "auth-empty-segment.bin")
 		// auth-none and auth-proof-only are the honest blob frame and an unsigned commit over it: a root
 		// that holds with no signature. Their stored bytes are the same.
 		frames := storedFrames(t, honest)
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
 			t.Fatal(err)
 		}
@@ -148,10 +142,7 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	// fails. Signatures are made by composite key B, the key the coverage files name.
 	coverageWriter := func(t *testing.T) *SegmentWriter {
 		t.Helper()
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		first := storedFrames(t, honest)[0]
 		if _, err := writer.Append(first.frameType, first.content, first.payload); err != nil {
 			t.Fatal(err)
@@ -389,10 +380,7 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 		// plus one, and the larger comes first: the list is out of order. In sig-list-grammar-first
 		// the signer's record comes first and the second record names the signer's identifier
 		// without its last byte, 31 bytes: the grammar of the second record is judged first.
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		if _, err := writer.AppendSignedWith(honestFrame.frameType, honestFrame.content, honestFrame.payload, key); err != nil {
 			t.Fatal(err)
 		}
@@ -426,10 +414,7 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 		// F1 is signed by composite key B, F2 follows it unsigned, and the identifier field of F1
 		// is then replaced by 32 zero bytes. F2 links to the identifier F1 was written with, so F1 is
 		// healed and the signature over its written identifier stays valid.
-		signedWriter, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		signedWriter := readerInputOpener(1)
 		first, err := signedWriter.AppendSignedWith(honestFrame.frameType, honestFrame.content, honestFrame.payload, key)
 		if err != nil {
 			t.Fatal(err)
@@ -444,10 +429,7 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 		// A blob frame with the payload "F1, another" and an unsigned commit over it. The signature
 		// list of the commit is replaced by one record: the signature of the honest commit of the
 		// honest segment, which is made over another frame.
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		if _, err := writer.Append(9, blobRecord("F1, another"), []byte("F1, another")); err != nil {
 			t.Fatal(err)
 		}
@@ -482,19 +464,13 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 		// frame of type 2, the second a quads frame, whose content and payload are declared inputs, the second signed by
 		// the same key.
 		index := storedFrames(t, vectorBytes(t, "auth-empty-segment-index.bin"))[0]
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		if _, err := writer.AppendSignedWith(index.frameType, index.content, index.payload, key); err != nil {
 			t.Fatal(err)
 		}
 		compareDerived(t, writer.Bytes(), "auth-empty-segment-index.bin")
 		frames := storedFrames(t, vectorBytes(t, "auth-non-commit.bin"))
-		other, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		other := readerInputOpener(1)
 		if _, err := other.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
 			t.Fatal(err)
 		}
@@ -507,10 +483,7 @@ func TestCraftedSignatureFilesAreDerivedFromWrittenSegments(t *testing.T) {
 		// A blob frame with the payload "F1 payload bytes", whose commit is signed by the key of
 		// seed 00..1f. The payload bytes are then changed to "F1 qayload bytes": its stated digest
 		// is kept, so the frame's integrity is damaged while the signature over the commit holds.
-		writer, err := NewSegmentWriter(SegmentOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
+		writer := readerInputOpener(1)
 		if _, err := writer.Append(9, blobRecord("F1 payload bytes"), []byte("F1 payload bytes")); err != nil {
 			t.Fatal(err)
 		}
@@ -540,10 +513,7 @@ func reverse(data []byte) {
 func honestCompositeCommitMessage(t *testing.T, key CompositeKey) (Digest, Digest) {
 	t.Helper()
 	frames := storedFrames(t, vectorBytes(t, "composite-honest.bin"))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
 		t.Fatal(err)
 	}

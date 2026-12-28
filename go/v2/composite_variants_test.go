@@ -12,7 +12,7 @@ import (
 )
 
 // TestCompositeVariantFilesAreDerivedFromTheCompositeSigning rebuilds three P6 composite inputs
-// from P6/composite-honest.bin, the commit the writer reproduces in TestCompositeHonestIsWrittenByteForByte.
+// from P6/composite-honest.bin. The signatures are made over the opener and the commit that file stores.
 // The composite key is the one of seed 40..7f. Each file changes one half or the representative
 // that the halves sign:
 //   - composite-prehash-wrong: both halves sign the representative with SHA-256 of the subject in
@@ -32,20 +32,9 @@ func TestCompositeVariantFilesAreDerivedFromTheCompositeSigning(t *testing.T) {
 		t.Fatal(err)
 	}
 	honest := vectorBytes(t, "composite-honest.bin")
-	frames := storedFrames(t, honest)
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-		t.Fatal(err)
-	}
-	commit, err := writer.CommitSignedWith(key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	opener, commit := storedCommitSubject(t, honest)
 	record := SignatureRecord{Algorithm: CompositeAlgorithm, KeyID: KeyIdentifier(CompositeAlgorithm, key.PublicKey())}
-	subject := SignedMessage(record, writer.opener, commit)
+	subject := SignedMessage(record, opener, commit)
 	prefix := compositeRecordPrefix(record.KeyID)
 	if count := bytes.Count(honest, prefix); count != 1 {
 		t.Fatalf("the composite record occurs %d times, want once", count)
@@ -78,6 +67,27 @@ func TestCompositeVariantFilesAreDerivedFromTheCompositeSigning(t *testing.T) {
 	compareDerivedComposite(t, stripped, "composite-stripped-half.bin")
 }
 
+// storedCommitSubject returns the identifier of the opener and of the commit frame that a corpus
+// file stores. The file is read as reader input, so a signature derived from them is made over the
+// opener identifier the file itself names and not over the one a writer would emit.
+func storedCommitSubject(t *testing.T, stored []byte) (opener, commit Digest) {
+	t.Helper()
+	output := ReadWire(stored, DefaultReadCapacity())
+	if output.Dispatch != SecondGeneration || len(output.Segments) != 1 || output.Segments[0].Opener.ID == nil {
+		t.Fatal("the corpus file does not read as one second generation segment with an opener identifier")
+	}
+	found := false
+	for _, item := range output.Segments[0].Items {
+		if item.Frame != nil && item.Frame.Type == commitType && item.Frame.EffectiveID != nil {
+			commit, found = *item.Frame.EffectiveID, true
+		}
+	}
+	if !found {
+		t.Fatal("the corpus file holds no commit frame")
+	}
+	return *output.Segments[0].Opener.ID, commit
+}
+
 // compositeRecordPrefix returns the encoded head of a composite signature record: its algorithm and
 // key identifier, before the value.
 func compositeRecordPrefix(keyID Digest) []byte {
@@ -89,8 +99,9 @@ func compositeRecordPrefix(keyID Digest) []byte {
 // compareDerivedComposite fails the test unless derived is the stored P6 file name.
 func compareDerivedComposite(t *testing.T, derived []byte, name string) {
 	t.Helper()
-	if stored := vectorBytes(t, name); !bytes.Equal(derived, stored) {
-		t.Fatalf("the derived file differs from P6/%s:\n got % x\nwant % x", name, derived, stored)
+	stored := vectorBytes(t, name)
+	if !bytes.Equal(derived, stored) {
+		t.Fatalf("the derived file differs from %s:\n got % x\nwant % x", name, derived, stored)
 	}
 }
 

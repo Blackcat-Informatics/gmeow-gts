@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -26,32 +25,29 @@ func TestSignatureAddedOtherKeyTrustedIsWrittenByteForByte(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			stored := vectorBytes(t, "signature-added-other-key-trusted."+c.name+".bin")
-			frames, closing := storedFramesBeforeClosing(t, stored)
+			frames, _ := storedFramesBeforeClosing(t, stored)
 			if len(frames) != 3 {
 				t.Fatalf("got %d frames, want 3", len(frames))
 			}
-			writer, err := NewSegmentWriter(SegmentOptions{})
-			if err != nil {
-				t.Fatal(err)
+			build := func(writer *SegmentWriter) []byte {
+				if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.CommitSignedWith(c.signed...); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := writer.Append(frames[2].frameType, frames[2].content, frames[2].payload); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.WriteOffsets(); err != nil {
+					t.Fatal(err)
+				}
+				if err := writer.WriteLocator(); err != nil {
+					t.Fatal(err)
+				}
+				return writer.Bytes()
 			}
-			if _, err := writer.Append(frames[0].frameType, frames[0].content, frames[0].payload); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.CommitSignedWith(c.signed...); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := writer.Append(frames[2].frameType, frames[2].content, frames[2].payload); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.WriteOffsets(); err != nil {
-				t.Fatal(err)
-			}
-			if err := writer.WriteLocator(); err != nil {
-				t.Fatal(err)
-			}
-			if got := writer.Bytes(); !bytes.Equal(got, stored) {
-				t.Fatalf("the written segment differs from the stored file (closing at %d):\n got % x\nwant % x", closing, got, stored)
-			}
+			requireWrittenBytes(t, build, stored)
 		})
 	}
 }

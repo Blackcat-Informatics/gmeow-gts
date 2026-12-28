@@ -26,6 +26,7 @@ import cbor2
 
 import gts.v2.conversion as conversion_module
 from _fixture_composite import FixtureCompositeKey
+from _historical import REGISTRY_1, HistoricalSegmentWriter
 from _v2_sums import CORPUS, refresh
 from gts.v2._conversion_output import ConversionCapacity
 from gts.v2._decode import WireError
@@ -52,7 +53,6 @@ from gts.v2.signatures import HeldKey, key_identifier, signature_message
 from gts.v2.stream import StreamPoint, item_boundaries, stream_point
 from gts.v2.terms import BlankTerm, IriTerm, encode_terms
 from gts.v2.typed_file import file_result
-from gts.v2.writer import SegmentWriter
 
 P3 = CORPUS / "P3"
 P5 = CORPUS / "P5"
@@ -270,7 +270,8 @@ def one_quad(out: Output) -> None:
         [BlankTerm(b"a"), IriTerm(b"urn:p"), IriTerm(b"urn:o")]
     )
     rows_type, rows_record, rows_payload = encode_rows([QuadRow(0, 1, 2)])
-    writer = SegmentWriter()
+    # The stored input declares registry version 1.
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     writer.append(1, terms_record, terms_payload)
     writer.append(rows_type, rows_record, rows_payload)
     raw = writer.to_bytes()
@@ -947,7 +948,8 @@ def guaranteed_quads(out: Output) -> None:
     rows_type, rows_record, rows_payload = encode_rows(
         [QuadRow(subject, 3, 4) for subject in range(3)]
     )
-    writer = SegmentWriter()
+    # The stored input declares registry version 1.
+    writer = HistoricalSegmentWriter(REGISTRY_1)
     writer.append(1, terms_record, terms_payload)
     writer.append(rows_type, rows_record, rows_payload)
     raw = writer.to_bytes()

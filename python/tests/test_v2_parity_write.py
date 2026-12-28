@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Reproduce P5 parity bytes and their placement over stored frames."""
 
+import sys
 from pathlib import Path
 
 import cbor2
@@ -13,6 +14,9 @@ from gts.v2.index_claims import IndexStatistics
 from gts.v2.items import classify_item
 from gts.v2.rebuild import unit_digest
 from gts.v2.writer import SegmentWriter
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import HistoricalSegmentWriter  # noqa: E402
 
 P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
 
@@ -36,8 +40,10 @@ def test_writer_places_exact_parity_frames(name: str, accelerators: bool) -> Non
     else:
         data = path.read_bytes()
 
+    # The stored segments declare registry version 1. The fixture writer opens
+    # at that version, so every byte, parity included, can be compared.
     opener = decode_header(data)
-    writer = SegmentWriter(opener.header)
+    writer = HistoricalSegmentWriter(opener.header)
     offset = opener.next_offset
     while offset < len(data) and classify_item(data, offset).kind == "frame":
         frame = decode_frame(data, offset)

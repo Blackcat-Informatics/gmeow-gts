@@ -120,9 +120,25 @@ fn header_outcomes_and_identifiers_match_p1() {
                         );
                     }
                     if matches!(name, "header-minimal" | "header-lineage") {
+                        // The fixtures are registry 1 openers, read as reader input. A writer
+                        // declares registry 3 (P2-15), so it encodes the same fields at 3.
+                        let written = encode_header(Header {
+                            registry_version: 3,
+                            ..decoded.header
+                        })
+                        .expect("writable header");
+                        let reread = decode_header(&written, 0).expect("written header");
                         assert_eq!(
-                            encode_header(decoded.header).expect("writable header"),
-                            data[start..decoded.next_offset],
+                            reread.header,
+                            Header {
+                                registry_version: 3,
+                                ..decoded.header
+                            },
+                            "{name}"
+                        );
+                        assert_eq!(
+                            encode_header(decoded.header),
+                            Err(HeaderWriteError::RegistryVersion(1)),
                             "{name}"
                         );
                     }

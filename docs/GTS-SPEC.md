@@ -78,7 +78,7 @@ and [source indexes](v2/P5.md#47-source-indexes). Readers claiming that version 
 [substring selection](v2/P7.md#39b-unit-substring-selection) and all six families of
 [source selection](v2/P7.md#39c-source-occurrence-selection). A negative probe can
 exclude a covered clear unit only after verification and authentication. Check joins
-between units separately. [Paged snapshot descriptors](v2/P10.md#87-paged-query-descriptors)
+between units separately. [Paged query descriptors](v2/P10.md#87-paged-query-descriptors)
 serve the projected dataset under a separate claim.
 
 ## Check what an identifier protects

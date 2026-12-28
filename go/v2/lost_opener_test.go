@@ -163,7 +163,7 @@ func TestLostOpenerAndRefusedCandidate(t *testing.T) {
 // section 6.7). When the total admits one candidate only, the second is refused in
 // the segment that the first began.
 func TestCandidatesOnBothSidesOfATornItem(t *testing.T) {
-	w, err := newSegmentWriter(SegmentOptions{}, 3)
+	w, err := newSegmentWriter(SegmentOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

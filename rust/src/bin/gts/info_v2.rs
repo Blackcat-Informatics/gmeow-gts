@@ -265,7 +265,9 @@ fn print_opener(ordinal: usize, segment: &WireSegment<'_>) -> bool {
             if let Some(canonical) = header.canonical {
                 stdout_line!("    canonical claim {canonical}");
             }
-            if header.registry_version != 1 {
+            // Registries 1 through 3 are the generations the reader implements
+            // (see `STRUCTURAL_REGISTRY_VERSION` in the library's frame module).
+            if !(1..=3).contains(&header.registry_version) {
                 stdout_line!(
                     "    unsupported registry version {}",
                     header.registry_version
@@ -326,8 +328,13 @@ fn print_frame_counts(segment: &WireSegment<'_>) {
     }
 }
 
-/// Returns the name of a frame type, or `None` for a type this program does not name.
+/// Returns the name of a frame type, or `None` for a type this program does not name. Types 1
+/// through 16 are indexed by `FRAME_NAMES`; `structural_index` (21, P1 section 3) is named apart
+/// from that table.
 fn frame_name(kind: u64) -> Option<&'static str> {
+    if kind == 21 {
+        return Some("structural_index");
+    }
     let index = usize::try_from(kind).ok()?.checked_sub(1)?;
     FRAME_NAMES.get(index).copied()
 }

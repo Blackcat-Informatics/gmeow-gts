@@ -5,7 +5,9 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import java.io.OutputStream
 import java.math.BigInteger
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.util.TreeMap
 
@@ -139,7 +141,12 @@ internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, Membersh
     return range to membership
 }
 
-internal fun digestOf(record: Any): ByteArray = MessageDigest.getInstance("SHA-256").digest(CborOut.encode(record))
+/** Hashes the encoding as it is written, so a wide term needs no array of its whole record. */
+internal fun digestOf(record: Any): ByteArray {
+    val digest = MessageDigest.getInstance("SHA-256")
+    CborOut.write(DigestOutputStream(OutputStream.nullOutputStream(), digest), record)
+    return digest.digest()
+}
 
 private class HeldRows(val ordinary: Int, val frameType: ULong, val decoded: DecodedRows?, val nextId: BigInteger, val hiddenBefore: ULong)
 
@@ -238,7 +245,7 @@ internal class SummaryStore(
     private fun source(ref: Int): ByteArray =
         when (val term = pool.term(ref)) {
             is Iri -> digestOf(listOf(1, Utf8Field(term.octets)))
-            is Blank -> digestOf(listOf(0, term.label))
+            is Blank -> digestOf(listOf(0, term.octets.view))
             is Triple -> digestOf(listOf(3, digests.getValue(term.subject), digests.getValue(term.predicate), digests.getValue(term.obj)))
             is TypedLiteral -> literal(term.lexical, 1, term.datatypeIri.octets)
             is LanguageLiteral -> literal(term.lexical, if (term.direction == null) 2 else if (term.direction == Direction.LTR) 3 else 4, term.languageTag)

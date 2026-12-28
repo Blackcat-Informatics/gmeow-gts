@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import cbor2
@@ -32,6 +33,7 @@ from gts.v2.typed_file import file_result
 _ROOT = Path(__file__).resolve().parents[2]
 _DIRECTORY = _ROOT / "vectors" / "v2" / "PF-rollset"
 _SCRIPT = _ROOT / "python" / "scripts" / "gen_rollset_vectors.py"
+sys.path.insert(0, str(_SCRIPT.parent))  # the script imports its sibling helper
 _spec = importlib.util.spec_from_file_location("gen_rollset_vectors", _SCRIPT)
 assert _spec is not None and _spec.loader is not None
 gen = importlib.util.module_from_spec(_spec)

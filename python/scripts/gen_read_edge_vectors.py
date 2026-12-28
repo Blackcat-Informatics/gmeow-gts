@@ -16,6 +16,7 @@ from pathlib import Path
 
 import cbor2
 
+from _historical import historical_resync
 from gen_p6_read_results import _CAPACITY_ORDER, _capacity
 from gts.v2.budget import UINT_MAX, BudgetRefusal
 from gts.v2.canonical_check import CanonicalResult, CheckState
@@ -24,7 +25,6 @@ from gts.v2.findings import FINDING_CODES, REASON_CODES, FindingRecord
 from gts.v2.frame import _encode_frame
 from gts.v2.header import decode_header
 from gts.v2.read_encoding import _finding, encode_file
-from gts.v2.resync import encode_resync
 from gts.v2.segment_result import HeaderOpener, SegmentResult
 from gts.v2.typed_file import CompleteVisibility, FileResult, SegmentRecord, file_result
 
@@ -143,7 +143,8 @@ def paley() -> dict[Path, bytes]:
     # A byte-targeted hostile mark names every original frame. P7 2.1 judges
     # the first segment fold and file fold, and leaves every frame untouched.
     mark = [1, [2, 0, len(raw)], 3, []]
-    marked = raw + encode_resync(
+    # The resync repeats the stored segment's registry 1 opener fields.
+    marked = raw + historical_resync(
         decode_header(raw).header, offset=len(raw), marks=[mark]
     )
     marked_path = directory / f"{name}.marked.bin"

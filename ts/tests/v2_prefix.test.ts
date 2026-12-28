@@ -32,7 +32,7 @@ test("P5 structural writer reproduces the committed prefix, index, offsets and l
         directoryMatches: true,
         membersMatch: true,
     });
-    const writer = new V2SegmentWriter({ structuralIndex: true });
+    const writer = new V2SegmentWriter();
     for (const entry of segment.frames) {
         if (entry.frameType === 14n) break;
         assert.ok("frame" in entry.envelope);

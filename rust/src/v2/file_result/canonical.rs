@@ -379,7 +379,7 @@ fn structure(segment: &Segment<'_, '_>) -> Result<Option<Difference>, ResultErro
     {
         return Ok(header_difference);
     }
-    let Ok(mut writer) = SegmentWriter::new(expected) else {
+    let Ok(mut writer) = SegmentWriter::rebuilding(expected) else {
         return Ok(header_difference);
     };
     if let Some(failed) = first_failure(segment) {

@@ -252,8 +252,22 @@ the deliberately permissive, dependency-light engine layer, so it carries the pe
 By submitting a contribution you agree to its applicable grant described above. For the
 dual-licensing reservation to extend to your contribution, you agree to license it to
 Blackcat Informatics® Inc. under terms that permit relicensing, including under proprietary
-terms. A Contributor License Agreement (CLA) may be required before substantial
-contributions are merged. See [`LICENSING.md`](./LICENSING.md) for the full licensing scheme.
+terms.
+
+Contributions are subject to the Blackcat Informatics® Inc.
+[Individual Contributor License Agreement v2.0](https://gist.github.com/paudley/9dc0e45e79ad668b4c74b6c55a93e710).
+
+Every pull request into `main` must pass CLA Assistant’s `license/cla` check.
+This includes documentation changes and small fixes. If CLA Assistant asks
+you to sign, follow the link on the pull request and sign in with GitHub.
+
+Your signature covers contributions to Blackcat-Informatics repositories
+whose contribution guides refer to this agreement when you submit your work.
+
+Contributors are responsible for the provenance and licensing of everything they submit,
+regardless of the tools, methods or assistance used in its creation.
+
+See [`LICENSING.md`](./LICENSING.md) for the full licensing scheme.
 
 ## Releases
 

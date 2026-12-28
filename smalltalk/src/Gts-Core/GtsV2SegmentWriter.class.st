@@ -3,31 +3,21 @@
 Class {
 	#name : #GtsV2SegmentWriter,
 	#superclass : #Object,
-	#instVars : [ 'output', 'range', 'predecessor', 'decodedBytes', 'index', 'lengths', 'closed' ],
+	#instVars : [ 'output', 'range', 'predecessor', 'decodedBytes', 'index', 'lengths', 'closed', 'frames' ],
 	#category : #'Gts-Core'
 }
 
-{ #category : #'instance creation' }
-GtsV2SegmentWriter class >> structural [
-	"Create a registry 3 writer. Send closeWithStructuralIndex before requesting bytes."
-	^ self basicNew initializeForRegistry: 3
-]
-
 { #category : #initialization }
 GtsV2SegmentWriter >> initialize [
-	self initializeForRegistry: 1
-]
-
-{ #category : #initialization }
-GtsV2SegmentWriter >> initializeForRegistry: registry [
+	"Open a registry 3 segment (P2-15). No writer option selects another registry version."
 	| header |
 	super initialize.
 	output := ByteArray new writeStream.
-	header := GtsCborWriter encode: { 1. 2. registry. 1. #(1). #(1). #(1) }.
+	header := GtsCborWriter encode: { 1. 2. 3. 1. #(1). #(1). #(1) }.
 	closed := false.
-	registry = 3 ifTrue: [
-		index := GtsV2CanonicalIndex new.
-		lengths := OrderedCollection with: header size ].
+	index := GtsV2CanonicalIndex new.
+	frames := OrderedCollection new.
+	lengths := OrderedCollection with: header size.
 	output nextPutAll: header.
 	predecessor := GtsBlake3 deriveWith: 'gts2 header' bytes: header.
 	range := GtsV2Range new.
@@ -37,13 +27,19 @@ GtsV2SegmentWriter >> initializeForRegistry: registry [
 
 { #category : #accessing }
 GtsV2SegmentWriter >> bytes [
-	(index notNil and: [ closed not ]) ifTrue: [ GtsArchiveError signal: 'missing structural index' ].
+	closed ifFalse: [ GtsArchiveError signal: 'missing structural index' ].
+	^ output contents
+]
+
+{ #category : #accessing }
+GtsV2SegmentWriter >> prefixBytes [
+	"The bytes written so far. A segment without a closing index is complete; closeWithStructuralIndex adds the optional one."
 	^ output contents
 ]
 
 { #category : #writing }
 GtsV2SegmentWriter >> appendType: type content: content payload: payload [
-	((#(1 2 8 11) includes: type) or: [ index notNil and: [ type between: 1 and: 13 ] ])
+	(type between: 1 and: 13)
 		ifFalse: [ GtsArchiveError signal: 'unsupported segment frame type' ].
 	self writeType: type content: content payload: payload
 ]
@@ -71,8 +67,7 @@ GtsV2SegmentWriter >> writeType: type content: content payload: payload [
 		stream nextPutAll: encoded.
 		GtsCborWriter write: payload size on: stream.
 		GtsCborWriter write: digest on: stream ].
-	(index notNil and: [ type ~= 21 ]) ifTrue: [
-		index addType: type content: encoded payload: payload ].
+	type ~= 21 ifTrue: [ frames add: { type. encoded. payload } ].
 	predecessor := GtsBlake3 deriveWith: 'gts2 frame'
 		prefix: #[135 88 32], predecessor bytes: identity from: 1 to: identity size + 1.
 	output nextPutAll: #[139 2].
@@ -81,7 +76,7 @@ GtsV2SegmentWriter >> writeType: type content: content payload: payload [
 	GtsCborWriter write: payload on: output.
 	GtsCborWriter write: predecessor on: output.
 	GtsCborWriter write: #() on: output.
-	lengths ifNotNil: [ lengths add: output position - start ].
+	lengths add: output position - start.
 	range add: predecessor.
 	decodedBytes := decodedBytes + payload size
 ]
@@ -95,7 +90,8 @@ GtsV2SegmentWriter >> commit [
 GtsV2SegmentWriter >> closeWithStructuralIndex [
 	"Write the P5 structural index, offsets and locator. No further frame can follow."
 	| start distance |
-	index ifNil: [ GtsArchiveError signal: 'structural index requires registry 3' ].
+	frames do: [ :frame | index addType: frame first content: frame second payload: frame third ].
+	frames := OrderedCollection new.
 	start := output position.
 	self writeType: 21 content: { range leafCount - 1. predecessor }
 		payload: (GtsCborWriter encode: (index structuralClaims: range root)).

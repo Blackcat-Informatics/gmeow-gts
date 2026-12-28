@@ -62,6 +62,20 @@ func TestConversionCreditIncludesCandidateRead(t *testing.T) {
 	}
 }
 
+// The default capacity declares a registry 1 reader, and the candidate is judged at the
+// registry version the writer writes, so the file equals that of a registry 3 capacity.
+func TestConversionAtDefaultCapacityJudgesItsOwnOutput(t *testing.T) {
+	source, _ := conversionExample(t)
+	got, _, err := Convert(context.Background(), source, DefaultReadCapacity())
+	if err != nil || got.Stopped != nil || len(got.File) == 0 {
+		t.Fatalf("default capacity: stop %v, error %v", got.Stopped, err)
+	}
+	want, _, err := Convert(context.Background(), source, ReaderCapacity())
+	if err != nil || want.Stopped != nil || !bytes.Equal(got.File, want.File) || got.Proof != want.Proof {
+		t.Fatalf("registry 3 capacity: stop %v, error %v, file % x, want % x", want.Stopped, err, got.File, want.File)
+	}
+}
+
 // Conversion compares the complete source reads before judging any item. A terminal
 // framing failure is one item through the last byte, including for size admission.
 func TestConversionSourceCapacityOrder(t *testing.T) {
