@@ -84,6 +84,7 @@ priv fn whole_fields(
 ) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
     let compact = compact_hex
+    let kinds = false
     let stream = false
     let examples = false
     let signatures = false
@@ -108,6 +109,12 @@ priv fn whole_fields(
         else if name == "output_sha256" || name == "output_read_result" { continue }
         else if name == "projection" { blobs = true }
         else if name == "result" {
+            if description == "P2/registry__term_kind__values.json"
+                || description == "P2/registry__literal_form__values.json"
+                || description == "P2/registry__value_kind__values.json" {
+                kinds = true
+                continue
+            }
             if description.starts_with("PF-stream/") { stream = true
                 continue
             }
@@ -184,6 +191,7 @@ priv fn whole_fields(
             if stream && !stream_projection(mut out, report, read) { return false }
             if !read { return stream }
             check_storage(mut report, input, c, "read")?
+            if kinds && !registry_kinds(mut out, description, report, input)? { return false }
             if examples && !registry_example(mut out, description, report) { return false }
             if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
             if plain && !plain_lines(mut out, report) { return false }

@@ -594,5 +594,11 @@
   ["PF-stream", 88, 93, "4d5ad8f2a007eac3ffe551bb744d807f9ee37a071aea70a74025ab750daa706d", "PF-stream/stream-interval-boundary.json#0"],
   ["PF-stream", 94, 97, "2a8b94d57721f233361ac3997f094d0df134246d161d55787e92434ee765d9b4", "PF-stream/stream-no-parity.json#0"],
   ["PF-stream", 94, 97, "2a8b94d57721f233361ac3997f094d0df134246d161d55787e92434ee765d9b4", "PF-stream/stream-parity-missing.json#0"],
-  ["PF-dist", 124, 125, "ea3b784722a9b6d8711552af1a65a9a76eee9812710b65889a027805ea69d26b", "gts.distribution checks respect the selected prefix across segments"]
+  ["PF-dist", 124, 125, "ea3b784722a9b6d8711552af1a65a9a76eee9812710b65889a027805ea69d26b", "gts.distribution checks respect the selected prefix across segments"],
+  ["P2", 193, 203, "8215d915ccdaa93d09834682547ea3409215e84ac2f973bcc295b25556871312", "P2/registry__term_kind__values.json#0"],
+  ["P2", 205, 212, "8b08e4c8acbe220ac5fabf6a2de273c1401e91f72ea6c4e6f5c1b2ed5b7c00c4", "P2/registry__literal_form__values.json#0"],
+  ["P2", 221, 229, "70bdfe68d3974a551693d3f02249c541561c2308c67787b0e5575ef09311b554", "P2/registry__value_kind__values.json#0"],
+  ["P2", 313, 315, "bd24611dfbd445a58c7fc961f7803f46eae5ddf2064908a96faf0f7555c5c156", "P2/registry__term_kind__values.json#0"],
+  ["P2", 313, 315, "bd24611dfbd445a58c7fc961f7803f46eae5ddf2064908a96faf0f7555c5c156", "P2/registry__literal_form__values.json#0"],
+  ["P2", 313, 315, "bd24611dfbd445a58c7fc961f7803f46eae5ddf2064908a96faf0f7555c5c156", "P2/registry__value_kind__values.json#0"]
 ]

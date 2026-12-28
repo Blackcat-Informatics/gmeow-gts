@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Read the tags of the requested enumeration from a verified terms
+/// block. Try the successor on a fresh prefix with a matching digest
+/// and frame identifier so that the decoder reaches the invalid tag.
+priv fn registry_kinds(
+    mut out: std.bytes.Bytes, name: str, report: gts.Report, d: [u8],
+) -> bool fails { BadExpectation } {
+    if report.segments.len() != 1 { return false }
+    let s = report.segments[0]
+    let .Some(header) = s.header_identifier else { return false }
+    let predecessor = header
+    let keys = gts.hash.Contexts.new()
+    for frame in s.frames {
+        if frame.payload != .Verified || !frame.findings.is_empty() { return false }
+        let .Some(id) = frame.effective_identifier else { return false }
+        if frame.frame_type != .Some(1) {
+            predecessor = id
+            continue
+        }
+        let end = frame.offset + frame.length
+        let fields = record(d, gts.cbor.Span { from: frame.offset, to: end }, 11)?
+        let at = fields[8].from
+        let payload = gts.cbor.read_bytes(d, mut at) catch { _ => { fail BadExpectation {} } }
+        let body = record(d, payload, 2)?
+        let tags: Vec<gts.cbor.Span> = []
+        for block in elements(d, body[0])? {
+            let parts = elements(d, block)?
+            if parts.is_empty() { return false }
+            let kind = number(d, parts[0])?
+            if name == "P2/registry__term_kind__values.json" { tags.push(parts[0]) }
+            else if name == "P2/registry__literal_form__values.json" && kind == 2 && parts.len() == 7 {
+                for form in elements(d, parts[4])? { tags.push(form) }
+            } else if name == "P2/registry__value_kind__values.json" && kind == 6 && parts.len() == 2 {
+                for value in elements(d, parts[1])? {
+                    let pair = elements(d, value)?
+                    if pair.is_empty() { return false }
+                    tags.push(pair[0])
+                }
+            }
+        }
+        if tags.is_empty() || fields[6].len() != 34 || fields[9].len() != 34 { return false }
+        out.push_str(",\"result\":{\"registered_kinds\":[")
+        for i in 0..tags.len() {
+            if i > 0 { out.push_str(",") }
+            out.push_u64(number(d, tags[i])?)
+        }
+        let tag = tags[tags.len() - 1]
+        let bad = number(d, tag)? + 1
+        if bad >= 24 || tag.len() != 1 { return false }
+        let prefix: Vec<u8> = []
+        for byte in d[0..end] { prefix.push(byte) }
+        prefix[tag.from] = bad.to_u8()
+        let digest = keys.payload_digest(prefix[payload.from..payload.to])
+        for i in 0..32 { prefix[fields[6].from + 2 + i] = digest[i] }
+        let changed = keys.frame_id(predecessor, prefix[fields[1].from..fields[6].to])
+        for i in 0..32 { prefix[fields[9].from + 2 + i] = changed[i] }
+        let probe = gts.read(prefix, gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+        for segment in probe.segments {
+            for item in segment.frames {
+                if item.offset != frame.offset || item.effective_identifier != .Some(changed) { continue }
+                for f in item.findings {
+                    if f.code == .MalformedValue && f.reason == .Some(.UnregisteredValue) {
+                        out.push_str("],\"bad_code\":$bad}")
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+    false
+}
