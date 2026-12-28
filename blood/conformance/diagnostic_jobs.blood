@@ -88,7 +88,7 @@ priv fn registry_reading(
 priv fn registry_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], description: str, options: gts.ReadOptions,
     keys: gts.VerificationKeys, sealing: gts.SealingInput,
-) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let target = ""
     if description.starts_with("P2/finding__") {
         let fields = description.split("__")
@@ -105,6 +105,7 @@ priv fn registry_fields(
         let bytes = hex_field(reading, "input_hex")?
         let .Ok(report) = sealed_read(bytes, options, keys, sealing)? else { return false }
         if bytes.view_of() == input && !matched {
+            check_storage(mut report, input, c, "read")?
             if !report_field(mut out, "read_result", report) { return false }
             matched = true
         }

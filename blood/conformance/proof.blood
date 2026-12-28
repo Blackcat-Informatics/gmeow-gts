@@ -188,7 +188,7 @@ priv fn proof_input(
 priv fn proof_fields(
     mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor,
     name: str, c: std.json.Cursor, input: [u8], names: Vec<str>,
-) -> bool needs { std.sys.Fs } fails {
+) -> bool needs { std.sys.Fs, gts.ReferenceEncoder } fails {
     std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
     gts.ProofRefusal, gts.ReadStopped,
 } {

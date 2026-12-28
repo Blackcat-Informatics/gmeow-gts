@@ -100,7 +100,7 @@ priv fn resolve_input(m: CorpusManifest, description: str, source: str) -> str f
 
 priv fn job_row(
     mut table: Cases, root: str, m: CorpusManifest, job: std.json.Cursor, id: str, mut out: std.bytes.Bytes,
-) -> bool needs { std.sys.Fs } fails {
+) -> bool needs { std.sys.Fs, gts.ReferenceEncoder } fails {
     std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
 } {
     if job.field("suite_sha256")?.as_str()? != m.sha { fail BadExpectation {} }
@@ -108,6 +108,9 @@ priv fn job_row(
     if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
     let access = job.field("access")?.as_str()?.clone()
     let names = fields_of(job)?
+    let storage = names.len() == 1 && names[0] == "result" && (
+        access == "operation" && parts.before == "P7/canonical__constants__storage-choice.json"
+        || access == "whole" && parts.before.starts_with("P7/canonical__storage__"))
     let reasons = parts.before == "P2/registry__example__6.json" && access == "operation"
         && names.len() == 1 && names[0] == "result"
     let geometry = names.contains("result") && (parts.before.starts_with("P5/parity-span-")
@@ -139,7 +142,7 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if proofs || signing || admission || forward { continue }
@@ -152,7 +155,7 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
-    if !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
@@ -171,6 +174,7 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if storage { return storage_job(mut out, root, m, parts.before, c, input)? }
     if reasons { return registry_reasons(mut out) }
     if geometry {
         if names.contains("read_result") {
@@ -220,7 +224,7 @@ priv fn job_row(
     whole_fields(mut out, c, input, names, parts.before)?
 }
 
-priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
+priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, gts.ReferenceEncoder } fails {
     std.sys.IoError, std.json.Bad, std.Malformed, BadExpectation,
 } {
     let m = manifest(root)?

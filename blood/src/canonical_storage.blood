@@ -1,0 +1,146 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Supply P7 §4.4 compression only when the exact reference encoder
+/// is available. Return None on an execution failure.
+pub service ReferenceEncoder {
+    fn held() -> bool
+    fn compress(bytes: [u8]) -> Option<Vec<u8>>
+}
+
+/// Failure to execute the configured reference encoder.
+@derive(Copy, Eq, Show)
+pub struct EncoderFailed {}
+
+/// The P7 §4.2 choice for an ordinary frame and its encoder output.
+/// Parity frames always use plain storage.
+pub fn prefer_compressed(decoded: u64, compressed: u64) -> bool {
+    decoded >= 64 && compressed < decoded - 16
+}
+
+priv fn storage_matches(
+    d: [u8], segment: SegmentReport,
+) -> bool needs { ReferenceEncoder } fails { EncoderFailed } {
+    let .Some(header) = segment.header_identifier else { return false }
+    let .Some(registry) = segment.registry_version else { return false }
+    if segment.opener != .Header || segment.offset > d.len() || segment.length > d.len() - segment.offset { return false }
+    let bytes = d[segment.offset..segment.offset + segment.length]
+    let walk = gts.cbor.Walker.new()
+    let .Complete { end } = walk.walk(bytes, 0) else { return false }
+    let writer = Writer.new()
+    writer.opener_id = header
+    writer.last = header
+    writer.out.clear()
+    writer.out.push_bytes(bytes[..end])
+    let last_commit: Option<u64> = .None
+    for f in segment.frames {
+        if f.frame_type == .Some(COMMIT) { last_commit = .Some(f.position) }
+    }
+    let decoded: Vec<u8> = []
+    for f in segment.frames {
+        if f.offset < segment.offset { return false }
+        let at = f.offset - segment.offset
+        if at >= bytes.len() || f.length > bytes.len() - at { return false }
+        if f.frame_type == .Some(PARITY) { continue }
+        if f.payload != .Verified || f.transparent { return false }
+        let .Complete { end } = walk.walk(bytes, at) else { return false }
+        if end != at + f.length { return false }
+        let e = read_envelope(mut walk, bytes, at, end, registry, 0)
+        let .Some(payload) = e.payload else { return false }
+        let .Some(size) = e.decoded_length else { return false }
+        let .Some(id) = e.identifier else { return false }
+        if last_commit != .Some(f.position) && e.signatures != 0 { return false }
+        let stored = bytes[payload.from..payload.to]
+        match e.storage {
+            .Plain => {
+                if stored.len() != size { return false }
+                if size >= 64 {
+                    let .Some(compressed) = ReferenceEncoder.compress(stored) else { fail EncoderFailed {} }
+                    if prefer_compressed(size, compressed.len()) { return false }
+                }
+            }
+            .Compressed { codec, .. } => {
+                if codec != 1 || f.stored != .Some(.Matches) || !prefer_compressed(size, stored.len()) { return false }
+                if !inflate(stored, size, mut decoded) { return false }
+                let .Some(compressed) = ReferenceEncoder.compress(decoded) else { fail EncoderFailed {} }
+                if compressed.view_of() != stored { return false }
+            }
+            _ => { return false }
+        }
+        writer.last = stored_id(bytes, id)
+        writer.out.push_bytes(bytes[at..end])
+        record_boundaries(mut writer)
+    }
+    let rebuilt = try { finish_directory(move writer, true, INDEX)? }
+    let .Ok(expected) = rebuilt else { return false }
+    expected.view_of() == bytes
+}
+
+/// Check canonical storage for a whole report over these same input
+/// bytes. Preserve capacity, access and failed-read precedence. Report
+/// EncoderFailed if the configured encoder cannot recompress a payload.
+pub fn Report.check_storage(mut report: Report, input: [u8]) needs { ReferenceEncoder } fails { EncoderFailed } {
+    if !ReferenceEncoder.held() { return }
+    for segment in mut report.segments {
+        if segment.canonical_result.storage != .EncoderNotHeld { continue }
+        let matches = storage_matches(input, segment)?
+        segment.canonical_result.storage = if matches { .Verified } else { .Differs }
+    }
+}
+
+/// Re-encode a successful plain compaction with the P7 reference
+/// encoder. Recompute parity and closing items over the new bytes.
+/// Require the unmodified output of compact. Refuse an unavailable
+/// encoder, a compression error or an invalid item. A stopped result
+/// has no output to re-encode.
+pub fn CompactionResult.reference_storage(move result: CompactionResult) -> CompactionResult needs {
+    ReferenceEncoder,
+} fails { EncoderFailed } {
+    let file = match move result {
+        .Written(bytes) => move bytes
+        .Stopped { code, reason } => { return .Stopped { code, reason } }
+    }
+    if !ReferenceEncoder.held() { fail EncoderFailed {} }
+    let walk = gts.cbor.Walker.new()
+    let .Complete { end } = walk.walk(file, 0) else { fail EncoderFailed {} }
+    let writer = Writer.new()
+    writer.out.clear()
+    writer.out.push_bytes(file[..end])
+    writer.opener_id = writer.keys.header_id(file[..end])
+    writer.last = writer.opener_id
+    let at = end
+    while at < file.len() {
+        let .Complete { end } = walk.walk(file, at) else { fail EncoderFailed {} }
+        let position = at
+        let kind = loose_kind(file, mut position)
+        if kind == .Some(OFFSETS) { break }
+        if kind != .Some(FRAME) { fail EncoderFailed {} }
+        let e = read_envelope(mut walk, file, at, end, REGISTRY_VERSION, 0)
+        if !is_parity(e) {
+            let .Some(payload) = e.payload else { fail EncoderFailed {} }
+            let .Some(id) = e.identifier else { fail EncoderFailed {} }
+            if e.storage != .Plain || e.fault != .None { fail EncoderFailed {} }
+            let plain = file.view_of()[payload.from..payload.to]
+            let compressed = if plain.len() >= 64 {
+                let .Some(bytes) = ReferenceEncoder.compress(plain) else { fail EncoderFailed {} }
+                move bytes
+            } else { Vec<u8>.new() }
+            if prefer_compressed(plain.len(), compressed.len()) {
+                let check = writer.keys.stored_hash(1, compressed)
+                writer.out.push_bytes(file.view_of()[at..e.at[7]])
+                writer.out.push_bytes(b"\x83\x02\x01")
+                put_bytes(mut writer.out, check[..16])
+                put_bytes(mut writer.out, compressed)
+                writer.out.push_bytes(file.view_of()[e.at[9]..end])
+            } else { writer.out.push_bytes(file.view_of()[at..end]) }
+            writer.last = stored_id(file, id)
+            record_boundaries(mut writer)
+        }
+        at = end
+    }
+    let bytes = finish_directory(move writer, true, INDEX) catch { _ => { fail EncoderFailed {} } }
+    .Written(move bytes)
+}

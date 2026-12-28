@@ -70,7 +70,7 @@ test "the job adapter measures bytes and reports its own claim and result" {
     let fields = "[\"read_result\",\"result\"]"
     let raw = std.bytes.of_str("{\"scope\":\"current\",\"access\":\"record\",\"input_file\":\"P/x.bin\",\"input_sha256\":\"$sha\",\"suite_sha256\":\"$suite\",\"fields\":$fields}")
     let job = std.json.Cursor.new(raw)
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, NoEncoder } {
         std.sys.Fs.make_dir_all("examples/P")?
         std.sys.Fs.write("examples/P/x.bin", data)?
         std.sys.Fs.write("examples/P/x.json", doc)?
@@ -129,7 +129,9 @@ test "compaction reports the operation bytes and reads its output separately fro
     let out = std.bytes.Bytes.new()
     out.push_str("{\"id\":0")
     let names = ["read_result", "result", "output_read_result", "output_sha256"]
-    assert whole_fields(mut out, std.json.Cursor.new(doc), input, names, "P7/canonical__compaction__missing-unit.json")?
+    provide { NoEncoder } {
+        assert whole_fields(mut out, std.json.Cursor.new(doc), input, names, "P7/canonical__compaction__missing-unit.json")?
+    }
     out.push_str("}")
     let fields = std.json.Cursor.new(out)
     assert fields.field("read_result")?.as_str()? == hex
@@ -155,7 +157,9 @@ test "registry readings bind the primary bytes and derive severity and diagnosti
     let opt = gts.ReadOptions {}
     let keys = gts.VerificationKeys {}
     let sealing = gts.SealingInput {}
-    assert registry_fields(mut out, source, b"\xff\xff", name, opt, keys, sealing)?
+    provide { NoEncoder } {
+        assert registry_fields(mut out, source, b"\xff\xff", name, opt, keys, sealing)?
+    }
     out.push_str("}")
     let row = std.json.Cursor.new(out)
     let record = std.bytes.Bytes.new()
@@ -176,6 +180,13 @@ test "registry readings bind the primary bytes and derive severity and diagnosti
         let expected = if length == 1 { "87088101810181018202008202018101" } else { "87088101810181018202008202028101" }
         assert bytes.as_str()? == expected
     }
-    let missing: Option<bool> = try { registry_fields(mut out, source, b"\x1d", name, opt, keys, sealing)? }
+    let missing: Option<bool> = provide { NoEncoder } {
+        try { registry_fields(mut out, source, b"\x1d", name, opt, keys, sealing)? }
+    }
     assert missing is .None
+}
+
+priv layer NoEncoder: gts.ReferenceEncoder {
+    fn held() -> bool { false }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { .None }
 }

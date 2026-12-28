@@ -177,3 +177,20 @@ test "P7 section 7.5 has three lines and two records and judges the blank label 
     assert claim.structure == .Verified
     assert claim.first_difference() == .Some(Difference { check: .Labelling, position: 2 })
 }
+
+priv layer BrokenEncoder: ReferenceEncoder {
+    fn held() -> bool { true }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+test "P7 storage comparison and compaction propagate encoder failure" {
+    let bytes = IriGraph {}.canonical(Capacity {})?
+    let report = read(bytes, ReadOptions {})?
+    let result = CompactionResult.Written(move bytes)
+    provide { BrokenEncoder } {
+        let .Written(input) = result else { fail EncoderFailed {} }
+        assert try { report.check_storage(input)? } is .Err(_)
+        assert report.segments[0].canonical_result.storage == .EncoderNotHeld
+        assert try { result.reference_storage()? } is .Err(_)
+    }
+}

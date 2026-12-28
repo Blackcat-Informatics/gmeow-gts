@@ -55,6 +55,7 @@ pub enum CanonicalLevel {
     ExceedsCapacity
     LabellingRefused
     EncoderNotHeld
+    Differs
     Verified
     Failed(Difference)
     Unavailable
@@ -85,7 +86,7 @@ pub fn CanonicalResult.first_difference(c: CanonicalResult) -> Option<Difference
 priv fn put_level(mut out: std.bytes.Bytes, level: CanonicalLevel) {
     match level {
         .Verified => out.push_bytes(b"\x81\x01")
-        .Failed(_) => out.push_bytes(b"\x81\x03")
+        .Differs | .Failed(_) => out.push_bytes(b"\x81\x03")
         .ExceedsCapacity => out.push_bytes(b"\x82\x02\x02")
         .LabellingRefused => out.push_bytes(b"\x82\x02\x03")
         .EncoderNotHeld => out.push_bytes(b"\x82\x02\x04")

@@ -896,14 +896,20 @@ priv fn Run.has_checks(r: Run) -> bool {
 
 /// Exit with 1 for a current read or standalone operation mismatch and
 /// with 2 for unreadable input or a selection without such checks.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 {
         std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking | conformance VECTORS --jobs FILE")
         return 2
     }
     if args.len() == 3 && args[1] == "--jobs" {
-        return observations(args[0], args[2]) catch {
+        let path = encoder_path() catch {
+            _ => {
+                std.sys.Stdio.eprintln("GTS_ZSTD_REFERENCE requires the working x86-64 zstd 1.5.7 reference filter")
+                return 2
+            }
+        }
+        return provide { ReferenceFilter(move path) } { observations(args[0], args[2])? } catch {
             _ => {
                 std.sys.Stdio.eprintln("cannot read the corpus manifest, job list or output")
                 return 2
@@ -1003,4 +1009,46 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     }
     status
+}
+
+priv fn encoder_path() -> str needs { std.sys.Env, std.sys.Process } fails { BadExpectation } {
+    let path = std.os.env("GTS_ZSTD_REFERENCE") ?? ""
+    if path.is_empty() { return "" }
+    let version = std.sys.command(path)
+    version.args.push("--version")
+    let machine = std.sys.command("uname")
+    machine.args.push("-m")
+    let arch: Option<std.sys.Output> = try { std.sys.Process.run(machine)? }
+    let build: Option<std.sys.Output> = try { std.sys.Process.run(version)? }
+    let .Some(cpu) = arch else { fail BadExpectation {} }
+    let .Some(lib) = build else { fail BadExpectation {} }
+    if cpu.stdout.trim() != "x86_64" || lib.stdout.trim() != "10507" { fail BadExpectation {} }
+    move path
+}
+
+priv fn compress_reference(path: str, bytes: [u8]) -> Vec<u8> needs { std.sys.Process } fails {
+    std.sys.IoError, BadExpectation,
+} {
+    let config = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(std.sys.command(path), config)?
+    let output = std.bytes.Bytes.new()
+    let transfer = try {
+        child.write_all(bytes)?
+        child.close_stdin()
+        while child.read_stdout_some(mut output)? > 0 {}
+    }
+    if transfer is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let status = child.close_exit()?
+    if status != (.Code { code: 0 }) || output.len() == 0 { fail BadExpectation {} }
+    output.into_vec()
+}
+
+priv layer ReferenceFilter(move path: str): gts.ReferenceEncoder needs { std.sys.Process } {
+    fn held() -> bool { !path.is_empty() }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { try { compress_reference(path, bytes)? } }
 }

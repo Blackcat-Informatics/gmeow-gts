@@ -81,7 +81,7 @@ priv fn plain_lines(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
 
 priv fn whole_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str,
-) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
     let compact = compact_hex
     let examples = false
@@ -108,6 +108,10 @@ priv fn whole_fields(
         else if name == "projection" { blobs = true }
         else if name == "result" {
             if compact_hex { continue }
+            if description == "P7/canonical__construction.json" {
+                out.push_str(",\"result\":{\"bytes\":${input.len()}}")
+                continue
+            }
             if description.starts_with("P2/registry__example__") {
                 examples = true
                 continue
@@ -172,6 +176,7 @@ priv fn whole_fields(
     match result {
         .Ok(report) => {
             if !read { return false }
+            check_storage(mut report, input, c, "read")?
             if examples && !registry_example(mut out, description, report) { return false }
             if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
             if plain && !plain_lines(mut out, report) { return false }
@@ -191,4 +196,12 @@ priv fn whole_fields(
     let key = if stop { "read_stopped" } else { "read_result" }
     out.push_str(",\"$key\":\"$hex\"")
     true
+}
+
+priv fn check_storage(
+    mut report: gts.Report, input: [u8], c: std.json.Cursor, field: str,
+) needs { gts.ReferenceEncoder } fails { std.json.Bad, BadExpectation } {
+    if c.opt_field(field)? is .Some(params) && params.opt_field("holds_reference_encoder")? is .Some(flag)
+        && !flag.as_bool()? { return }
+    report.check_storage(input) catch { _ => { fail BadExpectation {} } }
 }

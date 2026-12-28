@@ -698,8 +698,13 @@ and verified declarations with their original segment and item positions.
 storage levels. A source failure takes precedence over a capacity refusal.
 A stopped wire read leaves all three levels unchecked on a claimed segment.
 A refused rebuild prevents structural verification. Only a refused value
-rebuild also prevents labelling. The reader does not hold the reference
-encoder, so storage reports `EncoderNotHeld` when no earlier rule applies.
+rebuild also prevents labelling. Without the reference encoder, storage
+reports `EncoderNotHeld` when no earlier rule applies. With a P7 §4.4
+`ReferenceEncoder` layer, call `Report.check_storage` on the same input
+to compare the stored forms, parity and closing items. Storage differences
+leave the structure and labelling checks unchanged. Call
+`CompactionResult.reference_storage` on plain compaction output to encode
+its payloads and regenerate the parity frames, offsets and locator.
 
 The labelling level checks whether the stored labels name a permutation
 that preserves the entire segment fold. This includes nested triples,
@@ -1260,6 +1265,14 @@ python3 scripts/check_v2_conformance.py --scope current --entry P7/idx-false-loc
 .stage/blood-observe .stage/expanded/vectors/v2 --jobs .stage/jobs.jsonl > .stage/observed.jsonl
 python3 scripts/check_v2_conformance.py --scope current --entry P7/idx-false-locator.json --compare .stage/observed.jsonl --inputs .stage/expanded
 ```
+
+For reference storage checks, set `GTS_ZSTD_REFERENCE` to the filter
+built by `scripts/zstd-reference.sh` before running `--jobs` or the line
+checker. The observer requires x86-64 and version 10507 when the variable
+is set. It sends each eligible decoded payload to the local filter on
+standard input. Use a trusted filter. An explicit
+`holds_reference_encoder` value of false disables the check for that
+read. Leave the variable unset for an observer without the encoder.
 
 The observer measures the manifest, description and expanded primary
 input. It writes one JSON object per complete observation to standard

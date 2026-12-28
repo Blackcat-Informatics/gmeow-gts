@@ -298,7 +298,7 @@ priv fn same_canonical(
             .LabellingRefused => "820203"
             .EncoderNotHeld => "820204"
             .Verified => "8101"
-            .Failed(_) => "8103"
+            .Differs | .Failed(_) => "8103"
         }
         o.canonical_levels += 1
         let wanted = std.enc.hex_str(expected)
