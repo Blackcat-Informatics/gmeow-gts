@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn debit_json(mut out: std.bytes.Bytes, events: [gts.VerificationDebit]) {
+    for i in 0..events.len() {
+        if i > 0 { out.push_str(",") }
+        match events[i] {
+            .Scan(n) => out.push_str("[1,9,\"key_scan\",$n]")
+            .Identifier(n) => out.push_str("[1,9,\"held_key_identifier\",$n]")
+            .Signature(n) => out.push_str("[1,5,\"signature\",$n]")
+            .Order(n) => out.push_str("[1,9,\"key_order\",$n]")
+        }
+    }
+}
+
+/// Replay the same input at both fragment sizes. Compare all
+/// observations, including the listing retained at a work stop.
+priv fn signed_replay(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], size: u64,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let cap = read_capacity(c.field("capacity")?)?
+    let .Some(keys) = offered_keys(c)? else { return false }
+    let .Ok(walk) = try { gts.ForwardRead.traced(cap, keys)? } else { return false }
+    let history: Vec<gts.ArrivalRecord> = []
+    let points = c.field("stream_points")?
+    let point = points.next_elem()?
+    let listing = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let stopped: Option<gts.ReadStopped> = .None
+    out.push_str(",\"result\":{\"chunk_sizes\":[${input.len()},1],\"work_at_boundaries\":[")
+    let initial = true
+    while at < input.len() {
+        let to = std.num.min(input.len(), at + size)
+        let batch = walk.next(input[..to], mut at) catch {
+            gts.ReadStopped.SignatureVerification => {
+                stopped = .Some(.SignatureVerification)
+                Option<gts.FrameBatch>.None
+            }
+            _ => { fail BadExpectation {} }
+        }
+        if batch is .Some(b) {
+            for item in move b.items { history.push(move item.record) }
+        } else if stopped is .None { continue }
+        if !initial { out.push_str(",") }
+        initial = false
+        walk.verification_work({ spent, events =>
+            out.push_str("{\"at\":$at,\"labelling_spent\":0,\"cryptographic_spent\":$spent,\"debits\":[")
+            debit_json(mut out, events)
+            out.push_str("]")
+        })
+        if stopped is .Some(_) {
+            out.push_str("}")
+            break
+        }
+        let bytes = std.bytes.Bytes.new()
+        walk.visit({ r => r.encode(mut bytes) }) catch { _ => { fail BadExpectation {} } }
+        if at < input.len() { out.push_str(",\"read_result\":\"${std.enc.hex_str(bytes)}\"") }
+        out.push_str("}")
+        while point is .Some(request) {
+            if request.field("at")?.as_u64()? != at { break }
+            let end = request.field("end")?.as_bool()?
+            if !listing.is_empty() { listing.push_str(",") }
+            let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+            listing.push_str("{\"at\":$at,\"end\":$end,\"result_sha256\":\"$hash\",\"listing\":")
+            arrival_json(mut listing, history)
+            listing.push_str("}")
+            point = points.next_elem()?
+        }
+    }
+    if point is .Some(_) { return false }
+    out.push_str("],\"retained_listing\":")
+    arrival_json(mut out, history)
+    out.push_str("},\"stream_points\":[")
+    out.push_bytes(listing)
+    let bytes = std.bytes.Bytes.new()
+    if stopped is .Some(reason) {
+        reason.encode(mut bytes)
+        out.push_str("],\"read_stopped\":\"${std.enc.hex_str(bytes)}\"")
+    } else {
+        let .Ok(report) = try { walk.finish()? } else { return false }
+        report.encode(mut bytes)
+        out.push_str("],\"read_result\":\"${std.enc.hex_str(bytes)}\"")
+    }
+    true
+}
+
+priv fn signed_budget(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8],
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    if input.is_empty() { return false }
+    let full = std.bytes.Bytes.new()
+    let single = std.bytes.Bytes.new()
+    if !signed_replay(mut full, c, input, input.len())? || !signed_replay(mut single, c, input, 1)? { return false }
+    if full.view_of() != single.view_of() { fail BadExpectation {} }
+    out.push_bytes(full)
+    true
+}

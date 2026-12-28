@@ -159,6 +159,33 @@ priv fn authenticate_frames(mut s: Segment) {
     }
 }
 
+priv fn verify_records(
+    d: [u8], signers: [Signer], header: [u8; 32], frame: [u8; 32], ordinal: u64, first: u64,
+    eligible: bool, mut f: FrameReport, mut v: Verifier,
+) needs { ReadSignal } fails { ReadStopped } {
+    let linked = f.link != .Broken
+    for signer in signers {
+        let id = stored_id(d, signer.key_id)
+        let value = d[signer.value.from..signer.value.to]
+        let status = verify_signature(mut v, signer.algorithm, id, header, frame, value)?
+        let covered = linked && status == .Valid
+        f.signatures.push(SignatureResult {
+            status, algorithm: signer.algorithm, key_id: id, ordinary_position: ordinal,
+            coverage_first: if covered { first } else { ordinal },
+            coverage_end: if covered { ordinal + 1 } else { ordinal },
+            authenticated: covered && eligible && v.trusted.get_cloned(digest_key(id)) == .Some(true),
+        })
+        if status == .Valid { continue }
+        let position = f.position
+        f.findings.push(Finding {
+            code: if status.code() == 3 { .SignatureUnverified } else { .SignatureInvalid },
+            reason: status.reason(), subject: .Some(.SignatureAlgorithm(signer.algorithm)),
+            position: .Some(position), step: 20,
+        })
+    }
+    sort_findings(mut f.findings)
+}
+
 /// R20 follows recovery. Neither algorithm used here is retired in registry 3.
 priv fn check_signatures_of_segment(d: [u8], mut s: Segment, mut v: Verifier) needs { ReadSignal } fails { ReadStopped } {
     let first: u64 = 0
@@ -170,26 +197,8 @@ priv fn check_signatures_of_segment(d: [u8], mut s: Segment, mut v: Verifier) ne
         if s.states[i].envelope.signers.is_empty() { continue }
         let .Some(frame) = s.report.frames[i].effective_identifier else { continue }
         let eligible = s.report.frames[i].frame_type != .Some(COMMIT) || s.states[i].valid_commit
-        for signer in s.states[i].envelope.signers {
-            let id = stored_id(d, signer.key_id)
-            let value = d[signer.value.from..signer.value.to]
-            let status = verify_signature(mut v, signer.algorithm, id, s.id, frame, value)?
-            let covered = linked && status == .Valid
-            s.report.frames[i].signatures.push(SignatureResult {
-                status, algorithm: signer.algorithm, key_id: id, ordinary_position: ordinal,
-                coverage_first: if covered { first } else { ordinal },
-                coverage_end: if covered { ordinal + 1 } else { ordinal },
-                authenticated: covered && eligible && v.trusted.get_cloned(digest_key(id)) == .Some(true),
-            })
-            if status == .Valid { continue }
-            let position = s.report.frames[i].position
-            s.report.frames[i].findings.push(Finding {
-                code: if status.code() == 3 { .SignatureUnverified } else { .SignatureInvalid },
-                reason: status.reason(), subject: .Some(.SignatureAlgorithm(signer.algorithm)),
-                position: .Some(position), step: 20,
-            })
-        }
-        sort_findings(mut s.report.frames[i].findings)
+        verify_records(d, s.states[i].envelope.signers, s.id, frame, ordinal, first, eligible,
+            mut s.report.frames[i], mut v)?
     }
     authenticate_frames(mut s)
 }

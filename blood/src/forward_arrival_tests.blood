@@ -241,6 +241,11 @@ test "P8 keys prohibit a canonical header and an index healed by those keys" {
     }
     let sealed = checked_step(mut wire, mut frames, mut credit, d, mut at)?
     assert sealed.arrivals.prohibitions.is_empty() && sealed.arrivals.items.len() == 2
+    let report = forward_report(d, cap)?
+    let segment = report.segments[0]
+    assert segment.findings[0].reason == .Some(.ForbiddenCombination)
+    assert segment.frames[0].link == .Healed && segment.frames[0].fold == .Opaque(.Malformed)
+    assert segment.frames[0].findings[1].reason == .Some(.ForbiddenCombination)
 }
 
 test "P5 a healed index checks the prefix before its leaf and a witness uses the healed head" {

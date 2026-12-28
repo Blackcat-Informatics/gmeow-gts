@@ -52,11 +52,19 @@ priv fn sample(n: u8) -> Sample {
 
 /// The bare resync item that states `offset`.
 priv fn resync_item(offset: u64) -> std.bytes.Bytes {
+    past_item(offset, .None)
+}
+
+priv fn past_item(offset: u64, digest: Option<[u8; 32]>) -> std.bytes.Bytes {
     let body = std.bytes.Bytes.new()
     body.push_bytes(gts.hash.SCAN_PATTERN[1..])
     body.push_bytes(b"\x03\x01\x81\x01\x81\x01")
     gts.cbor.push_head(mut body, gts.cbor.UINT, offset)
-    body.push_bytes(b"\x81\x01\x80")
+    if digest is .Some(id) {
+        body.push_bytes(b"\x82\x02\x58\x20")
+        body.push_bytes(id)
+        body.push_byte(0x80)
+    } else { body.push_bytes(b"\x81\x01\x80") }
     let item = std.bytes.Bytes.new()
     item.push_byte(0x8b)
     item.push_bytes(body)

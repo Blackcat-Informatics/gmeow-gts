@@ -17,12 +17,12 @@ pub enum Severity {
 /// Return the severity assigned to this code by registry 3.
 pub fn FindingCode.severity(c: FindingCode) -> Severity {
     match c {
-        .EmptyInput | .NotThisFormat | .UnsupportedGeneration | .UndelimitableInput | .ReadFailed => .Fatal
+        .EmptyInput | .NotThisFormat | .UnsupportedGeneration | .UndelimitableInput | .ReadFailed | .ConversionStopped => .Fatal
         .UnsupportedRegistryVersion | .UnsupportedCritical | .MalformedValue | .ChainBreak
             | .DamagedFrame | .CommitCountMismatch | .CommitRootMismatch | .ConflictingDeclaration
             | .DeclaredOrderViolated | .ForwardReference | .PositionConstraint | .IllFormedTerm
             | .CanonicalViolated | .ParityMismatch | .RepairFailed | .ProofMalformed | .ProofFailed
-            | .SignatureInvalid | .KeyConflict | .SealFailed => .Error
+            | .SignatureInvalid | .KeyConflict | .SealFailed | .ProfileViolation => .Error
         .UnknownEnumerationValue | .TornTail | .HealedLink | .StoredCheckMismatch
             | .IndexClaimFailed | .MissingDependency | .ExceedsCapacity | .OpaqueTerm | .LabellingRefused
             | .ParityDamaged | .ParityUnexplained | .ParityStale | .SignatureUnverified
@@ -80,6 +80,8 @@ pub fn FindingCode.label(c: FindingCode) -> str {
         .SignatureUnverified => "signature_unverified"
         .LineageBegins => "lineage_begins"
         .LineageMismatch => "lineage_mismatch"
+        .ProfileViolation => "profile_violation"
+        .ConversionStopped => "conversion_stopped"
         .ProfileNotChecked => "profile_not_checked"
         .SegmentKeyNotHeld => "segment_key_not_held"
         .UnwrapFailed => "unwrap_failed"
@@ -175,6 +177,13 @@ pub fn Reason.label(r: Reason) -> str {
         .ReferenceTarget => "reference_target"
         .StringIndex => "string_index"
         .SourceIndex => "source_index"
+        .SourceDamaged => "source_damaged"
+        .SourceNotDecodable => "source_not_decodable"
+        .UnrepresentableTerm => "unrepresentable_term"
+        .UnrepresentableFrame => "unrepresentable_frame"
+        .SourceNotDeterministic => "source_not_deterministic"
+        .SourceExceedsCapacity => "source_exceeds_capacity"
+        .ContentMismatch => "content_mismatch"
         .Canonical(.Header) => "header"
         .Canonical(.FrameSequence) => "frame_sequence"
         .Canonical(.Terms) => "terms"

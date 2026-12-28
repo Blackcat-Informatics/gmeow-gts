@@ -87,7 +87,7 @@ priv fn forward_envelope(
     mut w: gts.cbor.Walker, d: [u8], item: WireItem, registry: u64, limit: u64,
 ) -> Envelope fails { LinkError } {
     let size = item.end - item.offset
-    if d.len() == size { return read_envelope(mut w, d, 0, size, registry, 0) }
+    if d.len() == size { return read_envelope(mut w, d, 0, size, registry, limit) }
     let .Some(p) = item.spill.omitted else { fail .NotKept }
     if p.to > size || d.len() != size - (p.to - p.from) { fail .NotKept }
     if p.field == 8 && p.to - p.from <= limit { fail .NotKept }
@@ -115,6 +115,6 @@ priv fn forward_envelope(
         if e.typed { fail .Incomplete }
         envelope_body(d, mut e)
     }
-    envelope_tail(d, mut e, registry, 0)
+    envelope_tail(d, mut e, registry, limit)
     e
 }

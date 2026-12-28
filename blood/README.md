@@ -401,8 +401,18 @@ result. They do not apply hostile marks or produce a full stream point.
 
 ### Collect a forward result
 
-Use `ForwardRead.new(capacity)` to keep the typed result alongside a
-clear, unsigned forward walk. Call `walk.next(bytes, mut at)` until
+Use `ForwardRead.new(capacity)` for a walk without keys. Use
+`ForwardRead.with_keys(capacity, keys)` to verify signatures and
+`ForwardRead.with_sealing(capacity, keys, move input)` to supply opening
+keys as well. Validation, opening and verification spend one cryptographic
+budget. Call `walk.wipe()` before abandoning a walk with keys. Both
+terminal calls erase opening material.
+
+Use `walk.honour(limits)` before the first byte to apply hostile scope
+marks after global admission. Forward access has no labelling or rebuild
+step for a byte target to limit.
+
+Call `walk.next(bytes, mut at)` until
 `at` reaches the end of the supplied slice. Each call consumes through
 one boundary and returns the new `FrameBatch`, or consumes the rest of
 the slice and returns `None` for an unfinished item or a count
@@ -432,7 +442,19 @@ value declarations remain available.
 A pending ordinary frame has a broken link and contributes no
 arrivals. When its successor heals it, the reader updates the
 identifier, integrity, fold and commit prefix before delivering
-both frames in order. The original payload charge stands.
+both frames in order. The original payload charge stands. A change of
+signed identifier costs another eligible verification. Repeated visits
+reuse the result. Use `ForwardRead.traced` and `verification_work` to
+observe the successful signature and input debits of a verification walk,
+including those before a stop.
+
+The reader checks the past digest of a placed resync item from a running
+hash of the original prefix. The past limit spends no payload credit.
+Parity checks compare the data and parity shards at arrival, report the
+unprotected tail and perform no repair. The next ordinary item decides
+a pending key layout. A missing segment key gives one finding whose count
+grows with each use. An earlier index prohibited by sealing loses its
+claims in the result and keeps its earlier arrivals.
 
 An undelimitable suffix grows with each input point until the
 reader accepts a resync opener. A partial item can give a torn
@@ -444,9 +466,10 @@ candidate charge ends the search and leaves the suffix visible.
 A wire or link error, a work stop or `ForwardUnavailable` ends this
 walk. Discard the failed walk. Earlier handovers remain valid.
 Recovery that displaces an item, nested scans, a complete failed
-witness, resync openers requiring a past digest comparison, parity,
-signatures, sealing, hostile marks and some malformed or refused
-fields still require the separate interfaces.
+witness, a parity span that continues after an omitted payload,
+some malformed key layouts and signatures outside the retained prefix
+still require separate handling. Sealed member index checks and private
+snapshot publication remain outside the typed collector.
 
 ### Resume a forward walk
 
@@ -1192,6 +1215,33 @@ blood build conformance.main -o ../.stage/blood-observe
 ../.stage/blood-observe ../vectors/v2 --chunking
 ../.stage/blood-observe ../vectors/v2 P1 P2 P3 P4 P5 P6 P7 P8
 ```
+
+### Check specification lines and shared cryptographic examples
+
+Run these commands from the repository root. `SPEC_ROOT` names the checkout
+with the specification, corpus and Rust engine to compare. Set it to
+`.` when working in a single checkout.
+
+```bash
+python3 blood/check_spec_lines.py "$SPEC_ROOT" --inventory > .stage/spec-lines.csv
+python3 blood/check_crypto.py "$SPEC_ROOT" .stage/blood-observe
+```
+
+The line check runs release tests and writes a row for every line of the
+specification entry point and each part in the documentation roster.
+Each entry in `line_witnesses.json` binds a part, inclusive line range,
+SHA-256 of the joined lines without a final newline and exact test name.
+Review both the passage and the assertion before adding a binding.
+A witness means the test exercises behavior in that passage. It gives no
+assurance about other conditions on the same line. Changed text or an
+absent test fails the check. Omit `--inventory` to fail on any unmapped
+nonblank line.
+
+The cryptographic check runs Blood and Rust against the same P6 and P8
+examples. Both compare against the published answers. For key wrap,
+Blood reads the wrapped file and Rust also reproduces the encapsulation.
+The comparison covers the selected examples only. It gives no assurance
+about timing or key handling in a deployment.
 
 ### Supply observations to the repository checker
 

@@ -78,7 +78,18 @@ pub fn verification_key_id(algorithm: u64, public_key: [u8]) -> [u8; 32] {
     hash.finish()
 }
 
+/// Successful P7 signature and key-validation debits, in execution order.
+@derive(Copy, Eq)
+pub enum VerificationDebit {
+    Scan(u64)
+    Order(u64)
+    Identifier(u64)
+    Signature(u64)
+}
+
 priv struct Verifier {
+    tracing: bool = false
+    debits: Vec<VerificationDebit> = []
     keys: VerificationKeys = VerificationKeys {}
     trusted: Map<DigestKey, bool> = Map.new()
     /// A present id with an absent index has no consistent composite key.
@@ -94,6 +105,7 @@ priv fn crypto_debit(mut v: Verifier, cost: u64, stage: ReadStopped) needs { Rea
     check_signal()?
     if cost > v.remaining { fail stage }
     v.remaining -= cost
+    if v.tracing && stage == .SignatureVerification { v.debits.push(.Signature(cost)) }
 }
 
 priv fn blocks_of_eight(n: u64) -> u64 { n / 8 + if n % 8 == 0 { 0 } else { 1 } }
@@ -106,6 +118,7 @@ priv fn ordering_debit(mut v: Verifier, n: u64, scan: u64) needs { ReadSignal } 
     let count = rounds(n)
     if scan > v.remaining / count { fail .KeyInputValidation }
     v.remaining -= scan * count
+    if v.tracing { v.debits.push(.Order(scan * count)) }
 }
 
 priv fn held_order(a: HeldKey, b: HeldKey) -> Ordering {
@@ -118,10 +131,15 @@ priv fn held_order(a: HeldKey, b: HeldKey) -> Ordering {
 /// Tag 9. No entry is copied, indexed or hashed until its debit succeeds.
 priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier needs { ReadSignal } fails { ReadStopped } {
     check_signal()?
-    let v = Verifier { remaining: units }
+    start_verifier(keys, units, false)?
+}
+
+priv fn start_verifier(keys: VerificationKeys, units: u64, tracing: bool) -> Verifier needs { ReadSignal } fails { ReadStopped } {
+    let v = Verifier { remaining: units, tracing }
     let before = v.remaining
     for id in keys.trusted_keys {
         key_debit(mut v, 6)?
+        if tracing { v.debits.push(.Scan(6)) }
         v.keys.trusted_keys.push(id)
     }
     let scan = before - v.remaining
@@ -134,7 +152,9 @@ priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier needs { ReadSig
         let n = key.public_key.len()
         let header = 35 + gts.cbor.head_size(key.algorithm) + gts.cbor.head_size(n)
         if n > std.u64.MAX - header { fail .KeyInputValidation }
-        key_debit(mut v, 1 + blocks_of_eight(header + n))?
+        let cost = 1 + blocks_of_eight(header + n)
+        key_debit(mut v, cost)?
+        if tracing { v.debits.push(.Scan(cost)) }
         v.keys.held_keys.push(HeldKey {
             key_id: key.key_id, algorithm: key.algorithm, public_key: key.public_key.clone(),
         })
@@ -146,6 +166,7 @@ priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier needs { ReadSig
     for i in 0..v.keys.held_keys.len() {
         let cost = 64 + blocks_of_eight(v.keys.held_keys[i].public_key.len())
         key_debit(mut v, cost)?
+        if tracing { v.debits.push(.Identifier(cost)) }
         let key = v.keys.held_keys[i]
         let id = digest_key(key.key_id)
         let derived = verification_key_id(key.algorithm, key.public_key)

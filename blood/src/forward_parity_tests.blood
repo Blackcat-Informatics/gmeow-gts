@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn forward_report(bytes: [u8], cap: Capacity) -> ForwardResult fails {
+    ForwardUnavailable, WireStop, LinkError, ReadStopped,
+} {
+    let live = ForwardRead.new(cap)
+    let at: u64 = 0
+    while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+    live.finish()?
+}
+
+test "P7 parity verifies a short span and keeps damaged parity bytes without repair" {
+    let bytes = protected_blob(4)
+    let ok = forward_report(bytes, Capacity {})?
+    assert ok.segments[0].frames[2].findings.is_empty()
+    assert ok.segments[0].findings.is_empty() && ok.segments[0].anchored_frames == 2
+    bytes[bytes.len() - 36] ^= 1
+    let damaged = forward_report(bytes, Capacity {})?
+    let s = damaged.segments[0]
+    assert s.integrity == .Intact && s.findings.is_empty() && damaged.end == .AtValidCommit
+    let f = s.frames[2]
+    assert f.transparent && f.fold == .NotContent && f.payload == .Damaged
+    assert f.findings.len() == 2 && f.findings[0].code == .ParityDamaged
+    assert f.findings[1].code == .ParityMismatch && f.findings[1].reason == .Some(.ParityShard)
+    let limited = forward_report(bytes, Capacity { decoded_bytes_per_frame: 16 })?
+    assert limited.segments[0].frames[2].findings[0].code == .ExceedsCapacity
+    assert limited.segments[0].findings[0].code == .UnprotectedTail
+    assert limited.segments[0].findings[0].length == .Some(f.offset - PLAIN.len())
+}
+
+test "P7 parity compares accumulated digests and explains a damaged data shard" {
+    let bytes = protected_blob(262144)
+    bytes[8192] ^= 1
+    let result = forward_report(bytes, Capacity {})?
+    let s = result.segments[0]
+    assert s.frames[0].payload == .Damaged && s.integrity == .Damaged
+    assert s.findings.is_empty()
+    let f = s.frames[2]
+    assert f.findings.len() == 1 && f.findings[0].code == .ParityMismatch
+    assert f.findings[0].reason == .Some(.DataShard) && f.findings[0].count == .Some(1)
+}
+
+test "P7 one item crosses two full spans and leaves an open span for its commit" {
+    let bytes = protected_blob(2 * SPAN_MAX)
+    let result = forward_report(bytes, Capacity {})?
+    let s = result.segments[0]
+    assert s.frames.len() == 5 && s.findings.is_empty() && s.committed_frames == 2
+    for frame in s.frames { assert frame.findings.is_empty() }
+}

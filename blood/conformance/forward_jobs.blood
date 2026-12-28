@@ -88,16 +88,19 @@ priv fn feed_forward(
 /// result still comes from an uninterrupted walk of the file.
 priv fn forward_failure(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], cap: gts.Capacity, failure: gts.ReadFailure,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput,
 ) -> bool fails { std.json.Bad, std.Malformed } {
     let points = c.field("stream_points")?
     let .Some(point) = points.next_elem()? else { return false }
     if failure.offset > input.len() || point.field("end")?.as_bool()?
         || point.field("at")?.as_u64()? != failure.offset { return false }
-    let walk = gts.ForwardRead.new(cap)
+    let started: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
+    let .Some(walk) = started else { return false }
+    defer walk.wipe()
     let at: u64 = 0
     let history: Vec<gts.ArrivalRecord> = []
     if !feed_forward(mut walk, input[..failure.offset], mut at, mut history, true) { return false }
-    let .Ok(report) = try { walk.fail_read(failure.length)? } else { return false }
+    let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).fail_read(failure.length)? } else { return false }
     let bytes = std.bytes.Bytes.new()
     report.encode(mut bytes)
     let hex = std.enc.hex_str(bytes)
@@ -151,22 +154,38 @@ priv fn forward_fields(
         let fields = params
         while fields.next_field()? is .Some(field) {
             let key = std.text.from_utf8_slice(field.key_raw)?
-            if key != "registry_version" && key != "readers" && key != "read_failure" { return false }
+            if key == "registry_version" || key == "readers" || key == "read_failure"
+                || key == "trusted_keys" || key == "held_keys" { continue }
+            if key == "profiles" {
+                let profiles = params.field(key)?
+                if profiles.next_elem()? is .None { continue }
+            }
+            if key == "sealing_input" || key == "marks" && params.field(key)?.kind()? == .Null { continue }
+            if key == "holds_reference_encoder" {
+                let _ = params.field(key)?.as_bool()?
+                continue
+            }
+            return false
         }
         if params.opt_field("registry_version")? is .Some(value) && value.as_u64()? != gts.REGISTRY_VERSION { return false }
     }
     let reader = reader_of(hex_field(c, "read_result")?)?
-    if reader.registry != gts.REGISTRY_VERSION || reader.access != 2 || reader.marks is .Some(_)
-        || !reader.keys.trusted_keys.is_empty() || !reader.keys.held_keys.is_empty() { return false }
+    if reader.registry != gts.REGISTRY_VERSION || reader.access != 2 || reader.marks is .Some(_) { return false }
     let cap = read_capacity(c.field("capacity")?)?
     if cap != reader.capacity { fail BadExpectation {} }
-    let walk = gts.ForwardRead.new(cap)
+    let keys = offered_keys(c)? ?? reader.keys.clone()
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let started: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
+    let .Some(walk) = started else { return false }
+    defer walk.wipe()
     let history: Vec<gts.ArrivalRecord> = []
     let terminal = false
     let at: u64 = 0
     let failed = names.len() == 3 && names[2] == "failed_read_result"
     if failure_of(c)? is .Some(failure) {
-        if !failed || !forward_failure(mut out, c, input, cap, failure)? { return false }
+        if !failed || !forward_failure(mut out, c, input, cap, failure, keys, sealing)? { return false }
     } else if failed { return false }
     if names.len() == 3 && names[2] == "lengths" && !forward_lengths(mut out, input, cap)? { return false }
     let listing = names.len() > 1 && !failed
@@ -191,7 +210,7 @@ priv fn forward_fields(
         }
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
-    let .Ok(report) = try { walk.finish()? } else { return false }
+    let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
     if terminal { point_json(mut out, report, history, at, true) }
     if listing { out.push_str("]") }
     let bytes = std.bytes.Bytes.new()

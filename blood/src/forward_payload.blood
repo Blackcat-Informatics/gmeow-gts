@@ -41,6 +41,7 @@ priv enum PayloadLocation {
 /// Forward link, payload and commit checks. The segment store keeps verified
 /// direct bytes. The recovery state owns the read-wide byte credit.
 pub struct ForwardFrames {
+    priv scope: MarkScope = MarkScope {}
     priv links: ForwardLinks
     priv range: ForwardRange = ForwardRange {}
     priv order: FrameOrder = FrameOrder {}
@@ -176,6 +177,9 @@ priv fn forward_check(
         .Ok(admission) => admission
     }
     if !recovery.charge(a.length) { return over_capacity(.TotalDecoded, add(recovery.charged(), a.length)) }
+    if scope_check(mut f.scope, a.sizes, a.length) is .Some(refusal) {
+        return over_capacity(refusal.0, refusal.1)
+    }
     if e.frame_type != .Some(SEALED) && e.storage is .Reference(target) {
         let .Some(source) = f.direct.get_view(target) else { return damage(.ReferenceTarget) }
         if !source.eligible || source.kind != e.frame_type || source.state == .Damaged { return damage(.ReferenceTarget) }

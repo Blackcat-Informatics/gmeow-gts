@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Validate verification and opening inputs in P7 order on a single
+/// cryptographic budget. The walk owns the sealing material. Finish,
+/// fail the read or call wipe before discarding an incomplete walk.
+pub fn ForwardRead.with_sealing(
+    cap: Capacity, keys: VerificationKeys, move input: SealingInput,
+) -> ForwardRead fails { ReadStopped, SealingInputRefused } {
+    let supplied = move input
+    defer supplied.wipe()
+    let r = ForwardRead.with_keys(cap, keys)?
+    let remaining = cap.clone()
+    remaining.cryptographic_units = r.result.verifier.remaining
+    r.frames = ForwardFrames.with_sealing(remaining, std.mem.replace(mut supplied, SealingInput {}))?
+    r.result.verifier.remaining = r.frames.sealing.verifier.remaining
+    r
+}
+
+/// Erase the opening keys and terminate an unfinished walk.
+pub fn ForwardRead.wipe(mut r: ForwardRead) {
+    r.frames.wipe()
+    r.failed = true
+}
+
+priv struct ForwardLayout {
+    pending: Option<u64> = .None
+    integrity: Integrity = .Intact
+    uses: Map<u64, (u64, u64)> = Map.new()
+}
+
+/// The prefix ending at a keys frame lacks its required neighbour.
+/// Reverse that one layout failure when the next ordinary item
+/// supplies its index, even with transparent parity in between.
+priv fn settle_forward_key(mut r: ForwardRead, batch: FrameBatch) fails { ForwardUnavailable } {
+    let .Some((position, accepted)) = batch.key_layout else { return }
+    let .Some(i) = r.layout.pending else { fail .Content }
+    let segment = r.result.segments.len() - 1
+    if r.result.segments[segment].frames[i].position != position { fail .Content }
+    r.layout.pending = .None
+    if !accepted { return }
+    r.result.segments[segment].frames[i].findings.retain { issue =>
+        issue.code != .MalformedValue || issue.reason != .Some(.UnorderedOrRepeated) || issue.step != 11
+    }
+    r.result.segments[segment].frames[i].fold = .Folded
+    r.result.segments[segment].integrity = r.layout.integrity
+    for reason in batch.recipient_faults {
+        malformed_at(mut r.result.segments[segment].frames[i], reason)
+        r.result.segments[segment].integrity = .Damaged
+    }
+    sort_findings(mut r.result.segments[segment].frames[i].findings)
+    r.result.left_out -= 1
+}
+
+priv fn forward_opening(mut r: ForwardRead, mut f: FrameReport, mut batch: FrameBatch) fails { ForwardUnavailable } {
+    let segment = r.result.segments.len() - 1
+    if f.frame_type == .Some(KEYS) {
+        if r.frames.order.layout is .None { fail .Content }
+        r.layout.pending = .Some(r.result.segments[segment].frames.len())
+        r.layout.integrity = r.result.segments[segment].integrity
+        malformed_at(mut f, .UnorderedOrRepeated)
+        f.fold = .Opaque(.Malformed)
+        return
+    }
+    let opened = batch.openings.pop() catch { _ => { fail ForwardUnavailable.Content } }
+    if opened.report.position != f.position { fail .Content }
+    f.payload = opened.report.payload
+    f.rebuilds = move opened.report.rebuilds
+    for issue in move opened.report.findings { f.findings.push(move issue) }
+    if opened.missing {
+        let .Some((i, count)) = r.layout.uses.get_cloned(opened.index) else { fail .Content }
+        if i < r.result.segments[segment].frames.len() {
+            let first = r.result.segments[segment].frames[i].position
+            let found = false
+            for issue in mut r.result.segments[segment].frames[i].findings {
+                if issue.code == .SegmentKeyNotHeld {
+                    issue.count = .Some(count)
+                    found = true
+                }
+            }
+            if !found {
+                r.result.segments[segment].frames[i].findings.push(Finding {
+                    code: .SegmentKeyNotHeld, position: .Some(first), count: .Some(count), step: 11,
+                })
+                sort_findings(mut r.result.segments[segment].frames[i].findings)
+            }
+        } else {
+            f.findings.push(Finding {
+                code: .SegmentKeyNotHeld, position: .Some(f.position), count: .Some(1), step: 11,
+            })
+        }
+    }
+    f.fold = match f.payload {
+        .Verified => if opened.inner is .Some(_) { Fold.Folded } else { .Opaque(.MissingKey) }
+        .Damaged => .Opaque(.Damaged)
+        .Unchecked(.ExceedsCapacity) => .Opaque(.ExceedsCapacity)
+        .Unchecked(.UnknownCodec) => .Opaque(.UnknownCodec)
+    }
+    for issue in f.findings {
+        if issue.code == .MalformedValue { f.fold = .Opaque(.Malformed) }
+        if issue.reason == .Some(.FailedOpenings) || issue.reason == .Some(.TotalFormed) {
+            f.fold = .Opaque(.ExceedsCapacity)
+        }
+    }
+}
+
+/// Apply P8-28 to the report without retracting earlier deliveries.
+priv fn forward_prohibitions(mut r: ForwardRead, batch: FrameBatch) {
+    let i = r.result.segments.len() - 1
+    for finding in batch.prohibitions {
+        if finding.position == .Some(0) {
+            r.result.segments[i].findings.push(finding.clone())
+            sort_findings(mut r.result.segments[i].findings)
+        } else {
+            for f in mut r.result.segments[i].frames {
+                if finding.position != .Some(f.position) { continue }
+                if !(f.fold is .Opaque(_)) { r.result.left_out += 1 }
+                f.fold = .Opaque(.Malformed)
+                f.findings.retain { issue => issue.code != .IndexClaimFailed }
+                f.findings.push(finding.clone())
+                sort_findings(mut f.findings)
+                break
+            }
+        }
+        r.result.segments[i].integrity = .Damaged
+        if r.layout.pending is .Some(_) { r.layout.integrity = .Damaged }
+    }
+}

@@ -587,7 +587,8 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let foreign_parity = false
     if is_parity(e) {
-        foreign_parity = judge_parity(r.keys, d, mut s, e, link, check, position, mut findings)
+        foreign_parity = judge_parity(r.keys, d, s.registry, s.chain.stopped, s.chain.last, s.id,
+            mut s.spans, e, link, check, position, mut findings)
     } else {
         judge_fields(e, mut s, link, stored, check, mut findings)
     }
@@ -654,7 +655,8 @@ priv fn judge_fields(
 /// Judges a parity frame by itself: it has the one finding of damage, that of a refused capacity, or
 /// that of an unassigned geometry under a foreign declaration.
 priv fn judge_parity(
-    k: gts.hash.Contexts, d: [u8], mut s: Segment, e: Envelope, link: Link, check: PayloadCheck, position: u64,
+    k: gts.hash.Contexts, d: [u8], registry: u64, stopped: bool, anchor: [u8; 32],
+    header: [u8; 32], mut spans: Vec<ParitySpan>, e: Envelope, link: Link, check: PayloadCheck, position: u64,
     mut findings: Vec<Finding>,
 ) -> bool {
     let sound = e.fault == .None && e.critical == .Some(false) && e.transparent == .Some(true)
@@ -662,9 +664,9 @@ priv fn judge_parity(
     let at = e.at[4]
     let content: Option<ParityContent> = .None
     if e.shaped && e.content_available && try { read_parity_content(d, mut at)? } is .Ok(c) { content = .Some(c) }
-    if sound && link != .Broken && s.registry != REGISTRY_VERSION && content is .Some(c) && c.geometry > 1 {
+    if sound && link != .Broken && registry != REGISTRY_VERSION && content is .Some(c) && c.geometry > 1 {
         if check.state == .Verified {
-            if !s.chain.stopped {
+            if !stopped {
                 findings.push(Finding {
                     code: .UnknownEnumerationValue, reason: .Some(.UnknownFrameType),
                     subject: .Some(.FrameType(PARITY)), step: STEP_ITEM,
@@ -679,14 +681,14 @@ priv fn judge_parity(
     if !e.content_available {
         whole = whole && e.shaped
     } else if link != .Broken && content is .Some(c) {
-        if !has_valid_span(c) || c.anchor != s.chain.last || is_covered(s.spans, c.first) { whole = false }
+        if !has_valid_span(c) || c.anchor != anchor || is_covered(spans, c.first) { whole = false }
         // Damage to the parity bytes alone leaves a verified table usable.
         let usable = false
         if whole && !(check.state is .Unchecked(_)) && e.payload is .Some(p) {
-            whole = holds_table(k, d[p.from..p.to], c, s.id)
+            whole = holds_table(k, d[p.from..p.to], c, header)
             usable = whole
         }
-        s.spans.push(ParitySpan { position, usable, first: c.first, end: c.end })
+        spans.push(ParitySpan { position, usable, first: c.first, end: c.end })
     } else {
         whole = false
     }

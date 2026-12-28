@@ -19,6 +19,9 @@ pub struct FrameArrival {
 pub struct FrameBatch {
     pub items: Vec<Arrival> = []
     priv content: Vec<ForwardCheck> = []
+    priv openings: Vec<ForwardOpening> = []
+    priv recipient_faults: Vec<Reason> = []
+    priv key_layout: Option<(u64, bool)> = .None
     /// R19 comparisons released in delivery order. A later P8-28
     /// finding at the same position removes the comparison from
     /// that prefix result, while its earlier arrivals stand.
@@ -108,9 +111,12 @@ priv fn settle_identifier(
 priv fn decide_layout(mut order: FrameOrder, index: Option<u64>, mut batch: FrameBatch) {
     if std.mem.replace(mut order.layout, .None) is .Some(frame) {
         let next = order.assigned.len()
+        batch.key_layout = .Some((frame.arrival.position, false))
         if index == .Some(next) && !order.used.contains(next) && std.mem.replace(mut frame.key, .None) is .Some(key) {
             order.assigned.insert(digest_key(key.record.id), next)
+            key.eligible = recipient_checks(key.record, order.assigned, mut batch.recipient_faults)
             order.keys.push(move key)
+            batch.key_layout = .Some((frame.arrival.position, true))
         }
         deliver(mut batch, frame.arrival, 0, .Frame(frame.arrival.identifier))
     }

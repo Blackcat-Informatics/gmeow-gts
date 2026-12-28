@@ -82,6 +82,7 @@ priv fn forward_stop(
             if first {
                 let suffix = take_wire_item(mut r.wire)
                 let lost_run = r.credit.damaged(r.previous, suffix, r.wire.item_count(), r.lengths.len()) catch { _ => { fail ForwardUnavailable.Recovery } }
+                lost_run.past = std.mem.replace(mut r.past, ForwardPast {})
                 r.lost_run = .Some(move lost_run)
             }
             if std.mem.replace(mut r.lost_run, .None) is .Some(lost_run) {
@@ -92,6 +93,7 @@ priv fn forward_stop(
                         r.wire.received = decision.point
                         count_remainder(mut r.wire, d, mut at)?
                     } else {
+                        r.past = move lost_run.past
                         resume_forward(mut r, decision, false)?
                         return true
                     }
@@ -130,6 +132,7 @@ priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
         let .Some(decision) = result else { fail .Recovery }
         if decision.refusal is .Some(f) { forward_refusal(mut r, f) }
         if decision.opener is .Some(_) {
+            r.past = move lost_run.past
             resume_forward(mut r, decision, true)?
             return
         }
@@ -144,7 +147,9 @@ priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
         let tail = take_wire_item(mut r.wire)
         let scan = r.credit.torn(r.previous, tail, r.wire.item_count(), r.lengths.len()) catch { _ => { fail ForwardUnavailable.Recovery } }
         if scan.refusal is .Some(refused) { forward_refusal(mut r, refused) }
-        if scan.opener is .Some(_) {
+        if scan.opener is .Some(span) {
+            if span.from < tail.offset { fail .Recovery }
+            feed_past(mut r.past, tail.offset, tail.prefix[..span.from - tail.offset])
             resume_forward(mut r, scan, true)?
             return
         }
@@ -159,6 +164,7 @@ priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
 /// offset. A failed read declares no end and performs no tail scan.
 /// A closed or previously refused walk cannot fail a second time.
 pub fn ForwardRead.fail_read(move r: ForwardRead, length: u64) -> ForwardResult fails { ForwardUnavailable } {
+    defer r.frames.wipe()
     if r.failed || r.wire.stopped is .Some(stop) && !(stop is .Undelimitable { .. }) { fail .Terminated }
     r.result.findings.push(Finding {
         code: .ReadFailed, offset: .Some(r.wire.received()), length: .Some(length), step: STEP_ITEM,

@@ -10,6 +10,7 @@ SPDX-PackageDownloadLocation = "https://github.com/Blackcat-Informatics/gmeow-gt
 
 [[annotations]]
 path = [
+  "blood/line_witnesses.json",
   "go/go.mod",
   "go/go.sum",
   "ts/package.json",

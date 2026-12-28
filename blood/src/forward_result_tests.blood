@@ -236,3 +236,63 @@ test "P7 a refused resync charge stops candidate tests without truncating the da
     assert refusal.reason == .Some(.TotalDecoded) && refusal.count == .Some(4096)
     assert refusal.position == .Some(0) && refusal.offset == .Some(1)
 }
+
+test "P7 forward past hashes the original prefix through failed candidates and tears" {
+    for gap in 0..3 {
+        let bytes = Writer.new().finish()
+        if gap == 1 { append(mut bytes, b"\xff\x8b\x8b\x12") }
+        if gap == 2 { append(mut bytes, b"\x59\xff\xff") }
+        let offset = bytes.len()
+        let digest = gts.hash.Contexts.new().unit_digest(bytes)
+        append(mut bytes, past_item(offset, .Some(digest)))
+        append(mut bytes, past_item(bytes.len(), .Some(digest)))
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < bytes.len() { let _ = walk.next(bytes[..at + 1], mut at)? }
+        let result = walk.finish()?
+        assert result.segments.len() == 3
+        assert result.segments[1].opener is .Resync { past: .Matches, .. }
+        assert result.segments[2].opener is .Resync { past: .Differs, .. }
+    }
+}
+
+test "P7 forward past counts only new bytes and refuses above the exact limit" {
+    let bytes = Writer.new().finish()
+    let keys = gts.hash.Contexts.new()
+    for i in 0..3 {
+        let digest = keys.unit_digest(bytes)
+        append(mut bytes, past_item(bytes.len(), .Some(digest)))
+    }
+    let cap = Capacity { decoded_bytes_per_read: Writer.new().finish().len() }
+    let walk = ForwardRead.new(cap)
+    let at: u64 = 0
+    while at < bytes.len() { let _ = walk.next(bytes, mut at)? }
+    let result = walk.finish()?
+    assert result.segments[1].opener is .Resync { past: .Matches, .. }
+    assert result.segments[2].opener is .Resync { past: .NotChecked, .. }
+    assert result.segments[3].opener is .Resync { past: .NotChecked, .. }
+    assert walk_free_of_refusals(result)
+}
+
+priv fn walk_free_of_refusals(result: ForwardResult) -> bool {
+    for s in result.segments {
+        for finding in s.findings { if finding.code == .ExceedsCapacity { return false } }
+    }
+    result.findings.is_empty()
+}
+
+test "P7 a failed forward read preserves access precedence on a canonical claim" {
+    let bytes = start_segment(gts.hash.Contexts.new(), false, .None, .None, true).finish()
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    let _ = live.next(bytes, mut at)?
+    let r = live.fail_read(64)?
+    assert r.end == .NotRead && r.findings.len() == 1
+    assert r.findings[0].code == .ReadFailed && r.findings[0].offset == .Some(bytes.len())
+    assert r.findings[0].length == .Some(64)
+    let levels = r.segments[0].canonical_result
+    assert levels.claimed && levels.structure == .Access && levels.labelling == .Access && levels.storage == .Access
+    let whole = read(bytes, ReadOptions { failure: .Some(ReadFailure { offset: bytes.len(), length: 64 }) })?
+    let other = whole.segments[0].canonical_result
+    assert other.claimed && other.structure == .ReadFailed && other.labelling == .ReadFailed && other.storage == .ReadFailed
+}

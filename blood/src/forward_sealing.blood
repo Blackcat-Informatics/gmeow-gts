@@ -15,7 +15,15 @@ priv struct ForwardSealing {
 priv struct ForwardKey {
     source: u64
     record: KeyRecord
+    eligible: Vec<u64> = []
     resolution: ResolutionState = .Pending
+}
+
+priv struct ForwardOpening {
+    index: u64
+    report: FrameReport
+    inner: Option<u64> = .None
+    missing: bool = false
 }
 
 priv struct ForwardSeal {
@@ -77,7 +85,7 @@ priv fn forward_key(
     if f.order.keys[index].resolution is .Pending {
         let source = f.order.keys[index].source
         let record = f.order.keys[index].record
-        let eligible = judge_recipients(record, f.order.assigned, mut report)
+        let eligible = f.order.keys[index].eligible
         let resolution = resolve_key_bytes(mut f.sealing.verifier, mut f.sealing.openings,
             f.sealing.input.segment_keys, f.order.header, record, eligible, f.direct[source].bytes, mut report)?
         f.order.keys[index].resolution = resolution
@@ -99,7 +107,11 @@ priv fn deliver_sealed(
         report.effective_identifier = .Some(frame.identifier)
     }
     report.charged_through_item = recovery.charged()
-    let .Ready(key) = forward_key(mut f, data.index, mut report)? else { return }
+    let resolution = forward_key(mut f, data.index, mut report)?
+    let .Ready(key) = resolution else {
+        batch.openings.push(ForwardOpening { index: data.index, report: move report, missing: resolution is .Missing })
+        return
+    }
     let k = f.order.keys[data.index].record
     let ciphertext = f.direct[data.source].bytes
     let request = SealInput {
@@ -107,7 +119,10 @@ priv fn deliver_sealed(
         payload: gts.cbor.Span { from: 0, to: ciphertext.len() },
     }
     let result = decrypt_frame(mut f.sealing.verifier, mut f.sealing.openings, ciphertext, request, mut report)?
-    let .Some(plain) = move result else { return }
+    let .Some(plain) = move result else {
+        batch.openings.push(ForwardOpening { index: data.index, report: move report })
+        return
+    }
     let bytes = move plain
     defer bytes.zeroize()
     let s = empty_segment()
@@ -121,10 +136,14 @@ priv fn deliver_sealed(
         limit: recovery.max_bytes, total: recovery.total, refused: recovery.refused,
     }
     let cap = Capacity { decoded_bytes_per_frame: f.links.decoded_limit }
+    s.scope = std.mem.replace(mut f.scope, MarkScope {})
     open_inner(mut s, 0, data.source, bytes, mut f.sealing.openings, cap, mut f.order.terms, mut f.formed, f.links.keys)
+    f.scope = move s.scope
     recovery.total = f.sealing.openings.decoded.total
     recovery.refused = f.sealing.openings.decoded.refused
-    for finding in s.report.frames[0].findings {
+    let judged = s.report.frames[0].clone()
+    batch.openings.push(ForwardOpening { index: data.index, report: move judged, inner: s.states[0].inner })
+    for finding in batch.openings[batch.openings.len() - 1].report.findings {
         if finding.reason == .Some(.NestingDepth) {
             batch.items.truncate(batch.items.len() - 1)
             return
@@ -132,7 +151,8 @@ priv fn deliver_sealed(
     }
     if f.order.terms.stopped { f.order.stopped = true }
     let members = std.mem.replace(mut s.states[0].members, [])
-    let _ = deliver_members(mut batch, frame, f.links.keys, mut f.values, move members)
+    let check = deliver_members(mut batch, frame, f.links.keys, mut f.values, move members)
+    batch.openings[batch.openings.len() - 1].report.rebuilds = move check.rebuilds
     if s.facts.remove(0) is .Some(facts) {
         for run in facts.reserved { f.order.dictionary.reserved.push(run) }
         let _ = deliver_graph(mut f.order, mut f.values, mut batch, frame, move facts)

@@ -74,16 +74,23 @@ priv fn malformed_at(mut f: FrameReport, reason: Reason) {
 /// A recipient failure costs only that entry. A key in an earlier valid keys frame
 /// necessarily has an earlier use, by the adjacency rule of P8-61.
 priv fn judge_recipients(k: KeyRecord, assigned: Map<DigestKey, u64>, mut f: FrameReport) -> Vec<u64> {
+    let faults: Vec<Reason> = []
+    let eligible = recipient_checks(k, assigned, mut faults)
+    for reason in faults { malformed_at(mut f, reason) }
+    eligible
+}
+
+priv fn recipient_checks(k: KeyRecord, assigned: Map<DigestKey, u64>, mut faults: Vec<Reason>) -> Vec<u64> {
     let eligible: Vec<u64> = []
     for i in 0..k.recipients.len() {
         let r = k.recipients[i]
         if !r.known { continue }
         if r.encapsulation.len() != 1120 || r.wrapped.len() != 48 {
-            malformed_at(mut f, .WrongLength)
+            faults.push(.WrongLength)
         } else if !assigned.contains(digest_key(r.target)) {
-            malformed_at(mut f, .OutOfRange)
+            faults.push(.OutOfRange)
         } else if r.target != k.id || i > 0 && !recipient_order(k.recipients[i - 1], r) {
-            malformed_at(mut f, .UnorderedOrRepeated)
+            faults.push(.UnorderedOrRepeated)
         } else { eligible.push(i) }
     }
     eligible

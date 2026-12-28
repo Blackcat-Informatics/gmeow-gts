@@ -8,6 +8,7 @@ namespace gts
 /// initial kept prefixes, retain at most one candidate's bytes.
 /// A bad candidate can itself contain the start of the next one.
 pub struct ForwardRegion {
+    priv past: ForwardPast = ForwardPast {}
     priv boundary: u64
     priv decided: u64
     priv received: u64
@@ -69,7 +70,10 @@ priv fn consume_region(
         let b = d[at]
         at += 1
         s.received += 1
-        if s.pending.is_empty() && (b != 0x8b || s.received <= r.tested) { continue }
+        if s.pending.is_empty() && (b != 0x8b || s.received <= r.tested) {
+            if s.received > s.past.next && s.received <= s.past.limit { feed_past(mut s.past, s.received - 1, [b]) }
+            continue
+        }
         s.pending.push(b)
         if test_pending(mut r, mut s, false) is .Some(result) { return .Some(move result) }
     }
@@ -84,6 +88,7 @@ priv fn consume_region(
 priv fn discard_match(mut s: ForwardRegion) {
     let i: u64 = 1
     while i < s.pending.len() && s.pending[i] != 0x8b { i += 1 }
+    feed_past(mut s.past, s.received - s.pending.len(), s.pending[..i])
     let n = s.pending.len() - i
     for j in 0..n { s.pending[j] = s.pending[i + j] }
     s.pending.truncate(n)

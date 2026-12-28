@@ -92,6 +92,13 @@ pub enum Reason {
     SummaryMembership
     StringIndex
     SourceIndex
+    SourceDamaged
+    SourceNotDecodable
+    UnrepresentableTerm
+    UnrepresentableFrame
+    SourceNotDeterministic
+    SourceExceedsCapacity
+    ContentMismatch
     Canonical(CanonicalCheck)
 }
 
@@ -179,6 +186,13 @@ pub fn Reason.code(r: Reason) -> u64 {
         .ReferenceTarget => 103
         .StringIndex => 104
         .SourceIndex => 105
+        .SourceDamaged => 77
+        .SourceNotDecodable => 78
+        .UnrepresentableTerm => 79
+        .UnrepresentableFrame => 80
+        .SourceNotDeterministic => 81
+        .SourceExceedsCapacity => 82
+        .ContentMismatch => 83
         .Canonical(check) => 64 + check.code()
     }
 }
@@ -231,6 +245,8 @@ pub enum FindingCode {
     SignatureUnverified
     LineageBegins
     LineageMismatch
+    ProfileViolation
+    ConversionStopped
     ProfileNotChecked
     SegmentKeyNotHeld
     UnwrapFailed
@@ -286,6 +302,8 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .SignatureUnverified => 41
         .LineageBegins => 42
         .LineageMismatch => 43
+        .ProfileViolation => 46
+        .ConversionStopped => 47
         .ProfileNotChecked => 48
         .SegmentKeyNotHeld => 49
         .UnwrapFailed => 50

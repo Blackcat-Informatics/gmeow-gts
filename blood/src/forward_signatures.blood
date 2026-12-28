@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Validate the offered keys once and charge the same verifier
+/// throughout the walk. A refused key debit starts no read.
+pub fn ForwardRead.with_keys(cap: Capacity, keys: VerificationKeys) -> ForwardRead fails { ReadStopped } {
+    let r = ForwardRead.new(cap)
+    provide { ReadSignal.Clear } {
+        r.result.verifier = verifier(keys, cap.cryptographic_units)?
+    }
+    r
+}
+
+/// A pending frame uses its stored subject until healing. Keep
+/// signer ranges into the previous item for the second subject.
+priv fn forward_signatures(
+    mut r: ForwardRead, d: [u8], signers: [Signer], mut f: FrameReport,
+) fails { ReadStopped } {
+    let segment = r.result.segments.len() - 1
+    let ordinal = r.result.segments[segment].anchored_frames
+    let eligible = f.frame_type != .Some(COMMIT) || r.result.segments[segment].committed_frames == ordinal + 1
+    if f.frame_type == .Some(COMMIT) && eligible { r.signed_commit = false }
+    if signers.is_empty() { return }
+    let .Some(id) = f.effective_identifier else { return }
+    provide { ReadSignal.Clear } {
+        verify_records(d, signers, r.frames.order.header, id, ordinal, 0, eligible,
+            mut f, mut r.result.verifier)?
+    }
+    for signature in f.signatures {
+        if signature.authenticated {
+            f.authenticated = true
+            if f.frame_type == .Some(COMMIT) { r.signed_commit = true }
+        }
+    }
+}
+
+/// Each linked signature extends the authenticated prefix. Visit
+/// earlier frames only once, including previously folded suppressions.
+priv fn forward_authentication(mut r: ForwardRead, f: FrameReport) {
+    let i = r.result.segments.len() - 1
+    let counted = f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX)
+    if counted { r.auth_count += 1 }
+    if f.authenticated {
+        let n = r.result.segments[i].frames.len()
+        for j in r.bound..n {
+            let previous = r.result.segments[i].frames[j]
+            if previous.transparent || previous.link == .Broken { continue }
+            if previous.frame_type == .Some(SUPPRESS) && previous.fold == .Folded {
+                r.result.visible.unauthenticated_suppress -= 1
+            }
+            r.result.segments[i].frames[j].authenticated = true
+        }
+        r.bound = n + 1
+        r.result.segments[i].authenticated_frames = r.auth_count
+    }
+    let bound = r.result.segments[i].authenticated_frames
+    if bound > 0 {
+        r.result.segments[i].authenticity = if bound == r.auth_count { .Authenticated } else { .PartlyAuthenticated }
+    }
+}
+
+/// Retain the tag 9 and tag 5 debits of a signature-only walk,
+/// including those before a work stop. Normal walks keep no log.
+pub fn ForwardRead.traced(cap: Capacity, keys: VerificationKeys) -> ForwardRead fails { ReadStopped } {
+    let r = ForwardRead.new(cap)
+    provide { ReadSignal.Clear } {
+        check_signal()?
+        r.result.verifier = start_verifier(keys, cap.cryptographic_units, true)?
+    }
+    r
+}
+
+/// Observe the spent cryptographic units and successful verification
+/// debits. This remains available when the last boundary refused work.
+pub fn ForwardRead.verification_work(r: ForwardRead, visit: (u64, [VerificationDebit]) -> ()) {
+    visit(r.result.capacity.cryptographic_units - r.result.verifier.remaining, r.result.verifier.debits)
+}

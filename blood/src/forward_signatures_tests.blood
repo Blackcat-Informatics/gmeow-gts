@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 healing changes the signed subject exactly once before its parity witness" {
+    let seeds: [u8; 64] = [7; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let w = Writer.new()
+    let _ = w.blob(b"proof", .None)
+    let _ = w.commit()
+    let id_byte = w.out.len() - 2
+    w.sign_last_deterministic(key)?
+    let cut = w.out.len()
+    let bytes = w.finish_with_parity()
+    bytes[id_byte] ^= 1
+    for units in 707..709 {
+        let live = ForwardRead.with_keys(Capacity { cryptographic_units: units }, keys)?
+        let at: u64 = 0
+        while at < cut { let _ = live.next(bytes[..cut], mut at)? }
+        for _ in 0..2 {
+            live.visit({ r =>
+                let f = r.segments[0].frames[1]
+                assert f.link == .Broken && f.signatures[0].status == .ClassicalFailed
+                assert r.verifier.remaining == units - 640
+            })?
+        }
+        if units == 707 {
+            let stopped = false
+            let _ = live.next(bytes, mut at) catch {
+                ReadStopped.SignatureVerification => { stopped = true
+                    Option<FrameBatch>.None }
+                _ => ?
+            }
+            assert stopped
+            continue
+        }
+        let _ = live.next(bytes, mut at)?
+        let r = live.finish()?
+        let s = r.segments[0]
+        assert s.frames[1].link == .Healed && s.frames[1].signatures[0].status == .Valid
+        assert s.frames[0].authenticated && s.authenticated_frames == 2 && s.authenticity == .Authenticated
+        assert r.end == .AtAuthenticatedCommit && r.verifier.remaining == 0
+    }
+}

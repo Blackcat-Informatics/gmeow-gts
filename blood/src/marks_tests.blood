@@ -30,6 +30,16 @@ test "P7 a scope refusal leaves the global decoded charge, frame identity and ne
     assert last.findings[0].reason == .Some(.TotalDecoded) && last.findings[0].count == .Some(7)
     assert ignored.segments[1].frames[0].findings[0].count == .Some(7)
     assert r.left_out == 3 && ignored.left_out == 1
+    let walk = ForwardRead.new(options.capacity)
+    if options.marks is .Some(limits) { walk.honour(limits)? }
+    let at: u64 = 0
+    while at < file.len() { let _ = walk.next(file, mut at)? }
+    let result = walk.finish()?
+    assert result.marks == options.marks && result.left_out == 3
+    assert result.segments[0].frames[0].findings[0].reason == .Some(.DecodedSize)
+    assert result.segments[0].frames[1].payload == .Verified
+    assert result.segments[0].frames[2].findings[0].count == .Some(2)
+    assert result.segments[1].frames[0].findings[0].count == .Some(7)
     options.capacity.decoded_bytes_per_read = 7
     assert read(file, options)?.segments[1].frames[0].payload == .Verified
 }

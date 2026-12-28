@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 a key waits for its sealed neighbour and missing uses share one finding" {
+    let id: [u8; 32] = [17; 32]
+    let sk: [u8; 32] = [7; 32]
+    let bytes = example_pack().finish_sealed(sk, id, b"units", 0)?
+    for mode in 0..3 {
+        let input = SealingInput {}
+        let supplied = sk
+        if mode == 2 { supplied[0] ^= 1 }
+        if mode > 0 { input.segment_keys.push(SegmentKey { key_id: id, segment_key: supplied }) }
+        let live = ForwardRead.with_sealing(Capacity { cryptographic_units: 53 }, VerificationKeys {}, move input)?
+        let at: u64 = 0
+        let _ = live.next(bytes, mut at)?
+        let _ = live.next(bytes, mut at)?
+        live.visit({ r =>
+            assert r.segments[0].frames[0].fold == .Opaque(.Malformed) && r.left_out == 1
+        })?
+        while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+        let result = live.finish()?
+        let s = result.segments[0]
+        assert s.frames[0].fold == .Folded && s.frames[0].findings.is_empty()
+        assert result.end == .AtValidCommit
+        if mode == 0 {
+            assert s.frames[1].findings[0].code == .SegmentKeyNotHeld
+            assert s.frames[1].findings[0].count == .Some(2) && s.frames[2].findings.is_empty()
+            assert result.visible.unopened_sealed == 2 && result.left_out == 2
+        } else if mode == 1 {
+            assert result.visible.complete() && result.left_out == 0 && s.integrity == .Intact
+            assert result.verifier.remaining == 0
+        } else {
+            assert s.frames[1].fold == .Opaque(.Damaged) && s.frames[1].findings[0].code == .SealFailed
+            assert result.visible.unopened_sealed == 2 && s.integrity == .Damaged
+        }
+    }
+}
+
+test "P8 a later key resolution updates the first sealed use even with a bad ordinal" {
+    let w = Writer.new()
+    clear_keys(mut w)
+    ciphertext(mut w, 5)
+    ciphertext(mut w, 2)
+    let _ = w.commit()
+    let result = forward_report(w.finish(), Capacity {})?
+    let frames = result.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.WrongLength) && frames[0].fold == .Folded
+    assert frames[1].fold == .Opaque(.Malformed) && frames[1].findings[0].reason == .Some(.SealedOrdinal)
+    assert frames[1].findings[1].code == .SegmentKeyNotHeld && frames[1].findings[1].count == .Some(2)
+    assert frames[2].fold == .Opaque(.MissingKey) && frames[2].findings.is_empty()
+}
