@@ -7,11 +7,7 @@
 claims, the registry and the conformance corpus of P1 to P8, P10 to P12, L1 and the profiles
 `bundle`, `files` and `rollset`) under [governance](../GTS-GOVERNANCE.md).
 
-## Proposed clarifications for the publication revision
-
-**Decision status for this section** — `proposed`. The following core decisions require
-acceptance under [governance](../GTS-GOVERNANCE.md) before integration. The corresponding
-clauses and expectations in the candidate specify the proposed behavior.
+## Accepted clarifications for the publication revision
 
 - Apply P2 §7 to every positive declaration other than 3, including 1 and 2. Use the
   received opener for all hashes. Compare first, appended and resync openers with the
