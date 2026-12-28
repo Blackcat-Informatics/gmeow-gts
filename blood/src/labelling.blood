@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A computed P7 digest option, or a fold outside the reader's current coverage.
+/// Unsupported also applies when an earlier unsupported fold has unknown weight.
+@derive(Copy, Eq, Show)
+pub enum ContentDigest {
+    Present([u8; 32])
+    Absent
+    Unsupported
+}
+
+/// P3 §6.5 counts declarations before the union. A chunk or value contributes
+/// no declaration. A folded dictionary or RDF frame requires graph resolution.
+priv fn declaration_count(s: Segment) -> Option<u64> {
+    let n: u64 = 0
+    for i in 0..s.states.len() {
+        let f = s.report.frames[i]
+        if f.fold != .Folded { continue }
+        let t = f.frame_type ?? 0
+        if t == KEYS { continue }
+        if t < CHUNK || t > PACK { return .None }
+        for m in s.states[i].members {
+            if m.kind != CHUNK && m.kind != VALUE { n += 1 }
+        }
+    }
+    .Some(n)
+}
+
+/// L1 tag and two 8-byte lengths, then the constant 40 bytes of the CBOR
+/// record through the digest, the declared length and the media list.
+priv fn record_weight(entry: BlobEntry) -> u64 {
+    let n = 57 + gts.cbor.head_size(entry.length) + gts.cbor.head_size(entry.media_types.len())
+    for media in entry.media_types { n += gts.cbor.head_size(media.len()) + media.len() }
+    n
+}
+
+priv fn blob_line(entry: BlobEntry) -> std.bytes.Bytes {
+    let line = std.bytes.Bytes.new()
+    line.push_byte(0x44)
+    line.push_u64_be(record_weight(entry) - 17)
+    line.push_bytes(b"\x82\x03\x84")
+    put_uint(mut line, if entry.state == .External { 2 } else { 1 })
+    line.push_bytes(b"\x82\x01")
+    put_bytes(mut line, entry.digest)
+    put_uint(mut line, entry.length)
+    put_array(mut line, entry.media_types.len())
+    for media in entry.media_types {
+        put(mut line, gts.cbor.TEXT, media.len())
+        line.push_str(media)
+    }
+    line.push_u64_be(0)
+    line
+}
+
+/// L1 §7.6 orders all ground lines by their complete encodings. The
+/// eight-byte count enters the hash but contributes no labelled weight.
+priv fn ground_digest(entries: [BlobEntry]) -> [u8; 32] {
+    let lines: Vec<std.bytes.Bytes> = []
+    for entry in entries { lines.push(blob_line(entry)) }
+    lines.sort_by { a, b => {
+        if precedes(a, b) { Ordering.Less }
+        else if precedes(b, a) { Ordering.Greater }
+        else { Ordering.Equal }
+    } }
+    let count = std.bytes.Bytes.new()
+    count.push_u64_be(lines.len())
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
+    h.update(count)
+    for line in lines { h.update(line) }
+    h.finish()
+}
+
+priv fn label_blobs(
+    entries: [BlobEntry], size: u64, limit: u64, mut budget: Budget, step: u8, mut findings: Vec<Finding>,
+) -> ContentDigest {
+    let reason = Reason.RefusalSize
+    if size <= limit {
+        let weight: u64 = 0
+        for entry in entries { weight = add(weight, record_weight(entry)) }
+        if spend(mut budget, weight) == .None { return .Present(ground_digest(entries)) }
+        reason = .RefusalWeight
+    }
+    findings.push(Finding { code: .LabellingRefused, reason: .Some(reason), step })
+    sort_findings(mut findings)
+    .Absent
+}
+
+/// The file and each segment have distinct sets, declaration counts and
+/// refusal outcomes. They share a single cumulative labelled-byte budget.
+priv fn label_folds(
+    mut segments: Vec<Segment>, file: [BlobEntry], capacity: Capacity, mut findings: Vec<Finding>,
+) -> ContentDigest {
+    let budget = Budget { limit: capacity.labelled_bytes_per_read }
+    let limit = capacity.labelled_lines
+    let total: u64 = 0
+    let supported = true
+    for i in 0..segments.len() {
+        if segments[i].report.outcome != .Readable { continue }
+        let n = declaration_count(segments[i])
+        if n == .None { supported = false }
+        if !supported {
+            segments[i].report.content_digest = .Unsupported
+            continue
+        }
+        let size = n ?? 0
+        total = add(total, size)
+        let digest = ContentDigest.Absent
+        if segments.len() == 1 {
+            digest = label_blobs(file, size, limit, mut budget, 15, mut segments[i].report.findings)
+        } else {
+            let by_name: Map<DigestKey, u64> = Map.new()
+            let own = collect_blobs(segments[i..i + 1], mut by_name)
+            digest = label_blobs(own, size, limit, mut budget, 15, mut segments[i].report.findings)
+        }
+        segments[i].report.content_digest = digest
+    }
+    if !supported { return .Unsupported }
+    label_blobs(file, total, limit, mut budget, 18, mut findings)
+}

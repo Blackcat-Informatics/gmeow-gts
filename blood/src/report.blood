@@ -122,6 +122,7 @@ pub struct SegmentReport {
     pub opener: Opener
     pub outcome: Outcome
     pub integrity: Integrity = .NotChecked
+    pub content_digest: ContentDigest = .Absent
     pub header_identifier: Option<[u8; 32]>
     pub registry_version: Option<u64>
     pub hash_algorithm: Option<u64>
@@ -182,6 +183,7 @@ pub fn FileEnd.code(e: FileEnd) -> u64 {
 
 /// The wire result of a file.
 pub struct Report {
+    pub content_digest: ContentDigest = .Absent
     pub end: FileEnd
     pub visible: Visibility
     /// Opaque frames, excluded items, damaged regions and torn tails (P7-79).

@@ -138,6 +138,11 @@ test "blob names merge across segments with bytewise media ordering and minimum 
         assert entry.state == .Complete && entry.length == 6
         assert entry.media_types.len() == 2 && entry.media_types[0] == "Z" && entry.media_types[1] == "aa"
     }
+    // L1 record of [present, [1, name], 6, ["Z", "aa"]], including its empty term list.
+    assert report.content_digest is .Present(digest)
+        && std.enc.hex_str(digest) == "0719da0849e4a952371c204b8788f33a4db6eba13af23f22a7215e9dc158833f"
+    assert report.segments[0].content_digest != report.content_digest
+    assert report.segments[1].content_digest == report.content_digest
     assert report.segments[0].frames[2].verified[0].bytes == b"abcdef"
     assert report.segments[1].frames[1].verified[0].bytes == b"abcdef"
     assert report.segments[1].frames[2].findings[0].code == .ConflictingDeclaration
@@ -152,7 +157,30 @@ test "blob names merge across segments with bytewise media ordering and minimum 
 
 priv fn stopped_blob_read(r: Report) {
     assert r.blobs is .None
+    assert r.content_digest == .Absent && r.segments[0].content_digest == .Absent
     assert r.segments[0].frames[2].rebuilds[0].state == .Verified
     assert r.segments[0].frames[2].verified.is_empty()
     for finding in r.segments[1].frames[2].findings { assert finding.code != .ConflictingDeclaration }
+}
+
+test "P3 counts duplicate declarations before union and charges a file after its own fold" {
+    let w = Writer.new()
+    let _ = w.blob(b"blob", .None)
+    let _ = w.external(b"blob", .None)
+    let _ = w.commit()
+    let bytes = w.finish()
+    // Each fold has two declarations of one name and a single 59-byte record.
+    let cap = Capacity { labelled_lines: 2, labelled_bytes_per_read: 118 }
+    let ok = read_sound(bytes, ReadOptions { capacity: cap })?
+    assert ok.content_digest is .Present(_) && ok.content_digest == ok.segments[0].content_digest
+    cap.labelled_bytes_per_read = 117
+    let short = read(bytes, ReadOptions { capacity: cap })
+    assert short.segments[0].content_digest == ok.content_digest
+    assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
+    cap.labelled_lines = 1
+    let size = read(bytes, ReadOptions { capacity: cap })
+    assert size.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert size.findings[0].reason == .Some(.RefusalSize)
+    assert size.content_digest == .Absent && size.segments[0].content_digest == .Absent
+    assert size.blobs is .Some(set) && set.len() == 1
 }

@@ -48,6 +48,8 @@ pub struct Outcome {
     pub difference: Option<str> = .None
     /// The expected findings that belong to a layer that the engine does not implement.
     pub beyond: u64 = 0
+    pub compared_digests: u64 = 0
+    pub unsupported_digests: u64 = 0
 }
 
 priv fn differ(mut o: Outcome, field: str, expected: [u8], actual: [u8]) {
@@ -71,6 +73,23 @@ priv fn same_number(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actu
 priv fn same_option(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: Option<u64>) {
     let b = std.bytes.Bytes.new()
     gts.encode_option(mut b, actual)
+    same(mut o, field, d, at, b)
+}
+
+priv fn same_digest(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, digest: gts.ContentDigest) {
+    let b = std.bytes.Bytes.new()
+    match digest {
+        .Unsupported => {
+            o.unsupported_digests += 1
+            return
+        }
+        .Absent => b.push_bytes(b"\x81\x01")
+        .Present(value) => {
+            b.push_bytes(b"\x82\x02\x58\x20")
+            b.push_bytes(value)
+        }
+    }
+    o.compared_digests += 1
     same(mut o, field, d, at, b)
 }
 
@@ -107,6 +126,7 @@ priv fn is_among(list: [u64], n: u64) -> bool {
 /// implement is counted and left out; a finding that the engine reports is always compared.
 priv fn same_findings(
     mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: [gts.Finding], place: Place, profiles: [u64],
+    labelled: bool,
 ) fails { BadExpectation } {
     let mine: Vec<std.bytes.Bytes> = []
     for f in actual {
@@ -121,7 +141,7 @@ priv fn same_findings(
         let fields = record(d, e, 7)?
         let code = number(d, fields[0])?
         let reason = optional(d, fields[1])? ?? 0
-        if !is_claimed(place, code, reason) {
+        if !is_claimed(place, code, reason) && !(labelled && code == 26) {
             o.beyond += 1
             continue
         }
@@ -159,7 +179,7 @@ priv fn same_frame(
     gts.cbor.push_head(mut results, gts.cbor.ARRAY, f.rebuilds.len())
     for r in f.rebuilds { r.encode(mut results) }
     same(mut o, "$field rebuilds", d, e[9], results)
-    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame, [])?
+    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame, [], false)?
 }
 
 priv fn same_segment(
@@ -202,7 +222,8 @@ priv fn same_segment(
         return
     }
     for i in 0..frames.len() { same_frame(mut o, "$field frame $i", d, frames[i], s.frames[i])? }
-    same_findings(mut o, "$field findings", d, e[17], s.findings, .Segment, profiles)?
+    same_findings(mut o, "$field findings", d, e[17], s.findings, .Segment, profiles, s.content_digest != .Unsupported)?
+    same_digest(mut o, "$field content_digest", d, e[15], s.content_digest)
 }
 
 /// The recorded read parameters are present even when a case omits their JSON rendering.
@@ -225,7 +246,7 @@ pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
         capacity: gts.Capacity {
             stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
             decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
-            formed_bytes_per_read: n[8],
+            formed_bytes_per_read: n[8], labelled_lines: n[4], labelled_bytes_per_read: n[9],
         },
     }
 }
@@ -246,7 +267,8 @@ pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } 
         return o
     }
     for i in 0..segments.len() { same_segment(mut o, "segment $i", d, segments[i], report.segments[i], profiles)? }
-    same_findings(mut o, "file findings", d, file[2], report.findings, .File, profiles)?
+    same_findings(mut o, "file findings", d, file[2], report.findings, .File, profiles, report.content_digest != .Unsupported)?
+    same_digest(mut o, "file content_digest", d, file[3], report.content_digest)
     let visible = std.bytes.Bytes.new()
     report.visible.encode(mut visible)
     same(mut o, "file visibility", d, file[4], visible)

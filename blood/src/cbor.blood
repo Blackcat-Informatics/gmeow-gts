@@ -306,6 +306,11 @@ pub struct Encoder {
 
 pub fn Encoder.new() -> Encoder { Encoder { out: std.bytes.Bytes.new(), walker: Walker.new() } }
 
+/// The number of bytes in the shortest head with argument n.
+pub fn head_size(n: u64) -> u64 {
+    if n < 24 { 1 } else if n <= 255 { 2 } else if n <= 65535 { 3 } else if n <= 0xffff_ffff { 5 } else { 9 }
+}
+
 /// Appends the shortest head of major type `major` with argument `n`.
 pub fn push_head(mut out: std.bytes.Bytes, major: u8, n: u64) {
     let m = major << 5

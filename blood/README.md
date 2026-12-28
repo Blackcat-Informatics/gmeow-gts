@@ -61,8 +61,8 @@ payloads of the same eligible type. This discloses equality and distance within 
 on the first finding above information in the implemented checks. A successful call cannot
 establish authenticity, a complete graph fold or full conformance.
 
-`ReadOptions` sets per-frame stored and decoded limits, read-wide item, decoded, formed and
-rebuilt limits, and an optional input failure. Each read covers the whole supplied input.
+`ReadOptions` sets per-frame stored and decoded limits, read-wide item, decoded, formed,
+rebuilt and labelled byte limits, a line limit for each fold and an optional input failure. Each read covers the whole supplied input.
 The reader uses registry 3. A different positive registry declaration gives
 `UnsupportedRegistryVersion` and the reader applies the foreign declaration rules.
 
@@ -85,6 +85,13 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
 | P7 | Whole-input report with segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
+
+For empty folds and folds containing only blob declarations, the reader gives the L1
+content digest of the segment and file. The size limit counts declarations before union.
+The byte limit charges each distinct record in the segment folds and then in the file fold.
+A refusal leaves the blob set available. `ContentDigest.Unsupported` marks a folded
+dictionary or RDF frame that still needs graph resolution and later folds whose remaining
+byte allowance depends on that work. The reader does not yet meter labelling work units.
 
 The reader admits no signing or opening keys. It reports an unverified signature
 for each eligible record. An unknown algorithm under a foreign declaration
@@ -148,7 +155,8 @@ A selection with no current whole reads exits with status 2.
 
 The whole-input comparison checks selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
-omitted items even on damaged inputs. It reports differences when an expected result
+omitted items even on damaged inputs. It compares supported content digests and their
+labelling refusals and counts unsupported digest fields separately. It reports differences when an expected result
 requires a held key.
 An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists

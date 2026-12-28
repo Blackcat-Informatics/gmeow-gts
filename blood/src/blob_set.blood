@@ -66,8 +66,7 @@ priv fn order_media(mut types: Vec<str>) {
     types = move distinct
 }
 
-priv fn blob_set(mut segments: Vec<Segment>) -> Vec<BlobEntry> {
-    let by_name: Map<DigestKey, u64> = Map.new()
+priv fn collect_blobs(segments: [Segment], mut by_name: Map<DigestKey, u64>) -> Vec<BlobEntry> {
     let blobs: Vec<BlobEntry> = []
     for s in segments {
         for i in 0..s.states.len() {
@@ -92,6 +91,13 @@ priv fn blob_set(mut segments: Vec<Segment>) -> Vec<BlobEntry> {
             }
         }
     }
+    for entry in mut blobs { order_media(mut entry.media_types) }
+    blobs
+}
+
+priv fn blob_set(mut segments: Vec<Segment>) -> Vec<BlobEntry> {
+    let by_name: Map<DigestKey, u64> = Map.new()
+    let blobs = collect_blobs(segments, mut by_name)
     for k in 0..segments.len() {
         for i in 0..segments[k].states.len() {
             let position = segments[k].report.frames[i].position
@@ -103,7 +109,6 @@ priv fn blob_set(mut segments: Vec<Segment>) -> Vec<BlobEntry> {
             }
         }
     }
-    for entry in mut blobs { order_media(mut entry.media_types) }
     blobs.sort_by { a, b => {
         if precedes(a.digest, b.digest) { Ordering.Less }
         else if precedes(b.digest, a.digest) { Ordering.Greater }

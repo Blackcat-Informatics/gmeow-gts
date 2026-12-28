@@ -59,7 +59,7 @@ priv fn check_shards(
     let item = item_at(items, pos)
     let data: u64 = 0
     let unexplained: u64 = 0
-    let at = 1 + head_size(layout.data)
+    let at = 1 + gts.cbor.head_size(layout.data)
     let shard: [u8; 4096] = [0; 4096]
     for i in 0..layout.data {
         let passing = true
@@ -83,7 +83,7 @@ priv fn check_shards(
         at += 17
     }
     let parity: u64 = 0
-    at += head_size(layout.parity)
+    at += gts.cbor.head_size(layout.parity)
     let start = payload.len() - layout.parity * layout.size
     for i in 0..layout.parity {
         let p = start + i * layout.size

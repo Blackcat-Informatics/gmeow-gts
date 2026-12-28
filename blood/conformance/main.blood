@@ -10,6 +10,8 @@ priv struct Tally {
     matched: u64 = 0
     mismatched: u64 = 0
     beyond: u64 = 0
+    compared_digests: u64 = 0
+    unsupported_digests: u64 = 0
 }
 
 priv struct Run {
@@ -86,6 +88,8 @@ priv fn run_case(
     let current = reader.registry == gts.REGISTRY_VERSION
     let tally = if current { run.current } else { run.historical }
     tally.beyond += o.beyond
+    tally.compared_digests += o.compared_digests
+    tally.unsupported_digests += o.unsupported_digests
     if o.difference is .Some(what) {
         tally.mismatched += 1
         let label = c.str_or("label", "")?
@@ -133,6 +137,7 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let mismatched = t.mismatched
     let beyond = t.beyond
     out.push_str("$part $group: $matched matched, $mismatched mismatched, $beyond expected findings of other layers\n")
+    out.push_str("$part $group digests: ${t.compared_digests} compared, ${t.unsupported_digests} unsupported\n")
 }
 
 /// Exits with 1 when a result of a reader of the current registry version differs, and with 2 when

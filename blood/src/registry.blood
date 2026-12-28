@@ -32,6 +32,8 @@ pub enum Reason {
     Chunk
     TotalRebuilt
     TotalFormed
+    RefusalSize
+    RefusalWeight
     SealedOrdinal
     DecodeFailed
     IndexOffsets
@@ -72,6 +74,8 @@ pub fn Reason.code(r: Reason) -> u64 {
         .Chunk => 24
         .TotalRebuilt => 89
         .TotalFormed => 90
+        .RefusalSize => 85
+        .RefusalWeight => 91
         .SealedOrdinal => 94
         .DecodeFailed => 16
         .IndexOffsets => 19
@@ -114,6 +118,7 @@ pub enum FindingCode {
     UnreferencedUnit
     ConflictingDeclaration
     ExceedsCapacity
+    LabellingRefused
     ParityDamaged
     ParityMismatch
     ParityUnexplained
@@ -150,6 +155,7 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .UnreferencedUnit => 44
         .ConflictingDeclaration => 45
         .ExceedsCapacity => 20
+        .LabellingRefused => 26
         .ParityDamaged => 30
         .ParityMismatch => 31
         .ParityUnexplained => 32

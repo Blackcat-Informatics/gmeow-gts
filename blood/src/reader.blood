@@ -12,6 +12,8 @@ pub struct Capacity {
     pub items_per_read: u64 = 16777216
     pub rebuilt_bytes_per_read: u64 = 4294967296
     pub formed_bytes_per_read: u64 = 4294967296
+    pub labelled_lines: u64 = 67108864
+    pub labelled_bytes_per_read: u64 = 137438953472
 }
 
 /// A read of the input that failed: the offset and the length that the caller asked for.
@@ -1237,7 +1239,13 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     let end = file_end(r, limit)
     let unavailable = r.segments.is_empty() || end == .NotRead
     let blobs: Option<Vec<BlobEntry>> = .None
-    if !unavailable { blobs = .Some(blob_set(mut r.segments)) }
+    let content_digest = ContentDigest.Absent
+    if !unavailable {
+        blobs = .Some(blob_set(mut r.segments))
+        if blobs is .Some(entries) {
+            content_digest = label_folds(mut r.segments, entries, r.capacity, mut r.findings)
+        }
+    }
     for s in move r.segments {
         s.report.integrity = segment_integrity(s.report, s.damaged_region)
         for f in mut s.report.frames {
@@ -1252,7 +1260,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
         }
         segments.push(s.report)
     }
-    Report { blobs, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count }
+    Report { content_digest, blobs, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count }
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.
