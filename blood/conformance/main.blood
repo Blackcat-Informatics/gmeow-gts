@@ -9,6 +9,9 @@ priv struct Tally {
     matched: u64 = 0
     mismatched: u64 = 0
     beyond: u64 = 0
+    observations: u64 = 0
+    binding_refusals: u64 = 0
+    observation_errors: u64 = 0
     compared_digests: u64 = 0
     digest_errors: u64 = 0
     unsupported_digests: u64 = 0
@@ -77,6 +80,43 @@ priv fn compare_append(
     }
 }
 
+/// The result in a substitution case describes the observed source.
+/// Keep the candidate separate for the independent P7-145 check.
+priv fn observed_read(
+    dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, mut error: Option<str>,
+) -> gts.Report needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
+} {
+    let source = c.opt_str("observation_result_file")?
+    if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None {
+        return gts.read(input, options)
+    }
+    if options.failure != .None { fail BadExpectation {} }
+    let observation = if source is .Some(path) {
+        let bytes = load(dir, path)?
+        gts.observe(bytes, options.capacity)
+    } else {
+        gts.observe(input, options.capacity)
+    }
+    let digest = observation.digest()
+    let expected = std.enc.hex_decode_vec(c.field("observed_digest")?.as_str()?)?
+    if observation.length() != c.field("observed_length")?.as_u64()? || digest[..] != expected {
+        error = .Some("observation length or digest")
+    }
+    let result = try { observation.check_binding(input)? }
+    if source is .Some(_) {
+        if result is .Err(reason) {
+            let actual = std.bytes.Bytes.new()
+            reason.encode(mut actual)
+            let refusal = std.enc.hex_decode_vec(c.field("acceptance_result")?.as_str()?)?
+            if actual.view_of() != refusal { error = .Some("observation refusal") }
+        } else {
+            error = .Some("substituted observation bound to candidate")
+        }
+    } else if result is .Err(_) { error = .Some("observation binding") }
+    observation.into_report()
+}
+
 priv fn run_case(
     mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<str>,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
@@ -129,13 +169,22 @@ priv fn run_case(
     } else if name == "append-check-recovery-resumed.json" {
         compare_append(mut run, name, c, input, c.field("result")?)?
     }
-    let report = gts.read(input, options)
+    let binding_error: Option<str> = .None
+    let report = observed_read(dir, c, input, options, mut binding_error)?
     let o = compare(expected, report)?
     let current = reader.registry == gts.REGISTRY_VERSION
     let tally = if current {
         std.mem.replace(mut run.current, Tally {})
     } else {
         std.mem.replace(mut run.historical, Tally {})
+    }
+    if c.opt_str("observed_digest")? is .Some(_) {
+        tally.observations += 1
+        if c.opt_str("observation_result_file")? is .Some(_) { tally.binding_refusals += 1 }
+        if binding_error is .Some(message) {
+            tally.observation_errors += 1
+            if o.difference == .None { o.difference = .Some(message.clone()) }
+        }
     }
     if name.starts_with("resync-filler-table-") && o.difference == .None {
         if report.segments.is_empty() { fail BadExpectation {} }
@@ -255,6 +304,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
+    if t.observations > 0 {
+        out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
+    }
     if t.index_checks > 0 {
         out.push_str("$part $group index findings: ${t.index_checks} frames compared, ${t.index_errors} mismatched\n")
     }

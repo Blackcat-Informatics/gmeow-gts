@@ -126,6 +126,17 @@ refusals. An external declaration alone supplies no bytes. When the source fails
 reader stops at the item or wire depth limit, the blob set is absent and no verified
 content is delivered. The frame results retain the outcomes of checks already performed.
 
+### Bind a whole read to its bytes
+
+`gts.observe(bytes, capacity)` computes one whole read, its byte count and
+the BLAKE3 digest of the exact input. Use `length()` and `digest()` for
+those values. `check_binding(candidate)` checks the length, digest and segment
+ranges. A stopped read fails with `InputNotComplete`. A different input of
+the same length fails with `ObservationNotBound`. Both refusals encode
+every acceptance dimension as unevaluated. A successful binding alone
+establishes no trust or policy decision. `into_report()` consumes the
+observation and returns the read result.
+
 ## Coverage
 
 | Part | Implemented scope |
@@ -135,7 +146,7 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
-| P7 | Whole-input report with segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
+| P7 | Whole-input report, exact-byte binding, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
 The reader checks the size of each segment fold and the file fold before
@@ -174,7 +185,8 @@ The engine lacks the fold for triple terms, reifier bindings, foreign blank
 references and literals stored as typed values. Binding target checks and
 suppression matching and hiding remain incomplete. It also lacks nested labelling,
 branch search, canonical writing and verification,
-summary, string and source index checks, signature verification, sealing and opening, forward and sparse
+summary, string and source index checks, signature verification, secure acceptance policy,
+sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
@@ -257,6 +269,11 @@ filler tables it reconstructs each original cut from the two marks and checks
 the complete suffix through the resync identifier byte for byte. The
 `append-filler-limits` cases compare the required length in `Report.filler`
 directly. Zero means the writer appends no filler.
+
+For a stored whole observation the observer compares its byte count and
+digest in addition to the read fields. A case with `observation_result_file`
+carries the result of reading that source and tests it against a separate
+candidate. The observer checks the complete binding refusal independently.
 
 The whole-input comparison checks selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of

@@ -381,3 +381,21 @@ test "P6 the entire list must fit and pass grammar before any result is produced
     assert malformed.segments[0].frames[0].signatures.is_empty()
     assert malformed.segments[0].frames[0].findings[0].reason == .Some(.UnregisteredValue)
 }
+
+test "P7 a whole observation binds its own bytes and refuses equal-length substitution before policy" {
+    let w = Writer.new()
+    let _ = w.blob(b"one", .None)
+    let _ = w.commit()
+    let file = w.finish()
+    let observation = observe(file, Capacity {})
+    observation.check_binding(file)?
+    assert observation.length() == file.len()
+    assert (try { observation.check_binding(file[..file.len() - 1])? }) is .Err(.InputNotComplete)
+    let other = file.clone()
+    other[other.len() - 1] ^= 1
+    assert (try { observation.check_binding(other)? }) is .Err(.ObservationNotBound)
+    let report = observation.into_report()
+    assert report.end == .AtValidCommit
+    let stopped = observe(file, Capacity { items_per_read: 1 })
+    assert (try { stopped.check_binding(file)? }) is .Err(.InputNotComplete)
+}
