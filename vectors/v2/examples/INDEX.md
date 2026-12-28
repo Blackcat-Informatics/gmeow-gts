@@ -48,7 +48,7 @@ not reproducible from the script.
 
 ## Sealed credentials
 
-[holder.json](holder.json) sha256:a3ad010e13d0e9b2bc4337ebc315a4d0431e4c107905270dc1b09821ebc6bd00 supplies the segment key and private comparisons for
+[holder.json](holder.json) sha256:0f285f2cce213daa09acd039d3a6b5a138fd0f313fc3a965aa802833dbf1ab03 supplies the segment key and private comparisons for
 [holder.gts](holder.gts) sha256:90850a689edfcc6a9a4fe931d0e3f13b1da945edf54f0ae432db8be1400d0e66. Item 2 is the pack and item 3 its sealed member index.
 Compare lengths, SHA-256 and P4 pins inside the authorized test only. Verify the
 native signatures at the supplied instant under the independent P-256 public key.
@@ -62,16 +62,6 @@ native signatures at the supplied instant under the independent P-256 public key
   object's validity and hash the complete tagged issuer-signed item. This
   fixture supplies a direct issuer grant and no device authentication.
 
-For each holder and keyless view, compare the SHA-256 of the complete encoded
-P7 read result and both actual charges with `observation`. Use the common read
-above. Run `go test ./v2 -run TestSealedHolderExample` in the Go directory and
-`uv run pytest tests/test_v2_holder_example.py tests/test_v2_validation.py` in
-the Python directory. Both engines check the original member bytes. The Python
-application checks the issuer signatures, disclosure and item bindings, and
-reorders members in a private P4 pack. Compare the complete protected verifier
-log with the two identifier lists. No presentation, production wallet
-retention or device attestation follows from these comparisons.
-
 Compare loss of the segment key with a complete read. The missing-key tuple
 gives the code, position and count. For signed decision evidence also use the
 [private delivery and time cases](../P12/validation-delivery.json) sha256:d6702beefbc580895a1080860fd55a8e12b23af144e398f5a9a62607a468bf60
@@ -80,7 +70,7 @@ state only. Never infer native verification from that observation.
 
 ## Loss of a key
 
-[custody.json](custody.json) sha256:afb10bc5ef4c437522c9c9ca5fdf7a633badfc3bdcff4aef1da9090235e52616 selects four views of [custody.gts](custody.gts) sha256:f6e0283b7aa77c41fd954bdc5960884494b2bf7dba9271b2c2b0b658e515d5fa.
+[custody.json](custody.json) sha256:fbbfef6c6d5fcb36e90ac0206cd499fe599471d693576d616e0eabdcf2ece711 selects four views of [custody.gts](custody.gts) sha256:f6e0283b7aa77c41fd954bdc5960884494b2bf7dba9271b2c2b0b658e515d5fa.
 Read the predecessor as exactly its stated prefix, ending at the first signed
 commit. The original adds a second signed commit. The checkpoint is an exact
 copy of the original and the restored file is a copy of the predecessor.
@@ -96,18 +86,9 @@ are readable with B alone. All four views retain every outer signature and commi
 check available in that view. To model a surviving backup, restore the first
 key pair unchanged and confirm A opens again.
 
-For each file compare the complete P7 digest and charges in `b_only` and
-`both`. The latter includes recovery through the stated input. Run
-`go test ./v2 -run 'TestCustodyExample|TestSurvivingAccess'` in Go and
-`uv run pytest tests/test_v2_custody_example.py tests/test_v2_state_publication.py`
-in Python. The Python handoff control opens the successor slots and compares
-the candidate with the source witness after an interrupted replacement.
-It tests stale key material and currency separately. It does not establish
-durability, migration validity or destruction by any custodian.
-
 ### Surviving access
 
-Use [custody-controls.json](custody-controls.json) sha256:476f52716e84f18eabcc493f62c7a210882beffdc73113199b28a8ac4da34008 for three separate signed
+Use [custody-controls.json](custody-controls.json) sha256:0f24e023f72204ac90de5c57b3439c1f54f94d28494da442f4cb9feccd998b1b for three separate signed
 files. Each has the same four private members and one commit. Start with
 only the listed B key. Expect the same two opaque A items as in the base
 file. Restore one input as follows and verify all four members again.
@@ -137,11 +118,5 @@ in those cases. Each pair `[s, o]` in the join input for predicate p (L or R) de
 a default-graph triple. Prefix s, p and o with `urn:example:` to obtain
 its three IRIs. The patterns share only the subject variable. Remove only the stated right row for the withheld cases.
 The application guide defines the transcript and the comparison rules.
-Run `go test ./v2 -run TestPrivateQueryExample` in Go and
-`uv run pytest tests/test_v2_private_query_example.py` in Python.
-Compare the seven native outcomes, including both lower bounds. The Go
-comparison counts matches by subject. Python composes scans and projects
-bindings, checks each private opening and verifies the Ed25519 grant.
-The grant omits the answer. A changed answer can still pass that signature
-check. The test suite and key labels supply no proof or verification key.
-Report external verification as unavailable.
+The Ed25519 signature authenticates a grant. No zero-knowledge proof or
+implementation result is supplied.

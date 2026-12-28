@@ -109,7 +109,7 @@ def assets():
     assert len(data) == FIXTURE["length"]
     assert sha256(data).hexdigest() == FIXTURE["sha256"]
     view = VIEWS["holder"]
-    read = read_example(data, [FIXTURE["external_segment_key"]], view["observation"])
+    read = read_example(data, [FIXTURE["external_segment_key"]], "holder.json/holder")
     assert not read.findings and read.coverage.left_out == 0
     (segment,) = read.wire.segments
     assert segment.frames[-1].envelope.identifier.hex() == FIXTURE["commit"]
@@ -182,11 +182,13 @@ def verifier_log(credential, verify, requested):
 
 
 def test_transient_verifier_output(assets):
+    # The protected log lists attribute identifiers and holds no value.
+    expected = {"requested": ["over_18"], "presented": ["over_18"]}
     view = VIEWS["verifier-wallet"]
     for raw, verify in zip(assets, (verify_sd_jwt, verify_mdoc), strict=True):
-        # Inspect the entire serialized output, including any unexpected fields.
+        # Compare the entire serialized output, including any unexpected fields.
         log = cbor2.loads(verifier_log(raw, verify, ["over_18"]))
-        assert log == view["protected_log"]
+        assert log == expected
         assert log.get("values", []) == view["persistent_received_values"] == []
         assert (
             log.get("credentials", []) == view["persistent_received_credentials"] == []
@@ -218,7 +220,7 @@ def test_repack_and_release_controls(assets):
 def test_keyless_search_and_export():
     data = (EXAMPLES / FIXTURE["input_file"]).read_bytes()
     missing = VIEWS["no-key"]
-    read = read_example(data, [], missing["observation"])
+    read = read_example(data, [], "holder.json/no-key")
     (finding,) = read.findings
     assert [finding.code, finding.position, finding.count] == missing["finding"]
     assert read.opaque_reasons == {

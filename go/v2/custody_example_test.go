@@ -15,11 +15,12 @@ import (
 type custodyView struct {
 	Length         int
 	SHA256, Commit string
-	BOnly          exampleRead `json:"b_only"`
-	Both           exampleRead
 }
 
-func checkCustody(t *testing.T, data []byte, view custodyView, b SegmentKey, recovery SealingInput, backup bool) {
+// checkCustody reads with the key of B alone, then with the recovery input added. With
+// backup it reads with that input first, so the last read restores a withdrawn key.
+// name is the prefix of the two entries of exampleReads.
+func checkCustody(t *testing.T, data []byte, view custodyView, name string, b SegmentKey, recovery SealingInput, backup bool) {
 	t.Helper()
 	sum := sha256.Sum256(data)
 	if len(data) != view.Length || hex.EncodeToString(sum[:]) != view.SHA256 {
@@ -27,18 +28,17 @@ func checkCustody(t *testing.T, data []byte, view custodyView, b SegmentKey, rec
 	}
 	recovery.SegmentKeys = append(recovery.SegmentKeys, b)
 	type step struct {
-		input       SealingInput
-		observation exampleRead
-		scopes      []string
+		input  SealingInput
+		held   string
+		scopes []string
 	}
-	restricted := step{SealingInput{SegmentKeys: []SegmentKey{b}}, view.BOnly, []string{"B"}}
-	opened := step{recovery, view.Both, []string{"A", "B"}}
-	steps := []step{restricted, opened}
+	opened := step{recovery, "both", []string{"A", "B"}}
+	steps := []step{{SealingInput{SegmentKeys: []SegmentKey{b}}, "b_only", []string{"B"}}, opened}
 	if backup {
-		steps = []step{opened, restricted, opened}
+		steps = append([]step{opened}, steps...)
 	}
 	for _, step := range steps {
-		members := readExample(t, data, step.input, view.Commit, step.observation)
+		members := readExample(t, data, step.input, view.Commit, name+"/"+step.held)
 		if len(members) != 2*len(step.scopes) {
 			t.Fatal("wrong number of readable members")
 		}
@@ -58,6 +58,8 @@ func checkCustody(t *testing.T, data []byte, view custodyView, b SegmentKey, rec
 	}
 }
 
+// TestCustodyExample withdraws the key of A from each view of the custody file, then
+// restores it from a surviving backup. The checkpoint and restored views are copies.
 func TestCustodyExample(t *testing.T) {
 	var base struct {
 		Input  string `json:"input_file"`
@@ -81,15 +83,18 @@ func TestCustodyExample(t *testing.T) {
 	if len(full) != views.Original.Length || views.Predecessor.Length > len(full) {
 		t.Fatal("wrong file extent")
 	}
-	for name, view := range map[string]custodyView{
-		"original": views.Original, "predecessor": views.Predecessor, "checkpoint": views.Original, "restored": views.Predecessor,
+	for name, source := range map[string]string{
+		"original": "original", "predecessor": "predecessor", "checkpoint": views.Checkpoint, "restored": views.Restored,
 	} {
 		t.Run(name, func(t *testing.T) {
-			checkCustody(t, full[:view.Length], view, b, SealingInput{SegmentKeys: []SegmentKey{a}}, true)
+			view := map[string]custodyView{"original": views.Original, "predecessor": views.Predecessor}[source]
+			checkCustody(t, full[:view.Length], view, "custody.json/"+source, b, SealingInput{SegmentKeys: []SegmentKey{a}}, true)
 		})
 	}
 }
 
+// TestSurvivingAccess recovers A without its direct key through a recipient wrap,
+// a shared secret and a retained derivation root.
 func TestSurvivingAccess(t *testing.T) {
 	var controls struct {
 		Cases []struct {
@@ -106,6 +111,9 @@ func TestSurvivingAccess(t *testing.T) {
 	}
 	if err := json.Unmarshal(exampleBytes(t, "examples/custody-controls.json"), &controls); err != nil {
 		t.Fatal(err)
+	}
+	if len(controls.Cases) != 3 {
+		t.Fatal("unexpected recovery paths")
 	}
 	for _, c := range controls.Cases {
 		t.Run(c.Path, func(t *testing.T) {
@@ -144,7 +152,7 @@ func TestSurvivingAccess(t *testing.T) {
 			default:
 				t.Fatalf("unknown recovery path %q", c.Path)
 			}
-			checkCustody(t, exampleBytes(t, "examples/"+c.Input), c.custodyView, b, extra, false)
+			checkCustody(t, exampleBytes(t, "examples/"+c.Input), c.custodyView, "custody-controls.json/"+c.Path, b, extra, false)
 		})
 	}
 }

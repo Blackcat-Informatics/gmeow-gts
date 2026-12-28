@@ -15,9 +15,27 @@ import (
 )
 
 type exampleRead struct {
-	Hash          string `json:"read_sha256"`
+	Hash          string
 	Labelling     uint64
 	Cryptographic uint64
+}
+
+// exampleReads holds the regression values of the complete reads: the SHA-256 of the
+// encoded P7 record and the two work charges. The key is the vector file, its view or
+// path and, for custody, the key input. The Python table states the same values.
+var exampleReads = map[string]exampleRead{
+	"holder.json/holder":                   {"c528271bf6855aee3893b6794d75571c315d5b7da05ebaf585c5773c070363ca", 72, 893},
+	"holder.json/no-key":                   {"7915f42645c290cae88ff4acabb176ef941aa287f3429dfc72e67f38f76f76c8", 0, 640},
+	"custody.json/predecessor/b_only":      {"7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389", 72, 715},
+	"custody.json/predecessor/both":        {"c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60", 216, 810},
+	"custody.json/original/b_only":         {"7b83ca57c6fc1a657b13f1109f3bb8daf0ca99a24a87afe1bf7eee03590de08f", 72, 783},
+	"custody.json/original/both":           {"6a82071166a25aec7bc4e7bad0e90261423ce1bb514278397d33c69494816bc3", 216, 878},
+	"custody-controls.json/wrap/b_only":    {"588714faf258535bde52c052a53cce0ebb7a143f1427283bdde5b5fa46367b36", 72, 715},
+	"custody-controls.json/wrap/both":      {"79a3aa7340bf357807ac9b52b0fb7581f890ca41a56a07435c688a10aefaeb0d", 216, 896},
+	"custody-controls.json/shared/b_only":  {"7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389", 72, 715},
+	"custody-controls.json/shared/both":    {"c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60", 216, 810},
+	"custody-controls.json/derived/b_only": {"7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389", 72, 715},
+	"custody-controls.json/derived/both":   {"c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60", 216, 810},
 }
 
 func exampleBytes(t *testing.T, path string) []byte {
@@ -42,8 +60,12 @@ func exampleSegmentKey(t *testing.T, pair [2]string) SegmentKey {
 
 // Use the production whole read to compare both the complete P7 record and
 // its companion P4 bytes. A digest of the record alone does not cover those bytes.
-func readExample(t *testing.T, data []byte, keys SealingInput, commit string, want exampleRead) []blobDeclaration {
+func readExample(t *testing.T, data []byte, keys SealingInput, commit, name string) []blobDeclaration {
 	t.Helper()
+	want, ok := exampleReads[name]
+	if !ok {
+		t.Fatalf("no expected read for %s", name)
+	}
 	public := exampleBytes(t, "P12/validator.bin")
 	id := KeyIdentifier(2, public)
 	inputs := ReadInputs{HeldKeys: []HeldKey{{KeyID: id, Algorithm: 2, PublicKey: public}}, TrustedKeys: []Digest{id}, Sealing: keys}
@@ -82,10 +104,6 @@ func TestSealedHolderExample(t *testing.T) {
 			SHA256 string
 			Pin    []json.RawMessage
 		} `json:"private_comparisons"`
-		Cases []struct {
-			View        string
-			Observation exampleRead
-		}
 	}
 	if err := json.Unmarshal(exampleBytes(t, "examples/holder.json"), &fixture); err != nil {
 		t.Fatal(err)
@@ -95,15 +113,11 @@ func TestSealedHolderExample(t *testing.T) {
 	if len(data) != fixture.Length || hex.EncodeToString(digest[:]) != fixture.SHA256 || len(fixture.Members) != 2 {
 		t.Fatal("wrong holder input")
 	}
-	reads := map[string]exampleRead{}
-	for _, c := range fixture.Cases {
-		reads[c.View] = c.Observation
-	}
-	if len(readExample(t, data, SealingInput{}, fixture.Commit, reads["no-key"])) != 0 {
+	if len(readExample(t, data, SealingInput{}, fixture.Commit, "holder.json/no-key")) != 0 {
 		t.Fatal("keyless read exposed a member")
 	}
 	keys := SealingInput{SegmentKeys: []SegmentKey{exampleSegmentKey(t, fixture.Key)}}
-	members := readExample(t, data, keys, fixture.Commit, reads["holder"])
+	members := readExample(t, data, keys, fixture.Commit, "holder.json/holder")
 	if len(members) != 2 {
 		t.Fatal("missing holder member")
 	}

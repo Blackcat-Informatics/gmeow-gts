@@ -18,8 +18,75 @@ from gts.v2.typed_file import file_result
 
 EXAMPLES = Path(__file__).resolve().parents[2] / "vectors/v2/examples"
 
+# Regression values of the complete reads: the SHA-256 of the encoded P7 record,
+# the labelling charge and the cryptographic charge. The key is the vector file,
+# its view or path and, for custody, the key input. The Go table states the same
+# values.
+EXPECTED_READS = {
+    "holder.json/holder": (
+        "c528271bf6855aee3893b6794d75571c315d5b7da05ebaf585c5773c070363ca",
+        72,
+        893,
+    ),
+    "holder.json/no-key": (
+        "7915f42645c290cae88ff4acabb176ef941aa287f3429dfc72e67f38f76f76c8",
+        0,
+        640,
+    ),
+    "custody.json/predecessor/b_only": (
+        "7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389",
+        72,
+        715,
+    ),
+    "custody.json/predecessor/both": (
+        "c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60",
+        216,
+        810,
+    ),
+    "custody.json/original/b_only": (
+        "7b83ca57c6fc1a657b13f1109f3bb8daf0ca99a24a87afe1bf7eee03590de08f",
+        72,
+        783,
+    ),
+    "custody.json/original/both": (
+        "6a82071166a25aec7bc4e7bad0e90261423ce1bb514278397d33c69494816bc3",
+        216,
+        878,
+    ),
+    "custody-controls.json/wrap/b_only": (
+        "588714faf258535bde52c052a53cce0ebb7a143f1427283bdde5b5fa46367b36",
+        72,
+        715,
+    ),
+    "custody-controls.json/wrap/both": (
+        "79a3aa7340bf357807ac9b52b0fb7581f890ca41a56a07435c688a10aefaeb0d",
+        216,
+        896,
+    ),
+    "custody-controls.json/shared/b_only": (
+        "7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389",
+        72,
+        715,
+    ),
+    "custody-controls.json/shared/both": (
+        "c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60",
+        216,
+        810,
+    ),
+    "custody-controls.json/derived/b_only": (
+        "7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389",
+        72,
+        715,
+    ),
+    "custody-controls.json/derived/both": (
+        "c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60",
+        216,
+        810,
+    ),
+}
 
-def read_example(data, keys, expected, recipients=()):
+
+def read_example(data, keys, name, recipients=()):
     assert len(data) <= 1 << 20
     public = (EXAMPLES.parent / "P12/validator.bin").read_bytes()
     signer = HeldKey(key_identifier(2, public), 2, public)
@@ -47,11 +114,11 @@ def read_example(data, keys, expected, recipients=()):
     assert isinstance(read, ContentRead)
     assert read.coverage.end == FileEnd.AT_AUTHENTICATED_COMMIT
     record = encode_read_result(claim, capacity, file_result(read, data, capacity))
-    assert expected == {
-        "read_sha256": sha256(cbor2.dumps(record, canonical=True)).hexdigest(),
-        "labelling": budget.spent(LABELLING),
-        "cryptographic": budget.spent(CRYPTOGRAPHIC),
-    }
+    assert EXPECTED_READS[name] == (
+        sha256(cbor2.dumps(record, canonical=True)).hexdigest(),
+        budget.spent(LABELLING),
+        budget.spent(CRYPTOGRAPHIC),
+    )
     return read
 
 

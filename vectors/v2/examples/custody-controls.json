@@ -26,17 +26,7 @@
       "readable_after": [
         "A",
         "B"
-      ],
-      "b_only": {
-        "read_sha256": "588714faf258535bde52c052a53cce0ebb7a143f1427283bdde5b5fa46367b36",
-        "labelling": 72,
-        "cryptographic": 715
-      },
-      "both": {
-        "read_sha256": "79a3aa7340bf357807ac9b52b0fb7581f890ca41a56a07435c688a10aefaeb0d",
-        "labelling": 216,
-        "cryptographic": 896
-      }
+      ]
     },
     {
       "path": "shared",
@@ -57,17 +47,7 @@
       "readable_after": [
         "A",
         "B"
-      ],
-      "b_only": {
-        "read_sha256": "7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389",
-        "labelling": 72,
-        "cryptographic": 715
-      },
-      "both": {
-        "read_sha256": "c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60",
-        "labelling": 216,
-        "cryptographic": 810
-      }
+      ]
     },
     {
       "path": "derived",
@@ -89,17 +69,7 @@
       "readable_after": [
         "A",
         "B"
-      ],
-      "b_only": {
-        "read_sha256": "7a4963ff8700e7d7d4950e121b3290f9d629db830049d56e1500383a10cbf389",
-        "labelling": 72,
-        "cryptographic": 715
-      },
-      "both": {
-        "read_sha256": "c4acdcc08161e74b8c378aa69319eced0d13b9313162ac1f1a41575cd8305a60",
-        "labelling": 216,
-        "cryptographic": 810
-      }
+      ]
     }
   ]
 }
