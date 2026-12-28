@@ -89,6 +89,20 @@ An empty pack, an oversized context, a plaintext over 134217728 bytes
 after padding or fewer than two seals left in the allowance of 4294967296
 fails with `SealRefusal`. No bytes are returned on failure.
 
+### Wrap a pack key for recipients
+
+Build a `WrapRecipient` with `WrapRecipient.new(public_key)` for each
+1216-byte X-Wing public key. Supply the nonempty list as the last argument
+of `pack.finish_for_recipients(segment_key, key_id, context, prior_seals, recipients)`.
+The same context and reservation rules apply. The writer orders entries
+by recipient identifier, checks the public keys and refuses duplicates.
+It returns no file on failure.
+
+Provide a cryptographic `std.sys.Random` service for this call. Each wrap
+draws 64 independent bytes. The host service uses operating system entropy.
+A random source failure propagates as `std.os.Errno`. Never supply a
+deterministic service outside tests.
+
 ### Write IRI rows
 
 `Quad` indexes the `iris` list. An absent graph selects the default graph.
@@ -197,15 +211,30 @@ other than the two closing index types. `SegmentReport.authenticity`
 summarizes the counted frames. Authentication of an identifier alone
 says nothing about damage to the stored payload.
 
-### Read with direct segment keys
+### Read with opening keys
 
-`gts.read_with_segment_keys(bytes, options, verification, keys)` takes the
-P6 verifier inputs and a list of `SegmentKey` entries. Each pairs a 32-byte
-`key_id` with a 32-byte `segment_key`. The reader charges the whole list
-before checking for duplicate identifiers. `DuplicateSegmentKey.index` names
-the first repeated entry in caller order, counting from zero. A failed
-opening debit returns `ReadStopped.FrameOpening` without a report.
-The caller owns the key material and must wipe it after use.
+`gts.read_with_sealing(bytes, options, verification, input)` takes the
+P6 verifier inputs and a `SealingInput` with two lists in caller order.
+
+- In `segment_keys`, each `SegmentKey` pairs a 32-byte `key_id` with
+  a 32-byte `segment_key`.
+- In `recipient_keys`, each `RecipientKey` gives suite 1, a
+  `recipient_key_id` and a 32-byte X-Wing `seed`. Derive the public key
+  with `gts.recipient_public_key(seed)` and the identifier with
+  `gts.recipient_key_id(public_key)`.
+
+The reader charges each complete list before checking it. It refuses a
+duplicate identifier or a recipient identifier inconsistent with its seed
+before reading any bytes. `SealingInputRefused` carries the reason and the
+zero-based index of the first invalid entry in its list. Call `input.wipe()`
+after use to erase the keys and seeds in those lists.
+
+The first eligible opening under each key entry triggers all applicable
+recipient trials in entry order. A failed unwrap leaves the other trials
+available. If any successful candidates disagree, including a direct key,
+the reader reports `KeyConflict` and opens no frame under that entry.
+A failed debit returns `ReadStopped.RecipientUnwrap` or
+`ReadStopped.FrameOpening` without a report.
 
 The reader checks the ciphertext, authenticates it and checks the full
 synthetic value before interpreting any plaintext. It limits failed
@@ -224,7 +253,8 @@ findings on clear frames can all reveal sealed content.
 
 `gts.observe(bytes, capacity)` computes one whole read, its byte count and
 the BLAKE3 digest of the exact input. Use `gts.observe_with_keys(bytes, capacity, keys)`
-to include signature verification in the same observation. Use `length()` and `digest()` for
+to include signature verification. Use `gts.observe_with_sealing(bytes, capacity, keys, input)`
+to include verification and opening keys. Use `length()` and `digest()` for
 those values. `check_binding(candidate)` checks the length, digest and segment
 ranges. A stopped read fails with `InputNotComplete`. A different input of
 the same length fails with `ObservationNotBound`. Both refusals encode
@@ -263,7 +293,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report, exact-byte binding, whole-observation checkpoint policy, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
-| P8 | Clear key tables, recipient fields, sealed envelopes, direct-key pack writing and opening, inner frames, encrypted member indexes and seal scope |
+| P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
 
 The reader checks the size of each segment fold and the file fold before
 labelling. It counts rows, entries, blob declarations, typed values and nested
@@ -329,7 +359,7 @@ missing commit. It does not yet deliver the selected state's fold.
 
 The engine lacks canonical writing and verification,
 summary, string and source index checks, signing,
-recipient wrapping and unwrapping, general sealing, forward and sparse
+sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
@@ -385,7 +415,10 @@ it with published vectors and `std.hash`. Zstandard decoding uses `std.compress.
 output after checking the frame header. Signature verification uses SHA-512 and
 SHAKE from `std.crypto`. Its field operations handle public inputs only and
 use variable time. Sealing uses HMAC-SHA-256 from the standard library and
-implements AES-256-GCM-SIV in Blood. The engine has had no security audit. Do not use it for
+implements AES-256-GCM-SIV in Blood. The recipient path implements
+ML-KEM-768 from FIPS 203 and X-Wing from draft 11. It uses the standard
+library for X25519, SHA-3, SHAKE, HKDF and AES-256-GCM.
+The engine has had no security audit. Do not use it for
 production security decisions.
 
 ## Checks
@@ -409,8 +442,9 @@ so those two variants are excluded.
 
 To replay one description, give its path relative to the expanded corpus directory in place of a part.
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
-A selection without current whole reads, signature budget stops or append
-outcomes exits with status 2.
+The observer accepts inline read results and separate binary result files.
+A selection without current whole reads, cryptographic budget stops,
+sealing or wrap refusals or append outcomes exits with status 2.
 
 The observer compares the append decisions separately from reads. For the P1
 filler tables it reconstructs each original cut from the two marks and checks
@@ -432,15 +466,16 @@ including when an earlier field already differs. It reads the supplied key lists
 in caller order when present. Otherwise it uses the verifier inputs in the
 stored read result. It compares the canonical key lists, signature results
 and segment authentication, including the count of authenticated frames.
-It supplies direct segment keys for whole reads. Cases with recipient keys
-are counted separately and compared without opening keys. It also checks
-whole-read cryptographic stops for signature cases without sealing inputs.
+It supplies both lists of opening keys for whole reads and observations.
+It checks the refusal of invalid sealing inputs and public key lengths.
+It compares whole-read cryptographic budget stops for key validation,
+recipient unwrapping, frame opening and signature verification.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. It compares binding and suppression findings, index findings and
 repair findings independently. It also compares supplied repaired files
 byte for byte and checks fresh reads of those files. A difference elsewhere in the
 original read leaves these comparisons visible. It counts expectations for historical readers separately. Exit status 1 indicates
-a mismatch for a current reader, signature budget stop or append decision. Status 2 indicates a missing input or unreadable case.
+a mismatch for a current reader, budget stop, refusal or append decision. Status 2 indicates a missing input or unreadable case.
 A match covers only the compared fields. Cases that expect a draft registry to be current
 differ from a registry 3 read.
 

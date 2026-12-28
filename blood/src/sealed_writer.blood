@@ -10,6 +10,9 @@ pub enum SealRefusal {
     ContextTooLong
     PlaintextTooLong
     KeyExhausted
+    InvalidRecipientKey
+    DuplicateRecipient
+    NoRecipients
 }
 
 priv fn sealed_record(
@@ -31,15 +34,17 @@ priv fn sealed_record(
     encoded
 }
 
-priv fn write_key(mut w: Writer, id: [u8; 32], context: [u8]) {
+priv fn write_key(mut w: Writer, id: [u8; 32], context: [u8], count: u64, entries: [u8]) {
     let content = std.bytes.Bytes.new()
-    content.push_bytes(b"\x82\x01\x00")
+    content.push_bytes(b"\x82\x01")
+    put_uint(mut content, count)
     let payload = std.bytes.Bytes.new()
     payload.push_bytes(b"\x82\x81\x83")
     put_bytes(mut payload, id)
     put_uint(mut payload, 1)
     put_bytes(mut payload, context)
-    put_array(mut payload, 0)
+    put_array(mut payload, count)
+    payload.push_bytes(entries)
     let _ = emit(mut w, KEYS, content, payload)
 }
 
@@ -93,6 +98,14 @@ priv fn pack_member_index(mut p: Pack) -> std.bytes.Bytes fails { SealRefusal } 
 pub fn Pack.finish_sealed(
     move p: Pack, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
 ) -> Vec<u8> fails { SealRefusal } {
+    let w = Writer.new()
+    write_key(mut w, key_id, context, 0, b"")
+    finish_pack(move p, move w, segment_key, key_id, context, prior_seals)?
+}
+
+priv fn finish_pack(
+    move p: Pack, move w: Writer, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
+) -> Vec<u8> fails { SealRefusal } {
     if p.count == 0 { fail .EmptyPack }
     if context.len() > 64 { fail .ContextTooLong }
     if p.bodies.len() > MAX_PADDED || p.directory.len() > MAX_PADDED - p.bodies.len() { fail .PlaintextTooLong }
@@ -113,8 +126,6 @@ pub fn Pack.finish_sealed(
         index.zeroize()
         fail .KeyExhausted
     }
-    let w = Writer.new()
-    write_key(mut w, key_id, context)
     write_seal(mut w, segment_key, key_id, context, move pack)
     write_seal(mut w, segment_key, key_id, context, move index)
     let _ = w.commit()

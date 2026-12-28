@@ -1382,7 +1382,8 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
 /// debit returns only ReadStopped, before the corresponding operation.
 pub fn read_with_keys(d: [u8], options: ReadOptions, keys: VerificationKeys) -> Report fails { ReadStopped } {
     let v = verifier(keys, options.capacity.cryptographic_units)?
-    read_validated(d, options, move v, [], Openings {})?
+    let o = Openings {}
+    read_validated(d, options, move v, [], mut o)?
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.

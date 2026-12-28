@@ -343,6 +343,7 @@ priv fn sort_findings(mut list: Vec<Finding>) {
             let .Some(y) = b.position else { return Ordering.Greater }
             return x.cmp(y)
         }
+        if a == b { return Ordering.Equal }
         let p = std.bytes.Bytes.new()
         let q = std.bytes.Bytes.new()
         a.encode(mut p)

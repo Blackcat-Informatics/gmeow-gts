@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// RFC 9180 base mode with the single suite and sequence number zero
+/// of P8 §9.2. Both outputs fit in one SHA-256 expansion block.
+priv fn wrap_info(header: [u8; 32], recipient: [u8; 32], target: [u8; 32]) -> std.bytes.Bytes {
+    let info = std.bytes.Bytes.with_capacity(104)
+    put_array(mut info, 4)
+    put_bytes(mut info, header)
+    put_uint(mut info, 1)
+    put_bytes(mut info, recipient)
+    put_bytes(mut info, target)
+    info
+}
+
+priv fn wrap_extract(salt: [u8], label: [u8], input: [u8]) -> [u8; 32] {
+    let h = std.crypto.HmacSha256.new(salt)
+    h.update(b"HPKE-v1HPKE\x64\x7a\x00\x01\x00\x02")
+    h.update(label)
+    h.update(input)
+    let out: [u8; 32] = [0; 32]
+    h.finish_into_wipe(mut out)
+    out
+}
+
+priv fn wrap_expand(secret: [u8], label: [u8], context: [u8], mut out: [u8]) {
+    let info = std.bytes.Bytes.new()
+    info.push_u16_be(out.len().to_u16())
+    info.push_bytes(b"HPKE-v1HPKE\x64\x7a\x00\x01\x00\x02")
+    info.push_bytes(label)
+    info.push_bytes(context)
+    let ok = try { std.crypto.hkdf_sha256_expand_into(secret, info, mut out)? }
+    assert ok is .Ok(_)
+}
+
+priv fn wrap_schedule(shared: [u8; 32], info: [u8], mut key: [u8; 32], mut nonce: [u8; 12]) {
+    let context = std.bytes.Bytes.with_capacity(65)
+    context.push_byte(0)
+    context.push_bytes(wrap_extract(b"", b"psk_id_hash", b""))
+    context.push_bytes(wrap_extract(b"", b"info_hash", info))
+    let secret = wrap_extract(shared, b"secret", b"")
+    wrap_expand(secret, b"key", context, mut key)
+    wrap_expand(secret, b"base_nonce", context, mut nonce)
+    std.mem.volatile_zero(mut secret)
+}
+
+priv fn unwrap_key(
+    recipient: XWingKey, info: [u8], enc: [u8], wrapped: [u8], mut sk: [u8; 32],
+) -> bool {
+    let shared: [u8; 32] = [0; 32]
+    let key: [u8; 32] = [0; 32]
+    let nonce: [u8; 12] = [0; 12]
+    xwing_decap(recipient, enc, mut shared)
+    wrap_schedule(shared, info, mut key, mut nonce)
+    std.mem.volatile_zero(mut shared)
+    let output = std.bytes.Bytes.with_capacity(32)
+    let result = try { std.crypto.aes_gcm_open(key, nonce, b"", wrapped, mut output)? }
+    std.mem.volatile_zero(mut key)
+    std.mem.volatile_zero(mut nonce)
+    if result is .Err(_) { return false }
+    for i in 0..32 { sk[i] = output.view_of()[i] }
+    output.zeroize()
+    true
+}
+
+/// A public encapsulation key for one recipient of a sealed pack.
+pub struct WrapRecipient {
+    priv pk: [u8; 1216]
+    priv id: [u8; 32]
+}
+
+/// Refuse a public key of the wrong length before writing any entry.
+/// X-Wing checks the ML-KEM modulus during encapsulation.
+pub fn WrapRecipient.new(public_key: [u8]) -> WrapRecipient fails { SealRefusal } {
+    if public_key.len() != 1216 { fail .InvalidRecipientKey }
+    let pk: [u8; 1216] = [0; 1216]
+    for i in 0..1216 { pk[i] = public_key[i] }
+    WrapRecipient { pk, id: recipient_key_id(pk) }
+}
+
+priv fn recipient_entry(
+    mut entries: std.bytes.Bytes, recipient: WrapRecipient, header: [u8; 32], target: [u8; 32],
+    sk: [u8; 32], coins: [u8; 64],
+) fails { SealRefusal } {
+    let shared: [u8; 32] = [0; 32]
+    let enc: [u8; 1120] = [0; 1120]
+    if !xwing_encap(recipient.pk, coins, mut enc, mut shared) { fail .InvalidRecipientKey }
+    let key: [u8; 32] = [0; 32]
+    let nonce: [u8; 12] = [0; 12]
+    wrap_schedule(shared, wrap_info(header, recipient.id, target), mut key, mut nonce)
+    std.mem.volatile_zero(mut shared)
+    let wrapped = std.bytes.Bytes.with_capacity(48)
+    let result = try { std.crypto.aes_gcm_seal(key, nonce, b"", sk, mut wrapped)? }
+    std.mem.volatile_zero(mut key)
+    std.mem.volatile_zero(mut nonce)
+    // All key, nonce and input sizes are fixed by the suite.
+    assert result is .Ok(_)
+    put_array(mut entries, 5)
+    put_uint(mut entries, 1)
+    put_bytes(mut entries, recipient.id)
+    put_bytes(mut entries, target)
+    put_bytes(mut entries, enc)
+    put_bytes(mut entries, wrapped)
+}
+
+/// Write one committed sealed pack for a nonempty set of recipients.
+/// The key, context and seal count obey Pack.finish_sealed. Supply a
+/// cryptographic Random service. Each wrap draws 64 independent bytes.
+/// A duplicate recipient, invalid key or random source failure returns
+/// no output. The caller retains responsibility for the reservation.
+pub fn Pack.finish_for_recipients(
+    move p: Pack, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
+    recipients: [WrapRecipient],
+) -> Vec<u8> needs { std.sys.Random } fails { SealRefusal, std.os.Errno } {
+    if recipients.is_empty() { fail .NoRecipients }
+    if context.len() > 64 { fail .ContextTooLong }
+    let order: Vec<u64> = []
+    for i in 0..recipients.len() { order.push(i) }
+    order.sort_by { a, b => byte_order(recipients[a].id, recipients[b].id) }
+    for i in 1..order.len() {
+        if recipients[order[i - 1]].id == recipients[order[i]].id { fail .DuplicateRecipient }
+    }
+    let w = Writer.new()
+    let entries = std.bytes.Bytes.new()
+    for i in order {
+        let draw = std.sys.Random.bytes(64)?
+        let coins: [u8; 64] = [0; 64]
+        for j in 0..64 { coins[j] = draw[j] }
+        std.mem.volatile_zero(mut draw)
+        let result = try { recipient_entry(mut entries, recipients[i], w.opener_id, key_id, segment_key, coins)? }
+        std.mem.volatile_zero(mut coins)
+        if result is .Err(reason) { fail reason }
+    }
+    write_key(mut w, key_id, context, order.len(), entries)
+    finish_pack(move p, move w, segment_key, key_id, context, prior_seals)?
+}

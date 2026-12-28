@@ -9,7 +9,6 @@ priv struct Tally {
     matched: u64 = 0
     mismatched: u64 = 0
     beyond: u64 = 0
-    recipient_inputs: u64 = 0
     observations: u64 = 0
     binding_refusals: u64 = 0
     observation_errors: u64 = 0
@@ -39,7 +38,11 @@ priv struct Tally {
 priv struct Run {
     current: Tally = Tally {}
     historical: Tally = Tally {}
-    signature_stops: u64 = 0
+    wrap_refusals: u64 = 0
+    wrap_errors: u64 = 0
+    input_refusals: u64 = 0
+    refusal_errors: u64 = 0
+    crypto_stops: u64 = 0
     stop_errors: u64 = 0
     appends: u64 = 0
     append_errors: u64 = 0
@@ -126,13 +129,13 @@ priv fn offered_keys(c: std.json.Cursor) -> Option<gts.VerificationKeys> fails {
 }
 
 /// A stopped P7 invocation supplies raw keys and capacity outside the
-/// result. Defer cases that require the sealing or labelling schedule.
-priv fn signature_stop(
+/// result. Defer cases that require the forward or labelling schedule.
+priv fn crypto_stop(
     mut run: Run, dir: str, name: str, c: std.json.Cursor, expected: str,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let cap = c.field("capacity")?
-    if cap.field("access")?.as_str()? != "whole" || c.field("read")?.opt_field("sealing_input")? is .Some(_) {
-        skip(mut run, "the stop requires forward access or sealing inputs")
+    if cap.field("access")?.as_str()? != "whole" {
+        skip(mut run, "the stop requires forward access")
         return
     }
     let .Some(keys) = offered_keys(c)? else { fail BadExpectation {} }
@@ -148,10 +151,13 @@ priv fn signature_stop(
         formed_bytes_per_read: cap.field("formed_bytes_per_read")?.as_u64()?,
         labelled_bytes_per_read: cap.field("labelled_bytes_per_read")?.as_u64()?,
     } }
-    let result = try { gts.read_with_keys(input, options, keys)? }
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let result = sealed_read(input, options, keys, sealing)?
     let encoded = std.bytes.Bytes.new()
     if result is .Err(stop) { stop.encode(mut encoded) }
-    run.signature_stops += 1
+    run.crypto_stops += 1
     let wanted = std.enc.hex_decode_vec(expected)?
     if encoded.view_of() != wanted.view_of() {
         let label = c.str_or("label", "")?
@@ -160,29 +166,22 @@ priv fn signature_stop(
     }
 }
 
-/// A direct key is an input of the invocation only. Never try a
-/// candidate when a possible recipient conflict remains unchecked.
-priv fn segment_keys(c: std.json.Cursor, mut unsupported: bool) -> Vec<gts.SegmentKey> fails {
+/// Parse the raw caller lists without changing order or duplicates.
+priv fn sealing_input(c: std.json.Cursor, mut keys: gts.SealingInput) fails {
     std.json.Bad, std.Malformed, BadExpectation,
 } {
-    let .Some(read) = c.opt_field("read")? else { return [] }
-    let .Some(input) = read.opt_field("sealing_input")? else { return [] }
+    let .Some(read) = c.opt_field("read")? else { return }
+    let .Some(input) = read.opt_field("sealing_input")? else { return }
     if input.kind()? == .Array {
         let empty = input
         if empty.next_elem()? is .Some(_) { fail BadExpectation {} }
-        return []
-    }
-    let recipients = input.field("recipient_keys")?
-    if recipients.next_elem()? is .Some(_) {
-        unsupported = true
-        return []
+        return
     }
     let entries = input.field("segment_keys")?
-    let keys: Vec<gts.SegmentKey> = []
     while entries.next_elem()? is .Some(item) {
         let entry = item
         if entry.kind()? == .Object {
-            keys.push(gts.SegmentKey {
+            keys.segment_keys.push(gts.SegmentKey {
                 key_id: key_id(std.enc.hex_decode_vec(entry.field("key_id")?.as_str()?)?)?,
                 segment_key: key_id(std.enc.hex_decode_vec(entry.field("segment_key")?.as_str()?)?)?,
             })
@@ -192,20 +191,49 @@ priv fn segment_keys(c: std.json.Cursor, mut unsupported: bool) -> Vec<gts.Segme
             let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
             let key = key_id(std.enc.hex_decode_vec(value.as_str()?)?)?
             if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
-            keys.push(gts.SegmentKey { key_id: digest, segment_key: key })
+            keys.segment_keys.push(gts.SegmentKey { key_id: digest, segment_key: key })
         }
     }
-    keys
+    let recipients = input.field("recipient_keys")?
+    while recipients.next_elem()? is .Some(item) {
+        let entry = item
+        if entry.kind()? == .Object {
+            keys.recipient_keys.push(gts.RecipientKey {
+                suite: entry.field("suite")?.as_u64()?,
+                recipient_key_id: key_id(std.enc.hex_decode_vec(entry.field("recipient_key_id")?.as_str()?)?)?,
+                seed: key_id(std.enc.hex_decode_vec(entry.field("seed")?.as_str()?)?)?,
+            })
+        } else {
+            let .Some(code) = entry.next_elem()? else { fail BadExpectation {} }
+            let suite = code.as_u64()?
+            let .Some(id) = entry.next_elem()? else { fail BadExpectation {} }
+            let digest = key_id(std.enc.hex_decode_vec(id.as_str()?)?)?
+            let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
+            let seed = key_id(std.enc.hex_decode_vec(value.as_str()?)?)?
+            if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
+            keys.recipient_keys.push(gts.RecipientKey { suite, recipient_key_id: digest, seed })
+        }
+    }
 }
 
-priv fn read_direct(
-    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, direct: [gts.SegmentKey],
+priv fn sealed_read(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
 ) -> Result<gts.Report, gts.ReadStopped> fails { BadExpectation } {
-    let report = gts.read_with_segment_keys(input, options, keys, direct) catch {
-        gts.DuplicateSegmentKey { index } => { fail BadExpectation {} }
+    let report = gts.read_with_sealing(input, options, keys, sealing) catch {
+        gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
         stop => { return .Err(stop) }
     }
     .Ok(move report)
+}
+
+priv fn sealed_observation(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> Result<gts.WholeObservation, gts.ReadStopped> fails { BadExpectation } {
+    let observation = gts.observe_with_sealing(input, options.capacity, keys, sealing) catch {
+        gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move observation)
 }
 
 priv fn secure_policy(c: std.json.Cursor) -> gts.SecurePolicy fails {
@@ -228,24 +256,21 @@ priv fn secure_policy(c: std.json.Cursor) -> gts.SecurePolicy fails {
 /// Keep the candidate separate for the independent P7-145 check.
 priv fn observed_read(
     dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys,
-    mut error: Option<str>, mut acceptance_error: Option<str>, mut unsupported: bool,
+    mut error: Option<str>, mut acceptance_error: Option<str>, sealing: gts.SealingInput,
 ) -> Result<gts.Report, gts.ReadStopped> needs { std.sys.Fs } fails {
     std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
 } {
     let source = c.opt_str("observation_result_file")?
     if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None
         && c.opt_str("acceptance_result")? == .None {
-        let direct = segment_keys(c, mut unsupported)?
-        let result = read_direct(input, options, keys, direct)?
-        for k in mut direct { std.mem.volatile_zero(mut k.segment_key) }
-        return result
+        return sealed_read(input, options, keys, sealing)?
     }
     if options.failure != .None { fail BadExpectation {} }
     let observation = if source is .Some(path) {
         let bytes = load(dir, path)?
-        try { gts.observe_with_keys(bytes, options.capacity, keys)? }
+        sealed_observation(bytes, options, keys, sealing)?
     } else {
-        try { gts.observe_with_keys(input, options.capacity, keys)? }
+        sealed_observation(input, options, keys, sealing)?
     }
     let observation = match observation { .Ok(o) => move o, .Err(stop) => return .Err(stop) }
     let digest = observation.digest()
@@ -271,12 +296,75 @@ priv fn observed_read(
     .Ok(observation.into_report())
 }
 
+/// A sealing refusal is independent of the file. Give the reader
+/// zero bytes and require the exact refusal before a report can exist.
+priv fn input_refusal(mut run: Run, c: std.json.Cursor, expected: std.json.Cursor) fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let refusal = expected.field("sealing_input_refused")?
+    let index = refusal.field("index")?.as_u64()?
+    let code = refusal.field("reason")?.as_str()?
+    let keys = gts.SealingInput {}
+    defer keys.wipe()
+    sealing_input(c, mut keys)?
+    let cap = c.field("capacity")?
+    let units = cap.field("cryptographic_units")?.as_u64()?
+    let options = gts.ReadOptions { capacity: gts.Capacity { cryptographic_units: units } }
+    let verification = offered_keys(c)? ?? gts.VerificationKeys {}
+    run.input_refusals += 1
+    let _ = gts.read_with_sealing(b"", options, verification, keys) catch {
+        gts.SealingInputRefused { reason, index: at } => {
+            let actual = match reason {
+                .DuplicateSegmentKey => "duplicate_segment_key"
+                .DuplicateRecipientKey => "duplicate_recipient_key"
+                .RecipientKeyMismatch => "recipient_key_mismatch"
+            }
+            if code != actual || index != at || expected.field("bytes_read")?.as_u64()? != 0 {
+                run.refusal_errors += 1
+            }
+            return
+        }
+        stop => {
+            run.lines.push_str("mismatch sealing refusal expected $code at $index actual $stop\n")
+            run.refusal_errors += 1
+            return
+        }
+    }
+    run.lines.push_str("mismatch sealing refusal expected $code at $index actual read result\n")
+    run.refusal_errors += 1
+}
+
+/// P8-60 refuses an invalid length at the writer's public-key boundary.
+priv fn wrap_refusal(mut run: Run, c: std.json.Cursor) fails { std.json.Bad, BadExpectation } {
+    let request = c.field("writer_request")?
+    let expected = c.field("result")?
+    let size = request.field("recipient_public_key_length")?.as_u64()?
+    if request.field("operation")?.as_str()? != "wrap"
+        || request.field("recipient_public_key")?.as_str()? != "bytes of $size zero octets"
+        || !expected.field("error_of_the_wrap_call")?.as_bool()? || expected.field("entry_written")?.as_bool()? {
+        fail BadExpectation {}
+    }
+    let bytes: Vec<u8> = Vec.filled(size, 0)
+    let result = try { gts.WrapRecipient.new(bytes)? }
+    run.wrap_refusals += 1
+    if !(result is .Err(.InvalidRecipientKey)) { run.wrap_errors += 1 }
+}
+
 priv fn run_case(
     mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<str>,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
-    let .Some(stored) = c.opt_str("read_result")? else {
-        if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105") {
-            signature_stop(mut run, dir, name, c, stop)?
+    let expected = if c.opt_str("read_result")? is .Some(stored) {
+        std.enc.hex_decode_vec(stored)?
+    } else if c.opt_str("read_result_file")? is .Some(file) {
+        load(dir, file)?
+    } else {
+        if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102") {
+            crypto_stop(mut run, dir, name, c, stop)?
+        } else if name == "p8-wrap-pk-length.json" {
+            wrap_refusal(mut run, c)?
+        } else if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
+            && result.opt_field("sealing_input_refused")? is .Some(_) {
+            input_refusal(mut run, c, result)?
         } else if c.opt_field("append_outcome")? is .Some(outcome) {
             let input = load(dir, c.field("input_file")?.as_str()?)?
             compare_append(mut run, name, c, input, outcome)?
@@ -285,7 +373,6 @@ priv fn run_case(
         }
         return
     }
-    let expected = std.enc.hex_decode_vec(stored)?
     let reader = reader_of(expected)?
     if reader.access != 1 {
         skip(mut run, "the read is not of the whole input")
@@ -329,11 +416,10 @@ priv fn run_case(
     if offered_keys(c)? is .Some(raw) { reader.keys = move raw }
     let current = reader.registry == gts.REGISTRY_VERSION
     let acceptance_error: Option<str> = .None
-    let unsupported = false
-    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error, mut unsupported)?
-    if unsupported {
-        if current { run.current.recipient_inputs += 1 } else { run.historical.recipient_inputs += 1 }
-    }
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error, sealing)?
     if outcome is .Err(stop) {
         let label = c.str_or("label", "")?
         let group = if current { "current" } else { "historical" }
@@ -414,7 +500,7 @@ priv fn run_case(
                 if o.difference == .None { o.difference = .Some("repaired bytes differ") }
             }
             if c.opt_str("repaired_copy_read_result")? is .Some(result) {
-                let fresh = gts.read_with_keys(copy, options, reader.keys) catch { _ => { fail BadExpectation {} } }
+                let .Ok(fresh) = sealed_read(copy, options, reader.keys, sealing)? else { fail BadExpectation {} }
                 let repaired = compare(std.enc.hex_decode_vec(result)?, fresh)?
                 tally.copy_reads += 1
                 if repaired.difference is .Some(what) {
@@ -499,9 +585,6 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
-    if t.recipient_inputs > 0 {
-        out.push_str("$part $group unsupported recipient inputs: ${t.recipient_inputs} compared without opening keys\n")
-    }
     if t.observations > 0 {
         out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
     }
@@ -554,8 +637,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
-        if run.signature_stops > 0 {
-            run.lines.push_str("$part signature stops: ${run.signature_stops} compared, ${run.stop_errors} mismatched\n")
+        if run.wrap_refusals > 0 {
+            run.lines.push_str("$part wrap refusals: ${run.wrap_refusals} compared, ${run.wrap_errors} mismatched\n")
+        }
+        if run.input_refusals > 0 {
+            run.lines.push_str("$part sealing refusals: ${run.input_refusals} compared, ${run.refusal_errors} mismatched\n")
+        }
+        if run.crypto_stops > 0 {
+            run.lines.push_str("$part cryptographic stops: ${run.crypto_stops} compared, ${run.stop_errors} mismatched\n")
         }
         if run.appends > 0 {
             run.lines.push_str("$part append outcomes: ${run.appends} compared, ${run.append_errors} mismatched\n")
@@ -566,9 +655,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.signature_stops == 0 {
-            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, signature stops or append outcomes")
+        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.crypto_stops + run.input_refusals + run.wrap_refusals == 0 {
+            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, cryptographic stops, sealing or wrap refusals or append outcomes")
             status = 2
         }
     }

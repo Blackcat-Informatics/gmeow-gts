@@ -15,7 +15,8 @@ priv struct Recipient {
     known: bool
     recipient: [u8; 32]
     target: [u8; 32]
-    lengths: bool
+    encapsulation: gts.cbor.Span
+    wrapped: gts.cbor.Span
 }
 
 /// P8-59 admits a foreign cipher or suite without treating its code as a frame type.
@@ -50,7 +51,7 @@ priv fn key_payload(
         let target = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
         let encapsulation = gts.cbor.read_bytes(p, mut at)?
         let wrapped = gts.cbor.read_bytes(p, mut at)?
-        list.push(Recipient { known, recipient, target, lengths: encapsulation.len() == 1120 && wrapped.len() == 48 })
+        list.push(Recipient { known, recipient, target, encapsulation, wrapped })
     }
     exact_end(p, at)?
     if n != entries || count != recipients { refuse(at, .InconsistentCounts)? }
@@ -72,18 +73,81 @@ priv fn malformed_at(mut f: FrameReport, reason: Reason) {
 
 /// A recipient failure costs only that entry. A key in an earlier valid keys frame
 /// necessarily has an earlier use, by the adjacency rule of P8-61.
-priv fn judge_recipients(k: KeyRecord, assigned: Map<DigestKey, u64>, mut f: FrameReport) {
+priv fn judge_recipients(k: KeyRecord, assigned: Map<DigestKey, u64>, mut f: FrameReport) -> Vec<u64> {
+    let eligible: Vec<u64> = []
     for i in 0..k.recipients.len() {
         let r = k.recipients[i]
         if !r.known { continue }
-        if !r.lengths {
+        if r.encapsulation.len() != 1120 || r.wrapped.len() != 48 {
             malformed_at(mut f, .WrongLength)
         } else if !assigned.contains(digest_key(r.target)) {
             malformed_at(mut f, .OutOfRange)
         } else if r.target != k.id || i > 0 && !recipient_order(k.recipients[i - 1], r) {
             malformed_at(mut f, .UnorderedOrRepeated)
-        }
+        } else { eligible.push(i) }
     }
+    eligible
+}
+
+@derive(Copy)
+priv enum ResolutionState {
+    Pending
+    Missing
+    Conflict
+    Ready(u64)
+}
+
+priv struct KeySource {
+    frame: u64
+    eligible: Vec<u64>
+    resolution: ResolutionState = .Pending
+}
+
+priv fn key_finding(mut frame: FrameReport, code: FindingCode) {
+    frame.findings.push(Finding { code, position: .Some(frame.position), step: 11 })
+}
+
+/// P8 §9.4 requires every eligible trial, including after a conflict.
+/// Only a unanimous set of candidates may supply the segment key.
+priv fn resolve_segment_key(
+    mut v: Verifier, mut o: Openings, direct: [SegmentKey], header: [u8; 32], source: FrameState,
+    eligible: [u64], d: [u8], mut first: FrameReport,
+) -> ResolutionState fails { ReadStopped } {
+    let .Some(k) = source.key else { return .Missing }
+    let .Some(payload) = source.envelope.payload else { return .Missing }
+    if !k.known { return .Missing }
+    let p = d[payload.from..payload.to]
+    let found = false
+    let conflict = false
+    let candidate: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut candidate)
+    if o.by_id.get_cloned(digest_key(k.id)) is .Some(i) {
+        candidate = direct[i].segment_key
+        found = true
+    }
+    for i in eligible {
+        let r = k.recipients[i]
+        let .Some(index) = o.recipients.get_cloned(digest_key(r.recipient)) else { continue }
+        if v.remaining < 38 { fail .RecipientUnwrap }
+        v.remaining -= 38
+        let info = wrap_info(header, r.recipient, k.id)
+        let key: [u8; 32] = [0; 32]
+        if !unwrap_key(o.expanded[index], info, p[r.encapsulation.from..r.encapsulation.to],
+            p[r.wrapped.from..r.wrapped.to], mut key) {
+            key_finding(mut first, .UnwrapFailed)
+        } else if found {
+            if !std.crypto.ct_eq_fixed(candidate, key) { conflict = true }
+        } else {
+            candidate = key
+            found = true
+        }
+        std.mem.volatile_zero(mut key)
+    }
+    if conflict { key_finding(mut first, .KeyConflict) }
+    sort_findings(mut first.findings)
+    if conflict { return .Conflict }
+    if !found { return .Missing }
+    .Ready(failure_bucket(mut o, candidate))
 }
 
 priv fn seal_index(d: [u8], e: Envelope) -> Option<u64> {
@@ -123,13 +187,12 @@ priv fn check_key_table(
     d: [u8], mut s: Segment, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
     cap: Capacity, mut formed: Budget, hashes: gts.hash.Contexts,
 ) fails { ReadStopped } {
-    let sources: Vec<u64> = []
+    let sources: Vec<KeySource> = []
     let terms = SegmentTerms {}
     let w = gts.cbor.Walker.new()
     let assigned: Map<DigestKey, u64> = Map.new()
     let first: Map<u64, u64> = Map.new()
     let counts: Map<u64, u64> = Map.new()
-    let needed: Map<u64, bool> = Map.new()
     let ordinal: u64 = 0
     for i in 0..s.states.len() {
         judge_content(mut w, d, mut s, i, mut terms, mut formed)
@@ -141,8 +204,8 @@ priv fn check_key_table(
                 malformed_at(mut s.report.frames[i], .UnorderedOrRepeated)
             } else {
                 assigned.insert(digest_key(k.id), index)
-                sources.push(i)
-                judge_recipients(k, assigned, mut s.report.frames[i])
+                let eligible = judge_recipients(k, assigned, mut s.report.frames[i])
+                sources.push(KeySource { frame: i, eligible: move eligible })
             }
             sort_findings(mut s.report.frames[i].findings)
         }
@@ -156,21 +219,32 @@ priv fn check_key_table(
                 if check is .Err(violation) {
                     malformed_at(mut s.report.frames[i], violation.reason)
                     sort_findings(mut s.report.frames[i].findings)
-                } else if opening_input(s, d, o, sources[index], i, index, ordinal) is .Some(data) {
-                    let result = decrypt_frame(mut v, keys, mut o, d, data, mut s.report.frames[i])?
-                    if result is .Some(plain) {
-                        let bytes = move plain
-                        open_inner(mut s, i, ordinal, bytes, mut o, cap, mut terms, mut formed, hashes)
-                        bytes.zeroize()
+                } else {
+                    let source = sources[index].frame
+                    if sources[index].resolution is .Pending {
+                        let use_at = first.get_cloned(index) ?? i
+                        let decision = resolve_segment_key(mut v, mut o, keys, s.id, s.states[source],
+                            sources[index].eligible, d, mut s.report.frames[use_at])?
+                        sources[index].resolution = decision
                     }
-                    sort_findings(mut s.report.frames[i].findings)
-                } else { needed.insert(index, true) }
+                    if sources[index].resolution is .Ready(key)
+                        && opening_input(s, d, key, source, i, index, ordinal) is .Some(data) {
+                        let result = decrypt_frame(mut v, mut o, d, data, mut s.report.frames[i])?
+                        if result is .Some(plain) {
+                            let bytes = move plain
+                            open_inner(mut s, i, ordinal, bytes, mut o, cap, mut terms, mut formed, hashes)
+                            bytes.zeroize()
+                        }
+                        sort_findings(mut s.report.frames[i].findings)
+                    }
+                }
             }
         }
         if s.states[i].ordinary && s.states[i].has_id { ordinal += 1 }
     }
-    if !keys.is_empty() { check_member_indexes(mut s) }
-    for index in needed.keys_view() {
+    if !o.buckets.is_empty() { check_member_indexes(mut s) }
+    for index in 0..sources.len() {
+        if !(sources[index].resolution is .Missing) { continue }
         if first.get_cloned(index) is .Some(i) {
             let position = s.report.frames[i].position
             s.report.frames[i].findings.push(Finding {

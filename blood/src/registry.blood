@@ -198,6 +198,8 @@ pub enum FindingCode {
     LineageMismatch
     ProfileNotChecked
     SegmentKeyNotHeld
+    UnwrapFailed
+    KeyConflict
     SealFailed
     SealScopeViolated
 }
@@ -246,6 +248,8 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .LineageMismatch => 43
         .ProfileNotChecked => 48
         .SegmentKeyNotHeld => 49
+        .UnwrapFailed => 50
+        .KeyConflict => 51
         .SealFailed => 52
         .SealScopeViolated => 53
     }

@@ -74,3 +74,12 @@ priv fn refusal_code(r: ObservationRefusal) -> SecureCode {
 pub fn ObservationRefusal.encode(r: ObservationRefusal, mut out: std.bytes.Bytes) {
     secure_refusal(refusal_code(r)).encode(mut out)
 }
+
+/// Bind a whole read with P6 verification and P8 opening keys. Neither
+/// an invalid key input nor a budget stop produces an observation.
+pub fn observe_with_sealing(
+    bytes: [u8], capacity: Capacity, keys: VerificationKeys, input: SealingInput,
+) -> WholeObservation fails { ReadStopped, SealingInputRefused } {
+    let report = read_with_sealing(bytes, ReadOptions { capacity: capacity.clone() }, keys, input)?
+    WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
+}

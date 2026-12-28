@@ -1,0 +1,284 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+// FIPS 203, ML-KEM-768. Each coefficient is an ordinary residue in
+// [0, 3329). The NTT ends at pairs, with one quadratic factor per pair.
+const KEM_Q: u64 = 3329
+
+priv fn kem_roots() -> [u64; 128] {
+    let roots: [u64; 128] = [0; 128]
+    let power: u64 = 1
+    for i in 0..128 {
+        let reversed: u64 = 0
+        for j in 0..7 { reversed = 2 * reversed + ((i >> j) & 1) }
+        roots[reversed] = power
+        power = (power * 17) % KEM_Q
+    }
+    roots
+}
+
+priv fn kem_ntt(mut a: [u64; 256], roots: [u64; 128]) {
+    let width: u64 = 128
+    let k: u64 = 1
+    while width >= 2 {
+        let start: u64 = 0
+        while start < 256 {
+            let z = roots[k]
+            k += 1
+            for j in start..(start + width) {
+                let t = (a[j + width] * z) % KEM_Q
+                a[j + width] = (a[j] + KEM_Q - t) % KEM_Q
+                a[j] = (a[j] + t) % KEM_Q
+            }
+            start += 2 * width
+        }
+        width /= 2
+    }
+}
+
+priv fn kem_inverse(mut a: [u64; 256], roots: [u64; 128]) {
+    let width: u64 = 2
+    let k: u64 = 128
+    while width <= 128 {
+        let start: u64 = 0
+        while start < 256 {
+            k -= 1
+            let z = roots[k]
+            for j in start..(start + width) {
+                let left = a[j]
+                let right = a[j + width]
+                a[j] = (left + right) % KEM_Q
+                a[j + width] = ((right + KEM_Q - left) * z) % KEM_Q
+            }
+            start += 2 * width
+        }
+        width *= 2
+    }
+    for i in 0..256 { a[i] = (a[i] * 3303) % KEM_Q }
+}
+
+/// Add one NTT-domain product to a row. The two factors of
+/// successive pairs use opposite signs of the same root.
+priv fn kem_add_product(mut sum: [u64; 256], a: [u64; 256], b: [u64; 256], roots: [u64; 128]) {
+    for i in 0..128 {
+        let j = i * 2
+        let z = roots[64 + i / 2]
+        let gamma = if i % 2 == 0 { z } else { KEM_Q - z }
+        sum[j] = (sum[j] + a[j] * b[j] + gamma * a[j + 1] * b[j + 1]) % KEM_Q
+        sum[j + 1] = (sum[j + 1] + a[j + 1] * b[j] + a[j] * b[j + 1]) % KEM_Q
+    }
+}
+
+/// SampleNTT rejects values only from the public matrix seed.
+priv fn kem_matrix(rho: [u8], row: u64, col: u64) -> [u64; 256] {
+    let h = std.crypto.Shake128.new()
+    h.update(rho)
+    let suffix: [u8; 2] = [col.to_u8(), row.to_u8()]
+    h.update(suffix)
+    let block: [u8; 168] = [0; 168]
+    let poly: [u64; 256] = [0; 256]
+    let n: u64 = 0
+    while n < 256 {
+        h.squeeze(mut block)
+        for i in 0..56 {
+            let j = 3 * i
+            let a = block[j].to_u64() + 256 * (block[j + 1] & 15).to_u64()
+            let b = (block[j + 1] >> 4).to_u64() + 16 * block[j + 2].to_u64()
+            if a < KEM_Q {
+                poly[n] = a
+                n += 1
+                if n == 256 { break }
+            }
+            if b < KEM_Q {
+                poly[n] = b
+                n += 1
+                if n == 256 { break }
+            }
+        }
+    }
+    poly
+}
+
+/// Both centered binomial distributions use eta = 2.
+priv fn kem_noise(mut a: [u64; 256], seed: [u8], counter: u64) {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    let suffix: [u8; 1] = [counter.to_u8()]
+    h.update(suffix)
+    let bytes: [u8; 128] = [0; 128]
+    h.finish_into_wipe(mut bytes)
+    for i in 0..256 {
+        let x = bytes[i / 2].to_u64() >> (4 * (i % 2))
+        a[i] = (KEM_Q + (x & 1) + ((x >> 1) & 1) - ((x >> 2) & 1) - ((x >> 3) & 1)) % KEM_Q
+    }
+    std.mem.volatile_zero(mut bytes)
+}
+
+/// ByteEncode after Compress. Width 12 encodes residues directly.
+priv fn kem_encode(mut out: [u8], a: [u64; 256], width: u64) {
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let j: u64 = 0
+    for x in a {
+        let value = if width == 12 { x } else {
+            (((x << width) + KEM_Q / 2) / KEM_Q) & ((1u64 << width) - 1)
+        }
+        acc = acc | (value << bits)
+        bits += width
+        while bits >= 8 {
+            out[j] = (acc & 255).to_u8()
+            j += 1
+            acc = acc >> 8
+            bits -= 8
+        }
+    }
+}
+
+/// ByteDecode followed by Decompress. A 12-bit public key must
+/// already have passed the modulus check or come from KeyGen.
+priv fn kem_decode(mut a: [u64; 256], data: [u8], width: u64) {
+    let acc: u64 = 0
+    let bits: u64 = 0
+    let j: u64 = 0
+    for i in 0..256 {
+        while bits < width {
+            acc = acc | (data[j].to_u64() << bits)
+            bits += 8
+            j += 1
+        }
+        let x = acc & ((1u64 << width) - 1)
+        acc = acc >> width
+        bits -= width
+        a[i] = if width == 12 { x } else { (x * KEM_Q + (1u64 << (width - 1))) >> width }
+    }
+}
+
+priv struct KemKey {
+    secret: [[u64; 256]; 3] = [[0; 256]; 3]
+    public: [u8; 1184] = [0; 1184]
+    rejection: [u8; 32] = [0; 32]
+}
+
+priv fn kem_wipe(mut key: KemKey) {
+    for i in 0..3 { std.mem.volatile_zero_slice(mut key.secret[i]) }
+    std.mem.volatile_zero(mut key.rejection)
+}
+
+/// ML-KEM.KeyGen_internal on d || z from the X-Wing expansion.
+priv fn kem_generate(mut key: KemKey, seed: [u8], roots: [u64; 128]) {
+    let hash = std.crypto.Sha3_512.new()
+    hash.update(seed[..32])
+    hash.update(b"\x03")
+    let g: [u8; 64] = [0; 64]
+    hash.finish_into_wipe(mut g)
+    for i in 0..32 {
+        key.public[1152 + i] = g[i]
+        key.rejection[i] = seed[32 + i]
+    }
+    for i in 0..3 {
+        kem_noise(mut key.secret[i], g[32..], i)
+        kem_ntt(mut key.secret[i], roots)
+    }
+    let row: [u64; 256] = [0; 256]
+    for i in 0..3 {
+        kem_noise(mut row, g[32..], i + 3)
+        kem_ntt(mut row, roots)
+        for j in 0..3 {
+            let a = kem_matrix(g[..32], i, j)
+            kem_add_product(mut row, a, key.secret[j], roots)
+        }
+        kem_encode(mut key.public[i * 384..(i + 1) * 384], row, 12)
+    }
+    std.mem.volatile_zero_slice(mut row)
+    std.mem.volatile_zero(mut g)
+}
+
+/// K-PKE.Encrypt with a validated public key.
+priv fn kem_encrypt(
+    pk: [u8], message: [u8], coins: [u8], roots: [u64; 128], mut ct: [u8],
+) {
+    let y: [[u64; 256]; 3] = [[0; 256]; 3]
+    for i in 0..3 {
+        kem_noise(mut y[i], coins, i)
+        kem_ntt(mut y[i], roots)
+    }
+    let noise: [u64; 256] = [0; 256]
+    let v: [u64; 256] = [0; 256]
+    for i in 0..3 {
+        let row: [u64; 256] = [0; 256]
+        for j in 0..3 {
+            let a = kem_matrix(pk[1152..1184], j, i)
+            kem_add_product(mut row, a, y[j], roots)
+        }
+        kem_inverse(mut row, roots)
+        kem_noise(mut noise, coins, 3 + i)
+        for j in 0..256 { row[j] = (row[j] + noise[j]) % KEM_Q }
+        kem_encode(mut ct[320 * i..320 * (i + 1)], row, 10)
+        std.mem.volatile_zero_slice(mut row)
+        let t: [u64; 256] = [0; 256]
+        kem_decode(mut t, pk[384 * i..384 * (i + 1)], 12)
+        kem_add_product(mut v, t, y[i], roots)
+    }
+    for i in 0..3 { std.mem.volatile_zero_slice(mut y[i]) }
+    kem_inverse(mut v, roots)
+    kem_noise(mut noise, coins, 6)
+    let mu: [u64; 256] = [0; 256]
+    kem_decode(mut mu, message, 1)
+    for j in 0..256 { v[j] = (v[j] + noise[j] + mu[j]) % KEM_Q }
+    kem_encode(mut ct[960..1088], v, 4)
+    std.mem.volatile_zero_slice(mut noise)
+    std.mem.volatile_zero_slice(mut mu)
+    std.mem.volatile_zero_slice(mut v)
+}
+
+priv fn kem_decrypt(key: KemKey, ct: [u8], roots: [u64; 128], mut message: [u8; 32]) {
+    let sum: [u64; 256] = [0; 256]
+    for i in 0..3 {
+        let u: [u64; 256] = [0; 256]
+        kem_decode(mut u, ct[i * 320..(i + 1) * 320], 10)
+        kem_ntt(mut u, roots)
+        kem_add_product(mut sum, key.secret[i], u, roots)
+    }
+    kem_inverse(mut sum, roots)
+    let v: [u64; 256] = [0; 256]
+    kem_decode(mut v, ct[960..1088], 4)
+    for j in 0..256 { sum[j] = (v[j] + KEM_Q - sum[j]) % KEM_Q }
+    kem_encode(mut message, sum, 1)
+    std.mem.volatile_zero_slice(mut sum)
+}
+
+/// Encaps_internal, also used by Decaps_internal for re-encryption.
+priv fn kem_encapsulate(pk: [u8], m: [u8], roots: [u64; 128], mut ct: [u8], mut shared: [u8; 32]) {
+    let hash = std.crypto.Sha3_512.new()
+    hash.update(m)
+    hash.update(std.crypto.sha3_256(pk))
+    let g: [u8; 64] = [0; 64]
+    hash.finish_into_wipe(mut g)
+    kem_encrypt(pk, m, g[32..], roots, mut ct)
+    for i in 0..32 { shared[i] = g[i] }
+    std.mem.volatile_zero(mut g)
+}
+
+/// FIPS 203 Algorithm 18. Always compute J(z || c), re-encrypt the
+/// recovered message and select the secret without an early return.
+priv fn kem_decapsulate(key: KemKey, ct: [u8], mut shared: [u8; 32]) {
+    let roots = kem_roots()
+    let m: [u8; 32] = [0; 32]
+    kem_decrypt(key, ct, roots, mut m)
+    let j = std.crypto.Shake256.new()
+    j.update(key.rejection)
+    j.update(ct)
+    j.finish_into_wipe(mut shared)
+    let expected: [u8; 1088] = [0; 1088]
+    let candidate: [u8; 32] = [0; 32]
+    kem_encapsulate(key.public, m, roots, mut expected, mut candidate)
+    std.mem.volatile_zero(mut m)
+    let diff: u64 = 0
+    for i in 0..1088 { diff = diff | (ct[i] ^ expected[i]).to_u64() }
+    std.crypto.ct_copy_if(std.crypto.ct_is_zero_u64(diff).to_u8(), mut shared, candidate)
+    std.mem.volatile_zero(mut candidate)
+    std.mem.volatile_zero(mut expected)
+}

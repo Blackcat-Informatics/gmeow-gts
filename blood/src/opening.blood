@@ -10,46 +10,113 @@ pub struct SegmentKey {
     pub segment_key: [u8; 32]
 }
 
-/// The first repeated direct key identifier in caller order, zero based.
+/// An X-Wing key offered in seed form under its public identifier.
+pub struct RecipientKey {
+    pub suite: u64 = 1
+    pub recipient_key_id: [u8; 32]
+    pub seed: [u8; 32]
+}
+
+/// Caller-owned secret material. Keep both lists in caller order.
+pub struct SealingInput {
+    pub segment_keys: Vec<SegmentKey> = []
+    pub recipient_keys: Vec<RecipientKey> = []
+}
+
+/// Erase the caller's direct keys and recipient seeds.
+pub fn SealingInput.wipe(mut input: SealingInput) {
+    for k in mut input.segment_keys { std.mem.volatile_zero(mut k.segment_key) }
+    for k in mut input.recipient_keys { std.mem.volatile_zero(mut k.seed) }
+    input.segment_keys.clear()
+    input.recipient_keys.clear()
+}
+
+@derive(Copy, Eq, Show)
+pub enum SealingRefusalReason {
+    DuplicateSegmentKey
+    DuplicateRecipientKey
+    RecipientKeyMismatch
+}
+
+/// The first invalid entry in caller order, zero based within its list.
 /// Refusal precedes all file processing.
 @derive(Copy, Eq, Show)
-pub struct DuplicateSegmentKey {
+pub struct SealingInputRefused {
+    pub reason: SealingRefusalReason
     pub index: u64
+}
+
+priv struct OpeningBucket {
+    secret: std.bytes.Bytes
+    failures: u64 = 0
 }
 
 priv struct Openings {
     by_id: Map<DigestKey, u64> = Map.new()
-    failures: Map<u64, u64> = Map.new()
-    aliases: Map<u64, u64> = Map.new()
+    recipients: Map<DigestKey, u64> = Map.new()
+    expanded: Vec<XWingKey> = []
+    buckets: Vec<OpeningBucket> = []
     decoded: Budget = Budget { limit: 0 }
 }
 
-priv fn direct_inputs(mut v: Verifier, keys: [SegmentKey]) -> Openings fails { ReadStopped, DuplicateSegmentKey } {
+priv fn wipe_openings(mut o: Openings) {
+    for key in mut o.expanded { wipe_xwing(mut key) }
+    for bucket in mut o.buckets { bucket.secret.zeroize() }
+}
+
+priv fn validate_sealing(
+    mut v: Verifier, input: SealingInput, mut o: Openings,
+) fails { ReadStopped, SealingInputRefused } {
     // E([bytes32, bytes32]) takes 69 bytes. Tag 9 pays for the entire
     // scan and all merge rounds before the first duplicate is reported.
+    let keys = input.segment_keys
     let before = v.remaining
     for i in 0..keys.len() { key_debit(mut v, 10)? }
     let scan = before - v.remaining
     ordering_debit(mut v, keys.len(), scan)?
-    let opening = Openings {}
     for i in 0..keys.len() {
         let key = digest_key(keys[i].key_id)
-        if opening.by_id.contains(key) { fail DuplicateSegmentKey { index: i } }
-        opening.by_id.insert(key, i)
+        if o.by_id.contains(key) { fail SealingInputRefused { reason: .DuplicateSegmentKey, index: i } }
+        o.by_id.insert(key, i)
     }
-    opening
+    let recipients = input.recipient_keys
+    before = v.remaining
+    for entry in recipients {
+        key_debit(mut v, 1 + blocks_of_eight(69 + gts.cbor.head_size(entry.suite)))?
+    }
+    scan = before - v.remaining
+    ordering_debit(mut v, recipients.len(), scan)?
+    // Only suite 1 can pass validation, so all earlier ids have that suite.
+    for i in 0..recipients.len() {
+        let entry = recipients[i]
+        let id = digest_key(entry.recipient_key_id)
+        if entry.suite == 1 && o.recipients.contains(id) {
+            fail SealingInputRefused { reason: .DuplicateRecipientKey, index: i }
+        }
+        key_debit(mut v, 68)?
+        if entry.suite != 1 { fail SealingInputRefused { reason: .RecipientKeyMismatch, index: i } }
+        if i == 0 { o.expanded = Vec.with_capacity<XWingKey>(recipients.len()) }
+        o.expanded.push(XWingKey {})
+        expand_xwing(entry.seed, mut o.expanded[i])
+        if recipient_key_id(xwing_public(o.expanded[i])) != entry.recipient_key_id {
+            fail SealingInputRefused { reason: .RecipientKeyMismatch, index: i }
+        }
+        o.recipients.insert(id, i)
+    }
 }
 
-/// Two independent public identifiers can name the same secret. Charge
-/// failed openings to the key across the read, including across segments.
-priv fn failure_bucket(mut o: Openings, keys: [SegmentKey], index: u64) -> u64 {
-    if o.aliases.get_cloned(index) is .Some(bucket) { return bucket }
-    let bucket = index
-    for old in o.failures.keys_view() {
-        if std.crypto.ct_eq_fixed(keys[old].segment_key, keys[index].segment_key) { bucket = old }
+/// Different public identifiers and recipient entries can yield the
+/// same secret. Count failed openings under that secret across the read.
+priv fn failure_bucket(mut o: Openings, key: [u8; 32]) -> u64 {
+    let bucket = o.buckets.len()
+    for i in 0..bucket {
+        if std.crypto.ct_eq_fixed(o.buckets[i].secret, key) { bucket = i }
     }
-    if bucket == index { o.failures.insert(bucket, 0) }
-    o.aliases.insert(index, bucket)
+    if bucket == o.buckets.len() {
+        let secret = std.bytes.Bytes.with_capacity(32)
+        secret.push_bytes(key)
+        o.buckets.push(OpeningBucket { secret: move secret })
+    }
     bucket
 }
 
@@ -66,7 +133,7 @@ priv fn open_tables(
 }
 
 priv fn read_validated(
-    d: [u8], options: ReadOptions, move v: Verifier, keys: [SegmentKey], move o: Openings,
+    d: [u8], options: ReadOptions, move v: Verifier, keys: [SegmentKey], mut o: Openings,
 ) -> Report fails { ReadStopped } {
     let r = walk_input(d, options)
     open_tables(d, mut r, mut v, keys, mut o)?
@@ -75,15 +142,17 @@ priv fn read_validated(
     finish_read(d, move pending, move v.keys)
 }
 
-/// Read with P6 verification keys and direct P8 segment keys. Reject
-/// duplicate key ids before reading the input. A failed cryptographic
-/// debit yields only a ReadStopped. No recipient unwrap is attempted.
-pub fn read_with_segment_keys(
-    d: [u8], options: ReadOptions, verification: VerificationKeys, keys: [SegmentKey],
-) -> Report fails { ReadStopped, DuplicateSegmentKey } {
+/// Read with P6 verification keys and the P8 sealing input. Validate
+/// all caller keys before reading any bytes. A failed cryptographic
+/// debit returns ReadStopped without a partial report.
+pub fn read_with_sealing(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
+) -> Report fails { ReadStopped, SealingInputRefused } {
     let v = verifier(verification, options.capacity.cryptographic_units)?
-    let o = direct_inputs(mut v, keys)?
-    read_validated(d, options, move v, keys, move o)?
+    let o = Openings {}
+    defer wipe_openings(mut o)
+    validate_sealing(mut v, input, mut o)?
+    read_validated(d, options, move v, input.segment_keys, mut o)?
 }
 
 priv struct SealInput {
@@ -94,11 +163,9 @@ priv struct SealInput {
 }
 
 priv fn opening_input(
-    s: Segment, d: [u8], o: Openings, source: u64, i: u64, index: u64, ordinal: u64,
+    s: Segment, d: [u8], key: u64, source: u64, i: u64, index: u64, ordinal: u64,
 ) -> Option<SealInput> {
     let .Some(k) = s.states[source].key else { return .None }
-    if !k.known { return .None }
-    let .Some(key) = o.by_id.get_cloned(digest_key(k.id)) else { return .None }
     let e = s.states[i].envelope
     let .Some(payload) = e.payload else { return .None }
     // seal_values and the envelope shape have already verified this field.
@@ -114,10 +181,9 @@ priv fn opening_finding(mut frame: FrameReport, code: FindingCode, reason: Reaso
 }
 
 priv fn decrypt_frame(
-    mut v: Verifier, keys: [SegmentKey], mut o: Openings, d: [u8], data: SealInput, mut frame: FrameReport,
+    mut v: Verifier, mut o: Openings, d: [u8], data: SealInput, mut frame: FrameReport,
 ) -> Option<std.bytes.Bytes> fails { ReadStopped } {
-    let bucket = failure_bucket(mut o, keys, data.key)
-    let failed = o.failures.get_cloned(bucket) ?? 0
+    let failed = o.buckets[data.key].failures
     if failed == 1024 {
         opening_finding(mut frame, .ExceedsCapacity, .FailedOpenings, .Some(failed))
         return .None
@@ -126,11 +192,11 @@ priv fn decrypt_frame(
     if cost > v.remaining { fail .FrameOpening }
     v.remaining -= cost
     let ciphertext = d[data.payload.from..data.payload.to]
-    let result = try { open_ciphertext(keys[data.key].segment_key, data.ad, data.sv, ciphertext)? }
+    let result = try { open_ciphertext(o.buckets[data.key].secret, data.ad, data.sv, ciphertext)? }
     match result {
         .Ok(p) => .Some(move p)
         .Err(e) => {
-            o.failures.insert(bucket, failed + 1)
+            o.buckets[data.key].failures += 1
             frame.payload = .Damaged
             opening_finding(mut frame, .SealFailed, if e == .Aead { .Aead } else { .Commitment }, .None)
             .None

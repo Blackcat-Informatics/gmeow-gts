@@ -36,7 +36,7 @@ priv fn seal_ad(
     ad
 }
 
-priv fn seal_keys(sk: [u8; 32], mut aead: [u8; 32], mut commit: [u8; 32]) {
+priv fn seal_keys(sk: [u8], mut aead: [u8; 32], mut commit: [u8; 32]) {
     let salt: [u8; 32] = [0; 32]
     let prk = std.crypto.hmac_sha256(salt, sk)
     aead = std.crypto.hmac_sha256(prk, b"\x82\x01\x01\x01")
@@ -69,7 +69,7 @@ priv fn seal_plaintext(
 /// Step 7 checks the full synthetic value, including the 20 bytes
 /// outside the nonce. Neither failure releases plaintext.
 priv fn open_ciphertext(
-    sk: [u8; 32], ad: [u8], sv: [u8; 32], ciphertext: [u8],
+    sk: [u8], ad: [u8], sv: [u8; 32], ciphertext: [u8],
 ) -> std.bytes.Bytes fails { SealFailure } {
     let aead: [u8; 32] = [0; 32]
     let commit: [u8; 32] = [0; 32]
