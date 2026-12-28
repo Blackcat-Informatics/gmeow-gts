@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "RDF projection merges reifier and annotation collisions without asserting the quoted triple" {
+    let c = FoldContent {
+        terms: [.Iri("urn:r"), .Iri(RDF_REIFIES), .Triple { subject: 3, predicate: 4, object: 5 },
+            .Iri("urn:s"), .Iri("urn:p"), .Iri("urn:o"), .Iri("urn:g")],
+    }
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(6) }
+    c.lines = [.Quad(q), .Reifier { reifier: 0, triple: 2, graph: .Some(6) },
+        .Annotation(Annotation { row: q, count: 3 })]
+    c.visible_lines = [1, 2]
+    for scope in [ProjectionScope.Visible, .Whole] {
+        let result = c.rdf(scope)
+        assert result.quads.len() == 1 && result.quads.contains(q)
+        assert result.empty_graph_names.len() == 0
+    }
+    c.visible_lines = [2]
+    assert c.rdf(.Visible).quads.contains(q)
+    c.visible_lines = [1]
+    assert c.rdf(.Visible).quads.contains(q)
+}
+
+test "RDF projection omits a fully hidden graph and keeps only explicit visible empty names" {
+    let c = FoldContent {
+        terms: [.Iri("urn:r"), .Triple { subject: 0, predicate: 2, object: 0 }, .Iri("urn:p"),
+            .Iri("urn:g"), .Iri("relative"), .Blank { source: [0x82, 0, 0x41, 120], position: .None }],
+        lines: [.Reifier { reifier: 0, triple: 1, graph: .Some(3) }, .EmptyGraph(4), .EmptyGraph(5)],
+        visible_lines: [1],
+    }
+    let visible = c.rdf(.Visible)
+    assert visible.quads.len() == 0
+    assert visible.empty_graph_names.len() == 1 && visible.empty_graph_names.contains(4)
+    let whole = c.rdf(.Whole)
+    let q = Quad { subject: 0, predicate: c.terms.len(), object: 1, graph: .Some(3) }
+    assert whole.quads.len() == 1 && whole.quads.contains(q)
+    assert whole.empty_graph_names.len() == 2 && whole.empty_graph_names.contains(5)
+    assert !whole.empty_graph_names.contains(3)
+}

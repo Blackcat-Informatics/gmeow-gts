@@ -98,6 +98,7 @@ priv fn whole_fields(
     let fragments = false
     let plain = false
     let blobs = false
+    let rdf = false
     let delivery = false
     let budget = false
     let stop = false
@@ -118,6 +119,7 @@ priv fn whole_fields(
             if name == "repaired_copy_sha256" { copy_hash = true } else { copy_read = true }
         }
         else if name == "output_sha256" || name == "output_read_result" { continue }
+        else if name == "projection" && description.starts_with("P3/project__") { rdf = true }
         else if name == "projection" { blobs = true }
         else if name == "result" {
             if description.starts_with("P3/") && fold_description(description) {
@@ -254,6 +256,7 @@ priv fn whole_fields(
             if recovery && !recovery_projection(mut out, description, input, report)? { return false }
             if delivery && !delivery_fields(mut out, report) { return false }
             if plain && !plain_lines(mut out, report) { return false }
+            if rdf && !rdf_fields(mut out, report)? { return false }
             if blobs && !blob_projection(mut out, report) { return false }
             if try { report.encode(mut encoded)? } is .Err(_) { return false }
             if !projection.is_empty() {

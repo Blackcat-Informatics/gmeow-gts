@@ -4,7 +4,7 @@
 namespace conformance
 
 priv fn fold_description(name: str) -> bool {
-    name == "P3/labelling-held-fold.json" || name.starts_with("P3/labelling-weight-") || name.starts_with("P3/replayed-segment-")
+    name == "P3/project__quad-lines.json" || name == "P3/labelling-held-fold.json" || name.starts_with("P3/labelling-weight-") || name.starts_with("P3/replayed-segment-")
         || name == "P3/segment-orders-three-independent.json" || name == "P3/suppress-before-content-repeated.json"
         || name == "P3/suppress-by-untrusted-party.json" || name == "P3/assertions-and-decision-keys.json"
 }
@@ -64,6 +64,11 @@ priv fn fold_summary(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: 
     }
     let .Some(c) = r.content else { return false }
     out.push_str(",\"result\":{")
+    if name == "P3/project__quad-lines.json" {
+        let projected = c.rdf(.Whole)
+        out.push_str("\"lines\":${projected.quads.len()}}")
+        return true
+    }
     if name == "P3/assertions-and-decision-keys.json" {
         let reifiers: u64 = 0
         let annotations: u64 = 0
