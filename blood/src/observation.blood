@@ -91,6 +91,14 @@ pub fn observe_with_sealing(
 pub fn observe_cancellable(
     bytes: [u8], capacity: Capacity, keys: VerificationKeys, input: SealingInput,
 ) -> WholeObservation needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
-    let report = read_cancellable(bytes, ReadOptions { capacity: capacity.clone() }, keys, input)?
+    observe_with_marks(bytes, capacity, .None, keys, input)?
+}
+
+/// Bind a whole read with optional hostile mark limits and the caller's
+/// cancellation signal. Refused key inputs and stops yield no observation.
+pub fn observe_with_marks(
+    bytes: [u8], capacity: Capacity, marks: Option<MarkLimits>, keys: VerificationKeys, input: SealingInput,
+) -> WholeObservation needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    let report = read_cancellable(bytes, ReadOptions { capacity: capacity.clone(), marks }, keys, input)?
     WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
 }

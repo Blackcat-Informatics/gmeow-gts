@@ -59,3 +59,25 @@ priv fn include_line(mut cost: LineCost, size: u64) {
 priv fn final_debit(mut credit: LabellingCredit, cost: LineCost) needs { ReadSignal } fails { ReadStopped } {
     debit_product(mut credit, 1 + rounds(cost.count), cost.scan)?
 }
+
+/// L1 §8.3 refusal. The source and node count identify the top component
+/// containing the first charge above both the allowance and the limit.
+pub struct LabellingLimit {
+    pub broken_by: Vec<FirstFailure>
+    pub source: Vec<u8>
+    pub nodes: u64
+    pub units: u64
+}
+
+/// The walk and the work credit have different schedules. Only the
+/// second pass makes walk charges. Each charge saturates before testing.
+@derive(Copy)
+priv struct Walk {
+    limit: u64 = std.u64.MAX
+    units: u64 = 0
+}
+
+priv fn walk_charge(mut walk: Walk, n: u64) -> bool {
+    walk.units = add(walk.units, n)
+    walk.units <= walk.limit
+}

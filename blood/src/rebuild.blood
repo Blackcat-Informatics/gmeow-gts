@@ -49,6 +49,17 @@ priv struct Budget {
     limit: u64
     total: u64 = 0
     refused: bool = false
+    scope_limit: u64 = std.u64.MAX
+    scope_total: u64 = 0
+    scope_refused: bool = false
+}
+
+/// Formed and rebuilt lengths have a separate total per marked scope.
+/// Only admitted work advances the read's total.
+priv fn begin_scope(mut b: Budget, limit: u64) {
+    b.scope_limit = limit
+    b.scope_total = 0
+    b.scope_refused = false
 }
 
 /// Returns the reported count on refusal. A refused charge is never added.
@@ -57,6 +68,11 @@ priv fn spend(mut b: Budget, n: u64) -> Option<u64> {
         b.refused = true
         return .Some(add(b.total, n))
     }
+    if b.scope_refused || n > b.scope_limit - b.scope_total {
+        b.scope_refused = true
+        return .Some(add(b.scope_total, n))
+    }
+    b.scope_total += n
     b.total += n
     .None
 }

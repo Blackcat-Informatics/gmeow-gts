@@ -19,6 +19,8 @@ priv struct OpenerFields {
     offset: Option<u64> = .None
     past: Option<gts.cbor.Span> = .None
     marks_ignored: u64 = 0
+    hostile_scope: bool = false
+    hostile_ranges: Vec<gts.cbor.Span> = []
     identifier: gts.cbor.Span
     /// The first byte after element 9 of a resync item.
     body_end: u64 = 0
@@ -124,7 +126,7 @@ priv fn read_resync_rest(
             refuse(start, .UnorderedOrRepeated)?
         }
         gts.cbor.check_closed(d, start, end)?
-        if !mark_applies(d, start, end, f.offset ?? 0) { f.marks_ignored += 1 }
+        if !mark_applies(d, start, end, mut f) { f.marks_ignored += 1 }
         previous = gts.cbor.Span { from: start, to: end }
         at = end
     }
@@ -141,14 +143,16 @@ priv fn check_mark_form(d: [u8], start: u64) fails { gts.cbor.Violation } {
 }
 
 /// Reads a mark whose bytes keep the closed grammar and tells whether it applies to this reader.
-priv fn mark_applies(d: [u8], from: u64, to: u64, offset: u64) -> bool {
-    match try { read_mark(d[..to], from, offset)? } {
+priv fn mark_applies(d: [u8], from: u64, to: u64, mut f: OpenerFields) -> bool {
+    match try { read_mark(d[..to], from, mut f)? } {
         .Ok(applies) => applies
         .Err(_) => false
     }
 }
 
-priv fn read_mark(d: [u8], from: u64, offset: u64) -> bool fails { gts.cbor.Violation } {
+priv fn read_mark(d: [u8], from: u64, mut f: OpenerFields) -> bool fails { gts.cbor.Violation } {
+    let offset = f.offset ?? 0
+    let range: Option<gts.cbor.Span> = .None
     let at = from
     let fields = gts.cbor.read_array(d, mut at)?
     let tag = gts.cbor.read_uint(d, mut at)?
@@ -161,6 +165,7 @@ priv fn read_mark(d: [u8], from: u64, offset: u64) -> bool fails { gts.cbor.Viol
         let first = gts.cbor.read_uint(d, mut at)?
         let length = gts.cbor.read_uint(d, mut at)?
         if length == 0 || first > offset || length > offset - first { return false }
+        range = .Some(gts.cbor.Span { from: first, to: first + length })
     } else if target != 1 || target_fields != 1 || tag != 1 {
         return false
     }
@@ -175,6 +180,8 @@ priv fn read_mark(d: [u8], from: u64, offset: u64) -> bool fails { gts.cbor.Viol
             let _ = gts.cbor.read_uint(d, mut at)?
             last = field
         }
+        if range is .Some(span) { f.hostile_ranges.push(span) }
+        else { f.hostile_scope = true }
     } else if tag == 2 {
         let finding = gts.cbor.read_uint(d, mut at)?
         if finding == 0 || finding > LAST_FINDING_CODE { return false }

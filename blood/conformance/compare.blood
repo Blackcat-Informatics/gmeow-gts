@@ -371,7 +371,7 @@ priv fn same_segment(
 /// The recorded read parameters are present even when a case omits their JSON rendering.
 pub struct Reader {
     pub registry: u64
-    pub marks: bool
+    pub marks: Option<gts.MarkLimits>
     pub capacity: gts.Capacity
     pub access: u64
     pub keys: gts.VerificationKeys
@@ -419,8 +419,18 @@ pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
     for i in 0..11 { n[i] = number(d, fields[i])? }
     let marks = elements(d, e[4])?
     if marks.is_empty() || marks.len() > 2 || number(d, marks[0])? != marks.len() { fail BadExpectation {} }
+    let limits: Option<gts.MarkLimits> = .None
+    if marks.len() == 2 {
+        let m = record(d, marks[1], 8)?
+        limits = .Some(gts.MarkLimits {
+            stored_bytes_per_frame: number(d, m[0])?, decoded_bytes_per_frame: number(d, m[1])?,
+            labelling_units: number(d, m[2])?, labelled_lines: number(d, m[3])?,
+            decoded_bytes_per_read: number(d, m[4])?, rebuilt_bytes_per_read: number(d, m[5])?,
+            formed_bytes_per_read: number(d, m[6])?, labelled_bytes_per_read: number(d, m[7])?,
+        })
+    }
     Reader {
-        keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: marks.len() == 2, access: n[10],
+        keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: limits, access: n[10],
         capacity: gts.Capacity {
             stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
             labelling_units: n[2], cryptographic_units: n[3], decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
@@ -473,8 +483,9 @@ priv fn check_filler(
 priv fn compare_record(
     d: [u8], e: [gts.cbor.Span], report: gts.Report, profiles: [u64],
 ) -> RecordMatch fails { BadExpectation } {
-    if number(d, e[0])? != 1 || number(d, e[1])? != gts.REGISTRY_VERSION || !profiles.is_empty()
-        || d[e[4].from..e[4].to] != b"\x81\x01" { return .DifferentParameters }
+    if number(d, e[0])? != 1 || number(d, e[1])? != gts.REGISTRY_VERSION || !profiles.is_empty() {
+        return .DifferentParameters
+    }
     let capacity = record(d, e[3], 11)?
     if number(d, capacity[10])? != 1 { return .DifferentParameters }
     let encoded = std.bytes.Bytes.new()
@@ -493,6 +504,12 @@ pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } 
     let keys = std.bytes.Bytes.new()
     report.verification_keys.encode(mut keys)
     same(mut o, "verification keys", d, e[5], keys)
+    let marks = std.bytes.Bytes.new()
+    if report.marks is .Some(limits) {
+        marks.push_bytes(b"\x82\x02")
+        limits.encode(mut marks)
+    } else { marks.push_bytes(b"\x81\x01") }
+    same(mut o, "marks", d, e[4], marks)
     let profiles: Vec<u64> = []
     for p in elements(d, e[2])? { profiles.push(number(d, record(d, p, 2)?[0])?) }
     let file = record(d, e[6], 7)?

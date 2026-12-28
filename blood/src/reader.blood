@@ -28,6 +28,8 @@ pub struct ReadFailure {
 @derive(Eq, Show)
 pub struct ReadOptions {
     pub capacity: Capacity = Capacity {}
+    /// Absent ignores advisory marks. Present applies only valid hostile marks.
+    pub marks: Option<MarkLimits> = .None
     /// Set when the input ends because reading it failed and not because the file ends.
     pub failure: Option<ReadFailure> = .None
 }
@@ -110,6 +112,8 @@ priv struct Segment {
     records: u64 = 0
     graph: GraphFold = GraphFold {}
     labels: OwnLabels = OwnLabels {}
+    scope: MarkScope = MarkScope {}
+    marked: bool = false
     final_index: Option<u64> = .None
     ordinals: Vec<u64> = []
     last_commit: Option<u64> = .None
@@ -159,6 +163,10 @@ priv fn Excluded.frame(mut e: Excluded, kind: Option<u64>) {
 priv struct State {
     excluded: Excluded = Excluded {}
     capacity: Capacity
+    marks: Option<MarkLimits> = .None
+    active: MarkScope = MarkScope {}
+    mark_ranges: Vec<gts.cbor.Span> = []
+    file_marked: bool = false
     formed: Budget
     failed: bool
     filler: u64 = 0
@@ -398,7 +406,8 @@ priv fn check_payload(
     let .Some(n) = e.decoded_length else { return PayloadCheck { state: .Damaged } }
     let .Some(payload) = e.payload else { return PayloadCheck { state: .Damaged } }
     if e.digest == .None || e.frame_type != .Some(SEALED) && (e.spoiled || e.storage == .Invalid) { return PayloadCheck { state: .Damaged } }
-    for size in [payload.len(), element_length(e, 4), element_length(e, 10)] {
+    let sizes = [payload.len(), element_length(e, 4), element_length(e, 10)]
+    for size in sizes {
         if size > r.capacity.stored_bytes_per_frame { return over_capacity(.StoredSize, size) }
     }
     if n > r.capacity.decoded_bytes_per_frame { return over_capacity(.DecodedSize, n) }
@@ -406,6 +415,7 @@ priv fn check_payload(
         let count = add(r.total, n)
         if !charge(mut r, n) { return over_capacity(.TotalDecoded, count) }
     }
+    if scope_check(mut r.active, sizes, n) is .Some(refusal) { return over_capacity(refusal.0, refusal.1) }
     let stored = d[payload.from..payload.to]
     let storage = if e.frame_type == .Some(SEALED) { Storage.Plain } else { e.storage }
     match storage {
@@ -821,7 +831,10 @@ priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgemen
     s.lengths.push(end - at)
     if j.resync {
         let past: Past = .Absent
-        if j.outcome != .Unreadable { past = check_past(mut r, d, at, f, readable) }
+        if j.outcome != .Unreadable {
+            past = check_past(mut r, d, at, f, readable)
+            begin_marks(mut r, f, at)
+        }
         s.report.opener = .Resync {
             scanned, displaced: f.offset != .Some(at), past,
             marks_ignored: if j.outcome == .Unreadable { 0 } else { f.marks_ignored },
@@ -912,6 +925,8 @@ priv fn close_segment(mut r: State, d: [u8], end: u64) {
         s.report.findings.push(f)
     }
     if s.report.outcome == .Readable { check_protection(mut r, d, mut s) }
+    s.scope = std.mem.replace(mut r.active, MarkScope {})
+    s.marked = s.scope.limits is .Some(_)
     sort_findings(mut s.report.findings)
     r.segments[n - 1] = move s
 }
@@ -1267,11 +1282,12 @@ priv fn walk_input(d: [u8], options: ReadOptions) -> State {
     let limit = d.len()
     if options.failure is .Some(f) { limit = std.num.min(limit, f.offset) }
     let r = State {
-        capacity: options.capacity.clone(), failed, keys: gts.hash.Contexts.new(),
+        capacity: options.capacity.clone(), marks: options.marks, failed, keys: gts.hash.Contexts.new(),
         formed: Budget { limit: options.capacity.formed_bytes_per_read },
     }
     let w = gts.cbor.Walker.new()
     read_items(mut r, mut w, d[..limit], options)
+    mark_folds(mut r)
     sort_findings(mut r.findings)
     r
 }
@@ -1286,6 +1302,7 @@ priv fn prepare_read(
         if s.report.outcome == .Readable {
             fold_frames(mut s)
             check_ranges(d, mut s)
+            begin_scope(mut rebuilt, (s.scope.limits ?? MarkLimits {}).rebuilt_bytes_per_read)
             rebuild_segment(r.keys, mut s, mut rebuilt)
         }
     }
@@ -1301,6 +1318,7 @@ priv fn prepare_read(
     let credit = LabellingCredit { remaining: r.capacity.labelling_units }
     let retained: Option<Dataset> = .None
     let labels = OwnLabels { capture: true }
+    if r.file_marked { labels.limits = r.marks ?? MarkLimits {} }
     let unavailable = r.segments.is_empty() || read_stopped(r.findings)
     let blobs: Option<Vec<BlobEntry>> = .None
     let content_digest = ContentDigest.Absent
@@ -1391,6 +1409,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
         }
         if !pending.unavailable { retain_units(mut s) }
         s.report.labelling = move s.labels.statistics
+        s.report.labelling_limit = move s.labels.refusal
         segments.push(s.report)
     }
     let repaired_copy: Option<Vec<u8>> = .None
@@ -1399,8 +1418,8 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
         repaired_copy = .Some(move r.work)
     }
     Report {
-        labelling: move pending.labels.statistics,
-        capacity: move r.capacity, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
+        labelling: move pending.labels.statistics, labelling_limit: move pending.labels.refusal,
+        capacity: move r.capacity, marks: r.marks, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
         content: move pending.content, values: move values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
         segments, findings: r.findings, visible: r.excluded.visible,
         end, left_out: r.excluded.count,

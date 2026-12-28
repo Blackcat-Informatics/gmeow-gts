@@ -77,6 +77,7 @@ priv fn twin_index(lines: [MaskedLine], cells: Cells) -> TwinTests {
 /// the rest of the target even when one transposition fails.
 priv fn test_twins(
     mut tests: TwinTests, lines: [MaskedLine], target: [u64], first_pass: bool, mut credit: LabellingCredit,
+    mut units: u64,
 ) -> bool needs { ReadSignal } fails { ReadStopped } {
     let first = target[0]
     let all = true
@@ -94,6 +95,7 @@ priv fn test_twins(
             }
         }
         debit(mut credit, cost)?
+        units = add(units, cost)
         let passed = for v in selected {
             let image = Image { colour: v.colour, nodes: [] }
             for id in lines[v.id].nodes {

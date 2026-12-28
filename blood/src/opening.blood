@@ -126,6 +126,7 @@ priv fn open_tables(
     o.decoded = Budget { limit: r.capacity.decoded_bytes_per_read, total: r.total, refused: r.refused }
     for s in mut r.segments {
         if s.report.outcome != .Readable { continue }
+        begin_scope(mut r.formed, (s.scope.limits ?? MarkLimits {}).formed_bytes_per_read)
         check_sealed_segment(mut s)
         check_key_table(d, mut s, mut v, keys, mut o, r.capacity, mut r.formed, r.keys)?
         check_declared_order(mut s)

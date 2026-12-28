@@ -93,7 +93,7 @@ priv fn put_segment_result(mut out: std.bytes.Bytes, s: SegmentReport) {
 }
 
 /// Append a whole read_result with the reader's original capacity,
-/// no profiles or honoured marks and the canonical verification key
+/// mark limits, empty profile list and the canonical verification key
 /// sets. An unavailable canonical level or
 /// unsupported digest fails with ResultUnavailable before any write.
 pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUnavailable } {
@@ -107,7 +107,10 @@ pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUna
     put_uint(mut out, REGISTRY_VERSION)
     put_array(mut out, 0)
     put_capacity(mut out, report.capacity)
-    encode_option(mut out, .None)
+    if report.marks is .Some(limits) {
+        out.push_bytes(b"\x82\x02")
+        limits.encode(mut out)
+    } else { encode_option(mut out, .None) }
     report.verification_keys.encode(mut out)
     put_array(mut out, 7)
     put_uint(mut out, 2)

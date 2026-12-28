@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// P7 §2.1 limits for applicable hostile marks. Each omitted field
+/// leaves that resource unrestricted by the mark. Capacity still applies.
+@derive(Copy, Eq, Show)
+pub struct MarkLimits {
+    pub stored_bytes_per_frame: u64 = std.u64.MAX
+    pub decoded_bytes_per_frame: u64 = std.u64.MAX
+    pub labelling_units: u64 = std.u64.MAX
+    pub labelled_lines: u64 = std.u64.MAX
+    pub decoded_bytes_per_read: u64 = std.u64.MAX
+    pub rebuilt_bytes_per_read: u64 = std.u64.MAX
+    pub formed_bytes_per_read: u64 = std.u64.MAX
+    pub labelled_bytes_per_read: u64 = std.u64.MAX
+}
+
+/// Append the eight limits in P7 §1.1 field order.
+pub fn MarkLimits.encode(limits: MarkLimits, mut out: std.bytes.Bytes) {
+    put_array(mut out, 8)
+    put_uint(mut out, limits.stored_bytes_per_frame)
+    put_uint(mut out, limits.decoded_bytes_per_frame)
+    put_uint(mut out, limits.labelling_units)
+    put_uint(mut out, limits.labelled_lines)
+    put_uint(mut out, limits.decoded_bytes_per_read)
+    put_uint(mut out, limits.rebuilt_bytes_per_read)
+    put_uint(mut out, limits.formed_bytes_per_read)
+    put_uint(mut out, limits.labelled_bytes_per_read)
+}
+
+priv struct MarkScope {
+    limits: Option<MarkLimits> = .None
+    decoded: Budget = Budget { limit: std.u64.MAX }
+}
+
+/// Run only after the global charge. The scope total cannot affect
+/// candidate tests or the point at which the read exhausts its capacity.
+priv fn scope_check(mut scope: MarkScope, sizes: [u64], n: u64) -> Option<(Reason, u64)> {
+    let .Some(limits) = scope.limits else { return .None }
+    for size in sizes {
+        if size > limits.stored_bytes_per_frame { return .Some((Reason.StoredSize, size)) }
+    }
+    if n > limits.decoded_bytes_per_frame { return .Some((Reason.DecodedSize, n)) }
+    if spend(mut scope.decoded, n) is .Some(count) { return .Some((Reason.TotalDecoded, count)) }
+    .None
+}
+
+/// Only the accepted opener can introduce limits. The wire range
+/// ends at or before offset, so displacement cannot overflow.
+priv fn begin_marks(mut r: State, f: OpenerFields, at: u64) {
+    let .Some(limits) = r.marks else { return }
+    if f.hostile_scope {
+        r.file_marked = true
+        r.active.limits = .Some(limits)
+        r.active.decoded.limit = limits.decoded_bytes_per_read
+    }
+    let .Some(offset) = f.offset else { return }
+    if at < offset { return }
+    let shift = at - offset
+    for span in f.hostile_ranges {
+        r.file_marked = true
+        r.mark_ranges.push(gts.cbor.Span { from: shift + span.from, to: shift + span.to })
+    }
+}
+
+/// Apply the union of displaced ranges to the final frame boundaries.
+/// Ranges may overlap and a single one can reach several segments.
+priv fn mark_folds(mut r: State) {
+    if r.mark_ranges.is_empty() { return }
+    let ranges = std.mem.replace(mut r.mark_ranges, [])
+    ranges.sort_by { a, b => a.from.cmp(b.from) }
+    let i: u64 = 0
+    for j in 0..r.segments.len() {
+        if r.segments[j].marked { continue }
+        let covered = for frame in r.segments[j].report.frames {
+            while i < ranges.len() && ranges[i].to <= frame.offset { i += 1 }
+            if i == ranges.len() { break false }
+            if ranges[i].from < frame.offset + frame.length { break true }
+        } else { false }
+        r.segments[j].marked = covered
+        if i == ranges.len() { return }
+    }
+}

@@ -111,6 +111,8 @@ priv fn claimed(report: SegmentReport) -> bool {
 }
 
 priv struct OwnLabels {
+    limits: MarkLimits = MarkLimits {}
+    refusal: Option<LabellingLimit> = .None
     statistics: Option<LabellingStatistics> = .None
     capture: bool = false
     digest: Option<[u8; 32]> = .None

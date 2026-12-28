@@ -171,7 +171,8 @@ test "L1 K4PAIR skips the first source when its certificate does not attain" {
         let ranks = source_ranks(file.names.keys_view(), TermNodes {}, lines, mut credit)?
         let cells = fresh(lines, mut selected, mut credit)?
         let failures: Vec<FailureSite> = []
-        let result = search_component(ranks, lines, move cells, false, mut failures, mut credit)?
+        let walk = Walk {}
+        let result = search_component(ranks, lines, move cells, false, mut failures, mut credit, mut walk)?
         assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8 && c.levels[0].attaining == 4
     }
 }

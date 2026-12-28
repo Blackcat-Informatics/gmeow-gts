@@ -34,7 +34,7 @@ priv fn restrict_cells(cells: Cells, rows: [Vertex], free: [MaskedLine]) -> Vec<
 /// position to the fixed encoding for every occurrence.
 priv fn fixing_debit(
     lines: [MaskedLine], cells: Cells, path: Map<u64, u64>, mut credit: LabellingCredit,
-) needs { ReadSignal } fails { ReadStopped } {
+) -> u64 needs { ReadSignal } fails { ReadStopped } {
     let removed: Set<u64> = Set.new()
     for i in 0..cells.nodes.len() {
         if singleton(cells.nodes, i) { removed.insert(cells.nodes[i].id) }
@@ -59,6 +59,7 @@ priv fn fixing_debit(
     }
     debit(mut credit, units + scan)?
     debit_product(mut credit, rounds(count), scan)?
+    units + scan
 }
 
 priv fn first_rank(ranks: Map<u64, u64>, cells: Cells) -> u64 {
@@ -72,9 +73,9 @@ priv fn first_rank(ranks: Map<u64, u64>, cells: Cells) -> u64 {
 /// entries, but neither pays for nor discovers the free remainder.
 priv fn fix_singletons(
     ranks: Map<u64, u64>, lines: [MaskedLine], cells: Cells, mut path: Map<u64, u64>,
-    best: Option<Certificate>, mut credit: LabellingCredit,
+    best: Option<Certificate>, mut credit: LabellingCredit, mut charge: u64,
 ) -> Option<Fixing> needs { ReadSignal } fails { ReadStopped } {
-    fixing_debit(lines, cells, path, mut credit)?
+    charge = fixing_debit(lines, cells, path, mut credit)?
     let work = Fixing {}
     for i in 0..cells.nodes.len() {
         if singleton(cells.nodes, i) {
@@ -117,6 +118,7 @@ priv fn fix_singletons(
         let largest: u64 = 0
         for part in work.pending { largest = std.num.max(largest, part.nodes.len() + part.lines.len()) }
         work.split_units = cells.nodes.len() - work.fixed.len() + rows.len() - largest
+        charge = add(charge, work.split_units)
         // Pop in ascending source order.
         work.pending.sort_by { a, b => first_rank(ranks, b).cmp(first_rank(ranks, a)) }
     }
@@ -209,7 +211,7 @@ priv fn finish_call(move call: Call, twins: Classes) -> Option<Certificate> {
 /// certificate to its parent. The walk retains the first minimum.
 priv fn search_component(
     ranks: Map<u64, u64>, lines: [MaskedLine], move cells: Cells, first_pass: bool,
-    mut failures: Vec<FailureSite>, mut credit: LabellingCredit,
+    mut failures: Vec<FailureSite>, mut credit: LabellingCredit, mut walk: Walk,
 ) -> Option<Certificate> needs { ReadSignal } fails { ReadStopped } {
     let twins = twin_index(lines, cells)
     let stack: Vec<Call> = [new_call(ranks, move cells)]
@@ -221,7 +223,8 @@ priv fn search_component(
             else { call.incomplete = true }
         } else {
             let branch = !call.choices.is_empty()
-            if first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit)? {
+            let twin_units: u64 = 0
+            if first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit, mut twin_units)? {
                 failures.push(FailureSite {
                     path_position: path.len(), tied_cell: call.choices.len(), first: call.choices[0],
                 })
@@ -232,8 +235,11 @@ priv fn search_component(
                 let id = call.choices[call.next]
                 call.next += 1
                 refine_cells(lines, mut current, .Some(id), mut credit)?
+                if !first_pass && !walk_charge(mut walk, current.refine_units) { return .None }
             }
-            let fixed = fix_singletons(ranks, lines, current, mut path, call.best, mut credit)?
+            let charge: u64 = 0
+            let fixed = fix_singletons(ranks, lines, current, mut path, call.best, mut credit, mut charge)?
+            if !first_pass && !walk_charge(mut walk, charge) { return .None }
             let .Some(work) = fixed else {
                 assert call.best is .Some(_)
                 skip_known(mut call, twins.classes)
@@ -245,7 +251,10 @@ priv fn search_component(
             }
             if branch { work.refine_units = current.refine_units }
             call.work = move work
-            if !first_pass && call.next == 1 { let _ = test_twins(mut twins, lines, call.choices, false, mut credit)? }
+            if !first_pass && call.next == 1 {
+                let _ = test_twins(mut twins, lines, call.choices, false, mut credit, mut twin_units)?
+                if !walk_charge(mut walk, twin_units) { return .None }
+            }
         }
         if (try call.work.pending.pop()).ok() is .Some(next) {
             stack.push(move call)

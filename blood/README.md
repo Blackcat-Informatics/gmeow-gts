@@ -236,6 +236,17 @@ padding. It records the original tear and the filler in separate marks. The
 filler belongs to the preceding bytes and contributes nothing to the new parity
 stream. A terminal wire depth refusal can still prevent discovery of a restart.
 
+Use `Writer.for_marked_append(mut file, options, marks)` to add hostile
+marks. A nonempty list starts a resync item even at byte zero. Each
+`HostileMark` names the upcoming scope or a nonempty byte range within
+the original file. Supply the P2 capacity field code in `strains` and
+optional pairs of field code and measured value in increasing field
+order. Supply only advice supported by the read or the content to write.
+Invalid codes, ranges or measures give `AppendError.InvalidMark`.
+The writer sorts and deduplicates the records. To fit the P1 limits it
+drops measurements first, then byte targets, preserving the exact filler
+and tear records.
+
 ### Read a file
 
 When the work budget permits, `gts.read` returns a `Report` even for damaged input. `gts.read_sound` fails with `Refused`
@@ -247,9 +258,19 @@ rebuilt and labelled byte limits, a line limit for each fold and an optional inp
 The reader uses registry 3. A different positive registry declaration gives
 `UnsupportedRegistryVersion` and the reader applies the foreign declaration rules.
 
+By default the reader ignores advisory marks. Set `ReadOptions.marks`
+to `.Some(MarkLimits { ... })` to apply the eight P7 limits to applicable
+hostile marks. Omitted limits allow the largest unsigned 64-bit value.
+A scope mark can further restrict each frame, the scope totals for
+decoding, forming and rebuilding, and the segment and file folds. The
+read charges decoded bytes before applying the mark, so recovery sees
+the same remaining capacity. A byte target moves by the displacement of
+its resync item. It judges the file fold and the folds of segments with
+overlapping frames. The frames keep their payload and fold states.
+
 Call `report.encode(mut out)` to append a P7 `read_result` for a whole
 read. It records `second_only`, registry 3, no implemented profiles, the
-caller's capacity including both initial credits, absent marks and the
+caller's capacity including both initial credits, the original mark limits and the
 canonical verification inputs. It omits opening inputs, delivered content
 and repaired bytes. An unavailable canonical level or an unsupported
 digest returns `ResultUnavailable` and leaves the buffer
@@ -473,7 +494,9 @@ findings on clear frames can all reveal sealed content.
 `gts.observe(bytes, capacity)` computes one whole read, its byte count and
 the BLAKE3 digest of the exact input. Use `gts.observe_with_keys(bytes, capacity, keys)`
 to include signature verification. Use `gts.observe_with_sealing(bytes, capacity, keys, input)`
-to include verification and opening keys. Use `length()` and `digest()` for
+to include verification and opening keys. With a `ReadSignal` provider,
+`gts.observe_with_marks(bytes, capacity, marks, keys, input)` also accepts
+the reader's optional mark limits. Use `length()` and `digest()` for
 those values. `check_binding(candidate)` checks the length, digest and segment
 ranges. A stopped read fails with `InputNotComplete`. A different input of
 the same length fails with `ObservationNotBound`. Both refusals encode
@@ -600,12 +623,12 @@ including signatures. A co-signature change requires a new checkpoint.
 
 | Part | Implemented scope |
 |---|---|
-| P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
+| P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery, marked appends and registry findings |
 | P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, inclusion, consistency, range and file proofs, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
-| P7 | Whole-input report and ordered content, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
+| P7 | Whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
 
 The reader checks the size of each segment fold and the file fold before
@@ -659,6 +682,15 @@ final sort as lines with blank nodes. Each nonempty component pays for
 the search-free pass and the walk, including refinement, fixing, twin
 tests, certificate comparisons and checks of maps between equal children.
 Source ranks and component identities break ties.
+
+The `labelling_units` of a mark limits the L1 §8.3 walk separately for
+each affected fold. The walk refuses at the first charge above both
+the limit and the input's allowance. A guaranteed input always fits
+the allowance. A refusal leaves the fold available with an absent digest
+and a `RefusalLimit` finding. Read `labelling_limit` on the segment or
+file report for the source, node count, charged units and first failures.
+On success `LabellingStatistics.limited_units` gives the completed walk's
+total. The search-free pass consumes work credit only.
 
 Read `Report.labelling` for the file and `SegmentReport.labelling` for
 each segment's own fold. Each successful labelling produces a typed
@@ -729,7 +761,7 @@ missing commit.
 
 The engine lacks signing,
 sealing arbitrary frames, forward and sparse
-access, honoured marks, conversion from the first generation and checks
+access, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
 
@@ -871,7 +903,7 @@ candidate. For whole observations the observer compares the complete encoded
 acceptance record independently of any differences in the read result.
 
 For a whole read under the same reader claim, registry, profiles and
-marks, the observer compares the complete encoded result byte
+marks, the observer supplies the stored limits and compares the complete encoded result byte
 for byte. It reports the first differing byte offset and counts exact matches,
 differences, unavailable encodings and incompatible parameters separately.
 These counts include fresh reads of supplied repaired files. A stored

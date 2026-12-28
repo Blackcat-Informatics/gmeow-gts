@@ -62,6 +62,7 @@ pub enum Reason {
     RefusalSize
     RefusalWeight
     RefusalWidth
+    RefusalLimit
     RefusalTermNode
     Padding
     SealedOrdinal
@@ -148,6 +149,7 @@ pub fn Reason.code(r: Reason) -> u64 {
         .RefusalSize => 85
         .RefusalWeight => 91
         .RefusalWidth => 32
+        .RefusalLimit => 33
         .RefusalTermNode => 92
         .Padding => 93
         .SealedOrdinal => 94

@@ -289,7 +289,9 @@ priv fn read_signalled(
 priv fn sealed_observation(
     input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
 ) -> Result<gts.WholeObservation, gts.ReadStopped> fails { BadExpectation } {
-    let observation = gts.observe_with_sealing(input, options.capacity, keys, sealing) catch {
+    let observation = provide { gts.ReadSignal.Clear } {
+        gts.observe_with_marks(input, options.capacity, options.marks, keys, sealing)?
+    } catch {
         gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
         stop => { return .Err(stop) }
     }
@@ -494,11 +496,7 @@ priv fn run_case(
         skip(mut run, "the read is not of the whole input")
         return
     }
-    if reader.marks {
-        skip(mut run, "the reader honours marks")
-        return
-    }
-    let options = gts.ReadOptions { capacity: reader.capacity.clone(), failure: failure_of(c)? }
+    let options = gts.ReadOptions { capacity: reader.capacity.clone(), marks: reader.marks, failure: failure_of(c)? }
     let source = ""
     let prefix: Option<u64> = .None
     if c.opt_str("input_file")? is .Some(path) {

@@ -112,6 +112,7 @@ priv struct Top {
     first: u64
     source: u64
     selected: Vec<u64>
+    stats: ComponentStatistics = ComponentStatistics { blank_nodes: 0, lines: 0 }
 }
 
 /// L1 §8.6. Complete the search-free pass over the entire input
@@ -141,13 +142,19 @@ priv fn fix_components(
     }
     tops.sort_by { a, b => a.first.cmp(b.first) }
     let failures: Vec<FailureSite> = []
+    let largest: u64 = 0
+    let allowance: u64 = 0
+    let walk = Walk {}
     for top in mut tops {
         let start: u64 = 0
         for i in top.selected { start += start_cost(lines[i]) }
         debit(mut credit, start)?
         let cells = fresh(lines, mut top.selected, mut credit)?
         let n = cells.nodes.len()
-        let _ = search_component(ranks, lines, move cells, true, mut failures, mut credit)?
+        largest = std.num.max(largest, n + top.selected.len())
+        top.stats = component_statistics(lines, cells)
+        allowance = add(allowance, top.stats.allowance)
+        let _ = search_component(ranks, lines, move cells, true, mut failures, mut credit, mut walk)?
         for site in failures {
             stats.diagnostic.push(FailureDiagnostic {
                 failure: FirstFailure {
@@ -160,12 +167,30 @@ priv fn fix_components(
         }
         failures.clear()
     }
+    let split = ranks.len() + lines.len() - largest
+    walk.units = split
+    walk.limit = std.num.max(labels.limits.labelling_units, add(allowance, split))
     let components: Vec<Component> = []
     let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
     for top in move tops {
-        let cells = fresh(lines, mut top.selected, mut credit)?
-        let statistics = component_statistics(lines, cells)
-        let .Some(c) = search_component(ranks, lines, move cells, false, mut failures, mut credit)? else { return false }
+        let statistics = move top.stats
+        let result: Option<Certificate> = .None
+        if walk_charge(mut walk, statistics.units[0]) {
+            let cells = fresh(lines, mut top.selected, mut credit)?
+            if walk_charge(mut walk, cells.refine_units) {
+                result = search_component(ranks, lines, move cells, false, mut failures, mut credit, mut walk)?
+            }
+        }
+        if walk.units > walk.limit {
+            summarize_failures(mut stats)
+            assert !stats.broken_by.is_empty()
+            labels.refusal = .Some(LabellingLimit {
+                broken_by: move stats.broken_by, source: label_source(names, nodes, top.source),
+                nodes: statistics.blank_nodes, units: walk.units,
+            })
+            return false
+        }
+        let .Some(c) = result else { return false }
         let identity = component_identity(c, key)
         result_path(mut statistics, move c.levels)
         let positions: Map<u64, u64> = Map.new()
@@ -203,6 +228,7 @@ priv fn fix_components(
         }
         offset += c.positions.len()
     }
+    stats.limited_units = walk.units
     summarize(mut stats)
     labels.statistics = .Some(move stats)
     true

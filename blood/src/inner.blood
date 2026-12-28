@@ -178,6 +178,10 @@ priv fn open_inner(
         refuse_inner(mut s.report.frames[i], .TotalDecoded, count)
         return
     }
+    if scope_check(mut s.scope, [inner.payload.len(), inner.content.len()], inner.length) is .Some(refusal) {
+        refuse_inner(mut s.report.frames[i], refusal.0, refusal.1)
+        return
+    }
     let stored = d[inner.payload.from..inner.payload.to]
     let header = d[inner.content.from..inner.content.to]
     let storage = inner.storage

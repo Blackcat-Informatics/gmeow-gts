@@ -65,6 +65,8 @@ pub struct ComponentStatistics {
 /// The statistics have no wire encoding. Units describe the result path
 /// and exclude the cost of discarded branches and comparison work.
 pub struct LabellingStatistics {
+    /// L1 §8.3 units of the completed walk, excluding the search-free pass.
+    pub limited_units: u64 = 0
     pub components: Vec<ComponentStatistics> = []
     pub top_components: u64 = 0
     pub size_histogram: Vec<(u64, u64)> = []
@@ -261,6 +263,10 @@ priv fn summarize(mut stats: LabellingStatistics) {
     stats.allowance = add(stats.allowance, split)
     for count in stats.top_multiplicities { factor(mut stats.group_order, .Sym, count) }
     combine_factors(mut stats.group_order)
+    summarize_failures(mut stats)
+}
+
+priv fn summarize_failures(mut stats: LabellingStatistics) {
     stats.diagnostic.sort_by { a, b => diagnostic_order(a, b) }
     for d in stats.diagnostic { stats.broken_by.push(d.failure) }
     stats.guaranteed = stats.broken_by.is_empty()
