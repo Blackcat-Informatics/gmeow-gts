@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Retain offsets into the source without copying the signature value.
+@derive(Copy)
+priv struct Signer {
+    algorithm: u64
+    key_id: gts.cbor.Span
+}
+
+/// The outcomes of P6 §6.2 when the verifier holds no keys.
+@derive(Copy, Eq, Show)
+pub enum SignatureStatus {
+    UnknownAlgorithm
+    KeyNotHeld
+}
+
+pub fn SignatureStatus.reason(s: SignatureStatus) -> Reason {
+    match s {
+        .UnknownAlgorithm => .UnknownSignatureAlgorithm
+        .KeyNotHeld => .KeyNotHeld
+    }
+}
+
+/// A signature judged unverified by P6 §6.2. Its coverage is the empty
+/// interval at the frame's ordinary position. It authenticates no frame.
+@derive(Copy, Eq, Show)
+pub struct SignatureResult {
+    pub status: SignatureStatus
+    pub algorithm: u64
+    pub key_id: [u8; 32]
+    pub ordinary_position: u64
+}
+
+/// Append the seven fields of a P6 signature_result in wire order.
+pub fn SignatureResult.encode(s: SignatureResult, mut out: std.bytes.Bytes) {
+    put_array(mut out, 7)
+    put_uint(mut out, 3)
+    encode_option(mut out, .Some(s.status.reason().code()))
+    put_uint(mut out, s.algorithm)
+    put_bytes(mut out, s.key_id)
+    put_uint(mut out, s.ordinary_position)
+    put_uint(mut out, s.ordinary_position)
+    put_bool(mut out, false)
+}
+
+/// R20 runs after recovery fixes the ordinary positions. Unknown algorithms
+/// take precedence over missing keys. Neither step examines the value length.
+priv fn check_signatures_of_segment(d: [u8], mut s: Segment) {
+    for ordinal in 0..s.ordinals.len() {
+        let i = s.ordinals[ordinal]
+        if s.states[i].envelope.signers.is_empty() { continue }
+        for signer in s.states[i].envelope.signers {
+            let status = if signer.algorithm == 2 { SignatureStatus.KeyNotHeld } else { SignatureStatus.UnknownAlgorithm }
+            s.report.frames[i].signatures.push(SignatureResult {
+                status, algorithm: signer.algorithm, key_id: stored_id(d, signer.key_id), ordinary_position: ordinal,
+            })
+            let position = s.report.frames[i].position
+            s.report.frames[i].findings.push(Finding {
+                code: .SignatureUnverified, reason: .Some(status.reason()),
+                subject: .Some(.SignatureAlgorithm(signer.algorithm)), position: .Some(position), step: 20,
+            })
+        }
+        sort_findings(mut s.report.frames[i].findings)
+    }
+}

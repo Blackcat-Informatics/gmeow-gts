@@ -82,10 +82,14 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings and suppression grammar |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, unprotected tails and selected index checks |
+| P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
 | P7 | Whole-input report with frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
-The reader admits no signing or opening keys. A valid commit at the end of content gives
+The reader admits no signing or opening keys. It reports an unverified signature
+for each eligible record. An unknown algorithm under a foreign declaration
+takes precedence over a missing key. The signature results follow the list
+order and the findings follow the order of P7 §1.4. A valid commit at the end of content gives
 `AtValidCommit`. Every folded suppression is unauthenticated. Every sealed frame is unopened.
 Even under an unreadable opener, the reader counts typed suppression and sealed envelopes
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
@@ -143,7 +147,9 @@ For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimita
 A selection with no current whole reads exits with status 2.
 
 The whole-input comparison checks selected fields and findings of stored read results.
-It compares the visibility counts, file end and number of omitted items even on damaged inputs.
+It compares complete signature lists, the visibility counts, file end and number of
+omitted items even on damaged inputs. It reports differences when an expected result
+requires a held key.
 An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. It counts expectations for historical readers separately. Exit status 1 indicates

@@ -9,6 +9,7 @@ namespace gts
 pub enum Subject {
     Codec(u64)
     FrameType(u64)
+    SignatureAlgorithm(u64)
     Profile(u64)
     ItemKind(u64)
 }
@@ -64,6 +65,7 @@ pub struct FrameReport {
     pub link: Link
     pub payload: Payload
     pub stored: Option<Stored>
+    pub signatures: Vec<SignatureResult> = []
     pub fold: Fold = .NotContent
     pub rebuilds: Vec<Rebuild> = []
     /// Complete bytes of verified blob and value declarations in directory order.
@@ -207,6 +209,11 @@ pub fn Finding.encode(f: Finding, mut out: std.bytes.Bytes) {
             .FrameType(n) => {
                 put_array(mut out, 2)
                 put_uint(mut out, 2)
+                put_uint(mut out, n)
+            }
+            .SignatureAlgorithm(n) => {
+                put_array(mut out, 2)
+                put_uint(mut out, 3)
                 put_uint(mut out, n)
             }
             .Profile(n) => {

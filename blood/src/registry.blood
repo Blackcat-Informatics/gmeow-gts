@@ -14,6 +14,8 @@ pub enum Reason {
     ParityShard
     UnknownCodec
     UnknownFrameType
+    UnknownSignatureAlgorithm
+    KeyNotHeld
     NotDeterministic
     WrongType
     WrongLength
@@ -52,6 +54,8 @@ pub fn Reason.code(r: Reason) -> u64 {
         .ParityShard => 41
         .UnknownCodec => 1
         .UnknownFrameType => 2
+        .UnknownSignatureAlgorithm => 53
+        .KeyNotHeld => 54
         .NotDeterministic => 3
         .WrongType => 4
         .WrongLength => 5
@@ -115,6 +119,7 @@ pub enum FindingCode {
     ParityUnexplained
     ParityStale
     UnprotectedTail
+    SignatureUnverified
     LineageBegins
     LineageMismatch
     ProfileNotChecked
@@ -150,6 +155,7 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .ParityUnexplained => 32
         .ParityStale => 33
         .UnprotectedTail => 36
+        .SignatureUnverified => 41
         .LineageBegins => 42
         .LineageMismatch => 43
         .ProfileNotChecked => 48

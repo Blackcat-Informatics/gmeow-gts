@@ -263,3 +263,60 @@ test "closing items, lost framing and a new opener decide the end of a committed
     let cut = ReadFailure { offset: d.len() - 1, length: 1 }
     assert read(d, ReadOptions { failure: .Some(cut) }).end == .NotRead
 }
+
+priv fn add_signature(mut d: Vec<u8>, algorithm: u8, key: u8) {
+    d.push(0x83)
+    d.push(algorithm)
+    append(mut d, b"\x58\x20")
+    for _ in 0..32 { d.push(key) }
+    d.push(0x40)
+}
+
+test "P6 a foreign algorithm precedes a missing key in findings but follows it in the list" {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    d[3] = 2
+    let start = gts.hash.Contexts.new().header_id(d)
+    let id = push_blob(mut d, start, 8)
+    append(mut d, b"\x81\x07")
+    let _ = push_blob(mut d, id, 9)
+    d[d.len() - 1] = 0x82
+    add_signature(mut d, 2, 7)
+    add_signature(mut d, 3, 6)
+    let r = read(d, ReadOptions {})
+    let f = r.segments[0].frames[1]
+    assert f.position == 3 && f.link == .Linked
+    assert f.signatures.len() == 2
+    assert f.signatures[0].status == .KeyNotHeld && f.signatures[0].key_id[31] == 7
+    assert f.signatures[1].status == .UnknownAlgorithm && f.signatures[1].key_id[0] == 6
+    for result in f.signatures { assert result.ordinary_position == 1 }
+    assert f.findings.len() == 2
+    assert f.findings[0].subject == .Some(.SignatureAlgorithm(3))
+    assert f.findings[0].reason == .Some(.UnknownSignatureAlgorithm)
+    assert f.findings[1].subject == .Some(.SignatureAlgorithm(2))
+    assert f.findings[1].reason == .Some(.KeyNotHeld)
+    for issue in f.findings {
+        assert issue.code == .SignatureUnverified && issue.position == .Some(3)
+        assert issue.offset == .None && issue.length == .None && issue.count == .None
+    }
+}
+
+test "P6 the entire list must fit and pass grammar before any result is produced" {
+    let s = sample(1)
+    let at = s.bytes.len() - 1
+    s.bytes[at] = 0x82
+    add_signature(mut s.bytes, 2, 1)
+    add_signature(mut s.bytes, 2, 2)
+    let size = s.bytes.len() - at
+    let options = ReadOptions { capacity: Capacity { stored_bytes_per_frame: size } }
+    let fits = read(s.bytes, options)
+    assert fits.segments[0].frames[0].signatures.len() == 2
+    options.capacity.stored_bytes_per_frame -= 1
+    let short = read(s.bytes, options)
+    assert short.segments[0].frames[0].signatures.is_empty()
+    assert short.segments[0].frames[0].findings[0].count == .Some(size)
+    s.bytes[at + 39] = 3
+    let malformed = read(s.bytes, ReadOptions {})
+    assert malformed.segments[0].frames[0].signatures.is_empty()
+    assert malformed.segments[0].frames[0].findings[0].reason == .Some(.UnregisteredValue)
+}

@@ -233,7 +233,7 @@ test "outer sealed reference bytes are checked as ciphertext before storage admi
     ciphertext(mut w, 0)
     let bytes = w.finish()
     let walker = gts.cbor.Walker.new()
-    let e = read_envelope(mut walker, bytes, PLAIN.len(), bytes.len(), REGISTRY_VERSION)
+    let e = read_envelope(mut walker, bytes, PLAIN.len(), bytes.len(), REGISTRY_VERSION, 0)
     let changed: Vec<u8> = []
     append(mut changed, bytes[..e.at[7]])
     append(mut changed, b"\x82\x03\x00")

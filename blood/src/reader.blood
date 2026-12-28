@@ -434,7 +434,7 @@ priv fn is_witness(r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, id: [u8; 
     if r.count >= r.capacity.items_per_read || at + 2 > d.len() { return false }
     if d[at] != 0x8b || d[at + 1] != 2 { return false }
     let .Complete { end } = w.walk(d, at) else { return false }
-    let e = read_envelope(mut w, d, at, end, registry)
+    let e = read_envelope(mut w, d, at, end, registry, 0)
     let .Some(stored) = e.identifier else { return false }
     let .Some(computed) = compute_id(r.keys, d, e, id) else { return false }
     computed == stored_id(d, stored)
@@ -442,7 +442,7 @@ priv fn is_witness(r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, id: [u8; 
 
 /// Judges the frame `d[at..end]`, adds it to the segment and tells whether it fails the framing test.
 priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment, at: u64, end: u64) -> bool {
-    let e = read_envelope(mut w, d, at, end, s.registry)
+    let e = read_envelope(mut w, d, at, end, s.registry, r.capacity.stored_bytes_per_frame)
     e.content_available = element_length(e, 4) <= r.capacity.stored_bytes_per_frame
     let position = s.lengths.len()
     let predecessor = s.chain.last
@@ -1191,6 +1191,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             fold_frames(mut s)
             check_commits(d, mut s)
             rebuild_segment(r.keys, mut s, mut rebuilt)
+            check_signatures_of_segment(d, mut s)
         }
     }
     // P1 §6.7 counts an undelimitable region only when reading resumes.

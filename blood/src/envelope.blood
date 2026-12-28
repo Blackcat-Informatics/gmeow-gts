@@ -35,6 +35,8 @@ priv struct Envelope {
     identifier: Option<gts.cbor.Span> = .None
     /// The number of signature records, when the element is an array.
     signatures: u64 = 0
+    /// P6 needs the algorithm and key ID only after the entire list passes.
+    signers: Vec<Signer> = []
     /// Whether elements 1 to 6 are well typed.
     typed: bool = true
     /// Whether the content record has the shape of the frame type.
@@ -129,7 +131,9 @@ priv fn check_shape(mut w: gts.cbor.Walker, d: [u8], from: u64, shape: str) fail
 }
 
 /// Checks the signature records of a frame and their order, and returns their number.
-priv fn check_signatures(d: [u8], from: u64, registry: u64) -> u64 fails { gts.cbor.Violation } {
+priv fn check_signatures(
+    d: [u8], from: u64, registry: u64, keep: bool, mut signers: Vec<Signer>,
+) -> u64 fails { gts.cbor.Violation } {
     let at = from
     let n = gts.cbor.read_array(d, mut at)?
     let previous = gts.cbor.Span { from: at, to: at }
@@ -141,12 +145,13 @@ priv fn check_signatures(d: [u8], from: u64, registry: u64) -> u64 fails { gts.c
         if algorithm < 2 || algorithm > 2 && registry == REGISTRY_VERSION {
             refuse(algorithm_at, .UnregisteredValue)?
         }
-        let _ = gts.cbor.read_fixed(d, mut at, 32)?
+        let key_id = gts.cbor.read_fixed(d, mut at, 32)?
         let value = gts.cbor.read_bytes(d, mut at)?
         let key = gts.cbor.Span { from: start, to: value.from + std.num.min(value.len(), SIGNATURE_KEY_BYTES) }
         if i > 0 && !precedes(d[previous.from..previous.to], d[key.from..key.to]) {
             refuse(start, .UnorderedOrRepeated)?
         }
+        if keep { signers.push(Signer { algorithm, key_id }) }
         previous = key
     }
     n
@@ -201,7 +206,9 @@ priv fn read_storage(d: [u8], mut e: Envelope, registry: u64) fails { gts.cbor.V
 /// Reads the complete item `d[start..end]`, which begins with the octets of a frame, and applies
 /// the field rules of the envelope in the order of its elements. `registry` is the registry version
 /// of the segment.
-priv fn read_envelope(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, registry: u64) -> Envelope {
+priv fn read_envelope(
+    mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, registry: u64, stored_limit: u64,
+) -> Envelope {
     let e = Envelope { start, end, at: [0; 12] }
     let p = start + 1
     for i in 0..11 {
@@ -271,13 +278,15 @@ priv fn read_envelope(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, reg
     }
     at = e.at[9]
     if try { gts.cbor.read_fixed(d, mut at, 32)? } is .Err(v) { note(mut e, 9, v.reason) }
-    match try { check_signatures(d, e.at[10], registry)? } {
+    let keep = e.transparent != .Some(true) && element_length(e, 10) <= stored_limit
+    match try { check_signatures(d, e.at[10], registry, keep, mut e.signers)? } {
         .Ok(n) => {
             e.signatures = n
             if t == STATE_PAGE && n > 0 { note(mut e, 10, .ForbiddenCombination) }
         }
         .Err(v) => {
             e.signatures = 1
+            e.signers.clear()
             note(mut e, 10, v.reason)
         }
     }

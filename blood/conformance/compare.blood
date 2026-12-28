@@ -83,7 +83,7 @@ priv enum Place {
 }
 
 /// Whether the wire layers produce a finding of this code and reason in this list. The others
-/// belong to the content of frames, signatures, indexes, repair and profiles.
+/// belong to the content of frames, indexes, repair and profiles.
 priv fn is_claimed(place: Place, code: u64, reason: u64) -> bool {
     match place {
         .File => code <= 3 || code >= 8 && code <= 10 || code == 20 && (reason == 86 || reason == 87 || reason == 100)
@@ -91,7 +91,7 @@ priv fn is_claimed(place: Place, code: u64, reason: u64) -> bool {
             || code == 18 && (reason == 19 || reason == 23 || reason == 99) || code == 20 && reason == 86
         .Frame => code >= 5 && code <= 7 || code == 11 || code == 12 || code >= 14 && code <= 17 || code >= 30 && code <= 33
             || code == 13 && (reason >= 12 && reason <= 16 || reason == 103)
-            || code == 19 && reason == 24 || code == 44 || code == 45 || code == 49
+            || code == 19 && reason == 24 || code == 40 || code == 41 || code == 44 || code == 45 || code == 49
             || code == 20 && (reason == 30 || reason == 31 || reason == 86 || reason == 89 || reason == 90 || reason == 100)
     }
 }
@@ -148,6 +148,10 @@ priv fn same_frame(
     f.payload.encode(mut payload)
     same(mut o, "$field payload", d, e[5], payload)
     same_option(mut o, "$field stored", d, e[6], match f.stored { .Some(s) => Option.Some(s.code()), .None => .None })
+    let signatures = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut signatures, gts.cbor.ARRAY, f.signatures.len())
+    for signature in f.signatures { signature.encode(mut signatures) }
+    same(mut o, "$field signatures", d, e[7], signatures)
     let fold = std.bytes.Bytes.new()
     f.fold.encode(mut fold)
     same(mut o, "$field fold", d, e[8], fold)
