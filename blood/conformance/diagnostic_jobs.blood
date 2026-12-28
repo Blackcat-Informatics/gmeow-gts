@@ -121,3 +121,74 @@ priv fn registry_fields(
     out.push_bytes(row)
     true
 }
+
+priv fn registry_reasons(mut out: std.bytes.Bytes) -> bool {
+    let reasons: Vec<gts.Reason> = [
+        .UnknownCodec, .UnknownFrameType, .NotDeterministic, .WrongType, .WrongLength,
+        .OutOfRange, .UnregisteredValue, .UnorderedOrRepeated, .InconsistentCounts,
+        .ForbiddenCombination, .CodecConstraint, .PayloadDigest, .DecodeFailed, .UnknownSignatureAlgorithm,
+    ]
+    out.push_str(",\"result\":{\"reasons\":[")
+    for i in 0..reasons.len() {
+        let r = reasons[i]
+        let code: gts.FindingCode = match r {
+            .UnknownCodec | .UnknownFrameType => .UnknownEnumerationValue
+            .PayloadDigest | .DecodeFailed => .DamagedFrame
+            .UnknownSignatureAlgorithm => .SignatureUnverified
+            _ => .MalformedValue
+        }
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"label\":\"${r.label()}\",\"code\":${r.code()},")
+        out.push_str("\"qualifies\":[${code.code()},\"${code.label()}\"]}")
+    }
+    out.push_str("]}")
+    true
+}
+
+/// Encode the record specified by P2 §10 independently of the
+/// matching finding from the read. The line checker compares the
+/// rendered bytes with the actual hexadecimal text of the examples.
+priv fn registry_example(mut out: std.bytes.Bytes, name: str, report: gts.Report) -> bool {
+    let bytes = std.bytes.Bytes.new()
+    if name == "P2/registry__example__7.json" {
+        report.visible.encode(mut bytes)
+        let hex = std.enc.hex_str(bytes)
+        out.push_str(",\"result\":{\"printed\":\"$hex\",\"encoded\":\"$hex\"}")
+        return true
+    }
+    let record = match name {
+        "P2/registry__example__1.json" => gts.Finding {
+            code: .UncommittedTail, position: .Some(5), count: .Some(3),
+        }
+        "P2/registry__example__2.json" => gts.Finding {
+            code: .UnknownEnumerationValue, reason: .Some(.UnknownCodec), subject: .Some(.Codec(2)), position: .Some(7),
+        }
+        "P2/registry__example__3.json" => gts.Finding { code: .UnsupportedRegistryVersion }
+        "P2/registry__example__4.json" => gts.Finding {
+            code: .SignatureUnverified, reason: .Some(.KeyNotHeld), subject: .Some(.SignatureAlgorithm(2)), position: .Some(3),
+        }
+        "P2/registry__example__5.json" => gts.Finding { code: .ConflictingDeclaration, position: .Some(9) }
+        "P2/registry__example__8.json" => gts.Finding {
+            code: .SuppressionUnmatched, reason: .Some(.Quad), position: .Some(12),
+        }
+        _ => { return false }
+    }
+    record.encode(mut bytes)
+    let observed = std.bytes.Bytes.new()
+    for f in report.findings {
+        if f.code == record.code { f.encode(mut observed) }
+    }
+    for segment in report.segments {
+        for f in segment.findings {
+            if f.code == record.code { f.encode(mut observed) }
+        }
+        for frame in segment.frames {
+            for f in frame.findings {
+                if f.code == record.code { f.encode(mut observed) }
+            }
+        }
+    }
+    let hex = std.enc.hex_str(bytes)
+    out.push_str(",\"result\":{\"printed\":\"$hex\",\"encoded\":\"$hex\",\"read\":\"${std.enc.hex_str(observed)}\"}")
+    true
+}

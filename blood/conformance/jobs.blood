@@ -108,6 +108,8 @@ priv fn job_row(
     if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
     let access = job.field("access")?.as_str()?.clone()
     let names = fields_of(job)?
+    let reasons = parts.before == "P2/registry__example__6.json" && access == "operation"
+        && names.len() == 1 && names[0] == "result"
     let geometry = names.contains("result") && (parts.before.starts_with("P5/parity-span-")
         || parts.before == "P5/parity-short-run.json" || parts.before == "P5/parity-matrix.json"
         || parts.before == "P5/gf-tables.json" || parts.before == "P5/gf-toy.json")
@@ -137,7 +139,7 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if proofs || signing || admission || forward { continue }
@@ -150,12 +152,12 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
-    if !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
     let file = job.field("input_file")?.as_str()?.clone()
-    if (proofs || geometry) && access == "operation" {
+    if (reasons || proofs || geometry) && access == "operation" {
         if file != parts.before { fail BadExpectation {} }
     } else if reproduce {
         if !signing || file != parts.before { fail BadExpectation {} }
@@ -169,6 +171,7 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if reasons { return registry_reasons(mut out) }
     if geometry {
         if names.contains("read_result") {
             if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }

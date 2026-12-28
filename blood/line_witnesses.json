@@ -496,5 +496,14 @@
   ["P5", 1273, 1275, "4c73ac7d1d5ea6a07cada95667a797505911a125c5a108090ed68eba8f2acdff", "P5/parity-span-262144.json#0"],
   ["P5", 1427, 1432, "c4e362fbab4f78f166af7657bd006ff5c314bc86e9f563ce365df85e086d3c72", "P5/parity-short-run.json#0"],
   ["P5", 1433, 1435, "c279d1a4782fb56c7941671e26a6015a164f84fe5881fd46cd70f2e7ff9ecf16", "P5/parity-short-run.json#0"],
-  ["P5", 1433, 1435, "c279d1a4782fb56c7941671e26a6015a164f84fe5881fd46cd70f2e7ff9ecf16", "P5/parity-short-run.json#1"]
+  ["P5", 1433, 1435, "c279d1a4782fb56c7941671e26a6015a164f84fe5881fd46cd70f2e7ff9ecf16", "P5/parity-short-run.json#1"],
+  ["P2", 1715, 1716, "5c9260ce725fef04d125ff12a531aadc261f1f823062a65acd65e1904c4b5f9e", "P2/registry__example__1.json#0"],
+  ["P2", 1718, 1720, "e8423b382305d16b9f2e81f5128b7940f556aa4fd1c9922312112903f44f2c0f", "P2/registry__example__1.json#0"],
+  ["P2", 1722, 1725, "601371a00f7798683d02ec4cfadc75bc82e0e18cd4b1f11fe2caf8eb826f2569", "P2/registry__example__2.json#0"],
+  ["P2", 1727, 1728, "81f0ab50b5a22cc27f7ca6df1c08f3a1de064b66a6875a99c920813bca9b49b8", "P2/registry__example__3.json#0"],
+  ["P2", 1730, 1733, "9df8ee5f8bc60d8db5d807d3804369cc99978ad1e73c765477f5f06fdcff213b", "P2/registry__example__4.json#0"],
+  ["P2", 1735, 1737, "b227ec03b7f1c1ea3fe2e697964e0dbcf32c191e5635ef1ac067a1df176da131", "P2/registry__example__5.json#0"],
+  ["P2", 1739, 1741, "340234876811ebf5e1742e75908699c8c1746b1117fb6e9b9f101f47987b5d66", "P2/registry__example__6.json#0"],
+  ["P2", 1743, 1745, "10e442fd0e044bf0a25348369c45ba8758900fa8ee9c1459a28d4ebb3515278b", "P2/registry__example__7.json#0"],
+  ["P2", 1747, 1750, "cde5faf03ded7b843ea00c2f85d05868ee2be0cc6fef218c1d60e760c0679a81", "P2/registry__example__8.json#0"]
 ]

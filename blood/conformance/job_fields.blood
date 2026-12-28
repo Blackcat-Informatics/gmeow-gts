@@ -84,6 +84,7 @@ priv fn whole_fields(
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
     let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
     let compact = compact_hex
+    let examples = false
     let signatures = false
     let diagnostics = false
     let fragments = false
@@ -107,6 +108,10 @@ priv fn whole_fields(
         else if name == "projection" { blobs = true }
         else if name == "result" {
             if compact_hex { continue }
+            if description.starts_with("P2/registry__example__") {
+                examples = true
+                continue
+            }
             if description.starts_with("P6/") && !description.starts_with("P6/sig-grammar-") {
                 signatures = true
                 continue
@@ -121,7 +126,7 @@ priv fn whole_fields(
         }
         else { return false }
     }
-    if (fragments || plain || signatures) && (!read || names.len() != 2) { return false }
+    if (fragments || plain || examples || signatures) && (!read || names.len() != 2) { return false }
     if !read && (!projection.is_empty() || compact || blobs || diagnostics) { return false }
     for name in names {
         if (name == "output_sha256" || name == "output_read_result") && !compact { return false }
@@ -167,6 +172,7 @@ priv fn whole_fields(
     match result {
         .Ok(report) => {
             if !read { return false }
+            if examples && !registry_example(mut out, description, report) { return false }
             if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
             if plain && !plain_lines(mut out, report) { return false }
             if blobs && !blob_projection(mut out, report) { return false }

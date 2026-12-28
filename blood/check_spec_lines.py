@@ -8,6 +8,7 @@ import contextlib
 import csv
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,28 @@ def tests():
     return passed
 
 
+def check_printed_examples(checkout, observations):
+    """Compare Blood's rendered records with the bytes in the P2 text."""
+    source = (checkout / "docs/v2/P2.md").read_text()
+    section = source.split("## 10. Worked examples", 1)[1]
+    for line in observations:
+        if "P2/registry__example__" not in line:
+            continue
+        row = json.loads(line)
+        example = row["id"].split("__")[-1].split(".")[0]
+        if example == "6":
+            continue
+        paragraph = section.split(f"Example {example}.", 1)[1].split("\n\n", 1)[0]
+        chunks = re.findall(r"`([0-9a-f]{2}(?: [0-9a-f]{2})+)`", paragraph)
+        if example == "3" and "followed by six times" in paragraph:
+            head, absent = chunks
+            printed = head + (" " + absent) * 6
+        else:
+            (printed,) = chunks
+        if bytes.fromhex(printed).hex() != row["result"]["printed"]:
+            raise SystemExit(f"P2 example {example} prints different bytes")
+
+
 def corpus_tests(args, ids):
     """Replay only named current jobs and check every scheduled field."""
     root = args.checkout.resolve() / "vectors/v2"
@@ -78,6 +101,7 @@ def corpus_tests(args, ids):
             stdout=subprocess.PIPE,
             check=True,
         )
+    check_printed_examples(args.checkout, run.stdout.splitlines())
     for key, different in suite.comparisons(jobs, run.stdout.splitlines()):
         if different != []:
             raise SystemExit(f"No exact Blood observation for {key} ({different})")
