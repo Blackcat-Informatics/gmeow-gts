@@ -63,17 +63,14 @@ pub fn WholeObservation.check_binding(o: WholeObservation, candidate: [u8]) fail
     if end != o.count { fail .InputNotComplete }
 }
 
+priv fn refusal_code(r: ObservationRefusal) -> SecureCode {
+    match r {
+        .InputNotComplete => .InputNotComplete
+        .ObservationNotBound => .ObservationNotBound
+    }
+}
+
 /// Append the refusal with all six dimensions unevaluated.
 pub fn ObservationRefusal.encode(r: ObservationRefusal, mut out: std.bytes.Bytes) {
-    put_array(mut out, 8)
-    put_uint(mut out, 3)
-    for i in 0..6 {
-        put_array(mut out, 1)
-        put_uint(mut out, 3)
-    }
-    put_array(mut out, 1)
-    put_array(mut out, 3)
-    put_uint(mut out, if r == .ObservationNotBound { 20 } else { 18 })
-    encode_option(mut out, .None)
-    encode_option(mut out, .None)
+    secure_refusal(refusal_code(r)).encode(mut out)
 }

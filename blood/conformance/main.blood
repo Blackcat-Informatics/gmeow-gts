@@ -12,6 +12,8 @@ priv struct Tally {
     observations: u64 = 0
     binding_refusals: u64 = 0
     observation_errors: u64 = 0
+    acceptance_checks: u64 = 0
+    acceptance_errors: u64 = 0
     signature_checks: u64 = 0
     signature_errors: u64 = 0
     authenticity_checks: u64 = 0
@@ -157,15 +159,33 @@ priv fn signature_stop(
     }
 }
 
+priv fn secure_policy(c: std.json.Cursor) -> gts.SecurePolicy fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let ids = c.field("required_key_ids")?
+    let algorithms = c.field("acceptable_algorithms")?
+    let keys: Vec<[u8; 32]> = []
+    let codes: Vec<u64> = []
+    while ids.next_elem()? is .Some(id) { keys.push(key_id(std.enc.hex_decode_vec(id.as_str()?)?)?) }
+    while algorithms.next_elem()? is .Some(code) { codes.push(code.as_u64()?) }
+    gts.SecurePolicy {
+        version: c.field("version")?.as_u64()?, required_key_ids: move keys, acceptable_algorithms: move codes,
+        frame_scope: c.field("frame_scope")?.as_u64()?, sealed_content: c.field("sealed_content")?.as_u64()?,
+        tail: c.field("tail")?.as_u64()?, checkpoint_kind: c.field("checkpoint_kind")?.as_u64()?,
+    }
+}
+
 /// The result in a substitution case describes the observed source.
 /// Keep the candidate separate for the independent P7-145 check.
 priv fn observed_read(
-    dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, mut error: Option<str>,
+    dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys,
+    mut error: Option<str>, mut acceptance_error: Option<str>,
 ) -> Result<gts.Report, gts.ReadStopped> needs { std.sys.Fs } fails {
     std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
 } {
     let source = c.opt_str("observation_result_file")?
-    if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None {
+    if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None
+        && c.opt_str("acceptance_result")? == .None {
         return try { gts.read_with_keys(input, options, keys)? }
     }
     if options.failure != .None { fail BadExpectation {} }
@@ -181,17 +201,21 @@ priv fn observed_read(
     if observation.length() != c.field("observed_length")?.as_u64()? || digest[..] != expected {
         error = .Some("observation length or digest")
     }
-    let result = try { observation.check_binding(input)? }
-    if source is .Some(_) {
-        if result is .Err(reason) {
-            let actual = std.bytes.Bytes.new()
-            reason.encode(mut actual)
-            let refusal = std.enc.hex_decode_vec(c.field("acceptance_result")?.as_str()?)?
-            if actual.view_of() != refusal { error = .Some("observation refusal") }
-        } else {
-            error = .Some("substituted observation bound to candidate")
+    if c.opt_str("acceptance_result")? is .Some(encoded) {
+        let policy = secure_policy(c.field("policy")?)?
+        let checkpoint = std.enc.hex_decode_vec(c.field("checkpoint")?.as_str()?)?
+        let decision = observation.accept(input, policy, checkpoint)
+        let actual = std.bytes.Bytes.new()
+        decision.encode(mut actual)
+        let wanted = std.enc.hex_decode_vec(encoded)?
+        if wanted.view_of() != actual.view_of() {
+            acceptance_error = .Some("expected $encoded actual ${std.enc.hex_str(actual)}")
         }
-    } else if result is .Err(_) { error = .Some("observation binding") }
+        if source is .Some(_) && (decision.decision != .Refused || decision.findings.len() != 1
+            || decision.findings[0].code != .ObservationNotBound) {
+            error = .Some("observation refusal")
+        }
+    } else if try { observation.check_binding(input)? } is .Err(_) { error = .Some("observation binding") }
     .Ok(observation.into_report())
 }
 
@@ -252,7 +276,8 @@ priv fn run_case(
     let binding_error: Option<str> = .None
     if offered_keys(c)? is .Some(raw) { reader.keys = move raw }
     let current = reader.registry == gts.REGISTRY_VERSION
-    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error)?
+    let acceptance_error: Option<str> = .None
+    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error)?
     if outcome is .Err(stop) {
         let label = c.str_or("label", "")?
         let group = if current { "current" } else { "historical" }
@@ -273,6 +298,15 @@ priv fn run_case(
         if binding_error is .Some(message) {
             tally.observation_errors += 1
             if o.difference == .None { o.difference = .Some(message.clone()) }
+        }
+    }
+    if c.opt_str("acceptance_result")? is .Some(_) {
+        tally.acceptance_checks += 1
+        if acceptance_error is .Some(message) {
+            let label = c.str_or("label", "")?
+            tally.acceptance_errors += 1
+            run.lines.push_str("acceptance mismatch $name [$label] $message\n")
+            if o.difference == .None { o.difference = .Some("secure acceptance") }
         }
     }
     if name.starts_with("resync-filler-table-") && o.difference == .None {
@@ -411,6 +445,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let beyond = t.beyond
     if t.observations > 0 {
         out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
+    }
+    if t.acceptance_checks > 0 {
+        out.push_str("$part $group secure acceptance: ${t.acceptance_checks} compared, ${t.acceptance_errors} mismatched\n")
     }
     if t.signature_checks > 0 {
         out.push_str("$part $group signatures: ${t.signature_checks} nonempty lists compared, ${t.signature_errors} mismatched\n")

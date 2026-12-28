@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P7 refuses duplicate signers, malformed checkpoints and changed observations before evaluation" {
+    let id: [u8; 32] = [1; 32]
+    let other: [u8; 32] = [2; 32]
+    let o = observe(PLAIN, Capacity {})
+    let invalid = SecurePolicy { required_key_ids: [id, id] }
+    let refusal = o.accept(PLAIN, invalid, other)
+    assert refusal.decision == .Refused && refusal.findings[0].code == .PolicyInvalid
+    assert refusal.integrity == .NotEvaluated && refusal.checkpoint == .NotEvaluated
+    let disordered = SecurePolicy { required_key_ids: [other, id] }
+    assert o.accept(PLAIN, disordered, other).findings[0].code == .PolicyInvalid
+    let policy = SecurePolicy { required_key_ids: [id] }
+    assert o.accept(PLAIN, policy, other[..31]).findings[0].code == .CheckpointInvalid
+    let changed = PLAIN
+    changed[3] = 2
+    let result = o.accept(changed, policy, other)
+    assert result.findings.len() == 1 && result.findings[0].code == .ObservationNotBound
+    assert result.cryptographic_validity == .NotEvaluated && result.deployment_trust == .NotEvaluated
+}
+
+test "P7 empty input fails integrity with vacuous signer coverage and a matching external checkpoint" {
+    let id = std.enc.hex_decode_vec("25a804f84e01a6b1bd43de2e983e0ea0a0dd3ef7cca20ee51d63c40617aec1b8") ?? []
+    let checkpoint = std.enc.hex_decode_vec("db307fa0194fc4d5555a7b3de40cbb03c3c343a25a7d6541c2649bb5fa6361b8") ?? []
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = id[i] }
+    let o = observe(b"", Capacity {})
+    let result = o.accept(b"", SecurePolicy { required_key_ids: [key] }, checkpoint)
+    assert result.decision == .Rejected && result.integrity == .DoesNotMeet
+    assert result.checkpoint == .Matches && result.cryptographic_validity == .Meets
+    assert result.deployment_trust == .Meets && result.visibility == .Meets && result.sealed_content == .Meets
+    assert result.findings.len() == 2 && result.findings[0].code == .SegmentRequired
+    assert result.findings[1].code == .EndNotAuthenticatedCommit
+}

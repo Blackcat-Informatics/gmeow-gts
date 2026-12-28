@@ -188,6 +188,27 @@ every acceptance dimension as unevaluated. A successful binding alone
 establishes no trust or policy decision. `into_report()` consumes the
 observation and returns the read result.
 
+### Judge a whole observation
+
+Call `observation.accept(candidate, policy, checkpoint)` before consuming
+the observation. Supply a `SecurePolicy` with a nonempty, strictly increasing
+list of `required_key_ids`. The version 1 policy supports algorithm list
+`[2]`. Provide the 32-byte checkpoint from an independent authority.
+
+The `SecureAcceptance` result contains the decision, all six dimensions
+and every applicable finding. Its `encode` method writes the entire P7 §8
+record. A refusal leaves every dimension unevaluated. A rejection retains
+the separate results for integrity, cryptographic validity, deployment trust,
+visibility, sealed content and checkpoint agreement.
+
+Each required key must cover every committed counted position of every
+segment. The reader tests the union of valid intervals and the union of
+trusted intervals separately. A signed commit can authenticate identifiers
+across a break without extending its own signature interval across that
+break. Both closing index types take an ordinary position but add no
+required position. The policy judges the observation's exact bytes,
+including signatures. A co-signature change requires a new checkpoint.
+
 ## Coverage
 
 | Part | Implemented scope |
@@ -197,7 +218,7 @@ observation and returns the read result.
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
-| P7 | Whole-input report, exact-byte binding, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
+| P7 | Whole-input report, exact-byte binding, whole-observation checkpoint policy, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
 The reader checks the size of each segment fold and the file fold before
@@ -262,7 +283,7 @@ make a state unavailable. The reader distinguishes that case from a
 missing commit. It does not yet deliver the selected state's fold.
 
 The engine lacks canonical writing and verification,
-summary, string and source index checks, signing, secure acceptance policy,
+summary, string and source index checks, signing,
 sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
@@ -354,7 +375,8 @@ directly. Zero means the writer appends no filler.
 For a stored whole observation the observer compares its byte count and
 digest in addition to the read fields. A case with `observation_result_file`
 carries the result of reading that source and tests it against a separate
-candidate. The observer checks the complete binding refusal independently.
+candidate. For whole observations the observer compares the complete encoded
+acceptance record independently of any differences in the read result.
 
 The whole-input comparison checks selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
