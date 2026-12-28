@@ -76,7 +76,7 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | Part | Implemented scope |
 |---|---|
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
-| P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, bindings and suppression grammar |
+| P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings and suppression grammar |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, envelope and parity checks, selected index checks |
 | P7 | Whole-input report with frame fold states, rebuilds, visibility, omitted items and file end |
@@ -93,6 +93,11 @@ complete indexes and repair, signature verification, sealing and opening, forwar
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
+
+The reader checks repeated annotations within a frame after validating the counts.
+It compares the terms as written, including the components of triples, the text in
+each language table and the storage form of a literal. It can therefore reject a
+duplicate before rebuilding any values. It does not yet add counts in the graph fold.
 
 ## Design
 

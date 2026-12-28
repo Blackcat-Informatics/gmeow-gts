@@ -70,6 +70,44 @@ test "term ids survive a bad base and a refusal precedes front coding without ch
     assert frames[3].findings[0].count == .Some(3)
 }
 
+priv fn annotation_rows(mut w: Writer, n: u64, payload: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x02")
+    put_uint(mut c, n)
+    let _ = emit(mut w, 4, c, payload)
+}
+
+test "P3-27 resolves graph aliases across terms frames and ignores counts and intervening rows" {
+    let w = Writer.with_references()
+    iri_run(mut w, 0, 1)
+    iri_run(mut w, 2, 1)
+    // Named graphs 0 and 2 have identical text. The middle row has the default graph.
+    annotation_rows(mut w, 3, b"\x85\x83\x82\x82\x02\x00\x01\x82\x81\x01\x01\x82\x82\x02\x02\x01\x83\x00\x00\x00\x83\x01\x00\x00\x83\x01\x00\x00\x83\x01\x00\x01")
+    let row = b"\x85\x81\x82\x81\x01\x01\x81\x00\x81\x01\x81\x01\x81\x01"
+    annotation_rows(mut w, 1, row)
+    annotation_rows(mut w, 1, row)
+    let r = read(w.finish(), ReadOptions {})
+    let frames = r.segments[0].frames
+    assert frames[2].fold == .Opaque(.Malformed)
+    assert frames[2].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert frames[3].fold == .Folded && frames[4].fold == .Folded
+}
+
+test "P3-27 compares undeclared ids directly and follows count validation" {
+    let w = Writer.new()
+    let repeat = b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x00\x82\x01\x00"
+    annotation_rows(mut w, 2, repeat)
+    annotation_rows(mut w, 3, repeat)
+    annotation_rows(mut w, 2, b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x00\x82\x01\x20")
+    annotation_rows(mut w, 2, b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x01\x82\x01\x00")
+    let r = read(w.finish(), ReadOptions {})
+    let frames = r.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert frames[1].findings[0].reason == .Some(.InconsistentCounts)
+    assert frames[2].findings[0].reason == .Some(.OutOfRange)
+    assert frames[3].fold == .Folded
+}
+
 test "a binary blob bypasses depth checks and a shallow payload decision wins before depth" {
     let w = Writer.new()
     let deep = std.bytes.Bytes.new()

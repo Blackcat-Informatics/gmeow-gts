@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Equal terms in a segment share their first id. Unassigned and excluded ids
+/// have no alias. P3 §3.3 compares storage forms before any value is rebuilt.
+priv struct Spellings {
+    first: Map<Vec<u8>, u64> = Map.new()
+    alias: Map<u64, u64> = Map.new()
+}
+
+priv fn Spellings.resolve(s: Spellings, id: u64) -> u64 { s.alias.get_cloned(id) ?? id }
+
+/// Cursors to the first entry of each column of a checked term block.
+@derive(Copy)
+priv struct Columns {
+    starts: [u64; 6] = [0; 6]
+}
+
+priv fn next_string(p: [u8], mut at: [u64; 6], mut text: Vec<u8>) fails { gts.cbor.Violation } {
+    let keep = gts.cbor.read_uint(p, mut at[0])?
+    let n = gts.cbor.read_uint(p, mut at[1])?
+    text.truncate(keep)
+    for i in 0..n { text.push(p[at[2] + i]) }
+    at[2] += n
+}
+
+/// Form a key from the tag and a sequence of self-delimiting CBOR fields.
+/// Resolve triple components and datatype ids in term order, without recursion.
+priv fn spelling(
+    s: Spellings, p: [u8], kind: u64, mut at: [u64; 6], mut text: Vec<u8>, names: [gts.cbor.Span],
+) -> Vec<u8> fails { gts.cbor.Violation } {
+    let key = std.bytes.Bytes.new()
+    put_uint(mut key, kind)
+    if kind == 1 || kind == 2 {
+        next_string(p, mut at, mut text)?
+        put_bytes(mut key, text)
+    } else if kind == 3 {
+        let b = gts.cbor.read_bytes(p, mut at[0])?
+        put_bytes(mut key, p[b.from..b.to])
+    } else if kind == 4 {
+        for i in 0..3 { put_uint(mut key, s.resolve(gts.cbor.read_uint(p, mut at[i])?)) }
+    } else if kind == 5 || kind == 7 {
+        let b = gts.cbor.read_bytes(p, mut at[0])?
+        put_bytes(mut key, p[b.from..b.to])
+        put_uint(mut key, gts.cbor.read_uint(p, mut at[1])?)
+    } else {
+        let start = at[0]
+        typed_value(p, mut at[0], false)?
+        key.push_bytes(p[start..at[0]])
+    }
+    if kind == 2 || kind == 5 {
+        let j = if kind == 2 { 3u64 } else { 2 }
+        let form = gts.cbor.read_uint(p, mut at[j])?
+        put_uint(mut key, form)
+        if form == 1 {
+            put_uint(mut key, s.resolve(gts.cbor.read_uint(p, mut at[j + 1])?))
+        } else {
+            let b = names[gts.cbor.read_uint(p, mut at[j + 2])?]
+            put_bytes(mut key, p[b.from..b.to])
+        }
+    }
+    std.bytes.Bytes.into_vec(move key)
+}
+
+priv fn define_spellings(
+    mut s: Spellings, p: [u8], header: TermHeader, blocks: [Columns], names: [gts.cbor.Span],
+) fails { gts.cbor.Violation } {
+    let id = header.base
+    for i in 0..blocks.len() {
+        let at = blocks[i].starts
+        let text: Vec<u8> = []
+        let run = header.runs[i]
+        for j in 0..run.1 {
+            let key = spelling(s, p, run.0, mut at, mut text, names)?
+            if s.first.get_cloned(key) is .Some(prior) {
+                s.alias.insert(id, prior)
+            } else {
+                s.first.insert(move key, id)
+            }
+            if id != std.u64.MAX { id += 1 }
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct AnnotationKey {
+    graph: Option<u64>
+    reifier: u64
+    predicate: u64
+    object: u64
+}
+
+/// P3-27 applies within one frame, after all row counts and deltas pass.
+/// Advance the graph runs alongside the three columns. The count is no part of equality.
+priv fn annotations(
+    d: [u8], starts: [u64; 4], count: u64, s: Spellings,
+) fails { gts.cbor.Violation } {
+    let at = starts
+    let _ = gts.cbor.read_array(d, mut at[0])?
+    let remaining: u64 = 0
+    let graph: Option<u64> = .None
+    let last: [u64; 3] = [0; 3]
+    let seen: Set<AnnotationKey> = Set.new()
+    for i in 0..count {
+        if remaining == 0 {
+            gts.cbor.read_record(d, mut at[0], 2)?
+            graph = if gts.cbor.read_option(d, mut at[0])? {
+                Option.Some(s.resolve(gts.cbor.read_uint(d, mut at[0])?))
+            } else { .None }
+            remaining = positive(d, mut at[0])?
+        }
+        remaining -= 1
+        for j in 0..3 { last[j] = delta(d, mut at[j + 1], last[j])? }
+        let row = AnnotationKey {
+            graph, reifier: s.resolve(last[0]), predicate: s.resolve(last[1]), object: s.resolve(last[2]),
+        }
+        if seen.contains(row) { refuse(at[3], .UnorderedOrRepeated)? }
+        seen.insert(row)
+    }
+}

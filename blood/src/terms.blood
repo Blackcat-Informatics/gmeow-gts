@@ -67,6 +67,7 @@ priv fn check_front(p: [u8], f: Front, group: u64) fails { gts.cbor.Violation } 
 }
 
 priv struct TermHeader {
+    base: u64 = 0
     runs: Vec<(u64, u64)>
     group: u64
 }
@@ -107,7 +108,8 @@ priv fn positive_runs(c: [u8], mut at: u64) -> u64 fails { gts.cbor.Violation } 
 priv fn term_header(c: [u8], foreign: bool, base: Option<u64>) -> TermHeader fails { gts.cbor.Violation } {
     let field: u64 = 0
     gts.cbor.read_record(c, mut field, 4)?
-    if base != .Some(gts.cbor.read_uint(c, mut field)?) { refuse(0, .InconsistentCounts)? }
+    let first = gts.cbor.read_uint(c, mut field)?
+    if base != .Some(first) { refuse(0, .InconsistentCounts)? }
     let run_count = positive_runs(c, mut field)?
     let declared: Vec<(u64, u64)> = []
     for i in 0..run_count {
@@ -120,11 +122,12 @@ priv fn term_header(c: [u8], foreign: bool, base: Option<u64>) -> TermHeader fai
     let end = base
     for run in declared { end = advance_base(end, run.1)? }
     let _ = enumeration(c, mut field, 2, foreign)?
-    TermHeader { runs: move declared, group: positive(c, mut field)? }
+    TermHeader { base: first, runs: move declared, group: positive(c, mut field)? }
 }
 
 priv fn term_payload(
     header: TermHeader, p: [u8], foreign: bool, mut budget: Budget, mut refused: Option<u64>,
+    mut spellings: Spellings, complete: bool,
 ) fails { gts.cbor.Violation } {
     let group = header.group
     let declared = header.runs
@@ -134,6 +137,7 @@ priv fn term_payload(
     let n = gts.cbor.read_array(p, mut at)?
     let wrong_count = n != run_count
     let wrong_kind = false
+    let blocks: Vec<Columns> = []
     let fronts: Vec<Front> = []
     let language_ids: Vec<u64> = []
     // Each pattern gives the body fields in wire order. A list count is checked
@@ -151,13 +155,16 @@ priv fn term_payload(
         let datatypes: u64 = 0
         let languages: u64 = 0
         let front = Front { data: gts.cbor.Span { from: 0, to: 0 } }
+        let columns = Columns {}
         for j in 0..layout.len() {
             let key = layout.byte(j)
             if key == 'b' {
                 front.data = gts.cbor.read_bytes(p, mut at)?
+                columns.starts[j] = front.data.from
                 continue
             }
             let count = gts.cbor.read_array(p, mut at)?
+            columns.starts[j] = at
             let expected = if key == 'd' { datatypes } else if key == 'l' { languages } else { size }
             if count != expected { wrong_count = true }
             for k in 0..count {
@@ -177,6 +184,7 @@ priv fn term_payload(
                 }
             }
         }
+        blocks.push(columns)
         if tag == 1 || tag == 2 { fronts.push(move front) }
     }
     let table = gts.cbor.read_array(p, mut at)?
@@ -207,14 +215,16 @@ priv fn term_payload(
         if id == next { next += 1 }
     }
     if next != table || !ordered { refuse(at, .NotDeterministic)? }
-    names.sort_by { a, b => {
+    let ordered_names = names.clone()
+    ordered_names.sort_by { a, b => {
         if precedes(p[a.from..a.to], p[b.from..b.to]) { Ordering.Less }
         else if precedes(p[b.from..b.to], p[a.from..a.to]) { Ordering.Greater }
         else { Ordering.Equal }
     } }
     for i in 1..names.len() {
-        let a = names[i - 1]
-        let b = names[i]
+        let a = ordered_names[i - 1]
+        let b = ordered_names[i]
         if p[a.from..a.to] == p[b.from..b.to] { refuse(at, .NotDeterministic)? }
     }
+    if complete { define_spellings(mut spellings, p, header, blocks, names)? }
 }

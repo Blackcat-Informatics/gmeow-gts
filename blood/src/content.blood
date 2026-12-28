@@ -147,16 +147,19 @@ priv fn runs(d: [u8], mut at: u64, graphs: bool, rows: u64, foreign: bool) -> bo
     fits && left == 0
 }
 
-priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool) fails { gts.cbor.Violation } {
+priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool, spellings: Spellings) fails { gts.cbor.Violation } {
     let at: u64 = 0
     let columns: u64 = if t == 2 { 4 } else if t == 3 { 3 } else if t == 4 { 5 } else { 1 }
     gts.cbor.read_record(d, mut at, columns)?
+    let starts: [u64; 4] = [0; 4]
+    starts[0] = at
     let equal = true
     for i in 0..columns {
         if i == 0 && t != 5 || i == 1 && t == 2 {
             if !runs(d, mut at, i == 0, count, foreign)? { equal = false }
         } else {
             let n = gts.cbor.read_array(d, mut at)?
+            if i < 4 { starts[i] = at }
             if n != count { equal = false }
             let last: u64 = 0
             for j in 0..n {
@@ -168,6 +171,7 @@ priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool) fails { gts.cbor
     }
     exact_end(d, at)?
     if !equal { refuse(at, .InconsistentCounts)? }
+    if t == 4 { annotations(d, starts, count, spellings)? }
 }
 
 /// P8-28 uses envelope types from the entire segment, including frames excluded by a fold stop.

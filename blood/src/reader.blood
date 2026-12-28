@@ -123,6 +123,7 @@ priv fn Excluded.frame(mut e: Excluded, kind: Option<u64>) {
 }
 
 priv struct State {
+    spellings: Spellings = Spellings {}
     excluded: Excluded = Excluded {}
     capacity: Capacity
     formed: Budget
@@ -482,9 +483,11 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
         admitted = link != .Broken && e.fault == .None && type_rule(e) == .None
             && (!s.chain.stopped || e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
         let issue = if check.plain is .Some(p) {
-            inspect_payload(mut w, d, e, d[p.from..p.to], s.registry, admitted, base, mut r.formed, mut members, mut key)
+            inspect_payload(mut w, d, e, d[p.from..p.to], s.registry, admitted, base, mut r.formed,
+                mut members, mut key, mut r.spellings)
         } else {
-            inspect_payload(mut w, d, e, r.decoded, s.registry, admitted, base, mut r.formed, mut members, mut key)
+            inspect_payload(mut w, d, e, r.decoded, s.registry, admitted, base, mut r.formed,
+                mut members, mut key, mut r.spellings)
         }
         if issue is .Some(f) {
             admitted = false
@@ -762,6 +765,7 @@ priv fn check_past(mut r: State, d: [u8], at: u64, f: OpenerFields, links: bool)
 
 /// Opens the segment of the opener `d[at..end]`.
 priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgement, scanned: bool) {
+    r.spellings = Spellings {}
     let s = empty_segment()
     let f = j.fields
     let ordinal = r.segments.len()
