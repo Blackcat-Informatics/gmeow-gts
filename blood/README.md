@@ -55,7 +55,8 @@ payloads of the same eligible type. This discloses equality and distance within 
 - `literal_values` writes typed literals in arrival order. It writes octets of
   at least 524288 bytes by reference to preceding value declarations. A time
   outside the P3 interval or an exhausted id range fails before writing.
-- `Pack.new()` collects blobs and values. `pack` writes the complete directory and bodies as
+- `Pack.new()` collects chunks, blobs and values. `Pack.chunk` takes a
+  nonempty unit without declaring a blob or value. `pack` writes the complete directory and bodies as
   one frame. An empty directory fails with `Refused`.
 - `commit` covers the prefix up to that point. `finish` consumes the writer and returns the
   encoded bytes. It adds no implicit commit, index or signature.
@@ -67,6 +68,26 @@ payloads of the same eligible type. This discloses equality and distance within 
   transparent frames. The index counts ordinary frames and records the position
   of each pack occurrence, including a pack stored by reference. Its graph
   directory counts rows as written, before the reader combines them.
+
+### Write a sealed pack
+
+`pack.finish_sealed(segment_key, key_id, context, prior_seals)` returns
+one committed segment with a direct key entry, the encrypted pack and
+its encrypted member index. It emits no recipient entry, clear index or
+locator. The member index orders chunk and blob locations by digest and
+directory position. The inner records use plain storage and Padmé padding.
+
+Supply a 32-byte key generated with at least 256 bits of entropy and an
+independent 32-byte identifier. Give each file a distinct context of at most
+64 bytes under that key. Use a name or counter independent of content.
+Reserve two seals in the count shared by every holder of the key before
+calling. Pass the number of seals used before the reservation. Include
+repeated renderings and lost output in that count. If the count or context
+uniqueness cannot be established, use a new key.
+
+An empty pack, an oversized context, a plaintext over 134217728 bytes
+after padding or fewer than two seals left in the allowance of 4294967296
+fails with `SealRefusal`. No bytes are returned on failure.
 
 ### Write IRI rows
 
@@ -219,7 +240,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report, exact-byte binding, whole-observation checkpoint policy, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
-| P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
+| P8 | Clear key tables, recipient fields, sealed envelopes, direct-key pack writing, missing keys and clear index restrictions |
 
 The reader checks the size of each segment fold and the file fold before
 labelling. It counts rows, entries, blob declarations, typed values and nested
@@ -284,7 +305,7 @@ missing commit. It does not yet deliver the selected state's fold.
 
 The engine lacks canonical writing and verification,
 summary, string and source index checks, signing,
-sealing and opening, forward and sparse
+recipient wrapping, general sealing, keyed reading, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
@@ -339,7 +360,8 @@ The package implements BLAKE3, including the extended output used for chunking. 
 it with published vectors and `std.hash`. Zstandard decoding uses `std.compress.zstd` with bounded
 output after checking the frame header. Signature verification uses SHA-512 and
 SHAKE from `std.crypto`. Its field operations handle public inputs only and
-use variable time. The engine has had no security audit. Do not use it for
+use variable time. Sealing uses HMAC-SHA-256 from the standard library and
+implements AES-256-GCM-SIV in Blood. The engine has had no security audit. Do not use it for
 production security decisions.
 
 ## Checks

@@ -20,6 +20,19 @@ pub fn Pack.new() -> Pack {
     }
 }
 
+/// Add a nonempty chunk without declaring a blob or value. An empty
+/// chunk fails before any directory entry or body is added.
+pub fn Pack.chunk(mut p: Pack, bytes: [u8]) -> [u8; 32] fails { Refused } {
+    if bytes.len() == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    let name = p.keys.unit_digest(bytes)
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 1)
+    put_bytes(mut content, name)
+    p.locations.push((name, p.count))
+    pack_member(mut p, CHUNK, content, bytes)
+    name
+}
+
 /// Adds one blob, including an empty blob, cut by the P4 fingerprint.
 pub fn Pack.blob(mut p: Pack, bytes: [u8], media: Option<str>) -> [u8; 32] {
     let lengths = chunk_lengths(bytes)
@@ -70,10 +83,7 @@ priv fn pack_entries(mut p: Pack, kind: u64, bytes: [u8], lengths: [u64], media:
     digest
 }
 
-/// Writes one complete pack and returns its frame identifier. No frame is
-/// written for an empty directory, which fails with out_of_range.
-pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
-    if p.count == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+priv fn pack_fields(p: Pack) -> (std.bytes.Bytes, std.bytes.Bytes) {
     let content = std.bytes.Bytes.new()
     put_array(mut content, 2)
     put_uint(mut content, p.count)
@@ -83,8 +93,16 @@ pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
     put_array(mut payload, p.count)
     payload.push_bytes(p.directory)
     put_bytes(mut payload, p.bodies)
+    (move content, move payload)
+}
+
+/// Writes one complete pack and returns its frame identifier. No frame is
+/// written for an empty directory, which fails with out_of_range.
+pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
+    if p.count == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    let fields = pack_fields(p)
     for entry in p.locations {
         w.locations.push(PackLocation { digest: entry.0, frame: w.peaks.count - 1, member: entry.1 })
     }
-    emit(mut w, PACK, content, payload)
+    emit(mut w, PACK, fields.0, fields.1)
 }

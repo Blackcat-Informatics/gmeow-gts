@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+// RFC 8452 requires forward AES on individual blocks under two keys.
+// The Blood AES-GCM interface does not expose this operation.
+// Process eight independent bytes in one word. No lookup or branch
+// depends on key or plaintext bytes.
+
+const BYTE_LOW: u64 = 0x0101010101010101
+const BYTE_HIGH: u64 = 0x8080808080808080
+const BYTE_LOW_SEVEN: u64 = 0x7f7f7f7f7f7f7f7f
+
+priv fn aes_double(x: u64) -> u64 {
+    ((x & BYTE_LOW_SEVEN) << 1) ^ (((x & BYTE_HIGH) >> 7) * 0x1b)
+}
+
+priv fn aes_product(left: u64, right: u64) -> u64 {
+    let a = left
+    let b = right
+    let result: u64 = 0
+    for i in 0..8 {
+        result = result ^ (a & ((b & BYTE_LOW) * 255))
+        a = aes_double(a)
+        b = (b >> 1) & BYTE_LOW_SEVEN
+    }
+    result
+}
+
+/// SubBytes by inversion in GF(256) and the FIPS 197 affine map.
+/// The addition chain raises each byte to 254 and maps zero to zero.
+priv fn aes_substitute(x: u64) -> u64 {
+    let x2 = aes_product(x, x)
+    let x3 = aes_product(x2, x)
+    let x6 = aes_product(x3, x3)
+    let x12 = aes_product(x6, x6)
+    let x15 = aes_product(x12, x3)
+    let power = x15
+    for i in 0..4 { power = aes_product(power, power) }
+    let rotated = aes_product(aes_product(power, x12), x2)
+    let result = rotated ^ 0x6363636363636363
+    for i in 0..4 {
+        rotated = ((rotated & BYTE_LOW_SEVEN) << 1) | ((rotated & BYTE_HIGH) >> 7)
+        result = result ^ rotated
+    }
+    result
+}
+
+/// FIPS 197 §5.2. Store the fifteen round keys in column order.
+priv fn aes_schedule(key: [u8; 32], mut keys: [u8; 240]) {
+    for i in 0..32 { keys[i] = key[i] }
+    let rc: u64 = 1
+    for i in 8..60 {
+        let at = 4 * i
+        let word = std.bytes.load_u32_le(keys, at - 4).to_u64()
+        if i % 8 == 0 {
+            word = aes_substitute((word >> 8) | ((word & 255) << 24)) ^ rc
+            rc = aes_double(rc)
+        } else if i % 8 == 4 { word = aes_substitute(word) }
+        let next = std.bytes.load_u32_le(keys, at - 32) ^ word.to_u32()
+        std.bytes.store_u32_le_slice(mut keys, at, next)
+    }
+}
+
+/// Mix four columns using the adjacent byte differences and column sums.
+priv fn aes_mix(mut s: [u8; 16]) {
+    let paired: [u8; 16] = [0; 16]
+    for c in 0..4 {
+        let at = 4 * c
+        let sum = s[at] ^ s[at + 1] ^ s[at + 2] ^ s[at + 3]
+        for j in 0..4 {
+            paired[at + j] = s[at + j] ^ s[at + ((j + 1) % 4)]
+        }
+        for j in 0..4 { s[at + j] = s[at + j] ^ sum }
+    }
+    for i in 0..2 {
+        let at = 8 * i
+        let mixed = std.bytes.load_u64_le(s, at) ^ aes_double(std.bytes.load_u64_le(paired, at))
+        std.bytes.store_u64_le_slice(mut s, at, mixed)
+    }
+    std.mem.volatile_zero(mut paired)
+}
+
+priv fn aes_block(keys: [u8; 240], mut block: [u8; 16]) {
+    for j in 0..16 { block[j] = block[j] ^ keys[j] }
+    let sub: [u8; 16] = [0; 16]
+    for round in 1..15 {
+        for i in 0..2 {
+            let value = aes_substitute(std.bytes.load_u64_le(block, 8 * i))
+            std.bytes.store_u64_le_slice(mut sub, 8 * i, value)
+        }
+        for j in 0..16 { block[j] = sub[(j + 4 * (j % 4)) % 16] }
+        if round != 14 { aes_mix(mut block) }
+        for j in 0..16 { block[j] = block[j] ^ keys[16 * round + j] }
+    }
+    std.mem.volatile_zero(mut sub)
+}

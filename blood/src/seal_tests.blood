@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "RFC 8452 C.2 empty and partial blocks with AES-256-GCM-SIV" {
+    let key: [u8; 32] = [0; 32]
+    key[0] = 1
+    let nonce: [u8; 12] = [0; 12]
+    nonce[0] = 3
+    let empty = siv_seal(key, nonce, b"", b"")
+    assert std.enc.hex_str(empty) == "07f5f4169bbf55a8400cd47ea6fd400f"
+    let input: [u8; 8] = [0; 8]
+    input[0] = 1
+    let short = siv_seal(key, nonce, b"", input)
+    assert std.enc.hex_str(short) == "c2ef328e5c71c83b843122130f7364b761e0b97427e3df28"
+    assert siv_open(key, nonce, b"", short) is .Some(p) && p.view_of() == input[..]
+    assert siv_open(key, nonce, b"x", short) is .None
+}
+
+priv fn example_pack() -> Pack {
+    let p = Pack.new()
+    let result = try { p.chunk(b"abc")? }
+    assert result is .Ok(_)
+    p
+}
+
+test "P8 section 13.4 emits the complete sealed pack, member index and commit" {
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let p = example_pack()
+    let file = p.finish_sealed(sk, id, b"file-1", 4294967294)?
+    assert file.len() == 704
+    assert std.enc.hex_str(file[150..162]) == "42a1901f08921cd749c48466"
+    assert std.enc.hex_str(std.crypto.sha256(file)) == "7f84f27b10307e0947cece9aece29ed819e256392cecfd8a6655938094e8cb69"
+    let ad = seal_ad(gts.hash.Contexts.new().header_id(PLAIN), id, b"file-1", 0, 1)
+    let sv = stored_id(file, gts.cbor.Span { from: 150, to: 182 })
+    let opened = open_ciphertext(sk, ad, sv, file[222..334])?
+    assert opened.len() == 96 && opened.view_of()[86..89] == b"abc"
+    sv[31] = sv[31] ^ 1
+    assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Commitment)
+    sv[0] = sv[0] ^ 1
+    assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Aead)
+    let public = read(file, ReadOptions {})
+    assert public.visible.unopened_sealed == 2 && public.end == .AtValidCommit
+    assert public.segments[0].integrity == .Intact
+}
+
+test "P8 reserves two uses before sealing a pack and rejects an oversized context" {
+    let sk: [u8; 32] = [0; 32]
+    let id: [u8; 32] = [1; 32]
+    let context: [u8; 65] = [0; 65]
+    let p = example_pack()
+    assert try { p.finish_sealed(sk, id, b"", 4294967295)? } is .Err(.KeyExhausted)
+    let q = example_pack()
+    assert try { q.finish_sealed(sk, id, context, 0)? } is .Err(.ContextTooLong)
+}
