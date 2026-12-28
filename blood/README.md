@@ -54,6 +54,10 @@ payloads of the same eligible type. This discloses equality and distance within 
 - `finish_with_parity` writes the same ordinary bytes with P5 parity. Each item
   that reaches a full span is followed by its parity frames in span order.
   The final frame protects any remaining bytes, including the opener.
+- `finish_indexed(parity)` adds a structural index, then writes parity if requested.
+  It closes the segment with item lengths and a locator. The lengths include
+  transparent frames. The index counts ordinary frames and records the position
+  of each pack occurrence, including a pack stored by reference.
 
 ### Append a segment
 
@@ -97,7 +101,7 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
 | P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings and suppression grammar |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
-| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and selected index checks |
+| P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
 | P7 | Whole-input report with segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
@@ -119,7 +123,7 @@ for visibility. A damaged region counts toward `left_out` only when reading resu
 A torn tail always counts.
 
 The engine lacks the RDF graph fold, blank node labelling, canonical writing and verification,
-complete indexes, signature verification, sealing and opening, forward and sparse
+summary, string and source index checks, signature verification, sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
@@ -138,6 +142,14 @@ Read it again to obtain its fold and findings. The original report keeps
 the input's damage and records each repair outcome at the parity frame.
 A stopped read or a read without an accepted repair supplies no copy.
 Recovery uses neither signing keys nor opening keys.
+
+For both closing index types the reader checks the frame count, head, range
+root and maximal type runs. It compares the graph directory and pack member
+positions independently when the covered frames of the relevant types fold.
+A final full index can also claim statistics and a digest. Blood checks these
+for empty and blob-only segment folds when labelling succeeds and no covered
+frame is opaque. The file digest never substitutes for the segment digest.
+A failed claim adds a finding without changing the fold.
 
 The reader checks repeated annotations within a frame after validating the counts.
 It compares the terms as written, including the components of triples, the text in
@@ -192,7 +204,7 @@ labelling refusals and counts unsupported digest fields separately. It reports d
 requires a held key.
 An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists
-skips. It also reports repair findings, byte comparisons against supplied repaired
+skips. It also reports index and repair findings, byte comparisons against supplied repaired
 files and fresh reads of those files separately. A difference elsewhere in the
 original read leaves these comparisons visible. It counts expectations for historical readers separately. Exit status 1 indicates
 a mismatch for a current reader or append decision. Status 2 indicates a missing input or unreadable case.

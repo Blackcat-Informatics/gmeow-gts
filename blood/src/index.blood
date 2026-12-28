@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Row runs from a verified payload. Retain the encoded runs, never a
+/// separate entry for each row of an expanded run.
+@derive(Copy)
+priv struct GraphRun {
+    graph: Option<u64>
+    count: u64
+}
+
+@derive(Copy, Eq)
+priv struct GraphRange {
+    graph: Option<u64>
+    kind: u64
+    frame: u64
+    row: u64
+    count: u64
+}
+
+@derive(Copy, Eq)
+priv struct PackLocation {
+    digest: [u8; 32]
+    frame: u64
+    member: u64
+}
+
+/// The claims of a closing index. The grammar accepts an empty graph
+/// entry and a repeated graph name. Both fail the directory claim.
+priv struct Claims {
+    count: u64
+    head: [u8; 32]
+    types: Vec<(u64, u64)> = []
+    graphs: Vec<GraphRange> = []
+    ordered: bool = true
+    records: u64 = 0
+    only_records: bool = true
+    root: [u8; 32] = [0; 32]
+    digest: Option<[u8; 32]> = .None
+    packs: Vec<PackLocation> = []
+}
+
+priv struct IndexData {
+    rows: Vec<GraphRun> = []
+    claims: Option<Claims> = .None
+}
+
+priv fn graph_order(a: Option<u64>, b: Option<u64>) -> Ordering {
+    if a == b { return .Equal }
+    let .Some(x) = a else { return .Less }
+    let .Some(y) = b else { return .Greater }
+    x.cmp(y)
+}
+
+/// Read in field order. Do not compare a claim before the entire
+/// payload passes the grammar, including fields that cannot be checked.
+priv fn index_payload(header: [u8], p: [u8], structural: bool, foreign: bool) -> Claims fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(header, mut at, 2)?
+    let count = gts.cbor.read_uint(header, mut at)?
+    let head = stored_id(header, gts.cbor.read_fixed(header, mut at, 32)?)
+    let c = Claims { count, head }
+    at = 0
+    gts.cbor.read_record(p, mut at, if structural { 4 } else { 6 })?
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 2)?
+        let kind = enumeration(p, mut at, LAST_FRAME_TYPE, foreign)?
+        c.types.push((kind, gts.cbor.read_uint(p, mut at)?))
+    }
+    let previous: Option<u64> = .None
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 2)?
+        let graph: Option<u64> = .None
+        if read_optional(p, mut at, foreign)? { graph = .Some(gts.cbor.read_uint(p, mut at)?) }
+        let n = gts.cbor.read_array(p, mut at)?
+        if n == 0 || i > 0 && graph_order(previous, graph) != .Less { c.ordered = false }
+        previous = graph
+        for j in 0..n {
+            gts.cbor.read_record(p, mut at, 4)?
+            let kind = enumeration(p, mut at, LAST_FRAME_TYPE, foreign)?
+            let frame = gts.cbor.read_uint(p, mut at)?
+            let row = gts.cbor.read_uint(p, mut at)?
+            let count = gts.cbor.read_uint(p, mut at)?
+            c.graphs.push(GraphRange { graph, kind, frame, row, count })
+        }
+    }
+    if !structural {
+        gts.cbor.read_record(p, mut at, 4)?
+        let lines = gts.cbor.read_uint(p, mut at)?
+        c.records = gts.cbor.read_uint(p, mut at)?
+        let blanks = gts.cbor.read_uint(p, mut at)?
+        let predicates = gts.cbor.read_array(p, mut at)?
+        c.only_records = lines == 0 && blanks == 0 && predicates == 0
+        for i in 0..predicates {
+            gts.cbor.read_record(p, mut at, 2)?
+            let _ = gts.cbor.read_uint(p, mut at)?
+            let _ = gts.cbor.read_uint(p, mut at)?
+        }
+    }
+    c.root = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
+    if !structural && read_optional(p, mut at, foreign)? {
+        c.digest = .Some(stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?))
+    }
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 3)?
+        let digest = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
+        let frame = gts.cbor.read_uint(p, mut at)?
+        let member = gts.cbor.read_uint(p, mut at)?
+        c.packs.push(PackLocation { digest, frame, member })
+    }
+    exact_end(p, at)?
+    c
+}
+
+/// P5 §4.3 lets an opaque pack prevent the pack comparison alone.
+/// A separate cursor per row type joins graph runs across frame boundaries.
+priv struct Covered {
+    head: [u8; 32]
+    types: Vec<(u64, u64)> = []
+    graphs: Vec<GraphRange> = []
+    last: [Option<u64>; 4] = [.None; 4]
+    packs: Vec<PackLocation> = []
+    check_graphs: bool = true
+    check_packs: bool = true
+    check_fold: bool = true
+}
+
+priv fn add_type(mut types: Vec<(u64, u64)>, kind: u64) {
+    let n = types.len()
+    if n > 0 && types[n - 1].0 == kind {
+        types[n - 1].1 += 1
+    } else {
+        types.push((kind, 1))
+    }
+}
+
+priv fn cover_rows(mut covered: Covered, frame: u64, kind: u64, rows: [GraphRun]) {
+    let row: u64 = 0
+    for run in rows {
+        if covered.last[kind - 2] is .Some(i) && covered.graphs[i].graph == run.graph {
+            covered.graphs[i].count += run.count
+        } else {
+            covered.last[kind - 2] = .Some(covered.graphs.len())
+            covered.graphs.push(GraphRange { graph: run.graph, kind, frame, row, count: run.count })
+        }
+        row += run.count
+    }
+}
+
+priv fn cover(
+    mut covered: Covered, frame: u64, kind: u64, fold: Fold, members: [Member], data: IndexData,
+) {
+    add_type(mut covered.types, kind)
+    if fold is .Opaque(_) { covered.check_fold = false }
+    if kind >= 2 && kind <= 5 {
+        if fold != .Folded { covered.check_graphs = false }
+        if covered.check_graphs { cover_rows(mut covered, frame, kind, data.rows) }
+    } else if kind == PACK {
+        if fold != .Folded { covered.check_packs = false }
+        if !covered.check_packs { return }
+        for i in 0..members.len() {
+            let m = members[i]
+            if m.kind == CHUNK || m.kind == BLOB {
+                covered.packs.push(PackLocation { digest: m.digest, frame, member: i })
+            }
+        }
+    }
+}
+
+priv fn graph_matches(covered: Covered, c: Claims) -> bool {
+    if !covered.check_graphs { return true }
+    if !c.ordered || c.graphs.len() != covered.graphs.len() { return false }
+    let ranges = covered.graphs.clone()
+    ranges.sort_by { a, b => {
+        if a.graph != b.graph { graph_order(a.graph, b.graph) }
+        else if a.frame != b.frame { a.frame.cmp(b.frame) }
+        else { a.row.cmp(b.row) }
+    } }
+    ranges == c.graphs
+}
+
+priv fn sort_locations(mut packs: Vec<PackLocation>) {
+    packs.sort_by { a, b => {
+        if precedes(a.digest, b.digest) { Ordering.Less }
+        else if precedes(b.digest, a.digest) { Ordering.Greater }
+        else if a.frame != b.frame { a.frame.cmp(b.frame) }
+        else { a.member.cmp(b.member) }
+    } }
+}
+
+priv fn pack_matches(covered: Covered, c: Claims) -> bool {
+    if !covered.check_packs { return true }
+    if c.packs.len() != covered.packs.len() { return false }
+    let packs = covered.packs.clone()
+    sort_locations(mut packs)
+    packs == c.packs
+}
+
+priv fn false_claim(mut f: FrameReport, reason: Reason) {
+    f.findings.push(Finding { code: .IndexClaimFailed, position: .Some(f.position), reason: .Some(reason), step: 19 })
+}
+
+/// Only the last ordinary frame may describe the segment's own labelled
+/// set. Empty and blob-only sets have no RDF lines or predicates.
+priv fn check_index(
+    peaks: Peaks, covered: Covered, c: Claims, last: bool,
+    digest: ContentDigest, records: u64, mut f: FrameReport,
+) {
+    if f.fold == .Opaque(.Malformed) { return }
+    if c.count != peaks.count - 1 || c.head != covered.head { false_claim(mut f, .IndexHead) }
+    if c.root != range_root(peaks) { false_claim(mut f, .IndexRoot) }
+    let directory = c.types == covered.types && graph_matches(covered, c)
+    if last && covered.check_fold && f.frame_type == .Some(INDEX) && digest is .Present(value) {
+        if c.digest != .Some(value) { false_claim(mut f, .IndexDigest) }
+        if !c.only_records || c.records != records { directory = false }
+    }
+    if !pack_matches(covered, c) { false_claim(mut f, .IndexMembers) }
+    if !directory { false_claim(mut f, .IndexDirectory) }
+    sort_findings(mut f.findings)
+}

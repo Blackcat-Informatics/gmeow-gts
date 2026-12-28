@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The writer emits blob and value declarations, units, packs and
+/// commits. Their graph directory is empty, including for repeated packs.
+priv fn structural_index(mut w: Writer) {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_uint(mut content, w.peaks.count - 1)
+    put_bytes(mut content, w.last)
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, 4)
+    put_array(mut payload, w.types.len())
+    for run in w.types {
+        put_array(mut payload, 2)
+        put_uint(mut payload, run.0)
+        put_uint(mut payload, run.1)
+    }
+    put_array(mut payload, 0)
+    put_bytes(mut payload, range_root(w.peaks))
+    sort_locations(mut w.locations)
+    put_array(mut payload, w.locations.len())
+    for member in w.locations {
+        put_array(mut payload, 3)
+        put_bytes(mut payload, member.digest)
+        put_uint(mut payload, member.frame)
+        put_uint(mut payload, member.member)
+    }
+    let _ = emit(mut w, STRUCTURAL_INDEX, content, payload)
+}
+
+/// Finish with a registry 3 structural index, optional parity, offsets
+/// and an eleven-byte locator. The two storage claims describe the final
+/// encoding, including parity and excluding any filler before a restart.
+/// Refuse an undelimitable output before returning any bytes.
+pub fn Writer.finish_indexed(move w: Writer, parity: bool) -> Vec<u8> fails { Refused } {
+    structural_index(mut w)
+    let at = w.padding
+    let file = if parity { w.finish_with_parity() } else { w.finish() }
+    let walker = gts.cbor.Walker.new()
+    let lengths: Vec<u64> = []
+    let index: Option<u64> = .None
+    while at < file.len() {
+        let .Complete { end } = walker.walk(file, at) else {
+            fail Refused { finding: Finding { code: .UndelimitableInput, offset: .Some(at), length: .Some(file.len() - at) } }
+        }
+        if end - at >= 3 && file[at..at + 3] == b"\x8b\x02\x15" { index = .Some(at) }
+        lengths.push(end - at)
+        at = end
+    }
+    let .Some(start) = index else {
+        fail Refused { finding: Finding { code: .IndexClaimFailed, reason: .Some(.IndexLocator) } }
+    }
+    let tail = std.bytes.Bytes.new()
+    put_array(mut tail, 2)
+    put_uint(mut tail, OFFSETS)
+    put_array(mut tail, lengths.len())
+    for size in lengths { put_uint(mut tail, size) }
+    let distance = file.len() - start + tail.len()
+    tail.push_bytes(b"\x82\x03\x1b")
+    tail.push_u64_be(distance)
+    for b in tail.view_of() { file.push(b) }
+    file
+}

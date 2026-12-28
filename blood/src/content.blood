@@ -122,7 +122,9 @@ priv fn delta(d: [u8], mut at: u64, last: u64) -> u64 fails { gts.cbor.Violation
 }
 
 /// Decode runs without materializing the expanded column, even at the maximum count.
-priv fn runs(d: [u8], mut at: u64, graphs: bool, rows: u64, foreign: bool) -> bool fails { gts.cbor.Violation } {
+priv fn runs(
+    d: [u8], mut at: u64, graphs: bool, rows: u64, foreign: bool, mut directory: Vec<GraphRun>,
+) -> bool fails { gts.cbor.Violation } {
     let previous: Option<u64> = .None
     let left = rows
     let fits = true
@@ -141,13 +143,16 @@ priv fn runs(d: [u8], mut at: u64, graphs: bool, rows: u64, foreign: bool) -> bo
         }
         let count = positive(d, mut at)?
         if i > 0 && value == previous { refuse(start, .NotDeterministic)? }
+        if graphs { directory.push(GraphRun { graph: value, count }) }
         previous = value
         if count > left { fits = false } else { left -= count }
     }
     fits && left == 0
 }
 
-priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool, spellings: Spellings) fails { gts.cbor.Violation } {
+priv fn row_payload(
+    d: [u8], t: u64, count: u64, foreign: bool, spellings: Spellings, mut directory: Vec<GraphRun>,
+) fails { gts.cbor.Violation } {
     let at: u64 = 0
     let columns: u64 = if t == 2 { 4 } else if t == 3 { 3 } else if t == 4 { 5 } else { 1 }
     gts.cbor.read_record(d, mut at, columns)?
@@ -156,7 +161,7 @@ priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool, spellings: Spell
     let equal = true
     for i in 0..columns {
         if i == 0 && t != 5 || i == 1 && t == 2 {
-            if !runs(d, mut at, i == 0, count, foreign)? { equal = false }
+            if !runs(d, mut at, i == 0, count, foreign, mut directory)? { equal = false }
         } else {
             let n = gts.cbor.read_array(d, mut at)?
             if i < 4 { starts[i] = at }
@@ -165,6 +170,7 @@ priv fn row_payload(d: [u8], t: u64, count: u64, foreign: bool, spellings: Spell
             for j in 0..n {
                 let start = at
                 last = delta(d, mut at, last)?
+                if t == 5 { directory.push(GraphRun { graph: .Some(last), count: 1 }) }
                 if t == 4 && i == 4 && last == 0 { refuse(start, .OutOfRange)? }
             }
         }

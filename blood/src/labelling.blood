@@ -109,10 +109,12 @@ priv fn label_folds(
         total = add(total, size)
         let digest = ContentDigest.Absent
         if segments.len() == 1 {
+            segments[i].records = file.len()
             digest = label_blobs(file, size, limit, mut budget, 15, mut segments[i].report.findings)
         } else {
             let by_name: Map<DigestKey, u64> = Map.new()
             let own = collect_blobs(segments[i..i + 1], mut by_name)
+            segments[i].records = own.len()
             digest = label_blobs(own, size, limit, mut budget, 15, mut segments[i].report.findings)
         }
         segments[i].report.content_digest = digest

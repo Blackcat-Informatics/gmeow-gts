@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P5 repeated packs have distinct index positions and parity contributes to storage offsets only" {
+    for parity in [false, true] {
+        let w = Writer.with_references()
+        for i in 0..2 {
+            let p = Pack.new()
+            let _ = p.blob(b"same", .None)
+            let _ = p.value(b"second")?
+            let _ = p.blob(b"same", .None)
+            let _ = w.pack(move p)?
+        }
+        let _ = w.commit()
+        let bytes = w.finish_indexed(parity)?
+        let r = read_sound(bytes, ReadOptions {})?
+        let s = r.segments[0]
+        assert s.frames[1].length < s.frames[0].length
+        assert s.frames[3].frame_type == .Some(STRUCTURAL_INDEX)
+        assert s.frames[3].fold == .NotContent && s.committed_frames == 3
+        assert s.frames.len() == (if parity { 5 } else { 4 })
+        assert s.items == s.frames.len() + 3 && r.end == .AtValidCommit
+        assert r.blobs is .Some(blobs) && blobs.len() == 1
+        let locator = bytes.len() - 11
+        assert bytes[locator..locator + 3] == b"\x82\x03\x1b"
+        let distance = read_distance(bytes, locator)?
+        assert distance == locator - s.frames[3].offset
+        bytes[bytes.len() - 1] ^= 1
+        let changed = read(bytes, ReadOptions {})
+        assert changed.segments[0].findings[0].reason == .Some(.IndexLocator)
+        assert changed.content_digest == r.content_digest
+    }
+}
+
+test "P5 index reasons are unique and fold claims require the last ordinary position" {
+    for later in [false, true] {
+        let w = Writer.new()
+        let _ = w.blob(b"one", .None)
+        let _ = w.commit()
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x82\x00")
+        let zero: [u8; 32] = [0; 32]
+        put_bytes(mut c, zero)
+        let p = std.bytes.Bytes.new()
+        // Two false directories, wrong statistics, absent digest, extra pack entry.
+        p.push_bytes(b"\x86\x80\x81\x82\x81\x01\x80\x84\x00\x00\x00\x80")
+        put_bytes(mut p, zero)
+        p.push_bytes(b"\x81\x01\x81\x83")
+        put_bytes(mut p, zero)
+        p.push_bytes(b"\x00\x00")
+        let _ = emit(mut w, INDEX, c, p)
+        if later { let _ = w.commit() }
+        let bytes = w.finish()
+        let r = read(bytes, ReadOptions {})
+        let f = r.segments[0].frames[2]
+        assert f.fold == .NotContent && r.segments[0].integrity == .Intact
+        assert r.content_digest is .Present(_)
+        assert f.findings.len() == (if later { 4 } else { 5 })
+        assert f.findings[0].reason == .Some(.IndexHead)
+        assert f.findings[1].reason == .Some(.IndexRoot)
+        if !later { assert f.findings[2].reason == .Some(.IndexDigest) }
+        assert f.findings[f.findings.len() - 2].reason == .Some(.IndexMembers)
+        assert f.findings[f.findings.len() - 1].reason == .Some(.IndexDirectory)
+        for finding in f.findings {
+            assert finding.code == .IndexClaimFailed && finding.position == .Some(3)
+        }
+        let stopped = read(bytes, ReadOptions { failure: .Some(ReadFailure { offset: bytes.len(), length: 1 }) })
+        assert stopped.segments[0].frames[2].findings.len() == 4
+    }
+}
+
+test "P5 graph ranges continue into the next frame of a type across a commit" {
+    for count in [2u8, 1] {
+        let w = Writer.new()
+        let row = b"\x85\x81\x82\x82\x02\x07\x01\x81\x00\x81\x01\x81\x01\x81\x01"
+        annotation_rows(mut w, 1, row)
+        let _ = w.commit()
+        annotation_rows(mut w, 1, row)
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x82\x03")
+        put_bytes(mut c, w.last)
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x84\x83\x82\x04\x01\x82\x0e\x01\x82\x04\x01")
+        p.push_bytes(b"\x81\x82\x82\x02\x07\x81\x84\x04\x00\x00")
+        p.push_byte(count)
+        put_bytes(mut p, range_root(w.peaks))
+        p.push_byte(0x80)
+        let _ = emit(mut w, STRUCTURAL_INDEX, c, p)
+        let r = read(w.finish(), ReadOptions {})
+        let f = r.segments[0].frames[3]
+        assert f.fold == .NotContent
+        if count == 2 {
+            assert f.findings.is_empty()
+        } else {
+            assert f.findings.len() == 1 && f.findings[0].reason == .Some(.IndexDirectory)
+        }
+    }
+}
+
+test "P5 a final full index describes this segment and compares no digest on a labelling refusal" {
+    let file = Writer.new()
+    let _ = file.blob(b"earlier", .None)
+    let _ = file.commit()
+    let d = file.finish()
+    let w = Writer.for_append(mut d, ReadOptions {})?
+    let _ = w.blob(b"last", .None)
+    let _ = w.blob(b"last", .None)
+    let _ = w.commit()
+    let f = read(w.out, ReadOptions {})
+    let .Present(digest) = f.content_digest else { fail BadIndexFixture {} }
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x03")
+    put_bytes(mut c, w.last)
+    let p = std.bytes.Bytes.new()
+    // Two declarations collapse to one record in the segment's labelled set.
+    p.push_bytes(b"\x86\x82\x82\x09\x02\x82\x0e\x01\x80\x84\x00\x01\x00\x80")
+    put_bytes(mut p, range_root(w.peaks))
+    p.push_bytes(b"\x82\x02")
+    put_bytes(mut p, digest)
+    p.push_byte(0x80)
+    let _ = emit(mut w, INDEX, c, p)
+    append(mut d, w.finish())
+    let r = read_sound(d, ReadOptions {})?
+    assert r.content_digest != .Present(digest)
+    assert r.segments[1].content_digest == .Present(digest)
+    let exhausted = read(d, ReadOptions { capacity: Capacity { labelled_lines: 1 } })
+    assert exhausted.segments[1].content_digest == .Absent
+    assert exhausted.segments[1].frames[3].findings.is_empty()
+}
+
+@derive(Copy)
+priv struct BadIndexFixture {}

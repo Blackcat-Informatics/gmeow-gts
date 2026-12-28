@@ -38,7 +38,12 @@ pub enum Reason {
     RefusalWeight
     SealedOrdinal
     DecodeFailed
+    IndexHead
+    IndexRoot
     IndexOffsets
+    IndexDigest
+    IndexMembers
+    IndexDirectory
     IndexLocator
     DecodedSize
     StoredSize
@@ -82,7 +87,12 @@ pub fn Reason.code(r: Reason) -> u64 {
         .RefusalWeight => 91
         .SealedOrdinal => 94
         .DecodeFailed => 16
+        .IndexHead => 17
+        .IndexRoot => 18
         .IndexOffsets => 19
+        .IndexDigest => 20
+        .IndexMembers => 21
+        .IndexDirectory => 22
         .IndexLocator => 23
         .DecodedSize => 30
         .StoredSize => 31

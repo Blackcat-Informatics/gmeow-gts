@@ -9,6 +9,7 @@ pub struct Pack {
     priv keys: gts.hash.Contexts
     priv count: u64 = 0
     priv units: u64 = 0
+    priv locations: Vec<([u8; 32], u64)> = []
     priv directory: std.bytes.Bytes
     priv bodies: std.bytes.Bytes
 }
@@ -28,6 +29,7 @@ pub fn Pack.blob(mut p: Pack, bytes: [u8], media: Option<str>) -> [u8; 32] {
         put_array(mut content, 2)
         put_bytes(mut content, digest)
         put_media(mut content, media)
+        p.locations.push((digest, p.count))
         pack_member(mut p, BLOB, content, bytes)
         return digest
     }
@@ -56,7 +58,9 @@ priv fn pack_entries(mut p: Pack, kind: u64, bytes: [u8], lengths: [u64], media:
     let at: u64 = 0
     for n in lengths {
         let unit = bytes[at..at + n]
-        let chunk = describe_unit(p.keys, unit, mut payload)
+        let digest = p.keys.unit_digest(unit)
+        p.locations.push((digest, p.count))
+        let chunk = describe_unit(digest, unit.len(), mut payload)
         pack_member(mut p, CHUNK, chunk, unit)
         at += n
     }
@@ -79,5 +83,8 @@ pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
     put_array(mut payload, p.count)
     payload.push_bytes(p.directory)
     put_bytes(mut payload, p.bodies)
+    for entry in p.locations {
+        w.locations.push(PackLocation { digest: entry.0, frame: w.peaks.count - 1, member: entry.1 })
+    }
     emit(mut w, PACK, content, payload)
 }

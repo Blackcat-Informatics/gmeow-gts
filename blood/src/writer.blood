@@ -14,6 +14,8 @@ pub struct Writer {
     priv padding: u64
     /// The item end and predecessor for each full span in S.
     priv boundaries: Vec<(u64, [u8; 32])> = []
+    priv types: Vec<(u64, u64)> = []
+    priv locations: Vec<PackLocation> = []
     priv references: bool
     priv sources: Map<SourceKey, DirectUnit>
 }
@@ -104,6 +106,7 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
     put_bytes(mut w.out, id)
     put_array(mut w.out, 0)
     if !is_transparent(kind) {
+        add_type(mut w.types, kind)
         push_leaf(mut w.peaks, id)
         w.last = id
         while w.boundaries.len() < (w.out.len() - w.padding) / SPAN_MAX {
@@ -174,7 +177,7 @@ priv fn write_entries(mut w: Writer, kind: u64, bytes: [u8], lengths: [u64], med
     for n in lengths {
         let end = at + n
         let unit = bytes[at..end]
-        let chunk = describe_unit(w.keys, unit, mut payload)
+        let chunk = describe_unit(w.keys.unit_digest(unit), unit.len(), mut payload)
         let _ = emit(mut w, CHUNK, chunk, unit)
         at = end
     }
@@ -184,14 +187,13 @@ priv fn write_entries(mut w: Writer, kind: u64, bytes: [u8], lengths: [u64], med
     digest
 }
 
-priv fn describe_unit(k: gts.hash.Contexts, unit: [u8], mut payload: std.bytes.Bytes) -> std.bytes.Bytes {
-    let name = k.unit_digest(unit)
+priv fn describe_unit(name: [u8; 32], length: u64, mut payload: std.bytes.Bytes) -> std.bytes.Bytes {
     let chunk = std.bytes.Bytes.new()
     put_array(mut chunk, 1)
     put_bytes(mut chunk, name)
     put_array(mut payload, 2)
     put_bytes(mut payload, name)
-    put_uint(mut payload, unit.len())
+    put_uint(mut payload, length)
     chunk
 }
 

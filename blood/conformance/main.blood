@@ -17,6 +17,8 @@ priv struct Tally {
     wrong_copies: u64 = 0
     copy_reads: u64 = 0
     wrong_reads: u64 = 0
+    index_checks: u64 = 0
+    index_errors: u64 = 0
     repair_checks: u64 = 0
     repair_errors: u64 = 0
 }
@@ -147,10 +149,15 @@ priv fn run_case(
         }
         tally.filler_checks += 1
     }
+    tally.index_checks += o.index_checks
+    tally.index_errors += o.index_errors
     tally.repair_checks += o.repair_checks
     tally.repair_errors += o.repair_errors
     let label = c.str_or("label", "")?
     let group = if current { "current" } else { "historical" }
+    if o.index_errors > 0 {
+        run.lines.push_str("index finding mismatch $group $name [$label] ${o.index_errors} of ${o.index_checks}\n")
+    }
     if o.repair_errors > 0 {
         run.lines.push_str("repair finding mismatch $group $name [$label] ${o.repair_errors} of ${o.repair_checks}\n")
     }
@@ -242,6 +249,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
+    if t.index_checks > 0 {
+        out.push_str("$part $group index findings: ${t.index_checks} frames compared, ${t.index_errors} mismatched\n")
+    }
     if t.repair_checks > 0 {
         out.push_str("$part $group repair findings: ${t.repair_checks} frames compared, ${t.repair_errors} mismatched\n")
     }

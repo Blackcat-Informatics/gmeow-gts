@@ -81,6 +81,8 @@ priv struct Segment {
     chain: Chain
     lengths: Vec<u64>
     states: Vec<FrameState>
+    indexes: Map<u64, IndexData> = Map.new()
+    records: u64 = 0
     ordinals: Vec<u64> = []
     last_commit: Option<u64> = .None
     closing: Vec<Closing>
@@ -507,15 +509,16 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     let members: Vec<Member> = []
     let key: Option<KeyRecord> = .None
     let admitted = false
+    let index = IndexData {}
     if check.state == .Verified {
         admitted = link != .Broken && e.fault == .None && type_rule(e) == .None
             && (!s.chain.stopped || e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
         let issue = if check.plain is .Some(p) {
             inspect_payload(mut w, d, e, d[p.from..p.to], s.registry, admitted, base, mut r.formed,
-                mut members, mut key, mut r.spellings)
+                mut members, mut key, mut r.spellings, mut index)
         } else {
             inspect_payload(mut w, d, e, r.decoded, s.registry, admitted, base, mut r.formed,
-                mut members, mut key, mut r.spellings)
+                mut members, mut key, mut r.spellings, mut index)
         }
         if issue is .Some(f) {
             admitted = false
@@ -556,6 +559,7 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let fails = e.fault is .Some(_) || link == .Broken
     if ordinary && effective is .Some(_) { s.ordinals.push(s.states.len()) }
+    if !index.rows.is_empty() || index.claims is .Some(_) { s.indexes.insert(s.states.len(), move index) }
     s.states.push(FrameState {
         envelope: e, ordinary, detached, has_id: effective is .Some(_), members: move members, key: move key, admitted, foreign_parity,
     })
@@ -913,6 +917,7 @@ priv fn drop_item(mut s: Segment, move chain: Chain, findings: u64) {
     if n > 0 && s.report.frames[n - 1].position == position {
         let count = s.ordinals.len()
         if count > 0 && s.ordinals[count - 1] == n - 1 { s.ordinals.truncate(count - 1) }
+        let _ = s.indexes.remove(n - 1)
         s.states.truncate(n - 1)
         s.report.frames.truncate(n - 1)
     }
@@ -1247,9 +1252,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             check_sealed_segment(mut s)
             check_key_table(d, mut s)
             fold_frames(mut s)
-            check_commits(d, mut s)
             rebuild_segment(r.keys, mut s, mut rebuilt)
-            check_signatures_of_segment(d, mut s)
         }
     }
     // P1 §6.7 counts an undelimitable region only when reading resumes.
@@ -1261,8 +1264,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             r.excluded.count += 1
         }
     }
-    let end = file_end(r, limit)
-    let unavailable = r.segments.is_empty() || end == .NotRead
+    let unavailable = r.segments.is_empty() || read_stopped(r.findings)
     let blobs: Option<Vec<BlobEntry>> = .None
     let content_digest = ContentDigest.Absent
     if !unavailable {
@@ -1271,6 +1273,13 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             content_digest = label_folds(mut r.segments, entries, r.capacity, mut r.findings)
         }
     }
+    for s in mut r.segments {
+        if s.report.outcome == .Readable {
+            check_ranges(d, mut s)
+            check_signatures_of_segment(d, mut s)
+        }
+    }
+    let end = file_end(r, limit)
     let predecessor: Option<Predecessor> = .None
     if !r.segments.is_empty() && end != .NotRead {
         let last = r.segments[r.segments.len() - 1]
