@@ -1141,7 +1141,12 @@ For forward results without a scanned opener, the observer checks
 frame offsets, lengths and types in readable segments and terminal
 framing findings. It feeds the input in slices of increasing size.
 It counts links checked through the first frame too long to retain,
-excluding that frame. The P7 resync examples also check the first
+excluding that frame. At each supplied stream point the observer
+checks segment ordinals, frame positions and links against the bytes
+available so far. A repeated point consumes no input. A successor
+can change a pending link only once it arrives.
+
+The P7 resync examples also check the first
 scan decision against the stored opener offset, gap and refused
 charge. The recovered-segment budget example compares these fields
 at the supplied prefix boundaries and at the end, where a long

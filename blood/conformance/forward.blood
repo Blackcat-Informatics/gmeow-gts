@@ -149,6 +149,7 @@ priv fn forward_wire_case(
         }
     }
     let .Some(positions) = forward_positions(expected)? else { return }
+    link_points(mut run, c, input, cap, name)?
     run.wire_files += 1
     run.wire_frames += positions.frames.len()
     if !check_boundaries(input, cap, positions, mut run.wire_links) {

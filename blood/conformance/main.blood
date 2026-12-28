@@ -67,6 +67,9 @@ priv struct Run {
     wire_files: u64 = 0
     wire_frames: u64 = 0
     wire_links: u64 = 0
+    link_points: u64 = 0
+    point_links: u64 = 0
+    link_errors: u64 = 0
     recoveries: u64 = 0
     recovery_errors: u64 = 0
     wire_failures: u64 = 0
@@ -870,7 +873,7 @@ priv fn Run.has_errors(r: Run) -> bool {
     r.current.mismatched > 0 || r.wire_errors > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
         || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
         || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
-        || r.wire_failures > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
+        || r.wire_failures > 0 || r.link_errors > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
 }
 
 priv fn Run.has_checks(r: Run) -> bool {
@@ -911,6 +914,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         if run.wire_files > 0 {
             run.lines.push_str("$part forward framing: ${run.wire_frames} frames in ${run.wire_files} cases, ${run.wire_links} links, ${run.wire_failures} mismatched cases\n")
+        }
+        if run.link_points > 0 {
+            run.lines.push_str("$part stream points: ${run.link_points} checked, ${run.point_links} links, ${run.link_errors} mismatched points\n")
         }
         if run.recoveries > 0 {
             run.lines.push_str("$part forward recovery: ${run.recoveries} cases, ${run.recovery_errors} mismatched\n")

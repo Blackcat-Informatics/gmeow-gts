@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The caller keeps earlier handovers. Only a pending predecessor
+/// can change its link when another complete item arrives.
+@derive(Copy)
+priv struct SeenFrame {
+    position: u64
+    link: gts.Link
+}
+
+priv struct SeenSegment {
+    position: u64 = 0
+    frames: Vec<SeenFrame> = []
+}
+
+priv struct LinkHistory {
+    segments: Vec<SeenSegment> = []
+    pending: bool = false
+}
+
+priv fn LinkHistory.apply(mut h: LinkHistory, item: gts.WireItem, step: gts.LinkStep) -> bool {
+    if step.prior is .Some(link) {
+        if !h.pending || h.segments.is_empty() { return false }
+        let last = h.segments.len() - 1
+        let count = h.segments[last].frames.len()
+        if count == 0 { return false }
+        h.segments[last].frames[count - 1].link = link.link
+        h.pending = false
+    } else if h.pending { return false }
+    if item.opens_readable() is .Some(_) {
+        h.segments.push(SeenSegment {})
+        return true
+    }
+    if h.segments.is_empty() { return step.frame is .None }
+    let index = h.segments.len() - 1
+    h.segments[index].position += 1
+    if step.frame is .Some(f) {
+        let pos = h.segments[index].position
+        h.segments[index].frames.push(SeenFrame { position: pos, link: f.link })
+        h.pending = f.pending
+    }
+    true
+}
+
+priv fn LinkHistory.matches(h: LinkHistory, expected: std.json.Cursor, mut checked: u64) -> bool fails { std.json.Bad } {
+    let segments = expected
+    for i in 0..h.segments.len() {
+        let .Some(s) = segments.next_elem()? else { return false }
+        if s.field("ordinal")?.as_u64()? != i { return false }
+        let frames = s.field("frames")?
+        for actual in h.segments[i].frames {
+            let .Some(f) = frames.next_elem()? else { return false }
+            let name = match actual.link {
+                .Linked => "linked"
+                .Broken => "broken"
+                .Healed => "healed"
+            }
+            if f.field("position")?.as_u64()? != actual.position || f.field("link")?.as_str()? != name { return false }
+            checked += 1
+        }
+        if frames.next_elem()? is .Some(_) { return false }
+    }
+    segments.next_elem()? is .None
+}
+
+/// Stop at each supplied input point. Do not read the next item
+/// to settle a pending link. A repeated point consumes no bytes.
+priv fn link_points(
+    mut run: Run, c: std.json.Cursor, input: [u8], cap: gts.Capacity, name: str,
+) fails { std.json.Bad, BadExpectation } {
+    let .Some(list) = c.opt_field("stream_points")? else { return }
+    let points = list
+    let wire = gts.ForwardWire.new(cap)
+    let chain = gts.ForwardLinks.new(0, cap)
+    let history = LinkHistory {}
+    let at: u64 = 0
+    let stopped = false
+    while points.next_elem()? is .Some(point) {
+        if point.kind()? != .Object { continue }
+        let .Some(segments) = point.opt_field("segments")? else { continue }
+        let target = point.field("at")?.as_u64()?
+        if target > input.len() || target < at { fail BadExpectation {} }
+        while !stopped && at < target {
+            let next = try { wire.next(input[..target], mut at)? }
+            if next is .Err(_) {
+                stopped = true
+                break
+            }
+            let .Ok(.Some(item)) = next else { break }
+            let result = try { chain.step(item, wire.item_count() == cap.items_per_read)? }
+            if result is .Err(.NotKept) {
+                skip(mut run, "further stream links need a frame beyond its kept prefix")
+                return
+            }
+            let .Ok(step) = result else { fail BadExpectation {} }
+            if !history.apply(item, step) { fail BadExpectation {} }
+        }
+        let checked: u64 = 0
+        run.link_points += 1
+        if !history.matches(segments, mut checked)? {
+            let label = c.str_or("label", "")?
+            run.lines.push_str("stream links differ $name [$label] at $target after $checked frames\n")
+            run.link_errors += 1
+        }
+        run.point_links += checked
+    }
+}
