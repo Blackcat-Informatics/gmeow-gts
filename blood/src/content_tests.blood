@@ -465,3 +465,64 @@ test "P3 literal references distinguish missing pairs, earlier invalid UTF-8 and
     assert refused.segments[1].frames[0].findings.is_empty()
     assert refused.segments[1].frames[1].findings[0].reason == .Some(.Value)
 }
+
+test "P3 language literals from text and a value have one identity and distinct directions" {
+    let first = Writer.new()
+    let digest = first.value(b"v")?
+    let _ = first.commit()
+    let file = first.finish()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    three_iris(mut next, b"spo")
+    reference_text(mut next, 3, digest, 1)
+    let row = b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00"
+    quad_frame(mut next, 1, row)
+    let _ = next.commit()
+    append(mut file, next.finish())
+    let reference = read_sound(file, ReadOptions {})?
+    assert reference.segments[1].content_digest == .Absent && reference.content_digest is .Present(_)
+    for form in [2u8, 3, 4] {
+        let w = Writer.new()
+        three_iris(mut w, b"spo")
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x03\x81\x82\x02\x01\x02\x10")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x81\x87\x02\x81\x00\x81\x01\x41v\x81")
+        p.push_byte(form)
+        p.push_bytes(b"\x80\x81\x00\x81\x62en")
+        let _ = emit(mut w, 1, c, p)
+        quad_frame(mut w, 1, row)
+        let _ = w.commit()
+        let bytes = w.finish()
+        let weight = if form == 2 { 210u64 } else { 218 }
+        let r = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight } })?
+        assert (r.content_digest == reference.content_digest) == (form == 2)
+        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight - 1 } })
+        assert short.findings[0].reason == .Some(.RefusalWeight)
+    }
+}
+
+test "P3 binding and suppression records collapse repeated slots and share the file budget" {
+    let w = Writer.new()
+    three_iris(mut w, b"sps")
+    let target = w.last
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x02")
+    let p = std.bytes.Bytes.new()
+    p.push_byte(0x82)
+    for id in [0u8, 2] {
+        p.push_bytes(b"\x82\x82\x01")
+        p.push_byte(id)
+        p.push_bytes(b"\x82\x02")
+        put_bytes(mut p, target)
+    }
+    let _ = emit(mut w, 6, c, p)
+    let _ = emit(mut w, 7, c, b"\x82\x82\x01\x82\x01\x00\x82\x01\x82\x01\x02")
+    let _ = w.commit()
+    let bytes = w.finish()
+    // One 68-byte binding and one 33-byte suppression, charged twice.
+    let r = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 202 } })
+    assert r.content_digest is .Present(_) && r.iri_graph is .None
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 201 } })
+    assert short.segments[0].content_digest == r.content_digest
+    assert short.findings[0].reason == .Some(.RefusalWeight)
+}

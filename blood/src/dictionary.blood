@@ -13,18 +13,21 @@ priv struct ValuePair {
 
 @derive(Copy)
 priv struct Candidate {
-    text: bool = false
+    text: Option<u64> = .None
     segment: Option<u64> = .None
 }
 
 priv struct Values {
     candidates: Map<ValuePair, Candidate> = Map.new()
+    lexical: Set<ValuePair> = Set.new()
     missing: Set<ValuePair> = Set.new()
 }
 
 /// P3 §2.6 distinguishes a missing declaration from a failed rebuild.
 /// Validate the first rebuilt value once, even if many terms name it.
-priv fn provide_values(mut values: Values, segment: u64, state: FrameState, frame: FrameReport) {
+priv fn provide_values(
+    mut values: Values, mut file: Dataset, segment: u64, state: FrameState, frame: FrameReport,
+) {
     for m in state.members {
         if m.kind != VALUE { continue }
         let pair = ValuePair { digest: digest_key(m.digest), length: m.length }
@@ -34,8 +37,10 @@ priv fn provide_values(mut values: Values, segment: u64, state: FrameState, fram
         if v.kind != .Value { continue }
         let pair = ValuePair { digest: digest_key(v.digest), length: v.bytes.len() }
         let candidate = values.candidates.get_cloned(pair) ?? Candidate {}
-        if candidate.segment == .None {
-            candidate.text = (try { std.bytes.validate_utf8(v.bytes)? }) is .Ok(_)
+        if candidate.segment == .None && values.lexical.contains(pair) {
+            if (try { std.text.from_utf8_slice(v.bytes)? }) is .Ok(text) {
+                candidate.text = .Some(intern_text(mut file, move text))
+            }
         }
         candidate.segment = .Some(segment)
         values.candidates.insert(pair, candidate)
@@ -46,7 +51,9 @@ priv fn provide_values(mut values: Values, segment: u64, state: FrameState, fram
 priv struct TermFact {
     id: u64
     kind: u64
-    iri: Option<str> = .None
+    text: Option<str> = .None
+    form: u64 = 0
+    language: u64 = 0
     label: Vec<u8> = []
     invalid: bool = false
     datatype: Option<u64> = .None
@@ -111,7 +118,7 @@ priv fn judge_term(
     let result = Defined { kind: t.kind }
     let candidate: Option<Candidate> = .None
     if t.reference is .Some(pair) { candidate = values.candidates.get_cloned(pair) }
-    if t.invalid || t.kind == 5 && candidate is .Some(c) && c.segment != .None && !c.text {
+    if t.invalid || t.kind == 5 && candidate is .Some(c) && c.segment != .None && c.text == .None {
         issues.invalid = true
         return result
     }

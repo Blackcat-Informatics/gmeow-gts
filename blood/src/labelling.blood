@@ -74,24 +74,25 @@ priv fn blob_line(entry: BlobEntry) -> std.bytes.Bytes {
 
 /// L1 §7.6 orders all lines by their complete encodings. The
 /// eight-byte count enters the hash but contributes no labelled weight.
-priv fn line_digest(entries: [BlobEntry], names: [Symbol], graph: GraphFold) -> ContentDigest {
+priv fn line_digest(entries: [BlobEntry], dataset: Dataset, graph: GraphFold) -> ContentDigest {
     let lines: Vec<std.bytes.Bytes> = []
     let free: Vec<MaskedLine> = []
     for q in graph.quads.keys_view() {
-        partition_line(mut lines, mut free, statement_line(names, q, 0))
+        partition_line(mut lines, mut free, statement_line(dataset, q, 0))
     }
     for q in graph.annotations.keys_view() {
         if graph.annotations.get_cloned(q) is .Some(count) {
-            partition_line(mut lines, mut free, statement_line(names, q, count))
+            partition_line(mut lines, mut free, statement_line(dataset, q, count))
         }
     }
     for id in graph.empty.keys_view() {
         let line = MaskedLine {}
         line.bytes.push_byte(0x43)
-        put_symbol(mut line, names, id)
+        put_symbol(mut line, dataset, id)
         partition_line(mut lines, mut free, move line)
     }
-    if !free.is_empty() && !fix_components(names, free, mut lines) { return .Unsupported }
+    for record in graph.records.items_view() { partition_line(mut lines, mut free, named_line(dataset, record)) }
+    if !free.is_empty() && !fix_components(dataset.names.keys_view(), free, mut lines) { return .Unsupported }
     for entry in entries { lines.push(blob_line(entry)) }
     lines.sort_by { a, b => byte_order(a, b) }
     let count = std.bytes.Bytes.new()
@@ -110,17 +111,18 @@ priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> Conten
 }
 
 priv fn label_set(
-    entries: [BlobEntry], names: [Symbol], graph: GraphFold,
+    entries: [BlobEntry], dataset: Dataset, graph: GraphFold,
     mut budget: Budget, step: u8, mut findings: Vec<Finding>,
 ) -> ContentDigest {
     let weight: u64 = 0
-    for q in graph.quads.keys_view() { weight = add(weight, quad_weight(names, q)) }
-    for q in graph.annotations.keys_view() { weight = add(weight, 8 + quad_weight(names, q)) }
-    for id in graph.empty.keys_view() { weight = add(weight, 10 + names[id].text.len()) }
+    for q in graph.quads.keys_view() { weight = add(weight, quad_weight(dataset, q)) }
+    for q in graph.annotations.keys_view() { weight = add(weight, 8 + quad_weight(dataset, q)) }
+    for id in graph.empty.keys_view() { weight = add(weight, 1 + term_weight(dataset, id)) }
+    for record in graph.records.items_view() { weight = add(weight, named_weight(dataset, record)) }
     for entry in entries { weight = add(weight, record_weight(entry)) }
     if spend(mut budget, weight) != .None { return no_label(.RefusalWeight, step, mut findings) }
     if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }
-    line_digest(entries, names, graph)
+    line_digest(entries, dataset, graph)
 }
 
 /// The file and each segment have distinct sets, sizes and
@@ -155,13 +157,13 @@ priv fn label_folds(
         let own_findings: Vec<Finding> = []
         if segments.len() == 1 {
             segments[i].records = file.len()
-            digest = label_set(file, dataset.names.keys_view(), segments[i].graph,
+            digest = label_set(file, dataset, segments[i].graph,
                 mut budget, 15, mut own_findings)
         } else {
             let by_name: Map<DigestKey, u64> = Map.new()
             let own = collect_blobs(segments[i..i + 1], mut by_name)
             segments[i].records = own.len()
-            digest = label_set(own, dataset.names.keys_view(), segments[i].graph,
+            digest = label_set(own, dataset, segments[i].graph,
                 mut budget, 15, mut own_findings)
         }
         if !own_findings.is_empty() {
@@ -173,5 +175,5 @@ priv fn label_folds(
     if total > limit { return no_label(.RefusalSize, 18, mut findings) }
     if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
     if !supported || !dataset.graph.complete { return .Unsupported }
-    label_set(file, dataset.names.keys_view(), dataset.graph, mut budget, 18, mut findings)
+    label_set(file, dataset, dataset.graph, mut budget, 18, mut findings)
 }

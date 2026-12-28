@@ -81,6 +81,7 @@ priv struct FrameFacts {
     claims: Option<Claims> = .None
     size: SizeFacts = SizeFacts {}
     terms: Vec<TermFact> = []
+    languages: Vec<str> = []
     reserved: Vec<Reservation> = []
     quads: Vec<Quad> = []
     counts: Vec<u64> = []
@@ -1297,7 +1298,8 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
         if blobs is .Some(entries) {
             let dataset = collect_dataset(mut r.segments)
             content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)
-            if dataset.graph.complete && dataset.graph.blanks.is_empty() {
+            if dataset.graph.complete && dataset.graph.blanks.is_empty() && !dataset.graph.literals
+                && dataset.graph.records.is_empty() {
                 iri_graph = .Some(to_iri_graph(dataset))
             }
         }

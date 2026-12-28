@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Lexical forms and language names use a shared text table. A typed
+/// literal's qualifier is an IRI in the symbol table. A language
+/// literal's qualifier is its language in the text table.
+@derive(Copy, Eq, Hash)
+priv struct Literal {
+    form: u64
+    lexical: u64
+    qualifier: u64
+}
+
+priv fn intern_text(mut file: Dataset, move text: str) -> u64 {
+    if file.texts.get_cloned(text) is .Some(id) { return id }
+    let id = file.texts.len()
+    file.texts.insert(move text, id)
+    id
+}
+
+priv fn literal_id(
+    mut file: Dataset, values: Values, d: Dictionary, t: TermFact, languages: [u64],
+) -> Option<u64> {
+    let lexical: u64 = 0
+    if t.text is .Some(text) {
+        lexical = intern_text(mut file, text.clone())
+    } else if t.reference is .Some(pair) && values.candidates.get_cloned(pair) is .Some(value)
+        && value.text is .Some(id) {
+        lexical = id
+    } else { return .None }
+    let qualifier: u64 = 0
+    if t.datatype is .Some(datatype) {
+        let .Some(id) = definition(d, datatype).name else { return .None }
+        qualifier = id
+    } else {
+        qualifier = languages[t.language]
+    }
+    let literal = Literal { form: t.form, lexical, qualifier }
+    .Some(intern_symbol(mut file, Symbol { literal: .Some(literal) }))
+}
+
+priv fn datatype_text(file: Dataset, t: Literal) -> str {
+    if t.form == 1 { return file.names.keys_view()[t.qualifier].text.clone() }
+    if t.form == 2 { return "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" }
+    "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString"
+}
+
+priv fn term_weight(file: Dataset, id: u64) -> u64 {
+    let name = file.names.keys_view()[id]
+    let .Some(t) = name.literal else { return 9 + name.text.len() }
+    let n = 19 + file.texts.keys_view()[t.lexical].len()
+    if t.form == 1 { return n + file.names.keys_view()[t.qualifier].text.len() }
+    n + datatype_text(file, t).len() + 8 + file.texts.keys_view()[t.qualifier].len()
+        + (if t.form == 2 { 0u64 } else { 1 })
+}
+
+priv fn labelled_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_u64_be(text.len())
+    out.push_str(text)
+}
+
+priv fn put_literal(mut out: std.bytes.Bytes, file: Dataset, t: Literal) {
+    out.push_byte(2)
+    labelled_text(mut out, file.texts.keys_view()[t.lexical])
+    labelled_text(mut out, datatype_text(file, t))
+    if t.form == 1 {
+        out.push_byte(0x20)
+    } else {
+        out.push_byte(0x21)
+        labelled_text(mut out, file.texts.keys_view()[t.qualifier])
+    }
+    if t.form <= 2 {
+        out.push_byte(0x20)
+    } else {
+        out.push_byte(0x21)
+        out.push_byte(if t.form == 3 { 0x30 } else { 0x31 })
+    }
+}
+
+/// A zero suppression kind denotes a binding. The target is the
+/// checked CBOR of a referent or a qualified blob name. Only entries
+/// whose slots are all named by local ids are represented here.
+@derive(Eq, Hash)
+priv struct NamedRecord {
+    suppression: u64
+    ids: Vec<u64>
+    target: Vec<u8>
+}
+
+priv fn statement_slots(kind: u64) -> u64 {
+    if kind == 2 || kind == 7 { return 3 }
+    if kind == 6 { return 2 }
+    0
+}
+
+/// The outer pair and record kind take two bytes. Every slot has
+/// the two-byte encoding [1]. The graph option adds two bytes.
+priv fn named_weight(file: Dataset, record: NamedRecord) -> u64 {
+    let n = 17 + 2 + 1 + record.target.len()
+    if record.suppression != 0 { n += 1 }
+    if statement_slots(record.suppression) != 0 { n += 2 }
+    for id in record.ids { n = add(n, 2 + term_weight(file, id)) }
+    n
+}
+
+priv fn named_line(file: Dataset, record: NamedRecord) -> MaskedLine {
+    let kind = record.suppression
+    let slots = statement_slots(kind)
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, 2)
+    put_uint(mut payload, if kind == 0 { 1 } else { 2 })
+    put_array(mut payload, if slots != 0 { slots + 2 } else if kind == 8 { 3 } else { 2 })
+    if kind != 0 { put_uint(mut payload, kind) }
+    let required = if slots == 0 { record.ids.len() } else { slots }
+    for i in 0..required { payload.push_bytes(b"\x81\x01") }
+    if slots != 0 {
+        if record.ids.len() == slots { payload.push_bytes(b"\x81\x01") }
+        else { payload.push_bytes(b"\x82\x02\x81\x01") }
+    }
+    payload.push_bytes(record.target)
+    let line = MaskedLine {}
+    line.bytes.push_byte(0x44)
+    line.bytes.push_u64_be(payload.len())
+    line.bytes.push_bytes(payload)
+    line.bytes.push_u64_be(record.ids.len())
+    for id in record.ids { put_symbol(mut line, file, id) }
+    line
+}

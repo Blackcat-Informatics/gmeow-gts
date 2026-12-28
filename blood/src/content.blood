@@ -54,9 +54,11 @@ priv struct LeafUse {
     slot: LeafSlot
 }
 
-@derive(Copy)
 priv struct EntryEnd {
     end: u64
+    suppression: u64 = 0
+    target: Vec<u8> = []
+    foreign_blank: bool = false
     unreadable: bool = false
 }
 
@@ -87,6 +89,7 @@ priv fn leaf(
             gts.cbor.read_record(d, mut at, 2)?
             let _ = gts.cbor.read_fixed(d, mut at, 32)?
             let _ = gts.cbor.read_bytes(d, mut at)?
+            entry.foreign_blank = true
             blanks += 1
         } else {
             gts.cbor.read_record(d, mut at, 3)?
@@ -101,11 +104,13 @@ priv fn binding(
 ) fails { gts.cbor.Violation } {
     gts.cbor.read_record(d, mut at, 2)?
     leaf(d, mut at, foreign, mut invalid, mut facts, mut entry)?
+    let start = at
     if variant(d, mut at, 3, foreign)? == 1 {
         qualified(d, mut at, foreign)?
     } else {
         let _ = gts.cbor.read_fixed(d, mut at, 32)?
     }
+    for b in d[start..at] { entry.target.push(b) }
 }
 
 priv fn entries(
@@ -117,10 +122,13 @@ priv fn entries(
     for i in 0..n {
         let entry = EntryEnd { end: 0 }
         let kind = if suppress { variant(d, mut at, 8, foreign)? } else { 8u64 }
+        if suppress { entry.suppression = kind }
         if kind == 8 {
             binding(d, mut at, foreign, mut invalid, mut facts, mut entry)?
         } else if kind == 5 {
+            let start = at
             qualified(d, mut at, foreign)?
+            for b in d[start..at] { entry.target.push(b) }
         } else if kind == 2 || kind == 6 || kind == 7 {
             let size: u64 = if kind == 6 { 3 } else { 4 }
             gts.cbor.read_record(d, mut at, size)?
@@ -135,7 +143,7 @@ priv fn entries(
             leaf(d, mut at, foreign, mut invalid, mut facts, mut entry)?
         }
         entry.end = facts.leaves.len()
-        facts.entries.push(entry)
+        facts.entries.push(move entry)
     }
     exact_end(d, at)?
     if n != count { refuse(at, .InconsistentCounts)? }

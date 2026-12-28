@@ -37,13 +37,9 @@ priv fn spelling(
     if kind == 1 || kind == 2 {
         next_string(p, mut at, mut text)?
         put_bytes(mut key, text)
-        if kind == 1 {
-            match try { std.text.from_utf8_slice(text)? } {
-                .Ok(value) => { term.iri = .Some(move value) }
-                .Err(_) => { term.invalid = true }
-            }
-        } else {
-            term.invalid = (try { std.bytes.validate_utf8(text)? }) is .Err(_)
+        match try { std.text.from_utf8_slice(text)? } {
+            .Ok(value) => { term.text = .Some(move value) }
+            .Err(_) => { term.invalid = true }
         }
     } else if kind == 3 {
         let b = gts.cbor.read_bytes(p, mut at[0])?
@@ -68,13 +64,15 @@ priv fn spelling(
     if kind == 2 || kind == 5 {
         let j = if kind == 2 { 3u64 } else { 2 }
         let form = gts.cbor.read_uint(p, mut at[j])?
+        term.form = form
         put_uint(mut key, form)
         if form == 1 {
             let datatype = gts.cbor.read_uint(p, mut at[j + 1])?
             term.datatype = .Some(datatype)
             put_uint(mut key, s.resolve(datatype))
         } else {
-            let b = names[gts.cbor.read_uint(p, mut at[j + 2])?]
+            term.language = gts.cbor.read_uint(p, mut at[j + 2])?
+            let b = names[term.language]
             put_bytes(mut key, p[b.from..b.to])
         }
     }
@@ -84,6 +82,12 @@ priv fn spelling(
 priv fn define_spellings(
     mut s: Spellings, p: [u8], header: TermHeader, blocks: [Columns], names: [gts.cbor.Span], mut facts: FrameFacts,
 ) fails { gts.cbor.Violation } {
+    for b in names {
+        let language = std.text.from_utf8_slice(p[b.from..b.to]) catch {
+            _ => { fail gts.cbor.Violation { at: b.from, reason: .WrongType } }
+        }
+        facts.languages.push(move language)
+    }
     let id = header.base
     for i in 0..blocks.len() {
         let at = blocks[i].starts

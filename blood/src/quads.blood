@@ -65,6 +65,8 @@ priv struct GraphFold {
     empty: Map<u64, bool> = Map.new()
     counts: Map<u64, u64> = Map.new()
     blanks: Set<u64> = Set.new()
+    records: Set<NamedRecord> = Set.new()
+    literals: bool = false
     held: bool = false
     overflow: bool = false
     complete: bool = true
@@ -75,11 +77,13 @@ priv struct GraphFold {
 @derive(Eq, Hash)
 priv struct Symbol {
     text: str = ""
+    literal: Option<Literal> = .None
     source: Vec<u8> = []
 }
 
 priv struct Dataset {
     names: Map<Symbol, u64> = Map.new()
+    texts: Map<str, u64> = Map.new()
     graph: GraphFold = GraphFold {}
 }
 
@@ -229,12 +233,15 @@ priv fn collect_statement(
         return
     }
     if s.name is .Some(subject) && p.name is .Some(predicate) && o.name is .Some(object) && g.name is .Some(id) {
+        let q = Quad { subject, predicate, object, graph: if row.graph == .None { .None } else { .Some(id) } }
+        add_row(mut file, q, count)
+        if o.kind == 2 || o.kind == 5 { file.literals = true }
+        if !o.own { return }
         if s.kind == 3 { register_blank(mut graph, mut file, subject) }
         if o.kind == 3 { register_blank(mut graph, mut file, object) }
         if g.kind == 3 { register_blank(mut graph, mut file, id) }
-        let q = Quad { subject, predicate, object, graph: if row.graph == .None { .None } else { .Some(id) } }
+        if o.kind == 2 || o.kind == 5 { graph.literals = true }
         add_row(mut graph, q, count)
-        add_row(mut file, q, count)
         if count == 0 {
             let prior = graph.counts.get_cloned(row.predicate) ?? 0
             graph.counts.insert(row.predicate, prior + 1)
@@ -290,12 +297,19 @@ priv fn collect_entries(
         let forward = false
         let held = entry.unreadable
         let own = true
+        let named = !entry.foreign_blank
+        let ids: Vec<u64> = []
+        let blanks: Vec<u64> = []
         for leaf in facts.leaves[start..entry.end] {
             if !before(leaf.id, scope.base) {
                 forward = true
                 break
             }
             let term = definition(d, leaf.id)
+            if term.name is .Some(id) {
+                ids.push(id)
+                if term.kind == 3 { blanks.push(id) }
+            } else { named = false }
             if !term.own { own = false }
             if scope.doubt || before(leaf.id, scope.broken) || !term.readable
                 || leaf.slot == .Subject && !resource(term.kind) || leaf.slot == .Predicate && term.kind != 1 { held = true }
@@ -307,6 +321,14 @@ priv fn collect_entries(
             issues.held = true
             graph.held = true
             file.held = true
+        } else if named {
+            let record = NamedRecord { suppression: entry.suppression, ids: move ids, target: entry.target.clone() }
+            for id in blanks { file.blanks.insert(id) }
+            if own {
+                for id in blanks { graph.blanks.insert(id) }
+                graph.records.insert(record.clone())
+            } else { graph.held = true }
+            file.records.insert(move record)
         } else {
             if own { graph.complete = false } else { graph.held = true }
             file.complete = false
@@ -328,16 +350,20 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
             for run in data.reserved { d.reserved.push(run) }
         }
         if s.report.frames[i].fold != .Folded { continue }
-        if !s.states[i].members.is_empty() { provide_values(mut values, segment, s.states[i], s.report.frames[i]) }
+        if !s.states[i].members.is_empty() { provide_values(mut values, mut file, segment, s.states[i], s.report.frames[i]) }
         let .Some(facts) = s.facts.get_view(i) else { continue }
         let scope = Scope {
             base, doubt: position != i + 1 + closing,
             broken: if position < (s.last_commit ?? 0) { .Some(0) } else { broken },
         }
         let issues = Resolution {}
+        let languages: Vec<u64> = []
+        for language in facts.languages { languages.push(intern_text(mut file, language.clone())) }
         for t in facts.terms {
             let term = judge_term(d, t, segment, scope.doubt, mut values, mut issues)
-            if term.readable && t.iri is .Some(text) {
+            if term.readable && (t.kind == 2 || t.kind == 5) {
+                term.name = literal_id(mut file, values, d, t, languages)
+            } else if term.readable && t.text is .Some(text) {
                 term.name = .Some(intern_symbol(mut file, Symbol { text: text.clone() }))
             } else if term.readable && t.kind == 3 {
                 let source = std.bytes.Bytes.new()
@@ -372,6 +398,18 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
 priv fn collect_dataset(mut segments: Vec<Segment>) -> Dataset {
     let file = Dataset {}
     let values = Values {}
+    // Only retain text for named lexical forms. Candidate selection
+    // still follows file order and never looks ahead to a later value.
+    for s in segments {
+        for i in s.facts.keys_view() {
+            if s.report.frames[i].fold != .Folded { continue }
+            if s.facts.get_view(i) is .Some(facts) {
+                for t in facts.terms {
+                    if t.kind == 5 && t.reference is .Some(pair) { values.lexical.insert(pair) }
+                }
+            }
+        }
+    }
     for i in 0..segments.len() {
         if segments[i].report.outcome == .Readable { collect_segment(mut segments[i], i, mut values, mut file) }
     }
@@ -379,9 +417,9 @@ priv fn collect_dataset(mut segments: Vec<Segment>) -> Dataset {
     file
 }
 
-priv fn quad_weight(names: [Symbol], q: Quad) -> u64 {
-    let n = 2 + 3 * 9 + names[q.subject].text.len() + names[q.predicate].text.len() + names[q.object].text.len()
-    if q.graph is .Some(id) { n += 9 + names[id].text.len() }
+priv fn quad_weight(file: Dataset, q: Quad) -> u64 {
+    let n = 2 + term_weight(file, q.subject) + term_weight(file, q.predicate) + term_weight(file, q.object)
+    if q.graph is .Some(id) { n += term_weight(file, id) }
     n
 }
 
@@ -393,11 +431,13 @@ priv struct MaskedLine {
     offsets: Vec<u64> = []
 }
 
-priv fn put_symbol(mut line: MaskedLine, names: [Symbol], id: u64) {
-    if names[id].source.is_empty() {
+priv fn put_symbol(mut line: MaskedLine, file: Dataset, id: u64) {
+    let name = file.names.keys_view()[id]
+    if name.literal is .Some(t) {
+        put_literal(mut line.bytes, file, t)
+    } else if name.source.is_empty() {
         line.bytes.push_byte(1)
-        line.bytes.push_u64_be(names[id].text.len())
-        line.bytes.push_str(names[id].text)
+        labelled_text(mut line.bytes, name.text)
     } else {
         line.nodes.push(id)
         line.offsets.push(line.bytes.len())
@@ -405,7 +445,7 @@ priv fn put_symbol(mut line: MaskedLine, names: [Symbol], id: u64) {
     }
 }
 
-priv fn statement_line(names: [Symbol], q: Quad, count: u64) -> MaskedLine {
+priv fn statement_line(file: Dataset, q: Quad, count: u64) -> MaskedLine {
     let line = MaskedLine {}
     if count == 0 {
         line.bytes.push_byte(0x40)
@@ -413,12 +453,12 @@ priv fn statement_line(names: [Symbol], q: Quad, count: u64) -> MaskedLine {
         line.bytes.push_byte(0x42)
         line.bytes.push_u64_be(count)
     }
-    put_symbol(mut line, names, q.subject)
-    put_symbol(mut line, names, q.predicate)
-    put_symbol(mut line, names, q.object)
+    put_symbol(mut line, file, q.subject)
+    put_symbol(mut line, file, q.predicate)
+    put_symbol(mut line, file, q.object)
     if q.graph is .Some(id) {
         line.bytes.push_byte(0x21)
-        put_symbol(mut line, names, id)
+        put_symbol(mut line, file, id)
     } else {
         line.bytes.push_byte(0x20)
     }
