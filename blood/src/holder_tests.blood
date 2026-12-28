@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn add_label(mut w: Writer, label: u8) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x01\x81\x82\x03\x01\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x82\x03\x81\x41")
+    p.push_byte(label)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+priv fn suppress_term(mut w: Writer, leaf: [u8]) {
+    let header = std.bytes.Bytes.new()
+    header.push_bytes(b"\x81\x01")
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x81\x82\x01")
+    payload.push_bytes(leaf)
+    let _ = emit(mut w, 7, header, payload)
+}
+
+test "P3 a pair skips its own segment and never looks beyond the first other holder" {
+    let entry = Writer.new()
+    entry.iri_graph(IriGraph { iris: ["p"] })?
+    let frame = entry.last
+    add_label(mut entry, 'u')
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_bytes(b"\x82\x02\x82")
+    put_bytes(mut leaf, frame)
+    leaf.push_bytes(b"\x41u")
+    suppress_term(mut entry, leaf)
+    let _ = entry.commit()
+    let bytes = entry.finish()
+    let unnamed = read(bytes, ReadOptions {}).content_digest
+    assert unnamed is .Present(_)
+    let local = Writer.new()
+    local.iri_graph(IriGraph { iris: ["p"] })?
+    add_label(mut local, 'u')
+    suppress_term(mut local, b"\x82\x01\x01")
+    let _ = local.commit()
+    let named = read(local.finish(), ReadOptions {}).content_digest
+    assert named is .Present(_) && named != unnamed
+    let labels: [u8; 2] = ['u', 'v']
+    for label in labels {
+        let file = bytes.clone()
+        for ch in [label, 'u'] {
+            let holder = Writer.new()
+            holder.iri_graph(IriGraph { iris: ["p"] })?
+            assert holder.last == frame
+            add_label(mut holder, ch)
+            let _ = holder.commit()
+            append(mut file, holder.finish())
+        }
+        let r = read(file, ReadOptions {})
+        assert r.segments.len() == 3 && r.segments[0].content_digest == unnamed
+        assert r.content_digest == (if label == 'u' { named } else { unnamed })
+    }
+}
+
+test "P3 a foreign triple leaf becomes one term only when all its slots resolve" {
+    let holder = Writer.new()
+    holder.iri_graph(IriGraph { iris: ["p"] })?
+    let frame = holder.last
+    add_label(mut holder, 'u')
+    let _ = holder.commit()
+    let file = holder.finish()
+    let entry = Writer.for_append(mut file, ReadOptions {})?
+    entry.iri_graph(IriGraph { iris: ["p"] })?
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_bytes(b"\x82\x03\x83\x82\x02\x82")
+    put_bytes(mut leaf, frame)
+    leaf.push_bytes(b"\x41u\x82\x01\x00\x82\x01\x00")
+    suppress_term(mut entry, leaf)
+    let _ = entry.commit()
+    append(mut file, entry.finish())
+    let r = read(file, ReadOptions {})
+    assert r.segments[1].content_digest is .Present(_) && r.content_digest != r.segments[1].content_digest
+    let local = Writer.new()
+    local.iri_graph(IriGraph { iris: ["p"] })?
+    add_label(mut local, 'u')
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x02\x81\x82\x04\x01\x02\x01")
+    let _ = emit(mut local, 1, c, b"\x82\x81\x84\x04\x81\x01\x81\x00\x81\x00\x80")
+    suppress_term(mut local, b"\x82\x01\x02")
+    let _ = local.commit()
+    assert r.content_digest is .Present(_) && r.content_digest == read(local.finish(), ReadOptions {}).content_digest
+}

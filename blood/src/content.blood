@@ -48,9 +48,8 @@ priv enum LeafSlot {
 
 /// A leaf inside a triple retains its slot for the position check
 /// after the dictionary is known. Outer leaves have no position rule.
-@derive(Copy)
 priv struct LeafUse {
-    id: u64
+    value: RecordSlot
     slot: LeafSlot
 }
 
@@ -83,17 +82,21 @@ priv fn leaf(
         if slot == .Predicate && tag != 1 || slot == .Subject && tag == 3 { entry.unreadable = true }
         if tag == 1 {
             let id = gts.cbor.read_uint(d, mut at)?
-            facts.leaves.push(LeafUse { id, slot })
+            facts.leaves.push(LeafUse { value: .Term(id), slot })
             if i > 0 { facts.size.components.push(id) }
         } else if tag == 2 {
             gts.cbor.read_record(d, mut at, 2)?
-            let _ = gts.cbor.read_fixed(d, mut at, 32)?
-            let _ = gts.cbor.read_bytes(d, mut at)?
+            let frame = stored_id(d, gts.cbor.read_fixed(d, mut at, 32)?)
+            let b = gts.cbor.read_bytes(d, mut at)?
+            let label: Vec<u8> = []
+            for byte in d[b.from..b.to] { label.push(byte) }
+            facts.leaves.push(LeafUse { value: .Blank { frame, label: move label }, slot })
             entry.foreign_blank = true
             blanks += 1
         } else {
             gts.cbor.read_record(d, mut at, 3)?
             if i > 0 { facts.size.count += 1 }
+            facts.leaves.push(LeafUse { value: .Triple, slot })
             stack.push((3, blanks))
         }
     }

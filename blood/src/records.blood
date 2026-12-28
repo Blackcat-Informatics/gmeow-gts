@@ -88,13 +88,22 @@ priv fn put_literal(mut out: std.bytes.Bytes, file: Dataset, t: Literal) {
     }
 }
 
-/// A zero suppression kind denotes a binding. The target is the
-/// checked CBOR of a referent or a qualified blob name. Only entries
-/// whose slots are all named by local ids are represented here.
+/// Preorder slots. Term holds a wire id until the frame is resolved,
+/// then a symbol id. Triple precedes three slots, each a subtree. A
+/// fully named triple becomes a single Term in the file fold.
 @derive(Eq, Hash)
-priv struct NamedRecord {
+priv enum RecordSlot {
+    Term(u64)
+    Blank { frame: [u8; 32], label: Vec<u8> }
+    Triple
+}
+
+/// A zero suppression kind denotes a binding. The target is the
+/// checked CBOR of a referent or a qualified blob name.
+@derive(Eq, Hash)
+priv struct FoldRecord {
     suppression: u64
-    ids: Vec<u64>
+    slots: Vec<RecordSlot>
     target: Vec<u8>
 }
 
@@ -104,36 +113,63 @@ priv fn statement_slots(kind: u64) -> u64 {
     0
 }
 
-/// The outer pair and record kind take two bytes. Every slot has
-/// the two-byte encoding [1]. The graph option adds two bytes.
-priv fn named_weight(file: Dataset, record: NamedRecord) -> u64 {
+/// Each slot starts with an array head and its tag. An unnamed pair
+/// adds its two byte strings. The graph option adds two bytes.
+priv fn entry_weight(file: Dataset, record: FoldRecord) -> u64 {
     let n = 17 + 2 + 1 + record.target.len()
     if record.suppression != 0 { n += 1 }
     if statement_slots(record.suppression) != 0 { n += 2 }
-    for id in record.ids { n = add(n, 2 + term_weight(file, id)) }
+    for slot in record.slots {
+        n = add(n, 2)
+        if slot is .Term(id) { n = add(n, term_weight(file, id)) }
+        if slot is .Blank { label, .. } {
+            n = add(n, 34 + gts.cbor.head_size(label.len()) + label.len())
+        }
+    }
     n
 }
 
-priv fn named_line(file: Dataset, record: NamedRecord) -> MaskedLine {
+priv fn entry_line(file: Dataset, record: FoldRecord) -> MaskedLine {
     let kind = record.suppression
-    let slots = statement_slots(kind)
+    let required = statement_slots(kind)
     let payload = std.bytes.Bytes.new()
     put_array(mut payload, 2)
     put_uint(mut payload, if kind == 0 { 1 } else { 2 })
-    put_array(mut payload, if slots != 0 { slots + 2 } else if kind == 8 { 3 } else { 2 })
+    put_array(mut payload, if required != 0 { required + 2 } else if kind == 8 { 3 } else { 2 })
     if kind != 0 { put_uint(mut payload, kind) }
-    let required = if slots == 0 { record.ids.len() } else { slots }
-    for i in 0..required { payload.push_bytes(b"\x81\x01") }
-    if slots != 0 {
-        if record.ids.len() == slots { payload.push_bytes(b"\x81\x01") }
-        else { payload.push_bytes(b"\x82\x02\x81\x01") }
+    let roots: u64 = 0
+    let remaining: u64 = 0
+    let terms: u64 = 0
+    for slot in record.slots {
+        if remaining == 0 {
+            if required != 0 && roots == required { payload.push_bytes(b"\x82\x02") }
+            roots += 1
+        } else { remaining -= 1 }
+        match slot {
+            .Term(_) => {
+                payload.push_bytes(b"\x81\x01")
+                terms += 1
+            }
+            .Blank { frame, label } => {
+                payload.push_bytes(b"\x83\x02")
+                put_bytes(mut payload, frame)
+                put_bytes(mut payload, label)
+            }
+            .Triple => {
+                payload.push_bytes(b"\x84\x03")
+                remaining += 3
+            }
+        }
     }
+    if required != 0 && roots == required { payload.push_bytes(b"\x81\x01") }
     payload.push_bytes(record.target)
     let line = MaskedLine {}
     line.bytes.push_byte(0x44)
     line.bytes.push_u64_be(payload.len())
     line.bytes.push_bytes(payload)
-    line.bytes.push_u64_be(record.ids.len())
-    for id in record.ids { put_symbol(mut line, file, id) }
+    line.bytes.push_u64_be(terms)
+    for slot in record.slots {
+        if slot is .Term(id) { put_symbol(mut line, file, id) }
+    }
     line
 }

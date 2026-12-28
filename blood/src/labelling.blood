@@ -94,7 +94,7 @@ priv fn line_digest(entries: [BlobEntry], dataset: Dataset, graph: GraphFold, no
         put_symbol(mut line, dataset, id)
         partition_line(mut lines, mut free, move line)
     }
-    for record in graph.records.items_view() { partition_line(mut lines, mut free, named_line(dataset, record)) }
+    for record in graph.records.items_view() { partition_line(mut lines, mut free, entry_line(dataset, record)) }
     for id in graph.uses.nested.items_view() {
         if dataset.names.keys_view()[id].triple is .Some(t) { free.push(nested_line(dataset, id, t)) }
     }
@@ -127,7 +127,7 @@ priv fn label_set(
     for q in graph.quads.keys_view() { weight = add(weight, quad_weight(dataset, q)) }
     for q in graph.annotations.keys_view() { weight = add(weight, 8 + quad_weight(dataset, q)) }
     for id in graph.empty.keys_view() { weight = add(weight, 1 + term_weight(dataset, id)) }
-    for record in graph.records.items_view() { weight = add(weight, named_weight(dataset, record)) }
+    for record in graph.records.items_view() { weight = add(weight, entry_weight(dataset, record)) }
     for id in graph.values.keys_view() { weight = add(weight, 23 + term_weight(dataset, id)) }
     for r in graph.reifiers.items_view() { weight = add(weight, reifier_weight(dataset, r)) }
     for id in graph.uses.nested.items_view() { weight = add(weight, 36 + term_weight(dataset, id)) }

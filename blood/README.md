@@ -166,8 +166,7 @@ triple candidates before union. This includes components that name a triple
 reserved later in the same segment. A size refusal spends no labelled bytes.
 
 The reader computes the L1 digest for empty folds and combinations of quads,
-reifier bindings, annotations, empty graphs, blob declarations and records
-whose term slots use local ids. The digest supports IRIs, blank nodes, typed literals in all
+reifier bindings, annotations, empty graphs, blob declarations and records. The digest supports IRIs, blank nodes, typed literals in all
 storage forms and language literals with either direction or none. A rebuilt
 lexical form and its inline spelling denote the same literal. Typed values
 also contribute one record per distinct pair. A literal stored only as
@@ -181,6 +180,14 @@ identifiers after weight admission, starting at the innermost terms. A
 triple used directly in a row or record keeps its three components, with
 any nested object replaced by its node. The index counts neither term
 nodes nor their records.
+
+For a binding or suppression entry that names a blank node by frame and
+label, the file fold uses the first other readable segment that holds
+the frame. A linked or healed ordinary frame qualifies. When that segment
+lacks the label, the pair stays unnamed. In the segment fold every such
+pair stays unnamed. A triple leaf whose components all resolve shares
+its identity with the same triple in the dictionary. Other triple leaves
+keep their unnamed slots and all their named components in the record.
 
 For blank nodes the reader separates connected components and refines each
 one independently. When every node has its own cell, it fixes positions by
@@ -202,9 +209,8 @@ Even under an unreadable opener, the reader counts typed suppression and sealed 
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
 
-The engine lacks the fold for records that name blank nodes by frame and label.
-Binding target checks and
-suppression matching and hiding remain incomplete. It also lacks nested labelling,
+Binding target checks and suppression matching and hiding remain incomplete.
+The engine also lacks nested labelling,
 branch search, canonical writing and verification,
 summary, string and source index checks, signature verification, secure acceptance policy,
 sealing and opening, forward and sparse
@@ -299,7 +305,7 @@ candidate. The observer checks the complete binding refusal independently.
 The whole-input comparison checks selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
 omitted items even on damaged inputs. It compares supported content digests and their
-labelling refusals. It counts digest mismatches and unsupported fields separately,
+labelling refusals. It lists digest mismatches and unsupported fields by case,
 including when an earlier field already differs. It reports differences when an expected result
 requires a held key.
 An expected authenticated end differs until the reader verifies the signature.

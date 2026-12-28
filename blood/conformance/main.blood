@@ -249,6 +249,9 @@ priv fn run_case(
     }
     tally.digest_errors += o.digest_errors
     tally.compared_digests += o.compared_digests
+    if o.unsupported_digests > 0 {
+        run.lines.push_str("unsupported digests $group $name [$label] ${o.unsupported_digests}\n")
+    }
     tally.unsupported_digests += o.unsupported_digests
     if o.difference is .Some(what) {
         tally.mismatched += 1
