@@ -29,6 +29,7 @@ pub struct LinkStep {
     pub frame: Option<ForwardLink> = .None
     priv envelope: Option<Envelope> = .None
     priv opener: bool = false
+    priv lost: bool = false
 }
 
 /// Link state for a forward walk. The stored payload can exceed
@@ -70,6 +71,9 @@ priv fn link_item(
 ) -> LinkStep fails { LinkError } {
     let w = gts.cbor.Walker.new()
     if item.kept_whole() && w.walk(d, 0) != (.Complete { end: d.len() }) { fail .Incomplete }
+    let at: u64 = 0
+    let kind = loose_kind(d, mut at)
+    if c.registry != 0 && kind == .Some(OFFSETS) && !item.kept_whole() { fail .NotKept }
     let envelope = if frame {
         Option.Some(forward_envelope(mut w, d, item, c.registry, c.stored_limit)?)
     } else { Option<Envelope>.None }
@@ -80,13 +84,15 @@ priv fn link_item(
         decided.pending = false
         step.prior = .Some(decided)
     }
-    let at: u64 = 0
-    let kind = loose_kind(d, mut at)
     if kind == .Some(HEADER) || kind == .Some(RESYNC) {
         step.opener = true
         c.registry = 0
-        if !item.kept_whole() { return step }
+        if !item.kept_whole() {
+            step.lost = true
+            return step
+        }
         let j = judge_opener(mut w, d, 0, d.len(), kind == .Some(RESYNC))
+        step.lost = j.outcome == .Unreadable
         if j.outcome == .Readable {
             c.registry = j.fields.registry_version
             c.last = if j.resync { c.keys.resync_id(d[1..j.fields.body_end]) } else { c.keys.header_id(d) }
@@ -95,6 +101,13 @@ priv fn link_item(
     }
     let .Some(e) = envelope else {
         step.malformed_head = malformed_item_head(d, kind, c.registry)
+        if c.registry != 0 && !step.malformed_head {
+            if kind == .Some(OFFSETS) {
+                step.lost = try { read_offsets(d, 0, [])? } is .Err(_)
+            } else if kind == .Some(LOCATOR) || kind == .Some(SNAPSHOT_LOCATOR) {
+                step.lost = try { read_distance(d, 0)? } is .Err(_)
+            }
+        }
         return step
     }
     let stored = if e.identifier is .Some(span) { Option.Some(stored_id(d, span)) } else { Option<[u8; 32]>.None }

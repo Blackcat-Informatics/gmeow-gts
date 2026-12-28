@@ -341,6 +341,18 @@ payload against the same total as recovery candidates.
   in the range and equals the committed frame count. A pending
   commit enters the committed prefix only if its witness heals it.
   `frames.uncommitted_tail()` reports the current tail finding.
+- `step.arrivals.items` gives ordinary frame identifiers in P7 delivery
+  order with segment ordinals and positions. A pending link waits for
+  its witness. Eligible keys wait for a layout decision across transparent
+  frames, including a parity frame that heals the keys. A declared end
+  adds no arrival for a frame still waiting.
+- If `step.arrivals.scan` names an offset, hold the batch and later
+  arrivals until recovery decides that run. Release them in order if
+  the scan accepts no opener. If it accepts one, discard the batch
+  and later arrivals. Deliver `step.arrivals.displaced` when present.
+  It gives the stored identifier of the frame whose witness the scan
+  removed. Resume with `ForwardFrames.at_segment(offset, ordinal, capacity)`
+  at the accepted opener with the number of surviving earlier segments.
 
 The caller still directs recovery and holds items until their scan
 decides the order. These calls supply individual fields of the forward
@@ -1206,14 +1218,19 @@ encoded uncommitted tail finding of each segment.
 At each supplied stream point the observer
 checks segment ordinals, frame positions and links against the bytes
 available so far. A repeated point consumes no input. A successor
-can change a pending link only once it arrives.
+can change a pending link only once it arrives. The observer compares
+the frame items of each supplied listing in delivery order, including
+their index, status and finality. It holds the items until the scan
+decides the run and skips this comparison after an accepted opener
+or an overlapping run. Engine tests check the identifier bytes that
+accompany these records.
 
 The P7 resync examples also check the first
 scan decision against the stored opener offset, gap and refused
 charge. The recovered-segment budget example compares these fields
 at the supplied prefix boundaries and at the end, where a long
 successor can rule out the earlier recovery. The full forward result
-and arrival listing remain untested.
+and the remaining kinds of arrival are outside these comparisons.
 
 For P7 sparse reads the observer uses the query and limits supplied
 with each case. It compares the entire encoded answer, each range in

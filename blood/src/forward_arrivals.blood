@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The value and coordinates of a P7 arrival of kind frame.
+/// Index zero, status folded and settled finality are implicit.
+@derive(Copy, Eq, Show)
+pub struct FrameArrival {
+    pub segment: u64
+    pub position: u64
+    pub identifier: [u8; 32]
+}
+
+/// Frame identifiers in decision order at a complete boundary.
+/// When scan is present, hold these and subsequent items until
+/// recovery decides the run starting at that offset.
+pub struct FrameBatch {
+    pub items: Vec<FrameArrival> = []
+    pub scan: Option<u64> = .None
+    /// When a scan accepts an opener inside a witness, the previous
+    /// frame survives with its stored identifier. Deliver this item
+    /// alone in place of the held batch.
+    pub displaced: Option<FrameArrival> = .None
+}
+
+priv struct WaitingFrame {
+    arrival: FrameArrival
+    key: Option<DigestKey>
+}
+
+priv struct FrameOrder {
+    ordinal: u64 = 0
+    opened: bool = false
+    stopped: bool = false
+    witness: Option<WaitingFrame> = .None
+    layout: Option<WaitingFrame> = .None
+    assigned: Set<DigestKey> = Set.new()
+    used: Set<u64> = Set.new()
+}
+
+/// Only the tests before layout can make a keys frame wait.
+/// A repeated key id fails immediately. Recipient checks follow
+/// layout and cannot change the point at which the frame arrives.
+priv fn waiting_key(f: ForwardFrames, d: [u8], e: Envelope, p: ForwardPayload) -> Option<DigestKey> {
+    if f.order.stopped || e.frame_type != .Some(KEYS) || e.fault is .Some(_)
+        || e.storage != .Plain || p.state != .Verified { return .None }
+    let foreign = f.links.registry != REGISTRY_VERSION
+    let .Ok(c) = try { inspect_content(d[e.at[4]..e.at[5]], KEYS, foreign, .None)? } else { return .None }
+    if c.count != 1 { return .None }
+    let id: Option<DigestKey> = .None
+    let _ = f.with_verified { bytes =>
+        let result = try { key_payload(bytes, c.count, c.units, foreign)? }
+        if result is .Ok(record) { id = .Some(digest_key(record.id)) }
+    }
+    if id is .Some(key) && f.order.assigned.contains(key) { return .None }
+    id
+}
+
+priv fn settle_identifier(
+    mut order: FrameOrder, mut batch: FrameBatch, prior: ForwardLink,
+) {
+    if prior.link == .Broken { batch.scan = .Some(prior.offset) }
+    let .Some(waiting) = std.mem.replace(mut order.witness, .None) else { return }
+    let frame = waiting
+    if prior.link == .Healed && batch.scan is .Some(_) { batch.displaced = .Some(frame.arrival) }
+    if prior.effective is .Some(id) { frame.arrival.identifier = id }
+    if prior.link == .Healed && frame.key is .Some(_) { order.layout = .Some(move frame) }
+    else { batch.items.push(frame.arrival) }
+}
+
+priv fn decide_layout(mut order: FrameOrder, index: Option<u64>, mut batch: FrameBatch) {
+    if std.mem.replace(mut order.layout, .None) is .Some(frame) {
+        let next = order.assigned.len()
+        if index == .Some(next) && !order.used.contains(next) && frame.key is .Some(key) {
+            let _ = order.assigned.insert(key)
+        }
+        batch.items.push(frame.arrival)
+    }
+    if index is .Some(i) && i >= order.assigned.len() { let _ = order.used.insert(i) }
+}
+
+priv fn frame_arrivals(
+    mut f: ForwardFrames, item: WireItem, d: [u8], step: FrameStep, at_limit: bool,
+) -> FrameBatch {
+    let batch = FrameBatch {}
+    if step.links.malformed_head || step.links.lost || step.links.frame is .Some(current)
+        && !current.pending && (current.fault is .Some(_) || current.link == .Broken) {
+        batch.scan = .Some(item.offset)
+    }
+    if step.links.prior is .Some(prior) { settle_identifier(mut f.order, mut batch, prior) }
+    let index: Option<u64> = .None
+    if step.links.envelope is .Some(e) && element_length(e, 4) <= f.links.stored_limit { index = seal_index(d, e) }
+    if !(step.links.frame is .Some(link) && link.transparent) { decide_layout(mut f.order, index, mut batch) }
+    if step.links.opener {
+        let ordinal = if f.order.opened { f.order.ordinal + 1 } else { f.order.ordinal }
+        f.order = FrameOrder { ordinal, opened: true }
+    }
+    let .Some(link) = step.links.frame else { return batch }
+    let .Some(e) = step.links.envelope else { return batch }
+    let .Some(p) = step.payload else { return batch }
+    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && f.links.registry != REGISTRY_VERSION
+        && e.critical == .Some(true) && e.transparent is .Some(_) { f.order.stopped = true }
+    if link.transparent || p.finding is .Some(reason) && reason.reason == .Some(.NestingDepth) { return batch }
+    let .Some(id) = link.effective else { return batch }
+    let arrival = FrameArrival { segment: f.order.ordinal, position: p.position, identifier: id }
+    let key = if at_limit { Option<DigestKey>.None } else { waiting_key(f, d, e, p) }
+    if link.pending {
+        f.order.witness = .Some(WaitingFrame { arrival, key })
+    } else if link.link == .Linked && key is .Some(_) {
+        f.order.layout = .Some(WaitingFrame { arrival, key })
+    } else { batch.items.push(arrival) }
+    batch
+}

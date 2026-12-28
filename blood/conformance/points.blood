@@ -20,6 +20,8 @@ priv struct SeenSegment {
 priv struct LinkHistory {
     segments: Vec<SeenSegment> = []
     pending: bool = false
+    frames: Vec<gts.FrameArrival> = []
+    delivery: FrameQueue = FrameQueue {}
 }
 
 priv fn LinkHistory.apply(mut h: LinkHistory, item: gts.WireItem, step: gts.LinkStep) -> bool {
@@ -67,6 +69,27 @@ priv fn LinkHistory.matches(h: LinkHistory, expected: std.json.Cursor, mut check
     segments.next_elem()? is .None
 }
 
+/// Check the frame subsequence in arrival order. The identifier
+/// travels beside the record and is checked by the engine tests.
+priv fn frame_listing(
+    history: LinkHistory, listing: std.json.Cursor, mut checked: u64,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let rows = listing
+    while rows.next_elem()? is .Some(row) {
+        let values = row
+        if next_part(mut values)?.as_u64()? != 8 { continue }
+        if checked >= history.frames.len() { return false }
+        let a = history.frames[checked]
+        if next_part(mut values)?.as_u64()? != a.segment || next_part(mut values)?.as_u64()? != a.position
+            || next_part(mut values)?.as_u64()? != 0 || next_part(mut values)?.as_u64()? != 1 { return false }
+        let finality = next_part(mut values)?
+        if next_part(mut finality)?.as_u64()? != 1 || finality.next_elem()? is .Some(_)
+            || values.next_elem()? is .Some(_) { return false }
+        checked += 1
+    }
+    checked == history.frames.len()
+}
+
 /// Stop at each supplied input point. Do not read the next item
 /// to settle a pending link. A repeated point consumes no bytes.
 priv fn link_points(
@@ -75,8 +98,10 @@ priv fn link_points(
     let .Some(list) = c.opt_field("stream_points")? else { return }
     let points = list
     let wire = gts.ForwardWire.new(cap)
-    let chain = gts.ForwardLinks.new(0, cap)
+    let chain = gts.ForwardFrames.new(0, cap)
+    let recovery = gts.ForwardRecovery.new(cap)
     let history = LinkHistory {}
+    let ledger = gts.ForwardRecovery.new(cap)
     let at: u64 = 0
     let stopped = false
     while points.next_elem()? is .Some(point) {
@@ -91,13 +116,21 @@ priv fn link_points(
                 break
             }
             let .Ok(.Some(item)) = next else { break }
-            let result = try { chain.step(item, wire.item_count() == cap.items_per_read)? }
+            let result = try { chain.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
             if result is .Err(.NotKept) {
                 skip(mut run, "further stream links need fields beyond the retained bytes")
                 return
             }
             let .Ok(step) = result else { fail BadExpectation {} }
-            if !history.apply(item, step) { fail BadExpectation {} }
+            if !history.apply(item, step.links) { fail BadExpectation {} }
+            if !history.delivery.unavailable {
+                let accepted = try {
+                    update_listing(mut history.delivery, mut ledger, input[..at], move item, wire.item_count(),
+                        step, mut history.frames)?
+                }
+                if accepted is .Err(_) { fail BadExpectation {} }
+                if history.delivery.unavailable { skip(mut run, "frame arrivals after a displaced or overlapping run") }
+            }
         }
         let checked: u64 = 0
         run.link_points += 1
@@ -107,5 +140,15 @@ priv fn link_points(
             run.link_errors += 1
         }
         run.point_links += checked
+        if !history.delivery.unavailable && point.opt_field("listing")? is .Some(listing) {
+            let count: u64 = 0
+            run.arrival_points += 1
+            if !frame_listing(history, listing, mut count)? {
+                let label = c.str_or("label", "")?
+                run.lines.push_str("frame arrivals differ $name [$label] at $target after $count arrivals\n")
+                run.arrival_errors += 1
+            }
+            run.arrival_frames += count
+        }
     }
 }

@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 a healing witness supplies the computed identifier unless a scan displaces it" {
+    let w = Writer.new()
+    let _ = w.blob(b"before", .None)
+    let first = w.last
+    let boundary = w.out.len()
+    let _ = w.blob(b"witness", .None)
+    let second = w.last
+    let d = w.finish()
+    d[boundary - 2] ^= 1
+    let stored = first
+    stored[31] ^= 1
+    for damaged in [false, true] {
+        let cap = Capacity {}
+        let frames = ForwardFrames.at_segment(0, 7, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        if damaged { d[d.len() - 1] = 0 }
+        let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let wait = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        assert wait.arrivals.items.is_empty() && wait.arrivals.scan is .None
+        let next = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let batch = next.arrivals
+        assert batch.items.len() == 2
+        assert batch.items[0] == FrameArrival { segment: 7, position: 1, identifier: first }
+        assert batch.items[1] == FrameArrival { segment: 7, position: 2, identifier: second }
+        if damaged {
+            assert batch.scan == .Some(boundary)
+            assert batch.displaced == .Some(FrameArrival { segment: 7, position: 1, identifier: stored })
+        } else { assert batch.scan is .None && batch.displaced is .None }
+    }
+}
+
+test "P7 parity heals a waiting keys frame without deciding its layout" {
+    let w = Writer.new()
+    clear_keys(mut w)
+    let key = w.last
+    let header = w.opener_id
+    let span = range_bytes(w.out.view_of())
+    write_span(mut w, ParityField.new(), header, span, 0)
+    ciphertext(mut w, 0)
+    let sealed = w.last
+    let d = w.finish()
+    d[span.len() - 2] ^= 1
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let wait = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert wait.arrivals.items.is_empty()
+    let parity = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert parity.links.prior is .Some(p) && p.link == .Healed && parity.arrivals.items.is_empty()
+    let next = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert next.arrivals.items.len() == 2 && next.arrivals.scan is .None
+    assert next.arrivals.items[0] == FrameArrival { segment: 0, position: 1, identifier: key }
+    assert next.arrivals.items[1] == FrameArrival { segment: 0, position: 3, identifier: sealed }
+}

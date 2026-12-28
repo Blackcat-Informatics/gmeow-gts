@@ -71,6 +71,9 @@ priv struct Run {
     wire_payload_errors: u64 = 0
     prefixes: u64 = 0
     prefix_errors: u64 = 0
+    arrival_points: u64 = 0
+    arrival_frames: u64 = 0
+    arrival_errors: u64 = 0
     link_points: u64 = 0
     point_links: u64 = 0
     link_errors: u64 = 0
@@ -878,7 +881,7 @@ priv fn Run.has_errors(r: Run) -> bool {
         || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
         || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
         || r.wire_failures > 0 || r.wire_payload_errors > 0 || r.prefix_errors > 0
-        || r.link_errors > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
+        || r.link_errors > 0 || r.arrival_errors > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
 }
 
 priv fn Run.has_checks(r: Run) -> bool {
@@ -928,6 +931,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         if run.link_points > 0 {
             run.lines.push_str("$part stream points: ${run.link_points} checked, ${run.point_links} links, ${run.link_errors} mismatched points\n")
+        }
+        if run.arrival_points > 0 {
+            run.lines.push_str("$part frame arrivals: ${run.arrival_points} checked, ${run.arrival_frames} items, ${run.arrival_errors} mismatched points\n")
         }
         if run.recoveries > 0 {
             run.lines.push_str("$part forward recovery: ${run.recoveries} cases, ${run.recovery_errors} mismatched\n")

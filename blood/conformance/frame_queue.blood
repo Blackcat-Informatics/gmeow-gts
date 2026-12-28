@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The observer projects only walks without an accepted resumption.
+/// A second charge counter preserves the scan order independently
+/// of the payload projections at the earlier prefix boundaries.
+priv struct FrameQueue {
+    before: Option<gts.WireItem> = .None
+    previous: Option<gts.WireItem> = .None
+    run: Option<gts.ForwardRun> = .None
+    held: Vec<gts.FrameArrival> = []
+    debits: Vec<u64> = []
+    unavailable: bool = false
+}
+
+priv fn update_listing(
+    mut q: FrameQueue, mut ledger: gts.ForwardRecovery, received: [u8], move item: gts.WireItem,
+    count: u64, step: gts.FrameStep, mut frames: Vec<gts.FrameArrival>,
+) fails { gts.ScanError } {
+    let first = item.offset
+    let debit: Option<u64> = .None
+    if step.links.frame is .Some(frame) { debit = frame.debit }
+    // The witness cannot bring its healed predecessor into a run.
+    if step.links.prior is .Some(prior) && prior.link == .Healed { q.previous = .None }
+    if step.arrivals.scan is .Some(lost) {
+        if q.run is .Some(_) {
+            q.unavailable = true
+            return
+        }
+        // In the absence of an acceptance only the charge and
+        // decision point matter here. Position labels the refusal.
+        let pos = if step.payload is .Some(p) { p.position } else { 0 }
+        if lost == item.offset {
+            if debit is .Some(n) { let _ = ledger.charge(n) }
+            debit = .None
+            q.run = .Some(ledger.start(q.previous, item, count, pos)?)
+            first = item.end
+        } else {
+            let .Some(prior) = q.previous else { fail gts.ScanError.InvalidRun }
+            if prior.offset != lost || count < 2 { fail gts.ScanError.InvalidRun }
+            q.run = .Some(ledger.start(q.before, prior, count - 1, pos - std.num.min(pos, 1))?)
+        }
+    }
+    if std.mem.replace(mut q.run, .None) is .Some(waiting) {
+        let run = waiting
+        for frame in step.arrivals.items { q.held.push(frame) }
+        if debit is .Some(n) { q.debits.push(n) }
+        run.feed(received, mut first)?
+        if run.ready() {
+            let decision = ledger.decide(move run, false)?
+            if decision.opener is .Some(_) {
+                q.unavailable = true
+                return
+            }
+            for n in q.debits { let _ = ledger.charge(n) }
+            for frame in q.held { frames.push(frame) }
+            q.debits.clear()
+            q.held.clear()
+        } else { q.run = .Some(move run) }
+    } else {
+        if debit is .Some(n) { let _ = ledger.charge(n) }
+        for frame in step.arrivals.items { frames.push(frame) }
+    }
+    q.before = std.mem.replace(mut q.previous, .Some(move item))
+}

@@ -19,6 +19,7 @@ pub struct FrameStep {
     pub links: LinkStep
     pub payload: Option<ForwardPayload>
     pub commit: Option<CommitComparison>
+    pub arrivals: FrameBatch = FrameBatch {}
 }
 
 /// Keep one entry per ordinary frame. Only eligible direct frames
@@ -42,15 +43,22 @@ priv enum PayloadLocation {
 pub struct ForwardFrames {
     priv links: ForwardLinks
     priv range: ForwardRange = ForwardRange {}
+    priv order: FrameOrder = FrameOrder {}
     priv position: u64 = 0
     priv direct: Vec<DirectPayload> = []
     priv current: PayloadLocation = .Absent
     priv scratch: Vec<u8> = []
 }
 
-/// Start at byte zero or the offset of an accepted recovery opener.
+/// Start at the first opener, with segment ordinal zero.
 pub fn ForwardFrames.new(offset: u64, cap: Capacity) -> ForwardFrames {
-    ForwardFrames { links: ForwardLinks.new(offset, cap) }
+    ForwardFrames.at_segment(offset, 0, cap)
+}
+
+/// Start the next segment after a recovery. Use the accepted opener
+/// offset and the number of preceding segments that survived the scan.
+pub fn ForwardFrames.at_segment(offset: u64, ordinal: u64, cap: Capacity) -> ForwardFrames {
+    ForwardFrames { links: ForwardLinks.new(offset, cap), order: FrameOrder { ordinal } }
 }
 
 /// Visit the last step's verified payload, including an empty one.
@@ -90,12 +98,13 @@ pub fn ForwardFrames.step(
         }
     }
     let step = FrameStep { links: move links, payload: .None, commit: .None }
+    let d = if item.kept_whole() { item.prefix.view_of() } else { item.spill.fields.view_of() }
     if step.links.frame is .Some(link) && step.links.envelope is .Some(e) {
-        let d = if item.kept_whole() { item.prefix.view_of() } else { item.spill.fields.view_of() }
         let payload = forward_payload(mut f, item, d, link, e, mut recovery)
         step.commit = advance_range(mut f.range, d, link, e, payload, f.links.stored_limit)
         step.payload = .Some(move payload)
     }
+    step.arrivals = frame_arrivals(mut f, item, d, step, at_limit)
     step
 }
 
