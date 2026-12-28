@@ -108,6 +108,15 @@ priv fn job_row(
     if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
     let access = job.field("access")?.as_str()?.clone()
     let names = fields_of(job)?
+    let reproduce = parts.before == "P6/sign-composite-reproduce.json"
+    let signing = if reproduce {
+        access == "operation" && names.len() == 2 && names.contains("result") && names.contains("value_sha256")
+    } else {
+        names.len() == 1 && names[0] == "result" && (
+            access == "operation" && parts.before == "P6/key-id-composite.json"
+            || access == "whole" && (parts.before == "P6/subject-composite.json"
+                || parts.before == "P6/composite-message-representative.json"))
+    }
     let reference = parts.before == "P1/payload-reference.json"
     let admission = parts.before == "P7/admission.json" && (access == "forward" || access == "whole")
     let budget = access == "forward" && (parts.before == "P7/stream-budget-fragmentation.json"
@@ -123,10 +132,10 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
-        if admission || forward { continue }
+        if signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "output_sha256" || name == "output_read_result"
@@ -136,19 +145,24 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
-    if !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
     let file = job.field("input_file")?.as_str()?.clone()
-    let .Some(source) = c.opt_str("input_file")? else { return false }
-    if resolve_input(m, parts.before, source)? != file { fail BadExpectation {} }
+    if reproduce {
+        if !signing || file != parts.before { fail BadExpectation {} }
+    } else {
+        let .Some(source) = c.opt_str("input_file")? else { return false }
+        if resolve_input(m, parts.before, source)? != file { fail BadExpectation {} }
+    }
     if !reference && c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
     let primary = checked_load(root, m, file)?
     let hash = primary.hash
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if signing { return signing_operation(mut out, root, m, job, parts.before, c, input)? }
     if budget { return signed_budget(mut out, c, input)? }
     if forward { return forward_fields(mut out, c, input, names)? }
     if admission {

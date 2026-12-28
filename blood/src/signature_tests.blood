@@ -176,3 +176,28 @@ test "P6 co-sign in key order without changing the identifier or breaking P5 spa
     assert f.signatures[0].status == .Valid && f.signatures[1].status == .Valid
     for frame in s.frames { assert frame.findings.is_empty() }
 }
+
+test "P6 detached commit refuses a torn tail, a foreign opener and a signature for another position" {
+    let w = Writer.new()
+    let first = w.commit()
+    let file = w.finish()
+    assert try { Writer.for_cosign(file.view_of()[..file.len() - 1])? } is .Err(.NoFrame)
+    let suffix = Writer.for_cosign(file)?
+    let seeds: [u8; 64] = [42; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let wrong = key.sign_deterministic(suffix.opener_id, first)?
+    let before = std.crypto.sha256(suffix.out)
+    assert try { suffix.attach_last(key.held_key(), wrong)? } is .Err(.SelfVerification(_))
+    assert std.crypto.sha256(suffix.out) == before
+    let valid = key.sign_deterministic(suffix.opener_id, suffix.last)?
+    suffix.attach_last(key.held_key(), valid)?
+    append(mut file, suffix.finish())
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let report = read_with_keys(file, ReadOptions {}, keys)?
+    assert report.end == .AtAuthenticatedCommit
+    assert report.segments[0].frames[1].signatures[0].coverage_end == 2
+    file[3] = 2
+    assert try { Writer.for_cosign(file)? } is .Err(.NoFrame)
+}

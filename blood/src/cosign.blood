@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Prepare just the next commit of a complete, linked registry 3
+/// segment. Reject torn items, foreign openers and ambiguous links.
+/// No payload decoding or read capacity participates in the walk.
+/// Sign the last frame before appending the finished suffix.
+pub fn Writer.for_cosign(d: [u8]) -> Writer fails { SignRefusal } {
+    cosign_writer(d, false)?
+}
+
+/// Return a copy with a verified composite signature inserted on the
+/// final ordinary frame. Require a linked registry 3 input ending in
+/// that frame and fixed-size composite records throughout its list.
+/// Refuse malformed input, an invalid signature or a duplicate signer.
+pub fn add_detached_signature(d: [u8], move held: HeldKey, sig: FrameSignature) -> Vec<u8> fails { SignRefusal } {
+    let writer = cosign_writer(d, true)?
+    writer.attach_last(move held, sig)?
+    writer.finish()
+}
+
+priv fn cosign_writer(d: [u8], existing: bool) -> Writer fails { SignRefusal } {
+    let walk = gts.cbor.Walker.new()
+    let writer = Writer.new()
+    writer.out.clear()
+    let at: u64 = 0
+    while at < d.len() {
+        let .Complete { end } = walk.walk(d, at) else { fail .NoFrame }
+        let pos = at
+        let kind = loose_kind(d, mut pos)
+        if kind == .Some(HEADER) || kind == .Some(RESYNC) {
+            let j = judge_opener(mut walk, d, at, end, kind == .Some(RESYNC))
+            if j.outcome != .Readable || j.fields.registry_version != REGISTRY_VERSION { fail .NoFrame }
+            let header = if j.resync { writer.keys.resync_id(d[at + 1..j.fields.body_end]) }
+                else { writer.keys.header_id(d[at..end]) }
+            writer.last = header
+            writer.opener_id = header
+            writer.peaks = new_peaks(header)
+        } else {
+            if at == 0 || kind != .Some(FRAME) { fail .NoFrame }
+            let e = read_envelope(mut walk, d, at, end, REGISTRY_VERSION, std.u64.MAX)
+            let .Some(span) = e.identifier else { fail .NoFrame }
+            let .Some(id) = compute_id(writer.keys, d, e, writer.last) else { fail .NoFrame }
+            if id != stored_id(d, span) || e.fault != .None { fail .NoFrame }
+            if e.transparent == .Some(false) {
+                push_leaf(mut writer.peaks, id)
+                writer.last = id
+                if existing && end == d.len() {
+                    if e.frame_type == .Some(STATE_PAGE) || e.signatures != e.signers.len() { fail .NoFrame }
+                    for signer in e.signers {
+                        if signer.algorithm != 2 || signer.value.len() != SIGNATURE_KEY_BYTES { fail .NoFrame }
+                    }
+                    writer.out.push_bytes(d)
+                    writer.signature_start = e.at[10]
+                    return move writer
+                }
+            }
+        }
+        at = end
+    }
+    if existing || at == 0 { fail .NoFrame }
+    let _ = writer.commit()
+    move writer
+}
+
+/// Verify a detached composite signature against the last ordinary
+/// frame and its opener before inserting it in byte order. Refuse a
+/// missing frame, duplicate signer, invalid key or failed verification
+/// without modifying the writer.
+pub fn Writer.attach_last(mut w: Writer, move held: HeldKey, sig: FrameSignature) fails { SignRefusal } {
+    if w.signature_start == 0 { fail .NoFrame }
+    let checked = provide { ReadSignal.Clear } { try { self_check(move held, sig, w.opener_id, w.last)? } }
+    let status = match checked { .Ok(s) => s, .Err(stop) => { fail .SelfCheckStopped(stop) } }
+    if status != .Valid { fail .SelfVerification(status) }
+    insert_signature(mut w, sig)?
+}
