@@ -235,7 +235,15 @@ priv fn row_payload(
     if t == 4 { annotations(d, starts, count, spellings, mut facts.quads)? }
 }
 
-/// P8-28 uses envelope types from the entire segment, including frames excluded by a fold stop.
+/// P8-28 attaches the finding to the prohibited header or index.
+priv fn index_prohibition(position: u64, offset: u64, length: u64) -> Finding {
+    Finding {
+        code: .MalformedValue, reason: .Some(.ForbiddenCombination), position: .Some(position),
+        offset: .Some(offset), length: .Some(length), step: 11,
+    }
+}
+
+/// Use envelope types from the entire segment, including frames excluded by a fold stop.
 priv fn check_sealed_segment(mut s: Segment) {
     let protected = false
     for f in s.report.frames {
@@ -243,18 +251,12 @@ priv fn check_sealed_segment(mut s: Segment) {
     }
     if !protected { return }
     if s.report.canonical is .Some(_) {
-        s.report.findings.push(Finding {
-            code: .MalformedValue, reason: .Some(.ForbiddenCombination), position: .Some(0),
-            offset: .Some(s.report.offset), length: .Some(s.lengths[0]), step: 11,
-        })
+        s.report.findings.push(index_prohibition(0, s.report.offset, s.lengths[0]))
         sort_findings(mut s.report.findings)
     }
     for f in mut s.report.frames {
         if f.frame_type == .Some(INDEX) || f.frame_type == .Some(STRUCTURAL_INDEX) {
-            f.findings.push(Finding {
-                code: .MalformedValue, reason: .Some(.ForbiddenCombination), position: .Some(f.position),
-                offset: .Some(f.offset), length: .Some(f.length), step: 11,
-            })
+            f.findings.push(index_prohibition(f.position, f.offset, f.length))
             sort_findings(mut f.findings)
         }
     }

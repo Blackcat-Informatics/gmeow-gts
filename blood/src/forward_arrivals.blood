@@ -18,6 +18,13 @@ pub struct FrameArrival {
 /// recovery decides the run starting at that offset.
 pub struct FrameBatch {
     pub items: Vec<Arrival> = []
+    /// R19 comparisons released in delivery order. A later P8-28
+    /// finding at the same position removes the comparison from
+    /// that prefix result, while its earlier arrivals stand.
+    pub indexes: Vec<ClosingIndexComparison> = []
+    /// P8-28 findings added at this boundary, including positions
+    /// already delivered. These never retract earlier arrivals.
+    pub prohibitions: Vec<Finding> = []
     pub scan: Option<u64> = .None
     /// When a scan accepts an opener inside a witness, the previous
     /// frame survives with its stored identifier. Deliver this item
@@ -32,11 +39,19 @@ priv struct WaitingFrame {
     content: Option<PendingContent> = .None
 }
 
+@derive(Copy)
+priv struct IndexSite {
+    position: u64
+    offset: u64
+    length: u64
+}
+
 priv struct FrameOrder {
     ordinal: u64 = 0
     opened: bool = false
     stopped: bool = false
     prohibited: bool = false
+    sites: Vec<IndexSite> = []
     witness: Option<WaitingFrame> = .None
     layout: Option<WaitingFrame> = .None
     assigned: Map<DigestKey, u64> = Map.new()
@@ -83,7 +98,7 @@ priv fn settle_identifier(
         deliver_sealed(mut f, mut batch, frame.arrival, move data, mut recovery)?
     }
     if prior.link == .Healed && frame.content is .Some(p) {
-        deliver_content(mut f, mut batch, frame.arrival, p.kind, p.header, p.source)
+        deliver_content(mut f, mut batch, frame.arrival, p.kind, p.header, p.source, p.basis)
     }
 }
 
@@ -99,14 +114,37 @@ priv fn decide_layout(mut order: FrameOrder, index: Option<u64>, mut batch: Fram
     if index is .Some(i) && i >= order.assigned.len() { let _ = order.used.insert(i) }
 }
 
+/// Recognized envelope types decide P8-28 independently of payload,
+/// link and key availability. Apply the rule before a witness can
+/// cause an earlier pending index to release any claim.
+priv fn observe_layout(mut order: FrameOrder, item: WireItem, step: FrameStep, mut batch: FrameBatch) {
+    let .Some(e) = step.links.envelope else { return }
+    let .Some(p) = step.payload else { return }
+    let t = e.frame_type ?? 0
+    if t == KEYS || t == SEALED {
+        if order.prohibited { return }
+        order.prohibited = true
+        for site in order.sites {
+            batch.prohibitions.push(index_prohibition(site.position, site.offset, site.length))
+        }
+        order.sites = []
+    } else if t == INDEX || t == STRUCTURAL_INDEX {
+        let length = item.end - item.offset
+        if order.prohibited { batch.prohibitions.push(index_prohibition(p.position, item.offset, length)) }
+        else { order.sites.push(IndexSite { position: p.position, offset: item.offset, length }) }
+    }
+}
+
 priv fn frame_arrivals(
-    mut f: ForwardFrames, item: WireItem, d: [u8], step: FrameStep, at_limit: bool, mut recovery: ForwardRecovery,
+    mut f: ForwardFrames, item: WireItem, d: [u8], step: FrameStep, move basis: Option<IndexBasis>,
+    at_limit: bool, mut recovery: ForwardRecovery,
 ) -> FrameBatch needs { ReadSignal } fails { ReadStopped } {
     let batch = FrameBatch {}
     if step.links.malformed_head || step.links.lost || step.links.frame is .Some(current)
         && !current.pending && (current.fault is .Some(_) || current.link == .Broken) {
         batch.scan = .Some(item.offset)
     }
+    observe_layout(mut f.order, item, step, mut batch)
     if step.links.prior is .Some(prior) { settle_identifier(mut f, mut batch, prior, mut recovery)? }
     let index: Option<u64> = .None
     if step.links.envelope is .Some(e) && element_length(e, 4) <= f.links.stored_limit { index = seal_index(d, e) }
@@ -114,6 +152,9 @@ priv fn frame_arrivals(
     if step.links.opener {
         let ordinal = if f.order.opened { f.order.ordinal + 1 } else { f.order.ordinal }
         f.order = FrameOrder { ordinal, opened: true, header: f.links.last }
+        if step.links.canonical {
+            f.order.sites.push(IndexSite { position: 0, offset: item.offset, length: item.end - item.offset })
+        }
     }
     if step.links.opaque { f.order.scope.doubt = true }
     let .Some(link) = step.links.frame else { return batch }
@@ -126,7 +167,6 @@ priv fn frame_arrivals(
         let runs = reserve_header(mut w, d[e.at[4]..e.at[5]], f.links.registry != REGISTRY_VERSION, mut f.order.terms)
         for run in runs { f.order.dictionary.reserved.push(run) }
     }
-    if e.frame_type == .Some(KEYS) || e.frame_type == .Some(SEALED) { f.order.prohibited = true }
     if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && f.links.registry != REGISTRY_VERSION
         && e.critical == .Some(true) && e.transparent is .Some(_) { f.order.stopped = true }
     if link.transparent || p.finding is .Some(reason) && reason.reason == .Some(.NestingDepth) { return batch }
@@ -143,7 +183,7 @@ priv fn frame_arrivals(
     if link.pending {
         let waiting = WaitingFrame { arrival, key: move key, seal: move seal }
         if typed && f.current is .Direct(source) {
-            waiting.content = .Some(PendingContent { kind, source, header: range_bytes(d[e.at[4]..e.at[5]]) })
+            waiting.content = .Some(PendingContent { kind, source, basis: move basis, header: range_bytes(d[e.at[4]..e.at[5]]) })
         }
         f.order.witness = .Some(move waiting)
     } else if link.link == .Linked && key is .Some(_) {
@@ -154,7 +194,7 @@ priv fn frame_arrivals(
             deliver_sealed(mut f, mut batch, arrival, move data, mut recovery)?
         }
         if link.link == .Linked && typed && f.current is .Direct(source) {
-            deliver_content(mut f, mut batch, arrival, kind, d[e.at[4]..e.at[5]], source)
+            deliver_content(mut f, mut batch, arrival, kind, d[e.at[4]..e.at[5]], source, basis)
         }
     }
     batch

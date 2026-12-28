@@ -109,6 +109,7 @@ priv fn job_row(
     let access = job.field("access")?.as_str()?.clone()
     let names = fields_of(job)?
     let reference = parts.before == "P1/payload-reference.json"
+    let admission = parts.before == "P7/admission.json" && (access == "forward" || access == "whole")
     let selector = parts.after.split("/")
     if selector.len() != 1 {
         if !reference { return false }
@@ -117,9 +118,10 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !reference && access != "sparse" && access != "whole" && access != "record"
+    if !reference && !admission && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
+        if admission { continue }
         if access == "sparse" {
             if name != "answer" && name != "ranges" && name != "charged" && name != "items_plain" && name != "values" { return false }
         } else if name != "read_result" && name != "read_stopped" && name != "result"
@@ -138,6 +140,11 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if admission {
+        if c.field("mode")?.as_str()? != access { fail BadExpectation {} }
+        if access == "forward" { return admission_claims(mut out, input, names) }
+        return admission_snapshot(mut out, root, m, job, c, input, names)?
+    }
     if reference {
         if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
         let cap = reference_capacity(c, access, selector.len() == 2)?

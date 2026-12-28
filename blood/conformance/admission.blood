@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn claim_pairs(d: [u8], field: gts.cbor.Span, pairs: [(u64, u64)]) -> bool fails { BadExpectation } {
+    let rows = elements(d, field)?
+    if rows.len() != pairs.len() { return false }
+    for i in 0..rows.len() {
+        let pair = record(d, rows[i], 2)?
+        if pairs[i] != (number(d, pair[0])?, number(d, pair[1])?) { return false }
+    }
+    true
+}
+
+/// Match the typed value to its field of the verified payload. The
+/// root is compared at R19 and has no corresponding arrival.
+priv fn claim_value(d: [u8], fields: [gts.cbor.Span], code: u64, claim: gts.IndexClaim) -> bool fails { BadExpectation } {
+    match claim {
+        .TypeRuns(pairs) => code == 2 && claim_pairs(d, fields[0], pairs)?
+        .GraphDirectory { groups, ranges } => {
+            let rows = elements(d, fields[1])?
+            if code != 3 || rows.len() != groups.len() { return false }
+            let at: u64 = 0
+            for i in 0..rows.len() {
+                let entry = record(d, rows[i], 2)?
+                let graph = optional(d, entry[0])?
+                let spans = elements(d, entry[1])?
+                if groups[i] != (graph, spans.len()) { return false }
+                for span in spans {
+                    let r = record(d, span, 4)?
+                    if at >= ranges.len() || ranges[at].graph != graph || ranges[at].kind != number(d, r[0])?
+                        || ranges[at].frame != number(d, r[1])? || ranges[at].row != number(d, r[2])?
+                        || ranges[at].count != number(d, r[3])? { return false }
+                    at += 1
+                }
+            }
+            at == ranges.len()
+        }
+        .Statistics { lines, records, blanks, predicates } => {
+            if code != 4 || fields.len() != 6 { return false }
+            let s = record(d, fields[2], 4)?
+            lines == number(d, s[0])? && records == number(d, s[1])? && blanks == number(d, s[2])?
+                && claim_pairs(d, s[3], predicates)?
+        }
+        .ContentDigest(value) => {
+            if code != 6 || fields.len() != 6 { return false }
+            let parts = elements(d, fields[4])?
+            if parts.len() == 1 { return value is .None && number(d, parts[0])? == 1 }
+            if parts.len() != 2 || number(d, parts[0])? != 2 { return false }
+            let digest = octets(d, parts[1])?
+            value == .Some(key_id(d[digest.from..digest.to])?)
+        }
+        .PackMembers(packs) => {
+            let rows = elements(d, fields[fields.len() - 1])?
+            if code != 7 || packs.len() != rows.len() { return false }
+            for i in 0..rows.len() {
+                let p = record(d, rows[i], 3)?
+                let digest = octets(d, p[0])?
+                if packs[i].digest != key_id(d[digest.from..digest.to])?
+                    || packs[i].frame != number(d, p[1])? || packs[i].member != number(d, p[2])? { return false }
+            }
+            true
+        }
+    }
+}
+
+priv fn claims_match(d: [u8], items: [gts.Arrival]) -> bool fails { BadExpectation } {
+    let fields = elements(d, gts.cbor.Span { from: 0, to: d.len() })?
+    if fields.len() != 4 && fields.len() != 6 || items.len() != fields.len() { return false }
+    if items[0].record.kind != 8 || !(items[0].value is .Frame(_)) { return false }
+    for i in 1..items.len() {
+        let .Claim(value) = items[i].value else { return false }
+        let r = items[i].record
+        if r.kind != 7 || r.segment != items[0].record.segment || r.position != items[0].record.position
+            || !r.open.is_empty() || !claim_value(d, fields, r.index, value)? { return false }
+    }
+    true
+}
+
+/// The byte-backed admission walks have a single unobstructed
+/// closing index. Compare the actual values on each feed separately.
+priv fn admission_records(input: [u8], bytewise: bool) -> Option<Vec<gts.ArrivalRecord>> {
+    let cap = gts.Capacity { labelling_units: 0 }
+    let wire = gts.ForwardWire.new(cap)
+    let frames = gts.ForwardFrames.new(0, cap)
+    let recovery = gts.ForwardRecovery.new(cap)
+    let records: Vec<gts.ArrivalRecord> = []
+    let at: u64 = 0
+    while at < input.len() {
+        let end = if bytewise { at + 1 } else { input.len() }
+        let next = try { wire.next(input[..end], mut at)? }
+        if next is .Err(_) { return .None }
+        let .Ok(.Some(item)) = next else { continue }
+        let result: Option<gts.FrameStep> = try { frames.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
+        let .Some(step) = result else { return .None }
+        let batch = step.arrivals
+        if batch.scan is .Some(_) || !batch.prohibitions.is_empty() { return .None }
+        if batch.indexes.is_empty() {
+            for a in batch.items { if a.record.kind == 7 { return .None } }
+            continue
+        }
+        if !records.is_empty() || batch.indexes.len() != 1 { return .None }
+        let valid = false
+        let _ = frames.with_verified { d =>
+            valid = try { claims_match(d, batch.items)? } is .Ok(true)
+        }
+        if !valid { return .None }
+        for a in move batch.items { if a.record.kind == 7 { records.push(move a.record) } }
+    }
+    if wire.finish() is .Some(_) || records.is_empty() { return .None }
+    .Some(move records)
+}
+
+priv fn admission_claims(mut out: std.bytes.Bytes, input: [u8], names: [str]) -> bool {
+    if names.len() != 1 && names.len() != 2 || names[0] != "claims"
+        || names.len() == 2 && names[1] != "labelling_debits" { return false }
+    let .Some(records) = admission_records(input, false) else { return false }
+    let .Some(single) = admission_records(input, true) else { return false }
+    if records != single { return false }
+    out.push_str(",\"claims\":[")
+    for i in 0..records.len() {
+        if i != 0 { out.push_str(",") }
+        let r = records[i]
+        out.push_str("[${r.kind},${r.segment},${r.position},${r.index},${r.status},[1]]")
+    }
+    out.push_str("]")
+    // Both walks completed with no labelling credit.
+    for name in names { if name == "labelling_debits" { out.push_str(",\"labelling_debits\":0") } }
+    true
+}
+
+priv fn admission_snapshot(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor,
+    c: std.json.Cursor, input: [u8], names: [str],
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    if c.field("reader_registry_version")?.as_u64()? != gts.REGISTRY_VERSION
+        || c.opt_field("replace_byte")? is .Some(_) { return false }
+    let doc = checked_load(root, m, "P7/conformance__claim.json")?
+    let cases = std.json.Cursor.new(doc.bytes).field("cases")?
+    let reader = next_part(mut cases)?.field("record")?
+    if reader.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { fail BadExpectation {} }
+    let cap = reader.field("capacity")?
+    if cap.field("access")?.as_str()? != "whole" { fail BadExpectation {} }
+    let keys = gts.SealingInput {}
+    defer keys.wipe()
+    if c.opt_str("segment_key")? is .Some(name) {
+        let path = resolve_input(m, "P7/admission.json", c.field("materials")?.as_str()?)?
+        if job.field("references")?.field("materials")?.as_str()? != path { fail BadExpectation {} }
+        let materials = checked_load(root, m, path)?
+        let key = std.json.Cursor.new(materials.bytes).field("segment_keys")?.field(name)?
+        keys.segment_keys.push(gts.SegmentKey {
+            key_id: key_id(hex_field(key, "id")?)?, segment_key: key_id(hex_field(key, "test_key")?)?,
+        })
+    }
+    let options = gts.ReadOptions { capacity: read_capacity(cap)? }
+    let r = gts.read_with_sealing(input, options, gts.VerificationKeys {}, keys) catch { _ => { fail BadExpectation {} } }
+    let positions: Vec<u64> = []
+    let states: Vec<str> = []
+    let missing: Option<(u64, u64)> = .None
+    for s in r.segments {
+        for f in s.frames {
+            if f.frame_type != .Some(18) { continue }
+            positions.push(f.position)
+            states.push(match f.fold {
+                .Folded => "folded"
+                .NotContent => "not_content"
+                .Opaque(_) => "opaque"
+            })
+            for finding in f.findings {
+                if finding.code != .SegmentKeyNotHeld { continue }
+                if missing is .Some(_) || f.fold != .Opaque(.MissingKey) { return false }
+                let .Some(count) = finding.count else { return false }
+                let .Some(p) = finding.position else { return false }
+                missing = .Some((p, count))
+            }
+        }
+    }
+    for name in names {
+        out.push_str(",\"$name\":")
+        match name {
+            "positions" => out.push_str(std.json.encode(positions))
+            "fold_states" => out.push_str(std.json.encode(states))
+            "unopened_sealed" => out.push_u64(r.visible.unopened_sealed)
+            "position" | "count" | "finding" | "opaque_reason" => {
+                let .Some(pair) = missing else { return false }
+                if name == "position" { out.push_u64(pair.0) }
+                else if name == "count" { out.push_u64(pair.1) }
+                else if name == "finding" { out.push_str("\"segment_key_not_held\"") }
+                else { out.push_str("\"missing_key\"") }
+            }
+            _ => { return false }
+        }
+    }
+    true
+}

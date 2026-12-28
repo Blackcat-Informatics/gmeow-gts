@@ -29,6 +29,7 @@ pub struct LinkStep {
     pub frame: Option<ForwardLink> = .None
     priv envelope: Option<Envelope> = .None
     priv opener: bool = false
+    priv canonical: bool = false
     priv lost: bool = false
     priv opaque: bool = false
 }
@@ -95,6 +96,7 @@ priv fn link_item(
         let j = judge_opener(mut w, d, 0, d.len(), kind == .Some(RESYNC))
         step.lost = j.outcome == .Unreadable
         if j.outcome == .Readable {
+            step.canonical = j.fields.canonical is .Some(_)
             c.registry = j.fields.registry_version
             c.last = if j.resync { c.keys.resync_id(d[1..j.fields.body_end]) } else { c.keys.header_id(d) }
         }

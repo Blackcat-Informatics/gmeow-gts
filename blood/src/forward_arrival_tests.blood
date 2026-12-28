@@ -187,11 +187,19 @@ test "P5 only a checked index delivers claims, and later keys never retract them
     for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
     let index = checked_step(mut wire, mut frames, mut credit, d, mut at)?
     let unknown = checked_step(mut wire, mut frames, mut credit, d, mut at)?
-    assert unknown.arrivals.items.len() == 1
+    assert index.arrivals.indexes.len() == 1
+    assert index.arrivals.indexes[0] == ClosingIndexComparison { position: 2, head_matches: true, root_matches: true }
+    assert unknown.arrivals.items.len() == 1 && unknown.arrivals.indexes.is_empty()
     let keys = checked_step(mut wire, mut frames, mut credit, d, mut at)?
     assert keys.arrivals.items.is_empty()
+    assert keys.arrivals.prohibitions.len() == 2
+    assert keys.arrivals.prohibitions[0].position == .Some(2)
+    assert keys.arrivals.prohibitions[1].position == .Some(3)
     let prohibited = checked_step(mut wire, mut frames, mut credit, d, mut at)?
     assert prohibited.arrivals.items.len() == 2 && prohibited.arrivals.items[1].record.kind == 8
+    assert prohibited.arrivals.indexes.is_empty()
+    assert prohibited.arrivals.prohibitions.len() == 1
+    assert prohibited.arrivals.prohibitions[0].position == .Some(5)
     let claims = index.arrivals.items
     assert claims.len() == 6
     let codes = [2u64, 3, 4, 6, 7]
@@ -200,4 +208,61 @@ test "P5 only a checked index delivers claims, and later keys never retract them
         assert r.kind == 7 && r.index == codes[i] && r.status == 6 && r.open.is_empty()
     }
     assert claims[4].value is .Claim(.ContentDigest(.Some(value))) && value == digest
+}
+
+test "P8 keys prohibit a canonical header and an index healed by those keys" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
+    let header_end = w.out.len()
+    write_index(mut w, .None)
+    let index_end = w.out.len()
+    clear_keys(mut w)
+    ciphertext(mut w, 0)
+    let d = w.finish()
+    d[index_end - 2] ^= 1
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let wait = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert wait.arrivals.items.is_empty() && wait.arrivals.prohibitions.is_empty()
+    let keys = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert keys.links.prior is .Some(link) && link.link == .Healed
+    assert keys.arrivals.items.len() == 1 && keys.arrivals.items[0].record.kind == 8
+    assert keys.arrivals.indexes.is_empty()
+    let findings = keys.arrivals.prohibitions
+    assert findings.len() == 2
+    assert findings[0].position == .Some(0) && findings[0].offset == .Some(0) && findings[0].length == .Some(header_end)
+    assert findings[1].position == .Some(1) && findings[1].offset == .Some(header_end)
+        && findings[1].length == .Some(index_end - header_end)
+    for f in findings {
+        assert f.code == .MalformedValue && f.reason == .Some(.ForbiddenCombination) && f.step == 11
+    }
+    let sealed = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert sealed.arrivals.prohibitions.is_empty() && sealed.arrivals.items.len() == 2
+}
+
+test "P5 a healed index checks the prefix before its leaf and a witness uses the healed head" {
+    let w = Writer.new()
+    let _ = w.blob(b"prefix", .None)
+    write_index(mut w, .None)
+    let end = w.out.len()
+    write_index(mut w, .None)
+    let d = w.finish()
+    d[end - 2] ^= 1
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
+    let pending = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert pending.arrivals.indexes.is_empty()
+    let next = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert next.arrivals.indexes.len() == 2 && next.arrivals.items.len() == 8
+    for i in 0..2 {
+        let check = next.arrivals.indexes[i]
+        assert check.position == 2 + i && check.head_matches && check.root_matches
+    }
 }

@@ -372,9 +372,19 @@ owns the plaintext returned in earlier batches.
   digest fails. A verified unit carries its digest and bytes. An opened
   sealed pack uses the position of the outer frame. A depth refusal in
   the authenticated record or payload suppresses even the frame item.
+- `step.arrivals.indexes` gives the R19 comparisons for each checked
+  closing index. The head comparison covers both frame count and head.
+  The root comparison uses the range before the index itself. A witness
+  can release two comparisons, in item order. Remove the comparison
+  from the prefix result if a later prohibition names its position.
 - A checked closing index supplies each uncompared claim in P2 code order
   with status unverified. Structural indexes omit statistics and content
   digest. A later keys or sealed frame cannot retract a delivered claim.
+- `step.arrivals.prohibitions` gives each new P8-28 finding once. The
+  first keys or sealed frame identifies the canonical header and any
+  earlier indexes. Each later index gets its finding at its own boundary.
+  No claims arrive for an index whose link heals at the same boundary
+  that prohibits it.
 - If `step.arrivals.scan` names an offset, hold the batch and later
   arrivals until recovery decides that run. Release them in order if
   the scan accepts no opener. If it accepts one, discard the batch
@@ -1157,6 +1167,15 @@ payload findings, parity, repairs and the result of reading the repaired
 copy when requested. `FrameReport.charged_through_item` gives the running
 decoded byte charge at the payload check, including earlier candidate
 charges. It stays outside the P7 encoding.
+
+For the P7 admission cases with input files, the observer reads the
+closing indexes one byte at a time and again with the full prefix
+available. Both walks run with zero labelling credit. Each checks
+the claim values against their fields in the verified payload and
+requires the frame arrival first. The snapshot cases use the whole
+reader with the specified capacity and any named key from the
+verified materials file. The report supplies the fold states,
+missing key finding and count of unopened seals.
 
 The whole-read observations include compact file findings, the file
 ending, the greatest wire depth and the append filler length where

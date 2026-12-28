@@ -101,6 +101,7 @@ pub fn ForwardFrames.with_verified(f: ForwardFrames, visit: [u8] -> ()) -> bool 
 pub fn ForwardFrames.step(
     mut f: ForwardFrames, item: WireItem, at_limit: bool, mut recovery: ForwardRecovery,
 ) -> FrameStep fails { LinkError, ReadStopped } {
+    let head = f.links.last
     let links = f.links.step(item, at_limit)?
     f.current = .Absent
     f.scratch.clear()
@@ -113,6 +114,7 @@ pub fn ForwardFrames.step(
         if f.links.registry != 0 { f.position += 1 }
         if links.prior is .Some(prior) {
             settle_range(mut f.range, prior)
+            if prior.effective is .Some(id) { head = id }
             let last = f.direct.len() - 1
             f.direct[last].eligible = prior.link == .Healed && f.direct[last].kind is .Some(_)
             if !f.direct[last].eligible { f.direct[last].bytes = [] }
@@ -120,13 +122,18 @@ pub fn ForwardFrames.step(
     }
     let step = FrameStep { links: move links, payload: .None, commit: .None }
     let d = if item.kept_whole() { item.prefix.view_of() } else { item.spill.fields.view_of() }
+    let basis: Option<IndexBasis> = .None
     if step.links.frame is .Some(link) && step.links.envelope is .Some(e) {
         let payload = forward_payload(mut f, item, d, link, e, mut recovery)
+        if (e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
+            && !f.order.prohibited && (link.link == .Linked || link.pending) && payload.state == .Verified {
+            basis = .Some(index_basis(f.range.peaks, head))
+        }
         step.commit = advance_range(mut f.range, d, link, e, payload, f.links.stored_limit)
         step.payload = .Some(move payload)
     }
     provide { ReadSignal.Clear } {
-        step.arrivals = frame_arrivals(mut f, item, d, step, at_limit, mut recovery)?
+        step.arrivals = frame_arrivals(mut f, item, d, step, move basis, at_limit, mut recovery)?
     }
     step
 }

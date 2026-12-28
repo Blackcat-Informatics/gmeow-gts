@@ -142,16 +142,19 @@ priv struct PendingContent {
     kind: u64
     header: Vec<u8>
     source: u64
+    basis: Option<IndexBasis>
 }
 
 priv fn deliver_content(
     mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, header: [u8], source: u64,
+    basis: Option<IndexBasis>,
 ) {
     let foreign = f.links.registry != REGISTRY_VERSION
     let bytes = f.direct[source].bytes
     if t == INDEX || t == STRUCTURAL_INDEX {
         if f.order.prohibited { return }
-        if try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } is .Ok(c) {
+        if basis is .Some(covered) && try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } is .Ok(c) {
+            batch.indexes.push(compare_index(covered, c, frame.position))
             deliver_claims(mut batch, frame, move c, t == STRUCTURAL_INDEX)
         }
         return

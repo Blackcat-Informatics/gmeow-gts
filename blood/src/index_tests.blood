@@ -67,6 +67,15 @@ test "P5 index reasons are unique and fold claims require the last ordinary posi
         for finding in f.findings {
             assert finding.code == .IndexClaimFailed && finding.position == .Some(3)
         }
+        let cap = Capacity { labelling_units: 0 }
+        let frames = ForwardFrames.new(0, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        for i in 0..3 { let _ = checked_step(mut wire, mut frames, mut credit, bytes, mut at)? }
+        let batch = checked_step(mut wire, mut frames, mut credit, bytes, mut at)?.arrivals
+        assert batch.indexes.len() == 1 && batch.items.len() == 6
+        assert batch.indexes[0] == ClosingIndexComparison { position: 3, head_matches: false, root_matches: false }
         let stopped = read(bytes, ReadOptions { failure: .Some(ReadFailure { offset: bytes.len(), length: 1 }) })?
         assert stopped.segments[0].frames[2].findings.len() == 4
     }

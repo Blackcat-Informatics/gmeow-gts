@@ -225,11 +225,39 @@ priv fn statistics_match(c: Claims, graph: GraphFold, records: u64) -> bool {
     true
 }
 
+/// The three claims that both whole and forward readers compare.
+/// A pending index keeps the range as it stood before its own leaf.
+priv struct IndexBasis {
+    count: u64
+    head: [u8; 32]
+    root: [u8; 32]
+}
+
+priv fn index_basis(peaks: Peaks, head: [u8; 32]) -> IndexBasis {
+    IndexBasis { count: peaks.count - 1, head, root: range_root(peaks) }
+}
+
+/// The P5 head result covers both the frame count and the head.
+/// A mismatch of both gives one index_head finding.
+@derive(Copy, Eq, Show)
+pub struct ClosingIndexComparison {
+    pub position: u64
+    pub head_matches: bool
+    pub root_matches: bool
+}
+
+priv fn compare_index(basis: IndexBasis, c: Claims, position: u64) -> ClosingIndexComparison {
+    ClosingIndexComparison {
+        position, head_matches: c.count == basis.count && c.head == basis.head, root_matches: c.root == basis.root,
+    }
+}
+
 /// Structural claims can be checked at the same time as the commit roots.
 priv fn check_index(peaks: Peaks, covered: Covered, c: Claims, mut f: FrameReport) {
     if f.fold == .Opaque(.Malformed) { return }
-    if c.count != peaks.count - 1 || c.head != covered.head { false_claim(mut f, .IndexHead) }
-    if c.root != range_root(peaks) { false_claim(mut f, .IndexRoot) }
+    let result = compare_index(index_basis(peaks, covered.head), c, f.position)
+    if !result.head_matches { false_claim(mut f, .IndexHead) }
+    if !result.root_matches { false_claim(mut f, .IndexRoot) }
     let directory = c.types == covered.types && graph_matches(covered, c)
     if !pack_matches(covered, c) { false_claim(mut f, .IndexMembers) }
     if !directory { false_claim(mut f, .IndexDirectory) }
