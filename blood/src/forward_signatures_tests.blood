@@ -47,3 +47,33 @@ test "P7 healing changes the signed subject exactly once before its parity witne
         assert r.end == .AtAuthenticatedCommit && r.verifier.remaining == 0
     }
 }
+
+test "P6 a signature after a break keeps its ordinary ordinal and covers only the new interval" {
+    let seeds: [u8; 64] = [9; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let w = Writer.new()
+    let _ = w.blob(b"before", .None)
+    let start = w.out.len()
+    let _ = w.blob(b"broken", .None)
+    let cursor = gts.cbor.Walker.new()
+    let e = read_envelope(mut cursor, w.out, start, w.out.len(), REGISTRY_VERSION, 4096)
+    let .Some(digest) = e.digest else { assert false
+        return }
+    let _ = w.blob(b"after", .None)
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    bytes[digest.from] ^= 1
+    let walk = ForwardRead.with_keys(Capacity {}, keys)?
+    let at: u64 = 0
+    while at < bytes.len() { let _ = walk.next(bytes, mut at)? }
+    let r = walk.finish()?
+    let s = r.segments[0]
+    assert s.anchored_frames == 1 && s.authenticated_frames == 1
+    assert !s.frames[0].authenticated && s.frames[1].link == .Broken
+    assert s.frames[2].authenticated && s.authenticity == .PartlyAuthenticated
+    let signature = s.frames[2].signatures[0]
+    assert signature.ordinary_position == 2 && signature.coverage_first == 2 && signature.coverage_end == 3
+}

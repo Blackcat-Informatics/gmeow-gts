@@ -164,6 +164,13 @@ pub fn ForwardRun.feed(mut run: ForwardRun, d: [u8], mut at: u64) fails { ScanEr
 pub fn ForwardRecovery.decide(
     mut r: ForwardRecovery, move run: ForwardRun, end: bool,
 ) -> ForwardDecision fails { ScanError } {
+    let unused = ForwardPast {}
+    decide_run(mut r, mut run, end, mut unused)?
+}
+
+priv fn decide_run(
+    mut r: ForwardRecovery, mut run: ForwardRun, end: bool, mut past: ForwardPast,
+) -> ForwardDecision fails { ScanError } {
     if !run.ready && !end { fail .InFlight }
     if run.limit != r.limit || run.max_items != r.max_items { fail .InvalidRun }
     let result = ForwardDecision { point: run.end + run.distance, items: run.items }
@@ -187,6 +194,7 @@ pub fn ForwardRecovery.decide(
             let torn = w.walk(d[..i], run.lost - run.first) == .Torn
             result.gap = .Some(scan_gap(run.lost, offset, torn))
         }
+        if offset > run.lost { feed_past(mut past, run.lost, d[run.lost - run.first..i]) }
         let bytes = std.mem.replace(mut run.bytes, std.bytes.Bytes.new()).into_vec()
         let remaining = bytes.len() - i
         if i != 0 {

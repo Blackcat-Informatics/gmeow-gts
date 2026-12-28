@@ -729,14 +729,16 @@ priv fn read_distance(d: [u8], from: u64) -> u64 fails { gts.cbor.Violation } {
 }
 
 /// Adds a closing item to the segment and tells whether it breaks its grammar.
-priv fn judge_closing(d: [u8], mut s: Segment, kind: u64, at: u64, end: u64) -> bool {
+priv fn closing_item(
+    d: [u8], lengths: [u64], kind: u64, at: u64, offset: u64, size: u64, index: Option<u64>, opener: u64,
+) -> Closing {
     let read = try {
         if kind == OFFSETS {
-            read_offsets(d, at, s.lengths)?
+            read_offsets(d, at, lengths)?
         } else {
-            let target = if kind == LOCATOR { s.chain.index } else { Option.Some(s.report.offset) }
+            let target = if kind == LOCATOR { index } else { Option.Some(opener) }
             let distance = read_distance(d, at)?
-            target is .Some(t) && at - t == distance
+            target is .Some(t) && offset - t == distance
         }
     }
     let claim: Reason = if kind == OFFSETS {
@@ -747,15 +749,39 @@ priv fn judge_closing(d: [u8], mut s: Segment, kind: u64, at: u64, end: u64) -> 
         .SnapshotLocator
     }
     let c = Closing {
-        position: s.lengths.len(), kind, fault: .None, claim: .None, offset: at, length: end - at,
+        position: lengths.len(), kind, fault: .None, claim: .None, offset, length: size,
     }
     match read {
         .Ok(holds) => { if !holds { c.claim = .Some(claim) } }
         .Err(v) => { c.fault = .Some(v.reason) }
     }
+    c
+}
+
+priv fn judge_closing(d: [u8], mut s: Segment, kind: u64, at: u64, end: u64) -> bool {
+    let c = closing_item(d, s.lengths, kind, at, at, end - at, s.chain.index, s.report.offset)
     s.closing.push(c)
     s.lengths.push(end - at)
     c.fault is .Some(_)
+}
+
+priv fn closing_finding(c: Closing, misplaced: bool) -> Option<Finding> {
+    let f = Finding { code: .MalformedValue, position: .Some(c.position), step: STEP_ITEM }
+    if misplaced {
+        f.reason = .Some(.UnorderedOrRepeated)
+    } else if c.fault is .Some(_) {
+        f.reason = c.fault
+    } else if c.claim is .Some(_) {
+        f.code = .IndexClaimFailed
+        f.reason = c.claim
+    } else {
+        return .None
+    }
+    if f.code == .MalformedValue {
+        f.offset = .Some(c.offset)
+        f.length = .Some(c.length)
+    }
+    .Some(f)
 }
 
 /// Whether the closing item `i` of a segment of `items` items stands out of its place.
@@ -953,23 +979,9 @@ priv fn close_segment(mut r: State, d: [u8], end: u64) {
         s.report.anchored_frames += 1
     }
     for i in 0..s.closing.len() {
-        let c = s.closing[i]
-        let f = Finding { code: .MalformedValue, position: .Some(c.position), step: STEP_ITEM }
-        if is_misplaced(s.closing, i, s.lengths.len()) {
-            f.reason = .Some(.UnorderedOrRepeated)
-        } else if c.fault is .Some(_) {
-            f.reason = c.fault
-        } else if c.claim is .Some(_) {
-            f.code = .IndexClaimFailed
-            f.reason = c.claim
-        } else {
-            continue
+        if closing_finding(s.closing[i], is_misplaced(s.closing, i, s.lengths.len())) is .Some(f) {
+            s.report.findings.push(f)
         }
-        if f.code == .MalformedValue {
-            f.offset = .Some(c.offset)
-            f.length = .Some(c.length)
-        }
-        s.report.findings.push(f)
     }
     if s.report.outcome == .Readable { check_protection(mut r, d, mut s) }
     s.scope = std.mem.replace(mut r.active, MarkScope {})

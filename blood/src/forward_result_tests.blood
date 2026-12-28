@@ -296,3 +296,39 @@ test "P7 a failed forward read preserves access precedence on a canonical claim"
     let other = whole.segments[0].canonical_result
     assert other.claimed && other.structure == .ReadFailed && other.labelling == .ReadFailed && other.storage == .ReadFailed
 }
+
+test "P1 interrupted restart inside a partial marker recovers the next opener" {
+    let bytes = Writer.new().finish()
+    let start = bytes.len()
+    append(mut bytes, gts.hash.SCAN_PATTERN[..10])
+    let partial = resync_item(bytes.len())
+    append(mut bytes, partial.view_of()[..partial.len() - 35])
+    let offset = bytes.len()
+    let restart = resync_item(offset)
+    let w = Writer.new()
+    w.last = w.keys.resync_id(restart.view_of()[1..restart.len() - 34])
+    w.out = move restart
+    let payload: [u8; 4200] = [0; 4200]
+    let _ = w.blob(payload, .None)
+    append(mut bytes, w.finish())
+    for width in [1u64, 7, bytes.len()] {
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        let arrivals: u64 = 0
+        while at < bytes.len() {
+            let end = std.num.min(at + width, bytes.len())
+            if walk.next(bytes[..end], mut at)? is .Some(batch) {
+                for arrival in batch.items {
+                    assert arrival.record.segment == 1 && arrival.record.position == 1
+                    arrivals += 1
+                }
+            }
+        }
+        assert arrivals > 0
+        let report = walk.finish()?
+        assert report.segments.len() == 2
+        assert report.segments[1].offset == offset
+        assert report.findings.len() == 1 && report.findings[0].offset == .Some(start)
+        assert report.findings[0].length == .Some(offset - start)
+    }
+}

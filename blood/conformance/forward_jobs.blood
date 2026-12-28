@@ -213,8 +213,17 @@ priv fn forward_fields(
                 terminal = true
                 continue
             }
-            if end && (at == 0 || !walk.at_boundary()) { return false }
-            walk.visit({ r => point_json(mut out, r, history, at, end, detailed) }) catch { _ => { fail BadExpectation {} } }
+            if end {
+                let independent: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
+                let .Some(prefix) = independent else { return false }
+                defer prefix.wipe()
+                let cursor: u64 = 0
+                if !feed_forward(mut prefix, input[..to], mut cursor, mut history, false) { return false }
+                let .Ok(snapshot) = try { std.mem.replace(mut prefix, gts.ForwardRead.new(cap)).finish()? } else { return false }
+                point_json(mut out, snapshot, history, at, true, detailed)
+                continue
+            }
+            if try { walk.visit({ r => point_json(mut out, r, history, at, end, detailed) })? } is .Err(_) { return false }
         }
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }

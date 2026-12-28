@@ -75,6 +75,11 @@ pub struct ForwardRead {
     priv misplaced: bool = false
     priv tail: Option<u64> = .None
     priv signed_commit: bool = false
+    priv unanchored: bool = false
+    priv release: u64 = 0
+    priv deferred: Vec<(u64, Arrival)> = []
+    priv ordinary: u64 = 0
+    priv coverage_start: u64 = 0
     priv bound: u64 = 0
     priv auth_count: u64 = 0
     priv pending_signers: Vec<Signer> = []
@@ -82,7 +87,11 @@ pub struct ForwardRead {
     priv pending_commit: Option<CommitComparison> = .None
     priv previous: Option<WireItem> = .None
     priv lost_run: Option<ForwardRegion> = .None
+    priv held_step: Option<FrameStep> = .None
+    priv held_head: [u8; 32] = [0; 32]
+    priv held_run: Option<ForwardRun> = .None
     priv suffix: Option<u64> = .None
+    priv rejected: bool = false
     priv failed: bool = false
 }
 
@@ -110,6 +119,24 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
     let w = gts.cbor.Walker.new()
     let j = judge_opener(mut w, item.prefix, 0, item.prefix.len(), kind == .Some(RESYNC))
     let f = j.fields
+    if j.outcome == .Unreadable {
+        let opener: Opener = if j.resync {
+            .Resync { scanned, displaced: f.offset != .Some(item.offset), past: .Absent, marks_ignored: 0 }
+        } else { .Header }
+        r.result.segments.push(SegmentReport {
+            ordinal: r.result.segments.len(), offset: item.offset, length: item.end - item.offset,
+            opener, outcome: .Unreadable, integrity: .Damaged,
+            header_identifier: .None, registry_version: .None, hash_algorithm: .None, profile: .None,
+            anchored_frames: 0, items: 1, frames: [], findings: [Finding {
+                code: .MalformedValue, reason: j.reason, position: .Some(0), offset: .Some(item.offset),
+                length: .Some(item.end - item.offset), step: STEP_OPENER,
+            }],
+        })
+        r.lineage = .None
+        r.lengths.clear()
+        r.result.end = .NoCommit
+        return
+    }
     if j.outcome != .Readable || f.profile == .Some(3) { fail .Opener }
     let s = SegmentReport {
         ordinal: r.result.segments.len(), offset: item.offset, length: item.end - item.offset,
@@ -147,9 +174,14 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
     if f.canonical is .Some(_) {
         s.canonical_result = CanonicalResult { claimed: true, structure: .Access, labelling: .Access, storage: .Access }
     }
-    compare_lineage(mut s, item.prefix, f, true, .Some(previous), r.lineage)
+    let n = r.result.segments.len()
+    let head: Option<[u8; 32]> = if n > 0 && r.result.segments[n - 1].outcome == .Readable { .Some(previous) } else { .None }
+    compare_lineage(mut s, item.prefix, f, true, head, r.lineage)
     sort_findings(mut s.findings)
     r.signed_commit = false
+    r.unanchored = false
+    r.ordinary = 0
+    r.coverage_start = 0
     r.bound = 0
     r.auth_count = 0
     r.lineage = if f.previous_head is .Some(_) { .Some(f.ordinal) } else { .None }
@@ -165,48 +197,39 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
     r.result.segments.push(move s)
 }
 
-/// A later frame makes both closing items misplaced. Replace a
-/// previous claim finding at its own position, preserving R3.
+/// Only the last locator and the offsets immediately before it
+/// can lose their place when another item arrives.
 priv fn displace_closing(mut r: ForwardRead) {
-    if r.closing.is_empty() || r.misplaced { return }
+    if r.closing.is_empty() { return }
     let segment = r.result.segments.len() - 1
-    r.misplaced = true
     for c in r.closing {
-        r.result.segments[segment].findings.retain { f => f.position != .Some(c.position) || f.code != .IndexClaimFailed }
-        r.result.segments[segment].findings.push(Finding {
-            code: .MalformedValue, reason: .Some(.UnorderedOrRepeated), position: .Some(c.position),
-            offset: .Some(c.offset), length: .Some(c.length), step: STEP_ITEM,
-        })
+        r.result.segments[segment].findings.retain { f =>
+            f.position != .Some(c.position) || f.code != .IndexClaimFailed && f.code != .MalformedValue
+        }
+        if closing_finding(c, true) is .Some(f) { r.result.segments[segment].findings.push(f) }
     }
+    r.closing.clear()
+    r.misplaced = true
     r.result.segments[segment].integrity = .Damaged
     sort_findings(mut r.result.segments[segment].findings)
 }
 
-/// Compare each closing item against the prefix at its own boundary.
 priv fn forward_closing(mut r: ForwardRead, item: WireItem) fails { ForwardUnavailable } {
     if !item.kept_whole() { fail .Closing }
     let at: u64 = 0
     let .Some(kind) = loose_kind(item.prefix, mut at) else { fail .Closing }
-    if !r.closing.is_empty() && (r.misplaced || r.closing.len() != 1 || r.closing[0].kind != OFFSETS || kind != LOCATOR) {
-        fail .Closing
+    if kind != OFFSETS && kind != LOCATOR && kind != SNAPSHOT_LOCATOR { fail .Closing }
+    let segment = r.result.segments.len() - 1
+    let c = closing_item(item.prefix, r.lengths, kind, 0, item.offset, item.end - item.offset,
+        r.index, r.result.segments[segment].offset)
+    if !(kind == LOCATOR && r.closing.len() == 1 && r.closing[0].kind == OFFSETS) { displace_closing(mut r) }
+    r.closing.push(c)
+    let misplaced = r.misplaced || is_misplaced(r.closing, r.closing.len() - 1, r.lengths.len() + 1)
+    if closing_finding(c, misplaced) is .Some(f) {
+        if f.code == .MalformedValue { r.result.segments[segment].integrity = .Damaged }
+        r.result.segments[segment].findings.push(f)
+        sort_findings(mut r.result.segments[segment].findings)
     }
-    let reason: Option<Reason> = .None
-    if kind == OFFSETS {
-        let ok = read_offsets(item.prefix, 0, r.lengths) catch { _ => { fail ForwardUnavailable.Closing } }
-        if !ok { reason = .Some(.IndexOffsets) }
-    } else if kind == LOCATOR {
-        let n = read_distance(item.prefix, 0) catch { _ => { fail ForwardUnavailable.Closing } }
-        if !(r.index is .Some(offset) && item.offset - offset == n) { reason = .Some(.IndexLocator) }
-    } else { fail .Closing }
-    if reason is .Some(_) {
-        let segment = r.result.segments.len() - 1
-        r.result.segments[segment].findings.push(Finding {
-            code: .IndexClaimFailed, position: .Some(r.lengths.len()), reason, step: STEP_ITEM,
-        })
-    }
-    r.closing.push(Closing {
-        position: r.lengths.len(), kind, fault: .None, claim: reason, offset: item.offset, length: item.end - item.offset,
-    })
 }
 
 /// At a pending boundary, the file result has a broken link. Test
@@ -270,7 +293,10 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
 
 priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
     let segment = r.result.segments.len() - 1
-    forward_authentication(mut r, f)
+    if f.effective_identifier is .Some(_) {
+        forward_authentication(mut r, f)
+        r.ordinary += 1
+    }
     if f.fold is .Opaque(_) {
         r.result.left_out += 1
         if f.frame_type == .Some(SEALED) { r.result.visible.unopened_sealed += 1 }
@@ -281,7 +307,7 @@ priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
         r.result.segments[segment].integrity = integrity
     }
     sort_findings(mut f.findings)
-    if f.link != .Broken { r.result.segments[segment].anchored_frames += 1 }
+    if f.link != .Broken && !r.unanchored { r.result.segments[segment].anchored_frames += 1 }
     r.result.segments[segment].frames.push(move f)
 }
 
@@ -311,6 +337,7 @@ priv fn heal_forward(mut r: ForwardRead, prior: ForwardLink, mut batch: FrameBat
     }
     r.pending_commit = .None
     if f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX) { r.auth_count -= 1 }
+    r.ordinary -= 1
     let signers = std.mem.replace(mut r.pending_signers, [])
     if !signers.is_empty() {
         let .Some(item) = std.mem.replace(mut r.previous, .None) else { fail ForwardUnavailable.Frame }
@@ -342,10 +369,9 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
         refresh_tail(mut r)
         return
     }
-    if (!link.pending && link.link != .Linked) || link.transparent
-        || link.fault is .Some(reason) && reason != .UnorderedOrRepeated
+    if link.transparent
         || e.signatures != 0 && !item.kept_whole() && item.spill.order is .None
-        || type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED { fail .Frame }
+        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED { fail .Frame }
     let f = FrameReport {
         position: p.position, offset: item.offset, length: item.end - item.offset, frame_type: e.frame_type,
         transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,
@@ -358,9 +384,10 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
         })
     }
     if link.pending {
-        pending_prefix(r, item, p.position)?
         r.before_pending = r.result.segments[segment].integrity
         r.pending_commit = step.commit
+    }
+    if link.link == .Broken && link.fault is .None {
         f.findings.push(Finding {
             code: .ChainBreak, position: .Some(p.position), offset: .Some(f.offset), length: .Some(f.length), step: STEP_LINK,
         })
@@ -376,7 +403,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
         f.findings.push(issue)
     }
     if kind == INDEX || kind == STRUCTURAL_INDEX { r.index = .Some(item.offset) }
-    if kind == COMMIT {
+    if kind == COMMIT && link.fault is .None {
         let .Some(c) = step.commit else { fail .Frame }
         if apply_commit(c, mut f) is .Some(root) {
             r.result.segments[segment].commit_roots.push(root)
@@ -389,7 +416,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
             r.layout.uses.insert(index, (use.0, use.1 + 1))
         }
         if link.link == .Linked && f.payload == .Verified {
-            if try { seal_values(item.prefix, e, r.result.segments[segment].anchored_frames, r.frames.order.keys.len())? } is .Err(v) {
+            if try { seal_values(item.prefix, e, r.ordinary, r.frames.order.keys.len())? } is .Err(v) {
                 malformed_at(mut f, v.reason)
             }
         }
@@ -403,6 +430,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
     protect_item(mut r.protection, r.frames.links.keys, item, p.position, passes_wire(f, e))
     if r.protection.items.len() == 2 { r.protection.items[0].passes = f.link != .Broken }
     record_forward_frame(mut r, move f)
+    if !link.pending && link.link == .Broken { break_coverage(mut r) }
     protection_tail(r.protection, mut r.result.segments[segment])
     refresh_tail(mut r)
 }
@@ -436,12 +464,27 @@ pub fn ForwardRead.next(
 ) -> Option<FrameBatch> fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if r.failed { fail ForwardUnavailable.Terminated }
     errdefer r.wipe()
+    if r.rejected {
+        count_remainder(mut r.wire, d, mut at)?
+        return .None
+    }
+    if std.mem.replace(mut r.held_run, .None) is .Some(run) {
+        let before = at
+        run.feed(d, mut at) catch { _ => { fail ForwardUnavailable.Recovery } }
+        r.wire.received += at - before
+        if run.ready() {
+            if run.items == run.max_items { r.credit.tested = run.end + run.distance }
+            let batch = settle_run(mut r, move run, false)?
+            return .Some(release_batch(mut r, move batch))
+        }
+        r.held_run = .Some(move run)
+        return .None
+    }
     let start = at
     let received = r.wire.received()
     let next = r.wire.next(d, mut at) catch {
         stop => {
-            if forward_stop(mut r, stop, d, mut at)? { return .Some(FrameBatch {}) }
-            return .None
+            return forward_stop(mut r, stop, d, mut at)?
         }
     }
     // An opener fits the kept prefix. Once an item spills there
@@ -457,43 +500,152 @@ pub fn ForwardRead.next(
         feed_past(mut r.past, item.offset, item.prefix)
         feed_past(mut r.past, received, d[start..at])
     }
-    .Some(forward_boundary(mut r, move item, false)?)
+    if item.offset == 0 && item.kept_whole() {
+        let w = gts.cbor.Walker.new()
+        let dispatch = generation(mut w, item.prefix, 0, item.end)
+        if dispatch == .Other {
+            r.result.findings.push(Finding {
+                code: .UnsupportedGeneration, offset: .Some(0), length: .Some(item.end), step: STEP_ITEM,
+            })
+            r.rejected = true
+            return .Some(FrameBatch {})
+        }
+        if dispatch == .NoFormat {
+            hold_run(mut r, item)?
+            return .None
+        }
+    }
+    let batch = forward_boundary(mut r, move item, false)?
+    if r.held_run is .Some(_) { return .None }
+    .Some(release_batch(mut r, move batch))
+}
+
+priv fn release_batch(mut r: ForwardRead, move batch: FrameBatch) -> FrameBatch {
+    let due = if r.wire.item_count() == r.result.capacity.items_per_read { std.u64.MAX } else { r.wire.boundary() }
+    if !r.deferred.is_empty() || r.release > due {
+        let arrivals = std.mem.replace(mut batch.items, [])
+        for arrival in move arrivals { r.deferred.push((r.release, move arrival)) }
+        if !r.deferred.is_empty() && r.deferred[0].0 > due { return move batch }
+        let held = std.mem.replace(mut r.deferred, [])
+        for pair in move held {
+            if pair.0 <= due { batch.items.push(move pair.1) }
+            else { r.deferred.push(move pair) }
+        }
+    }
+    move batch
+}
+
+priv fn has_split_marker(item: WireItem) -> bool {
+    if !item.kept_whole() { return false }
+    for size in 1..=std.num.min(19, item.prefix.len()) {
+        if item.prefix[item.prefix.len() - size..] == gts.hash.SCAN_PATTERN[..size] { return true }
+    }
+    false
+}
+
+/// Keep a complete failed item through its decision point. No
+/// arrivals are published for the item that may be displaced.
+priv fn hold_run(mut r: ForwardRead, item: WireItem) fails { ForwardUnavailable } {
+    let run = r.credit.start(r.previous, item, r.wire.item_count(), r.lengths.len()) catch {
+        _ => { fail ForwardUnavailable.Recovery }
+    }
+    if run.blocked { fail .Recovery }
+    r.held_run = .Some(move run)
 }
 
 priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool) -> FrameBatch fails {
     ForwardUnavailable, LinkError, ReadStopped,
 } {
     let limit = r.wire.item_count() == r.result.capacity.items_per_read
+    let pending = r.frames.links.pending is .Some(_)
     let previous = r.frames.links.last
     r.frames.sealing.verifier.remaining = r.result.verifier.remaining
     let step = r.frames.step(item, limit, mut r.credit)?
     r.result.verifier.remaining = r.frames.sealing.verifier.remaining
     if step.arrivals.scan is .Some(_) {
-        // A successor can only complete a candidate if a prefix of
-        // the marker already stands in the failure or its predecessor.
-        let .Some(link) = step.links.frame else { fail ForwardUnavailable.Recovery }
-        if link.link != .Linked || link.fault != .Some(.UnorderedOrRepeated) { fail ForwardUnavailable.Recovery }
+        if scanned { fail .Recovery }
+        if step.arrivals.scan != .Some(item.offset) {
+            if !(step.links.prior is .Some(prior) && prior.link == .Broken && step.arrivals.scan == .Some(prior.offset)) { fail .Recovery }
+            step.arrivals.scan = .None
+        }
+    }
+    if step.arrivals.scan is .Some(_) {
         let run = r.credit.start(r.previous, item, r.wire.item_count(), r.lengths.len()) catch {
             _ => { fail ForwardUnavailable.Recovery }
         }
         let d = run.bytes.view_of()
         for i in 0..d.len() {
-            if d[i] != 0x8b { continue }
+            if run.first + i < r.credit.tested || d[i] != 0x8b || step.links.opener && run.first + i == item.offset { continue }
             let n = std.num.min(d.len() - i, gts.hash.SCAN_PATTERN.len())
-            if d[i..i + n] == gts.hash.SCAN_PATTERN[..n] { fail ForwardUnavailable.Recovery }
+            if d[i..i + n] == gts.hash.SCAN_PATTERN[..n] {
+                if pending && !(step.links.prior is .Some(before) && before.link == .Healed) { fail .Recovery }
+                r.held_run = .Some(move run)
+                r.held_head = previous
+                r.held_step = .Some(move step)
+                return FrameBatch {}
+            }
         }
         step.arrivals.scan = .None
     }
+    if !pending && step.links.frame is .Some(current) && current.pending
+        && (has_split_marker(item) || try { pending_prefix(r, item, r.lengths.len())? } is .Err(_)) {
+        hold_run(mut r, item)?
+        r.held_head = previous
+        r.held_step = .Some(move step)
+        return FrameBatch {}
+    }
+    publish_boundary(mut r, move item, move step, previous, scanned)?
+}
+
+priv fn publish_boundary(
+    mut r: ForwardRead, move item: WireItem, move step: FrameStep, previous: [u8; 32], scanned: bool,
+) -> FrameBatch fails { ForwardUnavailable, ReadStopped } {
     step.arrivals.content.reverse()
     step.arrivals.openings.reverse()
     settle_forward_key(mut r, step.arrivals)?
-    if step.links.prior is .Some(prior) { heal_forward(mut r, prior, mut step.arrivals)? }
+    if step.links.prior is .Some(prior) {
+        if prior.link == .Healed { heal_forward(mut r, prior, mut step.arrivals)? }
+        else {
+            break_coverage(mut r)
+            let .Some(previous_item) = r.previous else { fail .Recovery }
+            r.release = std.num.max(r.release, add(previous_item.end, RESYNC_MAX))
+            r.pending_commit = .None
+            r.pending_signers.clear()
+        }
+    }
     if step.links.opener { forward_header(mut r, item, previous, scanned)? }
     else {
         if r.result.segments.is_empty() { fail ForwardUnavailable.Opener }
-        if step.links.frame is .Some(_) {
+        if r.result.segments[r.result.segments.len() - 1].outcome == .Unreadable {
+            r.result.left_out += 1
+        } else if step.links.frame is .Some(_) {
             forward_frame(mut r, item, mut step)?
             forward_prohibitions(mut r, step.arrivals)
+        }
+        else if step.links.malformed_head {
+            displace_closing(mut r)
+            if !item.kept_whole() { fail .Frame }
+            let at: u64 = 0
+            let kind = loose_kind(item.prefix, mut at)
+            let cursor: u64 = 0
+            let strict = try {
+                let _ = gts.cbor.read_array(item.prefix, mut cursor)?
+                let _ = gts.cbor.read_uint(item.prefix, mut cursor)?
+            }
+            let reason: Reason = if kind is .None { Reason.WrongType }
+                else if strict is .Err(_) { .NotDeterministic }
+                else if kind == .Some(FRAME) { .WrongLength }
+                else { .UnregisteredValue }
+            let index = r.result.segments.len() - 1
+            r.result.segments[index].findings.push(Finding {
+                code: .MalformedValue, reason: .Some(reason), position: .Some(r.lengths.len()),
+                offset: .Some(item.offset), length: .Some(item.end - item.offset), step: STEP_ITEM,
+            })
+            sort_findings(mut r.result.segments[index].findings)
+            r.result.segments[index].integrity = .Damaged
+            r.result.left_out += 1
+            protect_item(mut r.protection, r.frames.links.keys, item, r.lengths.len(), false)
+            protection_tail(r.protection, mut r.result.segments[index])
         }
         else { forward_closing(mut r, item)? }
         let segment = r.result.segments.len() - 1
@@ -508,13 +660,41 @@ priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool)
 
 /// True when the current input point ends at a complete item boundary.
 pub fn ForwardRead.at_boundary(r: ForwardRead) -> bool {
-    !r.failed && r.wire.boundary() == r.wire.received()
+    !r.failed && r.held_run is .None && r.wire.boundary() == r.wire.received()
 }
 
 /// Visit the live prefix without declaring an end. A partial item
 /// leaves the last complete boundary in force.
 pub fn ForwardRead.visit(r: ForwardRead, visit: ForwardResult -> ()) fails { ForwardUnavailable } {
     if r.failed { fail .Terminated }
+    if r.held_run is .Some(run) {
+        // Project only retained bytes. An unfinished successor does
+        // not extend the last complete boundary or spend live credit.
+        let sealing = r.frames.sealing
+        if !sealing.input.segment_keys.is_empty() || !sealing.input.recipient_keys.is_empty()
+            || !sealing.openings.buckets.is_empty() || !sealing.openings.expanded.is_empty() { fail .Recovery }
+        let view = r.clone()
+        defer view.wipe()
+        let .Some(prefix) = std.mem.replace(mut view.held_run, .None) else { fail .Recovery }
+        let w = gts.cbor.Walker.new()
+        let at = run.end - run.first
+        let data = run.bytes.view_of()
+        while at < data.len() {
+            let .Complete { end } = w.walk(data, at) else { break }
+            at = end
+        }
+        if at == run.end - run.first && !run.following {
+            prefix.distance = 0
+            prefix.blocked = false
+        } else { prefix.distance = at - (run.end - run.first) }
+        let bytes = std.mem.replace(mut prefix.bytes, std.bytes.Bytes.new()).into_vec()
+        bytes.truncate(at)
+        prefix.bytes.push_bytes(bytes)
+        view.wire.received = prefix.end + prefix.distance
+        let _ = settle_run(mut view, move prefix, true)?
+        visit(view.result)
+        return
+    }
     visit(r.result)
 }
 

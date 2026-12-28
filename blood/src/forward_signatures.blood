@@ -20,13 +20,13 @@ priv fn forward_signatures(
     mut r: ForwardRead, d: [u8], signers: [Signer], mut f: FrameReport,
 ) fails { ReadStopped } {
     let segment = r.result.segments.len() - 1
-    let ordinal = r.result.segments[segment].anchored_frames
+    let ordinal = r.ordinary
     let eligible = f.frame_type != .Some(COMMIT) || r.result.segments[segment].committed_frames == ordinal + 1
     if f.frame_type == .Some(COMMIT) && eligible { r.signed_commit = false }
     if signers.is_empty() { return }
     let .Some(id) = f.effective_identifier else { return }
     provide { ReadSignal.Clear } {
-        verify_records(d, signers, r.frames.order.header, id, ordinal, 0, eligible,
+        verify_records(d, signers, r.frames.order.header, id, ordinal, r.coverage_start, eligible,
             mut f, mut r.result.verifier)?
     }
     for signature in f.signatures {
@@ -37,7 +37,15 @@ priv fn forward_signatures(
     }
 }
 
-/// Each linked signature extends the authenticated prefix. Visit
+/// A broken predecessor ends the interval covered by a later
+/// ordinary signature. A verified commit can still cover earlier leaves.
+priv fn break_coverage(mut r: ForwardRead) {
+    r.unanchored = true
+    r.coverage_start = r.ordinary
+    r.bound = r.result.segments[r.result.segments.len() - 1].frames.len()
+}
+
+/// Each linked signature extends its authenticated interval. Visit
 /// earlier frames only once, including previously folded suppressions.
 priv fn forward_authentication(mut r: ForwardRead, f: FrameReport) {
     let i = r.result.segments.len() - 1
@@ -45,16 +53,20 @@ priv fn forward_authentication(mut r: ForwardRead, f: FrameReport) {
     if counted { r.auth_count += 1 }
     if f.authenticated {
         let n = r.result.segments[i].frames.len()
-        for j in r.bound..n {
+        let start = if f.frame_type == .Some(COMMIT) { 0 } else { r.bound }
+        if counted { r.result.segments[i].authenticated_frames += 1 }
+        for j in start..n {
             let previous = r.result.segments[i].frames[j]
-            if previous.transparent || previous.link == .Broken { continue }
+            if previous.transparent || previous.link == .Broken || previous.authenticated || previous.effective_identifier is .None { continue }
+            if previous.frame_type != .Some(INDEX) && previous.frame_type != .Some(STRUCTURAL_INDEX) {
+                r.result.segments[i].authenticated_frames += 1
+            }
             if previous.frame_type == .Some(SUPPRESS) && previous.fold == .Folded {
                 r.result.visible.unauthenticated_suppress -= 1
             }
             r.result.segments[i].frames[j].authenticated = true
         }
         r.bound = n + 1
-        r.result.segments[i].authenticated_frames = r.auth_count
     }
     let bound = r.result.segments[i].authenticated_frames
     if bound > 0 {
