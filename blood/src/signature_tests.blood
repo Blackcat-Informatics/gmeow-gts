@@ -97,3 +97,82 @@ test "P6 permits mixed-order public points at the decoding step" {
     assert encoded.len() == 32
     assert ed_decode(encoded) is .Some(p) && p.x == ed_sub(ED_ZERO, ED_BX) && p.y == ed_sub(ED_ZERO, ED_BY)
 }
+
+test "P6 deterministic composite reproduces the public example and clears imported seeds" {
+    let h: [u8; 32] = [0; 32]
+    let f: [u8; 32] = [0; 32]
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        h[i] = i.to_u8()
+        f[i] = (32 + i).to_u8()
+    }
+    for i in 0..64 { seeds[i] = (64 + i).to_u8() }
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    assert seeds == [0u8; 64]
+    let held = key.held_key()
+    assert std.enc.hex_str(held.key_id) == "84df8ff51c012ca6b492adcb07f47a642690fddb128749db3a8de31b76ac3301"
+    let sig = key.sign_deterministic(h, f)?
+    assert sig.key_id == held.key_id
+    assert std.enc.hex_str(std.crypto.sha256(sig.value)) == "97afda4ae2910164ffd601f787b9470f8a48d3d458ff28cc1e150623664db962"
+}
+
+priv layer FailedDraw: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+test "P6 default signing propagates entropy failure and leaves the frame untouched" {
+    let seeds: [u8; 64] = [1; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    assert try { w.sign_last_deterministic(key)? } is .Err(.NoFrame)
+    let _ = w.commit()
+    let before = std.crypto.sha256(w.out)
+    let seen = false
+    provide { FailedDraw } {
+        w.sign_last(key) catch {
+            std.os.Errno { code } => { seen = code == 5 }
+            _ => ?
+        }
+    }
+    assert seen && std.crypto.sha256(w.out) == before
+}
+
+test "P6 co-sign in key order without changing the identifier or breaking P5 spans" {
+    let a = provide { std.sys.Random.Fixed } { SigningKey.generate()? }
+    defer a.wipe()
+    let seeds: [u8; 64] = [2; 64]
+    let b = SigningKey.from_seeds(mut seeds)
+    defer b.wipe()
+    let ak = a.held_key()
+    let bk = b.held_key()
+    let first = byte_order(ak.key_id, bk.key_id) == .Less
+    let keys = VerificationKeys { trusted_keys: [ak.key_id, bk.key_id], held_keys: [ak, bk] }
+    let w = Writer.new()
+    let data: Vec<u8> = Vec.filled(SPAN_MAX - 512, 71)
+    let _ = w.blob(data, .None)
+    let id = w.last
+    provide { std.sys.Random.Fixed } {
+        if first { w.sign_last(b)? } else { w.sign_last(a)? }
+    }
+    if first { w.sign_last_deterministic(a)? } else { w.sign_last_deterministic(b)? }
+    let size = w.out.len()
+    assert try { w.sign_last_deterministic(a)? } is .Err(.DuplicateSigner)
+    assert w.out.len() == size
+    let _ = w.commit()
+    w.sign_last_deterministic(a)?
+    let bytes = w.finish_with_parity()
+    let report = read_with_keys(bytes, ReadOptions {}, keys)?
+    assert report.end == .AtAuthenticatedCommit
+    let s = report.segments[0]
+    assert s.integrity == .Intact && s.authenticity == .Authenticated
+    assert s.findings.is_empty() && s.frames.len() == 4
+    let f = s.frames[0]
+    assert f.effective_identifier == .Some(id) && f.signatures.len() == 2
+    assert byte_order(f.signatures[0].key_id, f.signatures[1].key_id) == .Less
+    assert f.signatures[0].status == .Valid && f.signatures[1].status == .Valid
+    for frame in s.frames { assert frame.findings.is_empty() }
+}

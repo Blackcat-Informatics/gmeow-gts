@@ -87,20 +87,26 @@ const COMPOSITE_LABEL: [u8; 30] = b"COMPSIG-MLDSA65-Ed25519-SHA512"
 
 /// P6 §2 subject for algorithm 2. The effective frame identifier can
 /// differ from the stored identifier after healing.
-priv fn signature_message(id: [u8; 32], header: [u8; 32], frame: [u8; 32]) -> [u8; 32] {
+pub fn signature_subject(id: [u8; 32], header: [u8; 32], frame: [u8; 32]) -> std.bytes.Bytes {
     let subject = std.bytes.Bytes.new()
     put_array(mut subject, 4)
     put_uint(mut subject, 2)
     put_bytes(mut subject, id)
     put_bytes(mut subject, header)
     put_bytes(mut subject, frame)
+    subject
+}
+
+/// The P6 message for a composite key, opener and effective frame.
+pub fn signature_message(id: [u8; 32], header: [u8; 32], frame: [u8; 32]) -> [u8; 32] {
+    let subject = signature_subject(id, header, frame)
     let hash = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 signature subject"))
     hash.update(subject)
     hash.finish()
 }
 
 /// RFC 10073 §2.2, with an empty application context.
-priv fn representative(message: [u8; 32]) -> std.bytes.Bytes {
+pub fn composite_representative(message: [u8; 32]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"CompositeAlgorithmSignatures2025")
     out.push_bytes(COMPOSITE_LABEL)
@@ -110,18 +116,17 @@ priv fn representative(message: [u8; 32]) -> std.bytes.Bytes {
 }
 
 priv fn verify_signature(
-    mut v: Verifier, signer: Signer, id: [u8; 32], header: [u8; 32], frame: [u8; 32], d: [u8],
+    mut v: Verifier, algorithm: u64, id: [u8; 32], header: [u8; 32], frame: [u8; 32], sig: [u8],
 ) -> SignatureStatus needs { ReadSignal } fails { ReadStopped } {
-    if signer.algorithm != 2 { return .UnknownAlgorithm }
+    if algorithm != 2 { return .UnknownAlgorithm }
     let .Some(held) = v.held.get_cloned(digest_key(id)) else { return .KeyNotHeld }
     let .Some(index) = held else { return .KeyMismatch }
-    if v.keys.held_keys[index].public_key.len() != 1984 || signer.value.len() != 3373 { return .ValueLength }
+    if v.keys.held_keys[index].public_key.len() != 1984 || sig.len() != 3373 { return .ValueLength }
     check_signal()?
     crypto_debit(mut v, 68, .SignatureVerification)?
     let message = signature_message(id, header, frame)
-    let input = representative(message)
+    let input = composite_representative(message)
     let key = v.keys.held_keys[index].public_key
-    let sig = d[signer.value.from..signer.value.to]
     if !ed_strict(key[1952..], input, sig[3309..]) { return .ClassicalFailed }
     if !ml_verify(key[..1952], input, sig[..3309], COMPOSITE_LABEL) { return .PostQuantumFailed }
     .Valid
@@ -167,7 +172,8 @@ priv fn check_signatures_of_segment(d: [u8], mut s: Segment, mut v: Verifier) ne
         let eligible = s.report.frames[i].frame_type != .Some(COMMIT) || s.states[i].valid_commit
         for signer in s.states[i].envelope.signers {
             let id = stored_id(d, signer.key_id)
-            let status = verify_signature(mut v, signer, id, s.id, frame, d)?
+            let value = d[signer.value.from..signer.value.to]
+            let status = verify_signature(mut v, signer.algorithm, id, s.id, frame, value)?
             let covered = linked && status == .Valid
             s.report.frames[i].signatures.push(SignatureResult {
                 status, algorithm: signer.algorithm, key_id: id, ordinary_position: ordinal,

@@ -111,7 +111,7 @@ where the audience can test guessed substrings.
 
 Use `IndexLaw.Candidate` for hints. `IndexLaw.ExclusionAttested` allows
 exclusion only after a trusted signature covers the prefix through
-the filter. The writer emits no signature. It verifies every source key
+the filter. Sign the filter or a later commit explicitly. The writer verifies every source key
 before writing. An empty pack, an unrepresentable filter or failure to
 assign the slots after 16 seeds raises `FilterRefusal` and leaves the
 writer unchanged. `gts.substring_keys(bytes)` returns the distinct
@@ -457,6 +457,49 @@ This state has no wire encoding. When all levels are available,
 or to the segment when the position names no frame. It leaves the fold
 unchanged.
 
+### Sign an ordinary frame
+
+Use a dedicated `SigningKey` for the P6 composite. Generate one with
+`SigningKey.generate()` or import a 64-byte buffer with
+`SigningKey.from_seeds(mut seeds)`. Import clears the buffer.
+The first 32 bytes are the ML-DSA-65 seed and the rest are the
+Ed25519 seed. Generate both fresh for this key and never reuse
+either for any other key. The key has one owner and requires
+`defer key.wipe()`. Its `held_key()` returns the public key and id.
+
+```blood
+let key = gts.SigningKey.generate()?
+defer key.wipe()
+let held = key.held_key()
+let w = gts.Writer.new()
+let _ = w.blob(b"payload", .None)
+let _ = w.commit()
+w.sign_last(key)?
+let bytes = w.finish()
+let keys = gts.VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+let report = gts.read_with_keys(bytes, gts.ReadOptions {}, keys)?
+assert report.end == .AtAuthenticatedCommit
+```
+
+Supply a cryptographic `std.sys.Random` service for key generation
+and default signing. The default hedged mode draws 32 fresh bytes
+for every signature. A failed draw propagates `std.os.Errno`. A short
+or oversized draw gives `SignRefusal.IncompleteDraw`. To select
+reproducible signing explicitly use `writer.sign_last_deterministic(key)`.
+
+Both methods sign the most recent ordinary frame in the writer.
+They verify each new signature with the public key before inserting
+it in encoded order. A missing frame, duplicate signer, exhaustion
+of the mask counter or failed self-check gives `SignRefusal`.
+Failures leave the frame unchanged. Finish with parity or an index
+after signing to cover the completed items.
+
+For a separate signature record use `key.sign(header, frame)` or
+`key.sign_deterministic(header, frame)`. Supply the opener identifier
+and effective identifier of a frame that permits signatures. The
+returned `FrameSignature` carries the id and the 3373-byte value.
+Neither call changes a file.
+
 ### Verify ordinary signatures
 
 `gts.read_with_keys(bytes, options, keys)` takes a `VerificationKeys` value.
@@ -665,7 +708,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, inclusion, consistency, range and file proofs, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
-| P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
+| P6 | Hedged and deterministic composite signing, co-signing, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, single-key segment writing, inner frames, encrypted member indexes and seal scope |
 
@@ -797,7 +840,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
-The engine lacks signing, multi-key and mixed clear and sealed writing,
+The engine lacks multi-key and mixed clear and sealed writing,
 forward and sparse access, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
@@ -862,15 +905,17 @@ an opaque item or broken link.
 
 Typed errors carry findings and CBOR violations. Closed enums distinguish integrity and
 rebuild outcomes. The writer moves its buffer to the caller. The reader borrows the file
-and retains decoded units while rebuilding declarations. The library holds no external
-resources that require linear types or host services. The chain is sequential.
+and retains decoded units while rebuilding declarations. A linear signing key
+owns its private seeds. The caller supplies the randomness service for
+key generation, hedged signing and recipient wrapping. The chain is sequential.
 The separate corpus reader uses environment, file and standard I/O capabilities.
 
 The package implements BLAKE3, including the extended output used for chunking. Tests compare
 it with published vectors and `std.hash`. Zstandard decoding uses `std.compress.zstd` with bounded
-output after checking the frame header. Signature verification uses SHA-512 and
-SHAKE from `std.crypto`. Its field operations handle public inputs only and
-use variable time. Sealing uses HMAC-SHA-256 from the standard library and
+output after checking the frame header. Signing uses Ed25519, SHA-512
+and SHAKE from `std.crypto`. The engine implements ML-DSA-65 and the
+P6 strict Ed25519 verifier in Blood. Signing uses variable time.
+Use only test keys. Sealing uses HMAC-SHA-256 from the standard library and
 implements AES-256-GCM-SIV in Blood. The recipient path implements
 ML-KEM-768 from FIPS 203 and X-Wing from draft 11. It uses the standard
 library for X25519, SHA-3, SHAKE, HKDF and AES-256-GCM.
@@ -937,6 +982,10 @@ limit and refusal one byte below that limit. It compares offsets across
 unit boundaries, preserves independent streams and checks incomplete
 coverage when an occurrence is unavailable. It skips index cases for
 historical readers and forward access.
+
+The P6 signing examples compare the full public key, key identifier,
+subject, message and composite representative. The observer reproduces
+all 3373 bytes of the deterministic signature and checks its SHA-256.
 
 The observer compares the append decisions separately from reads. For the P1
 filler tables it reconstructs each original cut from the two marks and checks

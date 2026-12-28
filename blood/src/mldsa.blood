@@ -3,9 +3,8 @@
 
 namespace gts
 
-// FIPS 204 ML-DSA-65 verification only. The polynomials have 256
-// coefficients, with ordinary residues in [0, q) throughout the NTT.
-// Products fit in 46 bits. All inputs to these operations are public.
+// FIPS 204 ML-DSA-65. The polynomials have 256 coefficients, with
+// ordinary residues in [0, q) throughout the NTT. Products fit in 46 bits.
 const ML_Q: u64 = 8380417
 const ML_GAMMA1: u64 = 524288
 const ML_GAMMA2: u64 = 261888
@@ -155,6 +154,20 @@ priv fn ml_use_hint(r: u64, hint: bool) -> u8 {
     ((high + if positive { 1 } else { 15 }) % 16).to_u8()
 }
 
+priv fn ml_mu(key: [u8], message: [u8], context: [u8]) -> [u8; 64] {
+    let tr: [u8; 64] = [0; 64]
+    std.crypto.shake256_into(key, mut tr)
+    let mu: [u8; 64] = [0; 64]
+    let input = std.crypto.Shake256.new()
+    input.update(tr)
+    let prefix: [u8; 2] = [0, context.len().to_u8()]
+    input.update(prefix)
+    input.update(context)
+    input.update(message)
+    input.squeeze(mut mu)
+    mu
+}
+
 /// FIPS 204 Algorithms 3 and 8. The composite label is the context of
 /// pure ML-DSA. Its length occupies exactly one byte.
 priv fn ml_verify(key: [u8], message: [u8], signature: [u8], context: [u8]) -> bool {
@@ -173,16 +186,7 @@ priv fn ml_verify(key: [u8], message: [u8], signature: [u8], context: [u8]) -> b
         }
         ml_ntt(mut z[j], roots)
     }
-    let tr: [u8; 64] = [0; 64]
-    std.crypto.shake256_into(key, mut tr)
-    let mu: [u8; 64] = [0; 64]
-    let input = std.crypto.Shake256.new()
-    input.update(tr)
-    let prefix: [u8; 2] = [0, context.len().to_u8()]
-    input.update(prefix)
-    input.update(context)
-    input.update(message)
-    input.squeeze(mut mu)
+    let mu = ml_mu(key, message, context)
     let c = ml_challenge(signature[..48])
     ml_ntt(mut c, roots)
     let check = std.crypto.Shake256.new()

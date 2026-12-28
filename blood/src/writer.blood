@@ -12,6 +12,8 @@ pub struct Writer {
     priv peaks: Peaks
     priv opener_id: [u8; 32]
     priv padding: u64
+    /// The final list in a signable frame. Zero means no such frame.
+    priv signature_start: u64 = 0
     /// The item end and predecessor for each full span in S.
     priv boundaries: Vec<(u64, [u8; 32])> = []
     priv types: Vec<(u64, u64)> = []
@@ -123,16 +125,21 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
         }
     }
     put_bytes(mut w.out, id)
+    w.signature_start = if is_transparent(kind) { 0 } else { w.out.len() }
     put_array(mut w.out, 0)
     if !is_transparent(kind) {
         push_run(mut w.types, kind)
         push_leaf(mut w.peaks, id)
         w.last = id
-        while w.boundaries.len() < (w.out.len() - w.padding) / SPAN_MAX {
-            w.boundaries.push((w.out.len(), id))
-        }
+        record_boundaries(mut w)
     }
     id
+}
+
+priv fn record_boundaries(mut w: Writer) {
+    while w.boundaries.len() < (w.out.len() - w.padding) / SPAN_MAX {
+        w.boundaries.push((w.out.len(), w.last))
+    }
 }
 
 /// Writes a complete blob and returns its unit digest. Preserve the media label byte for byte.

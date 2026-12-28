@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn same_subject(
+    result: std.json.Cursor, id: [u8; 32], header: [u8; 32], frame: [u8; 32],
+) -> bool fails { std.json.Bad } {
+    let subject = gts.signature_subject(id, header, frame)
+    let message = gts.signature_message(id, header, frame)
+    if std.enc.hex_str(subject) != result.field("subject")?.as_str()?
+        || std.enc.hex_str(message) != result.field("message")?.as_str()? { return false }
+    if result.opt_str("m_prime")? is .Some(expected) {
+        return std.enc.hex_str(gts.composite_representative(message)) == expected
+    }
+    true
+}
+
+priv fn composite_key(c: std.json.Cursor, input: [u8]) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let key = c.field("key")?
+    let result = c.field("result")?
+    let ml = key_id(hex_field(key, "mldsa_seed")?)?
+    let ed = key_id(hex_field(key, "ed25519_seed")?)?
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        seeds[i] = ml[i]
+        seeds[32 + i] = ed[i]
+    }
+    let signer = gts.SigningKey.from_seeds(mut seeds)
+    defer signer.wipe()
+    let held = signer.held_key()
+    let prefix = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut prefix, gts.cbor.ARRAY, 2)
+    gts.cbor.push_head(mut prefix, gts.cbor.UINT, held.algorithm)
+    gts.cbor.push_head(mut prefix, gts.cbor.BYTES, held.public_key.len())
+    held.algorithm == key.field("algorithm")?.as_u64()? && input == held.public_key.view_of()
+        && std.enc.hex_str(held.key_id) == result.field("key_id")?.as_str()?
+        && std.enc.hex_str(prefix) == result.field("preimage_head")?.as_str()?
+        && prefix.len() + input.len() == result.field("preimage_length")?.as_u64()?
+}
+
+priv fn reproduce_signature(
+    c: std.json.Cursor, public: [u8], expected: [u8], mut lines: std.bytes.Bytes,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let signer = c.field("signer")?
+    let subject = c.field("subject_fields")?
+    let result = c.field("result")?
+    let raw = hex_field(signer, "private_key")?
+    if raw.len() != 64 { fail BadExpectation {} }
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..64 { seeds[i] = raw[i] }
+    std.mem.volatile_zero(mut raw)
+    let key = gts.SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let header = key_id(hex_field(subject, "header_identifier")?)?
+    let frame = key_id(hex_field(subject, "frame_identifier")?)?
+    if public != held.public_key.view_of() || held.algorithm != signer.field("algorithm")?.as_u64()?
+        || held.key_id != key_id(hex_field(signer, "key_id")?)?
+        || !same_subject(result, held.key_id, header, frame)? { return false }
+    let sig = key.sign_deterministic(header, frame) catch {
+        e => {
+            lines.push_str("P6 signature refused: $e\n")
+            return false
+        }
+    }
+    sig.key_id == held.key_id && sig.value[..] == expected && sig.value.len() == result.field("value_length")?.as_u64()?
+        && std.enc.hex_str(std.crypto.sha256(sig.value)) == result.field("value_sha256")?.as_str()?
+}
+
+priv fn signing_case(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor,
+) needs { std.sys.Fs } fails { std.json.Bad, std.Malformed, BadExpectation, std.sys.IoError, std.compress.zstd.Error } {
+    let result = c.field("result")?
+    let ok = if name == "sign-composite-reproduce.json" {
+        let public = load(dir, c.field("public_key_file")?.as_str()?)?
+        let value = load(dir, c.field("value_file")?.as_str()?)?
+        reproduce_signature(c, public, value, mut run.lines)?
+    } else {
+        let input = load(dir, c.field("input_file")?.as_str()?)?
+        if name == "key-id-composite.json" { composite_key(c, input)? }
+        else if name == "composite-message-representative.json" {
+            let message = key_id(input)?
+            std.enc.hex_str(message) == result.field("message")?.as_str()?
+                && std.enc.hex_str(gts.composite_representative(message)) == result.field("m_prime")?.as_str()?
+        } else if name == "subject-composite.json" && input.len() == 96 {
+            let id = key_id(input[..32])?
+            let header = key_id(input[32..64])?
+            let frame = key_id(input[64..])?
+            id == key_id(hex_field(result, "K")?)? && header == key_id(hex_field(result, "H0")?)?
+                && frame == key_id(hex_field(result, "F")?)? && same_subject(result, id, header, frame)?
+        } else { fail BadExpectation {} }
+    }
+    run.signing_cases += 1
+    if !ok {
+        run.signing_errors += 1
+        let label = c.str_or("label", "")?
+        run.lines.push_str("mismatch signing $name [$label]\n")
+    }
+}
