@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P3 a thousand nested triples at both sides of the exact labelled weight" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["http://e/a"] })?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x01\x81\x82\x04\x19\x03\xe8\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x04")
+    for column in 0..3 {
+        put_array(mut p, 1000)
+        for i in 0..1000 { put_uint(mut p, if column == 2 { i } else { 0 }) }
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    let rows = std.bytes.Bytes.new()
+    rows.push_bytes(b"\x84\x81\x82\x81\x01\x19\x03\xe8\x81\x82\x00\x19\x03\xe8")
+    put_array(mut rows, 1000)
+    for i in 0..1000 { rows.push_byte(1) }
+    put_array(mut rows, 1000)
+    for i in 0..1000 { rows.push_byte(0) }
+    quad_frame(mut w, 1000, rows)
+    let _ = w.commit()
+    let file = w.finish()
+    // The first quad weighs 98, each later one 88. The innermost
+    // record weighs 94 and the other 998 records each weigh 84.
+    let cap = Capacity { labelled_bytes_per_read: 343872, labelled_lines: 1999 }
+    let r = read_sound(file, ReadOptions { capacity: cap })?
+    let expected = std.enc.hex_decode_vec("33cb993c0afe0776787280271464d32f1757017741e684fc858a73783708ffe4")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+    assert r.segments[0].content_digest == r.content_digest && r.iri_graph is .None
+    cap.labelled_bytes_per_read = 171935
+    let short = read(file, ReadOptions { capacity: cap })
+    assert short.segments[0].findings[0].reason == .Some(.RefusalWeight)
+    assert short.findings[0].reason == .Some(.RefusalWeight)
+}
+
+test "P3 repeated reifier bindings carry their graph once and displace its empty declaration" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["r", "p", "o", "g"], empty_graphs: [3] })?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x04\x81\x82\x04\x01\x02\x01")
+    let _ = emit(mut w, 1, c, b"\x82\x81\x84\x04\x81\x00\x81\x01\x81\x02\x80")
+    let header = std.bytes.Bytes.new()
+    header.push_bytes(b"\x82\x02\x02")
+    let _ = emit(mut w, 3, header, b"\x83\x81\x82\x82\x02\x03\x02\x82\x00\x00\x82\x04\x00")
+    let _ = w.commit()
+    let bytes = w.finish()
+    let ok = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 106 } })?
+    assert ok.content_digest is .Present(_) && ok.iri_graph is .None
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 105 } })
+    assert short.segments[0].content_digest == ok.content_digest && short.findings[0].reason == .Some(.RefusalWeight)
+}
+
+test "P3 term node identifiers distinguish blank, literal and IRI sources" {
+    let file = Dataset {}
+    let b = intern_symbol(mut file, Symbol { text: "http://e/b" })
+    let q = intern_symbol(mut file, Symbol { text: "http://e/q" })
+    let c = intern_symbol(mut file, Symbol { text: "http://e/c" })
+    let blank = intern_symbol(mut file, Symbol { source: [0x82, 0, 0x41, 'u'] })
+    let literal = intern_value(mut file, TypedValue.Uint(7))
+    let triples = [
+        Triple { subject: b, predicate: q, object: c },
+        Triple { subject: blank, predicate: q, object: c },
+        Triple { subject: b, predicate: q, object: literal },
+    ]
+    let expected = [
+        "81582029fea6d08405881c4f32d24d662e2c5b9d54b7aec223600d668e54f9336a84a5",
+        "815820ec53a2381a3e6cd2674fbf96686e8248bca8eed8c0b3d82e03d0f22d3952de41",
+        "815820fb2aec9c921addc57fdafe909549d87b54a7391637a55485159fcffab2afa361",
+    ]
+    let uses = TermUses {}
+    for t in triples { uses.nested.insert(intern_symbol(mut file, Symbol { triple: .Some(t) })) }
+    let result = build_nodes(file, uses)
+    assert result is .Some(_)
+    if result is .Some(nodes) {
+        for i in 0..expected.len() {
+            let source = std.enc.hex_decode_vec(expected[i])?
+            assert nodes.sources.get_cloned(uses.nested.items_view()[i]) == .Some(source)
+        }
+    }
+}

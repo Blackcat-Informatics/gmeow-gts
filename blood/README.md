@@ -118,7 +118,7 @@ count overflows, the reader reports a width refusal after weight admission
 and delivers the largest unsigned 64-bit count. A held row leaves the other
 rows available and withholds the digest. A stopped read or a contribution
 outside the supported fold leaves the graph absent. A fold using blank nodes, literals,
-bindings or suppression records also leaves this IRI result absent, even
+triples, bindings or suppression records also leaves this IRI result absent, even
 when the reader computes its digest.
 
 `Report.values` lists each readable VALUES pair once, including literals that
@@ -166,13 +166,22 @@ triple candidates before union. This includes components that name a triple
 reserved later in the same segment. A size refusal spends no labelled bytes.
 
 The reader computes the L1 digest for empty folds and combinations of quads,
-annotations, empty graphs, blob declarations and records whose term slots
-use local ids. The digest supports IRIs, blank nodes, typed literals in all
+reifier bindings, annotations, empty graphs, blob declarations and records
+whose term slots use local ids. The digest supports IRIs, blank nodes, typed literals in all
 storage forms and language literals with either direction or none. A rebuilt
 lexical form and its inline spelling denote the same literal. Typed values
 also contribute one record per distinct pair. A literal stored only as
 text contributes no pair. The reader includes accepted bindings and suppression entries in the digest even when
 their targets are unresolved.
+
+The reader stores a triple by the ids of its components. When a triple
+appears inside another triple, the labelled set gives it one term node and
+one record, even if several terms share it. The reader computes node
+identifiers after weight admission, starting at the innermost terms. A
+triple used directly in a row or record keeps its three components, with
+any nested object replaced by its node. The index counts neither term
+nodes nor their records.
+
 For blank nodes the reader separates connected components and refines each
 one independently. When every node has its own cell, it fixes positions by
 colour, hashes each component certificate and orders components by identity.
@@ -193,8 +202,8 @@ Even under an unreadable opener, the reader counts typed suppression and sealed 
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
 
-The engine lacks the fold for triple terms, reifier bindings and foreign blank
-references. Binding target checks and
+The engine lacks the fold for records that name blank nodes by frame and label.
+Binding target checks and
 suppression matching and hiding remain incomplete. It also lacks nested labelling,
 branch search, canonical writing and verification,
 summary, string and source index checks, signature verification, secure acceptance policy,

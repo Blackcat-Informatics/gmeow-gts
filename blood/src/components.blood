@@ -87,14 +87,14 @@ priv struct Component {
 /// A discrete partition takes L1 rule 1. Every entry is emitted at
 /// this call, ordered by its largest path position and then its bytes.
 priv fn discrete_component(
-    names: [Symbol], lines: [MaskedLine], move selected: Vec<u64>, key: [u32; 8],
+    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], move selected: Vec<u64>, key: [u32; 8],
 ) -> Option<Component> {
     let .Some(order) = fresh(lines, mut selected) else { return .None }
     let positions: Map<u64, u64> = Map.new()
     let first = order[0]
     for i in 0..order.len() {
         positions.insert(order[i], i)
-        if precedes(names[order[i]].source, names[first].source) { first = order[i] }
+        if source_order(names, nodes, order[i], first) == .Less { first = order[i] }
     }
     let entries: Vec<std.bytes.Bytes> = []
     for i in selected {
@@ -119,16 +119,16 @@ priv fn discrete_component(
 
 /// A non-discrete partition needs another rule. Never use a label or
 /// an insertion order to assign the remaining positions.
-priv fn fix_components(names: [Symbol], lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>) -> bool {
+priv fn fix_components(names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>) -> bool {
     let components: Vec<Component> = []
     let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
     for selected in move connected(lines) {
-        let .Some(c) = discrete_component(names, lines, move selected, key) else { return false }
+        let .Some(c) = discrete_component(names, nodes, lines, move selected, key) else { return false }
         components.push(move c)
     }
     components.sort_by { a, b => {
         if a.identity != b.identity { byte_order(a.identity, b.identity) }
-        else { byte_order(names[a.first].source, names[b.first].source) }
+        else { source_order(names, nodes, a.first, b.first) }
     } }
     let offset: u64 = 0
     for c in components {

@@ -5,8 +5,8 @@ namespace gts
 
 
 /// An incidence holds all the free occurrence numbers of one node in
-/// one line. The current statement kinds have at most four free slots.
-/// Pack the one-based numbers left to right in three bits each. Zero
+/// one line. A record can name four lowered triples with two free
+/// leaves each. Pack their one-based numbers in four bits each. Zero
 /// pads a proper prefix, so unsigned order is L1 list order.
 @derive(Copy)
 priv struct Incidence {
@@ -19,14 +19,14 @@ priv fn connect_line(mut edges: Vec<Vec<Incidence>>, line: u64, ids: [u64]) {
         let node = ids[i]
         let label: u64 = 0
         let repeated = false
-        let shift: u64 = 12
+        let shift: u64 = 32
         for j in 0..ids.len() {
             if ids[j] != node { continue }
             if j < i {
                 repeated = true
                 break
             }
-            shift -= 3
+            shift -= 4
             label |= (j + 1) << shift
         }
         if repeated { continue }

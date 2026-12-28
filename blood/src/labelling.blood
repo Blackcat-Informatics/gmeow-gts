@@ -74,11 +74,14 @@ priv fn blob_line(entry: BlobEntry) -> std.bytes.Bytes {
 
 /// L1 §7.6 orders all lines by their complete encodings. The
 /// eight-byte count enters the hash but contributes no labelled weight.
-priv fn line_digest(entries: [BlobEntry], dataset: Dataset, graph: GraphFold) -> ContentDigest {
+priv fn line_digest(entries: [BlobEntry], dataset: Dataset, graph: GraphFold, nodes: TermNodes) -> ContentDigest {
     let lines: Vec<std.bytes.Bytes> = []
     let free: Vec<MaskedLine> = []
     for q in graph.quads.keys_view() {
         partition_line(mut lines, mut free, statement_line(dataset, q, 0))
+    }
+    for r in graph.reifiers.items_view() {
+        partition_line(mut lines, mut free, reifier_line(dataset, r))
     }
     for q in graph.annotations.keys_view() {
         if graph.annotations.get_cloned(q) is .Some(count) {
@@ -92,7 +95,10 @@ priv fn line_digest(entries: [BlobEntry], dataset: Dataset, graph: GraphFold) ->
         partition_line(mut lines, mut free, move line)
     }
     for record in graph.records.items_view() { partition_line(mut lines, mut free, named_line(dataset, record)) }
-    if !free.is_empty() && !fix_components(dataset.names.keys_view(), free, mut lines) { return .Unsupported }
+    for id in graph.uses.nested.items_view() {
+        if dataset.names.keys_view()[id].triple is .Some(t) { free.push(nested_line(dataset, id, t)) }
+    }
+    if !free.is_empty() && !fix_components(dataset.names.keys_view(), nodes, free, mut lines) { return .Unsupported }
     for id in graph.values.keys_view() {
         if graph.values.get_cloned(id) is .Some(kind) { lines.push(value_line(dataset, id, kind)) }
     }
@@ -123,10 +129,15 @@ priv fn label_set(
     for id in graph.empty.keys_view() { weight = add(weight, 1 + term_weight(dataset, id)) }
     for record in graph.records.items_view() { weight = add(weight, named_weight(dataset, record)) }
     for id in graph.values.keys_view() { weight = add(weight, 23 + term_weight(dataset, id)) }
+    for r in graph.reifiers.items_view() { weight = add(weight, reifier_weight(dataset, r)) }
+    for id in graph.uses.nested.items_view() { weight = add(weight, 36 + term_weight(dataset, id)) }
     for entry in entries { weight = add(weight, record_weight(entry)) }
     if spend(mut budget, weight) != .None { return no_label(.RefusalWeight, step, mut findings) }
+    let .Some(nodes) = build_nodes(dataset, graph.uses) else {
+        return no_label(.RefusalTermNode, step, mut findings)
+    }
     if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }
-    line_digest(entries, dataset, graph)
+    line_digest(entries, dataset, graph, nodes)
 }
 
 /// The file and each segment have distinct sets, sizes and

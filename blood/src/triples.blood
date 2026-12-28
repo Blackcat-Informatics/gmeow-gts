@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Each component is a symbol already interned in the file. Only the
+/// object can be another triple. No term owns a copy of its children.
+@derive(Copy, Eq, Hash)
+priv struct Triple {
+    subject: u64
+    predicate: u64
+    object: u64
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ReifierBinding {
+    reifier: u64
+    triple: u64
+    graph: Option<u64>
+}
+
+priv struct TermUses {
+    blanks: Set<u64> = Set.new()
+    nested: Set<u64> = Set.new()
+    iris_only: bool = true
+}
+
+/// Descend only through objects. A term in a top-level slot also
+/// has a node if it occurs inside any other triple in this fold.
+priv fn trace_term(mut uses: TermUses, names: [Symbol], root: u64) {
+    let id = root
+    while names[id].triple is .Some(t) {
+        uses.iris_only = false
+        if !names[t.subject].source.is_empty() { uses.blanks.insert(t.subject) }
+        id = t.object
+        if names[id].triple != .None && !uses.nested.insert(id) { return }
+    }
+    if !names[id].source.is_empty() {
+        uses.blanks.insert(id)
+        uses.iris_only = false
+    }
+    if names[id].literal != .None { uses.iris_only = false }
+}
+
+priv fn trace_row(mut uses: TermUses, names: [Symbol], q: Quad) {
+    trace_term(mut uses, names, q.subject)
+    trace_term(mut uses, names, q.object)
+    if q.graph is .Some(id) { trace_term(mut uses, names, id) }
+}
+
+priv fn term_uses(names: [Symbol], graph: GraphFold) -> TermUses {
+    let uses = TermUses {}
+    for q in graph.quads.keys_view() { trace_row(mut uses, names, q) }
+    for q in graph.annotations.keys_view() { trace_row(mut uses, names, q) }
+    for r in graph.reifiers.items_view() {
+        trace_term(mut uses, names, r.reifier)
+        trace_term(mut uses, names, r.triple)
+        if r.graph is .Some(id) { trace_term(mut uses, names, id) }
+    }
+    for id in graph.empty.keys_view() { trace_term(mut uses, names, id) }
+    for record in graph.records.items_view() {
+        for id in record.ids { trace_term(mut uses, names, id) }
+    }
+    uses
+}
+
+priv fn reifier_weight(file: Dataset, r: ReifierBinding) -> u64 {
+    let weight = 2 + term_weight(file, r.reifier) + term_weight(file, r.triple)
+    if r.graph is .Some(id) { weight += term_weight(file, id) }
+    weight
+}
+
+priv fn reifier_line(file: Dataset, r: ReifierBinding) -> MaskedLine {
+    let line = MaskedLine {}
+    line.bytes.push_byte(0x41)
+    put_symbol(mut line, file, r.reifier)
+    put_symbol(mut line, file, r.triple)
+    put_graph(mut line, file, r.graph)
+    line
+}
+
+priv fn put_parts(mut line: MaskedLine, file: Dataset, t: Triple) {
+    put_component(mut line, file, t.subject)
+    put_component(mut line, file, t.predicate)
+    put_component(mut line, file, t.object)
+}
+
+/// A nested triple's symbol id names its free node only when emitted
+/// as a component. In a root slot the same id emits the lowered triple.
+priv fn nested_line(file: Dataset, id: u64, t: Triple) -> MaskedLine {
+    let line = MaskedLine {}
+    line.bytes.push_byte(0x44)
+    line.bytes.push_u64_be(11)
+    line.bytes.push_bytes(b"\x82\x05\x84\x81\x01\x81\x01\x81\x01\x81\x01")
+    line.bytes.push_u64_be(4)
+    put_component(mut line, file, id)
+    put_parts(mut line, file, t)
+    line
+}

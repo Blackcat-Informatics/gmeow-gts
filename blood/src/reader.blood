@@ -1299,7 +1299,7 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
         if blobs is .Some(entries) {
             let dataset = collect_dataset(mut r.segments)
             content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)
-            if dataset.graph.complete && dataset.graph.blanks.is_empty() && !dataset.graph.literals
+            if dataset.graph.complete && dataset.graph.uses.iris_only
                 && dataset.graph.records.is_empty() && dataset.graph.values.is_empty() {
                 iri_graph = .Some(to_iri_graph(dataset))
             }

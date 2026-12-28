@@ -49,7 +49,15 @@ priv fn datatype_text(file: Dataset, t: Literal) -> str {
 }
 
 priv fn term_weight(file: Dataset, id: u64) -> u64 {
+    if file.names.keys_view()[id].triple is .Some(t) {
+        return 1 + component_weight(file, t.subject) + component_weight(file, t.predicate) + component_weight(file, t.object)
+    }
+    component_weight(file, id)
+}
+
+priv fn component_weight(file: Dataset, id: u64) -> u64 {
     let name = file.names.keys_view()[id]
+    if name.triple != .None { return 9 }
     let .Some(t) = name.literal else { return 9 + name.text.len() }
     let n = 19 + file.texts.keys_view()[t.lexical].len()
     if t.form == 1 { return n + file.names.keys_view()[t.qualifier].text.len() }
