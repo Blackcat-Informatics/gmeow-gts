@@ -165,6 +165,61 @@ test "the total of the read refuses a frame before it is hashed and every frame 
     assert r.segments[0].frames[2].link == .Linked
 }
 
+test "append checks the first two fields by value and stops at the first lost boundary" {
+    for s in ["87", "8701", "9f1805190002", "98"] {
+        assert check_append(std.enc.hex_decode_vec(s)?, .None) == .AppendedResync
+    }
+    for s in ["8703", "870103", "810102", "1c", "4301"] {
+        assert check_append(std.enc.hex_decode_vec(s)?, .None) == .RefusedGeneration
+    }
+    assert check_append(b"", .None) == .Appended
+    assert check_append(b"\x9f\x18\x05\x19\x00\x02\xff", .None) == .Appended
+    let d = sample(0).bytes
+    d.push(0x1c)
+    let start = d.len()
+    append(mut d, resync_item(start))
+    let r = read(d, ReadOptions {})
+    assert r.segments.len() == 2 && r.filler == 0
+    assert check_append(d, .None) == .AppendedResync
+    let failure = ReadFailure { offset: 11, length: 1 }
+    assert check_append(d, .Some(failure)) == .RefusedRead
+}
+
+test "P1-108 requires a complete read and a noninitial tear" {
+    assert read(PLAIN[..3], ReadOptions {}).filler == 0
+    let d = sample(1).bytes
+    append(mut d, b"\x82\x44\x01")
+    assert read(d, ReadOptions {}).filler == 4
+    let failed = ReadFailure { offset: d.len(), length: 1 }
+    assert read(d, ReadOptions { failure: .Some(failed) }).filler == 0
+    for cap in [Capacity { items_per_read: 2 }, Capacity { decoded_bytes_per_read: 2 }] {
+        assert read(d, ReadOptions { capacity: cap }).filler == 0
+    }
+    for cap in [Capacity { stored_bytes_per_frame: 1 }, Capacity { labelled_lines: 0 }, Capacity { rebuilt_bytes_per_read: 0 }] {
+        assert read(d, ReadOptions { capacity: cap }).filler == 4
+    }
+    append(mut d, b"\x00\x00\x00\x00")
+    assert read(d, ReadOptions {}).filler == 0
+    d.push(0x1c)
+    assert read(d, ReadOptions {}).filler == 0
+    append(mut d, resync_item(d.len()))
+    append(mut d, b"\x82\x00")
+    assert read(d, ReadOptions {}).filler == 1
+}
+
+test "a refused term or value prevents filler even after the wire walk reaches the tear" {
+    let writer = Writer.new()
+    iri_run(mut writer, 0, 3)
+    let _ = writer.value(b"value")?
+    let d = writer.finish()
+    append(mut d, b"\x82\x00")
+    assert read(d, ReadOptions {}).filler == 1
+    for cap in [Capacity { formed_bytes_per_read: 2 }, Capacity { rebuilt_bytes_per_read: 4 }] {
+        let r = read(d, ReadOptions { capacity: cap })
+        assert r.end == .Torn && r.filler == 0
+    }
+}
+
 test "a read stops at the item limit and at a wire depth past the bound" {
     let s = sample(3)
     let r = read(s.bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })

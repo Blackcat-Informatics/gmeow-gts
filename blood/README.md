@@ -55,6 +55,22 @@ payloads of the same eligible type. This discloses equality and distance within 
   that reaches a full span is followed by its parity frames in span order.
   The final frame protects any remaining bytes, including the opener.
 
+### Append a segment
+
+`gts.check_append(bytes, failure)` reports the P1-87 outcome from the walk without
+recovery. `Writer.for_append(mut file, options)` checks the file and prepares a
+new segment. It refuses another generation, a read failure or an ordinal that
+cannot be incremented. It borrows the file buffer to read any completed tear
+and leaves its bytes and length unchanged on return.
+
+Keep exclusive access from the check through the write. Append the entire output
+of `finish` or `finish_with_parity` in one call at the original length. The output
+contains only the suffix. When a filler is required, it precedes the resync item.
+The writer computes the new lineage and the digest of the preceding bytes after
+padding. It records the original tear and the filler in separate marks. The
+filler belongs to the preceding bytes and contributes nothing to the new parity
+stream. A terminal wire depth refusal can still prevent discovery of a restart.
+
 ### Read a file
 
 `gts.read` returns a `Report` even for damaged input. `gts.read_sound` fails with `Refused`
@@ -151,7 +167,13 @@ so those two variants are excluded.
 
 To replay one description, give its path relative to the expanded corpus directory in place of a part.
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
-A selection with no current whole reads exits with status 2.
+A selection with neither current whole reads nor append outcomes exits with status 2.
+
+The observer compares the append decisions separately from reads. For the P1
+filler tables it reconstructs each original cut from the two marks and checks
+the complete suffix through the resync identifier byte for byte. The
+`append-filler-limits` cases compare the required length in `Report.filler`
+directly. Zero means the writer appends no filler.
 
 The whole-input comparison checks selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of
@@ -161,7 +183,7 @@ requires a held key.
 An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. It counts expectations for historical readers separately. Exit status 1 indicates
-a mismatch for a current reader. Status 2 indicates a missing input or unreadable case.
+a mismatch for a current reader or append decision. Status 2 indicates a missing input or unreadable case.
 A match covers only the compared fields. Cases that expect a draft registry to be current
 differ from a registry 3 read.
 

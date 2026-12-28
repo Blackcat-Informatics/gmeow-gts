@@ -68,6 +68,50 @@ test "one packed payload can be referenced and rebuilt twice with occurrence-spe
     assert second.rebuilds[0].state == .Refused && second.findings[0].count == .Some(8)
 }
 
+test "a checked append binds the padded head and writes parity over the new segment alone" {
+    let first = Writer.new()
+    let _ = first.blob(b"before", .None)
+    let file = first.finish()
+    file.truncate(file.len() - 5)
+    let original = file.clone()
+    let second = Writer.for_append(mut file, ReadOptions {})?
+    assert file == original
+    let _ = second.blob(b"after", .None)
+    let _ = second.commit()
+    let suffix = second.finish_with_parity()
+    assert suffix[..5] == b"\x00\x00\x00\x00\x00"
+    assert suffix[5..25] == gts.hash.SCAN_PATTERN[..]
+    append(mut file, suffix)
+    let result = read(file, ReadOptions {})
+    assert result.end == .AtValidCommit && result.segments.len() == 2
+    let s = result.segments[1]
+    assert s.offset == original.len() + 5
+    assert s.opener == .Resync { scanned: false, displaced: false, past: .Matches, marks_ignored: 0 }
+    assert s.findings.is_empty() && s.integrity == .Intact
+    assert s.frames.len() == 3 && s.frames[2].frame_type == .Some(PARITY)
+    assert s.frames[2].findings.is_empty()
+    assert s.frames[0].verified[0].bytes == b"after"
+}
+
+test "checked appends increment lineage and refuse an unrepresentable next ordinal" {
+    let file: Vec<u8> = []
+    for i in 0..3 {
+        let w = Writer.for_append(mut file, ReadOptions {})?
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read_sound(file, ReadOptions {})?
+    assert r.segments.len() == 3 && r.end == .AtValidCommit
+    let start = r.segments[2].offset
+    let length = r.segments[2].frames[0].offset
+    assert file[length - 1] == 2 && file[start] == 0x87
+    file.truncate(length - 1)
+    append(mut file, b"\x1b\xff\xff\xff\xff\xff\xff\xff\xff")
+    let before = file.clone()
+    assert (try { Writer.for_append(mut file, ReadOptions {})? }) is .Err(.OrdinalOverflow)
+    assert file == before
+}
+
 test "invalid chunk size writes nothing" {
     let w = Writer.new()
     let result = try { w.chunked_blob(b"x", 0, .None)? }

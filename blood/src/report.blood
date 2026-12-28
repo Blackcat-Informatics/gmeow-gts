@@ -183,6 +183,9 @@ pub fn FileEnd.code(e: FileEnd) -> u64 {
 
 /// The wire result of a file.
 pub struct Report {
+    /// Bytes of zero filler required immediately before an appended resync item (P1-108).
+    pub filler: u64
+    priv predecessor: Option<Predecessor>
     pub content_digest: ContentDigest = .Absent
     pub end: FileEnd
     pub visible: Visibility

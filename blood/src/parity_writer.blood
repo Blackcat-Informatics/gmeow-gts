@@ -81,22 +81,23 @@ pub fn Writer.finish_with_parity(move w: Writer) -> Vec<u8> {
     let field = field_tables()
     let stream = std.mem.replace(mut w.out, std.bytes.Bytes.new())
     let data = stream.view_of()
-    let header = w.keys.header_id(data[..w.header_length])
+    let header = w.opener_id
     let last = w.last
     let first: u64 = 0
     let copied: u64 = 0
+    let pad = w.padding
     let boundaries = std.mem.replace(mut w.boundaries, [])
     for item in boundaries {
         w.out.push_bytes(data[copied..item.0])
         copied = item.0
         w.last = item.1
-        write_span(mut w, field, header, data[first..first + SPAN_MAX], first)
+        write_span(mut w, field, header, data[pad + first..pad + first + SPAN_MAX], first)
         first += SPAN_MAX
     }
     w.out.push_bytes(data[copied..])
-    if first < data.len() {
+    if pad + first < data.len() {
         w.last = last
-        write_span(mut w, field, header, data[first..], first)
+        write_span(mut w, field, header, data[pad + first..], first)
     }
     w.finish()
 }

@@ -133,6 +133,7 @@ priv struct State {
     formed: Budget
     before_heal: Option<Budget> = .None
     failed: bool
+    filler: u64 = 0
     keys: gts.hash.Contexts
     /// The items delimited so far.
     count: u64 = 0
@@ -982,7 +983,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
         return
     }
     loop {
-        let extent: gts.cbor.Extent = if at < d.len() { w.walk(d, at) } else { .Torn }
+        let (extent, filler) = w.walk_for_append(d, at, RESYNC_MAX)
         if at >= d.len() || r.failed && extent == .Torn {
             if options.failure is .Some(f) { stop(mut r, .ReadFailed, f.offset, f.length) }
             close_segment(mut r, at)
@@ -1019,6 +1020,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
             place_refusal(mut r, result.refusal, place)
             match result.resume {
                 .Nowhere => {
+                    if at != 0 { r.filler = filler }
                     stop(mut r, if torn { .TornTail } else { .UndelimitableInput }, at, d.len() - at)
                     close_segment(mut r, at)
                     return
@@ -1246,6 +1248,13 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             content_digest = label_folds(mut r.segments, entries, r.capacity, mut r.findings)
         }
     }
+    let predecessor: Option<Predecessor> = .None
+    if !r.segments.is_empty() && end != .NotRead {
+        let last = r.segments[r.segments.len() - 1]
+        if last.report.outcome == .Readable {
+            predecessor = .Some(Predecessor { head: last.chain.head, ordinal: last.lineage ?? 0 })
+        }
+    }
     for s in move r.segments {
         s.report.integrity = segment_integrity(s.report, s.damaged_region)
         for f in mut s.report.frames {
@@ -1260,7 +1269,11 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
         }
         segments.push(s.report)
     }
-    Report { content_digest, blobs, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count }
+    let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
+    Report {
+        content_digest, blobs, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count,
+        predecessor, filler: if complete && end == .Torn { r.filler } else { 0 },
+    }
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.

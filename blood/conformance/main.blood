@@ -12,11 +12,15 @@ priv struct Tally {
     beyond: u64 = 0
     compared_digests: u64 = 0
     unsupported_digests: u64 = 0
+    filler_checks: u64 = 0
+    restarts: u64 = 0
 }
 
 priv struct Run {
     current: Tally = Tally {}
     historical: Tally = Tally {}
+    appends: u64 = 0
+    append_errors: u64 = 0
     unavailable: bool = false
     not_run: std.OrderedMap<str, u64>
     lines: std.bytes.Bytes
@@ -35,11 +39,46 @@ priv fn load(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sy
     std.compress.zstd.decompress(packed, 1 << 32)?
 }
 
+priv fn failure_of(c: std.json.Cursor) -> Option<gts.ReadFailure> fails { std.json.Bad } {
+    let .Some(read) = c.opt_field("read")? else { return .None }
+    let .Some(f) = read.opt_field("read_failure")? else { return .None }
+    .Some(gts.ReadFailure { offset: f.field("offset")?.as_u64()?, length: f.field("length")?.as_u64()? })
+}
+
+/// The outcome is independent of the recovered whole read. Some cases
+/// supply only an operation and no read record.
+priv fn compare_append(
+    mut run: Run, name: str, c: std.json.Cursor, input: [u8], outcome: std.json.Cursor,
+) fails { std.json.Bad } {
+    let actual = gts.check_append(input, failure_of(c)?)
+    let code = actual.code()
+    let word = match actual {
+        .Appended => "appended"
+        .AppendedResync => "appended_resync"
+        .RefusedGeneration => "refused_generation"
+        .RefusedRead => "refused_read"
+    }
+    let expected = outcome.field("outcome")?.as_str()?
+    let wrong = expected != word
+    if outcome.opt_field("code")? is .Some(n) { wrong = wrong || n.as_u64()? != code }
+    run.appends += 1
+    if wrong {
+        let label = c.str_or("label", "")?
+        run.lines.push_str("mismatch append $name [$label] expected $expected actual $word ($code)\n")
+        run.append_errors += 1
+    }
+}
+
 priv fn run_case(
     mut run: Run, dir: str, name: str, c: std.json.Cursor,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let .Some(stored) = c.opt_str("read_result")? else {
-        skip(mut run, "the case stores no read result")
+        if c.opt_field("append_outcome")? is .Some(outcome) {
+            let input = load(dir, c.field("input_file")?.as_str()?)?
+            compare_append(mut run, name, c, input, outcome)?
+        } else {
+            skip(mut run, "the case stores no read result")
+        }
         return
     }
     let expected = std.enc.hex_decode_vec(stored)?
@@ -52,14 +91,7 @@ priv fn run_case(
         skip(mut run, "the reader honours marks")
         return
     }
-    let options = gts.ReadOptions { capacity: reader.capacity }
-    if c.opt_field("read")? is .Some(read) {
-        if read.opt_field("read_failure")? is .Some(f) {
-            options.failure = .Some(gts.ReadFailure {
-                offset: f.field("offset")?.as_u64()?, length: f.field("length")?.as_u64()?,
-            })
-        }
-    }
+    let options = gts.ReadOptions { capacity: reader.capacity, failure: failure_of(c)? }
     let source = ""
     let prefix: Option<u64> = .None
     if c.opt_str("input_file")? is .Some(path) {
@@ -84,9 +116,28 @@ priv fn run_case(
         if n > input.len() { fail BadExpectation {} }
         input.truncate(n)
     }
-    let o = compare(expected, gts.read(input, options))?
+    if c.opt_field("append_outcome")? is .Some(outcome) {
+        compare_append(mut run, name, c, input, outcome)?
+    } else if name == "append-check-recovery-resumed.json" {
+        compare_append(mut run, name, c, input, c.field("result")?)?
+    }
+    let report = gts.read(input, options)
+    let o = compare(expected, report)?
     let current = reader.registry == gts.REGISTRY_VERSION
     let tally = if current { run.current } else { run.historical }
+    if name.starts_with("resync-filler-table-") && o.difference == .None {
+        if report.segments.is_empty() { fail BadExpectation {} }
+        let last = report.segments[report.segments.len() - 1]
+        check_filler(mut o, input, last.offset, c.field("label")?.as_str()?, options)?
+        tally.restarts += 1
+    }
+    if name == "append-filler-limits.json" && c.opt_field("result")? is .Some(result) {
+        let n = result.field("filler")?.as_u64()?
+        if report.filler != n && o.difference == .None {
+            o.difference = .Some("append filler expected $n actual ${report.filler}")
+        }
+        tally.filler_checks += 1
+    }
     tally.beyond += o.beyond
     tally.compared_digests += o.compared_digests
     tally.unsupported_digests += o.unsupported_digests
@@ -136,6 +187,8 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
+    if t.restarts > 0 { out.push_str("$part $group filler and restart bytes: ${t.restarts} compared\n") }
+    if t.filler_checks > 0 { out.push_str("$part $group filler lengths: ${t.filler_checks} compared\n") }
     out.push_str("$part $group: $matched matched, $mismatched mismatched, $beyond expected findings of other layers\n")
     out.push_str("$part $group digests: ${t.compared_digests} compared, ${t.unsupported_digests} unsupported\n")
 }
@@ -159,15 +212,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
+        if run.appends > 0 {
+            run.lines.push_str("$part append outcomes: ${run.appends} compared, ${run.append_errors} mismatched\n")
+        }
         for j in 0..run.not_run.len() {
             let .Some(reason) = run.not_run.key_view_at(j) else { break }
             let n = run.not_run.get_cloned(reason) ?? 0
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if run.current.mismatched > 0 && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched == 0 {
-            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads")
+        if (run.current.mismatched > 0 || run.append_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.appends == 0 {
+            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads or append outcomes")
             status = 2
         }
     }

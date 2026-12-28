@@ -74,10 +74,47 @@ test "depth 1024 is walked and the first byte of depth 1025 is refused" {
         assert w.walk(d, 0) == .Torn
         d.push(0x1c)
         assert w.walk(d, 0) == .TooDeep { at: 1024 }
+        d[1024] = 0xff
+        if head != 0x9f { assert w.walk(d, 0) == .Undelimitable }
     }
     let closed: Vec<u8> = Vec.filled(1024, 0x9f)
     for i in 0..1024 { closed.push(0xff) }
     assert w.walk(closed, 0) == .Complete { end: 2048 }
+}
+
+test "P1-108 completes only the interrupted child and its remaining siblings" {
+    let w = Walker.new()
+    let cases: Vec<(str, u64)> = [
+        ("82a201c14201", 4), ("82a201c142010201", 2), ("83011901", 2),
+        ("5a0001", 0), ("590f", 3841), ("591000", 4096), ("591001", 0),
+        ("82590fff", 4096), ("82591000", 0), ("b90800", 4096), ("b90801", 0),
+        ("fb00", 7), ("f8", 0), ("9f8100", 0), ("bf00", 0), ("5f42aa", 0),
+        ("7bffffffffffffffff00", 0), ("bbffffffffffffffff00", 0), ("9bffffffffffffff", 0),
+    ]
+    for row in cases {
+        let d = hex(row.0)
+        assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, row.1)
+        if row.1 == 0 { continue }
+        for i in 1..row.1 { d.push(0) }
+        assert w.walk(d, 0) == .Torn
+        d.push(0)
+        assert w.walk(d, 0) == .Complete { end: d.len() }
+    }
+}
+
+test "completion may finish a head at depth 1024 but may not open a child there" {
+    let w = Walker.new()
+    let d: Vec<u8> = Vec.filled(1023, 0x81)
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 1u64)
+    d.push(0x81)
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 0u64)
+    d[1023] = 0x98
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 1u64)
+    d[1023] = 0xd8
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 0u64)
+    d[1023] = 0x99
+    d.push(1)
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 0u64)
 }
 
 test "the closed grammar refuses every other item with its reason" {

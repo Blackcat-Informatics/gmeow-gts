@@ -147,8 +147,53 @@ priv fn string_extent(d: [u8], at: u64, h: Head) -> Extent {
 
 /// Walks the item at `at` without recursion and without allocation.
 pub fn Walker.walk(mut w: Walker, d: [u8], at: u64) -> Extent {
-    w.depth = 0
     let i = at
+    walk_one(mut w, d, mut i)
+}
+
+/// Also returns the shortest zero suffix that completes a torn item, or zero
+/// if no such suffix fits the byte bound and nesting limit (P1-108).
+pub fn Walker.walk_for_append(mut w: Walker, d: [u8], at: u64, limit: u64) -> (Extent, u64) {
+    let i = at
+    let extent = walk_one(mut w, d, mut i)
+    if extent != .Torn || at >= d.len() || w.depth == NESTING_LIMIT { return (extent, 0) }
+
+    // Each definite enclosure still counts its interrupted child. Only
+    // the siblings after that child need one zero each.
+    let remaining = limit
+    for j in 0..w.depth {
+        if w.kind[j] != DEFINITE || w.left[j] - 1 > remaining { return (extent, 0) }
+        remaining -= w.left[j] - 1
+    }
+
+    // A missing child starts with 00. For a partial head, the same parser
+    // rejects f8 00. A whole string head may have content already present.
+    let head: [u8; 9] = [0; 9]
+    let available = d.len() - i
+    for j in 0..std.num.min(available, 9) { head[j] = d[i + j] }
+    let .Whole(h) = read_head(head, 0) else { return (extent, 0) }
+    if h.info == INDEFINITE { return (extent, 0) }
+    let missing = h.size - std.num.min(h.size, available)
+    if missing > remaining { return (extent, 0) }
+    remaining -= missing
+    let extra: u64 = 0
+    if h.major == BYTES || h.major == TEXT {
+        extra = h.arg - (available - std.num.min(available, h.size))
+    } else if h.major == ARRAY || h.major == MAP || h.major == TAG {
+        extra = if h.major == TAG { 1 } else { h.arg }
+        if h.major == MAP {
+            if extra > remaining / 2 { return (extent, 0) }
+            extra *= 2
+        }
+        if extra > 0 && w.depth + 1 == NESTING_LIMIT { return (extent, 0) }
+    }
+    if extra > remaining { return (extent, 0) }
+    (extent, limit - remaining + extra)
+}
+
+/// On a tear, i names the interrupted head, string or missing child.
+priv fn walk_one(mut w: Walker, d: [u8], mut i: u64) -> Extent {
+    w.depth = 0
     loop {
         if i >= d.len() { return .Torn }
         if d[i] == BREAK && w.depth > 0 && w.kind[w.depth - 1] != DEFINITE {
@@ -159,8 +204,9 @@ pub fn Walker.walk(mut w: Walker, d: [u8], at: u64) -> Extent {
             if w.depth == 0 { return .Complete { end: i } }
             continue
         }
-        if w.depth == NESTING_LIMIT { return .TooDeep { at: i } }
+        // Even a misplaced break is never a child (P1 §6.3a).
         if d[i] == BREAK { return .Undelimitable }
+        if w.depth == NESTING_LIMIT { return .TooDeep { at: i } }
         let read = read_head(d, i)
         if read == .Cut { return .Torn }
         let .Whole(h) = read else { return .Undelimitable }
