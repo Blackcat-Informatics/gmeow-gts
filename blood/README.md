@@ -92,6 +92,35 @@ no profile, lineage or signatures. The labelled line, byte and work
 limits apply to the folded graph. Invalid input and a refused labelling
 return `Refused`. Exhausted work credit returns `OwnFoldLabelling`.
 
+### Compact a whole read
+
+`gts.compact(bytes, options, request)` reads the input once. Pass
+`gts.CompactOptions {}` for the whole file or select a zero-based
+`CompactScope.Segment(i)` for that segment's own fold. Set `profile`
+to include a nonzero profile in the new header. The writer uses the
+positions and digest from the selected labelling run. It writes the
+full fold, including hidden lines, bindings and suppression entries.
+It drops the source signatures, lineage and resync items.
+
+`Compaction.source` is the original read report. Check `source.left_out`
+and `source.end` even when compaction succeeds. A written file can omit
+content that the source read could not fold. Preserve the original input.
+
+`Compaction.result` is `Written(bytes)` or `Stopped { code, reason }`.
+Its `encode` method appends the P7 compaction result to a byte buffer.
+The checks run in order of formed length, held content, labelling refusal
+and missing or damaged present blobs. A single verified declaration with
+the fold's length suffices for each present blob. A stopped result holds
+no file bytes. An invalid profile, missing source fold, unsupported fold
+or encoding failure raises `CompactError`. A work budget stop raises
+`ReadStopped` as it does for a whole read.
+
+`gts.compact_with_sealing(bytes, options, verification, input, request)`
+also accepts verification and opening keys. A refused key input raises
+`SealingInputRefused`. **The output contains opened content in clear.**
+Protect the output accordingly. Without the opening keys, the read leaves
+sealed frames out and reports them in the source report.
+
 ### Write a sealed pack
 
 `pack.finish_sealed(segment_key, key_id, context, prior_seals)` returns
@@ -437,8 +466,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit. It does not yet deliver the selected state's fold.
 
-The engine lacks canonical writing for general folds,
-summary, string and source index checks, signing,
+The engine lacks summary, string and source index checks, signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
@@ -556,6 +584,14 @@ storage result of verified or differs requires a reader holding the
 reference encoder. The observer counts that difference in reader parameters
 separately. It compares the available canonical levels and the first
 difference independently of the whole record.
+
+For a stored compaction result the observer checks stopped results byte
+for byte. It reads each written file and checks its canonical claim and
+source digest. It reports an exact encoding separately from an equivalent
+head with different storage, which requires the same header and every
+ordinary frame identifier through the index. It also compacts verified
+single-segment claims under their original profile and checks the head
+and content digest after a fresh read.
 
 The observer also compares selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of

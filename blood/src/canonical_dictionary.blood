@@ -81,11 +81,18 @@ priv fn reference_term(
 }
 
 priv fn base_term(
-    mut dict: CanonicalDictionary, keys: gts.hash.Contexts, file: Dataset, g: GraphFold, id: u64,
+    mut dict: CanonicalDictionary, keys: gts.hash.Contexts, file: Dataset, g: GraphFold, id: u64, labels: OwnLabels,
 ) -> OrderedTerm {
     let name = file.names.keys_view()[id]
     if !name.source.is_empty() {
-        let label = stored_label(name.source)
+        let label: Vec<u8> = []
+        if labels.capture {
+            let position = labels.positions.get_cloned(id) ?? std.u64.MAX
+            assert position != std.u64.MAX
+            let encoded = std.bytes.Bytes.new()
+            put_uint(mut encoded, position)
+            label = encoded.into_vec()
+        } else { label = stored_label(name.source) }
         return OrderedTerm { symbol: id, kind: 3, cost: 8 + label.len(), key: move label }
     }
     if g.values.contains(id) {
@@ -140,7 +147,7 @@ priv fn triple_order(names: [Symbol], ids: [u64], x: u64, y: u64) -> Ordering {
     .Equal
 }
 
-priv fn canonical_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFold) -> CanonicalDictionary {
+priv fn canonical_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFold, labels: OwnLabels) -> CanonicalDictionary {
     let used = dictionary_members(file, g)
     let dict = CanonicalDictionary {}
     let names = file.names.keys_view()
@@ -155,7 +162,7 @@ priv fn canonical_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFol
             if depth == layers.len() { layers.push([]) }
             layers[depth].push(id)
         } else {
-            let term = base_term(mut dict, keys, file, g, id)
+            let term = base_term(mut dict, keys, file, g, id, labels)
             dict.terms.push(move term)
         }
     }

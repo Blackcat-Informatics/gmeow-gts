@@ -136,12 +136,19 @@ priv fn open_tables(
 priv fn read_validated(
     d: [u8], options: ReadOptions, move v: Verifier, keys: [SegmentKey], mut o: Openings,
 ) -> Report fails { ReadStopped } {
+    let pending = validated_input(d, options, mut v, keys, mut o, .None)?
+    finish_read(d, move pending, move v.keys)
+}
+
+priv fn validated_input(
+    d: [u8], options: ReadOptions, mut v: Verifier, keys: [SegmentKey], mut o: Openings, compacting: Option<CompactScope>,
+) -> PendingRead fails { ReadStopped } {
     let r = walk_input(d, options)
     open_tables(d, mut r, mut v, keys, mut o)?
-    let pending = prepare_read(d, options, move r)?
+    let pending = prepare_read(d, options, move r, compacting)?
     verify_read(d, mut pending, mut v)?
     check_canonical(mut pending)?
-    finish_read(d, move pending, move v.keys)
+    pending
 }
 
 /// Read with P6 verification keys and the P8 sealing input. Validate

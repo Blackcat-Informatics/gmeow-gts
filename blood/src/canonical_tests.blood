@@ -59,7 +59,7 @@ test "P7 parity state and accelerator bytes do not enter the canonical head clai
 test "P7 an index with another digest differs only in labelling" {
     let w = claimed_writer()
     let _ = w.commit()
-    write_index(mut w, .Some(graph_index(IriGraph {}, [0; 32])))
+    write_index(mut w, .Some(graph_index(IriGraph {}, 0, [0; 32])))
     let r = read(finish_directory(move w, true, INDEX)?, ReadOptions {})?
     let s = r.segments[0]
     assert s.canonical_result.structure == .Verified

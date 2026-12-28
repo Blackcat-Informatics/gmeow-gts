@@ -19,6 +19,11 @@ priv struct Tally {
     observation_errors: u64 = 0
     acceptance_checks: u64 = 0
     acceptance_errors: u64 = 0
+    round_trips: u64 = 0
+    round_trip_errors: u64 = 0
+    compact_exact: u64 = 0
+    compact_heads: u64 = 0
+    compact_errors: u64 = 0
     canonical_levels: u64 = 0
     canonical_errors: u64 = 0
     signature_checks: u64 = 0
@@ -448,7 +453,10 @@ priv fn run_case(
     let sealing = gts.SealingInput {}
     defer sealing.wipe()
     sealing_input(c, mut sealing)?
-    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error, sealing)?
+    let compact: Option<CompactMatch> = .None
+    let outcome = if compaction_expected(dir, name, c)? is .Some(wanted) {
+        compacted_read(input, options, reader.keys, sealing, c, wanted, mut compact)?
+    } else { observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error, sealing)? }
     if outcome is .Err(stop) {
         let label = c.str_or("label", "")?
         let group = if current { "current" } else { "historical" }
@@ -462,6 +470,23 @@ priv fn run_case(
         std.mem.replace(mut run.current, Tally {})
     } else {
         std.mem.replace(mut run.historical, Tally {})
+    }
+    if current && round_trip(input, options, reader.keys, sealing, report) is .Some(same) {
+        tally.round_trips += 1
+        if !same {
+            tally.round_trip_errors += 1
+            note_difference(mut o, "canonical head or digest changed after compaction")
+        }
+    }
+    if compact is .Some(result) {
+        match result {
+            .Exact => { tally.compact_exact += 1 }
+            .SameHead => { tally.compact_heads += 1 }
+            .Different => {
+                tally.compact_errors += 1
+                note_difference(mut o, "compaction result differs")
+            }
+        }
     }
     if c.opt_str("observed_digest")? is .Some(_) {
         tally.observations += 1
@@ -634,6 +659,12 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     }
     if t.acceptance_checks > 0 {
         out.push_str("$part $group secure acceptance: ${t.acceptance_checks} compared, ${t.acceptance_errors} mismatched\n")
+    }
+    if t.round_trips > 0 {
+        out.push_str("$part $group canonical round trips: ${t.round_trips} compared, ${t.round_trip_errors} mismatched\n")
+    }
+    if t.compact_exact + t.compact_heads + t.compact_errors > 0 {
+        out.push_str("$part $group compaction: ${t.compact_exact} exact, ${t.compact_heads} same head with different storage, ${t.compact_errors} mismatched\n")
     }
     if t.canonical_levels > 0 {
         out.push_str("$part $group canonical levels: ${t.canonical_levels} compared, ${t.canonical_errors} mismatched\n")

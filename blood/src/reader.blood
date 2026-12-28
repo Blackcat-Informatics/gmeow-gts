@@ -1249,6 +1249,7 @@ priv fn segment_integrity(report: SegmentReport, damaged_region: bool) -> Integr
 priv struct PendingRead {
     state: State
     dataset: Option<Dataset>
+    labels: OwnLabels
     credit: LabellingCredit
     limit: u64
     unavailable: bool
@@ -1274,7 +1275,9 @@ priv fn walk_input(d: [u8], options: ReadOptions) -> State {
     r
 }
 
-priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRead fails { ReadStopped } {
+priv fn prepare_read(
+    d: [u8], options: ReadOptions, move r: State, compacting: Option<CompactScope>,
+) -> PendingRead fails { ReadStopped } {
     let failed = r.failed
     let limit = if options.failure is .Some(f) { std.num.min(d.len(), f.offset) } else { d.len() }
     let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
@@ -1296,6 +1299,7 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
     }
     let credit = LabellingCredit { remaining: r.capacity.labelling_units }
     let retained: Option<Dataset> = .None
+    let labels = OwnLabels {}
     let unavailable = r.segments.is_empty() || read_stopped(r.findings)
     let blobs: Option<Vec<BlobEntry>> = .None
     let content_digest = ContentDigest.Absent
@@ -1307,7 +1311,8 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
         if blobs is .Some(entries) {
             let dataset = collect_dataset(mut r.segments)
             if dataset.graph.complete { visible_content = .Some(resolve_content(mut r.segments, dataset, entries)) }
-            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings, mut credit)?
+            content_digest = label_folds(mut r.segments, entries, dataset, r.capacity,
+                mut r.findings, mut credit, mut labels, compacting)?
             if dataset.graph.complete && dataset.graph.uses.iris_only
                 && dataset.graph.records.is_empty() && dataset.graph.values.is_empty() {
                 if visible_content is .Some(content) { iri_graph = content.iri_graph.clone() }
@@ -1315,7 +1320,7 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
             let retain = for s in r.segments {
                 if claimed(s.report) { break true }
             } else { false }
-            if retain { retained = .Some(move dataset) }
+            if retain || compacting != .None { retained = .Some(move dataset) }
             else { values = .Some(deliver_values(mut dataset, r.keys)) }
         }
     }
@@ -1324,7 +1329,7 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
     }
     let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     PendingRead {
-        state: move r, dataset: move retained, credit: move credit, limit, unavailable, complete, blobs, content_digest, iri_graph, values, visible_content,
+        state: move r, dataset: move retained, labels: move labels, credit: move credit, limit, unavailable, complete, blobs, content_digest, iri_graph, values, visible_content,
     }
 }
 

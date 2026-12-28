@@ -119,7 +119,7 @@ priv fn index_present(s: Segment, i: u64) -> bool {
 /// Compare the verified chain against the reconstructed frame commitments.
 /// The lengths used to place parity include the segment's own signatures
 /// and storage. Neither parity payloads nor accelerator bytes are claimed.
-priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])]) -> CanonicalLevel {
+priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])], value_packs: u64) -> CanonicalLevel {
     let position: u64 = 1
     let ordinary: u64 = 0
     let stream = s.lengths[0]
@@ -135,7 +135,13 @@ priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])]) -> CanonicalLe
             if ordinary < expected.len() {
                 let (want, id) = expected[ordinary]
                 if kind != want { return difference(.FrameSequence, position) }
-                if frame.effective_identifier != .Some(id) { return difference(frame_check(s, i, kind), position) }
+                if frame.effective_identifier != .Some(id) {
+                    let check = frame_check(s, i, kind)
+                    if kind == PACK && (ordinary < value_packs) != (check == .ValueRegion) {
+                        return difference(.FrameSequence, position)
+                    }
+                    return difference(check, position)
+                }
             } else {
                 if ordinary > expected.len() || kind != INDEX { return difference(.FrameSequence, position) }
                 if !index_present(s, i) { return difference(.Index, position) }
@@ -169,14 +175,10 @@ priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel 
     if !s.graph.complete || s.graph.overflow { return .Unavailable }
     let w = start_segment(gts.hash.Contexts.new(), false, .None, s.report.profile, true)
     w.reconstruct = true
-    let dict = canonical_dictionary(w.keys, file, s.graph)
+    let dict = canonical_dictionary(w.keys, file, s.graph, OwnLabels {})
     canonical_values(mut w, file, dict)
+    let value_packs = w.expected.len()
     if !reconstruct_blobs(mut w, s) { return .Unavailable }
-    write_dictionary(mut w, file, dict)
-    let rows = IriGraph {}
-    sorted_rows(mut rows, s.graph, dict.ids)
-    write_sorted_rows(mut w, rows, sorted_reifiers(s.graph, dict.ids))
-    canonical_records(mut w, s.graph, dict.ids)
-    let _ = w.commit()
-    compare_sequence(s, w.expected)
+    let _ = write_fold(mut w, file, s.graph, dict)
+    compare_sequence(s, w.expected, value_packs)
 }

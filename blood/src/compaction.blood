@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+@derive(Copy, Eq, Show)
+pub enum CompactScope {
+    File
+    Segment(u64)
+}
+
+@derive(Copy, Eq, Show)
+pub struct CompactOptions {
+    pub scope: CompactScope = .File
+    pub profile: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum CompactError {
+    NoFold
+    InvalidProfile
+    UnsupportedFold
+    Encoding
+}
+
+/// P7 §4.5. A stopped compaction never supplies a partial file.
+@derive(Eq, Show)
+pub enum CompactionResult {
+    Written(Vec<u8>)
+    Stopped { code: FindingCode, reason: Option<Reason> }
+}
+
+pub fn CompactionResult.encode(result: CompactionResult, mut out: std.bytes.Bytes) {
+    match result {
+        .Written(bytes) => {
+            out.push_bytes(b"\x82\x01")
+            put_bytes(mut out, bytes)
+        }
+        .Stopped { code, reason } => {
+            out.push_bytes(b"\x83\x02")
+            put_uint(mut out, code.code())
+            if reason is .Some(r) { encode_option(mut out, .Some(r.code())) }
+            else { encode_option(mut out, .None) }
+        }
+    }
+}
+
+/// The source report supplies left_out and end even when the selected
+/// fold is smaller than the content of the input.
+pub struct Compaction {
+    pub source: Report
+    pub result: CompactionResult
+}
+
+@derive(Copy)
+priv struct BlobEvidence {
+    verified: Option<(u64, u64, u64)> = .None
+    refused: bool = false
+    length: bool = false
+    digest: bool = false
+}
+
+/// A rebuild can stop at a wrong length before reaching a missing
+/// unit. P7 §4.5 gives absence priority if no recipe has all its units.
+priv fn has_all_units(s: Segment, i: u64, recipe: Member) -> bool {
+    let present: Set<DigestKey> = Set.new()
+    for j in 0..i + 1 {
+        for m in s.states[j].members {
+            if (m.kind == CHUNK || m.kind == BLOB) && m.verified { present.insert(digest_key(m.digest)) }
+        }
+    }
+    for entry in recipe.entries { if !present.contains(digest_key(entry.digest)) { return false } }
+    true
+}
+
+/// Keep the strongest evidence for each name. A verified declaration
+/// with the fold's length suffices even if an earlier one was refused.
+priv fn blob_evidence(segments: [Segment], entries: [BlobEntry]) -> Vec<BlobEvidence> {
+    let by_name: Map<DigestKey, u64> = Map.new()
+    let evidence: Vec<BlobEvidence> = []
+    for entry in entries {
+        by_name.insert(digest_key(entry.digest), evidence.len())
+        evidence.push(BlobEvidence {})
+    }
+    for k in 0..segments.len() {
+        let s = segments[k]
+        for i in 0..s.states.len() {
+            let frame = s.report.frames[i]
+            for j in 0..frame.verified.len() {
+                let item = frame.verified[j]
+                if item.kind != .Blob { continue }
+                if by_name.get_cloned(digest_key(item.digest)) is .Some(index) {
+                    if item.bytes.len() == entries[index].length { evidence[index].verified = .Some((k, i, j)) }
+                    else { evidence[index].length = true }
+                }
+            }
+            let r: u64 = 0
+            for m in s.states[i].members {
+                if m.kind == VALUE { r += 1 }
+                if m.kind != BLOB && m.kind != RECIPE { continue }
+                let index = by_name.get_cloned(digest_key(m.digest)) ?? std.u64.MAX
+                assert index < entries.len()
+                if m.kind == BLOB {
+                    if !m.verified { evidence[index].digest = true }
+                } else {
+                    match frame.rebuilds[r].state {
+                        .Refused => { evidence[index].refused = true }
+                        .Incomplete(.BlobLength) => {
+                            if has_all_units(s, i, m) { evidence[index].length = true }
+                        }
+                        .Incomplete(.BlobDigest) => { evidence[index].digest = true }
+                        _ => {}
+                    }
+                    r += 1
+                }
+            }
+        }
+    }
+    evidence
+}
+
+priv fn write_compaction(
+    segments: [Segment], entries: [BlobEntry], file: Dataset, g: GraphFold, labels: OwnLabels,
+    findings: [Finding], profile: Option<u64>,
+) -> CompactionResult fails { CompactError } {
+    for s in segments {
+        for frame in s.report.frames {
+            for finding in frame.findings {
+                if finding.reason == .Some(.TotalFormed) {
+                    return .Stopped { code: .ExceedsCapacity, reason: .Some(.TotalFormed) }
+                }
+            }
+        }
+    }
+    if g.held { return .Stopped { code: .OpaqueTerm, reason: .None } }
+    for finding in findings {
+        if finding.code == .LabellingRefused { return .Stopped { code: .LabellingRefused, reason: finding.reason } }
+    }
+    let .Some(digest) = labels.digest else { fail CompactError.UnsupportedFold }
+    let evidence = blob_evidence(segments, entries)
+    for i in 0..entries.len() {
+        let claim = evidence[i]
+        if entries[i].state == .External || claim.verified != .None { continue }
+        if claim.refused { return .Stopped { code: .ExceedsCapacity, reason: .Some(.TotalRebuilt) } }
+        if claim.length { return .Stopped { code: .DamagedFrame, reason: .Some(.BlobLength) } }
+        if claim.digest { return .Stopped { code: .DamagedFrame, reason: .Some(.BlobDigest) } }
+        return .Stopped { code: .MissingDependency, reason: .Some(.Chunk) }
+    }
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, profile, true)
+    let dict = canonical_dictionary(w.keys, file, g, labels)
+    canonical_values(mut w, file, dict)
+    if !entries.is_empty() {
+        let packs = blob_region(entries)
+        for i in 0..entries.len() {
+            if evidence[i].verified is .Some((k, f, j)) {
+                let bytes = segments[k].report.frames[f].verified[j].bytes
+                region_body(mut w, mut packs, RECIPE, entries[i].digest, least_media(entries[i]), bytes)
+            }
+        }
+        close_blobs(mut w, mut packs, entries)
+    }
+    let bytes = finish_fold(move w, file, g, dict, entries.len(), digest) catch {
+        _ => { fail CompactError.Encoding }
+    }
+    .Written(move bytes)
+}
+
+priv fn compact_input(p: PendingRead, request: CompactOptions) -> CompactionResult fails { CompactError } {
+    if request.profile == .Some(0) { fail CompactError.InvalidProfile }
+    let .Some(file) = p.dataset else { fail CompactError.NoFold }
+    let segments = p.state.segments
+    if request.scope is .Segment(i) {
+        if i >= segments.len() || segments[i].report.outcome != .Readable { fail CompactError.NoFold }
+        let s = segments[i]
+        let by_name: Map<DigestKey, u64> = Map.new()
+        let entries = collect_blobs(segments[i..i + 1], mut by_name)
+        sort_blobs(mut entries)
+        return write_compaction(segments[i..i + 1], entries, file, s.graph, s.labels, s.report.findings, request.profile)?
+    }
+    let .Some(entries) = p.blobs else { fail CompactError.NoFold }
+    write_compaction(segments, entries, file, file.graph, p.labels, p.state.findings, request.profile)?
+}
+
+/// Compact the selected fold of one whole read. Opened content is
+/// written in clear. The output carries no source signature or lineage.
+/// Invalid sealing input, an exhausted work budget, an invalid profile
+/// or an unavailable source fold fail before any output is returned.
+pub fn compact_with_sealing(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, request: CompactOptions,
+) -> Compaction fails { ReadStopped, SealingInputRefused, CompactError } {
+    let v = verifier(verification, options.capacity.cryptographic_units)?
+    let o = Openings {}
+    defer wipe_openings(mut o)
+    validate_sealing(mut v, input, mut o)?
+    let pending = validated_input(d, options, mut v, input.segment_keys, mut o, .Some(request.scope))?
+    let result = compact_input(pending, request)?
+    let source = finish_read(d, move pending, move v.keys)
+    Compaction { source: move source, result: move result }
+}
+
+/// Compact without verification or opening keys. Consult source.left_out
+/// and source.end before interpreting the written file as complete.
+pub fn compact(
+    d: [u8], options: ReadOptions, request: CompactOptions,
+) -> Compaction fails { ReadStopped, CompactError } {
+    let v = verifier(VerificationKeys {}, options.capacity.cryptographic_units)?
+    let o = Openings {}
+    let pending = validated_input(d, options, mut v, [], mut o, .Some(request.scope))?
+    let result = compact_input(pending, request)?
+    let source = finish_read(d, move pending, move v.keys)
+    Compaction { source: move source, result: move result }
+}

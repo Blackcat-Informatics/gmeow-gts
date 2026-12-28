@@ -203,7 +203,7 @@ priv fn label_set(
 /// refusal outcomes. They share a single cumulative labelled-byte budget.
 priv fn label_folds(
     mut segments: Vec<Segment>, file: [BlobEntry], dataset: Dataset, capacity: Capacity, mut findings: Vec<Finding>,
-    mut credit: LabellingCredit,
+    mut credit: LabellingCredit, mut file_labels: OwnLabels, compacting: Option<CompactScope>,
 ) -> ContentDigest fails { ReadStopped } {
     let budget = Budget { limit: capacity.labelled_bytes_per_read }
     let limit = capacity.labelled_lines
@@ -229,7 +229,7 @@ priv fn label_folds(
             continue
         }
         let before = credit.remaining
-        let labels = OwnLabels { capture: claimed(segments[i].report) }
+        let labels = OwnLabels { capture: claimed(segments[i].report) || compacting == .Some(.Segment(i)) }
         let digest = ContentDigest.Absent
         let own_findings: Vec<Finding> = []
         if segments.len() == 1 {
@@ -255,6 +255,6 @@ priv fn label_folds(
     if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
     if !supported || !dataset.graph.complete { return .Unsupported }
     credit.stage = .FileLabelling
-    let labels = OwnLabels {}
-    label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut labels)?
+    file_labels.capture = compacting == .Some(.File)
+    label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut file_labels)?
 }
