@@ -361,7 +361,7 @@ priv fn collect_segment(
         for language in facts.languages { languages.push(intern_text(mut file, language.clone())) }
         let literal_kinds: Map<u64, u64> = Map.new()
         for t in facts.terms {
-            let term = judge_term(d, t, segment, scope.doubt, mut values, mut issues)
+            let term = judge_term(d, t, segment, scope.doubt, false, mut values, mut issues)
             if term.readable && (t.kind == 2 || t.kind == 5) {
                 term.name = literal_id(mut file, values, d, t, languages)
             } else if term.readable && t.text is .Some(text) {

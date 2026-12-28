@@ -75,16 +75,20 @@ pub struct FoldContent {
 priv fn delivered_term(
     file: Dataset, ids: [u64], term: OrderedTerm, labels: OwnLabels, mut value: u64,
 ) -> ContentTerm {
-    let name = file.names.keys_view()[term.symbol]
     if term.kind == 6 || term.kind == 7 {
         value += 1
         return .Value(value - 1)
     }
+    direct_term(file, ids, term.symbol, labels)
+}
+
+priv fn direct_term(file: Dataset, ids: [u64], symbol: u64, labels: OwnLabels) -> ContentTerm {
+    let name = file.names.keys_view()[symbol]
     if name.triple is .Some(t) {
         return .Triple { subject: ids[t.subject], predicate: ids[t.predicate], object: ids[t.object] }
     }
     if !name.source.is_empty() {
-        return .Blank { source: name.source.clone(), position: labels.positions.get_cloned(term.symbol) }
+        return .Blank { source: name.source.clone(), position: labels.positions.get_cloned(symbol) }
     }
     if name.literal is .Some(t) {
         let lexical = file.texts.keys_view()[t.lexical].clone()

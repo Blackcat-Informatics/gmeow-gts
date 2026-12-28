@@ -272,6 +272,46 @@ The writer sorts and deduplicates the records. To fit the P1 limits it
 drops measurements first, then byte targets, preserving the exact filler
 and tear records.
 
+### Read by range
+
+Use `gts.read_by_range(length, move query, move capacity)` for a P7
+sparse read. Supply a `gts.RangeSource` that returns the requested
+bytes of one stable file or `.None` on failure. The reader observes
+`gts.ReadSignal` once before LOCATE. Cancellation gives
+`ReadStopped.Cancelled` without an answer.
+
+```blood
+let query = gts.RangeQuery {
+    segment_end: bytes.len(), target: .Graph(.None), suppression: true,
+}
+let answer = provide { gts.RangeSource.Bytes(bytes) } {
+    provide { gts.ReadSignal.Clear } {
+        gts.read_by_range(bytes.len(), move query, gts.Capacity {})?
+    }
+}
+```
+
+Select the default graph with `.Graph(.None)`, an IRI graph with
+`.Graph(.Some(text))` or a unit with `.Unit(digest)`. The digest is a
+byte vector. Each item gives the position in the segment and either
+a row whose ids index `answer.terms` or the unit bytes. A pack member
+also gives its directory index. A term by reference carries its
+digest and length. No value is rebuilt. Suppression gives each row a
+visibility when the query requests it.
+
+The reader checks the locator, index and offsets, requires a registry 3
+opener and verifies each fetched frame against its local predecessor.
+It checks direct dependencies of stored references once and follows
+no second hop. A present `answer.reason` means unknown. The reader
+withholds all items and terms on failure. After the opener passes,
+`answer.scope` gives the header offset to use as the end of the
+preceding segment. An empty answer establishes no absence. Use a
+whole read to check the chain, signatures or sealed content.
+
+Call `answer.encode(mut out)` for the seven fields of the P7 answer.
+The values, ordered half-open byte ranges in `answer.ranges` and total
+charge in `answer.charged` stay outside that encoding.
+
 ### Read a file
 
 When the work budget permits, `gts.read` returns a `Report` even for damaged input. `gts.read_sound` fails with `Refused`
@@ -709,7 +749,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, inclusion, consistency, range and file proofs, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
 | P6 | Hedged and deterministic composite signing, co-signing, verification of both components, coverage, trust and frame authentication |
-| P7 | Whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
+| P7 | Sparse graph and unit queries, whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, single-key segment writing, inner frames, encrypted member indexes and seal scope |
 
 The reader checks the size of each segment fold and the file fold before
@@ -841,7 +881,7 @@ make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
 The engine lacks multi-key and mixed clear and sealed writing,
-forward and sparse access, conversion from the first generation and checks
+forward access, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
 
@@ -998,6 +1038,11 @@ filler tables it reconstructs each original cut from the two marks and checks
 the complete suffix through the resync identifier byte for byte. The
 `append-filler-limits` cases compare the required length in `Report.filler`
 directly. Zero means the writer appends no filler.
+
+For P7 sparse reads the observer uses the query and limits supplied
+with each case. It compares the entire encoded answer, each range in
+read order and the charge. Where the case supplies values it checks
+IRI rows or the lengths and SHA-256 digests of unit bytes.
 
 For a stored whole observation the observer compares its byte count and
 digest in addition to the read fields. A case with `observation_result_file`

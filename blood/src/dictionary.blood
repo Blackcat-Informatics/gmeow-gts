@@ -121,7 +121,7 @@ priv fn report_resolution(mut frame: FrameReport, r: Resolution) {
 /// Evaluate the first applicable condition only. File findings never
 /// depend on whether a reference can also be resolved in the own fold.
 priv fn judge_term(
-    d: Dictionary, t: TermFact, segment: u64, doubt: bool, mut values: Values, mut issues: Resolution,
+    d: Dictionary, t: TermFact, segment: u64, doubt: bool, sparse: bool, mut values: Values, mut issues: Resolution,
 ) -> Defined {
     let result = Defined { kind: t.kind, indirect: t.kind == 5 || t.kind == 7 }
     let candidate: Option<Candidate> = .None
@@ -161,7 +161,7 @@ priv fn judge_term(
         if !subject.readable || !predicate.readable || !object.readable { return result }
         own = subject.own && predicate.own && object.own
     }
-    if t.reference is .Some(pair) {
+    if !sparse && t.reference is .Some(pair) {
         let .Some(found) = candidate else {
             if !values.missing.contains(pair) {
                 values.missing.insert(pair)

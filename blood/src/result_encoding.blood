@@ -13,7 +13,7 @@ pub enum ResultUnavailable {
     FileDigest
 }
 
-priv fn put_capacity(mut out: std.bytes.Bytes, cap: Capacity) {
+priv fn put_capacity(mut out: std.bytes.Bytes, cap: Capacity, access: u64) {
     put_array(mut out, 11)
     put_uint(mut out, cap.stored_bytes_per_frame)
     put_uint(mut out, cap.decoded_bytes_per_frame)
@@ -25,7 +25,7 @@ priv fn put_capacity(mut out: std.bytes.Bytes, cap: Capacity) {
     put_uint(mut out, cap.rebuilt_bytes_per_read)
     put_uint(mut out, cap.formed_bytes_per_read)
     put_uint(mut out, cap.labelled_bytes_per_read)
-    put_uint(mut out, 1)
+    put_uint(mut out, access)
 }
 
 priv fn put_result_digest(mut out: std.bytes.Bytes, digest: Option<[u8; 32]>) {
@@ -106,7 +106,7 @@ pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUna
     put_uint(mut out, 1)
     put_uint(mut out, REGISTRY_VERSION)
     put_array(mut out, 0)
-    put_capacity(mut out, report.capacity)
+    put_capacity(mut out, report.capacity, 1)
     if report.marks is .Some(limits) {
         out.push_bytes(b"\x82\x02")
         limits.encode(mut out)

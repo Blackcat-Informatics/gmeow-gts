@@ -32,14 +32,9 @@ priv fn hides(
     true
 }
 
-/// Only actual RDF and binding occurrences count. Neither a datatype
-/// field nor a dictionary definition alone makes a term occur.
-/// Traverse interned terms once in each direction to avoid expanding
-/// a shared chain for every line that points into it.
-priv fn hidden_terms(file: Dataset, mut matched: Set<u64>) -> Vec<bool> {
-    let names = file.names.keys_view()
-    let g = file.graph
-    let used = Vec.filled<bool>(names.len(), false)
+/// Mark terms used directly by a row before descending into triples.
+priv fn line_terms(g: GraphFold, count: u64) -> Vec<bool> {
+    let used = Vec.filled<bool>(count, false)
     for q in g.quads.keys_view() { mark_row(mut used, q) }
     for q in g.annotations.keys_view() { mark_row(mut used, q) }
     for id in g.empty.keys_view() { used[id] = true }
@@ -48,6 +43,17 @@ priv fn hidden_terms(file: Dataset, mut matched: Set<u64>) -> Vec<bool> {
         used[r.triple] = true
         if r.graph is .Some(id) { used[id] = true }
     }
+    used
+}
+
+/// Only actual RDF and binding occurrences count. Neither a datatype
+/// field nor a dictionary definition alone makes a term occur.
+/// Traverse interned terms once in each direction to avoid expanding
+/// a shared chain for every line that points into it.
+priv fn hidden_terms(file: Dataset, mut matched: Set<u64>) -> Vec<bool> {
+    let names = file.names.keys_view()
+    let g = file.graph
+    let used = line_terms(g, names.len())
     for record in g.records.keys_view() {
         if record.suppression == 0 && record.slots[0] is .Term(id) { used[id] = true }
     }

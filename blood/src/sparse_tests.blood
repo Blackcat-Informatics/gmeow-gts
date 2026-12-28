@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn ask_unit(d: [u8], digest: [u8], move capacity: Capacity) -> RangeAnswer fails { ReadStopped } {
+    let query = RangeQuery { segment_end: d.len(), target: .Unit(range_bytes(digest)), suppression: true }
+    provide { RangeSource.Bytes(d) } {
+        provide { ReadSignal.Clear } { read_by_range(d.len(), move query, move capacity)? }
+    }
+}
+
+test "P7 sparse unit lookup skips unrelated bodies and charges each admitted range once" {
+    let w = Writer.new()
+    let other: Vec<u8> = Vec.filled(5000, 42)
+    let _ = w.blob(other, .None)
+    let digest = w.blob(b"answer", .Some("text/plain"))
+    let d = w.finish_indexed(true)?
+    let a = ask_unit(d, digest, Capacity { labelling_units: 0, cryptographic_units: 0 })?
+    assert a.reason == .None && a.items.len() == 1
+    assert a.items[0].position == 2 && a.items[0].member == .None
+    assert a.items[0].value is .Unit(bytes) && bytes.view_of() == b"answer"
+    assert a.scope is .Some(s) && s.header_offset == 0 && s.frame_count == .Some(2)
+    let total: u64 = 0
+    for i in 0..a.ranges.len() {
+        let span = a.ranges[i]
+        assert span.to <= 500 || span.from > 5000
+        for j in 0..i {
+            assert span.to <= a.ranges[j].from || span.from >= a.ranges[j].to
+        }
+        total += span.len()
+    }
+    assert total == a.charged && total < other.len()
+    let limited = ask_unit(d, digest, Capacity { decoded_bytes_per_read: total - 1 })?
+    assert limited.reason == .Some(.Capacity) && limited.items.is_empty()
+    assert limited.ranges.len() + 1 == a.ranges.len()
+    let bad = ask_unit(d, b"", Capacity {})?
+    assert bad.reason == .Some(.Query) && bad.scope is .Some(s) && s.frame_count == .None
+}
+
+test "P7 sparse pack references return every claimed occurrence or none on a later failure" {
+    let w = Writer.with_references()
+    let digest = w.keys.unit_digest(b"yes")
+    for i in 0..2 {
+        let p = Pack.new()
+        let _ = p.blob(b"yes", .None)
+        let _ = p.chunk(b"no")?
+        let _ = p.chunk(b"yes")?
+        let _ = w.pack(move p)?
+    }
+    let d = w.finish_indexed(false)?
+    let a = ask_unit(d, digest, Capacity {})?
+    assert a.reason == .None && a.items.len() == 4
+    for i in 0..4 {
+        assert a.items[i].position == i / 2 + 1 && a.items[i].member == .Some((i % 2) * 2)
+        assert a.items[i].value is .Unit(bytes) && bytes.view_of() == b"yes"
+    }
+    let total: u64 = 0
+    for span in a.ranges { total += span.len() }
+    assert a.charged > total
+    let limited = ask_unit(d, digest, Capacity { decoded_bytes_per_read: a.charged - 1 })?
+    assert limited.reason == .Some(.Capacity) && limited.items.is_empty() && limited.charged == total
+    let absent = ask_unit(d, gts.hash.Contexts.new().unit_digest(b"other"), Capacity {})?
+    assert absent.reason == .None && absent.items.is_empty() && absent.charged < total
+}
+
+priv fn ask_graph(
+    d: [u8], move graph: Option<str>, suppression: bool, move capacity: Capacity,
+) -> RangeAnswer fails { ReadStopped } {
+    let query = RangeQuery { segment_end: d.len(), target: .Graph(move graph), suppression }
+    provide { RangeSource.Bytes(d) } {
+        provide { ReadSignal.Clear } { read_by_range(d.len(), move query, move capacity)? }
+    }
+}
+
+test "P7 sparse graph aliases preserve row positions, hidden lines and empty declarations" {
+    let w = Writer.new()
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(3) }
+    let other = Quad { subject: 3, predicate: 1, object: 2, graph: .None }
+    let alias = Quad { subject: 2, predicate: 1, object: 3, graph: .Some(4) }
+    w.iri_graph(IriGraph {
+        iris: ["urn:s", "urn:p", "urn:o", "urn:g", "urn:g", "unused"], quads: [q, other, alias, q],
+        annotations: [Annotation { row: alias, count: 5 }], empty_graphs: [3],
+    })?
+    suppress_term(mut w, b"\x82\x01\x00")
+    let d = w.finish_indexed(false)?
+    let a = ask_graph(d, .Some("urn:g"), true, Capacity {})?
+    assert a.reason == .None && a.items.len() == 5 && a.terms.len() == 4
+    assert a.items[0].index == 0 && a.items[0].visible == .Some(false)
+    assert a.items[1].index == 2 && a.items[1].visible == .Some(true)
+    assert a.items[2].index == 3 && a.items[2].visible == .Some(false)
+    assert a.items[3].value is .Row(.Annotation(v)) && v.count == 5 && v.row.graph == .Some(3)
+    assert a.items[4].value is .Row(.EmptyGraph(3))
+    let plain = ask_graph(d, .None, false, Capacity {})?
+    assert plain.reason == .None && plain.items.len() == 1 && plain.items[0].visible == .None
+    assert plain.items[0].value is .Row(.Quad(row)) && plain.terms[row.subject] == .Direct(.Iri("urn:g"))
+    let small = ask_graph(d, .None, false, Capacity { formed_bytes_per_read: 0 })?
+    assert small.reason == .Some(.Capacity) && small.items.is_empty()
+}
+
+test "P7 sparse literals need no value and refuse active suppression without exposing rows" {
+    let w = Writer.new()
+    write_iris(mut w, ["s", "p"])
+    let digest = w.keys.unit_digest(b"unavailable")
+    reference_text(mut w, 2, digest, 11)
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    write_statements(mut w, 0, IriGraph { quads: [q] }, false, 0, 1)
+    suppress_term(mut w, b"\x82\x01\x00")
+    let d = w.finish_indexed(false)?
+    let a = ask_graph(d, .None, false, Capacity {})?
+    assert a.reason == .None && a.items.len() == 1 && a.items[0].by_reference
+    assert a.items[0].value is .Row(.Quad(row)) && a.terms[row.object] == .LiteralRef {
+        digest, length: 11, form: 2, datatype: .None, language: .Some("en"),
+    }
+    let withheld = ask_graph(d, .None, true, Capacity {})?
+    assert withheld.reason == .Some(.Value) && withheld.items.is_empty() && withheld.terms.is_empty()
+}
+
+test "P7 sparse selection uses later graph aliases without admitting forward references" {
+    let w = Writer.new()
+    write_iris(mut w, ["s", "p", "o"])
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(3) }
+    let g = IriGraph { quads: [q] }
+    write_statements(mut w, 0, g, false, 0, 1)
+    write_iris(mut w, ["g"])
+    write_statements(mut w, 0, g, false, 0, 1)
+    let d = w.finish_indexed(true)?
+    let a = ask_graph(d, .Some("g"), false, Capacity {})?
+    assert a.reason == .None && a.items.len() == 1 && a.items[0].position == 4
+}
+
+test "P7 sparse cancellation precedes LOCATE and failed ranges are charged before reading" {
+    let query = RangeQuery { segment_end: 11, target: .Graph(.None) }
+    provide { RangeSource.Bytes(b"") } {
+        provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+            assert try { read_by_range(11, query.clone(), Capacity {})? } is .Err(.Cancelled)
+        }
+        provide { ReadSignal.Clear } {
+            let refused = read_by_range(11, query.clone(), Capacity { decoded_bytes_per_read: 10 })?
+            assert refused.reason == .Some(.Capacity) && refused.ranges.is_empty()
+            let failed = read_by_range(11, move query, Capacity {})?
+            assert failed.reason == .Some(.Read) && failed.charged == 11 && failed.ranges.len() == 1
+        }
+    }
+}
+
+test "P7 a sparse reference verifies its direct dependency once and rejects a second hop" {
+    let w = Writer.with_references()
+    let digest = w.keys.unit_digest(b"member")
+    let start: u64 = 0
+    for i in 0..3 {
+        let p = Pack.new()
+        let _ = p.chunk(b"member")?
+        start = w.out.len()
+        let _ = w.pack(move p)?
+    }
+    // Only the third pack is named. The first supplies its bytes.
+    w.locations.clear()
+    w.locations.push(PackLocation { frame: 2, member: 0, digest })
+    let d = w.finish_indexed(false)?
+    let a = ask_unit(d, digest, Capacity {})?
+    assert a.reason == .None && a.items.len() == 1 && a.items[0].position == 3
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(d, start) else { fail BadIndexFixture {} }
+    let e = read_envelope(mut walker, d, start, end, REGISTRY_VERSION, 0)
+    assert e.storage == .Reference(0)
+    d[e.at[8] - 1] = 1
+    let indirect = ask_unit(d, digest, Capacity {})?
+    assert indirect.reason == .Some(.Payload) && indirect.items.is_empty()
+    assert indirect.charged < a.charged
+}
+
+test "P7 a selected pack must name every matching member and a damaged link is never healed" {
+    let w = Writer.new()
+    let p = Pack.new()
+    let digest = p.blob(b"member", .None)
+    let _ = p.chunk(b"member")?
+    let _ = w.pack(move p)?
+    w.locations.truncate(1)
+    let _ = w.commit()
+    let d = w.finish_indexed(false)?
+    let missing = ask_unit(d, digest, Capacity {})?
+    assert missing.reason == .Some(.Contradiction) && missing.items.is_empty()
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(d, PLAIN.len()) else { fail BadIndexFixture {} }
+    d[end - 2] ^= 1
+    let broken = ask_unit(d, digest, Capacity {})?
+    assert broken.reason == .Some(.Identifier) && broken.items.is_empty()
+}

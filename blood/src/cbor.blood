@@ -212,6 +212,44 @@ pub fn Walker.walk_for_append(mut w: Walker, d: [u8], at: u64, limit: u64) -> (E
     (extent, limit - remaining + extra)
 }
 
+priv fn step_value(mut w: Walker, h: Head) {
+    if h.major == TAG {
+        open(mut w, DEFINITE, 1)
+    } else if h.info == INDEFINITE {
+        open(mut w, if h.major == MAP { OPEN_MAP } else { OPEN_ARRAY }, 0)
+    } else if (h.major == ARRAY || h.major == MAP) && h.arg > 0 {
+        // A map of 2^63 or more pairs has more elements than any input has bytes.
+        let left = if h.major == ARRAY { h.arg } else if h.arg >> 63 == 0 { h.arg * 2 } else { std.u64.MAX }
+        open(mut w, DEFINITE, left)
+    } else {
+        close(mut w)
+    }
+}
+
+/// Advance a fresh or continuing sparse walk by a single head.
+/// The caller crosses the declared bytes of each definite string.
+/// Return true at the end of the item and None for a framing error
+/// or a refusal at the nesting limit. Reset after a refusal.
+pub fn Walker.step(mut w: Walker, h: Head, enclosing: u64) -> Option<bool> {
+    if h.major == SIMPLE && h.info == INDEFINITE {
+        if w.depth == 0 { return .None }
+        let kind = w.kind[w.depth - 1]
+        if kind == DEFINITE || kind == OPEN_MAP_VALUE { return .None }
+        w.depth -= 1
+        close(mut w)
+    } else if w.depth > 0 && w.kind[w.depth - 1] == OPEN_STRING {
+        if h.major.to_u64() != w.left[w.depth - 1] || h.info == INDEFINITE { return .None }
+    } else {
+        if enclosing >= NESTING_LIMIT - w.depth { return .None }
+        if (h.major == BYTES || h.major == TEXT) && h.info == INDEFINITE {
+            open(mut w, OPEN_STRING, h.major.to_u64())
+        } else {
+            step_value(mut w, h)
+        }
+    }
+    .Some(w.depth == 0)
+}
+
 /// On a tear, i names the interrupted head, string or missing child.
 priv fn walk_one(mut w: Walker, d: [u8], mut i: u64) -> Extent {
     w.depth = 0
@@ -243,17 +281,7 @@ priv fn walk_one(mut w: Walker, d: [u8], mut i: u64) -> Extent {
             close(mut w)
         } else {
             i += h.size
-            if h.major == TAG {
-                open(mut w, DEFINITE, 1)
-            } else if h.info == INDEFINITE {
-                open(mut w, if h.major == MAP { OPEN_MAP } else { OPEN_ARRAY }, 0)
-            } else if (h.major == ARRAY || h.major == MAP) && h.arg > 0 {
-                // A map of 2^63 or more pairs has more elements than any input has bytes.
-                let left = if h.major == ARRAY { h.arg } else if h.arg >> 63 == 0 { h.arg * 2 } else { std.u64.MAX }
-                open(mut w, DEFINITE, left)
-            } else {
-                close(mut w)
-            }
+            step_value(mut w, h)
         }
         if w.depth == 0 { return .Complete { end: i } }
     }

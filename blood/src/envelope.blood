@@ -158,7 +158,7 @@ priv fn check_signatures(
 }
 
 /// Reads element 7 and applies its rules.
-priv fn read_storage(d: [u8], mut e: Envelope, registry: u64) fails { gts.cbor.Violation } {
+priv fn read_storage(d: [u8], mut e: Envelope, registry: u64, heads_only: bool) fails { gts.cbor.Violation } {
     let at = e.at[7]
     let n = gts.cbor.read_array(d, mut at)?
     if n == 0 { refuse(at, .WrongLength)? }
@@ -176,7 +176,7 @@ priv fn read_storage(d: [u8], mut e: Envelope, registry: u64) fails { gts.cbor.V
         let codec_at = at
         let codec = gts.cbor.read_uint(d, mut at)?
         if codec == 0 || codec > 1 && registry == REGISTRY_VERSION { refuse(codec_at, .UnregisteredValue)? }
-        let check = gts.cbor.read_fixed(d, mut at, 16)?
+        let check = digest_field(d, mut at, 16, heads_only)?
         e.storage = .Compressed { codec, known: codec == 1, check }
         if e.decoded_length == .Some(0) {
             e.spoiled = true
@@ -203,20 +203,11 @@ priv fn read_storage(d: [u8], mut e: Envelope, registry: u64) fails { gts.cbor.V
     }
 }
 
-/// Reads the complete item `d[start..end]`, which begins with the octets of a frame, and applies
-/// the field rules of the envelope in the order of its elements. `registry` is the registry version
-/// of the segment.
-priv fn read_envelope(
-    mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, registry: u64, stored_limit: u64,
-) -> Envelope {
-    let e = Envelope { start, end, at: [0; 12] }
-    let p = start + 1
-    for i in 0..11 {
-        e.at[i] = p
-        if w.walk(d, p) is .Complete { end: next } { p = next }
-    }
-    e.at[11] = p
-
+/// R4 on elements 1 to 7. A range scan has only the heads of
+/// the two fixed-width strings outside the content record.
+priv fn envelope_head(
+    mut w: gts.cbor.Walker, d: [u8], mut e: Envelope, registry: u64, heads_only: bool,
+) {
     let at = e.at[1]
     match try { gts.cbor.read_uint(d, mut at)? } {
         .Ok(t) => {
@@ -257,12 +248,42 @@ priv fn read_envelope(
         .Err(v) => { note(mut e, 5, v.reason) }
     }
     at = e.at[6]
-    match try { gts.cbor.read_fixed(d, mut at, 32)? } {
+    match try { digest_field(d, mut at, 32, heads_only)? } {
         .Ok(s) => { e.digest = .Some(s) }
         .Err(v) => { note(mut e, 6, v.reason) }
     }
-    if try { read_storage(d, mut e, registry)? } is .Err(v) { note(mut e, 7, v.reason) }
-    at = e.at[8]
+    if try { read_storage(d, mut e, registry, heads_only)? } is .Err(v) { note(mut e, 7, v.reason) }
+}
+
+/// A skipped string has no bytes to address in the compact head.
+/// Its declared size and head form still have to pass R4.
+priv fn digest_field(
+    d: [u8], mut at: u64, size: u64, heads_only: bool,
+) -> gts.cbor.Span fails { gts.cbor.Violation } {
+    if !heads_only { return gts.cbor.read_fixed(d, mut at, size)? }
+    let .Whole(h) = gts.cbor.read_head(d, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    if h.major != gts.cbor.BYTES || !h.is_shortest() || h.arg != size { refuse(at, .WrongLength)? }
+    at += h.size
+    gts.cbor.Span { from: at, to: at }
+}
+
+/// Reads the complete item `d[start..end]`, which begins with the octets of a frame, and applies
+/// the field rules of the envelope in the order of its elements. `registry` is the registry version
+/// of the segment.
+priv fn read_envelope(
+    mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, registry: u64, stored_limit: u64,
+) -> Envelope {
+    let e = Envelope { start, end, at: [0; 12] }
+    let p = start + 1
+    for i in 0..11 {
+        e.at[i] = p
+        if w.walk(d, p) is .Complete { end: next } { p = next }
+    }
+    e.at[11] = p
+
+    envelope_head(mut w, d, mut e, registry, false)
+    let t = e.frame_type ?? 0
+    let at = e.at[8]
     match try { gts.cbor.read_bytes(d, mut at)? } {
         .Ok(s) => {
             e.payload = .Some(s)

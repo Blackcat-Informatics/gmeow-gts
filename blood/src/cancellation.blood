@@ -4,7 +4,7 @@
 namespace gts
 
 
-/// A caller's cancellation signal for one whole read. Check the signal
+/// A caller's cancellation signal for one read. Check the signal
 /// without blocking. A true value ends the read immediately.
 pub service ReadSignal {
     fn cancelled() -> bool
