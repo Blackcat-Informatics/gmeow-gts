@@ -40,10 +40,7 @@ func TestSigGrammarFilesAreFramesAroundTheirEntries(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			writer, err := NewSegmentWriter(SegmentOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
+			writer := readerInputOpener(1)
 			if _, err := writer.append(blob.frameType, blob.content, blob.payload, func(Digest) ([]byte, error) { return entry, nil }); err != nil {
 				t.Fatal(err)
 			}

@@ -122,14 +122,20 @@ private fun pastCheck(segment: WireSegment, outcome: OpenerOutcome, data: WireBy
     return if (unitDigest(data.slice(start, place)).contentEquals(past.bytes)) PastCheck.MATCHES else PastCheck.DIFFERS
 }
 
-private fun resultOpener(segment: WireSegment, outcome: OpenerOutcome, data: WireBytes, count: PastCount): ResultOpener {
+private fun resultOpener(
+    segment: WireSegment,
+    outcome: OpenerOutcome,
+    data: WireBytes,
+    count: PastCount,
+    readerRegistry: ULong,
+): ResultOpener {
     if (segment.opener.kind == OpenerKind.HEADER) return HeaderOpener
     val value = segment.opener.value
     val displaced: Boolean
     val marksIgnored: Int
     if (value is DecodedResync) {
         displaced = value.displaced
-        marksIgnored = value.marksIgnored
+        marksIgnored = value.marksIgnoredBy(readerRegistry)
     } else {
         // An item unreadable before its `offset` field is displaced (P7, 1.2).
         displaced = statedOffset(segment) != segment.opener.item.offset.toULong()
@@ -210,7 +216,7 @@ fun segmentResults(read: ContentRead, data: WireBytes, capacity: ContentCapacity
                 ordinal,
                 segment.opener.item.offset,
                 segment.endOffset - segment.opener.item.offset,
-                resultOpener(segment, outcome, data, count),
+                resultOpener(segment, outcome, data, count, read.wire.readerRegistry),
                 segment.opener.identifier,
                 header?.registryVersion,
                 header?.hashAlgorithm,

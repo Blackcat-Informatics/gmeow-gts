@@ -48,7 +48,7 @@ private class RdfProjector {
         when (item.kind) {
             ItemKind.HEADER, ItemKind.RESYNC -> {
                 if (item.problem != null) malformed(item.problem)
-                rdfRequire(item.opener?.registry == 1uL && item.effectiveId != null, "unsupported_opener")
+                rdfRequire(item.opener?.registry?.let { it == 1uL || it == 3uL } == true && item.effectiveId != null, "unsupported_opener")
                 dictionary = RdfDictionary(graph, pool)
                 values.beginSegment()
             }

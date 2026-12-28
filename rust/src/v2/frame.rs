@@ -7,7 +7,10 @@ use std::{error::Error, fmt, str};
 
 use ciborium::value::Value;
 
-use super::{Decoder, HeaderError, MalformedReason, REGISTRY_VERSION};
+use super::{
+    sealing::open::{KEYS, SEALED},
+    Decoder, HeaderError, MalformedReason, REGISTRY_VERSION,
+};
 use crate::wire;
 
 const FRAME: u64 = 2;
@@ -18,8 +21,25 @@ pub(super) const INDEX: u64 = 15;
 pub(super) const PARITY: u64 = 16;
 /// The registry version 3 closing index that claims no fold (P5 4.1a).
 pub(super) const STRUCTURAL_INDEX: u64 = 21;
+/// The registry version 3 frame type that holds the unit substring filter of one blob, chunk or
+/// pack member (P5 4.6).
+pub(super) const STRING_INDEX: u64 = 25;
+/// The registry version 3 frame type of a P10 snapshot record.
+pub(super) const SNAPSHOT: u64 = 19;
+/// The registry version 3 frame type of a P11 exact-byte certification.
+pub(super) const CERTIFICATION: u64 = 20;
+/// The registry version 3 frame type of a P5 segment summary.
+pub(super) const SUMMARY: u64 = 22;
+/// The registry version 3 frame type of a P12 state slot, the one transparent type of version 3.
+pub(super) const STATE_PAGE: u64 = 23;
+/// The registry version 3 frame type of a P12 operation descriptor.
+pub(super) const EXECUTABLE: u64 = 24;
+/// The registry version 3 frame type of a P5 source index.
+pub(super) const SOURCE_INDEX: u64 = 26;
 /// The registry version that adds the `structural_index` frame type (P2 section 9b).
 pub(super) const STRUCTURAL_REGISTRY_VERSION: u64 = 3;
+/// The `storage` tag of `stored_reference` (P1 3.1a).
+const STORED_REFERENCE: u64 = 3;
 const DIGEST_HEAD: [u8; 2] = [0x58, 0x20];
 /// The `storage` element `[stored_plain]`.
 const PLAIN_STORAGE: [u8; 2] = [0x81, 0x01];
@@ -63,6 +83,11 @@ pub enum Storage<'a> {
         codec: u64,
         /// The check bytes stored with the compressed payload.
         stored_check: &'a [u8; 16],
+    },
+    /// The payload of the ordinary frame at `target` of the same segment (P1 3.1a).
+    Reference {
+        /// The ordinal of the referred frame among the ordinary frames of the segment.
+        target: u64,
     },
     /// A storage form this reader does not implement, kept as raw fields.
     Unknown {
@@ -149,12 +174,22 @@ pub(super) fn check_stored_chunks<'a>(
     else {
         return None;
     };
+    Some(stored_check_of(codec, chunks) == stored_check[..])
+}
+
+/// The 16 bytes of the stored check of a payload stored under `codec` (P1).
+pub(super) fn stored_check_of<'a>(
+    codec: u64,
+    chunks: impl IntoIterator<Item = &'a [u8]>,
+) -> [u8; 16] {
     let mut hash = blake3::Hasher::new_derive_key("gts2 stored");
     hash.update(&wire::encode(&Value::Array(vec![Value::from(codec)])));
     for chunk in chunks {
         hash.update(chunk);
     }
-    Some(hash.finalize().as_bytes()[..16] == stored_check[..])
+    let mut check = [0; 16];
+    check.copy_from_slice(&hash.finalize().as_bytes()[..16]);
+    check
 }
 
 pub(super) fn frame_identifier(predecessor: &[u8; 32], fields: &[u8]) -> [u8; 32] {
@@ -183,10 +218,41 @@ pub(super) const fn last_frame_type(version: u64) -> u64 {
     }
 }
 
+/// Whether a frame of `frame_type` and `critical` is of a type that registry version `reader` does
+/// not hold and is not critical: it is opaque with `unknown_frame_type`, gives the fold nothing and
+/// the fold goes on (P2-58; P7 1.3, FOLD, rule 1).
+pub(super) const fn unknown_ancillary(frame_type: u64, critical: bool, reader: u64) -> bool {
+    !critical && frame_type > last_frame_type(reader)
+}
+
 /// Whether a reader of `reader` reading a segment of `segment` holds the `structural_index`
 /// frame type: it holds the type at the lower of the two registry versions (P1 2.7).
 pub(super) const fn holds_structural_index(segment: u64, reader: u64) -> bool {
     segment >= STRUCTURAL_REGISTRY_VERSION && reader >= STRUCTURAL_REGISTRY_VERSION
+}
+
+/// Whether a reader of `reader` reading a segment of `segment` holds the `string_index` frame type
+/// and the `stored_reference` storage form: both are registry version 3 additions held at the
+/// lower of the two versions (P1 2.7).
+pub(super) const fn holds_string_index(segment: u64, reader: u64) -> bool {
+    segment >= STRUCTURAL_REGISTRY_VERSION && reader >= STRUCTURAL_REGISTRY_VERSION
+}
+
+/// How a reader of `reader` meets the `stored_reference` storage form in a segment of `segment`:
+/// `None` when the reader does not hold it, `Some(true)` when it holds it and the segment may use
+/// it, and `Some(false)` when it holds it and the segment is of an earlier registry version.
+pub(super) const fn reference_storage(segment: u64, reader: u64) -> Option<bool> {
+    if reader >= STRUCTURAL_REGISTRY_VERSION {
+        Some(segment >= STRUCTURAL_REGISTRY_VERSION)
+    } else {
+        None
+    }
+}
+
+/// Whether a frame of `frame_type` may refer to the payload of an earlier frame (P1-40a): a frame
+/// of the terms to value types or a pack.
+pub(super) const fn reference_eligible(frame_type: u64) -> bool {
+    matches!(frame_type, 1..=11 | 13)
 }
 
 /// Whether a frame of `frame_type` is a closing index frame at the registry version `known` that
@@ -292,6 +358,25 @@ impl<'a> Decoder<'a> {
         self.code(if newer { u64::MAX } else { last })
     }
 
+    /// Read a frame type of a segment of `segment` as a reader of `reader` does (P2-57, P2-58). A
+    /// type above the version of the segment is unknown when the segment is above the reader, a
+    /// forbidden combination when the reader holds it, and unregistered otherwise.
+    fn frame_type(&mut self, segment: u64, reader: u64) -> Result<u64, HeaderError> {
+        let start = self.offset;
+        let frame_type = self.registry_code(last_frame_type(segment), true)?;
+        if segment > reader || frame_type <= last_frame_type(segment) {
+            return Ok(frame_type);
+        }
+        Err(HeaderError {
+            reason: if frame_type <= last_frame_type(reader) {
+                MalformedReason::ForbiddenCombination
+            } else {
+                MalformedReason::UnregisteredValue
+            },
+            offset: start,
+        })
+    }
+
     fn media_type_shape(&mut self) -> Result<(), HeaderError> {
         let error = self.error(MalformedReason::WrongLength);
         let size = self.head(4)?;
@@ -314,12 +399,71 @@ impl<'a> Decoder<'a> {
         Ok(())
     }
 
-    /// The content record of a `structural_index`: that of an `index` (P5 4.1a).
-    pub(super) fn structural_index_content(&mut self) -> Result<(), HeaderError> {
-        self.frame_content(INDEX)
+    /// The content record of a `string_index`: the binding of its target occurrence (P5 4.6).
+    pub(super) fn string_index_content(&mut self) -> Result<(), HeaderError> {
+        self.record(6)?;
+        self.uint()?;
+        self.option(Self::uint)?;
+        self.record(2)?;
+        let algorithm = self.uint()?;
+        self.byte_string((algorithm == 1).then_some(32))?;
+        for _ in 0..3 {
+            self.uint()?;
+        }
+        Ok(())
     }
 
-    pub(super) fn frame_content(&mut self, frame_type: u64) -> Result<(), HeaderError> {
+    /// The content record of a frame type of registry version 3 (P1 3.2): the empty record of a
+    /// `snapshot` and a `certification`, `[first_frame, frame_count]` of a `summary`, the slot
+    /// fields of a `state_page`, `[revision]` of an `executable`, and the records of the three
+    /// index types.
+    fn version_three_content(&mut self, frame_type: u64) -> Result<(), HeaderError> {
+        match frame_type {
+            STRUCTURAL_INDEX => self.structural_index_content(),
+            STRING_INDEX => self.string_index_content(),
+            SUMMARY => self.uints(2),
+            EXECUTABLE => self.uints(1),
+            SOURCE_INDEX => self.uints(5),
+            STATE_PAGE => {
+                self.record(6)?;
+                self.uint()?;
+                self.fixed::<32>()?;
+                self.record(2)?;
+                self.record(2)?;
+                let algorithm = self.uint()?;
+                self.byte_string((algorithm == 1).then_some(32))?;
+                self.uint()?;
+                for _ in 0..3 {
+                    self.uint()?;
+                }
+                Ok(())
+            }
+            _ => self.record(0),
+        }
+    }
+
+    /// A record of `arity` unsigned integers.
+    fn uints(&mut self, arity: u64) -> Result<(), HeaderError> {
+        self.record(arity)?;
+        for _ in 0..arity {
+            self.uint()?;
+        }
+        Ok(())
+    }
+
+    /// The content record of a `structural_index`: that of an `index` (P5 4.1a).
+    pub(super) fn structural_index_content(&mut self) -> Result<(), HeaderError> {
+        self.frame_content(INDEX, false)
+    }
+
+    /// The content record of `frame_type`. `sealing` states that the reader implements registry
+    /// version 2, so that it knows the records of `keys` and `sealed` frames (P8 4.2, 6.1) and judges
+    /// them whatever the segment's version (P1 3.1); otherwise their content stays opaque.
+    pub(super) fn frame_content(
+        &mut self,
+        frame_type: u64,
+        sealing: bool,
+    ) -> Result<(), HeaderError> {
         if frame_type == 1 {
             self.record(4)?;
             self.uint()?;
@@ -343,6 +487,8 @@ impl<'a> Decoder<'a> {
             12 => b"num",
             14 | 15 => b"ud",
             16 => b"uuudd",
+            KEYS if sealing => b"uu",
+            SEALED if sealing => b"uud",
             _ => return self.closed_item(),
         };
         self.record(shape.len() as u64)?;
@@ -370,13 +516,29 @@ impl<'a> Decoder<'a> {
         &mut self,
         newer: bool,
         decoded_length: u64,
+        reference: Option<bool>,
     ) -> Result<Storage<'a>, HeaderError> {
         let error = self.error(MalformedReason::WrongLength);
         let size = self.head(4)?;
         if size == 0 {
             return Err(error);
         }
-        let tag = self.registry_code(2, newer)?;
+        // A reader that holds `stored_reference` finds it forbidden in a segment of an earlier
+        // registry version (P1-40b and P1 2.7 (a)).
+        if reference == Some(false)
+            && Decoder::new(self.bytes, self.offset).uint() == Ok(STORED_REFERENCE)
+        {
+            return Err(HeaderError {
+                reason: MalformedReason::ForbiddenCombination,
+                ..error
+            });
+        }
+        let last_tag = if reference == Some(true) {
+            STORED_REFERENCE
+        } else {
+            2
+        };
+        let tag = self.registry_code(last_tag, newer)?;
         match tag {
             1 if size == 1 => Ok(Storage::Plain),
             2 if size == 3 => {
@@ -394,6 +556,14 @@ impl<'a> Decoder<'a> {
                 })
             }
             1 | 2 => Err(error),
+            STORED_REFERENCE if reference == Some(true) => {
+                if size != 2 {
+                    return Err(error);
+                }
+                Ok(Storage::Reference {
+                    target: self.uint()?,
+                })
+            }
             _ => {
                 for _ in 1..size {
                     self.closed_item()?;
@@ -436,21 +606,24 @@ impl<'a> Decoder<'a> {
         Ok(signatures)
     }
 
-    /// Read the identity fields of a frame. `structural` states that the reader holds the
-    /// `structural_index` frame type for the segment, so that the type has its own flags and
-    /// content record; otherwise the type is unknown and its content stays opaque.
+    /// Read the identity fields of a frame. `versions` holds the registry version of the segment and
+    /// that of the reader, by which the type is judged; without it the type is any. `held` states that the reader holds the registry
+    /// version 3 frame types (19 to 26) for the segment, so that each has its own flags and content
+    /// record (P1 3.2, P2 9b); otherwise the type is unknown and its content stays opaque.
+    /// `sealing` states that the reader implements registry version 2 ([`Self::frame_content`]).
     pub(super) fn frame_identity(
         &mut self,
-        newer: Option<bool>,
-        structural: bool,
+        versions: Option<(u64, u64)>,
+        held: bool,
+        sealing: bool,
     ) -> Result<Identity<'a>, HeaderError> {
         let start = self.offset;
-        let frame_type = match newer {
-            Some(newer) => self.registry_code(PARITY, newer)?,
+        let frame_type = match versions {
+            Some((segment, reader)) => self.frame_type(segment, reader)?,
             None => self.uint()?,
         };
-        let structural = structural && frame_type == STRUCTURAL_INDEX;
-        let check_flags = newer.is_some() && (frame_type <= PARITY || structural);
+        let version_three = held && (SNAPSHOT..=SOURCE_INDEX).contains(&frame_type);
+        let check_flags = versions.is_some() && (frame_type <= PARITY || version_three);
         let error = self.error(MalformedReason::ForbiddenCombination);
         let critical = self.boolean()?;
         if check_flags && critical != (frame_type < COMMIT) {
@@ -458,14 +631,14 @@ impl<'a> Decoder<'a> {
         }
         let error = self.error(MalformedReason::ForbiddenCombination);
         let transparent = self.boolean()?;
-        if check_flags && transparent != (frame_type == PARITY) {
+        if check_flags && transparent != (frame_type == PARITY || frame_type == STATE_PAGE) {
             return Err(error);
         }
         let content_start = self.offset;
-        if structural {
-            self.structural_index_content()?;
+        if version_three {
+            self.version_three_content(frame_type)?;
         } else {
-            self.frame_content(frame_type)?;
+            self.frame_content(frame_type, sealing)?;
         }
         let content = &self.bytes[content_start..self.offset];
         let length_offset = self.offset;
@@ -575,7 +748,7 @@ fn decode_envelope(
     parity_only: bool,
 ) -> Result<(Frame<'_>, usize), FrameError> {
     let mut decoder = Decoder::new(data, offset);
-    let newer = registry_version > REGISTRY_VERSION;
+    let newer = registry_version > reader_version;
     decoder.record(11)?;
     let kind_error = decoder.error(MalformedReason::UnregisteredValue);
     if decoder.uint()? != FRAME {
@@ -591,26 +764,52 @@ fn decode_envelope(
         payload_digest,
         encoded: identity_fields,
     } = decoder.frame_identity(
-        Some(newer),
+        Some((registry_version, reader_version)),
         holds_structural_index(registry_version, reader_version),
+        reader_version >= 2,
     )?;
 
     let error = decoder.error(MalformedReason::ForbiddenCombination);
     if parity_only && (frame_type != PARITY || !decoder.starts_with(&PLAIN_STORAGE)) {
         return Err(error.into());
     }
-    let storage = decoder.storage(newer, decoded_length)?;
-    if frame_type == PARITY && storage != Storage::Plain {
+    let held = holds_string_index(registry_version, reader_version);
+    let storage = decoder.storage(
+        newer,
+        decoded_length,
+        reference_storage(registry_version, reader_version),
+    )?;
+    // A parity frame, and from registry version 3 a certification, a state slot, an operation
+    // descriptor and both unit and source indexes, are stored plain (P1 3.2; P11 1.1).
+    let plain_only = frame_type == PARITY
+        || (held
+            && matches!(
+                frame_type,
+                CERTIFICATION | STATE_PAGE | EXECUTABLE | STRING_INDEX | SOURCE_INDEX
+            ));
+    if plain_only && storage != Storage::Plain {
         return Err(error.into());
     }
+    if matches!(storage, Storage::Reference { .. })
+        && (!reference_eligible(frame_type) || decoded_length == 0)
+    {
+        return Err(error.into());
+    }
+    let payload_error = decoder.error(MalformedReason::ForbiddenCombination);
     let stored_payload = decoder.byte_string(None)?;
+    if matches!(storage, Storage::Reference { .. }) && !stored_payload.is_empty() {
+        return Err(payload_error.into());
+    }
     let identifier = decoder.fixed::<32>()?;
     let error = decoder.error(MalformedReason::ForbiddenCombination);
     if parity_only && !decoder.starts_with(&NO_SIGNATURES) {
         return Err(error.into());
     }
-    let signatures = decoder.signatures(registry_version > reader_version)?;
-    if frame_type == PARITY && !signatures.is_empty() {
+    let signatures = decoder.signatures(newer)?;
+    // A parity frame, a certification and a state slot carry no signature (P1 3.2; P11 1.1).
+    if (frame_type == PARITY || (held && matches!(frame_type, CERTIFICATION | STATE_PAGE)))
+        && !signatures.is_empty()
+    {
         return Err(error.into());
     }
     Ok((
@@ -679,7 +878,7 @@ pub(super) fn encode_plain_frame_with_identifier(
     if frame_type == STRUCTURAL_INDEX {
         decoder.structural_index_content()
     } else {
-        decoder.frame_content(frame_type)
+        decoder.frame_content(frame_type, false)
     }
     .map_err(|error| FrameError {
         reason: error.reason,

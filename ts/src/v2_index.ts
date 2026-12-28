@@ -101,6 +101,10 @@ export function readIndexPayload(
           root: Uint8Array;
           directory: Uint8Array;
           members: Uint8Array;
+          /** The claimed statistics, as written; absent in a structural index. */
+          statistics: Uint8Array | undefined;
+          /** The claimed content digest of an index that claims a fold, when it is present. */
+          contentDigest: Uint8Array | undefined;
       }
     | { ok: false; kind: "malformed"; error: HeaderError }
     | { ok: false; kind: "unknown"; offset: number } {
@@ -134,6 +138,7 @@ export function readIndexPayload(
             }
         }
         const directory = payload.subarray(directoryAt, cursor.offset);
+        const statisticsAt = cursor.offset;
         if (!structural) {
             cursor.record(4);
             for (let field = 0; field < 3; field++) cursor.uint();
@@ -144,8 +149,13 @@ export function readIndexPayload(
                 cursor.uint();
             }
         }
+        const statistics = structural
+            ? undefined
+            : payload.subarray(statisticsAt, cursor.offset);
         const root = cursor.byteString(32);
-        if (!structural) cursor.option((d) => d.byteString(32));
+        const contentDigest = structural
+            ? undefined
+            : cursor.option((d) => d.byteString(32));
         const membersAt = cursor.offset;
         const records = cursor.head(4);
         for (let record = 0n; record < records; record++) {
@@ -163,6 +173,8 @@ export function readIndexPayload(
             root,
             directory,
             members: payload.subarray(membersAt),
+            statistics,
+            contentDigest,
         };
     } catch (failure) {
         if (failure instanceof HeaderError) {

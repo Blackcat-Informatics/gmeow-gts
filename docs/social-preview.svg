@@ -84,11 +84,11 @@
     <circle cx="712" cy="430" r="11" fill="#4285f4"/><text x="732" y="440">Python</text>
     <circle cx="876" cy="430" r="11" fill="#34a853"/><text x="896" y="440">Go</text>
     <circle cx="968" cy="430" r="11" fill="#fbbc05"/><text x="988" y="440">TypeScript</text>
-    <circle cx="582" cy="472" r="11" fill="#7b3f98"/><text x="602" y="482">Smalltalk</text>
-    <circle cx="782" cy="472" r="11" fill="#ff6f00"/><text x="802" y="482">Kotlin</text>
+    <circle cx="582" cy="480" r="11" fill="#7b3f98"/><text x="602" y="490">Smalltalk</text>
+    <circle cx="782" cy="480" r="11" fill="#ff6f00"/><text x="802" y="490">Kotlin</text>
   </g>
 
-  <text class="mono" x="570" y="506" font-size="23" fill="#7488a0">content-addressed · append-only · MIT OR Apache-2.0</text>
+  <text class="mono" x="570" y="552" font-size="21" fill="#7488a0">content-addressed · append-only · MIT OR Apache-2.0</text>
 
   <!-- Accent bar -->
   <g>

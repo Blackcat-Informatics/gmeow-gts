@@ -564,6 +564,192 @@ for _name, _text, _hex, _ok in (
     )
 
 
+# Registered header parameters keep their RFC 9052 types at the header boundary
+# (S1 §9.2): label 2 is a nonempty array of labels (protected only), label 3 is
+# a text string or unsigned integer, labels 4, 5 and 6 are byte strings and
+# label 7 is a countersignature structure. Each case names the single rule it exercises.
+_REGISTERED_CASES: tuple[tuple[str, str, dict[int, object], bool], ...] = (
+    ("label-5-bstr", "label 5 (IV) is a byte string", {1: _ALG_EDDSA, 5: b"iv"}, True),
+    ("label-5-text", "label 5 (IV) is a text string", {1: _ALG_EDDSA, 5: "iv"}, False),
+    (
+        "label-6-bstr",
+        "label 6 (Partial IV) is a byte string",
+        {1: _ALG_EDDSA, 6: b"partial"},
+        True,
+    ),
+    ("label-6-int", "label 6 (Partial IV) is an integer", {1: _ALG_EDDSA, 6: 1}, False),
+    (
+        "label-7-countersignature",
+        "label 7 is one countersignature structure",
+        {1: _ALG_EDDSA, 7: [b"", {}, b"signature"]},
+        True,
+    ),
+    (
+        "label-7-countersignature-list",
+        "label 7 is a list of countersignature structures",
+        {1: _ALG_EDDSA, 7: [[b"", {}, b"signature"]]},
+        True,
+    ),
+    ("label-7-empty-array", "label 7 is an empty array", {1: _ALG_EDDSA, 7: []}, False),
+    (
+        "label-7-bad-entry",
+        "label 7 has an integer where the signature belongs",
+        {1: _ALG_EDDSA, 7: [b"", {}, 0]},
+        False,
+    ),
+    (
+        "label-2-crit-labels",
+        "label 2 is a nonempty array of integer and text labels",
+        {1: _ALG_EDDSA, 2: [1, "x", -65537]},
+        True,
+    ),
+    ("label-2-empty-array", "label 2 is an empty array", {1: _ALG_EDDSA, 2: []}, False),
+    (
+        "label-2-bstr-entry",
+        "label 2 has a byte string where a label belongs",
+        {1: _ALG_EDDSA, 2: [1, b"x"]},
+        False,
+    ),
+    (
+        "label-2-null-entry",
+        "label 2 has null where a label belongs",
+        {1: _ALG_EDDSA, 2: [1, None]},
+        False,
+    ),
+    (
+        "label-2-int",
+        "label 2 is an integer, not an array",
+        {1: _ALG_EDDSA, 2: 1},
+        False,
+    ),
+    (
+        "label-3-text",
+        "label 3 (content type) is a text string",
+        {1: _ALG_EDDSA, 3: "application/gts"},
+        True,
+    ),
+    (
+        "label-3-uint",
+        "label 3 (content type) is an unsigned integer",
+        {1: _ALG_EDDSA, 3: 60},
+        True,
+    ),
+    (
+        "label-3-zero",
+        "label 3 (content type) is the unsigned integer zero",
+        {1: _ALG_EDDSA, 3: 0},
+        True,
+    ),
+    (
+        "label-3-negative",
+        "label 3 (content type) is a negative integer",
+        {1: _ALG_EDDSA, 3: -1},
+        False,
+    ),
+    (
+        "label-3-bstr",
+        "label 3 (content type) is a byte string",
+        {1: _ALG_EDDSA, 3: b"application/gts"},
+        False,
+    ),
+    (
+        "label-3-array",
+        "label 3 (content type) is an array",
+        {1: _ALG_EDDSA, 3: ["a"]},
+        False,
+    ),
+    (
+        "label-4-bstr",
+        "label 4 (kid) is a byte string in the protected header",
+        {1: _ALG_EDDSA, 4: b"test-kid"},
+        True,
+    ),
+    (
+        "label-4-text",
+        "label 4 (kid) is a text string in the protected header",
+        {1: _ALG_EDDSA, 4: "test-kid"},
+        False,
+    ),
+    (
+        "label-4-int",
+        "label 4 (kid) is an integer in the protected header",
+        {1: _ALG_EDDSA, 4: 1},
+        False,
+    ),
+    (
+        "private-label-registered-names",
+        "a private label holds a map reusing labels 5, 6 and 7 for unrelated values",
+        {1: _ALG_EDDSA, -65537: {5: False, 6: 1, 7: []}},
+        True,
+    ),
+)
+for _name, _text, _header, _ok in _REGISTERED_CASES:
+    _ALG_CASES["sigalg-" + _name] = _header_case(
+        "Header parameter: " + _text + (": accepted." if _ok else ": malformed."),
+        cbor2.dumps(_header).hex(),
+        _ok,
+    )
+
+
+# The same rules at the unprotected map: every registered label keeps its type,
+# and label 2 is allowed in the protected map only. Each case carries a valid
+# kid beside the single offending parameter.
+def _unprotected_case(
+    text: str, unprotected: dict[int, object]
+) -> tuple[str, _CoseBuilder, str, str, bool]:
+    def build(sk: Ed25519PrivateKey, kid: str, fid: bytes) -> bytes:
+        return _ed25519_cose(sk, _protected({_ALG: _ALG_EDDSA}), kid, fid, unprotected)
+
+    return (
+        "Header parameter: " + text + ": malformed.",
+        build,
+        "invalid",
+        "invalid",
+        False,
+    )
+
+
+_UNPROTECTED_CASES: tuple[tuple[str, str, dict[int, object]], ...] = (
+    (
+        "unprotected-kid-text",
+        "unprotected kid is a text string",
+        {_KID: "test-kid"},
+    ),
+    (
+        "unprotected-label-2",
+        "label 2 appears in the unprotected map",
+        {_KID: b"test-kid", 2: [1]},
+    ),
+    (
+        "unprotected-label-3-array",
+        "label 3 (content type) is an array in the unprotected map",
+        {_KID: b"test-kid", 3: [1]},
+    ),
+    (
+        "unprotected-label-3-float",
+        "label 3 (content type) is the float 0.0 in the unprotected map",
+        {_KID: b"test-kid", 3: 0.0},
+    ),
+    (
+        "unprotected-label-5-text",
+        "label 5 (IV) is a text string in the unprotected map",
+        {_KID: b"test-kid", 5: "iv"},
+    ),
+    (
+        "unprotected-label-6-int",
+        "label 6 (Partial IV) is an integer in the unprotected map",
+        {_KID: b"test-kid", 6: 1},
+    ),
+    (
+        "unprotected-label-7-empty-array",
+        "label 7 is an empty array in the unprotected map",
+        {_KID: b"test-kid", 7: []},
+    ),
+)
+for _name, _text, _unprotected in _UNPROTECTED_CASES:
+    _ALG_CASES["sigalg-" + _name] = _unprotected_case(_text, _unprotected)
+
+
 def _alg_file(sk: Ed25519PrivateKey, kid: str, build: _CoseBuilder) -> bytes:
     """The ``basic`` file with every frame signature replaced by ``build``'s COSE.
 
@@ -632,8 +818,8 @@ def main() -> None:
             "status_with_key": with_key,
             "status_without_key": without_key,
         }
-        if reports_kid:
-            alg_case["reported_kid"] = kid
+        # An explicit null means the engine must report no kid at all.
+        alg_case["reported_kid"] = kid if reports_kid else None
         (VECTORS_DIR / f"{name}.json").write_text(
             json.dumps(alg_case, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )

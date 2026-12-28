@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2BudgetExhausted,
 	#superclass : #Error,
-	#instVars : [ 'resource', 'stage' ],
+	#instVars : [ 'resource', 'stage', 'nested' ],
 	#category : #'Gts-Core'
 }
 
@@ -35,4 +35,15 @@ GtsV2BudgetExhausted >> stage [
 GtsV2BudgetExhausted >> encoding [
 	"The deterministic encoding of the read_stopped variant 1 of P7: the resource of the credit and the stage tag."
 	^ GtsCborWriter encode: { 1. resource. stage }
+]
+
+{ #category : #accessing }
+GtsV2BudgetExhausted >> nested [
+	"The diagnostic { blob name. depth. stage option } of a stop inside a nested read of PF-bundle, or nil for a stop of the outer read. It stands beside the read_stopped value and is not part of its encoding."
+	^ nested
+]
+
+{ #category : #accessing }
+GtsV2BudgetExhausted >> nested: aDiagnostic [
+	nested := aDiagnostic
 ]

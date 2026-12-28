@@ -48,14 +48,15 @@ else
   fi
   docker build -t "${JULIA_IMAGE}" julia
   docker run --rm \
-    -e GTS_LIBGTS=/workspace/rust/target/debug/libgts.so \
-    -e LD_LIBRARY_PATH=/workspace/rust/target/debug \
+    -e GTS_LIBGTS=/gts-capi-target/libgts.so \
+    -e LD_LIBRARY_PATH=/gts-capi-target \
     -e JULIA_NUM_THREADS="${JULIA_NUM_THREADS}" \
     -e GTS_WRAPPER_CLEAN_VECTOR=/workspace/vectors/01-minimal.gts \
     -e GTS_WRAPPER_DAMAGED_VECTOR=/workspace/vectors/04-damaged-frame.gts \
     -e GTS_WRAPPER_EMPTY_VECTOR=/workspace/vectors/28-empty-file.gts \
     -e GTS_WRAPPER_BAD_NQUADS="${GTS_WRAPPER_BAD_NQUADS}" \
     -v "${ROOT}:/workspace" \
+    -v "$(readlink -f "${CAPI_TARGET}"):/gts-capi-target" \
     -w /workspace \
     "${JULIA_IMAGE}" \
     sh -c 'rm -rf /tmp/gmeowgts-julia-package && cp -R julia /tmp/gmeowgts-julia-package && julia --project=/tmp/gmeowgts-julia-package /tmp/gmeowgts-julia-package/test/runtests.jl'

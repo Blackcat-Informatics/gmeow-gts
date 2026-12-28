@@ -69,6 +69,35 @@ def recover(
         return layout.recover(_snapshot(file, layout, meter), meter)
 
 
+def frozen_manifest(
+    release: bytes,
+    definition: Pin,
+    instance: bytes,
+    epoch: int,
+    schema: Pin,
+    layout: Pin,
+    generation: int,
+    image: Pin,
+) -> bytes:
+    """Encode the P12-14 manifest of an observation without graph or projection."""
+    return cbor2.dumps(
+        [
+            "gts2 frozen state",
+            1,
+            release,
+            pin_record(definition),
+            instance,
+            epoch,
+            pin_record(schema),
+            pin_record(layout),
+            generation,
+            pin_record(image),
+            [1],
+            [1],
+        ]
+    )
+
+
 def freeze_blobs(storage: Storage, layout: Layout, meter: Meter) -> tuple[bytes, bytes]:
     """Return immutable P4 payloads in publication order for a direct observation.
 
@@ -77,21 +106,15 @@ def freeze_blobs(storage: Storage, layout: Layout, meter: Meter) -> tuple[bytes,
     """
     state = recover(storage, layout, meter, freeze=True)
     image = Pin(digest(state.image, meter), len(state.image))
-    manifest = cbor2.dumps(
-        [
-            "gts2 frozen state",
-            1,
-            layout.release,
-            pin_record(layout.definition),
-            layout.instance,
-            0,
-            pin_record(layout.schema),
-            pin_record(layout.placement),
-            state.generation,
-            pin_record(image),
-            [1],
-            [1],
-        ]
+    manifest = frozen_manifest(
+        layout.release,
+        layout.definition,
+        layout.instance,
+        layout.epoch,
+        layout.schema,
+        layout.placement,
+        state.generation,
+        image,
     )
     return state.image, manifest
 

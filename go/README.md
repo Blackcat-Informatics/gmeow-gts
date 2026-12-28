@@ -59,12 +59,17 @@ call `v2.NewForwardReader(ctx, capacity, inputs)`. Pass the returned history to
 `history.Latest()` owns the last successful observation and `reader.Spent()`
 reports completed debits, including work before the stop.
 
-Use `v2.NewStructuralSegmentWriter` for a registry 3 segment. Call
+Every segment opener that the writers emit, a resync opener included, declares
+registry 3. `v2.DefaultReadCapacity()` declares a registry 1 reader, which
+reports `unsupported_registry_version` for such a segment. Read writer output
+with `v2.ReaderCapacity()`.
+
+Use `v2.NewStructuralSegmentWriter` for a segment with a structural index. Call
 `AppendStructuralIndex` after the final commit and before offsets or a locator.
 The writer derives type runs, graph ranges, the range root and pack members
 from the ordinary frames. Call `Finish` to obtain the completed segment.
 Offsets, a locator, `Finish` and `Resync` require the structural index first.
-`Bytes` can snapshot an unfinished prefix. The default `v2.NewSegmentWriter` writes registry 1.
+`Bytes` can snapshot an unfinished prefix.
 
 Whole reads check all four structural claims. Forward reads check the count,
 head and range root and deliver the other claims as unverified arrivals.
@@ -111,6 +116,12 @@ the error.
 Use `v2.RecoverState` and `v2.PublishState` on an existing working file.
 Read the [storage, authority and recovery requirements](STATE.md) before
 supplying a storage adapter or a private key.
+
+## Published snapshots
+
+The whole and forward readers judge the dedicated close of a P10
+publication and report its pin. The [publication reading
+design](SNAPSHOT.md) states the checks and where each outcome is reported.
 
 ## Frozen observations
 

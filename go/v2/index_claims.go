@@ -93,13 +93,13 @@ func (c *indexClaims) observeWritten(kind uint64, content, payload []byte) error
 	var rows []sourceRow
 	var members []foldPackMember
 	if _, ok := rowPayloadSizes[kind]; ok {
-		decoded, failure := decodeRows(kind, content, payload, 3, nil, func(id uint64) writtenAlike { return writtenAlike{key: id} })
+		decoded, failure := decodeRows(kind, content, payload, false, nil, func(id uint64) writtenAlike { return writtenAlike{key: id} })
 		if failure != nil {
 			return fmt.Errorf("cannot index rows of type %d: %s", kind, failure.reason)
 		}
 		rows = decoded.rows
 	} else if kind == packFrameType {
-		decoded, failure := decodeBlobContent(kind, content, payload, uint64(len(payload)), 3)
+		decoded, failure := decodeBlobContent(kind, content, payload, uint64(len(payload)), false)
 		if failure != nil {
 			return fmt.Errorf("cannot index pack: %s", failure.reason)
 		}

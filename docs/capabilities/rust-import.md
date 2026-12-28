@@ -20,6 +20,7 @@ bindings:
     - gmeow_gts::test_crate::from_nquads::skips_comment_and_blank_lines_and_ends_a_statement_at_the_first_dot
     - gmeow_gts::test_crate::from_nquads::compact_blank_node_and_language_tag_delimiters_roundtrip
     - gmeow_gts::test_crate::from_nquads::literals_lang_and_datatype_roundtrip
+    - gmeow_gts::v2::import::tests::singleton_storage_choice_matches_encoded_payload_at_the_limit
     - gmeow_gts::test_crate::from_nquads::directional_language_literals_roundtrip
     - gmeow_gts::test_crate::from_nquads::rejects_empty_blank_node_label_and_language_tag
     - gmeow_gts::test_crate::from_nquads::rejects_explicit_language_string_datatypes_and_unknown_base_directions
@@ -160,4 +161,5 @@ No bound test covers the language-tag subtag rules, the IRI characters `<` and `
 | `gmeow_gts::test_crate::v2_from_nquads::refuses_triple_subjects_outside_the_v2_position_rules` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_from_nquads::splits_quad_rows_into_frames_of_at_most_16384` | test | [Contract](#contract) |
 | `gmeow_gts::v2::import::tests::imported_literal_forms_share_a_value_and_charge_pack_frames` | test | [Contract](#contract), [Constraints](#constraints) |
+| `gmeow_gts::v2::import::tests::singleton_storage_choice_matches_encoded_payload_at_the_limit` | test | [Verification](#verification) |
 <!-- raf:generated:end -->

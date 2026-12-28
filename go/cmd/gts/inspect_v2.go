@@ -22,7 +22,7 @@ var frameNamesV2 = [...]string{
 }
 
 func inspectFile(path string, data []byte) bool {
-	result := v2.InspectWire(data, v2.DefaultReadCapacity())
+	result := v2.InspectWire(data, v2.ReaderCapacity())
 	recoveryClean := reportRecoveryV2(result.PrefixGap, result.ResyncRefusal, func(offset int, message string) {
 		fmt.Printf("  byte %d: %s\n", offset, message)
 	})
@@ -86,13 +86,13 @@ func printOpenerV2(ordinal int, segment v2.Segment) bool {
 			fmt.Printf("    resync displaced to byte %d\n", item.Offset)
 		}
 	}
-	if opener.Registry != 1 {
+	if opener.Registry != 1 && opener.Registry != 3 {
 		fmt.Printf("    unsupported registry version %d\n", opener.Registry)
 	}
 	if opener.ID == nil {
 		fmt.Println("    opener identifier unavailable")
 	}
-	return opener.Registry == 1 && opener.ID != nil
+	return (opener.Registry == 1 || opener.Registry == 3) && opener.ID != nil
 }
 
 func printSegmentV2(ordinal int, segment v2.Segment) bool {

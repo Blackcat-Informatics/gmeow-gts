@@ -28,6 +28,7 @@ pub use canonical::CanonicalNode;
 pub use input::{Input, Line};
 pub use run::{label, label_metered};
 pub use statistics::{ComponentDimensions, ComponentStatistics, Factor, FactorKind, Statistics};
+pub(crate) use terms::TermNode;
 pub use terms::{TermId, TermPool};
 
 /// The reason of an `input` refusal (L1 7.11, rules W1 to W4), in the order of the refusals.

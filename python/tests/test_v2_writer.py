@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 """Reproduce committed and indexed v2 segments from the published corpus."""
 
+import sys
 from pathlib import Path
 
 import cbor2
@@ -14,6 +15,9 @@ from gts.v2.items import classify_item
 from gts.v2.rebuild import unit_digest
 from gts.v2.rows import AnnotationRow, EmptyGraphRow, QuadRow, encode_rows
 from gts.v2.writer import SegmentWriter, filler
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import HistoricalSegmentWriter  # noqa: E402
 
 P5 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P5"
 P7 = P5.parent / "P7"
@@ -55,8 +59,10 @@ def test_first_item_of_a_file_takes_no_filler() -> None:
 )
 def test_segment_writer_reproduces_golden_bytes(name: str, closing: bool) -> None:
     data = (P5 / f"{name}.bin").read_bytes()
+    # The stored segments declare registry version 1. The fixture writer opens
+    # at that version and the frames, links and closing items are the writer's.
     opener = decode_header(data)
-    writer = SegmentWriter(opener.header)
+    writer = HistoricalSegmentWriter(opener.header)
     offset = opener.next_offset
     while offset < len(data) and classify_item(data, offset).kind == "frame":
         frame = decode_frame(data, offset)

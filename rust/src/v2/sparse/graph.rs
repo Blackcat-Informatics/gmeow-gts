@@ -83,7 +83,7 @@ fn read_dictionary(proc: &mut Proc<'_, '_>, target: &mut Target) -> Result<(), F
         )
         .map_err(|fault| match fault {
             TermsFault::Formed => CAPACITY,
-            TermsFault::Malformed => Fault::Stop(RangeReason::Payload),
+            TermsFault::Malformed(_) => Fault::Stop(RangeReason::Payload),
         })?;
         target.dictionary.add(terms);
         target.next_at.push((k, target.dictionary.next()));

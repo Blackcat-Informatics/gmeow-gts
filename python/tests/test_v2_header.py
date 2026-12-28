@@ -9,6 +9,7 @@ import cbor2
 import pytest
 
 from gts.v2 import Header, HeaderError, Lineage, decode_header, encode_header
+from gts.v2.header import _reencode_header
 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 
@@ -23,7 +24,9 @@ def test_header_round_trip_matches_corpus(name: str, index: int) -> None:
     decoded = decode_header(data, offset)
     assert decoded.identifier == identifier
     assert decoded.next_offset == offset + length
-    assert encode_header(decoded.header) == data[offset : offset + length]
+    # The stored opener declares registry version 1: reader input that only the
+    # identifier check re-encodes, since a writer writes version 3 (P2-15).
+    assert _reencode_header(decoded.header) == data[offset : offset + length]
     assert decoded.header.canonical == 1
     if index:
         assert decoded.header.lineage is not None
@@ -65,6 +68,7 @@ def test_unknown_hash_in_newer_registry_preserves_header_fields() -> None:
 @pytest.mark.parametrize(
     "header",
     [
+        Header(registry_version=1),
         Header(registry_version=2),
         Header(profile=8),
         Header(canonical=0),
@@ -75,3 +79,7 @@ def test_unknown_hash_in_newer_registry_preserves_header_fields() -> None:
 def test_writer_refuses_unrepresentable_headers(header: Header) -> None:
     with pytest.raises(ValueError):
         encode_header(header)
+
+
+def test_writer_opener_declares_registry_three() -> None:
+    assert decode_header(encode_header(Header())).header.registry_version == 3

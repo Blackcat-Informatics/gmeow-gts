@@ -38,10 +38,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 		t.Fatalf("the second segment has %d frames ending at %d, want 3 ending at %d", len(second), secondEnd, len(stored))
 	}
 	signer := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	for _, frame := range first[:2] {
 		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
 			t.Fatal(err)
@@ -50,7 +47,7 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 	if _, err := writer.CommitSignedWith(signer); err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.Resync(); err != nil {
+	if err := writer.resync(1); err != nil {
 		t.Fatal(err)
 	}
 	for _, frame := range second[:2] {
@@ -68,5 +65,54 @@ func TestSubjectOtherSegmentIsDerivedFromTwoWrittenSegments(t *testing.T) {
 	edited := append(bytes.Clone(written[:len(written)-1]), first[2].signatures...)
 	if !bytes.Equal(edited, stored) {
 		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", edited, stored)
+	}
+}
+
+// TestResyncWritesTheStoredOpenerAtRegistry3 checks every byte of the opener that Resync
+// writes. After the first segment of P6/subject-other-segment.bin, the stored resync opener
+// declares registry version 1. The writer's opener is the stored one with the registry version
+// set to 3 (P2-15) and the identifier that follows from that field. Its lineage and offset are
+// therefore the stored ones.
+func TestResyncWritesTheStoredOpenerAtRegistry3(t *testing.T) {
+	stored := vectorBytes(t, "subject-other-segment.bin")
+	headerEnd, reason := itemEnd(stored, 0)
+	if reason != "" {
+		t.Fatalf("header: %s", reason)
+	}
+	first, firstEnd := storedFramesFrom(t, stored, headerEnd)
+	resyncEnd, reason := itemEnd(stored, firstEnd)
+	if reason != "" {
+		t.Fatalf("resync: %s", reason)
+	}
+	writer := readerInputOpener(1)
+	for _, frame := range first[:2] {
+		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := writer.CommitSignedWith(fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Resync(); err != nil {
+		t.Fatal(err)
+	}
+	written := writer.Bytes()
+	if len(written) != resyncEnd || !bytes.Equal(written[:firstEnd], stored[:firstEnd]) {
+		t.Fatalf("the written prefix has %d bytes, want the %d stored bytes before and through the opener", len(written), resyncEnd)
+	}
+	// The opener is the array head 8b, ten fields, and the 32-byte identifier of those fields
+	// under the head 8a. The registry version is the fourth field, after the two one-byte
+	// fields and the 16-byte marker.
+	want := bytes.Clone(stored[firstEnd:resyncEnd])
+	const registryAt = 1 + 2 + 17
+	fields := want[1 : len(want)-34]
+	if want[registryAt] != 1 {
+		t.Fatalf("the stored opener declares registry version %d, want 1", want[registryAt])
+	}
+	want[registryAt] = 3
+	identifier := hash("gts2 header", append([]byte{0x8a}, fields...))
+	copy(want[len(want)-32:], identifier[:])
+	if got := written[firstEnd:]; !bytes.Equal(got, want) {
+		t.Fatalf("the opener differs from the stored one at registry version 3:\n got % x\nwant % x", got, want)
 	}
 }

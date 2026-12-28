@@ -156,6 +156,13 @@ export class WorkBudget {
         this.#cancelled = options.cancelled;
     }
 
+    /** A budget with fresh credits that observes the same cancellation signal (PF-bundle section 4). */
+    child(labellingUnits: bigint, cryptographicUnits: bigint): WorkBudget {
+        return new WorkBudget(labellingUnits, cryptographicUnits, {
+            cancelled: this.#cancelled,
+        });
+    }
+
     /** The remaining value of one credit. */
     remaining(resource: BudgetResource): bigint {
         return this.#remaining[resource];

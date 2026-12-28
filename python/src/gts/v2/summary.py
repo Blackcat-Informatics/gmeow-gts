@@ -167,7 +167,7 @@ class SummaryStore:
         doubt: bool,
     ) -> None:
         """Advance one ordinary position, using only definitions known on arrival."""
-        if kind is None or kind == 18 or kind > 24 or doubt:
+        if kind is None or kind == 18 or (kind > 24 and kind != 25) or doubt:
             self.blocked = True
         if not self.blocked:
             if isinstance(contribution, TermReservation):

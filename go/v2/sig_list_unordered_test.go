@@ -26,10 +26,7 @@ func TestSigListUnorderedIsDerivedFromAWrittenFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	writer := readerInputOpener(1)
 	if _, err := writer.AppendSignedWith(frames[0].frameType, frames[0].content, frames[0].payload, keyA, keyB, composite); err != nil {
 		t.Fatal(err)
 	}

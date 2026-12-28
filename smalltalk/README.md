@@ -22,8 +22,12 @@ native cryptography.
 Build the local runtime image:
 
 ```bash
-docker build -t gmeow-gts-smalltalk smalltalk
+eval "$(scripts/zstd-reference.sh | sed 's/^/export /')"
+docker build --build-context "zstdref=${GTS_ZSTD_PREFIX}" -t gmeow-gts-smalltalk smalltalk
 ```
+
+`scripts/zstd-reference.sh` builds libzstd 1.5.7 from its release archive, checked against a pinned
+digest. The image installs that build, the reference encoder of the storage profile.
 
 Run the SUnit conformance and unit tests:
 
@@ -80,12 +84,24 @@ Use `committedFramesAt:` for the committed frame count. With registry 3
 declared by both segment and reader, whole reads check the type runs,
 graph directory, range root and pack members of a structural index.
 The Smalltalk engine has no forward or sparse read interface.
+With registry 3 declared by both segment and reader, a whole read judges the envelope,
+content record, revision, bank, coordinate and slot length of a `state_page` frame.
+It opens no slot. The reader does not judge the descriptor in an `executable` frame.
+The working-state classes judge the P12 state operations that need no descriptor inspection,
+guest runtime, signed observation, forward read or range read.
+A reader of registry 3 reads the `string_index` frame of P5 section 4.6 and the
+`stored_reference` payload storage of P1 section 3.1a. `GtsV2ContentRead>>stringIndexesAt:`
+gives the admitted indexes of a segment with the verdict of the comparison with their
+target unit. `selectStringIndexInSegment:target:literal:probeLimit:bytes:capacity:trusted:held:`
+runs the substring selection of P7 section 3.9b over the evidence of a whole read.
+`GtsV2UnitFilter class>>unitKeys:` generates the keys of P5-23e.
 
-Create a registry 3 writer with `GtsV2SegmentWriter structural`. Append
+Create a writer with `GtsV2SegmentWriter new`. Every writer opens a registry 3
+segment; no message selects another registry version. Append
 ordinary content frames with `appendType:content:payload:`, send `commit`,
 then `closeWithStructuralIndex`. The writer derives the structural index,
-offsets and locator. The `bytes` message requires this closure. The default
-`GtsV2SegmentWriter new` writes registry 1.
+offsets and locator. The `bytes` message requires this closure; `prefixBytes`
+returns the bytes written so far.
 
 The reader checks declared canonical order for quads, reifier bindings, and
 annotations within a frame and across consecutive frames of its type.

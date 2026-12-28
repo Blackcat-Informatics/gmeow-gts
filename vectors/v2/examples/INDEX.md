@@ -24,13 +24,27 @@ use the unit context and include the byte length. No network fetch is needed.
 
 ## Site release
 
-[sites.json](sites.json) sha256:a30050768c0c9981bc0a9ef083c1c80e6888e10d7930631e9d2c19bb4b72f8ee supplies two independent admissions for the
+[sites.json](sites.json) sha256:890c98ec9ade42775dce08aeff59d82dc89cdaeadd9ba70f2f83b53b2aa76763 supplies two independent admissions for the
 [first release](sites-r1.gts) sha256:254a7d607745c9ca09eaf9ee4f9288f6723811259f504b32a1ec7187e94d6432 and [update](sites-r2.gts) sha256:ef5c19c35b04fc3b74a1f4699e0b9ed39ffff6b09392f1b2343d851c77b09bd6. Run all eleven
 `files` checks. Use the file digest and release identifier as independent
 checkpoint and commit inputs. Each route gives the audience, exact URL,
 entry IRI, media type and P4 pin in order. Check every output against the
 byte table in the guide, including both copies of the stylesheet. Neither
 the inert descriptor identifier nor its assets authorize invocation.
+
+The `refusals` entry of [sites.json](sites.json) describes the negative
+[conflicting release](sites-conflict.gts) sha256:45855c8e2dba16a11b3464e181122fa66387a26063e0f16653864146dd52afc8. It is the update with the origin of `mount/b` replaced by `a`, so
+`mount/a` and `mount/b` both claim origin `a`. Its core read has no findings and
+passes the eleven checks. Admission refuses the release as a whole with
+`conflicting mount`, naming `mount/a` and `mount/b`. The refusal is an application
+result; the file profile reports nothing for it. The reference host check that refuses
+it is [`project()`](../../../python/scripts/site_admission_reference.py), kept in the
+application and not engine admission.
+
+The committed bytes of this release are the source. The generator
+[`gen_site_conflict.py`](../../../python/scripts/gen_site_conflict.py) makes fresh
+signer keys on each run and refuses to overwrite existing outputs, so the bytes are
+not reproducible from the script.
 
 ## Sealed credentials
 

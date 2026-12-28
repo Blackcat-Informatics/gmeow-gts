@@ -116,18 +116,10 @@ func storedFramesFrom(t *testing.T, data []byte, start int) ([]frameSpan, int) {
 // writeAppendSegment writes the segment of P6/cosign-append-commit.bin: the two ordinary frames
 // stored in `stored`, then one commit signed with the key of seed 01 x32 and one commit signed
 // with the key of seed 02 x32. They are the two recovered seeds that sign this file.
-func writeAppendSegment(t *testing.T, stored []byte) []byte {
+func writeAppendSegment(t *testing.T, writer *SegmentWriter, stored []byte) []byte {
 	t.Helper()
 	first := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
 	second := fixtureKey(bytes.Repeat([]byte{0x02}, ed25519.SeedSize))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	headerEnd, _ := itemEnd(stored, 0)
-	if got := writer.Bytes(); !bytes.Equal(got, stored[:headerEnd]) {
-		t.Fatalf("the header differs: % x", got)
-	}
 	frames := storedFrames(t, stored)
 	if len(frames) != 4 {
 		t.Fatalf("got %d frames, want 4", len(frames))
@@ -149,9 +141,7 @@ func writeAppendSegment(t *testing.T, stored []byte) []byte {
 // TestCosignAppendCommitIsWrittenByteForByte rebuilds P6/cosign-append-commit.bin.
 func TestCosignAppendCommitIsWrittenByteForByte(t *testing.T) {
 	stored := vectorBytes(t, "cosign-append-commit.bin")
-	if got := writeAppendSegment(t, stored); !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
+	requireWrittenBytes(t, func(writer *SegmentWriter) []byte { return writeAppendSegment(t, writer, stored) }, stored)
 }
 
 // TestCosignCapacityFilesAreWrittenByteForByte rebuilds P6/cosign-capacity-spent.bin and
@@ -162,22 +152,16 @@ func TestCosignCapacityFilesAreWrittenByteForByte(t *testing.T) {
 	for _, name := range []string{"cosign-capacity-spent.bin", "cosign-item-limit.bin"} {
 		t.Run(name, func(t *testing.T) {
 			stored := vectorBytes(t, name)
-			if got := writeCapacitySegment(t, stored); !bytes.Equal(got, stored) {
-				t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-			}
+			requireWrittenBytes(t, func(writer *SegmentWriter) []byte { return writeCapacitySegment(t, writer, stored) }, stored)
 		})
 	}
 }
 
 // writeCapacitySegment writes the two ordinary frames stored in `stored` and one commit signed
 // with the key of seed 01 x32.
-func writeCapacitySegment(t *testing.T, stored []byte) []byte {
+func writeCapacitySegment(t *testing.T, writer *SegmentWriter, stored []byte) []byte {
 	t.Helper()
 	publisher := fixtureKey(bytes.Repeat([]byte{0x01}, ed25519.SeedSize))
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	frames := storedFrames(t, stored)
 	if len(frames) != 3 {
 		t.Fatalf("got %d frames, want 3", len(frames))
@@ -200,13 +184,13 @@ func writeCapacitySegment(t *testing.T, stored []byte) []byte {
 // which starts no item.
 func TestCosignAfterTornFilesAreDerivedFromWrittenSegments(t *testing.T) {
 	const tornLength = 415
-	appended := writeAppendSegment(t, vectorBytes(t, "cosign-append-commit.bin"))
+	appended := writeAppendSegment(t, readerInputOpener(1), vectorBytes(t, "cosign-append-commit.bin"))
 	torn := vectorBytes(t, "cosign-after-torn-nothing.torn.bin")
 	if len(torn) != tornLength || !bytes.Equal(torn, appended[:tornLength]) {
 		t.Fatalf("the torn file is not the first %d bytes of cosign-append-commit.bin", tornLength)
 	}
 	capacity := vectorBytes(t, "cosign-capacity-spent.bin")
-	written := append(writeCapacitySegment(t, capacity), 0x1c)
+	written := append(writeCapacitySegment(t, readerInputOpener(1), capacity), 0x1c)
 	if stored := vectorBytes(t, "cosign-after-torn-nothing.undelimitable.bin"); !bytes.Equal(written, stored) {
 		t.Fatalf("the derived file differs from the stored one:\n got % x\nwant % x", written, stored)
 	}

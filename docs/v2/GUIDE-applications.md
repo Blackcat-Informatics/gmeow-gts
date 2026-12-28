@@ -1130,6 +1130,11 @@ inert files. Serving them grants neither invocation nor key access. The applicat
 owns URL handling, HTTP policy, SHACL validation and execution decisions. These
 checks add no profile or profile check ([P7-42](P7.md#6-the-profile-mechanism)).
 
+The reference host check for these routes and the negative release is
+[`project()`](../../python/scripts/site_admission_reference.py). It stays in the
+application and is not engine admission. It refuses a release whose two mounts claim one
+logical origin with `conflicting mount`, and it names both mounts.
+
 Compare two independent readers on the same candidate and admission inputs. Compare
 the selected commit, mounts in table order, entry pins A, B, E, M and output
 bytes before the update, then A, B, F, M afterwards. Repeat with one change at a time.
@@ -1147,6 +1152,7 @@ candidate checkpoint. Retain all core findings separately from these application
 | Name a directory, absent file or another root's file as entry point | Refused, invalid entry point |
 | Offer a second spelling that maps to `/index.html`, or one component containing a slash | Refused, path alias |
 | Assign both logical sites the same real origin and route | Refused, conflicting mount |
+| Give two mounts the same logical origin, as in the [negative release](../../vectors/v2/examples/INDEX.md#site-release) with `mount/b` claiming `a` | Refused, conflicting mount, naming both mounts |
 | Exhaust a read credit or exceed the host byte limit | Incomplete, retain the specific stop or limit |
 
 Require all four enabled mounts together. On any failed admission publish no candidate

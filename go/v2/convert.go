@@ -304,9 +304,12 @@ func segmentIntact(b *resultBuild, result SegmentResult, ordinal int) bool {
 	return true
 }
 
-// readCandidate reads the candidate independently with the converter's capacity and the
-// shared work budget, and projects the observations that result admission needs.
+// readCandidate reads the candidate independently with the converter's limits and the
+// shared work budget, and projects the observations that result admission needs. The
+// candidate is this writer's output, so the read declares the registry version the writer
+// writes, whatever version the capacity declares for the source.
 func readCandidate(ctx context.Context, file []byte, capacity ReadCapacity, work *wireSignatureBudget) (resultRead, *ReadStopped, error) {
+	capacity.RegistryVersion = writerRegistry
 	result, b, err := readWhole(ctx, file, capacity, ReadInputs{}, work, nil)
 	if work.stopped != nil {
 		return resultRead{}, work.stopped, nil

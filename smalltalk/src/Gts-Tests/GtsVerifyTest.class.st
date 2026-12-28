@@ -45,7 +45,7 @@ GtsVerifyTest >> testSignatureAlgorithmDispatchVectors [
 	| vectors |
 	vectors := '/workspace/vectors/signed' asFileReference children select: [ :each |
 		(each basename beginsWith: 'sigalg-') and: [ each basename endsWith: '.json' ] ].
-	self assert: vectors size equals: 68.
+	self assert: vectors size equals: 98.
 	vectors do: [ :file |
 		| keyed vector unkeyed |
 		vector := self jsonVectorAt: file fullName.
@@ -61,8 +61,10 @@ GtsVerifyTest >> testSignatureAlgorithmDispatchVectors [
 			self
 				assert: (GtsCLI verifySignature: signature keys: unkeyed)
 				equals: (vector at: 'status_without_key').
-			(vector includesKey: 'reported_kid') ifTrue: [
-				self assert: (signature at: 'kid') equals: (vector at: 'reported_kid') ] ] ]
+			self assert: (vector includesKey: 'reported_kid') description: file basename.
+			(vector at: 'reported_kid')
+				ifNil: [ self assert: ((signature at: 'kid' ifAbsent: [ nil ]) ifNil: [ '' ]) isEmpty description: file basename ]
+				ifNotNil: [ :kid | self assert: (signature at: 'kid') equals: kid ] ] ]
 ]
 
 { #category : #tests }
@@ -143,12 +145,12 @@ GtsVerifyTest >> testV2IndexGraphRangesCrossFramesOfTheSameType [
 			writer appendType: 2 content: #(2 1)
 				payload: (GtsCborWriter encode: #((((2 4) 1)) ((1 1)) (2) (0))).
 			range := GtsV2Range new.
-			(GtsV2Wire inspect: writer bytes) eventsDo: [ :event |
+			(GtsV2Wire inspect: writer prefixBytes) eventsDo: [ :event |
 				head := event effectiveIdentifier.
 				range add: head ].
 			index := GtsCborWriter encode: { #((2 1) (5 1) (2 1)). claim. #(0 0 0 ()). range root. #(1). #() }.
 			writer writeType: 15 content: { 3. head } payload: index.
-			findings := (self checkV2: writer bytes) second asArray.
+			findings := (self checkV2: writer prefixBytes) second asArray.
 			self assert: findings equals:
 				(case = 1 ifTrue: [ #() ] ifFalse: [ #(('index_claim_failed (index_directory)' 4 nil)) ]) ]
 ]
@@ -189,12 +191,12 @@ GtsVerifyTest >> testV2IndexComparesPackMemberIdentityAndOrder [
 		writer appendType: 8 content: { first first } payload: first second.
 		writer writeType: 13 content: #(3 2) payload: packed.
 		range := GtsV2Range new.
-		(GtsV2Wire inspect: writer bytes) eventsDo: [ :event |
+		(GtsV2Wire inspect: writer prefixBytes) eventsDo: [ :event |
 			head := event effectiveIdentifier.
 			range add: head ].
 		index := GtsCborWriter encode: { #((8 1) (13 1)). #(). #(0 0 0 ()). range root. #(1). claim }.
 		writer writeType: 15 content: { 2. head } payload: index.
-		findings := (self checkV2: writer bytes) second asArray.
+		findings := (self checkV2: writer prefixBytes) second asArray.
 		self assert: findings equals: (case = 1 ifTrue: [ #() ] ifFalse: [ #(('index_claim_failed (index_members)' 3 nil)) ]) ]
 ]
 
@@ -210,12 +212,12 @@ GtsVerifyTest >> testV2IndexChecksDamagedMembersAndSkipsOpaquePacks [
 		bytes := #[130], test first, #[65 1].
 		writer writeType: 13 content: #(1 1) payload: bytes.
 		range := GtsV2Range new.
-		(GtsV2Wire inspect: writer bytes) eventsDo: [ :event |
+		(GtsV2Wire inspect: writer prefixBytes) eventsDo: [ :event |
 			head := event effectiveIdentifier.
 			range add: head ].
 		index := GtsCborWriter encode: { #((13 1)). #(). #(0 0 0 ()). range root. #(1). #() }.
 		writer writeType: 15 content: { 1. head } payload: index.
-		result := self checkV2: writer bytes.
+		result := self checkV2: writer prefixBytes.
 		findings := result second asArray.
 		self assert: findings equals: (test third
 			ifTrue: [ { { test second. 1. nil }. { 'index_claim_failed (index_members)'. 2. nil } } ]
@@ -232,7 +234,7 @@ GtsVerifyTest >> testV2MalformedIndexDoesNotReportPartialClaims [
 		| writer findings expected |
 		writer := GtsV2SegmentWriter new.
 		writer writeType: 15 content: { 2. (ByteArray new: 32) } payload: test first.
-		findings := (self checkV2: writer bytes) second.
+		findings := (self checkV2: writer prefixBytes) second.
 		expected := 'malformed_value (', test second, ')'.
 		self assert: findings asArray equals: { { expected. 1. nil } } ]
 ]

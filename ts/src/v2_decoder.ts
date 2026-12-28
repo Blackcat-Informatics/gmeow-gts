@@ -237,14 +237,19 @@ export class Decoder {
     }
 
     /** The registry version, hash algorithm and optional profile that open a header. */
-    openerFields(knownHashOnly: boolean): {
+    openerFields(
+        knownHashOnly: boolean,
+        readerVersion: bigint,
+    ): {
         registryVersion: bigint;
         hashAlgorithm: bigint;
         profile: bigint | undefined;
     } {
         const registryVersion = this.positive();
         const hashAlgorithm = this.code(
-            knownHashOnly || registryVersion === 1n ? BLAKE3_256 : U64_MAX,
+            knownHashOnly || registryVersion <= readerVersion
+                ? BLAKE3_256
+                : U64_MAX,
         );
         const profile = this.option((d) => d.code(U64_MAX));
         return { registryVersion, hashAlgorithm, profile };

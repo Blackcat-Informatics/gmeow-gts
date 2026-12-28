@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 #
-# Developer shortcuts across the six engines. Run `just` to list recipes.
+# Developer shortcuts across the six engines and eight language wrappers. Run `just` to list recipes.
 # Requires the per-engine toolchains: cargo, go, node/npm, uv, Gradle/JDK, and Docker.
 
 set shell := ["bash", "-cu"]
@@ -12,8 +12,9 @@ default:
 
 # --- tests ----------------------------------------------------------------- #
 
-# Run every engine's test suite.
-test: test-rust test-go test-ts test-py test-kotlin test-smalltalk
+# Run every merge-gated engine's test suite. The Smalltalk suite is run by hand:
+# `just test-smalltalk`, before a merge that touches smalltalk/ or the vectors.
+test: test-rust test-go test-ts test-py test-kotlin
 
 test-rust: census-receipt
     duckdb --version
@@ -21,7 +22,40 @@ test-rust: census-receipt
     cd rust && cargo test --workspace --all-features --locked
 
 # Run the checks and behavioral tests for a merge, in order.
-merge-check: check test
+merge-check: check contracts test test-wrappers check-engine-matrix sealed-ab-second-reader interop
+
+# Exercise every C ABI wrapper with the same smoke cases as the Linux job.
+test-wrappers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for wrapper in cpp dotnet julia lua php r ruby swift; do
+        bash "$wrapper/scripts/smoke.sh"
+    done
+
+# Leaves out the jobs that are costly unoptimized; the compactions must match their listed digests.
+# Run the shared v2 vectors through every C ABI wrapper and compare each job with the Rust C ABI.
+test-wrappers-v2:
+    cd python && uv run python ../scripts/check_wrapper_v2.py "{{justfile_directory()}}/.stage/wrappers-v2"
+
+# Write the sealed A/B fixture with the Rust reader, then read it with the Python engine and
+# compare each sealed frame's outcome with the Rust reader's.
+sealed-ab-second-reader:
+    cd rust && cargo test --locked --test v2_sealed_ab -- --ignored write_sealed_ab_fixture
+    cd python && uv run python scripts/check_sealed_ab.py "{{justfile_directory()}}/.stage/sealed-ab"
+
+# Regenerate docs/GTS-ENGINE-MATRIX.md from every observer the gate can run, and fail when it
+# differs from the committed table. It runs the wrapper comparison of test-wrappers-v2 over the
+# same jobs, so this recipe replaces test-wrappers-v2 in the merge gate.
+check-engine-matrix:
+    cd python && uv run python ../scripts/regenerate_engine_matrix.py --check "{{justfile_directory()}}/.stage/engine-matrix"
+
+# Write the regenerated table over the committed one.
+engine-matrix:
+    cd python && uv run python ../scripts/regenerate_engine_matrix.py "{{justfile_directory()}}/.stage/engine-matrix"
+
+# The same comparison over every job, the costly ones included; run by hand.
+test-wrappers-v2-all:
+    cd python && uv run python ../scripts/check_wrapper_v2.py --all "{{justfile_directory()}}/.stage/wrappers-v2-all"
 
 # Run all repository hygiene and Rust static checks.
 check: check-files clippy-all bench-build census workplan audit-rust
@@ -80,12 +114,15 @@ census-receipt:
 # and debt record. Not in the commit hook; the workspace test also runs the census
 # test, so `check-rust` captures the receipt first.
 census: census-receipt
+    cargo raf-census --workspace "{{justfile_directory()}}/rust" check --lint-evidence "{{justfile_directory()}}/.stage/census/production.ttl"
     cd rust && cargo test --locked --test census
+    RAF_CENSUS_LINT_EVIDENCE="{{justfile_directory()}}/.stage/census/production.ttl" cargo raf-census --workspace "{{justfile_directory()}}/rust" debt --write
+    git diff --exit-code -- rust/census-debt.ttl
 
-# Workplan gate: capability documents and changes in progress against the sources.
-# Not in the commit hook; `check-rust` runs it.
+# Workplan gate: capability documents and changes in progress against the sources, and
+# the debt record of their orphan lines. The commit hook runs the same script.
 workplan:
-    cd rust && cargo test --locked --test workplan
+    scripts/rust-workplan.sh
 
 test-go:
     cd go && CGO_ENABLED=0 go test ./...
@@ -116,18 +153,18 @@ absent-inputs:
 test-smalltalk:
     #!/usr/bin/env bash
     set -eu
-    image="$(docker build --quiet smalltalk)"
+    eval "$(scripts/zstd-reference.sh | sed 's/^/export /')"
+    image="$(docker build --quiet --build-context "zstdref=${GTS_ZSTD_PREFIX}" smalltalk)"
     docker run --rm -v "{{justfile_directory()}}:/workspace" --entrypoint /bin/sh "$image" /workspace/smalltalk/scripts/run-tests.sh
 
 # --- lint / format --------------------------------------------------------- #
 
 # Run every engine's lint + the repo-wide pre-commit hooks.
-lint: check-quality-budget
+lint: check-quality-budget go-lint py-mypy
     cd rust && cargo fmt --check
     just clippy-all
-    cd go && go vet ./... && golangci-lint run ./...
     cd ts && npm run lint
-    cd python && uv run ruff check . && uv run mypy
+    cd python && uv run ruff check .
     cd kotlin && gradle detekt
     pre-commit run --all-files
 
@@ -145,6 +182,29 @@ clippy-all:
 # Fail if production-code quality budgets regress.
 check-quality-budget:
     python scripts/check_quality_budget.py
+
+# Lint the Go engine: vet and golangci-lint.
+go-lint:
+    cd go && go vet ./... && golangci-lint run ./...
+
+# Type-check the Python engine with mypy.
+py-mypy:
+    cd python && uv run mypy
+
+# Run the repository contract scripts that CI's "Repository contracts" step runs.
+contracts:
+    python scripts/check_cli_parity.py
+    python scripts/check_api_parity.py
+    python scripts/check_advanced_contract.py
+    python scripts/check_ecosystem_contract.py
+    python scripts/check_rust_wasm_dependency_audit.py
+    python scripts/check_security_contract.py
+    python scripts/check_crypto_deferrals.py
+    python scripts/check_quality_budget.py
+    python scripts/check_vector_manifest.py
+    python scripts/check_vector_manifest.py --self-test
+    python scripts/check_v2_conformance.py
+    python scripts/test_v2_conformance.py
 
 # Auto-format every engine.
 fmt:

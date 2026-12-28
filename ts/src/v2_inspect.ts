@@ -92,12 +92,16 @@ export interface InspectedLink {
 export function inspectLink(
     data: Uint8Array,
     offsets: FieldOffsets,
+    readerVersion = 1n,
 ): InspectedLink {
     let identity: Uint8Array | undefined;
     try {
         identity = frameIdentity(
             new Decoder(data, offsets[0]),
             undefined,
+            1n,
+            1n,
+            readerVersion,
         ).encoded;
     } catch (error) {
         if (!(error instanceof HeaderError)) throw error;
@@ -121,6 +125,7 @@ export function malformedPayload(
     data: Uint8Array,
     offsets: FieldOffsets,
     newer: boolean,
+    reference = false,
 ): MalformedPayload {
     const attempt = <T>(read: () => T): T | undefined => {
         try {
@@ -131,7 +136,7 @@ export function malformedPayload(
         }
     };
     const storage = attempt(() =>
-        readStorage(new Decoder(data, offsets[6]), newer, 1n),
+        readStorage(new Decoder(data, offsets[6]), newer, 1n, reference),
     );
     const stored = attempt(() => new Decoder(data, offsets[7]).byteString());
     const chunks = byteChunks(data, offsets[7]);

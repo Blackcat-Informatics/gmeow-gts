@@ -17,48 +17,43 @@ import (
 func TestCompositeCommitIsReproduced(t *testing.T) {
 	stored := vectorBytes(t, "auth-all.bin")
 	_, key := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	const headerLength = 11
-	frame := stored[headerLength:]
-	if frame[0] != 0x8b || frame[1] != 2 {
-		t.Fatalf("the blob frame does not start at the header end: % x", frame[:2])
-	}
-	// The blob frame: 8b 02, type, critical, transparent, content, decoded length, payload digest,
-	// storage [1], payload, identifier, signatures.
-	position := 2 + 3
-	contentEnd, reason := itemEnd(frame, position)
-	if reason != "" {
-		t.Fatalf("content: %s", reason)
-	}
-	content := frame[position:contentEnd]
-	position = contentEnd + 1 // decoded length: one byte, the payload length of two
-	digestEnd, reason := itemEnd(frame, position)
-	if reason != "" {
-		t.Fatalf("payload digest: %s", reason)
-	}
-	position = digestEnd + 2 // storage [1]
-	if frame[position] != 0x42 {
-		t.Fatalf("the payload is not a two byte string: % x", frame[position])
-	}
-	payload := frame[position+1 : position+3]
-	if _, err := writer.Append(9, content, payload); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := writer.CommitSignedWith(key); err != nil {
-		t.Fatal(err)
-	}
-	got := writer.Bytes()
-	if !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
-	for _, name := range honestSegmentFiles {
-		if !bytes.Equal(got, vectorBytes(t, name)) {
-			t.Errorf("P6/%s is not the written honest segment", name)
+	build := func(writer *SegmentWriter) []byte {
+		const headerLength = 11
+		frame := stored[headerLength:]
+		if frame[0] != 0x8b || frame[1] != 2 {
+			t.Fatalf("the blob frame does not start at the header end: % x", frame[:2])
 		}
+		// The blob frame: 8b 02, type, critical, transparent, content, decoded length, payload digest,
+		// storage [1], payload, identifier, signatures.
+		position := 2 + 3
+		contentEnd, reason := itemEnd(frame, position)
+		if reason != "" {
+			t.Fatalf("content: %s", reason)
+		}
+		content := frame[position:contentEnd]
+		position = contentEnd + 1 // decoded length: one byte, the payload length of two
+		digestEnd, reason := itemEnd(frame, position)
+		if reason != "" {
+			t.Fatalf("payload digest: %s", reason)
+		}
+		position = digestEnd + 2 // storage [1]
+		if frame[position] != 0x42 {
+			t.Fatalf("the payload is not a two byte string: % x", frame[position])
+		}
+		payload := frame[position+1 : position+3]
+		if _, err := writer.Append(9, content, payload); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.CommitSignedWith(key); err != nil {
+			t.Fatal(err)
+		}
+		return writer.Bytes()
 	}
+	want := [][]byte{stored}
+	for _, name := range honestSegmentFiles {
+		want = append(want, vectorBytes(t, name))
+	}
+	requireWrittenBytes(t, build, want...)
 }
 
 // honestSegmentFiles are the P6 input files that hold the honest segment of

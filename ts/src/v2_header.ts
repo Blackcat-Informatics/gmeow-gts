@@ -36,19 +36,28 @@ export interface DecodedHeader {
  * Decodes the header item at `offset` of `data`, which must end at the item's end (the
  * caller passes the bytes up to the item). The first malformed field determines the error.
  *
+ * A segment at or below `readerVersion`, the registry version of the reader, holds only the codes
+ * of its own version (P2-57).
+ *
  * @throws HeaderError at the first malformed field, with its reason and absolute offset.
  */
-export function decodeHeader(data: Uint8Array, offset: number): DecodedHeader {
+export function decodeHeader(
+    data: Uint8Array,
+    offset: number,
+    readerVersion = REGISTRY_VERSION,
+): DecodedHeader {
     const decoder = new Decoder(data, offset);
     decoder.record(7);
     decoder.code(1);
     const generationError = decoder.error("out_of_range");
     if (decoder.uint() !== 2n) throw generationError;
-    const { registryVersion, hashAlgorithm, profile } =
-        decoder.openerFields(false);
+    const { registryVersion, hashAlgorithm, profile } = decoder.openerFields(
+        false,
+        readerVersion,
+    );
     const knownHash = hashAlgorithm === BLAKE3_256;
     const lastKnown = (last: bigint): bigint =>
-        registryVersion > REGISTRY_VERSION ? U64_MAX : last;
+        registryVersion > readerVersion ? U64_MAX : last;
     const canonical = decoder.option((d) => d.code(lastKnown(CANONICAL_FORM)));
     const lineage = decoder.option((d) => d.lineage(knownHash));
     const nextOffset = decoder.offset;

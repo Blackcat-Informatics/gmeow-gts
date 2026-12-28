@@ -51,7 +51,7 @@ GtsV2RdfFold >> observe: event [
 		^ self ].
 	event problem ifNotNil: [ :problem | GtsV2EnvelopeError signal: problem ].
 	event startsSegment ifTrue: [
-		(event effectiveIdentifier isNil or: [ event opener registry ~= 1 ])
+		(event effectiveIdentifier isNil or: [ (#(1 3) includes: event opener registry) not ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'unsupported opener' ].
 		dictionary := OrderedCollection new.
 		dictionaryInDoubt := false.
@@ -76,7 +76,7 @@ GtsV2RdfFold >> observe: event [
 			dictionary: (dictionaryInDoubt ifTrue: [ #() ] ifFalse: [ dictionary ]) segment: blanks ].
 	(#(8 9 10 11 13) includes: type) ifTrue: [
 		^ values readType: type content: content bytes: bytes ].
-	(#(6 12 14 15) includes: type) ifTrue: [ ^ self ].
+	(#(6 12 14 15 21) includes: type) ifTrue: [ ^ self ].
 	GtsV2EnvelopeError signal: 'unsupported RDF frame type ', type printString
 ]
 

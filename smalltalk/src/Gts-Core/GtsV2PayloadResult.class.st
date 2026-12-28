@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2PayloadResult,
 	#superclass : #Object,
-	#instVars : [ 'state', 'reason', 'count', 'decoded', 'typedFailure' ],
+	#instVars : [ 'state', 'reason', 'count', 'decoded', 'typedFailure', 'inherited' ],
 	#category : #'Gts-Core'
 }
 
@@ -55,4 +55,15 @@ GtsV2PayloadResult >> typedFailure [
 { #category : #accessing }
 GtsV2PayloadResult >> typedFailure: aReason [
 	typedFailure := aReason
+]
+
+{ #category : #accessing }
+GtsV2PayloadResult >> markInherited [
+	"The result of a stored_reference whose target is unchecked: the finding of the refusal belongs to the target alone (P1-40c)."
+	inherited := true
+]
+
+{ #category : #testing }
+GtsV2PayloadResult >> isInherited [
+	^ inherited = true
 ]

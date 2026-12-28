@@ -1106,7 +1106,7 @@ function writeSubject(s: Subject): Tree {
     }
 }
 
-function writeFinding(f: Finding): Tree {
+export function writeFinding(f: Finding): Tree {
     checkReason(f.code, f.reason, "finding");
     return [
         enumCode(FINDING_CODES, f.code),

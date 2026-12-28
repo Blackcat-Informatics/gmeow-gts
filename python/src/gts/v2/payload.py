@@ -7,7 +7,7 @@ from bisect import bisect_right
 from collections.abc import Callable
 from copy import copy
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import zstandard
 
@@ -15,6 +15,7 @@ from ._zstd import ZSTD_CODEC, zstd_header
 from .frame import (
     CompressedStorage,
     Frame,
+    ReferenceStorage,
     UnknownStorage,
     _payload_digest,
     _PayloadFields,
@@ -22,6 +23,9 @@ from .frame import (
     _storage_matches,
 )
 from .framing import CBOR_PAYLOAD_TYPES, NESTING_LIMIT, depth_refusal
+
+if TYPE_CHECKING:
+    from .marks import MarkLimits
 
 _UINT_MAX = (1 << 64) - 1
 
@@ -35,11 +39,27 @@ type PayloadReason = Literal[
     "decoded_length",
     "payload_digest",
     "nesting_depth",
+    "reference_target",
 ]
 
 
 # The frame type of a sealed frame (P8 3.1); the container checks its stored bytes only.
 _SEALED_FRAME_TYPE = 18
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceTarget:
+    """The result of looking up the target of a `stored_reference` (P1 §3.1a).
+
+    A `verified` target carries its decoded bytes. An `unchecked` target carries
+    its own reason and count, which the referring frame repeats. Any other
+    outcome of the lookup is `damaged`.
+    """
+
+    state: Literal["verified", "unchecked", "damaged"]
+    decoded: bytes | memoryview | None = None
+    reason: PayloadReason | None = None
+    count: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +148,11 @@ class PayloadBudget:
         # frames are checked: a deep payload's typed grammar is judged by P1 2.7.
         self.reader_version = 1
         self.segment_version = 1
+        # The budget of the limits of an honoured `hostile` mark of the scope being
+        # read, kept over the frames of that scope alone (P7 2.1), or `None`.
+        self.scope: PayloadBudget | None = None
+        # The limits of the input `marks`, or `None` for a reader that honours no mark.
+        self.marks: MarkLimits | None = None
 
     @property
     def total_refused(self) -> bool:
@@ -202,27 +227,53 @@ class PayloadBudget:
         """Check the two per-frame limits for a plain recovery candidate."""
         return length <= self._stored_limit and length <= self._decoded_limit
 
-    def check(self, frame: Frame) -> PayloadCheck:
-        """Check a frame whose payload fields have passed envelope validation."""
-        return self._check(frame, frame.check_storage())
+    def check(
+        self, frame: Frame, target: ReferenceTarget | None = None
+    ) -> PayloadCheck:
+        """Check a frame whose payload fields have passed envelope validation.
+
+        A `stored_reference` frame is checked against the lookup `target` that the
+        caller made in its segment; without one the reference is unresolved.
+        """
+        return self._check(frame, frame.check_storage(), target)
 
     def recheck(self, frame: Frame) -> bool:
         """Require a matching stored check before charging a repair's payload."""
         stored = frame.check_storage()
         if frame.storage is not None and stored is not True:
             return False
-        checked = self._check(frame, stored)
+        # The repair's payload was judged by the mark when its frame was read.
+        scope, self.scope = self.scope, None
+        try:
+            checked = self._check(frame, stored)
+        finally:
+            self.scope = scope
         return checked.state == "verified" or (
             isinstance(frame.storage, CompressedStorage)
             and checked.state == "unchecked"
         )
 
     def _check_invalid_envelope(
-        self, data: bytes, starts: tuple[int, ...], *, newer: bool
+        self,
+        data: bytes,
+        starts: tuple[int, ...],
+        *,
+        newer: bool,
+        reference: bool = False,
+        segment_version: int = 1,
     ) -> PayloadCheck:
-        fields, stored = _read_payload_fields(data, starts, newer=newer)
+        fields, stored = _read_payload_fields(
+            data,
+            starts,
+            newer=newer,
+            reference=reference,
+            segment_version=segment_version,
+        )
         if fields is None:
             return PayloadCheck("damaged", stored)
+        if isinstance(fields.storage, ReferenceStorage):
+            # P1-40b: an envelope fault on a reference leaves its payload damaged.
+            return PayloadCheck("damaged", None)
         result = self._check(
             fields, _storage_matches(fields.storage, fields.stored_payload)
         )
@@ -253,7 +304,10 @@ class PayloadBudget:
         return PayloadCheck("verified", stored, decoded=payload)
 
     def _check(
-        self, frame: Frame | _PayloadFields, stored: bool | None
+        self,
+        frame: Frame | _PayloadFields,
+        stored: bool | None,
+        target: ReferenceTarget | None = None,
     ) -> PayloadCheck:
         length = frame.decoded_length
         if not self.total_refused:
@@ -272,18 +326,51 @@ class PayloadBudget:
         refused = self.charge_decoded(length)
         if refused is not None:
             return PayloadCheck("unchecked", stored, "total_decoded", refused)
+        if self.scope is not None:
+            # The limits of an honoured mark refuse after the capacity step; a frame
+            # they refuse stays in the total of the read (P7 2.1).
+            scoped = self.scope._admit_scoped(frame, stored)
+            if scoped is not None:
+                return scoped
         if self.defer:
             limits = copy(self)
             limits.trace = None
             return PayloadCheck(
                 "unchecked",
                 stored,
-                pending=_PendingPayload(lambda: limits._decode(frame, stored)),
+                pending=_PendingPayload(lambda: limits._decode(frame, stored, target)),
             )
-        return self._decode(frame, stored)
+        return self._decode(frame, stored, target)
+
+    def _admit_scoped(
+        self, frame: Frame | _PayloadFields, stored: bool | None
+    ) -> PayloadCheck | None:
+        """Return the refusal of a frame by this budget, or `None` when it is admitted.
+
+        The stored size, the decoded size and the total, in that order, as the capacity
+        step judges them; a refused total refuses every later frame.
+        """
+        length = frame.decoded_length
+        if not self._total_refused:
+            for size in (
+                len(frame.stored_payload),
+                len(frame.content),
+                frame.encoded_signatures_size,
+            ):
+                if size > self._stored_limit:
+                    return PayloadCheck("unchecked", stored, "stored_size", size)
+            if length > self._decoded_limit:
+                return PayloadCheck("unchecked", stored, "decoded_size", length)
+        refused = self._charge(length)
+        if refused is not None:
+            return PayloadCheck("unchecked", stored, "total_decoded", refused)
+        return None
 
     def _decode(
-        self, frame: Frame | _PayloadFields, stored: bool | None
+        self,
+        frame: Frame | _PayloadFields,
+        stored: bool | None,
+        target: ReferenceTarget | None = None,
     ) -> PayloadCheck:
         length = frame.decoded_length
         if isinstance(frame, Frame) and frame.frame_type == _SEALED_FRAME_TYPE:
@@ -318,6 +405,15 @@ class PayloadBudget:
                 return PayloadCheck("damaged", stored, "decode_failed")
             if len(decoded) != length:
                 return PayloadCheck("damaged", stored, "decode_failed")
+        elif isinstance(storage, ReferenceStorage):
+            if target is None or target.state == "damaged":
+                return PayloadCheck("damaged", stored, "reference_target")
+            if target.state == "unchecked":
+                return PayloadCheck("unchecked", stored, target.reason, target.count)
+            assert target.decoded is not None
+            decoded = target.decoded
+            if len(decoded) != length:
+                return PayloadCheck("damaged", stored, "decoded_length")
         else:
             decoded = payload
             if len(decoded) != length:

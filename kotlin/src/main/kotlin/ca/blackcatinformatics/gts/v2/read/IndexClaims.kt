@@ -162,11 +162,11 @@ class IndexClaims {
     /** A structural index covers the ordinary prefix without computing a fold or predicate counts. */
     internal fun addStructural(frameType: ULong, content: WireBytes, payload: WireBytes) {
         when (frameType) {
-            in 2uL..5uL -> observe(frameType, decodeRows(frameType.toInt(), content, payload, RowOptions(3uL)).rows)
+            in 2uL..5uL -> observe(frameType, decodeRows(frameType.toInt(), content, payload, RowOptions()).rows)
             PACK_FRAME -> {
                 val fields = Decoder(content, 0, ::ContentError)
                 fields.record(2)
-                observe(frameType, packed = decodePack(payload, fields.uint(), fields.uint(), 3uL))
+                observe(frameType, packed = decodePack(payload, fields.uint(), fields.uint()))
             }
             else -> observe(frameType)
         }

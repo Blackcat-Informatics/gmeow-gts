@@ -42,8 +42,7 @@ encoding of `x` (`P1`, "The typed model and its one serialization"). A byte stri
 space between bytes. `rdf:` stands for
 `http://www.w3.org/1999/02/22-rdf-syntax-ns#` and `xsd:` for `http://www.w3.org/2001/XMLSchema#` in this text only; no rule
 reads a prefix, and every IRI is compared whole. `f:` stands for `https://w3id.org/gts/pf/files#` in the same way. A requirement
-has an identifier `PF-files-n`
-.
+has an identifier `PF-files-n`.
 
 REQUIREMENT LANGUAGE. The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT",
 "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in BCP 14
@@ -441,7 +440,7 @@ Preflight reads the whole input tree and produces one immutable PLAN before it o
 2. run every collision check of 7.1 among siblings, check every proper parent against the visible `Directory` entry, and refuse
    duplicate stored paths;
 3. verify every regular-file blob and its binding, and verify that each hard link names a regular file in the plan;
-4. decide every link, special-file and metadata policy below; and
+4. decide every link, special-file and metadata policy below;
 5. fix the complete operation order and every expected parent, target and source identity; and
 6. fix the identifier and rules of a collision-resistant tree-digest algorithm, one canonical byte encoding of the complete
    staged tree, and the expected digest of that encoding from the ordered plan, verified file bytes, entry types, link content

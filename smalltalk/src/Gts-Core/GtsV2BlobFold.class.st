@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2BlobFold,
 	#superclass : #Object,
-	#instVars : [ 'limit', 'total', 'refusing' ],
+	#instVars : [ 'limit', 'total', 'refusing', 'forward' ],
 	#category : #'Gts-Core'
 }
 
@@ -84,12 +84,25 @@ GtsV2BlobFold >> setLimit: rebuiltBytesPerRead [
 	limit := rebuiltBytesPerRead.
 	total := 0.
 	refusing := false.
+	forward := false.
 	^ self
+]
+
+{ #category : #accessing }
+GtsV2BlobFold >> rebuiltTotal [
+	"The bytes the read rebuilt and counted against rebuilt_bytes_per_read."
+	^ total
+]
+
+{ #category : #configuring }
+GtsV2BlobFold >> forward: aBoolean [
+	"A fold of the access forward checks the units and runs no rebuild (P7 3.7, R14): every declaration has the rebuild state not_run, and no unit is reported as unreferenced."
+	forward := aBoolean
 ]
 
 { #category : #folding }
 GtsV2BlobFold >> foldSegment: frames [
-	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
+	"The rebuilds and findings of the blob frames of one segment, in file order. Each frame is { position. members. whether it is a pack }. The answer maps a frame position to { rebuild records. findings }, a rebuild record being { member index or nil. state code. reason code or nil. the verified unit bodies or nil. the position of the last unit of a refused rebuild or nil } and a finding { code. reason code or nil. count or nil } in the P2 numbering; and an entry under #unreferenced lists the positions of the chunks no declaration names, and #values lists { digest. length. position. rebuild } for each value declaration, a verified rebuild carrying its unit bodies as a fourth element."
 	| units records result chunks referenced values |
 	values := OrderedCollection new.
 	units := Dictionary new.
@@ -116,14 +129,30 @@ GtsV2BlobFold >> foldSegment: frames [
 		member := record third.
 		member first >= 3 ifTrue: [
 			member fifth do: [ :entry | referenced add: entry first ].
-			outcome := self rebuild: member units: units position: record first.
-			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second }.
+			outcome := forward
+				ifTrue: [ { 4. nil. nil } ]
+				ifFalse: [ self rebuild: member units: units position: record first ].
+			(self entryAt: record first in: result) first add: { record second. outcome first. outcome second. (outcome size > 3 ifTrue: [ outcome fourth ]).
+				(outcome first = 3 ifTrue: [ self lastUnitOf: member in: units ]) }.
 			member first = 4 ifTrue: [ values add: { member second. member third. record first. outcome } ].
 			self findingsOf: outcome into: (self entryAt: record first in: result) second ] ].
 	result at: #values put: values.
-	result at: #unreferenced put: ((chunks reject: [ :chunk | referenced includes: chunk first ])
-		collect: [ :chunk | chunk second ]).
+	result at: #unreferenced put: (forward
+		ifTrue: [ #() ]
+		ifFalse: [ (chunks reject: [ :chunk | referenced includes: chunk first ]) collect: [ :chunk | chunk second ] ]).
 	^ result
+]
+
+{ #category : #private }
+GtsV2BlobFold >> lastUnitOf: member in: units [
+	"The position of the last of the verified units a recipe names, each at its first position, or nil when a unit is missing: a refused recipe stands as unchecked in a graph state only when every unit lies before the commit."
+	| end |
+	end := 0.
+	member fifth do: [ :entry |
+		| unit |
+		unit := units at: entry first ifAbsent: [ ^ nil ].
+		end := end max: unit first ].
+	^ end
 ]
 
 { #category : #private }
@@ -133,7 +162,7 @@ GtsV2BlobFold >> entryAt: position in: result [
 
 { #category : #private }
 GtsV2BlobFold >> findingsOf: outcome into: findings [
-	"The findings of a rebuild: state 1 verified, 2 incomplete, 3 refused."
+	"The findings of a rebuild: state 1 verified, 2 incomplete, 3 refused, 4 not run."
 	outcome first = 3 ifTrue: [ ^ findings add: { 20. 89. outcome third } ].
 	outcome first = 2 ifFalse: [ ^ self ].
 	outcome second = 24

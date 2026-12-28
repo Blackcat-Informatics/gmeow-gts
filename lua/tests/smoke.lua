@@ -79,6 +79,7 @@ expect_json_string("capabilities", gts:capabilities_json(), "schema", "gts-capi-
 local clean_read = gts:read_json(input)
 expect_json_string("lua clean-read read JSON", clean_read, "schema", "gts-capi-read-v1")
 expect_json_bool("lua clean-read read JSON", clean_read, "clean", true)
+expect_json_string("lua v2 read JSON", gts:v2_read_json(input), "schema", "gts-capi-read-v2")
 expect_json_string("verify JSON", gts:verify_json(input), "schema", "gts-capi-verify-v1")
 
 local damaged_read = gts:read_json(damaged)

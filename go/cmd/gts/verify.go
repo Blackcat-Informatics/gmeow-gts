@@ -56,7 +56,7 @@ func cmdVerify(args []string) int {
 		fmt.Fprintln(os.Stderr, usage)
 		return 2
 	}
-	capacity := v2.DefaultReadCapacity()
+	capacity := v2.ReaderCapacity()
 	if len(keys) > 0 {
 		// Key verification only needs generation dispatch before the legacy read.
 		capacity.ItemsPerRead = 1

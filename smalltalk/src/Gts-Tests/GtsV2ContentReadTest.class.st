@@ -39,14 +39,14 @@ GtsV2ContentReadTest >> testWorkBudgetCasesAreReadByTheContentReader [
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP2FindingReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P2: one case per finding and per registry value of the whole access. The reader skips honoured marks. The remaining gap is an anchored count after a forbidden registry version."
-	self assertPart: 'P2' failsOnlyIn: #( 'registry__version__forbidden.json' )
+	"P2: one case per finding and per registry value of the whole access. The reader skips honoured marks. The two gaps are the storage tag 3 and the item kind 6, which the vectors record as unregistered_value for a segment of registry 1 read at registry 3, where P1-40b, P1 2.4 and P2-57 give forbidden_combination because registry 3 defines both."
+	self assertPart: 'P2' failsOnlyIn: #( 'registry__unknown__item_kind.json' 'registry__unknown__storage_kind.json' )
 ]
 
 { #category : #tests }
 GtsV2ContentReadTest >> testP5ReadResultsAreRebuiltExceptTheRecordedGaps [
 	"P5: index claims, parity, recovery and proofs of the whole access, the closing index compared with the labelling of the own fold. Registry version 3 includes structural indexes."
-	self assertPart: 'P5' failsOnlyIn: #( 'index-after-stop.json' 'recover-header.json' )
+	self assertPart: 'P5' failsOnlyIn: #()
 ]
 
 { #category : #tests }
@@ -56,9 +56,30 @@ GtsV2ContentReadTest >> testP7ReadResultsAreRebuiltInFull [
 ]
 
 { #category : #tests }
+GtsV2ContentReadTest >> testDistEvidenceAndStreamProfileChecksAreRebuiltInFull [
+	"PF-dist, PF-evidence and PF-stream: each check of the three profiles, the profile_not_checked of a profile the access excludes, and the claims that run fewer checks, rebuilt byte for byte."
+	self assertPart: 'PF-dist' failsOnlyIn: #().
+	self assertPart: 'PF-evidence' failsOnlyIn: #().
+	self assertPart: 'PF-stream' failsOnlyIn: #()
+]
+
+{ #category : #tests }
+GtsV2ContentReadTest >> testFilesAndRollsetProfileChecksAreRebuiltInFull [
+	"PF-files and PF-rollset judge the visible dataset of the fold of the whole file once, at the last segment that declares the profile: each check, the statements a suppression hides and the second segment of a file, rebuilt byte for byte."
+	self assertPart: 'PF-files' failsOnlyIn: #().
+	self assertPart: 'PF-rollset' failsOnlyIn: #()
+]
+
+{ #category : #tests }
+GtsV2ContentReadTest >> testContainerProfileChecksAreRebuiltInFull [
+	"PF-container judges the visible dataset and the graph states that its exports name, once for the file, and the canonical claim of each segment header. Every case is rebuilt byte for byte."
+	self assertPart: 'PF-container' failsOnlyIn: #()
+]
+
+{ #category : #tests }
 GtsV2ContentReadTest >> testP6ReadResultsAreRebuiltExceptTheRecordedGaps [
-	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared. The remaining gap is a parity frame whose transparency is not a boolean."
-	self assertPart: 'P6' failsOnlyIn: #( 'parity-transparent-not-bool-signed.json' )
+	"P6: the signature cases of the whole access. The labelling and canonical results of the vector's own record are fed to the read; every other field is compared."
+	self assertPart: 'P6' failsOnlyIn: #()
 ]
 
 { #category : #tests }
@@ -89,9 +110,8 @@ GtsV2ContentReadTest >> testStructuralIndexWriter [
 	| writer expected walker offset limit |
 	expected := (GtsV2ReadCorpus root / 'P5' / 'structural-index-claims-hold.bin')
 		binaryReadStreamDo: [ :stream | stream upToEnd ].
-	writer := GtsV2SegmentWriter structural.
+	writer := GtsV2SegmentWriter new.
 	self should: [ writer bytes ] raise: GtsArchiveError.
-	self should: [ GtsV2SegmentWriter new closeWithStructuralIndex ] raise: GtsArchiveError.
 	walker := GtsV2CborWalker on: expected.
 	limit := expected size + 1.
 	offset := walker itemEndAt: 1 limit: limit.
@@ -116,7 +136,7 @@ GtsV2ContentReadTest >> testStructuralIndexPackDirectory [
 	body := #[97 98 99].
 	digest := GtsBlake3 deriveWith: 'gts2 unit' bytes: body.
 	payload := GtsCborWriter encode: { { { 1. { digest }. body size } }. body }.
-	writer := GtsV2SegmentWriter structural.
+	writer := GtsV2SegmentWriter new.
 	writer commit.
 	writer appendType: 13 content: { 1. body size } payload: payload.
 	writer commit.

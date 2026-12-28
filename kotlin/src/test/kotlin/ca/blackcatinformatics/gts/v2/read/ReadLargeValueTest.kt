@@ -8,12 +8,14 @@ import ca.blackcatinformatics.gts.v2.V2SegmentWriter
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import org.junit.jupiter.api.Tag
 
 /** Large rebuilt values and long result arrays, read without a recorded corpus case. */
 class ReadLargeValueTest {
     private fun hexBytes(text: String): ByteArray = java.util.HexFormat.of().parseHex(text)
 
     @Test
+    @Tag("heavy")
     fun rebuiltOctetsRemainAvailableToProfilesAndLabelTheEntireHexadecimalLiteral() {
         val unit = ByteArray(1 shl 18) { 0xab.toByte() }
         val length = 1uL shl 31

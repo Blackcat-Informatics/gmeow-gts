@@ -5,6 +5,7 @@ package v2
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/aes"
 	"crypto/hkdf"
 	"crypto/hmac"
@@ -12,6 +13,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"slices"
 )
 
 var errStateTorn = errors.New("slot integrity failure")
@@ -183,6 +185,7 @@ func (d *StateSelection) bank(i int) int {
 
 func (op *stateOperation) recover() (StateSelection, error) {
 	var best StateSelection
+	var decisions []StateDecision
 	found := false
 	for bank := range 2 {
 		d, err := op.decision(bank)
@@ -192,6 +195,7 @@ func (op *stateOperation) recover() (StateSelection, error) {
 		if err != nil {
 			return StateSelection{}, err
 		}
+		decisions = append(decisions, StateDecision{d.Generation, d.Invocation, d.Request})
 		if !found {
 			best = d
 			found = true
@@ -213,6 +217,8 @@ func (op *stateOperation) recover() (StateSelection, error) {
 	if !found {
 		return StateSelection{}, stateFailure("invalid", errStateTorn)
 	}
+	slices.SortStableFunc(decisions, func(a, b StateDecision) int { return cmp.Compare(a.Generation, b.Generation) })
+	best.Decisions = decisions
 	image := make([]byte, 0, op.initial.Length)
 	defer func() {
 		if best.Image == nil {

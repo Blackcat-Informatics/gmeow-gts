@@ -112,6 +112,11 @@ func (b *resultBuild) wireSegmentFindings(index int) []stepFinding {
 		out = append(out, b.lineageFindings(index)...)
 	}
 	out = append(out, b.refusalFindings(s)...)
+	for _, found := range b.parity(index).findings {
+		if found.Position == nil {
+			out = append(out, found)
+		}
+	}
 	if outcome != openerReadable {
 		return out
 	}
@@ -127,15 +132,11 @@ func (b *resultBuild) wireSegmentFindings(index int) []stepFinding {
 		switch item.Kind {
 		case OpaqueItem:
 			if item.Reason == UnknownItemKind {
-				out = append(out, stepFinding{Finding{
-					Code: FindingUnknownEnumerationValue, Reason: ReasonUnknownItemKind,
-					Subject:  &Subject{Kind: SubjectItemKind, Value: b.itemKind(item)},
-					Position: uintPointer(uint64(position)),
-				}, 4})
+				out = append(out, unknownItemKind(item, position))
 			} else if item.Reason != "" {
 				out = append(out, at(FindingMalformedValue, reasonCode(item.Reason), position, item.Offset, item.End, 4))
 			}
-		case OffsetsItem, LocatorItem:
+		case OffsetsItem, LocatorItem, SnapshotLocatorItem:
 			switch {
 			case item.Reason != "":
 				out = append(out, at(FindingMalformedValue, reasonCode(item.Reason), position, item.Offset, item.End, 4))
@@ -160,8 +161,10 @@ func (b *resultBuild) refusalFindings(s Segment) []stepFinding {
 		count          uint64
 	}
 	var refusals []refusal
-	if r := s.ResyncRefusal; r != nil {
-		refusals = append(refusals, refusal{r.Offset, r.Length, r.Count})
+	for _, r := range [...]*ResyncRefusal{s.ResyncRefusal, s.ParityRefusal} {
+		if r != nil {
+			refusals = append(refusals, refusal{r.Offset, r.Length, r.Count})
+		}
 	}
 	var out []stepFinding
 	for _, r := range refusals {
@@ -180,13 +183,14 @@ func (b *resultBuild) refusalFindings(s Segment) []stepFinding {
 	return out
 }
 
-// itemKind is the kind number of an item that is not a header, resync item or frame:
-// element 1 of its array, which the classifier read as a uint.
-func (b *resultBuild) itemKind(item Item) uint64 {
-	body := b.wire.data[item.Offset:item.End]
-	h, _ := readHead(body, 0)
-	kind, _ := readHead(body, h.end)
-	return kind.value
+// unknownItemKind is the finding of an item whose kind a later registry version may
+// hold (P1 section 2.2, step 4).
+func unknownItemKind(item Item, position int) stepFinding {
+	return stepFinding{Finding{
+		Code: FindingUnknownEnumerationValue, Reason: ReasonUnknownItemKind,
+		Subject:  &Subject{Kind: SubjectItemKind, Value: item.kind},
+		Position: uintPointer(uint64(position)),
+	}, 4}
 }
 
 // wireFrameFindings are the findings of the frame at position of segment index that
@@ -194,7 +198,13 @@ func (b *resultBuild) itemKind(item Item) uint64 {
 // envelope, the link, the payload, the stored check and the signatures. A parity
 // frame has its own findings and none of these.
 func (b *resultBuild) wireFrameFindings(index, position int) []stepFinding {
-	return frameWireFindings(b.wire.Segments[index].Items[position], position)
+	out := frameWireFindings(b.wire.Segments[index].Items[position], position)
+	for _, found := range b.parity(index).findings {
+		if found.Position != nil && *found.Position == uint64(position) {
+			out = append(out, found)
+		}
+	}
+	return out
 }
 
 func frameWireFindings(item Item, position int) []stepFinding {
@@ -217,8 +227,10 @@ func frameWireFindings(item Item, position int) []stepFinding {
 		}
 		payload := frame.Payload
 		switch {
-		case payload.State == Damaged && slices.Contains([]Reason{DecodeFailed, DecodedLength, PayloadDigest}, payload.Reason):
+		case payload.State == Damaged && slices.Contains([]Reason{DecodeFailed, DecodedLength, PayloadDigest, ReferenceTarget}, payload.Reason):
 			out = append(out, at(FindingDamagedFrame, reasonCode(payload.Reason), position, item.Offset, item.End, 7))
+		case frame.inherited:
+			// The original target finding identifies the refusal (P1-40c).
 		case payload.State == Unchecked && slices.Contains([]Reason{StoredSize, DecodedSize, TotalDecoded, NestingDepth}, payload.Reason):
 			found := at(FindingExceedsCapacity, reasonCode(payload.Reason), position, item.Offset, item.End, 7)
 			found.Count = uintPointer(payload.Count)

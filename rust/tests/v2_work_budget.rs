@@ -9,18 +9,33 @@
 //! `read_result` that the P7 encoder gives, unless the read holds a feature whose fields the reader
 //! does not yet decide: the encoder then refuses it, and the case is counted as not checked.
 
-mod common;
+#[path = "common/capacity.rs"]
+mod capacity;
+#[path = "common/digits.rs"]
+mod digits;
+#[path = "common/hex_text.rs"]
+mod hex_text;
+#[path = "common/vectors.rs"]
+mod vectors;
 
-use common::{bytes, corpus, declared, has_json_extension, hex, vector_path};
+use capacity::{declared, has_json_extension};
+use digits::bytes;
+use hex_text::hex;
+use vectors::{corpus, input_bytes, vector_path};
 
 use std::{cell::Cell, fmt::Write as _, fs};
 
 use gmeow_gts::v2::{
     budget::ReadStopped,
-    file_result::{encode_read_result, Claim, ReadAccess, ResultCapacity, ResultError},
+    file_result::{
+        encode_read_result, source_index_claims, summary_claims, Claim, ReadAccess, ResultCapacity,
+        ResultError,
+    },
     reader::{read_wire_with_inputs, Opener, ReadCapacity, ReadInputError},
     sealing::{RecipientKey, SealingInput, SegmentKey},
     signature::{HeldKey, KeyInputs},
+    source_index::SourceIndexClaim,
+    summary::{ClaimVerdict, SummaryClaims},
 };
 use serde_json::Value;
 
@@ -133,7 +148,18 @@ fn capacity(case: &Value, access: ReadAccess) -> ReadCapacity {
         labelling_units: declared(case, "labelling_units"),
         labelled_lines: declared(case, "labelled_lines"),
         labelled_bytes_per_read: declared(case, "labelled_bytes_per_read"),
+        formed_bytes_per_read: declared(case, "formed_bytes_per_read"),
+        rebuilt_bytes_per_read: declared(case, "rebuilt_bytes_per_read"),
     }
+}
+
+/// Whether the reader of a case holds the reference encoder of P7 4.4: as the case's `read`
+/// declares it, and otherwise as this build links it: libzstd 1.5.7 on every target but wasm32
+/// (the rule of the conformance work list).
+fn holds_reference_encoder(case: &Value) -> bool {
+    case["read"]["holds_reference_encoder"]
+        .as_bool()
+        .unwrap_or(cfg!(not(target_arch = "wasm32")))
 }
 
 /// The implementation claim that a case records: the `readers` and `registry_version` fields and
@@ -163,6 +189,7 @@ fn recorded_claim(recorded: &[u8]) -> Claim {
         readers: code(0),
         registry_version: code(1),
         profiles,
+        holds_reference_encoder: false,
     }
 }
 
@@ -221,7 +248,7 @@ fn recorded_keys(recorded: &str) -> (Vec<[u8; 32]>, Vec<HeldKey>) {
 fn edited_input(directory: &str, edit: &Value) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let file = edit["file"].as_str().expect("a source file");
-    let mut raw = common::input_bytes(&vector_path(&format!("{directory}/{file}")))
+    let mut raw = input_bytes(&vector_path(&format!("{directory}/{file}")))
         .expect("the source input of a byte edit");
     assert_eq!(
         edit["edit"],
@@ -242,10 +269,10 @@ fn read_bytes(directory: &str, case: &Value) -> Option<Vec<u8>> {
         return Some(edited_input(directory, &case["input_edit"]));
     }
     if let Some(file) = case["input_file"].as_str() {
-        return common::input_bytes(&vector_path(&format!("{directory}/{file}")));
+        return input_bytes(&vector_path(&format!("{directory}/{file}")));
     }
     let cut = &case["input_cut"];
-    let mut raw = common::input_bytes(&vector_path(cut["file"].as_str()?))?;
+    let mut raw = input_bytes(&vector_path(cut["file"].as_str()?))?;
     raw.truncate(declared_length(cut));
     Some(raw)
 }
@@ -314,7 +341,10 @@ fn read_case(
     let result = match case["read_result"].as_str() {
         Some(recorded) => encode_read_result(
             &read,
-            &recorded_claim(&bytes(recorded)),
+            &Claim {
+                holds_reference_encoder: holds_reference_encoder(case),
+                ..recorded_claim(&bytes(recorded))
+            },
             &ResultCapacity {
                 read: capacity(case, access),
                 cryptographic_units,
@@ -415,7 +445,7 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
                     hex(&stopped.encode())
                 ));
             }
-            (None, Ok(computed)) if computed == expected => tally.matched += 1,
+            (None, Ok(computed)) if equal_results(&computed, &expected) => tally.matched += 1,
             (None, Ok(computed)) => {
                 tally.differing.push((
                     label.to_owned(),
@@ -434,6 +464,33 @@ fn tally_vector(name: &str, access: ReadAccess) -> Tally {
         }
     }
     tally
+}
+
+/// Whether two encoded `read_result`s are equal under P7 READ RESULT EQUALITY, which excludes the
+/// payload of the byte string of a `first_generation` file result: that payload is the
+/// first-generation reader's own result (P9-3), recorded in the vector from one such reader.
+fn equal_results(computed: &[u8], expected: &[u8]) -> bool {
+    use ciborium::value::Value as Cbor;
+    fn first_generation(value: &Cbor) -> bool {
+        matches!(value, Cbor::Array(file)
+            if file.len() == 2 && file[0] == Cbor::from(1) && matches!(file[1], Cbor::Bytes(_)))
+    }
+    if computed == expected {
+        return true;
+    }
+    let (Ok(Cbor::Array(mut computed)), Ok(Cbor::Array(expected))) = (
+        ciborium::from_reader::<Cbor, _>(computed),
+        ciborium::from_reader::<Cbor, _>(expected),
+    ) else {
+        return false;
+    };
+    match (computed.get(6), expected.get(6)) {
+        (Some(left), Some(right)) if first_generation(left) && first_generation(right) => {
+            computed[6] = right.clone();
+            computed == expected
+        }
+        _ => false,
+    }
 }
 
 /// Check that each case of a budget vector stops with its recorded `read_stopped`, or completes
@@ -534,100 +591,17 @@ fn check_vectors(names: &[String], known: Known<'_>) {
 }
 
 /// The cases of each check that the check does not compare, by `<vector>#<label>`, grouped by the
-/// wording of the outcome (see [`Known::outcomes`]).
-///
-/// `P7/left-out-sealed` is read at the registry version of its recorded claim (1) and differs from the
-/// recording in the integrity and findings of its segment: the reader decides its sealed frame as
-/// not opened because malformed (a malformed-value finding, integrity damaged) where the recording
-/// decides a sealed frame it cannot open, integrity intact. That is a disagreement of the engine
-/// with the recording, not of the harness.
-const LABELLING_OUTCOMES: &[(&str, &[&str])] = &[
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &[
-            "P3/labelling-held-fold#",
-            "P3/labelling-size-at-capacity#",
-            "P3/labelling-size-family#at-capacity",
-            "P3/labelling-size-family#refused",
-            "P3/labelling-weight-records#",
-            "P3/lowering-doubling#",
-            "P3/lowering-doubling-leaf#",
-        ],
-    ),
-    (
-        "the computed result is not the recorded result",
-        &["P3/lowering-literal-source#"],
-    ),
-    (
-        "the read result of a header that claims the canonical form is not decided yet",
-        &["P7/read__labelling__size#"],
-    ),
-];
+/// wording of the outcome (see [`Known::outcomes`]). Each wording names a case that records no
+/// result.
+const SEALED_OUTCOMES: &[(&str, &[&str])] =
+    &[("the case records no result", &["P8/p8-input-precedence#"])];
 
-const SEALED_OUTCOMES: &[(&str, &[&str])] = &[
-    ("the case records no result", &["P8/p8-input-precedence#"]),
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &[
-            "P8/p8-private-dictionary#first-held-keyless",
-            "P8/p8-private-dictionary#first-keyless",
-            "P8/p8-seal-scope#",
-        ],
-    ),
-    (
-        "the read result of a sealed pack with a recipe or a value member is not decided yet",
-        &["P8/p8-sealed-pack#", "P8/p8-sealed-pack-charge#"],
-    ),
-    (
-        "the read result of a lineage in the first segment is not decided yet",
-        &["P8/p8-wrap-tamper#"],
-    ),
-];
+const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[(
+    "the case records no result",
+    &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
+)];
 
-const P7_SEALED_OUTCOMES: &[(&str, &[&str])] = &[
-    (
-        "the case records no result",
-        &["P7/idx-sealed#", "P7/idx-sealed#version-1-reader"],
-    ),
-    (
-        "the computed result is not the recorded result",
-        &["P7/left-out-sealed#"],
-    ),
-    (
-        "the read result of a sealed pack with a recipe or a value member is not decided yet",
-        &["P7/read__capacity__rebuilt-sealed#"],
-    ),
-    (
-        "the read result of a fold that is not formed is not decided yet",
-        &["P7/read__capacity__total-sealed-at-capacity#"],
-    ),
-];
-
-const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[
-    (
-        "the read result of a header that claims the canonical form is not decided yet",
-        &[
-            "P9/convert__storage-two-converters#encoder.holder",
-            "P9/convert__storage-two-converters#encoder.no-holder",
-            "P9/convert__storage-two-converters#no-encoder.holder",
-            "P9/convert__storage-two-converters#no-encoder.no-holder",
-        ],
-    ),
-    (
-        "the read result of a file of another generation is not decided yet",
-        &[
-            "P9/reader__first-and-second#",
-            "P9/reader__mixed#",
-            "P9/reader__second-only#",
-            "P9/reader__version-two-map#first_and_second",
-            "P9/reader__version-two-map#second_only",
-        ],
-    ),
-    (
-        "the read result of an item that is not a frame is not decided yet",
-        &["P9/reader__header-late#"],
-    ),
-];
+const P9_READ_OUTCOMES: &[(&str, &[&str])] = &[];
 
 /// INVARIANT: each key-input debit (tag 9) and each signature verification (tag 5) is taken from the
 /// cryptographic credit before its operation, so a read stops at the first debit the credit cannot
@@ -727,20 +701,13 @@ fn every_structural_index_vector_reads_at_its_recorded_version() {
 
 /// INVARIANT: every labelling vector of P3 (its guaranteed, limit, size, weight and lowering
 /// cases) and of P7 stops with the recorded labelling stop or gives the recorded `read_result` byte
-/// for byte, except the cases that the encoder does not judge and the one case whose labelled set
-/// lacks a VALUES record, each named above (P3 6.4, P7 1.1 and 2.2, L1 8.6).
+/// for byte (P3 6.4, P7 1.1 and 2.2, L1 8.6).
 #[test]
 fn every_labelling_vector_stops_or_reads_as_recorded() {
     let mut names = vector_names("P3", "labelling-");
     names.extend(vector_names("P3", "lowering-"));
     names.extend(vector_names("P7", "read__labelling__"));
-    check_vectors(
-        &names,
-        Known {
-            outcomes: LABELLING_OUTCOMES,
-            ..Known::default()
-        },
-    );
+    check_vectors(&names, Known::default());
 }
 
 /// The P8 vectors that read a file with sealed frames, by the start of their names: the key wrap, the
@@ -1112,4 +1079,455 @@ fn a_healed_frame_is_verified_after_the_opening_of_the_frame_that_heals_it() {
     assert_eq!(stopped(total - 68), [0x83, 1, 1, 5]);
     assert_eq!(stopped(total - 69), [0x83, 1, 1, 2]);
     assert_eq!(total, 840);
+}
+
+/// The encoded `read_result` of a whole read of the fixture at `path` by a reader of registry
+/// version 3 with capacities that no fixture reaches.
+fn read_fixture_whole(path: &std::path::Path) -> Vec<u8> {
+    let empty = serde_json::json!({});
+    let (trusted, held) = key_inputs(&empty);
+    let (segment_keys, recipient_keys) = sealing_inputs(&empty);
+    let inputs = KeyInputs {
+        trusted_keys: &trusted,
+        held_keys: &held,
+        sealing: SealingInput {
+            segment_keys: &segment_keys,
+            recipient_keys: &recipient_keys,
+        },
+    };
+    let capacity = ReadCapacity {
+        access: ReadAccess::Whole,
+        stored_bytes_per_frame: 1 << 26,
+        decoded_bytes_per_frame: 1 << 26,
+        decoded_bytes_per_read: 1 << 40,
+        items_per_read: 1 << 30,
+        registry_version: 3,
+        labelling_units: u64::MAX,
+        labelled_lines: 1 << 30,
+        labelled_bytes_per_read: 1 << 40,
+        formed_bytes_per_read: 1 << 40,
+        rebuilt_bytes_per_read: 1 << 40,
+    };
+    let raw = fs::read(path).expect("a fixture");
+    let read = read_wire_with_inputs(&raw, capacity, &inputs, u64::MAX, None)
+        .unwrap_or_else(|error| panic!("{}: {error:?}", path.display()));
+    encode_read_result(
+        &read,
+        &Claim {
+            readers: 1,
+            registry_version: 3,
+            profiles: Vec::new(),
+            holds_reference_encoder: false,
+        },
+        &ResultCapacity {
+            read: capacity,
+            cryptographic_units: u64::MAX,
+            rebuilt_bytes_per_read: 1 << 40,
+            formed_bytes_per_read: 1 << 40,
+        },
+        &inputs,
+    )
+    .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The fixtures of `directory` with the extension `extension`, in name order.
+fn fixtures(directory: &str, extension: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(vector_path(directory))
+        .expect("the fixture directory")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|found| found == extension))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "{directory} holds .{extension} fixtures");
+    files
+}
+
+/// Whether an encoded `read_result` holds a `malformed_value` finding with the reason
+/// `forbidden_combination` anywhere in its lists.
+fn holds_forbidden_combination(result: &[u8]) -> bool {
+    use ciborium::value::Value as Cbor;
+    fn walk(value: &Cbor) -> bool {
+        let Cbor::Array(items) = value else {
+            return false;
+        };
+        let forbidden = Cbor::Array(vec![Cbor::Integer(2.into()), Cbor::Integer(10.into())]);
+        (items.len() == 7 && items[0] == Cbor::Integer(7.into()) && items[1] == forbidden)
+            || items.iter().any(walk)
+    }
+    walk(&ciborium::from_reader(result).expect("a read result is CBOR"))
+}
+
+/// INVARIANT: a whole read judges every frame of the P10 publication fixtures, whose segments hold
+/// `snapshot` frames: each is `not_content`, or `opaque` with the finding of its payload, and adds
+/// nothing to the fold (P10 4.1; P7 1.3 and `R11`). No fixture is refused by the encoder.
+#[test]
+fn every_snapshot_publication_fixture_reads_whole() {
+    for path in fixtures("P10/snapshot-publication", "bin") {
+        read_fixture_whole(&path);
+    }
+}
+
+/// INVARIANT: a certification carrier after an earlier segment passes the generic reader checks,
+/// and a carrier read alone, whose minimal header stands at offset 0, fails step 1 with
+/// `forbidden_combination` (P11 1.1).
+#[test]
+fn a_certification_carrier_passes_the_generic_checks_only_after_a_segment() {
+    for path in fixtures("P11", "gts") {
+        assert!(
+            !holds_forbidden_combination(&read_fixture_whole(&path)),
+            "{}",
+            path.display()
+        );
+    }
+    for path in fixtures("P11", "bin") {
+        assert!(
+            holds_forbidden_combination(&read_fixture_whole(&path)),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+/// INVARIANT: a whole read judges every frame of the P12 working-state fixtures, whose segments
+/// hold transparent `state_page` frames and, in the release, `executable` descriptors: each is
+/// `not_content` and adds nothing to the fold, and no fixture is refused by the encoder (P12-4 and
+/// P12-9; P7 1.3 and `R11`).
+#[test]
+fn every_working_state_fixture_reads_whole() {
+    for path in fixtures("P12", "gts") {
+        read_fixture_whole(&path);
+    }
+}
+
+/// The fold state and the findings, each as a code and the code of its reason, of a frame.
+type FrameOutcome = (ciborium::value::Value, Vec<(u64, Option<u64>)>);
+
+/// The fold state and the findings of the frame at `position` in an encoded `read_result`: the
+/// frame result is the array of eleven fields whose first is the position and whose type is
+/// `frame_type`.
+fn frame_outcome(result: &[u8], position: u64, frame_type: u64) -> Option<FrameOutcome> {
+    use ciborium::value::Value as Cbor;
+    fn number(value: &Cbor) -> Option<u64> {
+        u64::try_from(value.as_integer()?).ok()
+    }
+    fn find(value: &Cbor, position: u64, frame_type: u64) -> Option<&Vec<Cbor>> {
+        let items = value.as_array()?;
+        let present =
+            |wanted: u64| Cbor::Array(vec![Cbor::Integer(2.into()), Cbor::Integer(wanted.into())]);
+        if items.len() == 11
+            && number(&items[0]) == Some(position)
+            && items[3] == present(frame_type)
+        {
+            return Some(items);
+        }
+        items
+            .iter()
+            .find_map(|item| find(item, position, frame_type))
+    }
+    let record: Cbor = ciborium::from_reader(result).ok()?;
+    let frame = find(&record, position, frame_type)?;
+    let findings = frame[10]
+        .as_array()?
+        .iter()
+        .map(|finding| {
+            let fields = finding.as_array()?;
+            let reason = fields[1]
+                .as_array()
+                .filter(|option| option.len() == 2)
+                .and_then(|option| number(&option[1]));
+            Some((number(&fields[0])?, reason))
+        })
+        .collect::<Option<_>>()?;
+    Some((frame[8].clone(), findings))
+}
+
+/// The fold state of a vector's `result`, as the encoded array of its codes.
+fn fold_codes(fold: &Value) -> Vec<u64> {
+    let reason = |name: &str| match name {
+        "malformed" => 2,
+        "unknown_frame_type" => 3,
+        other => panic!("an opaque reason that the vector does not use: {other}"),
+    };
+    match fold {
+        Value::String(name) if name == "not_content" => vec![2],
+        Value::Array(pair) if pair[0] == "opaque" => {
+            vec![3, reason(pair[1].as_str().expect("an opaque reason"))]
+        }
+        other => panic!("a fold state that the vector does not use: {other}"),
+    }
+}
+
+/// The finding of a vector's `result` as its code and the code of its reason.
+fn finding_codes(finding: &Value) -> (u64, Option<u64>) {
+    let code = |name: &str| match name {
+        "malformed_value" | "unregistered_value" => 7,
+        "unknown_enumeration_value" => 5,
+        "index_claim_failed" => 18,
+        "out_of_range" => 6,
+        "unknown_frame_type" => 2,
+        "summary_range" => 101,
+        "summary_membership" => 102,
+        "source_index" => 105,
+        "unordered_or_repeated" => 8,
+        "not_deterministic" => 3,
+        other => panic!("a finding name that the vector does not use: {other}"),
+    };
+    let name = |index: usize| code(finding[index].as_str().expect("a finding name"));
+    (name(0), Some(name(1)))
+}
+
+/// The verdict that a vector's `result` states for a claim.
+fn stated_verdict(text: &str) -> ClaimVerdict {
+    match text {
+        "verified" => ClaimVerdict::Verified,
+        "unverified" => ClaimVerdict::Unverified,
+        other => panic!("a verdict that the vector does not use: {other}"),
+    }
+}
+
+/// The encoded `read_result` of one read of a case, with the claims of its summaries and source
+/// indexes.
+struct JudgedCase {
+    label: String,
+    encoded: Vec<u8>,
+    summaries: Vec<SummaryClaims>,
+    sources: Vec<SourceIndexClaim>,
+}
+
+/// Read one case of a vector with the access `access` and the capacity that it declares, at the
+/// registry version of its `read`.
+fn judge_case(
+    case: &Value,
+    raw: &[u8],
+    access: ReadAccess,
+    declared_capacity: &Value,
+) -> JudgedCase {
+    let registry = case["read"]["registry_version"]
+        .as_u64()
+        .expect("the version");
+    let label = format!("{} under {access:?}", case["label"]);
+    let shaped = serde_json::json!({ "capacity": declared_capacity });
+    let capacity = ReadCapacity {
+        access,
+        stored_bytes_per_frame: declared(&shaped, "stored_bytes_per_frame"),
+        decoded_bytes_per_frame: declared(&shaped, "decoded_bytes_per_frame"),
+        decoded_bytes_per_read: declared(&shaped, "decoded_bytes_per_read"),
+        items_per_read: declared(&shaped, "items_per_read"),
+        registry_version: registry,
+        labelling_units: declared(&shaped, "labelling_units"),
+        labelled_lines: declared(&shaped, "labelled_lines"),
+        labelled_bytes_per_read: declared(&shaped, "labelled_bytes_per_read"),
+        formed_bytes_per_read: declared(&shaped, "formed_bytes_per_read"),
+        rebuilt_bytes_per_read: declared(&shaped, "rebuilt_bytes_per_read"),
+    };
+    let (trusted, held) = key_inputs(case);
+    let (segment_keys, recipient_keys) = sealing_inputs(case);
+    let inputs = KeyInputs {
+        trusted_keys: &trusted,
+        held_keys: &held,
+        sealing: SealingInput {
+            segment_keys: &segment_keys,
+            recipient_keys: &recipient_keys,
+        },
+    };
+    let cryptographic_units = declared(&shaped, "cryptographic_units");
+    let read = read_wire_with_inputs(raw, capacity, &inputs, cryptographic_units, None)
+        .unwrap_or_else(|error| panic!("{label}: {error:?}"));
+    let claim = Claim {
+        readers: 1,
+        registry_version: registry,
+        profiles: Vec::new(),
+        holds_reference_encoder: false,
+    };
+    let record = ResultCapacity {
+        read: capacity,
+        cryptographic_units,
+        rebuilt_bytes_per_read: declared(&shaped, "rebuilt_bytes_per_read"),
+        formed_bytes_per_read: declared(&shaped, "formed_bytes_per_read"),
+    };
+    let encoded = encode_read_result(&read, &claim, &record, &inputs)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    let summaries = summary_claims(&read, &claim, &record, &inputs)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    let sources = source_index_claims(&read, &claim, &record, &inputs)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
+    JudgedCase {
+        label,
+        encoded,
+        summaries,
+        sources,
+    }
+}
+
+/// Read one case of `segment-summary` with the access `access` and the capacity that it declares,
+/// and check the summary at item 3 against the `result` of the case.
+fn judge_summary(case: &Value, raw: &[u8], access: ReadAccess, declared_capacity: &Value) {
+    let result = &case["result"];
+    let JudgedCase {
+        label,
+        encoded,
+        summaries: claims,
+        ..
+    } = judge_case(case, raw, access, declared_capacity);
+    let (fold, findings) = frame_outcome(&encoded, 3, 22)
+        .unwrap_or_else(|| panic!("{label}: the summary stands at item 3"));
+    let expected_fold = if result["fold"].is_null() {
+        vec![2]
+    } else {
+        fold_codes(&result["fold"])
+    };
+    let expected: Vec<ciborium::value::Value> = expected_fold
+        .into_iter()
+        .map(|code| ciborium::value::Value::Integer(code.into()))
+        .collect();
+    assert_eq!(
+        fold,
+        ciborium::value::Value::Array(expected),
+        "{label}: fold"
+    );
+    let expected_findings: Vec<_> = result["finding"]
+        .as_array()
+        .map(|finding| finding_codes(&Value::Array(finding.clone())))
+        .into_iter()
+        .collect();
+    assert_eq!(findings, expected_findings, "{label}: findings");
+    if let Some(range) = result["range"].as_str() {
+        assert_eq!(claims.len(), 1, "{label}: one summary is admitted");
+        assert_eq!(
+            claims[0].range,
+            Some(stated_verdict(range)),
+            "{label}: range"
+        );
+        let membership = result["membership"].as_str().expect("a membership verdict");
+        assert_eq!(
+            claims[0].membership,
+            Some(stated_verdict(membership)),
+            "{label}: membership"
+        );
+    }
+    for (claim, name) in [
+        (claims.first().and_then(|c| c.range), "summary_range"),
+        (
+            claims.first().and_then(|c| c.membership),
+            "summary_membership",
+        ),
+    ] {
+        if result["finding"][1] == name {
+            assert_eq!(claim, Some(ClaimVerdict::Contradicted), "{label}: {name}");
+        }
+    }
+}
+
+/// INVARIANT: every case of `segment-summary` that selects nothing reads, under whole access and
+/// under forward access where the case lists it, as its `result` states: the fold state of the
+/// summary at item 3, its findings, and the verdict of each claim (P5 4.5, P5-23a to P5-23c;
+/// P7 `R11` and `R19`). A comparison that is unavailable gives no finding.
+#[test]
+fn a_summary_reads_as_the_segment_summary_vector_states() {
+    let vector: Value = serde_json::from_str(
+        &fs::read_to_string(vector_path("P5/segment-summary.json")).expect("the vector"),
+    )
+    .expect("the vector is JSON");
+    let mut judged = 0;
+    for case in vector["cases"].as_array().expect("the cases") {
+        if !case["selection"].is_null() {
+            continue;
+        }
+        let raw = read_bytes("P5", case).expect("the input of the case");
+        let accesses = std::iter::once((ReadAccess::Whole, &case["capacity"])).chain(
+            case["capacities_read"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|forward| (ReadAccess::Forward, forward)),
+        );
+        for (access, declared_capacity) in accesses {
+            judge_summary(case, &raw, access, declared_capacity);
+            judged += 1;
+        }
+    }
+    assert_eq!(
+        judged, 16,
+        "ten cases, and each listed forward capacity of three of them"
+    );
+}
+
+/// INVARIANT: every case of `source-index` that states the findings, the verified claims or the
+/// frame types of its indexes reads, under whole access and under forward access, as its `result`
+/// states: each of the six indexes of a family carries the findings of its admission and of its
+/// comparison with the covered records, a claim that equals them is verified, and a claim over a
+/// sealed prefix or a registry that does not hold the type is not (P5-23g and P5-23h; P7 `R11`
+/// and `R19`).
+#[test]
+fn a_source_index_reads_as_the_source_index_vector_states() {
+    let vector: Value = serde_json::from_str(
+        &fs::read_to_string(vector_path("P5/source-index.json")).expect("the vector"),
+    )
+    .expect("the vector is JSON");
+    let mut judged = 0;
+    for case in vector["cases"].as_array().expect("the cases") {
+        let result = &case["result"];
+        let by_item = result["findings_by_item"].as_array();
+        let verified = result["verified_items"].as_array();
+        let unknown = result["unknown_frame_type_items"].as_array();
+        let sealed = result["claim"].as_str();
+        if by_item.is_none() && verified.is_none() && unknown.is_none() && sealed.is_none() {
+            continue;
+        }
+        let raw = read_bytes("P5", case).expect("the input of the case");
+        let accesses = std::iter::once((ReadAccess::Whole, &case["capacity"])).chain(
+            case["capacities_read"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|forward| (ReadAccess::Forward, forward)),
+        );
+        for (access, declared_capacity) in accesses {
+            let judge = judge_case(case, &raw, access, declared_capacity);
+            let label = &judge.label;
+            let position = |item: &Value| item.as_u64().expect("an item");
+            for item in by_item.into_iter().flatten() {
+                let found = frame_outcome(&judge.encoded, position(&item[0]), 26)
+                    .unwrap_or_else(|| panic!("{label}: a source index stands at item {item}"));
+                let expected = finding_codes(&Value::Array(
+                    item.as_array().expect("an item")[1..].to_vec(),
+                ));
+                assert_eq!(found.1, [expected], "{label}: findings at item {item}");
+            }
+            for item in verified.into_iter().flatten() {
+                let at = usize::try_from(position(item)).expect("an item");
+                let claim = judge.sources.iter().find(|claim| claim.position == at);
+                assert_eq!(
+                    claim.map(|claim| claim.verdict),
+                    Some(ClaimVerdict::Verified),
+                    "{label}: item {item} is verified"
+                );
+                let found = frame_outcome(&judge.encoded, position(item), 26);
+                assert_eq!(
+                    found.map(|found| found.1),
+                    Some(Vec::new()),
+                    "{label}: item {item}"
+                );
+            }
+            if let Some(items) = unknown {
+                for item in items {
+                    let found = frame_outcome(&judge.encoded, position(item), 26)
+                        .unwrap_or_else(|| panic!("{label}: item {item}"));
+                    let opaque = ciborium::value::Value::Array(vec![3.into(), 3.into()]);
+                    assert_eq!(found.0, opaque, "{label}: item {item} is an unknown type");
+                }
+            }
+            if sealed.is_some() {
+                let at = usize::try_from(position(&result["item"])).expect("an item");
+                let claim = judge.sources.iter().find(|claim| claim.position == at);
+                assert_eq!(
+                    claim.map(|claim| claim.verdict),
+                    Some(ClaimVerdict::Unverified),
+                    "{label}: the claim is unverified"
+                );
+            }
+            judged += 1;
+        }
+    }
+    assert!(judged >= 8, "the cases of the vector are judged");
 }

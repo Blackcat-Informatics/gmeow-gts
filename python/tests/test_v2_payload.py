@@ -62,7 +62,12 @@ def test_payload_states_and_capacity_match_corpus(name: str) -> None:
             registry_version = segment[5][1]
             for record in segment[-2]:
                 _, offset, _, _, _, state, stored, *_, findings = record
-                frame = decode_frame(data, offset, registry_version=registry_version)
+                frame = decode_frame(
+                    data,
+                    offset,
+                    registry_version=registry_version,
+                    reader_version=result[1],
+                )
                 checked = budget.check(frame)
 
                 assert (

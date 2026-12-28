@@ -12,6 +12,8 @@ type forwardContent struct {
 	crypto *forwardCrypto
 	formed *formedBudget
 	fold   segmentFold
+	// stores are the string indexes of every segment of the stream, in order.
+	stores []*stringIndexStore
 }
 
 func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
@@ -29,7 +31,11 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 	r.fold = segmentFold{
 		build:   &resultBuild{capacity: r.crypto.payloads.capacity, registry: reader, work: r.crypto.work},
 		segment: segment, ordinal: ordinal, docDoubt: math.MaxInt, stoppedAt: -1,
-		graph: newGraphContent(r.formed, opener.Registry),
+		graph: newGraphContent(r.formed, opener.Registry > reader),
+	}
+	if min(opener.Registry, reader) >= 3 {
+		r.fold.strings = &stringIndexStore{segment: ordinal}
+		r.stores = append(r.stores, r.fold.strings)
 	}
 }
 
@@ -73,10 +79,10 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	out.sealed = sealed
 	if index, ok := sealedKeyIndex(item); ok && r.crypto.table != nil {
 		if out.resolution != nil && out.resolution.Status == KeyNotHeld {
-			use := r.crypto.table.uses[index]
+			use, _ := r.crypto.table.uses.get(index)
 			use.missing = true
-			r.crypto.table.setUse(index, use)
-		} else if use := r.crypto.table.uses[index]; use.missing {
+			r.crypto.table.uses.set(index, use)
+		} else if use, _ := r.crypto.table.uses.get(index); use.missing {
 			out.resolutionAt = use.first
 			out.resolution = &KeyResolution{Status: KeyNotHeld, SealedFrames: use.count}
 		}

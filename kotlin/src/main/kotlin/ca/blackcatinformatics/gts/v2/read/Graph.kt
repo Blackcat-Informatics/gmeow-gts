@@ -21,7 +21,7 @@ class TermReservation(val runs: List<Pair<ULong, ULong>>)
 class GraphFrame(val contribution: Any? = null, val error: RuntimeException? = null)
 
 /** Checks one segment's graph payloads before rebuilding any values. */
-class GraphContent(private val budget: FormedBudget, private val registryVersion: ULong = 1uL) {
+class GraphContent(private val budget: FormedBudget, private val newer: Boolean = false) {
     /** The next term ID of the segment; it is `2^64` once the last ID is reserved. */
     var nextId: BigInteger = BigInteger.ZERO
         private set
@@ -40,7 +40,7 @@ class GraphContent(private val budget: FormedBudget, private val registryVersion
             if (content == null || nextId > UINT_LIMIT) {
                 emptyList()
             } else {
-                reservedTermRuns(content, nextId.toLong().toULong(), registryVersion)
+                reservedTermRuns(content, nextId.toLong().toULong(), newer)
             }
         for ((_, length) in runs) nextId = nextId.add(length.toBig())
         return TermReservation(runs)
@@ -48,7 +48,7 @@ class GraphContent(private val budget: FormedBudget, private val registryVersion
 
     /** A terms frame can only start at the next ID; beyond the uint range no wire value matches it. */
     private fun decodeTermsFrame(content: WireBytes, decoded: WireBytes): DecodedTerms {
-        if (nextId <= UINT_LIMIT) return decodeTerms(content, decoded, nextId.toLong().toULong(), budget, registryVersion)
+        if (nextId <= UINT_LIMIT) return decodeTerms(content, decoded, nextId.toLong().toULong(), budget, newer)
         val record = Decoder(content, 0) { reason, offset -> ContentError(reason, offset) }
         record.record(4)
         val offset = record.offset
@@ -69,7 +69,7 @@ class GraphContent(private val budget: FormedBudget, private val registryVersion
         val terms: DecodedTerms
         try {
             if (frameType != 1) {
-                val rows = decodeRows(frameType, content, decoded, RowOptions(registryVersion, previous, ::writtenAlike))
+                val rows = decodeRows(frameType, content, decoded, RowOptions(newer, previous, ::writtenAlike))
                 if (rows.order == RowOrder.CANONICAL) previousRows[frameType] = rows.rows.last()
                 return GraphFrame(rows)
             }

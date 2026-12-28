@@ -967,8 +967,6 @@ findings:
   - kind: coverage-item-unbound
     subject: gmeow_gts::v2::reader::PayloadState
   - kind: coverage-item-unbound
-    subject: gmeow_gts::v2::reader::ReadCapacity
-  - kind: coverage-item-unbound
     subject: gmeow_gts::v2::reader::ReadStop
   - kind: coverage-item-unbound
     subject: gmeow_gts::v2::reader::ResyncRefusal
@@ -1255,13 +1253,7 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::census::census_self_test_passes_every_detector_case
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::census::debt_record_is_canonical_and_the_sources_add_nothing_to_it
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::census::ledger_is_canonical_and_declares_no_helper_or_provider
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::census::production_clippy_receipt_covers_this_snapshot_and_passed
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::census::workspace_census_is_clean_with_the_representation_rules_required
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::cli::cat_composes_clean_inputs_as_raw_concatenation
   - kind: coverage-test-unbound
@@ -1721,19 +1713,9 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::ulid::ulid_renders_canonical_crockford_base32
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_attachments::blob_members_promote_shared_units_and_preserve_empty_blobs
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_attachments::invalid_attachment_inputs_leave_the_committed_prefix_unchanged
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_attachments::packs_cut_on_body_length_at_the_published_boundary
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_attachments::value_and_blob_regions_store_shared_units_separately
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_close_segment::closing_a_buffered_indexed_segment_reproduces_the_corpus
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_close_segment::finishing_requires_a_closing_index_and_refuses_existing_parity
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_close_segment::reached_full_spans_follow_the_frame_that_crosses_them
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::frame_identifiers_and_plain_payloads_match_the_published_chain
   - kind: coverage-test-unbound
@@ -1745,8 +1727,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::report_the_first_envelope_violation
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_frame::segment_writer_reproduces_commit_prefixes_in_the_corpus
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::stored_checks_judge_compressed_bytes_independently
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_frame::truncated_frame_is_bounded_by_the_input
@@ -1755,21 +1735,11 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_header::header_outcomes_and_identifiers_match_p1
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_header::truncated_prefixes_produce_header_errors
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_header::writer_refuses_a_registry_it_does_not_implement
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_index_writer::cannot_index_a_row_payload_with_inconsistent_counts
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::counts_written_predicates_when_the_fold_has_no_digest
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::indexes_match_published_rows_and_pack_directories
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::transparent_frames_are_absent_from_index_claims
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::v2_index_writer::writes_the_complete_canonical_empty_blob_vector
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::v2_rdf_projection::annotation_duplicates_use_storage_identity_inside_triples
   - kind: coverage-test-unbound
@@ -1875,8 +1845,6 @@ findings:
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::verify::verify_with_wrong_out_of_band_key_reports_unverified
   - kind: coverage-test-unbound
-    subject: gmeow_gts::test_crate::workplan::capability_documents_and_changes_match_the_sources
-  - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_is_opaque_without_key_and_clear_with_key
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_with_wrong_key_degrades_to_missing_key
@@ -1904,8 +1872,6 @@ findings:
     subject: gmeow_gts::test_crate::yamlld::yaml_ld_rejects_language_literals_with_type_or_non_string_values
   - kind: coverage-test-unbound
     subject: gmeow_gts::test_crate::yamlld::yaml_ld_roundtrips_the_graph_vector_corpus
-  - kind: coverage-test-unbound
-    subject: gmeow_gts::v2::import::tests::singleton_storage_choice_matches_encoded_payload_at_the_limit
   - kind: coverage-test-unbound
     subject: gmeow_gts::xsd::tests::detects_invalid_recognized_xsd_lexicals_without_rejecting_terms
   - kind: coverage-test-unbound
@@ -2105,8 +2071,6 @@ lines:
     orphans: 12
   - item: gmeow_gts::from_tar::from_tar_bytes
     orphans: 8
-  - item: gmeow_gts::from_yamlld::from_json_ld
-    orphans: 11
   - item: gmeow_gts::mmr::tests::id
     orphans: 3
   - item: gmeow_gts::mmr::tests::proof_round_trip_and_tamper
@@ -2313,26 +2277,14 @@ lines:
     orphans: 25
   - item: gmeow_gts::test_crate::agent_memory::temp_path
     orphans: 12
-  - item: gmeow_gts::test_crate::census::REQUIRED_RULES
-    orphans: 2
   - item: gmeow_gts::test_crate::census::TestResult
     orphans: 1
   - item: gmeow_gts::test_crate::census::census_self_test_passes_every_detector_case
     orphans: 15
-  - item: gmeow_gts::test_crate::census::checked_gate
-    orphans: 9
-  - item: gmeow_gts::test_crate::census::debt_path
-    orphans: 3
-  - item: gmeow_gts::test_crate::census::debt_record_is_canonical_and_the_sources_add_nothing_to_it
-    orphans: 19
   - item: gmeow_gts::test_crate::census::ledger_is_canonical_and_declares_no_helper_or_provider
     orphans: 15
   - item: gmeow_gts::test_crate::census::ledger_path
     orphans: 3
-  - item: gmeow_gts::test_crate::census::production_clippy_receipt_covers_this_snapshot_and_passed
-    orphans: 21
-  - item: gmeow_gts::test_crate::census::workspace_census_is_clean_with_the_representation_rules_required
-    orphans: 14
   - item: gmeow_gts::test_crate::census::workspace_dir
     orphans: 4
   - item: gmeow_gts::test_crate::cli::accretive_file
@@ -3209,34 +3161,10 @@ lines:
     orphans: 10
   - item: gmeow_gts::test_crate::ulid::ulid_renders_canonical_crockford_base32
     orphans: 9
-  - item: gmeow_gts::test_crate::v2_attachments::blob_members_promote_shared_units_and_preserve_empty_blobs
-    orphans: 11
   - item: gmeow_gts::test_crate::v2_attachments::invalid_attachment_inputs_leave_the_committed_prefix_unchanged
     orphans: 14
-  - item: gmeow_gts::test_crate::v2_attachments::match_attachment_prefix
-    orphans: 40
-  - item: gmeow_gts::test_crate::v2_attachments::packs_cut_on_body_length_at_the_published_boundary
-    orphans: 21
-  - item: gmeow_gts::test_crate::v2_attachments::present
-    orphans: 8
-  - item: gmeow_gts::test_crate::v2_attachments::value_and_blob_regions_store_shared_units_separately
-    orphans: 35
-  - item: gmeow_gts::test_crate::v2_attachments::vector
-    orphans: 6
-  - item: gmeow_gts::test_crate::v2_attachments::xof
-    orphans: 8
-  - item: gmeow_gts::test_crate::v2_close_segment::add_index_for_one_chunk
-    orphans: 39
-  - item: gmeow_gts::test_crate::v2_close_segment::closing_a_buffered_indexed_segment_reproduces_the_corpus
-    orphans: 15
   - item: gmeow_gts::test_crate::v2_close_segment::finishing_requires_a_closing_index_and_refuses_existing_parity
     orphans: 29
-  - item: gmeow_gts::test_crate::v2_close_segment::ordinary_prefix
-    orphans: 21
-  - item: gmeow_gts::test_crate::v2_close_segment::reached_full_spans_follow_the_frame_that_crosses_them
-    orphans: 28
-  - item: gmeow_gts::test_crate::v2_close_segment::vector
-    orphans: 15
   - item: gmeow_gts::test_crate::v2_frame::frame_identifiers_and_plain_payloads_match_the_published_chain
     orphans: 30
   - item: gmeow_gts::test_crate::v2_frame::later_registry_keeps_unknown_content_and_storage
@@ -3247,8 +3175,6 @@ lines:
     orphans: 16
   - item: gmeow_gts::test_crate::v2_frame::report_the_first_envelope_violation
     orphans: 30
-  - item: gmeow_gts::test_crate::v2_frame::segment_writer_reproduces_commit_prefixes_in_the_corpus
-    orphans: 48
   - item: gmeow_gts::test_crate::v2_frame::stored_checks_judge_compressed_bytes_independently
     orphans: 26
   - item: gmeow_gts::test_crate::v2_frame::truncated_frame_is_bounded_by_the_input
@@ -3257,30 +3183,12 @@ lines:
     orphans: 19
   - item: gmeow_gts::test_crate::v2_from_nquads::deep_triple_objects_use_earlier_ids_without_recursive_parsing
     orphans: 30
-  - item: gmeow_gts::test_crate::v2_header::array
-    orphans: 3
-  - item: gmeow_gts::test_crate::v2_header::header_outcomes_and_identifiers_match_p1
-    orphans: 87
-  - item: gmeow_gts::test_crate::v2_header::reason
-    orphans: 10
   - item: gmeow_gts::test_crate::v2_header::truncated_prefixes_produce_header_errors
-    orphans: 12
-  - item: gmeow_gts::test_crate::v2_header::uint
-    orphans: 7
-  - item: gmeow_gts::test_crate::v2_header::unhex
     orphans: 12
   - item: gmeow_gts::test_crate::v2_header::writer_refuses_a_registry_it_does_not_implement
     orphans: 11
   - item: gmeow_gts::test_crate::v2_index_writer::cannot_index_a_row_payload_with_inconsistent_counts
     orphans: 16
-  - item: gmeow_gts::test_crate::v2_index_writer::counts_written_predicates_when_the_fold_has_no_digest
-    orphans: 23
-  - item: gmeow_gts::test_crate::v2_index_writer::indexes_match_published_rows_and_pack_directories
-    orphans: 37
-  - item: gmeow_gts::test_crate::v2_index_writer::transparent_frames_are_absent_from_index_claims
-    orphans: 29
-  - item: gmeow_gts::test_crate::v2_index_writer::writes_the_complete_canonical_empty_blob_vector
-    orphans: 34
   - item: gmeow_gts::test_crate::v2_rdf_projection::ROUND_TRIP
     orphans: 1
   - item: gmeow_gts::test_crate::v2_rdf_projection::annotation_duplicates_use_storage_identity_inside_triples
@@ -3403,8 +3311,6 @@ lines:
     orphans: 13
   - item: gmeow_gts::test_crate::verify::verify_with_wrong_out_of_band_key_reports_unverified
     orphans: 23
-  - item: gmeow_gts::test_crate::workplan::capability_documents_and_changes_match_the_sources
-    orphans: 13
   - item: gmeow_gts::test_crate::writer_transforms::bool_map
     orphans: 3
   - item: gmeow_gts::test_crate::writer_transforms::encrypted_writer_frame_is_opaque_without_key_and_clear_with_key
@@ -3465,36 +3371,6 @@ lines:
     orphans: 14
   - item: gmeow_gts::ulid::DeterministicUlidGenerator::with_counter
     orphans: 13
-  - item: gmeow_gts::v2::import::tests::singleton_storage_choice_matches_encoded_payload_at_the_limit
-    orphans: 21
-  - item: gmeow_gts::verify::<impl Default for VerifyOptions>
-    orphans: 2
-  - item: gmeow_gts::verify::<impl VerifyOptions>
-    orphans: 5
-  - item: gmeow_gts::verify::ResolvedKey
-    orphans: 3
-  - item: gmeow_gts::verify::VerificationResult
-    orphans: 36
-  - item: gmeow_gts::verify::VerifyOptions
-    orphans: 16
-  - item: gmeow_gts::verify::VerifyOptions::default
-    orphans: 7
-  - item: gmeow_gts::verify::VerifyOptions::require_signatures
-    orphans: 6
-  - item: gmeow_gts::verify::VerifyOptions::strict
-    orphans: 5
-  - item: gmeow_gts::verify::VerifyOptions::trust_policy
-    orphans: 6
-  - item: gmeow_gts::verify::VerifyOptions::with_armored_key
-    orphans: 6
-  - item: gmeow_gts::verify::provider_from_armor
-    orphans: 9
-  - item: gmeow_gts::verify::resolve_verification_key
-    orphans: 64
-  - item: gmeow_gts::verify::verify_file
-    orphans: 5
-  - item: gmeow_gts::verify::verify_file_with_options
-    orphans: 70
   - item: gmeow_gts::writer::<impl Default for SnapshotOptions>
     orphans: 2
   - item: gmeow_gts::writer::BlobRow
@@ -3519,196 +3395,4 @@ lines:
     orphans: 23
   - item: gmeow_gts::xsd::tests::xsd
     orphans: 3
-  - item: gmeow_gts::yamlld::to_json_ld_string
-    orphans: 8
-  - item: gts::<impl ApiError>
-    orphans: 7
-  - item: gts::<impl FormatCodec>
-    orphans: 2
-  - item: gts::ABI_VERSION
-    orphans: 1
-  - item: gts::ApiError
-    orphans: 6
-  - item: gts::ApiError::diagnostic
-    orphans: 7
-  - item: gts::ApiError::internal
-    orphans: 7
-  - item: gts::ApiError::invalid_argument
-    orphans: 7
-  - item: gts::ApiError::io
-    orphans: 7
-  - item: gts::ApiError::panic
-    orphans: 7
-  - item: gts::ApiError::parse
-    orphans: 7
-  - item: gts::FORMAT_CODECS
-    orphans: 56
-  - item: gts::FormatCodec
-    orphans: 9
-  - item: gts::FormatCodec::matches
-    orphans: 6
-  - item: gts::FormatParser
-    orphans: 1
-  - item: gts::FormatSerializer
-    orphans: 1
-  - item: gts::GtsBuffer
-    orphans: 15
-  - item: gts::GtsError
-    orphans: 9
-  - item: gts::STATUS_DIAGNOSTIC
-    orphans: 1
-  - item: gts::STATUS_INTERNAL
-    orphans: 1
-  - item: gts::STATUS_INVALID_ARGUMENT
-    orphans: 1
-  - item: gts::STATUS_IO
-    orphans: 1
-  - item: gts::STATUS_OK
-    orphans: 1
-  - item: gts::STATUS_PANIC
-    orphans: 1
-  - item: gts::STATUS_PARSE
-    orphans: 1
-  - item: gts::UNPACK_ALLOW_SPECIAL
-    orphans: 1
-  - item: gts::UNPACK_ALLOW_SYMLINKS
-    orphans: 1
-  - item: gts::UNPACK_INCLUDE_SUPPRESSED
-    orphans: 1
-  - item: gts::UNPACK_PRESERVE_SETID
-    orphans: 1
-  - item: gts::UNPACK_SAME_OWNER
-    orphans: 1
-  - item: gts::VERSION
-    orphans: 1
-  - item: gts::blob_size
-    orphans: 6
-  - item: gts::build_metadata_json
-    orphans: 17
-  - item: gts::c_path
-    orphans: 15
-  - item: gts::c_paths
-    orphans: 17
-  - item: gts::clean_graph
-    orphans: 20
-  - item: gts::clear_error_slot
-    orphans: 10
-  - item: gts::cstring_lossy
-    orphans: 8
-  - item: gts::diagnostic_json
-    orphans: 7
-  - item: gts::ffi_entry
-    orphans: 18
-  - item: gts::format_entries_json
-    orphans: 16
-  - item: gts::format_registry_json
-    orphans: 6
-  - item: gts::graph_json
-    orphans: 35
-  - item: gts::gts_abi_version
-    orphans: 5
-  - item: gts::gts_buffer_free
-    orphans: 26
-  - item: gts::gts_build_metadata_json
-    orphans: 18
-  - item: gts::gts_capabilities_json
-    orphans: 51
-  - item: gts::gts_error_code
-    orphans: 18
-  - item: gts::gts_error_free
-    orphans: 17
-  - item: gts::gts_error_message
-    orphans: 18
-  - item: gts::gts_files_diff_json
-    orphans: 33
-  - item: gts::gts_files_pack
-    orphans: 24
-  - item: gts::gts_files_unpack
-    orphans: 36
-  - item: gts::gts_formats_json
-    orphans: 15
-  - item: gts::gts_from_format
-    orphans: 29
-  - item: gts::gts_from_nquads
-    orphans: 23
-  - item: gts::gts_read_json
-    orphans: 22
-  - item: gts::gts_to_format
-    orphans: 28
-  - item: gts::gts_to_nquads
-    orphans: 22
-  - item: gts::gts_verify_json
-    orphans: 22
-  - item: gts::gts_version
-    orphans: 6
-  - item: gts::input_cstr
-    orphans: 13
-  - item: gts::input_slice
-    orphans: 14
-  - item: gts::input_str
-    orphans: 5
-  - item: gts::json_bytes
-    orphans: 4
-  - item: gts::normalize_format
-    orphans: 7
-  - item: gts::parse_format_to_gts
-    orphans: 4
-  - item: gts::parse_json_ld_format
-    orphans: 3
-  - item: gts::parse_nquads_format
-    orphans: 3
-  - item: gts::parse_ntriples_format
-    orphans: 3
-  - item: gts::parse_rdf_xml_format
-    orphans: 3
-  - item: gts::parse_trig_format
-    orphans: 3
-  - item: gts::parse_turtle_format
-    orphans: 3
-  - item: gts::require_out
-    orphans: 7
-  - item: gts::resolve_format
-    orphans: 12
-  - item: gts::serialize_gts_as_format
-    orphans: 5
-  - item: gts::serialize_json_ld_format
-    orphans: 4
-  - item: gts::serialize_ntriples_format
-    orphans: 3
-  - item: gts::serialize_rdf_xml_format
-    orphans: 3
-  - item: gts::serialize_trig_format
-    orphans: 3
-  - item: gts::serialize_turtle_format
-    orphans: 3
-  - item: gts::tests::call_buffer
-    orphans: 42
-  - item: gts::tests::capabilities_and_build_metadata_are_reported
-    orphans: 30
-  - item: gts::tests::format_registry_reports_supported_codecs
-    orphans: 17
-  - item: gts::tests::invalid_nquads_reports_structured_error
-    orphans: 34
-  - item: gts::tests::media_type_and_extension_dispatch_share_the_registry
-    orphans: 31
-  - item: gts::tests::read_verify_and_nquads_round_trip
-    orphans: 38
-  - item: gts::tests::registered_formats_round_trip_through_c_abi
-    orphans: 39
-  - item: gts::tests::sample_default_graph_gts
-    orphans: 3
-  - item: gts::tests::unpack_rejects_null_output_before_side_effects
-    orphans: 35
-  - item: gts::tests::unsupported_format_reports_structured_error
-    orphans: 39
-  - item: gts::tests::vectors
-    orphans: 3
-  - item: gts::unpack_options
-    orphans: 9
-  - item: gts::verify_json
-    orphans: 26
-  - item: gts::write_buffer
-    orphans: 30
-  - item: gts::write_error
-    orphans: 15
 ---

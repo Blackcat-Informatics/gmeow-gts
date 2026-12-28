@@ -93,6 +93,9 @@ private class ContentReader(
         return result.copy(
             usage = ReadUsage(wire.itemsDelimited, sealedRead.payloadBudget.totalDecoded, blobRead.rebuiltBytes, formed.used, labellingBudget.usedWeight),
             admittedKeys = verifier.inputs,
+            stringIndexes = segments.values.flatMap { it.stringIndexes },
+            summaries = segments.values.flatMap { it.summaries },
+            evidence = ReadEvidence(data, capacity, options, verifier.inputs),
         )
     }
 

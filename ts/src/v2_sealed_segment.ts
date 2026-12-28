@@ -15,7 +15,10 @@ import {
     primitiveCharge,
     type WorkBudget,
 } from "./v2_budget.js";
-import { notImplemented, READER_REGISTRY_VERSION } from "./v2_scope.js";
+import { judgeBlobFrame, PACK_FRAME } from "./v2_blobs.js";
+import { RdfProjectionError } from "./v2_rdf_cursor.js";
+import { snapshotPayload } from "./v2_admission.js";
+import { HeaderError } from "./v2_decoder.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 import {
     judgeKeysFrame,
@@ -25,7 +28,7 @@ import {
     type ValidatedSealing,
 } from "./v2_keys.js";
 import { contextHash } from "./v2_integrity.js";
-import type { Frame } from "./v2_frame.js";
+import { SNAPSHOT, type Frame } from "./v2_frame.js";
 import {
     checkInnerPayload,
     decodeSealedContent,
@@ -63,7 +66,8 @@ export type SealOpaqueReason =
     | "unsupported_critical"
     | "unknown_codec"
     | "exceeds_capacity"
-    | "missing_key";
+    | "missing_key"
+    | "stopped";
 
 /** The fold state of a sealed frame after its opening (P8 7.2). */
 export type SealFold =
@@ -128,6 +132,12 @@ export interface SealedSegmentInput {
     read: SealedReadState;
     /** The decoded bytes per frame of the reader's capacity (P1 5.4, step 1). */
     decodedLimit: bigint;
+    /** The registry version that the reader implements. */
+    readerRegistry: bigint;
+    /** The decoded bytes per read of the reader's capacity (P1 5.4, step 1). */
+    decodedTotalLimit: bigint;
+    /** The decoded length of the inner payloads charged so far in the read, in item order (P7-44). */
+    innerDecoded: { total: bigint };
 }
 
 /** The outcome of a sealed frame's opening before the member pass has set its state. */
@@ -213,7 +223,7 @@ export function openSealedSegment(
             unopened: 0,
         };
     }
-    const newer = opener.header.registryVersion > READER_REGISTRY_VERSION;
+    const newer = opener.header.registryVersion > input.readerRegistry;
     const header = opener.identifier;
     const findings: SealFinding[] = [];
     const outcomes: SealedFrameOutcome[] = [];
@@ -284,6 +294,7 @@ export function openSealedSegment(
     };
 
     let ordinal = 0n;
+    let stopped = false;
     for (const frame of segment.frames) {
         const thisOrdinal = ordinal;
         if (
@@ -352,6 +363,15 @@ export function openSealedSegment(
             continue;
         }
         if (frame.frameType !== SEALED_FRAME) continue;
+        // A critical inner type that this reader does not hold stops the fold: a later frame stays unopened (P8-33).
+        if (stopped) {
+            outcomes.push({
+                position: frame.position,
+                fold: { state: "opaque", reason: "stopped" },
+                resolved: false,
+            });
+            continue;
+        }
 
         const state: MemberPassOutcome = { resolved: false };
         const outcome = openFrame({
@@ -366,6 +386,12 @@ export function openSealedSegment(
             state,
         });
         outcomes.push({ ...outcome, ...state });
+        if (
+            outcome.fold.state === "opaque" &&
+            outcome.fold.reason === "unsupported_critical"
+        ) {
+            stopped = true;
+        }
         const index = keyIndexOf(frame);
         if (index !== undefined) sealedBefore.add(index);
     }
@@ -519,11 +545,21 @@ function openFrame(args: OpenFrameArgs): FrameResult {
     }
 
     // Step 8: the inner record, its padding and its shape (P8-31 to P8-33).
-    const parsed = parseSealedInner(opened.plaintext, args.registryVersion);
+    const parsed = parseSealedInner(
+        opened.plaintext,
+        args.registryVersion,
+        args.input.readerRegistry,
+    );
     if (parsed.tag === "malformed") return malformed(parsed.reason);
 
     // Step 9: the inner payload (P1 5.4, steps 1, 5 and 7).
-    const payload = checkInnerPayload(parsed.record, args.input.decodedLimit);
+    const payload = checkInnerPayload(parsed.record, args.input.decodedLimit, {
+        before: (args.frame.decodedTotal ?? 0n) + args.input.innerDecoded.total,
+        limit: args.input.decodedTotalLimit,
+    });
+    if (payload.tag !== "exceeds_capacity") {
+        args.input.innerDecoded.total += parsed.record.decodedLength;
+    }
     if (payload.tag !== "verified") {
         return reportPayload(payload, position, findings, span, opaque);
     }
@@ -543,7 +579,18 @@ function openFrame(args: OpenFrameArgs): FrameResult {
 
     // Step 10: the rules of the inner type that its fold judges.
     if (parsed.record.innerType === INNER_SNAPSHOT) {
-        throw notImplemented("sealed snapshot body admission (P10 4.1)");
+        try {
+            snapshotPayload(payload.decoded);
+        } catch (error) {
+            if (!(error instanceof HeaderError)) throw error;
+            findings.push({
+                code: "malformed_value",
+                reason: error.reason,
+                position,
+                ...span,
+            });
+            return opaque("malformed", "verified");
+        }
     }
     return foldInner(
         parsed.record,
@@ -568,7 +615,7 @@ function reportPayload(
         case "exceeds_capacity":
             findings.push({
                 code: "exceeds_capacity",
-                reason: "decoded_size",
+                reason: payload.reason,
                 position,
                 count: payload.count,
                 ...span,
@@ -620,7 +667,9 @@ function foldInner(
             ? 12n
             : record.innerType === 9n
               ? 13n
-              : record.innerType;
+              : record.innerType === INNER_SNAPSHOT
+                ? SNAPSHOT
+                : record.innerType;
     const inner = {
         innerType: record.innerType,
         frameType,
@@ -635,6 +684,22 @@ function foldInner(
             findings.push({
                 code: "malformed_value",
                 reason: parsed.reason,
+                position,
+                ...span,
+            });
+            return {
+                position,
+                fold: { state: "opaque", reason: "malformed" },
+                payload: "verified",
+            };
+        }
+        try {
+            judgeBlobFrame(PACK_FRAME, record.content, decoded);
+        } catch (error) {
+            if (!(error instanceof RdfProjectionError)) throw error;
+            findings.push({
+                code: "malformed_value",
+                reason: error.message,
                 position,
                 ...span,
             });

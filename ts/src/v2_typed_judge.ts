@@ -31,7 +31,11 @@ const PACK = 13n;
 const INDEX = 15n;
 
 const UINT_MAX = (1n << 64n) - 1n;
-import { lastFrameType, STRUCTURAL_INDEX } from "./v2_frame.js";
+import {
+    lastFrameType,
+    STRING_INDEX as STRING_INDEX,
+    STRUCTURAL_INDEX,
+} from "./v2_frame.js";
 const OLDEST_SECOND = -62135596800n;
 const LATEST_SECOND = 253402300799n;
 const MAX_NANOSECOND = 999999999n;
@@ -59,14 +63,14 @@ export class UnknownCode extends Error {
 /** Registry versions for keys, sealed, snapshot and certification (P2). */
 function frameTypeSince(code: number): number {
     if (code === 17 || code === 18) return 2;
-    return code >= 19 && code <= 24 ? 3 : 0;
+    return code >= 19 && code <= 26 ? 3 : 0;
 }
 
-function fail(reason: HeaderError["reason"], offset: number): never {
+export function fail(reason: HeaderError["reason"], offset: number): never {
     throw new HeaderError(reason, offset);
 }
 
-function contentCode(
+export function contentCode(
     decoder: Decoder,
     last: number,
     since?: (code: number) => number,
@@ -83,7 +87,7 @@ function contentCode(
     return Number(value);
 }
 
-function uintFrom(
+export function uintFrom(
     decoder: Decoder,
     minimum: bigint,
     maximum = UINT_MAX,
@@ -94,20 +98,20 @@ function uintFrom(
     return value;
 }
 
-function integer(decoder: Decoder): bigint {
+export function integer(decoder: Decoder): bigint {
     return decoder.peekByte() >> 5 === 1
         ? -1n - decoder.head(1)
         : decoder.head(0);
 }
 
-function list<T>(decoder: Decoder, read: () => T): T[] {
+export function list<T>(decoder: Decoder, read: () => T): T[] {
     const count = decoder.head(4);
     const items: T[] = [];
     for (let index = 0n; index < count; index++) items.push(read());
     return items;
 }
 
-function end(decoder: Decoder): void {
+export function end(decoder: Decoder): void {
     if (decoder.offset !== decoder.bytes.length) {
         fail("wrong_length", decoder.offset);
     }
@@ -251,7 +255,14 @@ function readForms(decoder: Decoder): NonNullable<Block["forms"]> {
     return { forms, datatypes: datatypes.length, indexes };
 }
 
-function readValue(decoder: Decoder): void {
+/** A typed value of a `terms` block or a summary bound: its kind and its comparable key. */
+export interface ReadValue {
+    kind: number;
+    /** The value as a pair that orders like the value: seconds and nanoseconds for a time. */
+    key: readonly [bigint, bigint];
+}
+
+export function readValue(decoder: Decoder): ReadValue {
     const offset = decoder.offset;
     const size = decoder.head(4);
     if (size === 0n) fail("wrong_length", offset);
@@ -259,14 +270,11 @@ function readValue(decoder: Decoder): void {
     if (size !== (kind === 4 ? 3n : 2n)) fail("wrong_length", offset);
     switch (kind) {
         case 1:
-            decoder.boolean();
-            break;
+            return { kind, key: [decoder.boolean() ? 1n : 0n, 0n] };
         case 2:
-            decoder.uint();
-            break;
+            return { kind, key: [decoder.uint(), 0n] };
         case 3:
-            integer(decoder);
-            break;
+            return { kind, key: [integer(decoder), 0n] };
         case 4: {
             const secondsAt = decoder.offset;
             const seconds = integer(decoder);
@@ -274,11 +282,13 @@ function readValue(decoder: Decoder): void {
                 fail("out_of_range", secondsAt);
             }
             const nanosAt = decoder.offset;
-            if (decoder.uint() > MAX_NANOSECOND) fail("out_of_range", nanosAt);
-            break;
+            const nanoseconds = decoder.uint();
+            if (nanoseconds > MAX_NANOSECOND) fail("out_of_range", nanosAt);
+            return { kind, key: [seconds, nanoseconds] };
         }
         default:
             decoder.byteString();
+            return { kind, key: [0n, 0n] };
     }
 }
 
@@ -455,6 +465,95 @@ function termsPayload(
     ) {
         fail("not_deterministic", languagesAt);
     }
+}
+
+// String indexes (P5 section 4.6).
+
+const FINGERPRINT_BYTES = 2n;
+const MIN_SEGMENT_LENGTH = 4n;
+const MAX_SEGMENT_LENGTH = 262144n;
+const MAX_SLOTS = (1n << 32n) - 1n;
+
+/** The content record of a `string_index` frame (P1 section 3.2), its values checked in field order. */
+export interface StringIndexBinding {
+    /** The ordinary position of the frame that holds the unit. */
+    targetPosition: bigint;
+    /** The member of a pack, or absent for a unit stored in its own frame. */
+    member: bigint | undefined;
+    algorithm: bigint;
+    digest: Uint8Array;
+    length: bigint;
+    scheme: bigint;
+    law: bigint;
+}
+
+/**
+ * Reads the content of a `string_index` frame.
+ *
+ * @throws HeaderError for the first value outside the grammar, and UnknownCode for a code that
+ *   the registry does not hold.
+ */
+export function stringIndexContent(content: Uint8Array): StringIndexBinding {
+    const decoder = new Decoder(content, 0);
+    decoder.record(6);
+    const targetPosition = decoder.uint();
+    const member = decoder.option((reader) => reader.uint());
+    decoder.record(2);
+    const algorithm = BigInt(contentCode(decoder, 1));
+    const digest = decoder.byteString(32);
+    const length = decoder.uint();
+    const scheme = BigInt(contentCode(decoder, 1));
+    const law = BigInt(contentCode(decoder, 2));
+    return { targetPosition, member, algorithm, digest, length, scheme, law };
+}
+
+/** The fields of the payload of a `string_index` frame; `fingerprints` is a view of the payload. */
+export interface StringIndexFilterFields {
+    seed: bigint;
+    segmentLength: number;
+    segmentCount: number;
+    fingerprints: Uint8Array;
+}
+
+/**
+ * Reads the payload of a `string_index` frame: `[seed, segment_length, segment_count,
+ * fingerprints]`. No count is trusted for an allocation, as the fingerprints are a view.
+ *
+ * @throws HeaderError with `out_of_range` or `wrong_length` at the first field outside the grammar.
+ */
+export function stringIndexPayload(
+    payload: Uint8Array,
+): StringIndexFilterFields {
+    const decoder = new Decoder(payload, 0);
+    decoder.record(4);
+    const seed = decoder.uint();
+    let at = decoder.offset;
+    const length = decoder.uint();
+    if (
+        length < MIN_SEGMENT_LENGTH ||
+        length > MAX_SEGMENT_LENGTH ||
+        (length & (length - 1n)) !== 0n
+    ) {
+        fail("out_of_range", at);
+    }
+    at = decoder.offset;
+    const count = decoder.uint();
+    if (count < 1n || count > MAX_SLOTS / length - 2n) fail("out_of_range", at);
+    at = decoder.offset;
+    const fingerprints = decoder.byteString();
+    if (
+        BigInt(fingerprints.length) !==
+        FINGERPRINT_BYTES * (count + 2n) * length
+    ) {
+        fail("wrong_length", at);
+    }
+    end(decoder);
+    return {
+        seed,
+        segmentLength: Number(length),
+        segmentCount: Number(count),
+        fingerprints,
+    };
 }
 
 // Indexes (P5 sections 4.1 and 4.3).
@@ -676,6 +775,10 @@ export function firstPayloadFailure(
                 judge = (bytes) => packPayload(bytes, claim);
                 break;
             }
+            case STRING_INDEX:
+                if (content !== undefined) stringIndexContent(content);
+                judge = (bytes) => void stringIndexPayload(bytes);
+                break;
             case INDEX:
             case STRUCTURAL_INDEX:
                 judge = (bytes) =>

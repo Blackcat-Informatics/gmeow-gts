@@ -3,6 +3,7 @@
 """Exercise the P1 resync grammar and its P7 opener fields."""
 
 import json
+import sys
 from pathlib import Path
 
 import cbor2
@@ -20,6 +21,9 @@ from gts.v2.resync import (
     decode_resync,
     encode_resync,
 )
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from _historical import historical_resync  # noqa: E402
 
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 _MALFORMED = {
@@ -80,7 +84,7 @@ def test_resync_opener_matches_corpus(name: str) -> None:
                 decoded = decode_resync(data, start)
                 assert decoded.header.registry_version == registry[1]
                 assert decoded.displaced == displaced
-                assert decoded.marks_ignored == marks_ignored
+                assert decoded.marks_ignored_by(report[1]) == marks_ignored
                 assert decoded.identifier == (
                     identifier[1] if identifier[0] == 2 else None
                 )
@@ -92,8 +96,10 @@ def test_writer_reproduces_resync_opener(name: str) -> None:
     data = (P1 / f"{name}.bin").read_bytes()
     start = data.index(RESYNC_PATTERN)
     opener = decode_resync(data, start)
+    # The stored opener declares registry version 1. The fixture encoder takes
+    # the writer's fields and mark order and declares that version.
     assert (
-        encode_resync(
+        historical_resync(
             opener.header,
             offset=opener.offset,
             past=opener.past,
@@ -101,6 +107,12 @@ def test_writer_reproduces_resync_opener(name: str) -> None:
         )
         == data[start : opener.next_offset]
     )
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_writer_refuses_a_resync_opener_below_registry_three(version: int) -> None:
+    with pytest.raises(ValueError, match="registry version 3 only"):
+        encode_resync(Header(registry_version=version), offset=0)
 
 
 def test_writer_requires_filler_to_reach_opener() -> None:
@@ -215,3 +227,10 @@ def test_scan_charges_failed_shape_once_across_overlapping_runs() -> None:
     assert scanner.scan(1, len(data)) == decode_resync(data, len(next_segment))
     assert not budget.total_refused
     assert budget.charge_decoded(1) == 2 * RESYNC_MAX + 1
+
+
+def test_mark_naming_a_later_finding_is_ignored_only_below_its_registry() -> None:
+    """P1-96: a code is known when the reader's own registry version holds it."""
+    data = (P1 / "marks-registry-version-not-raised.bin").read_bytes()
+    opener = decode_resync(data, data.index(RESYNC_PATTERN))
+    assert [opener.marks_ignored_by(version) for version in (1, 2, 3)] == [1, 0, 0]

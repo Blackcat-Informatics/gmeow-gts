@@ -39,6 +39,14 @@ type resultBuild struct {
 	// profiled holds the findings of the profile checks by segment and position,
 	// made on first use (profile.go).
 	profiled map[[2]int][]Finding
+	// strings are the segment folds whose string indexes the probe reads.
+	strings []*segmentFold
+	// parities holds the judgment of the parity frames of each segment, made on first use.
+	parities map[int]*segmentParity
+	// nestedFailure is the error that ended a nested read of PF-bundle.
+	nestedFailure error
+	// nested is the list nested_results of the nested reads of PF-bundle.
+	nested []NestedResult
 }
 
 // ReadWhole reads a byte input with the whole-access P7 event sequence. The
@@ -58,7 +66,9 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 	}
 	capacity.Access = AccessWhole
 	for _, claim := range inputs.Profiles {
-		if claim.Profile != EvidenceProfile || claim.Checks > 8 {
+		if !slices.ContainsFunc(profileRegistry(), func(spec profileSpec) bool {
+			return claim.Profile == spec.profile && claim.Checks > 0 && claim.Checks <= spec.checks
+		}) {
 			return ReadResult{}, nil, fmt.Errorf("unsupported profile %d with %d checks", claim.Profile, claim.Checks)
 		}
 	}
@@ -103,6 +113,15 @@ func readWhole(ctx context.Context, data []byte, capacity ReadCapacity, inputs R
 		Readers: readers, RegistryVersion: b.registry, Profiles: canonicalProfiles(inputs.Profiles),
 		Capacity: capacity, Marks: inputs.Marks, Inputs: canonicalInputs(inputs), File: b.file(),
 	}
+	if b.nestedFailure != nil {
+		return ReadResult{}, nil, b.nestedFailure
+	}
+	result.Nested = b.nested
+	stores := make([]*stringIndexStore, len(b.strings))
+	for i, fold := range b.strings {
+		stores[i] = fold.strings
+	}
+	result.strings = collectStringEvidence(stores, capacity, data, nil)
 	if result.File.Tag == FileTagFirstGeneration {
 		result.File.FirstGeneration = legacy
 	}

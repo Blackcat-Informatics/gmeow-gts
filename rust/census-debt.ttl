@@ -1,5 +1,5 @@
 VERSION "1.2"
-BASE <https://blackcatinformatics.ca/.well-known/genid/raf-report/ac774f5c41e20f22b03a4ba51559c16e0c02242d37d3756314796c77ac607e67>
+BASE <https://blackcatinformatics.ca/.well-known/genid/raf-report/c6fb67e5a5608ff0d0e0583353a8426efb4907a6d8d911ec3641bdd5bc1199ea>
 <> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#DebtRecord> .
 <> <https://blackcatinformatics.ca/raf/report/1#normalForm> "1"^^<http://www.w3.org/2001/XMLSchema#integer> .
 <> <https://blackcatinformatics.ca/raf/report/1#reportForm> "6"^^<http://www.w3.org/2001/XMLSchema#integer> .
@@ -150,10 +150,6 @@ BASE <https://blackcatinformatics.ca/.well-known/genid/raf-report/ac774f5c41e20f
 <#debt/shim/gmeow_gts::mmr::as_usize,gmeow_gts::reader::as_idx> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#ShimDebt> .
 <#debt/shim/gmeow_gts::mmr::as_usize,gmeow_gts::reader::as_idx> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::mmr::as_usize" .
 <#debt/shim/gmeow_gts::mmr::as_usize,gmeow_gts::reader::as_idx> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::reader::as_idx" .
-<#debt/shim/gmeow_gts::mmr::uint,gmeow_gts::v2::import::uint,gmeow_gts::v2::writer::attachments::uint> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#ShimDebt> .
-<#debt/shim/gmeow_gts::mmr::uint,gmeow_gts::v2::import::uint,gmeow_gts::v2::writer::attachments::uint> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::mmr::uint" .
-<#debt/shim/gmeow_gts::mmr::uint,gmeow_gts::v2::import::uint,gmeow_gts::v2::writer::attachments::uint> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::v2::import::uint" .
-<#debt/shim/gmeow_gts::mmr::uint,gmeow_gts::v2::import::uint,gmeow_gts::v2::writer::attachments::uint> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::v2::writer::attachments::uint" .
 <#debt/shim/gmeow_gts::test_crate::cli::gts,gmeow_gts::test_crate::db::gts,gmeow_gts::test_crate::files_v2::gts,gmeow_gts::test_crate::from_nquads::gts,gmeow_gts::test_crate::from_trig::gts,gmeow_gts::test_crate::okf::gts,gmeow_gts::test_crate::rdf_codecs::gts,gmeow_gts::test_crate::tar::gts,gmeow_gts::test_crate::yamlld::gts> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://blackcatinformatics.ca/raf/report/1#ShimDebt> .
 <#debt/shim/gmeow_gts::test_crate::cli::gts,gmeow_gts::test_crate::db::gts,gmeow_gts::test_crate::files_v2::gts,gmeow_gts::test_crate::from_nquads::gts,gmeow_gts::test_crate::from_trig::gts,gmeow_gts::test_crate::okf::gts,gmeow_gts::test_crate::rdf_codecs::gts,gmeow_gts::test_crate::tar::gts,gmeow_gts::test_crate::yamlld::gts> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::test_crate::cli::gts" .
 <#debt/shim/gmeow_gts::test_crate::cli::gts,gmeow_gts::test_crate::db::gts,gmeow_gts::test_crate::files_v2::gts,gmeow_gts::test_crate::from_nquads::gts,gmeow_gts::test_crate::from_trig::gts,gmeow_gts::test_crate::okf::gts,gmeow_gts::test_crate::rdf_codecs::gts,gmeow_gts::test_crate::tar::gts,gmeow_gts::test_crate::yamlld::gts> <https://blackcatinformatics.ca/raf/report/1#memberSymbol> "gmeow_gts::test_crate::db::gts" .

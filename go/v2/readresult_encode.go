@@ -21,6 +21,16 @@ func (r ReadResult) Encode() []byte {
 	return r.File.appendRecord(out)
 }
 
+// EncodeNestedResults is the canonical encoding of the list nested_results that stands
+// beside the record (PF-bundle section 4): [name, depth, read_result] for each element of
+// Nested, in its order.
+func (r ReadResult) EncodeNestedResults() []byte {
+	return appendList(nil, r.Nested, func(out []byte, n NestedResult) []byte {
+		out = append(append(out, arrayHead(3)...), nameEncoding(blobRef{algorithm: n.Name.Algorithm, digest: n.Name.Digest})...)
+		return append(appendUint(out, n.Depth), n.Result.Encode()...)
+	})
+}
+
 // appendList appends a definite array of the encodings of the elements.
 func appendList[T any](out []byte, list []T, element func([]byte, T) []byte) []byte {
 	out = append(out, arrayHead(uint64(len(list)))...)

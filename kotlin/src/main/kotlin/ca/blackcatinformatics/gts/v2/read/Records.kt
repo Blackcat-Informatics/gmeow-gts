@@ -61,7 +61,7 @@ data class LineTarget(val terms: List<Leaf>, val graph: Leaf?) : SuppressionTarg
 
 data class SuppressionEntry(val kind: SuppressionKind, val target: SuppressionTarget)
 
-private class RecordsDecoder(data: WireBytes, private val registry: ULong) {
+private class RecordsDecoder(data: WireBytes, private val newer: Boolean) {
     val decoder = Decoder(data, 0, ::ContentError)
     private val triples = ArrayList<Leaf>()
 
@@ -69,7 +69,7 @@ private class RecordsDecoder(data: WireBytes, private val registry: ULong) {
         val offset = decoder.offset
         val size = decoder.array()
         if (size == 0uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
-        val kind = contentCode(decoder, last, registry)
+        val kind = contentCode(decoder, last, newer)
         if (size != 2uL) throw ContentError(WireReason.WRONG_LENGTH, offset)
         return kind
     }
@@ -102,7 +102,7 @@ private class RecordsDecoder(data: WireBytes, private val registry: ULong) {
 
     fun blob(): BlobReference {
         decoder.record(2)
-        val algorithm = contentCode(decoder, 1uL, registry)
+        val algorithm = contentCode(decoder, 1uL, newer)
         return BlobReference(algorithm, ByteString(decoder.bytes(DIGEST_SIZE)))
     }
 
@@ -183,15 +183,15 @@ private fun entryCount(content: WireBytes): ULong {
 }
 
 /** Checks binding records before term and referent resolution. */
-fun decodeBindings(content: WireBytes, payload: WireBytes, registryVersion: ULong = 1uL): List<Binding> {
+fun decodeBindings(content: WireBytes, payload: WireBytes, newer: Boolean = false): List<Binding> {
     val count = entryCount(content)
-    val records = RecordsDecoder(payload, registryVersion)
+    val records = RecordsDecoder(payload, newer)
     return records.records(count) { records.binding() }
 }
 
 /** Checks suppression records before term resolution and visibility checks. */
-fun decodeSuppression(content: WireBytes, payload: WireBytes, registryVersion: ULong = 1uL): List<SuppressionEntry> {
+fun decodeSuppression(content: WireBytes, payload: WireBytes, newer: Boolean = false): List<SuppressionEntry> {
     val count = entryCount(content)
-    val records = RecordsDecoder(payload, registryVersion)
+    val records = RecordsDecoder(payload, newer)
     return records.records(count) { records.suppression() }
 }

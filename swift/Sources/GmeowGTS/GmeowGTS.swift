@@ -104,6 +104,62 @@ public enum GTS {
         }
     }
 
+    public static func v2ReadJSON(_ data: Data) throws -> String {
+        try withUnsafeBytes(data) { pointer in
+            try callString("gts_v2_read_json") { out, error in
+                gts_v2_read_json(pointer, data.count, out, error)
+            }
+        }
+    }
+
+    /// Returns the CBOR read result for `data` under the JSON `declaration`.
+    ///
+    /// Throws `GtsError` when the declaration contains a NUL byte or the C ABI reports a failure.
+    public static func v2ReadResult(_ data: Data, declaration: String) throws -> Data {
+        guard !declaration.utf8.contains(0) else {
+            throw invalidArgument("gts_v2_read_result", "declaration must not contain NUL bytes")
+        }
+        return try withUnsafeBytes(data) { pointer in
+            try declaration.withCString { declarationPointer in
+                try callData("gts_v2_read_result") { out, error in
+                    gts_v2_read_result(pointer, data.count, declarationPointer, out, error)
+                }
+            }
+        }
+    }
+
+    /// Returns the bytes of the canonical compaction of `data` under the JSON `declaration`.
+    ///
+    /// Throws `GtsError` when the declaration contains a NUL byte or the C ABI reports a failure.
+    public static func v2Compact(_ data: Data, declaration: String) throws -> Data {
+        guard !declaration.utf8.contains(0) else {
+            throw invalidArgument("gts_v2_compact", "declaration must not contain NUL bytes")
+        }
+        return try withUnsafeBytes(data) { pointer in
+            try declaration.withCString { declarationPointer in
+                try callData("gts_v2_compact") { out, error in
+                    gts_v2_compact(pointer, data.count, declarationPointer, out, error)
+                }
+            }
+        }
+    }
+
+    /// Returns the CBOR nested results for `data` under the JSON `declaration`.
+    ///
+    /// Throws `GtsError` when the declaration contains a NUL byte or the C ABI reports a failure.
+    public static func v2ReadNestedResults(_ data: Data, declaration: String) throws -> Data {
+        guard !declaration.utf8.contains(0) else {
+            throw invalidArgument("gts_v2_read_nested_results", "declaration must not contain NUL bytes")
+        }
+        return try withUnsafeBytes(data) { pointer in
+            try declaration.withCString { declarationPointer in
+                try callData("gts_v2_read_nested_results") { out, error in
+                    gts_v2_read_nested_results(pointer, data.count, declarationPointer, out, error)
+                }
+            }
+        }
+    }
+
     public static func readJSON(_ data: Data) throws -> String {
         try withUnsafeBytes(data) { pointer in
             try callString("gts_read_json") { out, error in

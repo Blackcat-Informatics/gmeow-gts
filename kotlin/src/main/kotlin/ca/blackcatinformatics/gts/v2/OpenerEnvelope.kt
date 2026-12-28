@@ -9,7 +9,8 @@ internal data class OpenerEnvelope(val registry: ULong, val hashAlgorithm: ULong
 
 internal data class ParsedOpener(val envelope: OpenerEnvelope, val identifier: ByteArray?)
 
-internal fun readOpener(item: CborField, resync: Boolean): ParsedOpener {
+/** Reads an opener as a reader of [readerVersion] does: a code that no version holds is unknown only above that version (P2-57). */
+internal fun readOpener(item: CborField, resync: Boolean, readerVersion: ULong): ParsedOpener {
     val bound = if (resync) item.start + minOf(4096, item.end - item.start) else item.end
     val fields = item.fields(if (resync) 11 else 7, bound)
     fields.next().uint()
@@ -26,13 +27,13 @@ internal fun readOpener(item: CborField, resync: Boolean): ParsedOpener {
     val registry = fields.next().uint()
     if (registry == 0uL) malformed("out_of_range")
     val hash = fields.next().uint()
-    if (hash == 0uL || (registry == 1uL && hash != 1uL)) malformed("unregistered_value")
+    if (hash == 0uL || (registry <= readerVersion && hash != 1uL)) malformed("unregistered_value")
     val digestLength = if (hash == 1uL) 32 else null
     fields.next().option(bound) { if (it.uint() == 0uL) malformed("unregistered_value") }
     if (!resync) {
         fields.next().option(bound) {
             val canonical = it.uint()
-            if (canonical == 0uL || (registry == 1uL && canonical != 1uL)) malformed("unregistered_value")
+            if (canonical == 0uL || (registry <= readerVersion && canonical != 1uL)) malformed("unregistered_value")
         }
     }
     fields.next().option(bound) {

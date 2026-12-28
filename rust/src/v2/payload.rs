@@ -14,7 +14,7 @@ use super::{
         NESTING_REGISTRY_VERSION,
     },
     typed_judge::typed_failure,
-    Decoder, HeaderError,
+    Decoder, HeaderError, MalformedReason,
 };
 
 /// How a read obtains its bytes, which selects the steps and the debits it makes (P7 3.7 and 2.2)
@@ -41,6 +41,13 @@ pub struct ReadCapacity {
     pub decoded_bytes_per_frame: u64,
     /// The largest total decoded payload accepted for one read, in bytes.
     pub decoded_bytes_per_read: u64,
+    /// The largest total formed length of the terms of one read, in bytes (P3 "Front coding"). A
+    /// `terms` frame that takes the total above it is refused (P2 `total_formed`).
+    pub formed_bytes_per_read: u64,
+    /// The largest total length of the `recipe` and `value` declarations that one read rebuilds,
+    /// in bytes (P4 6.3). A declaration that takes the total above it is refused (P2
+    /// `total_rebuilt`).
+    pub rebuilt_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
     /// The registry version that the reader declares. From version 3 the reader bounds nesting
@@ -63,6 +70,8 @@ pub struct ReadCapacity {
 impl Default for ReadCapacity {
     fn default() -> Self {
         Self {
+            formed_bytes_per_read: super::FORMED_BYTES_PER_READ,
+            rebuilt_bytes_per_read: 1 << 37,
             stored_bytes_per_frame: 1 << 26,
             decoded_bytes_per_frame: 1 << 26,
             decoded_bytes_per_read: 1 << 36,
@@ -89,6 +98,9 @@ pub enum PayloadDamage {
     DecodedLength,
     /// The decoded payload does not match its digest.
     PayloadDigest,
+    /// The target of a `stored_reference` is not an earlier ordinary frame of the same type that
+    /// carries its own payload and is linked, or its payload is damaged (P1-40c).
+    ReferenceTarget,
 }
 
 /// Why the payload of a frame was not checked.
@@ -148,6 +160,17 @@ pub struct PayloadCheck<'a> {
     pub typed_failure: Option<HeaderError>,
 }
 
+/// What the lookup of the target of a `stored_reference` found (P1 3.1a).
+#[derive(Clone, Debug)]
+pub(super) enum ReferenceTarget<'a> {
+    /// The target payload is verified; holds its decoded bytes.
+    Verified(Cow<'a, [u8]>),
+    /// The target payload is unchecked; the referring frame repeats its refusal.
+    Unchecked(PayloadRefusal),
+    /// The lookup failed or the target payload is damaged.
+    Damaged,
+}
+
 pub(super) struct PayloadFields<'a> {
     /// The frame type when the payload is a CBOR root that the nesting bound applies to.
     cbor_type: Option<u64>,
@@ -159,6 +182,16 @@ pub(super) struct PayloadFields<'a> {
     /// The content record of the frame; empty for a frame whose envelope is malformed.
     content: &'a [u8],
     signatures_size: usize,
+    /// The lookup of the target of a `stored_reference`; `None` when the caller made none.
+    target: Option<ReferenceTarget<'a>>,
+}
+
+impl<'a> PayloadFields<'a> {
+    /// Check a `stored_reference` against the lookup `target` that the caller made in its segment.
+    pub(super) fn with_target(mut self, target: ReferenceTarget<'a>) -> Self {
+        self.target = Some(target);
+        self
+    }
 }
 
 impl PayloadFields<'_> {
@@ -183,6 +216,7 @@ impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
             content_size: frame.content.len(),
             content: frame.content,
             signatures_size: frame.encoded_signatures_size,
+            target: None,
         }
     }
 }
@@ -191,11 +225,12 @@ pub(super) fn malformed_payload<'a>(
     data: &'a [u8],
     fields: &[usize; 11],
     newer: bool,
+    reference: Option<bool>,
 ) -> (Option<bool>, Result<PayloadFields<'a>, HeaderError>) {
     let decoded = || Decoder::new(data, fields[4]).uint();
     let mut storage = Decoder::new(data, fields[6]);
     let mut stored = Decoder::new(data, fields[7]);
-    let storage = storage.storage(newer, 1);
+    let storage = storage.storage(newer, 1, reference);
     let stored = stored.byte_string(None);
     let matches = storage
         .as_ref()
@@ -203,6 +238,10 @@ pub(super) fn malformed_payload<'a>(
         .and_then(|storage| check_stored_chunks(*storage, byte_chunks(data, fields[7])?));
     let parse = || {
         let storage = storage?;
+        // P1-40b: an envelope fault on a reference leaves its payload damaged.
+        if matches!(storage, Storage::Reference { .. }) {
+            return Err(Decoder::new(data, fields[6]).error(MalformedReason::ForbiddenCombination));
+        }
         let stored = stored?;
         let mut digest = Decoder::new(data, fields[5]);
         Ok(PayloadFields {
@@ -215,6 +254,7 @@ pub(super) fn malformed_payload<'a>(
             content_size: fields[4] - fields[3],
             content: &[],
             signatures_size: fields[10] - fields[9],
+            target: None,
         })
     };
     (matches, parse())
@@ -304,6 +344,11 @@ impl PayloadBudget {
         self.refused
     }
 
+    /// The decoded bytes that the total of the read has admitted.
+    pub(super) fn total(&self) -> u64 {
+        self.total
+    }
+
     pub(super) fn charge(&mut self, length: u64) -> Result<(), u64> {
         let next = self.total.checked_add(length);
         if let Some(admitted) =
@@ -351,6 +396,20 @@ fn check_payload<'a>(
             Cow::Borrowed(fields.stored)
         }
         Storage::Plain => return (PayloadState::Damaged(DecodedLength), None),
+        Storage::Reference { .. } => match &fields.target {
+            None | Some(ReferenceTarget::Damaged) => {
+                return (PayloadState::Damaged(PayloadDamage::ReferenceTarget), None)
+            }
+            Some(ReferenceTarget::Unchecked(refusal)) => {
+                return (PayloadState::Unchecked(*refusal), None)
+            }
+            Some(ReferenceTarget::Verified(bytes)) => {
+                if bytes.len() as u64 != fields.decoded_length {
+                    return (PayloadState::Damaged(DecodedLength), None);
+                }
+                bytes.clone()
+            }
+        },
         Storage::Compressed { codec: 1, .. } => {
             if fields.decoded_length == 0
                 || !fields
@@ -437,13 +496,15 @@ pub(super) fn check_inner<'a>(
         content_size: 0,
         content: &[],
         signatures_size: 0,
+        target: None,
     };
     // INVARIANT: no CBOR type is named, so no nesting bound or typed grammar applies; the registry
     // arguments are never read.
     check_payload(&fields, false, 0, 0).0
 }
 
-fn zstd_header(size: u64) -> Vec<u8> {
+/// The generated zstd frame header `H(D)` of a decoded length `size` (P1, "The zstd constraint").
+pub(super) fn zstd_header(size: u64) -> Vec<u8> {
     let mut header = vec![0x28, 0xb5, 0x2f, 0xfd];
     let bytes = size.to_le_bytes();
     match size {

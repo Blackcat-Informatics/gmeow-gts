@@ -19,20 +19,17 @@ func TestSigListIndependenceIsWrittenByteForByte(t *testing.T) {
 		t.Fatalf("got %d frames, want 1", len(frames))
 	}
 	keyA, keyB := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame := frames[0]
-	if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
-		t.Fatal(err)
-	}
-	written := writer.Bytes()
+	build := func(writer *SegmentWriter) []byte {
+		frame := frames[0]
+		if _, err := writer.AppendSignedWith(frame.frameType, frame.content, frame.payload, keyA, keyB); err != nil {
+			t.Fatal(err)
+		}
+		written := writer.Bytes()
 
-	idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
-	signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
-	edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
-	if !bytes.Equal(edited, stored) {
-		t.Fatalf("the edited segment differs from the stored file:\n got % x\nwant % x", edited, stored)
+		idA := KeyIdentifier(CompositeAlgorithm, keyA.PublicKey())
+		signedA := signatureValueAfter(t, written, signatureRecordPrefix(idA))
+		edited := replaceOnce(t, written, append(signatureRecordPrefix(idA), signedA...), append(signatureRecordPrefix(idA), append(bytes.Clone(signedA[:mldsa65ValueLength]), make([]byte, 64)...)...))
+		return edited
 	}
+	requireWrittenBytes(t, build, stored)
 }

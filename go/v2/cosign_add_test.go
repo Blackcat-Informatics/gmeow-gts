@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"bytes"
 	"testing"
 )
 
@@ -20,23 +19,16 @@ func TestCosignAddSignatureIsWrittenByteForByte(t *testing.T) {
 		t.Fatalf("got %d frames, want at least 2", len(frames))
 	}
 	keyA, keyB := recoveredKeys()
-	writer, err := NewSegmentWriter(SegmentOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, frame := range frames[:len(frames)-1] {
-		if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+	build := func(writer *SegmentWriter) []byte {
+		for _, frame := range frames[:len(frames)-1] {
+			if _, err := writer.Append(frame.frameType, frame.content, frame.payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
 			t.Fatal(err)
 		}
+		return writer.Bytes()
 	}
-	if _, err := writer.CommitSignedWith(keyA, keyB); err != nil {
-		t.Fatal(err)
-	}
-	got := writer.Bytes()
-	if !bytes.Equal(got, stored) {
-		t.Fatalf("the written segment differs from the stored file:\n got % x\nwant % x", got, stored)
-	}
-	if !bytes.Equal(got, vectorBytes(t, "cosign-remove-signature.two-signatures.bin")) {
-		t.Fatal("P6/cosign-remove-signature.two-signatures.bin is not the written segment")
-	}
+	requireWrittenBytes(t, build, stored, vectorBytes(t, "cosign-remove-signature.two-signatures.bin"))
 }
