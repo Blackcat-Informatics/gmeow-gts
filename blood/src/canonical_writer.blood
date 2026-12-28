@@ -101,7 +101,9 @@ pub fn IriGraph.canonical_with_blobs(
     let budget = Budget { limit: capacity.labelled_bytes_per_read }
     let findings: Vec<Finding> = []
     let labels = OwnLabels {}
-    let result = label_set(blobs.entries, file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
+    let result = provide { ReadSignal.Clear } {
+        label_set(blobs.entries, file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
+    }
     let .Present(digest) = result else {
         fail Refused { finding: findings[0].clone() }
     }

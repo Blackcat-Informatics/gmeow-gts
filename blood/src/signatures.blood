@@ -111,14 +111,14 @@ priv fn representative(message: [u8; 32]) -> std.bytes.Bytes {
 
 priv fn verify_signature(
     mut v: Verifier, signer: Signer, id: [u8; 32], header: [u8; 32], frame: [u8; 32], d: [u8],
-) -> SignatureStatus fails { ReadStopped } {
+) -> SignatureStatus needs { ReadSignal } fails { ReadStopped } {
     if signer.algorithm != 2 { return .UnknownAlgorithm }
     let .Some(held) = v.held.get_cloned(digest_key(id)) else { return .KeyNotHeld }
     let .Some(index) = held else { return .KeyMismatch }
     if v.keys.held_keys[index].public_key.len() != 1984 || signer.value.len() != 3373 { return .ValueLength }
+    check_signal()?
+    crypto_debit(mut v, 68, .SignatureVerification)?
     let message = signature_message(id, header, frame)
-    if v.remaining < 68 { fail .SignatureVerification }
-    v.remaining -= 68
     let input = representative(message)
     let key = v.keys.held_keys[index].public_key
     let sig = d[signer.value.from..signer.value.to]
@@ -155,7 +155,7 @@ priv fn authenticate_frames(mut s: Segment) {
 }
 
 /// R20 follows recovery. Neither algorithm used here is retired in registry 3.
-priv fn check_signatures_of_segment(d: [u8], mut s: Segment, mut v: Verifier) fails { ReadStopped } {
+priv fn check_signatures_of_segment(d: [u8], mut s: Segment, mut v: Verifier) needs { ReadSignal } fails { ReadStopped } {
     let first: u64 = 0
     for ordinal in 0..s.ordinals.len() {
         let i = s.ordinals[ordinal]

@@ -504,8 +504,35 @@ can still complete the labelling.
 A failed debit returns `ReadStopped.OwnFoldLabelling` at stage 3 or
 `ReadStopped.FileLabelling` at stage 4. It returns no report, delivered
 content or observation. A failed canonical debit returns
-`ReadStopped.CanonicalLabelling` at stage 6. The reader does not accept
-cancellation signals. Search can be expensive on symmetric graphs.
+`ReadStopped.CanonicalLabelling` at stage 6. Search can be expensive
+on symmetric graphs.
+
+### Cancel a whole read
+
+Use `read_cancellable`, `observe_cancellable`, `compact_cancellable` or
+`graph_state_cancellable` with the arguments of the corresponding
+`_with_sealing` call. Pass empty key lists when reading without keys.
+Provide a `ReadSignal` that returns promptly. The ordinary entry points
+use `ReadSignal.Clear`.
+
+```blood
+let flag = Shared.new_atomic(false)
+defer flag.release_atomic()
+provide { gts.ReadSignal.Flag(flag.share()) } {
+    let report = gts.read_cancellable(bytes, gts.ReadOptions {},
+        gts.VerificationKeys {}, gts.SealingInput {})?
+}
+```
+
+Give the controlling task another share of the flag. To cancel, set it with
+`flag.with { value => value.store(true, .Release) }` and leave it set for
+the rest of the call. Release each share after use. The reader checks
+the signal at stage boundaries and before work debits. A signal at a
+failed debit takes precedence over the budget stop. The only result is
+`ReadStopped.Cancelled`, encoded as `81 02`. No partial content, observation
+or output file accompanies it.
+
+### Whole-read findings
 
 An unknown signature algorithm under a foreign declaration takes precedence
 over a missing key. The findings follow the order of P7 §1.4. A valid commit
@@ -668,7 +695,8 @@ It supplies both lists of opening keys for whole reads and observations.
 It checks the refusal of invalid sealing inputs and public key lengths.
 It compares whole-read labelling budget stops for the segment folds, file
 fold and canonical check. It checks cryptographic budget stops for key validation,
-recipient unwrapping, frame opening and signature verification.
+recipient unwrapping, frame opening and signature verification. It
+checks the whole-read cancellation record separately from those stops.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. Each unexpected registry finding fails the comparison. The observer
 aligns the remaining findings and reports the first additional difference. It compares binding and suppression findings, index findings and

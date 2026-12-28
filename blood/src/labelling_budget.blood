@@ -11,12 +11,20 @@ priv struct LabellingCredit {
     stage: ReadStopped = .OwnFoldLabelling
 }
 
-priv fn debit(mut credit: LabellingCredit, n: u64) fails { ReadStopped } {
+priv fn debit(mut credit: LabellingCredit, n: u64) needs { ReadSignal } fails { ReadStopped } {
+    if n == 0 { return }
+    check_signal()?
     if n > credit.remaining { fail credit.stage }
     credit.remaining -= n
 }
 
-priv fn debit_product(mut credit: LabellingCredit, a: u64, b: u64) fails { ReadStopped } {
+priv fn debit_product(mut credit: LabellingCredit, a: u64, b: u64) needs { ReadSignal } fails { ReadStopped } {
+    if a == 0 || b == 0 { return }
+    check_signal()?
+    charge_product(mut credit, a, b)?
+}
+
+priv fn charge_product(mut credit: LabellingCredit, a: u64, b: u64) fails { ReadStopped } {
     if a != 0 && b > credit.remaining / a { fail credit.stage }
     credit.remaining -= a * b
 }
@@ -48,6 +56,6 @@ priv fn include_line(mut cost: LineCost, size: u64) {
     cost.scan += 1 + blocks_of_eight(size)
 }
 
-priv fn final_debit(mut credit: LabellingCredit, cost: LineCost) fails { ReadStopped } {
+priv fn final_debit(mut credit: LabellingCredit, cost: LineCost) needs { ReadSignal } fails { ReadStopped } {
     debit_product(mut credit, 1 + rounds(cost.count), cost.scan)?
 }

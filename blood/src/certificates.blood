@@ -86,7 +86,7 @@ priv struct Fixing {
 
 priv fn assemble(
     lines: [MaskedLine], cells: Cells, first: u64, move work: Fixing, mut maps: Classes, mut credit: LabellingCredit,
-) -> Certificate fails { ReadStopped } {
+) -> Certificate needs { ReadSignal } fails { ReadStopped } {
     let bytes: u64 = 24
     for e in work.entries { bytes += e.len() }
     let scan: u64 = 0

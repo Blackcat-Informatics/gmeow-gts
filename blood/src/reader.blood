@@ -1278,7 +1278,7 @@ priv fn walk_input(d: [u8], options: ReadOptions) -> State {
 
 priv fn prepare_read(
     d: [u8], options: ReadOptions, move r: State, compacting: Option<CompactScope>,
-) -> PendingRead fails { ReadStopped } {
+) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
     let failed = r.failed
     let limit = if options.failure is .Some(f) { std.num.min(d.len(), f.offset) } else { d.len() }
     let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
@@ -1342,7 +1342,7 @@ priv fn prepare_read(
     }
 }
 
-priv fn verify_read(d: [u8], mut pending: PendingRead, mut v: Verifier) fails { ReadStopped } {
+priv fn verify_read(d: [u8], mut pending: PendingRead, mut v: Verifier) needs { ReadSignal } fails { ReadStopped } {
     for s in mut pending.state.segments {
         if s.report.outcome == .Readable { check_signatures_of_segment(d, mut s, mut v)? }
     }
@@ -1411,9 +1411,11 @@ pub fn read(d: [u8], options: ReadOptions) -> Report fails { ReadStopped } {
 /// Read with caller-supplied verification keys. A failed work
 /// debit returns only ReadStopped, before the corresponding operation.
 pub fn read_with_keys(d: [u8], options: ReadOptions, keys: VerificationKeys) -> Report fails { ReadStopped } {
-    let v = verifier(keys, options.capacity.cryptographic_units)?
-    let o = Openings {}
-    read_validated(d, options, move v, [], mut o)?
+    provide { ReadSignal.Clear } {
+        let v = verifier(keys, options.capacity.cryptographic_units)?
+        let o = Openings {}
+        read_validated(d, options, move v, [], mut o)?
+    }
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.

@@ -33,9 +33,10 @@ pub fn VerificationKeys.encode(keys: VerificationKeys, mut out: std.bytes.Bytes)
     }
 }
 
-/// A P7 work budget refusal. No partial report is returned.
+/// A P7 budget or cancellation stop. No partial report is returned.
 @derive(Copy, Eq, Show)
 pub enum ReadStopped {
+    Cancelled
     KeyInputValidation
     RecipientUnwrap
     FrameOpening
@@ -46,10 +47,11 @@ pub enum ReadStopped {
 }
 
 pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
-    put_array(mut out, 3)
-    put_uint(mut out, 1)
-    put_uint(mut out, if stop is .OwnFoldLabelling | .FileLabelling | .CanonicalLabelling { 0 } else { 1 })
-    put_uint(mut out, match stop {
+    let tag: u64 = match stop {
+        .Cancelled => {
+            out.push_bytes(b"\x81\x02")
+            return
+        }
         .KeyInputValidation => 9
         .RecipientUnwrap => 1
         .FrameOpening => 2
@@ -57,7 +59,11 @@ pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
         .OwnFoldLabelling => 3
         .FileLabelling => 4
         .CanonicalLabelling => 6
-    })
+    }
+    put_array(mut out, 3)
+    put_uint(mut out, 1)
+    put_uint(mut out, if stop is .OwnFoldLabelling | .FileLabelling | .CanonicalLabelling { 0 } else { 1 })
+    put_uint(mut out, tag)
 }
 
 /// The P6 identifier of the entire algorithm and public key pair.
@@ -80,21 +86,26 @@ priv struct Verifier {
     remaining: u64
 }
 
-priv fn key_debit(mut v: Verifier, cost: u64) fails { ReadStopped } {
-    if cost > v.remaining { fail .KeyInputValidation }
+priv fn key_debit(mut v: Verifier, cost: u64) needs { ReadSignal } fails { ReadStopped } {
+    crypto_debit(mut v, cost, .KeyInputValidation)?
+}
+
+priv fn crypto_debit(mut v: Verifier, cost: u64, stage: ReadStopped) needs { ReadSignal } fails { ReadStopped } {
+    check_signal()?
+    if cost > v.remaining { fail stage }
     v.remaining -= cost
 }
 
 priv fn blocks_of_eight(n: u64) -> u64 { n / 8 + if n % 8 == 0 { 0 } else { 1 } }
 
-/// Each merge round costs one full scan. Charge before sorting, including
-/// all offered duplicates. Subtraction avoids a product above 2^64 - 1.
-priv fn ordering_debit(mut v: Verifier, n: u64, scan: u64) fails { ReadStopped } {
-    let size = n
-    while size > 1 {
-        key_debit(mut v, scan)?
-        size = size / 2 + size % 2
-    }
+/// Each merge round costs one full scan. The whole ordering charge
+/// has one observation point, including all offered duplicates.
+priv fn ordering_debit(mut v: Verifier, n: u64, scan: u64) needs { ReadSignal } fails { ReadStopped } {
+    if n < 2 { return }
+    check_signal()?
+    let count = rounds(n)
+    if scan > v.remaining / count { fail .KeyInputValidation }
+    v.remaining -= scan * count
 }
 
 priv fn held_order(a: HeldKey, b: HeldKey) -> Ordering {
@@ -105,7 +116,8 @@ priv fn held_order(a: HeldKey, b: HeldKey) -> Ordering {
 }
 
 /// Tag 9. No entry is copied, indexed or hashed until its debit succeeds.
-priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier fails { ReadStopped } {
+priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier needs { ReadSignal } fails { ReadStopped } {
+    check_signal()?
     let v = Verifier { remaining: units }
     let before = v.remaining
     for id in keys.trusted_keys {

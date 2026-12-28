@@ -85,10 +85,12 @@ priv fn select_state(move pending: PendingRead, name: [u8; 32]) -> StateSelectio
 /// Select the first commit that names this graph state in a whole
 /// read without keys. An exhausted work budget returns ReadStopped.
 pub fn graph_state(d: [u8], options: ReadOptions, name: [u8; 32]) -> StateSelection fails { ReadStopped } {
-    let v = verifier(VerificationKeys {}, options.capacity.cryptographic_units)?
-    let o = Openings {}
-    let pending = validated_input(d, options, mut v, [], mut o, .None)?
-    select_state(move pending, name)
+    provide { ReadSignal.Clear } {
+        let v = verifier(VerificationKeys {}, options.capacity.cryptographic_units)?
+        let o = Openings {}
+        let pending = validated_input(d, options, mut v, [], mut o, .None)?
+        select_state(move pending, name)
+    }
 }
 
 /// Select a graph state with the indicated verification and opening
@@ -97,6 +99,17 @@ pub fn graph_state(d: [u8], options: ReadOptions, name: [u8; 32]) -> StateSelect
 pub fn graph_state_with_sealing(
     d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, name: [u8; 32],
 ) -> StateSelection fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        graph_state_cancellable(d, options, verification, input, name)?
+    }
+}
+
+/// Select a graph state with caller cancellation and optional keys.
+/// The other outcomes are those of graph_state_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn graph_state_cancellable(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, name: [u8; 32],
+) -> StateSelection needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
     let v = verifier(verification, options.capacity.cryptographic_units)?
     let o = Openings {}
     defer wipe_openings(mut o)

@@ -89,7 +89,7 @@ priv struct Component {
 /// the integer rank, including ties of nested and top components.
 priv fn source_ranks(
     names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut credit: LabellingCredit,
-) -> Map<u64, u64> fails { ReadStopped } {
+) -> Map<u64, u64> needs { ReadSignal } fails { ReadStopped } {
     let seen: Set<u64> = Set.new()
     let ordered: Vec<u64> = []
     let scan: u64 = 0
@@ -119,7 +119,7 @@ priv struct Top {
 priv fn fix_components(
     names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>,
     cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
-) -> bool fails { ReadStopped } {
+) -> bool needs { ReadSignal } fails { ReadStopped } {
     let stats = LabellingStatistics {}
     let ranks = source_ranks(names, nodes, lines, mut credit)?
     debit(mut credit, ranks.len() + lines.len())?
@@ -142,7 +142,9 @@ priv fn fix_components(
     tops.sort_by { a, b => a.first.cmp(b.first) }
     let failures: Vec<FailureSite> = []
     for top in mut tops {
-        for i in top.selected { debit(mut credit, start_cost(lines[i]))? }
+        let start: u64 = 0
+        for i in top.selected { start += start_cost(lines[i]) }
+        debit(mut credit, start)?
         let cells = fresh(lines, mut top.selected, mut credit)?
         let n = cells.nodes.len()
         let _ = search_component(ranks, lines, move cells, true, mut failures, mut credit)?

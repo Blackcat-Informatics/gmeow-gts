@@ -77,21 +77,23 @@ priv fn twin_index(lines: [MaskedLine], cells: Cells) -> TwinTests {
 /// the rest of the target even when one transposition fails.
 priv fn test_twins(
     mut tests: TwinTests, lines: [MaskedLine], target: [u64], first_pass: bool, mut credit: LabellingCredit,
-) -> bool fails { ReadStopped } {
+) -> bool needs { ReadSignal } fails { ReadStopped } {
     let first = target[0]
     let all = true
     for i in 1..target.len() {
         let other = target[i]
         if root_of(tests.classes, first) == root_of(tests.classes, other) { continue }
         let selected: Vec<Vertex> = []
+        let cost: u64 = 0
         for id in [first, other] {
             let slot = tests.incident.get_cloned(id) ?? tests.rows.len()
             for v in tests.rows[slot] {
                 if id == other && lines[v.id].nodes.contains(first) { continue }
-                debit(mut credit, start_cost(lines[v.id]))?
+                cost += start_cost(lines[v.id])
                 selected.push(v)
             }
         }
+        debit(mut credit, cost)?
         let passed = for v in selected {
             let image = Image { colour: v.colour, nodes: [] }
             for id in lines[v.id].nodes {
@@ -111,9 +113,11 @@ priv fn test_twins(
 priv fn check_map(
     lines: [MaskedLine], cells: Cells, a: [u64], b: [u64], exchange: bool,
     mut classes: Classes, mut credit: LabellingCredit,
-) fails { ReadStopped } {
+) needs { ReadSignal } fails { ReadStopped } {
     assert a.len() == b.len()
-    for v in cells.lines { debit(mut credit, start_cost(lines[v.id]))? }
+    let cost: u64 = 0
+    for v in cells.lines { cost += start_cost(lines[v.id]) }
+    debit(mut credit, cost)?
     let map: Map<u64, u64> = Map.new()
     for i in 0..a.len() {
         map.insert(a[i], b[i])

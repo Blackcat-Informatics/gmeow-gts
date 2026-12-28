@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The third observation is the second scan debit when the caller
+/// offers two trusted key ids. The first debit spends all six units.
+priv layer ReadSignal.AtSecondKey: ReadSignal {
+    let count: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled() -> bool { count.fetch_add(1, .Relaxed) == 2 }
+}
+
+test "P7 cancellation at a failed key debit precedes a budget stop" {
+    let keys = VerificationKeys { trusted_keys: [[1; 32], [2; 32]] }
+    let cap = Capacity { cryptographic_units: 6 }
+    let options = ReadOptions { capacity: cap.clone() }
+    assert try { read_with_keys(PLAIN, options, keys)? } is .Err(.KeyInputValidation)
+    provide { ReadSignal.AtSecondKey } {
+        assert ({
+            let _ = read_cancellable(PLAIN, options, keys, SealingInput {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+    }
+    let flag = Shared.new_atomic(false)
+    defer flag.release_atomic()
+    provide { ReadSignal.Flag(flag.share()) } {
+        let read = read_cancellable(PLAIN, options, VerificationKeys {}, SealingInput {})?
+        assert read.content_digest is .Present(_)
+        flag.with { value => value.store(true, .Release) }
+        assert ({
+            let _ = observe_cancellable(PLAIN, cap, keys, SealingInput {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        assert ({
+            let _ = graph_state_cancellable(PLAIN, options, keys, SealingInput {}, [0; 32])?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        assert ({
+            let _ = compact_cancellable(PLAIN, options, keys, SealingInput {}, CompactOptions {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+    }
+}
+
+test "P7 cancellation spends no credit and returns the fieldless stop" {
+    provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+        let credit = LabellingCredit { remaining: 1, stage: .CanonicalLabelling }
+        let v = Verifier { remaining: 11 }
+        assert try { debit_product(mut credit, 1, 2)? } is .Err(.Cancelled)
+        assert try { debit(mut credit, 1)? } is .Err(.Cancelled)
+        assert credit.remaining == 1
+        assert try { crypto_debit(mut v, 68, .SignatureVerification)? } is .Err(.Cancelled)
+        assert v.remaining == 11
+        let bytes = std.bytes.Bytes.new()
+        ReadStopped.Cancelled.encode(mut bytes)
+        assert bytes.view_of() == b"\x81\x02"
+    }
+}

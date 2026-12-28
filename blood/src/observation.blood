@@ -80,6 +80,17 @@ pub fn ObservationRefusal.encode(r: ObservationRefusal, mut out: std.bytes.Bytes
 pub fn observe_with_sealing(
     bytes: [u8], capacity: Capacity, keys: VerificationKeys, input: SealingInput,
 ) -> WholeObservation fails { ReadStopped, SealingInputRefused } {
-    let report = read_with_sealing(bytes, ReadOptions { capacity: capacity.clone() }, keys, input)?
+    provide { ReadSignal.Clear } {
+        observe_cancellable(bytes, capacity, keys, input)?
+    }
+}
+
+/// Bind the bytes of a whole read with caller cancellation and optional keys.
+/// The other outcomes are those of observe_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn observe_cancellable(
+    bytes: [u8], capacity: Capacity, keys: VerificationKeys, input: SealingInput,
+) -> WholeObservation needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    let report = read_cancellable(bytes, ReadOptions { capacity: capacity.clone() }, keys, input)?
     WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
 }

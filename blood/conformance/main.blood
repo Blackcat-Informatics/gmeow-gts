@@ -56,6 +56,8 @@ priv struct Run {
     wrap_errors: u64 = 0
     input_refusals: u64 = 0
     refusal_errors: u64 = 0
+    cancellations: u64 = 0
+    cancellation_errors: u64 = 0
     crypto_stops: u64 = 0
     label_stops: u64 = 0
     label_errors: u64 = 0
@@ -156,7 +158,9 @@ priv fn budget_stop(
     }
     let labelling = expected.starts_with("830100")
     let offered = offered_keys(c)?
-    if !labelling && offered is .None { fail BadExpectation {} }
+    let signal = if c.opt_field("read")? is .Some(read) { read.opt_str("signal")? } else { Option<str>.None }
+    if signal is .Some(value) && value != "observed at the first debit" { fail BadExpectation {} }
+    if signal is .None && !labelling && offered is .None { fail BadExpectation {} }
     let keys = offered ?? gts.VerificationKeys {}
     let input = load(dir, c.field("input_file")?.as_str()?)?
     let options = gts.ReadOptions { capacity: gts.Capacity {
@@ -174,15 +178,20 @@ priv fn budget_stop(
     let sealing = gts.SealingInput {}
     defer sealing.wipe()
     sealing_input(c, mut sealing)?
-    let result = sealed_read(input, options, keys, sealing)?
+    let flag = Shared.new_atomic(signal is .Some(_))
+    let result = provide { gts.ReadSignal.Flag(move flag) } {
+        read_signalled(input, options, keys, sealing)?
+    }
     let encoded = std.bytes.Bytes.new()
     if result is .Err(stop) { stop.encode(mut encoded) }
-    if labelling { run.label_stops += 1 } else { run.crypto_stops += 1 }
+    if signal is .Some(_) { run.cancellations += 1 }
+    else if labelling { run.label_stops += 1 } else { run.crypto_stops += 1 }
     let wanted = std.enc.hex_decode_vec(expected)?
     if encoded.view_of() != wanted.view_of() {
         let label = c.str_or("label", "")?
         run.lines.push_str("mismatch stop $name [$label] expected $expected actual ${std.enc.hex_str(encoded)}\n")
-        if labelling { run.label_errors += 1 } else { run.stop_errors += 1 }
+        if signal is .Some(_) { run.cancellation_errors += 1 }
+        else if labelling { run.label_errors += 1 } else { run.stop_errors += 1 }
     }
 }
 
@@ -239,7 +248,15 @@ priv fn sealing_input(c: std.json.Cursor, mut keys: gts.SealingInput) fails {
 priv fn sealed_read(
     input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
 ) -> Result<gts.Report, gts.ReadStopped> fails { BadExpectation } {
-    let report = gts.read_with_sealing(input, options, keys, sealing) catch {
+    provide { gts.ReadSignal.Clear } {
+        read_signalled(input, options, keys, sealing)?
+    }
+}
+
+priv fn read_signalled(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> Result<gts.Report, gts.ReadStopped> needs { gts.ReadSignal } fails { BadExpectation } {
+    let report = gts.read_cancellable(input, options, keys, sealing) catch {
         gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
         stop => { return .Err(stop) }
     }
@@ -394,7 +411,7 @@ priv fn run_case(
         load(dir, file)?
     } else {
         if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102"
-            || stop == "83010003" || stop == "83010004" || stop == "83010006") {
+            || stop == "83010003" || stop == "83010004" || stop == "83010006" || stop == "8102") {
             budget_stop(mut run, dir, name, c, stop)?
         } else if name == "p8-wrap-pk-length.json" {
             wrap_refusal(mut run, c)?
@@ -737,6 +754,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if run.label_stops > 0 {
             run.lines.push_str("$part labelling stops: ${run.label_stops} compared, ${run.label_errors} mismatched\n")
         }
+        if run.cancellations > 0 {
+            run.lines.push_str("$part cancellations: ${run.cancellations} compared, ${run.cancellation_errors} mismatched\n")
+        }
         if run.crypto_stops > 0 {
             run.lines.push_str("$part cryptographic stops: ${run.crypto_stops} compared, ${run.stop_errors} mismatched\n")
         }
@@ -749,8 +769,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.crypto_stops + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
+        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.cancellation_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.crypto_stops + run.cancellations + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
             std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, budget stops, sealing or wrap refusals or append outcomes")
             status = 2
         }

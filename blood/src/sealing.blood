@@ -112,7 +112,7 @@ priv fn key_finding(mut frame: FrameReport, code: FindingCode) {
 priv fn resolve_segment_key(
     mut v: Verifier, mut o: Openings, direct: [SegmentKey], header: [u8; 32], source: FrameState,
     eligible: [u64], d: [u8], mut first: FrameReport,
-) -> ResolutionState fails { ReadStopped } {
+) -> ResolutionState needs { ReadSignal } fails { ReadStopped } {
     let .Some(k) = source.key else { return .Missing }
     let .Some(payload) = source.envelope.payload else { return .Missing }
     if !k.known { return .Missing }
@@ -128,8 +128,7 @@ priv fn resolve_segment_key(
     for i in eligible {
         let r = k.recipients[i]
         let .Some(index) = o.recipients.get_cloned(digest_key(r.recipient)) else { continue }
-        if v.remaining < 38 { fail .RecipientUnwrap }
-        v.remaining -= 38
+        crypto_debit(mut v, 38, .RecipientUnwrap)?
         let info = wrap_info(header, r.recipient, k.id)
         let key: [u8; 32] = [0; 32]
         if !unwrap_key(o.expanded[index], info, p[r.encapsulation.from..r.encapsulation.to],
@@ -186,7 +185,7 @@ priv fn follows(d: [u8], s: Segment, i: u64, index: u64) -> bool {
 priv fn check_key_table(
     d: [u8], mut s: Segment, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
     cap: Capacity, mut formed: Budget, hashes: gts.hash.Contexts,
-) fails { ReadStopped } {
+) needs { ReadSignal } fails { ReadStopped } {
     let sources: Vec<KeySource> = []
     let terms = SegmentTerms {}
     let w = gts.cbor.Walker.new()
@@ -222,6 +221,7 @@ priv fn check_key_table(
                 } else {
                     let source = sources[index].frame
                     if sources[index].resolution is .Pending {
+                        check_signal()?
                         let use_at = first.get_cloned(index) ?? i
                         let decision = resolve_segment_key(mut v, mut o, keys, s.id, s.states[source],
                             sources[index].eligible, d, mut s.report.frames[use_at])?
@@ -229,6 +229,7 @@ priv fn check_key_table(
                     }
                     if sources[index].resolution is .Ready(key)
                         && opening_input(s, d, key, source, i, index, ordinal) is .Some(data) {
+                        check_signal()?
                         let result = decrypt_frame(mut v, mut o, d, data, mut s.report.frames[i])?
                         if result is .Some(plain) {
                             let bytes = move plain

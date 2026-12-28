@@ -66,7 +66,7 @@ priv fn wipe_openings(mut o: Openings) {
 
 priv fn validate_sealing(
     mut v: Verifier, input: SealingInput, mut o: Openings,
-) fails { ReadStopped, SealingInputRefused } {
+) needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
     // E([bytes32, bytes32]) takes 69 bytes. Tag 9 pays for the entire
     // scan and all merge rounds before the first duplicate is reported.
     let keys = input.segment_keys
@@ -122,7 +122,7 @@ priv fn failure_bucket(mut o: Openings, key: [u8; 32]) -> u64 {
 
 priv fn open_tables(
     d: [u8], mut r: State, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
-) fails { ReadStopped } {
+) needs { ReadSignal } fails { ReadStopped } {
     o.decoded = Budget { limit: r.capacity.decoded_bytes_per_read, total: r.total, refused: r.refused }
     for s in mut r.segments {
         if s.report.outcome != .Readable { continue }
@@ -135,19 +135,25 @@ priv fn open_tables(
 
 priv fn read_validated(
     d: [u8], options: ReadOptions, move v: Verifier, keys: [SegmentKey], mut o: Openings,
-) -> Report fails { ReadStopped } {
+) -> Report needs { ReadSignal } fails { ReadStopped } {
     let pending = validated_input(d, options, mut v, keys, mut o, .None)?
     finish_read(d, move pending, move v.keys)
 }
 
 priv fn validated_input(
     d: [u8], options: ReadOptions, mut v: Verifier, keys: [SegmentKey], mut o: Openings, compacting: Option<CompactScope>,
-) -> PendingRead fails { ReadStopped } {
+) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
+    check_signal()?
     let r = walk_input(d, options)
+    check_signal()?
     open_tables(d, mut r, mut v, keys, mut o)?
+    check_signal()?
     let pending = prepare_read(d, options, move r, compacting)?
+    check_signal()?
     verify_read(d, mut pending, mut v)?
+    check_signal()?
     check_canonical(mut pending)?
+    check_signal()?
     pending
 }
 
@@ -157,6 +163,17 @@ priv fn validated_input(
 pub fn read_with_sealing(
     d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
 ) -> Report fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        read_cancellable(d, options, verification, input)?
+    }
+}
+
+/// Read with caller cancellation, verification keys and opening keys.
+/// The other outcomes are those of read_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn read_cancellable(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
+) -> Report needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
     let v = verifier(verification, options.capacity.cryptographic_units)?
     let o = Openings {}
     defer wipe_openings(mut o)
@@ -191,15 +208,14 @@ priv fn opening_finding(mut frame: FrameReport, code: FindingCode, reason: Reaso
 
 priv fn decrypt_frame(
     mut v: Verifier, mut o: Openings, d: [u8], data: SealInput, mut frame: FrameReport,
-) -> Option<std.bytes.Bytes> fails { ReadStopped } {
+) -> Option<std.bytes.Bytes> needs { ReadSignal } fails { ReadStopped } {
     let failed = o.buckets[data.key].failures
     if failed == 1024 {
         opening_finding(mut frame, .ExceedsCapacity, .FailedOpenings, .Some(failed))
         return .None
     }
     let cost = 8 + blocks_of_eight(data.payload.len())
-    if cost > v.remaining { fail .FrameOpening }
-    v.remaining -= cost
+    crypto_debit(mut v, cost, .FrameOpening)?
     let ciphertext = d[data.payload.from..data.payload.to]
     let result = try { open_ciphertext(o.buckets[data.key].secret, data.ad, data.sv, ciphertext)? }
     match result {

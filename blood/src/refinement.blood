@@ -115,7 +115,7 @@ priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<u64>]) {
 /// just the incident vertices of cells that can still split.
 priv fn refine(
     mut p: Partition, edges: [Vec<Incidence>], occurrences: [u64], mut credit: LabellingCredit,
-) -> u64 fails { ReadStopped } {
+) -> u64 needs { ReadSignal } fails { ReadStopped } {
     let units: u64 = 0
     let keys: Vec<Vec<u64>> = []
     for i in 0..edges.len() { keys.push([]) }
@@ -124,11 +124,10 @@ priv fn refine(
     let sizes: Vec<u64> = Vec.filled(edges.len(), 0)
     while p.queue.pop() is .Some(item) {
         let c = std.u64.MAX - item
-        for i in c..c + p.size[c] {
-            let n = occurrences[p.order[i]]
-            debit(mut credit, n)?
-            units += n
-        }
+        let popped: u64 = 0
+        for i in c..c + p.size[c] { popped += occurrences[p.order[i]] }
+        debit(mut credit, popped)?
+        units += popped
         p.pending[c] = false
         touched.clear()
         for i in c..c + p.size[c] {
@@ -148,14 +147,17 @@ priv fn refine(
             let next = start + 1
             while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
             let bucket: u64 = if next - start < p.size[p.colour[touched[start]]] { 1 } else { 0 }
+            // All charges of one split have a single observation
+            // point, independent of the order of vertices in the cell.
+            check_signal()?
             let scan = 2 * bucket
             for j in start..next {
                 let v = touched[j]
                 let t = lengths[v]
-                debit_product(mut credit, rounds(t), 2 * t + sizes[v])?
+                charge_product(mut credit, rounds(t), 2 * t + sizes[v])?
                 scan += 2 + t + sizes[v]
             }
-            debit_product(mut credit, 1 + rounds(next - start + bucket), scan)?
+            charge_product(mut credit, 1 + rounds(next - start + bucket), scan)?
             start = next
         }
         for i in c..c + p.size[c] {
@@ -212,7 +214,7 @@ priv fn add_cells(mut p: Partition, side: [Vertex], start: u64, fresh: bool) {
 /// Rebuild incidences from the free occurrences of this call alone.
 priv fn refine_cells(
     lines: [MaskedLine], mut cells: Cells, choice: Option<u64>, mut credit: LabellingCredit,
-) fails { ReadStopped } {
+) needs { ReadSignal } fails { ReadStopped } {
     let p = Partition {}
     let n = cells.nodes.len()
     if choice is .Some(id) {
@@ -260,7 +262,7 @@ priv fn refine_cells(
 
 /// Only a top component starts from one node cell and the complete
 /// masked-line encodings. Nested calls inherit a stable pair.
-priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>, mut credit: LabellingCredit) -> Cells fails { ReadStopped } {
+priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>, mut credit: LabellingCredit) -> Cells needs { ReadSignal } fails { ReadStopped } {
     selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
     let seen: Set<u64> = Set.new()
     let cells = Cells {}

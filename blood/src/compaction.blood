@@ -190,6 +190,17 @@ priv fn compact_input(p: PendingRead, request: CompactOptions) -> CompactionResu
 pub fn compact_with_sealing(
     d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, request: CompactOptions,
 ) -> Compaction fails { ReadStopped, SealingInputRefused, CompactError } {
+    provide { ReadSignal.Clear } {
+        compact_cancellable(d, options, verification, input, request)?
+    }
+}
+
+/// Compact with caller cancellation. Opened content is written in clear.
+/// The other outcomes are those of compact_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn compact_cancellable(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, request: CompactOptions,
+) -> Compaction needs { ReadSignal } fails { ReadStopped, SealingInputRefused, CompactError } {
     let v = verifier(verification, options.capacity.cryptographic_units)?
     let o = Openings {}
     defer wipe_openings(mut o)
@@ -205,10 +216,12 @@ pub fn compact_with_sealing(
 pub fn compact(
     d: [u8], options: ReadOptions, request: CompactOptions,
 ) -> Compaction fails { ReadStopped, CompactError } {
-    let v = verifier(VerificationKeys {}, options.capacity.cryptographic_units)?
-    let o = Openings {}
-    let pending = validated_input(d, options, mut v, [], mut o, .Some(request.scope))?
-    let result = compact_input(pending, request)?
-    let source = finish_read(d, move pending, move v.keys)
-    Compaction { source: move source, result: move result }
+    provide { ReadSignal.Clear } {
+        let v = verifier(VerificationKeys {}, options.capacity.cryptographic_units)?
+        let o = Openings {}
+        let pending = validated_input(d, options, mut v, [], mut o, .Some(request.scope))?
+        let result = compact_input(pending, request)?
+        let source = finish_read(d, move pending, move v.keys)
+        Compaction { source: move source, result: move result }
+    }
 }

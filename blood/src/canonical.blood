@@ -113,7 +113,6 @@ priv fn claimed(report: SegmentReport) -> bool {
 priv struct OwnLabels {
     statistics: Option<LabellingStatistics> = .None
     capture: bool = false
-    units: u64 = 0
     digest: Option<[u8; 32]> = .None
     positions: Map<u64, u64> = Map.new()
 }
@@ -157,16 +156,25 @@ priv fn canonical_limits(s: Segment) -> CanonicalLimits {
     limits
 }
 
-priv fn canonical_levels(s: Segment, dataset: Option<Dataset>, mut credit: LabellingCredit) -> CanonicalResult fails { ReadStopped } {
+priv fn canonical_levels(s: Segment, dataset: Option<Dataset>, mut credit: LabellingCredit) -> CanonicalResult needs { ReadSignal } fails { ReadStopped } {
     let limits = canonical_limits(s)
     let structure = if limits.structure { CanonicalLevel.ExceedsCapacity } else { structure_level(s, dataset) }
     let storage = if limits.storage { CanonicalLevel.ExceedsCapacity } else { CanonicalLevel.EncoderNotHeld }
     let labelling = CanonicalLevel.Unavailable
     if limits.labelling { labelling = .ExceedsCapacity }
     else if dataset is .Some(file) && s.labels.digest is .Some(digest) {
-        // P7 §2.2 permits the exact charge total of the identical
-        // own-fold run. Stage 6 follows every stage 5 verification.
-        debit(mut credit, s.labels.units)?
+        // R22 repeats the R15 debit schedule after signature checks.
+        // Its cancellation observations belong to this run. The fold
+        // has already passed its labelled byte and line limits.
+        let entries: Vec<BlobEntry> = []
+        let by_name: Map<DigestKey, u64> = Map.new()
+        collect_declarations(s, mut by_name, mut entries)
+        for entry in mut entries { order_media(mut entry.media_types) }
+        let labels = OwnLabels { capture: true }
+        let budget = Budget { limit: std.u64.MAX }
+        let findings: Vec<Finding> = []
+        let _ = label_set(entries, file, s.graph, mut budget, 22, mut findings, mut credit, mut labels)?
+        assert labels.digest == .Some(digest) && findings.is_empty()
         labelling = check_labels(file, s, limits.index, digest)
     } else {
         for f in s.report.findings {
@@ -176,10 +184,11 @@ priv fn canonical_levels(s: Segment, dataset: Option<Dataset>, mut credit: Label
     CanonicalResult { claimed: true, structure, labelling, storage }
 }
 
-priv fn check_canonical(mut pending: PendingRead) fails { ReadStopped } {
+priv fn check_canonical(mut pending: PendingRead) needs { ReadSignal } fails { ReadStopped } {
     pending.credit.stage = .CanonicalLabelling
     for s in mut pending.state.segments {
         if !claimed(s.report) { continue }
+        check_signal()?
         let result = if pending.unavailable {
             let level = if pending.state.failed { CanonicalLevel.ReadFailed } else { CanonicalLevel.ExceedsCapacity }
             CanonicalResult { claimed: true, structure: level, labelling: level, storage: level }

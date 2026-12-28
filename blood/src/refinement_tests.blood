@@ -166,12 +166,14 @@ test "L1 K4PAIR skips the first source when its certificate does not attain" {
             lines.push(statement_line(file, Quad { subject: s, predicate: p, object: o, graph: .None }, 0))
         }
     }
-    let credit = LabellingCredit { remaining: std.u64.MAX }
-    let ranks = source_ranks(file.names.keys_view(), TermNodes {}, lines, mut credit)?
-    let cells = fresh(lines, mut selected, mut credit)?
-    let failures: Vec<FailureSite> = []
-    let result = search_component(ranks, lines, move cells, false, mut failures, mut credit)?
-    assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8 && c.levels[0].attaining == 4
+    provide { ReadSignal.Clear } {
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let ranks = source_ranks(file.names.keys_view(), TermNodes {}, lines, mut credit)?
+        let cells = fresh(lines, mut selected, mut credit)?
+        let failures: Vec<FailureSite> = []
+        let result = search_component(ranks, lines, move cells, false, mut failures, mut credit)?
+        assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8 && c.levels[0].attaining == 4
+    }
 }
 
 test "L1 section 8.6 charges 55 units per fold and returns only the first failed stage" {
