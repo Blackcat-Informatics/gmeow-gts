@@ -108,6 +108,9 @@ priv fn job_row(
     if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
     let access = job.field("access")?.as_str()?.clone()
     let names = fields_of(job)?
+    let wire = names.len() == 1 && names[0] == "result" && (
+        access == "whole" && (parts.before.starts_with("P1/preimage-") || parts.before.starts_with("P1/ser-") || parts.before.starts_with("P1/hctx-") || parts.before == "P1/boundary-hint-embedded.json")
+        || access == "operation" && (parts.before == "P1/resync-marker.json" || parts.before == "P1/resync-writer-fits.json"))
     let storage = names.len() == 1 && names[0] == "result" && (
         access == "operation" && parts.before == "P7/canonical__constants__storage-choice.json"
         || access == "whole" && parts.before.starts_with("P7/canonical__storage__"))
@@ -145,7 +148,7 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if example || proofs || signing || admission || forward { continue }
@@ -158,7 +161,7 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
-    if !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
@@ -171,12 +174,18 @@ priv fn job_row(
         let .Some(source) = c.opt_str("input_file")? else { return false }
         if resolve_input(m, parts.before, source)? != file { fail BadExpectation {} }
     }
-    if !reference && c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
+    if !wire && !reference && c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
     let primary = checked_load(root, m, file)?
     let hash = primary.hash
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if names.len() == 2 && names.contains("result") && names.contains("read_result")
+        && (parts.before == "P1/continue-close.json" || parts.before == "P1/equal-heads-different-bytes.json") {
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
+        return segment_comparison(mut out, root, m, parts.before, input)?
+    }
+    if wire { return wire_projection(mut out, parts.before, c, input)? }
     if example { return profile_example(mut out, c)? }
     if storage { return storage_job(mut out, root, m, parts.before, c, input)? }
     if reasons { return registry_reasons(mut out) }

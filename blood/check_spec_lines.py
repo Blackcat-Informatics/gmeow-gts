@@ -50,10 +50,45 @@ def tests():
 
 
 def check_printed_examples(checkout, observations):
-    """Compare Blood's rendered records with the bytes in P2 and the profiles."""
+    """Compare Blood's rendered records with the bytes in P1, P2 and the profiles."""
     source = (checkout / "docs/v2/P2.md").read_text()
     section = source.split("## 10. Worked examples", 1)[1]
+    wire = (checkout / "docs/v2/P1.md").read_text()
     for line in observations:
+        if "P1/preimage-identity.json#" in line:
+            row = json.loads(line)
+            data = bytes.fromhex(row["result"]["preimage"])
+            if len(data) != 109 or data[35:43] != bytes.fromhex("0e f4 f4 82 03 58 20 00"):
+                raise SystemExit("P1 commit preimage has different fields or length")
+            continue
+        if "P1/resync-marker.json#" in line:
+            result = json.loads(line)["result"]
+            block = wire.split("H_ctx(header, 81 05) =", 1)[1].split("\n")[:3]
+            for key, text in zip(("output", "marker", "pattern"), block, strict=True):
+                printed = text.split("=")[-1].split("(")[0]
+                if bytes.fromhex(printed).hex() != result[key]:
+                    raise SystemExit(f"P1 prints a different {key}")
+            continue
+        if "P1/resync-writer-fits.json#" in line:
+            result = json.loads(line)["result"]
+            sizes = result["sizes"]
+            fixed = result["fixed_part"]
+            defects = 53 * sizes["observed_defect"]
+            used = fixed + defects + sizes["torn_tail"] + sizes["filler"]
+            arithmetic = (
+                f"{fixed} + 53 * {sizes['observed_defect']} + "
+                f"{sizes['torn_tail']} + {sizes['filler']} = {used}"
+            )
+            if arithmetic not in wire or f"At least `{4096 - used}` bytes" not in wire:
+                raise SystemExit("P1 mark budget disagrees with the measured widths")
+            continue
+        if "P1/hctx-" in line:
+            result = json.loads(line)["result"]
+            if "context" in result:
+                pair = f"| `{result['context']}` | `{result['spelling']}` |"
+                if pair not in wire or pair not in source:
+                    raise SystemExit(f"Missing or inconsistent context row {pair}")
+            continue
         if "PF-stream/pf-example-bytes.json#" in line:
             row = json.loads(line)
             part = {"0": "PF-stream", "1": "PF-container"}[row["id"].split("#")[1]]

@@ -15,6 +15,8 @@ priv fn read_projection(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad, st
         if name != "result_hex" && name != "filler" && name != "file" && name != "end" && name != "greatest_depth"
             && name != "landing_offset" && name != "outcome" && name != "fold" && name != "frames"
             && name != "frame" && name != "header_outcome" && name != "suppress_frames"
+            && name != "marks_applicable" && name != "marks_ignored" && name != "identifier"
+            && name != "length_expected" && name != "lineage_previous_head" && name != "lineage_ordinal"
             && name != "no_depth_finding" && name != "items" {
             return []
         }
@@ -127,6 +129,38 @@ priv fn project_read(
         out.push_str("\"$key\":")
         if key == "result_hex" { out.push_str("\"$hex\"") }
         else if key == "filler" { out.push_u64(filler) }
+        else if key == "marks_applicable" || key == "marks_ignored" || key == "identifier"
+            || key == "length_expected" || key == "lineage_previous_head" || key == "lineage_ordinal" {
+            if report.segments.is_empty() { return false }
+            let last = report.segments[report.segments.len() - 1]
+            let walker = gts.cbor.Walker.new()
+            let .Complete { end } = walker.walk(input, last.offset) else { return false }
+            let span = gts.cbor.Span { from: last.offset, to: end }
+            if key == "lineage_previous_head" || key == "lineage_ordinal" {
+                let opener = record(input, span, 7)?
+                let option = record(input, opener[6], 2)?
+                if number(input, option[0])? != 2 { return false }
+                let lineage = record(input, option[1], 2)?
+                if key == "lineage_ordinal" { out.push_u64(number(input, lineage[1])?) }
+                else {
+                    let bytes = octets(input, lineage[0])?
+                    out.push_str("\"${std.enc.hex_str(input[bytes.from..bytes.to])}\"")
+                }
+            } else {
+                let .Resync { marks_ignored, .. } = last.opener else { return false }
+                if key == "identifier" {
+                    let .Some(id) = last.header_identifier else { return false }
+                    out.push_str("\"${std.enc.hex_str(id)}\"")
+                } else if key == "length_expected" { out.push_u64(span.len()) }
+                else if key == "marks_ignored" { out.push_u64(marks_ignored) }
+                else {
+                    let opener = record(input, span, 11)?
+                    let marks = elements(input, opener[9])?
+                    if marks_ignored > marks.len() { fail BadExpectation {} }
+                    out.push_u64(marks.len() - marks_ignored)
+                }
+            }
+        }
         else if key == "landing_offset" { out.push_u64(original + filler) }
         else if key == "outcome" {
             let outcome = gts.check_append(input[..original], options.failure)
