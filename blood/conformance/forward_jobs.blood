@@ -41,11 +41,17 @@ priv fn point_findings(mut out: std.bytes.Bytes, list: [gts.Finding]) {
 /// Project the live typed result and hash its encoding at the
 /// requested input point. Listings come only from handovers.
 priv fn point_json(
-    mut out: std.bytes.Bytes, r: gts.ForwardResult, history: [gts.ArrivalRecord], at: u64, end: bool,
+    mut out: std.bytes.Bytes, r: gts.ForwardResult, history: [gts.ArrivalRecord], at: u64, end: bool, detailed: bool,
 ) {
     let bytes = std.bytes.Bytes.new()
     r.encode(mut bytes)
     let sha = std.enc.hex_str(std.crypto.sha256(bytes))
+    if !detailed {
+        out.push_str("{\"at\":$at,\"end\":$end,\"result_sha256\":\"$sha\",\"listing\":")
+        arrival_json(mut out, history)
+        out.push_str("}")
+        return
+    }
     out.push_str("{\"at\":$at,\"end\":$end,\"tag\":\"second_generation\",\"result_sha256\":\"$sha\",\"file_findings\":")
     point_findings(mut out, r.findings)
     out.push_str(",\"segments\":[")
@@ -182,6 +188,7 @@ priv fn forward_fields(
     defer walk.wipe()
     let history: Vec<gts.ArrivalRecord> = []
     let terminal = false
+    let detailed = false
     let at: u64 = 0
     let failed = names.len() == 3 && names[2] == "failed_read_result"
     if failure_of(c)? is .Some(failure) {
@@ -197,6 +204,7 @@ priv fn forward_fields(
             let to = point.field("at")?.as_u64()?
             let end = point.field("end")?.as_bool()?
             if terminal { return false }
+            detailed = point.opt_field("segments")? is .Some(_)
             if to < at || to > input.len() { fail BadExpectation {} }
             if !feed_forward(mut walk, input[..to], mut at, mut history, true) { return false }
             if !first { out.push_str(",") }
@@ -206,15 +214,48 @@ priv fn forward_fields(
                 continue
             }
             if end && (at == 0 || !walk.at_boundary()) { return false }
-            walk.visit({ r => point_json(mut out, r, history, at, end) }) catch { _ => { fail BadExpectation {} } }
+            walk.visit({ r => point_json(mut out, r, history, at, end, detailed) }) catch { _ => { fail BadExpectation {} } }
         }
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
     let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
-    if terminal { point_json(mut out, report, history, at, true) }
+    if terminal { point_json(mut out, report, history, at, true, detailed) }
     if listing { out.push_str("]") }
     let bytes = std.bytes.Bytes.new()
     report.encode(mut bytes)
     out.push_str(",\"read_result\":\"${std.enc.hex_str(bytes)}\"")
+    true
+}
+
+/// An incomplete signature list cannot publish its frame. Feed the
+/// named cuts in sequence and hash the completed forward result.
+priv fn signature_fragments(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], cap: gts.Capacity, keys: gts.VerificationKeys,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let .Ok(walk) = try { gts.ForwardRead.traced(cap, keys)? } else { return false }
+    defer walk.wipe()
+    let points = c.field("input_points")?
+    let history: Vec<gts.ArrivalRecord> = []
+    let at: u64 = 0
+    while points.next_elem()? is .Some(point) {
+        let to = point.as_u64()?
+        if to <= at || to > input.len() { fail BadExpectation {} }
+        if !feed_forward(mut walk, input[..to], mut at, mut history, false) { return false }
+        if to < input.len() {
+            let partial = false
+            walk.visit({ view =>
+                for segment in view.segments {
+                    if !segment.frames.is_empty() { partial = true }
+                }
+            }) catch { _ => { fail BadExpectation {} } }
+            if partial { return false }
+        }
+    }
+    if at != input.len() { fail BadExpectation {} }
+    let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
+    let bytes = std.bytes.Bytes.new()
+    report.encode(mut bytes)
+    let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+    out.push_str(",\"forward_end_result_sha256\":\"$hash\"")
     true
 }

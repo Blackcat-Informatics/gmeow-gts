@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// P6 section 1 and P7 section 3.7. Replace each preceding key
+/// byte only after comparing it. Skip excess value bytes without
+/// losing the full length encoded in the value head.
+@derive(Copy, Eq)
+priv enum OrderField { List, Record, Algorithm, Key, Id, Value, Body, Done, Refused }
+
+priv fn order_buffer() -> Vec<u8> {
+    Vec.with_capacity<u8>(1 + 9 + 34 + 9 + SIGNATURE_KEY_BYTES)
+}
+
+priv struct SignatureOrder {
+    field: OrderField = .List
+    head: Vec<u8> = []
+    // Record head, algorithm, encoded key id and value length head.
+    previous: Vec<u8> = order_buffer()
+    value_at: u64 = 0
+    cursor: u64 = 0
+    records: u64 = 0
+    left: u64 = 0
+    first: bool = true
+    decided: bool = false
+    ascending: bool = false
+    unordered: bool = false
+    foreign: bool = false
+}
+
+priv fn order_octet(mut s: SignatureOrder, b: u8) {
+    if s.cursor < s.previous.len() {
+        if !s.decided && b != s.previous[s.cursor] {
+            s.decided = true
+            s.ascending = b > s.previous[s.cursor]
+        }
+        s.previous[s.cursor] = b
+    } else {
+        if !s.decided {
+            s.decided = true
+            s.ascending = true
+        }
+        s.previous.push(b)
+    }
+    s.cursor += 1
+}
+
+priv fn end_signature(mut s: SignatureOrder) {
+    if !s.first && (!s.decided || !s.ascending) { s.unordered = true }
+    s.previous.truncate(s.cursor)
+    s.cursor = 0
+    s.first = false
+    s.decided = false
+    s.records -= 1
+    s.field = if s.records == 0 { OrderField.Done } else { OrderField.Record }
+}
+
+priv fn order_head(mut s: SignatureOrder, h: gts.cbor.Head) -> bool {
+    if h.info > 27 || !h.is_shortest() { return false }
+    match s.field {
+        .List => {
+            if h.major != gts.cbor.ARRAY || h.arg == 0 { return false }
+            s.records = h.arg
+            s.field = .Record
+        }
+        .Record => {
+            if h.major != gts.cbor.ARRAY || h.arg != 3 { return false }
+            s.field = .Algorithm
+        }
+        .Algorithm => {
+            if h.major != gts.cbor.UINT || h.arg < 2 { return false }
+            if h.arg > 2 { s.foreign = true }
+            s.field = .Key
+        }
+        .Key => {
+            if h.major != gts.cbor.BYTES || h.arg != 32 { return false }
+            s.field = .Id
+            s.left = 32
+        }
+        .Value => {
+            if h.major != gts.cbor.BYTES { return false }
+            s.field = .Body
+            s.left = h.arg
+            if h.arg == 0 { end_signature(mut s) }
+        }
+        _ => { return false }
+    }
+    true
+}
+
+priv fn check_order_bytes(mut s: SignatureOrder, d: [u8]) {
+    for b in d {
+        if s.field == .Refused { return }
+        if s.field == .Id || s.field == .Body {
+            if s.field == .Id || s.value_at < SIGNATURE_KEY_BYTES { order_octet(mut s, b) }
+            if s.field == .Body { s.value_at += 1 }
+            s.left -= 1
+            if s.left == 0 {
+                if s.field == .Id {
+                    s.field = .Value
+                    s.value_at = 0
+                } else { end_signature(mut s) }
+            }
+            continue
+        }
+        if s.field != .List { order_octet(mut s, b) }
+        s.head.push(b)
+        match gts.cbor.read_head(s.head, 0) {
+            .Cut => { continue }
+            .Malformed => { s.field = .Refused }
+            .Whole(h) => {
+                s.head.clear()
+                if !order_head(mut s, h) { s.field = .Refused }
+            }
+        }
+    }
+}

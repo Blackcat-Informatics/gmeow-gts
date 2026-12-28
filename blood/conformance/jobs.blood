@@ -127,7 +127,8 @@ priv fn job_row(
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if admission || forward { continue }
-        if access == "whole" && (name == "compaction_result" || name == "compaction_outcome"
+        if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
+        if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "output_sha256" || name == "output_read_result"
             || name == "projection" && parts.before.starts_with("P4/")) { continue }
         if access == "sparse" {

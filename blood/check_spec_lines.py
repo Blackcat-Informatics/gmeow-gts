@@ -10,6 +10,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -47,6 +48,43 @@ def tests():
     return passed
 
 
+def corpus_tests(args, ids):
+    """Replay only named current jobs and check every scheduled field."""
+    root = args.checkout.resolve() / "vectors/v2"
+    sys.path.insert(0, str(root.parents[1] / "scripts"))
+    import check_v2_conformance as suite
+
+    if (root / "SHA256SUMS").read_bytes() != (
+        args.expanded / "SHA256SUMS"
+    ).read_bytes():
+        raise SystemExit("Expanded corpus belongs to another revision")
+    jobs = {}
+    for entry in sorted({key.split("#")[0] for key in ids}):
+        rows, _ = suite.plan(root, entry)
+        for key, row in rows.items():
+            if key in ids and row[0]["scope"] == "current":
+                jobs[key] = row
+    if jobs.keys() != ids:
+        raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
+    scratch = HERE.parent / ".stage"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=scratch) as stream:
+        for job, _ in jobs.values():
+            print(json.dumps(job), file=stream)
+        stream.flush()
+        run = subprocess.run(
+            [args.observer.resolve(), args.expanded, "--jobs", stream.name],
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        )
+    for key, different in suite.comparisons(jobs, run.stdout.splitlines()):
+        if different != []:
+            raise SystemExit(f"No exact Blood observation for {key} ({different})")
+    print(f"Exact Blood corpus jobs {len(jobs)}", file=sys.stderr)
+    return jobs.keys()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -60,7 +98,10 @@ def main():
     parser.add_argument(
         "--observer", type=Path, help="run shared cryptographic vectors"
     )
+    parser.add_argument("--expanded", type=Path, help="expanded v2 corpus directory")
     args = parser.parse_args()
+    if args.expanded and not args.observer:
+        parser.error("--expanded requires --observer")
     docs = args.checkout / "docs"
     roster = json.loads((docs / "documentation-roster.json").read_bytes())
     paths = [
@@ -72,8 +113,12 @@ def main():
     if args.observer:
         with contextlib.redirect_stdout(sys.stderr):
             passed.update(check_crypto.check(args.checkout, args.observer))
+    rows = json.loads((HERE / "line_witnesses.json").read_bytes())
+    ids = {row[-1] for row in rows if ".json#" in row[-1]}
+    if args.expanded and ids:
+        passed.update(corpus_tests(args, ids))
     witnesses = defaultdict(list)
-    for row in json.loads((HERE / "line_witnesses.json").read_bytes()):
+    for row in rows:
         part, start, end, digest, test = row
         lines = sources[part]
         if not 1 <= start <= end <= len(lines):
@@ -83,6 +128,8 @@ def main():
             raise SystemExit(
                 f"Review changed text at {part} lines {start} through {end} against {test}"
             )
+        if test in ids and not args.expanded:
+            continue
         if not args.observer and test.endswith(".json"):
             continue
         if test not in passed:

@@ -20,6 +20,7 @@ priv struct FrameSpill {
     fields: std.bytes.Bytes = std.bytes.Bytes.new()
     stored: Option<gts.blake3.Hasher> = .None
     room: u64 = 0
+    order: Option<SignatureOrder> = .None
 }
 
 /// Keep only fields needed outside the scan prefix. Never allocate
@@ -58,6 +59,16 @@ priv fn start_spill(mut s: FrameSpill, prefix: [u8], limit: u64) {
             // exceed one scan prefix even when none is refused.
             if h.arg > std.u64.MAX - from { return }
             let bound = add(from + h.arg, add(41, std.num.max(limit, 1)))
+            if h.arg <= prefix.len() - from {
+                let .Complete { end } = w.walk(prefix, from + h.arg) else { return }
+                if prefix.len() - end > limit {
+                    let order = SignatureOrder {}
+                    check_order_bytes(mut order, prefix[end..])
+                    s.order = .Some(move order)
+                    s.fields.push_bytes(prefix[..end])
+                    return
+                }
+            }
             if bound <= prefix.len() { return }
             s.fields.push_bytes(prefix)
             s.room = bound - prefix.len()
@@ -69,6 +80,11 @@ priv fn start_spill(mut s: FrameSpill, prefix: [u8], limit: u64) {
 }
 
 priv fn feed_spill(mut s: FrameSpill, bytes: [u8], offset: u64) {
+    if std.mem.replace(mut s.order, .None) is .Some(order) {
+        check_order_bytes(mut order, bytes)
+        s.order = .Some(move order)
+        return
+    }
     if s.room == 0 { return }
     let first: u64 = 0
     if s.omitted is .Some(p) && offset < p.to { first = std.num.min(p.to - offset, bytes.len()) }
@@ -88,6 +104,29 @@ priv fn forward_envelope(
 ) -> Envelope fails { LinkError } {
     let size = item.end - item.offset
     if d.len() == size { return read_envelope(mut w, d, 0, size, registry, limit) }
+    if item.spill.order is .Some(order) {
+        if order.field != .Done || order.foreign && registry == REGISTRY_VERSION || size - d.len() <= limit {
+            fail .NotKept
+        }
+        let e = Envelope { start: 0, end: size, at: [0; 12] }
+        let at: u64 = 1
+        for i in 0..10 {
+            e.at[i] = at
+            let .Complete { end } = w.walk(d, at) else { fail .Incomplete }
+            at = end
+        }
+        if at != d.len() { fail .Incomplete }
+        e.at[10] = at
+        e.at[11] = size
+        envelope_head(mut w, d, mut e, registry, false)
+        envelope_body(d, mut e)
+        let id_at = e.at[9]
+        let .Ok(id) = try { gts.cbor.read_fixed(d, mut id_at, 32)? } else { fail .Incomplete }
+        e.identifier = .Some(id)
+        e.signatures = 1
+        if order.unordered { note(mut e, 10, .UnorderedOrRepeated) }
+        return e
+    }
     let .Some(p) = item.spill.omitted else { fail .NotKept }
     if p.to > size || d.len() != size - (p.to - p.from) { fail .NotKept }
     if p.field == 8 && p.to - p.from <= limit { fail .NotKept }

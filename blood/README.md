@@ -1223,14 +1223,18 @@ with the specification, corpus and Rust engine to compare. Set it to
 `.` when working in a single checkout.
 
 ```bash
-python3 blood/check_spec_lines.py "$SPEC_ROOT" --observer .stage/blood-observe --inventory > .stage/spec-lines.csv
+python3 blood/check_spec_lines.py "$SPEC_ROOT" --observer .stage/blood-observe --expanded .stage/expanded/vectors/v2 --inventory > .stage/spec-lines.csv
 python3 blood/check_crypto.py "$SPEC_ROOT" .stage/blood-observe
 ```
 
 The line check runs release tests and writes a row for every line of the
 specification entry point and each part in the documentation roster.
 Each entry in `line_witnesses.json` binds a part, inclusive line range,
-SHA-256 of the joined lines without a final newline and exact test name.
+SHA-256 of the joined lines without a final newline and a test name,
+shared description or corpus job identifier. Supply `--expanded` with the
+expanded corpus for this revision to include individual jobs. The checker
+replays each named current job and requires exact agreement on all fields.
+Without this option, those jobs contribute no evidence.
 Review both the passage and the assertion before adding a binding.
 A witness means the test exercises behavior in that passage. It gives no
 assurance about other conditions on the same line. Changed text or an

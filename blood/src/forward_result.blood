@@ -222,7 +222,7 @@ priv fn pending_prefix(r: ForwardRead, item: WireItem, position: u64) fails { Fo
 priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: FrameBatch) fails { ForwardUnavailable } {
     let .Some(kind) = f.frame_type else { fail .Frame }
     for issue in f.findings {
-        if issue.code == .MalformedValue && issue.step == 11 {
+        if issue.code == .MalformedValue && (issue.step == STEP_ITEM || issue.step == 11) {
             f.fold = .Opaque(.Malformed)
             return
         }
@@ -342,12 +342,20 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
         refresh_tail(mut r)
         return
     }
-    if (!link.pending && link.link != .Linked) || link.transparent || link.fault is .Some(_) || e.signatures != 0 && !item.kept_whole()
+    if (!link.pending && link.link != .Linked) || link.transparent
+        || link.fault is .Some(reason) && reason != .UnorderedOrRepeated
+        || e.signatures != 0 && !item.kept_whole() && item.spill.order is .None
         || type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED { fail .Frame }
     let f = FrameReport {
         position: p.position, offset: item.offset, length: item.end - item.offset, frame_type: e.frame_type,
         transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,
         stored: p.stored, charged_through_item: r.credit.charged(), findings: [],
+    }
+    if link.fault is .Some(reason) {
+        f.findings.push(Finding {
+            code: .MalformedValue, reason: .Some(reason), step: STEP_ITEM,
+            position: .Some(p.position), offset: .Some(f.offset), length: .Some(f.length),
+        })
     }
     if link.pending {
         pending_prefix(r, item, p.position)?
@@ -460,7 +468,22 @@ priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool)
     r.frames.sealing.verifier.remaining = r.result.verifier.remaining
     let step = r.frames.step(item, limit, mut r.credit)?
     r.result.verifier.remaining = r.frames.sealing.verifier.remaining
-    if step.arrivals.scan is .Some(_) { fail ForwardUnavailable.Recovery }
+    if step.arrivals.scan is .Some(_) {
+        // A successor can only complete a candidate if a prefix of
+        // the marker already stands in the failure or its predecessor.
+        let .Some(link) = step.links.frame else { fail ForwardUnavailable.Recovery }
+        if link.link != .Linked || link.fault != .Some(.UnorderedOrRepeated) { fail ForwardUnavailable.Recovery }
+        let run = r.credit.start(r.previous, item, r.wire.item_count(), r.lengths.len()) catch {
+            _ => { fail ForwardUnavailable.Recovery }
+        }
+        let d = run.bytes.view_of()
+        for i in 0..d.len() {
+            if d[i] != 0x8b { continue }
+            let n = std.num.min(d.len() - i, gts.hash.SCAN_PATTERN.len())
+            if d[i..i + n] == gts.hash.SCAN_PATTERN[..n] { fail ForwardUnavailable.Recovery }
+        }
+        step.arrivals.scan = .None
+    }
     step.arrivals.content.reverse()
     step.arrivals.openings.reverse()
     settle_forward_key(mut r, step.arrivals)?
