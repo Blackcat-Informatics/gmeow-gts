@@ -2108,5 +2108,17 @@
   ["P3", 1099, 1101, "d881ce7626fc56d6f98e0013ebf6e9cc177e4d566db455a96e91b2fdb739e44c", "P3/lowering-deep.json#0"],
   ["P3", 1118, 1119, "cbbb9159c741d85c9199c3bd070cfa61ef6cef3149b4dc2d07652f46bdf390e3", "P3/lowering-deep.json#0"],
   ["P3", 1130, 1132, "4cc0d939f18354887c704050527809c9284b1efc542d92657160e723186a2fc2", "P3/lowering-deep.json#0"],
-  ["P3", 1353, 1358, "5c3d6096a8416c31a9bc87d63f20f54fd141d959ca2beb1c6d6d3157648cd56b", "P3/lowering-deep.json#0"]
+  ["P3", 1353, 1358, "5c3d6096a8416c31a9bc87d63f20f54fd141d959ca2beb1c6d6d3157648cd56b", "P3/lowering-deep.json#0"],
+  ["P3", 1092, 1094, "8452144fc4c76d7f6295de08b5fec8dd49558b70cee635b90a2e9e9176cd171f", "P3/lowering-shared-nested-term.json#0"],
+  ["P3", 1099, 1107, "a450cbf53e95e2a6347c6497d601cd8de028d534ed6bc23270f4f43ef81a127d", "P3/lowering-two-depths.json#0"],
+  ["P3", 1109, 1112, "12252f457282c7dd9358c358d03fc0a451747450ceb384ce921bb8ef99c6bf37", "P3/lowering-shared-nested-term.json#0"],
+  ["P3", 1109, 1112, "12252f457282c7dd9358c358d03fc0a451747450ceb384ce921bb8ef99c6bf37", "P3/lowering-nested-term.json#0"],
+  ["P3", 1179, 1181, "a40f086e45bdb9272365f0ff6b3f3de80bb1f38d2084c28d3954563894d2fd6e", "P3/lowering-shared-nested-term.json#0"],
+  ["P3", 2441, 2469, "9559e46cd4f6963336257fd27433dcd3723e9ea2d1822c0bf7e88eb6cd284b1b", "P3/lowering-nested-term.json#0"],
+  ["P3", 2476, 2477, "a79ae46049b56006eade9742848bb846749858dfb7646742e2e16fdffb375e1d", "P3/lowering-nested-term.json#0"],
+  ["L1", 262, 262, "9f30e802813cc69dfc775226d762fb6d880738b4e1e0bd65441ed576c1097e56", "P3/lowering-nested-term.json#0"],
+  ["L1", 264, 264, "45a1ab8cf67c66c90cfbece019334c74ecbe6e309f970fb019b2d97a6e58413a", "P3/lowering-two-depths.json#0"],
+  ["L1", 266, 267, "214e9188c3e45c4e11171c37505e96b6304ebe5233063fb77372c75e565b5eb6", "P3/lowering-shared-nested-term.json#0"],
+  ["L1", 271, 271, "981d3b4f740a3ce056b3c508280637b5ebe3ff3b0cc99adce8eff35190ad52d9", "P3/lowering-two-depths.json#0"],
+  ["L1", 275, 275, "7ab03040135423613c3134474fbbafcdd4359082c8027a538243aa0fd05fbe83", "P3/lowering-nested-term.json#0"]
 ]
