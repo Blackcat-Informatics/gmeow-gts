@@ -194,3 +194,72 @@ test "every prefix and every changed byte has a result, and no changed frame rea
         s.bytes[i] = kept
     }
 }
+
+test "visibility counts typed envelopes even when their opener prevents a frame judgement" {
+    // Each envelope has nine arbitrary fields after the type.
+    for registry in [0u8, 1, 2, 3, 4, 23] {
+        for hash in [0u8, 2, 23] {
+            let d: Vec<u8> = []
+            append(mut d, PLAIN)
+            d[3] = registry
+            d[4] = hash
+            for kind in [7u8, 18] {
+                for form in 0..5 {
+                    let count: u8 = if form == 4 { 10 } else { 11 }
+                    if form == 1 { d.push(0x98) }
+                    d.push(if form == 1 { count } else { 0x80 + count })
+                    if form == 2 { d.push(0x18) }
+                    d.push(2)
+                    if form == 3 { d.push(0x18) }
+                    d.push(kind)
+                    for _ in 2..count { d.push(0) }
+                }
+            }
+            let r = read(d, ReadOptions {})
+            let s = r.segments[0]
+            let unknown = registry != 0 && registry != 3 && hash != 0
+            assert s.outcome == (if unknown { Outcome.LinksUnavailable } else { Outcome.Unreadable })
+            assert s.frames.is_empty() && s.items == 11 && s.findings.len() == 1
+            assert r.left_out == 10 && !r.visible.complete()
+            assert r.visible == Visibility { unfolded_suppress: 1, unopened_sealed: 1 }
+        }
+    }
+}
+
+test "only a resumed undelimitable region counts as an omission, while a torn tail always counts" {
+    for tail in [0x1cu8, 0x82] {
+        let d: Vec<u8> = []
+        append(mut d, PLAIN)
+        d.push(tail)
+        let prefix = read(d, ReadOptions {})
+        assert prefix.left_out == (if tail == 0x1c { 0u64 } else { 1 })
+        let opener = resync_item(d.len())
+        append(mut d, opener)
+        let full = read(d, ReadOptions {})
+        assert full.segments.len() == 2 && full.left_out == 1
+        assert full.segments[0].items == (if tail == 0x1c { 2u64 } else { 1 })
+        assert full.visible.complete()
+    }
+}
+
+test "closing items, lost framing and a new opener decide the end of a committed prefix" {
+    let writer = Writer.new()
+    let _ = writer.commit()
+    let d = writer.finish()
+    assert read(d, ReadOptions {}).end == .AtValidCommit
+    // A misplaced snapshot locator has a finding but carries no content.
+    append(mut d, b"\x81\x06")
+    let closing = read(d, ReadOptions {})
+    assert closing.end == .AtValidCommit && closing.left_out == 0
+    append(mut d, b"\x81\x07")
+    let opaque = read(d, ReadOptions {})
+    assert opaque.end == .AfterCommit && opaque.left_out == 1
+    append(mut d, PLAIN)
+    assert read(d, ReadOptions {}).end == .NoCommit
+    d.push(0x82)
+    assert read(d, ReadOptions {}).end == .Torn
+    d.push(0x1c)
+    assert read(d, ReadOptions {}).end == .Undelimitable
+    let cut = ReadFailure { offset: d.len() - 1, length: 1 }
+    assert read(d, ReadOptions { failure: .Some(cut) }).end == .NotRead
+}

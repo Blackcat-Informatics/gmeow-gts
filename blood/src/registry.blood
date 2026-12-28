@@ -159,6 +159,7 @@ const RESYNC: u64 = 5
 const SNAPSHOT_LOCATOR: u64 = 6
 
 /// The frame types that a rule of the wire names.
+const SUPPRESS: u64 = 7
 const PACK: u64 = 13
 const CHUNK: u64 = 8
 const BLOB: u64 = 9

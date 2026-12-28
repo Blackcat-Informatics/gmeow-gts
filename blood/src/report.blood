@@ -114,8 +114,57 @@ pub struct SegmentReport {
     pub findings: Vec<Finding>
 }
 
+/// Suppression and sealed-frame counts for the file fold (P3 §9.4).
+@derive(Copy, Eq, Show)
+pub struct Visibility {
+    pub unfolded_suppress: u64 = 0
+    pub unopened_sealed: u64 = 0
+    pub unauthenticated_suppress: u64 = 0
+}
+
+pub fn Visibility.complete(v: Visibility) -> bool { v.unfolded_suppress == 0 && v.unopened_sealed == 0 }
+
+pub fn Visibility.encode(v: Visibility, mut out: std.bytes.Bytes) {
+    if v.complete() {
+        put_array(mut out, 2)
+        put_uint(mut out, 1)
+    } else {
+        put_array(mut out, 4)
+        put_uint(mut out, 2)
+        put_uint(mut out, v.unfolded_suppress)
+        put_uint(mut out, v.unopened_sealed)
+    }
+    put_uint(mut out, v.unauthenticated_suppress)
+}
+
+/// The stopping point of a whole read (P7 §1.2). This reader has no trust input.
+@derive(Copy, Eq, Show)
+pub enum FileEnd {
+    AtValidCommit
+    AfterCommit
+    NoCommit
+    Torn
+    Undelimitable
+    NotRead
+}
+
+pub fn FileEnd.code(e: FileEnd) -> u64 {
+    match e {
+        .AtValidCommit => 2
+        .AfterCommit => 3
+        .NoCommit => 4
+        .Torn => 5
+        .Undelimitable => 6
+        .NotRead => 7
+    }
+}
+
 /// The wire result of a file.
 pub struct Report {
+    pub end: FileEnd
+    pub visible: Visibility
+    /// Opaque frames, excluded items, damaged regions and torn tails (P7-79).
+    pub left_out: u64
     /// Absent when there is no segment or a whole read stops before the file fold.
     pub blobs: Option<Vec<BlobEntry>>
     pub segments: Vec<SegmentReport>

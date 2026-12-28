@@ -111,6 +111,12 @@ priv fn run_file(
 priv struct Unreadable { name: str }
 
 priv fn run_part(mut run: Run, dir: str) needs { std.sys.Fs } fails { Unreadable } {
+    if dir.ends_with(".json") {
+        let parent = std.path.parent(dir) catch { _ => { fail Unreadable { name: dir.clone() } } }
+        let name = std.path.relative(parent, dir)
+        run_file(mut run, parent, name) catch { _ => { fail Unreadable { name: dir.clone() } } }
+        return
+    }
     let names: Vec<str> = []
     let entries = std.sys.Fs.list(dir) catch { _ => { fail Unreadable { name: dir.clone() } } }
     for e in entries {
@@ -134,7 +140,7 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: conformance VECTORS PART... | conformance VECTORS --chunking")
+        std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking")
         return 2
     }
     if args.len() == 2 && args[1] == "--chunking" { return chunking(args[0]) }
@@ -155,7 +161,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
         if run.current.mismatched > 0 && status == 0 { status = 1 }
-        if run.unavailable { status = 2 }
+        if run.unavailable || run.current.matched + run.current.mismatched == 0 {
+            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads")
+            status = 2
+        }
     }
     status
 }

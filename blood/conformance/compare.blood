@@ -242,5 +242,10 @@ pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } 
     }
     for i in 0..segments.len() { same_segment(mut o, "segment $i", d, segments[i], report.segments[i], profiles)? }
     same_findings(mut o, "file findings", d, file[2], report.findings, .File, profiles)?
+    let visible = std.bytes.Bytes.new()
+    report.visible.encode(mut visible)
+    same(mut o, "file visibility", d, file[4], visible)
+    same_number(mut o, "file end", d, file[5], report.end.code())
+    same_number(mut o, "file left_out", d, file[6], report.left_out)
     o
 }

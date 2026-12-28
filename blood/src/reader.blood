@@ -80,6 +80,7 @@ priv struct Segment {
     lengths: Vec<u64>
     states: Vec<FrameState>
     ordinals: Vec<u64> = []
+    last_commit: Option<u64> = .None
     closing: Vec<Closing>
     spans: Vec<ParitySpan>
     /// Whether the end of the segment is fixed.
@@ -109,7 +110,20 @@ priv struct Ahead {
     next: Option<gts.cbor.Extent> = .None
 }
 
+/// Complete items omitted before folding. A scan can replace a provisional item.
+@derive(Copy)
+priv struct Excluded {
+    visible: Visibility = Visibility {}
+    count: u64 = 0
+}
+
+priv fn Excluded.frame(mut e: Excluded, kind: Option<u64>) {
+    if kind == .Some(SUPPRESS) { e.visible.unfolded_suppress += 1 }
+    if kind == .Some(SEALED) { e.visible.unopened_sealed += 1 }
+}
+
 priv struct State {
+    excluded: Excluded = Excluded {}
     capacity: Capacity
     formed: Budget
     before_heal: Option<Budget> = .None
@@ -687,6 +701,9 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
                 reason = .Some(.WrongLength)
             } else if readable {
                 return judge_frame(mut r, mut w, d, mut s, at, end)
+            } else {
+                // P7 R3 still counts a typed envelope. A long type head is no value (P1 §2.6).
+                if try { gts.cbor.read_uint(d, mut p2)? } is .Ok(t) { r.excluded.frame(.Some(t)) }
             }
         } else if readable && k > SNAPSHOT_LOCATOR {
             if s.registry != REGISTRY_VERSION {
@@ -716,6 +733,7 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
             length: .Some(end - at), step: STEP_ITEM,
         })
     }
+    r.excluded.count += 1
     s.lengths.push(end - at)
     reason is .Some(_)
 }
@@ -1076,6 +1094,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
         let chain = s.chain
         let findings = s.report.findings.len()
         let position = s.lengths.len()
+        let before = r.excluded
         let fails = judge_item(mut r, mut w, d, mut s, at, end)
         let frames = s.report.frames.len()
         let healed = frames > 0 && s.report.frames[frames - 1].position == position
@@ -1085,6 +1104,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
             let result = scan(mut r, mut w, d, run_start(previous, at), end, std.u64.MAX)
             if result.resume is .Resync(o) {
                 r.count = r.ahead.count
+                r.excluded = before
                 drop_item(mut r.segments[n], move chain, findings)
                 accept(mut r, mut w, d, previous, at, o)
                 scanned = true
@@ -1116,6 +1136,32 @@ priv fn read_stopped(findings: [Finding]) -> bool {
     false
 }
 
+/// A closed segment retains the item positions, including opaque items without frame records.
+priv fn file_end(r: State, limit: u64) -> FileEnd {
+    if read_stopped(r.findings) { return .NotRead }
+    for f in r.findings {
+        if f.offset is .Some(start) && f.length is .Some(n) && start + n == limit {
+            if f.code == .UndelimitableInput { return .Undelimitable }
+            if f.code == .TornTail { return .Torn }
+        }
+    }
+    if r.segments.is_empty() { return .NoCommit }
+    let s = r.segments[r.segments.len() - 1]
+    let .Some(last) = s.last_commit else { return .NoCommit }
+    let accounted = last + 1
+    for item in s.closing {
+        if item.position > last { accounted += 1 }
+    }
+    for f in s.report.frames {
+        if f.position <= last { continue }
+        if !f.transparent && f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX) {
+            return .AfterCommit
+        }
+        accounted += 1
+    }
+    if accounted == s.report.items { .AtValidCommit } else { .AfterCommit }
+}
+
 /// Reads a file. Every input has a result, damaged input included.
 pub fn read(d: [u8], options: ReadOptions) -> Report {
     let failed = options.failure is .Some(_)
@@ -1139,16 +1185,33 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
             rebuild_segment(r.keys, mut s, mut rebuilt)
         }
     }
-    let unavailable = r.segments.is_empty() || read_stopped(r.findings)
+    // P1 §6.7 counts an undelimitable region only when reading resumes.
+    // A terminal remainder belongs to no item. Torn tails always count.
+    for finding in r.findings {
+        if finding.code == .TornTail { r.excluded.count += 1 }
+        if finding.code == .UndelimitableInput && finding.offset is .Some(start)
+            && finding.length is .Some(n) && start + n < limit {
+            r.excluded.count += 1
+        }
+    }
+    let end = file_end(r, limit)
+    let unavailable = r.segments.is_empty() || end == .NotRead
     let blobs: Option<Vec<BlobEntry>> = .None
     if !unavailable { blobs = .Some(blob_set(mut r.segments)) }
     for s in move r.segments {
-        if unavailable {
-            for f in mut s.report.frames { f.verified.clear() }
+        for f in mut s.report.frames {
+            if unavailable { f.verified.clear() }
+            if f.fold is .Opaque(_) {
+                r.excluded.count += 1
+                r.excluded.frame(f.frame_type)
+            } else if f.fold == .Folded && f.frame_type == .Some(SUPPRESS) {
+                // No signing key is admitted by this reader.
+                r.excluded.visible.unauthenticated_suppress += 1
+            }
         }
         segments.push(s.report)
     }
-    Report { blobs, segments, findings: r.findings }
+    Report { blobs, segments, findings: r.findings, visible: r.excluded.visible, end, left_out: r.excluded.count }
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.

@@ -79,6 +79,7 @@ priv fn check_commits(d: [u8], mut s: Segment) {
         if t == COMMIT && state.envelope.content_available
             && check_commit(d, state.envelope, peaks, mut s.report.frames[i]) {
             s.report.committed_frames = peaks.count
+            s.last_commit = .Some(s.report.frames[i].position)
             tail = 0
         }
         push_leaf(mut peaks, id)

@@ -79,8 +79,14 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, bindings and suppression grammar |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, envelope and parity checks, selected index checks |
-| P7 | Whole-input report with frame fold states and rebuild results |
+| P7 | Whole-input report with frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
+
+The reader admits no signing or opening keys. A valid commit at the end of content gives
+`AtValidCommit`. Every folded suppression is unauthenticated. Every sealed frame is unopened.
+Even under an unreadable opener, the reader counts typed suppression and sealed envelopes
+for visibility. A damaged region counts toward `left_out` only when reading resumes.
+A torn tail always counts.
 
 The engine lacks the RDF graph fold, blank node labelling, canonical writing and verification,
 complete indexes and repair, signature verification, sealing and opening, forward and sparse
@@ -119,7 +125,13 @@ The chunking check compares the gear table, cut boundaries, restarts, end cases,
 and golden stream. The golden description omits the insertion details and the text input,
 so those two variants are excluded.
 
+To replay one description, give its path relative to the expanded corpus directory in place of a part.
+For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
+A selection with no current whole reads exits with status 2.
+
 The whole-input comparison checks selected fields and findings of stored read results.
+It compares the visibility counts, file end and number of omitted items even on damaged inputs.
+An expected authenticated end differs until the reader verifies the signature.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. It counts expectations for historical readers separately. Exit status 1 indicates
 a mismatch for a current reader. Status 2 indicates a missing input or unreadable case.
