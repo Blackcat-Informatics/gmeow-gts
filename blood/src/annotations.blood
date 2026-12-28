@@ -58,7 +58,7 @@ priv fn spelling(
         put_uint(mut key, length)
     } else {
         let start = at[0]
-        typed_value(p, mut at[0], false)?
+        term.typed = .Some(typed_value(p, mut at[0], false)?)
         key.push_bytes(p[start..at[0]])
     }
     if kind == 2 || kind == 5 {

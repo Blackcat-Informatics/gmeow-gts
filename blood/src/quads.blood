@@ -66,6 +66,7 @@ priv struct GraphFold {
     counts: Map<u64, u64> = Map.new()
     blanks: Set<u64> = Set.new()
     records: Set<NamedRecord> = Set.new()
+    values: Map<u64, u64> = Map.new()
     literals: bool = false
     held: bool = false
     overflow: bool = false
@@ -84,6 +85,7 @@ priv struct Symbol {
 priv struct Dataset {
     names: Map<Symbol, u64> = Map.new()
     texts: Map<str, u64> = Map.new()
+    typed: Map<u64, TypedValue> = Map.new()
     graph: GraphFold = GraphFold {}
 }
 
@@ -235,12 +237,12 @@ priv fn collect_statement(
     if s.name is .Some(subject) && p.name is .Some(predicate) && o.name is .Some(object) && g.name is .Some(id) {
         let q = Quad { subject, predicate, object, graph: if row.graph == .None { .None } else { .Some(id) } }
         add_row(mut file, q, count)
-        if o.kind == 2 || o.kind == 5 { file.literals = true }
+        if o.kind == 2 || o.kind >= 5 { file.literals = true }
         if !o.own { return }
         if s.kind == 3 { register_blank(mut graph, mut file, subject) }
         if o.kind == 3 { register_blank(mut graph, mut file, object) }
         if g.kind == 3 { register_blank(mut graph, mut file, id) }
-        if o.kind == 2 || o.kind == 5 { graph.literals = true }
+        if o.kind == 2 || o.kind >= 5 { graph.literals = true }
         add_row(mut graph, q, count)
         if count == 0 {
             let prior = graph.counts.get_cloned(row.predicate) ?? 0
@@ -372,9 +374,19 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
                 put_bytes(mut source, t.label)
                 term.name = .Some(intern_symbol(mut file, Symbol { source: source.into_vec() }))
             }
-            if t.kind == 6 || t.kind == 7 {
-                if term.own { graph.complete = false }
-                if term.readable { file.graph.complete = false }
+            if term.readable && (t.kind == 6 || t.kind == 7) {
+                let kind: u64 = 5
+                if t.typed is .Some(value) {
+                    kind = value_kind(value)
+                    term.name = .Some(intern_value(mut file, value.clone()))
+                } else if t.reference is .Some(pair) && values.candidates.get_cloned(pair) is .Some(candidate) {
+                    term.name = candidate.octets
+                }
+                assert term.name != .None
+                if term.name is .Some(id) {
+                    file.graph.values.insert(id, kind)
+                    if term.own { graph.values.insert(id, kind) }
+                }
             }
             d.terms.insert(t.id, term)
         }
@@ -398,7 +410,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
 priv fn collect_dataset(mut segments: Vec<Segment>) -> Dataset {
     let file = Dataset {}
     let values = Values {}
-    // Only retain text for named lexical forms. Candidate selection
+    // Retain just the requested forms of rebuilt values. Candidate selection
     // still follows file order and never looks ahead to a later value.
     for s in segments {
         for i in s.facts.keys_view() {
@@ -406,6 +418,7 @@ priv fn collect_dataset(mut segments: Vec<Segment>) -> Dataset {
             if s.facts.get_view(i) is .Some(facts) {
                 for t in facts.terms {
                     if t.kind == 5 && t.reference is .Some(pair) { values.lexical.insert(pair) }
+                    if t.kind == 7 && t.reference is .Some(pair) { values.binary.insert(pair) }
                 }
             }
         }

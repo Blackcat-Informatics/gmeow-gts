@@ -14,12 +14,14 @@ priv struct ValuePair {
 @derive(Copy)
 priv struct Candidate {
     text: Option<u64> = .None
+    octets: Option<u64> = .None
     segment: Option<u64> = .None
 }
 
 priv struct Values {
     candidates: Map<ValuePair, Candidate> = Map.new()
     lexical: Set<ValuePair> = Set.new()
+    binary: Set<ValuePair> = Set.new()
     missing: Set<ValuePair> = Set.new()
 }
 
@@ -42,6 +44,9 @@ priv fn provide_values(
                 candidate.text = .Some(intern_text(mut file, move text))
             }
         }
+        if candidate.segment == .None && values.binary.contains(pair) {
+            candidate.octets = .Some(intern_value(mut file, TypedValue.Octets(v.bytes.clone())))
+        }
         candidate.segment = .Some(segment)
         values.candidates.insert(pair, candidate)
     }
@@ -52,6 +57,7 @@ priv struct TermFact {
     id: u64
     kind: u64
     text: Option<str> = .None
+    typed: Option<TypedValue> = .None
     form: u64 = 0
     language: u64 = 0
     label: Vec<u8> = []

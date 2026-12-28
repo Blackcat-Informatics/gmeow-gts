@@ -12,28 +12,35 @@ priv fn read_integer(p: [u8], mut at: u64) -> gts.cbor.Head fails { gts.cbor.Vio
     h
 }
 
-priv fn typed_value(p: [u8], mut at: u64, foreign: bool) fails { gts.cbor.Violation } {
+priv fn typed_value(p: [u8], mut at: u64, foreign: bool) -> TypedValue fails { gts.cbor.Violation } {
     let start = at
     let n = gts.cbor.read_array(p, mut at)?
     if n == 0 { refuse(start, .WrongLength)? }
     let tag = enumeration(p, mut at, 5, foreign)?
     if n != (if tag == 4 { 3u64 } else { 2 }) { refuse(start, .WrongLength)? }
     if tag == 1 {
-        if at == p.len() { refuse(at, .WrongLength)? }
-        let _ = read_truth(p, at)?
+        let truth = read_truth(p, at)?
         at += 1
-    } else if tag == 2 {
-        let _ = gts.cbor.read_uint(p, mut at)?
-    } else if tag == 3 {
-        let _ = read_integer(p, mut at)?
-    } else if tag == 4 {
+        return .Bool(truth)
+    }
+    if tag == 2 { return .Uint(gts.cbor.read_uint(p, mut at)?) }
+    if tag == 3 {
+        let h = read_integer(p, mut at)?
+        return .Int { negative: h.major == gts.cbor.NEGATIVE, argument: h.arg }
+    }
+    if tag == 4 {
         let time = read_integer(p, mut at)?
         if time.major == gts.cbor.UINT && time.arg > 253402300799
             || time.major == gts.cbor.NEGATIVE && time.arg >= 62135596800 { refuse(start, .OutOfRange)? }
-        if gts.cbor.read_uint(p, mut at)? >= 1000000000 { refuse(start, .OutOfRange)? }
-    } else {
-        let _ = gts.cbor.read_bytes(p, mut at)?
+        let ns = gts.cbor.read_uint(p, mut at)?
+        if ns >= 1000000000 { refuse(start, .OutOfRange)? }
+        let seconds = if time.major == gts.cbor.UINT { time.arg.to_i64() } else { -1i64 - time.arg.to_i64() }
+        return .Time { seconds, nanoseconds: ns.to_u32() }
     }
+    let b = gts.cbor.read_bytes(p, mut at)?
+    let bytes = Vec.with_capacity<u8>(b.len())
+    for byte in p[b.from..b.to] { bytes.push(byte) }
+    .Octets(move bytes)
 }
 
 priv struct Front {
@@ -189,7 +196,7 @@ priv fn term_payload(
                 } else if key == 'h' {
                     let _ = gts.cbor.read_fixed(p, mut at, 32)?
                 } else if key == 'v' {
-                    typed_value(p, mut at, foreign)?
+                    let _ = typed_value(p, mut at, foreign)?
                 } else if key == 'f' {
                     if enumeration(p, mut at, 4, foreign)? == 1 { datatypes += 1 } else { languages += 1 }
                 } else {

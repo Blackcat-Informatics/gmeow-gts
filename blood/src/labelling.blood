@@ -93,6 +93,9 @@ priv fn line_digest(entries: [BlobEntry], dataset: Dataset, graph: GraphFold) ->
     }
     for record in graph.records.items_view() { partition_line(mut lines, mut free, named_line(dataset, record)) }
     if !free.is_empty() && !fix_components(dataset.names.keys_view(), free, mut lines) { return .Unsupported }
+    for id in graph.values.keys_view() {
+        if graph.values.get_cloned(id) is .Some(kind) { lines.push(value_line(dataset, id, kind)) }
+    }
     for entry in entries { lines.push(blob_line(entry)) }
     lines.sort_by { a, b => byte_order(a, b) }
     let count = std.bytes.Bytes.new()
@@ -119,6 +122,7 @@ priv fn label_set(
     for q in graph.annotations.keys_view() { weight = add(weight, 8 + quad_weight(dataset, q)) }
     for id in graph.empty.keys_view() { weight = add(weight, 1 + term_weight(dataset, id)) }
     for record in graph.records.items_view() { weight = add(weight, named_weight(dataset, record)) }
+    for id in graph.values.keys_view() { weight = add(weight, 23 + term_weight(dataset, id)) }
     for entry in entries { weight = add(weight, record_weight(entry)) }
     if spend(mut budget, weight) != .None { return no_label(.RefusalWeight, step, mut findings) }
     if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }

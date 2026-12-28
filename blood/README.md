@@ -52,6 +52,9 @@ payloads of the same eligible type. This discloses equality and distance within 
   `chunked_blob` takes a positive maximum chunk size. A single unit uses a blob frame.
 - `external` computes the name and length from the supplied bytes and stores the declaration alone.
 - `value` writes nonempty octets for a value declaration. Values and chunks add no blob names.
+- `literal_values` writes typed literals in arrival order. It writes octets of
+  at least 524288 bytes by reference to preceding value declarations. A time
+  outside the P3 interval or an exhausted id range fails before writing.
 - `Pack.new()` collects blobs and values. `pack` writes the complete directory and bodies as
   one frame. An empty directory fails with `Refused`.
 - `commit` covers the prefix up to that point. `finish` consumes the writer and returns the
@@ -118,6 +121,14 @@ outside the supported fold leaves the graph absent. A fold using blank nodes, li
 bindings or suppression records also leaves this IRI result absent, even
 when the reader computes its digest.
 
+`Report.values` lists each readable VALUES pair once, including literals that
+no row uses. Each pair contains the typed value, generated lexical form and
+datatype. The order follows the canonical dictionary even after a labelling
+refusal. A read that stops before the file fold leaves the list absent.
+`TypedValue.Int` holds a CBOR sign and argument so both endpoints of the
+integer range fit. With the negative flag set, an argument of `0` represents
+`-1` and `18446744073709551615` represents `-18446744073709551616`.
+
 `Report.blobs` lists distinct blob names, minimum declared lengths, media types and availability.
 `FrameReport.verified` supplies complete bytes by declaration, including the directory index
 for pack members. A failed unit or rebuild supplies no bytes. A missing dependency leaves the
@@ -142,7 +153,7 @@ observation and returns the read result.
 | Part | Implemented scope |
 |---|---|
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
-| P3 | Term blocks, ID reservation, front coding, value references, row checks, IRI graph reading and writing, binding and suppression grammar, fold size |
+| P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression grammar, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
@@ -156,10 +167,11 @@ reserved later in the same segment. A size refusal spends no labelled bytes.
 
 The reader computes the L1 digest for empty folds and combinations of quads,
 annotations, empty graphs, blob declarations and records whose term slots
-use local ids. The digest supports IRIs, blank nodes, typed literals stored
-as text and language literals with either direction or none. A rebuilt
-lexical form and its inline spelling denote the same literal. The reader
-includes accepted bindings and suppression entries in the digest even when
+use local ids. The digest supports IRIs, blank nodes, typed literals in all
+storage forms and language literals with either direction or none. A rebuilt
+lexical form and its inline spelling denote the same literal. Typed values
+also contribute one record per distinct pair. A literal stored only as
+text contributes no pair. The reader includes accepted bindings and suppression entries in the digest even when
 their targets are unresolved.
 For blank nodes the reader separates connected components and refines each
 one independently. When every node has its own cell, it fixes positions by
@@ -181,8 +193,8 @@ Even under an unreadable opener, the reader counts typed suppression and sealed 
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
 
-The engine lacks the fold for triple terms, reifier bindings, foreign blank
-references and literals stored as typed values. Binding target checks and
+The engine lacks the fold for triple terms, reifier bindings and foreign blank
+references. Binding target checks and
 suppression matching and hiding remain incomplete. It also lacks nested labelling,
 branch search, canonical writing and verification,
 summary, string and source index checks, signature verification, secure acceptance policy,
