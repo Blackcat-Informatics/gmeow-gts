@@ -303,8 +303,16 @@ count reaches the limit. A frame whose stored identifier differs from
 its computed one can have a pending broken link. The next step reports
 the decision in `prior`. A transparent frame can witness a healing.
 Keep the broken judgement if a scan removes that witness. At end of
-input a pending link stays broken. A frame beyond the retained prefix
-gives `LinkError.NotKept`.
+input a pending link stays broken.
+
+When the scan prefix ends inside a definite stored payload that
+exceeds the frame limit, Blood skips its body and checks the following
+identifier and signatures. A long string in place of a frame type,
+critical flag or transparency flag fails the field check. Blood can
+skip that string and still read the later fields. The scan prefix
+stays the same size. If the remaining fields exceed the retained
+space or a required head is unavailable, the step fails with
+`LinkError.NotKept`.
 
 Keep one `ForwardRecovery.new(capacity)` for the read. Charge each
 frame's `debit`, when present, before scanning its run. Defer the
@@ -1140,8 +1148,8 @@ directly. Zero means the writer appends no filler.
 For forward results without a scanned opener, the observer checks
 frame offsets, lengths and types in readable segments and terminal
 framing findings. It feeds the input in slices of increasing size.
-It counts links checked through the first frame too long to retain,
-excluding that frame. At each supplied stream point the observer
+It checks each link, including those after a refused stored payload.
+At each supplied stream point the observer
 checks segment ordinals, frame positions and links against the bytes
 available so far. A repeated point consumes no input. A successor
 can change a pending link only once it arrives.

@@ -282,22 +282,33 @@ priv fn read_envelope(
     e.at[11] = p
 
     envelope_head(mut w, d, mut e, registry, false)
-    let t = e.frame_type ?? 0
+    envelope_body(d, mut e)
+    envelope_tail(d, mut e, registry, stored_limit)
+    e
+}
+
+priv fn envelope_body(d: [u8], mut e: Envelope) {
     let at = e.at[8]
     match try { gts.cbor.read_bytes(d, mut at)? } {
-        .Ok(s) => {
-            e.payload = .Some(s)
-            if t != SEALED && e.storage is .Reference(_) && s.len() > 0 {
-                e.spoiled = true
-                note(mut e, 8, .ForbiddenCombination)
-            }
-        }
+        .Ok(s) => { set_payload(mut e, s) }
         .Err(v) => { note(mut e, 8, v.reason) }
     }
+}
+
+priv fn set_payload(mut e: Envelope, s: gts.cbor.Span) {
+    e.payload = .Some(s)
+    if e.frame_type != .Some(SEALED) && e.storage is .Reference(_) && s.len() > 0 {
+        e.spoiled = true
+        note(mut e, 8, .ForbiddenCombination)
+    }
+}
+
+priv fn envelope_tail(d: [u8], mut e: Envelope, registry: u64, stored_limit: u64) {
+    let t = e.frame_type ?? 0
     if gts.cbor.read_head(d, e.at[9]) is .Whole(h) && h.major == gts.cbor.BYTES && h.info < 28 && h.arg == 32 {
         e.identifier = .Some(gts.cbor.Span { from: e.at[9] + h.size, to: e.at[10] })
     }
-    at = e.at[9]
+    let at = e.at[9]
     if try { gts.cbor.read_fixed(d, mut at, 32)? } is .Err(v) { note(mut e, 9, v.reason) }
     let keep = e.transparent != .Some(true) && element_length(e, 10) <= stored_limit
     match try { check_signatures(d, e.at[10], registry, keep, mut e.signers)? } {
@@ -311,7 +322,6 @@ priv fn read_envelope(
             note(mut e, 10, v.reason)
         }
     }
-    e
 }
 
 /// The rule that the part of a frame type states on a field of the envelope alone. It decides the

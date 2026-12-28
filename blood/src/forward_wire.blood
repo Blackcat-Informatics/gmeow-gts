@@ -11,6 +11,7 @@ pub struct WireItem {
     pub offset: u64
     pub end: u64
     pub prefix: Vec<u8>
+    priv spill: FrameSpill = FrameSpill {}
 }
 
 /// The bytes needed for a candidate scan are available exactly
@@ -39,6 +40,7 @@ pub struct ForwardWire {
     priv boundary: u64 = 0
     priv received: u64 = 0
     priv prefix: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv spill: FrameSpill = FrameSpill {}
     priv stopped: Option<WireStop> = .None
 }
 
@@ -88,6 +90,12 @@ pub fn ForwardWire.next(
     w.received += n
     let keep = std.num.min(n, w.limit - w.prefix.len())
     w.prefix.push_bytes(d[start..start + keep])
+    if keep < n {
+        let offset = w.received - w.boundary - (n - keep)
+        let limit = w.limit - RESYNC_MAX
+        if offset == w.limit { start_spill(mut w.spill, w.prefix.view_of(), limit) }
+        feed_spill(mut w.spill, d[start + keep..at], offset)
+    }
     if status == .InFlight {
         if at < d.len() {
             w.stopped = .Some(.InputTooLong)
@@ -110,7 +118,8 @@ pub fn ForwardWire.next(
 
 priv fn take_wire_item(mut w: ForwardWire) -> WireItem {
     let bytes = std.mem.replace(mut w.prefix, std.bytes.Bytes.new())
-    WireItem { offset: w.boundary, end: w.received, prefix: bytes.into_vec() }
+    let spill = std.mem.replace(mut w.spill, FrameSpill {})
+    WireItem { offset: w.boundary, end: w.received, prefix: bytes.into_vec(), spill: move spill }
 }
 
 /// Close the walk and return its unframed suffix for the caller's

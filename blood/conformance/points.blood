@@ -93,7 +93,7 @@ priv fn link_points(
             let .Ok(.Some(item)) = next else { break }
             let result = try { chain.step(item, wire.item_count() == cap.items_per_read)? }
             if result is .Err(.NotKept) {
-                skip(mut run, "further stream links need a frame beyond its kept prefix")
+                skip(mut run, "further stream links need fields beyond the retained bytes")
                 return
             }
             let .Ok(step) = result else { fail BadExpectation {} }

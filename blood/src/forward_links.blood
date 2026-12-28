@@ -29,8 +29,8 @@ pub struct LinkStep {
     pub frame: Option<ForwardLink> = .None
 }
 
-/// Link state for a forward walk. A skipped item or a frame too
-/// long for the retained prefix cannot supply a link judgement.
+/// Link state for a forward walk. The stored payload can exceed
+/// the retained prefix without preventing an identifier check.
 pub struct ForwardLinks {
     priv keys: gts.hash.Contexts = gts.hash.Contexts.new()
     priv next: u64
@@ -58,11 +58,19 @@ pub enum LinkError {
 /// At the item limit no further witness is possible.
 pub fn ForwardLinks.step(mut c: ForwardLinks, item: WireItem, at_limit: bool) -> LinkStep fails { LinkError } {
     if item.offset != c.next || item.end <= item.offset { fail .OutOfOrder }
-    let d = item.prefix
+    let frame = c.registry != 0 && item.frame() is .Some(_)
+    if frame && !item.kept_whole() { return link_item(mut c, item, at_limit, true, item.spill.fields)? }
+    link_item(mut c, item, at_limit, frame, item.prefix)?
+}
+
+priv fn link_item(
+    mut c: ForwardLinks, item: WireItem, at_limit: bool, frame: bool, d: [u8],
+) -> LinkStep fails { LinkError } {
     let w = gts.cbor.Walker.new()
     if item.kept_whole() && w.walk(d, 0) != (.Complete { end: d.len() }) { fail .Incomplete }
-    let frame = c.registry != 0 && item.frame() is .Some(_)
-    if frame && !item.kept_whole() { fail .NotKept }
+    let envelope = if frame {
+        Option.Some(forward_envelope(mut w, d, item, c.registry, c.stored_limit)?)
+    } else { Option<Envelope>.None }
     c.next = item.end
     let step = LinkStep { prior: std.mem.replace(mut c.pending, .None) }
     if step.prior is .Some(before) {
@@ -82,11 +90,10 @@ pub fn ForwardLinks.step(mut c: ForwardLinks, item: WireItem, at_limit: bool) ->
         }
         return step
     }
-    if !frame {
+    let .Some(e) = envelope else {
         step.malformed_head = malformed_item_head(d, kind, c.registry)
         return step
     }
-    let e = read_envelope(mut w, d, 0, d.len(), c.registry, 0)
     let stored = if e.identifier is .Some(span) { Option.Some(stored_id(d, span)) } else { Option<[u8; 32]>.None }
     if step.prior is .Some(before) && before.computed is .Some(id) && stored is .Some(witness)
         && compute_id(c.keys, d, e, id) == .Some(witness) {

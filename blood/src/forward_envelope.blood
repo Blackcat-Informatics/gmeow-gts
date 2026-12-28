@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// When a definite string crosses the scan prefix, its head can
+/// suffice for its field check. A string in a scalar slot is ill
+/// typed and has no identifier preimage. A stored payload is outside
+/// the preimage and a refused body needs no decode.
+@derive(Copy)
+priv struct OmittedBody {
+    field: u64
+    from: u64
+    to: u64
+}
+
+priv struct FrameSpill {
+    omitted: Option<OmittedBody> = .None
+    fields: std.bytes.Bytes = std.bytes.Bytes.new()
+    room: u64 = 0
+}
+
+/// Keep only fields needed outside the scan prefix. Never allocate
+/// from a declared length before the corresponding bytes arrive.
+priv fn start_spill(mut s: FrameSpill, prefix: [u8], limit: u64) {
+    if prefix.len() < 2 || prefix[..2] != b"\x8b\x02" { return }
+    let w = gts.cbor.Walker.new()
+    let at: u64 = 2
+    for i in 1..=8 {
+        let .Whole(h) = gts.cbor.read_head(prefix, at) else { return }
+        let from = at + h.size
+        let scalar = i <= 3 && (h.major == gts.cbor.BYTES || h.major == gts.cbor.TEXT)
+        if scalar && h.arg > prefix.len() - from || i == 8 && h.major == gts.cbor.BYTES && h.arg > limit {
+            if h.info > 27 || h.arg > std.u64.MAX - from { return }
+            s.omitted = .Some(OmittedBody { field: i, from, to: from + h.arg })
+            s.fields.push_bytes(prefix[..from])
+            // Allow for fixed heads, digests and the identifier.
+            // After the payload only the signatures remain variable.
+            s.room = if scalar { add(limit, 128) } else { add(41, std.num.max(limit, 1)) }
+            feed_spill(mut s, prefix[from..], from)
+            return
+        }
+        if i == 8 {
+            if h.major != gts.cbor.BYTES || h.info > 27 { return }
+            // The three individually bounded fields can together
+            // exceed one scan prefix even when none is refused.
+            if h.arg > std.u64.MAX - from { return }
+            let bound = add(from + h.arg, add(41, std.num.max(limit, 1)))
+            if bound <= prefix.len() { return }
+            s.fields.push_bytes(prefix)
+            s.room = bound - prefix.len()
+            return
+        }
+        let .Complete { end } = w.walk(prefix, at) else { return }
+        at = end
+    }
+}
+
+priv fn feed_spill(mut s: FrameSpill, bytes: [u8], offset: u64) {
+    if s.room == 0 { return }
+    let first: u64 = 0
+    if s.omitted is .Some(p) && offset < p.to { first = std.num.min(p.to - offset, bytes.len()) }
+    let count = std.num.min(s.room, bytes.len() - first)
+    s.fields.push_bytes(bytes[first..first + count])
+    s.room -= count
+}
+
+/// The offsets address the retained fields. Never pass a skipped
+/// body to a decoder. Its declared length decides admission first.
+priv fn forward_envelope(
+    mut w: gts.cbor.Walker, d: [u8], item: WireItem, registry: u64, limit: u64,
+) -> Envelope fails { LinkError } {
+    let size = item.end - item.offset
+    if d.len() == size { return read_envelope(mut w, d, 0, size, registry, 0) }
+    let .Some(p) = item.spill.omitted else { fail .NotKept }
+    if p.to > size || d.len() != size - (p.to - p.from) { fail .NotKept }
+    if p.field == 8 && p.to - p.from <= limit { fail .NotKept }
+    let e = Envelope { start: 0, end: size, at: [0; 12] }
+    let at: u64 = 1
+    for i in 0..11 {
+        e.at[i] = at
+        if i == p.field {
+            at = p.from
+        } else {
+            let .Complete { end } = w.walk(d, at) else { fail .Incomplete }
+            at = end
+        }
+    }
+    if at != d.len() { fail .Incomplete }
+    e.at[11] = at
+    envelope_head(mut w, d, mut e, registry, false)
+    if p.field == 8 {
+        let .Whole(h) = gts.cbor.read_head(d, e.at[8]) else { fail .Incomplete }
+        if h.is_shortest() { set_payload(mut e, gts.cbor.Span { from: p.from, to: p.to }) }
+        else { note(mut e, 8, .NotDeterministic) }
+    } else {
+        if e.typed { fail .Incomplete }
+        envelope_body(d, mut e)
+    }
+    envelope_tail(d, mut e, registry, 0)
+    e
+}

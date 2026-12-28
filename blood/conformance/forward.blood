@@ -61,7 +61,6 @@ priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected, mut l
     let expected = wanted.frames
     let wire = gts.ForwardWire.new(cap)
     let chain = gts.ForwardLinks.new(0, cap)
-    let check_links = true
     let pending: Option<u64> = .None
     let i: u64 = 0
     let start: u64 = 0
@@ -80,28 +79,21 @@ priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected, mut l
                 return i == expected.len() && terminal_matches(wire, d.len(), wanted.finding)
             }
             let .Ok(.Some(item)) = result else { break }
-            if check_links {
-                let at_limit = wire.item_count() == cap.items_per_read
-                let judgement = try { chain.step(item, at_limit)? }
-                if judgement is .Ok(step) {
-                    if pending is .Some(index) {
-                        let .Some(before) = step.prior else { return false }
-                        if before.link.code() != expected[index].link { return false }
-                        links += 1
-                        pending = .None
-                    }
-                    if step.frame is .Some(link) {
-                        if i >= expected.len() { return false }
-                        if link.pending { pending = .Some(i) }
-                        else {
-                            if link.link.code() != expected[i].link { return false }
-                            links += 1
-                        }
-                    }
-                } else if judgement is .Err(.NotKept) {
-                    check_links = false
-                    pending = .None
-                } else { return false }
+            let at_limit = wire.item_count() == cap.items_per_read
+            let .Ok(step) = try { chain.step(item, at_limit)? } else { return false }
+            if pending is .Some(index) {
+                let .Some(before) = step.prior else { return false }
+                if before.link.code() != expected[index].link { return false }
+                links += 1
+                pending = .None
+            }
+            if step.frame is .Some(link) {
+                if i >= expected.len() { return false }
+                if link.pending { pending = .Some(i) }
+                else {
+                    if link.link.code() != expected[i].link { return false }
+                    links += 1
+                }
             }
             if item.opens_readable() is .Some(state) { readable = state }
             if readable && item.frame() is .Some(f) {

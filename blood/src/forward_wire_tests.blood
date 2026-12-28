@@ -68,3 +68,59 @@ test "P7 in-flight strings are distinct from a malformed simple value" {
     assert try { other.next(b"\x00\x00", mut at)? } is .Err(.Undelimitable { offset: 0, decided: 2 })
     assert at == 1 && other.boundary() == 0
 }
+
+test "P7 a refused body preserves its link and accepts a witness across the scan bound" {
+    let cap = Capacity { stored_bytes_per_frame: 64 }
+    let writer = Writer.new()
+    let _ = writer.blob(Vec.filled(8192, 42u8), .None)
+    let _ = writer.commit()
+    let d = writer.finish()
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(d, PLAIN.len()) else { fail LinkError.Incomplete }
+    d[end - 2] ^= 1
+    for cut in [PLAIN.len() + 4160, end - 35, end - 34, end - 1, end] {
+        let wire = ForwardWire.new(cap)
+        let links = ForwardLinks.new(0, cap)
+        let at: u64 = 0
+        let .Some(header) = wire.next(d[..cut], mut at)? else { fail LinkError.Incomplete }
+        let _ = links.step(header, false)?
+        let item = wire.next(d[..cut], mut at)?
+        if cut < end {
+            assert item is .None && at == cut
+            item = wire.next(d, mut at)?
+        }
+        let .Some(first) = item else { fail LinkError.Incomplete }
+        assert at == end && first.prefix.len() == 4160 && first.spill.fields.len() < 256
+        let linked = links.step(first, false)?
+        assert linked.frame is .Some(link) && link.pending && link.debit == .None && link.fault == .None
+        let .Some(commit) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+        let next = links.step(commit, false)?
+        assert next.prior is .Some(link) && link.link == .Healed
+        assert next.frame is .Some(link) && link.link == .Linked
+    }
+}
+
+test "P1 a flag beyond a malformed critical string still selects the next predecessor" {
+    let sample = sample(2)
+    for flag in [0xf4u8, 0xf5] {
+        let d: Vec<u8> = [0x8b, 2, 9, 0x59, 0x20, 0]
+        for i in 0..8192 { d.push(42) }
+        d.push(flag)
+        append(mut d, sample.bytes[sample.offsets[1] + 5..])
+        let cap = Capacity { stored_bytes_per_frame: 64 }
+        let chain = ForwardLinks.new(0, cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        let .Some(header) = wire.next(PLAIN, mut at)? else { fail LinkError.Incomplete }
+        let _ = chain.step(header, false)?
+        at = 0
+        assert wire.next(d[..8198], mut at)? is .None
+        let .Some(first) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+        let step = chain.step(first, false)?
+        assert step.frame is .Some(f) && f.fault == .Some(.WrongType) && f.computed == .None
+        assert step.frame is .Some(f) && f.transparent == (flag == 0xf5) && f.debit == .Some(3)
+        let .Some(last) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+        let next = chain.step(last, false)?
+        assert next.frame is .Some(f) && (f.link == .Linked) == (flag == 0xf4)
+    }
+}
