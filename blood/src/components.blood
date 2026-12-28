@@ -78,6 +78,7 @@ priv fn fixed_line(
 }
 
 priv struct Component {
+    statistics: ComponentStatistics
     identity: [u8; 32]
     first: u64
     selected: Vec<u64>
@@ -109,6 +110,7 @@ priv fn source_ranks(
 
 priv struct Top {
     first: u64
+    source: u64
     selected: Vec<u64>
 }
 
@@ -118,32 +120,56 @@ priv fn fix_components(
     names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>,
     cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
 ) -> bool fails { ReadStopped } {
+    let stats = LabellingStatistics {}
     let ranks = source_ranks(names, nodes, lines, mut credit)?
     debit(mut credit, ranks.len() + lines.len())?
     let tops: Vec<Top> = []
     for selected in move connected(lines) {
         let first = std.u64.MAX
+        let source: u64 = 0
         for i in selected {
-            for id in lines[i].nodes { first = std.num.min(first, ranks.get_cloned(id) ?? std.u64.MAX) }
+            for id in lines[i].nodes {
+                let rank = ranks.get_cloned(id) ?? std.u64.MAX
+                if rank < first {
+                    source = id
+                    first = rank
+                }
+            }
         }
         assert first != std.u64.MAX
-        tops.push(Top { first, selected: move selected })
+        tops.push(Top { first, source, selected: move selected })
     }
     tops.sort_by { a, b => a.first.cmp(b.first) }
+    let failures: Vec<FailureSite> = []
     for top in mut tops {
         for i in top.selected { debit(mut credit, start_cost(lines[i]))? }
         let cells = fresh(lines, mut top.selected, mut credit)?
-        let _ = search_component(ranks, lines, move cells, true, mut credit)?
+        let n = cells.nodes.len()
+        let _ = search_component(ranks, lines, move cells, true, mut failures, mut credit)?
+        for site in failures {
+            stats.diagnostic.push(FailureDiagnostic {
+                failure: FirstFailure {
+                    path_position: site.path_position, tied_cell: site.tied_cell,
+                    component_nodes: n, component_lines: top.selected.len(),
+                },
+                component_source: label_source(names, nodes, top.source),
+                cell_source: label_source(names, nodes, site.first),
+            })
+        }
+        failures.clear()
     }
     let components: Vec<Component> = []
     let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
     for top in move tops {
         let cells = fresh(lines, mut top.selected, mut credit)?
-        let .Some(c) = search_component(ranks, lines, move cells, false, mut credit)? else { return false }
+        let statistics = component_statistics(lines, cells)
+        let .Some(c) = search_component(ranks, lines, move cells, false, mut failures, mut credit)? else { return false }
+        let identity = component_identity(c, key)
+        result_path(mut statistics, move c.levels)
         let positions: Map<u64, u64> = Map.new()
         for i in 0..c.order.len() { positions.insert(c.order[i], i) }
         components.push(Component {
-            identity: component_identity(c, key), first: top.first, selected: move top.selected, positions: move positions,
+            identity, statistics: move statistics, first: top.first, selected: move top.selected, positions: move positions,
         })
     }
     debit_product(mut credit, rounds(components.len()), 6 * components.len())?
@@ -153,7 +179,16 @@ priv fn fix_components(
     } }
     final_debit(mut credit, cost)?
     let offset: u64 = 0
-    for c in components {
+    let previous: Option<[u8; 32]> = .None
+    for c in move components {
+        if previous == .Some(c.identity) {
+            let last = stats.top_multiplicities.len() - 1
+            stats.top_multiplicities[last] += 1
+        } else {
+            stats.top_multiplicities.push(1)
+            previous = .Some(c.identity)
+        }
+        stats.components.push(move c.statistics)
         if labels.capture {
             for id in c.positions.keys_view() {
                 if c.positions.get_cloned(id) is .Some(local) { labels.positions.insert(id, local + offset) }
@@ -166,5 +201,7 @@ priv fn fix_components(
         }
         offset += c.positions.len()
     }
+    summarize(mut stats)
+    labels.statistics = .Some(move stats)
     true
 }

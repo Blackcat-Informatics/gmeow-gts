@@ -10,6 +10,12 @@ priv struct Level {
     count: u64
     entries: Vec<std.bytes.Bytes>
     children: u64
+    // Result-path metadata never enters certificate comparison or hashing.
+    classes: Vec<u64>
+    split_units: u64
+    refine_units: u64
+    target: u64 = 0
+    attaining: u64 = 0
 }
 
 priv struct Certificate {
@@ -70,6 +76,8 @@ priv fn component_identity(c: Certificate, key: [u32; 8]) -> [u8; 32] {
 }
 
 priv struct Fixing {
+    split_units: u64 = 0
+    refine_units: u64 = 0
     fixed: Vec<u64> = []
     entries: Vec<std.bytes.Bytes> = []
     pending: Vec<Cells> = []
@@ -92,15 +100,22 @@ priv fn assemble(
         let order = certificate_order(a, b)
         if order == .Equal { a.first.cmp(b.first) } else { order }
     } }
+    let classes: Vec<u64> = []
+    if !work.nested.is_empty() { classes.push(1) }
     for i in 1..work.nested.len() {
         let a = work.nested[i - 1]
         let b = work.nested[i]
         if certificate_order(a, b) == .Equal {
             check_map(lines, cells, a.order, b.order, true, mut maps, mut credit)?
-        }
+            let last = classes.len() - 1
+            classes[last] += 1
+        } else { classes.push(1) }
     }
     debit(mut credit, 1 + blocks_of_eight(bytes))?
-    let level = Level { count: work.fixed.len(), entries: move work.entries, children: work.nested.len() }
+    let level = Level {
+        count: work.fixed.len(), entries: move work.entries, children: work.nested.len(),
+        classes: move classes, split_units: work.split_units, refine_units: work.refine_units,
+    }
     let result = Certificate { first, bytes, order: move work.fixed, levels: [move level] }
     for child in move work.nested {
         for id in child.order { result.order.push(id) }

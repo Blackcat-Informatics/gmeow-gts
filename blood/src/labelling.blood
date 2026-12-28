@@ -99,7 +99,10 @@ priv fn line_digest(
     let lines: Vec<std.bytes.Bytes> = []
     let free: Vec<MaskedLine> = []
     let ground = graph.uses.blanks.is_empty() && graph.uses.nested.is_empty()
-    if ground { final_debit(mut credit, cost)? }
+    if ground {
+        final_debit(mut credit, cost)?
+        labels.statistics = .Some(LabellingStatistics {})
+    }
     for masked in [true, false] {
         if ground && masked { continue }
         for q in graph.quads.keys_view() {

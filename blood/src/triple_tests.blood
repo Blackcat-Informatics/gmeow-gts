@@ -34,6 +34,7 @@ test "P3 a thousand nested triples at both sides of the exact labelled weight" {
     assert r.segments[0].content_digest == r.content_digest && r.iri_graph is .None
     let .Some(delivered) = r.content else { fail BadIndexFixture {} }
     assert delivered.terms.len() == 1001 && delivered.lines.len() == 1000
+    assert r.labelling is .Some(stats) && stats.blank_nodes == 999 && stats.blank_bearing_lines == 1998
     assert delivered.terms[1000] == .Triple { subject: 0, predicate: 0, object: 999 }
     cap.labelled_bytes_per_read = 171935
     let short = read(file, ReadOptions { capacity: cap.clone() })?

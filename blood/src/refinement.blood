@@ -115,7 +115,8 @@ priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<u64>]) {
 /// just the incident vertices of cells that can still split.
 priv fn refine(
     mut p: Partition, edges: [Vec<Incidence>], occurrences: [u64], mut credit: LabellingCredit,
-) fails { ReadStopped } {
+) -> u64 fails { ReadStopped } {
+    let units: u64 = 0
     let keys: Vec<Vec<u64>> = []
     for i in 0..edges.len() { keys.push([]) }
     let touched: Vec<u64> = []
@@ -123,7 +124,11 @@ priv fn refine(
     let sizes: Vec<u64> = Vec.filled(edges.len(), 0)
     while p.queue.pop() is .Some(item) {
         let c = std.u64.MAX - item
-        for i in c..c + p.size[c] { debit(mut credit, occurrences[p.order[i]])? }
+        for i in c..c + p.size[c] {
+            let n = occurrences[p.order[i]]
+            debit(mut credit, n)?
+            units += n
+        }
         p.pending[c] = false
         touched.clear()
         for i in c..c + p.size[c] {
@@ -175,6 +180,7 @@ priv fn refine(
             sizes[v] = 0
         }
     }
+    units
 }
 
 /// Cell colours may have gaps after a restriction. The order and
@@ -186,6 +192,7 @@ priv struct Vertex {
 }
 
 priv struct Cells {
+    refine_units: u64 = 0
     nodes: Vec<Vertex> = []
     lines: Vec<Vertex> = []
 }
@@ -238,8 +245,8 @@ priv fn refine_cells(
         }
         connect_line(mut edges, n + i, ids)
     }
-    refine(mut p, edges, occurrences, mut credit)?
-    let ordered = Cells {}
+    let units = refine(mut p, edges, occurrences, mut credit)?
+    let ordered = Cells { refine_units: units }
     for i in 0..n {
         let v = p.order[i]
         ordered.nodes.push(Vertex { id: cells.nodes[v].id, colour: p.colour[v] })

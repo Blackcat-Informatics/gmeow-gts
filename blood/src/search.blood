@@ -114,6 +114,9 @@ priv fn fix_singletons(
     if !rows.is_empty() {
         debit(mut credit, cells.nodes.len() - work.fixed.len() + rows.len())?
         work.pending = restrict_cells(cells, rows, free)
+        let largest: u64 = 0
+        for part in work.pending { largest = std.num.max(largest, part.nodes.len() + part.lines.len()) }
+        work.split_units = cells.nodes.len() - work.fixed.len() + rows.len() - largest
         // Pop in ascending source order.
         work.pending.sort_by { a, b => first_rank(ranks, b).cmp(first_rank(ranks, a)) }
     }
@@ -128,6 +131,7 @@ priv struct Call {
     work: Fixing = Fixing {}
     incomplete: bool = false
     best: Option<Certificate> = .None
+    attaining: Vec<u64> = []
     witnesses: Vec<Certificate> = []
     maps: Classes = Classes {}
 }
@@ -152,8 +156,7 @@ priv fn new_call(ranks: Map<u64, u64>, move cells: Cells) -> Call {
 /// completed children. Skipped and stopped predecessors count as visits.
 priv fn skip_known(mut call: Call, twins: Classes) {
     if call.next == 0 || call.next >= call.choices.len() { return }
-    let classes = call.maps.clone()
-    for id in call.choices { join_nodes(mut classes, id, root_of(twins, id)) }
+    let classes = target_classes(call, twins)
     let visited: Set<u64> = Set.new()
     for i in 0..call.next { visited.insert(root_of(classes, call.choices[i])) }
     while call.next < call.choices.len() && visited.contains(root_of(classes, call.choices[call.next])) {
@@ -176,9 +179,27 @@ priv fn remember(
     }
 }
 
-priv fn finish_call(move call: Call) -> Option<Certificate> {
-    let .Some(best) = call.best else { return .None }
+priv fn target_classes(call: Call, twins: Classes) -> Classes {
+    let classes = call.maps.clone()
+    for id in call.choices { join_nodes(mut classes, id, root_of(twins, id)) }
+    classes
+}
+
+/// The walk can retain fewer witnesses than there are equal children.
+/// Count the union of the orbits of every visited minimum, including
+/// twins and members skipped before the final minimum was known.
+priv fn finish_call(move call: Call, twins: Classes) -> Option<Certificate> {
+    let .Some(best) = std.mem.replace(mut call.best, .None) else { return .None }
     let certificate = move best
+    if !call.choices.is_empty() {
+        let classes = target_classes(call, twins)
+        let roots: Set<u64> = Set.new()
+        for id in call.attaining { roots.insert(root_of(classes, id)) }
+        certificate.levels[0].target = call.choices.len()
+        for id in call.choices {
+            if roots.contains(root_of(classes, id)) { certificate.levels[0].attaining += 1 }
+        }
+    }
     certificate.maps = move call.maps
     .Some(move certificate)
 }
@@ -187,7 +208,8 @@ priv fn finish_call(move call: Call) -> Option<Certificate> {
 /// A first failure leaves its siblings to visit but supplies no
 /// certificate to its parent. The walk retains the first minimum.
 priv fn search_component(
-    ranks: Map<u64, u64>, lines: [MaskedLine], move cells: Cells, first_pass: bool, mut credit: LabellingCredit,
+    ranks: Map<u64, u64>, lines: [MaskedLine], move cells: Cells, first_pass: bool,
+    mut failures: Vec<FailureSite>, mut credit: LabellingCredit,
 ) -> Option<Certificate> fails { ReadStopped } {
     let twins = twin_index(lines, cells)
     let stack: Vec<Call> = [new_call(ranks, move cells)]
@@ -199,7 +221,12 @@ priv fn search_component(
             else { call.incomplete = true }
         } else {
             let branch = !call.choices.is_empty()
-            if first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit)? { continue }
+            if first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit)? {
+                failures.push(FailureSite {
+                    path_position: path.len(), tied_cell: call.choices.len(), first: call.choices[0],
+                })
+                continue
+            }
             let current = call.cells.clone()
             if branch {
                 let id = call.choices[call.next]
@@ -212,10 +239,11 @@ priv fn search_component(
                 skip_known(mut call, twins.classes)
                 if call.next < call.choices.len() { stack.push(move call) }
                 else {
-                    result = finish_call(move call)
+                    result = finish_call(move call, twins.classes)
                 }
                 continue
             }
+            if branch { work.refine_units = current.refine_units }
             call.work = move work
             if !first_pass && call.next == 1 { let _ = test_twins(mut twins, lines, call.choices, false, mut credit)? }
         }
@@ -229,13 +257,16 @@ priv fn search_component(
         let candidate = assemble(lines, call.cells, call.first, std.mem.replace(mut call.work, Fixing {}),
             mut call.maps, mut credit)?
         if !first_pass && !call.choices.is_empty() { remember(mut call, lines, candidate, mut credit)? }
-        if call.best is .None || call.best is .Some(prior) && certificate_order(candidate, prior) == .Less {
+        let order = if call.best is .Some(prior) { certificate_order(candidate, prior) } else { Ordering.Less }
+        if order == .Less {
+            call.attaining.clear()
             call.best = .Some(move candidate)
         }
+        if order != .Greater && !call.choices.is_empty() { call.attaining.push(call.choices[call.next - 1]) }
         if !first_pass { skip_known(mut call, twins.classes) }
         if !first_pass && call.next < call.choices.len() { stack.push(move call) }
         else {
-            result = finish_call(move call)
+            result = finish_call(move call, twins.classes)
         }
     }
     result

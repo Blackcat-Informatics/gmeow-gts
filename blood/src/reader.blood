@@ -1383,6 +1383,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
                 r.excluded.visible.unauthenticated_suppress += 1
             }
         }
+        s.report.labelling = move s.labels.statistics
         segments.push(s.report)
     }
     let repaired_copy: Option<Vec<u8>> = .None
@@ -1391,6 +1392,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
         repaired_copy = .Some(move r.work)
     }
     Report {
+        labelling: move pending.labels.statistics,
         capacity: move r.capacity, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
         content: move pending.content, values: move values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
         segments, findings: r.findings, visible: r.excluded.visible,

@@ -126,6 +126,8 @@ pub struct SegmentReport {
     pub integrity: Integrity = .NotChecked
     pub authenticity: Authenticity = .Unauthenticated
     pub authenticated_frames: u64 = 0
+    /// L1 statistics for this fold. Present after successful labelling, even with held rows.
+    pub labelling: Option<LabellingStatistics> = .None
     pub content_digest: ContentDigest = .Absent
     pub header_identifier: Option<[u8; 32]>
     pub registry_version: Option<u64>
@@ -198,6 +200,8 @@ pub struct Report {
     /// A separate copy with the accepted P5 repairs. Other fields describe the original bytes.
     /// Absent when no repair succeeds or the read stops before the file fold.
     pub repaired_copy: Option<Vec<u8>>
+    /// L1 statistics for this fold. Present after successful labelling, even with held rows.
+    pub labelling: Option<LabellingStatistics> = .None
     pub content_digest: ContentDigest = .Absent
     pub end: FileEnd
     pub visible: Visibility

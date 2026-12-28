@@ -394,6 +394,8 @@ test "R16 drops a forward row before holding an unreadable row and keeps accepte
     assert f[1].findings[0].code == .ForwardReference && f[1].findings[1].code == .OpaqueTerm
     assert r.iri_graph is .Some(g) && g.quads.len() == 1 && g.iris.len() == 2
     assert r.content_digest == .Absent && r.segments[0].content_digest == .Absent
+    assert r.labelling is .Some(stats) && stats.guaranteed && stats.top_components == 0
+    assert r.segments[0].labelling is .Some(own) && own.units == [0, 0, 0, 0]
 }
 
 test "P3 an annotation carries a graph across segments and sums counts before width refusal" {

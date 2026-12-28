@@ -36,6 +36,12 @@ test "L1 section 12.1 path digest is independent of blank labels and row order" 
         let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 179 } })?
         assert short.segments[0].content_digest == report.content_digest
         assert short.findings[0].reason == .Some(.RefusalWeight)
+        assert short.labelling is .None && short.segments[0].labelling is .Some(_)
+        let .Some(stats) = report.labelling else { fail BadIndexFixture {} }
+        assert stats.guaranteed && stats.top_components == 1 && stats.units == [9, 20, 13, 15]
+        let c = stats.components[0]
+        assert c.forest && c.singled_out == 4 && c.largest_cell is .None && c.allowance == 159
+        assert c.calls == [1, 0, 0] && c.chosen_children == [0, 0] && c.group_order.is_empty()
         let .Some(ordered) = report.content else { fail BadIndexFixture {} }
         let .Some(fallback) = short.content else { fail BadIndexFixture {} }
         for i in 0..4 {
@@ -76,6 +82,25 @@ test "L1 section 12.2 directed cycles choose attaining children and independent 
     let r = read_sound(file, ReadOptions {})?
     let expected = std.enc.hex_decode_vec("aad8fba9f3f9b55f69d2d2d7bdbc48f43f5164eaec2b947ce5870077c50501fd")?
     assert r.content_digest is .Present(digest) && digest[..] == expected
+    let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+    assert !stats.guaranteed && stats.top_components == 2 && stats.top_multiplicities == [2]
+    assert stats.size_histogram == [(1u64, 2u64)] && stats.single_node_components == 0
+    assert stats.blank_nodes == 6 && stats.label_elements == 12 && stats.incidences == 12
+    assert stats.unsettled == 6 && stats.blank_bearing_lines == 6 && stats.blank_bearing_bytes == 84
+    assert stats.units == [18, 40, 30, 30] && stats.allowance == 318
+    assert stats.group_order.len() == 2
+    assert stats.group_order[0] == GroupFactor { kind: .Attain, value: 3, exponent: 2 }
+    assert stats.group_order[1] == GroupFactor { kind: .Sym, value: 2, exponent: 1 }
+    assert stats.broken_by.len() == 2 && stats.diagnostic.len() == 2
+    for i in 0..2 {
+        let .Some(own) = r.segments[i].labelling else { fail BadIndexFixture {} }
+        assert own.units == [9, 20, 12, 15] && own.allowance == 156
+        assert own.components[0].attaining == [3] && own.components[0].branching_depth == 1
+        assert stats.broken_by[i] == FirstFailure { path_position: 0, tied_cell: 3, component_nodes: 3, component_lines: 3 }
+        let d = stats.diagnostic[i]
+        assert d.failure == stats.broken_by[i] && d.component_source == d.cell_source
+        assert d.component_source == [0x82, i.to_u8(), 0x41, 0x61]
+    }
 }
 
 test "L1 section 12.4 twins split into two nested components with equal certificates" {
@@ -86,6 +111,15 @@ test "L1 section 12.4 twins split into two nested components with equal certific
     let r = read_sound(w.finish(), ReadOptions {})?
     let expected = std.enc.hex_decode_vec("c43f6553b89c4b7f1b23be4d94203d0d1571f0a197e373aeb413af87c1b2953b")?
     assert r.content_digest is .Present(digest) && digest[..] == expected
+    let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+    assert stats.guaranteed && stats.broken_by.is_empty()
+    let c = stats.components[0]
+    assert !c.forest && c.largest_cell == .Some(2)
+    assert c.calls == [2, 0, 1] && c.chosen_children == [0, 1]
+    assert c.target_sizes == [2] && c.attaining == [2]
+    assert c.nestings.len() == 1 && c.nestings[0] == [2]
+    assert c.nesting_depth == 1 && c.branching_depth == 1
+    assert c.units == [12, 26, 19, 20] && c.allowance == 232
 }
 
 test "L1 section 12.6 the singleton counts in nested certificates order the two components" {
@@ -105,6 +139,11 @@ test "L1 section 12.6 the singleton counts in nested certificates order the two 
     let r = read_sound(w.finish(), ReadOptions {})?
     let expected = std.enc.hex_decode_vec("05ba28bf4bce28c3e4113f8de9adf8cbf549e6de2550db47de69ddbd9bc652f6")?
     assert r.content_digest is .Present(digest) && digest[..] == expected
+    let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+    assert stats.guaranteed && stats.calls == [4, 1, 1] && stats.chosen_children == [0, 1]
+    assert stats.units == [24, 52, 48, 40] && stats.allowance == 476
+    assert stats.top_multiplicities == [1, 1] && stats.components[1].forest
+    assert stats.group_order[1] == GroupFactor { kind: .Sym, value: 2, exponent: 2 }
 }
 
 test "L1 K4PAIR skips the first source when its certificate does not attain" {
@@ -130,8 +169,9 @@ test "L1 K4PAIR skips the first source when its certificate does not attain" {
     let credit = LabellingCredit { remaining: std.u64.MAX }
     let ranks = source_ranks(file.names.keys_view(), TermNodes {}, lines, mut credit)?
     let cells = fresh(lines, mut selected, mut credit)?
-    let result = search_component(ranks, lines, move cells, false, mut credit)?
-    assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8
+    let failures: Vec<FailureSite> = []
+    let result = search_component(ranks, lines, move cells, false, mut failures, mut credit)?
+    assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8 && c.levels[0].attaining == 4
 }
 
 test "L1 section 8.6 charges 55 units per fold and returns only the first failed stage" {

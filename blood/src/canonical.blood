@@ -111,6 +111,7 @@ priv fn claimed(report: SegmentReport) -> bool {
 }
 
 priv struct OwnLabels {
+    statistics: Option<LabellingStatistics> = .None
     capture: bool = false
     units: u64 = 0
     digest: Option<[u8; 32]> = .None

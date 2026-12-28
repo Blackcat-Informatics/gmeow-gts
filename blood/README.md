@@ -485,6 +485,22 @@ the search-free pass and the walk, including refinement, fixing, twin
 tests, certificate comparisons and checks of maps between equal children.
 Source ranks and component identities break ties.
 
+Read `Report.labelling` for the file and `SegmentReport.labelling` for
+each segment's own fold. Each successful labelling produces a typed
+`LabellingStatistics` record, even when a held row makes the content
+digest absent. An empty or ground fold has zero top components and
+satisfies the guarantee. A refused or unavailable labelling has no record.
+The records stay out of the encoded P7 result and the P5 indexes.
+
+The records count the lowered set, including term nodes and their records.
+Components follow L1 identity order. The four unit counts measure start,
+refinement, fixing and entry formation on the chosen path. They exclude
+discarded branches and comparisons. The allowance and the work credit
+have separate meanings. A nonempty `broken_by` lists every first failure
+of the search-free pass. The corresponding `diagnostic` entries include
+the source identifiers of the component and target cell. A later search
+can still complete the labelling.
+
 A failed debit returns `ReadStopped.OwnFoldLabelling` at stage 3 or
 `ReadStopped.FileLabelling` at stage 4. It returns no report, delivered
 content or observation. A failed canonical debit returns
