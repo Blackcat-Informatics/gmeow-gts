@@ -115,6 +115,9 @@ priv fn job_row(
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${cases.hash}\"")
         return recipient_table(mut out, root, m, std.json.Cursor.new(cases.bytes), parts.after)?
     }
+    let search = names.len() == 1 && names[0] == "result" && (
+        access == "operation" && (parts.before == "P5/collection-search.json" || parts.before == "P5/string-index.json")
+        || access == "whole" && (parts.before == "P5/source-index.json" || parts.before == "P5/segment-summary.json" || parts.before == "P5/string-index.json"))
     let primitive = access == "operation" && (parts.before == "P8/p8-aead-kat.json"
         || parts.before == "P8/p8-hmac-kat.json" || parts.before == "P8/p8-key-schedule.json"
         || parts.before == "P8/xwing-kat.json" || parts.before == "P8/p8-wrap-pk-length.json")
@@ -162,16 +165,16 @@ priv fn job_row(
             || names.len() == 4 && names[2] == "whole_read_result" && names[3] == "whole_item_classes"))
     let selector = parts.after.split("/")
     if selector.len() != 1 {
-        if !reference { return false }
+        if !reference && !search { return false }
         if selector.len() != 2 || selector[1] != access { fail BadExpectation {} }
     }
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
-        if primitive || secure || example || proofs || signing || admission || forward { continue }
+        if search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
@@ -183,12 +186,12 @@ priv fn job_row(
             && name != "append_outcome" { return false }
     }
     let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
-    if !primitive && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !search && !primitive && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
     let file = job.field("input_file")?.as_str()?.clone()
-    if (primitive || example || reasons || proofs || geometry) && access == "operation" {
+    if (search || primitive || example || reasons || proofs || geometry) && access == "operation" {
         if file != parts.before { fail BadExpectation {} }
     } else if reproduce {
         if !signing || file != parts.before { fail BadExpectation {} }
@@ -207,6 +210,7 @@ priv fn job_row(
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
     }
+    if search { return search_fields(mut out, root, m, parts.before, c, input, access)? }
     if primitive { return sealing_fields(mut out, parts.before[3..], c)? }
     if parts.before == "P8/p8-wrap-kat.json" && access == "whole"
         && names.len() == 2 && names.contains("read_result") && names.contains("result") {

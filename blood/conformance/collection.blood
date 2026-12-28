@@ -18,28 +18,8 @@ priv fn repeated_units(
     while cases.next_elem()? is .Some(c) {
         if c.field("label")?.as_str()? != label { continue }
         let file = load(dir, c.field("input_file")?.as_str()?)?
-        let capacity = read_capacity(c.field("capacity")?)?
-        let keys = offered_keys(c)? ?? gts.VerificationKeys {}
-        let o = gts.observe_with_keys(file, capacity, keys) catch { _ => { fail BadExpectation {} } }
-        let scope = gts.SelectionScope { object_digest: o.digest(), audience: [0; 32] }
-        let evidence = o.unit_evidence(scope.audience)
-        let targets: Map<u64, gts.UnitTarget> = Map.new()
-        let plans = c.field("result")?.field("plans")?
-        while plans.next_elem()? is .Some(p) {
-            let target = plan_target(p)?
-            if targets.contains(target.position) { fail BadExpectation {} }
-            targets.insert(target.position, target)
-        }
-        let positions = input.field("positions")?
         let probe_limit = input.field("probe_limit")?.as_u64()?
-        let requests: Vec<gts.UnitRequest> = []
-        let units: Vec<gts.StreamUnit> = []
-        while positions.next_elem()? is .Some(pos) {
-            let .Some(target) = targets.get_cloned(pos.as_u64()?) else { fail BadExpectation {} }
-            requests.push(gts.UnitRequest { segment: 0, target, probe_limit })
-            units.push(gts.StreamUnit { segment: 0, target })
-        }
-        let selection = evidence.select_collection(scope, requests, literal, input.field("output_limit")?.as_u64()?)
+        let (selection, scan) = repeated_selection(file, c, input, literal)?
         let out = std.bytes.Bytes.new()
         selection.encode(mut out)
         if std.enc.hex_str(out) != expected.field("selection_hex")?.as_str()? { return false }
@@ -55,7 +35,7 @@ priv fn repeated_units(
                     || plan.field("literal_hex")?.as_str()? != std.enc.hex_str(literal) { return false }
             }
             if plans.next_elem()? is .Some(_) { return false }
-            return scan_matches(evidence.scan(scope, units, literal), offsets)?
+            return scan_matches(scan, offsets)?
         }
         return selection is .Refused && expected.field("returned_plans")?.as_u64()? == 0
     }
@@ -67,23 +47,7 @@ priv fn repeated_units(
 priv fn collection_scan(
     input: std.json.Cursor, expected: std.json.Cursor, literal: [u8],
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
-    let list = input.field("unit_hex")?
-    let w = gts.Writer.new()
-    let units: Vec<gts.StreamUnit> = []
-    while list.next_elem()? is .Some(value) {
-        let target = gts.UnitTarget { position: std.u64.MAX, digest: [0; 32], length: 0 }
-        if value.kind()? != .Null {
-            let d = std.enc.hex_decode_vec(value.as_str()?)?
-            target.position = w.ordinary_count()
-            target.digest = w.blob(d, .None)
-            target.length = d.len()
-        }
-        units.push(gts.StreamUnit { segment: 0, target })
-    }
-    let _ = w.commit()
-    let o = gts.observe(w.finish(), gts.Capacity {}) catch { _ => { fail BadExpectation {} } }
-    let scope = gts.SelectionScope { object_digest: o.digest(), audience: [0; 32] }
-    let evidence = o.unit_evidence(scope.audience)
+    let (evidence, scope, units) = collection_units(input)?
     if input.opt_field("independent_streams")? is .Some(independent) && independent.as_bool()? {
         for i in 0..units.len() {
             if !scan_matches(evidence.scan(scope, units[i..i + 1], literal), expected.field("offsets")?)? { return false }
@@ -110,4 +74,56 @@ priv fn collection_case(mut run: Run, dir: str, c: std.json.Cursor) needs { std.
         run.lines.push_str("mismatch collection [$label]\n")
         run.collection_errors += 1
     }
+}
+
+priv fn collection_units(input: std.json.Cursor) -> (gts.UnitEvidence, gts.SelectionScope, Vec<gts.StreamUnit>) fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let list = input.field("unit_hex")?
+    let w = gts.Writer.new()
+    let units: Vec<gts.StreamUnit> = []
+    while list.next_elem()? is .Some(value) {
+        let target = gts.UnitTarget { position: std.u64.MAX, digest: [0; 32], length: 0 }
+        if value.kind()? != .Null {
+            let d = std.enc.hex_decode_vec(value.as_str()?)?
+            target.position = w.ordinary_count()
+            target.digest = w.blob(d, .None)
+            target.length = d.len()
+        }
+        units.push(gts.StreamUnit { segment: 0, target })
+    }
+    let _ = w.commit()
+    let o = gts.observe(w.finish(), gts.Capacity {}) catch { _ => { fail BadExpectation {} } }
+    let scope = gts.SelectionScope { object_digest: o.digest(), audience: [0; 32] }
+    let evidence = o.unit_evidence(scope.audience)
+    (move evidence, scope, move units)
+}
+
+priv fn repeated_selection(
+    file: [u8], c: std.json.Cursor, input: std.json.Cursor, literal: [u8],
+) -> (gts.CollectionSelection, gts.ScanResult) fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let capacity = read_capacity(c.field("capacity")?)?
+    let keys = offered_keys(c)? ?? gts.VerificationKeys {}
+    let o = gts.observe_with_keys(file, capacity, keys) catch { _ => { fail BadExpectation {} } }
+    let scope = gts.SelectionScope { object_digest: o.digest(), audience: [0; 32] }
+    let evidence = o.unit_evidence(scope.audience)
+    let targets: Map<u64, gts.UnitTarget> = Map.new()
+    let plans = c.field("result")?.field("plans")?
+    while plans.next_elem()? is .Some(p) {
+        let target = plan_target(p)?
+        if targets.contains(target.position) { fail BadExpectation {} }
+        targets.insert(target.position, target)
+    }
+    let positions = input.field("positions")?
+    let probe_limit = input.field("probe_limit")?.as_u64()?
+    let requests: Vec<gts.UnitRequest> = []
+    let units: Vec<gts.StreamUnit> = []
+    while positions.next_elem()? is .Some(pos) {
+        let .Some(target) = targets.get_cloned(pos.as_u64()?) else { fail BadExpectation {} }
+        requests.push(gts.UnitRequest { segment: 0, target, probe_limit })
+        units.push(gts.StreamUnit { segment: 0, target })
+    }
+    let selection = evidence.select_collection(scope, requests, literal, input.field("output_limit")?.as_u64()?)
+    let scan = if selection is .Refused { gts.ScanResult { complete: false } } else { evidence.scan(scope, units, literal) }
+    (move selection, move scan)
 }
