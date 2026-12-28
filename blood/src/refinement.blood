@@ -115,6 +115,7 @@ priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<u64>]) {
 /// just the incident vertices of cells that can still split.
 priv fn refine(
     mut p: Partition, edges: [Vec<Incidence>], occurrences: [u64], mut credit: LabellingCredit,
+    cells: Cells, visit: (Cells, Partition, Option<u64>) -> (),
 ) -> u64 needs { ReadSignal } fails { ReadStopped } {
     let units: u64 = 0
     let keys: Vec<Vec<u64>> = []
@@ -122,6 +123,7 @@ priv fn refine(
     let touched: Vec<u64> = []
     let lengths: Vec<u64> = Vec.filled(edges.len(), 0)
     let sizes: Vec<u64> = Vec.filled(edges.len(), 0)
+    visit(cells, p, .None)
     while p.queue.pop() is .Some(item) {
         let c = std.u64.MAX - item
         let popped: u64 = 0
@@ -181,6 +183,7 @@ priv fn refine(
             lengths[v] = 0
             sizes[v] = 0
         }
+        visit(cells, p, .Some(c))
     }
     units
 }
@@ -215,6 +218,13 @@ priv fn add_cells(mut p: Partition, side: [Vertex], start: u64, fresh: bool) {
 priv fn refine_cells(
     lines: [MaskedLine], mut cells: Cells, choice: Option<u64>, mut credit: LabellingCredit,
 ) needs { ReadSignal } fails { ReadStopped } {
+    walk_cells(lines, mut cells, choice, mut credit, { _, _, _ => () })?
+}
+
+priv fn walk_cells(
+    lines: [MaskedLine], mut cells: Cells, choice: Option<u64>, mut credit: LabellingCredit,
+    visit: (Cells, Partition, Option<u64>) -> (),
+) needs { ReadSignal } fails { ReadStopped } {
     let p = Partition {}
     let n = cells.nodes.len()
     if choice is .Some(id) {
@@ -247,7 +257,7 @@ priv fn refine_cells(
         }
         connect_line(mut edges, n + i, ids)
     }
-    let units = refine(mut p, edges, occurrences, mut credit)?
+    let units = refine(mut p, edges, occurrences, mut credit, cells, visit)?
     let ordered = Cells { refine_units: units }
     for i in 0..n {
         let v = p.order[i]
@@ -263,6 +273,12 @@ priv fn refine_cells(
 /// Only a top component starts from one node cell and the complete
 /// masked-line encodings. Nested calls inherit a stable pair.
 priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>, mut credit: LabellingCredit) -> Cells needs { ReadSignal } fails { ReadStopped } {
+    let cells = initial_cells(lines, mut selected)
+    refine_cells(lines, mut cells, .None, mut credit)?
+    cells
+}
+
+priv fn initial_cells(lines: [MaskedLine], mut selected: Vec<u64>) -> Cells {
     selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
     let seen: Set<u64> = Set.new()
     let cells = Cells {}
@@ -275,6 +291,5 @@ priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>, mut credit: Labelling
             if seen.insert(node) { cells.nodes.push(Vertex { id: node, colour: 0 }) }
         }
     }
-    refine_cells(lines, mut cells, .None, mut credit)?
     cells
 }
