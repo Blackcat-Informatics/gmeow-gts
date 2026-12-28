@@ -231,6 +231,7 @@ priv fn label_folds(
         check_signal()?
         let limits = if segments[i].marked { file_labels.limits } else { MarkLimits {} }
         let size = fold_size(segments[i])
+        segments[i].report.fold_size = .Some(size)
         total = add(total, size)
         // Size comes before weight. A refusal here consumes no bytes
         // and needs no graph resolution, even after an unsupported fold.

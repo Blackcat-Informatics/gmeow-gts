@@ -213,6 +213,10 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if parts.before == "P3/bindings-leaf-deep.json" {
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
+        return leaf_fields(mut out, root, m, c, input)?
+    }
     if empty_rdf { return empty_projection(mut out, c)? }
     if extraction { return extraction_case(mut out, c, names)? }
     if names.len() == 2 && names.contains("result") && names.contains("read_result")

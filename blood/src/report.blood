@@ -151,6 +151,8 @@ pub struct SegmentReport {
     priv clear_units: Vec<ClearUnit> = []
     /// Roots of valid commits in item order. Each count includes the opener.
     pub commit_roots: Vec<ProofRoot> = []
+    /// P3 size before union, absent when the read does not reach size admission.
+    pub fold_size: Option<u64> = .None
     pub committed_frames: u64 = 0
     pub anchored_frames: u64
     /// The number of items of the segment, the opener and each damaged region included.

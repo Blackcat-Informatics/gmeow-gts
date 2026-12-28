@@ -2092,5 +2092,16 @@
   ["P3", 1798, 1798, "f45e134a5d4ec794646585aa9f61d347d9b761325354a4f67ed1d04591fcb5d6", "P3/artwork-revisions-sealed-notes.json#1"],
   ["P3", 2088, 2088, "ad3f2e4c4d542e77786362bd1d5a1926f7049188707b5870f25964021a6db7cf", "P3/two-licence-statements.json#0"],
   ["P3", 2089, 2091, "b954bf37aad506344354d9c80f123c7ef45e8931d7cafbfc9af217c5ec5e31c4", "P3/revised-belief-audit-link.json#1"],
-  ["P3", 2089, 2091, "b954bf37aad506344354d9c80f123c7ef45e8931d7cafbfc9af217c5ec5e31c4", "P3/revised-belief-audit-link.json#3"]
+  ["P3", 2089, 2091, "b954bf37aad506344354d9c80f123c7ef45e8931d7cafbfc9af217c5ec5e31c4", "P3/revised-belief-audit-link.json#3"],
+  ["P3", 1515, 1519, "f575d122f2262903ec968d81a217c3f4e676b5d7d12c6a6905923dfde251d7d1", "P3/state-signature-clean.json#0"],
+  ["P3", 1515, 1519, "f575d122f2262903ec968d81a217c3f4e676b5d7d12c6a6905923dfde251d7d1", "P3/state-rebuild-refused-capacity.json#0"],
+  ["P3", 1515, 1519, "f575d122f2262903ec968d81a217c3f4e676b5d7d12c6a6905923dfde251d7d1", "P3/state-same-name-order-free.json#0"],
+  ["P3", 1526, 1529, "6f0b6e18fb9d7d86ba17d6e358dfbf321c4189a1aa67c91205068caa506a5a17", "P3/state-same-name-order-free.json#0"],
+  ["P3", 1574, 1579, "ecf59832de8381bfd7beb083e1172ecbc0b65d5a4c2588f7986769dcd1683337", "P3/state-same-name-order-free.json#0"],
+  ["P3", 1328, 1333, "aca1e222f6f695a88f1e27e0ea4c2a8f96e3fe8cf03f996de619f39d81f79d68", "P3/lowering-doubling.json#0"],
+  ["P3", 1328, 1333, "aca1e222f6f695a88f1e27e0ea4c2a8f96e3fe8cf03f996de619f39d81f79d68", "P3/bindings-leaf-deep.json#0"],
+  ["P3", 1211, 1214, "08e4d3585a38cf4f7a5b83eb3f74992b16f455f4b1e4b0564e994f1fe1a6991c", "P3/bindings-leaf-deep.json#0"],
+  ["P3", 1211, 1214, "08e4d3585a38cf4f7a5b83eb3f74992b16f455f4b1e4b0564e994f1fe1a6991c", "P3/bindings-leaf-deep.json#1"],
+  ["P3", 1211, 1214, "08e4d3585a38cf4f7a5b83eb3f74992b16f455f4b1e4b0564e994f1fe1a6991c", "P3/bindings-leaf-deep.json#3"],
+  ["P3", 1465, 1466, "73ae09e137c3b6f16456a144b20f2a98f66363f50af3850eeeea112df136e2b9", "P3/bindings-leaf-deep.json#2"]
 ]

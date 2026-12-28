@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn state_example(name: str) -> bool {
+    name == "P3/state-signature-clean.json" || name == "P3/state-same-name-order-free.json"
+        || name == "P3/state-rebuild-refused-capacity.json"
+}
+
+priv fn state_commit(s: gts.SegmentReport) -> Option<[u8; 32]> {
+    if s.frames.is_empty() { return .None }
+    let last = s.frames[s.frames.len() - 1]
+    if last.frame_type != .Some(14) { return .None }
+    last.effective_identifier
+}
+
+priv fn state_rebuilds(mut out: std.bytes.Bytes, id: [u8; 32], input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let rows = c.field("capacities_read")?
+    let index: u64 = 0
+    while rows.next_elem()? is .Some(cap) {
+        let options = gts.ReadOptions { capacity: read_capacity(cap)? }
+        let .Ok(report) = try { gts.read(input, options)? } else { return false }
+        let .Ok(state) = try { gts.graph_state(input, options, id)? } else { return false }
+        let outcome = match state {
+            .Found(_) => "named"
+            .Unavailable => "unavailable"
+            _ => { return false }
+        }
+        if index > 1 { return false }
+        let key = if index == 0 { "below" } else { "above" }
+        if index > 0 { out.push_str(",") }
+        index += 1
+        out.push_str("\"$key\":{\"outcome\":\"$outcome\",\"rebuilds\":[")
+        let comma = false
+        for s in report.segments {
+            for frame in s.frames {
+                if frame.rebuilds.is_empty() { continue }
+                if comma { out.push_str(",") }
+                comma = true
+                out.push_str("[")
+                for i in 0..frame.rebuilds.len() {
+                    if i > 0 { out.push_str(",") }
+                    let rebuild = frame.rebuilds[i]
+                    if rebuild.member != .None { return false }
+                    let word = match rebuild.state {
+                        .Verified => "verified"
+                        .Refused => "refused"
+                        _ => { return false }
+                    }
+                    out.push_str("[null,[\"$word\"]]")
+                }
+                out.push_str("]")
+            }
+        }
+        out.push_str("]}")
+    }
+    index == 2
+}
+
+priv fn state_summary(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if r.segments.is_empty() { return false }
+    let .Some(id) = state_commit(r.segments[0]) else { return false }
+    out.push_str(",\"result\":{")
+    if name == "P3/state-rebuild-refused-capacity.json" {
+        if !state_rebuilds(mut out, id, input, c)? { return false }
+    } else {
+        let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
+        let .Ok(.Found(state)) = try { gts.graph_state(input, options, id)? } else { return false }
+        if state.blobs.len() != 1 || state.blobs[0].length != 20 { return false }
+        if name == "P3/state-signature-clean.json" {
+            out.push_str("\"identifier\":\"${std.enc.hex_str(state.name)}\"")
+        } else {
+            if r.segments.len() != 2 || state_commit(r.segments[1]) != .Some(id) { return false }
+            let cut = r.segments[1].offset
+            let reversed = std.bytes.Bytes.new()
+            reversed.push_bytes(input[cut..])
+            reversed.push_bytes(input[0..cut])
+            let .Ok(.Found(other)) = try { gts.graph_state(reversed, options, id)? } else { return false }
+            if other.blobs.len() != 1 || other.blobs[0].digest != state.blobs[0].digest { return false }
+            let broken = r.segments[0].frames[0].fold is .Opaque(_)
+            let control = if broken { other.segment } else { state.segment }
+            let changed = if broken { state.segment } else { other.segment }
+            out.push_str("\"control-first\":$control,\"changed-first\":$changed")
+        }
+    }
+    out.push_str("}")
+    true
+}
+
+/// Count triple constructors on the right spine of the single
+/// binding. The subject of the deepest triple selects the variant.
+priv fn leaf_spine(input: [u8], frame: gts.FrameReport) -> (u64, bool) fails { BadExpectation, gts.cbor.Violation } {
+    let fields = record(input, gts.cbor.Span { from: frame.offset, to: frame.offset + frame.length }, 11)?
+    let payload = octets(input, fields[8])?
+    let d = input[payload.from..payload.to]
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 1)?
+    gts.cbor.read_record(d, mut at, 2)?
+    let depth: u64 = 0
+    let named = false
+    while true {
+        gts.cbor.read_record(d, mut at, 2)?
+        let tag = gts.cbor.read_uint(d, mut at)?
+        if tag == 1 { break }
+        if tag != 3 { fail BadExpectation {} }
+        depth += 1
+        gts.cbor.read_record(d, mut at, 3)?
+        for j in 0..2 {
+            gts.cbor.read_record(d, mut at, 2)?
+            let kind = gts.cbor.read_uint(d, mut at)?
+            if kind == 1 { let _ = gts.cbor.read_uint(d, mut at)? }
+            else if kind == 2 && j == 0 {
+                named = true
+                gts.cbor.read_record(d, mut at, 2)?
+                let _ = gts.cbor.read_fixed(d, mut at, 32)?
+                let _ = gts.cbor.read_bytes(d, mut at)?
+            } else { fail BadExpectation {} }
+        }
+    }
+    (depth, named)
+}
+
+priv fn leaf_fields(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, c: std.json.Cursor, input: [u8]) -> bool
+    needs { std.sys.Fs } fails { BadExpectation, std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed } {
+    let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
+    let .Ok(report) = try { gts.read(input, options)? } else { return false }
+    if report.segments.len() != 2 || report.segments[1].frames.len() < 2 { return false }
+    let frame = report.segments[1].frames[1]
+    if frame.frame_type != .Some(6) { return false }
+    let bounded = depth_finding(frame)
+    let paired = c.field("result")?.opt_field("ground_sha256")? is .Some(_)
+    out.push_str(",\"result\":{")
+    if bounded {
+        out.push_str("\"frame\":")
+        if !frame_detail(mut out, report, c.field("result")?.field("frame")?)? { return false }
+        out.push_str(",\"end\":\"${end_name(report.end)}\"")
+    } else {
+        let result: Option<(u64, bool)> = try { leaf_spine(input, frame)? }
+        let .Some(pair) = result else { return false }
+        out.push_str("\"depth\":${pair.0}")
+        if pair.1 {
+            let .Some(content) = report.content else { return false }
+            if content.bindings.len() != 1 { return false }
+            let slots = content.bindings[0].slots
+            if slots.len() != 1 { return false }
+            let .Term(root_id) = slots[0] else { return false }
+            let at = root_id
+            let triples: u64 = 0
+            let resolved = false
+            while content.terms[at] is .Triple { subject, object, .. } {
+                if content.terms[subject] is .Blank { .. } { resolved = true }
+                triples += 1
+                at = object
+            }
+            if !resolved || triples != pair.0 { return false }
+            let .Some(size) = report.segments[1].fold_size else { return false }
+            if triples == 0 { return false }
+            out.push_str(",\"nested_terms\":${triples - 1},\"size\":$size")
+        } else {
+            if frame.findings.len() != 1 { return false }
+            let f = frame.findings[0]
+            let .Some(reason) = f.reason else { return false }
+            out.push_str(",\"finding\":[\"${f.code.label()}\",\"${reason.label()}\"]")
+        }
+    }
+    if paired {
+        let path = if bounded { "P3/bindings-leaf-deep.ground-bounded.bin" } else { "P3/bindings-leaf-deep.ground.bin" }
+        let ground = checked_load(root, m, path)?
+        out.push_str(",\"named_sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"named_bytes\":${input.len()},\"ground_sha256\":\"${ground.hash}\",\"ground_bytes\":${ground.bytes.len()}")
+    }
+    out.push_str("}")
+    true
+}
