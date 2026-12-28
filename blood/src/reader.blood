@@ -83,6 +83,7 @@ priv struct Chain {
 /// Evidence retained from a verified payload until the final framing
 /// and the fold state of each frame are known.
 priv struct FrameFacts {
+    ordered: bool = false
     rows: Vec<GraphRun> = []
     claims: Option<Claims> = .None
     size: SizeFacts = SizeFacts {}

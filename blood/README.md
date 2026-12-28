@@ -402,6 +402,15 @@ It compares the terms as written, including the components of triples, the text 
 each language table and the storage form of a literal. It can therefore reject a
 duplicate before rebuilding any values.
 
+For each `canonical` frame declaration, the reader checks strict order
+within the frame and across the nearest earlier frame of the same type.
+An undecoded or unordered frame breaks that comparison. The reader compares
+row ids before folding and orders terms by kind and key. It skips terms
+whose key cannot be formed. After resolution it also checks whether two
+storage kinds in one frame define the same readable literal.
+`DeclaredOrderViolated` leaves the frame folded. These declarations are
+independent of the segment's canonical claim.
+
 The reader checks the dictionary in term order. It distinguishes a missing
 value from a declaration that failed to rebuild. A literal can use a value
 from an earlier segment in the file fold. The segment fold can use only

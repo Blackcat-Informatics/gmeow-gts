@@ -128,6 +128,7 @@ priv fn open_tables(
         if s.report.outcome != .Readable { continue }
         check_sealed_segment(mut s)
         check_key_table(d, mut s, mut v, keys, mut o, r.capacity, mut r.formed, r.keys)?
+        check_declared_order(mut s)
     }
     r.refused = o.decoded.refused
 }

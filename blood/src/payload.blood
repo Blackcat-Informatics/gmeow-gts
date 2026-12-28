@@ -28,9 +28,10 @@ priv fn inspect_content(c: [u8], t: u64, foreign: bool, base: Option<u64>) -> Co
     let result = Content {}
     if t == 1 {
         result.terms = term_header(c, foreign, base)?
+        result.facts.ordered = result.terms.ordered
     } else if t >= 2 && t <= 7 {
         let _ = gts.cbor.read_array(c, mut at)?
-        if t < 5 { let _ = enumeration(c, mut at, 2, foreign)? }
+        if t < 5 { result.facts.ordered = enumeration(c, mut at, 2, foreign)? == 1 }
         result.count = if t <= 5 { positive(c, mut at)? } else { gts.cbor.read_uint(c, mut at)? }
     } else if t >= CHUNK && t <= EXTERNAL {
         let m = read_member(c, mut at, t, foreign)?

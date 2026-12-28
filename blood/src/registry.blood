@@ -178,6 +178,7 @@ pub enum FindingCode {
     UnreferencedUnit
     ConflictingDeclaration
     ExceedsCapacity
+    DeclaredOrderViolated
     ForwardReference
     PositionConstraint
     IllFormedTerm
@@ -228,6 +229,7 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .UnreferencedUnit => 44
         .ConflictingDeclaration => 45
         .ExceedsCapacity => 20
+        .DeclaredOrderViolated => 21
         .ForwardReference => 22
         .PositionConstraint => 23
         .IllFormedTerm => 24

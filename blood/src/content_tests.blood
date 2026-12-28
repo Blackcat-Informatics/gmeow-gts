@@ -526,3 +526,59 @@ test "P3 binding and suppression records collapse repeated slots and share the f
     assert short.segments[0].content_digest == r.content_digest
     assert short.findings[0].reason == .Some(.RefusalWeight)
 }
+
+test "P3 order compares ids across quads frames, stops at unordered rows and leaves the union intact" {
+    let writer = Writer.new()
+    write_iris(mut writer, ["s", "p", "o"])
+    let row = b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00"
+    for order in [1u8, 1, 2, 1] {
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x82")
+        header.push_byte(order)
+        header.push_byte(1)
+        let _ = emit(mut writer, 2, header, row)
+    }
+    let _ = writer.commit()
+    let report = read(writer.finish(), ReadOptions {})
+    let frames = report.segments[0].frames
+    assert frames[1].findings.is_empty() && frames[2].fold == .Folded
+    assert frames[2].findings.len() == 1 && frames[2].findings[0].code == .DeclaredOrderViolated
+    assert frames[3].findings.is_empty() && frames[4].findings.is_empty()
+    assert report.iri_graph is .Some(g) && g.quads.len() == 1
+    assert report.left_out == 0 && report.content_digest is .Present(_)
+}
+
+test "P3 order skips a forward datatype and compares the surrounding IRI bytes" {
+    let w = Writer.new()
+    let header = std.bytes.Bytes.new()
+    header.push_bytes(b"\x84\x00\x83\x82\x01\x01\x82\x02\x01\x82\x01\x01\x01\x10")
+    let _ = emit(mut w, 1, header,
+        b"\x82\x83\x84\x01\x81\x00\x81\x01\x41z\x87\x02\x81\x00\x81\x01\x41x\x81\x01\x81\x01\x80\x84\x01\x81\x00\x81\x01\x41a\x80")
+    let _ = w.commit()
+    let report = read(w.finish(), ReadOptions {})
+    let frame = report.segments[0].frames[0]
+    assert frame.fold == .Folded && frame.findings.len() == 2
+    assert frame.findings[0].code == .DeclaredOrderViolated && frame.findings[1].code == .ForwardReference
+}
+
+test "P3 a generated literal duplicates an inline spelling only in a canonical frame" {
+    for order in [1u8, 2] {
+        let w = Writer.new()
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x84\x00\x83\x82\x01\x01\x82\x02\x01\x82\x06\x01")
+        header.push_byte(order)
+        header.push_byte(16)
+        let payload = std.bytes.Bytes.new()
+        payload.push_bytes(b"\x82\x83\x84\x01\x81\x00\x81\x18\x33\x58\x33")
+        payload.push_str("http://www.w3.org/2001/XMLSchema#nonNegativeInteger")
+        payload.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41\x37\x81\x01\x81\x00\x80\x82\x06\x81\x82\x02\x07\x80")
+        let _ = emit(mut w, 1, header, payload)
+        let _ = w.commit()
+        let report = read(w.finish(), ReadOptions {})
+        let frame = report.segments[0].frames[0]
+        assert frame.fold == .Folded && report.values is .Some(values) && values.len() == 1
+        if order == 1 {
+            assert frame.findings.len() == 1 && frame.findings[0].code == .DeclaredOrderViolated
+        } else { assert frame.findings.is_empty() }
+    }
+}

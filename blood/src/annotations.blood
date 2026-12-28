@@ -39,12 +39,15 @@ priv fn spelling(
         put_bytes(mut key, text)
         match try { std.text.from_utf8_slice(text)? } {
             .Ok(value) => { term.text = .Some(move value) }
-            .Err(_) => { term.invalid = true }
+            .Err(_) => {
+                term.invalid = true
+                term.raw = text.clone()
+            }
         }
     } else if kind == 3 {
         let b = gts.cbor.read_bytes(p, mut at[0])?
         put_bytes(mut key, p[b.from..b.to])
-        for byte in p[b.from..b.to] { term.label.push(byte) }
+        for byte in p[b.from..b.to] { term.raw.push(byte) }
     } else if kind == 4 {
         for i in 0..3 {
             term.parts[i] = gts.cbor.read_uint(p, mut at[i])?

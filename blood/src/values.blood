@@ -98,13 +98,20 @@ priv fn value_line(file: Dataset, id: u64, kind: u64) -> std.bytes.Bytes {
 priv const VALUE_THRESHOLD: u64 = 524288
 
 priv fn value_order_key(value: TypedValue, keys: gts.hash.Contexts) -> std.bytes.Bytes {
-    let out = std.bytes.Bytes.new()
     if value is .Octets(bytes) && bytes.len() >= VALUE_THRESHOLD {
+        let out = std.bytes.Bytes.new()
         out.push_byte(6)
         out.push_bytes(keys.unit_digest(bytes))
         out.push_u64_be(bytes.len())
         return out
     }
+    inline_value_key(value)
+}
+
+/// P3 §11.1 compares the value as stored in an inline term, even
+/// when its canonical rendering would instead use a reference.
+priv fn inline_value_key(value: TypedValue) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
     out.push_byte(value_kind(value).to_u8())
     match value {
         .Bool(v) => put_bool(mut out, v)

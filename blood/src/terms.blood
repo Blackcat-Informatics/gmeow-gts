@@ -74,6 +74,7 @@ priv fn check_front(p: [u8], f: Front, group: u64) fails { gts.cbor.Violation } 
 }
 
 priv struct TermHeader {
+    ordered: bool = false
     base: u64 = 0
     runs: Vec<(u64, u64)>
     group: u64
@@ -144,8 +145,8 @@ priv fn term_header(c: [u8], foreign: bool, base: Option<u64>) -> TermHeader fai
     }
     let end = base
     for run in declared { end = advance_base(end, run.1)? }
-    let _ = enumeration(c, mut field, 2, foreign)?
-    TermHeader { base: first, runs: move declared, group: positive(c, mut field)? }
+    let ordered = enumeration(c, mut field, 2, foreign)? == 1
+    TermHeader { ordered, base: first, runs: move declared, group: positive(c, mut field)? }
 }
 
 priv fn term_payload(

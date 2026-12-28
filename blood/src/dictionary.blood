@@ -60,7 +60,8 @@ priv struct TermFact {
     typed: Option<TypedValue> = .None
     form: u64 = 0
     language: u64 = 0
-    label: Vec<u8> = []
+    /// Blank label or the original bytes of an invalid UTF-8 string.
+    raw: Vec<u8> = []
     invalid: bool = false
     datatype: Option<u64> = .None
     parts: [u64; 3] = [0; 3]

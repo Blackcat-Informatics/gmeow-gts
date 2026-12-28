@@ -165,18 +165,8 @@ priv fn to_iri_graph(dataset: Dataset, g: GraphFold) -> IriGraph {
         }
     }
     for id in g.empty.keys_view() { result.empty_graphs.push(ids[id]) }
-    result.quads.sort_by { a, b => {
-        if a.graph != b.graph { graph_order(a.graph, b.graph) }
-        else if a.predicate != b.predicate { a.predicate.cmp(b.predicate) }
-        else if a.object != b.object { a.object.cmp(b.object) }
-        else { a.subject.cmp(b.subject) }
-    } }
-    result.annotations.sort_by { a, b => {
-        if a.row.graph != b.row.graph { graph_order(a.row.graph, b.row.graph) }
-        else if a.row.subject != b.row.subject { a.row.subject.cmp(b.row.subject) }
-        else if a.row.predicate != b.row.predicate { a.row.predicate.cmp(b.row.predicate) }
-        else { a.row.object.cmp(b.row.object) }
-    } }
+    result.quads.sort_by { a, b => row_order(a, b, false) }
+    result.annotations.sort_by { a, b => row_order(a.row, b.row, true) }
     result.empty_graphs.sort_by { a, b => a.cmp(b) }
     result
 }
@@ -358,6 +348,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
         let issues = Resolution {}
         let languages: Vec<u64> = []
         for language in facts.languages { languages.push(intern_text(mut file, language.clone())) }
+        let literal_kinds: Map<u64, u64> = Map.new()
         for t in facts.terms {
             let term = judge_term(d, t, segment, scope.doubt, mut values, mut issues)
             if term.readable && (t.kind == 2 || t.kind == 5) {
@@ -365,7 +356,7 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
             } else if term.readable && t.text is .Some(text) {
                 term.name = .Some(intern_symbol(mut file, Symbol { text: text.clone() }))
             } else if term.readable && t.kind == 3 {
-                term.name = .Some(intern_symbol(mut file, blank_symbol(segment, t.label)))
+                term.name = .Some(intern_symbol(mut file, blank_symbol(segment, t.raw)))
             }
             if term.readable && t.kind == 4 {
                 let a = definition(d, t.parts[0])
@@ -391,6 +382,12 @@ priv fn collect_segment(mut s: Segment, segment: u64, mut values: Values, mut fi
                 }
             }
             if !term.readable && t.reference is .Some(pair) { s.states[i].unreadable_refs.push(pair) }
+            // P3-89 compares resolved literals only within this frame.
+            if facts.ordered && term.name is .Some(id) && (t.kind == 2 || t.kind >= 5) {
+                if literal_kinds.get_cloned(id) is .Some(prior) && prior != t.kind {
+                    order_finding(mut s.report.frames[i])
+                } else { literal_kinds.insert(id, t.kind) }
+            }
             d.terms.insert(t.id, term)
         }
         let kind = s.states[i].inner ?? (s.report.frames[i].frame_type ?? 0)
