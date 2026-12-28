@@ -62,3 +62,51 @@ priv fn stream_projection(mut out: std.bytes.Bytes, report: gts.Report, healing:
     out.push_str("]}")
     true
 }
+
+priv fn rollset_fields(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, c: std.json.Cursor, input: [u8],
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let reader = reader_of(hex_field(c, "read_result")?)?
+    let capacity = read_capacity(c.field("capacity")?)?
+    if reader.capacity != capacity || reader.access != 1 { fail BadExpectation {} }
+    let options = gts.ReadOptions { capacity: capacity.clone(), profiles: reader.profiles }
+    let report = gts.read(input, options) catch { _ => { fail BadExpectation {} } }
+    let .Some(cat) = report.rollset() else { return false }
+    let encoded = std.bytes.Bytes.new()
+    report.encode(mut encoded) catch { _ => { fail BadExpectation {} } }
+    emit_hex(mut out, "read_result", encoded)
+    out.push_str(",\"holder\":[")
+    let cases = c.field("holder")?
+    let refs = job.field("references")?
+    let seen: Set<u64> = Set.new()
+    while cases.next_elem()? is .Some(entry) {
+        let i = seen.len()
+        let ordinal = entry.field("ordinal")?.as_u64()?
+        if !seen.insert(ordinal) { fail BadExpectation {} }
+        let file = entry.field("member_file")?
+        let member: Option<gts.WholeObservation> = .None
+        let path = "null"
+        if file.kind()? != .Null {
+            let name = file.as_str()?
+            let resolved = resolve_input(m, "PF-rollset/rollset-holder.json", name)?
+            if refs.field("holder/$i")?.as_str()? != resolved { fail BadExpectation {} }
+            let data = checked_load(root, m, resolved)?
+            let read = gts.observe(data.bytes, capacity) catch { _ => { fail BadExpectation {} } }
+            member = .Some(move read)
+            path = std.json.encode(name)
+        } else if refs.opt_field("holder/$i")? is .Some(_) { fail BadExpectation {} }
+        let .Some(result) = cat.agreement(ordinal, member) else { return false }
+        let word = match result {
+            .Complete => "complete"
+            .Missing => "missing"
+            .Replaced => "replaced"
+            .Rewritten => "rewritten"
+        }
+        if i != 0 { out.push_str(",") }
+        out.push_str("{\"ordinal\":$ordinal,\"member_file\":$path,\"outcome\":\"$word\"}")
+    }
+    out.push_str("]")
+    seen.len() == cat.count()
+}

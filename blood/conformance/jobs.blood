@@ -175,6 +175,7 @@ priv fn job_row(
     if !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
+        if parts.before == "PF-rollset/rollset-holder.json" && name == "holder" { continue }
         if carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
@@ -186,6 +187,8 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
+    let holder = parts.before == "PF-rollset/rollset-holder.json" && access == "whole"
+        && names.len() == 2 && names.contains("holder") && names.contains("read_result")
     let repair = access == "whole" && names.len() == 1 && names[0] == "result"
         && (parts.before == "P5/recover-a.json" || parts.before == "P5/recover-c.json")
     let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
@@ -213,6 +216,7 @@ priv fn job_row(
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
     }
+    if holder { return rollset_fields(mut out, root, m, job, c, input)? }
     if repair {
         if index != 1 || c.field("label")?.as_str()? != "repaired-copy" { fail BadExpectation {} }
         let original = std.json.Cursor.new(table.rows[0].view_of())

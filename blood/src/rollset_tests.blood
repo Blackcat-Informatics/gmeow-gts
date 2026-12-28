@@ -1,0 +1,37 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "PF-rollset range inversions preserve both entries and equal endpoints pass" {
+    let catalogue = RollCatalogue {}
+    let endpoints = [(2u64, 3u64), (3, 1), (4, 0)]
+    let values = [12u64, 11, 1, 7, 9]
+    for i in 0..endpoints.len() {
+        catalogue.entries.insert(i + 1, RollEntry {
+            binding: 17, file: .None, identity: .None, minimum: endpoints[i].0, maximum: endpoints[i].1,
+        })
+    }
+    let inversions = catalogue.inversions({ a, b => values[a].cmp(values[b]) })
+    assert inversions == [2] && catalogue.count() == 3
+    assert catalogue.agreement(2, .None) == .Some(.Missing)
+    assert catalogue.agreement(3, .None) == .Some(.Missing)
+    assert catalogue.agreement(4, .None) == .None
+}
+
+test "PF-rollset an item refusal postpones agreement even with the correct file digest" {
+    let w = Writer.new()
+    let _ = w.blob(b"member", .None)
+    let _ = w.commit()
+    let data = w.finish()
+    let catalogue = RollCatalogue {}
+    let digest = exact_digest(data)
+    catalogue.entries.insert(1, RollEntry {
+        binding: 17, file: .Some(digest), identity: .Some(digest), minimum: 0, maximum: 0,
+    })
+    let limited = observe(data, Capacity { items_per_read: 1 })?
+    assert catalogue.agreement(1, .Some(move limited)) == .None
+    let complete = observe(data, Capacity {})?
+    assert catalogue.agreement(1, .Some(move complete)) == .Some(.Complete)
+}

@@ -1481,6 +1481,9 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
         s.report.labelling_limit = move s.labels.refusal
         segments.push(s.report)
     }
+    if r.profiles.rollset > 0 && pending.content is .Some(content) && values is .Some(literals) {
+        check_rollset(mut segments, content, literals, r.profiles.rollset)
+    }
     if r.profiles.evidence >= 7 { evidence_suppressions(mut segments, r.excluded.visible.unauthenticated_suppress) }
     let repaired_copy: Option<Vec<u8>> = .None
     if r.repaired && !r.failed && end != .NotRead {
