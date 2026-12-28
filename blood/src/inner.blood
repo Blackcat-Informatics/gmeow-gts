@@ -187,7 +187,15 @@ priv fn open_inner(
     let storage = inner.storage
     if storage is .Compressed { codec, known, check } && !known { storage = .Unknown(codec) }
     match storage {
-        .Plain => inspect_inner_payload(mut w, mut s, i, ordinal, inner, header, stored, mut terms, mut formed, hashes)
+        .Plain => {
+            let before = s.report.frames[i].findings.len()
+            inspect_inner_payload(mut w, mut s, i, ordinal, inner, header, stored, mut terms, mut formed, hashes)
+            if o.collect_snapshots && inner.tag == 11 && s.report.frames[i].findings.len() == before {
+                let block = std.bytes.Bytes.new()
+                block.push_bytes(stored)
+                o.snapshots.push(block.into_vec())
+            }
+        }
         .Unknown(codec) => {
             let position = s.report.frames[i].position
             s.report.frames[i].payload = .Unchecked(.UnknownCodec)

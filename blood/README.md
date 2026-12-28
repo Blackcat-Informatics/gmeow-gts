@@ -710,6 +710,27 @@ no content digest. Its blank nodes use source order and have no final
 positions. The result includes visibility, ordered values, blob entries
 and verified declarations with their original segment and item positions.
 
+### Check local recipient visibility
+
+`gts.recipient_visibility` takes an authorized source selection, its
+SHA-256 pin and the keys for that principal. Keep the returned state
+inside the authorized context. Pass current authorization and the full
+`RecipientScope` to `visit_current` for each use. A mismatch invalidates
+the admission, including when the caller later restores the old scope.
+
+`gts.visit_private_snapshot` reads a local publication against its
+transport pin with a `ReadSignal` provider. The visitor receives the
+segment report and the opened snapshot blocks for layout and authority
+checks. The reader clears its copies of the blocks on return. The visitor
+must keep any derived values within the authorized context.
+
+The recipient corpus observer checks the inline publication with a
+single visible quad and an empty named graph. It rebuilds the projected
+digest and six native families, compares the bootstrap and root references,
+and verifies the nested composite signature and derivation statement
+before returning a count. This local check covers neither remote range
+scheduling nor arbitrary paged layouts.
+
 ### Inspect a canonical claim
 
 `SegmentReport.canonical_result` gives separate structure, labelling and

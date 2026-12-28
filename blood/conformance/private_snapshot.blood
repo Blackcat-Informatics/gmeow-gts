@@ -1,0 +1,261 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn snap_uint(mut b: std.bytes.Bytes, n: u64) { gts.cbor.push_head(mut b, 0, n) }
+
+priv fn snap_bytes(mut b: std.bytes.Bytes, raw: [u8]) {
+    gts.cbor.push_head(mut b, 2, raw.len())
+    b.push_bytes(raw)
+}
+
+priv fn snap_text(mut b: std.bytes.Bytes, text: str) {
+    gts.cbor.push_head(mut b, 3, text.len())
+    b.push_str(text)
+}
+
+/// Rebuild the inline native families for the one-quad projection.
+/// All four terms come from the selected visible state.
+priv fn inline_projection(
+    mut b: std.bytes.Bytes, fold: gts.FoldContent, dataset: [u8], subject: str,
+) -> Option<u64> {
+    if fold.visible_lines.len() != 2 { return .None }
+    let terms: Vec<str> = []
+    let empty = ""
+    for i in fold.visible_lines {
+        match fold.lines[i] {
+            .Quad(q) => {
+                if q.graph != .None { return .None }
+                for id in [q.subject, q.predicate, q.object] {
+                    let .Iri(value) = fold.terms[id] else { return .None }
+                    terms.push(value.clone())
+                }
+            }
+            .EmptyGraph(id) => {
+                let .Iri(value) = fold.terms[id] else { return .None }
+                empty = value.clone()
+            }
+            _ => { return .None }
+        }
+    }
+    if terms.len() != 3 || empty.is_empty() { return .None }
+    terms.push(empty)
+    let graph = gts.IriGraph {
+        iris: terms.clone(), quads: [gts.Quad { subject: 0, predicate: 1, object: 2, graph: .None }], empty_graphs: [3],
+    }
+    let writer = gts.Writer.new()
+    if try { writer.iri_graph(graph)? } is .Err(_) { return .None }
+    let _ = writer.commit()
+    let .Ok(imported) = try { gts.read(writer.finish(), gts.ReadOptions {})? } else { return .None }
+    let .Present(digest) = imported.content_digest else { return .None }
+    if digest[..] != dataset { return .None }
+    let dictionary = terms.clone()
+    dictionary.sort()
+    let ids: Vec<u64> = []
+    for term in terms {
+        for j in 0..dictionary.len() {
+            if dictionary[j] == term { ids.push(j + 1) }
+        }
+    }
+    if ids.len() != 4 { return .None }
+    b.push_bytes(b"\x82\x02\x87\x00\x01")
+    snap_bytes(mut b, dataset)
+    b.push_bytes(b"\x04\x01\x01\x86\x82\x00\x82\x03\x84")
+    for term in dictionary {
+        b.push_bytes(b"\x82\x01")
+        snap_text(mut b, term)
+    }
+    b.push_bytes(b"\x82\x01\x82\x03\x81\x82")
+    snap_uint(mut b, ids[3])
+    snap_uint(mut b, 0)
+    let s = ids[0]
+    let p = ids[1]
+    let o = ids[2]
+    let rows = [[s, p, o, 0], [p, o, s, 0], [o, s, p, 0], [0, s, p, o]]
+    for i in 0..4 {
+        b.push_byte(0x82)
+        snap_uint(mut b, i + 2)
+        b.push_bytes(b"\x82\x03\x81\x84")
+        for n in rows[i] { snap_uint(mut b, n) }
+    }
+    if terms[0] == "https://example.org/$subject" { .Some(1) } else { .Some(0) }
+}
+
+priv fn snap_ref(
+    mut out: std.bytes.Bytes, s: gts.SegmentReport, i: u64, pin: [u8], start: u64, decoded: u64,
+) -> bool {
+    let frame = s.frames[i]
+    let previous = if i == 0 { s.header_identifier } else { s.frames[i - 1].effective_identifier }
+    let .Some(id) = previous else { return false }
+    out.push_byte(0x86)
+    snap_bytes(mut out, pin)
+    for n in [start, frame.length, decoded, i] { snap_uint(mut out, n) }
+    snap_bytes(mut out, id)
+    true
+}
+
+priv fn snapshot_envelope(d: [u8], f: gts.FrameReport) -> Vec<gts.cbor.Span> fails { BadExpectation } {
+    record(d, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
+}
+
+priv fn check_bootstrap(
+    d: [u8], s: gts.SegmentReport, m: std.json.Cursor, root: [u8],
+) -> bool fails { BadExpectation, std.json.Bad, std.Malformed } {
+    let k = m.field("segment_keys")?.field("R")?
+    let key = hex_field(k, "id")?
+    let context = hex_field(k, "context")?
+    let .Some(header) = s.header_identifier else { return false }
+    let .Some(commit) = s.frames[4].effective_identifier else { return false }
+    if s.frames[0].offset + s.frames[0].length != s.frames[1].offset { return false }
+    let table = std.bytes.Bytes.new()
+    table.push_bytes(b"\x82\x81\x83")
+    snap_bytes(mut table, key)
+    table.push_byte(1)
+    snap_bytes(mut table, context)
+    table.push_byte(0x80)
+    let fields = snapshot_envelope(d, s.frames[0])?
+    if d[fields[4].from..fields[4].to] != b"\x82\x01\x00" { return false }
+    let payload = octets(d, fields[8])?
+    if table.view_of() != d[payload.from..payload.to] { return false }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"\x89\x01")
+    snap_bytes(mut b, std.crypto.sha256(d))
+    snap_bytes(mut b, header)
+    snap_bytes(mut b, key)
+    snap_bytes(mut b, context)
+    snap_bytes(mut b, hex_field(m, "audience")?)
+    snap_bytes(mut b, commit)
+    let hashes = gts.hash.Contexts.new()
+    if !snap_ref(mut b, s, 3, hashes.payload_digest(root), s.frames[3].offset, root.len()) { return false }
+    b.push_byte(0x82)
+    for i in 0..2 {
+        let f = s.frames[i]
+        let .Some(id) = f.effective_identifier else { return false }
+        let envelope = snapshot_envelope(d, f)?
+        if !snap_ref(mut b, s, i, id, f.offset, number(d, envelope[5])?) { return false }
+    }
+    b.view_of() == hex_field(m, "bootstrap")?.view_of()
+}
+
+priv fn check_authority(
+    wrapper: [u8], expected: [u8], issuer: [u8; 32], public: [u8],
+) -> bool fails { BadExpectation } {
+    let parts = record(wrapper, gts.cbor.Span { from: 0, to: wrapper.len() }, 2)?
+    if number(wrapper, parts[0])? != 3 || gts.verification_key_id(2, public) != issuer { return false }
+    let content = octets(wrapper, parts[1])?
+    let data = wrapper[content.from..content.to]
+    let writer = gts.Writer.new()
+    let opener = writer.finish()
+    if data.len() <= opener.len() || data[..opener.len()] != opener.view_of() { return false }
+    let walker = gts.cbor.Walker.new()
+    let limit = std.num.min(data.len(), opener.len() + 8192)
+    let .Complete { end } = walker.walk(data[..limit], opener.len()) else { return false }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(public)
+    let held = gts.HeldKey { key_id: issuer, algorithm: 2, public_key: bytes.into_vec() }
+    let keys = gts.VerificationKeys { held_keys: [held], trusted_keys: [issuer] }
+    let .Ok(r) = try { gts.read_with_keys(data, gts.ReadOptions {}, keys)? } else { return false }
+    if r.segments.len() != 1 { return false }
+    let s = r.segments[0]
+    if s.frames.len() != 2 || s.integrity != .Intact || s.frames[1].frame_type != .Some(14)
+        || s.committed_frames != 2 { return false }
+    let f = s.frames[0]
+    if f.frame_type != .Some(19) || f.signatures.len() != 1 || !f.signatures[0].authenticated { return false }
+    if f.offset != opener.len() || f.offset + f.length != end || f.link != .Linked
+        || f.signatures[0].key_id != issuer || f.signatures[0].algorithm != 2
+        || s.frames[1].link != .Linked || !s.frames[1].signatures.is_empty() || s.items != 3 { return false }
+    let fields = snapshot_envelope(data, f)?
+    if data[fields[2].from..fields[4].to] != b"\xf4\xf4\x80"
+        || data[fields[7].from..fields[7].to] != b"\x81\x01" { return false }
+    let payload = octets(data, fields[8])?
+    data[payload.from..payload.to] == expected
+}
+
+priv fn publication_count(
+    data: [u8], s: gts.SegmentReport, blocks: [Vec<u8>], m: std.json.Cursor, state: gts.GraphState, subject: str,
+) -> u64 fails { BadExpectation, std.json.Bad, std.Malformed } {
+    if blocks.len() != 3 || blocks[0].len() > 4096 || !check_bootstrap(data, s, m, blocks[2])? { fail BadExpectation {} }
+    let dataset = hex_field(m, "dataset_digest")?
+    let projection = std.bytes.Bytes.new()
+    defer projection.zeroize()
+    let .Some(count) = inline_projection(mut projection, state.content, dataset, subject) else { fail BadExpectation {} }
+    if projection.view_of() != blocks[0].view_of() { fail BadExpectation {} }
+    let audience = hex_field(m, "audience")?
+    let issuer = key_id(hex_field(m, "certifier_key_id")?)?
+    let selection = std.bytes.Bytes.new()
+    snap_bytes(mut selection, hex_field(m, "history")?)
+    selection.push_bytes(b"\x82\x01")
+    snap_bytes(mut selection, state.name)
+    selection.push_bytes(b"\x82\x01\x01")
+    let capabilities = b"\x83\x01\x86\x00\x01\x02\x03\x04\x05\x80"
+    let root = std.bytes.Bytes.new()
+    root.push_bytes(b"\x82\x01\x89\x01")
+    snap_bytes(mut root, audience)
+    root.push_bytes(selection)
+    root.push_bytes(b"\x82\x01")
+    snap_bytes(mut root, dataset)
+    root.push_bytes(capabilities)
+    let hashes = gts.hash.Contexts.new()
+    for i in 0..2 {
+        if i == 1 { root.push_bytes(b"\x82\x02") }
+        let distance = s.frames[3].offset - s.frames[i + 1].offset
+        if !snap_ref(mut root, s, i + 1, hashes.payload_digest(blocks[i]), distance, blocks[i].len()) {
+            fail BadExpectation {}
+        }
+    }
+    if root.view_of() != blocks[2].view_of() { fail BadExpectation {} }
+    let statement = std.bytes.Bytes.new()
+    statement.push_bytes(b"\x82\x03\x8b")
+    snap_text(mut statement, "gts2 recipient snapshot derivation")
+    statement.push_byte(1)
+    snap_bytes(mut statement, issuer)
+    statement.push_bytes(selection)
+    statement.push_bytes(b"\x82\x02")
+    snap_bytes(mut statement, audience)
+    statement.push_bytes(b"\x81\x01")
+    statement.push_bytes(capabilities)
+    statement.push_bytes(b"\x82\x01")
+    snap_bytes(mut statement, dataset)
+    snap_bytes(mut statement, hashes.payload_digest(blocks[0]))
+    if !check_authority(blocks[1], statement, issuer, hex_field(m, "certifier_public_key")?)? { fail BadExpectation {} }
+    count
+}
+
+priv fn private_query(
+    mut out: std.bytes.Bytes, data: [u8], source: [u8], m: std.json.Cursor, cases: std.json.Cursor,
+    principal: str, subject: str,
+) -> bool fails { BadExpectation, std.json.Bad, std.Malformed } {
+    let authorized = grant_contains(cases.field("release_policy")?, "R", principal)?
+    if !authorized {
+        out.push_str(",\"outcome\":\"unavailable\",\"count\":null")
+        return true
+    }
+    let selected = recipient_source(source, m, cases, principal, "final")?
+    if selected is .Unavailable {
+        out.push_str(",\"outcome\":\"unavailable\",\"count\":null")
+        return true
+    }
+    let .Found(state) = selected else { return false }
+    let bootstrap = hex_field(m, "bootstrap")?
+    let fields = record(bootstrap, gts.cbor.Span { from: 0, to: bootstrap.len() }, 9)?
+    let extent = octets(bootstrap, fields[1])?
+    let pin = key_id(bootstrap[extent.from..extent.to])?
+    let keys = gts.SealingInput {}
+    defer keys.wipe()
+    recipient_keys(mut keys, m, cases, principal)?
+    let count: Option<u64> = .None
+    let ok: Option<bool> = provide { gts.ReadSignal.Clear } {
+        try {
+            gts.visit_private_snapshot(data, pin, gts.Capacity {}, keys, { report, blocks =>
+                count = try { publication_count(data, report, blocks, m, state, subject)? }
+                count is .Some(_)
+            })?
+        }
+    }
+    if ok != .Some(true) { return false }
+    let .Some(n) = count else { return false }
+    let outcome = if n == 0 { "absent" } else { "exact" }
+    out.push_str(",\"outcome\":\"$outcome\",\"count\":$n")
+    true
+}

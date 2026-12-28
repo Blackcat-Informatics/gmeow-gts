@@ -52,6 +52,8 @@ priv struct OpeningBucket {
 }
 
 priv struct Openings {
+    collect_snapshots: bool = false
+    snapshots: Vec<Vec<u8>> = []
     by_id: Map<DigestKey, u64> = Map.new()
     recipients: Map<DigestKey, u64> = Map.new()
     expanded: Vec<XWingKey> = []
@@ -60,6 +62,7 @@ priv struct Openings {
 }
 
 priv fn wipe_openings(mut o: Openings) {
+    for block in mut o.snapshots { std.mem.volatile_zero(mut block) }
     for key in mut o.expanded { wipe_xwing(mut key) }
     for bucket in mut o.buckets { bucket.secret.zeroize() }
 }

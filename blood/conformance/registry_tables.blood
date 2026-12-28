@@ -396,3 +396,112 @@ priv fn registry_additions() -> Vec<(str, u64, str)> {
         ("sealed_inner_type", 11, "snapshot")
     ]
 }
+
+/// P2 §5.2 covers the core 48 codes. Each field in a seven-element
+/// finding follows the ordering of the registry presence mask.
+priv fn finding_columns(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, input: [u8]) -> bool needs {
+    std.sys.Fs,
+} fails { std.sys.IoError, std.compress.zstd.Error, BadExpectation } {
+    let profiles = gts.ProfileChecks.new()
+    if !profiles.select(1, 5) { return false }
+    let .Ok(report) = try { gts.read(input, gts.ReadOptions { profiles })? } else { return false }
+    if report.segments.len() != 1 { return false }
+    let profile = false
+    for f in report.segments[0].findings {
+        if f.code == .ProfileViolation && f.subject == .Some(.ProfileCheck { profile: 1, check: 1 })
+            && f.position == .None && f.offset == .None && f.length == .None && f.count == .None { profile = true }
+    }
+    if !profile { return false }
+    let source = checked_load(root, m, "P2/finding__exceeds_capacity__decoded_size.bin")?
+    let limits = gts.Capacity { decoded_bytes_per_frame: 10 }
+    let .Ok(limited) = try { gts.read(source.bytes, gts.ReadOptions { capacity: limits })? } else { return false }
+    let positioned = false
+    for s in limited.segments {
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code == .ExceedsCapacity && f.reason == .Some(.DecodedSize)
+                    && f.position == .Some(frame.position) { positioned = true }
+            }
+        }
+    }
+    if !positioned { return false }
+    let covered: Set<str> = Set.new()
+    covered.insert(gts.FindingCode.ProfileViolation.label().clone())
+    for path in m.files.keys_view() {
+        if !path.starts_with("P2/finding__") || !path.ends_with(".bin") { continue }
+        let stem = path.split(".bin")[0].clone()
+        let parts = stem.split("__")
+        if parts.len() >= 2 { covered.insert(parts[1].clone()) }
+    }
+    let rules = registry_rules()
+    let letters = ["r", "s", "p", "o", "l", "c"]
+    let labels = ["reason", "subject", "position", "offset", "length", "count"]
+    let count: u64 = 0
+    for i in 0..48 {
+        if !covered.contains(rules[i].0.label()) { return false }
+        count += 1
+    }
+    out.push_str(",\"result\":{\"codes_with_an_input\":$count,\"codes_without\":{},\"fields_present_by_code\":{")
+    for i in 0..48 {
+        if i > 0 { out.push_str(",") }
+        let rule = rules[i]
+        if rule.0.code() != i + 1 { return false }
+        let fields: Vec<str> = []
+        for j in 0..letters.len() {
+            if rule.1.contains(letters[j]) || rule.0 == .ExceedsCapacity && j == 2 && positioned {
+                fields.push(labels[j].clone())
+            }
+        }
+        out.push_str("\"${rule.0.label()}\":${std.json.encode(fields)}")
+    }
+    out.push_str("}}")
+    true
+}
+
+/// Apply both flag settings to each type in P2 §4.2. Rehash the
+/// varied preimage so the reader judges flags on an intact link.
+priv fn frame_columns(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(input, 0) else { return false }
+    let fields = record(input, gts.cbor.Span { from: end, to: input.len() }, 11)?
+    let id = octets(input, fields[9])?
+    if id.len() != 32 || fields[4].from != fields[1].from + 3 { return false }
+    let hashes = gts.hash.Contexts.new()
+    let header = hashes.header_id(input[..end])
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(input)
+    let data = bytes.into_vec()
+    out.push_str(",\"result\":{")
+    for table in registry_enums() {
+        if table.0 != "frame_type" { continue }
+        let labels = table.2.split(" ")
+        for kind in 1..=16 {
+            let .Some(flags) = gts.frame_flags(kind) else { return false }
+            if kind > 1 { out.push_str(",") }
+            out.push_str("\"${labels[kind - 1]}\":[")
+            for flip in [false, true] {
+                if flip { out.push_str(",") }
+                data[fields[1].from] = kind.to_u8()
+                data[fields[2].from] = if flags.0 != flip { 0xf5 } else { 0xf4 }
+                data[fields[3].from] = if flags.1 { 0xf5 } else { 0xf4 }
+                let digest = hashes.frame_id(header, data[fields[1].from..fields[7].from])
+                for j in 0..32 { data[id.from + j] = digest[j] }
+                let .Ok(r) = try { gts.read(data, gts.ReadOptions {})? } else { return false }
+                if r.segments.len() != 1 || r.segments[0].frames.len() != 1 { return false }
+                let findings = r.segments[0].frames[0].findings
+                out.push_str("[")
+                for j in 0..findings.len() {
+                    if j != 0 { out.push_str(",") }
+                    let f = findings[j]
+                    let reason = if f.reason is .Some(v) { std.json.encode(v.label()) } else { "null" }
+                    out.push_str("[\"${f.code.label()}\",$reason]")
+                }
+                out.push_str("]")
+            }
+            out.push_str("]")
+        }
+        out.push_str("}")
+        return true
+    }
+    false
+}
