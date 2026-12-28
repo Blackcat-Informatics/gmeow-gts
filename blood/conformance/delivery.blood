@@ -103,3 +103,69 @@ priv fn same_delivery(
     if blobs.next_elem()? is .Some(_) { fail BadExpectation {} }
     r.blobs is .Some(list) && list.is_empty()
 }
+
+priv fn delivery_terms(mut out: std.bytes.Bytes, terms: [gts.ContentTerm], ids: [Option<u64>]) -> bool {
+    out.push_str("[")
+    for i in 0..ids.len() {
+        if i > 0 { out.push_str(",") }
+        let .Some(id) = ids[i] else {
+            out.push_str("null")
+            continue
+        }
+        match terms[id] {
+            .Iri(text) => { out.push_str("[\"iri\",\"${std.enc.hex_str(std.bytes.of_str(text))}\"]") }
+            .Blank { source, .. } => { out.push_str("[\"blank\",\"${std.enc.hex_str(source)}\"]") }
+            _ => { return false }
+        }
+    }
+    out.push_str("]")
+    true
+}
+
+priv fn delivery_line(mut out: std.bytes.Bytes, terms: [gts.ContentTerm], line: gts.ContentLine) -> bool {
+    let ids: Vec<Option<u64>> = []
+    match line {
+        .Quad(q) => {
+            out.push_str("[64,null,")
+            ids = [.Some(q.subject), .Some(q.predicate), .Some(q.object), q.graph]
+        }
+        .EmptyGraph(id) => {
+            out.push_str("[67,null,")
+            ids = [.Some(id)]
+        }
+        _ => { return false }
+    }
+    if !delivery_terms(mut out, terms, ids) { return false }
+    out.push_str("]")
+    true
+}
+
+priv fn delivery_fields(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
+    let .Some(fold) = report.content else { return false }
+    let .Some(blobs) = report.blobs else { return false }
+    if !blobs.is_empty() { return false }
+    out.push_str(",\"result\":{\"delivered\":{\"lines\":[")
+    for i in 0..fold.lines.len() {
+        if i > 0 { out.push_str(",") }
+        if !delivery_line(mut out, fold.terms, fold.lines[i]) { return false }
+    }
+    out.push_str("],\"visible_lines\":[")
+    for i in 0..fold.visible_lines.len() {
+        if i > 0 { out.push_str(",") }
+        if !delivery_line(mut out, fold.terms, fold.lines[fold.visible_lines[i]]) { return false }
+    }
+    let bindings: Vec<str> = []
+    let entries: Vec<str> = []
+    for b in fold.bindings { bindings.push(std.enc.hex_str(b.encoded)) }
+    for e in fold.suppression { entries.push(std.enc.hex_str(e.encoded)) }
+    out.push_str("],\"bindings\":${std.json.encode(bindings)},\"entries\":${std.json.encode(entries)}")
+    out.push_str(",\"blob_set\":[],\"visible_named_graphs\":")
+    if !delivery_terms(mut out, fold.terms, fold.visible_named_graphs) { return false }
+    let findings: Vec<str> = []
+    for f in report.findings {
+        let .Some(reason) = f.reason else { return false }
+        findings.push("${f.code.label()}/${reason.label()}")
+    }
+    out.push_str("},\"file_findings\":${std.json.encode(findings)}}")
+    true
+}

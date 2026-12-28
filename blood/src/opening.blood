@@ -232,3 +232,37 @@ priv fn decrypt_frame(
         }
     }
 }
+
+/// Work consumed by a completed whole read. Key validation is part of
+/// the cryptographic total. File and own folds exclude canonical checks.
+@derive(Copy)
+pub struct ReadWork {
+    pub key_input: u64
+    pub cryptographic: u64
+    pub own: u64
+    pub file: u64
+    pub labelling: u64
+}
+
+/// Measure an independent whole read within the supplied limits.
+/// Insufficient credit stops the read. Invalid opening keys give
+/// SealingInputRefused. Neither failure returns partial measurements.
+pub fn measure_read(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
+) -> ReadWork fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        let cap = options.capacity
+        let v = verifier(verification, cap.cryptographic_units)?
+        let o = Openings {}
+        defer wipe_openings(mut o)
+        validate_sealing(mut v, input, mut o)?
+        let key_input = cap.cryptographic_units - v.remaining
+        let pending = validated_input(d, options, mut v, input.segment_keys, mut o, .None)?
+        let credit = pending.credit
+        let labelling = cap.labelling_units - credit.remaining
+        ReadWork {
+            key_input, cryptographic: cap.cryptographic_units - v.remaining, labelling,
+            own: credit.own_units, file: credit.file_units,
+        }
+    }
+}

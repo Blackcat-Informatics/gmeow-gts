@@ -8,6 +8,8 @@ namespace gts
 /// The walk limit in L1 §8.3 is a separate quantity.
 priv struct LabellingCredit {
     remaining: u64
+    file_units: u64 = 0
+    own_units: u64 = 0
     stage: ReadStopped = .OwnFoldLabelling
 }
 

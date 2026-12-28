@@ -95,6 +95,8 @@ priv fn whole_fields(
     let fragments = false
     let plain = false
     let blobs = false
+    let delivery = false
+    let budget = false
     let stop = false
     let read = false
     let projection: Vec<str> = []
@@ -115,6 +117,14 @@ priv fn whole_fields(
         else if name == "output_sha256" || name == "output_read_result" { continue }
         else if name == "projection" { blobs = true }
         else if name == "result" {
+            if description.starts_with("P7/read__content-order") {
+                delivery = true
+                continue
+            }
+            if description.starts_with("P7/read__budget__") {
+                budget = true
+                continue
+            }
             if description.starts_with("P4/") {
                 units = true
                 continue
@@ -182,6 +192,9 @@ priv fn whole_fields(
     sealing_input(c, mut sealing)?
     let signal = if c.opt_field("read")? is .Some(r) { r.opt_str("signal")? } else { Option<str>.None }
     if signal is .Some(value) && value != "observed at the first debit" { return false }
+    if budget {
+        if signal is .Some(_) || !budget_fields(mut out, description, input, options.clone(), keys, sealing)? { return false }
+    }
     if diagnostics {
         if signal is .Some(_) || names.len() != 2 { return false }
         return registry_fields(mut out, c, input, description, options, keys, sealing)?
@@ -219,6 +232,7 @@ priv fn whole_fields(
             if kinds && !registry_kinds(mut out, description, report, input)? { return false }
             if examples && !registry_example(mut out, description, report) { return false }
             if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
+            if delivery && !delivery_fields(mut out, report) { return false }
             if plain && !plain_lines(mut out, report) { return false }
             if blobs && !blob_projection(mut out, report) { return false }
             if try { report.encode(mut encoded)? } is .Err(_) { return false }
@@ -244,4 +258,28 @@ priv fn check_storage(
     if c.opt_field(field)? is .Some(params) && params.opt_field("holds_reference_encoder")? is .Some(flag)
         && !flag.as_bool()? { return }
     report.check_storage(input) catch { _ => { fail BadExpectation {} } }
+}
+
+/// Measure the complete schedule independently of the invocation
+/// whose exact stop or result is emitted by whole_fields.
+priv fn budget_fields(
+    mut out: std.bytes.Bytes, name: str, input: [u8], move options: gts.ReadOptions,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> bool fails { BadExpectation } {
+    options.capacity.labelling_units = std.u64.MAX
+    options.capacity.cryptographic_units = std.u64.MAX
+    let work = gts.measure_read(input, options, keys, sealing) catch { _ => { fail BadExpectation {} } }
+    out.push_str(",\"result\":{")
+    if name == "P7/read__budget__one-quad.json" {
+        out.push_str("\"debits_by_stage\":{\"labelling_stage_3\":${work.own},\"labelling_stage_4\":${work.file}}")
+    } else if name == "P7/read__budget__guaranteed-quads.json" {
+        out.push_str("\"labelling_total\":${work.labelling}")
+    } else {
+        if name != "P7/read__budget__signatures-repeated.json" {
+            out.push_str("\"cryptographic_key_input\":${work.key_input},")
+        }
+        out.push_str("\"cryptographic_total\":${work.cryptographic}")
+    }
+    out.push_str("}")
+    true
 }
