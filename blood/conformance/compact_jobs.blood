@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn blob_projection(mut out: std.bytes.Bytes, source: gts.Report) -> bool {
+    let .Some(blobs) = source.blobs else { return false }
+    out.push_str(",\"projection\":{\"blob_set\":[")
+    for i in 0..blobs.len() {
+        let entry = blobs[i]
+        if i > 0 { out.push_str(",") }
+        let kind = if entry.state == .External { 2u64 } else { 1 }
+        let digest = std.enc.hex_str(entry.digest)
+        out.push_str("[$kind,[1,\"$digest\"],${entry.length},${std.json.encode(entry.media_types)}]")
+    }
+    out.push_str("],\"blob_declaration_lines\":[")
+    for i in 0..blobs.len() {
+        if i > 0 { out.push_str(",") }
+        let line = std.bytes.Bytes.new()
+        blobs[i].encode_declaration(mut line)
+        out.push_str("\"${std.enc.hex_str(line)}\"")
+    }
+    out.push_str("]}")
+    true
+}
+
+priv fn report_field(mut out: std.bytes.Bytes, field: str, report: gts.Report) -> bool {
+    let bytes = std.bytes.Bytes.new()
+    if try { report.encode(mut bytes)? } is .Err(_) { return false }
+    out.push_str(",\"$field\":\"${std.enc.hex_str(bytes)}\"")
+    true
+}
+
+/// Read the file returned by the compactor. Only the invocation
+/// parameters come from the output record in the description.
+priv fn compact_output(mut out: std.bytes.Bytes, c: std.json.Cursor, bytes: [u8]) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let reader = reader_of(hex_field(c, "output_read_result")?)?
+    if reader.access != 1 || reader.registry != gts.REGISTRY_VERSION { return false }
+    if c.opt_field("output_read")? is .Some(params) {
+        if params.opt_field("sealing_input")? is .Some(_) || params.opt_field("signal")? is .Some(_) { return false }
+    }
+    let options = gts.ReadOptions { capacity: reader.capacity.clone(), marks: reader.marks }
+    let .Ok(after) = try { gts.read_with_keys(bytes, options, reader.keys)? } else { return false }
+    report_field(mut out, "output_read_result", after)
+}
+
+priv fn compact_outcome(mut out: std.bytes.Bytes, result: gts.CompactionResult) {
+    let outcome = if result is .Written(_) { "written" } else { "stopped" }
+    out.push_str(",\"compaction_outcome\":\"$outcome\"")
+}
+
+/// The primary file in this job is already compacted. Measure the
+/// operation on the named source with the same capacity. P2 assigns
+/// profile 6 to container. Writing that header runs no profile checks.
+priv fn separate_compaction(mut out: std.bytes.Bytes, c: std.json.Cursor, source: [u8]) -> bool fails {
+    std.json.Bad,
+} {
+    if c.field("compaction")?.field("profile")?.as_str()? != "container" { return false }
+    let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
+    let request = gts.CompactOptions { profile: .Some(6) }
+    let measured: Option<gts.Compaction> = try { gts.compact(source, options, request)? }
+    let .Some(run) = measured else { return false }
+    compact_outcome(mut out, run.result)
+    true
+}
+
+/// A compaction supplies its own source report and operation
+/// result. A refusal supplies no output bytes or output read.
+priv fn compact_fields(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], options: gts.ReadOptions,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput, compact_hex: bool,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let request = compact_options(c)?
+    let result: Option<gts.Compaction> = try { gts.compact_with_sealing(input, options, keys, sealing, request)? }
+    let .Some(run) = result else { return false }
+    for name in names {
+        if name == "read_result" {
+            if !report_field(mut out, name, run.source) { return false }
+        } else if name == "projection" {
+            if !blob_projection(mut out, run.source) { return false }
+        } else if name == "compaction_result" || compact_hex && name == "result" {
+            let bytes = std.bytes.Bytes.new()
+            run.result.encode(mut bytes)
+            let hex = std.enc.hex_str(bytes)
+            if compact_hex { out.push_str(",\"result\":{\"result_hex\":\"$hex\"}") }
+            else { out.push_str(",\"compaction_result\":\"$hex\"") }
+        } else if name == "compaction_outcome" {
+            compact_outcome(mut out, run.result)
+        } else if name == "output_read_result" || name == "output_sha256" {
+            let .Written(bytes) = run.result else { return false }
+            if name == "output_sha256" {
+                out.push_str(",\"output_sha256\":\"${std.enc.hex_str(std.crypto.sha256(bytes))}\"")
+            } else if !compact_output(mut out, c, bytes)? { return false }
+        } else { return false }
+    }
+    true
+}

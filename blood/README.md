@@ -1190,6 +1190,17 @@ parameters from the stored record and encodes the actual reader claim.
 A fixture that requires both generations differs from a second-only read.
 The observer rejects conflicting or out-of-range capacity fields.
 
+For compaction jobs the observer encodes the source read and the
+compactor's result separately. When requested it hashes the written
+bytes and reads those bytes with the output reader's parameters.
+A stopped compaction reports its code and reason without a file.
+When the job names a separate source, the observer verifies that
+file against the manifest, schedule and source digest. It compacts
+that source and reads the primary input independently. Writing the
+container profile code makes no claim to check the profile.
+For P4 blob projections the observer emits the blob set and its
+declaration lines from the source fold.
+
 For P1 payload references the observer accepts both whole and forward
 jobs. It selects each capacity by its access and measures the reference
 bytes and commit on that read. Under whole access it also reports the

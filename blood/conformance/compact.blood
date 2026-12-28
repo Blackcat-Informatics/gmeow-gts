@@ -19,7 +19,8 @@ priv fn compaction_expected(
     if name == "canonical__compaction__missing-unit.json" {
         return .Some(std.enc.hex_decode_vec(c.field("result")?.field("result_hex")?.as_str()?)?)
     }
-    if c.opt_field("compaction")? is .Some(request) && request.str_or("outcome", "")? == "written" {
+    if c.opt_field("compaction")? is .Some(request) && request.str_or("outcome", "")? == "written"
+        && request.opt_str("source_file")? is .None {
         let file = load(dir, c.field("output_file")?.as_str()?)?
         let out = std.bytes.Bytes.new()
         out.push_bytes(b"\x82\x01")
@@ -73,14 +74,19 @@ priv fn same_chain(a: gts.SegmentReport, b: gts.SegmentReport) -> bool {
     i == b.frames.len()
 }
 
-priv fn compacted_read(
-    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
-    c: std.json.Cursor, expected: [u8], mut verdict: Option<CompactMatch>,
-) -> Result<gts.Report, gts.ReadStopped> fails { std.json.Bad, BadExpectation } {
+priv fn compact_options(c: std.json.Cursor) -> gts.CompactOptions fails { std.json.Bad } {
     let request = gts.CompactOptions {}
     if c.opt_field("compaction")? is .Some(fields) && fields.opt_field("profile")? is .Some(value) {
         request.profile = .Some(value.as_u64()?)
     }
+    request
+}
+
+priv fn compacted_read(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+    c: std.json.Cursor, expected: [u8], mut verdict: Option<CompactMatch>,
+) -> Result<gts.Report, gts.ReadStopped> fails { std.json.Bad, BadExpectation } {
+    let request = compact_options(c)?
     let compacted = gts.compact_with_sealing(input, options, keys, sealing, request) catch {
         gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
         gts.CompactError.NoFold | gts.CompactError.UnsupportedFold | gts.CompactError.InvalidProfile | gts.CompactError.Encoding => {

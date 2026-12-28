@@ -124,6 +124,9 @@ priv fn job_row(
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if admission || forward { continue }
+        if access == "whole" && (name == "compaction_result" || name == "compaction_outcome"
+            || name == "output_sha256" || name == "output_read_result"
+            || name == "projection" && parts.before.starts_with("P4/")) { continue }
         if access == "sparse" {
             if name != "answer" && name != "ranges" && name != "charged" && name != "items_plain" && name != "values" { return false }
         } else if name != "read_result" && name != "read_stopped" && name != "result"
@@ -157,7 +160,20 @@ priv fn job_row(
         if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
         return sparse_fields(mut out, invoke_range(c, input)?, names)
     }
-    whole_fields(mut out, c, input, names)?
+    if c.opt_field("compaction")? is .Some(request) && request.opt_str("source_file")? is .Some(path) {
+        if access != "whole" || names.len() != 2 || !names.contains("read_result")
+            || !names.contains("compaction_outcome") { return false }
+        let source_file = resolve_input(m, parts.before, path)?
+        if job.field("references")?.field("compaction/source_file")?.as_str()? != source_file {
+            fail BadExpectation {}
+        }
+        let original = checked_load(root, m, source_file)?
+        if original.hash != request.field("source_sha256")?.as_str()? { fail BadExpectation {} }
+        if !separate_compaction(mut out, c, original.bytes)? { return false }
+        return whole_fields(mut out, c, input, ["read_result"], false)?
+    }
+    let compact_hex = parts.before == "P7/canonical__compaction__missing-unit.json"
+    whole_fields(mut out, c, input, names, compact_hex)?
 }
 
 priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {

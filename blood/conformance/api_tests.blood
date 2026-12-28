@@ -116,3 +116,32 @@ test "payload reference observations measure each access independently of the ex
     scope.audience[0] = 1
     assert !evidence.with_unit(scope, 0, 1, .None) { _ => assert false }
 }
+
+test "compaction reports the operation bytes and reads its output separately from the source" {
+    let writer = gts.Writer.new()
+    let _ = writer.blob(b"distinct", .None)
+    let _ = writer.commit()
+    let input = writer.finish()
+    let source = std.bytes.Bytes.new()
+    gts.read(input, gts.ReadOptions {})?.encode(mut source)?
+    let hex = std.enc.hex_str(source)
+    let doc = std.bytes.of_str("{\"read_result\":\"$hex\",\"output_read_result\":\"$hex\",\"result\":{\"result_hex\":\"00\"}}")
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"id\":0")
+    let names = ["read_result", "result", "output_read_result", "output_sha256"]
+    assert whole_fields(mut out, std.json.Cursor.new(doc), input, names, true)?
+    out.push_str("}")
+    let fields = std.json.Cursor.new(out)
+    assert fields.field("read_result")?.as_str()? == hex
+    let operation = hex_field(fields.field("result")?, "result_hex")?
+    assert operation[..2] == b"\x82\x01"
+    let at: u64 = 2
+    let span = gts.cbor.read_bytes(operation, mut at)?
+    let compacted = operation[span.from..span.to]
+    assert at == operation.len() && compacted != input
+    assert fields.field("output_sha256")?.as_str()? == std.enc.hex_str(std.crypto.sha256(compacted))
+    let actual = std.bytes.Bytes.new()
+    gts.read_sound(compacted, gts.ReadOptions {})?.encode(mut actual)?
+    assert fields.field("output_read_result")?.as_str()? == std.enc.hex_str(actual)
+    assert fields.field("output_read_result")?.as_str()? != hex
+}
