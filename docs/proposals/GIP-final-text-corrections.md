@@ -170,8 +170,9 @@ honest item).
   applicable and, as every `observed_defect` mark, decides nothing (2.4b); a mark naming finding
   `54` is ignored and counted.
 - New identifiers: none.
-- Corpus: add `P1/resync-mark-finding-version-two` (finding `50`, `readable`, not counted as
-  ignored). Engines: not established.
+- Corpus: compare `P1/marks-known-finding-code` (finding `50`, zero ignored) with
+  `P1/marks-future-finding-code` (finding `54`, one ignored). Both openers are readable.
+  Judge the segment declaration separately under P2 §7. Engines: not established.
 
 **B-6. A storage rewrite only in a segment of registry version 3** (P1-40, P1-40a, 3.1 A STORAGE
 REWRITE).
