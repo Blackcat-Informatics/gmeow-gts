@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn path_dictionary(mut w: Writer, labels: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x04\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x84")
+    for label in labels {
+        p.push_byte(0x41)
+        p.push_byte(label)
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+test "L1 section 12.1 path digest is independent of blank labels and row order" {
+    let expected = std.enc.hex_decode_vec("15da0b8d7fc3f8829c516a8dc98fdf387a0854eae0c72b9041ff443a18fb27f8")?
+    for reverse in [true, false] {
+        let w = Writer.new()
+        if reverse {
+            path_dictionary(mut w, b"bcad")
+            quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x04\x20\x20\x83\x03\x20\x20")
+        } else {
+            path_dictionary(mut w, b"abcd")
+            quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x02\x01\x01\x83\x01\x01\x01")
+        }
+        let _ = w.commit()
+        let bytes = w.finish()
+        let report = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 180 } })?
+        assert report.content_digest is .Present(digest) && digest[..] == expected
+        assert report.iri_graph is .None
+        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 179 } })
+        assert short.segments[0].content_digest == report.content_digest
+        assert short.findings[0].reason == .Some(.RefusalWeight)
+    }
+}
+
+test "L1 blank identities are local to each segment and equal components get distinct offsets" {
+    let file: Vec<u8> = []
+    for i in 0..2 {
+        let w = Writer.for_append(mut file, ReadOptions {})?
+        path_dictionary(mut w, b"abcd")
+        quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x01")
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read_sound(file, ReadOptions {})?
+    assert r.segments[0].content_digest == r.segments[1].content_digest
+    assert r.content_digest is .Present(_) && r.content_digest != r.segments[0].content_digest
+    let single = Writer.new()
+    path_dictionary(mut single, b"acbd")
+    quad_frame(mut single, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x00\x02\x82\x01\x01\x82\x01\x01")
+    let _ = single.commit()
+    assert read_sound(single.finish(), ReadOptions {})?.content_digest == r.content_digest
+}
+
+test "L1 unresolved symmetry does not borrow positions from the dictionary" {
+    let w = Writer.new()
+    path_dictionary(mut w, b"abcd")
+    quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x02\x01\x21\x83\x01\x01\x01")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})
+    assert r.content_digest == .Unsupported && r.segments[0].content_digest == .Unsupported
+}

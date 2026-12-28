@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A ground line enters the final sequence directly. A line with a
+/// blank node belongs to exactly one component (L1 §7.1).
+priv fn partition_line(mut lines: Vec<std.bytes.Bytes>, mut free: Vec<MaskedLine>, move line: MaskedLine) {
+    if line.nodes.is_empty() { lines.push(move line.bytes) } else { free.push(move line) }
+}
+
+priv fn byte_order(a: [u8], b: [u8]) -> Ordering {
+    if precedes(a, b) { return .Less }
+    if precedes(b, a) { return .Greater }
+    .Equal
+}
+
+/// Build the incidence list once and visit each line and node once.
+/// A repeated blank in a line needs no special traversal rule.
+priv fn connected(lines: [MaskedLine]) -> Vec<Vec<u64>> {
+    let incident: Vec<Vec<u64>> = []
+    let ids: Map<u64, u64> = Map.new()
+    for i in 0..lines.len() {
+        for id in lines[i].nodes {
+            let n = ids.get_cloned(id) ?? ids.len()
+            if n == ids.len() {
+                ids.insert(id, n)
+                incident.push([])
+            }
+            incident[n].push(i)
+        }
+    }
+    let groups: Vec<Vec<u64>> = []
+    let visited: Vec<bool> = Vec.filled(lines.len(), false)
+    for first in 0..lines.len() {
+        if visited[first] { continue }
+        let queue: Vec<u64> = [first]
+        visited[first] = true
+        let cursor: u64 = 0
+        while cursor < queue.len() {
+            for id in lines[queue[cursor]].nodes {
+                if ids.get_cloned(id) is .Some(n) {
+                    for i in incident[n] {
+                        if !visited[i] {
+                            visited[i] = true
+                            queue.push(i)
+                        }
+                    }
+                    incident[n].clear()
+                }
+            }
+            cursor += 1
+        }
+        groups.push(move queue)
+    }
+    groups
+}
+
+/// The certificate uses local positions. Only the final line sequence
+/// adds the component's offset.
+priv fn fixed_line(
+    line: MaskedLine, positions: Map<u64, u64>, offset: u64, mut largest: u64,
+) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.with_capacity(line.bytes.len() + 8 * line.nodes.len())
+    let start: u64 = 0
+    for i in 0..line.nodes.len() {
+        let id = line.nodes[i]
+        let .Some(local) = positions.get_cloned(id) else { return .None }
+        if local > largest { largest = local }
+        out.push_bytes(line.bytes.view_of()[start..line.offsets[i]])
+        out.push_byte(5)
+        out.push_u64_be(local + offset)
+        start = line.offsets[i] + 1
+    }
+    out.push_bytes(line.bytes.view_of()[start..])
+    .Some(move out)
+}
+
+priv struct Component {
+    identity: [u8; 32]
+    first: u64
+    selected: Vec<u64>
+    positions: Map<u64, u64>
+}
+
+/// A discrete partition takes L1 rule 1. Every entry is emitted at
+/// this call, ordered by its largest path position and then its bytes.
+priv fn discrete_component(
+    names: [Symbol], lines: [MaskedLine], move selected: Vec<u64>, key: [u32; 8],
+) -> Option<Component> {
+    let .Some(order) = fresh(lines, mut selected) else { return .None }
+    let positions: Map<u64, u64> = Map.new()
+    let first = order[0]
+    for i in 0..order.len() {
+        positions.insert(order[i], i)
+        if precedes(names[order[i]].source, names[first].source) { first = order[i] }
+    }
+    let entries: Vec<std.bytes.Bytes> = []
+    for i in selected {
+        let largest: u64 = 0
+        let .Some(bytes) = fixed_line(lines[i], positions, 0, mut largest) else { return .None }
+        let entry = std.bytes.Bytes.with_capacity(8 + bytes.len())
+        entry.push_u64_be(largest)
+        entry.push_bytes(bytes)
+        entries.push(move entry)
+    }
+    entries.sort_by { a, b => byte_order(a, b) }
+    let header = std.bytes.Bytes.new()
+    header.push_u64_be(order.len())
+    header.push_u64_be(entries.len())
+    let h = gts.blake3.Hasher.derive(key)
+    h.update(header)
+    for entry in entries { h.update(entry) }
+    let children: [u8; 8] = [0; 8]
+    h.update(children)
+    .Some(Component { identity: h.finish(), first, selected: move selected, positions: move positions })
+}
+
+/// A non-discrete partition needs another rule. Never use a label or
+/// an insertion order to assign the remaining positions.
+priv fn fix_components(names: [Symbol], lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>) -> bool {
+    let components: Vec<Component> = []
+    let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
+    for selected in move connected(lines) {
+        let .Some(c) = discrete_component(names, lines, move selected, key) else { return false }
+        components.push(move c)
+    }
+    components.sort_by { a, b => {
+        if a.identity != b.identity { byte_order(a.identity, b.identity) }
+        else { byte_order(names[a.first].source, names[b.first].source) }
+    } }
+    let offset: u64 = 0
+    for c in components {
+        for i in c.selected {
+            let largest: u64 = 0
+            let .Some(bytes) = fixed_line(lines[i], c.positions, offset, mut largest) else { return false }
+            out.push(move bytes)
+        }
+        offset += c.positions.len()
+    }
+    true
+}

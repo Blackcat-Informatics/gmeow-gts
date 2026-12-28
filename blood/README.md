@@ -114,7 +114,8 @@ counts add and a graph with statements loses its empty declaration. If the
 count overflows, the reader reports a width refusal after weight admission
 and delivers the largest unsigned 64-bit count. A held row leaves the other
 rows available and withholds the digest. A stopped read or a contribution
-outside the supported fold leaves the graph absent.
+outside the supported fold leaves the graph absent. A fold using blank nodes
+also leaves this IRI result absent, even when the reader computes its digest.
 
 `Report.blobs` lists distinct blob names, minimum declared lengths, media types and availability.
 `FrameReport.verified` supplies complete bytes by declaration, including the directory index
@@ -141,8 +142,12 @@ labelling. It counts rows, entries, blob declarations, typed values and nested
 triple candidates before union. This includes components that name a triple
 reserved later in the same segment. A size refusal spends no labelled bytes.
 
-The reader computes the L1 digest for empty folds and folds containing any
-combination of IRI quads, IRI annotations, empty IRI graphs and blob declarations.
+The reader computes the L1 digest for empty folds and combinations of quads,
+annotations, empty graphs and blob declarations with IRIs and blank nodes.
+For blank nodes the reader separates connected components and refines each
+one independently. When every node has its own cell, it fixes positions by
+colour, hashes each component certificate and orders components by identity.
+A component that needs nesting or branching gives `ContentDigest.Unsupported`.
 Unused ordinary dictionary terms contribute no lines. The byte limit charges
 each distinct line and record in the segment folds and then in the file fold.
 A refusal leaves the graph and blob set available. `ContentDigest.Unsupported`
@@ -159,9 +164,9 @@ Even under an unreadable opener, the reader counts typed suppression and sealed 
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
 
-The engine lacks the fold for literals, blank nodes, triple terms, reifier bindings,
-binding records, suppression and typed values. It also lacks blank node labelling,
-canonical writing and verification,
+The engine lacks the fold for literals, triple terms, reifier bindings,
+binding records, suppression and typed values. It also lacks nested labelling,
+branch search, canonical writing and verification,
 summary, string and source index checks, signature verification, sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with

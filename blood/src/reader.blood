@@ -99,7 +99,7 @@ priv struct Segment {
     states: Vec<FrameState>
     facts: Map<u64, FrameFacts> = Map.new()
     records: u64 = 0
-    graph: Ground = Ground {}
+    graph: GraphFold = GraphFold {}
     final_index: Option<u64> = .None
     ordinals: Vec<u64> = []
     last_commit: Option<u64> = .None
@@ -1295,9 +1295,11 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     if !unavailable {
         blobs = .Some(blob_set(mut r.segments))
         if blobs is .Some(entries) {
-            let dataset = collect_ground(mut r.segments)
+            let dataset = collect_dataset(mut r.segments)
             content_digest = label_folds(mut r.segments, entries, dataset, r.capacity, mut r.findings)
-            if dataset.graph.complete { iri_graph = .Some(to_iri_graph(dataset)) }
+            if dataset.graph.complete && dataset.graph.blanks.is_empty() {
+                iri_graph = .Some(to_iri_graph(dataset))
+            }
         }
     }
     for s in mut r.segments {

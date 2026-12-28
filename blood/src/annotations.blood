@@ -48,6 +48,7 @@ priv fn spelling(
     } else if kind == 3 {
         let b = gts.cbor.read_bytes(p, mut at[0])?
         put_bytes(mut key, p[b.from..b.to])
+        for byte in p[b.from..b.to] { term.label.push(byte) }
     } else if kind == 4 {
         for i in 0..3 {
             term.parts[i] = gts.cbor.read_uint(p, mut at[i])?

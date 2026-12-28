@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// An incidence holds all the free occurrence numbers of one node in
+/// one line. The current statement kinds have at most three free slots.
+/// Pack the one-based numbers left to right in two bits each. Zero
+/// pads a proper prefix, so unsigned order is L1 list order.
+@derive(Copy)
+priv struct Incidence {
+    vertex: u64
+    label: u64
+}
+
+priv fn connect_line(mut edges: Vec<Vec<Incidence>>, line: u64, ids: [u64]) {
+    for i in 0..ids.len() {
+        let node = ids[i]
+        let label: u64 = 0
+        let repeated = false
+        let shift: u64 = 6
+        for j in 0..ids.len() {
+            if ids[j] != node { continue }
+            if j < i {
+                repeated = true
+                break
+            }
+            shift -= 2
+            label |= (j + 1) << shift
+        }
+        if repeated { continue }
+        edges[node].push(Incidence { vertex: line, label })
+        edges[line].push(Incidence { vertex: node, label })
+    }
+}
+
+/// L1 §5.1 stores nodes before lines. Adding the node count to every
+/// line colour makes the numeric order the queue's (side, colour) order.
+priv struct Partition {
+    order: Vec<u64> = []
+    position: Vec<u64> = []
+    colour: Vec<u64> = []
+    size: Vec<u64> = []
+    queue: std.BinaryHeap<u64> = std.BinaryHeap.new()
+    pending: Vec<bool> = []
+}
+
+priv fn enqueue(mut p: Partition, colour: u64) {
+    if p.pending[colour] { return }
+    p.pending[colour] = true
+    p.queue.push(std.u64.MAX - colour)
+}
+
+priv fn start_cell(mut p: Partition, count: u64) {
+    let c = p.order.len()
+    for i in c..c + count {
+        p.order.push(i)
+        p.position.push(i)
+        p.colour.push(c)
+        p.size.push(0)
+        p.pending.push(false)
+    }
+    p.size[c] = count
+    enqueue(mut p, c)
+}
+
+priv fn key_order(a: [u64], b: [u64]) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return a[i].cmp(b[i]) }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Only vertices with a nonempty key need to move. The untouched
+/// vertices stay in the first fragment, whose key is the empty list.
+priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<u64>]) {
+    let c = p.colour[touched[0]]
+    let end = c + p.size[c]
+    let first = end - touched.len()
+    let largest = c
+    let queued = p.pending[c]
+    p.size[c] = first - c
+    let start: u64 = 0
+    while start < touched.len() {
+        let next = start + 1
+        while next < touched.len() && keys[touched[start]] == keys[touched[next]] { next += 1 }
+        let fragment = first + start
+        p.size[fragment] = next - start
+        if p.size[fragment] > p.size[largest] { largest = fragment }
+        for i in start..next {
+            let v = touched[i]
+            let dest = first + i
+            let old = p.position[v]
+            let other = p.order[dest]
+            p.order[old] = other
+            p.position[other] = old
+            p.order[dest] = v
+            p.position[v] = dest
+            p.colour[v] = fragment
+        }
+        start = next
+    }
+    if c + p.size[c] == end { return }
+    let f = c
+    while f < end {
+        if queued || f != largest { enqueue(mut p, f) }
+        f += p.size[f]
+    }
+}
+
+/// L1 §5.5. Freeze the splitter before visiting the other side. Sort
+/// just the incident vertices of cells that can still split.
+priv fn refine(mut p: Partition, edges: [Vec<Incidence>]) {
+    let keys: Vec<Vec<u64>> = []
+    for i in 0..edges.len() { keys.push([]) }
+    let touched: Vec<u64> = []
+    while p.queue.pop() is .Some(item) {
+        let c = std.u64.MAX - item
+        p.pending[c] = false
+        touched.clear()
+        for i in c..c + p.size[c] {
+            for edge in edges[p.order[i]] {
+                let v = edge.vertex
+                if p.size[p.colour[v]] == 1 { continue }
+                if keys[v].is_empty() { touched.push(v) }
+                keys[v].push(edge.label)
+            }
+        }
+        for v in touched { keys[v].sort() }
+        touched.sort_by { a, b => {
+            if p.colour[a] != p.colour[b] { p.colour[a].cmp(p.colour[b]) }
+            else { key_order(keys[a], keys[b]) }
+        } }
+        let start: u64 = 0
+        while start < touched.len() {
+            let next = start + 1
+            while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
+            split_cell(mut p, touched[start..next], keys)
+            start = next
+        }
+        for v in touched { keys[v].clear() }
+    }
+}
+
+/// Fresh refinement for one connected component. Node numbers in
+/// the returned order belong to this component alone.
+priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>) -> Option<Vec<u64>> {
+    selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
+    let nodes: Map<u64, u64> = Map.new()
+    for i in selected {
+        for id in lines[i].nodes {
+            if !nodes.contains(id) { nodes.insert(id, nodes.len()) }
+        }
+    }
+    let n = nodes.len()
+    let p = Partition {}
+    start_cell(mut p, n)
+    let edges: Vec<Vec<Incidence>> = []
+    for i in 0..n + selected.len() { edges.push([]) }
+    let start: u64 = 0
+    for j in 0..selected.len() {
+        let line = lines[selected[j]]
+        let ids: Vec<u64> = []
+        for id in line.nodes {
+            let .Some(local) = nodes.get_cloned(id) else { return .None }
+            ids.push(local)
+        }
+        connect_line(mut edges, n + j, ids)
+        if j + 1 == selected.len() || line.bytes.view_of() != lines[selected[j + 1]].bytes.view_of() {
+            start_cell(mut p, j + 1 - start)
+            start = j + 1
+        }
+    }
+    refine(mut p, edges)
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if p.size[i] != 1 { return .None }
+        order.push(nodes.keys_view()[p.order[i]])
+    }
+    .Some(move order)
+}

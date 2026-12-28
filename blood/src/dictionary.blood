@@ -47,6 +47,7 @@ priv struct TermFact {
     id: u64
     kind: u64
     iri: Option<str> = .None
+    label: Vec<u8> = []
     invalid: bool = false
     datatype: Option<u64> = .None
     parts: [u64; 3] = [0; 3]
@@ -58,7 +59,7 @@ priv struct Defined {
     kind: u64
     readable: bool = false
     own: bool = false
-    iri: Option<u64> = .None
+    name: Option<u64> = .None
 }
 
 priv struct Dictionary {

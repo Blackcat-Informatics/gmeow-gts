@@ -72,32 +72,35 @@ priv fn blob_line(entry: BlobEntry) -> std.bytes.Bytes {
     line
 }
 
-/// L1 §7.6 orders all ground lines by their complete encodings. The
+/// L1 §7.6 orders all lines by their complete encodings. The
 /// eight-byte count enters the hash but contributes no labelled weight.
-priv fn ground_digest(entries: [BlobEntry], names: [str], graph: Ground) -> [u8; 32] {
+priv fn line_digest(entries: [BlobEntry], names: [Symbol], graph: GraphFold) -> ContentDigest {
     let lines: Vec<std.bytes.Bytes> = []
-    for q in graph.quads.keys_view() { lines.push(statement_line(names, q, 0)) }
+    let free: Vec<MaskedLine> = []
+    for q in graph.quads.keys_view() {
+        partition_line(mut lines, mut free, statement_line(names, q, 0))
+    }
     for q in graph.annotations.keys_view() {
-        if graph.annotations.get_cloned(q) is .Some(count) { lines.push(statement_line(names, q, count)) }
+        if graph.annotations.get_cloned(q) is .Some(count) {
+            partition_line(mut lines, mut free, statement_line(names, q, count))
+        }
     }
     for id in graph.empty.keys_view() {
-        let line = std.bytes.Bytes.new()
-        line.push_byte(0x43)
-        iri_bytes(mut line, names[id])
-        lines.push(move line)
+        let line = MaskedLine {}
+        line.bytes.push_byte(0x43)
+        put_symbol(mut line, names, id)
+        partition_line(mut lines, mut free, move line)
     }
+    if !free.is_empty() && !fix_components(names, free, mut lines) { return .Unsupported }
     for entry in entries { lines.push(blob_line(entry)) }
-    lines.sort_by { a, b => {
-        if precedes(a, b) { Ordering.Less }
-        else if precedes(b, a) { Ordering.Greater }
-        else { Ordering.Equal }
-    } }
+    lines.sort_by { a, b => byte_order(a, b) }
     let count = std.bytes.Bytes.new()
     count.push_u64_be(lines.len())
     let h = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
     h.update(count)
     for line in lines { h.update(line) }
-    h.finish()
+    let digest = h.finish()
+    if graph.held { .Absent } else { .Present(digest) }
 }
 
 priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> ContentDigest {
@@ -106,19 +109,18 @@ priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> Conten
     .Absent
 }
 
-priv fn label_ground(
-    entries: [BlobEntry], names: [str], graph: Ground,
+priv fn label_set(
+    entries: [BlobEntry], names: [Symbol], graph: GraphFold,
     mut budget: Budget, step: u8, mut findings: Vec<Finding>,
 ) -> ContentDigest {
     let weight: u64 = 0
     for q in graph.quads.keys_view() { weight = add(weight, quad_weight(names, q)) }
     for q in graph.annotations.keys_view() { weight = add(weight, 8 + quad_weight(names, q)) }
-    for id in graph.empty.keys_view() { weight = add(weight, 10 + names[id].len()) }
+    for id in graph.empty.keys_view() { weight = add(weight, 10 + names[id].text.len()) }
     for entry in entries { weight = add(weight, record_weight(entry)) }
     if spend(mut budget, weight) != .None { return no_label(.RefusalWeight, step, mut findings) }
     if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }
-    let digest = ground_digest(entries, names, graph)
-    if graph.held { .Absent } else { .Present(digest) }
+    line_digest(entries, names, graph)
 }
 
 /// The file and each segment have distinct sets, sizes and
@@ -153,13 +155,13 @@ priv fn label_folds(
         let own_findings: Vec<Finding> = []
         if segments.len() == 1 {
             segments[i].records = file.len()
-            digest = label_ground(file, dataset.names.keys_view(), segments[i].graph,
+            digest = label_set(file, dataset.names.keys_view(), segments[i].graph,
                 mut budget, 15, mut own_findings)
         } else {
             let by_name: Map<DigestKey, u64> = Map.new()
             let own = collect_blobs(segments[i..i + 1], mut by_name)
             segments[i].records = own.len()
-            digest = label_ground(own, dataset.names.keys_view(), segments[i].graph,
+            digest = label_set(own, dataset.names.keys_view(), segments[i].graph,
                 mut budget, 15, mut own_findings)
         }
         if !own_findings.is_empty() {
@@ -171,5 +173,5 @@ priv fn label_folds(
     if total > limit { return no_label(.RefusalSize, 18, mut findings) }
     if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
     if !supported || !dataset.graph.complete { return .Unsupported }
-    label_ground(file, dataset.names.keys_view(), dataset.graph, mut budget, 18, mut findings)
+    label_set(file, dataset.names.keys_view(), dataset.graph, mut budget, 18, mut findings)
 }

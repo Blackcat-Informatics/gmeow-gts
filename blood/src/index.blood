@@ -209,9 +209,9 @@ priv fn false_claim(mut f: FrameReport, reason: Reason) {
 
 /// P5 §4.1 counts accepted rows by their original predicate ids even
 /// when the union collapses duplicate quads or equivalent spellings.
-priv fn statistics_match(c: Claims, graph: Ground, records: u64) -> bool {
+priv fn statistics_match(c: Claims, graph: GraphFold, records: u64) -> bool {
     let lines = graph.quads.len() + graph.annotations.len() + graph.empty.len()
-    if c.lines != lines || c.blanks != 0 || c.records != records { return false }
+    if c.lines != lines || c.blanks != graph.blanks.len() || c.records != records { return false }
     if c.predicates.len() != graph.counts.len() { return false }
     for i in 0..c.predicates.len() {
         let (id, rows) = c.predicates[i]
