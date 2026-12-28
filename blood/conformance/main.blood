@@ -58,6 +58,8 @@ priv struct Run {
     wrap_errors: u64 = 0
     input_refusals: u64 = 0
     refusal_errors: u64 = 0
+    wire: u64 = 0
+    wire_errors: u64 = 0
     geometry: u64 = 0
     geometry_errors: u64 = 0
     collections: u64 = 0
@@ -478,6 +480,10 @@ priv fn run_case(
         if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102"
             || stop == "83010003" || stop == "83010004" || stop == "83010006" || stop == "8102") {
             budget_stop(mut run, dir, name, c, stop)?
+        } else if name == "payload-reference.json" || name.starts_with("ser-") || name.starts_with("hctx-") || name == "resync-marker.json"
+            || name == "resync-writer-fits.json" || name == "boundary-hint-embedded.json"
+            || name == "preimage-stored.json" || name == "preimage-identity.json" {
+            wire_case(mut run, dir, name, c)?
         } else if name == "p8-wrap-pk-length.json" {
             wrap_refusal(mut run, c)?
         } else if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
@@ -814,14 +820,14 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
 }
 
 priv fn Run.has_errors(r: Run) -> bool {
-    r.current.mismatched > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
+    r.current.mismatched > 0 || r.wire_errors > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
         || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
         || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
         || r.wrap_errors > 0
 }
 
 priv fn Run.has_checks(r: Run) -> bool {
-    r.current.matched + r.current.mismatched + r.substring_cases + r.geometry + r.collections
+    r.current.matched + r.current.mismatched + r.wire + r.substring_cases + r.geometry + r.collections
         + r.proofs + r.produced + r.source_cases + r.summary_cases + r.appends + r.crypto_stops
         + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals > 0
 }
@@ -845,6 +851,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
+        if run.wire > 0 {
+            run.lines.push_str("$part wire: ${run.wire} cases, ${run.wire_errors} mismatched\n")
+        }
         if run.geometry > 0 {
             run.lines.push_str("$part parity geometry: ${run.geometry} cases, ${run.geometry_errors} mismatched\n")
         }

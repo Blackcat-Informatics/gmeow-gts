@@ -276,6 +276,19 @@ and repaired bytes. An unavailable canonical level or an unsupported
 digest returns `ResultUnavailable` and leaves the buffer
 unchanged. The encoded findings can still reveal sealed content.
 
+### Check a wire position
+
+Use `gts.cbor.Walker.new().reaches(bytes, hint)` to test an offset
+against the walk from byte zero without recovery. A complete item
+embedded in a byte string cannot establish a boundary. The walk stops
+at a torn item, bad framing or a depth refusal.
+
+`gts.cbor.read_integer(bytes, mut at)` reads a shortest-form integer
+and returns the major type and unsigned argument in a `Head`.
+For a negative integer the value is minus one minus the argument.
+`gts.cbor.read_enum(bytes, mut at, last)` accepts consecutive unsigned
+codes from one through `last`. Both calls report a `Violation` on error.
+
 ### Use the delivered fold
 
 `Report.content` holds the ordered file fold. A failed read, an item
@@ -863,6 +876,17 @@ To replay one description, give its path relative to the expanded corpus directo
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
 The observer accepts inline read results and separate binary result files.
 A selection without current reads or standalone operation checks exits with status 2.
+
+For P1 the observer compares integer and length heads, the first
+serialization error, hash contexts, frame and storage preimages,
+the scan marker and boundary hints. It checks the resync writer
+example for a readable opener, matching identifier, mark counts
+and lengths, and adjacent tear and filler ranges ending at the opener.
+
+For whole reads of payload references it checks the decoded unit bytes,
+ordinary identifiers, commit root, charges and findings where supplied.
+It checks the parity span, repaired file digest and a fresh read of the
+copy. It lists the forward part and the historical reader separately.
 
 For P5 geometry the observer checks the field powers, the digest of all
 65,536 products, the Cauchy matrix and the payload lengths of two spans.

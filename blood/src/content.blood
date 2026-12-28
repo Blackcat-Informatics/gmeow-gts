@@ -6,10 +6,8 @@ namespace gts
 /// An unassigned positive enum in a foreign segment ends type checking at that field.
 priv fn enumeration(d: [u8], mut at: u64, largest: u64, foreign: bool) -> u64 fails { gts.cbor.Violation } {
     let place = at
-    let tag = gts.cbor.read_uint(d, mut at)?
-    if tag == 0 || tag > largest {
-        refuse(place, if foreign && tag > 0 { .UnknownFrameType } else { .UnregisteredValue })?
-    }
+    let tag = gts.cbor.read_enum(d, mut at, if foreign { std.u64.MAX } else { largest })?
+    if tag > largest { refuse(place, .UnknownFrameType)? }
     tag
 }
 
@@ -154,17 +152,14 @@ priv fn entries(
 }
 
 priv fn delta(d: [u8], mut at: u64, last: u64) -> u64 fails { gts.cbor.Violation } {
-    let .Whole(h) = gts.cbor.read_head(d, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
-    if h.major <= gts.cbor.ARRAY && !h.is_shortest() { refuse(at, .NotDeterministic)? }
+    let start = at
+    let h = gts.cbor.read_integer(d, mut at)?
     if h.major == gts.cbor.NEGATIVE {
-        if h.arg >= last { refuse(at, .OutOfRange)? }
-        at += h.size
+        if h.arg >= last { refuse(start, .OutOfRange)? }
         return last - h.arg - 1
     }
-    let start = at
-    let n = gts.cbor.read_uint(d, mut at)?
-    if n > std.u64.MAX - last { refuse(start, .OutOfRange)? }
-    last + n
+    if h.arg > std.u64.MAX - last { refuse(start, .OutOfRange)? }
+    last + h.arg
 }
 
 /// Decode runs without materializing the expanded column, even at the maximum count.

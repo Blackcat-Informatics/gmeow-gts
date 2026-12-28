@@ -259,6 +259,19 @@ priv fn walk_one(mut w: Walker, d: [u8], mut i: u64) -> Extent {
     }
 }
 
+/// Check a P1 §6.2 boundary hint by walking from byte zero without
+/// recovery. A local item at the hint proves nothing. A torn item,
+/// bad framing or depth refusal ends the walk at that item's start.
+pub fn Walker.reaches(mut w: Walker, d: [u8], hint: u64) -> bool {
+    if hint > d.len() { return false }
+    let at: u64 = 0
+    while at < hint {
+        let .Complete { end } = w.walk(d, at) else { return false }
+        at = end
+    }
+    at == hint
+}
+
 /// The reason for which the closed grammar refuses a head at any position, if it does.
 priv fn head_fault(h: Head) -> Option<gts.Reason> {
     if h.major > ARRAY {
@@ -300,6 +313,27 @@ priv fn expect(d: [u8], mut at: u64, major: u8) -> u64 fails { Violation } {
 
 /// Reads a `uint`.
 pub fn read_uint(d: [u8], mut at: u64) -> u64 fails { Violation } { expect(d, mut at, UINT)? }
+
+/// Read a signed or unsigned integer, preserving the full CBOR argument.
+/// A negative integer has value -1 minus its unsigned argument.
+/// Reject a nonminimal head, a truncated argument or another major type.
+pub fn read_integer(d: [u8], mut at: u64) -> Head fails { Violation } {
+    let .Whole(h) = read_head(d, at) else { fail Violation { at, reason: .WrongLength } }
+    if d[at] == BREAK { fail Violation { at, reason: .WrongLength } }
+    if h.major <= ARRAY && !h.is_shortest() { fail Violation { at, reason: .NotDeterministic } }
+    if h.major > NEGATIVE { fail Violation { at, reason: .WrongType } }
+    at += h.size
+    h
+}
+
+/// Read a code from an enumeration with consecutive assignments starting
+/// at one. Reject zero and codes beyond the last assigned value.
+pub fn read_enum(d: [u8], mut at: u64, last: u64) -> u64 fails { Violation } {
+    let start = at
+    let n = read_uint(d, mut at)?
+    if n == 0 || n > last { fail Violation { at: start, reason: .UnregisteredValue } }
+    n
+}
 
 /// Reads the head of an array and returns its element count.
 pub fn read_array(d: [u8], mut at: u64) -> u64 fails { Violation } { expect(d, mut at, ARRAY)? }

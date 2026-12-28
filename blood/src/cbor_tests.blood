@@ -158,3 +158,11 @@ test "P5 a failed repair walk stops at the head that decides the failure" {
     assert w.walk_examined(hex("5f414058400102"), 0) == (Extent.Torn, 5u64)
     assert w.walk_examined(hex("815a01"), 0) == (Extent.Torn, 3u64)
 }
+
+test "P1 a local array ending on a known boundary does not establish its own start" {
+    let d = b"\x42\x81\x00\x01\x82\x01"
+    let w = Walker.new()
+    assert w.walk(d, 1) == .Complete { end: 3 }
+    assert w.reaches(d, 0) && !w.reaches(d, 1) && w.reaches(d, 3)
+    assert w.reaches(d, 4) && !w.reaches(d, d.len())
+}

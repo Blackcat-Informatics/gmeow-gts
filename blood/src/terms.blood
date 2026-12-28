@@ -3,15 +3,6 @@
 
 namespace gts
 
-priv fn read_integer(p: [u8], mut at: u64) -> gts.cbor.Head fails { gts.cbor.Violation } {
-    let .Whole(h) = gts.cbor.read_head(p, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
-    if p[at] == 0xff { refuse(at, .WrongLength)? }
-    if h.major <= gts.cbor.ARRAY && !h.is_shortest() { refuse(at, .NotDeterministic)? }
-    if h.major > gts.cbor.NEGATIVE { refuse(at, .WrongType)? }
-    at += h.size
-    h
-}
-
 priv fn typed_value(p: [u8], mut at: u64, foreign: bool) -> TypedValue fails { gts.cbor.Violation } {
     let start = at
     let n = gts.cbor.read_array(p, mut at)?
@@ -25,11 +16,11 @@ priv fn typed_value(p: [u8], mut at: u64, foreign: bool) -> TypedValue fails { g
     }
     if tag == 2 { return .Uint(gts.cbor.read_uint(p, mut at)?) }
     if tag == 3 {
-        let h = read_integer(p, mut at)?
+        let h = gts.cbor.read_integer(p, mut at)?
         return .Int { negative: h.major == gts.cbor.NEGATIVE, argument: h.arg }
     }
     if tag == 4 {
-        let time = read_integer(p, mut at)?
+        let time = gts.cbor.read_integer(p, mut at)?
         if time.major == gts.cbor.UINT && time.arg > 253402300799
             || time.major == gts.cbor.NEGATIVE && time.arg >= 62135596800 { refuse(start, .OutOfRange)? }
         let ns = gts.cbor.read_uint(p, mut at)?

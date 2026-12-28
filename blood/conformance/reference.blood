@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// Verify every ordinary identifier and the root the reader actually
+/// accepted. The storage choice must not alter either.
+priv fn same_commit(s: gts.SegmentReport, expected: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation,
+} {
+    let ids = expected.field("identifiers")?
+    for f in s.frames {
+        if f.transparent { continue }
+        let .Some(id) = f.effective_identifier else { return false }
+        if f.link != .Linked || std.enc.hex_str(id) != next_part(mut ids)?.as_str()? { return false }
+    }
+    ids.next_elem()? is .None && s.commit_roots.len() == 1
+        && s.committed_frames == expected.field("committed_frames")?.as_u64()?
+        && std.enc.hex_str(s.commit_roots[0].digest) == expected.field("commit_root")?.as_str()?
+}
+
+/// Compare the parity frame's actual covered interval, including the
+/// short representation of a reference in the protected stream.
+priv fn same_protection(
+    s: gts.SegmentReport, input: [u8], expected: std.json.Cursor,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let span = expected.field("span")?
+    let first = next_part(mut span)?.as_u64()?
+    let end = next_part(mut span)?.as_u64()?
+    if span.next_elem()? is .Some(_) { fail BadExpectation {} }
+    for f in s.frames {
+        if !f.transparent || f.frame_type != .Some(16) { continue }
+        let fields = record(input, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
+        let content = record(input, fields[4], 5)?
+        let mismatch = false
+        for finding in f.findings {
+            if finding.code == .ParityMismatch { mismatch = true }
+            if finding.code == .ParityDamaged { return false }
+        }
+        return f.payload == .Verified && number(input, content[1])? == first && number(input, content[2])? == end
+            && f.offset == end && expected.field("parity_mismatch")?.as_bool()? == mismatch
+    }
+    false
+}
+
+priv fn same_reference_error(f: gts.FrameReport, expected: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation,
+} {
+    let fields = expected.field("finding")?
+    let code = next_part(mut fields)?.as_str()?
+    let why = next_part(mut fields)?.as_str()?
+    let reason = match why {
+        "reference_target" => gts.Reason.ReferenceTarget
+        "payload_digest" => gts.Reason.PayloadDigest
+        "decoded_length" => gts.Reason.DecodedLength
+        "total_decoded" => gts.Reason.TotalDecoded
+        _ => { fail BadExpectation {} }
+    }
+    let count: Option<u64> = .None
+    let finding = gts.FindingCode.DamagedFrame
+    if code == "exceeds_capacity" {
+        finding = .ExceedsCapacity
+        count = .Some(next_part(mut fields)?.as_u64()?)
+        let payload = expected.field("payload")?
+        if next_part(mut payload)?.as_str()? != "unchecked" || next_part(mut payload)?.as_str()? != "exceeds_capacity"
+            || payload.next_elem()? is .Some(_) || f.payload != .Unchecked(.ExceedsCapacity)
+            || f.fold != .Opaque(.ExceedsCapacity) || expected.field("complete")?.as_bool()? { return false }
+    } else if code != "damaged_frame" || f.payload != .Damaged || expected.field("payload")?.as_str()? != "damaged" {
+        return false
+    }
+    if fields.next_elem()? is .Some(_) { fail BadExpectation {} }
+    let hits: u64 = 0
+    for v in f.findings {
+        if v.code == finding && v.reason == .Some(reason) && v.count == count { hits += 1 }
+    }
+    hits == 1
+}
+
+priv fn check_reference_case(
+    input: [u8], capacity: gts.Capacity, expected: std.json.Cursor,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let ordinal = expected.u64_or("segment", 0)?
+    let item = expected.u64_or("item", 2)?
+    let observed = gts.observe(input, capacity) catch { _ => { fail BadExpectation {} } }
+    let scope = gts.SelectionScope { object_digest: observed.digest(), audience: [0; 32] }
+    let evidence = observed.unit_evidence(scope.audience)
+    if expected.opt_str("decoded_hex")? is .Some(hex) {
+        // A complete match at zero on a verified unit of this exact length
+        // compares every decoded octet, including the referenced occurrence.
+        if item == 0 { fail BadExpectation {} }
+        let bytes = std.enc.hex_decode_vec(hex)?
+        let target = gts.UnitTarget {
+            position: item - 1, digest: gts.hash.Contexts.new().unit_digest(bytes), length: bytes.len(),
+        }
+        let scan = evidence.scan(scope, [gts.StreamUnit { segment: ordinal, target }], bytes)
+        if !scan.complete || scan.offsets != [0] { return false }
+    }
+    let report = evidence.into_observation().into_report()
+    if ordinal >= report.segments.len() { return false }
+    let s = report.segments[ordinal]
+    if item == 0 || item > s.frames.len() { return false }
+    let f = s.frames[item - 1]
+    if f.position != item { return false }
+    if expected.opt_field("finding")? is .Some(_) {
+        if !same_reference_error(f, expected)? { return false }
+    } else if expected.field("payload")?.as_str()? != "verified" || f.payload != .Verified { return false }
+    if expected.opt_str("stored")? is .Some(stored) {
+        if stored != "absent" || f.stored != .None || !same_commit(s, expected)? { return false }
+    }
+    if expected.opt_u64("charged_through_item")? is .Some(n) {
+        if capacity.decoded_bytes_per_read != n || n == 0 { return false }
+        let short = capacity.clone()
+        short.decoded_bytes_per_read = n - 1
+        let limited = gts.read(input, gts.ReadOptions { capacity: short }) catch { _ => { fail BadExpectation {} } }
+        if ordinal >= limited.segments.len() || item > limited.segments[ordinal].frames.len() { return false }
+        let refused = limited.segments[ordinal].frames[item - 1]
+        if refused.payload != .Unchecked(.ExceedsCapacity) || refused.findings.is_empty()
+            || refused.findings[0].reason != .Some(.TotalDecoded) || refused.findings[0].count != .Some(n) { return false }
+    }
+    if expected.opt_field("span")? is .Some(_) && !same_protection(s, input, expected)? { return false }
+    if expected.opt_str("repair")? is .Some(outcome) {
+        if outcome != "repaired" || expected.field("target_payload")?.as_str()? != "damaged"
+            || s.frames[0].payload != .Damaged || expected.field("fresh_payload")?.as_str()? != "verified" { return false }
+        let .Some(copy) = report.repaired_copy else { return false }
+        if std.enc.hex_str(std.crypto.sha256(copy)) != expected.field("repaired_sha256")?.as_str()? { return false }
+        let fresh = gts.read(copy, gts.ReadOptions { capacity: capacity.clone() }) catch { _ => { fail BadExpectation {} } }
+        if ordinal >= fresh.segments.len() || item > fresh.segments[ordinal].frames.len() { return false }
+        return fresh.segments[ordinal].frames[item - 1].payload == .Verified
+    }
+    true
+}
