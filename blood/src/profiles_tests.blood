@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "distribution checks respect the selected prefix across segments" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(1), false)
+    let bytes = w.finish()
+    let other = Writer.new()
+    for byte in other.finish() { bytes.push(byte) }
+    let p = ProfileChecks.new()
+    assert !p.select(1, 0) && !p.select(2, 1)
+    assert p.select(1, 1)
+    let first = read(bytes, ReadOptions { profiles: p })?
+    let a = first.segments[0].findings
+    assert a.len() == 1 && a[0] == violation(1, 1, .None, .None)
+    assert p.select(1, 2) && !p.select(1, 6)
+    let both = read(bytes, ReadOptions { profiles: p })?
+    let b = both.segments[0].findings
+    assert b.len() == 2 && b[1] == violation(1, 2, .None, .Some(2))
+}
+
+test "stream parity becomes due after the reaching item only for check two" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+    let data: Vec<u8> = []
+    for i in 0..2 * SPAN_MAX { data.push(71) }
+    let _ = w.blob(data, .None)
+    let end = w.out.len()
+    let _ = w.commit()
+    let bytes = w.finish()
+    let p = ProfileChecks.new()
+    assert p.select(3, 1)
+    let first = read(bytes, ReadOptions { profiles: p })?
+    assert first.segments[0].frames[0].findings.is_empty()
+    assert p.select(3, 2)
+    let prefix = read(bytes[0..end], ReadOptions { profiles: p })?
+    for f in prefix.segments[0].frames[0].findings { assert f.code != .ProfileViolation }
+    let full = read(bytes, ReadOptions { profiles: p })?
+    let list = full.segments[0].frames[0].findings
+    assert list.len() == 1 && list[0] == violation(3, 2, .Some(1), .Some(2))
+}

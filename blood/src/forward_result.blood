@@ -34,7 +34,7 @@ pub struct ForwardResult {
 /// Append the P7 read_result with forward access, mark limits, canonical verification keys,
 /// absent content digests and the original caller limits.
 pub fn ForwardResult.encode(r: ForwardResult, mut out: std.bytes.Bytes) {
-    put_read_result(mut out, r.capacity, 2, r.marks, r.verifier.keys, r.segments, r.findings,
+    put_read_result(mut out, r.capacity, 2, ProfileChecks {}, r.marks, r.verifier.keys, r.segments, r.findings,
         .Absent, r.visible, r.end, r.left_out)
 }
 
@@ -142,7 +142,7 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
         s.findings.push(Finding { code: .UnsupportedRegistryVersion, step: STEP_OPENER })
     }
     if f.profile is .Some(profile) {
-        s.findings.push(Finding { code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: STEP_ITEM })
+        s.findings.push(Finding { code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: 21 })
     }
     if f.canonical is .Some(_) {
         s.canonical_result = CanonicalResult { claimed: true, structure: .Access, labelling: .Access, storage: .Access }

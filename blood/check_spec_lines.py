@@ -50,10 +50,19 @@ def tests():
 
 
 def check_printed_examples(checkout, observations):
-    """Compare Blood's rendered records with the bytes in the P2 text."""
+    """Compare Blood's rendered records with the bytes in P2 and the profiles."""
     source = (checkout / "docs/v2/P2.md").read_text()
     section = source.split("## 10. Worked examples", 1)[1]
     for line in observations:
+        if "PF-stream/pf-example-bytes.json#" in line:
+            row = json.loads(line)
+            part = {"0": "PF-stream", "1": "PF-container"}[row["id"].split("#")[1]]
+            profile = (checkout / "docs/v2" / f"{part}.md").read_text()
+            (printed,) = re.findall(r"`(87 18 2e(?: [0-9a-f]{2})+)`", profile)
+            data = bytes.fromhex(printed)
+            if data.hex() != row["encoded_hex"] or len(data) != row["length"]:
+                raise SystemExit(f"{part} example prints different bytes")
+            continue
         if "P2/registry__example__" not in line:
             continue
         row = json.loads(line)

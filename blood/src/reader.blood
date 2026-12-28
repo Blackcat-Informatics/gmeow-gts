@@ -27,6 +27,7 @@ pub struct ReadFailure {
 
 @derive(Eq, Show)
 pub struct ReadOptions {
+    pub profiles: ProfileChecks = ProfileChecks {}
     pub capacity: Capacity = Capacity {}
     /// Absent ignores advisory marks. Present applies only valid hostile marks.
     pub marks: Option<MarkLimits> = .None
@@ -161,6 +162,7 @@ priv fn Excluded.frame(mut e: Excluded, kind: Option<u64>) {
 }
 
 priv struct State {
+    profiles: ProfileChecks = ProfileChecks {}
     excluded: Excluded = Excluded {}
     capacity: Capacity
     marks: Option<MarkLimits> = .None
@@ -894,9 +896,9 @@ priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgemen
             s.report.header_identifier = .Some(s.id)
             s.chain.last = s.id
             s.chain.head = s.id
-            if f.profile is .Some(profile) {
+            if f.profile is .Some(profile) && check_count(r.profiles, profile) == 0 {
                 s.report.findings.push(Finding {
-                    code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: STEP_ITEM,
+                    code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: 21,
                 })
             }
         }
@@ -1334,7 +1336,7 @@ priv fn walk_input(d: [u8], options: ReadOptions) -> State {
     let limit = d.len()
     if options.failure is .Some(f) { limit = std.num.min(limit, f.offset) }
     let r = State {
-        capacity: options.capacity.clone(), marks: options.marks, failed, keys: gts.hash.Contexts.new(),
+        profiles: options.profiles, capacity: options.capacity.clone(), marks: options.marks, failed, keys: gts.hash.Contexts.new(),
         formed: Budget { limit: options.capacity.formed_bytes_per_read },
     }
     let w = gts.cbor.Walker.new()
@@ -1445,7 +1447,9 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
             predecessor = .Some(Predecessor { head: last.chain.head, ordinal: last.lineage ?? 0 })
         }
     }
+    let segment_count = r.segments.len()
     for s in move r.segments {
+        profile_checks(mut s, r.profiles, segment_count)
         s.report.integrity = segment_integrity(s.report, s.damaged_region)
         let i: u64 = 0
         for f in mut s.report.frames {
@@ -1471,7 +1475,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
     }
     Report {
         labelling: move pending.labels.statistics, labelling_limit: move pending.labels.refusal,
-        capacity: move r.capacity, marks: r.marks, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
+        profiles: r.profiles, capacity: move r.capacity, marks: r.marks, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
         content: move pending.content, values: move values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
         segments, findings: r.findings, visible: r.excluded.visible,
         end, left_out: r.excluded.count,

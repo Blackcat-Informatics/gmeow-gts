@@ -11,6 +11,7 @@ pub enum Subject {
     FrameType(u64)
     SignatureAlgorithm(u64)
     Profile(u64)
+    ProfileCheck { profile: u64, check: u64 }
     ItemKind(u64)
 }
 
@@ -207,6 +208,7 @@ pub fn FileEnd.code(e: FileEnd) -> u64 {
 
 /// The wire result of a file.
 pub struct Report {
+    priv profiles: ProfileChecks = ProfileChecks {}
     priv capacity: Capacity
     /// The caller's unchanged P7 limits, even when no mark applies.
     pub marks: Option<MarkLimits> = .None
@@ -284,6 +286,12 @@ pub fn Finding.encode(f: Finding, mut out: std.bytes.Bytes) {
                 put_array(mut out, 2)
                 put_uint(mut out, 3)
                 put_uint(mut out, n)
+            }
+            .ProfileCheck { profile, check } => {
+                put_array(mut out, 3)
+                put_uint(mut out, 4)
+                put_uint(mut out, profile)
+                encode_option(mut out, .Some(check))
             }
             .Profile(n) => {
                 put_array(mut out, 3)

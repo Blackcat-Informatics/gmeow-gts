@@ -371,6 +371,7 @@ priv fn same_segment(
 
 /// The recorded read parameters are present even when a case omits their JSON rendering.
 pub struct Reader {
+    pub profiles: gts.ProfileChecks
     pub registry: u64
     pub marks: Option<gts.MarkLimits>
     pub capacity: gts.Capacity
@@ -430,8 +431,13 @@ pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
             formed_bytes_per_read: number(d, m[6])?, labelled_bytes_per_read: number(d, m[7])?,
         })
     }
+    let profiles = gts.ProfileChecks.new()
+    for entry in elements(d, e[2])? {
+        let pair = record(d, entry, 2)?
+        let _ = profiles.select(number(d, pair[0])?, number(d, pair[1])?)
+    }
     Reader {
-        keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: limits, access: n[10],
+        profiles, keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: limits, access: n[10],
         capacity: gts.Capacity {
             stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
             labelling_units: n[2], cryptographic_units: n[3], decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],

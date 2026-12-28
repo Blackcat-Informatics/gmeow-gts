@@ -562,8 +562,15 @@ the same remaining capacity. A byte target moves by the displacement of
 its resync item. It judges the file fold and the folds of segments with
 overlapping frames. The frames keep their payload and fold states.
 
+Whole reads default to no profile checks. Use `ProfileChecks.new()` and
+`select(profile, n)` to request checks 1 through `n`. Set
+`ReadOptions.profiles` to that selection. Distribution (1) supports
+checks 1 through 5 and stream (3) supports checks 1 and 2. An invalid
+selection returns false and preserves the previous selection. A declared
+profile without a selection gives `profile_not_checked`.
+
 Call `report.encode(mut out)` to append a P7 `read_result` for a whole
-read. It records `second_only`, registry 3, no implemented profiles, the
+read. It records `second_only`, registry 3, the selected profile checks, the
 caller's capacity including both initial credits, the original mark limits and the
 canonical verification inputs. It omits opening inputs, delivered content
 and repaired bytes. An unavailable canonical level or an unsupported

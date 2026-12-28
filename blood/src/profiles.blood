@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// R21 prefixes supported by a whole read. The default runs no checks.
+@derive(Copy, Eq, Show)
+pub struct ProfileChecks {
+    priv distribution: u64 = 0
+    priv stream: u64 = 0
+}
+
+/// Start with no selected checks.
+pub fn ProfileChecks.new() -> ProfileChecks { ProfileChecks {} }
+
+/// Select the first n checks of one profile. Return false without
+/// changing the selection for an unknown profile or invalid prefix.
+pub fn ProfileChecks.select(mut p: ProfileChecks, profile: u64, n: u64) -> bool {
+    if n == 0 { return false }
+    if profile == 1 && n <= 5 { p.distribution = n }
+    else if profile == 3 && n <= 2 { p.stream = n }
+    else { return false }
+    true
+}
+
+priv fn check_count(p: ProfileChecks, profile: u64) -> u64 {
+    match profile { 1 => p.distribution, 3 => p.stream, _ => 0 }
+}
+
+priv fn put_profiles(p: ProfileChecks, mut out: std.bytes.Bytes) {
+    let n: u64 = 0
+    for code in [1u64, 3] {
+        if check_count(p, code) > 0 { n += 1 }
+    }
+    put_array(mut out, n)
+    for code in [1u64, 3] {
+        if check_count(p, code) == 0 { continue }
+        put_array(mut out, 2)
+        put_uint(mut out, code)
+        put_uint(mut out, check_count(p, code))
+    }
+}
+
+priv fn violation(profile: u64, check: u64, position: Option<u64>, count: Option<u64>) -> Finding {
+    Finding {
+        code: .ProfileViolation, subject: .Some(.ProfileCheck { profile, check }), position, count, step: 21,
+    }
+}
+
+priv fn distribution_checks(mut s: Segment, count: u64, segments: u64) {
+    let claim = s.report.canonical_result
+    if !claim.claimed || claim.structure is .Failed(_) || claim.labelling is .Failed(_) {
+        s.report.findings.push(violation(1, 1, .None, .None))
+    }
+    if count >= 2 && segments > 1 { s.report.findings.push(violation(1, 2, .None, .Some(segments))) }
+    if count < 3 { return }
+    for i in 0..s.states.len() {
+        let e = s.states[i].envelope
+        let .Some(kind) = e.frame_type else { continue }
+        let pos = s.report.frames[i].position
+        if e.decoded_length is .Some(n) && n > 67108864 {
+            s.report.frames[i].findings.push(violation(1, 3, .Some(pos), .Some(n)))
+        }
+        if count >= 4 {
+            let payload = if e.payload is .Some(span) { span.len() } else { 0u64 }
+            for size in [payload, element_length(e, 4), element_length(e, 10)] {
+                if size > 67108864 {
+                    s.report.frames[i].findings.push(violation(1, 4, .Some(pos), .Some(size)))
+                    break
+                }
+            }
+        }
+        if count >= 5 && (kind == 17 || kind == 18) {
+            s.report.frames[i].findings.push(violation(1, 5, .Some(pos), .None))
+        }
+    }
+}
+
+priv fn commit_intervals(mut s: Segment) {
+    let total: u64 = 0
+    let excess: u64 = 0
+    for i in 0..s.states.len() {
+        if !s.states[i].ordinary || !s.states[i].has_id { continue }
+        if s.states[i].valid_commit {
+            if total > 200 {
+                let pos = s.report.frames[excess].position
+                s.report.frames[excess].findings.push(violation(3, 1, .Some(pos), .Some(total)))
+            }
+            total = 0
+        } else {
+            total += 1
+            if total == 201 { excess = i }
+        }
+    }
+    if total > 200 {
+        let pos = s.report.frames[excess].position
+        s.report.frames[excess].findings.push(violation(3, 1, .Some(pos), .Some(total)))
+    }
+}
+
+/// Only a subsequent ordinary frame makes a reached span due.
+/// Count positions of opaque items while skipping transparent bytes.
+priv fn stream_spans(mut s: Segment) {
+    let last: u64 = 0
+    for f in s.report.frames {
+        if !f.transparent && f.effective_identifier != .None { last = f.position }
+    }
+    let seen: u64 = 0
+    let frame: u64 = 0
+    let closing: u64 = 0
+    let parity: u64 = 0
+    for pos in 0..last {
+        if closing < s.closing.len() && s.closing[closing].position == pos {
+            closing += 1
+            continue
+        }
+        let has_frame = frame < s.report.frames.len() && s.report.frames[frame].position == pos
+        let index = frame
+        if has_frame {
+            frame += 1
+            if s.report.frames[index].transparent { continue }
+        }
+        let before = seen / SPAN_MAX
+        seen += s.lengths[pos]
+        let next = frame
+        let missing: u64 = 0
+        for j in before..seen / SPAN_MAX {
+            let due = pos + 1 + j - before
+            while parity < s.spans.len() && s.spans[parity].position < due { parity += 1 }
+            let found = parity < s.spans.len() && s.spans[parity].position == due
+                && s.spans[parity].first == j * SPAN_MAX && s.spans[parity].end == (j + 1) * SPAN_MAX
+            if found {
+                while next < s.report.frames.len() && s.report.frames[next].position < due { next += 1 }
+                if next >= s.report.frames.len() || s.report.frames[next].position != due { found = false }
+                else {
+                    for f in s.report.frames[next].findings {
+                        if f.code == .ParityDamaged { found = false }
+                    }
+                }
+            }
+            if !found { missing += 1 }
+        }
+        if missing > 0 {
+            let finding = violation(3, 2, .Some(pos), .Some(missing))
+            if has_frame { s.report.frames[index].findings.push(move finding) }
+            else { s.report.findings.push(move finding) }
+        }
+    }
+}
+
+priv fn profile_checks(mut s: Segment, profiles: ProfileChecks, segments: u64) {
+    if s.report.outcome != .Readable { return }
+    let .Some(code) = s.report.profile else { return }
+    let count = check_count(profiles, code)
+    if count == 0 { return }
+    if code == 1 { distribution_checks(mut s, count, segments) }
+    if code == 3 {
+        commit_intervals(mut s)
+        if count >= 2 { stream_spans(mut s) }
+    }
+    sort_findings(mut s.report.findings)
+    for frame in mut s.report.frames { sort_findings(mut frame.findings) }
+}

@@ -111,6 +111,9 @@ priv fn job_row(
     let storage = names.len() == 1 && names[0] == "result" && (
         access == "operation" && parts.before == "P7/canonical__constants__storage-choice.json"
         || access == "whole" && parts.before.starts_with("P7/canonical__storage__"))
+    let example = access == "operation" && parts.before == "PF-stream/pf-example-bytes.json"
+        && names.len() == 2 && names.contains("encoded_hex") && names.contains("length")
+    let stream = access == "whole" && parts.before.starts_with("PF-stream/")
     let reasons = parts.before == "P2/registry__example__6.json" && access == "operation"
         && names.len() == 1 && names[0] == "result"
     let geometry = names.contains("result") && (parts.before.starts_with("P5/parity-span-")
@@ -142,10 +145,10 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
-        if proofs || signing || admission || forward { continue }
+        if example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "output_sha256" || name == "output_read_result"
@@ -155,12 +158,12 @@ priv fn job_row(
         } else if name != "read_result" && name != "read_stopped" && name != "result"
             && name != "append_outcome" { return false }
     }
-    if !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
     let file = job.field("input_file")?.as_str()?.clone()
-    if (reasons || proofs || geometry) && access == "operation" {
+    if (example || reasons || proofs || geometry) && access == "operation" {
         if file != parts.before { fail BadExpectation {} }
     } else if reproduce {
         if !signing || file != parts.before { fail BadExpectation {} }
@@ -174,6 +177,7 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if example { return profile_example(mut out, c)? }
     if storage { return storage_job(mut out, root, m, parts.before, c, input)? }
     if reasons { return registry_reasons(mut out) }
     if geometry {

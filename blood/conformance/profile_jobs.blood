@@ -1,0 +1,64 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn profile_example(mut out: std.bytes.Bytes, c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let f = c.field("finding")?
+    let s = f.field("subject")?
+    if s.field("form")?.as_u64()? != 4 || f.field("code")?.as_str()? != "profile_violation" { return false }
+    let pos = f.field("position")?
+    let finding = gts.Finding {
+        code: .ProfileViolation,
+        subject: .Some(.ProfileCheck { profile: s.field("profile")?.as_u64()?, check: s.field("check")?.as_u64()? }),
+        position: if pos.kind()? == .Null { .None } else { .Some(pos.as_u64()?) },
+        count: .Some(f.field("count")?.as_u64()?),
+    }
+    let encoded = std.bytes.Bytes.new()
+    finding.encode(mut encoded)
+    out.push_str(",\"encoded_hex\":\"${std.enc.hex_str(encoded)}\",\"length\":${encoded.len()}")
+    true
+}
+
+priv fn stream_projection(mut out: std.bytes.Bytes, report: gts.Report, healing: bool) -> bool {
+    if report.segments.len() != 1 { return false }
+    let s = report.segments[0]
+    if healing {
+        let found = false
+        for frame in s.frames {
+            if frame.frame_type != .Some(14) { continue }
+            if found { return false }
+            found = true
+            let valid = if s.commit_roots.len() == 1 { "true" } else { "false" }
+            out.push_str(",\"result\":{\"commit_position\":${frame.position},\"link\":\"${link_word(frame.link)}\",\"valid\":$valid,\"committed_frames\":${s.committed_frames}}")
+        }
+        return found
+    }
+    let list: Vec<gts.Finding> = []
+    for f in report.findings { list.push(f.clone()) }
+    for f in s.findings { list.push(f.clone()) }
+    for frame in s.frames {
+        for f in frame.findings { list.push(f.clone()) }
+    }
+    list.sort_by { a, b => {
+        let x = a.code.label().cmp(b.code.label())
+        if x != .Equal { x } else { a.position.cmp(b.position) }
+    } }
+    out.push_str(",\"result\":{\"findings\":[")
+    for i in 0..list.len() {
+        let f = list[i]
+        if i > 0 { out.push_str(",") }
+        out.push_str("[\"${f.code.label()}\",")
+        if f.reason is .Some(r) { out.push_str("\"${r.label()}\"") } else { out.push_str("null") }
+        if f.subject is .Some(.ProfileCheck { profile, check }) {
+            out.push_str(",[4,$profile,[2,$check]]")
+        } else if f.subject is .Some(_) { return false }
+        else { out.push_str(",null") }
+        for field in [f.position, f.offset, f.length, f.count] {
+            if field is .Some(n) { out.push_str(",\"$n\"") } else { out.push_str(",null") }
+        }
+        out.push_str("]")
+    }
+    out.push_str("]}")
+    true
+}

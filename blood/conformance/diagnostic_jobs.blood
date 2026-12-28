@@ -22,6 +22,7 @@ priv fn write_diagnostic(mut out: std.bytes.Bytes, f: gts.Finding) {
             .Codec(value) => out.push_str("[1,$value]")
             .FrameType(value) => out.push_str("[2,$value]")
             .SignatureAlgorithm(value) => out.push_str("[3,$value]")
+            .ProfileCheck { profile, check } => out.push_str("[4,$profile,[2,$check]]")
             .Profile(value) => out.push_str("[4,$value,[1]]")
             .ItemKind(value) => out.push_str("[5,$value]")
         }
