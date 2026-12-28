@@ -123,6 +123,17 @@ priv fn carrier_fields(
     for f in s.frames {
         if f.link != .Linked || f.payload != .Verified { return false }
     }
+    let walk = gts.ForwardRead.new(gts.Capacity {})
+    let at: u64 = 0
+    while at < data.len() {
+        let step: Option<Option<gts.FrameBatch>> = try { walk.next(data, mut at)? }
+        if step is .None { return false }
+    }
+    let .Ok(forward) = try { walk.finish()? } else { return false }
+    if forward.segments.len() != r.segments.len() { return false }
+    let live = forward.segments[forward.segments.len() - 1]
+    if live.frames.len() != s.frames.len() || live.frames[0].fold != s.frames[0].fold
+        || live.frames[0].findings != s.frames[0].findings { return false }
     if names.contains("finding") {
         if s.frames[0].fold != .NotContent || !s.frames[0].findings.is_empty() || !s.frames[1].findings.is_empty() { return false }
         let work = gts.measure_read(data, gts.ReadOptions {}, gts.VerificationKeys {}, gts.SealingInput {}) catch {

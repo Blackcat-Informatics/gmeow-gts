@@ -59,3 +59,42 @@ test "P11 archival predecessor ends at the header without wrapping or overrun" {
     assert try { certification_payload(carrier_example(2, 1, 124, 0), 125, false)? } is .Err(v) && v.reason == .ForbiddenCombination
     assert try { certification_payload(carrier_example(2, 1, 0, 0), 126, false)? } is .Err(v) && v.reason == .InconsistentCounts
 }
+
+test "P11 forward placement follows the carrier, commit and next item across byte cuts" {
+    let first = Writer.new()
+    let _ = first.commit()
+    let file = first.finish()
+    assert file.len() == 125
+    let w = Writer.new()
+    let content = std.bytes.Bytes.new()
+    content.push_byte(0x80)
+    let _ = emit(mut w, CERTIFICATION, content, carrier_example(1, 1, 0, 0))
+    let carrier_end = file.len() + w.out.len()
+    let _ = w.commit()
+    let commit_end = file.len() + w.out.len()
+    let _ = w.commit()
+    append(mut file, w.finish())
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    for end in 1..=file.len() {
+        while at < end { let _ = walk.next(file[..end], mut at)? }
+        if end < carrier_end { continue }
+        walk.visit { r =>
+            let s = r.segments[1]
+            let complete = end >= commit_end && end < file.len()
+            assert (s.frames[0].fold == .NotContent) == complete
+            assert (s.integrity == .Intact) == complete
+            assert r.left_out == (if complete { 0 } else { 1 })
+        }?
+    }
+    let torn = forward_report(file[..commit_end - 1], Capacity {})?
+    assert torn.findings[0].code == .TornTail && torn.findings[0].offset == .Some(carrier_end)
+    assert torn.segments[1].frames[0].fold == .Opaque(.Malformed)
+    let after = forward_report(file[..file.len() - 1], Capacity {})?
+    assert after.findings[0].code == .TornTail && after.findings[0].offset == .Some(commit_end)
+    assert after.segments[1].frames[0].fold == .NotContent
+    let final = walk.finish()?
+    let whole = read(file, ReadOptions {})?
+    assert final.segments[1].frames[0].fold == .Opaque(.Malformed)
+    assert final.segments[1].frames[0].findings == whole.segments[1].frames[0].findings
+}
