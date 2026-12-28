@@ -1,0 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P9 both float forms use one width policy throughout an item" {
+    let values = std.enc.hex_decode_vec("84f93e00f98000fa47c35000fb3fb999999999999a")?
+    let wide = std.bytes.Bytes.new()
+    source_form(mut wide, values, true)?
+    assert std.enc.hex_str(wide) == "84fb3ff8000000000000fb8000000000000000fb40f86a0000000000fb3fb999999999999a"
+    let short = std.bytes.Bytes.new()
+    source_form(mut short, wide, false)?
+    assert short.view_of() == values.view_of()
+}
+
+test "P9 NaN payload and sign survive widening but not the identifier preimage" {
+    assert wide_float(0xfe01, 5, 10) == 0xfff8040000000000
+    assert wide_float(0x7e00, 5, 10) == 0x7ff8000000000000
+    assert wide_float(0x7f800001, 8, 23) == 0x7ff0000020000000
+    let input = std.enc.hex_decode_vec("84f9fe01fa7f800001fb7ff0000000000000f9fc00")?
+    for wide in [true, false] {
+        let bytes = std.bytes.Bytes.new()
+        source_form(mut bytes, input, wide)?
+        assert std.enc.hex_str(bytes) == "84f97e00f97e00f97c00f9fc00"
+    }
+}
+
+test "P9 exact narrowing keeps subnormals and skips embedded bytes" {
+    let input = std.enc.hex_decode_vec("8443f97e01f90001fa00000001fb0000000000000001")?
+    let wide = std.bytes.Bytes.new()
+    source_form(mut wide, input, true)?
+    assert std.enc.hex_str(wide) == "8443f97e01fb3e70000000000000fb36a0000000000000fb0000000000000001"
+    let short = std.bytes.Bytes.new()
+    source_form(mut short, wide, false)?
+    assert short.view_of() == input.view_of()
+}

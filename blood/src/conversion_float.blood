@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P9 §3.3 case 5. Align the fraction by bits to preserve signed
+/// zero and every NaN payload, including the signalling bit.
+priv fn wide_float(bits: u64, exponent: u64, fraction: u64) -> u64 {
+    let sign = (bits >> (exponent + fraction)) << 63
+    let mask = (1u64 << exponent) - 1
+    let e = (bits >> fraction) & mask
+    let f = (bits & ((1u64 << fraction) - 1)) << (52 - fraction)
+    if e == mask { return sign | (2047u64 << 52) | f }
+    let biased = 1023 + e - (mask >> 1)
+    if e == 0 {
+        if f == 0 { return sign }
+        biased += 1
+        while f < (1u64 << 52) {
+            f = f << 1
+            biased -= 1
+        }
+        f -= 1u64 << 52
+    }
+    sign | (biased << 52) | f
+}
+
+/// Return a narrower finite representation only if no bit is lost.
+priv fn exact_float(bits: u64, exponent: u64, fraction: u64) -> Option<u64> {
+    let sign = (bits >> 63) << (exponent + fraction)
+    let e = (bits >> 52) & 2047
+    let f = bits & ((1u64 << 52) - 1)
+    if e == 0 && f == 0 { return .Some(sign) }
+    let bias = (1u64 << (exponent - 1)) - 1
+    if e > 1023 + bias || e + bias + fraction < 1024 { return .None }
+    let shift = 52 - fraction
+    let encoded: u64 = 0
+    if e + bias <= 1023 {
+        shift += 1024 - (e + bias)
+        f = f | (1u64 << 52)
+    } else { encoded = (e + bias - 1023) << fraction }
+    if (f >> shift) << shift != f { return .None }
+    .Some(sign | encoded | (f >> shift))
+}
+
+priv fn source_float(mut out: std.bytes.Bytes, head: gts.cbor.Head, wide: bool) {
+    let bits = match head.info {
+        25 => wide_float(head.arg, 5, 10)
+        26 => wide_float(head.arg, 8, 23)
+        _ => head.arg
+    }
+    if ((bits >> 52) & 2047) == 2047 {
+        out.push_byte(0xf9)
+        if bits << 12 != 0 { out.push_u16_be(0x7e00) }
+        else if bits >> 63 == 1 { out.push_u16_be(0xfc00) }
+        else { out.push_u16_be(0x7c00) }
+    } else if !wide && exact_float(bits, 5, 10) is .Some(half) {
+        out.push_byte(0xf9)
+        out.push_u16_be(half.to_u16())
+    } else if !wide && exact_float(bits, 8, 23) is .Some(single) {
+        out.push_byte(0xfa)
+        out.push_u32_be(single.to_u32())
+    } else {
+        out.push_byte(0xfb)
+        out.push_u64_be(bits)
+    }
+}
+
+/// Walk complete, definite key/value pairs. Bytes inside strings
+/// never introduce a floating-point item.
+priv fn source_form(mut out: std.bytes.Bytes, d: [u8], wide: bool) fails { OutsideSourceView } {
+    let at: u64 = 0
+    let start: u64 = 0
+    while at < d.len() {
+        let .Whole(head) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+        if head.info == 31 { fail OutsideSourceView {} }
+        if head.major == 7 && head.info >= 25 {
+            out.push_bytes(d[start..at])
+            source_float(mut out, head, wide)
+            start = at + head.size
+        }
+        at += head.size
+        if head.major == 2 || head.major == 3 {
+            if head.arg > d.len() - at { fail OutsideSourceView {} }
+            at += head.arg
+        }
+    }
+    out.push_bytes(d[start..])
+}

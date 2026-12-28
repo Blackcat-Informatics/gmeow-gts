@@ -44,14 +44,14 @@ priv fn legacy_map(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64) -> Leg
     move map
 }
 
-priv fn legacy_digest(d: [u8], map: LegacyMap, header: bool) -> [u8; 32] {
+priv fn legacy_digest(d: [u8], map: LegacyMap, header: bool, wide: bool) -> [u8; 32] fails { OutsideSourceView } {
     let bytes = std.bytes.Bytes.new()
     let count = map.pairs.len() - 1
     if !header && map.fields.contains("sig") { count -= 1 }
     gts.cbor.push_head(mut bytes, 5, count)
     for pair in map.pairs {
         if pair.0 == 1 || !header && pair.0 == 2 { continue }
-        bytes.push_bytes(d[pair.1.from..pair.1.to])
+        source_form(mut bytes, d[pair.1.from..pair.1.to], wide)?
     }
     let h = gts.blake3.Hasher.new()
     h.update(bytes)
@@ -79,7 +79,7 @@ priv fn direct_size(d: [u8], map: LegacyMap) -> u64 fails { OutsideSourceView, g
 
 /// Inspect the envelope of a deterministic, directly carried S1 source.
 /// None means that the envelope checks give no stop. This does not
-/// establish that the payload is convertible or validate its term ids.
+/// establish that the fold is convertible.
 /// Supply deterministic CBOR maps with text keys. A transform or an
 /// unsupported envelope returns OutsideSourceView. Invalid typed fields
 /// return a CBOR violation.
@@ -88,6 +88,7 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
     let w = gts.cbor.Walker.new()
     let items = capacity.items_per_read
     let decoded = capacity.decoded_bytes_per_read
+    let terms: Vec<LegacyTerm> = []
     let prior: Option<[u8; 32]> = .None
     if d.is_empty() { return .Some(SourceStop { reason: "source_damaged", offset: 0 }) }
     while at < d.len() {
@@ -115,9 +116,28 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
             if legacy_id(d, map, "prev")? != previous { return .Some(damaged) }
         }
         let id = legacy_id(d, map, "id")?
-        if legacy_digest(d, map, header) != id { return .Some(damaged) }
+        if legacy_digest(d, map, header, true)? != id && legacy_digest(d, map, header, false)? != id { return .Some(damaged) }
+        if header && source_string(d, legacy_field(map, "layout")) == .Some("streamable") && lacks_footer(mut w, d, end)? {
+            return .Some(damaged)
+        }
+        let rule = legacy_fields(mut w, d, map, header, mut terms)?
+        if rule < 15 { return .Some(SourceStop { reason: source_reason(rule), offset: at }) }
         prior = .Some(id)
         at = end
     }
     .None
+}
+
+/// The absence of an index is a defect at the header. Inspect only
+/// item boundaries and frame types up to the next segment.
+priv fn lacks_footer(mut w: gts.cbor.Walker, d: [u8], start: u64) -> bool fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = start
+    while at < d.len() {
+        let .Complete { end } = w.walk(d, at) else { fail OutsideSourceView {} }
+        let m = legacy_map(mut w, d, at, end)?
+        if m.fields.contains("gts") && !m.fields.contains("t") { break }
+        if source_string(d, legacy_field(m, "t")) == .Some("index") { return false }
+        at = end
+    }
+    true
 }

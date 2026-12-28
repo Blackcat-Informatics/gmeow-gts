@@ -4,20 +4,21 @@
 namespace conformance
 
 priv fn envelope_example(name: str) -> bool {
-    name == "P9/convert__capacity-items.json" || name == "P9/convert__capacity-total.json"
-        || name == "P9/convert__order-earlier-item-wins.json" || name == "P9/convert__not-first-generation.json"
-        || name == "P9/convert__later-header-v2.json" || name == "P9/convert__torn-tail.json"
+    name.starts_with("P9/convert__")
 }
 
 priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
-    let rows = c.field("result")?.field("conversions")?
+    let .Some(summary) = c.opt_field("result")? else { return false }
+    let .Some(rows) = summary.opt_field("conversions")? else { return false }
     let multiple = c.opt_field("capacities_read")? is .Some(_)
     let list = if multiple { c.field("capacities_read")? } else { c.field("result")? }
     let count: u64 = 0
     out.push_str(",\"result\":{\"conversions\":[")
     while rows.next_elem()? is .Some(row) {
-        let source = hex_field(row.field("source")?, "hex")?
-        if count == 0 && source.view_of() != input { fail BadExpectation {} }
+        let .Some(original) = row.opt_field("source")? else { return false }
+        if original.opt_field("hex")? is .None { return false }
+        let source = hex_field(original, "hex")?
+        if count == 0 && source.view_of() != input { return false }
         let capacity = read_capacity(c.field("capacity")?)?
         if multiple {
             let .Some(cap) = list.next_elem()? else { fail BadExpectation {} }
