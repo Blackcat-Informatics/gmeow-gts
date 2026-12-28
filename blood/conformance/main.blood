@@ -120,6 +120,15 @@ priv fn failure_of(c: std.json.Cursor) -> Option<gts.ReadFailure> fails { std.js
     .Some(gts.ReadFailure { offset: f.field("offset")?.as_u64()?, length: f.field("length")?.as_u64()? })
 }
 
+priv fn append_word(actual: gts.AppendOutcome) -> str {
+    match actual {
+        .Appended => "appended"
+        .AppendedResync => "appended_resync"
+        .RefusedGeneration => "refused_generation"
+        .RefusedRead => "refused_read"
+    }
+}
+
 /// The outcome is independent of the recovered whole read. Some cases
 /// supply only an operation and no read record.
 priv fn compare_append(
@@ -127,12 +136,7 @@ priv fn compare_append(
 ) fails { std.json.Bad } {
     let actual = gts.check_append(input, failure_of(c)?)
     let code = actual.code()
-    let word = match actual {
-        .Appended => "appended"
-        .AppendedResync => "appended_resync"
-        .RefusedGeneration => "refused_generation"
-        .RefusedRead => "refused_read"
-    }
+    let word = append_word(actual)
     let expected = outcome.field("outcome")?.as_str()?
     let wrong = expected != word
     if outcome.opt_field("code")? is .Some(n) { wrong = wrong || n.as_u64()? != code }
@@ -877,8 +881,16 @@ priv fn Run.has_checks(r: Run) -> bool {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking")
+        std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking | conformance VECTORS --jobs FILE")
         return 2
+    }
+    if args.len() == 3 && args[1] == "--jobs" {
+        return observations(args[0], args[2]) catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read the corpus manifest, job list or output")
+                return 2
+            }
+        }
     }
     if args.len() == 2 && args[1] == "--chunking" { return chunking(args[0]) }
     let status: u8 = 0

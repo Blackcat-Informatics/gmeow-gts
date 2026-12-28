@@ -56,9 +56,9 @@ priv fn same_sparse_rows(a: gts.RangeAnswer, list: std.json.Cursor) -> bool fail
     rows.next_elem()? is .None
 }
 
-priv fn sparse_case(
-    mut run: Run, dir: str, name: str, c: std.json.Cursor,
-) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+priv fn invoke_range(c: std.json.Cursor, d: [u8]) -> gts.RangeAnswer fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
     let q = c.field("query")?
     let target = q.field("target")?
     let tag = next_part(mut target)?.as_str()?.clone()
@@ -69,22 +69,29 @@ priv fn sparse_case(
         .Graph(if value.kind()? == .Null { .None } else { .Some(value.as_str()?.clone()) })
     } else { fail BadExpectation {} }
     if target.next_elem()? is .Some(_) { fail BadExpectation {} }
-    if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION {
-        skip(mut run, "the sparse query specifies a historical reader")
-        return
-    }
     let query = gts.RangeQuery {
         segment_end: q.field("segment_end")?.as_u64()?,
         target: move selector,
         suppression: q.field("suppression")?.as_bool()?,
     }
     let cap = read_capacity(c.field("capacity")?)?
-    let d = load(dir, c.field("input_file")?.as_str()?)?
     let failure = failure_of(c)?
     let result = provide { CorpusRanges(d, failure) } {
         provide { gts.ReadSignal.Clear } { try { gts.read_by_range(d.len(), move query, move cap)? } }
     }
     let .Ok(a) = result else { fail BadExpectation {} }
+    a
+}
+
+priv fn sparse_case(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor,
+) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+    if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION {
+        skip(mut run, "the sparse query specifies a historical reader")
+        return
+    }
+    let d = load(dir, c.field("input_file")?.as_str()?)?
+    let a = invoke_range(c, d)?
     run.sparse_cases += 1
     let out = std.bytes.Bytes.new()
     a.encode(mut out)

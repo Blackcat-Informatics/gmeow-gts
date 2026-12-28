@@ -998,6 +998,34 @@ blood build conformance.main -o ../.stage/blood-observe
 ../.stage/blood-observe ../vectors/v2 P1 P2 P3 P4 P5 P6 P7 P8
 ```
 
+### Supply observations to the repository checker
+
+Run the following commands from the repository root with an expanded
+corpus at `.stage/expanded/vectors/v2` and the observer built as above.
+Use the same description and scope for both checker commands.
+
+```bash
+python3 scripts/check_v2_conformance.py --scope current --entry P7/idx-false-locator.json --list > .stage/jobs.jsonl
+.stage/blood-observe .stage/expanded/vectors/v2 --jobs .stage/jobs.jsonl > .stage/observed.jsonl
+python3 scripts/check_v2_conformance.py --scope current --entry P7/idx-false-locator.json --compare .stage/observed.jsonl --inputs .stage/expanded
+```
+
+The observer measures the manifest, description and expanded primary
+input. It writes one JSON object per complete observation to standard
+output. It supports current whole reads, stops, append decisions and
+sparse queries with a single input file. It takes implicit invocation
+parameters from the stored record and encodes the actual reader claim.
+A fixture that requires both generations differs from a second-only read.
+The observer rejects conflicting or out-of-range capacity fields.
+
+Unsupported operations, recipes and incomplete field sets produce a
+diagnostic on standard error and no observation for that job. Exit status
+1 means some observations are missing. Invalid invocations, digest
+failures or I/O errors give status 2. Status 0 means all requested
+observations were produced. Run the comparison to check their values.
+
+### Replay individual parts
+
 The P4 replay checks the gear table, cut boundaries, restarts, end cases,
 one-byte step and golden stream. The `--chunking` option runs just these
 checks. Both compare the supplied golden stream with its BLAKE3

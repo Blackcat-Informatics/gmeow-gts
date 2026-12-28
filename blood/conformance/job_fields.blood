@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn iri_json(mut out: std.bytes.Bytes, answer: gts.RangeAnswer, id: u64) -> bool {
+    let .Direct(.Iri(name)) = answer.terms[id] else { return false }
+    out.push_str("{\"iri\":${std.json.encode(name)}}")
+    true
+}
+
+priv fn sparse_fields(mut out: std.bytes.Bytes, a: gts.RangeAnswer, names: [str]) -> bool {
+    for name in names {
+        out.push_str(",\"$name\":")
+        if name == "answer" {
+            let bytes = std.bytes.Bytes.new()
+            a.encode(mut bytes)
+            out.push_str("\"${std.enc.hex_str(bytes)}\"")
+        } else if name == "charged" {
+            out.push_u64(a.charged)
+        } else if name == "ranges" {
+            out.push_str("[")
+            for i in 0..a.ranges.len() {
+                if i != 0 { out.push_str(",") }
+                let span = a.ranges[i]
+                out.push_str("[${span.from},${span.len()}]")
+            }
+            out.push_str("]")
+        } else {
+            out.push_str("[")
+            for i in 0..a.items.len() {
+                if i != 0 { out.push_str(",") }
+                if name == "values" {
+                    let .Unit(bytes) = a.items[i].value else { return false }
+                    let sha = std.enc.hex_str(std.crypto.sha256(bytes))
+                    out.push_str("{\"length\":${bytes.len()},\"sha256\":\"$sha\"}")
+                } else {
+                    let .Row(.Quad(q)) = a.items[i].value else { return false }
+                    out.push_str("{\"subject\":")
+                    if !iri_json(mut out, a, q.subject) { return false }
+                    out.push_str(",\"predicate\":")
+                    if !iri_json(mut out, a, q.predicate) { return false }
+                    out.push_str(",\"object\":")
+                    if !iri_json(mut out, a, q.object) { return false }
+                    out.push_str(",\"graph\":")
+                    if q.graph is .Some(id) {
+                        if !iri_json(mut out, a, id) { return false }
+                    } else { out.push_str("null") }
+                    out.push_str("}")
+                }
+            }
+            out.push_str("]")
+        }
+    }
+    true
+}
+
+/// A description can require several independent observations inside
+/// result. Only emit the object when every member is available.
+priv fn only_hex(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let result = c.field("result")?
+    if result.kind()? != .Object { return false }
+    let .Some(first) = result.next_field()? else { return false }
+    first.key_raw == b"result_hex" && result.next_field()? is .None
+}
+
+priv fn whole_fields(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str],
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let stop = false
+    let read = false
+    let alias = false
+    for name in names {
+        if name == "append_outcome" {
+            let outcome = gts.check_append(input, failure_of(c)?)
+            out.push_str(",\"append_outcome\":{\"outcome\":\"${append_word(outcome)}\"")
+            if c.field("append_outcome")?.opt_field("code")? is .Some(_) { out.push_str(",\"code\":${outcome.code()}") }
+            out.push_str("}")
+        } else if name == "read_result" { read = true }
+        else if name == "read_stopped" { stop = true }
+        else if name == "result" && only_hex(c)? { alias = true }
+        else { return false }
+    }
+    if !read && !stop { return !alias }
+    if read && stop { fail BadExpectation {} }
+    let keys = gts.VerificationKeys {}
+    let options = gts.ReadOptions { failure: failure_of(c)? }
+    if read {
+        // Recover only the invocation parameters. Report.encode writes
+        // the engine's own reader claim, registry and verifier inputs.
+        let reader = reader_of(hex_field(c, "read_result")?)?
+        if reader.access != 1 || reader.registry != gts.REGISTRY_VERSION { return false }
+        options.capacity = reader.capacity.clone()
+        options.marks = reader.marks
+        keys = reader.keys.clone()
+    }
+    if c.opt_field("capacity")? is .Some(cap) {
+        let limits = read_capacity(cap)?
+        if read && limits != options.capacity { fail BadExpectation {} }
+        options.capacity = move limits
+    } else if stop { return false }
+    if offered_keys(c)? is .Some(offered) { keys = move offered }
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let signal = if c.opt_field("read")? is .Some(r) { r.opt_str("signal")? } else { Option<str>.None }
+    if signal is .Some(value) && value != "observed at the first debit" { return false }
+    let flag = Shared.new_atomic(signal is .Some(_))
+    let result = provide { gts.ReadSignal.Flag(move flag) } {
+        read_signalled(input, options, keys, sealing)?
+    }
+    let encoded = std.bytes.Bytes.new()
+    match result {
+        .Ok(report) => {
+            if !read { return false }
+            if try { report.encode(mut encoded)? } is .Err(_) { return false }
+        }
+        .Err(stopped) => {
+            if !stop { return false }
+            stopped.encode(mut encoded)
+        }
+    }
+    let hex = std.enc.hex_str(encoded)
+    let key = if stop { "read_stopped" } else { "read_result" }
+    out.push_str(",\"$key\":\"$hex\"")
+    if alias { out.push_str(",\"result\":{\"result_hex\":\"$hex\"}") }
+    true
+}

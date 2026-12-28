@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The manifest pins descriptions as well as expanded input files.
+priv struct CorpusManifest {
+    sha: str
+    files: Map<str, str> = Map.new()
+}
+
+priv fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.contains("\\") { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn manifest(root: str) -> CorpusManifest needs { std.sys.Fs } fails {
+    std.sys.IoError, std.Malformed, BadExpectation,
+} {
+    let raw = std.sys.Fs.read(std.path.join(root, "SHA256SUMS"))?
+    let m = CorpusManifest { sha: std.enc.hex_str(std.crypto.sha256(raw)) }
+    for line in std.text.from_utf8_slice(raw)?.lines() {
+        let parts = line.split_once("  ") catch { _ => { fail BadExpectation {} } }
+        let name = parts.after
+        let hash = parts.before
+        if !safe_name(name) || m.files.contains(name) || hash.len() != 64
+            || std.enc.hex_str(std.enc.hex_decode_vec(hash)?) != hash { fail BadExpectation {} }
+        m.files.insert(name.clone(), hash.clone())
+    }
+    if m.files.len() == 0 { fail BadExpectation {} }
+    m
+}
+
+priv struct CheckedFile {
+    bytes: Vec<u8>
+    hash: str
+}
+
+priv fn checked_load(root: str, m: CorpusManifest, name: str) -> CheckedFile needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, BadExpectation,
+} {
+    let .Some(hash) = m.files.get_view(name) else { fail BadExpectation {} }
+    let bytes = load(root, name)?
+    let measured = std.enc.hex_str(std.crypto.sha256(bytes))
+    if measured != hash { fail BadExpectation {} }
+    CheckedFile { bytes: move bytes, hash: move measured }
+}
+
+/// Keep only the most recent description. Large tables can contain
+/// hundreds of requests for different files.
+priv struct Cases {
+    name: str = ""
+    rows: Vec<Vec<u8>> = []
+}
+
+priv fn Cases.open(mut table: Cases, root: str, m: CorpusManifest, name: str) needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    if name == table.name { return }
+    let description = checked_load(root, m, name)?
+    let rows = std.json.Cursor.new(description.bytes).field("cases")?
+    table.name = ""
+    table.rows.clear()
+    while rows.next_elem()? is .Some(row) {
+        let copy = std.bytes.Bytes.new()
+        copy.push_bytes(row.raw()?)
+        table.rows.push(copy.into_vec())
+    }
+    table.name = name.clone()
+}
+
+priv fn fields_of(job: std.json.Cursor) -> Vec<str> fails { std.json.Bad, BadExpectation } {
+    let list = job.field("fields")?
+    let names: Vec<str> = []
+    while list.next_elem()? is .Some(field) {
+        let name = field.as_str()?
+        if names.contains(name) { fail BadExpectation {} }
+        names.push(name.clone())
+    }
+    if names.is_empty() { fail BadExpectation {} }
+    names
+}
+
+/// Resolve the first listed path in the checker’s search order.
+priv fn resolve_input(m: CorpusManifest, description: str, source: str) -> str fails { BadExpectation } {
+    let dir = std.path.parent(description) catch { _ => { fail BadExpectation {} } }
+    let part = description.split_once("/") catch { _ => { fail BadExpectation {} } }
+    let relative = std.path.normalize(std.path.join(dir, source))
+    if m.files.contains(relative) { return relative }
+    let local = std.path.normalize(std.path.join(part.before, source))
+    if m.files.contains(local) { return local }
+    let path = std.path.normalize(source)
+    if !m.files.contains(path) { fail BadExpectation {} }
+    path
+}
+
+priv fn job_row(
+    mut table: Cases, root: str, m: CorpusManifest, job: std.json.Cursor, id: str, mut out: std.bytes.Bytes,
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    if job.field("suite_sha256")?.as_str()? != m.sha { fail BadExpectation {} }
+    let parts = id.split_once("#") catch { _ => { fail BadExpectation {} } }
+    if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
+    let row: Option<u64> = try { std.num.parse_u64(parts.after)? }
+    let .Some(index) = row else { return false }
+    let access = job.field("access")?.as_str()?.clone()
+    let names = fields_of(job)?
+    if access != "sparse" && access != "whole" && access != "record"
+        && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
+    for name in names {
+        if access == "sparse" {
+            if name != "answer" && name != "ranges" && name != "charged" && name != "items_plain" && name != "values" { return false }
+        } else if name != "read_result" && name != "read_stopped" && name != "result"
+            && name != "append_outcome" { return false }
+    }
+    if names.len() == 1 && names[0] == "result" { return false }
+    table.open(root, m, parts.before)?
+    let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+    let c = std.json.Cursor.new(raw.view_of())
+    let file = job.field("input_file")?.as_str()?.clone()
+    let .Some(source) = c.opt_str("input_file")? else { return false }
+    if resolve_input(m, parts.before, source)? != file { fail BadExpectation {} }
+    if c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
+    let primary = checked_load(root, m, file)?
+    let hash = primary.hash
+    let input = primary.bytes
+    if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if access == "sparse" {
+        if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
+        return sparse_fields(mut out, invoke_range(c, input)?, names)
+    }
+    whole_fields(mut out, c, input, names)?
+}
+
+priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails {
+    std.sys.IoError, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let m = manifest(root)?
+    let jobs = std.sys.Fs.read_text(path)?
+    let seen: Set<str> = Set.new()
+    let table = Cases {}
+    let status: u8 = 0
+    for line in jobs.lines() {
+        let bytes = std.bytes.of_str(line)
+        let job = std.json.Cursor.new(bytes)
+        let id = job.field("id")?.as_str()?.clone()
+        if !seen.insert(id.clone()) {
+            std.sys.Stdio.eprintln("$id repeated job")
+            return 2
+        }
+        let out = std.bytes.Bytes.new()
+        let result: Option<bool> = try { job_row(mut table, root, m, job, id, mut out)? }
+        match result {
+            .Some(true) => {
+                out.push_str("}\n")
+                std.sys.Stdio.write_out(out)?
+            }
+            .Some(false) => {
+                std.sys.Stdio.eprintln("$id omitted, unsupported operation or incomplete result")
+                if status == 0 { status = 1 }
+            }
+            .None => {
+                std.sys.Stdio.eprintln("$id invalid job, corpus bytes or invocation")
+                status = 2
+            }
+        }
+    }
+    if seen.len() == 0 { fail BadExpectation {} }
+    status
+}

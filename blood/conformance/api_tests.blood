@@ -50,3 +50,43 @@ test "the complete whole-read encoding distinguishes a changed record from anoth
     let other = compare(expected, report)?
     assert other.result == .DifferentParameters && other.difference is .Some(_)
 }
+
+test "the job adapter measures bytes and reports its own claim and result" {
+    let writer = gts.Writer.new()
+    let _ = writer.commit()
+    let data = writer.finish()
+    let sha = std.enc.hex_str(std.crypto.sha256(data))
+    let actual = std.bytes.Bytes.new()
+    gts.read(data, gts.ReadOptions {})?.encode(mut actual)?
+    let expected = std.enc.hex_str(actual)
+    let other = actual.into_vec()
+    other[1] = 2
+    other[other.len() - 1] = 1
+    let stored = std.enc.hex_str(other)
+    let doc = std.bytes.of_str("{\"cases\":[{\"input_file\":\"x.bin\",\"read_result\":\"$stored\",\"result\":{\"result_hex\":\"00\"}}]}")
+    let digest = std.enc.hex_str(std.crypto.sha256(doc))
+    let sums = std.bytes.of_str("$digest  P/x.json\n$sha  P/x.bin\n")
+    let suite = std.enc.hex_str(std.crypto.sha256(sums))
+    let fields = "[\"read_result\",\"result\"]"
+    let raw = std.bytes.of_str("{\"scope\":\"current\",\"access\":\"record\",\"input_file\":\"P/x.bin\",\"input_sha256\":\"$sha\",\"suite_sha256\":\"$suite\",\"fields\":$fields}")
+    let job = std.json.Cursor.new(raw)
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("examples/P")?
+        std.sys.Fs.write("examples/P/x.bin", data)?
+        std.sys.Fs.write("examples/P/x.json", doc)?
+        std.sys.Fs.write("examples/SHA256SUMS", sums)?
+        let m = manifest("examples")?
+        assert resolve_input(m, "P/nested/table.json", "x.bin")? == "P/x.bin"
+        let table = Cases {}
+        let out = std.bytes.Bytes.new()
+        assert job_row(mut table, "examples", m, job, "P/x.json#0", mut out)?
+        out.push_str("}")
+        let result = std.json.Cursor.new(out)
+        assert result.field("read_result")?.as_str()? == expected
+        assert result.field("result")?.field("result_hex")?.as_str()? == expected
+        assert result.field("input_sha256")?.as_str()? == sha
+        std.sys.Fs.write("examples/P/x.bin", std.bytes.of_str("different"))?
+        let invalid: Option<bool> = try { job_row(mut table, "examples", m, job, "P/x.json#0", mut out)? }
+        assert invalid == .None
+    }
+}
