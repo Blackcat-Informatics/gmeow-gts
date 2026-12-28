@@ -124,8 +124,24 @@ pub struct ForwardObservation {
 pub fn observe_forward(
     input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool,
 ) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    observe_stream(input, capacity, profiles, keys, end, false)?
+}
+
+/// Retain authorized clear occurrences for scans at declared end.
+/// Any read failure discards the evidence and its audience binding.
+pub fn observe_forward_units(
+    input: [u8], capacity: Capacity, keys: VerificationKeys, audience: [u8; 32],
+) -> ForwardUnitEvidence fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let observation = observe_stream(input, capacity, ProfileChecks {}, keys, true, true)?
+    ForwardUnitEvidence { observation: move observation, audience }
+}
+
+priv fn observe_stream(
+    input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool, retain: bool,
+) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     let walk = ForwardRead.with_keys(capacity, keys)?
     defer walk.wipe()
+    walk.retain_units = retain
     walk.select_profiles(profiles)?
     let at: u64 = 0
     let hash = gts.blake3.Hasher.new()
@@ -143,6 +159,7 @@ pub fn observe_forward(
         let .Some(result) = snapshot else { fail ForwardUnavailable.InFlight }
         move result
     }
+    for segment in mut report.segments { sign_index_claims(mut segment) }
     ForwardObservation { count: at, digest: hash.finish(), end, report: move report }
 }
 

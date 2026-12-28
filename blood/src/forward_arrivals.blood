@@ -187,7 +187,7 @@ priv fn frame_arrivals(
     let arrival = FrameArrival { segment: f.order.ordinal, position: p.position, identifier: id }
     let key = if at_limit { Option<ForwardKey>.None } else { waiting_key(f, d, e, p) }
     let kind = e.frame_type ?? 0
-    let typed = (kind >= 1 && kind <= PACK || kind == INDEX || kind == STRUCTURAL_INDEX)
+    let typed = (kind >= 1 && kind <= PACK || kind == STRING_INDEX || kind == INDEX || kind == STRUCTURAL_INDEX)
         && e.fault is .None && type_rule(e) is .None && p.state == .Verified
     let seal: Option<ForwardSeal> = .None
     if kind == SEALED && p.state == .Verified && e.fault is .None && f.current is .Direct(source) {

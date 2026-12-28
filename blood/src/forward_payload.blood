@@ -26,6 +26,9 @@ pub struct FrameStep {
 /// can supply a reference. A reference shares its source's bytes.
 priv struct DirectPayload {
     kind: Option<u64>
+    frame: Option<u64> = .None
+    source: u64 = 0
+    members: Vec<UnitSlice> = []
     eligible: bool
     state: Payload
     bytes: Vec<u8> = []

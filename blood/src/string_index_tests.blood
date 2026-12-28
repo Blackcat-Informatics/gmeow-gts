@@ -23,6 +23,10 @@ test "P5 verified filters bind a referenced pack to its own directory and bytes"
     let evidence = observe(bytes, Capacity {})?.unit_evidence([7; 32])
     let request = UnitRequest { segment: 0, target: targets[1], probe_limit: 19 }
     let full = evidence.select(scope, request, body)
+    let forward = observe_forward_units(bytes, Capacity {}, VerificationKeys {}, scope.audience)?
+    assert forward.select(scope, request, body) == full
+    let scan = forward.scan(scope, [StreamUnit { segment: 0, target: request.target }], body)
+    assert scan.complete && scan.offsets == [0]
     assert full.decision == .Possible && full.index_id is .Some(_) && full.signer is .None
     assert evidence.select(scope, request, b"\x66\x00\xff").decision == .Possible
     let unsigned = evidence.select(scope, request, b"xyz")
@@ -33,6 +37,7 @@ test "P5 verified filters bind a referenced pack to its own directory and bytes"
     request.probe_limit = 19
     assert evidence.select(scope, request, body).index_id != full.index_id
     scope.audience[0] ^= 1
+    assert forward.select(scope, request, body).index_id is .None
     assert evidence.select(scope, request, body).index_id is .None
     scope.audience[0] ^= 1
     request.target.length += 1
@@ -90,4 +95,39 @@ test "P5 a damaged occurrence cannot borrow verification from another unit of th
     let report = evidence.into_observation().into_report()
     assert report.segments[0].unit_indexes[0].comparison == .Unverified
     assert report.segments[0].frames[2].findings.is_empty()
+}
+
+test "P7 forward filters deliver only a frame and reset target order at each opener" {
+    let data = std.bytes.Bytes.new()
+    for body in [b"alpha", b"bravo"] {
+        let w = Writer.new()
+        let _ = w.searchable_blob(body, .None, .Candidate)?
+        let _ = w.commit()
+        data.push_bytes(w.finish())
+    }
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < data.len() {
+        let end = at + 1
+        if walk.next(data.view_of()[..end], mut at)? is .Some(batch) {
+            for item in batch.items {
+                if item.record.position != 2 { continue }
+                assert item.value is .Frame(_) && item.record.segment == count
+                count += 1
+            }
+        }
+        walk.visit({ result =>
+            let seen: u64 = 0
+            for segment in result.segments {
+                if segment.unit_indexes.is_empty() { continue }
+                assert segment.unit_indexes.len() == 1 && segment.unit_indexes[0].comparison == .Verified
+                assert segment.unit_indexes[0].target.position == 0
+                seen += 1
+            }
+            assert seen == count
+        })?
+    }
+    let result = walk.finish()?
+    assert count == 2 && result.segments.len() == 2
 }

@@ -1717,5 +1717,18 @@
   ["P11", 100, 103, "4b16f15be105000b1de8d156f8de387a0001a2f20b878a98828b3aff7bea2694", "P11/admission.json#11"],
   ["P11", 100, 103, "4b16f15be105000b1de8d156f8de387a0001a2f20b878a98828b3aff7bea2694", "P11/admission.json#12"],
   ["P11", 100, 103, "4b16f15be105000b1de8d156f8de387a0001a2f20b878a98828b3aff7bea2694", "P11/admission.json#15"],
-  ["P11", 88, 93, "f43ab517f56781c4630911ead7a5f9bc9366d97b4618a126b4b215839679cf24", "gts.P11 forward placement follows the carrier, commit and next item across byte cuts"]
+  ["P11", 88, 93, "f43ab517f56781c4630911ead7a5f9bc9366d97b4618a126b4b215839679cf24", "gts.P11 forward placement follows the carrier, commit and next item across byte cuts"],
+  ["P7", 1910, 1911, "d0b62c6b237236f1537fe11c53e85741f54894ce292ac876a5301121d7fcc81a", "gts.P7 forward filters deliver only a frame and reset target order at each opener"],
+  ["P7", 1920, 1921, "22ace3b2c10e2a474951b6d12baca57c445b8fefa4f4378686ba36f1fcb0ee8b", "gts.P7 forward filters deliver only a frame and reset target order at each opener"],
+  ["P7", 1913, 1916, "d948bcb26b7864270b1ca70cc36d8e651ec332625b99c964d69b21a84f2e48bb", "gts.P5 verified filters bind a referenced pack to its own directory and bytes"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#0/forward"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#1/forward"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#2/forward"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#6/forward"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#8/forward"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#9/forward"],
+  ["P5", 927, 937, "ccba3172a81e6c8b2556f75442a9d3ebe4f93e92c8bfe71c50616dbb88961423", "P5/string-index.json#10/forward"],
+  ["P7", 2521, 2535, "70f3f17231a351f7b34d9129061b38343e655c774699f5e5025134adaf4910df", "P5/string-index.json#3/forward"],
+  ["P7", 2521, 2535, "70f3f17231a351f7b34d9129061b38343e655c774699f5e5025134adaf4910df", "P5/string-index.json#4/forward"],
+  ["P7", 2542, 2543, "ac2488b8da74e8954f7a8cf1d3957753b6673604224ceed1b1d32601493fd97d", "P5/string-index.json#7/forward"]
 ]

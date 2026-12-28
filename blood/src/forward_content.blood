@@ -108,6 +108,9 @@ priv struct ForwardCheck {
     fault: Option<Finding> = .None
     unordered: bool = false
     damaged: u64 = 0
+    source: u64 = 0
+    members: Vec<UnitSlice> = []
+    claim: Option<UnitIndexClaim> = .None
     rebuilds: Vec<Rebuild> = []
 }
 
@@ -129,8 +132,11 @@ priv fn deliver_members(
             }
             deliver(mut batch, frame, i, .Declaration(move d))
         }
-        if m.kind == BLOB || m.kind == CHUNK {
-            if keys.unit_digest(m.unit) == m.digest {
+        let unit = m.kind == BLOB || m.kind == CHUNK
+        let verified = unit && keys.unit_digest(m.unit) == m.digest
+        check.members.push(UnitSlice { unit, verified, start: m.body_start, length: m.length, digest: m.digest })
+        if unit {
+            if verified {
                 deliver(mut batch, frame, i, .Unit { digest: m.digest, bytes: move m.unit })
             } else { check.damaged += 1 }
         }
@@ -208,8 +214,14 @@ priv fn deliver_content(
                 let issues = deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts)
                 if ordered && repeated_literal(f.order.declared, batch.items[first..]) { unordered = true }
                 batch.content.push(ForwardCheck { position: frame.position, issues, unordered })
+            } else if c.target is .Some(pair) && c.filter is .Some(filter) {
+                let claim = UnitIndexClaim {
+                    position: frame.position, target: pair.0, attested: pair.1, filter: move filter, frame: 0,
+                }
+                batch.content.push(ForwardCheck { position: frame.position, claim: .Some(move claim) })
             } else {
                 let check = deliver_members(mut batch, frame, f.links.keys, mut f.values, move c.members)
+                check.source = source
                 batch.content.push(move check)
             }
         }

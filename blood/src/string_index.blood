@@ -171,17 +171,22 @@ priv fn all_present(f: UnitFilter, d: [u8]) -> bool {
     visit_grams(d) { key => contains_gram(f, key) }
 }
 
+priv fn unit_prerequisite(frame: FrameReport, target: UnitTarget) -> Option<IndexComparison> {
+    if frame.frame_type == .Some(SEALED) { return .Some(.Contradicted) }
+    if frame.link == .Broken || frame.payload != .Verified { return .Some(.Unverified) }
+    let kind = frame.frame_type ?? 0
+    if kind != BLOB && kind != CHUNK && kind != PACK { return .Some(.Contradicted) }
+    if (kind == PACK) != (target.member is .Some(_)) { return .Some(.Contradicted) }
+    if frame.fold != .Folded { return .Some(.Unverified) }
+    .None
+}
+
 priv fn compare_unit(s: Segment, claim: UnitIndexClaim) -> IndexComparison {
     let target = claim.target
     if target.position >= claim.ordinal { return .Contradicted }
     let i = s.ordinals[target.position]
     let frame = s.report.frames[i]
-    if frame.frame_type == .Some(SEALED) { return .Contradicted }
-    if frame.link == .Broken || frame.payload != .Verified { return .Unverified }
-    let kind = frame.frame_type ?? 0
-    if kind != BLOB && kind != CHUNK && kind != PACK { return .Contradicted }
-    if (kind == PACK) != (target.member is .Some(_)) { return .Contradicted }
-    if frame.fold != .Folded { return .Unverified }
+    if unit_prerequisite(frame, target) is .Some(result) { return result }
     let index = target.member ?? 0
     if index >= s.states[i].members.len() { return .Contradicted }
     let m = s.states[i].members[index]
@@ -205,4 +210,70 @@ priv fn check_unit_indexes(mut s: Segment) {
             sort_findings(mut s.report.frames[i].findings)
         }
     }
+}
+
+/// The directory records offsets into the verified direct payload.
+/// A referenced pack uses its own ordinal and its source's byte slices.
+@derive(Copy)
+priv struct UnitSlice {
+    unit: bool
+    verified: bool
+    start: u64
+    length: u64
+    digest: [u8; 32]
+}
+
+priv fn forward_units(mut r: ForwardRead, source: u64, move members: Vec<UnitSlice>) {
+    if r.retain_units {
+        let segment = r.result.segments.len() - 1
+        let packed = r.frames.direct[source].kind == .Some(PACK)
+        for i in 0..members.len() {
+            let m = members[i]
+            if !m.verified { continue }
+            let target = UnitTarget {
+                position: r.ordinary, member: if packed { .Some(i) } else { .None }, digest: m.digest, length: m.length,
+            }
+            let bytes = range_bytes(r.frames.direct[source].bytes[m.start..m.start + m.length])
+            r.result.segments[segment].clear_units.push(ClearUnit { target, body: .Chunk(move bytes) })
+        }
+    }
+    let indexes = r.result.segments[r.result.segments.len() - 1].unit_indexes
+    if !indexes.is_empty() && indexes[indexes.len() - 1].target.position > r.ordinary { return }
+    r.frames.direct[r.ordinary].source = source
+    r.frames.direct[r.ordinary].members = move members
+}
+
+priv fn forward_comparison(r: ForwardRead, claim: UnitIndexClaim) -> IndexComparison {
+    let target = claim.target
+    if target.position >= r.ordinary { return .Contradicted }
+    let entry = r.frames.direct[target.position]
+    let .Some(i) = entry.frame else { return .Unverified }
+    let frame = r.result.segments[r.result.segments.len() - 1].frames[i]
+    if unit_prerequisite(frame, target) is .Some(result) { return result }
+    let j = target.member ?? 0
+    if j >= entry.members.len() || !entry.members[j].unit { return .Contradicted }
+    let m = entry.members[j]
+    if !m.verified { return .Unverified }
+    if m.length != target.length || m.digest != target.digest { return .Contradicted }
+    let bytes = r.frames.direct[entry.source].bytes
+    if all_present(claim.filter, bytes[m.start..m.start + m.length]) { .Verified } else { .Contradicted }
+}
+
+priv fn forward_filter(mut r: ForwardRead, mut f: FrameReport, move claim: UnitIndexClaim) {
+    let segment = r.result.segments.len() - 1
+    let n = r.result.segments[segment].unit_indexes.len()
+    if n > 0 && target_order(r.result.segments[segment].unit_indexes[n - 1].target, claim.target) != .Less {
+        content_finding(mut f, content_fault(STRING_INDEX, .UnorderedOrRepeated))
+        f.fold = .Opaque(.Malformed)
+        return
+    }
+    claim.frame = r.result.segments[segment].frames.len()
+    claim.ordinal = r.ordinary
+    claim.comparison = forward_comparison(r, claim)
+    if claim.comparison == .Contradicted { false_claim(mut f, .StringIndex) }
+    let first = if n == 0 { 0 } else { r.result.segments[segment].unit_indexes[n - 1].target.position }
+    for ordinal in first..std.num.min(claim.target.position, r.ordinary) {
+        r.frames.direct[ordinal].members = []
+    }
+    r.result.segments[segment].unit_indexes.push(move claim)
 }

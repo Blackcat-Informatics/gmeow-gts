@@ -19,6 +19,7 @@ priv struct Member {
     length: u64 = 0
     count: u64 = 0
     body_length: u64 = 0
+    body_start: u64 = 0
     entries: Vec<Entry> = []
     unit: Vec<u8> = []
     verified: bool = false
@@ -110,6 +111,7 @@ priv fn read_pack(p: [u8], count: u64, units: u64, foreign: bool) -> Vec<Member>
     let offset = bodies.from
     for m in mut members {
         let end = offset + m.body_length
+        m.body_start = offset
         read_body(mut m, p[offset..end])?
         offset = end
     }

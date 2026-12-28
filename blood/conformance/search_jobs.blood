@@ -104,8 +104,27 @@ priv fn summary_projection(mut out: std.bytes.Bytes, c: std.json.Cursor, move o:
     true
 }
 
+priv enum SearchEvidence {
+    Whole(gts.UnitEvidence)
+    Forward(gts.ForwardUnitEvidence)
+}
+
+priv fn SearchEvidence.select(e: SearchEvidence, scope: gts.SelectionScope, request: gts.UnitRequest, literal: [u8]) -> gts.UnitSelection {
+    match e {
+        .Whole(w) => w.select(scope, request, literal)
+        .Forward(f) => f.select(scope, request, literal)
+    }
+}
+
+priv fn SearchEvidence.scan(e: SearchEvidence, scope: gts.SelectionScope, units: [gts.StreamUnit], literal: [u8]) -> gts.ScanResult {
+    match e {
+        .Whole(w) => w.scan(scope, units, literal)
+        .Forward(f) => f.scan(scope, units, literal)
+    }
+}
+
 priv fn unit_projection(
-    mut out: std.bytes.Bytes, c: std.json.Cursor, move evidence: gts.UnitEvidence, scope: gts.SelectionScope,
+    mut out: std.bytes.Bytes, c: std.json.Cursor, move evidence: SearchEvidence, scope: gts.SelectionScope,
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
     let fields = c.field("result")?
     let plans = fields.field("plans")?
@@ -148,9 +167,12 @@ priv fn unit_projection(
         if !joined.complete { return false }
         out.push_str(",\"stream_match_offsets\":${std.json.encode(joined.offsets)}")
     }
-    let report = evidence.into_observation().into_report()
-    if report.segments.len() != 1 { return false }
-    let s = report.segments[0]
+    let segments = match move evidence {
+        .Whole(w) => w.into_observation().into_report().segments
+        .Forward(f) => f.into_observation().into_report().segments
+    }
+    if segments.len() != 1 { return false }
+    let s = segments[0]
     if fields.opt_field("verified_items")? is .Some(_) {
         let verified: Vec<u64> = []
         for index in s.unit_indexes {
@@ -218,6 +240,16 @@ priv fn search_fields(
     let capacity = reference_capacity(c, access, c.opt_field("capacities_read")? is .Some(_))?
     if capacity != read_capacity(c.field("capacity")?)? { fail BadExpectation {} }
     let keys = offered_keys(c)? ?? gts.VerificationKeys {}
+    if access == "forward" {
+        if name != "P5/string-index.json" { return false }
+        let evidence = if c.opt_str("evidence_file")? is .Some(other) {
+            let data = checked_load(root, m, resolve_input(m, name, other)?)?
+            gts.observe_forward_units(data.bytes, capacity, keys, [0; 32]) catch { _ => { fail BadExpectation {} } }
+        } else {
+            gts.observe_forward_units(input, capacity, keys, [0; 32]) catch { _ => { fail BadExpectation {} } }
+        }
+        return unit_projection(mut out, c, .Forward(move evidence), gts.selection_scope(input, [0; 32]))?
+    }
     let o = if c.opt_str("evidence_file")? is .Some(other) {
         let data = checked_load(root, m, resolve_input(m, name, other)?)?
         gts.observe_with_keys(data.bytes, capacity, keys) catch { _ => { fail BadExpectation {} } }
@@ -226,7 +258,7 @@ priv fn search_fields(
     }
     if name == "P5/segment-summary.json" { return summary_projection(mut out, c, move o)? }
     if name == "P5/source-index.json" { return source_index_projection(mut out, c, o.unit_evidence([0; 32]), gts.selection_scope(input, [0; 32]))? }
-    unit_projection(mut out, c, o.unit_evidence([0; 32]), gts.selection_scope(input, [0; 32]))?
+    unit_projection(mut out, c, .Whole(o.unit_evidence([0; 32])), gts.selection_scope(input, [0; 32]))?
 }
 
 priv fn collection_fields(

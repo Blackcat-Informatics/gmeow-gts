@@ -31,6 +31,15 @@ pub fn WholeObservation.unit_evidence(move o: WholeObservation, audience: [u8; 3
     UnitEvidence { observation: move o, audience }
 }
 
+/// Forward selection evidence retains clear occurrences separately from the active direct store.
+pub struct ForwardUnitEvidence {
+    priv observation: ForwardObservation
+    priv audience: [u8; 32]
+}
+
+/// Release the forward observation after the last selection.
+pub fn ForwardUnitEvidence.into_observation(move e: ForwardUnitEvidence) -> ForwardObservation { move e.observation }
+
 /// Release the original observation after the last selection.
 pub fn UnitEvidence.into_observation(move e: UnitEvidence) -> WholeObservation { move e.observation }
 
@@ -127,14 +136,31 @@ priv fn probe_index(s: SegmentReport, target: UnitTarget, literal: [u8]) -> Unit
 pub fn UnitEvidence.select(
     e: UnitEvidence, scope: SelectionScope, request: UnitRequest, literal: [u8],
 ) -> UnitSelection {
-    let unknown = UnitSelection { target: request.target }
     let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    select_units(r.segments, r.capacity, r.end, bound, scope, request, literal)
+}
+
+/// Probe the retained forward filters under the original object and audience binding.
+pub fn ForwardUnitEvidence.select(
+    e: ForwardUnitEvidence, scope: SelectionScope, request: UnitRequest, literal: [u8],
+) -> UnitSelection {
+    let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    select_units(r.segments, r.capacity, r.end, bound, scope, request, literal)
+}
+
+priv fn select_units(
+    segments: [SegmentReport], capacity: Capacity, end: FileEnd, bound: SelectionScope,
+    scope: SelectionScope, request: UnitRequest, literal: [u8],
+) -> UnitSelection {
+    let unknown = UnitSelection { target: request.target }
     let n = literal.len()
-    if n < 3 || n > r.capacity.decoded_bytes_per_frame || n - 2 > request.probe_limit { return unknown }
+    if n < 3 || n > capacity.decoded_bytes_per_frame || n - 2 > request.probe_limit { return unknown }
     if n >= 16 && n - 15 > request.probe_limit - (n - 2) { return unknown }
-    if scope.object_digest != e.observation.digest || scope.audience != e.audience
-        || r.end == .NotRead || request.segment >= r.segments.len() { return unknown }
-    let s = r.segments[request.segment]
+    if scope != bound
+        || end == .NotRead || request.segment >= segments.len() { return unknown }
+    let s = segments[request.segment]
     if s.outcome != .Readable || s.registry_version != .Some(REGISTRY_VERSION) { return unknown }
     probe_index(s, request.target, literal)
 }

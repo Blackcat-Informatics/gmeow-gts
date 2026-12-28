@@ -118,7 +118,7 @@ priv fn job_row(
     let carrier = access == "operation" && parts.before == "P11/admission.json"
     let search = names.len() == 1 && names[0] == "result" && (
         access == "operation" && (parts.before == "P5/collection-search.json" || parts.before == "P5/string-index.json")
-        || access == "whole" && (parts.before == "P5/source-index.json" || parts.before == "P5/segment-summary.json" || parts.before == "P5/string-index.json"))
+        || (access == "whole" || access == "forward") && (parts.before == "P5/source-index.json" || parts.before == "P5/segment-summary.json" || parts.before == "P5/string-index.json"))
     let primitive = access == "operation" && (parts.before == "P8/p8-aead-kat.json"
         || parts.before == "P8/p8-hmac-kat.json" || parts.before == "P8/p8-key-schedule.json"
         || parts.before == "P8/xwing-kat.json" || parts.before == "P8/p8-wrap-pk-length.json")
@@ -200,7 +200,7 @@ priv fn job_row(
         let .Some(source) = c.opt_str("input_file")? else { return false }
         if resolve_input(m, parts.before, source)? != file { fail BadExpectation {} }
     }
-    if !chunks && !wire && !reference && c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
+    if !search && !chunks && !wire && !reference && c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
     let primary = checked_load(root, m, file)?
     let hash = primary.hash
     let input = primary.bytes

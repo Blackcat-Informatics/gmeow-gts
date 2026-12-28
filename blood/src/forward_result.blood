@@ -62,6 +62,7 @@ priv fn feed_past(mut past: ForwardPast, offset: u64, bytes: [u8]) {
 /// keeps the report and any earlier batches it needs. The wire
 /// reader retains the preceding prefix for candidate scans.
 pub struct ForwardRead {
+    priv retain_units: bool = false
     priv carrier_header: bool = false
     priv carrier: CarrierPlacement = .Absent
     priv stream: ForwardStreamChecks = ForwardStreamChecks {}
@@ -290,7 +291,14 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
             }
             content_finding(mut f, issue)
         } else {
+            if check.claim is .Some(claim) {
+                forward_filter(mut r, mut f, move claim)
+                return
+            }
             if kind > PACK { fail .Content }
+            if !check.members.is_empty() {
+                forward_units(mut r, check.source, move check.members)
+            }
             f.fold = .Folded
             if check.unordered { order_finding(mut f) }
             report_resolution(mut f, check.issues)
@@ -303,6 +311,7 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
 priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
     let segment = r.result.segments.len() - 1
     if f.effective_identifier is .Some(_) {
+        r.frames.direct[r.ordinary].frame = .Some(r.result.segments[segment].frames.len())
         forward_authentication(mut r, f)
         r.ordinary += 1
     }
@@ -383,7 +392,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
     }
     if link.transparent
         || e.signatures != 0 && !item.kept_whole() && item.spill.order is .None
-        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != CERTIFICATION { fail .Frame }
+        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != CERTIFICATION { fail .Frame }
     let f = FrameReport {
         position: p.position, offset: item.offset, length: item.end - item.offset, frame_type: e.frame_type,
         transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,

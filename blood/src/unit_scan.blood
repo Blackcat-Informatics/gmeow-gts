@@ -122,8 +122,25 @@ pub fn UnitEvidence.scan(
     e: UnitEvidence, scope: SelectionScope, units: [StreamUnit], literal: [u8],
 ) -> ScanResult {
     let r = e.observation.report
-    if literal.is_empty() || literal.len() > r.capacity.decoded_bytes_per_frame || units.len() > r.capacity.items_per_read
-        || scope.object_digest != e.observation.digest || scope.audience != e.audience || r.end == .NotRead {
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    scan_units(r.segments, r.capacity, r.end, bound, scope, units, literal)
+}
+
+/// Scan verified forward occurrences with the same scope and join rules as whole access.
+pub fn ForwardUnitEvidence.scan(
+    e: ForwardUnitEvidence, scope: SelectionScope, units: [StreamUnit], literal: [u8],
+) -> ScanResult {
+    let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    scan_units(r.segments, r.capacity, r.end, bound, scope, units, literal)
+}
+
+priv fn scan_units(
+    segments: [SegmentReport], capacity: Capacity, end: FileEnd, bound: SelectionScope,
+    scope: SelectionScope, units: [StreamUnit], literal: [u8],
+) -> ScanResult {
+    if literal.is_empty() || literal.len() > capacity.decoded_bytes_per_frame || units.len() > capacity.items_per_read
+        || scope != bound || end == .NotRead {
         return ScanResult { complete: false }
     }
     let result = ScanResult {}
@@ -137,12 +154,12 @@ pub fn UnitEvidence.scan(
         }
         let start = offset
         offset += unit.target.length
-        if unit.segment >= r.segments.len() {
+        if unit.segment >= segments.len() {
             result.complete = false
             matched = 0
             continue
         }
-        let s = r.segments[unit.segment]
+        let s = segments[unit.segment]
         let .Some(i) = clear_unit(s, unit.target) else {
             result.complete = false
             matched = 0
