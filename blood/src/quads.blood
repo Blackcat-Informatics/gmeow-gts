@@ -69,6 +69,7 @@ priv struct GraphFold {
     records: Map<FoldRecord, u64> = Map.new()
     values: Map<u64, u64> = Map.new()
     held: bool = false
+    held_rows: u64 = 0
     overflow: bool = false
     complete: bool = true
 }
@@ -211,6 +212,7 @@ priv fn check_ids(
             issues.held = true
             graph.held = true
             file.held = true
+            file.held_rows += 1
             return false
         }
         if !term.own { graph.held = true }

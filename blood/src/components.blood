@@ -121,7 +121,7 @@ priv fn fix_components(
     names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>,
     cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
 ) -> bool needs { ReadSignal } fails { ReadStopped } {
-    let stats = LabellingStatistics {}
+    let stats = LabellingStatistics { lines: cost.count, weight: cost.weight }
     let ranks = source_ranks(names, nodes, lines, mut credit)?
     debit(mut credit, ranks.len() + lines.len())?
     let tops: Vec<Top> = []

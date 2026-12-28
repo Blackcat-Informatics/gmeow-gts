@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn fold_description(name: str) -> bool {
+    name == "P3/labelling-held-fold.json" || name.starts_with("P3/labelling-weight-") || name.starts_with("P3/replayed-segment-")
+        || name == "P3/segment-orders-three-independent.json" || name == "P3/suppress-before-content-repeated.json"
+        || name == "P3/suppress-by-untrusted-party.json" || name == "P3/assertions-and-decision-keys.json"
+}
+
+/// The short forms in these descriptions omit the example IRI prefix.
+priv fn example_term(t: gts.ContentTerm) -> str fails { BadExpectation } {
+    if t is .Iri(text) && text.starts_with("http://e/") { return text[9..].clone() }
+    let .Blank { source, .. } = t else { fail BadExpectation {} }
+    let pair = record(source, gts.cbor.Span { from: 0, to: source.len() }, 2)?
+    let ordinal = number(source, pair[0])?
+    let at = pair[1].from
+    let bytes = gts.cbor.read_bytes(source, mut at) catch { _ => { fail BadExpectation {} } }
+    let label = std.text.from_utf8_slice(source[bytes.from..bytes.to]) catch { _ => { fail BadExpectation {} } }
+    "_:($ordinal, $label)"
+}
+
+priv fn example_line(line: gts.ContentLine, terms: [gts.ContentTerm]) -> str fails { BadExpectation } {
+    if line is .EmptyGraph(id) { return "empty_graph(${example_term(terms[id])?})" }
+    let row = match line {
+        .Quad(q) => q
+        .Annotation(a) => a.row
+        _ => { fail BadExpectation {} }
+    }
+    let s = example_term(terms[row.subject])?
+    let p = example_term(terms[row.predicate])?
+    let o = example_term(terms[row.object])?
+    if line is .Annotation(a) && row.graph == .None { return "annotation($s, $p, $o, count ${a.count})" }
+    if row.graph is .Some(g) { return "quad($s, $p, $o, ${example_term(terms[g])?})" }
+    "quad($s, $p, $o)"
+}
+
+priv fn fold_trust(r: gts.Report) -> Vec<str> {
+    let words: Vec<str> = []
+    for s in r.segments {
+        words.push(match s.authenticity {
+            .Authenticated => "authenticated"
+            .PartlyAuthenticated => "partly_authenticated"
+            .Unauthenticated => "unauthenticated"
+        })
+    }
+    words
+}
+
+priv fn fold_summary(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: [u8], cse: std.json.Cursor) -> bool fails { BadExpectation, std.json.Bad } {
+    if name == "P3/labelling-held-fold.json" { return held_fold(mut out, cse, input)? }
+    if name.starts_with("P3/labelling-weight-") {
+        if cse.opt_field("capacities_read")? is .Some(rows) && !weight_reads(rows, input, r)? { return false }
+        let key = if name == "P3/labelling-weight-records.json" { "weight" }
+            else if r.segments.len() > 1 { "W" } else { "fold_weight" }
+        for segment in r.segments {
+            if segment.labelling is .Some(stats) {
+                out.push_str(",\"result\":{\"$key\":${stats.weight}}")
+                return true
+            }
+        }
+        return false
+    }
+    let .Some(c) = r.content else { return false }
+    out.push_str(",\"result\":{")
+    if name == "P3/assertions-and-decision-keys.json" {
+        let reifiers: u64 = 0
+        let annotations: u64 = 0
+        let counts: Vec<u64> = []
+        for line in c.lines {
+            if line is .Reifier { .. } { reifiers += 1 }
+            if line is .Annotation(a) {
+                annotations += 1
+                if !counts.contains(a.count) { counts.push(a.count) }
+            }
+        }
+        counts.sort_by { a, b => a.cmp(b) }
+        out.push_str("\"reifier_binding_lines\":$reifiers,\"annotation_lines\":$annotations,\"annotation_counts\":${std.json.encode(counts)},\"segment_authenticity\":${std.json.encode(fold_trust(r))}}")
+        return true
+    }
+    let lineage: Vec<u64> = []
+    let unmatched = false
+    for s in r.segments {
+        for f in s.findings {
+            if f.code == .LineageBegins { lineage.push(s.ordinal) }
+        }
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code == .SuppressionUnmatched && f.reason == .Some(.Quad) { unmatched = true }
+            }
+        }
+    }
+    let suppress = name.starts_with("P3/suppress-")
+    if name == "P3/segment-orders-three-independent.json" && r.segments.len() == 3 {
+        out.push_str("\"lines\":${c.lines.len()}")
+    } else {
+        let visible: Vec<str> = []
+        let hidden: Vec<str> = []
+        for i in 0..c.lines.len() {
+            let text = example_line(c.lines[i], c.terms)?
+            if !suppress || c.visible_lines.contains(i) { visible.push(move text) }
+            else { hidden.push(move text) }
+        }
+        let key = if suppress { "visible_lines" } else { "lines" }
+        out.push_str("\"$key\":${std.json.encode(visible)}")
+        if !hidden.is_empty() { out.push_str(",\"hidden_lines\":${std.json.encode(hidden)}") }
+    }
+    if name == "P3/suppress-by-untrusted-party.json" {
+        out.push_str(",\"segment_authenticity\":${std.json.encode(fold_trust(r))}}")
+        return true
+    }
+    if suppress { out.push_str(",\"record_entries\":${c.suppression.len()}") }
+    let findings: Vec<str> = []
+    if unmatched { findings.push("suppression_unmatched/quad at the suppress frame") }
+    if !lineage.is_empty() {
+        if suppress && lineage.len() + 1 == r.segments.len() { findings.push("lineage_begins in each segment after the first") }
+        else if lineage.len() == 1 { findings.push("lineage_begins in segment ${lineage[0]}") }
+        else if lineage.len() == 2 { findings.push("lineage_begins in segments ${lineage[0]} and ${lineage[1]}") }
+        else { return false }
+    }
+    if !findings.is_empty() { out.push_str(",\"findings\":${std.json.encode(findings)}") }
+    out.push_str("}")
+    true
+}
+
+priv fn held_fold(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8]) -> bool fails { std.json.Bad } {
+    let rows = c.field("capacities_read")?
+    let held: Option<u64> = .None
+    let lines: Option<u64> = .None
+    while rows.next_elem()? is .Some(cap) {
+        let options = gts.ReadOptions { capacity: read_capacity(cap)? }
+        let .Ok(report) = try { gts.read(input, options)? } else { return false }
+        let .Some(content) = report.content else { return false }
+        if report.content_digest != .Absent || content.held_rows == 0 { return false }
+        if held is .Some(n) {
+            if n != content.held_rows { return false }
+        }
+        held = .Some(content.held_rows)
+        if report.labelling is .Some(stats) { lines = .Some(stats.lines) }
+        else {
+            let refused = false
+            for f in report.findings { if f.code == .LabellingRefused { refused = true } }
+            if !refused { return false }
+        }
+    }
+    let .Some(n) = held else { return false }
+    let .Some(size) = lines else { return false }
+    out.push_str(",\"result\":{\"held_rows\":$n,\"labelled_lines_of_what_it_holds\":$size}")
+    true
+}
+
+priv fn weight_outcome(weight: u64, mut remaining: Option<u64>, stats: Option<gts.LabellingStatistics>,
+    findings: [gts.Finding], digest: gts.ContentDigest,
+) -> bool {
+    if remaining is .Some(n) {
+        if weight <= n {
+            remaining = .Some(n - weight)
+            return stats is .Some(s) && s.weight == weight
+        }
+    }
+    remaining = .None
+    if stats is .Some(_) || digest != .Absent { return false }
+    for f in findings {
+        if f.code == .LabellingRefused && f.reason == .Some(.RefusalWeight) { return true }
+    }
+    false
+}
+
+/// Replay every stated budget, checking the ordered sum against the
+/// individual charges measured on the admitted read.
+priv fn weight_reads(rows: std.json.Cursor, input: [u8], baseline: gts.Report) -> bool fails { std.json.Bad } {
+    let caps = std.json.Cursor.new(rows.raw()?)
+    let .Some(file) = baseline.labelling else { return false }
+    while caps.next_elem()? is .Some(cap) {
+        let options = gts.ReadOptions { capacity: read_capacity(cap)? }
+        let remaining: Option<u64> = .Some(options.capacity.labelled_bytes_per_read)
+        let .Ok(report) = try { gts.read(input, options)? } else { return false }
+        if report.segments.len() != baseline.segments.len() { return false }
+        for i in 0..report.segments.len() {
+            let .Some(stats) = baseline.segments[i].labelling else { return false }
+            let s = report.segments[i]
+            if !weight_outcome(stats.weight, mut remaining, s.labelling, s.findings, s.content_digest) { return false }
+        }
+        if !weight_outcome(file.weight, mut remaining, report.labelling, report.findings, report.content_digest) { return false }
+    }
+    true
+}

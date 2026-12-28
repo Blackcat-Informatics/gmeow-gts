@@ -63,6 +63,8 @@ pub struct ContentRecord {
 /// P7 §1. Visible indexes select a subsequence without changing ids or
 /// dropping hidden terms. The default graph precedes the named graphs.
 pub struct FoldContent {
+    /// Rows held for unreadable terms before union, excluding record entries.
+    pub held_rows: u64 = 0
     pub terms: Vec<ContentTerm> = []
     pub lines: Vec<ContentLine> = []
     pub bindings: Vec<ContentRecord> = []
@@ -160,7 +162,7 @@ priv fn line_visible(terms: [OrderedTerm], selection: Selection, line: ContentLi
 }
 
 priv fn deliver_fold(keys: gts.hash.Contexts, file: Dataset, labels: OwnLabels, selection: Selection) -> FoldContent {
-    let content = FoldContent {}
+    let content = FoldContent { held_rows: file.graph.held_rows }
     let dict = canonical_dictionary(keys, file, file.graph, labels)
     let value: u64 = 0
     for term in dict.terms {

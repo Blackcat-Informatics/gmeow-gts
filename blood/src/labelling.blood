@@ -107,7 +107,7 @@ priv fn line_digest(
     let ground = graph.uses.blanks.is_empty() && graph.uses.nested.is_empty()
     if ground {
         final_debit(mut credit, cost)?
-        labels.statistics = .Some(LabellingStatistics {})
+        labels.statistics = .Some(LabellingStatistics { lines: cost.count, weight: cost.weight })
     }
     for masked in [true, false] {
         if ground && masked { continue }
