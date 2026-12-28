@@ -1,0 +1,388 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Local vocabulary positions follow PF-files sections 2.4 and 2.1.
+/// Classify each term once, even for a shared predicate or component.
+priv fn files_code(t: ContentTerm) -> u64 {
+    let .Iri(text) = t else { return 0 }
+    let ns = "https://w3id.org/gts/pf/files#"
+    if !text.starts_with(ns) {
+        return match text {
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" => 40
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#first" => 41
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest" => 42
+            "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil" => 43
+            "http://www.w3.org/2001/XMLSchema#string" => 44
+            _ => 0
+        }
+    }
+    match text[ns.len()..] {
+        "path" => 1
+        "kind" => 2
+        "permission" => 3
+        "modified" => 4
+        "ownerId" => 5
+        "groupId" => 6
+        "ownerName" => 7
+        "groupName" => 8
+        "deviceMajor" => 9
+        "deviceMinor" => 10
+        "linkTarget" => 11
+        "hardLinkOf" => 12
+        "extendedAttribute" => 13
+        "attributeName" => 14
+        "attributeValue" => 15
+        "archiveRecord" => 16
+        "recordKey" => 17
+        "recordValue" => 18
+        "Entry" => 19
+        "RegularFile" => 20
+        "Directory" => 21
+        "SymbolicLink" => 22
+        "HardLink" => 23
+        "Fifo" => 24
+        "CharacterDevice" => 25
+        "BlockDevice" => 26
+        "Socket" => 27
+        "OwnerRead" => 28
+        "OwnerWrite" => 29
+        "OwnerExecute" => 30
+        "GroupRead" => 31
+        "GroupWrite" => 32
+        "GroupExecute" => 33
+        "OtherRead" => 34
+        "OtherWrite" => 35
+        "OtherExecute" => 36
+        "SetUserId" => 37
+        "SetGroupId" => 38
+        "Sticky" => 39
+        _ => 0
+    }
+}
+
+priv struct FileNode {
+    code: u64
+    entry: bool = false
+    incoming: u64 = 0
+    attributes: u64 = 0
+    archives: u64 = 0
+    bindings: u64 = 0
+    blob: bool = false
+    statements: Vec<(u64, u64)> = []
+    kind: u64 = 0
+}
+
+/// Return a single property value. Repeated values never supply a
+/// unique list edge, path or kind.
+priv fn FileNode.one(node: FileNode, field: u64) -> Option<u64> {
+    let value: Option<u64> = .None
+    for pair in node.statements {
+        if pair.0 != field { continue }
+        if value != .None { return .None }
+        value = .Some(pair.1)
+    }
+    value
+}
+
+priv fn file_nodes(c: FoldContent) -> Vec<FileNode> {
+    let nodes: Vec<FileNode> = []
+    for t in c.terms { nodes.push(FileNode { code: files_code(t) }) }
+    for i in c.visible_lines {
+        let .Quad(q) = c.lines[i] else { continue }
+        if q.graph != .None { continue }
+        nodes[q.object].incoming += 1
+        let field = nodes[q.predicate].code
+        if field == 40 && nodes[q.object].code == 19 && (c.terms[q.subject] is .Iri(_) | .Blank { .. }) {
+            nodes[q.subject].entry = true
+        }
+        if field == 13 { nodes[q.object].attributes += 1 }
+        if field == 16 { nodes[q.object].archives += 1 }
+        if field >= 1 && field <= 18 || field == 41 || field == 42 {
+            nodes[q.subject].statements.push((field, q.object))
+        }
+    }
+    for i in c.visible_bindings {
+        let b = c.bindings[i]
+        if b.slots.len() == 1 && b.slots[0] is .Term(id) {
+            nodes[id].bindings += 1
+            nodes[id].blob = b.target is .Some(.Blob(_))
+        }
+    }
+    for i in 0..nodes.len() {
+        if !nodes[i].entry { continue }
+        if nodes[i].one(2) is .Some(id) {
+            let code = nodes[id].code
+            let root = nodes[i].one(1) is .Some(head) && nodes[head].code == 43
+            if code >= 20 && code <= 27 && (!root || code == 21) { nodes[i].kind = code }
+        }
+    }
+    nodes
+}
+
+@derive(Copy, Eq, Hash)
+priv struct FileEdge {
+    parent: u64
+    component: u64
+}
+
+@derive(Copy)
+priv struct PathNode {
+    parent: u64
+    entries: u64 = 0
+    directory: bool = false
+    missing: bool = false
+}
+
+priv fn file_component(t: ContentTerm, values: [ValueLiteral]) -> bool {
+    let .Value(i) = t else { return false }
+    let .Octets(bytes) = values[i].value else { return false }
+    !bytes.is_empty() && bytes.view_of() != b"." && bytes.view_of() != b".."
+}
+
+/// A reachable cycle necessarily gives its entry point a second
+/// inbound statement. Stop there before following a shared tail.
+priv fn file_path(nodes: [FileNode], c: FoldContent, entry: u64) -> Option<Vec<u64>> {
+    let .Some(head) = nodes[entry].one(1) else { return .None }
+    let at = head
+    let path: Vec<u64> = []
+    while nodes[at].code != 43 {
+        if nodes[at].incoming != 1 || !(c.terms[at] is .Blank { .. }) { return .None }
+        let .Some(first) = nodes[at].one(41) else { return .None }
+        let .Some(rest) = nodes[at].one(42) else { return .None }
+        path.push(first)
+        at = rest
+    }
+    .Some(move path)
+}
+
+/// Prefix ids are assigned before children. Once every entry has
+/// contributed its kind, one pass propagates missing directories.
+priv fn check_paths(
+    nodes: [FileNode], c: FoldContent, values: [ValueLiteral], mut failures: [u64; 11], count: u64,
+) {
+    let edges: Map<FileEdge, u64> = Map.new()
+    let paths: Vec<PathNode> = [PathNode { parent: 0 }]
+    for i in 0..nodes.len() {
+        if !nodes[i].entry { continue }
+        let .Some(path) = file_path(nodes, c, i) else {
+            failures[0] += 1
+            continue
+        }
+        if count < 2 { continue }
+        let valid = true
+        let parent: u64 = 0
+        for component in path {
+            if !file_component(c.terms[component], values) {
+                valid = false
+                break
+            }
+            let edge = FileEdge { parent, component }
+            if edges.get_cloned(edge) is .Some(index) { parent = index }
+            else {
+                edges.insert(edge, paths.len())
+                paths.push(PathNode { parent })
+                parent = paths.len() - 1
+            }
+        }
+        if !valid {
+            failures[1] += 1
+            continue
+        }
+        paths[parent].entries += 1
+        if nodes[i].kind == 21 { paths[parent].directory = true }
+    }
+    if count < 3 { return }
+    for i in 0..paths.len() {
+        let parent = paths[i].parent
+        if paths[i].entries > 1 { failures[2] += paths[i].entries }
+        if count >= 4 && parent != 0 && (!paths[parent].directory || paths[parent].missing) {
+            paths[i].missing = true
+            failures[3] += paths[i].entries
+        }
+    }
+}
+
+priv fn file_range(field: u64, id: u64, nodes: [FileNode], c: FoldContent, values: [ValueLiteral]) -> bool {
+    let t = c.terms[id]
+    let code = nodes[id].code
+    if field == 1 { return code == 43 || t is .Blank { .. } }
+    if field == 2 { return code >= 20 && code <= 27 }
+    if field == 3 { return code >= 28 && code <= 39 }
+    if field == 12 || field == 13 || field == 16 { return t is .Iri(_) | .Blank { .. } }
+    if field == 17 {
+        let .Typed { lexical, datatype } = t else { return false }
+        return nodes[datatype].code == 44 && !lexical.is_empty()
+    }
+    let .Value(i) = t else { return false }
+    if field == 4 { return values[i].value is .Time { .. } }
+    if field == 5 || field == 6 || field == 9 || field == 10 { return values[i].value is .Uint(_) }
+    let .Octets(bytes) = values[i].value else { return false }
+    field == 15 || field == 18 || !bytes.is_empty()
+}
+
+priv fn file_domain(node: FileNode, field: u64) -> bool {
+    match field {
+        9 | 10 => node.kind == 25 || node.kind == 26
+        11 => node.kind == 22
+        12 => node.kind == 23
+        14 | 15 => node.attributes > 0
+        17 | 18 => node.archives > 0
+        _ => node.entry
+    }
+}
+
+priv fn file_properties(node: FileNode, nodes: [FileNode], c: FoldContent, values: [ValueLiteral],
+    mut failures: [u64; 11], count: u64,
+) {
+    if node.entry && node.kind == 0 { failures[4] += 1 }
+    if count < 6 { return }
+    if node.kind == 20 {
+        if node.bindings != 1 || !node.blob { failures[5] += 1 }
+    } else if node.kind != 0 && node.bindings > 0 { failures[5] += 1 }
+    if count < 7 { return }
+    let fields: [u64; 19] = [0; 19]
+    let repeated = false
+    let domain = node.attributes > 1 || node.archives > 1
+    let range = false
+    let link = false
+    let duplicate = false
+    let names: Set<FileEdge> = Set.new()
+    for pair in node.statements {
+        let field = pair.0
+        if field > 18 { continue }
+        fields[field] += 1
+        if field >= 4 && field != 13 && field != 16 && fields[field] > 1 { repeated = true }
+        if count >= 8 && !file_domain(node, field) { domain = true }
+        if count >= 9 && !file_range(field, pair.1, nodes, c, values) { range = true }
+        if count >= 10 && node.kind == 23 && field == 12 && nodes[pair.1].kind != 20 { link = true }
+        if count == 11 && node.entry && !duplicate && (field == 13 || field == 16) {
+            for property in nodes[pair.1].statements {
+                if property.0 != field + 1 { continue }
+                if !names.insert(FileEdge { parent: field, component: property.1 }) {
+                    duplicate = true
+                    break
+                }
+            }
+        }
+    }
+    if repeated || (node.kind == 25 || node.kind == 26) && (fields[9] == 0 || fields[10] == 0)
+        || node.kind == 22 && fields[11] == 0 || node.kind == 23 && fields[12] == 0
+        || node.attributes > 0 && (fields[14] == 0 || fields[15] == 0)
+        || node.archives > 0 && (fields[17] == 0 || fields[18] == 0) { failures[6] += 1 }
+    if count >= 8 && domain { failures[7] += 1 }
+    if range { failures[8] += 1 }
+    if link { failures[9] += 1 }
+    if duplicate { failures[10] += 1 }
+}
+
+priv fn check_files(mut segments: Vec<SegmentReport>, c: FoldContent, values: [ValueLiteral], count: u64) {
+    let i = segments.len()
+    while i > 0 {
+        i -= 1
+        if segments[i].outcome != .Readable || segments[i].profile != .Some(5) { continue }
+        let failures: [u64; 11] = [0; 11]
+        let nodes = file_nodes(c)
+        check_paths(nodes, c, values, mut failures, count)
+        if count >= 5 {
+            for node in nodes { file_properties(node, nodes, c, values, mut failures, count) }
+        }
+        for check in 0..count {
+            if failures[check] > 0 { segments[i].findings.push(violation(5, check + 1, .None, .Some(failures[check]))) }
+        }
+        sort_findings(mut segments[i].findings)
+        return
+    }
+}
+
+/// Term ids refer to the original fold, including after labelling refusal.
+/// Each component is a VALUES term. Permissions and records follow §2.3.
+pub struct FileListing {
+    pub entry: u64
+    pub components: Vec<u64>
+    pub permissions: Vec<u64> = []
+    pub attributes: Vec<u64> = []
+    pub archives: Vec<u64> = []
+}
+
+priv fn listing_order(a: FileListing, b: FileListing, keys: [str]) -> Ordering {
+    for i in 0..std.num.min(a.components.len(), b.components.len()) {
+        let order = keys[a.components[i]].cmp(keys[b.components[i]])
+        if order != .Equal { return order }
+    }
+    if a.components.len() != b.components.len() { return a.components.len().cmp(b.components.len()) }
+    a.entry.cmp(b.entry)
+}
+
+priv fn record_name(node: FileNode, key: u64, c: FoldContent, nodes: [FileNode], values: [ValueLiteral]) -> Option<str> {
+    let least: Option<str> = .None
+    for pair in node.statements {
+        if pair.0 != key { continue }
+        let term = c.terms[pair.1]
+        let name = ""
+        if key == 14 {
+            let .Value(i) = term else { continue }
+            let .Octets(bytes) = values[i].value else { continue }
+            name = std.enc.hex_str(bytes)
+        } else {
+            let .Typed { lexical, datatype } = term else { continue }
+            if nodes[datatype].code != 44 { continue }
+            name = lexical.clone()
+        }
+        if least is .Some(previous) && previous.cmp(name) != .Greater { continue }
+        least = .Some(move name)
+    }
+    least
+}
+
+priv fn record_place(a: u64, b: u64, keys: [Option<str>]) -> Ordering {
+    if keys[a] is .Some(left) {
+        if keys[b] is .Some(right) {
+            let order = left.cmp(right)
+            if order != .Equal { return order }
+        } else { return .Greater }
+    } else if keys[b] != .None { return .Less }
+    a.cmp(b)
+}
+
+/// List valid paths even if another profile check fails. Use the
+/// VALUES delivered with this fold, in their original order.
+pub fn FoldContent.files(c: FoldContent, values: [ValueLiteral]) -> Vec<FileListing> {
+    let nodes = file_nodes(c)
+    let keys: Vec<str> = []
+    for term in c.terms {
+        if term is .Value(index) && values[index].value is .Octets(bytes) { keys.push(std.enc.hex_str(bytes)) }
+        else { keys.push("") }
+    }
+    let attributes: Vec<Option<str>> = []
+    let archives: Vec<Option<str>> = []
+    for node in nodes {
+        attributes.push(record_name(node, 14, c, nodes, values))
+        archives.push(record_name(node, 17, c, nodes, values))
+    }
+    let result: Vec<FileListing> = []
+    for i in 0..nodes.len() {
+        if !nodes[i].entry { continue }
+        let .Some(path) = file_path(nodes, c, i) else { continue }
+        let valid = true
+        for member in path {
+            if !file_component(c.terms[member], values) { valid = false }
+        }
+        if !valid { continue }
+        let row = FileListing { entry: i, components: move path }
+        for pair in nodes[i].statements {
+            let code = nodes[pair.1].code
+            if pair.0 == 3 && code >= 28 && code <= 39 { row.permissions.push(pair.1) }
+            if pair.0 == 13 { row.attributes.push(pair.1) }
+            if pair.0 == 16 { row.archives.push(pair.1) }
+        }
+        row.permissions.sort_by { a, b => nodes[a].code.cmp(nodes[b].code) }
+        row.attributes.sort_by { a, b => record_place(a, b, attributes) }
+        row.archives.sort_by { a, b => record_place(a, b, archives) }
+        result.push(move row)
+    }
+    result.sort_by { a, b => listing_order(a, b, keys) }
+    result
+}

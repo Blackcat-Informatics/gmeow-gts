@@ -110,3 +110,24 @@ priv fn rollset_fields(
     out.push_str("]")
     seen.len() == cat.count()
 }
+
+priv fn files_projection(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
+    if !report.findings.is_empty() { return false }
+    out.push_str(",\"result\":{\"profile\":[")
+    let comma = false
+    for segment in report.segments {
+        for frame in segment.frames {
+            if !frame.findings.is_empty() { return false }
+        }
+        for f in segment.findings {
+            let .Some(.ProfileCheck { profile, check }) = f.subject else { return false }
+            if profile != 5 || f.code != .ProfileViolation { return false }
+            let .Some(n) = f.count else { return false }
+            if comma { out.push_str(",") }
+            out.push_str("[$check,$n]")
+            comma = true
+        }
+    }
+    out.push_str("],\"core\":[]}")
+    true
+}

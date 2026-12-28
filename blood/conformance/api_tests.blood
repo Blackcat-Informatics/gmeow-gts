@@ -70,7 +70,7 @@ test "the job adapter measures bytes and reports its own claim and result" {
     let fields = "[\"read_result\",\"result\"]"
     let raw = std.bytes.of_str("{\"scope\":\"current\",\"access\":\"record\",\"input_file\":\"P/x.bin\",\"input_sha256\":\"$sha\",\"suite_sha256\":\"$suite\",\"fields\":$fields}")
     let job = std.json.Cursor.new(raw)
-    provide { std.sys.MemFs, NoEncoder } {
+    provide { std.sys.MemFs, std.sys.Process.Test, NoEncoder } {
         std.sys.Fs.make_dir_all("examples/P")?
         std.sys.Fs.write("examples/P/x.bin", data)?
         std.sys.Fs.write("examples/P/x.json", doc)?
