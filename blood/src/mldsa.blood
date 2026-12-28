@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+// FIPS 204 ML-DSA-65 verification only. The polynomials have 256
+// coefficients, with ordinary residues in [0, q) throughout the NTT.
+// Products fit in 46 bits. All inputs to these operations are public.
+const ML_Q: u64 = 8380417
+const ML_GAMMA1: u64 = 524288
+const ML_GAMMA2: u64 = 261888
+const ML_BETA: u64 = 196
+const ML_OMEGA: u64 = 55
+
+/// The root at index i is 1753^BitRev8(i) modulo q.
+priv fn ml_roots() -> [u64; 256] {
+    let roots: [u64; 256] = [0; 256]
+    let root: u64 = 1
+    for i in 0..256 {
+        let reverse: u64 = 0
+        for j in 0..8 { reverse = 2 * reverse + ((i >> j) & 1) }
+        roots[reverse] = root
+        root = (root * 1753) % ML_Q
+    }
+    roots
+}
+
+priv fn ml_ntt(mut a: [u64; 256], roots: [u64; 256]) {
+    let width: u64 = 128
+    let k: u64 = 1
+    while width > 0 {
+        let start: u64 = 0
+        while start < 256 {
+            let zeta = roots[k]
+            k += 1
+            for j in start..(start + width) {
+                let t = (zeta * a[j + width]) % ML_Q
+                a[j + width] = (a[j] + ML_Q - t) % ML_Q
+                a[j] = (a[j] + t) % ML_Q
+            }
+            start += 2 * width
+        }
+        width /= 2
+    }
+}
+
+priv fn ml_inverse(mut a: [u64; 256], roots: [u64; 256]) {
+    let width: u64 = 1
+    let k: u64 = 256
+    while width < 256 {
+        let start: u64 = 0
+        while start < 256 {
+            k -= 1
+            let zeta = ML_Q - roots[k]
+            for j in start..(start + width) {
+                let left = a[j]
+                let right = a[j + width]
+                a[j] = (left + right) % ML_Q
+                a[j + width] = (zeta * (left + ML_Q - right)) % ML_Q
+            }
+            start += 2 * width
+        }
+        width *= 2
+    }
+    for j in 0..256 { a[j] = (a[j] * 8347681) % ML_Q }
+}
+
+/// SampleInBall with exactly 49 signed positions.
+priv fn ml_challenge(seed: [u8]) -> [u64; 256] {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    let signs: [u8; 8] = [0; 8]
+    h.squeeze(mut signs)
+    let out: [u64; 256] = [0; 256]
+    let byte: [u8; 1] = [0]
+    for i in 207..256 {
+        h.squeeze(mut byte)
+        while byte[0].to_u64() > i { h.squeeze(mut byte) }
+        let j = byte[0].to_u64()
+        let bit = i - 207
+        let sign = (signs[bit / 8] >> (bit % 8).to_u8()) & 1
+        out[i] = out[j]
+        out[j] = if sign == 0 { 1 } else { ML_Q - 1 }
+    }
+    out
+}
+
+/// Expand one matrix element directly into the row product, in NTT order.
+priv fn ml_accumulate(
+    mut row: [u64; 256], rho: [u8], r: u64, col: u64, z: [u64; 256],
+) {
+    let h = std.crypto.Shake128.new()
+    h.update(rho)
+    let suffix: [u8; 2] = [col.to_u8(), r.to_u8()]
+    h.update(suffix)
+    let block: [u8; 168] = [0; 168]
+    let n: u64 = 0
+    while n < 256 {
+        h.squeeze(mut block)
+        for i in 0..56 {
+            let at = 3 * i
+            let a = block[at].to_u64() + 256 * block[at + 1].to_u64()
+                + 65536 * (block[at + 2] & 127).to_u64()
+            if a < ML_Q {
+                row[n] = (row[n] + a * z[n]) % ML_Q
+                n += 1
+                if n == 256 { break }
+            }
+        }
+    }
+}
+
+/// Decode the little-endian packed fields of t1 (10 bits) or z (20 bits).
+priv fn ml_unpack(bytes: [u8], width: u64, mut out: [u64; 256]) {
+    let bits: u64 = 0
+    let count: u64 = 0
+    let at: u64 = 0
+    let mask: u64 = (1 << width) - 1
+    for i in 0..256 {
+        while count < width {
+            bits = bits | (bytes[at].to_u64() << count)
+            count += 8
+            at += 1
+        }
+        out[i] = bits & mask
+        bits = bits >> width
+        count -= width
+    }
+}
+
+/// HintBitUnpack rejects out-of-order indices, invalid endpoints and
+/// nonzero unused bytes before accepting the sparse hint vector.
+priv fn ml_hints(encoded: [u8], mut hints: [[bool; 256]; 6]) -> bool {
+    let start: u64 = 0
+    for i in 0..6 {
+        let end = encoded[ML_OMEGA + i].to_u64()
+        if end < start || end > ML_OMEGA { return false }
+        for j in start..end {
+            if j > start && encoded[j - 1] >= encoded[j] { return false }
+            hints[i][encoded[j].to_u64()] = true
+        }
+        start = end
+    }
+    for j in start..ML_OMEGA { if encoded[j] != 0 { return false } }
+    true
+}
+
+/// Decompose rounds a tie down. The last interval wraps to high part
+/// zero, with negative low part through q - 1.
+priv fn ml_use_hint(r: u64, hint: bool) -> u8 {
+    let step = 2 * ML_GAMMA2
+    let high = ((r + ML_GAMMA2 - 1) / step) % 16
+    if !hint { return high.to_u8() }
+    let positive = r > high * step && r <= high * step + ML_GAMMA2
+    ((high + if positive { 1 } else { 15 }) % 16).to_u8()
+}
+
+/// FIPS 204 Algorithms 3 and 8. The composite label is the context of
+/// pure ML-DSA. Its length occupies exactly one byte.
+priv fn ml_verify(key: [u8], message: [u8], signature: [u8], context: [u8]) -> bool {
+    if key.len() != 1952 || signature.len() != 3309 || context.len() > 255 { return false }
+    let hints: [[bool; 256]; 6] = [[false; 256]; 6]
+    if !ml_hints(signature[3248..], mut hints) { return false }
+    let roots = ml_roots()
+    let z: [[u64; 256]; 5] = [[0; 256]; 5]
+    for j in 0..5 {
+        let start = 48 + 640 * j
+        ml_unpack(signature[start..start + 640], 20, mut z[j])
+        for i in 0..256 {
+            let n = z[j][i]
+            if n <= ML_BETA || n >= 2 * ML_GAMMA1 - ML_BETA { return false }
+            z[j][i] = (ML_Q + ML_GAMMA1 - n) % ML_Q
+        }
+        ml_ntt(mut z[j], roots)
+    }
+    let tr: [u8; 64] = [0; 64]
+    std.crypto.shake256_into(key, mut tr)
+    let mu: [u8; 64] = [0; 64]
+    let input = std.crypto.Shake256.new()
+    input.update(tr)
+    let prefix: [u8; 2] = [0, context.len().to_u8()]
+    input.update(prefix)
+    input.update(context)
+    input.update(message)
+    input.squeeze(mut mu)
+    let c = ml_challenge(signature[..48])
+    ml_ntt(mut c, roots)
+    let check = std.crypto.Shake256.new()
+    check.update(mu)
+    for r in 0..6 {
+        let row: [u64; 256] = [0; 256]
+        for j in 0..5 { ml_accumulate(mut row, key[..32], r, j, z[j]) }
+        let t: [u64; 256] = [0; 256]
+        let start = 32 + 320 * r
+        ml_unpack(key[start..start + 320], 10, mut t)
+        for i in 0..256 { t[i] = t[i] * 8192 }
+        ml_ntt(mut t, roots)
+        for i in 0..256 { row[i] = (row[i] + ML_Q - ((c[i] * t[i]) % ML_Q)) % ML_Q }
+        ml_inverse(mut row, roots)
+        let packed: [u8; 128] = [0; 128]
+        for i in 0..128 {
+            let j = i * 2
+            let lo = ml_use_hint(row[j], hints[r][j])
+            let hi = ml_use_hint(row[j + 1], hints[r][j + 1])
+            packed[i] = lo | (hi << 4)
+        }
+        check.update(packed)
+    }
+    let digest: [u8; 48] = [0; 48]
+    check.squeeze(mut digest)
+    digest[..] == signature[..48]
+}

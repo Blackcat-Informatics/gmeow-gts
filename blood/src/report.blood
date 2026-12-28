@@ -66,6 +66,8 @@ pub struct FrameReport {
     pub payload: Payload
     pub stored: Option<Stored>
     pub signatures: Vec<SignatureResult> = []
+    /// Whether an authenticating signature binds this ordinary frame.
+    pub authenticated: bool = false
     pub fold: Fold = .NotContent
     pub rebuilds: Vec<Rebuild> = []
     /// Complete bytes of verified blob and value declarations in directory order.
@@ -122,6 +124,8 @@ pub struct SegmentReport {
     pub opener: Opener
     pub outcome: Outcome
     pub integrity: Integrity = .NotChecked
+    pub authenticity: Authenticity = .Unauthenticated
+    pub authenticated_frames: u64 = 0
     pub content_digest: ContentDigest = .Absent
     pub header_identifier: Option<[u8; 32]>
     pub registry_version: Option<u64>
@@ -159,9 +163,10 @@ pub fn Visibility.encode(v: Visibility, mut out: std.bytes.Bytes) {
     put_uint(mut out, v.unauthenticated_suppress)
 }
 
-/// The stopping point of a whole read (P7 §1.2). This reader has no trust input.
+/// The stopping point of a whole read (P7 §1.2).
 @derive(Copy, Eq, Show)
 pub enum FileEnd {
+    AtAuthenticatedCommit
     AtValidCommit
     AfterCommit
     NoCommit
@@ -172,6 +177,7 @@ pub enum FileEnd {
 
 pub fn FileEnd.code(e: FileEnd) -> u64 {
     match e {
+        .AtAuthenticatedCommit => 1
         .AtValidCommit => 2
         .AfterCommit => 3
         .NoCommit => 4
@@ -183,6 +189,7 @@ pub fn FileEnd.code(e: FileEnd) -> u64 {
 
 /// The wire result of a file.
 pub struct Report {
+    pub verification_keys: VerificationKeys = VerificationKeys {}
     /// Bytes of zero filler required immediately before an appended resync item (P1-108).
     pub filler: u64
     priv predecessor: Option<Predecessor>

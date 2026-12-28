@@ -18,6 +18,10 @@ pub enum Reason {
     UnknownFrameType
     UnknownSignatureAlgorithm
     KeyNotHeld
+    KeyMismatch
+    ValueLength
+    CompositeClassicalFailed
+    CompositePostQuantumFailed
     NotDeterministic
     WrongType
     WrongLength
@@ -81,6 +85,10 @@ pub fn Reason.code(r: Reason) -> u64 {
         .UnknownFrameType => 2
         .UnknownSignatureAlgorithm => 53
         .KeyNotHeld => 54
+        .KeyMismatch => 57
+        .ValueLength => 58
+        .CompositeClassicalFailed => 63
+        .CompositePostQuantumFailed => 64
         .NotDeterministic => 3
         .WrongType => 4
         .WrongLength => 5
@@ -174,6 +182,7 @@ pub enum FindingCode {
     RepairFailed
     Repaired
     UnprotectedTail
+    SignatureInvalid
     SignatureUnverified
     LineageBegins
     LineageMismatch
@@ -219,6 +228,7 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .RepairFailed => 34
         .Repaired => 35
         .UnprotectedTail => 36
+        .SignatureInvalid => 40
         .SignatureUnverified => 41
         .LineageBegins => 42
         .LineageMismatch => 43

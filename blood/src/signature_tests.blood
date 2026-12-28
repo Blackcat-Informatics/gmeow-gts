@@ -1,0 +1,99 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P6 classical verification accepts RFC 8032 section 7.1 test 1 only on its message" {
+    let key = std.enc.hex_decode_vec("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a") ?? []
+    let sig = std.enc.hex_decode_vec("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b") ?? []
+    assert ed_strict(key, b"", sig)
+    assert !ed_strict(key, b"x", sig)
+    for i in 0..32 { sig[i + 32] = ED_ORDER[i] }
+    assert !ed_strict(key, b"", sig)
+}
+
+test "P6 rejects small-order points and noncanonical y coordinates" {
+    let point: [u8; 32] = [0; 32]
+    for first in 0..2 {
+        point[0] = first.to_u8()
+        assert ed_decode(point) is .None
+        point[31] = 128
+        assert ed_decode(point) is .None
+        point[31] = 0
+    }
+    for i in 1..31 { point[i] = 255 }
+    point[31] = 127
+    for first in 236..239 {
+        point[0] = first.to_u8()
+        assert ed_decode(point) is .None
+    }
+    let weak = std.enc.hex_decode_vec("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05") ?? []
+    assert weak.len() == 32 && ed_decode(weak) is .None
+}
+
+test "ML-DSA hints distinguish the tie and the final negative interval" {
+    assert ml_use_hint(ML_GAMMA2, false) == 0
+    assert ml_use_hint(ML_GAMMA2, true) == 1
+    assert ml_use_hint(ML_GAMMA2 + 1, true) == 0
+    assert ml_use_hint(ML_Q - 1, true) == 15
+    assert ml_use_hint(ML_Q - 1 - ML_GAMMA2, false) == 15
+    assert ml_use_hint(ML_Q - ML_GAMMA2, false) == 0
+}
+
+priv fn public_key_input(repeat: u64) -> VerificationKeys {
+    let public: Vec<u8> = []
+    for _ in 0..1984 { public.push(0) }
+    let id = verification_key_id(2, public)
+    let keys = VerificationKeys {}
+    for _ in 0..repeat {
+        keys.held_keys.push(HeldKey { key_id: id, algorithm: 2, public_key: public.clone() })
+    }
+    keys
+}
+
+test "P7 charges raw key repetitions before deduplication and hashes each canonical key once" {
+    let keys = public_key_input(2)
+    let cap = Capacity { cryptographic_units: 1327 }
+    let short = try { read_with_keys(b"", ReadOptions { capacity: cap.clone() }, keys)? }
+    assert short is .Err(.KeyInputValidation)
+    cap.cryptographic_units += 1
+    let exact = read_with_keys(b"", ReadOptions { capacity: cap.clone() }, keys)?
+    assert exact.verification_keys.held_keys.len() == 1
+    assert exact.findings[0].code == .EmptyInput
+}
+
+test "P6 checks key consistency before length and debits only an eligible signature" {
+    let keys = public_key_input(1)
+    let id = keys.held_keys[0].key_id
+    let s = sample(1)
+    s.bytes[s.bytes.len() - 1] = 0x81
+    append(mut s.bytes, b"\x83\x02\x58\x20")
+    append(mut s.bytes, id)
+    s.bytes.push(0x40)
+    let cap = Capacity { cryptographic_units: 566 }
+    let short = read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)?
+    assert short.segments[0].frames[0].signatures[0].status == .ValueLength
+    keys.held_keys[0].public_key[0] = 1
+    let bad = read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)?
+    assert bad.segments[0].frames[0].signatures[0].status == .KeyMismatch
+    keys.held_keys[0].public_key[0] = 0
+    s.bytes[s.bytes.len() - 1] = 0x59
+    append(mut s.bytes, b"\x0d\x2d")
+    for _ in 0..3373 { s.bytes.push(0) }
+    cap.cryptographic_units = 633
+    let refused = try { read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)? }
+    assert refused is .Err(.SignatureVerification)
+    cap.cryptographic_units += 1
+    let checked = read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)?
+    let f = checked.segments[0].frames[0]
+    assert f.signatures[0].status == .ClassicalFailed
+    assert f.signatures[0].coverage_end == 0 && !f.authenticated
+    assert checked.segments[0].authenticity == .Unauthenticated
+}
+
+test "P6 permits mixed-order public points at the decoding step" {
+    // B + (0, -1) has affine coordinates (-Bx, -By).
+    let encoded = std.enc.hex_decode_vec("9599999999999999999999999999999999999999999999999999999999999999") ?? []
+    assert encoded.len() == 32
+    assert ed_decode(encoded) is .Some(p) && p.x == ed_sub(ED_ZERO, ED_BX) && p.y == ed_sub(ED_ZERO, ED_BY)
+}

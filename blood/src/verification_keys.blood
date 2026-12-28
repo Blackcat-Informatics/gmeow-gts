@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A public verification key offered under a claimed identifier.
+/// P6 reports an inconsistent identifier only when a signature names it.
+@derive(Eq)
+pub struct HeldKey {
+    pub key_id: [u8; 32]
+    pub algorithm: u64
+    pub public_key: Vec<u8>
+}
+
+/// P6 §3.3 caller inputs. A read accepts repetitions and any order.
+/// A completed report contains the two sets in canonical order.
+pub struct VerificationKeys {
+    pub trusted_keys: Vec<[u8; 32]> = []
+    pub held_keys: Vec<HeldKey> = []
+}
+
+/// Append the canonical sets from a report in the P6 inputs encoding.
+pub fn VerificationKeys.encode(keys: VerificationKeys, mut out: std.bytes.Bytes) {
+    put_array(mut out, 2)
+    put_array(mut out, keys.trusted_keys.len())
+    for id in keys.trusted_keys { put_bytes(mut out, id) }
+    put_array(mut out, keys.held_keys.len())
+    for key in keys.held_keys {
+        put_array(mut out, 3)
+        put_bytes(mut out, key.key_id)
+        put_uint(mut out, key.algorithm)
+        put_bytes(mut out, key.public_key)
+    }
+}
+
+/// A P7 cryptographic budget refusal. No partial report is returned.
+@derive(Copy, Eq, Show)
+pub enum ReadStopped {
+    KeyInputValidation
+    SignatureVerification
+}
+
+pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
+    put_array(mut out, 3)
+    put_uint(mut out, 1)
+    put_uint(mut out, 1)
+    put_uint(mut out, if stop == .KeyInputValidation { 9 } else { 5 })
+}
+
+/// The P6 identifier of the entire algorithm and public key pair.
+pub fn verification_key_id(algorithm: u64, public_key: [u8]) -> [u8; 32] {
+    let prefix = std.bytes.Bytes.new()
+    put_array(mut prefix, 2)
+    put_uint(mut prefix, algorithm)
+    put(mut prefix, gts.cbor.BYTES, public_key.len())
+    let hash = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 key id"))
+    hash.update(prefix)
+    hash.update(public_key)
+    hash.finish()
+}
+
+priv struct Verifier {
+    keys: VerificationKeys = VerificationKeys {}
+    trusted: Map<DigestKey, bool> = Map.new()
+    /// A present id with an absent index has no consistent composite key.
+    held: Map<DigestKey, Option<u64>> = Map.new()
+    remaining: u64
+}
+
+priv fn key_debit(mut v: Verifier, cost: u64) fails { ReadStopped } {
+    if cost > v.remaining { fail .KeyInputValidation }
+    v.remaining -= cost
+}
+
+priv fn blocks_of_eight(n: u64) -> u64 { n / 8 + if n % 8 == 0 { 0 } else { 1 } }
+
+/// Each merge round costs one full scan. Charge before sorting, including
+/// all offered duplicates. Subtraction avoids a product above 2^64 - 1.
+priv fn ordering_debit(mut v: Verifier, n: u64, scan: u64) fails { ReadStopped } {
+    let size = n
+    while size > 1 {
+        key_debit(mut v, scan)?
+        size = size / 2 + size % 2
+    }
+}
+
+priv fn held_order(a: HeldKey, b: HeldKey) -> Ordering {
+    if a.key_id != b.key_id { return byte_order(a.key_id, b.key_id) }
+    if a.algorithm != b.algorithm { return a.algorithm.cmp(b.algorithm) }
+    if a.public_key.len() != b.public_key.len() { return a.public_key.len().cmp(b.public_key.len()) }
+    byte_order(a.public_key, b.public_key)
+}
+
+/// Tag 9. No entry is copied, indexed or hashed until its debit succeeds.
+priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier fails { ReadStopped } {
+    let v = Verifier { remaining: units }
+    let before = v.remaining
+    for id in keys.trusted_keys {
+        key_debit(mut v, 6)?
+        v.keys.trusted_keys.push(id)
+    }
+    let scan = before - v.remaining
+    ordering_debit(mut v, keys.trusted_keys.len(), scan)?
+    v.keys.trusted_keys.sort_by { a, b => byte_order(a, b) }
+    v.keys.trusted_keys.dedup()
+    for id in v.keys.trusted_keys { v.trusted.insert(digest_key(id), true) }
+    before = v.remaining
+    for key in keys.held_keys {
+        let n = key.public_key.len()
+        let header = 35 + gts.cbor.head_size(key.algorithm) + gts.cbor.head_size(n)
+        if n > std.u64.MAX - header { fail .KeyInputValidation }
+        key_debit(mut v, 1 + blocks_of_eight(header + n))?
+        v.keys.held_keys.push(HeldKey {
+            key_id: key.key_id, algorithm: key.algorithm, public_key: key.public_key.clone(),
+        })
+    }
+    scan = before - v.remaining
+    ordering_debit(mut v, keys.held_keys.len(), scan)?
+    v.keys.held_keys.sort_by { a, b => held_order(a, b) }
+    v.keys.held_keys.dedup()
+    for i in 0..v.keys.held_keys.len() {
+        let cost = 64 + blocks_of_eight(v.keys.held_keys[i].public_key.len())
+        key_debit(mut v, cost)?
+        let key = v.keys.held_keys[i]
+        let id = digest_key(key.key_id)
+        let derived = verification_key_id(key.algorithm, key.public_key)
+        let found = v.held.get_cloned(id)
+        if found is .Some(.Some(_)) { continue }
+        let index: Option<u64> = if key.algorithm == 2 && derived == key.key_id { Option.Some(i) } else { .None }
+        v.held.insert(id, index)
+    }
+    v
+}

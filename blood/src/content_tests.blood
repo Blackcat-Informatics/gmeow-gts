@@ -302,7 +302,7 @@ test "P3 size counts typed values before union and gives size precedence over we
     let _ = w.commit()
     let bytes = w.finish()
     let cap = Capacity { labelled_lines: 1, labelled_bytes_per_read: 0 }
-    let short = read(bytes, ReadOptions { capacity: cap })
+    let short = read(bytes, ReadOptions { capacity: cap.clone() })
     assert short.segments[0].frames[0].fold == .Folded
     assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
     assert short.findings[0].reason == .Some(.RefusalSize)
@@ -365,18 +365,18 @@ test "IRI quads count occurrences before union and bytes after union across dict
     append(mut file, next.finish())
     // Two own folds and one file fold each have one 32-byte line.
     let cap = Capacity { labelled_bytes_per_read: 96, labelled_lines: 3 }
-    let r = read_sound(file, ReadOptions { capacity: cap })?
+    let r = read_sound(file, ReadOptions { capacity: cap.clone() })?
     assert r.content_digest is .Present(_)
     assert r.content_digest == r.segments[0].content_digest && r.content_digest == r.segments[1].content_digest
     assert r.iri_graph is .Some(g) && g.quads.len() == 1 && g.iris.len() == 3
         && g.iris[g.quads[0].subject] == "s" && g.iris[g.quads[0].object] == "o"
         && g.iris[g.quads[0].predicate] == "p" && g.quads[0].graph == .None
     cap.labelled_bytes_per_read = 95
-    let short = read(file, ReadOptions { capacity: cap })
+    let short = read(file, ReadOptions { capacity: cap.clone() })
     assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
     assert short.iri_graph is .Some(g) && g.quads.len() == 1
     cap.labelled_lines = 2
-    let size = read(file, ReadOptions { capacity: cap })
+    let size = read(file, ReadOptions { capacity: cap.clone() })
     assert size.findings[0].reason == .Some(.RefusalSize)
 }
 

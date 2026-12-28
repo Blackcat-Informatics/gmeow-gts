@@ -4,10 +4,11 @@
 namespace gts
 
 /// The limits that a caller sets on a read, in bytes and in items.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Capacity {
     pub stored_bytes_per_frame: u64 = 67108864
     pub decoded_bytes_per_frame: u64 = 67108864
+    pub cryptographic_units: u64 = std.u64.MAX
     pub decoded_bytes_per_read: u64 = 4294967296
     pub items_per_read: u64 = 16777216
     pub rebuilt_bytes_per_read: u64 = 4294967296
@@ -1220,18 +1221,23 @@ priv fn file_end(r: State, limit: u64) -> FileEnd {
     if r.segments.is_empty() { return .NoCommit }
     let s = r.segments[r.segments.len() - 1]
     let .Some(last) = s.last_commit else { return .NoCommit }
+    let authenticated = false
     let accounted = last + 1
     for item in s.closing {
         if item.position > last { accounted += 1 }
     }
     for f in s.report.frames {
+        if f.position == last {
+            for result in f.signatures { if result.authenticated { authenticated = true } }
+        }
         if f.position <= last { continue }
         if !f.transparent && f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX) {
             return .AfterCommit
         }
         accounted += 1
     }
-    if accounted == s.report.items { .AtValidCommit } else { .AfterCommit }
+    if accounted != s.report.items { return .AfterCommit }
+    if authenticated { .AtAuthenticatedCommit } else { .AtValidCommit }
 }
 
 /// An ordinary frame's failed link or damage takes priority over any
@@ -1259,19 +1265,31 @@ priv fn segment_integrity(report: SegmentReport, damaged_region: bool) -> Integr
     if unchecked { .IntactUnchecked } else { .Intact }
 }
 
-/// Reads a file. Every input has a result, damaged input included.
-pub fn read(d: [u8], options: ReadOptions) -> Report {
+/// The whole read immediately before R20. No part of this state is
+/// delivered if a signature debit stops the read.
+priv struct PendingRead {
+    state: State
+    limit: u64
+    unavailable: bool
+    complete: bool
+    blobs: Option<Vec<BlobEntry>>
+    content_digest: ContentDigest
+    iri_graph: Option<IriGraph>
+    values: Option<Vec<ValueLiteral>>
+    visible_content: Option<VisibleContent>
+}
+
+priv fn prepare_read(d: [u8], options: ReadOptions) -> PendingRead {
     let failed = options.failure is .Some(_)
     let limit = d.len()
     if options.failure is .Some(f) { limit = std.num.min(limit, f.offset) }
     let r = State {
-        capacity: options.capacity, failed, keys: gts.hash.Contexts.new(),
+        capacity: options.capacity.clone(), failed, keys: gts.hash.Contexts.new(),
         formed: Budget { limit: options.capacity.formed_bytes_per_read },
     }
     let w = gts.cbor.Walker.new()
     read_items(mut r, mut w, d[..limit], options)
     sort_findings(mut r.findings)
-    let segments: Vec<SegmentReport> = []
     let rebuilt = Budget { limit: r.capacity.rebuilt_bytes_per_read }
     for s in mut r.segments {
         if s.report.outcome == .Readable {
@@ -1311,12 +1329,24 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
         }
     }
     for s in mut r.segments {
-        if s.report.outcome == .Readable {
-            check_final_index(mut s)
-            check_signatures_of_segment(d, mut s)
-        }
+        if s.report.outcome == .Readable { check_final_index(mut s) }
     }
-    let end = file_end(r, limit)
+    let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
+    PendingRead {
+        state: move r, limit, unavailable, complete, blobs, content_digest, iri_graph, values, visible_content,
+    }
+}
+
+priv fn verify_read(d: [u8], mut pending: PendingRead, mut v: Verifier) fails { ReadStopped } {
+    for s in mut pending.state.segments {
+        if s.report.outcome == .Readable { check_signatures_of_segment(d, mut s, mut v)? }
+    }
+}
+
+priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationKeys) -> Report {
+    let r = move pending.state
+    let end = file_end(r, pending.limit)
+    let segments: Vec<SegmentReport> = []
     let predecessor: Option<Predecessor> = .None
     if !r.segments.is_empty() && end != .NotRead {
         let last = r.segments[r.segments.len() - 1]
@@ -1327,28 +1357,47 @@ pub fn read(d: [u8], options: ReadOptions) -> Report {
     for s in move r.segments {
         s.report.integrity = segment_integrity(s.report, s.damaged_region)
         for f in mut s.report.frames {
-            if unavailable { f.verified.clear() }
+            if pending.unavailable { f.verified.clear() }
             if f.fold is .Opaque(_) {
                 r.excluded.count += 1
                 r.excluded.frame(f.frame_type)
-            } else if f.fold == .Folded && f.frame_type == .Some(SUPPRESS) {
-                // No signing key is admitted by this reader.
+            } else if f.fold == .Folded && f.frame_type == .Some(SUPPRESS) && !f.authenticated {
                 r.excluded.visible.unauthenticated_suppress += 1
             }
         }
         segments.push(s.report)
     }
     let repaired_copy: Option<Vec<u8>> = .None
-    if r.repaired && !failed && end != .NotRead {
+    if r.repaired && !r.failed && end != .NotRead {
         for b in d[r.work.len()..] { r.work.push(b) }
         repaired_copy = .Some(move r.work)
     }
-    let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     Report {
-        content_digest, blobs, values, iri_graph, visible_content, segments, findings: r.findings, visible: r.excluded.visible,
+        verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
+        values: move pending.values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
+        segments, findings: r.findings, visible: r.excluded.visible,
         end, left_out: r.excluded.count,
-        repaired_copy, predecessor, filler: if complete && end == .Torn { r.filler } else { 0 },
+        repaired_copy, predecessor, filler: if pending.complete && end == .Torn { r.filler } else { 0 },
     }
+}
+
+/// Read a file without verification keys. Empty key lists and unverified
+/// signatures incur no cryptographic debit, even at zero credit.
+pub fn read(d: [u8], options: ReadOptions) -> Report {
+    let pending = prepare_read(d, options)
+    let v = Verifier { remaining: options.capacity.cryptographic_units }
+    let result = try { verify_read(d, mut pending, mut v)? }
+    assert result is .Ok(_)
+    finish_read(d, move pending, move v.keys)
+}
+
+/// Read with caller-supplied verification keys. A failed cryptographic
+/// debit returns only ReadStopped, before the corresponding operation.
+pub fn read_with_keys(d: [u8], options: ReadOptions, keys: VerificationKeys) -> Report fails { ReadStopped } {
+    let v = verifier(keys, options.capacity.cryptographic_units)?
+    let pending = prepare_read(d, options)
+    verify_read(d, mut pending, mut v)?
+    finish_read(d, move pending, move v.keys)
 }
 
 /// The refusal of a file whose wire result has a finding that is no information.

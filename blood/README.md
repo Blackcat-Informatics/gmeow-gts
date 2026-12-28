@@ -144,10 +144,43 @@ refusals. An external declaration alone supplies no bytes. When the source fails
 reader stops at the item or wire depth limit, the blob set is absent and no verified
 content is delivered. The frame results retain the outcomes of checks already performed.
 
+### Verify ordinary signatures
+
+`gts.read_with_keys(bytes, options, keys)` takes a `VerificationKeys` value.
+For each `HeldKey` supply the claimed `key_id`, `algorithm` and `public_key`.
+Use `gts.verification_key_id(2, public_key)` to compute the identifier of a
+composite key. The public key consists of the 1952 bytes of the ML-DSA-65
+public key followed by the 32 bytes of the Ed25519 public key. Supply the
+identifiers trusted by the application separately in `trusted_keys`.
+`Report.verification_keys` contains both lists in canonical order without
+duplicates. `gts.read` uses empty lists.
+
+`Capacity.cryptographic_units` defaults to the largest unsigned 64-bit
+value. The reader charges the raw caller lists before ordering, the
+distinct held keys before hashing, and each eligible signature before
+verification. A failed debit returns only `ReadStopped.KeyInputValidation`
+or `ReadStopped.SignatureVerification`. The stop encodes the resource and
+stage of P7 §2.2. The reader takes no opening keys.
+
+`FrameReport.signatures` preserves record order. Each result gives the
+status, the half-open interval of ordinary positions it covers and whether
+it authenticates. A held key can give a valid signature without trust.
+A trusted key alone cannot verify one. The reader checks the Ed25519
+component first, then ML-DSA-65. Its Ed25519 check follows P6 §4.1,
+including the reduced challenge for a mixed-order public key.
+
+`FrameReport.authenticated` includes authentication through a later valid
+commit's root across a chain break. A broken frame remains unauthenticated.
+`SegmentReport.authenticated_frames` counts authenticated ordinary frames
+other than the two closing index types. `SegmentReport.authenticity`
+summarizes the counted frames. Authentication of an identifier alone
+says nothing about damage to the stored payload.
+
 ### Bind a whole read to its bytes
 
 `gts.observe(bytes, capacity)` computes one whole read, its byte count and
-the BLAKE3 digest of the exact input. Use `length()` and `digest()` for
+the BLAKE3 digest of the exact input. Use `gts.observe_with_keys(bytes, capacity, keys)`
+to include signature verification in the same observation. Use `length()` and `digest()` for
 those values. `check_binding(candidate)` checks the length, digest and segment
 ranges. A stopped read fails with `InputNotComplete`. A different input of
 the same length fails with `ObservationNotBound`. Both refusals encode
@@ -163,7 +196,7 @@ observation and returns the read result.
 | P3 | Term blocks, ID reservation, front coding, typed value reading and writing, value references, row checks, IRI graph reading and writing, binding and suppression resolution, hiding, fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
-| P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
+| P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report, exact-byte binding, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
@@ -211,11 +244,11 @@ marks a fold that still needs graph or value resolution and later folds whose
 remaining byte allowance depends on that work. The reader does not yet meter
 labelling work units. Search can be expensive on symmetric graphs.
 
-The reader admits no signing or opening keys. It reports an unverified signature
-for each eligible record. An unknown algorithm under a foreign declaration
-takes precedence over a missing key. The signature results follow the list
-order and the findings follow the order of P7 §1.4. A valid commit at the end of content gives
-`AtValidCommit`. Every folded suppression is unauthenticated. Every sealed frame is unopened.
+An unknown signature algorithm under a foreign declaration takes precedence
+over a missing key. The findings follow the order of P7 §1.4. A valid commit
+at the end of content gives `AtAuthenticatedCommit` when it carries an
+authenticating signature and `AtValidCommit` otherwise. Visibility counts
+folded suppression frames that lack authentication. Every sealed frame is unopened.
 Even under an unreadable opener, the reader counts typed suppression and sealed envelopes
 for visibility. A damaged region counts toward `left_out` only when reading resumes.
 A torn tail always counts.
@@ -229,7 +262,7 @@ make a state unavailable. The reader distinguishes that case from a
 missing commit. It does not yet deliver the selected state's fold.
 
 The engine lacks canonical writing and verification,
-summary, string and source index checks, signature verification, secure acceptance policy,
+summary, string and source index checks, signing, secure acceptance policy,
 sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,
 and the full result encoding. The reader refuses first-generation files with
@@ -283,7 +316,10 @@ The separate corpus reader uses environment, file and standard I/O capabilities.
 
 The package implements BLAKE3, including the extended output used for chunking. Tests compare
 it with published vectors and `std.hash`. Zstandard decoding uses `std.compress.zstd` with bounded
-output after checking the frame header. The engine has had no security audit.
+output after checking the frame header. Signature verification uses SHA-512 and
+SHAKE from `std.crypto`. Its field operations handle public inputs only and
+use variable time. The engine has had no security audit. Do not use it for
+production security decisions.
 
 ## Checks
 
@@ -306,7 +342,8 @@ so those two variants are excluded.
 
 To replay one description, give its path relative to the expanded corpus directory in place of a part.
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
-A selection with neither current whole reads nor append outcomes exits with status 2.
+A selection without current whole reads, signature budget stops or append
+outcomes exits with status 2.
 
 The observer compares the append decisions separately from reads. For the P1
 filler tables it reconstructs each original cut from the two marks and checks
@@ -323,15 +360,18 @@ The whole-input comparison checks selected fields and findings of stored read re
 It compares segment integrity, complete signature lists, visibility, file end and the number of
 omitted items even on damaged inputs. It compares supported content digests and their
 labelling refusals. It lists digest mismatches and unsupported fields by case,
-including when an earlier field already differs. It reports differences when an expected result
-requires a held key.
-An expected authenticated end differs until the reader verifies the signature.
+including when an earlier field already differs. It reads the supplied key lists
+in caller order when present. Otherwise it uses the verifier inputs in the
+stored read result. It compares the canonical key lists, signature results
+and segment authentication, including the count of authenticated frames.
+It also checks whole-read cryptographic stops for signature cases without
+sealing inputs.
 It prints the first difference per case, counts findings outside its coverage and lists
 skips. It compares binding and suppression findings, index findings and
 repair findings independently. It also compares supplied repaired files
 byte for byte and checks fresh reads of those files. A difference elsewhere in the
 original read leaves these comparisons visible. It counts expectations for historical readers separately. Exit status 1 indicates
-a mismatch for a current reader or append decision. Status 2 indicates a missing input or unreadable case.
+a mismatch for a current reader, signature budget stop or append decision. Status 2 indicates a missing input or unreadable case.
 A match covers only the compared fields. Cases that expect a draft registry to be current
 differ from a registry 3 read.
 

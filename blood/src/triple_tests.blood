@@ -28,12 +28,12 @@ test "P3 a thousand nested triples at both sides of the exact labelled weight" {
     // The first quad weighs 98, each later one 88. The innermost
     // record weighs 94 and the other 998 records each weigh 84.
     let cap = Capacity { labelled_bytes_per_read: 343872, labelled_lines: 1999 }
-    let r = read_sound(file, ReadOptions { capacity: cap })?
+    let r = read_sound(file, ReadOptions { capacity: cap.clone() })?
     let expected = std.enc.hex_decode_vec("33cb993c0afe0776787280271464d32f1757017741e684fc858a73783708ffe4")?
     assert r.content_digest is .Present(digest) && digest[..] == expected
     assert r.segments[0].content_digest == r.content_digest && r.iri_graph is .None
     cap.labelled_bytes_per_read = 171935
-    let short = read(file, ReadOptions { capacity: cap })
+    let short = read(file, ReadOptions { capacity: cap.clone() })
     assert short.segments[0].findings[0].reason == .Some(.RefusalWeight)
     assert short.findings[0].reason == .Some(.RefusalWeight)
 }

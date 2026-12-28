@@ -193,10 +193,10 @@ test "P1-108 requires a complete read and a noninitial tear" {
     let failed = ReadFailure { offset: d.len(), length: 1 }
     assert read(d, ReadOptions { failure: .Some(failed) }).filler == 0
     for cap in [Capacity { items_per_read: 2 }, Capacity { decoded_bytes_per_read: 2 }] {
-        assert read(d, ReadOptions { capacity: cap }).filler == 0
+        assert read(d, ReadOptions { capacity: cap.clone() }).filler == 0
     }
     for cap in [Capacity { stored_bytes_per_frame: 1 }, Capacity { labelled_lines: 0 }, Capacity { rebuilt_bytes_per_read: 0 }] {
-        assert read(d, ReadOptions { capacity: cap }).filler == 4
+        assert read(d, ReadOptions { capacity: cap.clone() }).filler == 4
     }
     append(mut d, b"\x00\x00\x00\x00")
     assert read(d, ReadOptions {}).filler == 0
@@ -215,7 +215,7 @@ test "a refused term or value prevents filler even after the wire walk reaches t
     append(mut d, b"\x82\x00")
     assert read(d, ReadOptions {}).filler == 1
     for cap in [Capacity { formed_bytes_per_read: 2 }, Capacity { rebuilt_bytes_per_read: 4 }] {
-        let r = read(d, ReadOptions { capacity: cap })
+        let r = read(d, ReadOptions { capacity: cap.clone() })
         assert r.end == .Torn && r.filler == 0
     }
 }

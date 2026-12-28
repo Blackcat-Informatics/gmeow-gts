@@ -171,14 +171,14 @@ test "P3 counts duplicate declarations before union and charges a file after its
     let bytes = w.finish()
     // Each fold has two declarations of one name and a single 59-byte record.
     let cap = Capacity { labelled_lines: 2, labelled_bytes_per_read: 118 }
-    let ok = read_sound(bytes, ReadOptions { capacity: cap })?
+    let ok = read_sound(bytes, ReadOptions { capacity: cap.clone() })?
     assert ok.content_digest is .Present(_) && ok.content_digest == ok.segments[0].content_digest
     cap.labelled_bytes_per_read = 117
-    let short = read(bytes, ReadOptions { capacity: cap })
+    let short = read(bytes, ReadOptions { capacity: cap.clone() })
     assert short.segments[0].content_digest == ok.content_digest
     assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
     cap.labelled_lines = 1
-    let size = read(bytes, ReadOptions { capacity: cap })
+    let size = read(bytes, ReadOptions { capacity: cap.clone() })
     assert size.segments[0].findings[0].reason == .Some(.RefusalSize)
     assert size.findings[0].reason == .Some(.RefusalSize)
     assert size.content_digest == .Absent && size.segments[0].content_digest == .Absent

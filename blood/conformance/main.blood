@@ -12,6 +12,10 @@ priv struct Tally {
     observations: u64 = 0
     binding_refusals: u64 = 0
     observation_errors: u64 = 0
+    signature_checks: u64 = 0
+    signature_errors: u64 = 0
+    authenticity_checks: u64 = 0
+    authenticity_errors: u64 = 0
     compared_digests: u64 = 0
     digest_errors: u64 = 0
     unsupported_digests: u64 = 0
@@ -32,6 +36,8 @@ priv struct Tally {
 priv struct Run {
     current: Tally = Tally {}
     historical: Tally = Tally {}
+    signature_stops: u64 = 0
+    stop_errors: u64 = 0
     appends: u64 = 0
     append_errors: u64 = 0
     unavailable: bool = false
@@ -82,24 +88,94 @@ priv fn compare_append(
     }
 }
 
+/// Preserve caller order and duplicates for the tag 9 scan.
+priv fn offered_keys(c: std.json.Cursor) -> Option<gts.VerificationKeys> fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let .Some(read) = c.opt_field("read")? else { return .None }
+    let .Some(held) = read.opt_field("held_keys")? else { return .None }
+    let trusted = read.field("trusted_keys")?
+    let keys = gts.VerificationKeys {}
+    while trusted.next_elem()? is .Some(entry) {
+        keys.trusted_keys.push(key_id(std.enc.hex_decode_vec(entry.as_str()?)?)?)
+    }
+    let list = held
+    while list.next_elem()? is .Some(item) {
+        let entry = item
+        if entry.kind()? == .Object {
+            keys.held_keys.push(gts.HeldKey {
+                key_id: key_id(std.enc.hex_decode_vec(entry.field("key_id")?.as_str()?)?)?,
+                algorithm: entry.field("algorithm")?.as_u64()?,
+                public_key: std.enc.hex_decode_vec(entry.field("public_key")?.as_str()?)?,
+            })
+        } else {
+            let .Some(id) = entry.next_elem()? else { fail BadExpectation {} }
+            let digest = key_id(std.enc.hex_decode_vec(id.as_str()?)?)?
+            let .Some(code) = entry.next_elem()? else { fail BadExpectation {} }
+            let algorithm = code.as_u64()?
+            let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
+            let public_key = std.enc.hex_decode_vec(value.as_str()?)?
+            if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
+            keys.held_keys.push(gts.HeldKey { key_id: digest, algorithm, public_key: move public_key })
+        }
+    }
+    .Some(move keys)
+}
+
+/// A stopped P7 invocation supplies raw keys and capacity outside the
+/// result. Defer cases that require the sealing or labelling schedule.
+priv fn signature_stop(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor, expected: str,
+) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+    let cap = c.field("capacity")?
+    if cap.field("access")?.as_str()? != "whole" || c.field("read")?.opt_field("sealing_input")? is .Some(_) {
+        skip(mut run, "the stop requires forward access or sealing inputs")
+        return
+    }
+    let .Some(keys) = offered_keys(c)? else { fail BadExpectation {} }
+    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let options = gts.ReadOptions { capacity: gts.Capacity {
+        stored_bytes_per_frame: cap.field("stored_bytes_per_frame")?.as_u64()?,
+        decoded_bytes_per_frame: cap.field("decoded_bytes_per_frame")?.as_u64()?,
+        cryptographic_units: cap.field("cryptographic_units")?.as_u64()?,
+        labelled_lines: cap.field("labelled_lines")?.as_u64()?,
+        decoded_bytes_per_read: cap.field("decoded_bytes_per_read")?.as_u64()?,
+        items_per_read: cap.field("items_per_read")?.as_u64()?,
+        rebuilt_bytes_per_read: cap.field("rebuilt_bytes_per_read")?.as_u64()?,
+        formed_bytes_per_read: cap.field("formed_bytes_per_read")?.as_u64()?,
+        labelled_bytes_per_read: cap.field("labelled_bytes_per_read")?.as_u64()?,
+    } }
+    let result = try { gts.read_with_keys(input, options, keys)? }
+    let encoded = std.bytes.Bytes.new()
+    if result is .Err(stop) { stop.encode(mut encoded) }
+    run.signature_stops += 1
+    let wanted = std.enc.hex_decode_vec(expected)?
+    if encoded.view_of() != wanted.view_of() {
+        let label = c.str_or("label", "")?
+        run.lines.push_str("mismatch stop $name [$label] expected $expected actual ${std.enc.hex_str(encoded)}\n")
+        run.stop_errors += 1
+    }
+}
+
 /// The result in a substitution case describes the observed source.
 /// Keep the candidate separate for the independent P7-145 check.
 priv fn observed_read(
-    dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, mut error: Option<str>,
-) -> gts.Report needs { std.sys.Fs } fails {
+    dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, mut error: Option<str>,
+) -> Result<gts.Report, gts.ReadStopped> needs { std.sys.Fs } fails {
     std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
 } {
     let source = c.opt_str("observation_result_file")?
     if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None {
-        return gts.read(input, options)
+        return try { gts.read_with_keys(input, options, keys)? }
     }
     if options.failure != .None { fail BadExpectation {} }
     let observation = if source is .Some(path) {
         let bytes = load(dir, path)?
-        gts.observe(bytes, options.capacity)
+        try { gts.observe_with_keys(bytes, options.capacity, keys)? }
     } else {
-        gts.observe(input, options.capacity)
+        try { gts.observe_with_keys(input, options.capacity, keys)? }
     }
+    let observation = match observation { .Ok(o) => move o, .Err(stop) => return .Err(stop) }
     let digest = observation.digest()
     let expected = std.enc.hex_decode_vec(c.field("observed_digest")?.as_str()?)?
     if observation.length() != c.field("observed_length")?.as_u64()? || digest[..] != expected {
@@ -116,14 +192,16 @@ priv fn observed_read(
             error = .Some("substituted observation bound to candidate")
         }
     } else if result is .Err(_) { error = .Some("observation binding") }
-    observation.into_report()
+    .Ok(observation.into_report())
 }
 
 priv fn run_case(
     mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<str>,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let .Some(stored) = c.opt_str("read_result")? else {
-        if c.opt_field("append_outcome")? is .Some(outcome) {
+        if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105") {
+            signature_stop(mut run, dir, name, c, stop)?
+        } else if c.opt_field("append_outcome")? is .Some(outcome) {
             let input = load(dir, c.field("input_file")?.as_str()?)?
             compare_append(mut run, name, c, input, outcome)?
         } else {
@@ -141,7 +219,7 @@ priv fn run_case(
         skip(mut run, "the reader honours marks")
         return
     }
-    let options = gts.ReadOptions { capacity: reader.capacity, failure: failure_of(c)? }
+    let options = gts.ReadOptions { capacity: reader.capacity.clone(), failure: failure_of(c)? }
     let source = ""
     let prefix: Option<u64> = .None
     if c.opt_str("input_file")? is .Some(path) {
@@ -172,9 +250,18 @@ priv fn run_case(
         compare_append(mut run, name, c, input, c.field("result")?)?
     }
     let binding_error: Option<str> = .None
-    let report = observed_read(dir, c, input, options, mut binding_error)?
-    let o = compare(expected, report)?
+    if offered_keys(c)? is .Some(raw) { reader.keys = move raw }
     let current = reader.registry == gts.REGISTRY_VERSION
+    let outcome = observed_read(dir, c, input, options, reader.keys, mut binding_error)?
+    if outcome is .Err(stop) {
+        let label = c.str_or("label", "")?
+        let group = if current { "current" } else { "historical" }
+        run.lines.push_str("mismatch $group $name [$label] unexpected $stop\n")
+        if current { run.current.mismatched += 1 } else { run.historical.mismatched += 1 }
+        return
+    }
+    let .Ok(report) = outcome else { fail BadExpectation {} }
+    let o = compare(expected, report)?
     let tally = if current {
         std.mem.replace(mut run.current, Tally {})
     } else {
@@ -201,6 +288,10 @@ priv fn run_case(
         }
         tally.filler_checks += 1
     }
+    tally.signature_checks += o.signature_checks
+    tally.signature_errors += o.signature_errors
+    tally.authenticity_checks += o.authenticity_checks
+    tally.authenticity_errors += o.authenticity_errors
     tally.resolution_checks += o.resolution_checks
     tally.resolution_errors += o.resolution_errors
     tally.index_checks += o.index_checks
@@ -209,6 +300,9 @@ priv fn run_case(
     tally.repair_errors += o.repair_errors
     let label = c.str_or("label", "")?
     let group = if current { "current" } else { "historical" }
+    if o.signature_errors > 0 || o.authenticity_errors > 0 {
+        run.lines.push_str("P6 mismatch $group $name [$label] ${o.signature_errors} signature lists, ${o.authenticity_errors} segments\n")
+    }
     if o.resolution_errors > 0 {
         run.lines.push_str("resolution mismatch $group $name [$label] ${o.resolution_errors} of ${o.resolution_checks}\n")
     }
@@ -230,7 +324,8 @@ priv fn run_case(
                 if o.difference == .None { o.difference = .Some("repaired bytes differ") }
             }
             if c.opt_str("repaired_copy_read_result")? is .Some(result) {
-                let repaired = compare(std.enc.hex_decode_vec(result)?, gts.read(copy, options))?
+                let fresh = gts.read_with_keys(copy, options, reader.keys) catch { _ => { fail BadExpectation {} } }
+                let repaired = compare(std.enc.hex_decode_vec(result)?, fresh)?
                 tally.copy_reads += 1
                 if repaired.difference is .Some(what) {
                     tally.wrong_reads += 1
@@ -317,6 +412,12 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     if t.observations > 0 {
         out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
     }
+    if t.signature_checks > 0 {
+        out.push_str("$part $group signatures: ${t.signature_checks} nonempty lists compared, ${t.signature_errors} mismatched\n")
+    }
+    if t.authenticity_checks > 0 {
+        out.push_str("$part $group authenticity: ${t.authenticity_checks} segments compared, ${t.authenticity_errors} mismatched\n")
+    }
     if t.resolution_checks > 0 {
         out.push_str("$part $group resolution findings: ${t.resolution_checks} frames compared, ${t.resolution_errors} mismatched\n")
     }
@@ -357,6 +458,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
+        if run.signature_stops > 0 {
+            run.lines.push_str("$part signature stops: ${run.signature_stops} compared, ${run.stop_errors} mismatched\n")
+        }
         if run.appends > 0 {
             run.lines.push_str("$part append outcomes: ${run.appends} compared, ${run.append_errors} mismatched\n")
         }
@@ -366,9 +470,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.append_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.appends == 0 {
-            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads or append outcomes")
+        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.signature_stops == 0 {
+            std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, signature stops or append outcomes")
             status = 2
         }
     }

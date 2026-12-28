@@ -48,6 +48,10 @@ pub struct Outcome {
     pub difference: Option<str> = .None
     /// The expected findings that belong to a layer that the engine does not implement.
     pub beyond: u64 = 0
+    pub signature_checks: u64 = 0
+    pub signature_errors: u64 = 0
+    pub authenticity_checks: u64 = 0
+    pub authenticity_errors: u64 = 0
     pub compared_digests: u64 = 0
     pub digest_errors: u64 = 0
     pub unsupported_digests: u64 = 0
@@ -214,6 +218,11 @@ priv fn same_frame(
     let signatures = std.bytes.Bytes.new()
     gts.cbor.push_head(mut signatures, gts.cbor.ARRAY, f.signatures.len())
     for signature in f.signatures { signature.encode(mut signatures) }
+    let expected = d[e[7].from..e[7].to]
+    if !f.signatures.is_empty() || expected != b"\x80" {
+        o.signature_checks += 1
+        if expected != signatures.view_of() { o.signature_errors += 1 }
+    }
     same(mut o, "$field signatures", d, e[7], signatures)
     let fold = std.bytes.Bytes.new()
     f.fold.encode(mut fold)
@@ -247,6 +256,12 @@ priv fn same_segment(
     same_option(mut o, "$field hash_algorithm", d, e[6], s.hash_algorithm)
     same_option(mut o, "$field profile", d, e[7], s.profile)
     same_number(mut o, "$field integrity", d, e[8], s.integrity.code())
+    o.authenticity_checks += 1
+    if number(d, e[9])? != s.authenticity.code() || number(d, e[12])? != s.authenticated_frames {
+        o.authenticity_errors += 1
+    }
+    same_number(mut o, "$field authenticity", d, e[9], s.authenticity.code())
+    same_number(mut o, "$field authenticated_frames", d, e[12], s.authenticated_frames)
     same_number(mut o, "$field anchored_frames", d, e[10], s.anchored_frames)
     same_number(mut o, "$field committed_frames", d, e[11], s.committed_frames)
     let transparent = std.bytes.Bytes.new()
@@ -275,6 +290,42 @@ pub struct Reader {
     pub marks: bool
     pub capacity: gts.Capacity
     pub access: u64
+    pub keys: gts.VerificationKeys
+}
+
+priv fn key_id(bytes: [u8]) -> [u8; 32] fails { BadExpectation } {
+    if bytes.len() != 32 { fail BadExpectation {} }
+    let id: [u8; 32] = [0; 32]
+    for i in 0..32 { id[i] = bytes[i] }
+    id
+}
+
+priv fn octets(d: [u8], field: gts.cbor.Span) -> gts.cbor.Span fails { BadExpectation } {
+    let p = field.from
+    let bytes = gts.cbor.read_bytes(d, mut p) catch { _ => { fail BadExpectation {} } }
+    if p != field.to { fail BadExpectation {} }
+    bytes
+}
+
+/// Use the stored caller inputs when a fixture has no separate invocation.
+priv fn stored_keys(d: [u8], field: gts.cbor.Span) -> gts.VerificationKeys fails { BadExpectation } {
+    let keys = gts.VerificationKeys {}
+    let inputs = record(d, field, 2)?
+    for item in elements(d, inputs[0])? {
+        let at = octets(d, item)?
+        keys.trusted_keys.push(key_id(d[at.from..at.to])?)
+    }
+    for item in elements(d, inputs[1])? {
+        let entry = record(d, item, 3)?
+        let id = octets(d, entry[0])?
+        let value = octets(d, entry[2])?
+        let public: Vec<u8> = []
+        for b in d[value.from..value.to] { public.push(b) }
+        keys.held_keys.push(gts.HeldKey {
+            key_id: key_id(d[id.from..id.to])?, algorithm: number(d, entry[1])?, public_key: move public,
+        })
+    }
+    keys
 }
 
 pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
@@ -285,10 +336,10 @@ pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
     let marks = elements(d, e[4])?
     if marks.is_empty() || marks.len() > 2 || number(d, marks[0])? != marks.len() { fail BadExpectation {} }
     Reader {
-        registry: number(d, e[1])?, marks: marks.len() == 2, access: n[10],
+        keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: marks.len() == 2, access: n[10],
         capacity: gts.Capacity {
             stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
-            decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
+            cryptographic_units: n[3], decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
             formed_bytes_per_read: n[8], labelled_lines: n[4], labelled_bytes_per_read: n[9],
         },
     }
@@ -337,6 +388,9 @@ priv fn check_filler(
 pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } {
     let o = Outcome {}
     let e = record(d, gts.cbor.Span { from: 0, to: d.len() }, 7)?
+    let keys = std.bytes.Bytes.new()
+    report.verification_keys.encode(mut keys)
+    same(mut o, "verification keys", d, e[5], keys)
     let profiles: Vec<u64> = []
     for p in elements(d, e[2])? { profiles.push(number(d, record(d, p, 2)?[0])?) }
     let file = record(d, e[6], 7)?

@@ -151,7 +151,7 @@ priv fn check_signatures(
         if i > 0 && !precedes(d[previous.from..previous.to], d[key.from..key.to]) {
             refuse(start, .UnorderedOrRepeated)?
         }
-        if keep { signers.push(Signer { algorithm, key_id }) }
+        if keep { signers.push(Signer { algorithm, key_id, value }) }
         previous = key
     }
     n
