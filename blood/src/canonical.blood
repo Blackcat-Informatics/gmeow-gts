@@ -156,26 +156,9 @@ priv fn canonical_limits(s: Segment) -> CanonicalLimits {
     limits
 }
 
-/// A wrong opener or a missing first item decides the comparison
-/// without constructing any later part of the canonical sequence.
-priv fn structure_level(s: Segment) -> CanonicalLevel {
-    if s.registry != REGISTRY_VERSION || s.lineage != .None {
-        return .Failed(Difference { check: .Header, position: 0 })
-    }
-    if s.report.items == 1 { return .Failed(Difference { check: .FrameSequence, position: 1 }) }
-    if !s.report.frames.is_empty() && s.report.frames[0].position == 1 {
-        let kind = s.report.frames[0].frame_type ?? 0
-        if kind == VALUE { return .Failed(Difference { check: .ValueRegion, position: 1 }) }
-        if kind == CHUNK || kind == BLOB || kind == RECIPE {
-            return .Failed(Difference { check: .BlobRegion, position: 1 })
-        }
-    }
-    .Unavailable
-}
-
 priv fn canonical_levels(s: Segment, dataset: Option<Dataset>, mut credit: LabellingCredit) -> CanonicalResult fails { ReadStopped } {
     let limits = canonical_limits(s)
-    let structure = if limits.structure { CanonicalLevel.ExceedsCapacity } else { structure_level(s) }
+    let structure = if limits.structure { CanonicalLevel.ExceedsCapacity } else { structure_level(s, dataset) }
     let storage = if limits.storage { CanonicalLevel.ExceedsCapacity } else { CanonicalLevel.EncoderNotHeld }
     let labelling = CanonicalLevel.Unavailable
     if limits.labelling { labelling = .ExceedsCapacity }

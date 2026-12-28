@@ -32,13 +32,21 @@ priv fn put_directory(mut payload: std.bytes.Bytes, mut ranges: Vec<GraphRange>)
     }
 }
 
-priv fn structural_index(mut w: Writer) {
+priv struct FoldIndex {
+    lines: u64
+    records: u64
+    blanks: u64
+    predicates: Vec<(u64, u64)>
+    digest: [u8; 32]
+}
+
+priv fn write_index(mut w: Writer, fold: Option<FoldIndex>) {
     let content = std.bytes.Bytes.new()
     put_array(mut content, 2)
     put_uint(mut content, w.peaks.count - 1)
     put_bytes(mut content, w.last)
     let payload = std.bytes.Bytes.new()
-    put_array(mut payload, 4)
+    put_array(mut payload, if fold is .Some(_) { 6 } else { 4 })
     put_array(mut payload, w.types.len())
     for run in w.types {
         put_array(mut payload, 2)
@@ -46,7 +54,23 @@ priv fn structural_index(mut w: Writer) {
         put_uint(mut payload, run.1)
     }
     put_directory(mut payload, mut w.directory.graphs)
+    if fold is .Some(stats) {
+        put_array(mut payload, 4)
+        put_uint(mut payload, stats.lines)
+        put_uint(mut payload, stats.records)
+        put_uint(mut payload, stats.blanks)
+        put_array(mut payload, stats.predicates.len())
+        for pair in stats.predicates {
+            put_array(mut payload, 2)
+            put_uint(mut payload, pair.0)
+            put_uint(mut payload, pair.1)
+        }
+    }
     put_bytes(mut payload, range_root(w.peaks))
+    if fold is .Some(stats) {
+        payload.push_bytes(b"\x82\x02")
+        put_bytes(mut payload, stats.digest)
+    }
     sort_locations(mut w.locations)
     put_array(mut payload, w.locations.len())
     for member in w.locations {
@@ -55,7 +79,8 @@ priv fn structural_index(mut w: Writer) {
         put_uint(mut payload, member.frame)
         put_uint(mut payload, member.member)
     }
-    let _ = emit(mut w, STRUCTURAL_INDEX, content, payload)
+    let kind = if fold is .Some(_) { INDEX } else { STRUCTURAL_INDEX }
+    let _ = emit(mut w, kind, content, payload)
 }
 
 /// Finish with a registry 3 structural index, optional parity, offsets
@@ -63,7 +88,11 @@ priv fn structural_index(mut w: Writer) {
 /// encoding, including parity and excluding any filler before a restart.
 /// Refuse an undelimitable output before returning any bytes.
 pub fn Writer.finish_indexed(move w: Writer, parity: bool) -> Vec<u8> fails { Refused } {
-    structural_index(mut w)
+    write_index(mut w, .None)
+    finish_directory(move w, parity, STRUCTURAL_INDEX)?
+}
+
+priv fn finish_directory(move w: Writer, parity: bool, kind: u64) -> Vec<u8> fails { Refused } {
     let at = w.padding
     let file = if parity { w.finish_with_parity() } else { w.finish() }
     let walker = gts.cbor.Walker.new()
@@ -73,7 +102,7 @@ pub fn Writer.finish_indexed(move w: Writer, parity: bool) -> Vec<u8> fails { Re
         let .Complete { end } = walker.walk(file, at) else {
             fail Refused { finding: Finding { code: .UndelimitableInput, offset: .Some(at), length: .Some(file.len() - at) } }
         }
-        if end - at >= 3 && file[at..at + 3] == b"\x8b\x02\x15" { index = .Some(at) }
+        if end - at >= 3 && file[at..at + 2] == b"\x8b\x02" && file[at + 2].to_u64() == kind { index = .Some(at) }
         lengths.push(end - at)
         at = end
     }

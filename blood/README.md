@@ -69,6 +69,21 @@ payloads of the same eligible type. This discloses equality and distance within 
   of each pack occurrence, including a pack stored by reference. Its graph
   directory counts rows as written, before the reader combines them.
 
+### Write a canonical IRI graph
+
+`graph.canonical(capacity)` returns a complete registry 3 segment for
+an `IriGraph`, including the empty graph. It accepts the same rows as
+`Writer.iri_graph`. It drops unused names, collapses equal IRIs and
+duplicate quads, and retains an empty graph only if it carries no rows.
+The dictionary and row frames follow P7 order and cuts. A commit, a
+full index with statistics and content digest, parity, offsets and a
+locator close the segment.
+
+The writer uses plain storage and claims the canonical head. It emits
+no profile, lineage or signatures. The labelled line, byte and work
+limits apply to the folded graph. Invalid input and a refused labelling
+return `Refused`. Exhausted work credit returns `OwnFoldLabelling`.
+
 ### Write a sealed pack
 
 `pack.finish_sealed(segment_key, key_id, context, prior_seals)` returns
@@ -204,10 +219,16 @@ last usable full index's digest. The reader retains the positions, digest
 and exact charge of the segment's own labelling run. It charges the same
 amount at stage 6 after signature verification, before checking the labels.
 
-The structure level detects a wrong header, an opener with no following
-item and a first value, chunk, blob or recipe outside a pack. A comparison
-that needs further reconstruction gives `Unavailable`. This state has no
-wire encoding. When all levels are available, `first_difference()` names
+The structure level rebuilds the dictionary, rows and commit for each
+segment whose fold contains only IRIs and no records. It compares the
+frame identifiers, checks the full index and locates parity from the
+actual stored lengths. A damaged parity payload does not change this
+judgement. A missing or misplaced parity frame does. A counted frame
+failure limits the comparison to that frame and earlier item kinds.
+
+A comparison that needs unsupported reconstruction gives `Unavailable`.
+This state has no wire encoding. When all levels are available,
+`first_difference()` names
 the first violation. The finding belongs to the frame at that position
 or to the segment when the position names no frame. It leaves the fold
 unchanged.
@@ -404,7 +425,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit. It does not yet deliver the selected state's fold.
 
-The engine lacks canonical writing and full structure verification,
+The engine lacks canonical writing and structure verification for general folds,
 summary, string and source index checks, signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks

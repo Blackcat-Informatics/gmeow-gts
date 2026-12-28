@@ -50,7 +50,7 @@ priv fn write_iris(mut w: Writer, names: [str]) {
     put_array(mut c, 2)
     put_uint(mut c, 1)
     put_uint(mut c, names.len())
-    put_uint(mut c, 2)
+    put_uint(mut c, if w.canonical { 1 } else { 2 })
     put_uint(mut c, group)
     let p = std.bytes.Bytes.new()
     put_array(mut p, 2)
@@ -93,13 +93,13 @@ priv fn push_graph(mut runs: Vec<GraphRun>, graph: Option<u64>) {
     }
 }
 
-priv fn write_statements(mut w: Writer, base: u64, g: IriGraph, annotations: bool) {
-    let count = if annotations { g.annotations.len() } else { g.quads.len() }
+priv fn write_statements(mut w: Writer, base: u64, g: IriGraph, annotations: bool, start: u64, end: u64) {
+    let count = end - start
     if count == 0 { return }
     let kind: u64 = if annotations { 4 } else { 2 }
     let c = std.bytes.Bytes.new()
     put_array(mut c, 2)
-    put_uint(mut c, 2)
+    put_uint(mut c, if w.canonical { 1 } else { 2 })
     put_uint(mut c, count)
     let graphs: Vec<GraphRun> = []
     let predicates: Vec<(u64, u64)> = []
@@ -108,7 +108,7 @@ priv fn write_statements(mut w: Writer, base: u64, g: IriGraph, annotations: boo
     let properties = std.bytes.Bytes.new()
     let counts = std.bytes.Bytes.new()
     let last: [u64; 4] = [0; 4]
-    for i in 0..count {
+    for i in start..end {
         let row = if annotations { g.annotations[i].row } else { g.quads[i] }
         let name: Option<u64> = .None
         if row.graph is .Some(id) { name = .Some(base + id) }
@@ -177,7 +177,7 @@ pub fn Writer.iri_graph(mut w: Writer, g: IriGraph) fails { Refused } {
     validate_graph(g, base)?
     if g.iris.is_empty() { return }
     write_iris(mut w, g.iris)
-    write_statements(mut w, base, g, false)
-    write_statements(mut w, base, g, true)
+    write_statements(mut w, base, g, false, 0, g.quads.len())
+    write_statements(mut w, base, g, true, 0, g.annotations.len())
     write_empty_graphs(mut w, base, g.empty_graphs)
 }

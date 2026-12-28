@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+test "P7 canonical IRI writing collapses aliases and carries exactly the folded names and rows" {
+    let q = Quad { subject: 2, predicate: 1, object: 0, graph: .Some(3) }
+    let alias = Quad { subject: 4, predicate: 1, object: 0, graph: .Some(3) }
+    let g = IriGraph {
+        iris: ["urn:o", "urn:p", "urn:s", "urn:g", "urn:s", "unused", "urn:e"],
+        quads: [q, alias], annotations: [Annotation { row: alias, count: 11 }], empty_graphs: [6, 3, 6],
+    }
+    let copy = Quad { subject: 4, predicate: 3, object: 2, graph: .Some(1) }
+    let sorted = IriGraph {
+        iris: ["urn:e", "urn:g", "urn:o", "urn:p", "urn:s"],
+        quads: [copy], annotations: [Annotation { row: copy, count: 11 }], empty_graphs: [0],
+    }
+    let bytes = g.canonical(Capacity {})?
+    assert bytes == sorted.canonical(Capacity {})?
+    assert bytes[..12] == b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01"
+    let r = read_sound(bytes, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.committed_frames == 5 && s.items == 10
+    assert s.frames[5].frame_type == .Some(INDEX) && s.frames[6].frame_type == .Some(PARITY)
+    assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    let encoded = std.bytes.Bytes.new()
+    put_canonical(mut encoded, s.canonical_result)
+    assert std.enc.hex_str(encoded) == "85f5810181018202048101"
+    let ordinary = Writer.new()
+    ordinary.iri_graph(g)?
+    let _ = ordinary.commit()
+    assert read_sound(ordinary.finish(), ReadOptions {})?.content_digest == r.content_digest
+    let limited: Option<Vec<u8>> = try { g.canonical(Capacity { labelled_lines: 2 })? }
+    let stopped: Option<Vec<u8>> = try { g.canonical(Capacity { labelling_units: 0 })? }
+    assert limited == .None && stopped == .None
+}
+
+test "P7 parity state and accelerator bytes do not enter the canonical head claim" {
+    let bytes = IriGraph {}.canonical(Capacity {})?
+    let original = read_sound(bytes, ReadOptions {})?
+    let s = original.segments[0]
+    assert s.items == 6 && s.canonical_result.structure == .Verified
+    let parity = s.frames[2]
+    let missing: Vec<u8> = []
+    append(mut missing, bytes[..parity.offset])
+    append(mut missing, bytes[parity.offset + parity.length..])
+    let stripped = read(missing, ReadOptions {})?
+    assert stripped.segments[0].canonical_result.first_difference() == .Some(Difference { check: .FrameSequence, position: 3 })
+    bytes[parity.offset + parity.length - 40] ^= 1
+    bytes[bytes.len() - 1] ^= 1
+    let damaged = read(bytes, ReadOptions {})?
+    assert !damaged.segments[0].frames[2].findings.is_empty()
+    assert damaged.segments[0].canonical_result.structure == .Verified
+    assert damaged.segments[0].canonical_result.first_difference() == .None
+}
+
+test "P7 an index with another digest differs only in labelling" {
+    let w = claimed_writer()
+    let _ = w.commit()
+    write_index(mut w, .Some(graph_index(IriGraph {}, [0; 32])))
+    let r = read(finish_directory(move w, true, INDEX)?, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.canonical_result.structure == .Verified
+    assert s.canonical_result.labelling == .Failed(Difference { check: .ContentDigest, position: 2 })
+    assert s.frames[1].findings[0].reason == .Some(.IndexDigest)
+    assert s.frames[1].findings[1].reason == .Some(.Canonical(.ContentDigest))
+}
+
+test "P7 well formed extra dictionary terms differ at the cut, before the missing index" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(99), true)
+    write_iris(mut w, ["o", "p", "s", "unused"])
+    quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x00\x81\x02")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    assert r.segments[0].canonical_result.first_difference() == .Some(Difference { check: .Terms, position: 1 })
+}

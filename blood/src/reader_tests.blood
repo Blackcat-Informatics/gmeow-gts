@@ -433,6 +433,7 @@ priv fn claimed_writer() -> Writer {
 
 test "P7 result encoding leaves the caller buffer intact for an unevaluated canonical claim" {
     let w = claimed_writer()
+    let _ = w.external(b"blob", .None)
     let _ = w.commit()
     let report = read(w.finish(), ReadOptions {})?
     let out = std.bytes.Bytes.new()

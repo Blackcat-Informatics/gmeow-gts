@@ -18,6 +18,10 @@ pub struct Writer {
     priv locations: Vec<PackLocation> = []
     priv directory: Directory = Directory {}
     priv term_base: u64 = 0
+    priv canonical: bool = false
+    /// Structural reconstruction needs only the successive commitments.
+    priv reconstruct: bool = false
+    priv expected: Vec<(u64, [u8; 32])> = []
     priv references: bool
     priv sources: Map<SourceKey, DirectUnit>
 }
@@ -43,17 +47,23 @@ pub fn Writer.new() -> Writer { header_writer(gts.hash.Contexts.new(), false, .N
 pub fn Writer.with_references() -> Writer { header_writer(gts.hash.Contexts.new(), true, .None) }
 
 priv fn header_writer(move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>) -> Writer {
+    start_segment(move keys, references, predecessor, .None, false)
+}
+
+priv fn start_segment(
+    move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>, profile: Option<u64>, canonical: bool,
+) -> Writer {
     let out = std.bytes.Bytes.new()
     put_array(mut out, 7)
     put_uint(mut out, HEADER)
     put_uint(mut out, 2)
     put_uint(mut out, REGISTRY_VERSION)
     put_uint(mut out, 1)
-    encode_option(mut out, .None)
-    encode_option(mut out, .None)
+    encode_option(mut out, profile)
+    encode_option(mut out, if canonical { .Some(1) } else { .None })
     put_lineage(mut out, predecessor)
     let last = keys.header_id(out)
-    Writer { keys, opener_id: last, padding: 0, out: move out, last, peaks: new_peaks(last), references, sources: Map.new() }
+    Writer { keys, canonical, opener_id: last, padding: 0, out: move out, last, peaks: new_peaks(last), references, sources: Map.new() }
 }
 
 priv fn put_media(mut out: std.bytes.Bytes, media: Option<str>) {
@@ -90,6 +100,13 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
     put_uint(mut w.out, payload.len())
     put_bytes(mut w.out, digest)
     let id = w.keys.frame_id(w.last, w.out.view_of()[start..])
+    if w.reconstruct {
+        w.expected.push((kind, id))
+        w.out.clear()
+        push_leaf(mut w.peaks, id)
+        w.last = id
+        return id
+    }
     if target is .Some(ordinal) {
         put_array(mut w.out, 2)
         put_uint(mut w.out, 3)
