@@ -11,6 +11,7 @@ priv struct WirePosition {
     offset: u64
     length: u64
     kind: Option<u64>
+    link: u64
 }
 
 priv struct WireExpected {
@@ -41,7 +42,7 @@ priv fn forward_positions(expected: [u8]) -> Option<WireExpected> fails { BadExp
         for frame in elements(d, s[16])? {
             let e = record(d, frame, 11)?
             positions.frames.push(WirePosition {
-                offset: number(d, e[1])?, length: number(d, e[2])?, kind: optional(d, e[3])?,
+                offset: number(d, e[1])?, length: number(d, e[2])?, kind: optional(d, e[3])?, link: number(d, e[4])?,
             })
         }
     }
@@ -56,9 +57,12 @@ priv fn terminal_matches(wire: gts.ForwardWire, length: u64, expected: [u8]) -> 
     out.view_of() == expected
 }
 
-priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected) -> bool {
+priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected, mut links: u64) -> bool {
     let expected = wanted.frames
     let wire = gts.ForwardWire.new(cap)
+    let chain = gts.ForwardLinks.new(0, cap)
+    let check_links = true
+    let pending: Option<u64> = .None
     let i: u64 = 0
     let start: u64 = 0
     let readable = false
@@ -68,8 +72,37 @@ priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected) -> bo
         let at: u64 = 0
         while at < end - start {
             let result = try { wire.next(d[start..end], mut at)? }
-            if result is .Err(_) { return i == expected.len() && terminal_matches(wire, d.len(), wanted.finding) }
+            if result is .Err(_) {
+                if pending is .Some(index) {
+                    if expected[index].link != gts.Link.Broken.code() { return false }
+                    links += 1
+                }
+                return i == expected.len() && terminal_matches(wire, d.len(), wanted.finding)
+            }
             let .Ok(.Some(item)) = result else { break }
+            if check_links {
+                let at_limit = wire.item_count() == cap.items_per_read
+                let judgement = try { chain.step(item, at_limit)? }
+                if judgement is .Ok(step) {
+                    if pending is .Some(index) {
+                        let .Some(before) = step.prior else { return false }
+                        if before.link.code() != expected[index].link { return false }
+                        links += 1
+                        pending = .None
+                    }
+                    if step.frame is .Some(link) {
+                        if i >= expected.len() { return false }
+                        if link.pending { pending = .Some(i) }
+                        else {
+                            if link.link.code() != expected[i].link { return false }
+                            links += 1
+                        }
+                    }
+                } else if judgement is .Err(.NotKept) {
+                    check_links = false
+                    pending = .None
+                } else { return false }
+            }
             if item.opens_readable() is .Some(state) { readable = state }
             if readable && item.frame() is .Some(f) {
                 if i >= expected.len() || item.offset != expected[i].offset
@@ -80,19 +113,48 @@ priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected) -> bo
         start = end
         chunk = std.num.min(4096, chunk * 2)
     }
+    if pending is .Some(index) {
+        if expected[index].link != gts.Link.Broken.code() { return false }
+        links += 1
+    }
     i == expected.len() && terminal_matches(wire, d.len(), wanted.finding)
 }
 
 priv fn forward_wire_case(
     mut run: Run, name: str, c: std.json.Cursor, expected: [u8], input: [u8], cap: gts.Capacity,
 ) fails { BadExpectation, std.json.Bad } {
+    if name.starts_with("resync-stream-") || name == "stream-recovered-segment-budget.json" {
+        let decision: Option<gts.ForwardDecision> = try { first_decision(input, cap)? }
+        if name == "stream-recovered-segment-budget.json" {
+            let boundaries = c.field("result")?.field("work_at_boundaries")?
+            while boundaries.next_elem()? is .Some(boundary) {
+                let at = boundary.field("at")?.as_u64()?
+                if at > input.len() { fail BadExpectation {} }
+                if boundary.opt_str("read_result")? is .Some(hex) {
+                    let prefix = std.enc.hex_decode_vec(hex) catch { _ => { fail BadExpectation {} } }
+                    let cut: Option<gts.ForwardDecision> = try { first_decision(input[..at], cap)? }
+                    run.recoveries += 1
+                    if !(cut is .Some(value) && same_recovery(prefix, value)?) {
+                        run.lines.push_str("forward recovery differs $name at $at\n")
+                        run.recovery_errors += 1
+                    }
+                }
+            }
+        }
+        run.recoveries += 1
+        if !(decision is .Some(result) && same_recovery(expected, result)?) {
+            let label = c.str_or("label", "")?
+            run.lines.push_str("forward recovery differs $name [$label]\n")
+            run.recovery_errors += 1
+        }
+    }
     let .Some(positions) = forward_positions(expected)? else { return }
     run.wire_files += 1
     run.wire_frames += positions.frames.len()
-    if !check_boundaries(input, cap, positions) {
+    if !check_boundaries(input, cap, positions, mut run.wire_links) {
         run.wire_failures += 1
         let label = c.str_or("label", "")?
-        run.lines.push_str("forward frame boundaries differ $name [$label]\n")
+        run.lines.push_str("forward framing or link differs $name [$label]\n")
     }
 }
 

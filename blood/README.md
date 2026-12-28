@@ -290,8 +290,46 @@ the P1 envelope test.
 A `WireStop` identifies the first framing loss or refusal. Without
 resumption or a failed read, use `end_finding(length)` to project the
 framing finding for a declared end. Use `finish()` to take the
-retained suffix. This interface covers wire framing only. It does
-not scan for a restart or produce the P7 stream point.
+retained suffix. `item_count()` counts every completed item even
+when a later scan changes the result.
+
+### Check links and resume a forward walk
+
+Start `ForwardLinks.new(0, capacity)` at byte zero. Pass every complete
+item in order to `step(item, at_limit)`. Set `at_limit` when the item
+count reaches the limit. A frame whose stored identifier differs from
+its computed one can have a pending broken link. The next step reports
+the decision in `prior`. A transparent frame can witness a healing.
+Keep the broken judgement if a scan removes that witness. At end of
+input a pending link stays broken. A frame beyond the retained prefix
+gives `LinkError.NotKept`.
+
+Keep one `ForwardRecovery.new(capacity)` for the read. Charge each
+frame's `debit`, when present, before scanning its run. Defer the
+charges of later held items until the scan decides their order. Include
+the preceding item in the scan unless it healed or the failing item
+witnesses its healing. Use the next position for a damaged region or
+an incomplete item.
+
+- For a complete item that fails the framing test, call
+  `start(previous, item, count, position)`. Feed the following bytes
+  through `run.feed(slice, mut at)` until `run.ready()` or the declared
+  end. Call `decide(move run, end)`. Discard an undecided scan on input
+  failure.
+- At a declared end, pass an incomplete suffix to
+  `torn(previous, suffix, count, position)`. The suffix consumes no item.
+- When framing becomes impossible, start
+  `damaged(previous, suffix, count, position)` with the count before
+  the region. Call `search(mut state, slice, mut at, end)` as bytes arrive.
+  A refused charge ends the search. The region continues to the end.
+
+A decision reports the accepted opener, any gap before it and the
+first refused scan charge. On acceptance start
+`ForwardWire.resume(capacity, decision)` and a fresh link check at the
+opener offset. Feed `decision.replay` first, then the remaining input.
+The opener counts once. Items held during the scan count again when
+delimited on replay. These interfaces leave delivery and construction
+of the complete P7 stream point to the caller.
 
 ### Read by range
 
@@ -1091,8 +1129,13 @@ directly. Zero means the writer appends no filler.
 For forward results without a scanned opener, the observer checks
 frame offsets, lengths and types in readable segments and terminal
 framing findings. It feeds the input in slices of increasing size.
-These checks cover cases with frames or a terminal framing finding.
-It reports the full forward result and arrival listing as untested.
+It counts links checked through the first frame too long to retain,
+excluding that frame. The P7 resync examples also check the first
+scan decision against the stored opener offset, gap and refused
+charge. The recovered-segment budget example compares these fields
+at the supplied prefix boundaries and at the end, where a long
+successor can rule out the earlier recovery. The full forward result
+and arrival listing remain untested.
 
 For P7 sparse reads the observer uses the query and limits supplied
 with each case. It compares the entire encoded answer, each range in

@@ -258,18 +258,13 @@ priv fn reach_decision(mut r: State, mut w: gts.cbor.Walker, d: [u8], end: u64) 
 priv fn is_candidate(
     mut r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, mut refusal: Option<Refusal>,
 ) -> bool {
-    let f = no_fields()
-    let p = at
-    if try { read_resync_place(d, mut p, mut f)? } is .Err(_) { return false }
-    if !holds_hash(f) || f.offset != .Some(at) { return false }
+    let .Some(head) = candidate_head(d[at..], at) else { return false }
     let count = add(r.total, RESYNC_MAX)
     if !charge(mut r, RESYNC_MAX) {
         refusal = .Some(Refusal { offset: at, length: RESYNC_MAX, count })
         return false
     }
-    let limit = std.num.min(at + RESYNC_MAX, d.len())
-    if try { read_resync_rest(mut w, d[..limit], mut p, mut f)? } is .Err(_) { return false }
-    r.keys.resync_id(d[at + 1..f.body_end]) == stored_id(d, f.identifier)
+    candidate_end(r.keys, mut w, d[at..], move head) is .Some(_)
 }
 
 /// Whether a parity candidate at `at` passes its test under the segment `s`.
@@ -399,18 +394,41 @@ priv fn check_decoded(k: gts.hash.Contexts, d: [u8], e: Envelope, decoded: [u8])
     PayloadCheck { state: .Verified }
 }
 
+/// Only frames passing these checks reach the shared decoded-byte
+/// total. A bad link does not remove the charge.
+@derive(Copy)
+priv struct PayloadAdmission {
+    sizes: [u64; 3]
+    length: u64
+    payload: gts.cbor.Span
+}
+
+priv fn payload_admission(e: Envelope, stored_limit: u64, decoded_limit: u64) -> Result<PayloadAdmission, PayloadCheck> {
+    let .Some(n) = e.decoded_length else { return .Err(PayloadCheck { state: .Damaged }) }
+    let .Some(payload) = e.payload else { return .Err(PayloadCheck { state: .Damaged }) }
+    if e.digest == .None || e.frame_type != .Some(SEALED) && (e.spoiled || e.storage == .Invalid) {
+        return .Err(PayloadCheck { state: .Damaged })
+    }
+    let sizes = [payload.len(), element_length(e, 4), element_length(e, 10)]
+    for size in sizes {
+        if size > stored_limit { return .Err(over_capacity(.StoredSize, size)) }
+    }
+    if n > decoded_limit { return .Err(over_capacity(.DecodedSize, n)) }
+    .Ok(PayloadAdmission { sizes, length: n, payload })
+}
+
 /// The payload check of a frame.
 priv fn check_payload(
     mut r: State, d: [u8], e: Envelope, lookup: u64 -> Option<ReferenceSource>,
 ) -> PayloadCheck {
-    let .Some(n) = e.decoded_length else { return PayloadCheck { state: .Damaged } }
-    let .Some(payload) = e.payload else { return PayloadCheck { state: .Damaged } }
-    if e.digest == .None || e.frame_type != .Some(SEALED) && (e.spoiled || e.storage == .Invalid) { return PayloadCheck { state: .Damaged } }
-    let sizes = [payload.len(), element_length(e, 4), element_length(e, 10)]
-    for size in sizes {
-        if size > r.capacity.stored_bytes_per_frame { return over_capacity(.StoredSize, size) }
+    let admission = payload_admission(e, r.capacity.stored_bytes_per_frame, r.capacity.decoded_bytes_per_frame)
+    let a = match admission {
+        .Err(reason) => { return reason }
+        .Ok(value) => value
     }
-    if n > r.capacity.decoded_bytes_per_frame { return over_capacity(.DecodedSize, n) }
+    let n = a.length
+    let sizes = a.sizes
+    let payload = a.payload
     if r.charged != .Some(e.start) {
         let count = add(r.total, n)
         if !charge(mut r, n) { return over_capacity(.TotalDecoded, count) }

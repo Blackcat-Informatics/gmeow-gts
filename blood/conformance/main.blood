@@ -66,6 +66,9 @@ priv struct Run {
     wire_errors: u64 = 0
     wire_files: u64 = 0
     wire_frames: u64 = 0
+    wire_links: u64 = 0
+    recoveries: u64 = 0
+    recovery_errors: u64 = 0
     wire_failures: u64 = 0
     sparse_cases: u64 = 0
     sparse_errors: u64 = 0
@@ -867,11 +870,11 @@ priv fn Run.has_errors(r: Run) -> bool {
     r.current.mismatched > 0 || r.wire_errors > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
         || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
         || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
-        || r.wire_failures > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
+        || r.wire_failures > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
 }
 
 priv fn Run.has_checks(r: Run) -> bool {
-    r.current.matched + r.current.mismatched + r.wire + r.wire_files + r.sparse_cases + r.chunk_cases + r.substring_cases + r.geometry + r.collections
+    r.current.matched + r.current.mismatched + r.wire + r.wire_files + r.recoveries + r.sparse_cases + r.chunk_cases + r.substring_cases + r.geometry + r.collections
         + r.proofs + r.produced + r.source_cases + r.summary_cases + r.appends + r.crypto_stops
         + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals + r.sealing_cases + r.signing_cases > 0
 }
@@ -907,7 +910,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part wire: ${run.wire} cases, ${run.wire_errors} mismatched\n")
         }
         if run.wire_files > 0 {
-            run.lines.push_str("$part forward framing: ${run.wire_frames} frames in ${run.wire_files} cases, ${run.wire_failures} mismatched cases\n")
+            run.lines.push_str("$part forward framing: ${run.wire_frames} frames in ${run.wire_files} cases, ${run.wire_links} links, ${run.wire_failures} mismatched cases\n")
+        }
+        if run.recoveries > 0 {
+            run.lines.push_str("$part forward recovery: ${run.recoveries} cases, ${run.recovery_errors} mismatched\n")
         }
         if run.sparse_cases > 0 {
             run.lines.push_str("$part sparse reads: ${run.sparse_cases} cases, ${run.sparse_errors} mismatched\n")

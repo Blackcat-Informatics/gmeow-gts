@@ -309,3 +309,30 @@ priv fn generation(mut w: gts.cbor.Walker, d: [u8], from: u64, end: u64) -> Gene
     }
     if is_first_generation(mut w, d, from) { .Other } else { .NoFormat }
 }
+
+/// A tested occurrence starts at the marker's array head. Keep
+/// all field spans local to that occurrence, including on a stream.
+priv struct CandidateHead {
+    fields: OpenerFields
+    after: u64
+}
+
+priv fn candidate_head(d: [u8], offset: u64) -> Option<CandidateHead> {
+    let f = no_fields()
+    let p: u64 = 0
+    if try { read_resync_place(d[..std.num.min(104, d.len())], mut p, mut f)? } is .Err(_) { return .None }
+    if !holds_hash(f) || f.offset != .Some(offset) { return .None }
+    .Some(CandidateHead { fields: move f, after: p })
+}
+
+/// Test shape and identifier only after the charge. Return the number
+/// of bytes to the next item, including the stored identifier.
+priv fn candidate_end(
+    keys: gts.hash.Contexts, mut w: gts.cbor.Walker, d: [u8], move head: CandidateHead,
+) -> Option<u64> {
+    let at = head.after
+    let limit = std.num.min(RESYNC_MAX, d.len())
+    if try { read_resync_rest(mut w, d[..limit], mut at, mut head.fields)? } is .Err(_) { return .None }
+    if keys.resync_id(d[1..head.fields.body_end]) != stored_id(d, head.fields.identifier) { return .None }
+    .Some(at)
+}

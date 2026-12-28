@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The P7 resync examples each have one damaged run. Check the
+/// accepted opener, its gap and any refused scan charge separately
+/// from the rest of the result.
+priv fn first_decision(d: [u8], cap: gts.Capacity) -> gts.ForwardDecision fails {
+    gts.ScanError, gts.LinkError, BadExpectation,
+} {
+    let wire = gts.ForwardWire.new(cap)
+    let chain = gts.ForwardLinks.new(0, cap)
+    let recovery = gts.ForwardRecovery.new(cap)
+    let previous: Option<gts.WireItem> = .None
+    let at: u64 = 0
+    let pos: u64 = 0
+    while at < d.len() {
+        let next = try { wire.next(d, mut at)? }
+        let count = wire.item_count()
+        if next is .Err(.Undelimitable { .. }) {
+            let .Some(suffix) = wire.finish() else { fail BadExpectation {} }
+            let search = recovery.damaged(previous, suffix, count, pos)?
+            while at < d.len() {
+                let end = std.num.min(at + 7, d.len())
+                if recovery.search(mut search, d[..end], mut at, end == d.len())? is .Some(decision) {
+                    return decision
+                }
+            }
+            let .Some(decision) = recovery.search(mut search, d, mut at, true)? else { fail BadExpectation {} }
+            return decision
+        }
+        if next is .Err(_) { fail BadExpectation {} }
+        let .Ok(.Some(item)) = next else {
+            let .Some(tail) = wire.finish() else { fail BadExpectation {} }
+            return recovery.torn(previous, tail, count, pos)?
+        }
+        let step = chain.step(item, count == cap.items_per_read)?
+        let lost = false
+        if item.opens_readable() is .Some(readable) {
+            lost = !readable
+            pos = 0
+        } else if step.frame is .Some(frame) {
+            if frame.debit is .Some(n) { let _ = recovery.charge(n) }
+            lost = frame.fault is .Some(_) || frame.link == .Broken
+            if frame.pending && frame.fault is .None {
+                // Only the next item can witness this link. Hold that
+                // item for the scan without charging its payload.
+                let after = try { wire.next(d, mut at)? }
+                if after is .Ok(.Some(witness)) {
+                    let judged = chain.step(witness, wire.item_count() == cap.items_per_read)?
+                    if judged.prior is .Some(link) && link.link == .Healed { fail BadExpectation {} }
+                }
+                at = item.end
+            }
+        } else {
+            lost = if item.offset == 0 { item.first_scan()? } else { step.malformed_head }
+        }
+        if lost {
+            let run = recovery.start(previous, item, count, pos)?
+            while at < d.len() && !run.ready() {
+                run.feed(d[..std.num.min(at + 73, d.len())], mut at)?
+            }
+            return recovery.decide(move run, at == d.len())?
+        }
+        previous = .Some(move item)
+        pos += 1
+    }
+    gts.ForwardDecision { point: wire.received(), items: wire.item_count() }
+}
+
+priv fn recovery_finding(mut out: std.bytes.Bytes, d: [u8], list: gts.cbor.Span) fails { BadExpectation } {
+    for span in elements(d, list)? {
+        let f = record(d, span, 7)?
+        let code = number(d, f[0])?
+        if code == gts.FindingCode.ExceedsCapacity.code() && optional(d, f[1])? == .Some(gts.Reason.TotalDecoded.code()) {
+            out.push_bytes(d[span.from..span.to])
+        }
+    }
+}
+
+priv fn same_recovery(d: [u8], decision: gts.ForwardDecision) -> bool fails { BadExpectation } {
+    let fields = record(d, gts.cbor.Span { from: 0, to: d.len() }, 7)?
+    let file = record(d, fields[6], 7)?
+    let wanted: Option<u64> = .None
+    let refusal = std.bytes.Bytes.new()
+    recovery_finding(mut refusal, d, file[2])?
+    for segment in elements(d, file[1])? {
+        let s = record(d, segment, 18)?
+        let opener = elements(d, s[3])?
+        if opener.len() == 5 && number(d, opener[1])? == 2 {
+            if wanted is .Some(_) { fail BadExpectation {} }
+            wanted = .Some(number(d, s[1])?)
+        }
+        recovery_finding(mut refusal, d, s[17])?
+    }
+    let charged = std.bytes.Bytes.new()
+    if decision.refusal is .Some(f) { f.encode(mut charged) }
+    if refusal.view_of() != charged.view_of() { return false }
+    let .Some(opener) = decision.opener else { return wanted is .None }
+    if wanted != .Some(opener.from) { return false }
+    let expected = std.bytes.Bytes.new()
+    for span in elements(d, file[2])? {
+        let f = record(d, span, 7)?
+        let code = number(d, f[0])?
+        if code == gts.FindingCode.UndelimitableInput.code() || code == gts.FindingCode.TornTail.code() {
+            expected.push_bytes(d[span.from..span.to])
+        }
+    }
+    let observed = std.bytes.Bytes.new()
+    if decision.gap is .Some(g) { g.encode(mut observed) }
+    expected.view_of() == observed.view_of()
+}

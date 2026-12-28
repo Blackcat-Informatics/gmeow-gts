@@ -1,0 +1,152 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Sliding search in bytes that cannot be delimited. After the
+/// initial kept prefixes, retain at most one candidate's bytes.
+/// A bad candidate can itself contain the start of the next one.
+pub struct ForwardRegion {
+    priv boundary: u64
+    priv decided: u64
+    priv received: u64
+    priv items: u64
+    priv position: u64
+    priv initial: std.bytes.Bytes
+    priv pending: Vec<u8> = []
+    priv head: Option<CandidateHead> = .None
+    priv framing: gts.cbor.Framer = gts.cbor.Framer.new()
+    priv walked: u64 = 0
+    priv done: bool = false
+}
+
+/// Begin at the byte that proved framing impossible. Supply the
+/// failed wire suffix, the number of complete items before it and
+/// the next position. The damaged region counts as one item.
+pub fn ForwardRecovery.damaged(
+    r: ForwardRecovery, previous: Option<WireItem>, suffix: WireItem, items: u64, position: u64,
+) -> ForwardRegion fails { ScanError } {
+    if items >= r.max_items { fail .InvalidRun }
+    let run = make_run(r, previous, suffix, items + 1, position, true)?
+    ForwardRegion {
+        boundary: run.lost, decided: run.end, received: run.end - run.bytes.len(),
+        items: run.items, position, initial: std.mem.replace(mut run.bytes, std.bytes.Bytes.new()),
+    }
+}
+
+/// Consume only through the first acceptance or refused charge.
+/// If neither occurs, return None until the caller declares the
+/// end. A completed decision closes this search.
+pub fn ForwardRecovery.search(
+    mut r: ForwardRecovery, mut s: ForwardRegion, d: [u8], mut at: u64, end: bool,
+) -> Option<ForwardDecision> fails { ScanError } {
+    if s.done || at > d.len() { fail .InvalidRun }
+    if !s.initial.is_empty() {
+        let kept = std.mem.replace(mut s.initial, std.bytes.Bytes.new())
+        let i: u64 = 0
+        if consume_region(mut r, mut s, kept, mut i, false)? is .Some(result) {
+            result.point = s.decided
+            if result.opener is .Some(_) {
+                for b in kept.view_of()[i..] { result.replay.push(b) }
+            }
+            return .Some(move result)
+        }
+    }
+    consume_region(mut r, mut s, d, mut at, end)?
+}
+
+priv fn consume_region(
+    mut r: ForwardRecovery, mut s: ForwardRegion, d: [u8], mut at: u64, end: bool,
+) -> Option<ForwardDecision> fails { ScanError } {
+    if r.refused || s.items >= r.max_items {
+        if d.len() - at > std.u64.MAX - s.received { fail .InputTooLong }
+        s.received += d.len() - at
+        at = d.len()
+    }
+    while at < d.len() {
+        if s.received == std.u64.MAX { fail .InputTooLong }
+        let b = d[at]
+        at += 1
+        s.received += 1
+        if s.pending.is_empty() && (b != 0x8b || s.received <= r.tested) { continue }
+        s.pending.push(b)
+        if test_pending(mut r, mut s, false) is .Some(result) { return .Some(move result) }
+    }
+    if !end { return .None }
+    s.done = true
+    if test_pending(mut r, mut s, true) is .Some(result) { return .Some(move result) }
+    .Some(ForwardDecision { point: s.received, items: s.items })
+}
+
+/// The pattern has no second 0x8b. After a mismatch only another
+/// array head can begin a new occurrence.
+priv fn discard_match(mut s: ForwardRegion) {
+    let i: u64 = 1
+    while i < s.pending.len() && s.pending[i] != 0x8b { i += 1 }
+    let n = s.pending.len() - i
+    for j in 0..n { s.pending[j] = s.pending[i + j] }
+    s.pending.truncate(n)
+    if s.walked > 0 {
+        s.head = .None
+        s.framing = gts.cbor.Framer.new()
+        s.walked = 0
+    }
+}
+
+priv fn test_pending(mut r: ForwardRecovery, mut s: ForwardRegion, end: bool) -> Option<ForwardDecision> {
+    while !s.pending.is_empty() {
+        let n = s.pending.len()
+        let offset = s.received - n
+        if s.head is .None {
+            let size = std.num.min(20, n)
+            if offset < r.tested || s.pending[..size] != gts.hash.SCAN_PATTERN[..size] {
+                discard_match(mut s)
+                continue
+            }
+            if n < 20 { return .None }
+            let f = no_fields()
+            let at: u64 = 0
+            if try { read_resync_place(s.pending[..std.num.min(n, 104)], mut at, mut f)? } is .Err(v) {
+                if !end && n < 104 && v.reason == .WrongLength {
+                    let h = gts.cbor.read_head(s.pending, v.at)
+                    if h == .Cut || h is .Whole(b) && b.major == gts.cbor.BYTES && b.arg == 32
+                        && v.at + b.size + 32 > n { return .None }
+                }
+                discard_match(mut s)
+                continue
+            }
+            r.tested = offset + 1
+            if !holds_hash(f) || f.offset != .Some(offset) {
+                discard_match(mut s)
+                continue
+            }
+            if !r.charge(RESYNC_MAX) {
+                let pos = if offset < s.boundary && s.position > 0 { s.position - 1 } else { s.position }
+                s.done = true
+                return .Some(ForwardDecision {
+                    point: s.received, items: s.items, refusal: .Some(scan_refusal(offset, pos, r.total)),
+                })
+            }
+            s.head = .Some(CandidateHead { fields: move f, after: at })
+        }
+        let status = s.framing.consume(s.pending, mut s.walked)
+        if status == .InFlight && n < RESYNC_MAX && !end { return .None }
+        if status == .Complete && std.mem.replace(mut s.head, .None) is .Some(head) {
+            let w = gts.cbor.Walker.new()
+            if candidate_end(r.keys, mut w, s.pending, move head) is .Some(size) {
+                s.done = true
+                let gap = if offset > s.boundary {
+                    Option.Some(scan_gap(s.boundary, offset, offset < s.decided))
+                } else { Option<Finding>.None }
+                return .Some(ForwardDecision {
+                    point: s.received, items: s.items + 1, gap: move gap,
+                    opener: .Some(gts.cbor.Span { from: offset, to: offset + size }),
+                    replay: std.mem.replace(mut s.pending, []),
+                })
+            }
+        }
+        discard_match(mut s)
+    }
+    .None
+}

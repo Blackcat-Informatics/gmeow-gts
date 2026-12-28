@@ -52,6 +52,10 @@ pub fn ForwardWire.new(cap: Capacity) -> ForwardWire {
 /// move it, even when that suffix fills the retained prefix.
 pub fn ForwardWire.boundary(w: ForwardWire) -> u64 { w.boundary }
 
+/// Complete items delimited so far, including any item whose
+/// framing test has yet to be decided.
+pub fn ForwardWire.item_count(w: ForwardWire) -> u64 { w.items }
+
 /// The next input point, including the byte that decided a stop.
 pub fn ForwardWire.received(w: ForwardWire) -> u64 { w.received }
 
@@ -175,4 +179,30 @@ pub fn ForwardWire.end_finding(w: ForwardWire, length: u64) -> Option<Finding> f
             code: .TornTail, offset: .Some(w.boundary), length: .Some(length - w.boundary), step: STEP_ITEM,
         })
     }
+}
+
+/// Resume by feeding the decision's replay bytes before new
+/// input. Delimiting the accepted opener restores the item count
+/// at acceptance. Held items already consumed their first count.
+pub fn ForwardWire.resume(cap: Capacity, decision: ForwardDecision) -> ForwardWire fails { ScanError } {
+    let .Some(span) = decision.opener else { fail .InvalidRun }
+    if span.from >= span.to || span.to > decision.point || decision.items == 0
+        || decision.items > cap.items_per_read || decision.replay.len() != decision.point - span.from {
+        fail .InvalidRun
+    }
+    ForwardWire {
+        limit: add(cap.stored_bytes_per_frame, RESYNC_MAX), max_items: cap.items_per_read,
+        items: decision.items - 1, boundary: span.from, received: span.from,
+    }
+}
+
+/// Whether a complete first item fails generation dispatch and
+/// therefore starts a recovery scan. A recognised but unsupported
+/// generation ends the read without a scan.
+pub fn WireItem.first_scan(item: WireItem) -> bool fails { LinkError } {
+    if item.offset != 0 { fail .OutOfOrder }
+    if !item.kept_whole() { fail .NotKept }
+    let w = gts.cbor.Walker.new()
+    if w.walk(item.prefix, 0) != (.Complete { end: item.end }) { fail .Incomplete }
+    generation(mut w, item.prefix, 0, item.end) == .NoFormat
 }

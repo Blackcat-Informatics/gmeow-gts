@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Link judgement for one complete frame at the current input
+/// point. A pending frame is broken until its one witness arrives.
+@derive(Eq)
+pub struct ForwardLink {
+    pub offset: u64
+    pub link: Link
+    pub computed: Option<[u8; 32]>
+    pub effective: Option<[u8; 32]>
+    pub pending: bool
+    pub fault: Option<Reason>
+    pub transparent: bool
+    /// Charge due before a candidate test, absent on a per-frame refusal.
+    pub debit: Option<u64>
+}
+
+/// The current frame, if present, and the final link of the frame
+/// immediately before it when that frame was pending. If a scan
+/// removes this witness, retain the earlier broken judgement.
+pub struct LinkStep {
+    /// Classification fails before a frame or closing grammar can apply.
+    pub malformed_head: bool = false
+    pub prior: Option<ForwardLink> = .None
+    pub frame: Option<ForwardLink> = .None
+}
+
+/// Link state for a forward walk. A skipped item or a frame too
+/// long for the retained prefix cannot supply a link judgement.
+pub struct ForwardLinks {
+    priv keys: gts.hash.Contexts = gts.hash.Contexts.new()
+    priv next: u64
+    priv stored_limit: u64
+    priv decoded_limit: u64
+    priv registry: u64 = 0
+    priv last: [u8; 32] = [0; 32]
+    priv pending: Option<ForwardLink> = .None
+}
+
+/// Start at byte zero or the offset of an opener accepted by a scan.
+pub fn ForwardLinks.new(offset: u64, cap: Capacity) -> ForwardLinks {
+    ForwardLinks { next: offset, stored_limit: cap.stored_bytes_per_frame, decoded_limit: cap.decoded_bytes_per_frame }
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkError {
+    OutOfOrder
+    Incomplete
+    NotKept
+}
+
+/// Apply an opener or a single complete item in wire order. A
+/// transparent frame can heal its predecessor without replacing it.
+/// At the item limit no further witness is possible.
+pub fn ForwardLinks.step(mut c: ForwardLinks, item: WireItem, at_limit: bool) -> LinkStep fails { LinkError } {
+    if item.offset != c.next || item.end <= item.offset { fail .OutOfOrder }
+    let d = item.prefix
+    let w = gts.cbor.Walker.new()
+    if item.kept_whole() && w.walk(d, 0) != (.Complete { end: d.len() }) { fail .Incomplete }
+    let frame = c.registry != 0 && item.frame() is .Some(_)
+    if frame && !item.kept_whole() { fail .NotKept }
+    c.next = item.end
+    let step = LinkStep { prior: std.mem.replace(mut c.pending, .None) }
+    if step.prior is .Some(before) {
+        let decided = before.clone()
+        decided.pending = false
+        step.prior = .Some(decided)
+    }
+    let at: u64 = 0
+    let kind = loose_kind(d, mut at)
+    if kind == .Some(HEADER) || kind == .Some(RESYNC) {
+        c.registry = 0
+        if !item.kept_whole() { return step }
+        let j = judge_opener(mut w, d, 0, d.len(), kind == .Some(RESYNC))
+        if j.outcome == .Readable {
+            c.registry = j.fields.registry_version
+            c.last = if j.resync { c.keys.resync_id(d[1..j.fields.body_end]) } else { c.keys.header_id(d) }
+        }
+        return step
+    }
+    if !frame {
+        step.malformed_head = malformed_item_head(d, kind, c.registry)
+        return step
+    }
+    let e = read_envelope(mut w, d, 0, d.len(), c.registry, 0)
+    let stored = if e.identifier is .Some(span) { Option.Some(stored_id(d, span)) } else { Option<[u8; 32]>.None }
+    if step.prior is .Some(before) && before.computed is .Some(id) && stored is .Some(witness)
+        && compute_id(c.keys, d, e, id) == .Some(witness) {
+        c.last = id
+        let healed = before.clone()
+        healed.effective = .Some(id)
+        healed.link = .Healed
+        step.prior = .Some(healed)
+    }
+    let computed = compute_id(c.keys, d, e, c.last)
+    let linked = stored is .Some(_) && computed == stored
+    let transparent = e.transparent == .Some(true)
+    let effective = if stored is .Some(_) { stored } else { computed }
+    let link = ForwardLink {
+        offset: item.offset, link: if linked { .Linked } else { .Broken }, computed, effective,
+        pending: !linked && !transparent && !at_limit && computed is .Some(_) && stored is .Some(_),
+        fault: e.fault, transparent,
+        debit: if payload_admission(e, c.stored_limit, c.decoded_limit) is .Ok(a) { .Some(a.length) } else { .None },
+    }
+    if !transparent && effective is .Some(id) { c.last = id }
+    if link.pending { c.pending = .Some(link.clone()) }
+    step.frame = .Some(move link)
+    step
+}
+
+/// P1 framing test 1 does not need the remainder of the item.
+priv fn malformed_item_head(d: [u8], kind: Option<u64>, registry: u64) -> bool {
+    let .Some(k) = kind else { return true }
+    let p: u64 = 0
+    let .Ok(n) = try { gts.cbor.read_array(d, mut p)? } else { return true }
+    if try { gts.cbor.read_uint(d, mut p)? } is .Err(_) { return true }
+    k == 0 || k == FRAME && n != 11 || k > SNAPSHOT_LOCATOR && registry == REGISTRY_VERSION
+}

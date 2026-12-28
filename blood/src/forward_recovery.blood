@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The P1 §6.7 scan history of one forward read. Payloads and
+/// candidates use the same decoded byte total in their event order.
+pub struct ForwardRecovery {
+    priv keys: gts.hash.Contexts = gts.hash.Contexts.new()
+    priv limit: u64
+    priv max_items: u64
+    priv max_bytes: u64
+    priv total: u64 = 0
+    priv refused: bool = false
+    priv tested: u64 = 0
+}
+
+pub fn ForwardRecovery.new(cap: Capacity) -> ForwardRecovery {
+    ForwardRecovery {
+        limit: add(cap.stored_bytes_per_frame, RESYNC_MAX),
+        max_items: cap.items_per_read, max_bytes: cap.decoded_bytes_per_read,
+    }
+}
+
+/// Debit an admitted payload before the scan of its run. A refusal
+/// prevents all further tests, even ones whose charge would fit.
+pub fn ForwardRecovery.charge(mut r: ForwardRecovery, bytes: u64) -> bool {
+    if r.refused || bytes > r.max_bytes - r.total {
+        r.refused = true
+        return false
+    }
+    r.total += bytes
+    true
+}
+
+pub fn ForwardRecovery.charged(r: ForwardRecovery) -> u64 { r.total }
+
+/// One complete item that fails the framing test, or the suffix
+/// at a declared end. The first two prefixes bound the scan. The
+/// third holds the bytes reached while delimiting the successor.
+pub struct ForwardRun {
+    priv first: u64
+    priv lost: u64
+    priv end: u64
+    priv position: u64
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv after: gts.cbor.Framer = gts.cbor.Framer.new()
+    priv following: bool = false
+    priv lost_framing: bool = false
+    priv distance: u64 = 0
+    priv items: u64
+    priv limit: u64
+    priv max_items: u64
+    priv blocked: bool
+    priv ready: bool
+}
+
+/// A decision retains the bytes from the accepted opener through
+/// the decision point for replay. The opener already counts once.
+/// With no acceptance the original items and walk stand.
+pub struct ForwardDecision {
+    pub point: u64
+    pub items: u64
+    pub opener: Option<gts.cbor.Span> = .None
+    pub gap: Option<Finding> = .None
+    pub refusal: Option<Finding> = .None
+    pub replay: Vec<u8> = []
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScanError {
+    InvalidRun
+    InFlight
+    InputTooLong
+}
+
+/// Start at a complete failure after its own charges. Include the
+/// preceding item unless it healed or this item witnesses its healing.
+/// Pass the count through the failure and its segment position, zero
+/// for the first item. The preceding prefix must end at this item.
+pub fn ForwardRecovery.start(
+    r: ForwardRecovery, previous: Option<WireItem>, lost: WireItem, items: u64, position: u64,
+) -> ForwardRun fails { ScanError } {
+    if items == 0 { fail .InvalidRun }
+    make_run(r, previous, lost, items, position, false)?
+}
+
+priv fn make_run(
+    r: ForwardRecovery, previous: Option<WireItem>, lost: WireItem, items: u64, position: u64, tail: bool,
+) -> ForwardRun fails { ScanError } {
+    if lost.offset >= lost.end || items > r.max_items
+        || lost.prefix.len() != std.num.min(lost.end - lost.offset, r.limit) { fail .InvalidRun }
+    let run = ForwardRun {
+        first: lost.offset, lost: lost.offset, end: lost.end, position, items,
+        limit: r.limit, max_items: r.max_items, ready: tail || items == r.max_items,
+        blocked: r.refused || !lost.kept_whole() || items == r.max_items,
+    }
+    if previous is .Some(p) {
+        if p.end != lost.offset || p.offset >= p.end
+            || p.prefix.len() != std.num.min(p.end - p.offset, r.limit) { fail .InvalidRun }
+        if !run.blocked && p.kept_whole() {
+            run.first = p.offset + 1
+            run.bytes.push_bytes(p.prefix[1..])
+        }
+    }
+    if !run.blocked { run.bytes.push_bytes(lost.prefix) }
+    run
+}
+
+/// True at the decision point, including a count or depth stop.
+pub fn ForwardRun.ready(run: ForwardRun) -> bool { run.ready }
+
+/// Delimit only up to the later of the successor's end and the
+/// scan horizon. Leave the first byte beyond that point untouched.
+/// A successor too long to keep still delays the decision.
+pub fn ForwardRun.feed(mut run: ForwardRun, d: [u8], mut at: u64) fails { ScanError } {
+    if at > d.len() { fail .InvalidRun }
+    while !run.ready && at < d.len() {
+        let point = run.end + run.distance
+        if point == std.u64.MAX { fail .InputTooLong }
+        let available = std.num.min(std.u64.MAX - point, d.len() - at)
+        let n = if run.following { std.num.min(RESYNC_MAX - run.distance, available) } else { available }
+        let start = at
+        let progress = if run.lost_framing {
+            at += n
+            gts.cbor.Progress.InFlight
+        } else {
+            run.after.consume(d[..start + n], mut at)
+        }
+        run.distance += at - start
+        if run.distance > run.limit { run.blocked = true }
+        if !run.blocked { run.bytes.push_bytes(d[start..at]) }
+        if progress == .TooDeep {
+            run.ready = true
+            run.blocked = true
+            return
+        }
+        if progress == .Complete || progress == .Undelimitable {
+            run.following = true
+            run.lost_framing = progress == .Undelimitable
+            run.items += 1
+            if run.items == run.max_items {
+                run.ready = true
+                run.blocked = true
+                return
+            }
+        }
+        if run.following && run.distance >= RESYNC_MAX { run.ready = true }
+    }
+}
+
+/// Decide a complete failure at the horizon or sooner at a declared
+/// end. A failed input read instead discards the pending scan.
+pub fn ForwardRecovery.decide(
+    mut r: ForwardRecovery, move run: ForwardRun, end: bool,
+) -> ForwardDecision fails { ScanError } {
+    if !run.ready && !end { fail .InFlight }
+    if run.limit != r.limit || run.max_items != r.max_items { fail .InvalidRun }
+    let result = ForwardDecision { point: run.end + run.distance, items: run.items }
+    if r.refused || run.blocked { return result }
+    let w = gts.cbor.Walker.new()
+    let d = run.bytes.view_of()
+    for offset in std.num.max(run.first, r.tested)..run.end {
+        let i = offset - run.first
+        r.tested = offset + 1
+        if d[i] != 0x8b || d.len() - i < 20 || d[i..i + 20] != gts.hash.SCAN_PATTERN[..] { continue }
+        let .Some(head) = candidate_head(d[i..], offset) else { continue }
+        if !r.charge(RESYNC_MAX) {
+            let pos = if offset < run.lost && run.position > 0 { run.position - 1 } else { run.position }
+            result.refusal = .Some(scan_refusal(offset, pos, r.total))
+            return result
+        }
+        let .Some(size) = candidate_end(r.keys, mut w, d[i..], move head) else { continue }
+        result.opener = .Some(gts.cbor.Span { from: offset, to: offset + size })
+        result.items += 1
+        if offset > run.lost {
+            let torn = w.walk(d[..i], run.lost - run.first) == .Torn
+            result.gap = .Some(scan_gap(run.lost, offset, torn))
+        }
+        let bytes = std.mem.replace(mut run.bytes, std.bytes.Bytes.new()).into_vec()
+        let remaining = bytes.len() - i
+        if i != 0 {
+            for k in 0..remaining { bytes[k] = bytes[i + k] }
+            bytes.truncate(remaining)
+        }
+        result.replay = move bytes
+        return result
+    }
+    result
+}
+
+priv fn scan_refusal(offset: u64, position: u64, total: u64) -> Finding {
+    Finding {
+        code: .ExceedsCapacity, reason: .Some(.TotalDecoded), position: .Some(position), offset: .Some(offset),
+        length: .Some(RESYNC_MAX), count: .Some(add(total, RESYNC_MAX)), step: STEP_PAYLOAD,
+    }
+}
+
+priv fn scan_gap(from: u64, to: u64, torn: bool) -> Finding {
+    Finding {
+        code: if torn { .TornTail } else { .UndelimitableInput }, offset: .Some(from),
+        length: .Some(to - from), step: STEP_ITEM,
+    }
+}
+
+/// Only the declared end makes an incomplete suffix eligible for a
+/// scan. The suffix does not consume an item. Its whole length must
+/// fit in one prefix, even when the marker occurs near the start.
+pub fn ForwardRecovery.torn(
+    mut r: ForwardRecovery, previous: Option<WireItem>, tail: WireItem, items: u64, position: u64,
+) -> ForwardDecision fails { ScanError } {
+    let run = make_run(r, previous, tail, items, position, true)?
+    r.decide(move run, true)?
+}
