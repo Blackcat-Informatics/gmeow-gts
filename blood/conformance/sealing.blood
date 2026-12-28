@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn hex_field(c: std.json.Cursor, name: str) -> Vec<u8> fails { std.json.Bad, std.Malformed } {
+    std.enc.hex_decode_vec(c.field(name)?.as_str()?)?
+}
+
+/// Check the GTS schedule with the engine and both RFC 5869 examples
+/// with the library primitives also used for recipient wrapping.
+priv fn schedule_case(c: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let salt = hex_field(c, "salt")?
+    let prk = key_id(hex_field(c, "prk")?)?
+    if c.opt_field("segment_key")? is .Some(_) {
+        let sk = key_id(hex_field(c, "segment_key")?)?
+        let zero: [u8; 32] = [0; 32]
+        return salt.view_of() == zero[..] && std.crypto.hmac_sha256(salt, sk) == prk
+            && hex_field(c, "info_aead")?.view_of() == b"\x82\x01\x01"
+            && hex_field(c, "info_commit")?.view_of() == b"\x82\x01\x02"
+            && gts.check_schedule_vector(sk, key_id(hex_field(c, "k_aead")?)?, key_id(hex_field(c, "k_commit")?)?)
+    }
+    let input = hex_field(c, "ikm")?
+    let info = hex_field(c, "info")?
+    let expected = hex_field(c, "okm")?
+    if std.crypto.hmac_sha256(salt, input) != prk || expected.len() != c.field("length")?.as_u64()? { return false }
+    let actual: Vec<u8> = Vec.filled(expected.len(), 0)
+    let result = try { std.crypto.hkdf_sha256_expand_into(prk, info, mut actual)? }
+    result is .Ok(_) && actual == expected
+}
+
+priv fn check_sealing_case(name: str, c: std.json.Cursor) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    if name == "p8-key-schedule.json" { return schedule_case(c)? }
+    if name == "p8-hmac-kat.json" {
+        let key = key_id(hex_field(c, "key")?)?
+        return std.crypto.hmac_sha256(key, hex_field(c, "message")?) == key_id(hex_field(c, "hmac_sha256")?)?
+    }
+    if name == "p8-aead-kat.json" {
+        return gts.check_aead_vector(key_id(hex_field(c, "key")?)?, hex_field(c, "nonce")?,
+            hex_field(c, "aad")?, hex_field(c, "plaintext")?, hex_field(c, "result")?)
+    }
+    if name != "xwing-kat.json" { fail BadExpectation {} }
+    let raw = hex_field(c, "eseed")?
+    if raw.len() != 64 { fail BadExpectation {} }
+    let coins: [u8; 64] = [0; 64]
+    for i in 0..64 { coins[i] = raw[i] }
+    gts.check_xwing_vector(key_id(hex_field(c, "seed")?)?, coins, hex_field(c, "pk")?, hex_field(c, "ct")?,
+        key_id(hex_field(c, "ss")?)?, key_id(hex_field(c, "recipient_key_id")?)?)
+}
+
+/// P8 §13 uses a single pack containing the chunk "abc". Rebuild the
+/// complete segment, including the encrypted index and final commit.
+priv fn seal_example(mut lines: std.bytes.Bytes, input: [u8], keys: gts.SealingInput) -> bool fails { BadExpectation } {
+    if keys.segment_keys.len() != 1 || !keys.recipient_keys.is_empty() { fail BadExpectation {} }
+    let k = keys.segment_keys[0]
+    let p = gts.Pack.new()
+    let _ = p.chunk(b"abc") catch { _ => { fail BadExpectation {} } }
+    let w = gts.Writer.new()
+    let _ = w.pack(move p) catch { _ => { fail BadExpectation {} } }
+    let result = try {
+        let plan = w.prepare_sealed()?
+        plan.finish(k.segment_key, k.key_id, b"file-1", 0)?
+    }
+    match result {
+        .Ok(bytes) => bytes.view_of() == input
+        .Err(reason) => {
+            lines.push_str("P8 seal example refused: $reason\n")
+            false
+        }
+    }
+}
+
+priv fn record_sealing(mut run: Run, name: str, c: std.json.Cursor, matched: bool) fails { std.json.Bad } {
+    run.sealing_cases += 1
+    if !matched {
+        let label = c.str_or("label", "")?
+        run.sealing_errors += 1
+        run.lines.push_str("mismatch sealing $name [$label]\n")
+    }
+}

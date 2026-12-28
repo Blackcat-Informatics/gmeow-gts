@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Check both directions of a public RFC 8452 C.2 example. A wrong
+/// nonce length or an input beyond the P8 bound returns false. This
+/// interface emits neither ciphertext nor decrypted bytes.
+pub fn check_aead_vector(
+    key: [u8; 32], nonce: [u8], ad: [u8], plaintext: [u8], expected: [u8],
+) -> bool {
+    if nonce.len() != 12 || ad.len() > MAX_PADDED || plaintext.len() > MAX_PADDED
+        || expected.len() != plaintext.len() + 16 { return false }
+    let encrypted = siv_seal(key, nonce, ad, plaintext)
+    if encrypted.view_of() != expected { return false }
+    let .Some(opened) = siv_open(key, nonce, ad, expected) else { return false }
+    defer opened.zeroize()
+    opened.view_of() == plaintext
+}
+
+/// Compare the outputs of the P8 §5 schedule against public test
+/// values. Do not supply live key material.
+pub fn check_schedule_vector(
+    segment_key: [u8; 32], expected_aead: [u8; 32], expected_commit: [u8; 32],
+) -> bool {
+    let aead: [u8; 32] = [0; 32]
+    let commit: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut aead)
+    defer std.mem.volatile_zero(mut commit)
+    seal_keys(segment_key, mut aead, mut commit)
+    std.crypto.ct_eq_fixed(aead, expected_aead) && std.crypto.ct_eq_fixed(commit, expected_commit)
+}
+
+/// Verify an X-Wing draft 11 known answer with public test seeds.
+/// Compare key generation, both directions of the encapsulation and
+/// the P8 recipient identifier. No derived secrets leave the check.
+pub fn check_xwing_vector(
+    seed: [u8; 32], eseed: [u8; 64], public_key: [u8], ciphertext: [u8],
+    shared: [u8; 32], recipient: [u8; 32],
+) -> bool {
+    let key = XWingKey {}
+    defer wipe_xwing(mut key)
+    expand_xwing(seed, mut key)
+    let pk = xwing_public(key)
+    if pk[..] != public_key || recipient_key_id(pk) != recipient { return false }
+    let enc: [u8; 1120] = [0; 1120]
+    let secret: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut secret)
+    if !xwing_encap(pk, eseed, mut enc, mut secret) || enc[..] != ciphertext
+        || !std.crypto.ct_eq_fixed(secret, shared) { return false }
+    std.mem.volatile_zero(mut secret)
+    xwing_decap(key, enc, mut secret)
+    std.crypto.ct_eq_fixed(secret, shared)
+}

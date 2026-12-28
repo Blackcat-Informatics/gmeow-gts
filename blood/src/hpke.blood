@@ -66,7 +66,7 @@ priv fn unwrap_key(
     true
 }
 
-/// A public encapsulation key for one recipient of a sealed pack.
+/// A public encapsulation key for one recipient of a sealed segment.
 pub struct WrapRecipient {
     priv pk: [u8; 1216]
     priv id: [u8; 32]
@@ -115,25 +115,36 @@ pub fn Pack.finish_for_recipients(
     move p: Pack, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
     recipients: [WrapRecipient],
 ) -> Vec<u8> needs { std.sys.Random } fails { SealRefusal, std.os.Errno } {
+    let plan = prepare_pack(move p)?
+    plan.finish_for_recipients(segment_key, key_id, context, prior_seals, recipients)?
+}
+
+/// Wrap the key for a nonempty list of distinct recipients, then emit
+/// the committed segment. Use the reservation rules of SealPlan.finish.
+/// Each recipient requires 64 independent random bytes. Invalid keys,
+/// an empty list, duplicates and randomness failures return no output.
+pub fn SealPlan.finish_for_recipients(
+    move plan: SealPlan, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
+    recipients: [WrapRecipient],
+) -> Vec<u8> needs { std.sys.Random } fails { SealRefusal, std.os.Errno } {
+    errdefer wipe_plan(mut plan)
     if recipients.is_empty() { fail .NoRecipients }
-    if context.len() > 64 { fail .ContextTooLong }
+    check_reservation(plan, context, prior_seals)?
     let order: Vec<u64> = []
     for i in 0..recipients.len() { order.push(i) }
     order.sort_by { a, b => byte_order(recipients[a].id, recipients[b].id) }
     for i in 1..order.len() {
         if recipients[order[i - 1]].id == recipients[order[i]].id { fail .DuplicateRecipient }
     }
-    let w = Writer.new()
     let entries = std.bytes.Bytes.new()
     for i in order {
         let draw = std.sys.Random.bytes(64)?
         let coins: [u8; 64] = [0; 64]
         for j in 0..64 { coins[j] = draw[j] }
         std.mem.volatile_zero(mut draw)
-        let result = try { recipient_entry(mut entries, recipients[i], w.opener_id, key_id, segment_key, coins)? }
+        let result = try { recipient_entry(mut entries, recipients[i], plan.opener.opener_id, key_id, segment_key, coins)? }
         std.mem.volatile_zero(mut coins)
         if result is .Err(reason) { fail reason }
     }
-    write_key(mut w, key_id, context, order.len(), entries)
-    finish_pack(move p, move w, segment_key, key_id, context, prior_seals)?
+    emit_plan(move plan, segment_key, key_id, context, order.len(), entries)
 }

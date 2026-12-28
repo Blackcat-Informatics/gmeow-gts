@@ -3,10 +3,12 @@
 
 namespace gts
 
-/// Refusals before emitting a segment with an encrypted pack.
+/// Refusals before emitting a segment with encrypted content.
 @derive(Copy, Eq, Show)
 pub enum SealRefusal {
     EmptyPack
+    EmptySegment
+    IneligibleFrame
     ContextTooLong
     PlaintextTooLong
     KeyExhausted
@@ -62,32 +64,47 @@ priv fn write_seal(mut w: Writer, sk: [u8; 32], id: [u8; 32], context: [u8], mov
     let _ = emit(mut w, SEALED, content, ciphertext)
 }
 
-/// The pack is the only pack of its key. Its single run starts at
-/// ordinal zero and ends at the pack, even when the pack exceeds Nr.
-priv fn pack_member_index(mut p: Pack) -> std.bytes.Bytes fails { SealRefusal } {
-    p.locations.sort_by { a, b => {
-        if a.digest != b.digest { return byte_order(a.digest, b.digest) }
-        a.member.cmp(b.member)
-    } }
+/// Encode one full P8 §8.3 run. The ordinal in each entry belongs to
+/// the sealed output, including every preceding member index.
+priv fn member_index(
+    hashes: gts.hash.Contexts, first: u64, mut locations: Vec<PackLocation>,
+) -> std.bytes.Bytes fails { SealRefusal } {
+    sort_locations(mut locations)
     let content = std.bytes.Bytes.new()
     put_array(mut content, 2)
-    put_uint(mut content, 0)
-    put_uint(mut content, p.locations.len())
+    put_uint(mut content, first)
+    put_uint(mut content, locations.len())
     let entries = std.bytes.Bytes.new()
-    put_array(mut entries, p.locations.len())
-    for loc in p.locations {
+    defer entries.zeroize()
+    put_array(mut entries, locations.len())
+    for loc in locations {
         put_array(mut entries, 3)
         put_bytes(mut entries, loc.digest)
-        put_uint(mut entries, 1)
+        put_uint(mut entries, loc.frame)
         put_uint(mut entries, loc.member)
-        if entries.len() > MAX_PADDED {
-            entries.zeroize()
-            fail .PlaintextTooLong
-        }
+        if entries.len() > MAX_PADDED { fail .PlaintextTooLong }
     }
-    let result = try { sealed_record(p.keys, 10, content, entries)? }
-    entries.zeroize()
-    match result { .Ok(bytes) => move bytes, .Err(e) => { fail e } }
+    sealed_record(hashes, 10, content, entries)?
+}
+
+/// Prepare one committed pack and its member index without writing
+/// a clear copy of the pack to a segment.
+priv fn prepare_pack(move p: Pack) -> SealPlan fails { SealRefusal } {
+    defer p.directory.zeroize()
+    defer p.bodies.zeroize()
+    if p.count == 0 { fail .EmptyPack }
+    if p.bodies.len() > MAX_PADDED || p.directory.len() > MAX_PADDED - p.bodies.len() { fail .PlaintextTooLong }
+    let fields = pack_fields(p)
+    defer fields.1.zeroize()
+    let locations: Vec<PackLocation> = []
+    for loc in p.locations {
+        locations.push(PackLocation { digest: loc.digest, frame: 1, member: loc.member })
+    }
+    let plan = SealPlan { opener: Writer.new() }
+    errdefer wipe_plan(mut plan)
+    plan.frames.push(PlannedSeal { data: sealed_record(p.keys, 9, fields.0, fields.1)? })
+    let _ = index_run(mut plan, 0, 0, mut locations)?
+    move plan
 }
 
 /// Write a complete segment with one key, one pack, its encrypted member
@@ -98,36 +115,6 @@ priv fn pack_member_index(mut p: Pack) -> std.bytes.Bytes fails { SealRefusal } 
 pub fn Pack.finish_sealed(
     move p: Pack, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
 ) -> Vec<u8> fails { SealRefusal } {
-    let w = Writer.new()
-    write_key(mut w, key_id, context, 0, b"")
-    finish_pack(move p, move w, segment_key, key_id, context, prior_seals)?
-}
-
-priv fn finish_pack(
-    move p: Pack, move w: Writer, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
-) -> Vec<u8> fails { SealRefusal } {
-    if p.count == 0 { fail .EmptyPack }
-    if context.len() > 64 { fail .ContextTooLong }
-    if p.bodies.len() > MAX_PADDED || p.directory.len() > MAX_PADDED - p.bodies.len() { fail .PlaintextTooLong }
-    let fields = pack_fields(p)
-    p.directory.zeroize()
-    p.bodies.zeroize()
-    let data = try { sealed_record(p.keys, 9, fields.0, fields.1)? }
-    fields.1.zeroize()
-    let pack = match data { .Ok(bytes) => move bytes, .Err(e) => { fail e } }
-    let index = pack_member_index(mut p) catch {
-        e => {
-            pack.zeroize()
-            fail e
-        }
-    }
-    if prior_seals > 4294967294 {
-        pack.zeroize()
-        index.zeroize()
-        fail .KeyExhausted
-    }
-    write_seal(mut w, segment_key, key_id, context, move pack)
-    write_seal(mut w, segment_key, key_id, context, move index)
-    let _ = w.commit()
-    w.finish()
+    let plan = prepare_pack(move p)?
+    plan.finish(segment_key, key_id, context, prior_seals)?
 }

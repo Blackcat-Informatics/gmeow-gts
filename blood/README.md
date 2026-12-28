@@ -169,6 +169,31 @@ also accepts verification and opening keys. A refused key input raises
 Protect the output accordingly. Without the opening keys, the read leaves
 sealed frames out and reports them in the source report.
 
+### Seal a content segment
+
+Use `writer.prepare_sealed()` before writing a commit or an index.
+It consumes the writer and returns a `SealPlan` for all its content
+under one key. It keeps the opener, lineage and any append filler.
+It expands direct references, puts each standalone unit, recipe or
+value into a one-member pack and keeps existing packs intact.
+The writer inserts an encrypted member index after the last pack
+of each P8 run. Terms, rows and external declarations stay in order.
+
+Reserve `plan.count()` seals under the shared key before writing.
+This count includes every member index. Follow the key and context
+rules below. Call `plan.finish(segment_key, key_id, context, prior_seals)`
+for direct access or `plan.finish_for_recipients` with the additional
+recipient list. Both return the opener and any filler, one key frame,
+the sealed frames and a final commit. For an append, write this entire
+suffix in one call. Use the new frame identifiers from the sealed file.
+The plan holds plaintext until consumed. Call `plan.discard()` to wipe
+the pending records when abandoning a plan.
+
+An empty writer gives `SealRefusal.EmptySegment`. A commit, summary,
+filter or other ineligible frame gives `IneligibleFrame`. Oversized
+plaintext, an oversized context or an insufficient seal allowance
+refuses the entire output.
+
 ### Write a sealed pack
 
 `pack.finish_sealed(segment_key, key_id, context, prior_seals)` returns
@@ -642,7 +667,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P5 | Commit counts and roots, committed prefixes, inclusion, consistency, range and file proofs, tail findings, parity writing, placement, shard checks, repair, unprotected tails, closing indexes, segment summaries, substring filters and all six source index families |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
 | P7 | Whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
-| P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
+| P8 | Direct keys, X-Wing recipient wrapping and unwrapping, single-key segment writing, inner frames, encrypted member indexes and seal scope |
 
 The reader checks the size of each segment fold and the file fold before
 labelling. It counts rows, entries, blob declarations, typed values and nested
@@ -772,9 +797,8 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
-The engine lacks signing,
-sealing arbitrary frames, forward and sparse
-access, conversion from the first generation and checks
+The engine lacks signing, multi-key and mixed clear and sealed writing,
+forward and sparse access, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
 `UnsupportedGeneration`. The package has no general-purpose command-line interface.
 
@@ -958,6 +982,13 @@ stored read result. It compares the canonical key lists, signature results
 and segment authentication, including the count of authenticated frames.
 It supplies both lists of opening keys for whole reads and observations.
 It checks the refusal of invalid sealing inputs and public key lengths.
+The P8 examples compare both directions of AES-256-GCM-SIV, the HMAC
+and key schedules, X-Wing key generation, encapsulation, decapsulation
+and the recipient identifier. The observer rebuilds the complete
+single-pack example through `Writer.prepare_sealed` and compares every
+byte with the supplied file. Use `check_aead_vector`,
+`check_schedule_vector` and `check_xwing_vector` only with public
+known answers.
 It compares whole-read labelling budget stops for the segment folds, file
 fold and canonical check. It checks cryptographic budget stops for key validation,
 recipient unwrapping, frame opening and signature verification. It

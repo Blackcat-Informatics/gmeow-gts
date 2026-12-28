@@ -54,6 +54,8 @@ priv struct Tally {
 priv struct Run {
     current: Tally = Tally {}
     historical: Tally = Tally {}
+    sealing_cases: u64 = 0
+    sealing_errors: u64 = 0
     wrap_refusals: u64 = 0
     wrap_errors: u64 = 0
     input_refusals: u64 = 0
@@ -484,6 +486,9 @@ priv fn run_case(
             || name == "resync-writer-fits.json" || name == "boundary-hint-embedded.json"
             || name == "preimage-stored.json" || name == "preimage-identity.json" {
             wire_case(mut run, dir, name, c)?
+        } else if name == "p8-aead-kat.json" || name == "p8-key-schedule.json"
+            || name == "p8-hmac-kat.json" || name == "xwing-kat.json" {
+            record_sealing(mut run, name, c, check_sealing_case(name, c)?)?
         } else if name == "p8-wrap-pk-length.json" {
             wrap_refusal(mut run, c)?
         } else if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
@@ -539,6 +544,10 @@ priv fn run_case(
     let sealing = gts.SealingInput {}
     defer sealing.wipe()
     sealing_input(c, mut sealing)?
+    if name == "p8-seal-kat.json" && current {
+        let exact = seal_example(mut run.lines, input, sealing)?
+        record_sealing(mut run, name, c, exact)?
+    }
     let compact: Option<CompactMatch> = .None
     let outcome = if compaction_expected(dir, name, c)? is .Some(wanted) {
         compacted_read(input, options, reader.keys, sealing, c, wanted, mut compact)?
@@ -823,13 +832,13 @@ priv fn Run.has_errors(r: Run) -> bool {
     r.current.mismatched > 0 || r.wire_errors > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
         || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
         || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
-        || r.wrap_errors > 0
+        || r.sealing_errors > 0 || r.wrap_errors > 0
 }
 
 priv fn Run.has_checks(r: Run) -> bool {
     r.current.matched + r.current.mismatched + r.wire + r.substring_cases + r.geometry + r.collections
         + r.proofs + r.produced + r.source_cases + r.summary_cases + r.appends + r.crypto_stops
-        + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals > 0
+        + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals + r.sealing_cases > 0
 }
 
 /// Exit with 1 for a current read or standalone operation mismatch and
@@ -871,6 +880,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         if run.substring_cases > 0 {
             run.lines.push_str("$part substring indexes: ${run.substring_cases} cases, ${run.selections} selections, ${run.scans} scans, ${run.substring_errors} mismatched\n")
+        }
+        if run.sealing_cases > 0 {
+            run.lines.push_str("$part sealing: ${run.sealing_cases} compared, ${run.sealing_errors} mismatched\n")
         }
         if run.wrap_refusals > 0 {
             run.lines.push_str("$part wrap refusals: ${run.wrap_refusals} compared, ${run.wrap_errors} mismatched\n")

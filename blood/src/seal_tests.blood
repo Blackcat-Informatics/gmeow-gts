@@ -168,7 +168,9 @@ test "P8 a refused clear rebuild still discloses a sealed digest once until a cl
     let fields = pack_fields(pack)
     let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
     write_seal(mut w, sk, id, b"scope", move padded)
-    write_seal(mut w, sk, id, b"scope", pack_member_index(mut pack)?)
+    let locations: Vec<PackLocation> = [PackLocation { digest: pack.locations[0].digest, frame: 1, member: 0 }]
+    let index = member_index(w.keys, 0, mut locations)?
+    write_seal(mut w, sk, id, b"scope", move index)
     let p = std.bytes.Bytes.new()
     put_array(mut p, 2)
     let digest = w.keys.unit_digest(b"abc")
@@ -208,4 +210,102 @@ test "P8 sealed pack read_result matches the complete keyed fixture and omits op
     let other = std.bytes.Bytes.new()
     again.encode(mut other)?
     assert other.view_of() == bytes.view_of()
+}
+
+priv fn mixed_writer() -> Writer fails { Refused } {
+    let w = Writer.with_references()
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    w.iri_graph(IriGraph {
+        iris: ["s", "p", "o", "g"], quads: [q], empty_graphs: [3], annotations: [Annotation { row: q, count: 7 }],
+    })?
+    let _ = w.blob(b"abc", .None)
+    let _ = w.blob(b"abc", .Some("text/plain"))
+    let _ = w.chunked_blob(b"abcdef", 3, .None)?
+    let _ = w.value_quads(["s", "p"], [.Int { negative: true, argument: std.u64.MAX }],
+        [Quad { subject: 0, predicate: 1, object: 0, graph: .None }])?
+    for i in 0..2 {
+        let p = Pack.new()
+        let _ = p.blob(b"abc", .None)
+        let _ = p.value(b"def")?
+        let _ = w.pack(move p)?
+    }
+    let _ = w.external(b"remote", .None)
+    move w
+}
+
+test "P8 seal mixed terms and units, expand references and cover repeated pack occurrences" {
+    let id: [u8; 32] = [8; 32]
+    let sk: [u8; 32] = [5; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let source = mixed_writer()?
+    let n = source.ordinary_count()
+    let _ = source.commit()
+    let clear = read(source.finish(), ReadOptions {})?
+    assert clear.content_digest is .Present(_)
+    let plan = mixed_writer()?.prepare_sealed()?
+    assert plan.count() == n + 1
+    let file = plan.finish(sk, id, b"content", 4294967296 - n - 1)?
+    let public = read(file, ReadOptions {})?
+    assert public.visible.unopened_sealed == n + 1 && public.end == .AtValidCommit
+    assert public.blobs is .Some(names) && names.is_empty()
+    let opened = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    assert opened.visible.complete() && opened.end == .AtValidCommit
+    assert opened.content_digest == clear.content_digest
+    assert opened.blobs is .Some(names) && names.len() == 3
+    let s = opened.segments[0]
+    assert s.integrity == .Intact && s.committed_frames == n + 3
+    assert s.frames.len() == n + 3
+    for i in 1..n + 2 {
+        assert s.frames[i].frame_type == .Some(SEALED) && s.frames[i].fold == .Folded
+        for finding in s.frames[i].findings { assert finding.code != .IndexClaimFailed }
+    }
+    assert s.frames[9].verified[0].bytes == b"abcdef"
+    assert s.frames[n].findings.is_empty()
+}
+
+test "P8 reserve one seal for an external declaration and refuse empty or committed writers" {
+    let id: [u8; 32] = [4; 32]
+    let sk: [u8; 32] = [2; 32]
+    let empty = Writer.new()
+    assert try { empty.prepare_sealed()? } is .Err(.EmptySegment)
+    let committed = Writer.new()
+    let _ = committed.commit()
+    assert try { committed.prepare_sealed()? } is .Err(.IneligibleFrame)
+    let w = Writer.new()
+    let _ = w.external(b"separate", .None)
+    let plan = w.prepare_sealed()?
+    assert plan.count() == 1
+    assert try { plan.finish(sk, id, b"separate", std.u64.MAX)? } is .Err(.KeyExhausted)
+}
+
+test "P8 append seals bind the resync opener and survive recipient unwrapping" {
+    let seed: [u8; 32] = [7; 32]
+    let pk = recipient_public_key(seed)
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let prefix = Writer.new()
+    let _ = prefix.commit()
+    let file = prefix.finish()
+    file.push(0x81)
+    let w = Writer.for_append(mut file, ReadOptions {})?
+    let digest = w.blob(b"append", .None)
+    let plan = w.prepare_sealed()?
+    assert plan.count() == 2
+    let suffix = provide { std.sys.Random.Fixed } {
+        plan.finish_for_recipients(sk, id, b"append", 0, [WrapRecipient.new(pk)?])?
+    }
+    assert suffix[0] == 0 && suffix[1..21] == gts.hash.SCAN_PATTERN[..]
+    for b in suffix { file.push(b) }
+    let keys = SealingInput { recipient_keys: [RecipientKey { recipient_key_id: recipient_key_id(pk), seed }] }
+    defer keys.wipe()
+    let report = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    assert report.end == .AtValidCommit && report.visible.complete()
+    assert report.blobs is .Some(names) && names.len() == 1 && names[0].digest == digest
+    assert report.segments[1].frames[1].verified[0].bytes == b"append"
+}
+
+test "P8 a pack stays whole at the member run boundary" {
+    assert !starts_run(SEALED_RUN - 1, 1) && starts_run(SEALED_RUN - 1, 2)
+    assert !starts_run(SEALED_RUN, 0) && starts_run(SEALED_RUN + 1, 0)
 }
