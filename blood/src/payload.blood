@@ -118,6 +118,14 @@ priv fn content_fault(t: u64, reason: Reason) -> Finding {
     Finding { code: .MalformedValue, reason: .Some(reason), step: 11 }
 }
 
+/// The first refused head in the decoded root, if this type has one.
+priv fn refused_head(mut w: gts.cbor.Walker, bytes: [u8], t: u64) -> u64 {
+    if !holds_type(t) || t == COMMIT || t == STATE_PAGE || t == SEALED
+        || t == CHUNK || t == BLOB || t == EXTERNAL { return bytes.len() }
+    if w.walk(bytes, 0) is .TooDeep { at } { return at }
+    bytes.len()
+}
+
 /// The depth walk sees a single decoded root. A typed decision only wins if its deciding
 /// bytes precede the refused head. Never parse bytes of a binary unit as CBOR.
 priv fn inspect_payload(
@@ -132,9 +140,7 @@ priv fn inspect_payload(
         if admitted && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
         return .None
     }
-    let binary = t == CHUNK || t == BLOB || t == EXTERNAL
-    let cut = bytes.len()
-    if !binary && w.walk(bytes, 0) is .TooDeep { at } { cut = at }
+    let cut = refused_head(mut w, bytes, t)
     if admitted && t != PARITY {
         if t == KEYS && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
         let c = d[e.at[4]..e.at[5]]

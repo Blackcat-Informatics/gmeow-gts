@@ -50,6 +50,9 @@ pub struct Outcome {
     pub beyond: u64 = 0
     pub compared_digests: u64 = 0
     pub unsupported_digests: u64 = 0
+    pub repair_checks: u64 = 0
+    pub repair_errors: u64 = 0
+    pub accepted: bool = false
 }
 
 priv fn differ(mut o: Outcome, field: str, expected: [u8], actual: [u8]) {
@@ -102,13 +105,13 @@ priv enum Place {
 }
 
 /// Whether the wire layers produce a finding of this code and reason in this list. The others
-/// belong to the content of frames, indexes, repair and profiles.
+/// belong to the content of frames, indexes and profiles.
 priv fn is_claimed(place: Place, code: u64, reason: u64) -> bool {
     match place {
         .File => code <= 3 || code >= 8 && code <= 10 || code == 20 && (reason == 86 || reason == 87 || reason == 100)
         .Segment => code == 4 || code == 5 || code == 7 || code == 36 || code == 42 || code == 43 || code == 48
             || code == 18 && (reason == 19 || reason == 23 || reason == 99) || code == 20 && reason == 86
-        .Frame => code >= 5 && code <= 7 || code == 11 || code == 12 || code >= 14 && code <= 17 || code >= 30 && code <= 33
+        .Frame => code >= 5 && code <= 7 || code == 11 || code == 12 || code >= 14 && code <= 17 || code >= 30 && code <= 35
             || code == 13 && (reason >= 12 && reason <= 16 || reason == 103)
             || code == 19 && reason == 24 || code == 40 || code == 41 || code == 44 || code == 45 || code == 49
             || code == 20 && (reason == 30 || reason == 31 || reason == 86 || reason == 89 || reason == 90 || reason == 100)
@@ -129,11 +132,14 @@ priv fn same_findings(
     labelled: bool,
 ) fails { BadExpectation } {
     let mine: Vec<std.bytes.Bytes> = []
+    let repairs = std.bytes.Bytes.new()
+    let expected = std.bytes.Bytes.new()
     for f in actual {
         // A profile that the stored reader implements is one that this engine does not check.
         if f.code == .ProfileNotChecked && f.subject is .Some(.Profile(p)) && is_among(profiles, p) { continue }
         let b = std.bytes.Bytes.new()
         f.encode(mut b)
+        if f.code is .Repaired | .RepairFailed { repairs.push_bytes(b) }
         mine.push(move b)
     }
     let next: u64 = 0
@@ -145,14 +151,23 @@ priv fn same_findings(
             o.beyond += 1
             continue
         }
+        if place == .Frame && (code == 34 || code == 35) {
+            expected.push_bytes(d[e.from..e.to])
+            if code == 35 { o.accepted = true }
+        }
         if next >= mine.len() {
             differ(mut o, "$field missing", d[e.from..e.to], b"")
-            return
+            continue
         }
         same(mut o, field, d, e, mine[next])
         next += 1
     }
     if next < mine.len() { differ(mut o, "$field extra", b"", mine[next]) }
+    // Report the outcome independently when a different field already differs.
+    if !expected.is_empty() || !repairs.is_empty() {
+        o.repair_checks += 1
+        if expected.view_of() != repairs.view_of() { o.repair_errors += 1 }
+    }
 }
 
 priv fn same_frame(

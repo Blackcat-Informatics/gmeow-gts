@@ -5,7 +5,6 @@
 namespace conformance
 
 /// The counts of one part of the corpus for one group of stored readers.
-@derive(Copy)
 priv struct Tally {
     matched: u64 = 0
     mismatched: u64 = 0
@@ -14,6 +13,12 @@ priv struct Tally {
     unsupported_digests: u64 = 0
     filler_checks: u64 = 0
     restarts: u64 = 0
+    copies: u64 = 0
+    wrong_copies: u64 = 0
+    copy_reads: u64 = 0
+    wrong_reads: u64 = 0
+    repair_checks: u64 = 0
+    repair_errors: u64 = 0
 }
 
 priv struct Run {
@@ -70,7 +75,7 @@ priv fn compare_append(
 }
 
 priv fn run_case(
-    mut run: Run, dir: str, name: str, c: std.json.Cursor,
+    mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<str>,
 ) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
     let .Some(stored) = c.opt_str("read_result")? else {
         if c.opt_field("append_outcome")? is .Some(outcome) {
@@ -124,7 +129,11 @@ priv fn run_case(
     let report = gts.read(input, options)
     let o = compare(expected, report)?
     let current = reader.registry == gts.REGISTRY_VERSION
-    let tally = if current { run.current } else { run.historical }
+    let tally = if current {
+        std.mem.replace(mut run.current, Tally {})
+    } else {
+        std.mem.replace(mut run.historical, Tally {})
+    }
     if name.starts_with("resync-filler-table-") && o.difference == .None {
         if report.segments.is_empty() { fail BadExpectation {} }
         let last = report.segments[report.segments.len() - 1]
@@ -138,18 +147,54 @@ priv fn run_case(
         }
         tally.filler_checks += 1
     }
+    tally.repair_checks += o.repair_checks
+    tally.repair_errors += o.repair_errors
+    let label = c.str_or("label", "")?
+    let group = if current { "current" } else { "historical" }
+    if o.repair_errors > 0 {
+        run.lines.push_str("repair finding mismatch $group $name [$label] ${o.repair_errors} of ${o.repair_checks}\n")
+    }
+    let path = c.opt_str("repaired_copy_file")?
+    if path == .None && o.accepted { path = companion.clone() }
+    if path is .Some(file) {
+        let wanted = load(dir, file)?
+        tally.copies += 1
+        if report.repaired_copy is .Some(copy) {
+            if copy != wanted {
+                tally.wrong_copies += 1
+                run.lines.push_str("repair bytes differ $group $name [$label]\n")
+                if o.difference == .None { o.difference = .Some("repaired bytes differ") }
+            }
+            if c.opt_str("repaired_copy_read_result")? is .Some(result) {
+                let repaired = compare(std.enc.hex_decode_vec(result)?, gts.read(copy, options))?
+                tally.copy_reads += 1
+                if repaired.difference is .Some(what) {
+                    tally.wrong_reads += 1
+                    run.lines.push_str("repaired read mismatch $group $name [$label] $what\n")
+                    if o.difference == .None { o.difference = .Some("repaired copy $what") }
+                }
+                o.beyond += repaired.beyond
+                o.compared_digests += repaired.compared_digests
+                o.unsupported_digests += repaired.unsupported_digests
+            }
+        } else {
+            tally.wrong_copies += 1
+            run.lines.push_str("missing repaired copy $group $name [$label]\n")
+            if o.difference == .None { o.difference = .Some("missing repaired copy") }
+        }
+    } else if o.repair_checks > 0 && report.end != .NotRead && o.accepted != (report.repaired_copy is .Some(_)) {
+        if o.difference == .None { o.difference = .Some("repaired copy presence") }
+    }
     tally.beyond += o.beyond
     tally.compared_digests += o.compared_digests
     tally.unsupported_digests += o.unsupported_digests
     if o.difference is .Some(what) {
         tally.mismatched += 1
-        let label = c.str_or("label", "")?
-        let group = if current { "current" } else { "historical" }
         run.lines.push_str("mismatch $group $name [$label] $what\n")
     } else {
         tally.matched += 1
     }
-    if current { run.current = tally } else { run.historical = tally }
+    if current { run.current = move tally } else { run.historical = move tally }
 }
 
 priv fn run_file(
@@ -158,8 +203,18 @@ priv fn run_file(
     let text = std.sys.Fs.read(std.path.join(dir, name))?
     let doc = std.json.Cursor.new(text)
     let .Some(list) = doc.opt_field("cases")? else { return }
+    // Some P5 descriptions store the comparison bytes as a separate case.
+    let companion: Option<str> = .None
+    if name == "parity-short-run.json" || name == "recover-a.json" || name == "recover-c.json" {
+        let scan = list
+        while scan.next_elem()? is .Some(c) {
+            let label = c.str_or("label", "")?
+            if label == "intact" || label == "repaired-copy" { companion = .Some(c.field("input_file")?.as_str()?.clone()) }
+        }
+        if companion == .None { fail BadExpectation {} }
+    }
     let cases = list
-    while cases.next_elem()? is .Some(c) { run_case(mut run, dir, name, c)? }
+    while cases.next_elem()? is .Some(c) { run_case(mut run, dir, name, c, companion)? }
 }
 
 /// A description file, or an input that it names, that cannot be read.
@@ -187,6 +242,15 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     let matched = t.matched
     let mismatched = t.mismatched
     let beyond = t.beyond
+    if t.repair_checks > 0 {
+        out.push_str("$part $group repair findings: ${t.repair_checks} frames compared, ${t.repair_errors} mismatched\n")
+    }
+    if t.copies > 0 {
+        out.push_str("$part $group repaired bytes: ${t.copies} expected, ${t.wrong_copies} different or missing\n")
+    }
+    if t.copy_reads > 0 {
+        out.push_str("$part $group repaired reads: ${t.copy_reads} compared, ${t.wrong_reads} mismatched\n")
+    }
     if t.restarts > 0 { out.push_str("$part $group filler and restart bytes: ${t.restarts} compared\n") }
     if t.filler_checks > 0 { out.push_str("$part $group filler lengths: ${t.filler_checks} compared\n") }
     out.push_str("$part $group: $matched matched, $mismatched mismatched, $beyond expected findings of other layers\n")

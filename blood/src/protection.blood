@@ -6,6 +6,7 @@ namespace gts
 /// One item of the stream S of P5 §6.3, with both coordinate systems.
 @derive(Copy)
 priv struct ProtectedItem {
+    position: u64
     start: u64
     end: u64
     offset: u64
@@ -45,16 +46,27 @@ priv fn mismatch(mut f: FrameReport, reason: Reason, count: u64) {
     })
 }
 
+priv fn repair_failed(mut f: FrameReport, reason: Reason) {
+    f.findings.push(Finding {
+        code: .RepairFailed, position: .Some(f.position), reason: .Some(reason), step: 9,
+    })
+}
+
 /// The table has passed the deterministic layout checks. Each entry consists of
 /// the one-byte head of a 16-byte string followed by the digest prefix.
 priv fn check_shards(
-    k: gts.hash.Contexts, d: [u8], items: [ProtectedItem], span: ParitySpan, payload: [u8], mut f: FrameReport,
+    k: gts.hash.Contexts, d: [u8], items: [ProtectedItem], span: ParitySpan, extent: gts.cbor.Span,
+    frame: u64, mut repairs: Vec<Repair>, mut f: FrameReport,
 ) -> bool {
     if !placement(items, span) {
         f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
         return false
     }
+    let payload = d[extent.from..extent.to]
     let layout = shards_of(span.end - span.first)
+    let damaged: [u8; 1024] = [0; 1024]
+    let depth = layout.parity / 4
+    let unknowns: [u8; 16] = [0; 16]
     let pos = span.first
     let item = item_at(items, pos)
     let data: u64 = 0
@@ -77,36 +89,51 @@ priv fn check_shards(
         for j in used..layout.size { shard[j] = 0 }
         let hash = k.shard_hash(shard[..layout.size])
         if hash[..16] != payload[at + 1..at + 17] {
+            damaged[i] = if passing { 2 } else { 1 }
+            unknowns[i % depth] += 1
             data += 1
             if passing { unexplained += 1 }
         }
         at += 17
     }
-    let parity: u64 = 0
+    let parity: Vec<u64> = []
     at += gts.cbor.head_size(layout.parity)
     let start = payload.len() - layout.parity * layout.size
     for i in 0..layout.parity {
         let p = start + i * layout.size
         let hash = k.shard_hash(payload[p..p + layout.size])
-        if hash[..16] != payload[at + 1..at + 17] { parity += 1 }
+        if hash[..16] != payload[at + 1..at + 17] {
+            unknowns[i / 4] += 1
+            parity.push(i)
+        }
         at += 17
     }
     mismatch(mut f, .DataShard, data)
-    mismatch(mut f, .ParityShard, parity)
-    if unexplained == 0 { return true }
-    if unexplained == data {
+    mismatch(mut f, .ParityShard, parity.len())
+    if data > 0 && unexplained == data {
         f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
         return false
     }
-    f.findings.push(Finding {
-        code: .ParityUnexplained, position: .Some(f.position), count: .Some(unexplained), step: STEP_PARITY,
-    })
+    if unexplained > 0 {
+        f.findings.push(Finding {
+            code: .ParityUnexplained, position: .Some(f.position), count: .Some(unexplained), step: STEP_PARITY,
+        })
+    }
+    if data == 0 && parity.is_empty() { return true }
+    for count in unknowns {
+        if count > 4 {
+            repair_failed(mut f, .TooManyErasures)
+            return true
+        }
+    }
+    repairs.push(solve_span(k, d, items, span, layout, damaged, parity, unknowns, extent, frame))
     true
 }
 
 /// P5 §§6.6 and 6.7 use the final framing and P1 checks, before content and authentication.
 /// Retain item boundaries so transparent frames cost no stream bytes or extra data copies.
-priv fn check_protection(k: gts.hash.Contexts, d: [u8], mut s: Segment) {
+priv fn check_protection(mut r: State, d: [u8], mut s: Segment) {
+    let repairs: Vec<Repair> = []
     let judged = false
     let first_passes = false
     let ordinary = false
@@ -140,7 +167,7 @@ priv fn check_protection(k: gts.hash.Contexts, d: [u8], mut s: Segment) {
             if span < s.spans.len() && s.spans[span].position == pos {
                 let range = s.spans[span]
                 if range.usable && state.envelope.payload is .Some(p) {
-                    if check_shards(k, d, items, range, d[p.from..p.to], mut s.report.frames[frame]) {
+                    if check_shards(r.keys, d, items, range, p, frame, mut repairs, mut s.report.frames[frame]) {
                         covered = std.num.max(covered, range.end)
                     }
                     sort_findings(mut s.report.frames[frame].findings)
@@ -150,11 +177,12 @@ priv fn check_protection(k: gts.hash.Contexts, d: [u8], mut s: Segment) {
             frame += 1
         }
         if include {
-            items.push(ProtectedItem { start: length, end: length + size, offset, passes })
+            items.push(ProtectedItem { position: pos, start: length, end: length + size, offset, passes })
             length += size
         }
         offset += size
     }
+    if !repairs.is_empty() { check_repairs(mut r, d, mut s, mut repairs) }
     if length > covered {
         let part = items[item_at(items, covered)]
         s.report.findings.push(Finding {

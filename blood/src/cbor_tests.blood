@@ -150,3 +150,11 @@ test "the encoder refuses depth 1025 and an unfinished array" {
     f.truth(true)?
     assert f.finish()?.view_of() == hex("833818626162f5").view_of()
 }
+
+test "P5 a failed repair walk stops at the head that decides the failure" {
+    let w = Walker.new()
+    assert w.walk_examined(hex("5ff800"), 0) == (Extent.Undelimitable, 2u64)
+    assert w.walk_examined(hex("81f800"), 0) == (Extent.Undelimitable, 3u64)
+    assert w.walk_examined(hex("5f414058400102"), 0) == (Extent.Torn, 5u64)
+    assert w.walk_examined(hex("815a01"), 0) == (Extent.Torn, 3u64)
+}

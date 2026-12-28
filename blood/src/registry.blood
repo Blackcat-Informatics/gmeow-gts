@@ -12,6 +12,8 @@ pub const REGISTRY_VERSION: u64 = 3
 pub enum Reason {
     DataShard
     ParityShard
+    TooManyErasures
+    VerifyFailed
     UnknownCodec
     UnknownFrameType
     UnknownSignatureAlgorithm
@@ -54,6 +56,8 @@ pub fn Reason.code(r: Reason) -> u64 {
     match r {
         .DataShard => 40
         .ParityShard => 41
+        .TooManyErasures => 42
+        .VerifyFailed => 43
         .UnknownCodec => 1
         .UnknownFrameType => 2
         .UnknownSignatureAlgorithm => 53
@@ -123,6 +127,8 @@ pub enum FindingCode {
     ParityMismatch
     ParityUnexplained
     ParityStale
+    RepairFailed
+    Repaired
     UnprotectedTail
     SignatureUnverified
     LineageBegins
@@ -160,6 +166,8 @@ pub fn FindingCode.code(c: FindingCode) -> u64 {
         .ParityMismatch => 31
         .ParityUnexplained => 32
         .ParityStale => 33
+        .RepairFailed => 34
+        .Repaired => 35
         .UnprotectedTail => 36
         .SignatureUnverified => 41
         .LineageBegins => 42

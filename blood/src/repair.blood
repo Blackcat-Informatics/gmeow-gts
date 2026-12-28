@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// State given to the next run by earlier walks and untouched ordinary
+/// frames. A repaired direct source is visible only within its own run.
+priv struct History {
+    last: [u8; 32]
+    provider: Option<u64> = .None
+    failed_since: bool = false
+    untouched: Vec<bool> = []
+    sources: Vec<Option<ReferenceSource>> = []
+    stable: u64 = std.u64.MAX
+}
+
+priv fn repair_source(s: Segment, history: History, target: u64) -> Option<ReferenceSource> {
+    if target >= history.stable { return .None }
+    let from = history.untouched.len()
+    if target < from {
+        if !history.untouched[target] { return .None }
+        return original_source(s, s.ordinals[target])
+    }
+    if target - from >= history.sources.len() { return .None }
+    history.sources[target - from]
+}
+
+/// P5 §7.2, step 5.2 stops at the first failed test. In particular a
+/// broken link cannot spend decoded capacity and healing is forbidden.
+priv fn checked_frame(
+    mut r: State, mut w: gts.cbor.Walker, mut history: History, s: Segment,
+    d: [u8], start: u64, end: u64,
+) -> bool {
+    if end - start < 2 || d[start] != 0x8b || d[start + 1] != FRAME.to_u8() { return false }
+    let e = read_envelope(mut w, d, start, end, s.registry, r.capacity.stored_bytes_per_frame)
+    // P1-34 distinguishes the two-byte envelope test from field rules.
+    // An unrelated fault such as a malformed signature does not decide the link.
+    let .Some(stored) = e.identifier else { return false }
+    let .Some(id) = compute_id(r.keys, d, e, history.last) else { return false }
+    if id != stored_id(d, stored) { return false }
+    if e.storage is .Compressed { codec, known, check } {
+        let .Some(p) = e.payload else { return false }
+        if r.keys.stored_hash(codec, d[p.from..p.to])[..16] != d[check.from..check.to] { return false }
+    }
+    let checked = check_payload(mut r, d, e) { target => repair_source(s, history, target) }
+    // A repair checks wire integrity and runs no content fold. A depth
+    // refusal still leaves a compressed frame eligible by its stored check.
+    if checked.state == .Verified {
+        let t = e.frame_type ?? 0
+        let deep = if checked.plain is .Some(p) {
+            refused_head(mut w, d[p.from..p.to], t) < p.len()
+        } else {
+            refused_head(mut w, r.decoded, t) < r.decoded.len()
+        }
+        if deep { checked.state = .Unchecked(.ExceedsCapacity) }
+    }
+    if checked.state != .Verified && !(e.storage is .Compressed { .. } && checked.state is .Unchecked(_)) {
+        return false
+    }
+    if e.transparent != .Some(true) {
+        history.last = id
+        history.sources.push(direct_source(e, checked.state))
+    }
+    true
+}
+
+/// Walk at least one restored item. A run ends at the first common
+/// boundary, or at the original item containing the last examined byte.
+priv fn walk_run(
+    mut r: State, mut w: gts.cbor.Walker, mut history: History, s: Segment,
+    d: [u8], work: [u8], mut pos: u64, mut at: u64,
+) -> bool {
+    let start = at
+    loop {
+        let (extent, examined) = w.walk_examined(work, start)
+        let passes = false
+        if extent is .Complete { end } {
+            if pos == 0 && start == s.report.offset {
+                passes = end == start + s.lengths[0] && work[start..end] == d[start..end]
+            } else {
+                passes = checked_frame(mut r, mut w, mut history, s, work, start, end)
+            }
+        }
+        while at < examined {
+            at += s.lengths[pos]
+            pos += 1
+        }
+        if !passes || at == examined { return passes }
+        start = examined
+    }
+}
+
+/// All spans touching one run depend on one another. A star gives the
+/// same removal closure without an edge per pair of spans.
+priv fn connect(
+    mut repairs: Vec<Repair>, touched: [(u64, u64)], provider: Option<u64>, failed: bool,
+) -> u64 {
+    let first = touched[0].1
+    if failed { repairs[first].failed = true }
+    if provider is .Some(prior) && prior != first { repairs[prior].dependents.push(first) }
+    for touch in touched {
+        let i = touch.1
+        if i != first {
+            repairs[first].dependents.push(i)
+            repairs[i].dependents.push(first)
+        }
+    }
+    first
+}
+
+priv fn verify_runs(
+    mut r: State, s: Segment, d: [u8], work: [u8], touches: [(u64, u64)], mut repairs: Vec<Repair>,
+) {
+    let w = gts.cbor.Walker.new()
+    let history = History { last: s.id }
+    let at = s.report.offset
+    let pos: u64 = 0
+    let ordinary: u64 = 0
+    let next: u64 = 0
+    while next < touches.len() {
+        while pos < touches[next].0 {
+            if ordinary < s.ordinals.len() {
+                let i = s.ordinals[ordinary]
+                let frame = s.report.frames[i]
+                if frame.position == pos {
+                    history.last = frame.effective_identifier ?? history.last
+                    history.untouched.push(true)
+                    history.provider = .None
+                    history.failed_since = false
+                    ordinary += 1
+                }
+            }
+            at += s.lengths[pos]
+            pos += 1
+        }
+        let before = history.last
+        let count = history.untouched.len()
+        let passes = walk_run(mut r, mut w, mut history, s, d, work, mut pos, mut at)
+        let start = next
+        while next < touches.len() && touches[next].0 < pos { next += 1 }
+        let owner = connect(mut repairs, touches[start..next], history.provider, !passes || history.failed_since)
+        while ordinary < s.ordinals.len() && s.report.frames[s.ordinals[ordinary]].position < pos {
+            history.untouched.push(false)
+            ordinary += 1
+        }
+        let added = history.sources.len()
+        if !passes || added != ordinary - count { history.stable = std.num.min(history.stable, count) }
+        history.sources.clear()
+        if !passes {
+            history.last = before
+            history.failed_since = true
+        } else if added > 0 {
+            history.provider = .Some(owner)
+            history.failed_since = false
+        }
+    }
+}
+
+priv fn propagate(mut repairs: Vec<Repair>) {
+    let removed: Vec<u64> = []
+    for i in 0..repairs.len() {
+        if repairs[i].failed { removed.push(i) }
+    }
+    let j: u64 = 0
+    while j < removed.len() {
+        let next = std.mem.replace(mut repairs[removed[j]].dependents, [])
+        for dependent in next {
+            if !repairs[dependent].failed {
+                repairs[dependent].failed = true
+                removed.push(dependent)
+            }
+        }
+        j += 1
+    }
+}
+
+/// Apply solutions together, confirm each run once and undo every
+/// rejected span. The original input and its read remain unchanged.
+priv fn check_repairs(mut r: State, d: [u8], mut s: Segment, mut repairs: Vec<Repair>) {
+    // Grow the copy only through the delimited items. A later wire
+    // refusal may leave part of the caller's buffer unread.
+    let end = s.report.offset
+    for size in s.lengths { end += size }
+    let work = std.mem.replace(mut r.work, [])
+    for b in d[work.len()..end] { work.push(b) }
+
+    // Placement bounds the span index by the segment length. Several
+    // frames can follow one large item in any order. Visit their writes
+    // in stream order so that a single pass finds the runs.
+    let order: Vec<Option<u64>> = Vec.filled((end - s.report.offset - 1) / SPAN_MAX + 1, .None)
+    for i in 0..repairs.len() { order[repairs[i].index] = .Some(i) }
+    let touches: Vec<(u64, u64)> = []
+    for entry in order {
+        let .Some(i) = entry else { continue }
+        for patch in repairs[i].writes {
+            for j in 0..patch.bytes.len() { work[patch.offset + j] = patch.bytes[j] }
+            if patch.position is .Some(pos) { touches.push((pos, i)) }
+        }
+    }
+    if !touches.is_empty() {
+        r.charged = .None
+        verify_runs(mut r, s, d, work, touches, mut repairs)
+        propagate(mut repairs)
+    }
+    for span in repairs {
+        let i = span.frame
+        if span.failed {
+            for patch in span.writes {
+                for j in 0..patch.bytes.len() { work[patch.offset + j] = d[patch.offset + j] }
+            }
+            repair_failed(mut s.report.frames[i], .VerifyFailed)
+        } else {
+            let pos = s.report.frames[i].position
+            s.report.frames[i].findings.push(Finding {
+                code: .Repaired, position: .Some(pos), count: .Some(span.count), step: 9,
+            })
+            r.repaired = true
+        }
+        sort_findings(mut s.report.frames[i].findings)
+    }
+    r.work = move work
+}

@@ -186,6 +186,9 @@ pub struct Report {
     /// Bytes of zero filler required immediately before an appended resync item (P1-108).
     pub filler: u64
     priv predecessor: Option<Predecessor>
+    /// A separate copy with the accepted P5 repairs. Other fields describe the original bytes.
+    /// Absent when no repair succeeds or the read stops before the file fold.
+    pub repaired_copy: Option<Vec<u8>>
     pub content_digest: ContentDigest = .Absent
     pub end: FileEnd
     pub visible: Visibility

@@ -32,6 +32,7 @@ test "P5 parity covers a padded shard and two full spans reached by one item" {
 
 test "P5 a damaged parity shard retains coverage when the table holds" {
     let d = protected_blob(4)
+    let original = d.clone()
     // The frame ends in its 32-byte identifier and the empty signatures list.
     d[d.len() - 36] ^= 1
     let r = read(d, ReadOptions {})
@@ -43,6 +44,8 @@ test "P5 a damaged parity shard retains coverage when the table holds" {
     assert f.findings[0].code == .ParityDamaged
     assert f.findings[1].code == .ParityMismatch
     assert f.findings[1].reason == .Some(.ParityShard) && f.findings[1].count == .Some(1)
+    assert f.findings[2].code == .Repaired && f.findings[2].count == .Some(1)
+    assert r.repaired_copy == .Some(original)
     let limited = read(d, ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 16 } })
     let segment = limited.segments[0]
     assert segment.integrity == .Intact
@@ -50,4 +53,134 @@ test "P5 a damaged parity shard retains coverage when the table holds" {
     assert segment.findings[0].code == .UnprotectedTail
     assert segment.findings[0].offset == .Some(PLAIN.len())
     assert segment.findings[0].length == .Some(f.offset - PLAIN.len())
+}
+
+test "P5 four unknowns including missing first and last parity rows recover exact bytes" {
+    let original = protected_blob(3500)
+    for n in 1u64..=4 {
+        let d = original.clone()
+        for i in 0..n { d[256 + i * 64] ^= (i + 1).to_u8() }
+        // One stripe with 64-byte shards. Leave nonconsecutive equations.
+        let rows = [3u64, 0, 2]
+        for i in 0..4 - n { d[d.len() - 36 - 64 * rows[i]] ^= 0x80 }
+        let r = read(d, ReadOptions {})
+        let frames = r.segments[0].frames
+        assert frames[0].payload == .Damaged
+        let findings = frames[2].findings
+        let outcome = findings[findings.len() - 1]
+        assert outcome.code == .Repaired && outcome.count == .Some(4)
+        assert r.repaired_copy is .Some(bytes) && bytes == original
+        assert d[256] != original[256]
+        d[512] ^= 1
+        let failed = read(d, ReadOptions {})
+        let issues = failed.segments[0].frames[2].findings
+        let last = issues[issues.len() - 1]
+        assert last.code == .RepairFailed && last.reason == .Some(.TooManyErasures)
+        assert failed.repaired_copy == .None
+    }
+}
+
+test "P5 a burst spread across two stripes recovers and an extra erasure rejects the span" {
+    let original = protected_blob(280000)
+    let d = original.clone()
+    for i in 1u64..=8 { d[i * 4096] ^= 1 }
+    let r = read(d, ReadOptions {})
+    assert r.repaired_copy is .Some(bytes) && bytes == original
+    assert r.segments[0].frames[2].findings[1].count == .Some(8)
+    d[9 * 4096] ^= 1
+    let bad = read(d, ReadOptions {})
+    assert bad.repaired_copy == .None
+    assert bad.segments[0].frames[2].findings[1].reason == .Some(.TooManyErasures)
+}
+
+test "P5 a repaired reference may target an untouched frame but not a preceding repair run" {
+    let w = Writer.with_references()
+    let data: Vec<u8> = Vec.filled(600, 72)
+    for i in 0..2 { let _ = w.blob(data, .None) }
+    let _ = w.commit()
+    let original = w.finish_with_parity()
+    let frames = read_sound(original, ReadOptions {})?.segments[0].frames
+    assert frames[1].length < frames[0].length
+    let d = original.clone()
+    // A damaged region can hold both the direct source and its reference.
+    d[frames[0].offset] = 0xff
+    let resumed = read(d, ReadOptions {})
+    assert resumed.segments[0].frames.len() == 1
+    assert resumed.repaired_copy is .Some(restored) && restored == original
+    d[frames[0].offset] = original[frames[0].offset]
+    d[frames[2].offset - 20] ^= 1
+    let r = read(d, ReadOptions {})
+    assert r.repaired_copy is .Some(bytes) && bytes == original
+    d[256] ^= 1
+    let bad = read(d, ReadOptions {})
+    let issues = bad.segments[0].frames[3].findings
+    assert issues[1].code == .RepairFailed && issues[1].reason == .Some(.VerifyFailed)
+    assert bad.repaired_copy == .None
+}
+
+test "P5 repairs precede the next segment and never expose a stopped prefix as a file" {
+    let original = protected_blob(3500)
+    let w = Writer.for_append(mut original, ReadOptions {})?
+    let _ = w.blob(b"next", .None)
+    let _ = w.commit()
+    let boundary = original.len()
+    append(mut original, w.finish())
+    let d = original.clone()
+    d[256] ^= 1
+    let r = read(d, ReadOptions {})
+    assert r.repaired_copy is .Some(bytes) && bytes == original
+    // The data is checked twice and the 59 data digests, four parity
+    // digests and four 64-byte rows cost 1334 bytes in the original read.
+    let charge: u64 = 3500 * 2 + 1334
+    let limited = read(d, ReadOptions { capacity: Capacity { decoded_bytes_per_read: charge } })
+    assert limited.repaired_copy is .Some(copy) && copy == original
+    assert limited.segments[1].frames[0].payload == .Unchecked(.ExceedsCapacity)
+    let short = read(d, ReadOptions { capacity: Capacity { decoded_bytes_per_read: charge - 1 } })
+    assert short.repaired_copy == .None
+    assert short.segments[0].frames[2].findings[1].reason == .Some(.VerifyFailed)
+    let failure = ReadFailure { offset: boundary, length: 1 }
+    assert read(d, ReadOptions { failure: .Some(failure) }).repaired_copy == .None
+    for i in 0..1024 { d.push(0x81) }
+    append(mut d, b"\x00\x01")
+    let stopped = read(d, ReadOptions {})
+    assert stopped.end == .NotRead && stopped.repaired_copy == .None
+    assert stopped.segments[0].frames[2].findings[1].code == .Repaired
+}
+
+test "P5 a rejected span removes a shared run but leaves an independent repair in place" {
+    let w = Writer.new()
+    let first: Vec<u8> = Vec.filled(600, 45)
+    let _ = w.blob(first, .None)
+    // Parity covers a bad payload in the first frame. No restoration
+    // of its covered bytes can make the frame's payload digest hold.
+    let bad = w.out.slice_mut(256, 257)
+    bad[0] ^= 1
+    // Separate the first 4096-byte shard from the straddling frame.
+    let gap: Vec<u8> = Vec.filled(5000, 73)
+    let _ = w.blob(gap, .None)
+    let _ = w.blob(b"untouched predecessor", .None)
+    let large: Vec<u8> = Vec.filled(SPAN_MAX, 36)
+    let _ = w.blob(large, .None)
+    let last: Vec<u8> = Vec.filled(2000, 117)
+    let _ = w.blob(last, .None)
+    let _ = w.commit()
+    let d = w.finish_with_parity()
+    let frames = read(d, ReadOptions {}).segments[0].frames
+    assert frames[4].frame_type == .Some(PARITY) && frames[7].frame_type == .Some(PARITY)
+    d[512] ^= 1
+    let shared = d.clone()
+    shared[SPAN_MAX - 64] ^= 1
+    shared[SPAN_MAX + 64] ^= 1
+    let r = read(shared, ReadOptions {})
+    assert r.repaired_copy == .None
+    for i in [4u64, 7] {
+        let issues = r.segments[0].frames[i].findings
+        assert issues[1].code == .RepairFailed && issues[1].reason == .Some(.VerifyFailed)
+    }
+    let separate = d.clone()
+    separate[frames[5].offset + 500] ^= 1
+    let other = read(separate, ReadOptions {})
+    assert other.repaired_copy is .Some(bytes) && bytes == d
+    assert other.segments[0].frames[4].findings[1].code == .RepairFailed
+    assert other.segments[0].frames[7].findings[1].code == .Repaired
 }

@@ -93,6 +93,7 @@ const DEFINITE: u8 = 0
 const OPEN_ARRAY: u8 = 1
 const OPEN_MAP: u8 = 2
 const OPEN_MAP_VALUE: u8 = 3
+const OPEN_STRING: u8 = 4
 
 /// The state of a walk: one count and one kind for each open enclosure, whatever the input.
 pub struct Walker {
@@ -128,12 +129,13 @@ priv fn close(mut w: Walker) {
 
 /// The end of the content of a string whose head is `h`, walked chunk by chunk when its length is
 /// indefinite.
-priv fn string_extent(d: [u8], at: u64, h: Head) -> Extent {
+priv fn string_extent(d: [u8], mut at: u64, h: Head) -> Extent {
     let i = at + h.size
     if h.info != INDEFINITE {
         return if h.arg > d.len() - i { .Torn } else { .Complete { end: i + h.arg } }
     }
     loop {
+        at = i
         if i >= d.len() { return .Torn }
         if d[i] == BREAK { return .Complete { end: i + 1 } }
         if d[i] >> 5 != h.major || d[i] & 31 == INDEFINITE { return .Undelimitable }
@@ -149,6 +151,25 @@ priv fn string_extent(d: [u8], at: u64, h: Head) -> Extent {
 pub fn Walker.walk(mut w: Walker, d: [u8], at: u64) -> Extent {
     let i = at
     walk_one(mut w, d, mut i)
+}
+
+/// For a P5 repair run return the exclusive end of the bytes examined,
+/// including the failing head but no missing content of a torn string.
+pub fn Walker.walk_examined(mut w: Walker, d: [u8], at: u64) -> (Extent, u64) {
+    let i = at
+    let result = walk_one(mut w, d, mut i)
+    if result is .Complete { end } { return (result, end) }
+    if i >= d.len() { return (result, d.len()) }
+    if result == .Torn {
+        if read_head(d, i) is .Whole(h) { return (result, i + h.size) }
+        return (result, d.len())
+    }
+    // An invalid chunk in an indefinite string fails at its first byte.
+    // Only a simple value outside such a string reads the argument of f8.
+    if result == .Undelimitable && d[i] == 0xf8 && (w.depth == 0 || w.kind[w.depth - 1] != OPEN_STRING) {
+        return (result, i + 2)
+    }
+    (result, i + 1)
 }
 
 /// Also returns the shortest zero suffix that completes a torn item, or zero
@@ -211,8 +232,13 @@ priv fn walk_one(mut w: Walker, d: [u8], mut i: u64) -> Extent {
         if read == .Cut { return .Torn }
         let .Whole(h) = read else { return .Undelimitable }
         if h.major == BYTES || h.major == TEXT {
-            let string = string_extent(d, i, h)
-            let .Complete { end } = string else { return string }
+            let string = string_extent(d, mut i, h)
+            let .Complete { end } = string else {
+                // Keep the enclosing string open for filler eligibility even
+                // when i points inside its final chunk for a repair walk.
+                if h.info == INDEFINITE { open(mut w, OPEN_STRING, 0) }
+                return string
+            }
             i = end
             close(mut w)
         } else {
