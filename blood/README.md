@@ -322,6 +322,14 @@ the entire read. Pass each complete item in wire order to
 `frames.step(item, at_limit, mut recovery)`. This call charges the
 payload against the same total as recovery candidates.
 
+For a read with opening keys, start with
+`ForwardFrames.with_sealing(capacity, move keys)`. The reader validates
+the keys before consuming input. Call `frames.wipe()` on every exit.
+It erases the caller keys, expanded recipient keys and resolved secrets.
+Opening and unwrap work spend cryptographic credit across segments.
+A `ReadStopped` ends the walk without a batch for that step. The caller
+owns the plaintext returned in earlier batches.
+
 - `step.links` reports the current and preceding link decisions.
   `step.payload` gives the position, stored check, payload state and
   first payload finding for a frame. Blood hashes compressed bytes
@@ -341,18 +349,31 @@ payload against the same total as recovery candidates.
   in the range and equals the committed frame count. A pending
   commit enters the committed prefix only if its witness heals it.
   `frames.uncommitted_tail()` reports the current tail finding.
-- `step.arrivals.items` gives ordinary frame identifiers in P7 delivery
-  order with segment ordinals and positions. A pending link waits for
+- `step.arrivals.items` gives records and values in P7 delivery order.
+  Each record carries the P2 kind, segment, position, index, status
+  and open kinds. An empty list of open kinds means settled.
+  An ordinary frame gives its identifier first. A pending link waits for
   its witness. Eligible keys wait for a layout decision across transparent
   frames, including a parity frame that heals the keys. A declared end
   adds no arrival for a frame still waiting.
+- Declarations carry the frame type or pack member kind. A pack
+  contributes nothing until its entire directory and all bodies pass
+  their grammar checks. A blob keeps its declaration when the unit
+  digest fails. A verified unit carries its digest and bytes. An opened
+  sealed pack uses the position of the outer frame. A depth refusal in
+  the authenticated record or payload suppresses even the frame item.
+- A checked closing index supplies each uncompared claim in P2 code order
+  with status unverified. Structural indexes omit statistics and content
+  digest. A later keys or sealed frame cannot retract a delivered claim.
 - If `step.arrivals.scan` names an offset, hold the batch and later
   arrivals until recovery decides that run. Release them in order if
   the scan accepts no opener. If it accepts one, discard the batch
   and later arrivals. Deliver `step.arrivals.displaced` when present.
   It gives the stored identifier of the frame whose witness the scan
-  removed. Resume with `ForwardFrames.at_segment(offset, ordinal, capacity)`
-  at the accepted opener with the number of surviving earlier segments.
+  removed. Call `frames.resume(offset, ordinal)` at the accepted opener
+  with the number of surviving earlier segments. This keeps the key
+  and work state. Use `ForwardFrames.at_segment(offset, ordinal, capacity)`
+  to start a separate walk at a known segment.
 
 The caller still directs recovery and holds items until their scan
 decides the order. These calls supply individual fields of the forward
@@ -1219,11 +1240,11 @@ At each supplied stream point the observer
 checks segment ordinals, frame positions and links against the bytes
 available so far. A repeated point consumes no input. A successor
 can change a pending link only once it arrives. The observer compares
-the frame items of each supplied listing in delivery order, including
-their index, status and finality. It holds the items until the scan
+the frame, declaration, unit and index claim items of each supplied
+listing in delivery order, including their index, status and finality. It holds the items until the scan
 decides the run and skips this comparison after an accepted opener
-or an overlapping run. Engine tests check the identifier bytes that
-accompany these records.
+or an overlapping run. Engine tests check the accompanying identifiers,
+declaration fields, verified bytes and claim values.
 
 The P7 resync examples also check the first
 scan decision against the stored opener offset, gap and refused

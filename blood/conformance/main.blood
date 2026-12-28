@@ -72,7 +72,7 @@ priv struct Run {
     prefixes: u64 = 0
     prefix_errors: u64 = 0
     arrival_points: u64 = 0
-    arrival_frames: u64 = 0
+    arrival_items: u64 = 0
     arrival_errors: u64 = 0
     link_points: u64 = 0
     point_links: u64 = 0
@@ -933,7 +933,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part stream points: ${run.link_points} checked, ${run.point_links} links, ${run.link_errors} mismatched points\n")
         }
         if run.arrival_points > 0 {
-            run.lines.push_str("$part frame arrivals: ${run.arrival_points} checked, ${run.arrival_frames} items, ${run.arrival_errors} mismatched points\n")
+            run.lines.push_str("$part stream arrivals: ${run.arrival_points} checked, ${run.arrival_items} items, ${run.arrival_errors} mismatched points\n")
         }
         if run.recoveries > 0 {
             run.lines.push_str("$part forward recovery: ${run.recoveries} cases, ${run.recovery_errors} mismatched\n")

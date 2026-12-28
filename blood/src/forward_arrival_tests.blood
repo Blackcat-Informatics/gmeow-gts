@@ -4,6 +4,11 @@
 namespace gts
 
 
+priv fn is_identifier(item: Arrival, segment: u64, position: u64, id: [u8; 32]) -> bool {
+    item.record.kind == 8 && item.record.segment == segment && item.record.position == position
+        && item.value is .Frame(actual) && actual == id
+}
+
 test "P7 a healing witness supplies the computed identifier unless a scan displaces it" {
     let w = Writer.new()
     let _ = w.blob(b"before", .None)
@@ -27,9 +32,10 @@ test "P7 a healing witness supplies the computed identifier unless a scan displa
         assert wait.arrivals.items.is_empty() && wait.arrivals.scan is .None
         let next = checked_step(mut wire, mut frames, mut credit, d, mut at)?
         let batch = next.arrivals
-        assert batch.items.len() == 2
-        assert batch.items[0] == FrameArrival { segment: 7, position: 1, identifier: first }
-        assert batch.items[1] == FrameArrival { segment: 7, position: 2, identifier: second }
+        assert is_identifier(batch.items[0], 7, 1, first)
+        assert batch.items[2].value is .Unit { digest, bytes } && bytes == b"before"
+        if damaged { assert batch.items.len() == 4 } else { assert batch.items.len() == 6 }
+        assert is_identifier(batch.items[3], 7, 2, second)
         if damaged {
             assert batch.scan == .Some(boundary)
             assert batch.displaced == .Some(FrameArrival { segment: 7, position: 1, identifier: stored })
@@ -60,6 +66,138 @@ test "P7 parity heals a waiting keys frame without deciding its layout" {
     assert parity.links.prior is .Some(p) && p.link == .Healed && parity.arrivals.items.is_empty()
     let next = checked_step(mut wire, mut frames, mut credit, d, mut at)?
     assert next.arrivals.items.len() == 2 && next.arrivals.scan is .None
-    assert next.arrivals.items[0] == FrameArrival { segment: 0, position: 1, identifier: key }
-    assert next.arrivals.items[1] == FrameArrival { segment: 0, position: 3, identifier: sealed }
+    assert is_identifier(next.arrivals.items[0], 0, 1, key)
+    assert is_identifier(next.arrivals.items[1], 0, 3, sealed)
+}
+
+test "P7 declarations survive a bad unit, and empty verified units keep their bytes" {
+    let w = Writer.new()
+    let claimed = w.keys.unit_digest(b"claimed")
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 2)
+    put_bytes(mut c, claimed)
+    put_media(mut c, .Some("text/plain"))
+    let _ = emit(mut w, BLOB, c, b"actual")
+    let empty = w.blob(b"", .None)
+    let d = w.finish()
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let bad = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert bad.arrivals.items.len() == 2
+    let item = bad.arrivals.items[1]
+    assert item.record.open == [3u64, 6] && item.record.index == 0
+    assert item.value is .Declaration(blob) && blob.kind == BLOB && blob.digest == claimed
+        && blob.media == .Some("text/plain") && blob.length == 6 && blob.body_length is .None
+    let good = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert good.arrivals.items.len() == 3
+    let unit = good.arrivals.items[2]
+    assert unit.record.open.is_empty() && unit.record.index == 0
+    assert unit.value is .Unit { digest, bytes } && digest == empty && bytes.is_empty()
+}
+
+test "P7 the whole directory passes before any pack member arrives" {
+    for trailing in [false, true] {
+        let d = packed_value(trailing)
+        let cap = Capacity {}
+        let frames = ForwardFrames.new(0, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let step = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let arrivals = step.arrivals.items
+        if trailing { assert arrivals.len() == 1 }
+        else {
+            assert arrivals.len() == 3
+            assert arrivals[1].record.index == 0 && arrivals[1].record.open.is_empty()
+            assert arrivals[1].value is .Declaration(value) && value.kind == 4 && value.body_length == .Some(37)
+                && value.entry_count == 1 && value.length == 3
+            assert arrivals[2].record.index == 1 && arrivals[2].value is .Unit { digest, bytes } && bytes == b"abc"
+        }
+    }
+}
+
+test "P7 sealed units need authentication and both opening and inner byte credits" {
+    let id: [u8; 32] = [17; 32]
+    let sk: [u8; 32] = [7; 32]
+    let d = example_pack().finish_sealed(sk, id, b"units", 0)?
+    let charged: u64 = 0
+    for mode in 0..4 {
+        let cap = Capacity {}
+        if mode == 2 { cap.decoded_bytes_per_read = charged - 1 }
+        if mode == 3 { cap.cryptographic_units = 31 }
+        let supplied = sk
+        if mode == 1 { supplied[0] ^= 1 }
+        let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: supplied }] }
+        let frames = ForwardFrames.with_sealing(cap, move keys)?
+        defer frames.wipe()
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        let key = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+        assert key.arrivals.items.is_empty()
+        let sealed = checked_step(mut wire, mut frames, mut credit, d, mut at) catch {
+            ReadStopped.FrameOpening => {
+                assert mode == 3
+                return
+            }
+            _ => ?
+        }
+        let arrivals = sealed.arrivals.items
+        if mode == 0 {
+            charged = credit.charged()
+            assert arrivals.len() == 3 && arrivals[2].record.position == 2 && arrivals[2].record.index == 0
+            assert arrivals[2].value is .Unit { digest, bytes } && bytes == b"abc"
+                && digest == gts.hash.Contexts.new().unit_digest(b"abc")
+        } else {
+            assert arrivals.len() == 2 && credit.charged() < charged
+            assert arrivals[0].record.kind == 8 && arrivals[1].record.kind == 8
+        }
+    }
+    assert false
+}
+
+test "P5 only a checked index delivers claims, and later keys never retract them" {
+    let w = Writer.new()
+    let header = PLAIN
+    header[3] = 4
+    w.out.clear()
+    w.out.push_bytes(header)
+    w.last = w.keys.header_id(header)
+    w.peaks = new_peaks(w.last)
+    let _ = w.blob(b"content", .None)
+    let digest = w.keys.unit_digest(b"claim")
+    write_index(mut w, .Some(FoldIndex { lines: 0, records: 1, blanks: 0, predicates: [], digest }))
+    w.types.push((99, 1))
+    write_index(mut w, .None)
+    w.types.clear()
+    clear_keys(mut w)
+    write_index(mut w, .None)
+    let d = w.finish()
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
+    let index = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let unknown = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert unknown.arrivals.items.len() == 1
+    let keys = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert keys.arrivals.items.is_empty()
+    let prohibited = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert prohibited.arrivals.items.len() == 2 && prohibited.arrivals.items[1].record.kind == 8
+    let claims = index.arrivals.items
+    assert claims.len() == 6
+    let codes = [2u64, 3, 4, 6, 7]
+    for i in 0..5 {
+        let r = claims[i + 1].record
+        assert r.kind == 7 && r.index == codes[i] && r.status == 6 && r.open.is_empty()
+    }
+    assert claims[4].value is .Claim(.ContentDigest(.Some(value))) && value == digest
 }

@@ -133,7 +133,8 @@ priv fn check_boundaries(d: [u8], cap: gts.Capacity, wanted: WireExpected, mut c
                 readable = state
             }
             let at_limit = wire.item_count() == cap.items_per_read
-            let .Ok(result_step) = try { chain.step(item, at_limit, mut recovery)? } else { return false }
+            let result: Option<gts.FrameStep> = try { chain.step(item, at_limit, mut recovery)? }
+            let .Some(result_step) = result else { return false }
             let step = result_step.links
             if pending is .Some(index) {
                 let .Some(before) = step.prior else { return false }

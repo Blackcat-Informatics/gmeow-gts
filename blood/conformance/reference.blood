@@ -176,8 +176,8 @@ priv fn measure_forward_reference(
             if opened || !readable { return .None }
             opened = true
         }
-        let result = try { frames.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
-        let .Ok(step) = result else { return .None }
+        let result: Option<gts.FrameStep> = try { frames.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
+        let .Some(step) = result else { return .None }
         let .Some(link) = step.links.frame else { continue }
         if link.transparent { continue }
         let .Some(id) = link.effective else { return .None }

@@ -20,7 +20,7 @@ priv struct SeenSegment {
 priv struct LinkHistory {
     segments: Vec<SeenSegment> = []
     pending: bool = false
-    frames: Vec<gts.FrameArrival> = []
+    arrivals: Vec<gts.ArrivalRecord> = []
     delivery: FrameQueue = FrameQueue {}
 }
 
@@ -69,25 +69,35 @@ priv fn LinkHistory.matches(h: LinkHistory, expected: std.json.Cursor, mut check
     segments.next_elem()? is .None
 }
 
-/// Check the frame subsequence in arrival order. The identifier
-/// travels beside the record and is checked by the engine tests.
-priv fn frame_listing(
+/// Compare supported kinds together, preserving their order across
+/// frames, including the two items a verified blob contributes.
+priv fn arrival_listing(
     history: LinkHistory, listing: std.json.Cursor, mut checked: u64,
 ) -> bool fails { std.json.Bad, BadExpectation } {
     let rows = listing
     while rows.next_elem()? is .Some(row) {
         let values = row
-        if next_part(mut values)?.as_u64()? != 8 { continue }
-        if checked >= history.frames.len() { return false }
-        let a = history.frames[checked]
-        if next_part(mut values)?.as_u64()? != a.segment || next_part(mut values)?.as_u64()? != a.position
-            || next_part(mut values)?.as_u64()? != 0 || next_part(mut values)?.as_u64()? != 1 { return false }
+        let kind = next_part(mut values)?.as_u64()?
+        if kind >= 1 && kind <= 4 { continue }
+        if checked >= history.arrivals.len() { return false }
+        let a = history.arrivals[checked]
+        if kind != a.kind || next_part(mut values)?.as_u64()? != a.segment
+            || next_part(mut values)?.as_u64()? != a.position || next_part(mut values)?.as_u64()? != a.index
+            || next_part(mut values)?.as_u64()? != a.status { return false }
         let finality = next_part(mut values)?
-        if next_part(mut finality)?.as_u64()? != 1 || finality.next_elem()? is .Some(_)
-            || values.next_elem()? is .Some(_) { return false }
+        let tag = next_part(mut finality)?.as_u64()?
+        if a.open.is_empty() {
+            if tag != 1 { return false }
+        } else {
+            if tag != 2 { return false }
+            let codes = next_part(mut finality)?
+            for code in a.open { if next_part(mut codes)?.as_u64()? != code { return false } }
+            if codes.next_elem()? is .Some(_) { return false }
+        }
+        if finality.next_elem()? is .Some(_) || values.next_elem()? is .Some(_) { return false }
         checked += 1
     }
-    checked == history.frames.len()
+    checked == history.arrivals.len()
 }
 
 /// Stop at each supplied input point. Do not read the next item
@@ -98,7 +108,15 @@ priv fn link_points(
     let .Some(list) = c.opt_field("stream_points")? else { return }
     let points = list
     let wire = gts.ForwardWire.new(cap)
-    let chain = gts.ForwardFrames.new(0, cap)
+    let keys = gts.SealingInput {}
+    sealing_input(c, mut keys) catch {
+        _ => {
+            keys.wipe()
+            fail BadExpectation {}
+        }
+    }
+    let chain = gts.ForwardFrames.with_sealing(cap, move keys) catch { _ => { fail BadExpectation {} } }
+    defer chain.wipe()
     let recovery = gts.ForwardRecovery.new(cap)
     let history = LinkHistory {}
     let ledger = gts.ForwardRecovery.new(cap)
@@ -116,20 +134,21 @@ priv fn link_points(
                 break
             }
             let .Ok(.Some(item)) = next else { break }
-            let result = try { chain.step(item, wire.item_count() == cap.items_per_read, mut recovery)? }
-            if result is .Err(.NotKept) {
-                skip(mut run, "further stream links need fields beyond the retained bytes")
-                return
+            let step = chain.step(item, wire.item_count() == cap.items_per_read, mut recovery) catch {
+                gts.LinkError.NotKept => {
+                    skip(mut run, "further stream links need fields beyond the retained bytes")
+                    return
+                }
+                _ => { fail BadExpectation {} }
             }
-            let .Ok(step) = result else { fail BadExpectation {} }
             if !history.apply(item, step.links) { fail BadExpectation {} }
             if !history.delivery.unavailable {
                 let accepted = try {
                     update_listing(mut history.delivery, mut ledger, input[..at], move item, wire.item_count(),
-                        step, mut history.frames)?
+                        step, mut history.arrivals)?
                 }
                 if accepted is .Err(_) { fail BadExpectation {} }
-                if history.delivery.unavailable { skip(mut run, "frame arrivals after a displaced or overlapping run") }
+                if history.delivery.unavailable { skip(mut run, "arrivals after a displaced or overlapping run") }
             }
         }
         let checked: u64 = 0
@@ -143,12 +162,12 @@ priv fn link_points(
         if !history.delivery.unavailable && point.opt_field("listing")? is .Some(listing) {
             let count: u64 = 0
             run.arrival_points += 1
-            if !frame_listing(history, listing, mut count)? {
+            if !arrival_listing(history, listing, mut count)? {
                 let label = c.str_or("label", "")?
-                run.lines.push_str("frame arrivals differ $name [$label] at $target after $count arrivals\n")
+                run.lines.push_str("arrivals differ $name [$label] at $target after $count arrivals\n")
                 run.arrival_errors += 1
             }
-            run.arrival_frames += count
+            run.arrival_items += count
         }
     }
 }

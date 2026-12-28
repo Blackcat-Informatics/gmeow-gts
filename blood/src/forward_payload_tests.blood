@@ -6,7 +6,7 @@ namespace gts
 
 priv fn checked_step(
     mut wire: ForwardWire, mut frames: ForwardFrames, mut credit: ForwardRecovery, d: [u8], mut at: u64,
-) -> FrameStep fails { LinkError, WireStop } {
+) -> FrameStep fails { LinkError, WireStop, ReadStopped } {
     let .Some(item) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
     frames.step(item, false, mut credit)?
 }

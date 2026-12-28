@@ -115,8 +115,14 @@ priv fn resolve_segment_key(
 ) -> ResolutionState needs { ReadSignal } fails { ReadStopped } {
     let .Some(k) = source.key else { return .Missing }
     let .Some(payload) = source.envelope.payload else { return .Missing }
+    resolve_key_bytes(mut v, mut o, direct, header, k, eligible, d[payload.from..payload.to], mut first)?
+}
+
+priv fn resolve_key_bytes(
+    mut v: Verifier, mut o: Openings, direct: [SegmentKey], header: [u8; 32], k: KeyRecord,
+    eligible: [u64], p: [u8], mut first: FrameReport,
+) -> ResolutionState needs { ReadSignal } fails { ReadStopped } {
     if !k.known { return .Missing }
-    let p = d[payload.from..payload.to]
     let found = false
     let conflict = false
     let candidate: [u8; 32] = [0; 32]

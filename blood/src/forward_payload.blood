@@ -44,6 +44,8 @@ pub struct ForwardFrames {
     priv links: ForwardLinks
     priv range: ForwardRange = ForwardRange {}
     priv order: FrameOrder = FrameOrder {}
+    priv sealing: ForwardSealing
+    priv formed: Budget
     priv position: u64 = 0
     priv direct: Vec<DirectPayload> = []
     priv current: PayloadLocation = .Absent
@@ -58,7 +60,25 @@ pub fn ForwardFrames.new(offset: u64, cap: Capacity) -> ForwardFrames {
 /// Start the next segment after a recovery. Use the accepted opener
 /// offset and the number of preceding segments that survived the scan.
 pub fn ForwardFrames.at_segment(offset: u64, ordinal: u64, cap: Capacity) -> ForwardFrames {
-    ForwardFrames { links: ForwardLinks.new(offset, cap), order: FrameOrder { ordinal } }
+    ForwardFrames {
+        links: ForwardLinks.new(offset, cap), order: FrameOrder { ordinal },
+        formed: Budget { limit: cap.formed_bytes_per_read },
+        sealing: ForwardSealing { verifier: Verifier { remaining: cap.cryptographic_units } },
+    }
+}
+
+/// Resume at an accepted opener with the surviving segment count.
+/// Keep the read-wide credits, caller keys and failed opening counts.
+/// Discard all segment-local state, including the previous direct store.
+pub fn ForwardFrames.resume(mut f: ForwardFrames, offset: u64, ordinal: u64) {
+    let cap = Capacity { stored_bytes_per_frame: f.links.stored_limit, decoded_bytes_per_frame: f.links.decoded_limit }
+    f.links = ForwardLinks.new(offset, cap)
+    f.order = FrameOrder { ordinal }
+    f.range = ForwardRange {}
+    f.position = 0
+    f.direct.clear()
+    f.current = .Absent
+    f.scratch.clear()
 }
 
 /// Visit the last step's verified payload, including an empty one.
@@ -79,7 +99,7 @@ pub fn ForwardFrames.with_verified(f: ForwardFrames, visit: [u8] -> ()) -> bool 
 /// debit is already accounted for when the call returns.
 pub fn ForwardFrames.step(
     mut f: ForwardFrames, item: WireItem, at_limit: bool, mut recovery: ForwardRecovery,
-) -> FrameStep fails { LinkError } {
+) -> FrameStep fails { LinkError, ReadStopped } {
     let links = f.links.step(item, at_limit)?
     f.current = .Absent
     f.scratch.clear()
@@ -104,7 +124,9 @@ pub fn ForwardFrames.step(
         step.commit = advance_range(mut f.range, d, link, e, payload, f.links.stored_limit)
         step.payload = .Some(move payload)
     }
-    step.arrivals = frame_arrivals(mut f, item, d, step, at_limit)
+    provide { ReadSignal.Clear } {
+        step.arrivals = frame_arrivals(mut f, item, d, step, at_limit, mut recovery)?
+    }
     step
 }
 

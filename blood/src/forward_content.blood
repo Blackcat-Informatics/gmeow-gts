@@ -1,0 +1,135 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The record of a P7 arrival. Codes follow P2. An empty open
+/// list means settled, otherwise the codes are in ascending order.
+@derive(Eq, Show)
+pub struct ArrivalRecord {
+    pub kind: u64
+    pub segment: u64
+    pub position: u64
+    pub index: u64
+    pub status: u64 = 1
+    pub open: Vec<u64> = []
+}
+
+/// The declared content and, for a member, the directory body length.
+/// The kind is the frame type for a stand-alone declaration and the
+/// member kind when body_length is present.
+pub struct ArrivalDeclaration {
+    pub kind: u64
+    pub digest: [u8; 32]
+    pub media: Option<str>
+    pub length: u64
+    pub entry_count: u64
+    pub body_length: Option<u64>
+}
+
+/// The fields that R19 leaves uncompared under forward access.
+/// Each graph group gives the graph and the number of successive
+/// ranges in it, preserving even empty and repeated groups.
+pub enum IndexClaim {
+    TypeRuns(Vec<(u64, u64)>)
+    GraphDirectory { groups: Vec<(Option<u64>, u64)>, ranges: Vec<GraphRange> }
+    Statistics { lines: u64, records: u64, blanks: u64, predicates: Vec<(u64, u64)> }
+    ContentDigest(Option<[u8; 32]>)
+    PackMembers(Vec<PackLocation>)
+}
+
+pub enum ArrivalValue {
+    Frame([u8; 32])
+    Declaration(ArrivalDeclaration)
+    Unit { digest: [u8; 32], bytes: Vec<u8> }
+    Claim(IndexClaim)
+}
+
+/// Values accompany the records and are never fields of a read result.
+pub struct Arrival {
+    pub record: ArrivalRecord
+    pub value: ArrivalValue
+}
+
+priv fn deliver(mut batch: FrameBatch, frame: FrameArrival, index: u64, move value: ArrivalValue) {
+    let r = ArrivalRecord { segment: frame.segment, position: frame.position, index, kind: 8 }
+    match value {
+        .Frame(_) => {}
+        .Declaration(d) => {
+            r.kind = 5
+            if d.kind != VALUE && !(d.body_length is .Some(_) && d.kind == 4) { r.open = [3, 6] }
+        }
+        .Unit { .. } => { r.kind = 6 }
+        .Claim(_) => {
+            r.kind = 7
+            r.status = 6
+        }
+    }
+    batch.items.push(Arrival { record: move r, value: move value })
+}
+
+priv fn deliver_members(mut batch: FrameBatch, frame: FrameArrival, keys: gts.hash.Contexts, move members: Vec<Member>) {
+    for m in move members {
+        let i = m.index ?? 0
+        if m.kind != CHUNK {
+            let packed = m.index is .Some(_)
+            let d = ArrivalDeclaration {
+                kind: if packed { m.kind - CHUNK + 1 } else { m.kind }, digest: m.digest, length: m.length,
+                media: move m.media, entry_count: m.count, body_length: if packed { .Some(m.body_length) } else { .None },
+            }
+            deliver(mut batch, frame, i, .Declaration(move d))
+        }
+        if (m.kind == BLOB || m.kind == CHUNK) && keys.unit_digest(m.unit) == m.digest {
+            deliver(mut batch, frame, i, .Unit { digest: m.digest, bytes: move m.unit })
+        }
+    }
+}
+
+priv fn deliver_claims(mut batch: FrameBatch, frame: FrameArrival, move c: Claims, structural: bool) {
+    deliver(mut batch, frame, 2, .Claim(.TypeRuns(move c.types)))
+    deliver(mut batch, frame, 3, .Claim(.GraphDirectory { groups: move c.groups, ranges: move c.graphs }))
+    if !structural {
+        deliver(mut batch, frame, 4, .Claim(.Statistics {
+            lines: c.lines, records: c.records, blanks: c.blanks, predicates: move c.predicates,
+        }))
+        deliver(mut batch, frame, 6, .Claim(.ContentDigest(c.digest)))
+    }
+    deliver(mut batch, frame, 7, .Claim(.PackMembers(move c.packs)))
+}
+
+/// The direct store owns verified bytes, even for a reference. A
+/// pending frame needs only its header and the store index until a
+/// witness settles the link. Never run R11 on a broken link.
+priv struct PendingContent {
+    kind: u64
+    header: Vec<u8>
+    source: u64
+}
+
+priv fn deliver_content(
+    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, header: [u8], source: u64,
+) {
+    let foreign = f.links.registry != REGISTRY_VERSION
+    let bytes = f.direct[source].bytes
+    if t == INDEX || t == STRUCTURAL_INDEX {
+        if f.order.prohibited { return }
+        if try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } is .Ok(c) {
+            deliver_claims(mut batch, frame, move c, t == STRUCTURAL_INDEX)
+        }
+        return
+    }
+    if f.order.stopped { return }
+    let members = try {
+        let content = inspect_content(header, t, foreign, .None)?
+        if t == PACK { read_pack(bytes, content.count, content.units, foreign)? }
+        else {
+            read_body(mut content.members[0], bytes)?
+            move content.members
+        }
+    }
+    match move members {
+        .Ok(values) => { deliver_members(mut batch, frame, f.links.keys, move values) }
+        .Err(v) => { if v.reason == .UnknownFrameType { f.order.stopped = true } }
+    }
+}

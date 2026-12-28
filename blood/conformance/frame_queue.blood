@@ -11,14 +11,14 @@ priv struct FrameQueue {
     before: Option<gts.WireItem> = .None
     previous: Option<gts.WireItem> = .None
     run: Option<gts.ForwardRun> = .None
-    held: Vec<gts.FrameArrival> = []
+    held: Vec<gts.ArrivalRecord> = []
     debits: Vec<u64> = []
     unavailable: bool = false
 }
 
 priv fn update_listing(
     mut q: FrameQueue, mut ledger: gts.ForwardRecovery, received: [u8], move item: gts.WireItem,
-    count: u64, step: gts.FrameStep, mut frames: Vec<gts.FrameArrival>,
+    count: u64, step: gts.FrameStep, mut frames: Vec<gts.ArrivalRecord>,
 ) fails { gts.ScanError } {
     let first = item.offset
     let debit: Option<u64> = .None
@@ -46,7 +46,7 @@ priv fn update_listing(
     }
     if std.mem.replace(mut q.run, .None) is .Some(waiting) {
         let run = waiting
-        for frame in step.arrivals.items { q.held.push(frame) }
+        for frame in step.arrivals.items { q.held.push(frame.record.clone()) }
         if debit is .Some(n) { q.debits.push(n) }
         run.feed(received, mut first)?
         if run.ready() {
@@ -56,13 +56,13 @@ priv fn update_listing(
                 return
             }
             for n in q.debits { let _ = ledger.charge(n) }
-            for frame in q.held { frames.push(frame) }
+            let released = std.mem.replace(mut q.held, [])
+            for record in move released { frames.push(move record) }
             q.debits.clear()
-            q.held.clear()
-        } else { q.run = .Some(move run) }
+            } else { q.run = .Some(move run) }
     } else {
         if debit is .Some(n) { let _ = ledger.charge(n) }
-        for frame in step.arrivals.items { frames.push(frame) }
+        for frame in step.arrivals.items { frames.push(frame.record.clone()) }
     }
     q.before = std.mem.replace(mut q.previous, .Some(move item))
 }

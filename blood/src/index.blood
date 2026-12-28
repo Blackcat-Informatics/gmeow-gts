@@ -13,19 +13,19 @@ priv struct GraphRun {
 }
 
 @derive(Copy, Eq)
-priv struct GraphRange {
-    graph: Option<u64>
-    kind: u64
-    frame: u64
-    row: u64
-    count: u64
+pub struct GraphRange {
+    pub graph: Option<u64>
+    pub kind: u64
+    pub frame: u64
+    pub row: u64
+    pub count: u64
 }
 
 @derive(Copy, Eq)
-priv struct PackLocation {
-    digest: [u8; 32]
-    frame: u64
-    member: u64
+pub struct PackLocation {
+    pub digest: [u8; 32]
+    pub frame: u64
+    pub member: u64
 }
 
 /// The claims of a closing index. The grammar accepts an empty graph
@@ -34,6 +34,7 @@ priv struct Claims {
     count: u64
     head: [u8; 32]
     types: Vec<(u64, u64)> = []
+    groups: Vec<(Option<u64>, u64)> = []
     graphs: Vec<GraphRange> = []
     ordered: bool = true
     records: u64 = 0
@@ -73,6 +74,7 @@ priv fn index_payload(header: [u8], p: [u8], structural: bool, foreign: bool) ->
         let graph: Option<u64> = .None
         if read_optional(p, mut at, foreign)? { graph = .Some(gts.cbor.read_uint(p, mut at)?) }
         let n = gts.cbor.read_array(p, mut at)?
+        c.groups.push((graph, n))
         if n == 0 || i > 0 && graph_order(previous, graph) != .Less { c.ordered = false }
         previous = graph
         for j in 0..n {
