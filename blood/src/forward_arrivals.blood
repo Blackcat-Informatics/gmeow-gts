@@ -172,6 +172,10 @@ priv fn frame_arrivals(
     }
     if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && f.links.registry != REGISTRY_VERSION
         && e.critical == .Some(true) && e.transparent is .Some(_) { f.order.stopped = true }
+    if p.state != .Verified {
+        if e.frame_type == .Some(1) { f.order.declared.last = .None }
+        if e.frame_type is .Some(t) && t >= 2 && t <= 4 { f.order.rows[t - 2] = .None }
+    }
     if link.transparent || p.finding is .Some(reason) && reason.reason == .Some(.NestingDepth) { return batch }
     let .Some(id) = link.effective else { return batch }
     let arrival = FrameArrival { segment: f.order.ordinal, position: p.position, identifier: id }

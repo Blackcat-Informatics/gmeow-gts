@@ -111,7 +111,8 @@ priv fn job_row(
     let reference = parts.before == "P1/payload-reference.json"
     let admission = parts.before == "P7/admission.json" && (access == "forward" || access == "whole")
     let forward = access == "forward" && names[0] == "read_result"
-        && (names.len() == 1 || names.len() == 2 && names[1] == "stream_points")
+        && (names.len() == 1 || names[1] == "stream_points" && (names.len() == 2
+            || names.len() == 3 && (names[2] == "lengths" || names[2] == "failed_read_result")))
     let selector = parts.after.split("/")
     if selector.len() != 1 {
         if !reference { return false }

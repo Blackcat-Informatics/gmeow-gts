@@ -28,6 +28,13 @@ priv fn point_findings(mut out: std.bytes.Bytes, list: [gts.Finding]) -> bool {
         let f = list[i]
         let name = match f.code {
             .UnsupportedRegistryVersion => "unsupported_registry_version"
+            .ReadFailed => "read_failed"
+            .TornTail => "torn_tail"
+            .UndelimitableInput => "undelimitable_input"
+            .EmptyInput => "empty_input"
+            .ChainBreak => "chain_break"
+            .HealedLink => "healed_link"
+            .ProfileNotChecked => "profile_not_checked"
             .UncommittedTail => "uncommitted_tail"
             .LineageBegins => "lineage_begins"
             .LineageMismatch => "lineage_mismatch"
@@ -57,6 +64,8 @@ priv fn point_findings(mut out: std.bytes.Bytes, list: [gts.Finding]) -> bool {
             .Some(.IndexLocator) => "\"index_locator\""
             .Some(.PayloadDigest) => "\"payload_digest\""
             .Some(.TotalFormed) => "\"total_formed\""
+            .Some(.ItemCount) => "\"item_count\""
+            .Some(.NestingDepth) => "\"nesting_depth\""
             .Some(.TotalDecoded) => "\"total_decoded\""
             .Some(.StoredSize) => "\"stored_size\""
             .Some(.DecodedSize) => "\"decoded_size\""
@@ -103,6 +112,7 @@ priv fn point_json(
             let fold = match f.fold {
                 .Folded => "[\"folded\"]"
                 .NotContent => "[\"not_content\"]"
+                .Opaque(.ChainBreak) => "[\"opaque\",\"chain_break\"]"
                 .Opaque(.Damaged) => "[\"opaque\",\"damaged\"]"
                 .Opaque(.Malformed) => "[\"opaque\",\"malformed\"]"
                 .Opaque(.ExceedsCapacity) => "[\"opaque\",\"exceeds_capacity\"]"
@@ -134,10 +144,77 @@ priv fn feed_forward(
     true
 }
 
+/// Run a separate request up to its I/O failure. The ordinary
+/// result still comes from an uninterrupted walk of the file.
+priv fn forward_failure(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], cap: gts.Capacity, failure: gts.ReadFailure,
+) -> bool fails { std.json.Bad, std.Malformed } {
+    let points = c.field("stream_points")?
+    let .Some(point) = points.next_elem()? else { return false }
+    if failure.offset > input.len() || point.field("end")?.as_bool()?
+        || point.field("at")?.as_u64()? != failure.offset { return false }
+    let walk = gts.ForwardRead.new(cap)
+    let at: u64 = 0
+    let history: Vec<gts.ArrivalRecord> = []
+    if !feed_forward(mut walk, input[..failure.offset], mut at, mut history, true) { return false }
+    let .Ok(report) = try { walk.fail_read(failure.length)? } else { return false }
+    let bytes = std.bytes.Bytes.new()
+    report.encode(mut bytes)
+    let hex = std.enc.hex_str(bytes)
+    let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+    out.push_str(",\"failed_read_result\":\"$hex\",\"stream_points\":[{\"at\":$at,\"end\":false,\"result_sha256\":\"$hash\"")
+    let shape = point
+    while shape.next_field()? is .Some(field) {
+        let name = std.text.from_utf8_slice(field.key_raw)?
+        if name == "at" || name == "end" || name == "result_sha256" { continue }
+        if name == "tag" { out.push_str(",\"tag\":\"second_generation\"") }
+        else if name == "listing" {
+            out.push_str(",\"listing\":")
+            arrival_json(mut out, history)
+        } else if name == "file_findings" {
+            out.push_str(",\"file_findings\":")
+            if !point_findings(mut out, report.findings) { return false }
+        } else { return false }
+    }
+    out.push_str("}]")
+    points.next_elem()? is .None
+}
+
+/// Measure each input point after framing is lost, including the
+/// points between two requested listings.
+priv fn forward_lengths(mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity) -> bool fails { BadExpectation } {
+    let walk = gts.ForwardRead.new(cap)
+    let at: u64 = 0
+    let history: Vec<gts.ArrivalRecord> = []
+    let first = true
+    out.push_str(",\"lengths\":[")
+    while at < input.len() {
+        if !feed_forward(mut walk, input[..at + 1], mut at, mut history, false) { return false }
+        walk.visit({ view =>
+            for f in view.findings {
+                if f.code == .UndelimitableInput && f.length is .Some(n) {
+                    if !first { out.push_str(",") }
+                    out.push_str("[$at,$n]")
+                    first = false
+                }
+            }
+        }) catch { _ => { fail BadExpectation {} } }
+    }
+    out.push_str("]")
+    true
+}
+
 priv fn forward_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str],
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
-    if failure_of(c)? is .Some(_) || c.opt_field("read")? is .Some(_) { return false }
+    if c.opt_field("read")? is .Some(params) {
+        let fields = params
+        while fields.next_field()? is .Some(field) {
+            let key = std.text.from_utf8_slice(field.key_raw)?
+            if key != "registry_version" && key != "readers" && key != "read_failure" { return false }
+        }
+        if params.opt_field("registry_version")? is .Some(value) && value.as_u64()? != gts.REGISTRY_VERSION { return false }
+    }
     let reader = reader_of(hex_field(c, "read_result")?)?
     if reader.registry != gts.REGISTRY_VERSION || reader.access != 2 || reader.marks is .Some(_)
         || !reader.keys.trusted_keys.is_empty() || !reader.keys.held_keys.is_empty() { return false }
@@ -145,27 +222,40 @@ priv fn forward_fields(
     if cap != reader.capacity { fail BadExpectation {} }
     let walk = gts.ForwardRead.new(cap)
     let history: Vec<gts.ArrivalRecord> = []
+    let terminal = false
     let at: u64 = 0
-    if names.len() == 2 {
+    let failed = names.len() == 3 && names[2] == "failed_read_result"
+    if failure_of(c)? is .Some(failure) {
+        if !failed || !forward_failure(mut out, c, input, cap, failure)? { return false }
+    } else if failed { return false }
+    if names.len() == 3 && names[2] == "lengths" && !forward_lengths(mut out, input, cap)? { return false }
+    let listing = names.len() > 1 && !failed
+    if listing {
         let points = c.field("stream_points")?
         out.push_str(",\"stream_points\":[")
         let first = true
         while points.next_elem()? is .Some(point) {
             let to = point.field("at")?.as_u64()?
             let end = point.field("end")?.as_bool()?
+            if terminal { return false }
             if to < at || to > input.len() { fail BadExpectation {} }
             if !feed_forward(mut walk, input[..to], mut at, mut history, true) { return false }
-            if end && (at == 0 || !walk.at_boundary()) { return false }
             if !first { out.push_str(",") }
             first = false
+            if end && at == input.len() {
+                terminal = true
+                continue
+            }
+            if end && (at == 0 || !walk.at_boundary()) { return false }
             let complete = false
             walk.visit({ r => complete = point_json(mut out, r, history, at, end) }) catch { _ => { fail BadExpectation {} } }
             if !complete { return false }
         }
-        out.push_str("]")
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
     let .Ok(report) = try { walk.finish()? } else { return false }
+    if terminal && !point_json(mut out, report, history, at, true) { return false }
+    if listing { out.push_str("]") }
     let bytes = std.bytes.Bytes.new()
     report.encode(mut bytes)
     out.push_str(",\"read_result\":\"${std.enc.hex_str(bytes)}\"")

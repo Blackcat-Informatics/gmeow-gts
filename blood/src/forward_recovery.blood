@@ -23,6 +23,15 @@ pub fn ForwardRecovery.new(cap: Capacity) -> ForwardRecovery {
     }
 }
 
+/// A terminal projection shares the prefix's spent credit and
+/// search position. Its candidate tests never debit the live walk.
+priv fn projected_credit(r: ForwardRecovery) -> ForwardRecovery {
+    ForwardRecovery {
+        limit: r.limit, max_items: r.max_items, max_bytes: r.max_bytes, total: r.total,
+        refused: r.refused, tested: r.tested,
+    }
+}
+
 /// Debit an admitted payload before the scan of its run. A refusal
 /// prevents all further tests, even ones whose charge would fit.
 pub fn ForwardRecovery.charge(mut r: ForwardRecovery, bytes: u64) -> bool {

@@ -405,29 +405,48 @@ Use `ForwardRead.new(capacity)` to keep the typed result alongside a
 clear, unsigned forward walk. Call `walk.next(bytes, mut at)` until
 `at` reaches the end of the supplied slice. Each call consumes through
 one boundary and returns the new `FrameBatch`, or consumes the rest of
-the slice and returns `None` for an unfinished item. Keep any arrival
-records and values the application needs.
+the slice and returns `None` for an unfinished item or a count
+refusal. A depth refusal stops at the deciding byte. Keep any
+arrival records and values the application needs.
 
 Use `walk.visit` to inspect the current `ForwardResult`. A partial
-item leaves the last boundary in force. At a complete boundary,
-`walk.finish()` consumes the walk and gives the terminal result.
+item leaves the last boundary in force. Call `walk.finish()` to
+declare the end and obtain the terminal result. If a request for
+the next bytes fails, call `walk.fail_read(length)` with the
+requested length. A failed read records the requested range and
+preserves earlier framing findings. It performs no end scan.
 The empty live prefix has no finding. Declaring the end of empty input
 gives `empty_input`. Use `result.encode(mut bytes)` for the P7 record
 with forward access. The digest fields stay absent. The caller owns
 the accumulated frame and segment reports.
 
-The walk accepts readable headers without profiles, linked P3 and P4
-frames, commits, closing indexes, offsets and locators. It checks
+The walk accepts readable headers except those declaring the stream
+profile. It reports `profile_not_checked` for other declared profiles.
+It reads P3 and P4 frames, commits, closing indexes, offsets and
+locators. It checks
 declared order, references, unit digests and the changing commit tail.
 A recipe or value declaration gives a `NotRun` rebuild state.
 Each opener starts a new dictionary and checks lineage. Earlier
 value declarations remain available.
 
+A pending ordinary frame has a broken link and contributes no
+arrivals. When its successor heals it, the reader updates the
+identifier, integrity, fold and commit prefix before delivering
+both frames in order. The original payload charge stands.
+
+An undelimitable suffix grows with each input point until the
+reader accepts a resync opener. A partial item can give a torn
+tail only at a declared end. The reader scans its kept bytes
+then and includes any recovered frames in the terminal result.
+These frames add no arrivals to the last live listing. A refused
+candidate charge ends the search and leaves the suffix visible.
+
 A wire or link error, a work stop or `ForwardUnavailable` ends this
 walk. Discard the failed walk. Earlier handovers remain valid.
-Recovery, pending links, resync openers, parity, signatures, sealing,
-hostile marks and some malformed or refused fields still require
-the separate interfaces. A partial terminal item gives `InFlight`.
+Recovery that displaces an item, nested scans, a complete failed
+witness, resync openers requiring a past digest comparison, parity,
+signatures, sealing, hostile marks and some malformed or refused
+fields still require the separate interfaces.
 
 ### Resume a forward walk
 
@@ -1213,7 +1232,9 @@ For supported forward reads the observer feeds each requested input
 point to one live `ForwardRead`. It writes each listing, segment and
 frame projection and the SHA-256 digest of the encoded result at
 that point. It writes the final result only after the terminal
-projection succeeds. A job outside the supported walk gives no
+projection succeeds. A failed request uses an independent walk to
+the failure point. A series of damaged suffix lengths uses a
+bytewise walk. A job outside the supported walk gives no
 observation, including when an earlier point succeeded.
 
 For the P7 admission cases with input files, the observer reads the

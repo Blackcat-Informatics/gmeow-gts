@@ -40,7 +40,7 @@ test "P7 a forward result holds its boundary until the byte closing the commit" 
     assert s.integrity == .Intact && s.content_digest == .Absent
 }
 
-test "P7 forward results exclude a failed step and reject a torn terminal projection" {
+test "P7 count refusal grows with the suffix and a torn tail appears only at the declared end" {
     let w = Writer.new()
     let _ = w.blob(b"alpha", .None)
     let bytes = w.finish()
@@ -48,13 +48,24 @@ test "P7 forward results exclude a failed step and reject a torn terminal projec
     let live = ForwardRead.new(cap)
     let at: u64 = 0
     let _ = live.next(bytes, mut at)?
-    let refused: Option<Option<FrameBatch>> = try { live.next(bytes, mut at)? }
-    assert refused is .None
-    assert try { live.finish()? } is .Err(.Terminated)
+    let boundary = at
+    let _ = live.next(bytes[..boundary + 1], mut at)?
+    live.visit({ view =>
+        assert view.end == .NotRead && view.findings[0].length == .Some(1)
+        assert view.findings[0].count == .Some(2) && view.findings[0].reason == .Some(.ItemCount)
+    })?
+    let _ = live.next(bytes, mut at)?
+    let limited = live.finish()?
+    assert limited.findings.len() == 1 && limited.findings[0].offset == .Some(boundary)
+    assert limited.findings[0].length == .Some(bytes.len() - boundary)
+    assert limited.segments[0].frames.is_empty() && limited.left_out == 0
     let torn = ForwardRead.new(Capacity {})
     at = 0
     let _ = torn.next(bytes[..1], mut at)?
-    assert try { torn.finish()? } is .Err(.InFlight)
+    torn.visit({ view => assert view.findings.is_empty() && view.end == .NoCommit })?
+    let tail = torn.finish()?
+    assert tail.end == .Torn && tail.left_out == 1
+    assert tail.findings[0].code == .TornTail && tail.findings[0].length == .Some(1)
 }
 
 priv fn capture_forward(d: [u8], cap: Capacity) -> ForwardResult fails {
@@ -109,4 +120,119 @@ test "P7 a later frame replaces an offsets claim with a placement error" {
     assert s.findings.len() == 1 && s.findings[0].reason == .Some(.UnorderedOrRepeated)
     assert s.findings[0].offset == .Some(offset) && s.findings[0].length == .Some(3)
     assert s.frames[1].findings[0].code == .UncommittedTail && s.frames[1].findings[0].position == .Some(3)
+}
+
+test "P7 a healed commit closes the old tail and its witness starts the next one" {
+    let w = Writer.new()
+    let _ = w.blob(b"previous", .None)
+    let _ = w.commit()
+    let original = w.last
+    let boundary = w.out.len()
+    let _ = w.blob(b"after", .None)
+    let bytes = w.finish()
+    bytes[boundary - 2] ^= 1
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    for i in 0..2 { let _ = live.next(bytes, mut at)? }
+    assert live.next(bytes, mut at)? is .Some(b) && b.items.is_empty()
+    assert at == boundary
+    live.visit({ r =>
+        let s = r.segments[0]
+        assert r.left_out == 1 && s.committed_frames == 0 && s.anchored_frames == 1
+        assert s.frames[0].findings[0].count == .Some(2)
+        assert s.frames[1].link == .Broken && s.frames[1].fold == .Opaque(.ChainBreak)
+        assert s.integrity == .Damaged && s.frames[1].findings[0].code == .ChainBreak
+    })?
+    assert live.next(bytes, mut at)? is .Some(b) && is_identifier(b.items[0], 0, 2, original)
+    let r = live.finish()?
+    let s = r.segments[0]
+    assert r.left_out == 0 && s.anchored_frames == 3 && s.committed_frames == 2
+    assert r.end == .AfterCommit && s.integrity == .Intact && s.commit_roots.len() == 1
+    assert s.frames[0].findings.is_empty() && s.frames[1].findings.len() == 1
+    assert s.frames[1].findings[0].code == .HealedLink && s.frames[1].fold == .NotContent
+    assert s.frames[2].findings[0].code == .UncommittedTail && s.frames[2].findings[0].count == .Some(1)
+}
+
+test "P7 a healed blob and its witness retain distinct judgments and charges" {
+    let w = Writer.new()
+    let _ = w.blob(b"first", .None)
+    let boundary = w.out.len()
+    let _ = w.blob(b"second", .None)
+    let bytes = w.finish()
+    bytes[boundary - 2] ^= 1
+    let r = capture_forward(bytes, Capacity { decoded_bytes_per_read: 11 })?
+    let s = r.segments[0]
+    assert s.frames[0].fold == .Folded && s.frames[0].link == .Healed
+    assert s.frames[0].charged_through_item == 5 && s.frames[1].charged_through_item == 11
+    assert s.frames[1].fold == .Folded && r.left_out == 0
+}
+
+test "P7 undelimitable bytes survive a failed request and a depth stop ends at its deciding byte" {
+    let at: u64 = 0
+    let live = ForwardRead.new(Capacity {})
+    let _ = live.next(b"\x1c", mut at)?
+    live.visit({ r =>
+        assert r.end == .Undelimitable && r.findings[0].length == .Some(1)
+    })?
+    at = 0
+    let _ = live.next(b"more", mut at)?
+    let failed = live.fail_read(8)?
+    assert failed.end == .NotRead && failed.findings.len() == 2
+    assert failed.findings[0].code == .UndelimitableInput && failed.findings[0].length == .Some(5)
+    assert failed.findings[1].code == .ReadFailed && failed.findings[1].offset == .Some(5)
+    assert failed.findings[1].length == .Some(8) && failed.left_out == 0
+    let deep = ForwardRead.new(Capacity {})
+    let bytes: Vec<u8> = Vec.filled(1026, 0x81)
+    at = 0
+    let _ = deep.next(bytes, mut at)?
+    assert at == 1025
+    let stopped = deep.finish()?
+    assert stopped.end == .NotRead && stopped.findings.len() == 1
+    assert stopped.findings[0].reason == .Some(.NestingDepth)
+    assert stopped.findings[0].offset == .Some(1024) && stopped.findings[0].length == .Some(1)
+}
+
+test "P7 a live scan resumes at the opener while a tear waits for the declared end" {
+    for torn in [false, true] {
+        let prefix = Writer.new().finish()
+        let bytes = prefix
+        let boundary = bytes.len()
+        if torn { append(mut bytes, b"\x59\xff\xff") } else { bytes.push(0xff) }
+        let offset = bytes.len()
+        append(mut bytes, resync_item(offset))
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < bytes.len() {
+            let next = walk.next(bytes[..at + 1], mut at)?
+            if next is .Some(b) { assert b.items.is_empty() }
+        }
+        walk.visit({ r =>
+            if torn { assert r.segments.len() == 1 && r.findings.is_empty() }
+            else { assert r.segments.len() == 2 && r.findings[0].length == .Some(1) }
+        })?
+        let report = walk.finish()?
+        assert report.segments.len() == 2 && report.left_out == 1
+        assert report.segments[0].length == (if torn { boundary } else { offset })
+        assert report.segments[0].integrity == (if torn { Integrity.Intact } else { .Damaged })
+        assert report.segments[1].offset == offset && report.segments[1].opener is .Resync { scanned: true, .. }
+        assert report.findings[0].code == (if torn { FindingCode.TornTail } else { .UndelimitableInput })
+        assert report.findings[0].offset == .Some(boundary)
+    }
+}
+
+test "P7 a refused resync charge stops candidate tests without truncating the damaged suffix" {
+    let bytes: Vec<u8> = [0xff]
+    append(mut bytes, resync_item(1))
+    let cut = bytes.len()
+    append(mut bytes, resync_item(cut))
+    let live = ForwardRead.new(Capacity { decoded_bytes_per_read: 4095 })
+    let at: u64 = 0
+    let _ = live.next(bytes[..cut], mut at)?
+    let _ = live.next(bytes, mut at)?
+    let report = live.finish()?
+    assert report.end == .Undelimitable && report.segments.is_empty()
+    assert report.findings.len() == 2 && report.findings[0].length == .Some(bytes.len())
+    let refusal = report.findings[1]
+    assert refusal.reason == .Some(.TotalDecoded) && refusal.count == .Some(4096)
+    assert refusal.position == .Some(0) && refusal.offset == .Some(1)
 }

@@ -1,0 +1,169 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Restore the one item count at acceptance. Bytes in a torn
+/// suffix can also contain later complete items. At declared end
+/// their fields are part of the result and their arrivals stay out
+/// of the listing. During a live search stop at the opener itself.
+priv fn resume_forward(mut r: ForwardRead, decision: ForwardDecision, end: bool) fails { ForwardUnavailable } {
+    let .Some(span) = decision.opener else { fail .Recovery }
+    if span.from < r.wire.boundary() || !end && span.to != decision.point { fail .Recovery }
+    let .Some(gap) = decision.gap else { fail .Recovery }
+    if r.suffix is .Some(i) {
+        let offset = r.result.findings[i].offset
+        r.result.findings.retain { f => f.code != .UndelimitableInput || f.offset != offset }
+        r.suffix = .None
+    }
+    if gap.code == .UndelimitableInput && !r.result.segments.is_empty() {
+        let i = r.result.segments.len() - 1
+        r.result.segments[i].integrity = .Damaged
+        r.result.segments[i].items += 1
+        r.result.segments[i].length = span.from - r.result.segments[i].offset
+    }
+    r.result.findings.push(gap)
+    sort_findings(mut r.result.findings)
+    r.result.left_out += 1
+    let previous = r.frames.links.last
+    r.wire = ForwardWire.resume(r.result.capacity, decision) catch { _ => { fail ForwardUnavailable.Recovery } }
+    r.frames.resume(span.from, r.result.segments.len())
+    r.frames.links.last = previous
+    let at: u64 = 0
+    while at < decision.replay.len() {
+        let start = at
+        let next = r.wire.next(decision.replay, mut at) catch { _ => { fail ForwardUnavailable.Recovery } }
+        let .Some(item) = next else { fail .Recovery }
+        let batch: Option<FrameBatch> = try { forward_boundary(mut r, move item, start == 0)? }
+        if batch is .None { fail .Recovery }
+    }
+}
+
+/// A refused candidate ends the search. Its charge belongs at
+/// the candidate's item, even as the damaged suffix keeps growing.
+priv fn forward_refusal(mut r: ForwardRead, finding: Finding) {
+    if r.result.segments.is_empty() {
+        r.result.findings.push(finding.clone())
+        sort_findings(mut r.result.findings)
+    } else {
+        let i = r.result.segments.len() - 1
+        r.result.segments[i].findings.push(finding.clone())
+        sort_findings(mut r.result.segments[i].findings)
+    }
+}
+
+priv fn count_remainder(mut w: ForwardWire, d: [u8], mut at: u64) fails { WireStop } {
+    if at > d.len() { fail .InvalidLength }
+    if d.len() - at > std.u64.MAX - w.received { fail .InputTooLong }
+    w.received += d.len() - at
+    at = d.len()
+}
+
+/// Deliver the framing consequence of the bytes received so far.
+/// Only a count refusal or an undelimitable suffix grows with later
+/// input. A depth refusal ends at its deciding byte.
+priv fn forward_stop(
+    mut r: ForwardRead, stop: WireStop, d: [u8], mut at: u64,
+) -> bool fails { ForwardUnavailable, WireStop } {
+    let first = r.suffix is .None
+    match stop {
+        .ItemCount { .. } => {
+            count_remainder(mut r.wire, d, mut at)?
+            r.result.end = .NotRead
+        }
+        .NestingDepth { .. } => {
+            if !first { fail ForwardUnavailable.Terminated }
+            r.result.end = .NotRead
+        }
+        .Undelimitable { .. } => {
+            if r.frames.links.pending is .Some(_) { fail ForwardUnavailable.Recovery }
+            if first {
+                let suffix = take_wire_item(mut r.wire)
+                let lost_run = r.credit.damaged(r.previous, suffix, r.wire.item_count(), r.lengths.len()) catch { _ => { fail ForwardUnavailable.Recovery } }
+                r.lost_run = .Some(move lost_run)
+            }
+            if std.mem.replace(mut r.lost_run, .None) is .Some(lost_run) {
+                let found = r.credit.search(mut lost_run, d, mut at, false) catch { _ => { fail ForwardUnavailable.Recovery } }
+                if found is .Some(decision) {
+                    if decision.refusal is .Some(f) {
+                        forward_refusal(mut r, f)
+                        r.wire.received = decision.point
+                        count_remainder(mut r.wire, d, mut at)?
+                    } else {
+                        resume_forward(mut r, decision, false)?
+                        return true
+                    }
+                } else {
+                    r.wire.received = lost_run.received
+                    r.lost_run = .Some(move lost_run)
+                }
+            } else if r.credit.refused {
+                count_remainder(mut r.wire, d, mut at)?
+            } else { fail ForwardUnavailable.Recovery }
+            r.result.end = .Undelimitable
+        }
+        _ => { fail stop }
+    }
+    let .Some(f) = r.wire.end_finding(r.wire.received)? else { fail WireStop.InvalidLength }
+    if r.suffix is .Some(i) { r.result.findings[i] = f }
+    else {
+        let offset = f.offset
+        r.result.findings.push(f)
+        sort_findings(mut r.result.findings)
+        for i in 0..r.result.findings.len() {
+            let issue = r.result.findings[i]
+            if issue.step == STEP_ITEM && issue.offset == offset { r.suffix = .Some(i) }
+        }
+    }
+    false
+}
+
+/// Finish the terminal scan before calling a suffix a tear. An
+/// accepted opener or a refused candidate needs a recovery report.
+priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
+    if r.lost_run is .Some(_) {
+        let .Some(lost_run) = std.mem.replace(mut r.lost_run, .None) else { fail .Recovery }
+        let at: u64 = 0
+        let result = r.credit.search(mut lost_run, [], mut at, true) catch { _ => { fail ForwardUnavailable.Recovery } }
+        let .Some(decision) = result else { fail .Recovery }
+        if decision.refusal is .Some(f) { forward_refusal(mut r, f) }
+        if decision.opener is .Some(_) {
+            resume_forward(mut r, decision, true)?
+            return
+        }
+    }
+    if r.wire.stopped is .Some(_) { return }
+    if r.wire.received() == 0 {
+        r.result.findings.push(Finding { code: .EmptyInput, step: STEP_ITEM })
+    } else if !r.at_boundary() {
+        if r.frames.links.pending is .Some(_) { fail .Recovery }
+        let finding = r.wire.end_finding(r.wire.received()) catch { _ => { fail ForwardUnavailable.InFlight } }
+        let .Some(f) = finding else { fail .InFlight }
+        let tail = take_wire_item(mut r.wire)
+        let scan = r.credit.torn(r.previous, tail, r.wire.item_count(), r.lengths.len()) catch { _ => { fail ForwardUnavailable.Recovery } }
+        if scan.refusal is .Some(refused) { forward_refusal(mut r, refused) }
+        if scan.opener is .Some(_) {
+            resume_forward(mut r, scan, true)?
+            return
+        }
+        r.result.findings.push(f)
+        sort_findings(mut r.result.findings)
+        r.result.left_out += 1
+        r.result.end = .Torn
+    }
+}
+
+/// Report a failed request of length bytes at the next input
+/// offset. A failed read declares no end and performs no tail scan.
+/// A closed or previously refused walk cannot fail a second time.
+pub fn ForwardRead.fail_read(move r: ForwardRead, length: u64) -> ForwardResult fails { ForwardUnavailable } {
+    if r.failed || r.wire.stopped is .Some(stop) && !(stop is .Undelimitable { .. }) { fail .Terminated }
+    r.result.findings.push(Finding {
+        code: .ReadFailed, offset: .Some(r.wire.received()), length: .Some(length), step: STEP_ITEM,
+    })
+    sort_findings(mut r.result.findings)
+    r.result.end = .NotRead
+    move r.result
+}
