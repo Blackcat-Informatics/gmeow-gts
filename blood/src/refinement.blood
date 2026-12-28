@@ -52,7 +52,7 @@ priv fn enqueue(mut p: Partition, colour: u64) {
     p.queue.push(std.u64.MAX - colour)
 }
 
-priv fn start_cell(mut p: Partition, count: u64) {
+priv fn start_cell(mut p: Partition, count: u64, queued: bool) {
     let c = p.order.len()
     for i in c..c + count {
         p.order.push(i)
@@ -62,7 +62,7 @@ priv fn start_cell(mut p: Partition, count: u64) {
         p.pending.push(false)
     }
     p.size[c] = count
-    enqueue(mut p, c)
+    if queued { enqueue(mut p, c) }
 }
 
 priv fn key_order(a: [u64], b: [u64]) -> Ordering {
@@ -143,40 +143,88 @@ priv fn refine(mut p: Partition, edges: [Vec<Incidence>]) {
     }
 }
 
-/// Fresh refinement for one connected component. Node numbers in
-/// the returned order belong to this component alone.
-priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>) -> Option<Vec<u64>> {
-    selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
-    let nodes: Map<u64, u64> = Map.new()
-    for i in selected {
-        for id in lines[i].nodes {
-            if !nodes.contains(id) { nodes.insert(id, nodes.len()) }
-        }
+/// Cell colours may have gaps after a restriction. The order and
+/// equality of colours are all that the next refinement inherits.
+@derive(Copy)
+priv struct Vertex {
+    id: u64
+    colour: u64
+}
+
+priv struct Cells {
+    nodes: Vec<Vertex> = []
+    lines: Vec<Vertex> = []
+}
+
+priv fn add_cells(mut p: Partition, side: [Vertex], start: u64, fresh: bool) {
+    let i = start
+    while i < side.len() {
+        let j = i + 1
+        while j < side.len() && side[j].colour == side[i].colour { j += 1 }
+        start_cell(mut p, j - i, fresh)
+        i = j
     }
-    let n = nodes.len()
+}
+
+/// Individualisation splits just the first node cell and enqueues
+/// the smaller fragment. On a tie the second fragment enters the queue.
+/// Rebuild incidences from the free occurrences of this call alone.
+priv fn refine_cells(lines: [MaskedLine], mut cells: Cells, choice: Option<u64>) {
     let p = Partition {}
-    start_cell(mut p, n)
+    let n = cells.nodes.len()
+    if choice is .Some(id) {
+        let count: u64 = 0
+        for i in 0..n {
+            if cells.nodes[i].colour != cells.nodes[0].colour { break }
+            if cells.nodes[i].id == id { cells.nodes.swap(0, i) }
+            count += 1
+        }
+        start_cell(mut p, 1, count > 2)
+        start_cell(mut p, count - 1, count == 2)
+        add_cells(mut p, cells.nodes, count, false)
+    } else {
+        add_cells(mut p, cells.nodes, 0, true)
+    }
+    add_cells(mut p, cells.lines, 0, choice == .None)
+    let nodes: Map<u64, u64> = Map.new()
+    for i in 0..n { nodes.insert(cells.nodes[i].id, i) }
     let edges: Vec<Vec<Incidence>> = []
-    for i in 0..n + selected.len() { edges.push([]) }
-    let start: u64 = 0
-    for j in 0..selected.len() {
-        let line = lines[selected[j]]
+    for i in 0..p.order.len() { edges.push([]) }
+    for i in 0..cells.lines.len() {
         let ids: Vec<u64> = []
-        for id in line.nodes {
-            let .Some(local) = nodes.get_cloned(id) else { return .None }
-            ids.push(local)
+        for id in lines[cells.lines[i].id].nodes {
+            if nodes.get_cloned(id) is .Some(local) { ids.push(local) }
         }
-        connect_line(mut edges, n + j, ids)
-        if j + 1 == selected.len() || line.bytes.view_of() != lines[selected[j + 1]].bytes.view_of() {
-            start_cell(mut p, j + 1 - start)
-            start = j + 1
-        }
+        connect_line(mut edges, n + i, ids)
     }
     refine(mut p, edges)
-    let order: Vec<u64> = []
+    let ordered = Cells {}
     for i in 0..n {
-        if p.size[i] != 1 { return .None }
-        order.push(nodes.keys_view()[p.order[i]])
+        let v = p.order[i]
+        ordered.nodes.push(Vertex { id: cells.nodes[v].id, colour: p.colour[v] })
     }
-    .Some(move order)
+    for i in n..p.order.len() {
+        let v = p.order[i]
+        ordered.lines.push(Vertex { id: cells.lines[v - n].id, colour: p.colour[v] })
+    }
+    cells = move ordered
+}
+
+/// Only a top component starts from one node cell and the complete
+/// masked-line encodings. Nested calls inherit a stable pair.
+priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>) -> Cells {
+    selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
+    let seen: Set<u64> = Set.new()
+    let cells = Cells {}
+    let colour: u64 = 0
+    for i in 0..selected.len() {
+        let id = selected[i]
+        if i > 0 && lines[id].bytes.view_of() != lines[selected[i - 1]].bytes.view_of() { colour = i }
+        cells.lines.push(Vertex { id, colour })
+        for node in lines[id].nodes {
+            if seen.insert(node) { cells.nodes.push(Vertex { id: node, colour: 0 }) }
+        }
+    }
+    refine_cells(lines, mut cells, .None)
+    cells
 }

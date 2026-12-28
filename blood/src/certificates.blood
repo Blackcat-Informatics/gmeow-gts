@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A certificate in preorder. Each level gives (s, E, number of
+/// children). Entries begin with the largest path position in the line.
+/// The separate node order gives final positions, including offsets.
+priv struct Level {
+    count: u64
+    entries: Vec<std.bytes.Bytes>
+    children: u64
+}
+
+priv struct Certificate {
+    first: u64
+    order: Vec<u64> = []
+    levels: Vec<Level> = []
+}
+
+priv fn entry_order(a: [std.bytes.Bytes], b: [std.bytes.Bytes]) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        let order = byte_order(a[i], b[i])
+        if order != .Equal { return order }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Compare typed lists. A length difference matters only after all
+/// common members have compared equal, including their descendants.
+priv fn certificate_order(a: Certificate, b: Certificate) -> Ordering {
+    let stack: Vec<(u64, Ordering)> = [(1, .Equal)]
+    let i: u64 = 0
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let (remaining, order) = stack[top]
+        if remaining == 0 {
+            if order != .Equal { return order }
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = (remaining - 1, order)
+        let x = a.levels[i]
+        let y = b.levels[i]
+        if x.count != y.count { return x.count.cmp(y.count) }
+        let entries = entry_order(x.entries, y.entries)
+        if entries != .Equal { return entries }
+        stack.push((std.num.min(x.children, y.children), x.children.cmp(y.children)))
+        i += 1
+    }
+    .Equal
+}
+
+priv fn component_identity(c: Certificate, key: [u32; 8]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(key)
+    let sizes = std.bytes.Bytes.new()
+    for level in c.levels {
+        sizes.clear()
+        sizes.push_u64_be(level.count)
+        sizes.push_u64_be(level.entries.len())
+        h.update(sizes)
+        for entry in level.entries { h.update(entry) }
+        sizes.clear()
+        sizes.push_u64_be(level.children)
+        h.update(sizes)
+    }
+    h.finish()
+}
+
+priv struct Fixing {
+    fixed: Vec<u64> = []
+    entries: Vec<std.bytes.Bytes> = []
+    pending: Vec<Cells> = []
+    nested: Vec<Certificate> = []
+}
+
+priv fn assemble(names: [Symbol], nodes: TermNodes, first: u64, move work: Fixing) -> Certificate {
+    work.nested.sort_by { a, b => {
+        let order = certificate_order(a, b)
+        if order == .Equal { source_order(names, nodes, a.first, b.first) } else { order }
+    } }
+    let level = Level { count: work.fixed.len(), entries: move work.entries, children: work.nested.len() }
+    let result = Certificate { first, order: move work.fixed, levels: [move level] }
+    for child in move work.nested {
+        for id in child.order { result.order.push(id) }
+        for part in move child.levels { result.levels.push(move part) }
+    }
+    result
+}

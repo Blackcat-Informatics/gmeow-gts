@@ -84,46 +84,23 @@ priv struct Component {
     positions: Map<u64, u64>
 }
 
-/// A discrete partition takes L1 rule 1. Every entry is emitted at
-/// this call, ordered by its largest path position and then its bytes.
-priv fn discrete_component(
+/// Use path positions for the certificate and preorder positions for
+/// the component's contribution to the canonical line sequence.
+priv fn label_component(
     names: [Symbol], nodes: TermNodes, lines: [MaskedLine], move selected: Vec<u64>, key: [u32; 8],
 ) -> Option<Component> {
-    let .Some(order) = fresh(lines, mut selected) else { return .None }
+    let cells = fresh(lines, mut selected)
+    let .Some(c) = search_component(names, nodes, lines, move cells) else { return .None }
     let positions: Map<u64, u64> = Map.new()
-    let first = order[0]
-    for i in 0..order.len() {
-        positions.insert(order[i], i)
-        if source_order(names, nodes, order[i], first) == .Less { first = order[i] }
-    }
-    let entries: Vec<std.bytes.Bytes> = []
-    for i in selected {
-        let largest: u64 = 0
-        let .Some(bytes) = fixed_line(lines[i], positions, 0, mut largest) else { return .None }
-        let entry = std.bytes.Bytes.with_capacity(8 + bytes.len())
-        entry.push_u64_be(largest)
-        entry.push_bytes(bytes)
-        entries.push(move entry)
-    }
-    entries.sort_by { a, b => byte_order(a, b) }
-    let header = std.bytes.Bytes.new()
-    header.push_u64_be(order.len())
-    header.push_u64_be(entries.len())
-    let h = gts.blake3.Hasher.derive(key)
-    h.update(header)
-    for entry in entries { h.update(entry) }
-    let children: [u8; 8] = [0; 8]
-    h.update(children)
-    .Some(Component { identity: h.finish(), first, selected: move selected, positions: move positions })
+    for i in 0..c.order.len() { positions.insert(c.order[i], i) }
+    .Some(Component { identity: component_identity(c, key), first: c.first, selected: move selected, positions: move positions })
 }
 
-/// A non-discrete partition needs another rule. Never use a label or
-/// an insertion order to assign the remaining positions.
 priv fn fix_components(names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>) -> bool {
     let components: Vec<Component> = []
     let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
     for selected in move connected(lines) {
-        let .Some(c) = discrete_component(names, nodes, lines, move selected, key) else { return false }
+        let .Some(c) = label_component(names, nodes, lines, move selected, key) else { return false }
         components.push(move c)
     }
     components.sort_by { a, b => {

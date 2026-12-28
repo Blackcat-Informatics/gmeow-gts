@@ -58,11 +58,70 @@ test "L1 blank identities are local to each segment and equal components get dis
     assert read_sound(single.finish(), ReadOptions {})?.content_digest == r.content_digest
 }
 
-test "L1 unresolved symmetry does not borrow positions from the dictionary" {
+test "L1 section 12.2 directed cycles choose attaining children and independent copy offsets" {
+    let file: Vec<u8> = []
+    for i in 0..2 {
+        let w = Writer.for_append(mut file, ReadOptions {})?
+        path_dictionary(mut w, b"abcd")
+        quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x02\x01\x21\x83\x01\x01\x01")
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read_sound(file, ReadOptions {})?
+    let expected = std.enc.hex_decode_vec("aad8fba9f3f9b55f69d2d2d7bdbc48f43f5164eaec2b947ce5870077c50501fd")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+}
+
+test "L1 section 12.4 twins split into two nested components with equal certificates" {
     let w = Writer.new()
     path_dictionary(mut w, b"abcd")
-    quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x02\x01\x21\x83\x01\x01\x01")
+    quad_frame(mut w, 4, b"\x84\x81\x82\x81\x01\x04\x81\x82\x00\x04\x84\x03\x01\x20\x01\x84\x01\x00\x01\x00")
     let _ = w.commit()
-    let r = read(w.finish(), ReadOptions {})
-    assert r.content_digest == .Unsupported && r.segments[0].content_digest == .Unsupported
+    let r = read_sound(w.finish(), ReadOptions {})?
+    let expected = std.enc.hex_decode_vec("c43f6553b89c4b7f1b23be4d94203d0d1571f0a197e373aeb413af87c1b2953b")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+}
+
+test "L1 section 12.6 the singleton counts in nested certificates order the two components" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x09\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x89")
+    for ch in b"abcdefghi" {
+        p.push_byte(0x41)
+        p.push_byte(ch)
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    quad_frame(mut w, 8, b"\x84\x81\x82\x81\x01\x08\x81\x82\x00\x08\x88\x03\x01\x20\x01\x04\x00\x01\x00\x88\x01\x00\x01\x00\x03\x01\x20\x02")
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    let expected = std.enc.hex_decode_vec("05ba28bf4bce28c3e4113f8de9adf8cbf549e6de2550db47de69ddbd9bc652f6")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+}
+
+test "L1 K4PAIR skips the first source when its certificate does not attain" {
+    let file = Dataset {}
+    // a2 has the smallest source. Of the attaining nodes a0, a1,
+    // b0 and b1, b1 has the smallest source.
+    for label in b"cdafebgh" {
+        let _ = intern_symbol(mut file, blank_symbol(0, [label]))
+    }
+    let p = intern_symbol(mut file, Symbol { text: "p" })
+    let edges = [
+        (0u64, 1u64), (0, 2), (0, 3), (1, 2), (1, 3),
+        (4, 5), (4, 6), (4, 7), (5, 6), (5, 7), (2, 6), (3, 7),
+    ]
+    let lines: Vec<MaskedLine> = []
+    let selected: Vec<u64> = []
+    for (a, b) in edges {
+        for (s, o) in [(a, b), (b, a)] {
+            selected.push(lines.len())
+            lines.push(statement_line(file, Quad { subject: s, predicate: p, object: o, graph: .None }, 0))
+        }
+    }
+    let cells = fresh(lines, mut selected)
+    let result = search_component(file.names.keys_view(), TermNodes {}, lines, move cells)
+    assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8
 }

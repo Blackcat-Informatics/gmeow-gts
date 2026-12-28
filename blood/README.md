@@ -166,12 +166,13 @@ triple candidates before union. This includes components that name a triple
 reserved later in the same segment. A size refusal spends no labelled bytes.
 
 The reader computes the L1 digest for empty folds and combinations of quads,
-reifier bindings, annotations, empty graphs, blob declarations and records. The digest supports IRIs, blank nodes, typed literals in all
+reifier bindings, annotations, empty graphs, blob declarations and records.
+The digest supports IRIs, blank nodes, typed literals in all
 storage forms and language literals with either direction or none. A rebuilt
 lexical form and its inline spelling denote the same literal. Typed values
 also contribute one record per distinct pair. A literal stored only as
-text contributes no pair. The reader includes accepted bindings and suppression entries in the digest even when
-their targets are unresolved.
+text contributes no pair. The reader includes accepted bindings and
+suppression entries in the digest even when their targets are unresolved.
 
 The reader stores a triple by the ids of its components. When a triple
 appears inside another triple, the labelled set gives it one term node and
@@ -190,15 +191,18 @@ its identity with the same triple in the dictionary. Other triple leaves
 keep their unnamed slots and all their named components in the record.
 
 For blank nodes the reader separates connected components and refines each
-one independently. When every node has its own cell, it fixes positions by
-colour, hashes each component certificate and orders components by identity.
-A component that needs nesting or branching gives `ContentDigest.Unsupported`.
+one independently. It fixes singleton cells in colour order. Each remaining
+component inherits the parent partitions restricted to its nodes and lines.
+When no singleton remains, the reader branches on the first cell and chooses
+the least certificate. If every member is a twin of the first, one child
+suffices. The reader uses path positions in certificates and final positions
+in the line digest. It orders top components by certificate identity.
 Unused ordinary dictionary terms contribute no lines. The byte limit charges
 each distinct line and record in the segment folds and then in the file fold.
 A refusal leaves the graph and blob set available. `ContentDigest.Unsupported`
 marks a fold that still needs graph or value resolution and later folds whose
 remaining byte allowance depends on that work. The reader does not yet meter
-labelling work units.
+labelling work units. Search can be expensive on symmetric graphs.
 
 The reader admits no signing or opening keys. It reports an unverified signature
 for each eligible record. An unknown algorithm under a foreign declaration
@@ -210,8 +214,7 @@ for visibility. A damaged region counts toward `left_out` only when reading resu
 A torn tail always counts.
 
 Binding target checks and suppression matching and hiding remain incomplete.
-The engine also lacks nested labelling,
-branch search, canonical writing and verification,
+The engine also lacks canonical writing and verification,
 summary, string and source index checks, signature verification, secure acceptance policy,
 sealing and opening, forward and sparse
 access, honoured marks, conversion from the first generation, later part and profile checks,

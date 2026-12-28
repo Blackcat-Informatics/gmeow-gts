@@ -1,0 +1,165 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn singleton(nodes: [Vertex], i: u64) -> bool {
+    let c = nodes[i].colour
+    (i == 0 || nodes[i - 1].colour != c) && (i + 1 == nodes.len() || nodes[i + 1].colour != c)
+}
+
+/// Restrict the two parent partitions in their own order. Free
+/// occurrences alone connect the lines of each nested call.
+priv fn restrict_cells(cells: Cells, rows: [Vertex], free: [MaskedLine]) -> Vec<Cells> {
+    let children: Vec<Cells> = []
+    let group: Map<u64, u64> = Map.new()
+    let index = Vec.filled<u64>(rows.len(), 0)
+    for part in move connected(free) {
+        let n = children.len()
+        children.push(Cells {})
+        for j in part {
+            index[j] = n
+            for id in free[j].nodes { group.insert(id, n) }
+        }
+    }
+    for node in cells.nodes {
+        if group.get_cloned(node.id) is .Some(i) { children[i].nodes.push(node) }
+    }
+    for j in 0..rows.len() { children[index[j]].lines.push(rows[j]) }
+    children
+}
+
+/// Fix singleton cells in colour order. Path positions are local to
+/// an ancestor chain. Each sibling starts at the same next position.
+priv fn fix_singletons(lines: [MaskedLine], cells: Cells, mut path: Map<u64, u64>) -> Option<Fixing> {
+    let work = Fixing {}
+    for i in 0..cells.nodes.len() {
+        if singleton(cells.nodes, i) {
+            let id = cells.nodes[i].id
+            path.insert(id, path.len())
+            work.fixed.push(id)
+        }
+    }
+    let rows: Vec<Vertex> = []
+    let free: Vec<MaskedLine> = []
+    for v in cells.lines {
+        let line = lines[v.id]
+        let rest = MaskedLine {}
+        for id in line.nodes {
+            if !path.contains(id) { rest.nodes.push(id) }
+        }
+        if !rest.nodes.is_empty() {
+            rows.push(v)
+            free.push(move rest)
+        } else {
+            let largest: u64 = 0
+            let .Some(bytes) = fixed_line(line, path, 0, mut largest) else { return .None }
+            let entry = std.bytes.Bytes.with_capacity(8 + bytes.len())
+            entry.push_u64_be(largest)
+            entry.push_bytes(bytes)
+            work.entries.push(move entry)
+        }
+    }
+    work.entries.sort_by { a, b => byte_order(a, b) }
+    if !rows.is_empty() { work.pending = restrict_cells(cells, rows, free) }
+    .Some(move work)
+}
+
+/// A line colour fixes its complete original mask. Preserve every
+/// occurrence, including repeated nodes inside triples and records.
+@derive(Eq, Hash)
+priv struct Image {
+    colour: u64
+    nodes: Vec<u64>
+}
+
+/// A transposition of two nodes in this call fixes its ancestors and
+/// every line outside it. If all transpositions with the first node
+/// preserve the set, every child attains the same certificate (L1 §7.10).
+priv fn one_twin_class(lines: [MaskedLine], cells: Cells, target: [u64]) -> bool {
+    let set: Set<Image> = Set.new()
+    for v in cells.lines { set.insert(Image { colour: v.colour, nodes: lines[v.id].nodes.clone() }) }
+    let first = target[0]
+    for i in 1..target.len() {
+        let other = target[i]
+        for v in cells.lines {
+            let ids = lines[v.id].nodes
+            if !ids.contains(first) && !ids.contains(other) { continue }
+            let image = Image { colour: v.colour, nodes: [] }
+            for id in ids { image.nodes.push(if id == first { other } else if id == other { first } else { id }) }
+            if !set.contains(image) { return false }
+        }
+    }
+    true
+}
+
+priv struct Call {
+    first: u64
+    cells: Cells
+    choices: Vec<u64> = []
+    next: u64 = 0
+    work: Fixing = Fixing {}
+    best: Option<Certificate> = .None
+}
+
+priv fn new_call(names: [Symbol], nodes: TermNodes, lines: [MaskedLine], move cells: Cells) -> Call {
+    let first = cells.nodes[0].id
+    let branch = true
+    for i in 0..cells.nodes.len() {
+        let id = cells.nodes[i].id
+        if source_order(names, nodes, id, first) == .Less { first = id }
+        if singleton(cells.nodes, i) { branch = false }
+    }
+    let choices: Vec<u64> = []
+    if branch {
+        for v in cells.nodes {
+            if v.colour != cells.nodes[0].colour { break }
+            choices.push(v.id)
+        }
+        choices.sort_by { a, b => source_order(names, nodes, a, b) }
+        if one_twin_class(lines, cells, choices) { choices.truncate(1) }
+    }
+    Call { first, cells: move cells, choices: move choices }
+}
+
+/// L1 §6. Use an explicit stack so a long chain of restrictions
+/// consumes no native call stack. Explore children in source order
+/// and retain the first attaining child on a tie.
+priv fn search_component(
+    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], move cells: Cells,
+) -> Option<Certificate> {
+    let stack: Vec<Call> = [new_call(names, nodes, lines, move cells)]
+    let path: Map<u64, u64> = Map.new()
+    let result: Option<Certificate> = .None
+    while (try stack.pop()).ok() is .Some(call) {
+        if std.mem.replace(mut result, .None) is .Some(child) { call.work.nested.push(move child) }
+        if call.work.fixed.is_empty() {
+            let current = Cells {}
+            if call.choices.is_empty() {
+                current = std.mem.replace(mut call.cells, Cells {})
+            } else {
+                let id = call.choices[call.next]
+                call.next += 1
+                current = if call.next == call.choices.len() {
+                    std.mem.replace(mut call.cells, Cells {})
+                } else { call.cells.clone() }
+                refine_cells(lines, mut current, .Some(id))
+            }
+            let .Some(work) = fix_singletons(lines, current, mut path) else { return .None }
+            call.work = move work
+        }
+        if (try call.work.pending.pop()).ok() is .Some(next) {
+            stack.push(move call)
+            stack.push(new_call(names, nodes, lines, move next))
+            continue
+        }
+        for id in call.work.fixed { let _ = path.remove(id) }
+        let candidate = assemble(names, nodes, call.first, std.mem.replace(mut call.work, Fixing {}))
+        if call.best is .None || call.best is .Some(prior) && certificate_order(candidate, prior) == .Less {
+            call.best = .Some(move candidate)
+        }
+        if call.next < call.choices.len() { stack.push(move call) }
+        else { result = move call.best }
+    }
+    result
+}
