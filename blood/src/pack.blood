@@ -100,6 +100,10 @@ priv fn pack_fields(p: Pack) -> (std.bytes.Bytes, std.bytes.Bytes) {
 /// written for an empty directory, which fails with out_of_range.
 pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
     if p.count == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    write_pack(mut w, p)
+}
+
+priv fn write_pack(mut w: Writer, p: Pack) -> [u8; 32] {
     let fields = pack_fields(p)
     for entry in p.locations {
         w.locations.push(PackLocation { digest: entry.0, frame: w.peaks.count - 1, member: entry.1 })

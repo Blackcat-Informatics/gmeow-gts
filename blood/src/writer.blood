@@ -149,15 +149,19 @@ pub fn Writer.blob(mut w: Writer, bytes: [u8], media: Option<str>) -> [u8; 32] {
 /// Declares bytes stored elsewhere. The name and length are computed from the supplied bytes.
 pub fn Writer.external(mut w: Writer, bytes: [u8], media: Option<str>) -> [u8; 32] {
     let digest = w.keys.unit_digest(bytes)
+    write_external(mut w, digest, bytes.len(), media)
+    digest
+}
+
+priv fn write_external(mut w: Writer, digest: [u8; 32], length: u64, media: Option<str>) {
     let content = std.bytes.Bytes.new()
     put_array(mut content, 3)
     put_array(mut content, 2)
     put_uint(mut content, 1)
     put_bytes(mut content, digest)
-    put_uint(mut content, bytes.len())
+    put_uint(mut content, length)
     put_media(mut content, media)
     let _ = emit(mut w, EXTERNAL, content, b"")
-    digest
 }
 
 /// Emits a blob as units of at most size bytes. A single unit uses a blob frame.

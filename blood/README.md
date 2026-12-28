@@ -79,6 +79,14 @@ The dictionary and row frames follow P7 order and cuts. A commit, a
 full index with statistics and content digest, parity, offsets and a
 locator close the segment.
 
+`graph.canonical_with_blobs(sources, capacity)` includes blob declarations.
+Use `BlobSource.Present` for bytes and `BlobSource.External` for a digest
+and length. Each declaration has an optional media type. Declarations
+of one name share their bytes and media types. Conflicting lengths fail
+with `ConflictingDeclaration`. The writer emits each distinct unit once,
+even when a recipe uses it before its own blob declaration. Packs split
+when the next body would bring the total above 16 MiB.
+
 The writer uses plain storage and claims the canonical head. It emits
 no profile, lineage or signatures. The labelled line, byte and work
 limits apply to the folded graph. Invalid input and a refused labelling
@@ -219,8 +227,9 @@ last usable full index's digest. The reader retains the positions, digest
 and exact charge of the segment's own labelling run. It charges the same
 amount at stage 6 after signature verification, before checking the labels.
 
-The structure level rebuilds the dictionary, rows and commit for each
-segment whose fold contains only IRIs and no records. It compares the
+The structure level rebuilds the blob packs, external declarations,
+dictionary, rows and commit for a segment containing IRI graphs and
+blobs. It uses the segment's own verified bytes for each present blob. It compares the
 frame identifiers, checks the full index and locates parity from the
 actual stored lengths. A damaged parity payload does not change this
 judgement. A missing or misplaced parity frame does. A counted frame
@@ -228,8 +237,7 @@ failure limits the comparison to that frame and earlier item kinds.
 
 A comparison that needs unsupported reconstruction gives `Unavailable`.
 This state has no wire encoding. When all levels are available,
-`first_difference()` names
-the first violation. The finding belongs to the frame at that position
+`first_difference()` names the first violation. The finding belongs to the frame at that position
 or to the segment when the position names no frame. It leaves the fold
 unchanged.
 

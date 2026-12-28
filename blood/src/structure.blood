@@ -168,13 +168,9 @@ priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel 
     let .Some(file) = dataset else { return .Unavailable }
     if !s.graph.complete || !s.graph.uses.iris_only || !s.graph.records.is_empty()
         || !s.graph.values.is_empty() || s.graph.overflow { return .Unavailable }
-    for state in s.states {
-        for m in state.members {
-            if m.kind != VALUE && m.kind != CHUNK { return .Unavailable }
-        }
-    }
     let w = start_segment(gts.hash.Contexts.new(), false, .None, s.report.profile, true)
     w.reconstruct = true
+    if !reconstruct_blobs(mut w, s) { return .Unavailable }
     canonical_rows(mut w, to_iri_graph(file, s.graph))
     let _ = w.commit()
     compare_sequence(s, w.expected)

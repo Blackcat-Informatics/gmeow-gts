@@ -66,31 +66,41 @@ priv fn order_media(mut types: Vec<str>) {
     types = move distinct
 }
 
-priv fn collect_blobs(segments: [Segment], mut by_name: Map<DigestKey, u64>) -> Vec<BlobEntry> {
-    let blobs: Vec<BlobEntry> = []
-    for s in segments {
-        for i in 0..s.states.len() {
-            let r: u64 = 0
-            for m in s.states[i].members {
-                if m.kind == CHUNK { continue }
-                if m.kind == VALUE {
-                    r += 1
-                    continue
-                }
-                let state = RebuildState.Verified
-                if m.kind == RECIPE {
-                    state = s.report.frames[i].rebuilds[r].state
-                    r += 1
-                }
-                let index = by_name.get_cloned(digest_key(m.digest)) ?? blobs.len()
-                if index == blobs.len() {
-                    by_name.insert(digest_key(m.digest), index)
-                    blobs.push(BlobEntry { digest: m.digest, length: m.length, media_types: [], state: .External })
-                }
-                add_declaration(mut blobs[index], m, state)
+priv fn collect_declarations(s: Segment, mut by_name: Map<DigestKey, u64>, mut blobs: Vec<BlobEntry>) {
+    for i in 0..s.states.len() {
+        let r: u64 = 0
+        for m in s.states[i].members {
+            if m.kind == CHUNK { continue }
+            if m.kind == VALUE {
+                r += 1
+                continue
             }
+            let state = RebuildState.Verified
+            if m.kind == RECIPE {
+                state = s.report.frames[i].rebuilds[r].state
+                r += 1
+            }
+            let index = by_name.get_cloned(digest_key(m.digest)) ?? blobs.len()
+            if index == blobs.len() {
+                by_name.insert(digest_key(m.digest), index)
+                blobs.push(BlobEntry { digest: m.digest, length: m.length, media_types: [], state: .External })
+            }
+            add_declaration(mut blobs[index], m, state)
         }
     }
+}
+
+priv fn sort_blobs(mut blobs: Vec<BlobEntry>) {
+    blobs.sort_by { a, b => {
+        if precedes(a.digest, b.digest) { Ordering.Less }
+        else if precedes(b.digest, a.digest) { Ordering.Greater }
+        else { Ordering.Equal }
+    } }
+}
+
+priv fn collect_blobs(segments: [Segment], mut by_name: Map<DigestKey, u64>) -> Vec<BlobEntry> {
+    let blobs: Vec<BlobEntry> = []
+    for s in segments { collect_declarations(s, mut by_name, mut blobs) }
     for entry in mut blobs { order_media(mut entry.media_types) }
     blobs
 }
@@ -109,10 +119,6 @@ priv fn blob_set(mut segments: Vec<Segment>) -> Vec<BlobEntry> {
             }
         }
     }
-    blobs.sort_by { a, b => {
-        if precedes(a.digest, b.digest) { Ordering.Less }
-        else if precedes(b.digest, a.digest) { Ordering.Greater }
-        else { Ordering.Equal }
-    } }
+    sort_blobs(mut blobs)
     blobs
 }

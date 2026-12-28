@@ -76,3 +76,51 @@ test "P7 well formed extra dictionary terms differ at the cut, before the missin
     let r = read(w.finish(), ReadOptions {})?
     assert r.segments[0].canonical_result.first_difference() == .Some(Difference { check: .Terms, position: 1 })
 }
+
+test "P4 a shared unit remains a blob and both references survive in the recipe" {
+    let unit: Vec<u8> = []
+    for i in 0..262144 { unit.push(0) }
+    let pair = unit.clone()
+    append(mut pair, unit)
+    let digest = gts.hash.Contexts.new().unit_digest(unit)
+    let sources: Vec<BlobSource> = [
+        .Present { bytes: pair.clone(), media: .None },
+        .External { digest, length: unit.len(), media: .Some("b") },
+        .Present { bytes: unit.clone(), media: .Some("aa") },
+        .Present { bytes: unit.clone(), media: .Some("aa") },
+    ]
+    let bytes = IriGraph {}.canonical_with_blobs(sources, Capacity {})?
+    let r = read_sound(bytes, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    assert s.frames[0].frame_type == .Some(PACK)
+    assert s.frames[0].verified.len() == 2
+    assert s.frames[0].verified[0].member == .Some(0) && s.frames[0].verified[0].bytes == unit
+    assert s.frames[0].verified[1].member == .Some(1) && s.frames[0].verified[1].bytes == pair
+    assert s.frames[1].frame_type == .Some(EXTERNAL)
+    assert s.frames[2].frame_type == .Some(COMMIT)
+    let .Some(blobs) = r.blobs else { fail BadIndexFixture {} }
+    assert blobs.len() == 2
+    for entry in blobs {
+        if entry.digest == digest {
+            assert entry.media_types.len() == 2 && entry.media_types[0] == "b" && entry.media_types[1] == "aa"
+        }
+    }
+}
+
+test "P4 external names stay distinct from the present empty blob and reject conflicting lengths" {
+    let key = gts.hash.Contexts.new().unit_digest(b"absent")
+    let sources: Vec<BlobSource> = [
+        .External { digest: key, length: 6, media: .None },
+        .Present { bytes: [], media: .None },
+    ]
+    let bytes = IriGraph {}.canonical_with_blobs(sources, Capacity {})?
+    let r = read_sound(bytes, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.canonical_result.structure == .Verified
+    assert s.frames[0].verified[0].bytes.is_empty()
+    assert s.frames[1].frame_type == .Some(EXTERNAL)
+    sources.push(.External { digest: key, length: 5, media: .Some("x") })
+    let rejected: Option<Vec<u8>> = try { IriGraph {}.canonical_with_blobs(sources, Capacity {})? }
+    assert rejected == .None
+}

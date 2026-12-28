@@ -76,22 +76,36 @@ priv fn graph_index(graph: IriGraph, digest: [u8; 32]) -> FoldIndex {
 /// work limits apply to the fold. Invalid rows and labelling refusals
 /// return Refused. Exhausting the work budget returns OwnFoldLabelling.
 pub fn IriGraph.canonical(g: IriGraph, capacity: Capacity) -> Vec<u8> fails { Refused, ReadStopped } {
+    g.canonical_with_blobs([], capacity)?
+}
+
+/// Combine the graph and declarations in a single canonical segment.
+/// Equal blob names share their bytes and media types. Conflicting lengths
+/// fail with ConflictingDeclaration before the writer returns any bytes.
+/// The graph and labelling refusals are those of IriGraph.canonical.
+pub fn IriGraph.canonical_with_blobs(
+    g: IriGraph, sources: [BlobSource], capacity: Capacity,
+) -> Vec<u8> fails { Refused, ReadStopped } {
     let file = iri_dataset(g)?
-    if line_count(file.graph) > capacity.labelled_lines {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
+    let blobs = source_set(w.keys, sources)?
+    if line_count(file.graph) + blobs.entries.len() > capacity.labelled_lines {
         fail Refused { finding: Finding { code: .LabellingRefused, reason: .Some(.RefusalSize) } }
     }
     let credit = LabellingCredit { remaining: capacity.labelling_units }
     let budget = Budget { limit: capacity.labelled_bytes_per_read }
     let findings: Vec<Finding> = []
     let labels = OwnLabels {}
-    let result = label_set([], file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
+    let result = label_set(blobs.entries, file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
     let .Present(digest) = result else {
         fail Refused { finding: findings[0].clone() }
     }
     let graph = to_iri_graph(file, file.graph)
-    let w = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
+    if !blobs.entries.is_empty() { write_sources(mut w, blobs, sources) }
     canonical_rows(mut w, graph)
     let _ = w.commit()
-    write_index(mut w, .Some(graph_index(graph, digest)))
+    let index = graph_index(graph, digest)
+    index.records = blobs.entries.len()
+    write_index(mut w, .Some(move index))
     finish_directory(move w, true, INDEX)?
 }
