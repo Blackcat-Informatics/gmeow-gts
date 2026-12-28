@@ -41,7 +41,9 @@ priv fn variant(d: [u8], mut at: u64, largest: u64, foreign: bool) -> u64 fails 
 
 /// A preorder stack of remaining children avoids recursive calls for nested triples.
 /// A triple contains a foreign blank exactly when the count increased in its subtree.
-priv fn leaf(d: [u8], mut at: u64, foreign: bool, mut bad_triple: bool) fails { gts.cbor.Violation } {
+priv fn leaf(
+    d: [u8], mut at: u64, foreign: bool, mut bad_triple: bool, mut size: SizeFacts,
+) fails { gts.cbor.Violation } {
     let stack: Vec<(u64, u64)> = [(1, 0)]
     let blanks: u64 = 0
     while !stack.is_empty() {
@@ -55,7 +57,8 @@ priv fn leaf(d: [u8], mut at: u64, foreign: bool, mut bad_triple: bool) fails { 
         stack[i] = (top.0 - 1, top.1)
         let tag = variant(d, mut at, 3, foreign)?
         if tag == 1 {
-            let _ = gts.cbor.read_uint(d, mut at)?
+            let id = gts.cbor.read_uint(d, mut at)?
+            if i > 0 { size.components.push(id) }
         } else if tag == 2 {
             gts.cbor.read_record(d, mut at, 2)?
             let _ = gts.cbor.read_fixed(d, mut at, 32)?
@@ -63,14 +66,17 @@ priv fn leaf(d: [u8], mut at: u64, foreign: bool, mut bad_triple: bool) fails { 
             blanks += 1
         } else {
             gts.cbor.read_record(d, mut at, 3)?
+            if i > 0 { size.count += 1 }
             stack.push((3, blanks))
         }
     }
 }
 
-priv fn binding(d: [u8], mut at: u64, foreign: bool, mut invalid: bool) fails { gts.cbor.Violation } {
+priv fn binding(
+    d: [u8], mut at: u64, foreign: bool, mut invalid: bool, mut facts: SizeFacts,
+) fails { gts.cbor.Violation } {
     gts.cbor.read_record(d, mut at, 2)?
-    leaf(d, mut at, foreign, mut invalid)?
+    leaf(d, mut at, foreign, mut invalid, mut facts)?
     if variant(d, mut at, 3, foreign)? == 1 {
         qualified(d, mut at, foreign)?
     } else {
@@ -78,28 +84,30 @@ priv fn binding(d: [u8], mut at: u64, foreign: bool, mut invalid: bool) fails { 
     }
 }
 
-priv fn entries(d: [u8], count: u64, suppress: bool, foreign: bool) fails { gts.cbor.Violation } {
+priv fn entries(
+    d: [u8], count: u64, suppress: bool, foreign: bool, mut facts: SizeFacts,
+) fails { gts.cbor.Violation } {
     let at: u64 = 0
     let n = gts.cbor.read_array(d, mut at)?
     let invalid = false
     for i in 0..n {
         let kind = if suppress { variant(d, mut at, 8, foreign)? } else { 8u64 }
         if kind == 8 {
-            binding(d, mut at, foreign, mut invalid)?
+            binding(d, mut at, foreign, mut invalid, mut facts)?
         } else if kind == 5 {
             qualified(d, mut at, foreign)?
         } else if kind == 2 || kind == 6 || kind == 7 {
             let size: u64 = if kind == 6 { 3 } else { 4 }
             gts.cbor.read_record(d, mut at, size)?
-            for j in 1..size { leaf(d, mut at, foreign, mut invalid)? }
+            for j in 1..size { leaf(d, mut at, foreign, mut invalid, mut facts)? }
             let start = at
             let fields = gts.cbor.read_array(d, mut at)?
             if fields == 0 { refuse(start, .WrongLength)? }
             let option = enumeration(d, mut at, 2, foreign)?
             if fields != option { refuse(start, .WrongLength)? }
-            if option == 2 { leaf(d, mut at, foreign, mut invalid)? }
+            if option == 2 { leaf(d, mut at, foreign, mut invalid, mut facts)? }
         } else {
-            leaf(d, mut at, foreign, mut invalid)?
+            leaf(d, mut at, foreign, mut invalid, mut facts)?
         }
     }
     exact_end(d, at)?

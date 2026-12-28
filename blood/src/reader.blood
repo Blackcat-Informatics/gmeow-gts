@@ -73,6 +73,14 @@ priv struct Chain {
     index: Option<u64>
 }
 
+/// Evidence retained from a verified payload until the final framing
+/// and the fold state of each frame are known.
+priv struct FrameFacts {
+    rows: Vec<GraphRun> = []
+    claims: Option<Claims> = .None
+    size: SizeFacts = SizeFacts {}
+}
+
 priv struct Segment {
     report: SegmentReport
     registry: u64
@@ -81,7 +89,7 @@ priv struct Segment {
     chain: Chain
     lengths: Vec<u64>
     states: Vec<FrameState>
-    indexes: Map<u64, IndexData> = Map.new()
+    facts: Map<u64, FrameFacts> = Map.new()
     records: u64 = 0
     ordinals: Vec<u64> = []
     last_commit: Option<u64> = .None
@@ -509,16 +517,16 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     let members: Vec<Member> = []
     let key: Option<KeyRecord> = .None
     let admitted = false
-    let index = IndexData {}
+    let facts = FrameFacts {}
     if check.state == .Verified {
         admitted = link != .Broken && e.fault == .None && type_rule(e) == .None
             && (!s.chain.stopped || e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
         let issue = if check.plain is .Some(p) {
             inspect_payload(mut w, d, e, d[p.from..p.to], s.registry, admitted, base, mut r.formed,
-                mut members, mut key, mut r.spellings, mut index)
+                mut members, mut key, mut r.spellings, mut facts)
         } else {
             inspect_payload(mut w, d, e, r.decoded, s.registry, admitted, base, mut r.formed,
-                mut members, mut key, mut r.spellings, mut index)
+                mut members, mut key, mut r.spellings, mut facts)
         }
         if issue is .Some(f) {
             admitted = false
@@ -559,7 +567,9 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
     }
     let fails = e.fault is .Some(_) || link == .Broken
     if ordinary && effective is .Some(_) { s.ordinals.push(s.states.len()) }
-    if !index.rows.is_empty() || index.claims is .Some(_) { s.indexes.insert(s.states.len(), move index) }
+    if facts.claims is .Some(_) || facts.size.count != 0 || !facts.size.triples.is_empty() {
+        s.facts.insert(s.states.len(), move facts)
+    }
     s.states.push(FrameState {
         envelope: e, ordinary, detached, has_id: effective is .Some(_), members: move members, key: move key, admitted, foreign_parity,
     })
@@ -917,7 +927,7 @@ priv fn drop_item(mut s: Segment, move chain: Chain, findings: u64) {
     if n > 0 && s.report.frames[n - 1].position == position {
         let count = s.ordinals.len()
         if count > 0 && s.ordinals[count - 1] == n - 1 { s.ordinals.truncate(count - 1) }
-        let _ = s.indexes.remove(n - 1)
+        let _ = s.facts.remove(n - 1)
         s.states.truncate(n - 1)
         s.report.frames.truncate(n - 1)
     }

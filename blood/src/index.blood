@@ -43,11 +43,6 @@ priv struct Claims {
     packs: Vec<PackLocation> = []
 }
 
-priv struct IndexData {
-    rows: Vec<GraphRun> = []
-    claims: Option<Claims> = .None
-}
-
 priv fn graph_order(a: Option<u64>, b: Option<u64>) -> Ordering {
     if a == b { return .Equal }
     let .Some(x) = a else { return .Less }
@@ -151,7 +146,7 @@ priv fn cover_rows(mut covered: Covered, frame: u64, kind: u64, rows: [GraphRun]
 }
 
 priv fn cover(
-    mut covered: Covered, frame: u64, kind: u64, fold: Fold, members: [Member], data: IndexData,
+    mut covered: Covered, frame: u64, kind: u64, fold: Fold, members: [Member], data: FrameFacts,
 ) {
     add_type(mut covered.types, kind)
     if fold is .Opaque(_) { covered.check_fold = false }

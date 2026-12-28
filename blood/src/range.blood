@@ -85,7 +85,7 @@ priv fn check_ranges(d: [u8], mut s: Segment) {
             tail = 0
         }
         if indexes {
-            let data = s.indexes.remove(i) ?? IndexData {}
+            let data = s.facts.remove(i) ?? FrameFacts {}
             if state.admitted && data.claims is .Some(c) {
                 check_index(peaks, covered, c, peaks.count == s.ordinals.len(),
                     s.report.content_digest, s.records, mut s.report.frames[i])

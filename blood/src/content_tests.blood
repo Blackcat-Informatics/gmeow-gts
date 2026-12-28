@@ -268,3 +268,69 @@ test "a later keys frame prohibits a clear closing index even with a broken link
     }
     assert found
 }
+
+test "P3 folded triple objects count by reservation even when the object comes later" {
+    let w = Writer.new()
+    iri_run(mut w, 0, 1)
+    for base in [2u8, 3] {
+        let c = std.bytes.Bytes.new()
+        c.push_byte(0x84)
+        c.push_byte(base)
+        c.push_bytes(b"\x81\x82\x04\x01\x02\x01")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x81\x84\x04\x81\x00\x81\x01\x81")
+        p.push_byte(if base == 2 { 3 } else { 1 })
+        p.push_byte(0x80)
+        let _ = emit(mut w, 1, c, p)
+    }
+    let _ = w.commit()
+    let bytes = w.finish()
+    let empty = read(PLAIN, ReadOptions {})
+    let ok = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 1 } })
+    assert ok.content_digest == empty.content_digest
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 0 } })
+    assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert short.findings[0].reason == .Some(.RefusalSize)
+    assert short.content_digest == .Absent
+}
+
+test "P3 size counts typed values before union and gives size precedence over weight" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x81\x82\x06\x02\x02\x01")
+    let _ = emit(mut w, 1, c, b"\x82\x81\x82\x06\x82\x82\x02\x01\x82\x02\x01\x80")
+    let _ = w.commit()
+    let bytes = w.finish()
+    let cap = Capacity { labelled_lines: 1, labelled_bytes_per_read: 0 }
+    let short = read(bytes, ReadOptions { capacity: cap })
+    assert short.segments[0].frames[0].fold == .Folded
+    assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert short.findings[0].reason == .Some(.RefusalSize)
+}
+
+test "P3 every nested component of a binding counts whether inline or named by id" {
+    let w = Writer.new()
+    let terms = std.bytes.Bytes.new()
+    terms.push_bytes(b"\x84\x00\x81\x82\x04\x01\x02\x01")
+    let _ = emit(mut w, 1, terms, b"\x82\x81\x84\x04\x81\x01\x81\x01\x81\x01\x80")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    // The outer triple holds an id for triple 0 and an inline triple.
+    // Its foreign blank occurs inside the inline triple.
+    p.push_bytes(b"\x81\x82\x82\x03\x83\x82\x01\x00\x82\x01\x01\x82\x03\x83")
+    p.push_bytes(b"\x82\x01\x01\x82\x01\x01\x82\x02\x82")
+    let digest: [u8; 32] = [0; 32]
+    put_bytes(mut p, digest)
+    p.push_bytes(b"\x41b\x82\x02")
+    put_bytes(mut p, digest)
+    let _ = emit(mut w, 6, c, p)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 2 } })
+    assert short.segments[0].frames[1].fold == .Folded
+    assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert short.findings[0].reason == .Some(.RefusalSize)
+    let at_limit = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 3 } })
+    assert at_limit.findings.is_empty() && at_limit.segments[0].findings.is_empty()
+}

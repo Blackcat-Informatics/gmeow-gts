@@ -65,14 +65,22 @@ priv fn spelling(
 }
 
 priv fn define_spellings(
-    mut s: Spellings, p: [u8], header: TermHeader, blocks: [Columns], names: [gts.cbor.Span],
+    mut s: Spellings, p: [u8], header: TermHeader, blocks: [Columns], names: [gts.cbor.Span], mut facts: SizeFacts,
 ) fails { gts.cbor.Violation } {
     let id = header.base
     for i in 0..blocks.len() {
         let at = blocks[i].starts
         let text: Vec<u8> = []
         let run = header.runs[i]
+        if run.0 == 6 || run.0 == 7 { facts.count = add(facts.count, run.1) }
         for j in 0..run.1 {
+            if run.0 == 4 {
+                // The size uses the object id as written, before alias
+                // resolution and even when the term is unreadable.
+                let object = at[2]
+                facts.triples.push(id)
+                facts.components.push(gts.cbor.read_uint(p, mut object)?)
+            }
             let key = spelling(s, p, run.0, mut at, mut text, names)?
             if s.first.get_cloned(key) is .Some(prior) {
                 s.alias.insert(id, prior)

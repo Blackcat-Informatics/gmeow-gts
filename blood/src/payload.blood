@@ -19,7 +19,7 @@ priv struct Content {
     members: Vec<Member> = []
     key: Option<KeyRecord> = .None
     refused: Option<u64> = .None
-    index: IndexData = IndexData {}
+    facts: FrameFacts = FrameFacts {}
 }
 
 /// These decisions depend only on the content record and precede any payload depth refusal.
@@ -54,11 +54,13 @@ priv fn typed_payload(
     mut spellings: Spellings, complete: bool,
 ) fails { gts.cbor.Violation } {
     if t == 1 {
-        term_payload(c.terms, p, foreign, mut budget, mut c.refused, mut spellings, complete)?
+        term_payload(c.terms, p, foreign, mut budget, mut c.refused, mut spellings, complete, mut c.facts.size)?
     } else if t >= 2 && t <= 5 {
-        row_payload(p, t, c.count, foreign, spellings, mut c.index.rows)?
+        c.facts.size.count = c.count
+        row_payload(p, t, c.count, foreign, spellings, mut c.facts.rows)?
     } else if t == 6 || t == 7 {
-        entries(p, c.count, t == 7, foreign)?
+        c.facts.size.count = c.count
+        entries(p, c.count, t == 7, foreign, mut c.facts.size)?
     } else if t >= CHUNK && t <= EXTERNAL {
         read_body(mut c.members[0], p)?
     } else if t == KEYS {
@@ -66,7 +68,7 @@ priv fn typed_payload(
     } else if t == PACK {
         c.members = read_pack(p, c.count, c.units, foreign)?
     } else if t == INDEX || t == STRUCTURAL_INDEX {
-        c.index.claims = .Some(index_payload(header, p, t == STRUCTURAL_INDEX, foreign)?)
+        c.facts.claims = .Some(index_payload(header, p, t == STRUCTURAL_INDEX, foreign)?)
     }
 }
 
@@ -95,7 +97,7 @@ priv fn refused_head(mut w: gts.cbor.Walker, bytes: [u8], t: u64) -> u64 {
 priv fn inspect_payload(
     mut w: gts.cbor.Walker, d: [u8], e: Envelope, bytes: [u8], registry: u64, admitted: bool,
     base: Option<u64>, mut budget: Budget, mut members: Vec<Member>, mut key: Option<KeyRecord>,
-    mut spellings: Spellings, mut index: IndexData,
+    mut spellings: Spellings, mut facts: FrameFacts,
 ) -> Option<Finding> {
     let t = e.frame_type ?? 0
     if !holds_type(t) || t == COMMIT || t == STATE_PAGE { return .None }
@@ -126,7 +128,7 @@ priv fn inspect_payload(
             }
             members = move content.members
             key = move content.key
-            index = move content.index
+            facts = move content.facts
         }
     }
     if cut < bytes.len() {

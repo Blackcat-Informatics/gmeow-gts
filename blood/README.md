@@ -99,19 +99,25 @@ content is delivered. The frame results retain the outcomes of checks already pe
 | Part | Implemented scope |
 |---|---|
 | P1 and P2 | CBOR, framing, links, storage checks, direct references, decoded depth, scan recovery and registry findings |
-| P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings and suppression grammar |
+| P3 | Term blocks, ID reservation, prefix limits, front coding, row runs and deltas, repeated annotations, bindings, suppression grammar and fold size |
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, unknown algorithms, absent keys, empty coverage and unverified results |
 | P7 | Whole-input report with segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
 | P8 | Clear key tables, recipient fields, sealed envelopes, missing keys and clear index restrictions |
 
-For empty folds and folds containing only blob declarations, the reader gives the L1
-content digest of the segment and file. The size limit counts declarations before union.
-The byte limit charges each distinct record in the segment folds and then in the file fold.
-A refusal leaves the blob set available. `ContentDigest.Unsupported` marks a folded
-dictionary or RDF frame that still needs graph resolution and later folds whose remaining
-byte allowance depends on that work. The reader does not yet meter labelling work units.
+The reader checks the size of each segment fold and the file fold before
+labelling. It counts rows, entries, blob declarations, typed values and nested
+triple candidates before union. This includes components that name a triple
+reserved later in the same segment. A size refusal spends no labelled bytes.
+
+For empty folds and folds containing only blob declarations, the reader gives
+the L1 content digest. Unused dictionary terms alone contribute no lines.
+The byte limit charges each distinct record in the segment folds and then in
+the file fold. A refusal leaves the blob set available. `ContentDigest.Unsupported`
+marks a fold that still needs graph or value resolution and later folds whose
+remaining byte allowance depends on that work. The reader does not yet meter
+labelling work units.
 
 The reader admits no signing or opening keys. It reports an unverified signature
 for each eligible record. An unknown algorithm under a foreign declaration

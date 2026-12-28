@@ -12,21 +12,43 @@ pub enum ContentDigest {
     Unsupported
 }
 
-/// P3 §6.5 counts declarations before the union. A chunk or value contributes
-/// no declaration. A folded dictionary or RDF frame requires graph resolution.
-priv fn declaration_count(s: Segment) -> Option<u64> {
-    let n: u64 = 0
+/// P3 §6.5 counts occurrences before the union, including nested
+/// candidates whose component ids can be reserved by a later frame.
+priv struct SizeFacts {
+    count: u64 = 0
+    triples: Vec<u64> = []
+    components: Vec<u64> = []
+}
+
+/// The second result says whether the labelled set can contain lines
+/// beyond the blob declarations. An unused dictionary of ordinary terms
+/// adds no record, even if it contains private blank labels.
+priv fn fold_size(s: Segment) -> (u64, bool) {
+    let triples: Set<u64> = Set.new()
+    let count: u64 = 0
+    let other = false
     for i in 0..s.states.len() {
-        let f = s.report.frames[i]
-        if f.fold != .Folded { continue }
-        let t = f.frame_type ?? 0
-        if t == KEYS { continue }
-        if t < CHUNK || t > PACK { return .None }
+        if s.report.frames[i].fold != .Folded { continue }
+        if s.facts.get_view(i) is .Some(facts) {
+            for id in facts.size.triples { triples.insert(id) }
+            count = add(count, facts.size.count)
+            if facts.size.count != 0 { other = true }
+        }
         for m in s.states[i].members {
-            if m.kind != CHUNK && m.kind != VALUE { n += 1 }
+            if m.kind != CHUNK && m.kind != VALUE { count += 1 }
         }
     }
-    .Some(n)
+    if !triples.is_empty() {
+        for i in s.facts.keys_view() {
+            if s.report.frames[i].fold != .Folded { continue }
+            if s.facts.get_view(i) is .Some(facts) {
+                for id in facts.size.components {
+                    if triples.contains(id) { count += 1 }
+                }
+            }
+        }
+    }
+    (count, other)
 }
 
 /// L1 tag and two 8-byte lengths, then the constant 40 bytes of the CBOR
@@ -73,22 +95,22 @@ priv fn ground_digest(entries: [BlobEntry]) -> [u8; 32] {
     h.finish()
 }
 
-priv fn label_blobs(
-    entries: [BlobEntry], size: u64, limit: u64, mut budget: Budget, step: u8, mut findings: Vec<Finding>,
-) -> ContentDigest {
-    let reason = Reason.RefusalSize
-    if size <= limit {
-        let weight: u64 = 0
-        for entry in entries { weight = add(weight, record_weight(entry)) }
-        if spend(mut budget, weight) == .None { return .Present(ground_digest(entries)) }
-        reason = .RefusalWeight
-    }
+priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> ContentDigest {
     findings.push(Finding { code: .LabellingRefused, reason: .Some(reason), step })
     sort_findings(mut findings)
     .Absent
 }
 
-/// The file and each segment have distinct sets, declaration counts and
+priv fn label_blobs(
+    entries: [BlobEntry], mut budget: Budget, step: u8, mut findings: Vec<Finding>,
+) -> ContentDigest {
+    let weight: u64 = 0
+    for entry in entries { weight = add(weight, record_weight(entry)) }
+    if spend(mut budget, weight) == .None { return .Present(ground_digest(entries)) }
+    no_label(.RefusalWeight, step, mut findings)
+}
+
+/// The file and each segment have distinct sets, sizes and
 /// refusal outcomes. They share a single cumulative labelled-byte budget.
 priv fn label_folds(
     mut segments: Vec<Segment>, file: [BlobEntry], capacity: Capacity, mut findings: Vec<Finding>,
@@ -99,26 +121,32 @@ priv fn label_folds(
     let supported = true
     for i in 0..segments.len() {
         if segments[i].report.outcome != .Readable { continue }
-        let n = declaration_count(segments[i])
-        if n == .None { supported = false }
+        let (size, other) = fold_size(segments[i])
+        total = add(total, size)
+        // Size comes before weight. A refusal here consumes no bytes
+        // and needs no graph resolution, even after an unsupported fold.
+        if size > limit {
+            segments[i].report.content_digest = no_label(.RefusalSize, 15, mut segments[i].report.findings)
+            continue
+        }
+        if other { supported = false }
         if !supported {
             segments[i].report.content_digest = .Unsupported
             continue
         }
-        let size = n ?? 0
-        total = add(total, size)
         let digest = ContentDigest.Absent
         if segments.len() == 1 {
             segments[i].records = file.len()
-            digest = label_blobs(file, size, limit, mut budget, 15, mut segments[i].report.findings)
+            digest = label_blobs(file, mut budget, 15, mut segments[i].report.findings)
         } else {
             let by_name: Map<DigestKey, u64> = Map.new()
             let own = collect_blobs(segments[i..i + 1], mut by_name)
             segments[i].records = own.len()
-            digest = label_blobs(own, size, limit, mut budget, 15, mut segments[i].report.findings)
+            digest = label_blobs(own, mut budget, 15, mut segments[i].report.findings)
         }
         segments[i].report.content_digest = digest
     }
+    if total > limit { return no_label(.RefusalSize, 18, mut findings) }
     if !supported { return .Unsupported }
-    label_blobs(file, total, limit, mut budget, 18, mut findings)
+    label_blobs(file, mut budget, 18, mut findings)
 }
