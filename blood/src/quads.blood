@@ -158,6 +158,11 @@ priv fn to_iri_graph(dataset: Dataset, g: GraphFold) -> IriGraph {
         ids[i] = result.iris.len()
         result.iris.push(names[i].text.clone())
     }
+    sorted_rows(mut result, g, ids)
+    result
+}
+
+priv fn sorted_rows(mut result: IriGraph, g: GraphFold, ids: [u64]) {
     for q in g.quads.keys_view() { result.quads.push(renumber(q, ids)) }
     for q in g.annotations.keys_view() {
         if g.annotations.get_cloned(q) is .Some(count) {
@@ -168,7 +173,6 @@ priv fn to_iri_graph(dataset: Dataset, g: GraphFold) -> IriGraph {
     result.quads.sort_by { a, b => row_order(a, b, false) }
     result.annotations.sort_by { a, b => row_order(a.row, b.row, true) }
     result.empty_graphs.sort_by { a, b => a.cmp(b) }
-    result
 }
 
 /// An absent bound is 2^64. A broken link applies to earlier ids alone,

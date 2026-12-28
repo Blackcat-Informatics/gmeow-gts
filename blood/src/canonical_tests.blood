@@ -124,3 +124,48 @@ test "P4 external names stay distinct from the present empty blob and reject con
     let rejected: Option<Vec<u8>> = try { IriGraph {}.canonical_with_blobs(sources, Capacity {})? }
     assert rejected == .None
 }
+
+priv fn worked_segment(label: u8) -> Vec<u8> fails { Refused, ReadStopped, BadIndexFixture } {
+    let w = claimed_writer()
+    let pack = Pack.new()
+    let blob = pack.blob(b"abc", .Some("text/plain"))
+    let _ = w.pack(move pack)?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x83\x82\x01\x06\x82\x02\x01\x82\x03\x01\x01\x18\x40")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x83\x84\x01")
+    put_front(mut p, [
+        "http://e/a", "http://e/b", "http://e/g", "http://e/p", "http://e/q", "http://www.w3.org/2001/XMLSchema#string",
+    ], 64)
+    p.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41v\x81\x01\x81\x05\x80\x82\x03\x81\x41")
+    p.push_byte(label)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    c.clear()
+    c.push_bytes(b"\x82\x01\x03")
+    let _ = emit(mut w, 2, c, b"\x84\x82\x82\x81\x01\x02\x82\x82\x02\x02\x01\x82\x82\x03\x02\x82\x04\x01\x83\x06\x01\x25\x83\x07\x26\x00")
+    cover_rows(mut w.directory, 2, 2, [GraphRun { graph: .None, count: 2 }, GraphRun { graph: .Some(2), count: 1 }])
+    c.clear()
+    c.push_bytes(b"\x81\x01")
+    p.clear()
+    p.push_bytes(b"\x81\x82\x82\x01\x00\x82\x01\x82\x01")
+    put_bytes(mut p, blob)
+    let _ = emit(mut w, 6, c, p)
+    let _ = w.commit()
+    let report = read(w.out, ReadOptions {})?
+    let .Present(digest) = report.content_digest else { fail BadIndexFixture {} }
+    write_index(mut w, .Some(FoldIndex { lines: 3, records: 2, blanks: 1, predicates: [(3, 2), (4, 1)], digest }))
+    finish_directory(move w, true, INDEX)?
+}
+
+test "P7 section 7.5 has three lines and two records and judges the blank label independently" {
+    let good = read_sound(worked_segment(0)?, ReadOptions {})?
+    let s = good.segments[0]
+    assert s.items == 10 && s.committed_frames == 5
+    assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    let other = read(worked_segment(1)?, ReadOptions {})?
+    assert other.content_digest == good.content_digest
+    let claim = other.segments[0].canonical_result
+    assert claim.structure == .Verified
+    assert claim.first_difference() == .Some(Difference { check: .Labelling, position: 2 })
+}

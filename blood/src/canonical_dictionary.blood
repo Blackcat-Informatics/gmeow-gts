@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+const LITERAL_THRESHOLD: u64 = 1048576
+
+/// A symbol in dictionary order. Text already lives in the dataset.
+/// Keys hold only opaque labels, inline value keys or reference digests.
+priv struct OrderedTerm {
+    symbol: u64
+    kind: u64
+    cost: u64 = 8
+    key: Vec<u8> = []
+    length: u64 = 0
+}
+
+priv struct CanonicalDictionary {
+    terms: Vec<OrderedTerm> = []
+    ids: Vec<u64> = []
+    references: Vec<([u8; 32], u64)> = []
+}
+
+/// Components are interned before their parents. One reverse pass
+/// closes the set over nested triples and explicit datatype IRIs.
+priv fn dictionary_members(file: Dataset, g: GraphFold) -> Vec<bool> {
+    let used: Vec<bool> = []
+    let names = file.names.keys_view()
+    for i in 0..names.len() { used.push(false) }
+    for row in g.quads.keys_view() { mark_row(mut used, row) }
+    for row in g.annotations.keys_view() { mark_row(mut used, row) }
+    for r in g.reifiers.items_view() {
+        used[r.reifier] = true
+        used[r.triple] = true
+        if r.graph is .Some(id) { used[id] = true }
+    }
+    for id in g.empty.keys_view() { used[id] = true }
+    for id in g.values.keys_view() { used[id] = true }
+    for record in g.records.keys_view() {
+        for slot in record.slots { if slot is .Term(id) { used[id] = true } }
+    }
+    let i = names.len()
+    while i != 0 {
+        i -= 1
+        if !used[i] { continue }
+        if names[i].triple is .Some(t) {
+            used[t.subject] = true
+            used[t.predicate] = true
+            used[t.object] = true
+        }
+        if names[i].literal is .Some(t) && t.form == 1 && !g.values.contains(i) { used[t.qualifier] = true }
+    }
+    used
+}
+
+/// Decode the internal pair made by blank_symbol. A label is opaque,
+/// including when its bytes are not a CBOR integer.
+priv fn stored_label(source: [u8]) -> Vec<u8> {
+    let at: u64 = 1
+    let parsed = try {
+        let _ = gts.cbor.read_uint(source, mut at)?
+        gts.cbor.read_bytes(source, mut at)?
+    }
+    let label: Vec<u8> = []
+    if parsed is .Ok(span) {
+        for byte in source[span.from..span.to] { label.push(byte) }
+    } else { assert false }
+    label
+}
+
+priv fn reference_term(
+    mut dict: CanonicalDictionary, keys: gts.hash.Contexts, symbol: u64, kind: u64, bytes: [u8],
+) -> OrderedTerm {
+    let digest = keys.unit_digest(bytes)
+    dict.references.push((digest, symbol))
+    let term = OrderedTerm { symbol, kind, length: bytes.len() }
+    for byte in digest { term.key.push(byte) }
+    term
+}
+
+priv fn base_term(
+    mut dict: CanonicalDictionary, keys: gts.hash.Contexts, file: Dataset, g: GraphFold, id: u64,
+) -> OrderedTerm {
+    let name = file.names.keys_view()[id]
+    if !name.source.is_empty() {
+        let label = stored_label(name.source)
+        return OrderedTerm { symbol: id, kind: 3, cost: 8 + label.len(), key: move label }
+    }
+    if g.values.contains(id) {
+        if file.typed.get_view(id) is .Some(value) {
+            if value is .Octets(bytes) && bytes.len() >= VALUE_THRESHOLD {
+                return reference_term(mut dict, keys, id, 7, bytes)
+            }
+            let encoded = std.bytes.Bytes.new()
+            put_typed_value(mut encoded, value)
+            return OrderedTerm { symbol: id, kind: 6, cost: 8 + encoded.len(), key: inline_value_key(value).into_vec() }
+        }
+        assert false
+    }
+    if name.literal is .Some(literal) {
+        let text = file.texts.keys_view()[literal.lexical]
+        if text.len() >= LITERAL_THRESHOLD {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(text)
+            return reference_term(mut dict, keys, id, 5, bytes)
+        }
+        return OrderedTerm { symbol: id, kind: 2, cost: 8 + text.len() }
+    }
+    OrderedTerm { symbol: id, kind: 1, cost: 8 + name.text.len() }
+}
+
+priv fn base_order(file: Dataset, x: OrderedTerm, y: OrderedTerm) -> Ordering {
+    if x.kind != y.kind { return term_rank(x.kind).cmp(term_rank(y.kind)) }
+    let names = file.names.keys_view()
+    if x.kind == 1 { return names[x.symbol].text.cmp(names[y.symbol].text) }
+    let order = byte_order(x.key, y.key)
+    if order != .Equal { return order }
+    if x.length != y.length { return x.length.cmp(y.length) }
+    if x.kind != 2 && x.kind != 5 { return .Equal }
+    let texts = file.texts.keys_view()
+    if names[x.symbol].literal is .Some(a) && names[y.symbol].literal is .Some(b) {
+        if x.kind == 2 && a.lexical != b.lexical { return texts[a.lexical].cmp(texts[b.lexical]) }
+        if a.form != b.form { return a.form.cmp(b.form) }
+        if a.form == 1 { return names[a.qualifier].text.cmp(names[b.qualifier].text) }
+        return texts[a.qualifier].cmp(texts[b.qualifier])
+    }
+    assert false
+    .Equal
+}
+
+priv fn triple_order(names: [Symbol], ids: [u64], x: u64, y: u64) -> Ordering {
+    if names[x].triple is .Some(a) && names[y].triple is .Some(b) {
+        if a.subject != b.subject { return ids[a.subject].cmp(ids[b.subject]) }
+        if a.predicate != b.predicate { return ids[a.predicate].cmp(ids[b.predicate]) }
+        return ids[a.object].cmp(ids[b.object])
+    }
+    assert false
+    .Equal
+}
+
+priv fn canonical_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFold) -> CanonicalDictionary {
+    let used = dictionary_members(file, g)
+    let dict = CanonicalDictionary {}
+    let names = file.names.keys_view()
+    let depths: Map<u64, u64> = Map.new()
+    let layers: Vec<Vec<u64>> = []
+    for id in 0..names.len() {
+        dict.ids.push(0)
+        if !used[id] { continue }
+        if names[id].triple is .Some(t) {
+            let depth = depths.get_cloned(t.object) ?? 0
+            depths.insert(id, depth + 1)
+            if depth == layers.len() { layers.push([]) }
+            layers[depth].push(id)
+        } else {
+            let term = base_term(mut dict, keys, file, g, id)
+            dict.terms.push(move term)
+        }
+    }
+    dict.terms.sort_by { x, y => base_order(file, x, y) }
+    for i in 0..dict.terms.len() { dict.ids[dict.terms[i].symbol] = i }
+    for layer in mut layers {
+        layer.sort_by { x, y => triple_order(names, dict.ids, x, y) }
+        for id in layer {
+            dict.ids[id] = dict.terms.len()
+            dict.terms.push(OrderedTerm { symbol: id, kind: 4 })
+        }
+    }
+    dict.references.sort_by { x, y => byte_order(x.0, y.0) }
+    dict
+}
+
+priv fn canonical_values(mut w: Writer, file: Dataset, dict: CanonicalDictionary) {
+    if dict.references.is_empty() { return }
+    let packs = Region {}
+    let names = file.names.keys_view()
+    for i in 0..dict.references.len() {
+        let (digest, id) = dict.references[i]
+        if i > 0 && dict.references[i - 1].0 == digest { continue }
+        if dict.terms[dict.ids[id]].kind == 7 && file.typed.get_view(id) is .Some(.Octets(bytes)) {
+            region_body(mut w, mut packs, VALUE, digest, .None, bytes)
+        } else if names[id].literal is .Some(literal) {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(file.texts.keys_view()[literal.lexical])
+            region_body(mut w, mut packs, VALUE, digest, .None, bytes)
+        } else { assert false }
+    }
+    close_pack(mut w, mut packs)
+}

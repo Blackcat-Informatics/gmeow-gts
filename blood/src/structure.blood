@@ -166,12 +166,17 @@ priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel 
         if unpacked(kind) && s.report.frames[i].position == 1 { return difference(frame_check(s, i, kind), 1) }
     }
     let .Some(file) = dataset else { return .Unavailable }
-    if !s.graph.complete || !s.graph.uses.iris_only || !s.graph.records.is_empty()
-        || !s.graph.values.is_empty() || s.graph.overflow { return .Unavailable }
+    if !s.graph.complete || s.graph.overflow { return .Unavailable }
     let w = start_segment(gts.hash.Contexts.new(), false, .None, s.report.profile, true)
     w.reconstruct = true
+    let dict = canonical_dictionary(w.keys, file, s.graph)
+    canonical_values(mut w, file, dict)
     if !reconstruct_blobs(mut w, s) { return .Unavailable }
-    canonical_rows(mut w, to_iri_graph(file, s.graph))
+    write_dictionary(mut w, file, dict)
+    let rows = IriGraph {}
+    sorted_rows(mut rows, s.graph, dict.ids)
+    write_sorted_rows(mut w, rows, sorted_reifiers(s.graph, dict.ids))
+    canonical_records(mut w, s.graph, dict.ids)
     let _ = w.commit()
     compare_sequence(s, w.expected)
 }

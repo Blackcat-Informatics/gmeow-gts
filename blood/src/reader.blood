@@ -1312,13 +1312,11 @@ priv fn prepare_read(d: [u8], options: ReadOptions, move r: State) -> PendingRea
                 && dataset.graph.records.is_empty() && dataset.graph.values.is_empty() {
                 if visible_content is .Some(content) { iri_graph = content.iri_graph.clone() }
             }
-            values = .Some(deliver_values(mut dataset, r.keys))
-            for s in r.segments {
-                if claimed(s.report) {
-                    retained = .Some(move dataset)
-                    break
-                }
-            }
+            let retain = for s in r.segments {
+                if claimed(s.report) { break true }
+            } else { false }
+            if retain { retained = .Some(move dataset) }
+            else { values = .Some(deliver_values(mut dataset, r.keys)) }
         }
     }
     for s in mut r.segments {
@@ -1336,8 +1334,18 @@ priv fn verify_read(d: [u8], mut pending: PendingRead, mut v: Verifier) fails { 
     }
 }
 
+/// Delivery consumes typed values. Keep them until after R22 when
+/// a segment claims canonical storage forms for its literals.
+priv fn delivered_literals(
+    move retained: Option<Dataset>, move ready: Option<Vec<ValueLiteral>>, keys: gts.hash.Contexts,
+) -> Option<Vec<ValueLiteral>> {
+    let .Some(file) = retained else { return move ready }
+    .Some(deliver_values(mut file, keys))
+}
+
 priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationKeys) -> Report {
     let r = move pending.state
+    let values = delivered_literals(move pending.dataset, move pending.values, r.keys)
     let end = file_end(r, pending.limit)
     let segments: Vec<SegmentReport> = []
     let predecessor: Option<Predecessor> = .None
@@ -1370,7 +1378,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
     }
     Report {
         capacity: move r.capacity, verification_keys: move keys, content_digest: pending.content_digest, blobs: move pending.blobs,
-        values: move pending.values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
+        values: move values, iri_graph: move pending.iri_graph, visible_content: move pending.visible_content,
         segments, findings: r.findings, visible: r.excluded.visible,
         end, left_out: r.excluded.count,
         repaired_copy, predecessor, filler: if pending.complete && end == .Torn { r.filler } else { 0 },

@@ -57,6 +57,13 @@ priv fn write_iris(mut w: Writer, names: [str]) {
     put_array(mut p, 1)
     put_array(mut p, 4)
     put_uint(mut p, 1)
+    put_front(mut p, names, group)
+    put_array(mut p, 0)
+    let _ = emit(mut w, 1, c, p)
+    w.term_base += names.len()
+}
+
+priv fn put_front(mut p: std.bytes.Bytes, names: [str], group: u64) {
     put_array(mut p, names.len())
     let lengths = std.bytes.Bytes.new()
     put_array(mut lengths, names.len())
@@ -73,9 +80,6 @@ priv fn write_iris(mut w: Writer, names: [str]) {
     }
     p.push_bytes(lengths)
     put_bytes(mut p, suffixes)
-    put_array(mut p, 0)
-    let _ = emit(mut w, 1, c, p)
-    w.term_base += names.len()
 }
 
 priv fn put_delta(mut column: std.bytes.Bytes, value: u64, mut prior: u64) {
@@ -90,6 +94,15 @@ priv fn push_graph(mut runs: Vec<GraphRun>, graph: Option<u64>) {
         runs[n - 1].count += 1
     } else {
         runs.push(GraphRun { graph, count: 1 })
+    }
+}
+
+priv fn put_graph_runs(mut p: std.bytes.Bytes, graphs: [GraphRun]) {
+    put_array(mut p, graphs.len())
+    for run in graphs {
+        put_array(mut p, 2)
+        encode_option(mut p, run.graph)
+        put_uint(mut p, run.count)
     }
 }
 
@@ -124,12 +137,7 @@ priv fn write_statements(mut w: Writer, base: u64, g: IriGraph, annotations: boo
     }
     let p = std.bytes.Bytes.new()
     put_array(mut p, if annotations { 5 } else { 4 })
-    put_array(mut p, graphs.len())
-    for run in graphs {
-        put_array(mut p, 2)
-        encode_option(mut p, run.graph)
-        put_uint(mut p, run.count)
-    }
+    put_graph_runs(mut p, graphs)
     if annotations {
         put_array(mut p, count)
         p.push_bytes(subjects)

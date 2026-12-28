@@ -227,15 +227,19 @@ last usable full index's digest. The reader retains the positions, digest
 and exact charge of the segment's own labelling run. It charges the same
 amount at stage 6 after signature verification, before checking the labels.
 
-The structure level rebuilds the blob packs, external declarations,
-dictionary, rows and commit for a segment containing IRI graphs and
-blobs. It uses the segment's own verified bytes for each present blob. It compares the
-frame identifiers, checks the full index and locates parity from the
-actual stored lengths. A damaged parity payload does not change this
+The structure level rebuilds both pack regions, external declarations,
+the dictionary, all four row kinds, bindings, suppression and the commit
+from the segment's own fold. It uses the stored labels for blank nodes
+and verified bytes for present blobs. The dictionary includes nested
+triple components and terms used only by records. The fold's typed
+values and the P7 thresholds determine each literal's storage form.
+The reader compares frame identifiers, checks the full index and
+locates parity from the actual stored lengths. A damaged parity payload does not change this
 judgement. A missing or misplaced parity frame does. A counted frame
 failure limits the comparison to that frame and earlier item kinds.
 
-A comparison that needs unsupported reconstruction gives `Unavailable`.
+An incomplete fold or an overflowing annotation count can leave the
+comparison `Unavailable`.
 This state has no wire encoding. When all levels are available,
 `first_difference()` names the first violation. The finding belongs to the frame at that position
 or to the segment when the position names no frame. It leaves the fold
@@ -433,7 +437,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit. It does not yet deliver the selected state's fold.
 
-The engine lacks canonical writing and structure verification for general folds,
+The engine lacks canonical writing for general folds,
 summary, string and source index checks, signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks

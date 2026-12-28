@@ -40,7 +40,20 @@ priv fn canonical_rows(mut w: Writer, graph: IriGraph) {
         write_iris(mut w, graph.iris[start..end])
         start = end
     }
+    write_sorted_rows(mut w, graph, [])
+}
+
+priv fn write_sorted_rows(mut w: Writer, graph: IriGraph, reifiers: [ReifierBinding]) {
+    let start: u64 = 0
     for annotations in [false, true] {
+        if annotations {
+            start = 0
+            while start < reifiers.len() {
+                let end = std.num.min(start + ROW_BUDGET, reifiers.len())
+                write_reifiers(mut w, reifiers[start..end])
+                start = end
+            }
+        }
         let n = if annotations { graph.annotations.len() } else { graph.quads.len() }
         start = 0
         while start < n {
