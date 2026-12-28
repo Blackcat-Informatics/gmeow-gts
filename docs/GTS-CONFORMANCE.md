@@ -70,33 +70,23 @@ Never turn an out-of-memory termination into a format finding.
 
 The [suite index](v2/SUITE.json) binds the expanded manifest,
 counts by part and one witness per part, including L1 under P3. The full
-inventory contains 5,034 jobs across 2,204 descriptions. Three supporting
+inventory contains 5,050 jobs across 2,212 descriptions. Three supporting
 documents supply authority and recipient materials and Unicode data.
 They contribute no passes. Examples and proposal directories have separate
 manifests. Use the same checkout for the specification, suite and adapter inputs.
 
-The inventory includes historical comparisons. Classify a recorded read by
-its reader declaration under [P2 §3](v2/P2.md#3-registry-versions). A read
-declaring 3 belongs to the current comparison even if its input contains
-only version 1 segments. Keep reads declaring 1 or 2 in a separate historical
-report. Never ask a current engine to reproduce a lower reader declaration.
+Only registry 3 qualifies under [P2 §3](v2/P2.md#3-registry-versions).
+Audit the entire inventory before using it as evidence. A job requiring a
+different reader declaration is a coverage gap. Preserve its useful behavior
+with a registry 3 case and compare every required companion, delivery point
+and nested result. A stored opener with a foreign declaration is valid only
+as a test of P2 §7. Never rewrite it before a check. For generation 1
+delegation and conversion apply P9 separately.
 
-Use `--scope current` for the 4,397 jobs without an earlier reader requirement,
-including operations independent of a reader declaration. Use `--scope historical`
-to inspect the 637 historical controls. The default `all` includes both for auditing
-the inventory. A job stays together with its delivery points, nested reads and
-other outputs. A historical declaration in any required reading keeps the whole
-job historical. A file header alone never selects the comparison scope.
-The scope is a property of the job, never an engine setting.
-
-Report gaps by part. For example, every PF-container job requires a historical
-reader. A successful current comparison supplies no PF-container evidence.
-
-For each historical case identify the corresponding registry 3 run on the
-same bytes with the same capacity, keys, marks, profile checks and access.
-Compare the full observation including nested results, delivery points and
-companion outputs. Record a missing counterpart as a coverage gap. Neither
-a historical match nor a full inventory check closes that gap.
+The checker’s scope labels describe the stored cases. They cannot establish
+coverage. Count only verified observations with the required declaration,
+access, profiles, limits, keys and marks. Record the first missing output
+or difference and the governing clause for each gap, by part and by profile.
 
 Run the [checker](../scripts/check_v2_conformance.py) from the repository
 root with Python 3.11 or later and the `zstd` command. Follow the
@@ -142,7 +132,7 @@ encoded records.
 | Job field | How to run it |
 |---|---|
 | `id` | Split at the last `#`. Open that path under `vectors/v2`. A numeric suffix selects a zero-based row in `cases`. A trailing access selects a separate run. For grouped cases use the group and row below. |
-| `scope` | Run `current` jobs against the implementation. Keep `historical` controls in their own report. |
+| `scope` | Check the actual reader and segment declarations, including companion inputs. Report gaps separately. |
 | `suite_sha256` | Pin the raw [manifest](../vectors/v2/SHA256SUMS) with SHA-256. |
 | `input_file`, `input_sha256` | Expand the named source, apply any recipe and measure the SHA-256 of the resulting bytes. Where the description supplies the operation instead of a single file, hash the description itself. |
 | `references` | Resolve these additional paths from the corpus root. Use output files only for comparison. Load shared material and nested inputs from the suite index. |
@@ -211,7 +201,7 @@ A final forward record alone establishes no intermediate arrival.
 | [Wire depth](../vectors/v2/P1/nesting-wire.json) and [payload depth](../vectors/v2/P1/nesting-payload.json) | Compare `array-1025-refused-with-tail` with `plain-1025-refused`. | The wire refusal gives `not_read` and an absent file digest. The payload refusal affects one frame. The file can still end at a valid commit and have a digest for a partial fold. Check `left_out` before comparing content. |
 | [Trusted](../vectors/v2/P6/auth-commit-valid.json) and [untrusted](../vectors/v2/P6/auth-untrusted.json) | Keep the public key available and change trust. | Both signatures verify. Only the trusted case ends at an authenticated commit. |
 | [Signature floor](../vectors/v2/P7/admission.json) | Replace algorithm 0 with 1 at the indicated byte under a newer header. | Both codes are below 2. Report the malformed field and produce no signature result for it. |
-| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key. Use the historical version 2 records only for comparison. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. Version 2 stops the fold at the first unknown critical inner type after checking its payload. |
+| [Sealed snapshot](../vectors/v2/P7/read__sealed-snapshot.json) | Keep the publication fixed. Vary the segment key. | Without the key, three frames remain unopened. With the key, a version 3 reader folds all three outer frames. |
 
 For the snapshot comparison, inspect the generic P7 result before requesting any P10
 operation. The version 2 keyed read leaves four frames out of the fold.

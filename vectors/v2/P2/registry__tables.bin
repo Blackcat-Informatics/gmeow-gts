@@ -2,7 +2,7 @@
  "assignment_log": [
   [
    "none: the values of sections 4 to 6 and 8 but the profile table",
-   "1",
+   "3",
    "every enumeration of those sections but profile",
    "as listed",
    "assigned"
@@ -16,7 +16,7 @@
   ],
   [
    "none: the values that P8 lists and sealing_refusal_reason of section 9",
-   "2",
+   "3",
    "as P8 and section 9 list",
    "as P8 and section 9 list",
    "assigned"
@@ -29,7 +29,7 @@
    "assigned"
   ],
   [
-   "Exact-byte certification",
+   "none: assigned with part P11",
    "3",
    "frame_type",
    "20",
@@ -159,6 +159,13 @@
    "3",
    "reason",
    "105",
+   "assigned"
+  ],
+  [
+   "Final text corrections",
+   "3",
+   "hash_context",
+   "17",
    "assigned"
   ]
  ],
@@ -1231,6 +1238,11 @@
    "label": "recipient_key_id",
    "spelling": "gts2 recipient key id"
   },
+  "17": {
+   "digest_of_616263": "a2e705b006e83ef44afb43901ecf7eac366e60bd85c1332f6227c345d4220295",
+   "label": "secure_acceptance",
+   "spelling": "gts2 secure acceptance"
+  },
   "2": {
    "digest_of_616263": "674f93839d2e1dea697a16af0b60a8f7dc065d7aa665a2d29ef21559af35c3da",
    "label": "frame",
@@ -1535,17 +1547,7 @@
   ]
  },
  "registry_version": 3,
- "suppression_kind_reason_code": {
-  "1": 25,
-  "2": 34,
-  "3": 35,
-  "4": 36,
-  "5": 27,
-  "6": 37,
-  "7": 38,
-  "8": 39
- },
- "version_2_additions": {
+ "sealing_assignments": {
   "finding_code": {
    "49": "segment_key_not_held",
    "50": "unwrap_failed",
@@ -1599,7 +1601,7 @@
    "3": "recipient_key_mismatch"
   }
  },
- "version_3_additions": {
+ "section_9b": {
   "frame_type": {
    "19": "snapshot",
    "20": "certification",
@@ -1609,6 +1611,9 @@
    "24": "executable",
    "25": "string_index",
    "26": "source_index"
+  },
+  "hash_context": {
+   "17": "secure_acceptance"
   },
   "item_kind": {
    "6": "snapshot_locator"
@@ -1650,5 +1655,15 @@
    "1": "candidate",
    "2": "exclusion_attested"
   }
+ },
+ "suppression_kind_reason_code": {
+  "1": 25,
+  "2": 34,
+  "3": 35,
+  "4": 36,
+  "5": 27,
+  "6": 37,
+  "7": 38,
+  "8": 39
  }
 }

@@ -72,7 +72,7 @@ The worked example of the cryptographic credit spends 840 units: 644 for the key
 
 ## Constraints
 
-- A sealing input offered to a read that declares registry version 1 is the typed error `ReadInputError::SealingInputBelowRegistry`.
+- A reader declares registry 3. Refuse any other reader declaration before admitting sealing inputs. Follow P7 for key input validation and charges.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_sealing::a_sealing_input_offered_below_the_sealed_registry_is_a_typed_error -->
 
 - The fold of the file keeps a repeated quad once, drops a graph that names no row, and sums the multiplicities of an annotation, refusing a sum above the width.

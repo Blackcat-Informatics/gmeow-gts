@@ -23,6 +23,7 @@ The derived entries `sign-composite-reproduce`, `key-id-composite`, `subject-com
 | `sig-grammar-four-fields` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-algorithm-text` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-algorithm-zero` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
+| `sig-grammar-algorithm-before-key-id` | built and matches | Record [1, 0, 0] fails at the algorithm with unregistered_value before either wrong type can decide (P6 §1). |
 | `sig-grammar-algorithm-unregistered` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-key-id-text` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |
 | `sig-grammar-key-id-short` | built and matches | the `signatures` element is the bytes of the entry; the frame is opaque `malformed`, no signature result |

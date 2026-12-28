@@ -7,6 +7,34 @@
 claims, the registry and the conformance corpus of P1 to P8, P10 to P12, L1 and the profiles
 `bundle`, `files` and `rollset`) under [governance](../GTS-GOVERNANCE.md).
 
+## Proposed clarifications for the publication revision
+
+**Decision status for this section** — `proposed`. The following core decisions require
+acceptance under [governance](../GTS-GOVERNANCE.md) before integration. The corresponding
+clauses and expectations in the candidate specify the proposed behavior.
+
+- Apply P2 §7 to every positive declaration other than 3, including 1 and 2. Use the
+  received opener for all hashes. Compare first, appended and resync openers with the
+  same unknown values. Zero and malformed fields retain their own errors.
+- Apply P1 §§2.2 and 6.7 separately to classification and scanning. Keep the closed
+  grammar finding on an unknown foreign item without starting a scan for that finding.
+  Check locator grammar independently of placement. Under unreadable openers retain
+  wire limits and the P7 visibility counts. Use the stated depth, decision point and
+  forward scan limits, including the case of an incomplete following item.
+- Apply P8-28 to the segment independently of frame admission. Retain independent
+  findings, skip claims from prohibited indexes and refuse sparse use on observing the
+  combination. Preserve P8-64 after a fold stop. Keep the P8 exceptions for recipient
+  entries, inner storage and the outer ciphertext check.
+- Adopt the exact field order and local number assignments of the P7-141 selection
+  records and the P11-15 certification result. Compare encoded records, including
+  optional fields and every failure status, across the six engines. Keep local
+  enumerations outside the wire registry.
+
+The alternatives leave the same bytes with different findings, permit an index known
+to disclose protected content or leave record comparison dependent on the engine.
+No draft reader mode or data migration is required. Complete the controls and the
+implementation and security reviews below before making a conformance claim.
+
 ## Summary
 
 The generation 2 specification holds passages that give one input two results, requirements with
@@ -29,9 +57,11 @@ Core. Affected parts: `P1` (sections 1, 2, 3, 4.1, 5.4, 6.3a, 6.7), `P2` (sectio
 7, 8), `P8` (sections 0, 2, 3, 4, 7.2, 9, 10.2, 13), `P10` (sections 3, 4, 7, 8, 9, QD-3, QSA-3), `P11`
 (every section), `P12` (section 5), `L1` (sections 1, 5.5, 8.6, 13.2), `PF-bundle`, `PF-files`,
 `PF-rollset`, the summary of `docs/GTS-SPEC.md` and its translations, `docs/v2/FIXTURES.md`, the
-standards-review entry in `ietf/`, and two capability documents under `docs/capabilities/`.
+standards-review entry in `ietf/`, and the affected capability documents under `docs/capabilities/`.
 
-No change touches the grammar, a hash or signature preimage, the fold or the header shape.
+The wire encoding of valid generation 2 frames, the hash and signature preimages, the fold of
+valid content and the header shape are unchanged. The rules below specify additional operation
+records, writer restrictions and reader decisions on exceptional inputs.
 
 ## Motivation and non-goals
 
@@ -56,8 +86,7 @@ Non-goals:
 THE ADDITION. Hash context table of P2, code `17`, label `secure_acceptance`, spelling
 `gts2 secure acceptance`, message `E([1, P, W])`, the checkpoint preimage of P7, "The exact-byte
 checkpoint". It is assigned in registry version `3`: a row in section 9b, a row in the section 9a
-log naming this proposal, and P2-27 restated as "Version `2` adds row `16`, defined by `P8`, and
-version `3` adds row `17`, assigned in section 9b; the codes continue from `16` (`P2-7`)." P7
+log naming this proposal and a P2-27 requirement for rows 16 (P8) and 17 (P7). P7
 section 8.1 states the checkpoint value as `H_ctx(secure_acceptance, E([1, P, W]))`. The spelling is
 the string P7 already hashes, so every checkpoint value is unchanged. With the row, P2-26 holds as
 written: the table is the one list of contexts, and its pairwise-distinct check covers every
@@ -105,20 +134,14 @@ P1-115; P2 section 9b on `nesting_depth`, P2-101).
 - Defect: the test judges every item "as a reader of registry version `1` judges", so a kind `6`
   in a segment that declares version `2`, which no conforming writer can write there, passes, and
   limits 1(d) and 4(a) exist only because of that basis.
-- Rule: every reader judges the framing test by registry version `3` (2.7 with `r = 3`). An item
-  that a step of 2.2 makes `opaque` with `malformed_value` fails the test, including a kind of no
-  version and a version 3 kind in a version 1 or 2 segment; a kind that 3.3 handles as unknown (a
-  segment declaring a version above `3`) does not fail. Test 3 judges the grammar of every item of a
-  closing kind (2.5, 2.6, 2.6a) and the content record of every frame type of registry version `3`.
-  Limits 1(d) and 4(a) are restated as inputs that are found.
-- New identifiers: none.
-- Corpus: `P1/resync-limit-torn-ends-at-new-kind` and case `v2` of
-  `P1/resync-limit-torn-signature-at-new-kind` change to `R` accepted; add kind `6` in a version 2
-  segment (fails, scanned), kind `7` in a version 3 segment (fails), a `summary` frame with a
-  three-element content record (fails test 3), and a well-formed snapshot locator misplaced
-  mid-segment (passes).
-- Engines: Python and TypeScript implement the version 1 basis and disagree; Rust, Go, Kotlin and
-  Smalltalk not established.
+- Rule: apply P1 §6.7 with registry 3. Classify unknown positive kinds as damage only
+  under a readable registry 3 opener. Judge the common grammar and the shape of every
+  known frame type. Judge the grammar of all three closing kinds independently of placement.
+  A short locator fails in every readable segment. The scan finds the resync item in
+  limits 1(d) and 4(a).
+- Corpus: retain the two torn signature controls. Compare an invalid and a misplaced
+  well-formed locator, kind 7 with declarations 3 and 4, an unreadable opener, and
+  a three-element `summary` content record. The six readers use the same test.
 
 **B-3. The undamaged-file example** (P1 6.7 A FILE WITHOUT DAMAGE SCANS NOTHING).
 
@@ -126,8 +149,7 @@ P1-115; P2 section 9b on `nesting_depth`, P2-101).
   snapshot locator whose grammar fails test 3, so it is damage under B-2.
 - Rule: the example becomes a segment that declares registry version `4`, a version no registry
   defines and that a reader meets only in a foreign file, with `K` an item of kind `7`, opaque with
-  `unknown_item_kind`; the files of conforming writers of versions `1` and `2` are
-  stated as undamaged.
+  `unknown_item_kind`. No conforming writer emits the foreign declaration.
 - New identifiers: none.
 - Corpus: `P1/resync-newer-kind-not-scanned` is regenerated with a version 4 header and `K = 82 07
   01` (expected: `unsupported_registry_version`, `K` opaque, nothing scanned); add
@@ -163,12 +185,10 @@ REWRITE).
 - Rule: a writer rewrites storage only in a segment whose opener states registry version `3` and
   keeps that opener; P1-40a states the permission to write `stored_reference`, the rewrite of every
   `offsets` item, locator and parity frame the rewrite changes, and that no exact-byte
-  certification carries over. An older segment is preserved or compacted into a new file at version
-  `3`. Co-signing by storage rewrite falls under the same rule.
+  certification carries over. Preserve a foreign segment byte for byte.
 - New identifiers: none.
 - Corpus: `P1/equal-heads-different-bytes` (FX-002) and any other storage-rewrite fixture whose
-  files declare version `1` or `2` are rebuilt at version `3`; reader expectations are otherwise
-  unchanged. Engines: none on the reader side.
+  files declare version `1` or `2` are rebuilt at version `3`. Recompute all dependent expectations. Engines: none on the reader side.
 
 **B-7. The worked examples of P1 at registry version 3** (P1 2.1a the example letters, 2.4 the
 header example, 3.4 the transparent types).
@@ -177,7 +197,7 @@ header example, 3.4 the transparent types).
   forbids, and the transparent-type sentence lists version 1 only.
 - Rule: every example of writer output uses `registry_version` `3`; the transparent types of
   registry version `3` are `parity` and `state_page`. No stated digest depends on these headers.
-- New identifiers: none. Corpus: none (stored openers of reader inputs keep their versions).
+- New identifiers: none. Corpus: none for the symbolic examples.
 
 **B-8. P2 requirements whose subject is a reader of version 1 or 2** (P2 section 3, P2-51,
 section 8, P2-68, P2-73, the outcome `sealing_input_refused` in section 9, the section 9b sentence
@@ -185,11 +205,10 @@ on section 7).
 
 - Defect: these requirements bind "a reader of registry version `1`" or "`2` or later", subjects
   that no conforming reader is.
-- Rule: each is restated for the one reader. Section 3: versions `1` and `2` are sets of
-  assignments a segment can declare, and no reader implements them as a mode. P2-51 defines the
-  version 1 reasons only (P2-36 binds the reader). P2-68 and section 8 bind every reader. P2-73
-  reads a frame whose type is not a code of version `3`, in a segment declaring a version above
-  `3`, by section 7.
+- Rule: registry 3 is the complete set of assignments. Section 3 defines no alternate
+  reader or canonical construction. Sections 5, 6, 8, 9 and P8 cover all findings,
+  reasons and algorithms. Apply P2-56 to every foreign declaration. Use the common
+  framing and error rules of P1 and P2 in a first segment, append and resync.
 - New identifiers: none.
 - Corpus: every case whose `read.registry_version` is `1` or `2` (see "Conformance vectors") is
   read at `3` or removed where it compares only a historical reader.
@@ -219,16 +238,15 @@ P2-32).
   read, in a segment of any registry version. P7 3.6 VISIBILITY states it once; P7 1.3, P3 9.4 and
   P2-32 cite it.
 - New identifiers: none.
-- Corpus: add a version 1 segment holding one frame of type `sealed`: `malformed_value` with
-  `forbidden_combination`, opaque, `visible` incomplete with `unopened_sealed` `1`.
-- Engines: Rust counts only in segments of version `2` or above and disagrees; Python and the others
-  not established.
+- Corpus: compare an otherwise conforming sealed frame without a key in a readable
+  segment declaring 3 and one declaring 1. Both add one to `unopened_sealed`.
+  Only the latter adds `unsupported_registry_version`. An unreadable opener gives
+  no frame and no such increment. Count the frames left opaque after a stop.
 
 **B-11. P8-5 states the registry** (P8 section 3, P8-5).
 
 - Defect: P8-5 binds "an implementation of registry version `2`", which no conforming reader is.
-- Rule: P8-5 states what registry version `2` holds; inner type `11` is a value of version `3`,
-  which every reader implements with versions `1` and `2` (P7-26).
+- Rule: P8-5 requires the complete sealing assignments of registry 3, including inner type 11.
 - New identifiers: none. Corpus: none. Engines: none.
 
 **B-12. The worked examples of P7 section 7 at registry version 3** (P7 7.1 to 7.3).
@@ -250,8 +268,7 @@ P2-32).
 - New identifiers: none.
 - Corpus: `P8/p8-seal-kat`, `P8/p8-wrap-kat`, `P8/p8-inner-count`, `P8/p8-inner-count-and-digest`,
   `P8/p8-inner-count-and-decode`, `P8/p8-16.5-mutations` and `P7/read__budget__sealed-example` are
-  regenerated; the present `p8-seal-kat` bytes stay as a reading case of a version 2 segment under a
-  new name. Engines: none beyond the regenerated values.
+  regenerated. Compare the sealed result with and without the key. Engines: none beyond the regenerated values.
 
 **B-14. The digest notation of P8** (P8 section 0, notation).
 
@@ -276,17 +293,13 @@ of names; P5 and P6 notation; P6 sections 0, 1 and 4).
   or of a segment's declared version (P4 1.1 concerns the indexes and searches of version `3`).
 - New identifiers: none. Corpus: none. Engines: none.
 
-**B-17. Storage tag 3 in a version 1 segment** (P2-57, P1-40b; corpus record).
+**B-17. Distinguish assigned, forbidden and unknown storage** (P2-57, P2-60, P1-40b).
 
-- Defect: `P2/registry__unknown__storage_kind` expects `unregistered_value` for tag `3` in a
-  version 1 segment, a result of a reader of version `1`, while P2-57 and P1-40b give
-  `forbidden_combination` for a value the reader implements in a segment that does not declare it.
-- Rule: the text stands; the expectation becomes `forbidden_combination`, payload `damaged` at step
-  0, frame opaque.
-- New identifiers: none.
-- Corpus: that case is regenerated; add `P2/registry__unknown__storage_kind_none` (tag `4`, in no
-  version: `unregistered_value`).
-- Engines: Rust and Python agree with the text and disagree with the stored case.
+- Rule: tag 3 selects a reference. Require an eligible direct target and compare its
+  decoded bytes. On an ineligible frame give `forbidden_combination`. Tag 4 in a
+  registry 3 segment gives `unregistered_value`. In both failures the payload is
+  damaged at step 0 and no lookup runs. In a foreign segment tag 4 takes P2-60,
+  subject to P2-67. Keep all four inputs distinct in the corpus.
 
 **B-18. Writer output in the corpus at registry version 3** (P2-15; corpus records of P10 and P12).
 
@@ -429,8 +442,8 @@ section 0).
 
 - Defect: P2-35 binds a reason to the list of its code, and the lists omit `padding`,
   `sealed_ordinal`, `sealed_members` and `failed_openings`, which a reader reports.
-- Rule: each list holds every reason of registry version `3`, the version 2 and version 3 additions
-  marked; codes `49` to `53` are listed in P8.
+- Rule: each list holds every applicable reason in registry 3, including those in P8 and §9b.
+  P8 lists codes `49` through `53`.
 - New identifiers: none. Corpus: the P8 cases agree. Engines: none.
 
 **C1-13. The P11 row of the log and the repeated pointer** (P2 sections 3 and 9, section 9a log,
@@ -438,9 +451,8 @@ P2-89).
 
 - Defect: the log row of `frame_type` `20` names the part `P11` as its proposal although P2-89
   identifies a row by a proposal, and sections 3 and 9 repeat one sentence on version 2.
-- Rule: the row reads "none: assigned with part `P11`", as the version 1 and version 2 rows read,
-  and P2-89 admits that form for a value a part assigns where it is defined. Section 9 states the
-  fact of version 2 once; section 3 points to sections 9 and 9b.
+- Rule: the row reads "none: assigned with part `P11`", with registry 3,
+  and P2-89 admits that form for a value a part assigns where it is defined. Section 3 points to the full assignment set in sections 9 and 9b.
 - New identifiers: none. Corpus: none. Engines: none.
 
 ### C2. P7 and P8
@@ -876,11 +888,11 @@ P9 needs no correction.
 ## Compatibility
 
 WIRE. No grammar, preimage, header shape or format generation changes. Hash context `17` hashes
-the bytes P7 already hashes. Reader results change for these inputs only: an item of a version 3
-kind or a version 3 content shape in a segment that cannot hold it fails the framing test and is
-scanned (B-2); an item deeper than `1024` in a segment of version `1` or `2` is refused (B-1); a
-frame of type `sealed` in a version 1 segment counts in `unopened_sealed` (B-10); storage tag `3` in
-a version 1 segment is `forbidden_combination` (B-17); a descriptor with a coverage or `serves`
+the bytes P7 already hashes. Any positive declaration other than 3
+is foreign. This affects the opener finding and where unknown values are judged.
+Every reader uses the same depth and framing tests, counts every unfolded sealed
+frame and distinguishes prohibited uses of a reference from unassigned tags.
+Other changes include these cases. With P10, a descriptor with a coverage or `serves`
 value outside the revision 1 table is refused (C3-6); a publication root of variant `3` fails
 `structure` (C3-9); a descriptor catalog root at level 64 is accepted (C3-3); a forward read
 stops at the point of a depth refusal (C2-1). The selection results (C2-5) and the certification
@@ -905,8 +917,7 @@ PROFILES. No profile number changes and no profile changes core parsing or fold 
 numbered requirement each, with unchanged behavior; the P10 descriptor table fixes values that a
 revision 1 descriptor already had to mean.
 
-MIGRATION AND MILESTONE. No file conversion is needed; files of every registry version remain
-readable. Every correction lands before publication of document version 2.0. A conformance claim
+MIGRATION AND MILESTONE. There is no draft-registry migration. P9 governs first-generation files. Every correction lands before publication of document version 2.0. A conformance claim
 names a corpus revision that holds all of them.
 
 ## Conformance vectors
@@ -924,13 +935,12 @@ Regenerate or correct, by corpus directory:
   `read__budget__sealed-example` (`python/scripts/gen_work_budget_vectors.py`, after the P8 wrap
   case), and the reader-version cases `idx-sealed.version-1-reader` and `read__older-registry`
   (removed where only the reader is old).
-- `P8`: `p8-seal-kat` (the present bytes kept under a new name as a version 2 segment case),
+- `P8`: `p8-seal-kat` and its keyless control,
   `p8-wrap-kat`, `p8-inner-count`, `p8-inner-count-and-digest`, `p8-inner-count-and-decode`,
   `p8-16.5-mutations`, `p8-input-precedence` (reader at `3`, outcome unchanged).
 - Every case that records a reader of registry version `1` or `2`, in `P1`, `P2`, `P3`, `P5`, `P7`,
   `P8`, `P12`, `PF-bundle`, `PF-container`, `PF-dist`, `PF-files` and `PF-stream`: read at `3`
-  with the result recomputed, or removed where it compares only a historical reader. Inputs whose
-  segments declare version `1` or `2` stay.
+  with the result recomputed, or removed where it compares only a historical reader. Replace every draft opener and its dependent bytes unless the case tests a foreign declaration. Check both stored and embedded outputs of every P9 conversion.
 - `P10/snapshot-publication` (all files, `discovery.json`, `locator.json`;
   `python/scripts/gen_snapshot_publication.py`), `P10/snapshot-budget/cases.json`,
   `P10/snapshot-query-evidence/invocations.json` and `cases.json` (key rename), `INDEX.md`;
@@ -946,13 +956,13 @@ Regenerate or correct, by corpus directory:
 Add:
 
 - `P1`: two late closes (`python/scripts/gen_orphan_close_vectors.py`);
-  `resync-misplaced-snapshot-locator-scanned`; kind `6` in a version 2 segment; kind `7` in a
+  `resync-misplaced-snapshot-locator-scanned`; a malformed kind `6` under a foreign declaration; kind `7` in a
   version 3 segment; a three-element `summary` content record; a well-formed misplaced snapshot
   locator; `content-value-zero-payload-damaged`; `filler-none-at-depth-limit`;
-  `resync-mark-finding-version-two`; the forward depth refusal at the refused offset and one past it.
-- `P2`: `registry__unknown__storage_kind_none`.
+  `marks-known-finding-code` and `marks-future-finding-code`; the forward depth refusal at the refused offset and one past it.
+- `P2`: `registry__unknown__storage_kind` and `registry__forbidden__storage_kind`.
 - `P3`: `bindings-unregistered-tag-before-count`, `labelling-size-pack-members`,
-  `suppress-leaf-depth-1025`, `state-after-opaque-executable`, a version 1 segment holding a frame of
+  `suppress-leaf-depth-1025`, `state-after-opaque-executable`, a foreign segment holding an unopened frame of
   type `sealed` (`unopened_sealed` `1`).
 - `P4`: `occurrence-stored-reference`, `join-three-short-units`.
 - `P5`: `proof-file-header-only-source`, `parity-digest-count-short`, one encoded case per selection
@@ -991,11 +1001,11 @@ translations and review entry where affected, the corpus and the engines it affe
   outcomes (C4-18); accept descriptor catalog level 64 (C3-3); follow the evidence-case key rename
   (C3-1); its secure acceptance bytes stay.
 - **TypeScript.** Replace the version 1 framing basis with registry version `3` (B-2); remove reader
-  registry inputs below `3`; recheck the handoff test's registry byte.
+  registry inputs other than `3`; recheck the handoff test's registry byte.
 - **Go, Kotlin, Smalltalk.** Not traced for these behaviors. Each runs the regenerated corpus and
   corrects every disagreement under the rules above; the Go and Smalltalk handoff tests are
   rechecked for the registry byte.
-- **All engines.** Read every corpus case at registry version `3`; remove registry inputs below `3`
+- **All engines.** Read every corpus case at registry version `3`; remove registry inputs other than `3`
   under the deprecation policy where released.
 
 ## Security and privacy considerations
@@ -1025,7 +1035,7 @@ translations and review entry where affected, the corpus and the engines it affe
 - **Reword P2-26 to admit operation-local contexts outside the table.** Rejected: two lists of
   contexts leave domain separation unchecked in one place; one row costs one code.
 - **Keep the version 1 basis of the framing test as a fixed computation.** Rejected: it keeps limits
-  1(d) and 4(a), and damage that places a version 3 value in an older segment is never found.
+  1(d) and 4(a), and the scan misses malformed assigned items.
 - **Register the selection decisions and the certification result in P2.** Rejected: they are
   results of separate operations written in no file, which P2 section 1 places outside the registry.
 - **Include the layout manifest pin in a binding.** Rejected: every cross-layout join of P10 7.2

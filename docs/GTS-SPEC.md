@@ -24,10 +24,8 @@ Open the [minimal file](../vectors/v2/P7/read__minimal.bin) beside
 [the worked read](v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
 and its [expected result](../vectors/v2/P7/read__minimal.json).
 
-1. Read the first 11 bytes as `[1, 2, 1, 1, [1], [1], [1]]`. This historical
-   header selects generation 2 and registry version 1. Hash it unchanged as P1
-   specifies. Report registry 3 in the read result. A new writer emits 3 in
-   the header and computes the identifier and commit from those new bytes.
+1. Read the first 11 bytes as `[1, 2, 3, 1, [1], [1], [1]]`. This header
+   selects generation 2 and registry 3. Hash it unchanged under P1 §4.2.
 2. Read the 114-byte commit at offset 11. Its count is zero because no ordinary
    frame precedes it. Its range root still has one leaf, the header identifier.
 3. Check the link, empty payload and commit. The valid commit itself counts, so
@@ -48,7 +46,7 @@ links the [implementer handbook](GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md),
 | Which text governs the comparison? | Document version 2.0 covers P1–P12 and the seven profiles. L1 has its own version 1. Pin the specification commit. |
 | Which reader opens these bytes? | P1 identifies the format generation. P9 defines delegation and conversion for first-generation data. |
 | Which values can this segment use? | Every new opener declares registry 3 under P2-15. Check each segment separately, including the rule for elected [payload references](v2/P1.md#31a-same-segment-payload-references). |
-| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, registry 3, profile checks, capacity, canonical writing and reference encoder availability. Only registry 3 qualifies. Identify the published specification revision and corpus alongside the claim. |
+| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, registry 3, profile checks, capacity, canonical writing and reference encoder availability. Only registry 3 qualifies. Any other positive declaration is foreign under P2 §7. Identify the published specification revision and corpus alongside the claim. |
 | Which operations have separate evidence? | P7 §§5.2–5.3 distinguish snapshot and working state assertions. P11 defines verification of an exact prefix and archival renewal. |
 
 [P2 §9a](v2/P2.md#9a-allocation-the-record-withdrawal-and-retirement) requires each accepted change to
@@ -129,8 +127,10 @@ The twenty parts below define the format. Read P1, P2 and P7 together, then foll
 
 A profile adds checks to a core file, and sometimes a vocabulary and constants. It is not a second format, and it is not a
 route for every fold. The profile `dist` is defined for the folds whose canonical file stays within its two size ceilings; a
-fold outside them has no distribution file and is carried as a core file. The profile `evidence` shows that a trusted key
-signed every commit; it does not show which key signed when the commit was written.
+fold outside them has no distribution file and is carried as a core file. In a segment that passes `evidence` checks 4 through 6,
+a trusted key signed each commit whose signature list is well formed, and each such commit covers the
+frames before it. These checks establish neither which key signed a commit when it was written nor
+whether a signature once written remains in the file.
 
 ## Informative documents
 

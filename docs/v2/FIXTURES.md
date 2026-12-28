@@ -36,7 +36,7 @@ profile whose rule gives the result. An entry has these lines:
   That corpus is `vectors/v2/`; its `README.md` says what an entry records.
 
 THE DEFAULT READ. Unless an entry says otherwise, the read has the access `whole`, every field of `capacity` that has a
-minimum value at that value, `marks` `absent`, an empty `profiles`, reader registry 3 unless explicitly reproducing a historical result, and empty
+minimum value at that value, `marks` `absent`, an empty `profiles`, reader registry 3, and empty
 `trusted_keys`, `held_keys` and `sealing_input`. Where an entry puts a key in `trusted_keys`, or calls a signer trusted,
 `trusted_keys` holds that key, and `held_keys` holds the key of every signature of the file, unless the entry says otherwise.
 
@@ -110,8 +110,7 @@ checks original damage separately from the repaired copy.
   one finding `exceeds_capacity` with the reason `nesting_depth`, no `position`, `offset` the first byte of the item, `length`
   `1` and `count` `1025`, `end` is `not_read`, and the commit is not read, whatever bytes follow the item. The fragment before
   that byte is `torn_tail`. A malformed item at depth `1025` is refused for its depth with no grammar finding, and bytes that
-  cannot be delimited before the refusal point give `undelimitable_input`. A reader of registry version `2` reads the same
-  input as an ordinary item.
+  cannot be delimited before the refusal point give `undelimitable_input`. The same limit applies in every segment.
 - Rule: `P1`, "Nesting depth"; `P7`, "The reader procedure" (the fate of a depth refusal).
 - Corpus: `P1/nesting-wire`.
 
@@ -219,7 +218,7 @@ checks original damage separately from the repaired copy.
 
 ### FX-011 Three assertions of one proposition and a decision
 
-- Input: one file of four segments of registry version `1`, each appended by a writer that restarted, with its own signing key
+- Input: one file of four segments of registry version `3`, each appended by a writer that restarted, with its own signing key
   (`m1`, `m2`, `m3`, `h`), each ending in a signed valid commit. Segments `0` to `2` each hold one assertion occurrence of the
   same triple `(s, p, o)`: a `reifier_binding` line with a reifier of its own (`a1`, `a2`, `a3`) and annotations for the actor
   and for the evidence, the evidence differing. Segment `3` holds the decision occurrence `d`, with annotations that name
@@ -260,7 +259,7 @@ checks original damage separately from the repaired copy.
 - Input: an append history of three segments. Segment `0`: the image as a blob with a binding from the IRI of the artwork, a
   licence occurrence `l1` and a catalogue occurrence `c1`, signed by the museum. Segment `1`: occurrences `l2` and `c2` that
   name `l1` and `c1` as superseded, and `reifier` suppression entries for `l1` and `c1`, signed by the museum. Segment `2`, of
-  registry version `2`: conservation notes in sealed frames under a key of the conservators, over a dictionary of its own.
+  registry version `3`: conservation notes in sealed frames under a key of the conservators, over a dictionary of its own.
 - Read: keyless; `trusted_keys` holds the key of the museum.
 - Result: one binding of the artwork to one blob, declared by a verified `blob` frame, so the state of the blob is complete and
   the frame has no `rebuild_result`. The visible licence statements are those of `l2`, with
@@ -672,9 +671,8 @@ In FX-034 to FX-039 the positions in a coverage are ordinary positions. `a`, `a'
   `cube-credit-zero`; its cases `paley13-credit-total` and `paley13-credit-large` read the input of the first and stop
   nothing. `P3/labelling-limit-not-guaranteed` and `P3/labelling-limit-guaranteed` state the same reads of one input each, and
   `P7/read/budget/one-quad` the credits `54` and `55` of the worked example.
-  For the Paley graph and cube use the cases ending in `-registry-3` for current
-  comparisons. Each uses the original input and credit. A stopped read has no
-  result record. A successful read reports registry 3 even under an earlier opener.
+  For the Paley graph and cube compare the same input and credit with a registry 3
+  reader. Require registry 3 openers for writer examples. A stopped read has no result record.
 
 ### FX-109 The labelling debits of a read, at their boundaries
 
@@ -919,11 +917,11 @@ are computed again. The read holds the segment key.
 - Rule: `P8`, "The procedure" (step 8); `P4`, "The frames" (the `decoded_length` of an `external` frame).
 - Corpus: `P8/p8-inner-external-length` is the case.
 
-### FX-064 An unknown value and a failing payload, in a segment of a later registry version
+### FX-064 An unknown value and a failing payload under a foreign declaration
 
-- Input: a segment whose `registry_version` is above that of the reader; an inner `terms` content with an enumeration value
+- Input: a segment whose `registry_version` is `4`; an inner `terms` content with an enumeration value
   that the reader does not hold; one byte of the inner `payload_digest` changed. Then the same without the changed byte.
-- Read: `registry_version` `2`, below the `3` of the segment; the read holds the segment key.
+- Read: registry 3 with the segment key.
 - Result: first: `damaged_frame` with `payload_digest` at step 9, and no `unsupported_critical`. Second:
   `unsupported_critical` with the subject `[2, 18]`; the fold of the segment stops, every later frame is `stopped`, and the
   sealed frame counts in `unopened_sealed`.
@@ -934,8 +932,7 @@ are computed again. The read holds the segment key.
 THE FILES `X` AND `X'`. FX-065 to FX-069 read these files. `P`, `A`, `B` and `H` are the signing keys of a publisher, of two
 model services and of a human reviewer; `rA`, `rB` and `rH` are their recipient keys. No transparent frame is written.
 
-The file `X` has four segments, each opened by a header with `lineage` `absent`. Segments `1` to `3` have `registry_version`
-`2`.
+The file `X` has four segments, each opened by a header with `lineage` `absent`. Each declares registry 3.
 
 - Segment `0`, public: `terms` (position `1`); `quads` (`2`), among its rows the row `q` = `(:claim1, :status, :accepted)`;
   `commit` (`3`), signed by `P`.
@@ -1012,7 +1009,7 @@ at the position `5`.
 
 ### FX-070 A private dictionary before public terms
 
-- Input: (a) one segment of `registry_version` `2`: `keys` (position `1`); `sealed` (`2`), inner `terms` of three terms with
+- Input: (a) one segment of `registry_version` `3`: `keys` (position `1`); `sealed` (`2`), inner `terms` of three terms with
   `id_base` `0`; a clear `terms` (`3`) of three terms with `id_base` `3`; a clear `quads` (`4`) with one row that names the ids
   `3`, `4` and `5`; and a variant of (a) whose `quads` frame holds a second row that names the ids `0`, `1` and `2`. (b) The same
   content in another order: the clear `terms` frame first, with `id_base` `0`, and the
@@ -1059,7 +1056,7 @@ at the position `5`.
 
 ### FX-073 Public content and two audiences that do not read each other
 
-- Input: one segment of registry version `2`: a clear `terms` frame and clear rows, the public content; a `keys` frame with
+- Input: one segment of registry version `3`: a clear `terms` frame and clear rows, the public content; a `keys` frame with
   the key entry of the audience `A`, immediately before the first sealed frame under it; sealed frames of rows under that key;
   a `keys` frame with the key entry of the audience `B`, immediately before the first sealed frame under it; sealed frames of
   rows under that key; a signed commit. The sealed rows name only terms of the clear dictionary.
@@ -1165,9 +1162,9 @@ The sources of FX-075 to FX-080 are files of the first generation, written by th
 - Input: an outer file that declares `bundle`, intact and signed by a trusted key, with three nested-file terms bound to blobs
   that are present and rebuild. Child `x`: a file of generation 2 of one segment, in which one byte of the stored payload of
   the `quads` frame was changed after the file was written; the outer blob is declared over the changed bytes. Child `y`:
-  intact, signed by a key outside the trusted set. Child `z`: of registry version `2`, with content sealed under a key that
+  intact, signed by a key outside the trusted set. Child `z`: of registry version `3`, with content sealed under a key that
   the reader does not hold.
-- Read: the registry version `2`, and `profiles` holding `bundle` with its five checks. `trusted_keys` holds the key of the outer
+- Read: the registry version `3`, and `profiles` holding `bundle` with its five checks. `trusted_keys` holds the key of the outer
   file; `held_keys` holds that key and the key of `y`.
 - Result: the outer result has no `profile_violation`: each term passes checks `1` to `5`. Its `integrity` is `intact` and its
   `authenticity` `authenticated`. `nested_results` holds three records of the depth `1`. For `x`: a result with
@@ -1473,7 +1470,7 @@ The sources of FX-075 to FX-080 are files of the first generation, written by th
 ### FX-106 Adapters, one family for each
 
 - Input: (a) OKF Markdown: a bundle, the file made from it, and the bundle made from that file, with the mapping laws of the
-  adapter's own document. (b) An inspection dump: a file with every frame type of registry version `1`, and the directory that
+  adapter's own document. (b) An inspection dump: a file with every frame type of registry version `3`, and the directory that
   it gives, with the hidden content shown and not shown. (c) Tar: a tree with a symbolic link that leaves the tree, an
   absolute name and a name with `..`, extracted with the refusals of the adapter. (d) Each RDF text syntax: the fold of FX-023
   written and read again, with the loss report of that syntax.

@@ -481,7 +481,7 @@ def physical(job, expected, doc, corpus):
 def query_evidence(job, expected, doc, corpus):
     m = _m()["evidence"]
     case = doc["cases"][int(_index(job))]
-    got = m.outcome(case, doc["bindings"])
+    got = m.outcome(case, doc["snapshots"])
     for key in ("solutions", "undecided"):
         if key in got:
             got[key] = m.canonical(got[key])

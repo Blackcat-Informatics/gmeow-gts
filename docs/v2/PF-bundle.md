@@ -158,11 +158,9 @@ stop has no child diagnostic. Discard every pending result, including prior
 siblings. Return no outer or nested results, content or partial acceptance.
 Ordinary `exceeds_capacity` findings keep their distinct treatment below.
 
-A CAPACITY-LIMITED nested read is one whose result holds a finding `exceeds_capacity` of any reason. A term whose bound blob has
-no verified declaration and some declaration with the rebuild state `refused` or `not_run` is judged by checks `1` and `2` only; a
-term whose
-nested read, or a nested read in the tree below it, is capacity-limited is judged by checks `1` to `3` only. Neither counts for a
-later check.
+A CAPACITY-LIMITED nested read is one whose result holds a finding `exceeds_capacity` of any reason.
+P4 §6.2 defines UNCHECKED. The bound blob is present and has no verified declaration, and at least
+one declaration has rebuild state `refused` or `not_run`.
 
 THE BOUND ON THE WORK. The outer read and all its nested reads together delimit at most `items_per_read` items, decode at most
 `decoded_bytes_per_read` bytes, rebuild at most `rebuilt_bytes_per_read` bytes, form at most `formed_bytes_per_read` bytes of
@@ -201,9 +199,10 @@ and `cryptographic_units`, each of which MUST be the reader's value
 less what the outer read and the nested reads before it, in the order of the nested reads, have used, and MUST state those
 values in the `capacity` of the nested result.
 
-**PF-bundle-15.** A reader MUST NOT judge check `3` for a term whose bound blob has no verified declaration and some refused
-one, and MUST NOT judge checks `4` and `5` for a term whose nested read, or a nested read in the tree below it, is
-capacity-limited.
+**PF-bundle-15.** For a term whose bound blob is UNCHECKED, a reader MUST judge only checks
+`1` and `2` under §6. For a term whose nested read or any nested read below it is capacity-limited,
+the reader MUST NOT judge checks `4` and `5`. A term contributes nothing to a check that does not
+judge it.
 
 ## 5. What the profile adds, and what it never changes
 
@@ -260,10 +259,10 @@ later ones do not judge it. Each term is judged alone and a finding counts terms
 
 **PF-bundle-9.** A reader that implements this profile MUST run the checks `1` to the number it states in `profiles` (`P2`,
 "Allocation, the record, withdrawal and retirement") on every nested-file term of the outer fold, in
-the order of section 6, and MUST report each check that fails for at least one term as one `profile_violation` with `subject`
+the order of section 6 and subject to PF-bundle-15, and MUST report each check that fails for at least one term as one `profile_violation` with `subject`
 `[4, 4, present(c)]` and `count` the number of terms for which it is the first failing check.
 
-**PF-bundle-10.** A reader MUST decide `bundle_depth` by reading nested files to depth `Dmax` and no further: a nested-file term
+**PF-bundle-10.** When check `5` applies, a reader MUST decide `bundle_depth` by reading nested files to depth `Dmax` and no further: a nested-file term
 in a file of depth `Dmax` that is judged under this profile is, when it passes check `1`, a nested file of depth `Dmax + 1`,
 unless
 its binding names a blob that has a depth of at most `Dmax` by the smallest-depth rule of section 4; for a term that is a nested

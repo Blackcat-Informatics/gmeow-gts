@@ -30,7 +30,10 @@ External documents cited, by identifier, title and date:
   datatypes used by `orderDatatype`; no lexical space of them is judged;
 - RFC 2119 and RFC 8174 (BCP 14), March 1997 and May 2017.
 
-The keywords MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174 when they appear in capitals.
+The key word MUST has the meaning given in RFC 2119 and RFC 8174 when it appears in capitals.
+
+**PF-rollset-1.** For every input, a reader implementing this profile MUST give the result
+defined by the parts above, with the findings of its checks (§3) added and nothing else changed.
 
 ## 1. The profile value and its checks
 

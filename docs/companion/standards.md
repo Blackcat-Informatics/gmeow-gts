@@ -60,7 +60,7 @@ new release by inspecting its own bytes.
 ## Compatibility and licensing questions
 
 **Can a published code change meaning?** Its meaning for readers is permanent.
-A later registry can restrict writing or reliance.
+A published revision of registry 3 can restrict writing or reliance.
 Use [P2](../v2/P2.md) for assignments and withdrawal and [governance](../GTS-GOVERNANCE.md)
 for proposals and releases. A library version alone cannot determine file compatibility.
 

@@ -1,7 +1,7 @@
 {
  "name": "registry/tables",
  "status": "built and matches",
- "note": "Compare the cumulative registry 3 tables with P2 and P8, including both earlier versions, the independent profile table and all hash contexts on the three octets 61 62 63. Require exactly the specified codes, labels, flags, permitted finding reasons and field presence. Reject extra rows.",
+ "note": "Compare registry 3 with P2 and P8, including the independent profile table and all hash contexts on the three octets 61 62 63. Require exactly the specified codes, labels, flags, permitted finding reasons and field presence. Reject extra rows.",
  "cases": [
   {
    "label": "",
@@ -20,23 +20,32 @@
     "access": "whole"
    },
    "result": {
-    "data_bytes": 32688,
+    "data_bytes": 33004,
     "compared": {
      "enumeration_tables": 77,
-     "hash_contexts": 16,
-     "hash_context_digests_equal": 16,
+     "hash_contexts": 17,
+     "hash_context_digests_equal": 17,
      "severities": 53,
      "reasons": 105,
      "allowed_lists": 53,
      "field_rows": 53,
      "opaque_precedence": 9,
-     "assignment_log_rows": 23,
-     "version_3_assignments": 30,
+     "assignment_log_rows": 24,
      "frame_types": 26,
-     "profiles": 7
+     "profiles": 7,
+     "section_9b_assignments": 31
     },
     "differences": 0,
-    "version_2_additions": {
+    "signature_algorithm": {
+     "2": "mldsa65_ed25519"
+    },
+    "signature_invalid_reasons": [
+     57,
+     58,
+     63,
+     64
+    ],
+    "sealing_assignments": {
      "frame_type": 2,
      "sealing_cipher": 1,
      "seal_key_purpose": 2,
@@ -48,7 +57,7 @@
      "sealing_refusal_reason": 3,
      "hash_context": 1
     },
-    "version_3_additions": {
+    "section_9b": {
      "frame_type": 8,
      "summary_kind": 2,
      "summary_law": 2,
@@ -58,17 +67,9 @@
      "sealed_inner_type": 1,
      "string_index_scheme": 1,
      "source_index_family": 6,
-     "source_index_revision": 1
-    },
-    "signature_algorithm": {
-     "2": "mldsa65_ed25519"
-    },
-    "signature_invalid_reasons": [
-     57,
-     58,
-     63,
-     64
-    ]
+     "source_index_revision": 1,
+     "hash_context": 1
+    }
    }
   }
  ]

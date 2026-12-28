@@ -58,8 +58,8 @@ manifest locator of each segment and the expected results.
 
 | segment | content |
 | --- | --- |
-| `segment.bin` | one entry per leaf, catalog height 2 |
-| `segment-single-leaf.bin` | all entries in one leaf, catalog height 1 |
+| `segment.bin` | one entry per leaf, root level 1 and two pages on a full path |
+| `segment-single-leaf.bin` | all entries in one leaf, root level 0 and one page on a full path |
 | `segment-mask-empty.bin` | a mask bit set for a class that has no secondary entry |
 | `segment-secondary-length.bin` | the secondary entry gives a decoded length that differs from the primary entry |
 | `segment-secondary-identity.bin` | the secondary entry gives a payload digest that differs from the primary entry |
@@ -118,7 +118,7 @@ rule. The catalog and payload checks of the test reader are validators in `pytho
 
 `python/scripts/gen_snapshot_descriptor_vectors.py` generates the segments, `physical/cases.json`, `shapes.json` and
 `witnesses.json`. `python/tests/test_snapshot_descriptor_corpus.py` reads them through the paged catalog and checks the cases, and
-`python/tests/test_snapshot_descriptor_vectors.py` checks the pins, costs and the height rule.
+`python/tests/test_snapshot_descriptor_vectors.py` checks the pins and costs. Count the leaf at level zero. A path from a root at level 64 visits 65 pages before a payload read.
 
 The scoped-count publication carries statistics and progressive summaries over four source quads in the default and a named graph, plus an explicitly empty named graph. The reader checks the pinned source and native GSPO rows, reads independently located levels, and derives their predicate and object-tag counts. The first predicate estimate misses one matching graph. The complete core scan finds both. The whole-scope interval narrows from [0, 3] to [2, 2]. A stale binding and a statistics descriptor claiming exclusion fail the logical acceptance checks.
 

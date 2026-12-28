@@ -26,7 +26,7 @@ It depends on these parts, cited by part and section title:
 - `P7` (Canonical form and reading): "The typed result of reading", "Capacity", "The reader procedure", "The fold of the whole
   file", "The closing phase of a segment, and visibility", "The canonical form", "The canonical check", "The canonical frames
   that can exceed the minimum capacity", "Compaction", "The profile mechanism", "Where each finding stands, and in what order";
-- `P8` (Sealing): "The values of registry version `2`", for the frame types `keys` and `sealed`.
+- `P8` (Sealing): "Registry values for sealing", for the frame types `keys` and `sealed`.
 
 Notation. Enumeration values are written by label; codes are those of `P2` and of section 1. `E(x)` is the deterministic CBOR
 encoding of `x` (`P1`, "The typed model and its one serialization"). A byte string is written in hexadecimal, two digits a byte, a
@@ -214,14 +214,14 @@ that it makes REFUTED as not a distribution.
 
 ## 7. Worked example
 
-A historical distribution file whose header is `[1, 2, 1, 1, [2, 1], [2, 1], [1]]`: item kind `header`, generation `2`, registry version
-`1`, `blake3_256`, profile `present(dist)`, canonical `present(canonical_form_v1)`, lineage `absent`. Its bytes:
+A distribution file begins with `[1, 2, 3, 1, [2, 1], [2, 1], [1]]`. Its fields are item kind `header`, generation `2`, registry version
+`3`, `blake3_256`, profile `present(dist)`, canonical `present(canonical_form_v1)`, lineage `absent`. Its bytes:
 
 ```text
 87            array of 7
 01            item_kind header
 02            generation 2
-01            registry_version 1
+03            registry_version 3
 01            hash_algorithm blake3_256
 82 02 01      profile present(1), dist
 82 02 01      canonical present(1), canonical_form_v1

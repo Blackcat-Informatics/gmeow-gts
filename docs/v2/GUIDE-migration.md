@@ -17,10 +17,9 @@ generation 1 has a counterpart in generation 2 only where the map below names on
 user of the feature does.
 
 P9 conversion writes registry 3. Keep the original source for verification of
-its first-generation signatures under S1 §9.2. For an existing generation 2 file
-with registry 1 or 2 segments, read those segments as written. Append a new
-registry 3 segment only where P1 and P12 permit it. Rewriting an opener in place
-would invalidate its chain. Compaction creates a distinct canonical file.
+its first-generation signatures under S1 §9.2. For a foreign registry declaration in generation 2, apply
+P2 §7 to the received opener and preserve its bytes. A writer may append a new
+registry 3 segment only where P1 and P12 permit it. Compaction creates a distinct canonical file.
 
 ## 2. A file of generation 1 in a reader of generation 2
 
@@ -116,7 +115,7 @@ signer signs the content again in generation 2.
 ### Encryption
 
 Generation 1 has COSE Encrypt0 helpers, recipients in `to` and the transform `cose-encrypt`. Generation 2 has the `keys`
-and `sealed` frames of registry version 2 (`P8`): one cipher, one key-wrap suite, and recipients wrapped for each key entry
+and `sealed` frames of registry 3 (`P8`): one cipher, one key-wrap suite, and recipients wrapped for each key entry
 (`P8`, "The key table: the `keys` frame" and "The key wrap").
 
 Conversion takes no key. A source frame under an `encrypt` stage stops the conversion with `source_not_decodable`, and

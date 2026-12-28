@@ -1,0 +1,31 @@
+{
+ "name": "sig-grammar-algorithm-before-key-id",
+ "status": "built and matches",
+ "note": "Record [1, 0, 0] fails at the algorithm with unregistered_value before either wrong type can decide (P6 §1).",
+ "cases": [
+  {
+   "label": "",
+   "input_file": "sig-grammar-algorithm-before-key-id.bin",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001810182808087028192000018848101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810103030100008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e818b010b187982020901810181018082030280828707820207810182020182020b82021879810187118101810182020181018101820201808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000401",
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "result": {
+    "fold": [
+     "opaque",
+     "malformed"
+    ]
+   }
+  }
+ ]
+}

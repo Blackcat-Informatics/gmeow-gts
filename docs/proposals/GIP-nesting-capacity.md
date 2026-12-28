@@ -36,7 +36,6 @@ GIP governs CBOR item nesting inside one read.
 - Changing the capacity record of P7 or the minimum capacity of an implementation. The bound is fixed, so no field is added.
 - Bounding the total work of a read. That is the subject of a separate GIP.
 - Resuming a read after a depth refusal of wire framing. The refusal stops the read (see "Stop rule").
-- Changing the results of readers that declare registry version `1` or `2`. Those versions are closed (P2, section 9a).
 
 ## Normative change
 
@@ -45,14 +44,12 @@ GIP governs CBOR item nesting inside one read.
 is assigned at adoption as the next unused reason code of registry version `3`, after the codes section 9a has already assigned.
 This text uses the label only.
 
-The bound applies to a read exactly when the reader declares registry version `3` or later. Under that declaration it applies to
-every item that the read decodes, including the items of segments written under an older registry version. A reader that declares
-an earlier version (`1` or `2`) applies the rules of that version: it does not apply the bound, it has no `nesting_depth` reason, and
-its result for an item deeper than `NESTING_LIMIT` is the result that its version gives. Such a reader does not claim this capability.
+Apply the same bound to every item decoded in every segment (P1 §6.3a).
+A segment declaration cannot change the limit or refusal.
 
 **Depth and roots.** A CBOR root is one sequence of items that the grammar interprets as CBOR: the wire items of the file, and
-the items of a payload that the grammar delimits on a byte boundary, namely the complete decoded payload of a frame, a complete
-binding payload, or an authenticated inner record. A new root begins only across such a boundary. Nested `P3` leaves inside a
+the items of a payload that the grammar delimits on a byte boundary, namely the complete decoded payload of a frame, including a
+`bindings` or `suppress` frame, or an authenticated inner record. A new root begins only across such a boundary. Nested `P3` leaves inside a
 payload remain children of that root and never reset depth; a production call does not begin a root. Each root starts at depth
 `1` for its top-level items. Bytes that the grammar does not interpret as CBOR, such as an opaque binary blob, belong to no root:
 they incur no CBOR walk and no depth. An item at depth `d` is enclosed by `d - 1` items of its root. Arrays, tags and maps all
@@ -151,7 +148,7 @@ specification files.
   refusal and the stop.
 - `P1`, section 6.3: the rule "Shallow findings" above, for the framing of enclosures.
 - `P2`, section 5.1 (row `20`) and section 6.1: the reason `nesting_depth` under `exceeds_capacity`, with its code assigned at
-  adoption (section 9a), and its applicability to registry version `3` and later.
+  adoption (section 9a), and its applicability to registry 3.
 - `P3`, section 6.3 (the leaf of tag `3`) and `P3-36` and `P3-112`: a leaf is an item of its root and is judged only at a depth at
   most the bound. The statement that a `triple` leaf holds leaves to any depth and that no depth is refused is removed.
 - `P4` and `P8`: the decoded payload of a frame and the inner payload of a sealed frame form roots of their own, with depth counted
@@ -165,7 +162,6 @@ specification files.
 - Inputs with a nesting depth above `1024` in a root of a registry version `3` reader change from a normal read result to a
   refusal. Writers of this generation are expected to stay below the bound; any writer that emits deeper items must be checked
   against this rule before adoption.
-- Readers that declare registry version `1` or `2` keep their results (see "Registry and applicability").
 - Readers that declare registry version `3` and do not implement the stop rule give a different result for the same input, so the
   stop rule is part of conformance.
 - `ser-deep-list` changes from an acceptance vector to a refusal vector under registry version `3`. The specification and corpus
@@ -203,7 +199,7 @@ These vectors land with adoption. Each states its expected result.
   nested production.
 - Binary bytes: an uninterpreted binary blob at any nesting incurs no CBOR walk and produces no depth finding.
 - Break: a CBOR break closing an indefinite enclosure does not count as a deeper child.
-- Registry: a reader declaring registry version `2` reads the deep input without the refusal; a reader declaring `3` refuses it.
+- Registry. Check the refusal with registry 3 and with a readable foreign declaration.
 - The one-million-depth vector: refused for depth, and its result is the same in every engine.
 - Shallow malformed item: reports its ordinary malformed result, unchanged.
 - Writer: a writer refuses an item at depth `1025` and writes one at depth `1024`.

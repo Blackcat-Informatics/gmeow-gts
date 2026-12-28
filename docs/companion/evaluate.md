@@ -55,8 +55,8 @@ A host can decline execution while preserving its containing release.
 Test the complete keyless view, including names, catalogues and lengths. See
 [security and trust](../GTS-SECURITY-POLICY.md).
 
-**Does a newer registry imply a newer package?** Package versions, format generations,
-registry versions and operation revisions advance independently. Check [implementation evidence](support.md).
+**Which registry does a package implement?** Check for registry 3 under generation 2.
+Identify package versions and operation revisions separately. Check [implementation evidence](support.md).
 
 **Can I preserve a signed file by compacting it?** Keep the source for its evidence.
 A compact copy can preserve content while changing identifiers, signature coverage and certified bytes.

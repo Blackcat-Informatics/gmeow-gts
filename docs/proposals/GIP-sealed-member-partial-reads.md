@@ -295,23 +295,12 @@ The finding codes of `P8` section 3.4 and the step LAYOUT of `P7` section 3.7 ar
 
 ### P7 section 3.8: the memory list names the state
 
-Replaced, in THE MEMORY OF A FORWARD READER: "under registry version `2`, the KEY TABLE of the current segment
-(`P8`, "The key table of a segment"), with, under each of its entries, the position of the first sealed frame and
-the number of sealed frames of the segment (`P8`, "Resolving the segment key of a key entry", NONE), and the KEY
-INDEX SET,"
-
-Replacement:
-
-> under registry version `2`, the KEY TABLE of the current segment (`P8`, "The key table of a segment"), with,
-> under each of its entries, the position of the first sealed frame and the number of sealed frames of the segment
-> (`P8`, "Resolving the segment key of a key entry", NONE) and the values `A`, `U`, `n`, `s` and `S` of `P8-62`
-> with the ordinal from which `n` and `s` count, one number or bit each; the SEALED MEMBER STATE of the segment, the
-> ordinal `L` of `P8-62` and the kind, key index and ordinal of the last ordinary frame, emptied at the next opener;
-> and the KEY INDEX SET,
-
-The tail of the item is reworded to read "the key table and the key index set both emptied at the next opener", so the
-key table, with the values under its entries, is emptied at the next opener, and that wording is the whole text
-of the tail. Whether a judgment was unresolved is not held.
+A forward reader keeps the current segment's key table. For each entry it keeps the
+first sealed frame position, the count of sealed frames, the values `A`, `U`, `n`, `s`
+and `S` of P8-62 and the ordinal from which `n` and `s` count. Keep the sealed member
+state, ordinal `L` and the kind, key index and ordinal of the last ordinary frame.
+At the next opener clear these records, the key table and the key index set. P7 §3.8
+defines the complete memory bound.
 
 ## Neighbouring cases
 

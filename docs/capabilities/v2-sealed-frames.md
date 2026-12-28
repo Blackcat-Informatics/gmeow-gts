@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: CC-BY-4.0
 type: Capability
 id: cap:v2-sealed-frames
-title: "Sealed frames of registry version 2"
+title: "Sealed frames of registry version 3"
 description: "Derives the sealing keys of a segment, wraps and unwraps them to a recipient with X-Wing, seals and opens frames, and pads their plaintext."
 state: delivered
 bindings:
@@ -35,11 +35,11 @@ bindings:
 depends: []
 ---
 
-# Sealed frames of registry version 2
+# Sealed frames of registry version 3
 
 ## Purpose
 
-A segment of registry version 2 may hold frames whose content is sealed under a segment key, and a key frame that wraps that key to each recipient. A reader must derive the keys, open the frames and refuse every frame that does not open, without trusting the file.
+A segment of registry version 3 may hold frames whose content is sealed under a segment key, and a key frame that wraps that key to each recipient. A reader must derive the keys, open the frames and refuse every frame that does not open, without trusting the file.
 
 ## Contract
 
@@ -74,7 +74,7 @@ The keys of one segment are separate from the keys of every other, and the assoc
 
 ## Verification
 
-The selective-erasure tests in `rust/tests/v2_sealed_ab.rs` read each file with the default `ReadCapacity` at registry version 2, the cryptographic credit unlimited, and no profile. The custody-view test reads `vectors/v2/examples/custody.gts`. The files of the other tests are the test-side writer's output under `rust/tests/common/sealed_file.rs`; file A's length and BLAKE3 digest are pinned by `the_writer_reproduces_the_pinned_bytes_of_file_a`, and file B's by `the_writer_reproduces_the_pinned_bytes_of_file_b`. The module documents the metadata that a keyless reader sees.
+Run the selective-erasure tests in `rust/tests/v2_sealed_ab.rs` with registry 3, unlimited cryptographic credit and no profile. Check the reader declaration and every opener before claiming coverage. The custody-view test reads `vectors/v2/examples/custody.gts`. The files of the other tests are the test-side writer's output under `rust/tests/common/sealed_file.rs`; file A's length and BLAKE3 digest are pinned by `the_writer_reproduces_the_pinned_bytes_of_file_a`, and file B's by `the_writer_reproduces_the_pinned_bytes_of_file_b`. The module documents the metadata that a keyless reader sees.
 
 The known-answer tests compare each primitive with its published answer. The worked example seals its frames again byte for byte. The unit tests refuse a damaged or displaced ciphertext and check the padding examples. The key-custody tests write two sealed files with a writer of their own, then read them with the key, without it, with a withdrawn key and with a key kept as a surviving recipient wrap, a shared secret or a derivation from a retained master, or with a backup that a key agent kept, and pin the bytes of both files. One test reads the original, checkpoint, predecessor and restored views of the custody file of the corpus without the key of scope A: the frames of A stay closed, scope B opens to the same members, and every link, signature result and commit is unchanged.
 

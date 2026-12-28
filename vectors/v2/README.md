@@ -53,15 +53,11 @@ A case names its input (`input_file`), states the `capacity` of the read, and re
 hexadecimal of its deterministic encoding (`read_result`, or the record that the case names). The typed records are those of
 `docs/v2/P7.md`, "The typed result of reading", and of the part that the entry belongs to.
 
-For a current implementation use registry 3. A stored declaration of reader
-version 1 or 2 identifies a historical comparison. Do not offer a lower reader
-mode or report such a comparison as registry 3 qualification. The header on
-the input and the implementation registry are separate fields. A change to
-the latter requires replay of the full result, including any stream points,
-profile records, budget outcomes and output files.
-Select `--scope current` when comparing an implementation. Use
-`--scope historical` to inspect earlier declarations and the default
-`all` to audit the complete inventory. The schedule binds each job to its scope.
+Use registry 3 in all reader declarations. A case requiring another declaration
+cannot qualify. Preserve the opener on the input. For a foreign declaration
+check P2 §7, including the segment finding. Replay the full result including
+stream points, profile checks, budget outcomes and output files. Audit every
+job in the schedule, including those with missing registry 3 coverage.
 
 Match the reader's claims and read inputs to the case before comparing results (P7-10). For example,
 `P7/canonical/check/verified-and-no-encoder` uses the same file twice and changes only `holds_reference_encoder`.
@@ -164,7 +160,7 @@ A case states every further input of its read or judgement:
   `forward_end_result_sha256`, `input_points`: statements of a further read of the case's input that no recorded record
   holds.
 
-`SHA256SUMS` lists the SHA-256 of all 6,532 files of the corpus in its expanded form.
+`SHA256SUMS` lists the SHA-256 of all 6,556 files of the corpus in its expanded form.
 
 ## Large inputs
 

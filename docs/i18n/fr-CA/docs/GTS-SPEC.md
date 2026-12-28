@@ -12,19 +12,19 @@ GTS transporte un jeu de données RDF et ses pièces jointes dans un fichier auq
 
 Le [fichier minimal de 125 octets](../../../v2/P7.md#71-a-minimal-valid-file-one-header-and-one-commit)
 contient un en-tête de 11 octets et un engagement valide sans signature. Le fichier relève
-de la génération 2, mais son segment utilise la version 1 du registre. Seule la version
+de la génération 2 et son segment utilise la version 3 du registre. Seule la version
 du document désigne le texte à consulter. Préciser aussi la révision Git.
 
 Les [cas de comparaison](../../../GTS-CONFORMANCE.md#compare-one-change-at-a-time)
 distinguent une signature valide de la confiance accordée à la clé. Sans clé de segment,
-un instantané scellé reste opaque. Avec la clé, un ancien lecteur du registre 2 arrête le cumul
-au premier type interne critique inconnu après vérification de la charge utile.
-Un lecteur du registre 3 accepte les trames conformes. La vérification des assertions
+un instantané scellé reste opaque. Avec la clé, le lecteur vérifie la charge utile
+interne et accepte les trames conformes. La vérification des assertions
 de l’instantané relève de P10.
 
 Seule la version 3 du registre est admise pour une mise en œuvre et pour tout nouveau
-segment, y compris la conversion, la reprise et la forme canonique. Lire chaque segment
-antérieur selon son en-tête, même dans un fichier mixte. Pour les signatures de première
+segment, y compris la conversion, la reprise et la forme canonique. Toute autre valeur
+positive désigne un registre étranger (P2 §7). Vérifier les octets reçus sans les modifier.
+Pour les signatures de première
 génération, appliquer la grammaire COSE de la section 9.2 de S1.
 
 La version 3 du registre est close selon [P2 §9](../../../v2/P2.md). Toute modification acceptée

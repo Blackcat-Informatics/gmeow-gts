@@ -28,7 +28,7 @@ def matches(jobs, rows):
 
 
 class ComparisonTests(unittest.TestCase):
-    def test_registry_log_matches_the_assignments_and_cumulative_tables(self):
+    def test_registry_log_matches_the_complete_registry(self):
         part = (suite.ROOT.parents[1] / "docs/v2/P2.md").read_text()
         tables = json.loads((suite.ROOT / "P2/registry__tables.bin").read_bytes())
         roster = json.loads(
@@ -46,32 +46,56 @@ class ComparisonTests(unittest.TestCase):
             row = [field.strip() for field in plain.strip("|").split("|")]
             rows.append(row)
             _, version, names, codes, status = row
-            if version == "3":
-                self.assertEqual(status, "assigned")
-                bounds = codes.removesuffix(" each").split("–")
-                for name in names.split(", "):
-                    for code in range(int(bounds[0]), int(bounds[-1]) + 1):
-                        assigned.append((name, str(code)))
+            self.assertEqual(status, "assigned")
+            if codes in ("as listed", "as P8 and section 9 list"):
+                continue
+            self.assertEqual(version, "3")
+            bounds = codes.removesuffix(" each").split("–")
+            for name in names.split(", "):
+                for code in range(int(bounds[0]), int(bounds[-1]) + 1):
+                    assigned.append((name, str(code)))
         self.assertEqual(rows, tables["assignment_log"])
-        # Log rows identify origins. Only the complete implementation registry is closed.
         self.assertEqual(roster["closed_registries"], [tables["registry_version"]])
-        for _, version, *_ in rows:
-            if version != "profile":
-                self.assertGreaterEqual(int(version), 1)
-                self.assertLessEqual(int(version), tables["registry_version"])
+        self.assertEqual(
+            [(r[1], r[3]) for r in rows if r[3].startswith("as ")],
+            [("3", "as listed"), ("profile", "as listed"), ("3", "as P8 and section 9 list")],
+        )
+        sealing = tables["sealing_assignments"]
+        self.assertEqual(sum(map(len, sealing.values())), 32)
+        for name, values in sealing.items():
+            for code, label in values.items():
+                self.assertNotIn((name, code), assigned)
+                if name == "hash_context":
+                    self.assertEqual(tables["hash_contexts"][code]["label"], label)
+                else:
+                    self.assertEqual(tables["enumerations"][name][code], label)
         additions = part.split("## 9b.", 1)[1].split("The `summary` entry", 1)[0]
         entries = re.findall(
             r"^\| `(\w+)` \| (\d+) \| `(\w+)` \|", additions, re.MULTILINE
         )
-        self.assertEqual(len(entries), 30)
+        self.assertEqual(len(entries), 31)
         self.assertCountEqual(assigned, [(name, code) for name, code, _ in entries])
-        expected = tables["version_3_additions"]
+        expected = tables["section_9b"]
         self.assertCountEqual(
             entries,
             [(n, k, v) for n, values in expected.items() for k, v in values.items()],
         )
         for name, code, label in entries:
-            self.assertEqual(tables["enumerations"][name][code], label)
+            if name == "hash_context":
+                self.assertEqual(tables["hash_contexts"][code]["label"], label)
+            else:
+                self.assertEqual(tables["enumerations"][name][code], label)
+        contexts = re.findall(
+            r"^\| (\d+) \| `([a-z0-9_]+)` \| `(gts2 [^`]+)` \|",
+            part.split("### 4.6 ", 1)[1].split("### 4.7 ", 1)[0],
+            re.MULTILINE,
+        )
+        self.assertEqual([int(row[0]) for row in contexts], list(range(1, 18)))
+        self.assertEqual(len({row[2] for row in contexts}), 17)
+        self.assertEqual(len(tables["hash_contexts"]), 17)
+        for code, label, spelling in contexts:
+            row = tables["hash_contexts"][code]
+            self.assertEqual((row["label"], row["spelling"]), (label, spelling))
         for case in json.loads(
             (suite.ROOT / "P7/conformance__claim.json").read_bytes()
         )["cases"]:
@@ -79,6 +103,23 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(
                 case["claim_hex"][:6], f"86{case['record']['readers']['value']:02x}03"
             )
+
+    def test_conversion_files_equal_the_embedded_source_and_result(self):
+        directory = suite.ROOT / "P9"
+        checked = set()
+        for path in directory.glob("convert*.json"):
+            for case in json.loads(path.read_bytes())["cases"]:
+                if "result_file" not in case:
+                    continue
+                with self.subTest(path=path.name, label=case["label"]):
+                    (row,) = case["result"]["conversions"]
+                    for field, key in (("input_file", "source"), ("result_file", "result")):
+                        self.assertEqual(
+                            (directory / case[field]).read_bytes(),
+                            bytes.fromhex(row[key]["hex"]),
+                        )
+                    checked.add(case["result_file"])
+        self.assertGreaterEqual(len(checked), 7)
 
     def test_scope_follows_the_reader_and_includes_companions(self):
         jobs, _ = suite.plan(suite.ROOT, "P7/read__sealed-snapshot.json")

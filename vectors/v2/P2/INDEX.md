@@ -1,9 +1,7 @@
 # Vectors of P2
 
-The registry input is UTF-8 JSON. Compare its cumulative tables at the named
-revision. To obtain an earlier version subtract the later additions by table
-and code, including the corresponding qualified reasons, frame columns and
-context rows. Profiles have independent numbering. The assignment log uses
+The registry input is UTF-8 JSON. Compare the tables with registry 3 at the
+named revision. Profiles have independent numbering. The assignment log uses
 link titles as proposal names. Each context hashes the same three test bytes
 in the P1 derive-key mode.
 
@@ -14,7 +12,7 @@ diagnostics never qualify a signature finding.
 
 | vector | outcome | notes |
 |---|---|---|
-| `registry/tables` | built and matches | Compare the cumulative registry 3 tables with P2 and P8, including both earlier versions, the independent profile table and all hash contexts on the three octets 61 62 63. Require exactly the specified codes, labels, flags, permitted finding reasons and field presence. Reject extra rows. |
+| `registry/tables` | built and matches | Compare registry 3 with P2 and P8, including the independent profile table and all hash contexts on the three octets 61 62 63. Require exactly the specified codes, labels, flags, permitted finding reasons and field presence. Reject extra rows. |
 | `finding/empty_input` | built and matches |  |
 | `finding/not_this_format` | built and matches |  |
 | `finding/unsupported_generation` | built and matches |  |
@@ -166,9 +164,10 @@ diagnostics never qualify a signature finding.
 | `registry/zero/tag/member` | built and matches | the variant member with the tag 0: unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/tag/suppression_entry` | built and matches | the variant suppression_entry with the tag 0: unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/tag/leaf` | built and matches | the variant leaf with the tag 0: unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
-| `registry/unknown/item_kind` | built and matches | the code 6, one above the highest of item_kind, with h = r = 1: unregistered_value (P2-57) |
+| `registry/unknown/item_kind` | built and matches | Item kind 7 is unassigned in registry 3. Report unregistered_value (P2-57). |
 | `registry/unknown/option_tag` | built and matches | the code 3, one above the highest of option_tag, with h = r = 1: unregistered_value (P2-57) |
-| `registry/unknown/storage_kind` | built and matches | the code 3, one above the highest of storage_kind, with h = r = 1: unregistered_value (P2-57) |
+| `registry/unknown/storage_kind` | built and matches | Storage tag 4 is unassigned in registry 3. Report unregistered_value and a damaged payload before lookup (P1-40b). |
+| `registry/forbidden/storage_kind` | built and matches | Reference tag 3 with nonempty payload gives forbidden_combination before lookup (P1-40b). |
 | `registry/unknown/codec` | built and matches | the code 2, one above the highest of codec, with h = r = 1: unregistered_value (P2-57) |
 | `registry/unknown/hash_algorithm` | built and matches | the code 2, one above the highest of hash_algorithm, with h = r = 1: unregistered_value (P2-57) |
 | `registry/unknown/signature_algorithm` | built and matches | the code 3, one above the highest of signature_algorithm, with h = r = 1: unregistered_value (P2-57) |
@@ -202,7 +201,7 @@ diagnostics never qualify a signature finding.
 | `registry/frame_type/unknown_equal` | built and matches | P2 7: h 1, r 1, a frame of type 99: malformed_value, unregistered_value; the frame is opaque with malformed |
 | `registry/codec/unknown` | built and matches | P2 7: h 2, r 1, a frame with codec 2: payload unchecked with unknown_codec; the frame is opaque with unknown_codec |
 | `registry/storage/unknown_tag` | built and matches | P2 7: h 2, r 1, a storage tag 3: as an unknown codec, with the subject [1, 3] |
-| `registry/item_kind/unknown` | built and matches | P2 7: h 2, r 1, an item of kind 9 between two frames: opaque, counted (the frame after it is at position 3), unknown_item_kind with the subject [5, 9] |
+| `registry/item_kind/unknown` | built and matches | Under declaration 4, kind 9 stays opaque and counted. The following frame has position 3 and the unknown_item_kind subject is [5, 9] (P2-64). |
 | `registry/signature/unknown` | built and matches | h 2, r 1, a signature of algorithm 3: unverified (status unverified, reason unknown_signature_algorithm), signature_unverified, and no unknown_enumeration_value |
 | `registry/content/unknown_value` | built and matches | P2 7: h 2, r 1, a terms frame whose order is 3: the frame is a frame of unknown type: unsupported_critical (the type is critical), the fold stops |
 | `registry/profile/unknown_code` | built and matches | a header with profile present(99): profile_not_checked with the subject [4, 99, absent] and no error |

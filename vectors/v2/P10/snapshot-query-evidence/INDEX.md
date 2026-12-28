@@ -6,10 +6,16 @@
 Each expected result follows from the composition laws of [P10 §7](../../../../docs/v2/P10.md#7-compound-query-evidence).
 The independent evaluator in `python/tests/test_snapshot_query_evidence.py` checks the recorded rows and deciding evidence.
 
-`cases.json` names three bindings: `visible`, the same dataset in a second layout as `visible-other-layout`, and `whole`,
-which differs in variant and dataset digest. Each case gives its primitive scans, each with a binding, a pattern and a
-scan result. It also gives a compound query and the expected result with the scans that decide it. A scan result is
+`cases.json` names three `snapshots`. The snapshots `visible` and `visible-other-layout` share one
+binding and have distinct layout pins. The snapshot `whole` differs in variant and dataset digest.
+Each primitive scan names its `snapshot` and supplies its pattern and scan result. It also gives a compound query and the expected result with the scans that decide it. A scan result is
 taken as input: the vectors assume the checks listed under `assumes`, and they test no block.
+
+For these observations only, order `solutions`, `undecided` and complete `witnesses`
+by the bytes of each element's JSON encoding with sorted object keys, ASCII escapes,
+a space after each comma and a space after each colon. Preserve duplicates and keep
+each proof with its solution. Keep the recorded order of scans and evidence. This
+presentation gives a unique array for comparing the solution bag under P10 §7.2.
 
 Each expected result gives its `consulted` list: the scans read, in reading order. An exact result also gives `decided_by`, the scans that decide it. An incomplete result gives no `decided_by`; it gives `witnesses`, each observed solution with its proof, the scans whose verified rows make it a match. An existence answer reports the proof of its witness as `decided_by`, so a compound witness can name several scans. The reading order is the fixture policy; a production planner may read in another order under the same laws. Scans are read left operand first and outer before inner, and an operation stops once a deciding result is known. A scan that is never read cannot fail the operation.
 
@@ -33,7 +39,7 @@ entries are opaque labels.
 | `bind-join-absent-outer` | complete empty outer side | `exact`, no solution |
 | `bind-join-partial-inner` | partial inner scan | `incomplete` |
 | `count-bag-of-witnesses` | bag count of a projection | `exact` 3 |
-| `count-distinct-bindings` | `DISTINCT` count of the same projection | `exact` 2 |
+| `count-distinct-bindings` | `DISTINCT` count of the same projected mappings | `exact` 2 |
 | `count-exact-zero` | empty exact count | `exact` 0 |
 | `count-withheld-continuation-lower-bound` | withheld continuation | `incomplete`, lower bound 2 |
 | `count-distinct-withheld-continuation-lower-bound` | `DISTINCT` lower bound | `incomplete`, lower bound 1 |

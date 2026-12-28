@@ -7,11 +7,13 @@
 
 ## Summary
 
-A writer that appends continuously closes its segment with an index so that `sparse` access can serve it. Today the only closing index is the `index` frame of registry version `2`. Its payload carries `content_digest` and `statistics`, which describe the fold of the segment. Writing them needs the whole fold in memory and a run of the labelling `L1`, even for a segment without blank nodes. This GIP adds `structural_index`, a second, non-critical frame type of registry version `3`. It carries only the claims that need no fold: `frame_count`, `head`, `type_runs`, `graph_directory`, `range_root` and `pack_members`.
+A writer that appends continuously closes its segment with an index so that `sparse` access can serve it. The `index` payload carries `content_digest` and `statistics`, which describe the fold of the segment. Writing them needs the whole fold in memory and a run of the labelling `L1`, even for a segment without blank nodes. This GIP adds `structural_index`, a second, non-critical frame type of registry version `3`. It carries only the claims that need no fold: `frame_count`, `head`, `type_runs`, `graph_directory`, `range_root` and `pack_members`.
 
 ## Why the existing index stays as it is
 
-`P2-6` requires version `2` to hold its values unchanged, and `P5-18` fixes the `index` record as a closed fixed-arity record in which every list is complete. A third state of `content_digest`, "not computed", would be a new value of an existing field of a closed record. That changes the grammar of version `2` and gives the older readers a value they cannot check. So the existing `index` is not changed, and the lighter claims go into a new frame type.
+`P2-6` preserves the assigned shape and meaning of the `index` record. Under `P5-18` each
+list is complete. A third state of `content_digest` would change that contract. The structural
+claims alone belong to a separate frame type.
 
 ## Normative change
 
@@ -28,21 +30,21 @@ A writer that appends continuously closes its segment with an index so that `spa
    The `graph_entry` and the list rules are those of `P5`, "The `index` frame". The payload has no `statistics` and no `content_digest`.
 3. A reader checks each claim of the payload against the covered frames exactly as it checks the same claim of an `index`. A structural index is not a source of `statistics` or of `content_digest`: a reader gives those only from the fold that its access mode computes, and never from the frame.
 4. `P5-19` applies: under the access `whole` or `forward`, a `structural_index` changes no result except the findings of `P5` section 4.3. Under the access `sparse`, the answer is reached through the frame, and the answer states the claims it takes from it.
-5. A structural index that is false is reported by the existing finding `index_claim_failed` (`P2`), as for any claim a later registry version adds. No new finding is added.
+5. A structural index that is false is reported by the existing finding `index_claim_failed` (`P2`), as for any other closing index. No new finding is added.
 6. A writer that writes a locator (`P5-20`) names an `index` or a `structural_index` in the same segment.
 
 ## Compatibility
 
 - Wire format and header: unchanged. A `structural_index` is a new frame type of registry version `3`.
-- Readers of version `2` meet the frame as an opaque non-critical frame (`P2-58`). The fold continues, the frame changes no answer, and the reader reports the frame as unknown, as it does for any non-critical type of a later version.
-- Registry: one value in the frame-type table, assigned in version `3`. The table of version `2` is unchanged.
+- Readers recognize both closing indexes, including under a foreign declaration. Apply P2-56 separately.
+- Registry 3 assigns code 21 to `structural_index`.
 - `P7-5`: a reader does not count a `structural_index` among the frames over which the fold is judged, as for `index`.
 
 ## Vectors
 
 - A segment closed by a `structural_index` read under `whole`, `forward` and `sparse`, with its answers identical to those of the same segment closed by an `index` under `whole` and `forward`.
 - A segment whose `structural_index` states a false `head`, a false `type_runs` and a false `range_root`, each giving `index_claim_failed`.
-- A segment closed by a `structural_index` that a version-`2` reader reads as an opaque frame, with the fold unchanged.
+- A segment declaring 4 and closed by a `structural_index`. Check the index and report `unsupported_registry_version` once.
 - A `structural_index` whose payload carries a `statistics` or `content_digest` field, which is `malformed_value`, since the record is closed.
 
 ## Security and privacy
@@ -61,7 +63,7 @@ Every v2 engine (`rust`, `python`, `typescript`, `go`, `kotlin` and `smalltalk`)
 
 - it decodes a `structural_index` payload and checks its four claims by the rules of `P5` 4.3 for the same claims of an `index`;
 - it reports `malformed_value` for a payload that carries `statistics` or `content_digest`, and takes neither from the frame;
-- under registry version `2` it reads the frame as an opaque non-critical frame, as `P2-58` states.
+- it recognizes the assigned type under any readable opener and checks the claims permitted by P5 and P8-28.
 
 The writing of a `structural_index` (`P5-18a`) is optional for every engine. The Python reference writer implements it first, because the regenerated corpus is the cross-engine evidence for the payload. An engine that writes a `structural_index` adds its case to the conformance run of `CONTRIBUTING.md`; an engine that only reads runs the same cases against the committed vectors.
 

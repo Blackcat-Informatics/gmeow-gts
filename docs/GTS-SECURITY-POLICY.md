@@ -52,8 +52,8 @@ index locator. Use protected member lookup for sealed packs. Validate private sn
 discovery under P8 §§6.8–6.10. Keep recipient-specific results in separate caches.
 A newly introduced key can prevent access to a future release. It cannot retract an earlier disclosure.
 
-P8 uses its own padding and key schedule. Registry 2 pins the pre-standard X-Wing revision
-identified in [P2 §9a](v2/P2.md). Pin that revision when checking providers. A similarly
+P8 uses its own padding and key schedule. Registry 3 pins the pre-standard X-Wing revision
+identified in [P2 §9](v2/P2.md). Pin that revision when checking providers. A similarly
 named algorithm is insufficient evidence of byte compatibility.
 
 ## Protect mutable data

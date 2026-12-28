@@ -9,7 +9,7 @@
     "Evidence entries and digests are opaque labels standing for block identities and state names.",
     "Scans are read in the order of the operations (left operand first, outer before inner); a case's `consulted` list is that reading order."
   ],
-  "bindings": {
+  "snapshots": {
     "visible": {
       "hash_algorithm": "blake3_256",
       "state": "1111111111111111111111111111111111111111111111111111111111111111",
@@ -44,7 +44,7 @@
       "note": "Two complete scans of one dataset in two layouts join on a blank node and an IRI.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -75,7 +75,7 @@
           }
         },
         "names": {
-          "binding": "visible-other-layout",
+          "snapshot": "visible-other-layout",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -126,12 +126,12 @@
         "kind": "exact",
         "solutions": [
           {
-            "?p": "_:b0",
-            "?n": "\"Xi\""
-          },
-          {
             "?p": "<urn:ex:bob>",
             "?n": "\"Bob\""
+          },
+          {
+            "?p": "_:b0",
+            "?n": "\"Xi\""
           }
         ],
         "decided_by": [
@@ -149,7 +149,7 @@
       "note": "Both scans are complete and no pair is compatible: an empty exact join.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -174,7 +174,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -227,7 +227,7 @@
       "note": "A complete side with no solution decides the join although the other side is partial.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -244,7 +244,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -301,7 +301,7 @@
       "note": "A partial side makes the join incomplete; the observed solutions are verified matches.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -332,7 +332,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -398,7 +398,7 @@
       "note": "One verified row of a partial scan answers an existence test true.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -450,7 +450,7 @@
       "note": "A partial scan with no row gives no answer: a false answer needs complete coverage.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -491,7 +491,7 @@
       "note": "A complete scan with no solution answers an existence test false.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -529,7 +529,7 @@
       "note": "Each outer solution is decided by its own inner scan: one witness drops a solution, a complete empty scan keeps one.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -560,7 +560,7 @@
           }
         },
         "name-bob": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:bob>",
             "<urn:ex:name>",
@@ -585,7 +585,7 @@
           }
         },
         "name-carol": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:carol>",
             "<urn:ex:name>",
@@ -639,7 +639,7 @@
       "note": "A partial inner scan with no row leaves its outer solution undecided, so the negation is incomplete.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -670,7 +670,7 @@
           }
         },
         "name-bob": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:bob>",
             "<urn:ex:name>",
@@ -695,7 +695,7 @@
           }
         },
         "name-carol": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:carol>",
             "<urn:ex:name>",
@@ -751,7 +751,7 @@
       "note": "A partial outer scan can hide further outer solutions, so the negation is incomplete although its inner scan is complete.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -782,7 +782,7 @@
           }
         },
         "name-carol": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:carol>",
             "<urn:ex:name>",
@@ -836,7 +836,7 @@
       "note": "A verified row of a partial inner scan keeps its outer solution; a complete empty inner scan drops another.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -867,7 +867,7 @@
           }
         },
         "name-bob": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:bob>",
             "<urn:ex:name>",
@@ -898,7 +898,7 @@
           }
         },
         "name-carol": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:carol>",
             "<urn:ex:name>",
@@ -952,7 +952,7 @@
       "note": "A complete outer scan with no solution decides a bind join empty; no inner scan runs.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -998,7 +998,7 @@
       "note": "One partial inner scan makes a bind join incomplete; the other inner scan contributes its rows.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -1029,7 +1029,7 @@
           }
         },
         "name-bob": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:bob>",
             "<urn:ex:name>",
@@ -1054,7 +1054,7 @@
           }
         },
         "name-carol": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:carol>",
             "<urn:ex:name>",
@@ -1116,7 +1116,7 @@
       "note": "Three rows project to two subjects; the bag count counts every witness.",
       "scans": {
         "knows-all": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:knows>",
@@ -1177,10 +1177,10 @@
     },
     {
       "name": "count-distinct-bindings",
-      "note": "The same rows under DISTINCT count two subjects: distinct witnesses give one projected binding.",
+      "note": "The same rows under DISTINCT count two subjects: distinct witnesses give one projected mapping.",
       "scans": {
         "knows-all": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:knows>",
@@ -1245,7 +1245,7 @@
       "note": "A complete scan with no solution has the exact count zero.",
       "scans": {
         "knows-all": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:knows>",
@@ -1283,7 +1283,7 @@
       "note": "A withheld continuation page prevents an exact count; the verified rows bound it from below.",
       "scans": {
         "knows-all": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:knows>",
@@ -1338,7 +1338,7 @@
       "note": "Under DISTINCT the same partial rows bound the count of subjects by one.",
       "scans": {
         "knows-all": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:knows>",
@@ -1399,7 +1399,7 @@
       "note": "A graph variable gives no solution for a row in the default graph.",
       "scans": {
         "knows-graphs": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:knows>",
@@ -1469,7 +1469,7 @@
       "note": "A bound named graph restricts a scan to that graph; the join keeps the graph scope of each side.",
       "scans": {
         "knows-g1": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -1494,7 +1494,7 @@
           }
         },
         "names-default": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -1552,7 +1552,7 @@
       "note": "Two typed literals of one value and different lexical forms are different terms and do not join.",
       "scans": {
         "age-alice": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:age>",
@@ -1577,7 +1577,7 @@
           }
         },
         "age-bob": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:bob>",
             "<urn:ex:age>",
@@ -1630,7 +1630,7 @@
       "note": "Language texts compare byte for byte, so @en and @EN do not join.",
       "scans": {
         "label-alice": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:label>",
@@ -1655,7 +1655,7 @@
           }
         },
         "label-bob": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:bob>",
             "<urn:ex:label>",
@@ -1708,7 +1708,7 @@
       "note": "Scans of two variants answer for two datasets and do not compose.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -1733,7 +1733,7 @@
           }
         },
         "names": {
-          "binding": "whole",
+          "snapshot": "whole",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -1781,7 +1781,7 @@
       "note": "A complete empty left operand decides the join; the failed right scan is never read, so no failure is observed.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -1798,7 +1798,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -1842,7 +1842,7 @@
       "note": "The left operand has a solution, so the right scan is read and its failure is observed and propagated.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -1867,7 +1867,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -1909,7 +1909,7 @@
       "note": "An unsupported scan makes the query unsupported and names it.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -1934,7 +1934,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -1974,7 +1974,7 @@
       "note": "One verified witness answers the existence test; an unrelated failed scan in the inventory is never read.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -2005,7 +2005,7 @@
           }
         },
         "unused": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?s",
             "<urn:ex:label>",
@@ -2043,7 +2043,7 @@
       "note": "An existence test over a partial join is answered by one compatible pair of verified rows; its proof names both scans.",
       "scans": {
         "knows": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -2074,7 +2074,7 @@
           }
         },
         "names": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "?p",
             "<urn:ex:name>",
@@ -2135,7 +2135,7 @@
       "note": "An existence test over NOT EXISTS is answered by a kept solution; its proof carries the inner absence proof.",
       "scans": {
         "people": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:alice>",
             "<urn:ex:knows>",
@@ -2160,7 +2160,7 @@
           }
         },
         "name-carol": {
-          "binding": "visible",
+          "snapshot": "visible",
           "pattern": [
             "<urn:ex:carol>",
             "<urn:ex:name>",

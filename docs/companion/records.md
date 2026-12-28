@@ -44,7 +44,7 @@ A row supplies a first diagnostic, never proof of coverage of an entire part.
 
 ## Release checklist
 
-- Pin the text, matching manifest, review status, registry versions and operation revisions.
+- Pin the text, matching manifest, review status, registry 3 and operation revisions.
 - Verify the expanded fixtures actually used. List any external archive dependencies and skipped cases.
 - Identify the compared builds, access modes and test inputs. Include both successes and failures.
 - Check links and localized entry points. Keep the original Markdown alongside any rendered copy.

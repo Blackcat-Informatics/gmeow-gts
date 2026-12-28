@@ -40,7 +40,7 @@ algorithm, scope and owning release where applicable. Avoid a single generic has
 
 ### Wire and history
 
-- **Generation** in P1 identifies the format family. A **registry version** determines which assignments a reader understands. A **document revision** identifies the text used to interpret them.
+- **Generation** in P1 identifies the format family. A generation 2 reader implements **registry version** 3. A foreign declaration changes the treatment of unknown values under P2 §7. A **document revision** identifies the text used to interpret them.
 - **CBOR** is the binary representation. **E** denotes the one encoding of a typed value defined by [P1](../v2/P1.md). A **preimage** is the exact message given to a hash.
 - An **item** is a top-level encoded value. A **segment** begins at an **opener**, normally a header. A recovery resynchronization item has its own rules.
 - A **frame** is an item with a typed envelope and payload. An **ordinary** frame advances the main chain. A **transparent** frame has its own checks without advancing that chain.

@@ -11,15 +11,15 @@ Offsets below are decimal, ranges include both ends and byte values are hexadeci
 
 | Bytes | Encoding | Meaning |
 |---|---|---|
-| 0–4 | `87 01 02 01 01` | Seven fields. Header item, generation 2, registry 1, hash algorithm 1. |
+| 0–4 | `87 01 02 03 01` | Seven fields. Header item, generation 2, registry 3, hash algorithm 1. |
 | 5–10 | `81 01 81 01 81 01` | Profile, canonical form and lineage are each absent. |
 | 11–15 | `8b 02 0e f4 f4` | Eleven fields. Frame item, commit, noncritical, ordinary. |
 | 16–19 | `82 00 58 20` | Content pair. Count zero, then a byte string of length 32. |
-| 20–51 | `e4 c1 … 07 cb` | Claimed range root. |
+| 20–51 | `8d 37 … 94 8e` | Claimed range root. |
 | 52 | `00` | Decoded length zero. |
 | 53–86 | `58 20 35 09 … 92 51` | Length and digest of the empty payload. |
 | 87–89 | `81 01 40` | Plain storage followed by an empty byte string. |
-| 90–123 | `58 20 2c c2 … b3 72` | Length and frame identifier. |
+| 90–123 | `58 20 b8 70 … 54 14` | Length and frame identifier. |
 | 124 | `80` | Zero signature records. End of input. |
 
 Notice the three distinct empty values. An absent option uses `81 01`, an empty
@@ -42,11 +42,11 @@ pieces as **bytes**. A range refers to the original file. Use binary digests for
 | I | `gts2 frame` | `87 58 20` then H then bytes 13–86 | 109 |
 
 ```text
-H  e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc
-L  a3ed3c8a263a4f809ad02046c43cc7fdaa83e0affbbc70379b49ad46d496b6d3
-R  e4c1415344cb33c63bca4b8ec9ddbec64bea5347a0756daa667e336bf43b07cb
+H  5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d
+L  839ad7aae76f6722829be43ba50f08ff3a6b8a11ce7a9905a8ce5448de3f784b
+R  8d37357c084dc716a504878c48f8115e9ac8345479d814875405b2b5e0b4948e
 D  3509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251
-I  2cc2681cf869201d8812b31323d1f724afbb9f389aa1c5f53c9266e65134b372
+I  b87027cca1ffa5d87fccd5e0b5cb03a277a852b204fa530f94ab8092f4055414
 ```
 
 Compare R, D and I with bytes 20–51, 55–86 and 92–123. H is the predecessor
