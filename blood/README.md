@@ -207,6 +207,30 @@ and repaired bytes. An unavailable canonical level or an unsupported
 digest returns `ResultUnavailable` and leaves the buffer
 unchanged. The encoded findings can still reveal sealed content.
 
+### Use the delivered fold
+
+`Report.content` holds the ordered file fold. A failed read, an item
+or depth stop, or an unsupported fold leaves it absent. A labelling
+refusal still delivers the fold. This content stays outside the
+encoded report.
+
+- `terms` gives each term its zero-based place. A typed literal names its
+  datatype by place. A language literal carries its language and optional
+  direction. A `Value` indexes `Report.values`. A triple refers to three
+  earlier terms, so a caller can traverse nested triples by id.
+- A blank node carries its source identifier `E([ordinal, label])` and
+  its final position when labelling succeeds. The order uses the final
+  positions even when a held row leaves the digest absent. After a
+  labelling refusal it uses the source identifiers bytewise.
+- `lines` lists quads, reifier bindings, counted annotations and empty
+  graphs in that order. `visible_lines` indexes the surviving lines.
+  `visible_named_graphs` starts with the default graph, then lists
+  the places of the visible graph names.
+- `bindings` and `suppression` contain the ordered records, including
+  unnamed pairs. Each record carries its kind, leaf slots in preorder,
+  optional target and deterministic encoding with the delivered term
+  ids. `visible_bindings` indexes the bindings that survive suppression.
+
 `Report.iri_graph` gives the accepted IRI rows in P3 order. The list of names
 contains only used IRIs, sorted by text. Equal quads collapse, annotation
 counts add and a graph with statements loses its empty declaration. If the
@@ -387,7 +411,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P4 | Gear table, cuts, plain pack and unit writing, unit verification, recipe and value rebuilds, blob set |
 | P5 | Commit counts and roots, committed prefixes, tail findings, parity writing, placement, shard checks, repair, unprotected tails and closing indexes |
 | P6 | Signature grammar and order, verification of both components, coverage, trust and frame authentication |
-| P7 | Whole-input report, exact-byte binding, whole-observation checkpoint policy, segment integrity, frame fold states, rebuilds, visibility, omitted items and file end |
+| P7 | Whole-input report and ordered content, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, sealed pack writing, inner frames, encrypted member indexes and seal scope |
 
 The reader checks the size of each segment fold and the file fold before
@@ -592,6 +616,10 @@ head with different storage, which requires the same header and every
 ordinary frame identifier through the index. It also compacts verified
 single-segment claims under their original profile and checks the head
 and content digest after a fresh read.
+
+The observer checks the stored content-order listings independently.
+It compares the full and visible lines, visible graph names, bindings,
+suppression entries and the empty blob set in those listings.
 
 The observer also compares selected fields and findings of stored read results.
 It compares segment integrity, complete signature lists, visibility, file end and the number of

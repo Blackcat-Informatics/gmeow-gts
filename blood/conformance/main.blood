@@ -19,6 +19,8 @@ priv struct Tally {
     observation_errors: u64 = 0
     acceptance_checks: u64 = 0
     acceptance_errors: u64 = 0
+    deliveries: u64 = 0
+    delivery_errors: u64 = 0
     round_trips: u64 = 0
     round_trip_errors: u64 = 0
     compact_exact: u64 = 0
@@ -471,6 +473,14 @@ priv fn run_case(
     } else {
         std.mem.replace(mut run.historical, Tally {})
     }
+    if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
+        && result.opt_field("delivered")? is .Some(delivered) {
+        tally.deliveries += 1
+        if !same_delivery(delivered, report)? {
+            tally.delivery_errors += 1
+            note_difference(mut o, "delivered content differs")
+        }
+    }
     if current && round_trip(input, options, reader.keys, sealing, report) is .Some(same) {
         tally.round_trips += 1
         if !same {
@@ -659,6 +669,9 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     }
     if t.acceptance_checks > 0 {
         out.push_str("$part $group secure acceptance: ${t.acceptance_checks} compared, ${t.acceptance_errors} mismatched\n")
+    }
+    if t.deliveries > 0 {
+        out.push_str("$part $group content order: ${t.deliveries} compared, ${t.delivery_errors} mismatched\n")
     }
     if t.round_trips > 0 {
         out.push_str("$part $group canonical round trips: ${t.round_trips} compared, ${t.round_trip_errors} mismatched\n")

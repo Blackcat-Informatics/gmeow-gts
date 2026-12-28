@@ -75,10 +75,10 @@ priv fn missing_target(targets: Referents, target: [u8]) -> Option<Reason> {
 /// reported once in the file, an unnamed binding once per frame and
 /// unmatched suppression once per kind per frame.
 priv fn resolve_content(
-    mut segments: Vec<Segment>, file: Dataset, blobs: [BlobEntry],
+    mut segments: Vec<Segment>, file: Dataset, blobs: [BlobEntry], mut selection: Selection,
 ) -> VisibleContent {
     let matched: Set<u64> = Set.new()
-    let visible = visible_content(file, blobs, mut matched)
+    let visible = visible_content(file, blobs, mut matched, mut selection)
     if file.origins.is_empty() { return visible }
     let targets = referents(segments, blobs)
     let checked: Set<Vec<u8>> = Set.new()

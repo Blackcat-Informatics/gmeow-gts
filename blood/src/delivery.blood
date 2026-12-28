@@ -1,0 +1,192 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    LeftToRight
+    RightToLeft
+}
+
+/// Every term id indexes FoldContent.terms. A value index selects the
+/// pair in Report.values. A blank's source is E([ordinal, label]).
+@derive(Eq, Show)
+pub enum ContentTerm {
+    Iri(str)
+    Typed { lexical: str, datatype: u64 }
+    Language { lexical: str, language: str, direction: Option<Direction> }
+    Value(u64)
+    Blank { source: Vec<u8>, position: Option<u64> }
+    Triple { subject: u64, predicate: u64, object: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ContentLine {
+    Quad(Quad)
+    Reifier { reifier: u64, triple: u64, graph: Option<u64> }
+    Annotation(Annotation)
+    EmptyGraph(u64)
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecordKind {
+    Binding
+    SuppressTerm
+    SuppressQuad
+    SuppressReifier
+    SuppressGraph
+    SuppressBlob
+    SuppressReifierBinding
+    SuppressAnnotation
+    SuppressBinding
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecordTarget {
+    Blob([u8; 32])
+    Frame([u8; 32])
+    State([u8; 32])
+}
+
+/// Slots follow leaf preorder. Each Triple introduces three subtrees.
+/// The encoded entry uses the delivered term ids, including after refusal.
+pub struct ContentRecord {
+    pub kind: RecordKind
+    pub slots: Vec<RecordSlot>
+    pub target: Option<RecordTarget>
+    pub encoded: Vec<u8>
+}
+
+/// P7 §1. Visible indexes select a subsequence without changing ids or
+/// dropping hidden terms. The default graph precedes the named graphs.
+pub struct FoldContent {
+    pub terms: Vec<ContentTerm> = []
+    pub lines: Vec<ContentLine> = []
+    pub bindings: Vec<ContentRecord> = []
+    pub suppression: Vec<ContentRecord> = []
+    pub visible_lines: Vec<u64> = []
+    pub visible_bindings: Vec<u64> = []
+    pub visible_named_graphs: Vec<Option<u64>> = [.None]
+}
+
+priv fn delivered_term(
+    file: Dataset, ids: [u64], term: OrderedTerm, labels: OwnLabels, mut value: u64,
+) -> ContentTerm {
+    let name = file.names.keys_view()[term.symbol]
+    if term.kind == 6 || term.kind == 7 {
+        value += 1
+        return .Value(value - 1)
+    }
+    if name.triple is .Some(t) {
+        return .Triple { subject: ids[t.subject], predicate: ids[t.predicate], object: ids[t.object] }
+    }
+    if !name.source.is_empty() {
+        return .Blank { source: name.source.clone(), position: labels.positions.get_cloned(term.symbol) }
+    }
+    if name.literal is .Some(t) {
+        let lexical = file.texts.keys_view()[t.lexical].clone()
+        if t.form == 1 { return .Typed { lexical: move lexical, datatype: ids[t.qualifier] } }
+        let direction: Option<Direction> = .None
+        if t.form == 3 { direction = .Some(.LeftToRight) }
+        if t.form == 4 { direction = .Some(.RightToLeft) }
+        return .Language { lexical: move lexical, language: file.texts.keys_view()[t.qualifier].clone(), direction }
+    }
+    .Iri(name.text.clone())
+}
+
+priv fn delivered_target(record: FoldRecord) -> Option<RecordTarget> {
+    let bytes = record.target
+    if bytes.is_empty() { return .None }
+    let id = stored_id(bytes, gts.cbor.Span { from: bytes.len() - 32, to: bytes.len() })
+    if bytes[1] == 1 { return .Some(.Blob(id)) }
+    if bytes[1] == 2 { return .Some(.Frame(id)) }
+    .Some(.State(id))
+}
+
+priv fn deliver_records(mut content: FoldContent, g: GraphFold, ids: [u64], selection: Selection) {
+    let kinds: [RecordKind; 9] = [
+        .Binding, .SuppressTerm, .SuppressQuad, .SuppressReifier, .SuppressGraph, .SuppressBlob,
+        .SuppressReifierBinding, .SuppressAnnotation, .SuppressBinding,
+    ]
+    for suppress in [false, true] {
+        let entries = ordered_records(g, ids, suppress)
+        for pair in move entries {
+            let r = g.records.keys_view()[pair.1]
+            let slots: Vec<RecordSlot> = []
+            for slot in r.slots {
+                if slot is .Term(id) { slots.push(.Term(ids[id])) }
+                else { slots.push(slot.clone()) }
+            }
+            let record = ContentRecord {
+                kind: kinds[r.suppression], slots: move slots, target: delivered_target(r), encoded: pair.0.into_vec(),
+            }
+            if suppress { content.suppression.push(move record) }
+            else {
+                if !selection.hidden_bindings.contains(pair.1) { content.visible_bindings.push(content.bindings.len()) }
+                content.bindings.push(move record)
+            }
+        }
+    }
+}
+
+priv fn source_graph(terms: [OrderedTerm], graph: Option<u64>) -> Option<u64> {
+    if graph is .Some(id) { return .Some(terms[id].symbol) }
+    .None
+}
+
+priv fn source_row(terms: [OrderedTerm], q: Quad) -> Quad {
+    Quad {
+        subject: terms[q.subject].symbol, predicate: terms[q.predicate].symbol,
+        object: terms[q.object].symbol, graph: source_graph(terms, q.graph),
+    }
+}
+
+priv fn line_visible(terms: [OrderedTerm], selection: Selection, line: ContentLine) -> bool {
+    let .Some(rows) = selection.rows else { return true }
+    match line {
+        .Quad(q) => rows.quads.contains(source_row(terms, q))
+        .Annotation(a) => rows.annotations.contains(source_row(terms, a.row))
+        .EmptyGraph(id) => rows.empty.contains(terms[id].symbol)
+        .Reifier { reifier, triple, graph } => rows.reifiers.contains(ReifierBinding {
+            reifier: terms[reifier].symbol, triple: terms[triple].symbol, graph: source_graph(terms, graph),
+        })
+    }
+}
+
+priv fn deliver_fold(keys: gts.hash.Contexts, file: Dataset, labels: OwnLabels, selection: Selection) -> FoldContent {
+    let content = FoldContent {}
+    let dict = canonical_dictionary(keys, file, file.graph, labels)
+    let value: u64 = 0
+    for term in dict.terms {
+        content.terms.push(delivered_term(file, dict.ids, term, labels, mut value))
+    }
+    let rows = IriGraph {}
+    sorted_rows(mut rows, file.graph, dict.ids)
+    for q in rows.quads { content.lines.push(.Quad(q)) }
+    for r in sorted_reifiers(file.graph, dict.ids) {
+        content.lines.push(.Reifier { reifier: r.reifier, triple: r.triple, graph: r.graph })
+    }
+    for a in rows.annotations { content.lines.push(.Annotation(a)) }
+    for id in rows.empty_graphs { content.lines.push(.EmptyGraph(id)) }
+    let named: Set<u64> = Set.new()
+    for i in 0..content.lines.len() {
+        let line = content.lines[i]
+        if !line_visible(dict.terms, selection, line) { continue }
+        content.visible_lines.push(i)
+        let graph = match line {
+            .Quad(q) => q.graph
+            .Annotation(a) => a.row.graph
+            .EmptyGraph(id) => Option.Some(id)
+            .Reifier { graph, .. } => graph
+        }
+        if graph is .Some(id) { named.insert(id) }
+    }
+    for id in 0..dict.terms.len() {
+        if named.contains(id) { content.visible_named_graphs.push(.Some(id)) }
+    }
+    deliver_records(mut content, file.graph, dict.ids, selection)
+    content
+}

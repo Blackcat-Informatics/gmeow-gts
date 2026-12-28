@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// The P7 delivery fixtures name IRIs by their text bytes and blank
+/// nodes by their source identifier, even after successful labelling.
+priv fn same_term(item: std.json.Cursor, terms: [gts.ContentTerm], id: Option<u64>) -> bool fails {
+    std.json.Bad, BadExpectation,
+} {
+    let .Some(i) = id else { return item.kind()? == .Null }
+    if item.kind()? != .Array || i >= terms.len() { return false }
+    let fields = item
+    let .Some(tag) = fields.next_elem()? else { fail BadExpectation {} }
+    let name = tag.as_str()?.clone()
+    let .Some(value) = fields.next_elem()? else { fail BadExpectation {} }
+    let expected = value.as_str()?.clone()
+    if fields.next_elem()? is .Some(_) { fail BadExpectation {} }
+    match terms[i] {
+        .Iri(text) => {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(text)
+            name == "iri" && std.enc.hex_str(bytes) == expected
+        }
+        .Blank { source, .. } => name == "blank" && std.enc.hex_str(source) == expected
+        _ => false
+    }
+}
+
+priv fn same_line(
+    item: std.json.Cursor, terms: [gts.ContentTerm], line: gts.ContentLine,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let fields = item
+    let .Some(tag) = fields.next_elem()? else { fail BadExpectation {} }
+    let expected_code = tag.as_u64()?
+    let .Some(count) = fields.next_elem()? else { fail BadExpectation {} }
+    let expected_count: Option<u64> = if count.kind()? == .Null { .None } else { .Some(count.as_u64()?) }
+    let .Some(values) = fields.next_elem()? else { fail BadExpectation {} }
+    let ids: Vec<Option<u64>> = []
+    let code: u64 = 64
+    match line {
+        .Quad(q) => { ids = [.Some(q.subject), .Some(q.predicate), .Some(q.object), q.graph] }
+        .Reifier { reifier, triple, graph } => {
+            code = 65
+            ids = [.Some(reifier), .Some(triple), graph]
+        }
+        .Annotation(a) => {
+            code = 66
+            let q = a.row
+            ids = [.Some(q.subject), .Some(q.predicate), .Some(q.object), q.graph]
+            if expected_count != .Some(a.count) { return false }
+        }
+        .EmptyGraph(id) => {
+            code = 67
+            ids = [.Some(id)]
+        }
+    }
+    if expected_code != code || code != 66 && expected_count != .None { return false }
+    let slots = values
+    for id in ids {
+        let .Some(value) = slots.next_elem()? else { return false }
+        if !same_term(value, terms, id)? { return false }
+    }
+    slots.next_elem()? is .None && fields.next_elem()? is .None
+}
+
+priv fn same_delivery(
+    expected: std.json.Cursor, r: gts.Report,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let .Some(content) = r.content else { return false }
+    let lines = expected.field("lines")?
+    for line in content.lines {
+        let .Some(item) = lines.next_elem()? else { return false }
+        if !same_line(item, content.terms, line)? { return false }
+    }
+    if lines.next_elem()? is .Some(_) { return false }
+    let visible = expected.field("visible_lines")?
+    for i in content.visible_lines {
+        let .Some(item) = visible.next_elem()? else { return false }
+        if !same_line(item, content.terms, content.lines[i])? { return false }
+    }
+    if visible.next_elem()? is .Some(_) { return false }
+    let graphs = expected.field("visible_named_graphs")?
+    for id in content.visible_named_graphs {
+        let .Some(item) = graphs.next_elem()? else { return false }
+        if !same_term(item, content.terms, id)? { return false }
+    }
+    if graphs.next_elem()? is .Some(_) { return false }
+    let bindings = expected.field("bindings")?
+    for record in content.bindings {
+        let .Some(entry) = bindings.next_elem()? else { return false }
+        if entry.as_str()? != std.enc.hex_str(record.encoded) { return false }
+    }
+    if bindings.next_elem()? is .Some(_) { return false }
+    let suppression = expected.field("entries")?
+    for record in content.suppression {
+        let .Some(entry) = suppression.next_elem()? else { return false }
+        if entry.as_str()? != std.enc.hex_str(record.encoded) { return false }
+    }
+    if suppression.next_elem()? is .Some(_) { return false }
+    // The content-order descriptions carry an empty blob set.
+    let blobs = expected.field("blob_set")?
+    if blobs.next_elem()? is .Some(_) { fail BadExpectation {} }
+    r.blobs is .Some(list) && list.is_empty()
+}

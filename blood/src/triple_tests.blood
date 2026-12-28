@@ -32,6 +32,9 @@ test "P3 a thousand nested triples at both sides of the exact labelled weight" {
     let expected = std.enc.hex_decode_vec("33cb993c0afe0776787280271464d32f1757017741e684fc858a73783708ffe4")?
     assert r.content_digest is .Present(digest) && digest[..] == expected
     assert r.segments[0].content_digest == r.content_digest && r.iri_graph is .None
+    let .Some(delivered) = r.content else { fail BadIndexFixture {} }
+    assert delivered.terms.len() == 1001 && delivered.lines.len() == 1000
+    assert delivered.terms[1000] == .Triple { subject: 0, predicate: 0, object: 999 }
     cap.labelled_bytes_per_read = 171935
     let short = read(file, ReadOptions { capacity: cap.clone() })?
     assert short.segments[0].findings[0].reason == .Some(.RefusalWeight)
@@ -51,6 +54,9 @@ test "P3 repeated reifier bindings carry their graph once and displace its empty
     let bytes = w.finish()
     let ok = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 106 } })?
     assert ok.content_digest is .Present(_) && ok.iri_graph is .None
+    let .Some(delivered) = ok.content else { fail BadIndexFixture {} }
+    assert delivered.lines.len() == 1
+    assert delivered.lines[0] == .Reifier { reifier: 3, triple: 4, graph: .Some(0) }
     let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 105 } })?
     assert short.segments[0].content_digest == ok.content_digest && short.findings[0].reason == .Some(.RefusalWeight)
 }

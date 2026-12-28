@@ -255,6 +255,5 @@ priv fn label_folds(
     if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
     if !supported || !dataset.graph.complete { return .Unsupported }
     credit.stage = .FileLabelling
-    file_labels.capture = compacting == .Some(.File)
     label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut file_labels)?
 }

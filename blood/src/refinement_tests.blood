@@ -36,6 +36,12 @@ test "L1 section 12.1 path digest is independent of blank labels and row order" 
         let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 179 } })?
         assert short.segments[0].content_digest == report.content_digest
         assert short.findings[0].reason == .Some(.RefusalWeight)
+        let .Some(ordered) = report.content else { fail BadIndexFixture {} }
+        let .Some(fallback) = short.content else { fail BadIndexFixture {} }
+        for i in 0..4 {
+            assert ordered.terms[i + 1] is .Blank { position: .Some(pos), .. } && pos == i
+            assert fallback.terms[i + 1] is .Blank { source, position: .None } && source[3] == b"abcd"[i]
+        }
     }
 }
 

@@ -84,13 +84,19 @@ priv fn encoded_record(record: FoldRecord, ids: [u64]) -> std.bytes.Bytes {
     out
 }
 
+priv fn ordered_records(g: GraphFold, ids: [u64], suppress: bool) -> Vec<(std.bytes.Bytes, u64)> {
+    let entries: Vec<(std.bytes.Bytes, u64)> = []
+    for i in 0..g.records.len() {
+        let record = g.records.keys_view()[i]
+        if suppress == (record.suppression != 0) { entries.push((encoded_record(record, ids), i)) }
+    }
+    entries.sort_by { a, b => byte_order(a.0, b.0) }
+    entries
+}
+
 priv fn canonical_records(mut w: Writer, g: GraphFold, ids: [u64]) {
     for kind in [6u64, SUPPRESS] {
-        let entries: Vec<std.bytes.Bytes> = []
-        for record in g.records.keys_view() {
-            if (kind == SUPPRESS) == (record.suppression != 0) { entries.push(encoded_record(record, ids)) }
-        }
-        entries.sort_by { a, b => byte_order(a, b) }
+        let entries = ordered_records(g, ids, kind == SUPPRESS)
         let start: u64 = 0
         while start < entries.len() {
             let end = std.num.min(start + ROW_BUDGET, entries.len())
@@ -99,7 +105,7 @@ priv fn canonical_records(mut w: Writer, g: GraphFold, ids: [u64]) {
             put_uint(mut c, end - start)
             let p = std.bytes.Bytes.new()
             put_array(mut p, end - start)
-            for i in start..end { p.push_bytes(entries[i]) }
+            for i in start..end { p.push_bytes(entries[i].0) }
             let _ = emit(mut w, kind, c, p)
             start = end
         }

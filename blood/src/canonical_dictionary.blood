@@ -86,7 +86,10 @@ priv fn base_term(
     let name = file.names.keys_view()[id]
     if !name.source.is_empty() {
         let label: Vec<u8> = []
-        if labels.capture {
+        if labels.capture && labels.digest == .None {
+            // P7 §1 orders a refused run by E([ordinal, label]).
+            label = name.source.clone()
+        } else if labels.capture {
             let position = labels.positions.get_cloned(id) ?? std.u64.MAX
             assert position != std.u64.MAX
             let encoded = std.bytes.Bytes.new()

@@ -6,7 +6,7 @@ namespace gts
 
 /// A row of IRI terms. Each number indexes the returned graph's IRI
 /// list. An absent graph name denotes the default graph.
-@derive(Copy, Eq, Hash)
+@derive(Copy, Eq, Hash, Show)
 pub struct Quad {
     pub subject: u64
     pub predicate: u64
@@ -25,7 +25,7 @@ pub struct IriGraph {
 
 /// A counted statement about a reifier. The fields of the row use
 /// the same IRI list as the quads. The subject slot holds the reifier.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub struct Annotation {
     pub row: Quad
     pub count: u64

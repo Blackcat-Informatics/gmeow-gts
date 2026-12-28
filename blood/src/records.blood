@@ -92,7 +92,7 @@ priv fn put_literal(mut out: std.bytes.Bytes, file: Dataset, t: Literal) {
 /// then a symbol id. Triple precedes three slots, each a subtree. A
 /// fully named triple becomes a single Term in the file fold.
 @derive(Eq, Hash)
-priv enum RecordSlot {
+pub enum RecordSlot {
     Term(u64)
     Blank { frame: [u8; 32], label: Vec<u8> }
     Triple

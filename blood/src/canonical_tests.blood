@@ -163,6 +163,14 @@ test "P7 section 7.5 has three lines and two records and judges the blank label 
     let s = good.segments[0]
     assert s.items == 10 && s.committed_frames == 5
     assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    let .Some(content) = good.content else { fail BadIndexFixture {} }
+    assert content.terms.len() == 8 && content.lines.len() == 3
+    assert content.terms[6] == .Typed { lexical: "v", datatype: 5 }
+    assert content.terms[7] is .Blank { position: .Some(0), .. }
+    assert content.lines[0] == .Quad(Quad { subject: 7, predicate: 3, object: 6, graph: .None })
+    assert content.visible_named_graphs.len() == 2 && content.visible_named_graphs[1] == .Some(2)
+    assert content.bindings[0].kind == .Binding && content.bindings[0].slots[0] == .Term(0)
+    assert content.bindings[0].target == .Some(.Blob(gts.hash.Contexts.new().unit_digest(b"abc")))
     let other = read(worked_segment(1)?, ReadOptions {})?
     assert other.content_digest == good.content_digest
     let claim = other.segments[0].canonical_result

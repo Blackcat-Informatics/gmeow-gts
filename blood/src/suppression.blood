@@ -113,7 +113,16 @@ priv fn line_count(g: GraphFold) -> u64 {
     g.quads.len() + g.annotations.len() + g.reifiers.len() + g.empty.len()
 }
 
-priv fn visible_content(file: Dataset, blobs: [BlobEntry], mut matched: Set<u64>) -> VisibleContent {
+/// Only suppression needs a second row set. The public content
+/// indexes the surviving rows and bindings in the full order.
+priv struct Selection {
+    rows: Option<GraphFold> = .None
+    hidden_bindings: Set<u64> = Set.new()
+}
+
+priv fn visible_content(
+    file: Dataset, blobs: [BlobEntry], mut matched: Set<u64>, mut selection: Selection,
+) -> VisibleContent {
     let g = file.graph
     let result = VisibleContent {}
     let suppress = false
@@ -131,9 +140,14 @@ priv fn visible_content(file: Dataset, blobs: [BlobEntry], mut matched: Set<u64>
     let rows = visible_rows(file, hidden, mut matched)
     result.lines = line_count(rows)
     if rows.uses.iris_only { result.iri_graph = .Some(to_iri_graph(file, rows)) }
-    for record in g.records.keys_view() {
+    selection.rows = .Some(move rows)
+    for i in 0..g.records.len() {
+        let record = g.records.keys_view()[i]
         if record.suppression == 0 && record.slots[0] is .Term(id) {
-            if hides(g, mut matched, 8, [id], .None, record.target) || hidden[id] { result.bindings -= 1 }
+            if hides(g, mut matched, 8, [id], .None, record.target) || hidden[id] {
+                result.bindings -= 1
+                selection.hidden_bindings.insert(i)
+            }
         }
     }
     for blob in blobs {
