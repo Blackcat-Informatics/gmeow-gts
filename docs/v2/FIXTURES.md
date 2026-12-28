@@ -110,24 +110,69 @@ checks original damage separately from the repaired copy.
   one finding `exceeds_capacity` with the reason `nesting_depth`, no `position`, `offset` the first byte of the item, `length`
   `1` and `count` `1025`, `end` is `not_read`, and the commit is not read, whatever bytes follow the item. The fragment before
   that byte is `torn_tail`. A malformed item at depth `1025` is refused for its depth with no grammar finding, and bytes that
-  cannot be delimited before the refusal point give `undelimitable_input`. A reader of registry version `2` reads the same
-  input as an ordinary item.
+  cannot be delimited before the refusal point give `undelimitable_input`. The segment declares registry version `1`, and the
+  refusal is the same in a segment of version `3`, which the case `array-1025-refused-version-3` holds.
 - Rule: `P1`, "Nesting depth"; `P7`, "The reader procedure" (the fate of a depth refusal).
 - Corpus: `P1/nesting-wire`.
 
 ### FX-110 A payload at the greatest accepted depth and at the first refused depth
 
 - Input: a segment of one `bindings` frame and a commit. The payload is a root of its own: the list stands at depth `1`, the
-  binding at `2`, and each nested `triple` leaf adds two levels. One payload holds its deepest item at depth `1024`, another at
-  depth `1025`, in a plain and in a compressed frame.
+  binding at `2`, and each nested `triple` leaf adds two levels. One payload holds its deepest item at depth `1024`, another
+  at depth `1025`, in a plain and in a compressed frame. Two more segments, of registry version `4`, hold one frame whose
+  payload has an item at depth `1025` after a tag that the reader does not hold, and whose content record has a value at
+  fault: a `terms` frame with the `id_base` `7` where the segment holds no term, and a `quads` frame with the `order` `9`,
+  which the reader does not hold. Three more segments hold a `quads` frame whose content is not interpreted and whose payload
+  has an item at depth `1025`: one with a `broken` link and an empty graph run before the item, one with a `broken` link and
+  a `row_count` of `0`, and one that stands after a frame that stopped the fold, with an empty graph run before the item. In
+  one more the `critical` of the `quads` frame is `false`. One more segment, of version `4`, holds a `quads` frame whose
+  payload has a graph tag that the reader does not hold, then an empty array in the place of a row count, then an item at
+  depth `1025`. A segment of version `2` holds a frame of type `22`, which version `3` adds, whose payload has an item at
+  depth `1025`. Two more segments, of version `3`, hold a `bindings` frame whose payload has an item at depth `1025` and does
+  not match its `payload_digest`, and a `quads` frame whose payload is one complete item and then `1024` nested arrays around
+  a scalar. Two more segments, of version `4`, hold a `keys` frame that no sealed frame follows, with a `cipher` or a `suite`
+  that the reader does not hold and then nested arrays with an item at depth `1025` in the place of the `context` or of the
+  `recipient_key_id`. A `snapshot` frame holds a body with an item at depth `1025`. A file of two segments holds a binding
+  and a suppression entry whose nested leaves name a triple term of the first segment, the deepest item at depth `1023` in
+  the binding and `1024` in the entry.
 - Read: registry version `3`, with the capacity of the default read.
-- Result: the payload with its deepest item at depth `1024` is judged by its grammar. The payload with an item at depth `1025`
-  gives a frame that is opaque with `exceeds_capacity`, payload state `unchecked`, and the finding `exceeds_capacity` with the
-  reason `nesting_depth` at the position of the frame with the offset and length of the frame on the wire and `count` `1025`.
-  The commit that follows is valid and `end` is `at_valid_commit`. A compressed payload is measured after decompression. A blob
-  of bytes that nest like CBOR is walked by no reader.
-- Rule: `P1`, "Nesting depth"; `P3`, "Naming a blank node in a binding or an entry".
-- Corpus: `P1/nesting-payload`.
+- Result: the payload with its deepest item at depth `1024` is judged by its grammar. The payload with an item at depth
+  `1025` gives a frame that is opaque with `exceeds_capacity`, payload state `unchecked`, and the finding `exceeds_capacity`
+  with the reason `nesting_depth` at the position of the frame with the offset and length of the frame on the wire and
+  `count` `1025`. The commit that follows is valid and `end` is `at_valid_commit`. A compressed payload is measured after
+  decompression. A blob of bytes that nest like CBOR is walked by no reader. A value of the content record is judged before
+  the payload: the `terms` frame gives `malformed_value` with `inconsistent_counts`, the `quads` frame gives
+  `unsupported_critical` and stops the fold, the payload state of each is `verified`, and neither has a depth refusal. A
+  frame whose content is not interpreted has no typed finding, so the depth refusal stands: the payload state is `unchecked`,
+  a frame with a `broken` link has `chain_break` and `nesting_depth` and is opaque with `chain_break`, and the frame after
+  the stop has `nesting_depth` and is opaque with `stopped`. The `integrity` of the segment is `damaged` with a `broken` link
+  and `intact_unchecked` after the stop. The frame with the wrong `critical` keeps its `malformed_value` with
+  `forbidden_combination` and has `nesting_depth` beside it: it is opaque with `malformed`, its payload state is `unchecked`
+  and the `integrity` is `damaged`. The frame of type `22` has the same result. The unknown graph tag is no typed failure and
+  no typed finding is made for the empty array after it, so the frame has the one finding `nesting_depth`, is opaque with
+  `exceeds_capacity`, and the `integrity` is `intact_unchecked`. The payload that does not match its digest gives
+  `damaged_frame` with `payload_digest` and is `damaged`, and the frame is opaque with `damaged`. The bytes after the one
+  item of the `quads` payload have no depth: the frame gives `malformed_value` with `wrong_length`, is opaque with
+  `malformed`, and its payload state is `verified`. Neither frame has a depth refusal, and the `integrity` of each segment is
+  `damaged`. The judging of a `keys` payload continues past the unknown code, so the outermost of the arrays gives
+  `malformed_value` with `wrong_type` before the refusal point and before the layout of the frame is judged: the frame is
+  opaque with `malformed`, its payload state is `verified`, it has no depth refusal, and the `integrity` is `damaged`. The
+  `snapshot` frame is refused as the `bindings` frame is. The binding and the entry of the two segments are folded with no
+  finding, and the entry hides the quad that it names.
+- Rule: `P1`, "Nesting depth"; `P3`, "Naming a blank node in a binding or an entry" and "The order of the payload checks";
+  `P8-59`.
+- Corpus: `P1/nesting-payload`; `P1/nesting-precedence-shallow-v4-id-base-typed-failure` and
+  `P1/nesting-precedence-shallow-v4-newer-content-order-unsupported-critical` are the cases of a content value at fault;
+  `P1/nesting-precedence-shallow-broken-link-typed-failure-depth-refusal`,
+  `P1/nesting-precedence-shallow-broken-link-content-value-depth-refusal` and
+  `P1/nesting-precedence-shallow-stopped-fold-typed-failure-depth-refusal` are the cases of content that is not interpreted;
+  `P1/nesting-precedence-shallow-malformed-envelope-depth-refusal` is the case of the wrong `critical`;
+  `P1/nesting-precedence-shallow-v4-newer-payload-value-depth-refusal` is the case of the unknown graph tag;
+  `P1/nesting-precedence-shallow-v2-later-type-depth-refusal` is the case of type `22`;
+  `P1/nesting-precedence-damaged-payload` is the case of the wrong digest; `P1/nesting-precedence-trailing-chain` is the case
+  of the bytes after the one item; `P1/nesting-precedence-shallow-v4-unknown-cipher-typed-failure` and
+  `P1/nesting-precedence-shallow-v4-unknown-suite-typed-failure` are the cases of the `keys` frame; `P3/bindings-leaf-deep`
+  holds the leaves that fold.
 
 ## 3. `P3`: content, the fold, suppression and the projection
 
@@ -930,6 +975,38 @@ are computed again. The read holds the segment key.
 - Rule: `P8`, "The sealed inner record" and "The procedure" (steps 9 and 10).
 - Corpus: `P8/sealed-inner-newer-value-terms` is the case; `P8/sealed-inner-newer-value` is the same stop with an inner `quads`
   frame.
+
+### FX-123 The two roots of a sealed frame at the nesting bound
+
+- Input: a segment of `terms` (`1`), `keys` (`2`), `sealed` (`3`), `quads` (`4`) and `commit` (`5`). The inner record is a root
+  whose fields stand at depth `2`, and the decoded inner payload is a root of its own. The deepest item of one root stands at
+  depth `1024`, or an item of it stands at depth `1025`. In three inputs a field of the wrong shape stands before the item at
+  depth `1025`: the `entry_count` of an inner `bindings` content, the first binding of an inner `bindings` payload, and an entry
+  of a sealed member index. In four more a value of the inner content that step 10 judges is at fault beside an item at depth
+  `1025`: an unregistered `media_type` tag before the item in an inner `external` record; a `row_count` of `0` beside a deep
+  payload of an inner `quads` frame; an `id_base` of `7` beside a deep payload of an inner `terms` frame, where the segment
+  holds three terms; and an `order` of `9`, which the reader does not hold, beside a deep payload of an inner `quads` frame.
+- Built: a content record of a known inner type names every one of its fields, so an item at depth `1025` in it follows a field
+  of the wrong type or an unregistered `media_type` tag. The inner record with no such field has an inner type that the reader
+  does not hold, in a segment of registry version `4`. The payloads of the inner `quads` and `terms` frames hold a tag that the
+  reader does not hold, in a segment of version `4`, so no typed failure stands before the item at depth `1025`. The other
+  payloads stand in segments of version `3`, and one of them in a segment of version `2`.
+- Read: registry version `3`; the read holds the segment key.
+- Result: an item at depth `1025` in either root gives `exceeds_capacity` with the reason `nesting_depth`, the `offset` and
+  `length` of the sealed frame on the wire and `count` `1025`; the frame is opaque with `exceeds_capacity`, its payload state is
+  `unchecked`, and the `quads` frame after it is folded. The unknown inner type with its deepest item at depth `1024` passes
+  steps 8 and 9 and gives `unsupported_critical`, and the later frame is `stopped`. The payload with its deepest item at depth
+  `1024` is judged by its grammar. A field of the wrong shape keeps its `malformed_value`, `wrong_type` for the `entry_count`
+  and `wrong_length` for the binding and the member entry, and no depth refusal is made. The `external` record is refused for
+  depth at step 8, and the `media_type` tag gives no finding. A value of the content record is judged before the payload: the
+  `row_count` gives `out_of_range`, the `id_base` gives `inconsistent_counts`, and the `order` gives `unsupported_critical`,
+  after which the later frame is `stopped`. After step 9 each frame has the finding or the refusal of a clear frame of its inner
+  type with the same content record and decoded payload. In every case the frame counts in `unopened_sealed` and `end` is
+  `at_valid_commit`. The `integrity` of the segment is `intact_unchecked` for a depth refusal, `damaged` for a `malformed_value`
+  and `intact` for the `unsupported_critical`.
+- Rule: `P8`, "The procedure" (DEPTH) and "The sealed inner record"; `P1`, "Nesting depth" (SHALLOW FINDINGS); `P3`, "The order
+  of the payload checks".
+- Corpus: `P8/p8-nesting-depth`.
 
 THE FILES `X` AND `X'`. FX-065 to FX-069 read these files. `P`, `A`, `B` and `H` are the signing keys of a publisher, of two
 model services and of a human reviewer; `rA`, `rB` and `rH` are their recipient keys. No transparent frame is written.

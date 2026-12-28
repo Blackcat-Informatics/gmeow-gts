@@ -29,9 +29,8 @@ GtsV2Wire >> initializeOn: aByteArray budget: budget [
 	firstScanEnd := 1.
 	initialHeldItems := Dictionary new.
 	walker := GtsV2CborWalker on: bytes.
-	framingWalker := initialBudget boundsNesting
-		ifTrue: [ GtsV2CborWalker on: bytes depthLimit: GtsV2CborWalker nestingLimit ]
-		ifFalse: [ walker ].
+	"The nesting bound applies in a segment of any declared registry version (P1 6.3a)."
+	framingWalker := GtsV2CborWalker on: bytes depthLimit: GtsV2CborWalker nestingLimit.
 	depthRefusals := Dictionary new.
 	initialBudget itemLimit = 0 ifTrue: [
 		format := #framingError.
@@ -435,8 +434,10 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 			on: GtsV2FramingError
 			do: [ :error |
 				error messageText = 'nesting_depth' ifTrue: [
-					"The first item at depth 1025 ends the read at its first byte: no recovery scan."
-					aBlock value: (self stopAt: error refusedAt + 1 reason: error messageText).
+					"The first item at depth 1025 ends the read at its first byte: no recovery scan. The stop
+					holds the refusal point as its offset and the start of the top-level item that holds it as
+					its end, where the segment's length ends (P7, segment_result)."
+					aBlock value: (GtsV2WireEvent kind: #stop from: error refusedAt to: offset - 1 problem: error messageText).
 					^ self ].
 				(error messageText = 'undelimitable_input' and: [ count + 1 = itemLimit ]) ifTrue: [
 					aBlock value: (self stopAt: offset reason: error messageText).

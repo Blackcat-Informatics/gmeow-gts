@@ -9,13 +9,17 @@ use ciborium::Value;
 use gmeow_gts::v2::read_result::parity_findings;
 use gmeow_gts::{
     v2::{
+        file_result::{encode_read_result, Claim, ResultCapacity},
         reader::{
-            read_wire, read_wire_with_keys, read_wire_with_trust, read_wire_with_work,
-            Authenticity, ClosingFinding, CommitCheck, Dispatch, FramingFailure, FramingReason,
-            IndexOutcome, IndexWireClaims, ItemKind, Judgement, LinkState, Opener, PayloadDamage,
-            PayloadRefusal, PayloadState, ReadCapacity, ReadStop, ReadUsage, ResyncRefusal,
-            SignatureStage, UncommittedTail, WireWorkStop,
+            read_wire, read_wire_with_inputs, read_wire_with_keys, read_wire_with_trust,
+            read_wire_with_work, Authenticity, ClosingFinding, CommitCheck, Dispatch,
+            FramingFailure, FramingReason, IndexOutcome, IndexWireClaims, ItemKind, Judgement,
+            LinkState, Opener, PayloadDamage, PayloadRefusal, PayloadState, ReadAccess,
+            ReadCapacity, ReadStop, ReadUsage, ResyncRefusal, SignatureStage, UncommittedTail,
+            WireWorkStop,
         },
+        sealing::{SealingInput, SegmentKey},
+        signature::KeyInputs,
         signature::{HeldKey, HeldKeys, SignatureReason, SignatureResult, SignatureStatus},
         writer::SegmentWriter,
         Header, HeaderError, MalformedReason,
@@ -2132,10 +2136,6 @@ fn corpus_cases(entry: &str) -> Vec<serde_json::Value> {
     entry["cases"].as_array().expect("entry has cases").clone()
 }
 
-/// P1 6.3a: a reader that declares registry version 3 refuses the first item at depth 1025 at its
-/// first byte, whatever the bytes of the item and whatever follows, and a reader of an earlier
-/// version applies no bound, even at depth 1,000,000. The payload of a frame with a CBOR payload
-/// is a root of its own: depth 1025 makes the frame unchecked, depth 1024 verifies it.
 /// The payload byte at which a typed failure of the corpus vector `entry` stands (P1 section 6.3a).
 fn payload_failure_byte(entry: &str) -> usize {
     // The payload byte of the failure: byte 1 for the bindings and suppression
@@ -2163,8 +2163,12 @@ fn payload_failure_byte(entry: &str) -> usize {
     }
 }
 
+/// P1 6.3a: a reader refuses the first item at depth 1025 at its first byte, whatever the bytes of
+/// the item and whatever follows, in a segment of any declared registry version, even at depth
+/// 1,000,000. The payload of a frame with a CBOR payload is a root of its own: depth 1025 makes the
+/// frame unchecked, depth 1024 verifies it.
 #[test]
-fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads() {
+fn the_nesting_bound_applies_in_every_segment_in_the_wire_and_in_payloads() {
     let mut judged = 0;
     for entry in [
         "nesting-wire.json",
@@ -2246,9 +2250,37 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         }
     }
     assert!(
-        judged >= 30,
+        judged >= 28,
         "the corpus cases were not all judged: {judged}"
     );
+}
+
+/// P1 6.3a: the corpus inputs declare registry version 1, and neither that version nor a reader
+/// input of version 1 or 2 switches the bound off, in the wire framing or in a decoded payload.
+#[test]
+fn the_nesting_bound_applies_whatever_registry_version_the_reader_names() {
+    let wire = corpus_input("nesting-wire.array-1025-refused-with-tail.bin");
+    let payload = corpus_input("nesting-payload.plain-1025-refused.bin");
+    for registry_version in [1, 2] {
+        let capacity = ReadCapacity {
+            registry_version,
+            ..ReadCapacity::default()
+        };
+        assert_eq!(
+            read_wire(&wire, capacity).stop,
+            Some(ReadStop::NestingDepth { offset: 1035 }),
+            "reader version {registry_version}",
+        );
+        let read = read_wire(&payload, capacity);
+        assert_eq!(read.stop, None, "reader version {registry_version}");
+        assert!(
+            matches!(
+                read.segments[0].frames[0].payload.state,
+                PayloadState::Deep { .. }
+            ),
+            "reader version {registry_version}",
+        );
+    }
 }
 
 fn assert_payload_state(
@@ -2339,4 +2371,414 @@ fn a_directory_claim_over_a_damaged_covered_frame_is_unverified() {
             pack_members_match: Some(true),
         })
     );
+}
+
+/// The segment integrity and the frame results of the first segment of an encoded read result.
+fn segment_outcome(encoded: &[u8]) -> (ciborium::Value, ciborium::Value) {
+    let result: ciborium::Value = ciborium::from_reader(encoded).expect("deterministic CBOR");
+    let item = |value: &ciborium::Value, at: usize| value.as_array().expect("an array")[at].clone();
+    let segment = item(&item(&item(&result, 6), 1), 0);
+    (item(&segment, 8), item(&segment, 16))
+}
+
+/// The corpus cases, as part, entry and label, in which the content record or the fold decides
+/// whether a depth refusal stands.
+const CONTENT_PRECEDENCE_CASES: &[(&str, &str, &str)] = &[
+    ("P8", "p8-nesting-depth", "payload-1025-after-id-base"),
+    (
+        "P8",
+        "p8-nesting-depth",
+        "payload-1025-after-newer-content-value",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-v4-id-base-typed-failure",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-v4-newer-content-order-unsupported-critical",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-broken-link-typed-failure-depth-refusal",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-broken-link-content-value-depth-refusal",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-stopped-fold-typed-failure-depth-refusal",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-malformed-envelope-depth-refusal",
+        "reader-3",
+    ),
+    ("P1", "nesting-payload", "snapshot-1025-refused"),
+    (
+        "P1",
+        "nesting-precedence-shallow-v4-unknown-cipher-typed-failure",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-v4-unknown-suite-typed-failure",
+        "reader-3",
+    ),
+    ("P1", "nesting-precedence-damaged-payload", "reader-3"),
+    ("P1", "nesting-precedence-trailing-chain", "reader-3"),
+    (
+        "P1",
+        "nesting-precedence-shallow-v4-newer-payload-value-depth-refusal",
+        "reader-3",
+    ),
+    (
+        "P1",
+        "nesting-precedence-shallow-v2-later-type-depth-refusal",
+        "reader-3",
+    ),
+];
+
+/// P1 6.3a, "Shallow findings": a rule on the values of the content record, and a value of a
+/// newer registry version there, stand before a depth refusal, for a clear frame and for a sealed
+/// one. The refusal stands where no rule of a part is judged: a broken link, and a frame after the
+/// fold of its segment stopped.
+#[test]
+fn the_depth_refusal_yields_to_the_content_record_only_where_content_is_judged() {
+    for &(part, entry, label) in CONTENT_PRECEDENCE_CASES {
+        let document: serde_json::Value =
+            serde_json::from_slice(&vector_in(part, &format!("{entry}.json"))).expect("JSON");
+        let case = document["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|case| case["label"] == label)
+            .expect("the case");
+        let data = vector_in(part, case["input_file"].as_str().expect("input file"));
+        let bytes = |value: &serde_json::Value| -> Vec<u8> {
+            let digits = value.as_str().expect("hex").as_bytes();
+            digits
+                .chunks(2)
+                .map(|pair| {
+                    let pair = std::str::from_utf8(pair).expect("ASCII");
+                    u8::from_str_radix(pair, 16).expect("a hex byte")
+                })
+                .collect()
+        };
+        let segment_keys: Vec<SegmentKey> = case["read"]["sealing_input"]["segment_keys"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|key| SegmentKey {
+                key_id: bytes(&key["key_id"]).try_into().expect("32 bytes"),
+                segment_key: bytes(&key["segment_key"]).try_into().expect("32 bytes"),
+            })
+            .collect();
+        let inputs = KeyInputs {
+            sealing: SealingInput {
+                segment_keys: &segment_keys,
+                recipient_keys: &[],
+            },
+            ..KeyInputs::default()
+        };
+        let capacity = ReadCapacity {
+            registry_version: 3,
+            ..ReadCapacity::default()
+        };
+        let read = read_wire_with_inputs(&data, capacity, &inputs, u64::MAX, None)
+            .expect("a completed read");
+        let claim = Claim {
+            readers: 2,
+            registry_version: 3,
+            profiles: Vec::new(),
+            holds_reference_encoder: false,
+        };
+        let record = ResultCapacity {
+            read: capacity,
+            cryptographic_units: u64::MAX,
+            rebuilt_bytes_per_read: 1 << 37,
+            formed_bytes_per_read: 1 << 37,
+        };
+        let encoded = encode_read_result(&read, &claim, &record, &inputs).expect("a read result");
+        let stored = bytes(&case["read_result"]);
+        assert_eq!(
+            segment_outcome(&encoded),
+            segment_outcome(&stored),
+            "{entry} {label}"
+        );
+    }
+}
+
+/// One frame of a crafted segment, its fields in hexadecimal.
+struct Crafted<'a> {
+    /// The frame type with its two flags.
+    kind: &'a str,
+    content: &'a str,
+    payload: String,
+    /// The target of a `stored_reference`, which stores no bytes of its own.
+    target: Option<u8>,
+    signatures: &'a str,
+}
+
+/// A header of `version` and the frames, each linked to the one before it.
+fn crafted_segment(version: u8, frames: &[Crafted<'_>]) -> Vec<u8> {
+    fn unhex(text: &str) -> Vec<u8> {
+        text.as_bytes()
+            .chunks(2)
+            .map(|pair| {
+                let pair = std::str::from_utf8(pair).expect("ASCII");
+                u8::from_str_radix(pair, 16).expect("a hex byte")
+            })
+            .collect()
+    }
+    fn head(major: u8, argument: usize) -> Vec<u8> {
+        let major = major << 5;
+        match u16::try_from(argument).expect("a short item") {
+            small @ 0..=23 => vec![major | u8::try_from(small).expect("small")],
+            byte @ 24..=255 => vec![major | 0x18, u8::try_from(byte).expect("a byte")],
+            wide => [vec![major | 0x19], wide.to_be_bytes().to_vec()].concat(),
+        }
+    }
+    let mut data = unhex(&format!("870102{version:02x}01810181018101"));
+    let mut head_digest = blake3::derive_key("gts2 header", &data);
+    for frame in frames {
+        let payload = unhex(&frame.payload);
+        let mut identity = [unhex(frame.kind), unhex(frame.content)].concat();
+        identity.extend(head(0, payload.len()));
+        identity.extend(unhex("5820"));
+        identity.extend(blake3::derive_key("gts2 payload", &payload));
+        let preimage = [unhex("875820"), head_digest.to_vec(), identity.clone()].concat();
+        head_digest = blake3::derive_key("gts2 frame", &preimage);
+        data.extend(unhex("8b02"));
+        data.extend(identity);
+        if let Some(target) = frame.target {
+            data.extend([0x82, 0x03, target, 0x40]);
+        } else {
+            data.extend([0x81, 0x01]);
+            data.extend(head(2, payload.len()));
+            data.extend(payload);
+        }
+        data.extend(unhex("5820"));
+        data.extend(head_digest);
+        data.extend(unhex(frame.signatures));
+    }
+    data
+}
+
+/// The code and reason of each finding, and the payload state, of each frame of the first segment.
+fn crafted_outcomes(data: &[u8]) -> Vec<(Vec<(u64, u64)>, u64)> {
+    crafted_outcomes_by(data, ReadAccess::Whole)
+}
+
+/// `crafted_outcomes` of a read with the access `access`.
+fn crafted_outcomes_by(data: &[u8], access: ReadAccess) -> Vec<(Vec<(u64, u64)>, u64)> {
+    let capacity = ReadCapacity {
+        registry_version: 3,
+        access,
+        ..ReadCapacity::default()
+    };
+    let inputs = KeyInputs::default();
+    let read =
+        read_wire_with_inputs(data, capacity, &inputs, u64::MAX, None).expect("a completed read");
+    let claim = Claim {
+        readers: 2,
+        registry_version: 3,
+        profiles: Vec::new(),
+        holds_reference_encoder: false,
+    };
+    let record = ResultCapacity {
+        read: capacity,
+        cryptographic_units: u64::MAX,
+        rebuilt_bytes_per_read: 1 << 37,
+        formed_bytes_per_read: 1 << 37,
+    };
+    let encoded = encode_read_result(&read, &claim, &record, &inputs).expect("a read result");
+    let number = |value: &ciborium::Value| {
+        u64::try_from(value.as_integer().expect("an integer")).expect("unsigned")
+    };
+    let items = |value: &ciborium::Value| value.as_array().expect("an array").clone();
+    items(&segment_outcome(&encoded).1)
+        .iter()
+        .map(|frame| {
+            let frame = items(frame);
+            let findings = items(frame.last().expect("findings"))
+                .iter()
+                .map(|finding| {
+                    let finding = items(finding);
+                    let reason = items(&finding[1]).get(1).map_or(0, number);
+                    (number(&finding[0]), reason)
+                })
+                // The frames stand past the last commit, which each of them reports.
+                .filter(|&(code, _)| code != 17)
+                .collect();
+            (findings, number(&items(&frame[5])[0]))
+        })
+        .collect()
+}
+
+/// P7 3.7: one judgement serves both accesses, in one order and with one dictionary.
+#[test]
+fn a_forward_read_judges_a_frame_as_the_whole_read_does() {
+    let digest = format!("5820{}", "00".repeat(32));
+    let recipe = format!("84{digest}05820900 01").replace(' ', "");
+    let terms = format!("8281840181008105 45{}80", "75726e3a61").replace(' ', "");
+    let frame = |kind, content, payload: &str| Crafted {
+        kind,
+        content,
+        payload: payload.to_owned(),
+        target: None,
+        signatures: "80",
+    };
+    let cases = [
+        // The content record of a summary is judged before its payload.
+        (3, vec![frame("16f4f4", "820901", "00")], vec![vec![(7, 6)]]),
+        // A terms frame that the fold leaves out keeps its ids for the frame after it.
+        (
+            3,
+            vec![
+                frame("01f5f4", "8400818201010101", "82818080"),
+                frame("01f5f4", "8401818201010101", &terms),
+            ],
+            vec![vec![(7, 5)], vec![]],
+        ),
+        // An option tag of a newer registry version makes a frame of unknown type.
+        (4, vec![frame("0af5f4", &recipe, "80")], vec![vec![(6, 0)]]),
+    ];
+    for (version, frames, expected) in cases {
+        let data = crafted_segment(version, &frames);
+        for access in [ReadAccess::Whole, ReadAccess::Forward] {
+            let found: Vec<_> = crafted_outcomes_by(&data, access)
+                .into_iter()
+                .map(|(findings, _)| findings)
+                .collect();
+            assert_eq!(found, expected, "{access:?}, version {version}");
+        }
+    }
+}
+
+/// P3 1.4 step 1, P1 6.3a "Shallow findings" and P1-40c, on frames that no corpus case holds.
+#[test]
+fn a_depth_refusal_keeps_its_place_beside_the_other_rules_of_a_frame() {
+    const VERIFIED: u64 = 1;
+    const UNCHECKED: u64 = 3;
+    let chain = format!("{}00", "81".repeat(1023));
+    let shallow_rows = format!("848180{chain}8080");
+    let deep_rows = format!("848182 8103{chain}8080").replace(' ', "");
+    // One binding whose leaf is a triple nested 510 deep in its object.
+    let zeros = format!("5820{}", "00".repeat(32));
+    let bindings = format!(
+        "8182{}820282{zeros}41628202{zeros}",
+        "820383820100820100".repeat(510)
+    );
+    let digest = format!("5820{}", "00".repeat(32));
+    let recipe = format!("84{digest}0582030001");
+    let frame = |kind, content, payload: &str| Crafted {
+        kind,
+        content,
+        payload: payload.to_owned(),
+        target: None,
+        signatures: "80",
+    };
+    let quads = "02f5f4";
+    let stop = frame(quads, "820901", "8481828101018182020181018101");
+
+    // The id base of a terms record is judged before its payload, deep or not.
+    for payload in [format!("828180{chain}"), "82818080".to_owned()] {
+        let data = crafted_segment(3, &[frame("01f5f4", "8407818201010101", &payload)]);
+        assert_eq!(crafted_outcomes(&data), [(vec![(7, 9)], VERIFIED)]);
+    }
+    // A field rule leaves no content judged: its finding stands beside the refusal.
+    let not_critical = frame("02f4f4", "820101", &deep_rows);
+    assert_eq!(
+        crafted_outcomes(&crafted_segment(4, &[not_critical])),
+        [(vec![(7, 10), (20, 100)], UNCHECKED)]
+    );
+    let signed = Crafted {
+        signatures: "8180",
+        ..frame(quads, "820101", &shallow_rows)
+    };
+    let after_stop = crafted_outcomes(&crafted_segment(4, &[stop, signed]));
+    assert_eq!(after_stop[1], (vec![(7, 5), (20, 100)], UNCHECKED));
+    // A reference to a refused target inherits the state and adds no finding.
+    let reference = Crafted {
+        target: Some(0),
+        ..frame("06f5f4", "8101", &bindings)
+    };
+    let data = crafted_segment(3, &[frame("06f5f4", "8101", &bindings), reference]);
+    assert_eq!(
+        crafted_outcomes(&data),
+        [(vec![(20, 100)], UNCHECKED), (vec![], UNCHECKED)]
+    );
+    // A rule on the values of a recipe record stands before the depth.
+    let data = crafted_segment(3, &[frame("0af5f4", &recipe, &format!("81{chain}"))]);
+    assert_eq!(crafted_outcomes(&data), [(vec![(7, 7)], VERIFIED)]);
+}
+
+/// P1 6.3a "Shallow findings": the values of a content record and the items of a payload before a
+/// too-deep one are judged, and the refusal of an index in a sealed segment (P8-28) stands before
+/// the depth refusal.
+#[test]
+fn a_rule_decided_before_the_too_deep_item_stands_before_the_refusal() {
+    const VERIFIED: u64 = 1;
+    let chain = format!("{}00", "81".repeat(1023));
+    let zeros = "00".repeat(32);
+    let frame = |kind, content, payload: String| Crafted {
+        kind,
+        content,
+        payload,
+        target: None,
+        signatures: "80",
+    };
+    let outcome = |version, frame| crafted_outcomes(&crafted_segment(version, &[frame]));
+
+    // A snapshot body is walked as one closed item: the empty map stands before the chain.
+    let snapshot = frame("13f4f4", "80", format!("820182a0{chain}"));
+    assert_eq!(outcome(3, snapshot), [(vec![(7, 4)], VERIFIED)]);
+
+    // A revision and a scheme above the supported one are values of the content record.
+    let name = format!("86008101820158 20{zeros}010901").replace(' ', "");
+    for (kind, content, newest) in [
+        ("1818f4f4", "8102", (7, 6)),
+        ("1819f4f4", name.as_str(), (7, 7)),
+    ] {
+        let deep = format!("81{chain}");
+        assert_eq!(
+            outcome(3, frame(kind, content, deep.clone())),
+            [(vec![newest], VERIFIED)]
+        );
+        assert_eq!(
+            outcome(4, frame(kind, content, deep)),
+            [(vec![(5, 2)], VERIFIED)]
+        );
+    }
+
+    // The descriptor of an executable is walked up to the chain: the arity of its record and the
+    // empty map stand before it.
+    for (payload, reason) in [(format!("81{chain}"), 5), (format!("8f{chain}"), 4)] {
+        assert_eq!(
+            outcome(3, frame("1818f4f4", "8101", payload)),
+            [(vec![(7, reason)], VERIFIED)]
+        );
+    }
+
+    // The flags of a keys frame are a field rule, so its refusal stands beside the finding.
+    let flagged = frame("11f5f4", "820100", format!("81{chain}"));
+    assert_eq!(outcome(3, flagged), [(vec![(7, 10), (20, 100)], 3)]);
+
+    // An index of a sealed segment, whose type run of a later version leaves nothing decided.
+    let keys = frame(
+        "11f5f4",
+        "820100",
+        format!("8281835820{}01408 0", "11".repeat(32)).replace(' ', ""),
+    );
+    let content = format!("82015820{zeros}");
+    let index = frame("0ff4f4", &content, format!("8681821863{chain}80808080"));
+    let read = crafted_outcomes(&crafted_segment(4, &[keys, index]));
+    assert_eq!(read[1], (vec![(7, 10)], VERIFIED));
 }

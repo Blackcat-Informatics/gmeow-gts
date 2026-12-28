@@ -1,0 +1,664 @@
+{
+ "name": "p8-nesting-depth",
+ "section": "7.2",
+ "status": "derived from the text",
+ "note": "a sealed frame that opens under the held segment key, with the inner record and the decoded inner payload each a root of its own (P8 7.2, DEPTH): an item at depth 1024 is inside the bound; an item at depth 1025 in either makes the sealed frame opaque with exceeds_capacity, its payload unchecked, with the finding nesting_depth at the offset and length of the sealed frame and count 1025, and the read continues; a typed failure decided before that item stands and no depth refusal is made (P1 6.3a, shallow findings); the refusal of the inner record is the result of step 8, before every rule of step 10, and after step 9 the frame has the outcome of a clear frame of its inner type with the same content record and payload",
+ "cases": [
+  {
+   "label": "record-1024-accepted",
+   "note": "a segment of registry version 4 whose inner type 12 the reader does not know; the deepest item of the inner record stands at depth 1024, so steps 8 and 9 pass and step 10 gives unsupported_critical (P8-33)",
+   "input_file": "p8-nesting-depth.record-1024-accepted.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870281920000190693810182025820fa51e203942f365f7b2d3fe2764d7598760a62a6b19fea16726386b09cfc8f21820204820201810101030505008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c782021201810181018082030480818706810182028202128202038101810181018b041905c2185f82020201810181018082030580808b05190621187282020e01810181018082030580808187048101810181018101810181018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e84020001000203",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "unsupported_critical",
+     "payload_state": "verified",
+     "finding": [
+      "unsupported_critical",
+      null,
+      {
+       "subject": [
+        2,
+        18
+       ],
+       "position": 3
+      }
+     ]
+    },
+    "later_frame": "stopped",
+    "unopened_sealed": 1,
+    "integrity": "intact",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "record-1025-refused",
+   "note": "the same record with one more array: its content holds an item at depth 1025 and no typed failure stands before it, so the frame is refused for depth at step 8 and step 10 does not run; the fold continues after the frame",
+   "input_file": "p8-nesting-depth.record-1025-refused.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870281920000190693810182025820fa51e203942f365f7b2d3fe2764d7598760a62a6b19fea16726386b09cfc8f21820204820201810102030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c78202120182030281018082030780818714820218648101820203820218fb82021904c782021904018b041905c2185f820202018101810180810180808b05190621187282020e018101810180810280808187048101810181018101810181018082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "exceeds_capacity",
+     "payload_state": "unchecked",
+     "finding": [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1223,
+       "count": 1025
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "intact_unchecked",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-1024-accepted",
+   "note": "an inner bindings payload whose deepest item stands at depth 1024, inside the bound: its grammar judges it, and its triple leaf names no blank node, which P3 refuses at step 10; no depth refusal is made",
+   "input_file": "p8-nesting-depth.payload-1024-accepted.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001915538101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810103030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1913878202120181018101808203028081870782020a8101820203820218fb820219138781018b04191482185f820202018101810180810180808b051914e1187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 4999,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "forbidden_combination",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 4999
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "damaged",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-1025-refused",
+   "note": "a segment of registry version 3 whose inner bindings payload holds an item at depth 1025: the sealed frame is refused for depth",
+   "input_file": "p8-nesting-depth.payload-1025-refused.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001915538101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810102030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1913878202120182030281018082030780818714820218648101820203820218fb820219138782021904018b04191482185f820202018101810180810180808b051914e1187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 4999,
+     "opaque": "exceeds_capacity",
+     "payload_state": "unchecked",
+     "finding": [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 4999,
+       "count": 1025
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "intact_unchecked",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-1025-refused-version-2",
+   "note": "a segment of registry version 2 whose inner bindings payload holds an item at depth 1025: the sealed frame is refused for depth",
+   "input_file": "p8-nesting-depth.payload-1025-refused-version-2.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001915538101820258203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735820202820201810102030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1913878202120182030281018082030780818714820218648101820203820218fb820219138782021904018b04191482185f820202018101810180810180808b051914e1187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 4999,
+     "opaque": "exceeds_capacity",
+     "payload_state": "unchecked",
+     "finding": [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 4999,
+       "count": 1025
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "intact_unchecked",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "record-shallow-typed-failure",
+   "note": "an inner bindings record whose entry_count is an array, the first of a chain that puts an item at depth 1025: the type of the field is decided before the refusal point, so the typed failure of step 8 stands",
+   "input_file": "p8-nesting-depth.record-shallow-typed-failure.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001906938101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810103030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c7820212018101810180820302808187078202048101820203820218fb82021904c781018b041905c2185f820202018101810180810180808b05190621187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "wrong_type",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1223
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "damaged",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-shallow-typed-failure",
+   "note": "an inner bindings payload whose first binding is an empty array before a chain that puts an item at depth 1025: the typed failure of step 10 stands",
+   "input_file": "p8-nesting-depth.payload-shallow-typed-failure.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001906938101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810103030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c7820212018101810180820302808187078202058101820203820218fb82021904c781018b041905c2185f820202018101810180810180808b05190621187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "wrong_length",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1223
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "damaged",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "members-payload-shallow-typed-failure",
+   "note": "a sealed member index whose one entry is an array of one element, the first of a chain that puts an item at depth 1025: the length of the entry is decided before the refusal point, so the typed failure of step 10 stands",
+   "input_file": "p8-nesting-depth.members-payload-shallow-typed-failure.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001906938101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810103030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c7820212018101810180820302808187078202058101820203820218fb82021904c781018b041905c2185f820202018101810180810180808b05190621187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "wrong_length",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1223
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "damaged",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "record-1025-after-content-value",
+   "note": "an inner external content whose media_type has the unregistered option tag 3 before an item at depth 1025: the tag is a value that step 10 judges, and the depth refusal is the result of step 8, so step 10 is not reached",
+   "input_file": "p8-nesting-depth.record-1025-after-content-value.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001906d38101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810102030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1905078202120182030281018082030780818714820218648101820203820218fb820219050782021904018b04190602185f820202018101810180810180808b05190661187282020e01810181018081028080808082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1287,
+     "opaque": "exceeds_capacity",
+     "payload_state": "unchecked",
+     "finding": [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1287,
+       "count": 1025
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "intact_unchecked",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-1025-after-content-value",
+   "note": "a segment of registry version 4 whose inner quads content has row_count 0 and whose payload holds an item at depth 1025 with no typed failure before it: step 10 judges the content value before the grammar of the payload, so the value failure stands",
+   "input_file": "p8-nesting-depth.payload-1025-after-content-value.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870281920000190693810182025820fa51e203942f365f7b2d3fe2764d7598760a62a6b19fea16726386b09cfc8f21820204820201810103030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c7820212018101810180820302808187078202068101820203820218fb82021904c781018b041905c2185f820202018101810180810180808b05190621187282020e018101810180810280808187048101810181018101810181018082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "out_of_range",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1223
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "damaged",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-1025-after-id-base",
+   "note": "a segment of registry version 4 whose inner terms content has id_base 7 where the segment holds 3 terms, and whose payload holds an item at depth 1025 with no typed failure before it: id_base is a value of the content record, judged before the payload (P3 1.4, step 1), so its failure stands",
+   "input_file": "p8-nesting-depth.payload-1025-after-id-base.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870281920000190693810182025820fa51e203942f365f7b2d3fe2764d7598760a62a6b19fea16726386b09cfc8f21820204820201810103030505008085f4820205820205820205810182025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c7820212018101810180820302808187078202098101820203820218fb82021904c781018b041905c2185f820202018101810180810180808b05190621187282020e018101810180810280808187048101810181018101810181018082025820b9926add994a8effc646b33fc4d86454edbe00c869a314a6e71c85df4d2423be84020001000201",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "malformed",
+     "payload_state": "verified",
+     "finding": [
+      "malformed_value",
+      "inconsistent_counts",
+      {
+       "position": 3,
+       "offset": 251,
+       "length": 1223
+      }
+     ]
+    },
+    "later_frame": "folded",
+    "unopened_sealed": 1,
+    "integrity": "damaged",
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "payload-1025-after-newer-content-value",
+   "note": "a segment of registry version 4 whose inner quads content has the order 9, which the reader does not know, and whose payload holds an item at depth 1025: the value is judged at the place of its field, before the payload (P3 1.4, step 1), so the frame gives unsupported_critical and the fold stops",
+   "input_file": "p8-nesting-depth.payload-1025-after-newer-content-value.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3,
+    "sealing_input": {
+     "segment_keys": [
+      {
+       "key_id": "1111111111111111111111111111111111111111111111111111111111111111",
+       "segment_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+     ],
+     "recipient_keys": []
+    }
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080870281920000190693810182025820fa51e203942f365f7b2d3fe2764d7598760a62a6b19fea16726386b09cfc8f21820204820201810101030505008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e858b010b1875820201018101810180810180808b021880187b820211018101810180810180808b0318fb1904c782021201810181018082030480818706810182028202128202038101810181018b041905c2185f82020201810181018082030580808b05190621187282020e01810181018082030580808187048101810181018101810181018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e84020001000203",
+   "result": {
+    "frame": {
+     "position": 3,
+     "offset": 251,
+     "length": 1223,
+     "opaque": "unsupported_critical",
+     "payload_state": "verified",
+     "finding": [
+      "unsupported_critical",
+      null,
+      {
+       "subject": [
+        2,
+        18
+       ],
+       "position": 3
+      }
+     ]
+    },
+    "later_frame": "stopped",
+    "unopened_sealed": 1,
+    "integrity": "intact",
+    "end": "at_valid_commit"
+   }
+  }
+ ]
+}

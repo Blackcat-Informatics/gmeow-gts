@@ -20,7 +20,8 @@ GtsV2GraphClaims >> initialize [
 ]
 
 { #category : #recording }
-GtsV2GraphClaims >> observe: event position: position rowsDo: rows report: report [
+GtsV2GraphClaims >> observe: event position: position reader: reader rowsDo: rows report: report [
+	"The rows of a row frame for a reader of the registry version. A content or payload code that the reader does not hold, in a segment above its version, gives the frame unsupported_critical (P2, a value against the registry versions; P3 1.4)."
 	| type bytes columns previous |
 	type := event frameType.
 	type = 1 ifTrue: [ ^ identity observe: event ].
@@ -30,13 +31,18 @@ GtsV2GraphClaims >> observe: event position: position rowsDo: rows report: repor
 	bytes := event payload decoded.
 	(event problem isNotNil or: [ (#(linked healed) includes: event link) not or: [ bytes isNil ] ])
 		ifTrue: [ ^ self markUncompared ].
-	[ [ columns := GtsV2RdfRows decodeType: type content: event frame content bytes: bytes.
+	[ [ [ columns := GtsV2RdfRows decodeType: type content: event frame content bytes: bytes refusedAt: nil
+			registry: event segmentRegistry reader: reader.
 		type = 4 ifTrue: [ GtsV2RdfRows checkAnnotations: (columns first: 4) identity: [ :id |
 			identity isComplete ifTrue: [ identity identityOf: id ] ifFalse: [ id ] ] ] ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
 		on: GtsV2EnvelopeError do: [ :error |
 			self markUncompared.
 			report value: #malformed_value value: error messageText.
+			^ self ] ]
+		on: GtsV2UnknownContentCode do: [ :unknown |
+			self markUncompared.
+			report value: #unsupported_critical value: nil.
 			^ self ].
 	(type <= 4 and: [ event frame content list next uint = 1 ]) ifTrue: [
 		self checkCanonical: columns type: type after: previous report: report ].

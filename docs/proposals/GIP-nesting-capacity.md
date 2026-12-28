@@ -36,7 +36,7 @@ GIP governs CBOR item nesting inside one read.
 - Changing the capacity record of P7 or the minimum capacity of an implementation. The bound is fixed, so no field is added.
 - Bounding the total work of a read. That is the subject of a separate GIP.
 - Resuming a read after a depth refusal of wire framing. The refusal stops the read (see "Stop rule").
-- Changing the results of readers that declare registry version `1` or `2`. Those versions are closed (P2, section 9a).
+- Scoping the bound by a version. The registry version that a segment declares does not switch a reader limit off.
 
 ## Normative change
 
@@ -45,10 +45,7 @@ GIP governs CBOR item nesting inside one read.
 is assigned at adoption as the next unused reason code of registry version `3`, after the codes section 9a has already assigned.
 This text uses the label only.
 
-The bound applies to a read exactly when the reader declares registry version `3` or later. Under that declaration it applies to
-every item that the read decodes, including the items of segments written under an older registry version. A reader that declares
-an earlier version (`1` or `2`) applies the rules of that version: it does not apply the bound, it has no `nesting_depth` reason, and
-its result for an item deeper than `NESTING_LIMIT` is the result that its version gives. Such a reader does not claim this capability.
+The bound applies to every item that a read decodes, in a segment of any declared registry version (P1, section 6.3a).
 
 **Depth and roots.** A CBOR root is one sequence of items that the grammar interprets as CBOR: the wire items of the file, and
 the items of a payload that the grammar delimits on a byte boundary, namely the complete decoded payload of a frame, a complete
@@ -203,7 +200,7 @@ These vectors land with adoption. Each states its expected result.
   nested production.
 - Binary bytes: an uninterpreted binary blob at any nesting incurs no CBOR walk and produces no depth finding.
 - Break: a CBOR break closing an indefinite enclosure does not count as a deeper child.
-- Registry: a reader declaring registry version `2` reads the deep input without the refusal; a reader declaring `3` refuses it.
+- Registry: the deep input is refused in a segment of any declared registry version.
 - The one-million-depth vector: refused for depth, and its result is the same in every engine.
 - Shallow malformed item: reports its ordinary malformed result, unchanged.
 - Writer: a writer refuses an item at depth `1025` and writes one at depth `1024`.

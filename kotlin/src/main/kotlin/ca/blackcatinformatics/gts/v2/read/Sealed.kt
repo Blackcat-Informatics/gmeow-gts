@@ -5,6 +5,9 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.NESTING_LIMIT
+import ca.blackcatinformatics.gts.v2.NESTING_REFUSED_DEPTH
+import ca.blackcatinformatics.gts.v2.RegistryVersions
 import java.math.BigInteger
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
@@ -50,6 +53,9 @@ enum class SealedReason {
     MISSING_KEY,
     EXCEEDS_CAPACITY,
     UNKNOWN_CODEC,
+
+    /** An inner type that the reader does not hold, in a segment above its registry version (P8-33, step 10). */
+    UNSUPPORTED_CRITICAL,
     ;
 
     val text: String get() = name.lowercase()
@@ -243,7 +249,7 @@ data class SealedFinding(
 /**
  * What the opening of one segment gives to the fold (P8 6.7, 7.2). `inner` is the inner frame of each sealed
  * frame that opened, keyed by the sealed frame's position; `appliedKeys` the positions of the keys frames that the
- * table applies; `reasons` the opaque reason of each sealed frame that did not open; `findings` the findings in
+ * table applies; `malformedKeys` the positions of the judged keys frames that P8-13 does not apply; `reasons` the opaque reason of each sealed frame that did not open; `findings` the findings in
  * the order that the steps produced them; `payloads` the payload check of each sealed frame whose opening changed
  * its payload state (P8 7.2 steps 6, 7 and 9), keyed by position (a frame not listed keeps its own); `members` each
  * sealed member index that opened (P8 8.3), keyed by position, null when its content or payload fails P8-43 so that
@@ -252,6 +258,7 @@ data class SealedFinding(
 data class OpenedSegment(
     val inner: Map<Int, WireFrame> = emptyMap(),
     val appliedKeys: Set<Int> = emptySet(),
+    val malformedKeys: Set<Int> = emptySet(),
     val reasons: Map<Int, SealedReason> = emptyMap(),
     val findings: List<SealedFinding> = emptyList(),
     val payloads: Map<Int, PayloadCheck> = emptyMap(),
@@ -297,6 +304,12 @@ private data object SealedCvOther : SealedCv
 /** A `cbor2.CBORError`: `truncated` is the `CBORDecodeEOF` subclass. */
 private class SealedCborFailure(val truncated: Boolean) : RuntimeException(null, null, false, false)
 
+/**
+ * The first item at depth `NESTING_LIMIT + 1` of a root that the reader decodes with the bound (P1 6.3a): [offset] is its
+ * first byte, and [firstNonCanonical] the first byte of the first head before it that is not in deterministic form.
+ */
+private class SealedDepthRefusal(val offset: Long, val firstNonCanonical: Long?) : RuntimeException(null, null, false, false)
+
 private class SealedCvDecoded(val value: SealedCv, val end: Long, val canonical: Boolean)
 
 // The tags that cbor2 decodes into Python objects (dates, decimals, sets, addresses and the like). Each is refused
@@ -306,13 +319,23 @@ private val SEMANTIC_TAGS: Set<ULong> =
 
 private val SEALED_HEAD_MINIMUM = arrayOf(24uL, 256uL, 65536uL, 4294967296uL)
 
-private class SealedCvReader(private val data: WireBytes) {
+/**
+ * Reads one CBOR item. With [bounded] the item is a root of P1 6.3a: the first item at depth `NESTING_LIMIT + 1` raises
+ * [SealedDepthRefusal] at its first byte, and every shallower item is read. Without it, an item nested deeper than
+ * [MAX_CBOR_DEPTH] is a decode error.
+ */
+private class SealedCvReader(private val data: WireBytes, private val bounded: Boolean = false) {
     private var pos = 0L
-    private var canonical = true
+    private var firstNonCanonical: Long? = null
 
     fun decode(): SealedCvDecoded {
         val value = item(0, true)
-        return SealedCvDecoded(value, pos, canonical)
+        return SealedCvDecoded(value, pos, firstNonCanonical == null)
+    }
+
+    /** Records the head at [at] that is not in deterministic form; the first in byte order is kept. */
+    private fun nonCanonical(at: Long) {
+        if (firstNonCanonical == null) firstNonCanonical = at
     }
 
     private fun next(): Int {
@@ -321,6 +344,7 @@ private class SealedCvReader(private val data: WireBytes) {
     }
 
     private fun argument(additional: Int): ULong {
+        val head = pos - 1
         if (additional < 24) return additional.toULong()
         if (additional > 27) throw SealedCborFailure(false)
         val width = 1 shl (additional - 24)
@@ -330,7 +354,7 @@ private class SealedCvReader(private val data: WireBytes) {
         }
         var value = 0uL
         repeat(width) { value = (value shl 8) or next().toULong() }
-        if (value < SEALED_HEAD_MINIMUM[additional - 24]) canonical = false
+        if (value < SEALED_HEAD_MINIMUM[additional - 24]) nonCanonical(head)
         return value
     }
 
@@ -355,7 +379,7 @@ private class SealedCvReader(private val data: WireBytes) {
             if (major == 3) checkText(body)
             return body
         }
-        canonical = false
+        nonCanonical(pos - 1)
         val whole = ArrayList<WireBytes>()
         while (true) {
             if (pos >= data.size) throw SealedCborFailure(true)
@@ -370,7 +394,9 @@ private class SealedCvReader(private val data: WireBytes) {
     }
 
     private fun item(depth: Int, record: Boolean): SealedCv {
-        if (depth > MAX_CBOR_DEPTH) throw SealedCborFailure(false)
+        // `depth` counts from 0 at the root's first item, which stands at depth 1.
+        if (bounded && depth >= NESTING_LIMIT) throw SealedDepthRefusal(pos, firstNonCanonical)
+        if (!bounded && depth > MAX_CBOR_DEPTH) throw SealedCborFailure(false)
         val initial = next()
         val major = initial ushr 5
         val additional = initial and 31
@@ -404,7 +430,7 @@ private class SealedCvReader(private val data: WireBytes) {
         val starts = ArrayList<Long>()
         val ends = ArrayList<Long>()
         if (additional == 31) {
-            canonical = false
+            nonCanonical(pos - 1)
             while (true) {
                 if (pos >= data.size) throw SealedCborFailure(true)
                 if ((data[pos].toInt() and 0xff) == 0xff) {
@@ -431,7 +457,7 @@ private class SealedCvReader(private val data: WireBytes) {
         var previous: WireBytes? = null
         val definite = additional != 31
         var remaining = if (definite) argument(additional) else 0uL
-        if (!definite) canonical = false
+        if (!definite) nonCanonical(pos - 1)
         while (true) {
             if (definite) {
                 if (remaining == 0uL) return
@@ -449,7 +475,7 @@ private class SealedCvReader(private val data: WireBytes) {
             // Canonical order is by length then bytes; a repeated key collapses in Python and so is not canonical.
             val before = previous
             if (before != null && (key.size < before.size || (key.size == before.size && key.compareTo(before) <= 0))) {
-                canonical = false
+                nonCanonical(keyStart)
             }
             previous = key
             item(depth + 1, false)
@@ -473,6 +499,7 @@ private class SealedCvReader(private val data: WireBytes) {
     }
 
     private fun tagged(additional: Int, depth: Int): SealedCv {
+        val head = pos - 1
         val tag = argument(additional)
         val inner = item(depth + 1, false)
         if (tag == 2uL || tag == 3uL) {
@@ -480,33 +507,34 @@ private class SealedCvReader(private val data: WireBytes) {
             val magnitude = magnitudeForField(inner.value)
             val value = if (tag == 2uL) magnitude else BigInteger.ONE.negate().subtract(magnitude)
             // Python re-encodes an integer below 2^64 in magnitude as a plain integer, and a bignum without leading zeros.
-            if (magnitude < TWO_64 || inner.value[0].toInt() == 0) canonical = false
+            if (magnitude < TWO_64 || inner.value[0].toInt() == 0) nonCanonical(head)
             return SealedCvInt(value)
         }
-        if (tag == 55799uL) canonical = false
+        if (tag == 55799uL) nonCanonical(head)
         if (tag in SEMANTIC_TAGS) throw SealedCborFailure(false)
         return SealedCvOther
     }
 
     private fun simple(additional: Int): SealedCv {
+        val head = pos - 1
         when {
             additional < 24 -> return SealedCvOther
             additional == 24 -> if (next() < 32) throw SealedCborFailure(false)
             additional == 25 -> {
                 val bits = (next() shl 8) or next()
-                if ((bits and 0x7c00) == 0x7c00 && (bits and 0x3ff) != 0 && bits != 0x7e00) canonical = false
+                if ((bits and 0x7c00) == 0x7c00 && (bits and 0x3ff) != 0 && bits != 0x7e00) nonCanonical(head)
             }
             additional == 26 -> {
                 var bits = 0
                 repeat(4) { bits = (bits shl 8) or next() }
                 val value = Float.fromBits(bits)
-                if (value.isNaN() || value.isInfinite() || java.lang.Float.float16ToFloat(java.lang.Float.floatToFloat16(value)).toRawBits() == bits) canonical = false
+                if (value.isNaN() || value.isInfinite() || java.lang.Float.float16ToFloat(java.lang.Float.floatToFloat16(value)).toRawBits() == bits) nonCanonical(head)
             }
             additional == 27 -> {
                 var bits = 0L
                 repeat(8) { bits = (bits shl 8) or next().toLong() }
                 val value = Double.fromBits(bits)
-                if (value.isNaN() || value.isInfinite() || value.toFloat().toDouble().toRawBits() == bits) canonical = false
+                if (value.isNaN() || value.isInfinite() || value.toFloat().toDouble().toRawBits() == bits) nonCanonical(head)
             }
             else -> throw SealedCborFailure(false)
         }
@@ -644,15 +672,6 @@ private fun keysCounts(envelope: Frame): Any {
     return Pair((counts.items[0] as SealedCvInt).value, (counts.items[1] as SealedCvInt).value)
 }
 
-/** Returns one recipient entry as its five fields, or the P1 reason of its shape. */
-private fun recipientShape(row: SealedCv): Any {
-    if (!(row is SealedCvArray && row.items.size == 5 && isUint(row.items[0]))) return "wrong_type"
-    if (!(1..4).all { row.items[it] is SealedCvBytes }) return "wrong_type"
-    val fields = (1..4).map { (row.items[it] as SealedCvBytes).value }
-    if (fields[0].size != DIGEST.toLong() || fields[1].size != DIGEST.toLong()) return "wrong_length"
-    return RecipientRow(asULong((row.items[0] as SealedCvInt).value), fields[0].toByteArray(), fields[1].toByteArray(), fields[2], fields[3])
-}
-
 /** Judges the recipient entries of an applied frame (P8 9.3), in list order. */
 private fun judgeRecipients(
     rows: List<RecipientRow>,
@@ -696,19 +715,45 @@ private fun judgeRecipients(
 private class KeysEntryFields(val keyId: ByteArray, val cipher: ULong, val context: WireBytes)
 
 /** Reads the entries of a keys payload in the order of the bytes; the result is the entries, or the P1 reason. */
-private fun keyFields(entries: List<SealedCv>): Any {
-    val keys = ArrayList<KeysEntryFields>()
-    for (key in entries) {
-        if (!(key is SealedCvArray && key.items.size == 3)) return "wrong_type"
-        val keyId = key.items[0]
-        val cipher = key.items[1]
-        val context = key.items[2]
-        if (!(keyId is SealedCvBytes && isUint(cipher) && context is SealedCvBytes)) return "wrong_type"
-        if (keyId.value.size != DIGEST.toLong()) return "wrong_length"
-        keys.add(KeysEntryFields(keyId.value.toByteArray(), asULong((cipher as SealedCvInt).value), context.value))
+/** The key entries and recipient entries of a `keys` payload (P8 4.2). */
+private class KeysPayload(val keys: List<KeysEntryFields>, val rows: List<RecipientRow>)
+
+/**
+ * Reads the decoded payload of a `keys` frame against `keys_payload` in the order of its bytes (P8-59), with the reason P1
+ * gives for the first violation. In a segment above the reader's registry version ([newer]) a `cipher` or a `suite` that the
+ * reader does not hold is no violation and the reading continues past it; otherwise it is `unregistered_value`. Every leaf of
+ * the grammar is a `uint` or a byte string at depth at most 3, so an item nested deeper fails a typed decision before any
+ * item at depth `NESTING_LIMIT + 1` is read (P1 6.3a, SHALLOW FINDINGS).
+ */
+private fun keysPayload(decoded: WireBytes, newer: Boolean): Any {
+    val decoder = Decoder(decoded, 0)
+    val codeLimit = if (newer) UINT_MAX else AES256_GCM_SIV.toULong()
+    return try {
+        decoder.record(2)
+        val keys = ArrayList<KeysEntryFields>()
+        repeat(checkedCount(decoder.array(), decoded)) {
+            decoder.record(3)
+            val keyId = decoder.bytes(DIGEST)
+            val cipher = decoder.uint(1uL, codeLimit, WireReason.UNREGISTERED_VALUE)
+            keys.add(KeysEntryFields(keyId, cipher, decoder.byteView()))
+        }
+        val suiteLimit = if (newer) UINT_MAX else HPKE_BASE_XWING
+        val rows = ArrayList<RecipientRow>()
+        repeat(checkedCount(decoder.array(), decoded)) {
+            decoder.record(5)
+            val suite = decoder.uint(1uL, suiteLimit, WireReason.UNREGISTERED_VALUE)
+            rows.add(RecipientRow(suite, decoder.bytes(DIGEST), decoder.bytes(DIGEST), decoder.byteView(), decoder.byteView()))
+        }
+        if (decoder.offset != decoded.size) return "wrong_length"
+        KeysPayload(keys, rows)
+    } catch (error: WireError) {
+        error.reason.name.lowercase()
     }
-    return keys
 }
+
+/** A list length that the payload can hold, one octet for each element at least; a longer one is cut short (P1 1.4). */
+private fun checkedCount(length: ULong, decoded: WireBytes): Int =
+    if (length > decoded.size.toULong()) throw WireError(WireReason.WRONG_LENGTH, decoded.size) else length.toInt()
 
 /**
  * Judges one `keys` frame in the order of P8-59, then its recipient entries (9.3). Returns null when the frame is
@@ -716,7 +761,7 @@ private fun keyFields(entries: List<SealedCv>): Any {
  * or `healed` and whose payload is `verified`).
  */
 @Suppress("CyclomaticComplexMethod", "ReturnCount")
-private fun judgeKeys(frame: WireFrame, table: List<KeyEntry>, sealedIndexes: Set<Int>, following: WireFrame?): KeysVerdict? {
+private fun judgeKeys(frame: WireFrame, table: List<KeyEntry>, sealedIndexes: Set<Int>, following: WireFrame?, newer: Boolean): KeysVerdict? {
     val envelope = frame.envelope
     if (envelope !is Frame || frame.link.state == LinkState.BROKEN) return null
     if (frame.transparent || envelope.critical) return refused("forbidden_combination") // P8-6
@@ -727,28 +772,11 @@ private fun judgeKeys(frame: WireFrame, table: List<KeyEntry>, sealedIndexes: Se
     if (counts is String) return refused(counts)
     val (entryCount, recipientCount) = counts as Pair<*, *>
     if ((entryCount as BigInteger) + (recipientCount as BigInteger) < BigInteger.ONE) return refused("out_of_range") // P8-10
-    val payload =
-        try {
-            cborLoad(decoded.view).value
-        } catch (_: SealedCborFailure) {
-            return refused("decode_failed")
-        }
-    if (!(payload is SealedCvArray && payload.items.size == 2 && payload.items[0] is SealedCvArray && payload.items[1] is SealedCvArray)) {
-        return refused("wrong_type")
-    }
-    val entries = (payload.items[0] as SealedCvArray).items
-    val recipients = (payload.items[1] as SealedCvArray).items
-    val fields = keyFields(entries)
-    if (fields is String) return refused(fields)
-    @Suppress("UNCHECKED_CAST")
-    val keys = fields as List<KeysEntryFields>
-    val rows = ArrayList<RecipientRow>()
-    for (row in recipients) {
-        val shaped = recipientShape(row)
-        if (shaped is String) return refused(shaped)
-        rows.add(shaped as RecipientRow)
-    }
-    if (entryCount != BigInteger.valueOf(entries.size.toLong()) || recipientCount != BigInteger.valueOf(recipients.size.toLong())) {
+    val payload = keysPayload(decoded.view, newer)
+    if (payload is String) return refused(payload)
+    val keys = (payload as KeysPayload).keys
+    val rows = payload.rows
+    if (entryCount != BigInteger.valueOf(keys.size.toLong()) || recipientCount != BigInteger.valueOf(rows.size.toLong())) {
         return refused("inconsistent_counts") // P8-9
     }
     if (keys.any { it.context.size > MAX_KEY_CONTEXT }) return refused("wrong_length") // P8-11
@@ -788,7 +816,12 @@ private class SealedOpening(
     val read: SealedRead,
     var items: List<Span>,
     var under: Map<Int, Pair<Int, Int>>,
+    /** The registry versions of the segment and of the reader, by which a deep inner payload's typed grammar is judged. */
+    val versions: RegistryVersions,
 ) {
+    /** The running term count of the fold before the frame being opened (P3 2.1), which the fold of the segment supplies. */
+    var termBase: BigInteger = BigInteger.ZERO
+
     val table = ArrayList<KeyEntry>()
     val resolved = HashMap<Int, ByteArray?>()
     val keySources = ArrayList<Long>()
@@ -813,17 +846,10 @@ private enum class ResolutionOutcome { KEY, NOT_HELD, CONFLICT }
 private class KeyResolution(val segmentKey: ByteArray?, val outcome: ResolutionOutcome, val unwrapFailures: Int)
 
 /**
- * Applies the keys frames of a segment and opens its sealed frames (P8 4.3, 7.2). The debits are made in the
- * order of the segment's frames: the unwrap of each admitted recipient entry (tag 1) before the first sealed frame
- * under its key entry, and the opening (tag 2) of each sealed frame before its decryption.
+ * Applies the keys frames of a segment and opens its sealed frames (P8 4.3, 7.2) as each frame reaches the fold (R11).
+ * The debits are made in the order of the segment's frames: the unwrap of each admitted recipient entry (tag 1) before
+ * the first sealed frame under its key entry, and the opening (tag 2) of each sealed frame before its decryption.
  */
-fun openSegment(segment: WireSegment, read: SealedRead): OpenedSegment {
-    val opening = SegmentOpening.create(segment, read) ?: return OpenedSegment()
-    for ((at, frame) in segment.frames.withIndex()) opening.frame(at, frame, false)
-    return opening.result
-}
-
-/** Applies R11 as each frame reaches the fold. An earlier critical value stops later openings. */
 internal class SegmentOpening private constructor(opener: ByteString, segment: WireSegment, read: SealedRead) {
     companion object {
         fun create(segment: WireSegment, read: SealedRead): SegmentOpening? =
@@ -831,14 +857,16 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
     }
 
     private var frames = segment.frames
-    private val state = SealedOpening(opener, read, segment.items, underEachEntry(frames))
+    private val state =
+        SealedOpening(opener, read, segment.items, underEachEntry(frames), RegistryVersions(checkNotNull(segment.opener.header).registryVersion, read.readerRegistry))
     private val sealedIndexes = HashSet<Int>()
     private val applied = LinkedHashSet<Int>()
+    private val malformedKeys = LinkedHashSet<Int>()
     private val inner = LinkedHashMap<Int, WireFrame>()
     private val reasons = LinkedHashMap<Int, SealedReason>()
     private val members = LinkedHashMap<Int, MemberIndex?>()
     private var ordinal = 0
-    val result = OpenedSegment(inner, applied, reasons, state.findings, state.payloads, members)
+    val result = OpenedSegment(inner, applied, malformedKeys, reasons, state.findings, state.payloads, members)
 
     /** Keep decided openings and their table when the decoded total changes the remaining wire. */
     fun continueWith(segment: WireSegment) {
@@ -853,16 +881,22 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
         }
     }
 
-    fun frame(at: Int, frame: WireFrame, stopped: Boolean) {
+    /**
+     * Judges the frame at index [at] of the segment where it reaches the fold. [termBase] is the running term count of the
+     * fold before it (P3 2.1); a frame after the fold [stopped] is not opened.
+     */
+    fun frame(at: Int, frame: WireFrame, stopped: Boolean, termBase: BigInteger) {
         val position = frame.position
         val thisOrdinal = ordinal
         if (!frame.transparent && frame.link.effectiveIdentifier != null) ordinal += 1
         if (stopped) return
+        state.termBase = termBase
         if (frame.frameType == KEYS_FRAME) {
             val following = frames.subList(at + 1, frames.size).firstOrNull { !it.transparent }
-            val verdict = judgeKeys(frame, state.table, sealedIndexes, following) ?: return
+            val verdict = judgeKeys(frame, state.table, sealedIndexes, following, state.versions.registry > state.versions.reader) ?: return
             if (verdict.reason != null) { // P8-13: one finding, the frame is not applied
                 state.find(position, "malformed_value", verdict.reason)
+                malformedKeys.add(position)
                 return
             }
             for (reason in verdict.recipientReasons) state.find(position, "malformed_value", reason) // P8 9.3: one per entry
@@ -1098,19 +1132,47 @@ private fun innerPayload(frame: WireFrame, state: SealedOpening, fields: InnerFi
 /**
  * Judges `sealed_storage` (P8 6.6) and returns its codec, or the reason it is malformed. The result is
  * `(null, null)` for `stored_plain`, `(codec, null)` for `stored_compressed` and `(null, reason)` for a violation
- * of P8-32. A codec is judged later (7.2 step 9).
+ * of P8-32. In a segment above the reader's registry version a tag that the reader does not hold is returned as the
+ * codec, so that step 9 of 7.2 judges it `unknown_codec` (P8-32). A codec is judged later (7.2 step 9).
  */
-private fun sealedStorage(storage: SealedCv): Pair<ULong?, String?> {
-    if (storage !is SealedCvArray || storage.items.isEmpty() || !isUint(storage.items[0])) return Pair(null, "wrong_type")
+private fun sealedStorage(storage: SealedCv, versions: RegistryVersions): Pair<ULong?, String?> {
+    if (storage !is SealedCvArray || (storage.items.isNotEmpty() && !isUint(storage.items[0]))) return Pair(null, "wrong_type")
+    if (storage.items.isEmpty()) return Pair(null, "wrong_length") // a variant written as the empty array (P1 1.4)
     val tag = (storage.items[0] as SealedCvInt).value
-    if (tag == BigInteger.ONE) return if (storage.items.size == 1) Pair(null, null) else Pair(null, "wrong_length")
-    if (tag == BigInteger.TWO) {
-        if (storage.items.size != 2) return Pair(null, "wrong_length")
-        if (!isUint(storage.items[1])) return Pair(null, "wrong_type")
-        return Pair(asULong((storage.items[1] as SealedCvInt).value), null)
-    }
-    return Pair(null, "unregistered_value")
+    storageTagFailure(tag, versions)?.let { return Pair(null, it) }
+    if (tag > BigInteger.TWO) return Pair(asULong(tag), null)
+    if (BigInteger.valueOf(storage.items.size.toLong()) != tag) return Pair(null, "wrong_length")
+    if (tag == BigInteger.ONE) return Pair(null, null)
+    if (!isUint(storage.items[1])) return Pair(null, "wrong_type")
+    return Pair(asULong((storage.items[1] as SealedCvInt).value), null)
 }
+
+/**
+ * The reason that the tag of `sealed_storage` violates P8-32, or null for `stored_plain`, `stored_compressed` and a tag of a
+ * registry version above the reader's in a segment above the reader's version. `stored_reference` (tag 3) is
+ * `forbidden_combination` for a reader of registry version 3 (P1-40b); any other tag is `unregistered_value`.
+ */
+private fun storageTagFailure(tag: BigInteger, versions: RegistryVersions): String? =
+    when {
+        tag == BigInteger.ONE || tag == BigInteger.TWO -> null
+        tag == STORED_REFERENCE_TAG && versions.reader >= 3uL -> "forbidden_combination"
+        tag > BigInteger.TWO && versions.registry > versions.reader -> null
+        else -> "unregistered_value"
+    }
+
+private val STORED_REFERENCE_TAG: BigInteger = BigInteger.valueOf(3)
+
+/** The `sealed_inner_type` `snapshot` of registry version 3 (P8 6.8). */
+private const val SEALED_SNAPSHOT = 11
+
+/**
+ * Whether an inner type that this reader does not open is `unregistered_value` at step 8 (P8-32) rather than a value of a
+ * newer registry version judged at step 10. A reader of registry version 3 holds `snapshot` (11, P8 6.8), so that value is
+ * never a newer one for it; this reader does not open a sealed snapshot and reports it `unregistered_value` in a segment of
+ * any version. The value `0` is held by no registry version and is `unregistered_value` (P1 3.1).
+ */
+private fun innerTypeUnregistered(type: Int, versions: RegistryVersions): Boolean =
+    type == 0 || versions.registry <= versions.reader || (type == SEALED_SNAPSHOT && versions.reader >= 3uL)
 
 private fun memberMalformed(frame: WireFrame, state: SealedOpening, reason: String): SealedOutcome {
     malformed(frame, state, reason)
@@ -1132,11 +1194,18 @@ private fun memberIndex(frame: WireFrame, state: SealedOpening, held: MemberFram
     val first = content.items[0]
     val count = content.items[1]
     if (!(isUint(first) && isUint(count))) return memberMalformed(frame, state, "wrong_type")
+    // The decoded inner payload is a root of its own (P8 7.2, DEPTH).
     val loaded =
         try {
-            cborLoad(decoded)
+            SealedCvReader(decoded, bounded = true).decode()
         } catch (failure: SealedCborFailure) {
             return memberMalformed(frame, state, if (failure.truncated) "wrong_length" else "wrong_type")
+        } catch (refusal: SealedDepthRefusal) {
+            val field = shallowMembersFailure(decoded.slice(0, refusal.offset))
+            val canonical = refusal.firstNonCanonical
+            if (canonical != null && (field == null || canonical <= field.first)) return memberMalformed(frame, state, "not_deterministic")
+            if (field != null) return memberMalformed(frame, state, field.second)
+            return tooDeep(frame, state)
         }
     if (!loaded.canonical) return memberMalformed(frame, state, "not_deterministic")
     if (loaded.end != decoded.size) return memberMalformed(frame, state, "wrong_length")
@@ -1162,15 +1231,135 @@ private fun memberIndex(frame: WireFrame, state: SealedOpening, held: MemberFram
 }
 
 /**
+ * Refuses a sealed frame for the depth of its inner record or of its decoded inner payload (P8 7.2, DEPTH): the frame is
+ * opaque with `exceeds_capacity`, its payload `unchecked`, and the finding stands at the sealed frame with count 1025.
+ * No failed opening is counted.
+ */
+private fun tooDeep(frame: WireFrame, state: SealedOpening): SealedOutcome {
+    val count = NESTING_REFUSED_DEPTH.toULong()
+    state.find(frame.position, "exceeds_capacity", "nesting_depth", count)
+    state.payloads[frame.position] = PayloadCheck(PayloadState.UNCHECKED, null, PayloadReason.NESTING_DEPTH, count)
+    return SealedOutcome(SealedReason.EXCEEDS_CAPACITY)
+}
+
+/**
+ * Judges an inner record that holds an item at depth `NESTING_LIMIT + 1` (P8 7.2 step 8 and DEPTH). [prefix] is the
+ * plaintext before the refused item, every byte of which decodes, and [firstNonCanonical] the first head in it that is not
+ * in deterministic form. The first violation of P8-32 that these bytes decide stands as the frame's `malformed_value`
+ * (P1 6.3a, SHALLOW FINDINGS), the earliest in byte order, a head that is not deterministic first at one offset. P8-31
+ * and the field rules need the end of the item, so they decide nothing. Otherwise the frame is refused for its depth.
+ */
+private fun deepInner(frame: WireFrame, state: SealedOpening, prefix: WireBytes, firstNonCanonical: Long?): SealedOutcome {
+    val field = shallowInnerFailure(prefix, state.versions)
+    if (firstNonCanonical != null && (field == null || firstNonCanonical <= field.first)) return malformed(frame, state, "not_deterministic")
+    if (field != null) return malformed(frame, state, field.second)
+    return tooDeep(frame, state)
+}
+
+/**
+ * The offset and reason of the first violation of the shape of `sealed_inner` (P8 6.6, P8-32) that [prefix] decides, read
+ * in byte order with the reasons that [inner] gives, or null when the bytes end before one is decided. `inner_content` is
+ * judged as the content record of the type its tag names (P8-33, P1 3.2); in a segment above the reader's registry version
+ * an inner type that the reader does not hold is judged at step 10, and its content is any item.
+ */
+@Suppress("ReturnCount", "CyclomaticComplexMethod", "LongMethod")
+private fun shallowInnerFailure(prefix: WireBytes, versions: RegistryVersions): Pair<Long, String>? {
+    try {
+        val outer = readHead(prefix, 0, 0)
+        if (outer.major != 4) return 0L to "wrong_type"
+        if (outer.argument != 6uL) return 0L to "wrong_length"
+        var at = outer.end
+        val type = readHead(prefix, at, at)
+        if (type.major != 0) return at to "wrong_type"
+        val code = checkNotNull(type.argument)
+        val small = code <= Int.MAX_VALUE.toULong()
+        val known = small && (code.toInt() in INNER_FRAME_TYPES || code.toInt() == SEALED_MEMBERS)
+        if (!known && innerTypeUnregistered(if (small) code.toInt() else -1, versions)) return at to "unregistered_value"
+        val content = Decoder(prefix, type.end, ::FrameError)
+        try {
+            when {
+                !known -> content.closedItem()
+                code.toInt() == SEALED_MEMBERS -> {
+                    content.record(2)
+                    content.uint()
+                    content.uint()
+                }
+                else -> checkContent(content, INNER_FRAME_TYPES.getValue(code.toInt()), lastFrameType(versions.reader))
+            }
+        } catch (error: WireError) {
+            // A decision that reads the refused item or a later byte is not made (P1 6.3a, SHALLOW FINDINGS).
+            return if (error.offset < prefix.size) error.offset to error.reason.name.lowercase() else null
+        }
+        at = content.offset
+        if (readHead(prefix, at, at).major != 0) return at to "wrong_type"
+        at = itemEnd(prefix, at)
+        val digest = readHead(prefix, at, at)
+        if (digest.major != 2) return at to "wrong_type"
+        if (digest.argument != DIGEST.toULong()) return at to "wrong_length"
+        at = itemEnd(prefix, at)
+        val storage = readHead(prefix, at, at)
+        if (storage.major != 4) return at to "wrong_type"
+        if (storage.argument == 0uL) return at to "wrong_length" // a variant written as the empty array (P1 1.4)
+        val tag = readHead(prefix, storage.end, storage.end)
+        if (tag.major != 0) return storage.end to "wrong_type"
+        val tagValue = checkNotNull(tag.argument)
+        // A tag of a newer registry version is judged at step 9, which a refusal of the record leaves unreached.
+        storageTagFailure(tagValue.toBig(), versions)?.let { return storage.end to it }
+        if (tagValue <= 2uL) {
+            if (storage.argument != tagValue) return storage.end to "wrong_length"
+            if (tagValue == 2uL && readHead(prefix, tag.end, tag.end).major != 0) return tag.end to "wrong_type"
+        }
+        at = itemEnd(prefix, at)
+        if (readHead(prefix, at, at).major != 2) return at to "wrong_type"
+    } catch (_: ItemFramingError) {
+        // The bytes end at the refused item before the next decision.
+    }
+    return null
+}
+
+/**
+ * The offset and reason of the first violation of the member entries of a sealed member index (P8 8.3, P8-43) that
+ * [prefix], the decoded payload before an item at depth `NESTING_LIMIT + 1`, decides in byte order, with the reasons that
+ * [memberIndex] gives, or null when the bytes end before one is decided.
+ */
+@Suppress("ReturnCount")
+private fun shallowMembersFailure(prefix: WireBytes): Pair<Long, String>? {
+    try {
+        val entries = readHead(prefix, 0, 0)
+        if (entries.major != 4) return 0L to "wrong_type"
+        var at = entries.end
+        while (true) {
+            val entry = readHead(prefix, at, at)
+            if (entry.major != 4) return at to "wrong_type"
+            if (entry.argument != 3uL) return at to "wrong_length"
+            val digest = readHead(prefix, entry.end, entry.end)
+            if (digest.major != 2) return entry.end to "wrong_type"
+            if (digest.argument != DIGEST.toULong()) return entry.end to "wrong_length"
+            var field = itemEnd(prefix, entry.end)
+            repeat(2) {
+                if (readHead(prefix, field, field).major != 0) return field to "wrong_type"
+                field = itemEnd(prefix, field)
+            }
+            at = field
+        }
+    } catch (_: ItemFramingError) {
+        // The bytes end at the refused item before the next decision.
+    }
+    return null
+}
+
+/**
  * Judges the padded plaintext (P8 6.5, 6.6, 7.2 steps 8 and 9) and makes the inner frame. Each violation is the
  * frame's `malformed_value` with the reason P1 gives.
  */
 private fun inner(frame: WireFrame, plain: ByteArray, state: SealedOpening, ordinal: Int, keyIndex: Int): SealedOutcome {
     val loaded =
         try {
-            cborLoad(WireBytes.of(plain))
+            SealedCvReader(WireBytes.of(plain), bounded = true).decode()
         } catch (failure: SealedCborFailure) {
             return malformed(frame, state, if (failure.truncated) "wrong_length" else "wrong_type")
+        } catch (refusal: SealedDepthRefusal) {
+            return deepInner(frame, state, WireBytes.of(plain).slice(0, refusal.offset), refusal.firstNonCanonical)
         }
     val end = Math.toIntExact(loaded.end)
     if (!loaded.canonical) return malformed(frame, state, "not_deterministic") // P8-32: deterministic
@@ -1184,20 +1373,45 @@ private fun inner(frame: WireFrame, plain: ByteArray, state: SealedOpening, ordi
     val payload = item.items[5]
     if (!isUint(innerType)) return malformed(frame, state, "wrong_type")
     val type = asInt((innerType as SealedCvInt).value)
-    if (type !in INNER_FRAME_TYPES && type != SEALED_MEMBERS) return malformed(frame, state, "unregistered_value") // 11 is registry version 3 (P8 6.8)
+    // In a segment above the reader's version an inner type that the reader does not hold is judged at step 10 (P8-32,
+    // P8-33).
+    val known = type in INNER_FRAME_TYPES || type == SEALED_MEMBERS
+    if (!known && innerTypeUnregistered(type, state.versions)) return malformed(frame, state, "unregistered_value")
+    // P8-32 judges the shape of the content record of a known type here and its values at step 10 (P1 3.1, 3.2).
+    if (known && type != SEALED_MEMBERS) {
+        val content = Decoder(WireBytes.of(plain).slice(item.starts[1], item.ends[1]), 0, ::FrameError)
+        try {
+            checkContent(content, INNER_FRAME_TYPES.getValue(type), lastFrameType(state.versions.reader))
+        } catch (error: WireError) {
+            return malformed(frame, state, error.reason.name.lowercase())
+        }
+    }
+    // The fields are judged in the order of their bytes (P8-32).
     if (!isUint(decodedLength) || digest !is SealedCvBytes) return malformed(frame, state, "wrong_type")
-    if (digest.value.size != DIGEST.toLong() || payload !is SealedCvBytes) return malformed(frame, state, "wrong_length")
-    val (codec, reason) = sealedStorage(item.items[4])
+    if (digest.value.size != DIGEST.toLong()) return malformed(frame, state, "wrong_length")
+    val (codec, reason) = sealedStorage(item.items[4], state.versions)
     if (reason != null) return malformed(frame, state, reason)
+    if (payload !is SealedCvBytes) return malformed(frame, state, "wrong_type")
     if (plain.size - end != padme(end) - end || (end until plain.size).any { plain[it].toInt() != 0 }) return malformed(frame, state, "padding") // P8-31
     val length = asULong((decodedLength as SealedCvInt).value)
     if (type == EXTERNAL_INNER && length != 0uL) return malformed(frame, state, "out_of_range") // P4-18, a field rule (7.2 step 8)
     val decoded = innerPayload(frame, state, InnerFields(payload.value, length, digest.value, codec))
     if (decoded.bytes == null) return decoded.refusal!!
+    if (!known) { // P8-33 at step 10: every inner type is critical, and the fold of the segment stops at the frame
+        state.findings.add(SealedFinding(frame.position, "unsupported_critical"))
+        return SealedOutcome(SealedReason.UNSUPPORTED_CRITICAL)
+    }
     if (type == SEALED_MEMBERS) return memberIndex(frame, state, MemberFrame(ordinal, keyIndex), item.items[1], decoded.bytes)
     val envelope = frame.envelope as Frame
     val frameType = INNER_FRAME_TYPES.getValue(type)
     val contentBytes = WireBytes.of(plain).slice(item.starts[1], item.ends[1])
+    // P8 7.2, DEPTH: the decoded inner payload is a root of its own, judged after steps 6 and 7 accepted the frame.
+    // A value of the content record decides the frame before the refusal (P1 6.3a, SHALLOW FINDINGS; P3 1.4 step 1).
+    if (refusedForDepth(frameType, ByteString(contentBytes), ByteString(decoded.bytes), state.versions) &&
+        !contentPrecedesPayload(frameType, contentBytes, state.versions, state.termBase)
+    ) {
+        return tooDeep(frame, state)
+    }
     val opened =
         Frame(
             frameType = frameType,

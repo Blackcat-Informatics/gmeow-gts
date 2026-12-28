@@ -61,6 +61,7 @@ pub(super) const SEALED_ORDINAL: u64 = 94;
 pub(super) const SEALED_MEMBERS: u64 = 95;
 /// The reason `failed_openings`.
 pub(super) const FAILED_OPENINGS: u64 = 96;
+pub(super) const NESTING_DEPTH: u64 = 100;
 /// The reason `aead`.
 pub(super) const AEAD: u64 = 97;
 /// The reason `commitment`.

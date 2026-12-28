@@ -112,7 +112,8 @@ function header(registry: bigint): Uint8Array {
     return encodeCanonical([1n, 2n, registry, 1n, [1n], [1n], [1n]]);
 }
 
-class Segment {
+/** One segment written frame by frame, with sealed frames under one segment key at index 0. */
+export class Segment {
     readonly opener: Uint8Array;
     data: Uint8Array;
     previous: Uint8Array;
@@ -138,11 +139,14 @@ class Segment {
         content: unknown[],
         payload: Uint8Array,
         sign?: (identifier: Uint8Array) => unknown[],
+        /** A `critical` other than the registered one, or the target of a `stored_reference`. */
+        envelope: { critical?: boolean; reference?: bigint } = {},
     ): Uint8Array {
+        const { reference } = envelope;
         const fields = concat(
             ...[
                 kind,
-                kind < 14n || kind === 18n,
+                envelope.critical ?? (kind < 14n || kind === 18n),
                 false,
                 content,
                 BigInt(payload.length),
@@ -161,8 +165,10 @@ class Segment {
             Uint8Array.of(0x8b),
             encodeCanonical(2n),
             fields,
-            encodeCanonical([1n]),
-            encodeCanonical(payload),
+            encodeCanonical(reference === undefined ? [1n] : [3n, reference]),
+            encodeCanonical(
+                reference === undefined ? payload : new Uint8Array(0),
+            ),
             encodeCanonical(identifier),
             encodeCanonical(signatures),
         );

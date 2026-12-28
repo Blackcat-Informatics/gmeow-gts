@@ -158,9 +158,11 @@ func padme(n uint64) uint64 {
 	return (n + 1<<z - 1) >> z << z
 }
 
-// sealedInner is the decoded inner record of a sealed frame (P8 section 6.6).
+// sealedInner is the decoded inner record of a sealed frame (P8 section 6.6). known
+// is true when the reader holds its type.
 type sealedInner struct {
 	innerType     uint64
+	known         bool
 	content       []byte
 	decodedLength uint64
 	payloadDigest []byte
@@ -169,92 +171,98 @@ type sealedInner struct {
 	payload       []byte
 }
 
-// parseInner decodes the inner record that starts the padded plaintext of a
-// sealed frame and judges the padding after it (P8-31, P8-32 and step 8 of
-// section 7.2).
-func parseInner(plaintext []byte, depthLimit int, newer bool) (sealedInner, Reason) {
+// parseInner decodes the inner record that starts the padded plaintext of a sealed
+// frame, in the order of its bytes, and judges the padding after it (P8-31, P8-32 and
+// step 8 of section 7.2). An item deeper than the nesting limit ends the record: the
+// failure is then short unless the bytes before that item decide one.
+func (o Opener) parseInner(plaintext []byte, reader uint64) (sealedInner, *contentFailure) {
 	var inner sealedInner
-	end, reason := itemEndWithin(plaintext, 0, depthLimit)
-	if reason == TornTail {
-		reason = WrongLength
+	newer := o.Registry > reader
+	end, reason := itemEndWithin(plaintext, 0, nestingLimit)
+	switch reason {
+	case "", NestingDepth:
+	case TornTail:
+		return inner, &contentFailure{reason: WrongLength}
+	default:
+		return inner, &contentFailure{reason: reason}
 	}
-	if reason != "" {
-		return inner, reason
+	c := newPayloadCursor(plaintext[:end])
+	c.record(6)
+	inner.innerType = c.uintBetween(1, math.MaxUint64, UnregisteredValue)
+	inner.known = inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, o.Registry) >= 3
+	c.check(inner.known || newer, UnregisteredValue)
+	inner.content = c.innerContent(inner)
+	inner.decodedLength = c.uint()
+	inner.payloadDigest = c.bytesOf(32)
+	inner.storageTag, inner.codec = c.sealedStorage(newer, reader)
+	inner.payload = c.body(2)
+	if failure := c.done(); failure != nil {
+		return inner, failure
 	}
-	item, padding := plaintext[:end], plaintext[end:]
-	if reason := grammar(item); reason != "" {
-		return inner, reason
-	}
-	fields, reason := array(item, 6)
-	if reason != "" {
-		return inner, reason
-	}
-	var first, second, third, fourth, fifth Reason
-	inner.innerType, first = uintValue(fields.next())
-	inner.content = fields.next()
-	inner.decodedLength, second = uintValue(fields.next())
-	inner.payloadDigest, third = byteValue(fields.next(), 32)
-	storage := fields.next()
-	inner.payload, fourth = byteValue(fields.next(), -1)
-	h, fifth := typedHead(storage, 4)
-	if reason := firstReason(first, second, third, fifth, fourth); reason != "" {
-		return inner, reason
-	}
-	if inner.innerType == 0 {
-		return inner, UnregisteredValue
-	}
-	if h.value == 0 {
-		return inner, WrongLength
-	}
-	values := itemValues{remaining: storage[h.end:]}
-	inner.storageTag, reason = uintValue(values.next())
+	padding := plaintext[end:]
 	switch {
-	case reason != "":
-		return inner, reason
-	case inner.storageTag == 1 && h.value != 1, inner.storageTag == 2 && h.value != 2:
-		return inner, WrongLength
-	case inner.storageTag == 2:
-		inner.codec, reason = uintValue(values.next())
-		if reason != "" {
-			return inner, reason
-		}
-		if inner.codec == 0 {
-			return inner, UnregisteredValue
-		}
-		if inner.decodedLength == 0 {
-			return inner, ForbiddenCombination
-		}
-	case inner.storageTag > 2 && newer:
-		if reason := grammar(storage); reason != "" {
-			return inner, reason
-		}
-	case inner.storageTag != 1:
-		return inner, UnregisteredValue
+	case inner.storageTag == 2 && inner.decodedLength == 0:
+		return inner, &contentFailure{reason: ForbiddenCombination}
+	case uint64(len(padding)) != padme(uint64(end))-uint64(end) || bytes.Count(padding, []byte{0}) != len(padding):
+		return inner, &contentFailure{reason: "padding"}
+	case inner.innerType == 8 && inner.decodedLength != 0:
+		return inner, &contentFailure{reason: OutOfRange}
 	}
-	if uint64(len(padding)) != padme(uint64(end))-uint64(end) || bytes.Count(padding, []byte{0}) != len(padding) {
-		return inner, "padding"
-	}
-	return inner, ""
+	return inner, nil
 }
 
-// contentShape checks the record selected by the inner type before its payload
-// uses decoded-byte credit. Content values and counts are judged at step 10.
-func (inner sealedInner) contentShape(known bool) Reason {
-	if !known {
-		return grammar(inner.content)
+// innerContent reads the content record of an inner frame. Only its shape is judged
+// here, before the payload uses decoded-byte credit; its values are judged at step 10.
+func (c *foldCursor) innerContent(inner sealedInner) []byte {
+	if !inner.known || c.reason != "" {
+		return c.closedItem()
 	}
+	var shape contentShape
 	switch inner.innerType {
 	case 8: // external
-		return checkContent(12, inner.content)
+		shape = shapeOf(externalFrameType)
 	case 9: // pack
-		return checkContent(13, inner.content)
+		shape = shapeOf(packFrameType)
 	case sealedMembersInner:
-		return checkRecord(inner.content, checkUint, checkUint)
+		shape = contentShape{fields: []shapeField{shapeArray2, shapeUint, shapeUint}}
 	case 11: // snapshot
-		return checkRecord(inner.content)
+		shape = contentShape{fields: []shapeField{shapeArray0}}
 	default:
-		return checkContent(inner.innerType, inner.content)
+		shape = shapeOf(inner.innerType)
 	}
+	end, reason := itemEnd(c.data, c.pos)
+	if reason != "" {
+		end = len(c.data)
+	}
+	shape.feed(c.data[c.pos:end])
+	if reason == "" {
+		c.reason = shape.verdict()
+	} else if c.reason = shape.reason; c.reason == "" {
+		c.reason, c.short = WrongLength, true
+	}
+	item := c.data[c.pos:end]
+	c.pos = end
+	return item
+}
+
+// sealedStorage reads the storage of an inner frame (P8-32). A tag or a codec that
+// only a segment above the reader's version can hold is judged at step 9.
+func (c *foldCursor) sealedStorage(newer bool, reader uint64) (tag, codec uint64) {
+	size := c.list()
+	c.check(size != 0, WrongLength)
+	tag = c.uint()
+	c.check(tag != 3 || reader < 3, ForbiddenCombination)
+	c.check(tag >= 1 && (tag <= 2 || newer), UnregisteredValue)
+	c.check(tag > 2 || size == tag, WrongLength)
+	if tag == 2 {
+		codec = c.uint()
+		c.check(codec == 1 || codec > 1 && newer, UnregisteredValue)
+		return tag, codec
+	}
+	for field := uint64(1); field < size && c.reason == ""; field++ {
+		c.closedItem()
+	}
+	return tag, codec
 }
 
 // innerPayload checks P8 step 9 against the same decoded-byte capacity as
@@ -414,21 +422,12 @@ func openCommitted(key [32]byte, ciphertext, sv, associated []byte, work *wireSi
 // openInner checks the authenticated record, the decoded-byte charge and the
 // typed payload, in the order of P8 steps 8 to 10.
 func (o Opener) openInner(plaintext []byte, payloads *payloadBudget) sealedFrameOutcome {
-	reader := payloads.capacity.RegistryVersion
-	newer := o.Registry > reader
-	inner, reason := parseInner(plaintext, payloads.capacity.depthLimit(), newer)
-	if reason != "" {
-		return malformedInner(reasonCode(reason))
-	}
-	known := inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, o.Registry) >= 3
-	if (!known || inner.codec > 1) && !newer {
-		return malformedInner(ReasonUnregisteredValue)
-	}
-	if reason := inner.contentShape(known); reason != "" {
-		return malformedInner(reasonCode(reason))
-	}
-	if inner.innerType == 8 && inner.decodedLength != 0 {
-		return malformedInner(ReasonOutOfRange)
+	inner, failure := o.parseInner(plaintext, payloads.capacity.RegistryVersion)
+	if failure != nil {
+		if failure.short {
+			return depthRefusedSealed()
+		}
+		return malformedInner(reasonCode(failure.reason))
 	}
 	payload := inner.innerPayload(payloads)
 	if payload.State != Verified {
@@ -437,6 +436,10 @@ func (o Opener) openInner(plaintext []byte, payloads *payloadBudget) sealedFrame
 		if payload.State == Unchecked {
 			if payload.Reason == UnknownCodec {
 				found.Code = FindingUnknownEnumerationValue
+				found.Subject = &Subject{Kind: SubjectCodec, Value: inner.codec}
+				if inner.storageTag > 2 {
+					found.Subject.Value = inner.storageTag
+				}
 				opaque = OpaqueUnknownCodec
 			} else {
 				found.Code = FindingExceedsCapacity
@@ -446,32 +449,26 @@ func (o Opener) openInner(plaintext []byte, payloads *payloadBudget) sealedFrame
 		}
 		return sealedFrameOutcome{reason: opaque, finding: found, payload: &payload}
 	}
-	if !known {
+	if !inner.known {
 		return sealedFrameOutcome{reason: OpaqueUnsupportedCritical, finding: Finding{Code: FindingUnsupportedCritical}}
-	}
-	types := [...]uint64{0, 1, 2, 3, 4, 5, 6, 7, 12, 13, 0, 19}
-	kind := types[inner.innerType]
-	if cborPayload(kind) || inner.innerType == sealedMembersInner || kind == 19 {
-		if at, deep := firstDeepOffset(payload.Decoded, nestingLimit); deep && payloads.capacity.depthLimit() != 0 {
-			if inner.innerType != sealedMembersInner {
-				if failure := firstTypedFailure(kind, inner.content, payload.Decoded, at, o.Registry, reader); failure != nil {
-					return malformedInner(reasonCode(failure.Reason))
-				}
-			}
-			return sealedFrameOutcome{reason: OpaqueExceedsCapacity, finding: Finding{Code: FindingExceedsCapacity, Reason: reasonCode(NestingDepth), Count: uintPointer(nestingLimit + 1)}, payload: &Payload{State: Unchecked, Reason: NestingDepth, Count: nestingLimit + 1}}
-		}
 	}
 	if inner.innerType == sealedMembersInner {
 		return openedMember(inner.content, payload.Decoded)
 	}
-	return sealedFrameOutcome{frame: &Frame{typeKnown: true, flagsKnown: true, Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= payloads.capacity.StoredBytesPerFrame}}
+	types := [...]uint64{0, 1, 2, 3, 4, 5, 6, 7, externalFrameType, packFrameType, 0, snapshotType}
+	kind := types[inner.innerType]
+	frame := &Frame{typeKnown: true, flagsKnown: true, Type: kind, Critical: kind < commitType, Content: inner.content, DecodedLength: inner.decodedLength, Payload: payload, storedPlain: inner.storageTag == 1, contentWithinCapacity: uint64(len(inner.content)) <= payloads.capacity.StoredBytesPerFrame}
+	if cborPayload(kind) {
+		frame.Payload = frame.admitDepth(payload.Decoded)
+	}
+	return sealedFrameOutcome{frame: frame}
 }
 
 func (s Segment) suppressOutcome(out sealedFrameOutcome, reader uint64) (bool, bool) {
 	if out.reason == OpaqueUnsupportedCritical {
 		return false, true
 	}
-	if out.frame == nil || out.frame.Type != suppressType {
+	if out.frame == nil || out.frame.Type != suppressType || out.frame.Payload.State != Verified {
 		return false, false
 	}
 	outcome := s.judgeSuppress(out.frame.Content, out.frame.Payload.Decoded, reader)

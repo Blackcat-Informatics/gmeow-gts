@@ -38,11 +38,24 @@ GtsV2SealedInnerRecord class >> frameTypeOf: innerType [
 
 { #category : #parsing }
 GtsV2SealedInnerRecord >> parse: plain newer: newer maxType: maxType [
-	| walker finish fields contentField |
-	walker := GtsV2CborWalker on: plain.
-	finish := [ walker itemEndAt: 1 limit: plain size + 1 ]
+	"The record is a root of its own (P8 7.2 DEPTH). When it holds an item at depth NESTING_LIMIT + 1, a
+	violation that the bytes before that item decide stands; otherwise this signals a GtsV2FramingError with
+	the reason nesting_depth (P1 6.3a, shallow findings)."
+	| refusal finish |
+	finish := [ (GtsV2CborWalker on: plain depthLimit: GtsV2CborWalker nestingLimit) itemEndAt: 1 limit: plain size + 1 ]
 		on: GtsV2FramingError do: [ :error |
-			GtsV2EnvelopeError signal: (error messageText = 'torn_tail' ifTrue: [ 'wrong_length' ] ifFalse: [ 'wrong_type' ]) ].
+			error messageText = 'nesting_depth'
+				ifTrue: [ refusal := error refusedAt + 1 ]
+				ifFalse: [ GtsV2EnvelopeError signal: (error messageText = 'torn_tail' ifTrue: [ 'wrong_length' ] ifFalse: [ 'wrong_type' ]) ] ].
+	refusal ifNil: [ ^ self readFields: (GtsV2CborWalker on: plain) to: finish newer: newer maxType: maxType ].
+	[ self readFields: (GtsV2CborWalker on: plain refusedAt: refusal) to: plain size + 1 newer: newer maxType: maxType ]
+		on: GtsV2FramingError do: [ :error | nil ].
+	^ GtsV2FramingError new refusedAt: refusal - 1; signal: 'nesting_depth'
+]
+
+{ #category : #parsing }
+GtsV2SealedInnerRecord >> readFields: walker to: finish newer: newer maxType: maxType [
+	| fields contentField |
 	itemLength := finish - 1.
 	fields := (GtsV2Field walker: walker from: 1 to: finish) fields: 6.
 	type := fields next uint.

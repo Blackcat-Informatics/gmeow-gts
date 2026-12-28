@@ -103,10 +103,17 @@ private fun readRange(decoder: Decoder, law: ULong): ValueRange {
 
 /**
  * Checks the decoded payload of a `summary` frame (P5 4.5): at most 65536 bytes, one or two entries in strictly increasing
- * kind order, and the field constraints of each entry. Throws [ContentError], or [UnknownContentCode] for a kind or law
- * of a later registry version.
+ * kind order, and the field constraints of each entry. Throws [ContentError], or [UnknownContentCode] in the payload for
+ * a kind or law of a later registry version.
  */
-internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, MembershipFilter?> {
+internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, MembershipFilter?> =
+    try {
+        summaryPayload(payload)
+    } catch (unknown: UnknownContentCode) {
+        throw UnknownContentCode(unknown.code, unknown.offset, inPayload = true, cause = unknown)
+    }
+
+private fun summaryPayload(payload: WireBytes): Pair<ValueRange?, MembershipFilter?> {
     if (payload.size > PAYLOAD_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, 0)
     val decoder = Decoder(payload, 0, ::ContentError)
     val size = decoder.array()

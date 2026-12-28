@@ -63,11 +63,11 @@ internal sealed interface WireEvent {
  * the per-frame stored limit (P6-31) get none. Without [heldKeys] no
  * signature is verified.
  *
- * [registryVersion] is the registry version the reader declares. From version 3 the reader applies
- * the nesting bound of P1 section 6.3a: the first item at depth 1025 of the wire framing ends the
- * read with a [WireEvent.Stop] of reason [StopReason.NESTING_DEPTH] at the first byte of that item,
- * and a frame whose decoded CBOR payload holds an item at depth 1025 is `unchecked` with the
- * reason `nesting_depth`. An earlier version applies no bound.
+ * [registryVersion] is the registry version the reader declares. The nesting bound of P1 section
+ * 6.3a applies at every reader version and in a segment of any declared version: the first item at
+ * depth 1025 of the wire framing ends the read with a [WireEvent.Stop] of reason
+ * [StopReason.NESTING_DEPTH] at the first byte of that item, and a frame whose decoded CBOR payload
+ * holds an item at depth 1025 is `unchecked` with the reason `nesting_depth`.
  */
 internal fun inspectWire(
     data: ByteArray,
@@ -76,10 +76,9 @@ internal fun inspectWire(
     registryVersion: ULong = 1uL,
 ): WireInspection {
     if (data.isEmpty()) return WireInspection.Empty
-    val depthLimit = nestingLimitFor(registryVersion)
     val end =
         try {
-            itemEnd(data, 0, data.size, depthLimit)
+            itemEnd(data, 0, data.size, NESTING_LIMIT)
         } catch (error: FramingException) {
             return WireEvent.Stop(stopOffset(error, 0), error.reason)
         }
@@ -175,7 +174,7 @@ private fun items(
         val source = scanItems(data, firstEnd, resume, readerVersion).iterator()
         fun advance(): ScannedItem? = if (source.hasNext()) source.next() else null
 
-        val budget = PayloadBudget(depthLimit = nestingLimitFor(readerVersion), readerVersion = readerVersion)
+        val budget = PayloadBudget(readerVersion = readerVersion)
         val closing = ClosingClaims(data)
         var predecessor: ByteArray? = null
         var segmentOpener: ByteArray? = null
@@ -296,7 +295,6 @@ private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, reader
     sequence {
         var offset = 0
         var count = 0
-        val depthLimit = nestingLimitFor(readerVersion)
         var registry: ULong? = null
         while (offset < data.size) {
             if (count == (1 shl 26)) {
@@ -305,7 +303,7 @@ private fun scanItems(data: ByteArray, firstEnd: Int, resume: ScanResume, reader
             }
             val end =
                 try {
-                    if (offset == 0) firstEnd else itemEnd(data, offset, data.size, depthLimit)
+                    if (offset == 0) firstEnd else itemEnd(data, offset, data.size, NESTING_LIMIT)
                 } catch (error: FramingException) {
                     if (error.reason == StopReason.NESTING_DEPTH) {
                         // The refusal ends the read at the refused byte: no damaged-region scan, nothing after it (P1-117).

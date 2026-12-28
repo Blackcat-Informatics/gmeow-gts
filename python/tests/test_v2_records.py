@@ -10,7 +10,7 @@ import pytest
 
 from gts.v2 import PayloadBudget, decode_frame
 from gts.v2._content import ContentError, UnknownContentCode
-from gts.v2.records import BlankPair, TripleLeaf, decode_bindings, decode_suppression
+from gts.v2.records import decode_bindings, decode_suppression
 
 _VECTORS = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P3"
 _REASONS = {
@@ -31,7 +31,6 @@ _REASONS = {
         "bindings-basic",
         "bindings-count-mismatch",
         "bindings-digest-length",
-        "bindings-leaf-deep",
         "bindings-leaf-tag-unregistered",
         "bindings-order-type-before-count",
         "bindings-triple-leaf-no-pair",
@@ -73,14 +72,7 @@ def test_record_payload_grammar(name: str) -> None:
                     assert error.value.reason == _REASONS[expected]
                     continue
                 if frame.frame_type == 6:
-                    bindings = decode_bindings(frame.content, payload)
-                    if name == "bindings-leaf-deep":
-                        (binding,) = bindings
-                        assert (
-                            sum(isinstance(part, TripleLeaf) for part in binding.term)
-                            == 100_000
-                        )
-                        assert any(isinstance(part, BlankPair) for part in binding.term)
+                    decode_bindings(frame.content, payload)
                 else:
                     decode_suppression(frame.content, payload)
         assert found

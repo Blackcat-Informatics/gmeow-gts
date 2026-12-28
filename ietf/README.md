@@ -33,7 +33,7 @@ the requested assertion. The [comparison cases](../vectors/v2/P7/admission.json)
 isolate the key and version inputs. P6 authenticates ordinary frames under the supplied
 trust rules. P11 checks exact prefix bytes, including any transparent frames within them.
 
-[P1](../docs/v2/P1.md) §6.3a bounds CBOR nesting at `1024` for a reader of registry version 3 or later. The first item at depth
+[P1](../docs/v2/P1.md) §6.3a bounds CBOR nesting at `1024` for every reader, in a segment of any declared registry version. The first item at depth
 `1025` is refused with the `exceeds_capacity` reason `nesting_depth` (P2 §9b). A refusal in the wire framing ends the read at the
 first byte of that item, so the state a forward reader keeps is bounded independently of the input, and a refusal in a decoded
 payload refuses only its frame.

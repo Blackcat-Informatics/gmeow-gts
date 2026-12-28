@@ -529,14 +529,12 @@ class _ItemWalk:
         self,
         data: bytes,
         items_per_read: int,
-        depth_limit: int | None = None,
         kept_prefix: int | None = None,
         *,
         end_declared: bool = True,
     ) -> None:
         self._data = data
         self._input = memoryview(data)
-        self._depth_limit = depth_limit
         self._kept_prefix = kept_prefix
         self._end_declared = end_declared
         self._limit = items_per_read
@@ -568,7 +566,7 @@ class _ItemWalk:
         failure = None
         undelimitable_at = None
         try:
-            next_offset = item_end(self._input[:end], offset, self._depth_limit)
+            next_offset = item_end(self._input[:end], offset, NESTING_LIMIT)
         except ItemFramingError as error:
             if error.reason in ("torn_tail", "nesting_depth") and end < len(
                 self._input
@@ -1103,18 +1101,19 @@ def _read_frame(
         )
     except FrameError as error:
         envelope = error
+        try:
+            frame_type = _Decoder(data, starts[0], FrameError).uint()
+        except FrameError:
+            frame_type = None
         budget.segment_version = segment.registry_version
         payload = budget._check_invalid_envelope(
             data,
             starts,
             newer=newer,
+            frame_type=frame_type,
             reference=known >= _REGISTRY_3_LAST_FRAME_TYPE,
             segment_version=segment.registry_version,
         )
-        try:
-            frame_type = _Decoder(data, starts[0], FrameError).uint()
-        except FrameError:
-            frame_type = None
     else:
         budget.segment_version = segment.registry_version
         payload = budget.check(
@@ -1229,10 +1228,11 @@ def read_wire(
     With ``pending_signatures``, retain the subjects and recovered scopes whose
     R11 and R20 operations are due at earlier logical boundaries.
 
-    ``registry_version`` is the registry version the reader declares. From
-    version 3 it applies the nesting bound of P1 6.3a: the first item at depth
-    ``NESTING_LIMIT + 1`` ends the read in the wire framing, or refuses its frame
-    when it stands in a decoded payload.
+    ``registry_version`` is the registry version the reader declares. The
+    nesting bound of P1 6.3a applies at every reader version and in a segment of
+    any declared version: the first item at depth ``NESTING_LIMIT + 1`` ends the
+    read in the wire framing, or refuses its frame when it stands in a decoded
+    payload.
     """
     if type(items_per_read) is not int or not 0 <= items_per_read < 1 << 64:
         raise ValueError("item limit must be a uint")
@@ -1241,14 +1241,11 @@ def read_wire(
         decoded_bytes_per_frame=decoded_bytes_per_frame,
         decoded_bytes_per_read=decoded_bytes_per_read,
     )
-    bounded = registry_version >= 3
-    budget.bound_nesting = bounded
     budget.reader_version = registry_version
     budget.marks = marks
     walk = _ItemWalk(
         data,
         items_per_read,
-        NESTING_LIMIT if bounded else None,
         kept_prefix=None if parity_recovery else stored_bytes_per_frame + RESYNC_MAX,
         end_declared=end_declared,
     )
@@ -1390,7 +1387,8 @@ def _read_segments(
                         # plain and refer to the source window. Other payload
                         # bytes have met their capacity and integrity checks.
                         frame = replace(
-                            frame, payload=replace(frame.payload, decoded=None)
+                            frame,
+                            payload=replace(frame.payload, decoded=None, refused=None),
                         )
                 if item.kind == "frame":
                     failed, framing_link = _judge_framing(

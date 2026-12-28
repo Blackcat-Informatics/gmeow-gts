@@ -10,7 +10,8 @@ Class {
 { #category : #decoding }
 GtsV2PayloadGrammar class >> firstFailureOfType: type content: content bytes: bytes refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of the typed grammar of a terms (1), rebuild entry (10,
-	11) or index (15 or 21) payload over the bytes before the one-based position, or nil when the walk reaches no
+	11), index (15 or 21), snapshot (19) or string index (25) payload (a summary (22) or executable
+	(24) payload is not walked and has no failure here) over the bytes before the one-based position, or nil when the walk reaches no
 	failure or stops at a code of a later registry version. The registry is that of the segment that holds
 	the frame and the reader is the registry version that the reader declares: an unknown code is judged by
 	P1 section 2.7 (see GtsV2UnknownContentCode class >> signalCode:segment:reader:introduced:). A failure of the content record stands as it
@@ -32,6 +33,8 @@ GtsV2PayloadGrammar class >> walkType: type content: content bytes: bytes refuse
 	type = 1 ifTrue: [ ^ grammar terms ].
 	(#(15 21) includes: type) ifTrue: [ ^ grammar indexStructural: type = 21 ].
 	type = 25 ifTrue: [ ^ grammar stringIndex ].
+	type = 19 ifTrue: [ ^ grammar snapshot ].
+	(type = 22 or: [ type = 24 ]) ifTrue: [ ^ self ].
 	^ grammar entries
 ]
 
@@ -196,6 +199,40 @@ GtsV2PayloadGrammar >> value [
 		(cursor readHead: 0) > 999999999 ifTrue: [ self fail: 'out_of_range' ].
 		^ self ].
 	self bytes
+]
+
+{ #category : #walking }
+GtsV2PayloadGrammar >> snapshot [
+	"A snapshot payload (P10 4.1): a role from 1 to 3, then a body that is any closed item."
+	cursor requireArray: 2.
+	self code: 3.
+	self closedItem.
+	cursor requireEnd
+]
+
+{ #category : #private }
+GtsV2PayloadGrammar >> closedItem [
+	"One item of the closed data model of P1 1.1 at every depth: integers, byte and text strings, arrays and the two booleans."
+	| pending major |
+	pending := 1.
+	[ pending > 0 ] whileTrue: [
+		pending := pending - 1.
+		major := cursor offset <= cursor bytes size
+			ifTrue: [ (cursor bytes at: cursor offset) >> 5 ]
+			ifFalse: [ 0 ].
+		major <= 1 ifTrue: [ cursor readInteger ].
+		major = 2 ifTrue: [ self bytes ].
+		major = 3 ifTrue: [ cursor readText ].
+		major = 4 ifTrue: [ pending := pending + (cursor readHead: 4) ].
+		major = 7 ifTrue: [
+			| start |
+			start := cursor offset.
+			cursor readHead: 7.
+			(cursor offset = (start + 1) and: [ (cursor bytes at: start) between: 244 and: 245 ])
+				ifFalse: [ self fail: 'wrong_type' ] ].
+		(major = 5 or: [ major = 6 ]) ifTrue: [
+			cursor requireBefore: cursor offset.
+			self fail: 'wrong_type' ] ]
 ]
 
 { #category : #walking }

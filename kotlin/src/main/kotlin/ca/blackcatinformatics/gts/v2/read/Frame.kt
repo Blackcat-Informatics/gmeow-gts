@@ -170,7 +170,7 @@ private fun registryCode(decoder: Decoder, last: ULong, newer: Boolean, known: U
 private val SHAPES = arrayOf("uu", "uu", "uu", "u", "u", "u", "d", "dm", "dumu", "duu", "num", "uu", "ud", "ud", "uuudd", "uu", "uud")
 
 /** P1 section 3.2 checks the shape here and leaves values to the part that owns the type. */
-private fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
+internal fun checkContent(decoder: Decoder, frameType: ULong, known: ULong) {
     if (frameType == STRING_INDEX_FRAME && known >= frameType) {
         decoder.record(6)
         decoder.uint()

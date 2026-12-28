@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedReader,
 	#superclass : #Object,
-	#instVars : [ 'segments', 'input', 'shadow' ],
+	#instVars : [ 'segments', 'input', 'shadow', 'reader' ],
 	#category : #'Gts-Core'
 }
 
@@ -23,8 +23,9 @@ GtsV2SealedReader class >> read: bytes segmentKeys: segmentKeys recipientKeys: r
 
 { #category : #reading }
 GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget: budget registry: readerRegistry [
-	| wire failed current segmentList position remaining |
+	| wire failed current segmentList position remaining stops |
 	input := validated.
+	reader := readerRegistry.
 	segments := OrderedCollection new.
 	failed := Dictionary new.
 	wire := GtsV2Wire inspect: bytes budget: budget.
@@ -41,6 +42,7 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 					position := position + 1.
 					current add: position -> event ] ] ]
 		decodedWhen: [ :event | readerRegistry >= 2 and: [ event frameType = 17 ] ].
+	stops := self clearStopsOver: wire bytes: bytes budget: budget segments: segmentList registry: readerRegistry.
 	segmentList do: [ :pair | | opener opening |
 		opener := pair first opener.
 		opening := GtsV2SealedOpening
@@ -49,6 +51,7 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 			failedOpenings: failed
 			totalBudget: remaining.
 		opening readerRegistry: readerRegistry.
+		opening clearStops: stops.
 		(opener notNil and: [ opener identifier notNil and: [ opener registry >= 2 and: [ readerRegistry >= 2 ] ] ])
 			ifTrue: [
 				segments add: (opening
@@ -57,6 +60,29 @@ GtsV2SealedReader >> readBytes: bytes input: validated work: work payloadBudget:
 					newer: opener registry > readerRegistry) ]
 			ifFalse: [ segments add: #() ] ].
 	self foldInnerFramesOver: wire bytes: bytes budget: budget
+]
+
+{ #category : #folding }
+GtsV2SealedReader >> clearStopsOver: wire bytes: bytes budget: budget segments: segmentList registry: readerRegistry [
+	"The offsets of the clear frames at which the fold of a segment stops (P2-62, P8-33), so that no sealed frame after one is opened. Only a segment of a later registry version than the reader's can hold a frame that stops the fold, so the typed fold runs, with every keys and sealed frame as a frame of an unknown noncritical type, only when such a segment holds a sealed frame."
+	| pass |
+	(segmentList anySatisfy: [ :pair |
+		(pair first opener notNil and: [ pair first opener registry > readerRegistry ]) and: [
+			pair second anySatisfy: [ :item | item value frameType = 18 ] ] ]) ifFalse: [ ^ #() ].
+	pass := GtsV2WireFindings
+		on: bytes
+		budget: budget sealedFreshCopy
+		held: #()
+		trusted: #()
+		work: GtsV2WorkBudget unlimited.
+	wire
+		eventsDo: [ :event |
+			pass observe: ((event kind = #frame and: [ event frameType notNil and: [ event frameType between: 17 and: 18 ] ])
+				ifTrue: [ self neutral: event ]
+				ifFalse: [ event ]) ]
+		decodedWhen: [ :event | (event frameType notNil and: [ event frameType between: 17 and: 18 ]) or: [ GtsV2CommitChecks needsDecoded: event ] ].
+	pass finishSegment.
+	^ pass stopOffsets asSet
 ]
 
 { #category : #folding }
@@ -94,7 +120,7 @@ GtsV2SealedReader >> standIn: event for: byOffset into: substituted [
 			(inner innerType between: 10 and: 11) ifTrue: [ ^ self neutral: event ].
 			envelope := event frame sealedInnerType: inner frameType content: inner content critical: true ].
 	substituted add: frame.
-	^ event sealedInnerFrame: envelope decoded: inner payload
+	^ event sealedInnerFrame: envelope decoded: inner payload reader: reader
 ]
 
 { #category : #folding }
@@ -114,7 +140,10 @@ GtsV2SealedReader >> adopt: shadow outcomeAt: frame [
 	state := shadow wireFoldStateAt: frame offset.
 	(state notNil and: [ state first = 3 and: [ frame opaqueReason isNil ] ])
 		ifTrue: [ frame opaqueReason: state second ].
-	frame rebuilds: (shadow rebuildsAt: frame offset)
+	frame rebuilds: (shadow rebuildsAt: frame offset).
+	"A depth refusal of the decoded inner payload leaves it unchecked (P8 7.2 DEPTH)."
+	((shadow frameFindingsAt: frame offset) anySatisfy: [ :finding | finding first = 20 and: [ finding second = #(2 100) ] ])
+		ifTrue: [ frame payloadState: { #unchecked. 2 } ]
 ]
 
 { #category : #private }

@@ -76,6 +76,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	if err != nil {
 		return decidedContent{}, err
 	}
+	sealed = fold.settleSealed(sealed)
 	out.sealed = sealed
 	if index, ok := sealedKeyIndex(item); ok && r.crypto.table != nil {
 		if out.resolution != nil && out.resolution.Status == KeyNotHeld {
@@ -105,12 +106,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 		opened.reasons[position] = sealed.reason
 	}
 	if sealed.finding.Code != 0 {
-		found := sealed.finding
-		found.Position = uintPointer(uint64(position))
-		if found.Code != FindingUnknownEnumerationValue {
-			found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
-		}
-		out.sealFindings = append(out.sealFindings, stepFinding{found, sealedFindingStep})
+		out.sealFindings = append(out.sealFindings, stepFinding{sealed.findingAt(item, position), sealedFindingStep})
 	}
 	fold.out, fold.findings, fold.opened = out.content, &out.findings, opened
 	err = fold.foldDecided(frameAt{position: position, frame: wire})
@@ -121,7 +117,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	}
 	r.graph.observe(&out, fold.ordinal, position)
 	if wire.isIndex() && !fold.sealedSegment && envelopeHolds(wire) && wire.Link != Broken && wire.Payload.State == Verified &&
-		checkIndexPayload(wire.Payload.Decoded, fold.segment.Opener.Registry, fold.build.registry, wire.structural, fold.stopped) == nil {
+		checkIndexPayload(wire.Payload.Decoded, fold.segment.Opener.Registry, fold.build.registry, wire.structural) == nil {
 		claims, root := readForwardIndex(wire.Payload.Decoded, wire.structural, fold.ordinal, position)
 		out.arrivals = append(out.arrivals, claims...)
 		out.indexRoot = &root

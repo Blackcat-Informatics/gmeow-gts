@@ -74,14 +74,20 @@ func readVersioned(t *testing.T, data []byte, access Access) ReadResult {
 	t.Helper()
 	capacity := DefaultReadCapacity()
 	capacity.Access, capacity.RegistryVersion = access, 3
-	if access == AccessWhole {
-		result, _, err := ReadWhole(t.Context(), data, capacity, ReadInputs{})
+	return readAs(t, data, capacity, ReadInputs{})
+}
+
+// readAs is the result of a read with the access that capacity states.
+func readAs(t *testing.T, data []byte, capacity ReadCapacity, inputs ReadInputs) ReadResult {
+	t.Helper()
+	if capacity.Access == AccessWhole {
+		result, _, err := ReadWhole(t.Context(), data, capacity, inputs)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return result
 	}
-	reader, history, err := NewForwardReader(t.Context(), capacity, ReadInputs{})
+	reader, history, err := NewForwardReader(t.Context(), capacity, inputs)
 	if err != nil {
 		t.Fatal(err)
 	}

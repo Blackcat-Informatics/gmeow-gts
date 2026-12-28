@@ -24,6 +24,8 @@ _LAST_FRAME_TYPE = 16
 _KEYS = 17
 _SEALED = 18
 _REGISTRY_2_LAST_FRAME_TYPE = _SEALED
+_SNAPSHOT = 19
+_CERTIFICATION = 20
 _REGISTRY_3_LAST_FRAME_TYPE = 26
 _STATE_PAGE = 23
 _EXECUTABLE = 24
@@ -50,6 +52,18 @@ def _known_frame_types(registry: int) -> int:
     if registry >= 3:
         return _REGISTRY_3_LAST_FRAME_TYPE
     return _REGISTRY_2_LAST_FRAME_TYPE if registry == 2 else _LAST_FRAME_TYPE
+
+
+def _is_cbor_root(frame_type: int | None, reader_version: int) -> bool:
+    """Whether a reader interprets the decoded payload of a type as CBOR (P1 6.3a).
+
+    A type that the reader does not hold names no grammar for its payload.
+    """
+    return (
+        frame_type is not None
+        and frame_type in CBOR_PAYLOAD_TYPES
+        and frame_type <= _known_frame_types(reader_version)
+    )
 
 
 class FrameError(WireError):
@@ -201,6 +215,13 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
         decoder.uint()
         decoder.uint()
         decoder.uint()
+        return
+    if (
+        frame_type in (_SNAPSHOT, _CERTIFICATION)
+        and known is not None
+        and known >= frame_type
+    ):
+        decoder.record(0)
         return
     if frame_type == _EXECUTABLE and known is not None and known >= frame_type:
         decoder.record(1)
@@ -385,11 +406,13 @@ def _identity(
     check_flags = newer is not None and frame_type <= min(
         known or _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE
     )
-    # P5 accelerators and P12 frames are noncritical.
+    # Every type that registry version 3 adds is noncritical (P1 3.2).
     version_three = (
         newer is not None
         and frame_type
         in (
+            _SNAPSHOT,
+            _CERTIFICATION,
             _STRUCTURAL_INDEX,
             _SUMMARY,
             _STATE_PAGE,

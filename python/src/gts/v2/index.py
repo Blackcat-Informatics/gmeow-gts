@@ -8,7 +8,7 @@ from typing import Literal
 
 import cbor2
 
-from ._content import ContentError, UnknownContentCode, content_code
+from ._content import ContentError, content_code
 from ._decode import _Decoder
 from .frame import (
     _LAST_FRAME_TYPE,
@@ -55,24 +55,25 @@ def check_index_payload(
     payload: bytes | memoryview,
     *,
     registry_version: int = 1,
-    after_stop: bool = False,
+    newer: bool = False,
     structural: bool = False,
 ) -> IndexPayload:
     """Check the index payload grammar and retain its prefix and digest claims.
 
     A structural index (P5 4.1a) states no statistics and no content digest, so its
     payload has four fields and a payload that carries either is malformed.
+    `newer` states that the segment's version is above `registry_version`, the reader's:
+    a code above the last one is then unknown and not unregistered (P1 3.3).
     """
+    judging = max(registry_version, 2) if newer else registry_version
     view = memoryview(payload)
     reader = _Decoder(view, 0, ContentError)
 
     def frame_type() -> int:
-        if after_stop:
-            return reader.uint(minimum=1, reason="unregistered_value")
         # Registry version 2 adds the types `keys` and `sealed` (P8-5, P2-57). A code
         # above the last type of the version is judged by P1 2.7.
         last = last_indexed_frame_type(registry_version)
-        return content_code(reader, last, registry_version, _FRAME_TYPE_INTRODUCED)
+        return content_code(reader, last, judging, _FRAME_TYPE_INTRODUCED)
 
     reader.record(4 if structural else 6)
     runs = []
@@ -85,17 +86,7 @@ def check_index_payload(
     range_count = 0
     for _ in range(graph_count):
         reader.record(2)
-        graph_at = reader.offset
-        try:
-            _graph(reader, registry_version)
-        except UnknownContentCode:
-            if not after_stop:
-                raise
-            reader.offset = graph_at
-            fields = reader.array()
-            reader.uint()
-            for _ in range(fields - 1):
-                reader.closed_item()
+        _graph(reader, judging)
         graph_ranges = reader.array()
         range_count += graph_ranges
         for _ in range(graph_ranges):

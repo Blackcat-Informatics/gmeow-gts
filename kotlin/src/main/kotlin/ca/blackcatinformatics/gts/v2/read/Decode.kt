@@ -26,8 +26,12 @@ open class WireError(val reason: WireReason, val offset: Long) : RuntimeExceptio
 /** A malformed value in a content record or decoded payload. */
 class ContentError(reason: WireReason, offset: Long) : WireError(reason, offset)
 
-/** A content code that a reader of registry version 1 does not hold. */
-class UnknownContentCode(val code: ULong, val offset: Long) : RuntimeException("unknown content code $code at offset $offset")
+/**
+ * A content code that the reader's registry does not hold, at [offset] of the content record or, where [inPayload] holds,
+ * of the decoded payload.
+ */
+class UnknownContentCode(val code: ULong, val offset: Long, val inPayload: Boolean = false, cause: Throwable? = null) :
+    RuntimeException("unknown content code $code at offset $offset", cause)
 
 /**
  * A cursor over the deterministic GTS grammar, with checks in byte order. `error` builds the

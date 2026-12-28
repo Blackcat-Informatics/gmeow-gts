@@ -131,17 +131,18 @@ func generation(item []byte) (grammar Grammar, version uint64) {
 	return "", 0
 }
 
-// firstDeepOffset returns the offset of the first byte of the first item of a
-// complete decoded payload, one CBOR root, that is deeper than the limit. It
+// firstDeepOffset returns the offset of the first byte of the first item deeper
+// than the limit in the CBOR root of a decoded payload, its first item: bytes
+// that remain after it are no items of the root and have no depth (P1 6.3a). It
 // reports false when the walk meets bytes that are torn or malformed before
 // such an item, or none is deeper.
 func firstDeepOffset(data []byte, limit int) (int, bool) {
-	for offset := 0; offset < len(data); {
-		end, reason := itemEndWithin(data, offset, limit)
-		if reason != "" {
-			return end, reason == NestingDepth
-		}
-		offset = end
+	if len(data) == 0 {
+		return 0, false
 	}
-	return 0, false
+	end, reason := itemEndWithin(data, 0, limit)
+	if reason != NestingDepth {
+		return 0, false
+	}
+	return end, true
 }

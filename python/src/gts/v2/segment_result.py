@@ -206,10 +206,15 @@ def _integrity(
         isinstance(rebuild, UncheckedRebuild) for _, rebuild in blobs.rebuilds
     ):
         return "intact_unchecked"
-    if any(frame.payload.state == "unchecked" for frame in ordinary) or any(
+    # The opening of a sealed frame can leave its payload unchecked (P8 7.2).
+    if any(
+        read.sealed_payloads.get((ordinal, frame.position), frame.payload).state
+        == "unchecked"
+        for frame in ordinary
+    ) or any(
         finding.segment == ordinal
         and finding.code == "exceeds_capacity"
-        and finding.reason in _REFUSED_TOTALS | {"decoded_size"}
+        and finding.reason in _REFUSED_TOTALS
         and finding.position not in transparent
         for finding in read.findings
     ):

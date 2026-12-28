@@ -22,11 +22,12 @@ use super::{
     code::{
         SealedFinding, AEAD, CODEC_CONSTRAINT, COMMITMENT, DAMAGED_FRAME, EXCEEDS_CAPACITY,
         FAILED_OPENINGS, FORBIDDEN_COMBINATION, INCONSISTENT_COUNTS, INDEX_CLAIM_FAILED,
-        KEY_CONFLICT, MALFORMED_VALUE, OUT_OF_RANGE, PAYLOAD_DIGEST, SEALED_MEMBERS,
+        KEY_CONFLICT, MALFORMED_VALUE, NESTING_DEPTH, OUT_OF_RANGE, PAYLOAD_DIGEST, SEALED_MEMBERS,
         SEALED_ORDINAL, SEAL_FAILED, SEGMENT_KEY_NOT_HELD, UNORDERED_OR_REPEATED,
         UNREFERENCED_UNIT, UNWRAP_FAILED, WRONG_LENGTH, WRONG_TYPE,
     },
     crypto::{associated_data, OpenFailure, SealKeys, AES256_GCM_SIV},
+    depth::Versions,
     hpke::{unwrap, wrap_info, HPKE_BASE_XWING, WRAPPED_LENGTH},
     inner::{first_item, judge, uint, InnerDetail, InnerFrame, InnerLimits, InnerStop},
     input::ValidatedSealing,
@@ -37,9 +38,17 @@ use crate::v2::{
     attachments::named_units,
     budget::{primitive_charge, ReadStopped, Stage, WorkBudget},
     frame::{Frame, Storage},
+    framing::NESTING_REFUSED_DEPTH,
     payload::{PayloadBudget, PayloadState},
+    rdf::reserved_ids,
     reader::{LinkState, WireFrame, WireSegment},
 };
+
+/// The frame type code of a `terms` frame.
+const FRAME_TERMS: u64 = 1;
+
+/// The step of reading that judges the flags of a frame type (P7 3.2, `R4`).
+const ITEMS_STEP: u8 = 4;
 
 /// The frame type `keys` (P8 3.1).
 pub const KEYS: u64 = 17;
@@ -71,11 +80,14 @@ pub enum NotOpened {
     /// The frame is above the reader's capacity or the failed openings of its key
     /// (`exceeds_capacity`).
     ExceedsCapacity,
-    /// The inner payload is above the capacity of the reader (`exceeds_capacity`, payload state
-    /// `unchecked`).
+    /// The inner payload is above the capacity of the reader, or an inner root nests deeper than
+    /// the bound (`exceeds_capacity`, payload state `unchecked`).
     PayloadCapacity,
     /// The codec of the inner payload is not one that this reader holds (`unknown_codec`).
     UnknownCodec,
+    /// The inner type is one that only a later registry version holds (`unsupported_critical`);
+    /// the fold of the segment stops at the frame.
+    UnsupportedCritical,
 }
 
 impl NotOpened {
@@ -92,6 +104,7 @@ impl NotOpened {
                 "a sealed frame that is opaque with exceeds_capacity"
             }
             Self::UnknownCodec => "a sealed frame that is opaque with unknown_codec",
+            Self::UnsupportedCritical => "a sealed frame that is opaque with unsupported_critical",
         }
     }
 }
@@ -388,12 +401,37 @@ fn keys_verdict(
 /// The state of the opening of one segment.
 struct SegmentState {
     h0: [u8; 32],
+    /// The registry version that the opener of the segment states.
+    registry: u64,
     table: Vec<KeyEntry>,
     resolved: HashMap<usize, Resolution>,
     /// The first sealed frame under each key index, and the number of sealed frames under it.
     under: HashMap<u64, (usize, u64)>,
     findings: Vec<SealedFinding>,
     gap: Option<&'static str>,
+    /// The number of term ids that the `terms` frames decided so far reserve, which is the id
+    /// base that the next one has to state (P3 2.1).
+    next_id: u128,
+}
+
+impl SegmentState {
+    /// Reserve the ids of the `terms` frame at `frame`, clear or opened, when its runs are well
+    /// formed (P3 2.1).
+    fn reserve(&mut self, frame: &WireFrame<'_>, outcome: Option<&SealedOutcome>) {
+        let content = match (frame.frame_type, outcome) {
+            (Some(FRAME_TERMS), _) => frame
+                .envelope
+                .as_ref()
+                .map_or(frame.malformed_content, |envelope| Some(envelope.content)),
+            (_, Some(SealedOutcome::Opened(inner))) if inner.frame_type == Some(FRAME_TERMS) => {
+                Some(inner.content.as_slice())
+            }
+            _ => None,
+        };
+        if let Some(length) = content.and_then(|content| reserved_ids(content, self.next_id)) {
+            self.next_id += length;
+        }
+    }
 }
 
 impl SegmentState {
@@ -564,7 +602,13 @@ impl Opening<'_, '_> {
         padded: &[u8],
         ordinal: u64,
     ) -> SealedOutcome {
+        let versions = Versions {
+            segment: state.registry,
+            reader: self.payload_budget.reader_version(),
+        };
         let limits = InnerLimits {
+            versions,
+            next_id: state.next_id,
             decoded_bytes_per_frame: self.decoded_bytes_per_frame,
             budget: self.payload_budget,
             ordinal,
@@ -597,6 +641,16 @@ impl Opening<'_, '_> {
                 state.findings.push(SealedFinding {
                     count: Some(count),
                     ..at_item(EXCEEDS_CAPACITY, reason).at_step(7)
+                });
+                SealedOutcome::NotOpened(NotOpened::PayloadCapacity)
+            }
+            Err(InnerStop::UnsupportedCritical) => {
+                SealedOutcome::NotOpened(NotOpened::UnsupportedCritical)
+            }
+            Err(InnerStop::NestingDepth) => {
+                state.findings.push(SealedFinding {
+                    count: Some(NESTING_REFUSED_DEPTH),
+                    ..at_item(EXCEEDS_CAPACITY, NESTING_DEPTH).at_step(7)
                 });
                 SealedOutcome::NotOpened(NotOpened::PayloadCapacity)
             }
@@ -685,11 +739,13 @@ impl SegmentOpening {
         Some(Self {
             state: SegmentState {
                 h0,
+                registry,
                 table: Vec::new(),
                 resolved: HashMap::new(),
                 under: frames_under(&segment.frames),
                 findings: Vec::new(),
                 gap: None,
+                next_id: 0,
             },
             sealed_indexes: Vec::new(),
             ordinal: 0,
@@ -725,6 +781,12 @@ impl SegmentOpening {
             }
             _ => None,
         };
+        // An unknown inner type stops the fold as an unknown critical frame does (P8-33).
+        segment.frames[at].unknown_type_stops_fold |= matches!(
+            outcome,
+            Some(SealedOutcome::NotOpened(NotOpened::UnsupportedCritical))
+        );
+        self.state.reserve(&segment.frames[at], outcome.as_ref());
         segment.frames[at].sealed = outcome;
         Ok(())
     }
@@ -828,11 +890,17 @@ fn keys_outcome(
     match judge_keys(frame, &state.table, sealed_indexes, following) {
         Verdict::Unjudged => None,
         Verdict::Refused(reason) => {
-            state.findings.push(SealedFinding::at_item(
-                frame.position,
-                MALFORMED_VALUE,
-                reason,
-            ));
+            let finding = SealedFinding::at_item(frame.position, MALFORMED_VALUE, reason);
+            // The flags of the type are judged at the step ITEMS of reading (P7 3.2; P8-19).
+            let flags = frame
+                .envelope
+                .as_ref()
+                .is_ok_and(|envelope| envelope.transparent || envelope.critical);
+            state.findings.push(if flags {
+                finding.at_step(ITEMS_STEP)
+            } else {
+                finding
+            });
             Some(SealedOutcome::KeysRefused)
         }
         Verdict::Applied { entry, reasons } => {

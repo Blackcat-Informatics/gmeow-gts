@@ -12,9 +12,11 @@ type GenerationGrammar = Literal["record", "first_generation"]
 # The greatest depth of an item in any root (P1 1.1 and 6.3a).
 NESTING_LIMIT = 1024
 
-# The frame types whose decoded payload is a CBOR root of its own (P1 6.3a): the
-# `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
-CBOR_PAYLOAD_TYPES = frozenset((1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, 21, 22, 24, 25))
+# The frame types whose decoded payload the grammar interprets as CBOR, a root of its
+# own (P1 6.3a). The other types hold opaque bytes, shards, slots or nothing.
+CBOR_PAYLOAD_TYPES = frozenset(
+    (*range(1, 8), 10, 11, 13, 15, 17, *range(19, 23), 24, 25, 26)
+)
 
 # Positive stack entries count outstanding children of a definite item.
 # Negative entries describe the current position inside an indefinite item.
@@ -133,17 +135,16 @@ def item_end(
 def depth_refusal(data: bytes | memoryview, limit: int = NESTING_LIMIT) -> int | None:
     """Return the offset of the first byte of the first item deeper than `limit`.
 
-    The bytes are one CBOR root: its top-level items stand at depth 1 (P1 6.3a).
+    The bytes are one CBOR root of one item, which stands at depth 1 (P1 6.3a). Bytes
+    after that item are no items of the root and are not walked.
     Return None when no item is that deep. The walk stops without a result at
     bytes that are torn or malformed before such an item, which the grammar of
     the part that owns the bytes judges.
     """
-    offset = 0
-    while offset < len(data):
-        try:
-            offset = item_end(data, offset, limit)
-        except ItemFramingError as error:
-            return error.examined_end if error.reason == "nesting_depth" else None
+    try:
+        item_end(data, 0, limit)
+    except ItemFramingError as error:
+        return error.examined_end if error.reason == "nesting_depth" else None
     return None
 
 

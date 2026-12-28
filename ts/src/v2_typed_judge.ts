@@ -728,6 +728,63 @@ function packPayload(
 }
 
 /**
+ * The judge of the payload of a frame of `frameType` against its content record, or `undefined`
+ * for a type with no grammar here. The values of the content record are judged first.
+ *
+ * @throws HeaderError or UnknownCode for the first value of the content record that fails.
+ */
+export function payloadJudge(
+    frameType: bigint,
+    content: Uint8Array | undefined,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): ((bytes: Uint8Array) => void) | undefined {
+    switch (frameType) {
+        case TERMS: {
+            const claim = content && termsContent(content);
+            return (bytes) => termsPayload(bytes, claim);
+        }
+        case QUADS:
+        case REIFIER_BINDINGS:
+        case ANNOTATIONS:
+        case EMPTY_GRAPHS: {
+            const claim = content && rowsContent(frameType, content);
+            return (bytes) => rowsPayload(frameType, bytes, claim);
+        }
+        case RECIPE:
+        case VALUE: {
+            const claim = content && declarationContent(frameType, content);
+            return (bytes) => entries(bytes, claim, 0);
+        }
+        case PACK: {
+            let claim: { members: bigint; unit: bigint } | undefined;
+            if (content !== undefined) {
+                const record = new Decoder(content, 0);
+                record.record(2);
+                claim = { members: record.uint(), unit: record.uint() };
+                if (claim.members === 0n) fail("out_of_range", 0);
+            }
+            return (bytes) => packPayload(bytes, claim);
+        }
+        case STRING_INDEX:
+            if (content !== undefined) stringIndexContent(content);
+            return (bytes) => void stringIndexPayload(bytes);
+        case INDEX:
+        case STRUCTURAL_INDEX:
+            return (bytes) =>
+                indexPayload(
+                    bytes,
+                    registryVersion < readerVersion
+                        ? registryVersion
+                        : readerVersion,
+                    frameType === STRUCTURAL_INDEX,
+                );
+        default:
+            return undefined;
+    }
+}
+
+/**
  * The first typed failure of the grammar of a frame whose payload is CBOR, among the bytes of
  * `payload` before `cutoff`, or `undefined` when the grammar decides none there. `content` is
  * the content record of the frame, when the reader holds it. A frame type with no grammar here
@@ -742,57 +799,14 @@ export function firstPayloadFailure(
     readerVersion: bigint,
 ): TypedFailure | undefined {
     const complete = cutoff >= payload.length;
-    let judge: (decoder: Uint8Array) => void;
+    let judge: ReturnType<typeof payloadJudge>;
     try {
-        switch (frameType) {
-            case TERMS: {
-                const claim = content && termsContent(content);
-                judge = (bytes) => termsPayload(bytes, claim);
-                break;
-            }
-            case QUADS:
-            case REIFIER_BINDINGS:
-            case ANNOTATIONS:
-            case EMPTY_GRAPHS: {
-                const claim = content && rowsContent(frameType, content);
-                judge = (bytes) => rowsPayload(frameType, bytes, claim);
-                break;
-            }
-            case RECIPE:
-            case VALUE: {
-                const claim = content && declarationContent(frameType, content);
-                judge = (bytes) => entries(bytes, claim, 0);
-                break;
-            }
-            case PACK: {
-                let claim: { members: bigint; unit: bigint } | undefined;
-                if (content !== undefined) {
-                    const record = new Decoder(content, 0);
-                    record.record(2);
-                    claim = { members: record.uint(), unit: record.uint() };
-                    if (claim.members === 0n) fail("out_of_range", 0);
-                }
-                judge = (bytes) => packPayload(bytes, claim);
-                break;
-            }
-            case STRING_INDEX:
-                if (content !== undefined) stringIndexContent(content);
-                judge = (bytes) => void stringIndexPayload(bytes);
-                break;
-            case INDEX:
-            case STRUCTURAL_INDEX:
-                judge = (bytes) =>
-                    indexPayload(
-                        bytes,
-                        registryVersion < readerVersion
-                            ? registryVersion
-                            : readerVersion,
-                        frameType === STRUCTURAL_INDEX,
-                    );
-                break;
-            default:
-                return undefined;
-        }
+        judge = payloadJudge(
+            frameType,
+            content,
+            registryVersion,
+            readerVersion,
+        );
     } catch (error) {
         // A failure of the content record is decided before any payload byte.
         if (error instanceof HeaderError) {
@@ -802,6 +816,7 @@ export function firstPayloadFailure(
             return unknownCode(error, registryVersion, readerVersion);
         throw error;
     }
+    if (judge === undefined) return undefined;
     try {
         judge(complete ? payload : payload.subarray(0, cutoff));
     } catch (error) {

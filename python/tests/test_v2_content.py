@@ -12,7 +12,6 @@ import pytest
 import zstandard
 
 from gts.v2 import typed_file
-from gts.v2._content import ContentError
 from gts.v2._zstd import reference_encoder_available
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, read_content
@@ -26,7 +25,6 @@ from gts.v2.frame import (
     encode_plain_frame,
 )
 from gts.v2.header import Header, Lineage, decode_header
-from gts.v2.index import check_index_payload
 from gts.v2.index_claims import IndexStatistics
 from gts.v2.items import check_closing_items, encode_locator, encode_offsets
 from gts.v2.parity_write import _place_parity
@@ -961,14 +959,6 @@ def test_transparent_stop_blocks_state_via_a_stopped_ordinary_frame(
     else:
         (state,) = result.states
         assert state.identifier == commit and state.first_segment == 0
-
-
-@pytest.mark.parametrize("directory", [[], [[[99, 0], []]]])
-def test_stopped_index_checks_grammar_after_a_future_code(directory: list) -> None:
-    payload = cbor2.dumps([[[99, 1]], directory, [], bytes(32), [1], []])
-    with pytest.raises(ContentError) as error:
-        check_index_payload(payload, registry_version=2, after_stop=True)
-    assert error.value.reason == "wrong_length"
 
 
 @pytest.mark.parametrize(

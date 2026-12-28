@@ -211,14 +211,8 @@ class SummaryStore:
             self.texts[suffix] = _digest(suffix)
         return _digest([2, lexical, form, self.texts[suffix]])
 
-    def admit(
-        self,
-        position: int,
-        identifier: bytes,
-        content: memoryview,
-        payload: bytes | memoryview,
-        hidden_before: int,
-    ) -> Summary:
+    def interval(self, content: bytes | memoryview) -> tuple[int, int]:
+        """Return the interval of a content record; raise `ContentError` on a fault."""
         reader = _Decoder(content, 0, ContentError)
         reader.record(2)
         first = reader.uint()
@@ -227,6 +221,17 @@ class SummaryStore:
             raise ContentError("out_of_range", 0)
         if first < self.end:
             raise ContentError("unordered_or_repeated", 0)
+        return first, count
+
+    def admit(
+        self,
+        position: int,
+        identifier: bytes,
+        content: memoryview,
+        payload: bytes | memoryview,
+        hidden_before: int,
+    ) -> Summary:
+        first, count = self.interval(content)
         bounds, membership = check_summary_payload(payload)
         self.end = first + count
         predicate = None

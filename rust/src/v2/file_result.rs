@@ -24,19 +24,19 @@ use super::{
     attachments::{BLOB, CHUNK, EXTERNAL, PACK, RECIPE, VALUE},
     fold::{FoldOutcome, FoldRefusal},
     frame::{
-        is_closing_index, last_frame_type, Frame, FrameError, CERTIFICATION, EXECUTABLE, INDEX,
-        PARITY, SNAPSHOT, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
+        is_closing_index, Frame, Storage, CERTIFICATION, EXECUTABLE, INDEX, PARITY, SNAPSHOT,
+        SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
     },
     index::IndexOutcome,
     payload::PayloadCheck,
     rdf::{ProjectionError, RecordFindings},
     read_result::head,
     reader::{
-        Authenticity, ClosingFinding, Dispatch, FlagFields, ItemKind, Judgement, LinkState, Opener,
-        PayloadDamage, PayloadRefusal, PayloadState, ReadCapacity, ReadInputError, ReadStop,
-        UncommittedTail, WireFrame, WireItem, WireRead, WireSegment,
+        Authenticity, ClosingFinding, Dispatch, ItemKind, LinkState, Opener, PayloadDamage,
+        PayloadRefusal, PayloadState, ReadCapacity, ReadInputError, ReadStop, UncommittedTail,
+        WireFrame, WireItem, WireRead, WireSegment,
     },
-    sealing::{malformed_code, InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
+    sealing::{InnerFrame, NotOpened, SealedFinding, SealedOutcome, KEYS, SEALED},
     signature::{KeyInputs, SignatureStatus},
     source_index::SourceIndexClaim,
     summary::SummaryClaims,
@@ -474,18 +474,11 @@ enum FoldState {
     Opaque(u64),
 }
 
-/// The opaque reasons that a `keys` or sealed frame gets (P2 and P8 3.6).
+/// The opaque reasons that the fold state of a `keys` or sealed frame takes (P2 and P8 3.6).
 const OPAQUE_DAMAGED: u64 = 1;
 const OPAQUE_MALFORMED: u64 = 2;
-/// The opaque reason `unknown_frame_type` (P2).
-const OPAQUE_UNKNOWN_FRAME_TYPE: u64 = 3;
-/// The opaque reason `chain_break` (P2).
-const OPAQUE_CHAIN_BREAK: u64 = 6;
-/// The codes of the findings `chain_break` and `healed_link` (P2, section 6.1).
-const CHAIN_BREAK: u64 = 11;
-const HEALED_LINK: u64 = 12;
-const STORED_CHECK_MISMATCH: u64 = 14;
 const OPAQUE_EXCEEDS_CAPACITY: u64 = 7;
+const OPAQUE_UNSUPPORTED_CRITICAL: u64 = 4;
 const OPAQUE_UNKNOWN_CODEC: u64 = 8;
 const OPAQUE_MISSING_KEY: u64 = 9;
 
@@ -584,6 +577,7 @@ fn fold_state(frame: &WireFrame<'_>) -> Result<FoldState, ResultError> {
                 NotOpened::MissingKey => OPAQUE_MISSING_KEY,
                 NotOpened::ExceedsCapacity | NotOpened::PayloadCapacity => OPAQUE_EXCEEDS_CAPACITY,
                 NotOpened::UnknownCodec => OPAQUE_UNKNOWN_CODEC,
+                NotOpened::UnsupportedCritical => OPAQUE_UNSUPPORTED_CRITICAL,
             }))
         }
         (Some(KEYS | SEALED), _) => Err(ResultError::Unsupported(
@@ -645,10 +639,13 @@ fn payload_state(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErro
             PayloadState::Unchecked(
                 PayloadRefusal::StoredSize(_)
                 | PayloadRefusal::DecodedSize(_)
-                | PayloadRefusal::TotalDecoded(_),
+                | PayloadRefusal::TotalDecoded(_)
+                | PayloadRefusal::NestingDepth(_),
             ),
             _,
-        ) if frame.sealed.is_none() => Ok((3, Some(UNCHECKED_EXCEEDS_CAPACITY))),
+        ) if matches!(frame.sealed, None | Some(SealedOutcome::KeysRefused)) => {
+            Ok((3, Some(UNCHECKED_EXCEEDS_CAPACITY)))
+        }
         (PayloadState::Unchecked(_), _) => Err(ResultError::Unsupported("an unchecked payload")),
         (PayloadState::Deep { .. }, _) => Err(ResultError::Unsupported(
             "a payload nested deeper than the bound",
@@ -785,209 +782,9 @@ struct Place<'k> {
     profile: &'k [(usize, Vec<u8>)],
 }
 
-/// The findings of a plain frame whose payload is damaged by its digest or its decoded length:
-/// `stored_check_mismatch` at step 6 when its stored check also mismatches, then `damaged_frame` with
-/// that reason at step 7 (P1, the stored check and the payload check; P7 1.4 `R6` and `R7`; P7
-/// 7.3). Returns whether the frame has them. A sealed frame is not decided here.
-fn payload_digest_damage(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-) -> Result<bool, ResultError> {
-    if frame.sealed.is_some()
-        || !matches!(
-            frame.payload.state,
-            PayloadState::Damaged(PayloadDamage::PayloadDigest | PayloadDamage::DecodedLength)
-        )
-    {
-        return Ok(false);
-    }
-    checked_payload(frame, item, found)?;
-    Ok(true)
-}
-
-/// The fold of a plain frame whose stored payload does not decode, or whose payload the capacity of
-/// the read refuses (P1, the payload check; P7 1.3, FOLD, rule 1): `damaged_frame` with
-/// `decode_failed` and `opaque` with `damaged`, or `exceeds_capacity` with the size that the
-/// refused limit names and `opaque` with `exceeds_capacity`, at step 7. `None` for any other
-/// payload. A sealed frame is not decided here. A stored check that mismatches reports at step 6.
-fn refused_payload(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-) -> Result<Option<FoldState>, ResultError> {
-    let fold = match frame.payload.state {
-        PayloadState::Damaged(PayloadDamage::DecodeFailed) => OPAQUE_DAMAGED,
-        PayloadState::Unchecked(
-            PayloadRefusal::StoredSize(_)
-            | PayloadRefusal::DecodedSize(_)
-            | PayloadRefusal::TotalDecoded(_),
-        ) => OPAQUE_EXCEEDS_CAPACITY,
-        _ => return Ok(None),
-    };
-    if frame.sealed.is_some() {
-        return Err(ResultError::Unsupported(
-            "a refused or undecodable payload of a sealed frame",
-        ));
-    }
-    // The stored check reports at step 6 and the refusal at step 7 (P7 3.2 `R6` and `R7`).
-    checked_payload(frame, item, found)?;
-    Ok(Some(FoldState::Opaque(fold)))
-}
-
-/// The fold of a frame whose envelope is malformed (P1 6.7, test 1): the frame carries
-/// `malformed_value` with the reason of its first failure, its payload check still reports at step
-/// 7, and its fold state is `opaque` with `malformed`, which the precedence of P2 places before the
-/// reason of any payload check (P7 1.3, FOLD, rule 1). The ids of a `terms` frame stay reserved
-/// (P3-6). A frame of a type that the registry version of its segment does not hold, and a frame
-/// that is not plain, is not decided here.
-fn malformed_envelope(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    error: &FrameError,
-    newer: bool,
-    reader: u64,
-    found: &mut Vec<(u8, Vec<u8>)>,
-    context: &mut forward::Context,
-) -> Result<FoldState, ResultError> {
-    if frame.link.state == LinkState::Healed || frame.detached || frame.unknown_type_stops_fold {
-        return Err(ResultError::Unsupported("a frame that is not plain"));
-    }
-    // In a segment above the reader's version, a type that the reader does not hold, whose flags
-    // are well typed, is judged at element 1 whatever else is malformed (P1 3.3): the finding
-    // precedes the malformed value.
-    if let Some(kind) = frame
-        .frame_type
-        .filter(|&kind| newer && kind > last_frame_type(reader))
-    {
-        if frame.flags == FlagFields::Typed {
-            found.push((4, forward::subject(frame.position, 5, Some(2), 2, kind)?));
-        }
-    }
-    let finding = SealedFinding {
-        item: true,
-        reason: Some(malformed_code(error.reason)),
-        ..SealedFinding::at_position(frame.position, MALFORMED_VALUE)
-    };
-    found.push((4, positioned_finding(&finding, item)?));
-    let reported = payload_digest_damage(frame, item, found)?
-        || refused_payload(frame, item, found)?.is_some();
-    // The stored check reports whatever the state of the payload (P1-64).
-    if !reported && frame.payload.stored_matches == Some(false) {
-        let finding = SealedFinding {
-            item: true,
-            ..SealedFinding::at_position(frame.position, STORED_CHECK_MISMATCH)
-        };
-        found.push((6, positioned_finding(&finding, item)?));
-    }
-    context.break_chain(frame);
-    context.reserve_malformed(frame);
-    Ok(FoldState::Opaque(OPAQUE_MALFORMED))
-}
-
-/// The finding of the link check of a frame whose envelope is well formed: `chain_break` when its
-/// link state is `broken` and `healed_link` when it is `healed`, at step 5 (P7 3.2 `R5`).
-fn link_finding(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-) -> Result<(), ResultError> {
-    let code = match frame.link.state {
-        LinkState::Linked => return Ok(()),
-        LinkState::Healed => HEALED_LINK,
-        LinkState::Broken => CHAIN_BREAK,
-    };
-    let finding = SealedFinding {
-        item: true,
-        ..SealedFinding::at_position(frame.position, code)
-    };
-    found.push((5, positioned_finding(&finding, item)?));
-    Ok(())
-}
-
-/// The findings of the stored check and the payload check of `frame`, and the opaque reason that
-/// its payload gives it (P1, the stored check and the payload check; P7 3.2 `R6` and `R7`).
-fn checked_payload(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-) -> Result<Option<u64>, ResultError> {
-    let mut checks = forward::Records::default();
-    let reason = checks.payload(frame, item)?;
-    found.append(&mut checks.findings);
-    Ok(reason)
-}
-
-/// The fold of an ordinary frame whose link state is `broken`. Its stored check and payload check
-/// still run and report (P7 3.2 `R6` and `R7`); its content is not interpreted (P7 3.3 `R11`). It
-/// is `opaque` with `malformed` and carries no `chain_break` when the payload check gives it a
-/// `malformed_value`, and is otherwise `opaque` with `chain_break`, which the precedence of P2
-/// places before `damaged`, `unknown_codec` and `exceeds_capacity` (P1 5.2, step 4; P7 1.3, FOLD,
-/// rule 1). The terms before it are hidden from the rows after it, and the ids of a `terms` frame
-/// stay reserved (P3 2.1 and 2.8). A sealed frame, and a payload whose fields or reference target
-/// fail, are not decided here.
-fn broken_frame(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-    context: &mut forward::Context,
-) -> Result<FoldState, ResultError> {
-    if frame.sealed.is_some()
-        || matches!(
-            frame.payload.state,
-            PayloadState::Damaged(PayloadDamage::MalformedFields | PayloadDamage::ReferenceTarget)
-                | PayloadState::Deep { .. }
-        )
-    {
-        return Err(ResultError::Unsupported(
-            "a broken frame that is sealed or whose payload fields or reference target fail",
-        ));
-    }
-    let reason = checked_payload(frame, item, found)?;
-    context.break_chain(frame);
-    if let (Some(1), Ok(envelope)) = (frame.frame_type, &frame.envelope) {
-        context.reserve(envelope.content);
-    }
-    if reason == Some(OPAQUE_MALFORMED) {
-        return Ok(FoldState::Opaque(OPAQUE_MALFORMED));
-    }
-    link_finding(frame, item, found)?;
-    Ok(FoldState::Opaque(OPAQUE_CHAIN_BREAK))
-}
-
-/// A parity frame that the later-version case handles is a frame of unknown type: `opaque`, with
-/// the findings of its payload check alone when its payload has not verified, and with
-/// `unknown_enumeration_value` with `unknown_frame_type` once it has (P1, THE EXCEPTION OF PARITY
-/// FRAMES, clause (ii); P7 3.3 `R11`). The fold goes on.
-fn later_parity(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-) -> Result<FoldState, ResultError> {
-    if let Some(reason) = checked_payload(frame, item, found)? {
-        return Ok(FoldState::Opaque(reason));
-    }
-    found.push((11, forward::subject(frame.position, 5, Some(2), 2, PARITY)?));
-    Ok(FoldState::Opaque(OPAQUE_UNKNOWN_FRAME_TYPE))
-}
-
-/// A verified payload whose stored check mismatches reports `stored_check_mismatch` at step 6 and
-/// is judged as any verified payload is (P1 5.3; P7 3.2 `R6`).
-fn stored_mismatch(
-    frame: &WireFrame<'_>,
-    item: &WireItem,
-    found: &mut Vec<(u8, Vec<u8>)>,
-) -> Result<(), ResultError> {
-    if frame.sealed.is_none()
-        && frame.payload.stored_matches == Some(false)
-        && matches!(frame.payload.state, PayloadState::Verified(_))
-    {
-        checked_payload(frame, item, found)?;
-    }
-    Ok(())
-}
-
-fn whole_frame(
+/// The fold state of a frame whose envelope, link and payload checks pass, before its content is
+/// judged. An index is judged whole here.
+fn base_fold(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
     item: &WireItem,
@@ -995,110 +792,10 @@ fn whole_frame(
     found: &mut Vec<(u8, Vec<u8>)>,
     context: &mut forward::Context,
 ) -> Result<FoldState, ResultError> {
-    if item.kind != ItemKind::Frame {
-        return Err(ResultError::Unsupported("a malformed frame"));
-    }
-    // The fold state of a judged parity frame is always `not_content`, damaged or not, and its
-    // damage is the one finding `parity_damaged` (P7 1.3, FOLD; P5 6.6).
-    if frame.frame_type == Some(PARITY) && frame.judgement.is_some() {
-        return Ok(FoldState::NotContent);
-    }
-    if let Err(error) = &frame.envelope {
-        let newer = segment.opener.state().0 > place.registry;
-        return malformed_envelope(frame, item, error, newer, place.registry, found, context);
-    }
     let Some(frame_type) = frame.frame_type else {
         return Err(ResultError::Unsupported("a frame without a type"));
     };
-    if frame.frame_type == Some(PARITY)
-        && frame.judgement.is_none()
-        && frame.link.state != LinkState::Broken
-    {
-        return later_parity(frame, item, found);
-    }
-    // A detached frame has its own checks and nothing more (P5 7.2, RESUMPTION): it is judged as
-    // any frame is, and the doubt of its segment decides the ids it names (P3 2.8).
-    if (frame.transparent && !matches!(frame.frame_type, Some(PARITY | STATE_PAGE)))
-        || frame.unknown_type_stops_fold
-        || (frame.frame_type == Some(PARITY) && frame.judgement != Some(Judgement::Verified))
-    {
-        return Err(ResultError::Unsupported("a frame that is not plain"));
-    }
-    if frame.link.state == LinkState::Broken {
-        return broken_frame(frame, item, found, context);
-    }
-    link_finding(frame, item, found)?;
-    // A frame of a type that the reader's version does not hold and whose `critical` is false
-    // carries `unknown_enumeration_value` with `unknown_frame_type` and subject `[2, frame_type]`,
-    // and is `opaque` with `unknown_frame_type` unless an earlier reason applies; the fold goes on
-    // (P2-58; P2-30; P7 1.3, FOLD, rule 1). A critical one stops the fold before this point.
-    let unknown = frame_type > last_frame_type(place.registry);
-    if unknown {
-        let Ok(envelope) = &frame.envelope else {
-            return Err(ResultError::Unsupported("a malformed frame"));
-        };
-        if envelope.critical {
-            return Err(ResultError::Unsupported(
-                "a critical frame of an unknown type that does not stop the fold",
-            ));
-        }
-        found.push((
-            4,
-            forward::subject(frame.position, 5, Some(2), 2, frame_type)?,
-        ));
-    }
-    // A payload outside the constraint of its codec gives the frame `malformed_value` with
-    // `codec_constraint`, and the frame is `opaque` with `malformed` (P1, the payload check; P7 1.3,
-    // FOLD, rule 1). The ids of a `terms` frame so left out stay reserved (P3 2.1).
-    if matches!(
-        frame.payload.state,
-        PayloadState::Damaged(PayloadDamage::CodecConstraint)
-    ) && frame.sealed.is_none()
-    {
-        checked_payload(frame, item, found)?;
-        if let (1, Ok(envelope)) = (frame_type, &frame.envelope) {
-            context.reserve(envelope.content);
-        }
-        return Ok(FoldState::Opaque(OPAQUE_MALFORMED));
-    }
-    // A plain frame whose payload disagrees with its digest is `opaque` with `damaged` (P7 1.3,
-    // FOLD, rule 1; P7 7.3 `R12`). The ids of a `terms` frame so left out stay reserved (P3 2.1).
-    if payload_digest_damage(frame, item, found)? {
-        if let (1, Ok(envelope)) = (frame_type, &frame.envelope) {
-            context.reserve(envelope.content);
-        }
-        return Ok(FoldState::Opaque(OPAQUE_DAMAGED));
-    }
-    stored_mismatch(frame, item, found)?;
-    // A plain frame whose codec the reader does not hold is `opaque` with `unknown_codec` and
-    // carries `unknown_enumeration_value` with the codec as its subject, after the finding of a
-    // failed stored check (P1 3.3; P7 1.3, FOLD; P7 3.2 `R6` and `R7`).
-    if let (PayloadState::Unchecked(PayloadRefusal::UnknownCodec), Ok(envelope)) =
-        (&frame.payload.state, &frame.envelope)
-    {
-        if frame.sealed.is_some() {
-            return Err(ResultError::Unsupported(
-                "an unknown codec of a sealed frame",
-            ));
-        }
-        checked_payload(frame, item, found)?;
-        if frame_type == 1 {
-            context.reserve(envelope.content);
-        }
-        return Ok(FoldState::Opaque(OPAQUE_UNKNOWN_CODEC));
-    }
-    if !matches!(frame_type, INDEX | STRUCTURAL_INDEX) {
-        if let Some(fold) = refused_payload(frame, item, found)? {
-            if let (1, Ok(envelope)) = (frame_type, &frame.envelope) {
-                context.reserve(envelope.content);
-            }
-            return Ok(fold);
-        }
-    }
-    if unknown {
-        return Ok(FoldState::Opaque(OPAQUE_UNKNOWN_FRAME_TYPE));
-    }
-    let fold = match frame_type {
+    Ok(match frame_type {
         INDEX | STRUCTURAL_INDEX => index::judge(segment, frame, item, place, found, context)?,
         // A unit or a declaration is folded; a unit is checked against its digest and a recipe or
         // a value is rebuilt at UNITS AND VALUES, which leave its fold state alone (P7 1.3, FOLD,
@@ -1106,8 +803,7 @@ fn whole_frame(
         // A record frame is folded once its payload passes the checks of P3 7.1 and P3-46.
         CHUNK | BLOB | RECIPE | VALUE | EXTERNAL | PACK | BINDINGS | SUPPRESS => FoldState::Folded,
         _ => fold_state(frame)?,
-    };
-    Ok(fold)
+    })
 }
 
 /// The payload state of a frame that `forward::Context::judge` decides (P7 1.2): `damaged` for
@@ -1123,22 +819,20 @@ fn judged_payload(frame: &WireFrame<'_>) -> Result<(u64, Option<u64>), ResultErr
     })
 }
 
-/// The fold state of a frame of a whole read that the fold reaches, with the judgement of its
-/// content, its units and declarations and its records (P7 1.3, FOLD; P7 `R14` to `R17`).
-fn whole_content(
+/// The judgement of the content, units, declarations and records of a frame that the checks of its
+/// envelope, link and payload leave in `fold` (P7 1.3, FOLD; P7 `R11`). Both accesses run it, with
+/// the same dictionary state and in the same order; a step that P7 3.7 does not run under `forward`
+/// is left out by the judgement that owns it.
+fn interpret(
     segment: &WireSegment<'_>,
     frame: &WireFrame<'_>,
     item: &WireItem,
     place: Place<'_>,
     context: &mut forward::Context,
     records: &mut forward::Records,
+    mut fold: FoldState,
 ) -> Result<FoldState, ResultError> {
-    records.parity(segment, frame, true)?;
-    let mut fold = if frame.unknown_type_stops_fold {
-        context.stop(frame, records)?
-    } else {
-        whole_frame(segment, frame, item, place, &mut records.findings, context)?
-    };
+    let whole = place.access == ReadAccess::Whole;
     // An opened sealed frame is judged as the clear frame of its inner type at its
     // position (P8 6.7): the terms and rows of its inner frame enter the dictionary and
     // the rows of the segment, and the members of its sealed pack the unit index (P8-40).
@@ -1162,16 +856,22 @@ fn whole_content(
     {
         context.sealed_pack(segment, frame, item, records)?;
     }
-    if let (Some(BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
-        fold = context.declaration(BLOB, frame, item, records)?;
+    if let (Some(kind @ (CHUNK | BLOB | EXTERNAL)), FoldState::Folded) = (frame.frame_type, &fold) {
+        fold = context.declaration(kind, frame, item, records)?;
     }
     if let (Some(kind @ (RECIPE | VALUE | PACK)), FoldState::Folded) = (frame.frame_type, &fold) {
-        fold = context.declarations(kind, segment, frame, item, records)?;
+        fold = if whole {
+            context.declarations(kind, segment, frame, item, records)?
+        } else {
+            context.declaration(kind, frame, item, records)?
+        };
     }
-    if let (Some(BLOB | RECIPE | EXTERNAL | PACK), FoldState::Folded) = (frame.frame_type, &fold) {
+    if let (true, Some(BLOB | RECIPE | EXTERNAL | PACK), FoldState::Folded) =
+        (whole, frame.frame_type, &fold)
+    {
         forward::Context::conflicts(frame, item, place, records)?;
     }
-    if let (Some(CHUNK | BLOB), FoldState::Folded) = (frame.frame_type, &fold) {
+    if let (true, Some(CHUNK | BLOB), FoldState::Folded) = (whole, frame.frame_type, &fold) {
         context.unit(segment, frame, item, records)?;
     }
     if let (Some(kind @ (BINDINGS | SUPPRESS)), FoldState::Folded) = (frame.frame_type, &fold) {
@@ -1179,6 +879,33 @@ fn whole_content(
     }
     context.check_order(view, item, &fold, records)?;
     Ok(fold)
+}
+
+/// The step of R11 at which a payload check reports.
+const PAYLOAD_STEP: u8 = 7;
+
+/// Whether `frame` is a `stored_reference` whose payload is unchecked because its target is
+/// refused for depth (P1-40c).
+fn inherits_depth_refusal(segment: &WireSegment<'_>, frame: &WireFrame<'_>) -> bool {
+    let (Ok(envelope), PayloadState::Unchecked(PayloadRefusal::NestingDepth(_))) =
+        (&frame.envelope, &frame.payload.state)
+    else {
+        return false;
+    };
+    let Storage::Reference { target } = envelope.storage else {
+        return false;
+    };
+    usize::try_from(target)
+        .ok()
+        .and_then(|target| segment.ordinary.get(target))
+        .and_then(|&at| segment.frames.get(at))
+        .is_some_and(|target| {
+            matches!(
+                target.payload.state,
+                PayloadState::Deep { .. }
+                    | PayloadState::Unchecked(PayloadRefusal::NestingDepth(_))
+            )
+        })
 }
 
 /// One frame result, including independent observations of damaged or refused bytes.
@@ -1194,26 +921,18 @@ fn frame(
         .items
         .get(frame.position)
         .ok_or(ResultError::Unsupported("a frame without an item"))?;
+    // What the fold knows settles a payload that holds an item deeper than the bound.
+    let settled = context.settle_depth(segment, frame, place.registry);
+    let frame = settled.as_ref().unwrap_or(frame);
     let mut records = forward::Records::default();
-    let (fold, payload) = match place.access {
-        // A frame after the stop of the fold keeps the findings of its envelope, link, stored and
-        // payload checks, and is `opaque` with `stopped` unless `malformed` or `chain_break`
-        // precedes it; a critical frame of an unknown type keeps its own `unsupported_critical`
-        // (P7 1.3, FOLD, rule 1; P7 3.2 `R4` and `R7`; P7 3.3 `R11`). Its content is not judged,
-        // so forward access judges it as whole access does.
-        ReadAccess::Whole if context.stopped => (
-            context.judge(segment, frame, item, place, &mut records)?,
-            judged_payload(frame)?,
-        ),
-        ReadAccess::Whole => (
-            whole_content(segment, frame, item, place, context, &mut records)?,
-            payload_state(frame)?,
-        ),
-        ReadAccess::Forward => (
-            context.judge(segment, frame, item, place, &mut records)?,
-            judged_payload(frame)?,
-        ),
-    };
+    let (fold, payload) = (
+        context.judge(segment, frame, item, place, &mut records)?,
+        judged_payload(frame)?,
+    );
+    // P1-40c: the target's finding identifies the refusal that a reference inherits.
+    if inherits_depth_refusal(segment, frame) {
+        records.findings.retain(|(step, _)| *step != PAYLOAD_STEP);
+    }
     let valid = segment
         .commits
         .as_ref()

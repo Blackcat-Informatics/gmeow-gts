@@ -2,7 +2,7 @@
  "name": "nesting-precedence-shallow-v3-graph-tag-typed-failure",
  "section": "6.3a",
  "status": "built and matches",
- "note": "a quads frame in a segment of registry version 3 whose decoded payload holds a graph tag that no registry version registers (`unregistered_value` at payload byte 4) before a chain of arrays that puts an item at depth 1025: a reader of registry version 3 give the same `malformed_value` `unregistered_value` at position 1, the frame opaque with `malformed`, and no `nesting_depth` refusal, since a typed failure decided before the refusal point stands (P1 6.3a, shallow findings)",
+ "note": "a quads frame in a segment of registry version 3 whose decoded payload holds a graph tag that no registry version registers (`unregistered_value` at payload byte 4) before a chain of arrays that puts an item at depth 1025: a reader of registry version 3 gives `malformed_value` `unregistered_value` at position 1, the frame opaque with `malformed`, and no `nesting_depth` refusal, since a typed failure decided before the refusal point stands (P1 6.3a, shallow findings)",
  "cases": [
   {
    "label": "reader-3",

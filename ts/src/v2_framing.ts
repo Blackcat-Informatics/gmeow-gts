@@ -23,7 +23,8 @@ export const NESTING_LIMIT = 1024;
 
 /**
  * The frame types whose decoded payload is a CBOR root of its own (P1 section 6.3a): the
- * `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
+ * `terms` to `suppress` frames, `recipe`, `value`, `pack`, `index`, `snapshot`,
+ * `structural_index`, `summary`, `executable` and `string_index`.
  */
 export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     1n,
@@ -37,7 +38,10 @@ export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     11n,
     13n,
     15n,
+    19n,
     21n,
+    22n,
+    24n,
     25n,
 ]);
 type EnvelopeReason =
@@ -219,25 +223,22 @@ export function itemEnd(
 }
 
 /**
- * The offset of the first byte of the first item deeper than `limit` in `data`, one CBOR
- * root whose top-level items stand at depth 1 (P1 section 6.3a), or `undefined` when no item
- * is that deep. The walk stops without a result at bytes that are torn or undelimitable
- * before such an item; the part that owns the bytes judges them.
+ * The offset of the first byte of the first item deeper than `limit` in the one item that `data`
+ * begins with, which stands at depth 1 (P1 section 6.3a), or `undefined` when no item is that
+ * deep. The bytes after that item are no items of its root and are not walked. The walk stops
+ * without a result at bytes that are torn or undelimitable before a deeper item; the part that
+ * owns the bytes judges them.
  */
 export function depthRefusal(
     data: Uint8Array,
     limit: number = NESTING_LIMIT,
 ): number | undefined {
-    let offset = 0;
-    while (offset < data.length) {
-        try {
-            offset = itemEnd(data, offset, limit);
-        } catch (error) {
-            if (!(error instanceof FramingError)) throw error;
-            return error.reason === "nesting_depth"
-                ? error.examinedEnd
-                : undefined;
-        }
+    if (data.length === 0) return undefined;
+    try {
+        itemEnd(data, 0, limit);
+    } catch (error) {
+        if (!(error instanceof FramingError)) throw error;
+        return error.reason === "nesting_depth" ? error.examinedEnd : undefined;
     }
     return undefined;
 }

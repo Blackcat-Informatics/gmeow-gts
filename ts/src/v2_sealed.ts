@@ -16,8 +16,14 @@ import { encodeCanonical } from "./browser_wire.js";
 import { contextHash } from "./v2_integrity.js";
 import { decodeZstd, zstdHeader } from "./v2_integrity.js";
 import { READER_REGISTRY_VERSION } from "./v2_scope.js";
-import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
+import {
+    Decoder,
+    HeaderError,
+    reachedLimit,
+    type HeaderReason,
+} from "./v2_decoder.js";
 import { frameContent } from "./v2_frame.js";
+import { FramingError, itemEnd, NESTING_LIMIT } from "./v2_framing.js";
 
 /** The one sealing cipher of registry version 2, `aes256_gcm_siv` (P8 3.2). */
 export const AES_256_GCM_SIV = 1n;
@@ -371,11 +377,31 @@ export interface InnerRecord {
  * When the segment declares a registry above the reader's, an inner
  * type the reader does not hold is `unknown` and gives no violation (P8-32); its content is
  * skipped as an item.
+ *
+ * The inner record is a CBOR root of its own (P8 7.2 DEPTH, P1 section 6.3a): when it holds an
+ * item at depth `NESTING_LIMIT + 1` and no violation is decided by the bytes before that item,
+ * the outcome is `nesting_depth`. A violation decided before that item stands.
  */
 export type InnerParse =
     | { tag: "record"; record: InnerRecord }
     | { tag: "unknown"; record: InnerRecord }
-    | { tag: "malformed"; reason: InnerReason };
+    | { tag: "malformed"; reason: InnerReason }
+    | { tag: "nesting_depth" };
+
+/**
+ * The offset of the first byte of the first item at depth `NESTING_LIMIT + 1` in the first item
+ * of `plaintext`, or `undefined` when that item is complete within the bound or ends before such
+ * an item. The padding after the item belongs to no root.
+ */
+function innerRecordRefusal(plaintext: Uint8Array): number | undefined {
+    try {
+        itemEnd(plaintext, 0, NESTING_LIMIT);
+    } catch (error) {
+        if (!(error instanceof FramingError)) throw error;
+        if (error.reason === "nesting_depth") return error.examinedEnd;
+    }
+    return undefined;
+}
 
 export function parseSealedInner(
     plaintext: Uint8Array,
@@ -383,6 +409,8 @@ export function parseSealedInner(
     readerVersion: bigint = READER_REGISTRY_VERSION,
 ): InnerParse {
     const decoder = new Decoder(plaintext, 0);
+    const refused = innerRecordRefusal(plaintext);
+    decoder.readLimit = refused;
     let record: InnerRecord;
     let unknown = false;
     try {
@@ -434,10 +462,13 @@ export function parseSealedInner(
         };
     } catch (error) {
         if (error instanceof HeaderError) {
-            return { tag: "malformed", reason: error.reason };
+            return reachedLimit(error, refused)
+                ? { tag: "nesting_depth" }
+                : { tag: "malformed", reason: error.reason };
         }
         throw error;
     }
+    if (refused !== undefined) return { tag: "nesting_depth" };
     const end = decoder.offset;
     const padding = padmeLength(end) - end;
     const rest = plaintext.subarray(end);
@@ -538,18 +569,24 @@ export interface MemberEntry {
     memberIndex: bigint;
 }
 
+/** The judgement of a sealed member index: its first ordinal and entries, or its violation. */
+export type MemberIndexJudgement =
+    | { tag: "ok"; first: bigint; entries: MemberEntry[] }
+    | { tag: "malformed"; reason: InnerReason };
+
 /**
  * Step 10 of P8 7.2 for an inner `sealed_members` frame: the grammar of its payload, the
  * count, the first and the order of its entries (P8 8.3, P8-43). `ordinal` is the frame's own
  * ordinal; the claims of P8-44 and the layout of P8-62 are not judged here.
+ *
+ * The grammar nests no deeper than an entry's fields, so it fails at an item of the wrong type
+ * before any item at depth 1025: this payload is never refused for depth (P1 section 6.3a).
  */
 export function judgeMemberIndex(
     content: Uint8Array,
     payload: Uint8Array,
     ordinal: bigint,
-):
-    | { tag: "ok"; first: bigint; entries: MemberEntry[] }
-    | { tag: "malformed"; reason: InnerReason } {
+): MemberIndexJudgement {
     let first: bigint;
     let entryCount: bigint;
     try {

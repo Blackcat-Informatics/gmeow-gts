@@ -467,7 +467,9 @@ def frame_findings(
             found.append(
                 _record("damaged_frame", reason, frame.position, offset, length)
             )
-        if frame.payload.state == "unchecked" and reason in _PAYLOAD_SIZE:
+        # The finding at the target identifies an inherited refusal (P1-40c).
+        refused = frame.payload.state == "unchecked" and not frame.payload.inherited
+        if refused and reason in _PAYLOAD_SIZE:
             found.append(
                 FindingRecord(
                     FINDING_CODES["exceeds_capacity"],
@@ -479,7 +481,7 @@ def frame_findings(
                     step=_step("exceeds_capacity", reason),
                 )
             )
-        if frame.payload.state == "unchecked" and reason == "unknown_codec":
+        if refused and reason == "unknown_codec":
             # The codec is the subject, and the payload check (R7) judges it.
             codec = frame.payload.codec
             if codec is None:

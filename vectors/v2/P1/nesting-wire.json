@@ -2,7 +2,7 @@
  "name": "nesting-wire",
  "section": "6.3a",
  "status": "built and matches",
- "note": "items nested by arrays, tags, maps and indefinite-length arrays inside the wire framing of a header-led segment, read by a reader that declares registry version 3: the item at depth 1024 is read, the first item at depth 1025 ends the read at its first byte with length 1 and count 1025, a fragment that ends before that byte is torn_tail, and the refusal does not depend on the bytes after it; the one case of registry version 2 reads the same input without a bound",
+ "note": "items nested by arrays, tags, maps and indefinite-length arrays inside the wire framing of a header-led segment that declares registry version 1, or 3 in the case named for it, read by a reader that declares registry version 3: the item at depth 1024 is read, the first item at depth 1025 ends the read at its first byte with length 1 and count 1025, a fragment that ends before that byte is torn_tail, and the refusal does not depend on the bytes after it or on the declared version of the segment",
  "cases": [
   {
    "label": "array-1024-accepted",
@@ -712,11 +712,11 @@
    }
   },
   {
-   "label": "array-1025-reader-version-2",
-   "input_file": "nesting-wire.array-1025-reader-version-2.bin",
+   "label": "array-1025-refused-version-3",
+   "input_file": "nesting-wire.array-1025-refused-version-3.bin",
    "read": {
     "readers": "second_only",
-    "registry_version": 2
+    "registry_version": 3
    },
    "capacity": {
     "stored_bytes_per_frame": 67108864,
@@ -731,11 +731,20 @@
     "labelled_bytes_per_read": 137438953472,
     "access": "whole"
    },
-   "read_result": "870102808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001810182808087028192000019047e810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810103030101008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e818b0219040c187282020e01810181018081028080818707820204810182020182020b820219040181018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000b8101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810101030000008085f48202058202058202058101810180808187148202186481018101820219040b820201820219040181018201000700",
    "result": {
-    "file": [],
-    "end": "at_valid_commit",
-    "note": "no refusal"
+    "file": [
+     [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "offset": 1035,
+       "length": 1,
+       "count": 1025
+      }
+     ]
+    ],
+    "end": "not_read"
    }
   }
  ]

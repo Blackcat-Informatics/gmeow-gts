@@ -12,17 +12,11 @@ internal enum class StopReason {
     NESTING_DEPTH,
 }
 
-/** The greatest depth of an item in any root for a reader that declares registry version 3 or later (P1 section 6.3a). */
+/** The greatest depth of an item in any root, in a segment of any declared registry version (P1 section 6.3a). */
 internal const val NESTING_LIMIT = 1024
 
 /** The `count` of a refusal for nesting depth. */
 internal const val NESTING_REFUSED_DEPTH = NESTING_LIMIT + 1
-
-/** The registry version from which a reader applies the nesting bound. */
-internal const val NESTING_BOUND_REGISTRY = 3uL
-
-/** The nesting bound of a reader that declares [registry], or null when that reader applies none. */
-internal fun nestingLimitFor(registry: ULong): Int? = if (registry >= NESTING_BOUND_REGISTRY) NESTING_LIMIT else null
 
 /** A framing failure; [offset] is set for [StopReason.NESTING_DEPTH] to the first byte of the refused item, else -1. */
 internal class FramingException(val reason: StopReason, val offset: Int = -1) : RuntimeException(reason.name)
@@ -131,19 +125,17 @@ internal fun itemEnd(data: ByteArray, start: Int, limit: Int = data.size, depthL
 }
 
 /**
- * The offset of the first byte of the first item deeper than [limit] in [data] from [start] to [end], read as one
- * root whose top-level items stand at depth 1, or null when no item is that deep. The walk stops without a result
- * at bytes that are torn or malformed before such an item; the grammar that owns the bytes judges them.
+ * The offset of the first byte of the first item deeper than [limit] in the one item that the decoded payload in [data]
+ * from [start] to [end] has to be, whose top-level item stands at depth 1, or null when no item is that deep. Bytes after
+ * that item are no items of the root and have no depth (P1 6.3a). The walk stops without a result at bytes that are torn
+ * or malformed before such an item; the grammar that owns the bytes judges them.
  */
 internal fun depthRefusal(data: ByteArray, start: Int, end: Int, limit: Int = NESTING_LIMIT): Int? {
-    var offset = start
-    while (offset < end) {
-        offset =
-            try {
-                itemEnd(data, offset, end, limit)
-            } catch (error: FramingException) {
-                return if (error.reason == StopReason.NESTING_DEPTH) error.offset else null
-            }
+    if (start >= end) return null
+    try {
+        itemEnd(data, start, end, limit)
+    } catch (error: FramingException) {
+        return if (error.reason == StopReason.NESTING_DEPTH) error.offset else null
     }
     return null
 }

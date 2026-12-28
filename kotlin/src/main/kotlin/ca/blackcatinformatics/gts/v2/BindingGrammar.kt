@@ -33,10 +33,10 @@ internal fun firstTypedFailure(
     val data = field.data
     val start = field.start
     val end = field.end
-    if (content != null && frameType in 2uL..4uL) {
+    if (content != null && frameType in 2uL..EMPTY_GRAPHS_TYPE.toULong()) {
         val record = RecordWalk(content.data, content.start, content.end, registry, reader)
         try {
-            PayloadWalk(record).rowsContent()
+            PayloadWalk(record).rowsContent(frameType.toInt())
         } catch (failure: WalkFailure) {
             return TypedFailure(failure.reason, 0)
         } catch (_: UnknownCode) {

@@ -71,6 +71,7 @@ import {
     type ReadCapacity,
     type ReferenceTarget,
     storedMatches,
+    targetOf,
 } from "./v2_payload.js";
 import {
     decodeResync,
@@ -154,6 +155,7 @@ export interface WireFrame {
  * storage (P1 section 3.1a), indexed by the ordinary position.
  */
 export interface OrdinaryFrame {
+    position: number;
     frameType: bigint | undefined;
     /** Whether the envelope decoded and the payload is stored in the frame itself. */
     direct: boolean;
@@ -388,13 +390,7 @@ function resolveReference(
     ) {
         return { kind: "damaged" };
     }
-    const state = entry.payload.state;
-    if (state.kind === "unchecked") {
-        return { kind: "unchecked", refusal: state.refusal };
-    }
-    return state.kind === "verified"
-        ? { kind: "verified", decoded: state.decoded }
-        : { kind: "damaged" };
+    return targetOf(entry.payload.state);
 }
 
 /**
@@ -483,6 +479,7 @@ function observeFrame(
                       decoded.frame.frameType,
                   )
                 : undefined,
+            link.state !== "broken",
         );
     } else {
         const raw = malformedPayload(
@@ -497,7 +494,15 @@ function observeFrame(
                       storedMatches: raw.storedMatches,
                       state: { kind: "damaged", damage: "malformed_fields" },
                   }
-                : budget.check(raw.fields, raw.storedMatches, registryVersion);
+                : budget.check(
+                      // The payload check needs the type (P1 section 6.3a, P8 7.2 step 1); no rule of
+                      // its part is judged.
+                      { ...raw.fields, frameType },
+                      raw.storedMatches,
+                      registryVersion,
+                      undefined,
+                      false,
+                  );
     }
     let envelope: WireFrame["envelope"];
     if (decoded === undefined) {
@@ -1070,10 +1075,11 @@ function recoverLostItem(
  * ends. A lost item is recovered at the next accepted resync item, which begins a segment;
  * otherwise the read stops at the first item it cannot yet read, with that item's offset.
  *
- * `readerVersion` is the registry version that the reader declares. From version 3 it applies
- * the nesting bound of P1 section 6.3a: the first item at depth `NESTING_LIMIT + 1` ends the
- * read at its first byte with the stop `nesting_depth`, and a decoded payload with such an
- * item is an unchecked payload refused as `nesting_depth`. Earlier versions apply no bound.
+ * `readerVersion` is the registry version that the reader declares. The nesting bound of P1
+ * section 6.3a applies at every reader version and in a segment of any declared version: the
+ * first item at depth `NESTING_LIMIT + 1` ends the read at its first byte with the stop
+ * `nesting_depth`, and a decoded payload with such an item is an unchecked payload refused as
+ * `nesting_depth`.
  */
 export function readWire(
     data: Uint8Array,
@@ -1163,12 +1169,7 @@ export function readWireStructure(
         opening: undefined,
         usage: () => ({ items: 0n, decoded: 0n }),
     };
-    const bounded = readerVersion >= 3n;
-    const walk = new ItemWalk(
-        data,
-        Number(capacity.itemsPerRead),
-        bounded ? NESTING_LIMIT : undefined,
-    );
+    const walk = new ItemWalk(data, Number(capacity.itemsPerRead));
     const scanner = new ResyncScanner(data, readerVersion);
     const budget = new PayloadBudget(capacity, readerVersion);
     result.usage = () => ({
@@ -1442,6 +1443,7 @@ export function readWireStructure(
                 frame.link.effectiveIdentifier !== undefined
             ) {
                 segment.ordinary.push({
+                    position: frame.position,
                     frameType: frame.frameType,
                     direct:
                         "frame" in frame.envelope &&

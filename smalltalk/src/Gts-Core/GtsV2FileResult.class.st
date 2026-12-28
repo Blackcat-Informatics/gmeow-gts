@@ -198,7 +198,7 @@ GtsV2FileResult >> statistics: statistics matches: claimed [
 
 { #category : #private }
 GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures findings: wireFindings [
-	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its findings, fold state, payload state and rebuilds replace those of the wire read, which knows no frame type above 16; the uncommitted tail stays."
+	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its findings, fold state, payload state and rebuilds replace those of the wire read, which knows no frame type above 16. The uncommitted tail stays, and so do the findings of the link, which are made whatever the fold (P1 5.1, 5.2): healed_link, and chain_break unless the frame is malformed (P1 3.1)."
 	| typedPayload state resultFields kept |
 	(sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ]) ifTrue: [
 		^ fields , { signatures. #(1). #(). wireFindings } ].
@@ -209,7 +209,8 @@ GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures fin
 				ifTrue: [ { 3. payloadState second isInteger ifTrue: [ payloadState second ] ifFalse: [ 2 ] } ]
 				ifFalse: [ payloadState == #damaged ifTrue: [ #(2) ] ifFalse: [ #(1) ] ] ].
 	state := (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ].
-	kept := wireFindings select: [ :finding | finding first = 17 or: [ finding first = 46 ] ].
+	kept := wireFindings select: [ :finding |
+		(#(12 17 46) includes: finding first) or: [ finding first = 11 and: [ sealed opaqueReason ~= 2 ] ] ].
 	resultFields := fields copy.
 	resultFields at: 6 put: typedPayload.
 	^ resultFields , { signatures. state. sealed rebuilds asArray.

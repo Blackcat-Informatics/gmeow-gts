@@ -76,7 +76,7 @@ GtsV2PayloadBudget >> rebuiltLimit: limit [
 
 { #category : #initialization }
 GtsV2PayloadBudget >> registryVersion: version [
-	"The registry version the reader declares. From version 3 the nesting bound applies."
+	"The registry version the reader declares. The nesting bound applies at every version (P1 6.3a)."
 	registryVersion := version
 ]
 
@@ -95,11 +95,6 @@ GtsV2PayloadBudget >> decodedTotal [
 GtsV2PayloadBudget >> formedTotal [
 	"The bytes of front-coded text the read formed and counted against formed_bytes_per_read."
 	^ formed
-]
-
-{ #category : #testing }
-GtsV2PayloadBudget >> boundsNesting [
-	^ registryVersion >= 3
 ]
 
 { #category : #validation }

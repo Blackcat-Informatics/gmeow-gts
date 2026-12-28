@@ -7,13 +7,15 @@ Class {
 }
 
 { #category : #decoding }
-GtsV2RdfColumns class >> item: bytes [
-	| walker limit |
+GtsV2RdfColumns class >> readItem: bytes with: aBlock [
+	"The elements of the list that is the one item of a payload, each read with aBlock in order. Bytes that remain after that item are then wrong_length: the grammar of the item comes before them (P1 3.1, ORDER OF THE FIELD CHECKS, rules (2) and (3)). Signals GtsV2EnvelopeError with the reason of the first violation, or GtsV2FramingError for an item that does not end within the bytes."
+	| walker limit end elements |
 	walker := GtsV2CborWalker on: bytes.
 	limit := bytes size + 1.
-	(walker itemEndAt: 1 limit: limit) = limit
-		ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-	^ GtsV2Field walker: walker from: 1 to: limit
+	end := walker itemEndAt: 1 limit: limit.
+	elements := self read: (GtsV2Field walker: walker from: 1 to: end) with: aBlock.
+	end = limit ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	^ elements
 ]
 
 { #category : #decoding }

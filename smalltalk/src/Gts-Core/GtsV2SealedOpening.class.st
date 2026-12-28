@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedOpening,
 	#superclass : #Object,
-	#instVars : [ 'input', 'work', 'failedOpenings', 'totalBudget', 'headerIdentifier', 'newer', 'items', 'table', 'under', 'resolved', 'frames', 'keyCache', 'views', 'maxInnerType' ],
+	#instVars : [ 'input', 'work', 'failedOpenings', 'totalBudget', 'headerIdentifier', 'newer', 'items', 'table', 'under', 'resolved', 'frames', 'keyCache', 'views', 'maxInnerType', 'readerRegistry', 'clearStops' ],
 	#category : #'Gts-Core'
 }
 
@@ -34,13 +34,21 @@ GtsV2SealedOpening >> setInput: anInput work: aWork failedOpenings: failed total
 	failedOpenings := failed.
 	totalBudget := budget.
 	keyCache := Dictionary new.
+	readerRegistry := 2.
 	maxInnerType := 10
 ]
 
 { #category : #initialization }
 GtsV2SealedOpening >> readerRegistry: version [
 	"The registry version of the reader decides the largest sealed_inner_type it assigns: 11, snapshot, is registry version 3 (P8 6.8)."
+	readerRegistry := version.
 	maxInnerType := version >= 3 ifTrue: [ 11 ] ifFalse: [ 10 ]
+]
+
+{ #category : #initialization }
+GtsV2SealedOpening >> clearStops: offsets [
+	"The offsets of the clear frames at which the fold stops: no keys or sealed frame after one is applied or opened (P8-33)."
+	clearStops := offsets
 ]
 
 { #category : #opening }
@@ -70,6 +78,7 @@ GtsV2SealedOpening >> openSegmentItems: segmentItems header: h0 newer: isNewer [
 			transparent: (envelope notNil and: [ envelope isTransparent ]).
 		views add: view.
 		envelope ifNotNil: [
+			((clearStops ifNil: [ #() ]) includes: event offset) ifTrue: [ stopped := true ].
 			(stopped and: [ #(17 18) includes: envelope frameType ])
 				ifTrue: [ self stoppedFrame: item ordinal: thisOrdinal ]
 				ifFalse: [
@@ -339,7 +348,7 @@ GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 		frame payloadState: #damaged.
 		frame opaqueReason: 1.
 		^ self ].
-	self openInner: plain of: frame keyIndex: keyIndex
+	self openInner: plain of: frame keyIndex: keyIndex registry: event segmentRegistry
 ]
 
 { #category : #'sealed frames' }
@@ -422,11 +431,15 @@ GtsV2SealedOpening >> zstdHeaderFor: decodedLength [
 ]
 
 { #category : #'inner frame' }
-GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
-	"Steps 8 to 10 of P8 7.2 on the padded plaintext P of a sealed frame that the cipher and the commitment accepted."
+GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex registry: segmentRegistry [
+	"Steps 8 to 10 of P8 7.2 on the padded plaintext P of a sealed frame that the cipher and the commitment accepted, with the nesting bound of its two roots (P8 7.2 DEPTH). The registry is the registry version that the segment declares."
 	| record padding length refusal decoded header |
-	record := [ GtsV2SealedInnerRecord parse: plain newer: newer maxType: maxInnerType ]
-		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ].
+	record := [ [ GtsV2SealedInnerRecord parse: plain newer: newer maxType: maxInnerType ]
+		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText. ^ self ] ]
+		on: GtsV2FramingError do: [ :error |
+			error messageText = 'nesting_depth' ifFalse: [ error pass ].
+			self refuseDepth: frame.
+			^ self ].
 	padding := plain copyFrom: record itemLength + 1 to: plain size.
 	(padding size = ((GtsV2SealedTyped padme: record itemLength) - record itemLength)
 		and: [ padding allSatisfy: [ :byte | byte = 0 ] ])
@@ -463,17 +476,62 @@ GtsV2SealedOpening >> openInner: plain of: frame keyIndex: keyIndex [
 			decoded := record payload ].
 	(GtsBlake3 deriveWith: 'gts2 payload' bytes: decoded) = record digest
 		ifFalse: [ self damaged: frame reason: 'payload_digest'. ^ self ].
+	(self endsForDepth: record decoded: decoded of: frame registry: segmentRegistry) ifTrue: [ ^ self ].
 	frame inner: (GtsV2SealedInner record: record payload: decoded).
-	self foldInner: record decoded: decoded of: frame keyIndex: keyIndex
+	self foldInner: record decoded: decoded of: frame keyIndex: keyIndex registry: segmentRegistry
+]
+
+{ #category : #'inner frame' }
+GtsV2SealedOpening >> endsForDepth: record decoded: decoded of: frame registry: segmentRegistry [
+	"The decoded inner payload of every inner type whose payload is CBOR is a root of its own (P8 7.2 DEPTH, P1 6.3a). Answers true when it holds an item at depth NESTING_LIMIT + 1 and so ends the opening: a failure of the inner type's grammar that the bytes before that item decide stands as the frame's malformed_value (P1 6.3a, shallow findings); otherwise the frame is refused for its depth. An external has no payload, and the payload of an inner type above the registry of the reader is not interpreted."
+	| refusal failure frameType |
+	"Terms, bindings and suppression are judged as their clear frame by the typed fold of the reader, which applies the bound there (GtsV2SealedReader). An external has no payload, and the payload of an inner type above the registry of the reader is not interpreted. A snapshot payload is judged by the grammar of a clear snapshot frame."
+	(#(1 6 7 8) includes: record type) ifTrue: [ ^ false ].
+	record type > maxInnerType ifTrue: [ ^ false ].
+	refusal := GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: decoded.
+	refusal ifNil: [ ^ false ].
+	"A row order of a newer registry version is unsupported before the payload (P3 1.4, step 1): foldRows judges it."
+	((record type between: 2 and: 4) and: [ newer and: [
+		([ ((self contentFieldOf: record) fields: 2) next uint ] on: GtsV2EnvelopeError do: [ :error | 1 ]) > 2 ] ])
+		ifTrue: [ ^ false ].
+	frameType := record type = 11
+		ifTrue: [ 19 ]
+		ifFalse: [ GtsV2SealedInnerRecord frameTypeOf: record type ].
+	failure := record type = 10
+		ifTrue: [
+			[ [ GtsV2SealedMembers entriesOf: decoded content: record content ordinal: frame ordinal refusedAt: refusal. nil ]
+				on: GtsV2EnvelopeError do: [ :error | error messageText ] ]
+				on: GtsV2FramingError do: [ :error | nil ] ]
+		ifFalse: [
+			frameType ifNotNil: [
+				GtsV2WireEvent
+					typedFailureOfType: frameType
+					content: (self contentFieldOf: record)
+					in: decoded
+					before: refusal
+					registry: segmentRegistry
+					reader: readerRegistry ] ].
+	failure ifNil: [ self refuseDepth: frame. ^ true ].
+	frame inner: (GtsV2SealedInner record: record payload: decoded).
+	frame malformed: failure.
+	^ true
+]
+
+{ #category : #'inner frame' }
+GtsV2SealedOpening >> refuseDepth: frame [
+	"An item at depth NESTING_LIMIT + 1 in the sealed inner record or the decoded inner payload, found after steps 6 and 7 accepted the frame (P8 7.2 DEPTH): the frame is opaque with exceeds_capacity, its payload unchecked, and no failed opening is counted."
+	frame add: 20 reason: (GtsV2SealedFinding reasonCodeOf: 'nesting_depth') count: GtsV2CborWalker nestingLimit + 1.
+	frame payloadState: { #unchecked. 2 }.
+	frame opaqueReason: 7
 ]
 
 { #category : #'sealed frames' }
-GtsV2SealedOpening >> foldInner: record decoded: decoded of: frame keyIndex: keyIndex [
+GtsV2SealedOpening >> foldInner: record decoded: decoded of: frame keyIndex: keyIndex registry: segmentRegistry [
 	"Step 10 of P8 7.2. A pack, the rows frames and a sealed member index are judged here by P4-21 and P4-22, the rows rules of P3 and P8-43; an inner type above the registry of the reader is critical and unsupported (P8-33). The other inner types are judged as the clear frame of the same type by the typed fold of the reader (GtsV2SealedReader)."
 	record type > maxInnerType ifTrue: [ ^ frame markUnsupported ].
 	record type = 9 ifTrue: [ ^ self foldPack: record decoded: decoded of: frame ].
 	record type = 10 ifTrue: [ ^ self foldMembers: record decoded: decoded of: frame keyIndex: keyIndex ].
-	(record type between: 2 and: 5) ifTrue: [ ^ self foldRows: record decoded: decoded of: frame ]
+	(record type between: 2 and: 5) ifTrue: [ ^ self foldRows: record decoded: decoded of: frame registry: segmentRegistry ]
 ]
 
 { #category : #'sealed frames' }
@@ -482,16 +540,23 @@ GtsV2SealedOpening >> contentFieldOf: record [
 ]
 
 { #category : #'sealed frames' }
-GtsV2SealedOpening >> foldRows: record decoded: decoded of: frame [
-	"The grammar of a rows frame as a clear frame of the same type has it. A value of the order above those registered is unsupported when the segment declares a newer registry (P2 values against registry versions)."
+GtsV2SealedOpening >> foldRows: record decoded: decoded of: frame registry: segmentRegistry [
+	"The grammar of a rows frame as a clear frame of the same type has it, in a segment of the registry version. A value of the order above those registered is unsupported when the segment declares a newer registry (P2 values against registry versions); so is a graph tag of a later version (P1 section 2.7)."
 	| content |
 	content := self contentFieldOf: record.
 	(record type ~= 5 and: [ newer ]) ifTrue: [
 		([ (content fields: 2) next uint ] on: GtsV2EnvelopeError do: [ :error | 0 ]) > 2
 			ifTrue: [ ^ frame markUnsupported ] ].
-	[ [ GtsV2RdfRows decodeColumns: record type content: content bytes: decoded ]
+	[ [ [ GtsV2RdfRows
+			decodeType: record type
+			content: content
+			bytes: decoded
+			refusedAt: nil
+			registry: segmentRegistry
+			reader: readerRegistry ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
-		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText ]
+		on: GtsV2EnvelopeError do: [ :error | frame malformed: error messageText ] ]
+		on: GtsV2UnknownContentCode do: [ :unknown | frame markUnsupported ]
 ]
 
 { #category : #'sealed frames' }

@@ -238,6 +238,8 @@ GtsV2Field >> checkGrammarUpTo: bound [
 		offset := head end.
 		(major between: 2 and: 3) ifTrue: [
 			offset := offset + head argument.
+			"Only a field cut at a refusal point ends inside a string (GtsV2CborWalker class >> on:refusedAt:)."
+			offset > end ifTrue: [ GtsV2FramingError signal: 'torn_tail' ].
 			major = 3 ifTrue: [
 				(GtsCborText isValidUtf8: bytes from: head end to: offset)
 					ifFalse: [ GtsV2EnvelopeError signal: 'wrong_type' ] ] ] ]

@@ -4,12 +4,20 @@
 package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.NESTING_LIMIT
 
 /** CBOR item boundaries and the first-item generation field (P1 sections 2.3 and 6). */
 
-enum class FramingReason { TORN_TAIL, UNDELIMITABLE_INPUT }
+/**
+ * Why an item cannot be framed. [NESTING_DEPTH] is the first item at depth [NESTING_LIMIT] + 1 (P1 6.3a), refused before any
+ * other check of it.
+ */
+enum class FramingReason { TORN_TAIL, UNDELIMITABLE_INPUT, NESTING_DEPTH }
 
-/** A framing failure with the offset of the first byte of the item. */
+/**
+ * A framing failure with the offset of the first byte of the item. For [FramingReason.NESTING_DEPTH], `examinedEnd` is the
+ * first byte of the refused item.
+ */
 class ItemFramingError(
     val reason: FramingReason,
     val offset: Long,
@@ -57,15 +65,23 @@ fun readHead(data: WireBytes, offset: Long, itemStart: Long, limit: Long = data.
 /**
  * Walks one CBOR item at a known boundary and returns its exclusive end. The walk checks
  * well-formedness without decoding values; the field decoder checks UTF-8 and determinism.
+ * With a [depthLimit] the first item deeper than the limit raises [FramingReason.NESTING_DEPTH] before any other check
+ * of that item; the chunks of an indefinite-length string and a break are not items of their own (P1 6.3a).
  */
-fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size): Long {
+fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size, depthLimit: Int? = null): Long {
     require(start in 0..limit) { "item offset is outside the input" }
     var offset = start
     val parents = ArrayList<Long>()
     parents.add(1L)
     while (parents.isNotEmpty()) {
         val parent = parents.last()
-        if ((parent == BYTES || parent == TEXT) && offset < limit) {
+        val chunked = parent == BYTES || parent == TEXT
+        if (depthLimit != null && offset < limit && !chunked && parents.size > depthLimit &&
+            !(data.octet(offset) == 0xFF && (parent == ARRAY || parent == MAP_KEY))
+        ) {
+            throw ItemFramingError(FramingReason.NESTING_DEPTH, start, offset)
+        }
+        if (chunked && offset < limit) {
             val octet = data.octet(offset)
             val chunkMajor = if (parent == BYTES) 2 else 3
             if (octet != 0xFF && (octet ushr 5 != chunkMajor || octet and 31 == 31)) {
@@ -105,6 +121,23 @@ fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size): Long {
         while (parents.isNotEmpty() && parents.last() == 0L) parents.removeAt(parents.lastIndex)
     }
     return offset
+}
+
+/**
+ * The offset of the first byte of the first item deeper than [NESTING_LIMIT] in the one item that a decoded payload [data]
+ * has to be, whose top-level item stands at depth 1 (P1 6.3a), or null when no item is that deep. Bytes after that item are
+ * no items of the root: the grammar judges them at (3) of ORDER OF THE FIELD CHECKS (P1 3.1), and they have no depth. The walk
+ * stops without a result at bytes that are torn or cannot be delimited before such an item; the grammar that owns the bytes
+ * judges them.
+ */
+fun nestingRefusal(data: WireBytes): Long? {
+    if (data.size == 0L) return null
+    try {
+        itemEnd(data, 0, data.size, NESTING_LIMIT)
+    } catch (error: ItemFramingError) {
+        return if (error.reason == FramingReason.NESTING_DEPTH) error.examinedEnd else null
+    }
+    return null
 }
 
 /** Yields the bytes of an already delimited byte string, chunk by chunk, as copies in chunk order. */

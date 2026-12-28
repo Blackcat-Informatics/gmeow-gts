@@ -52,6 +52,21 @@ export function compareBytes(left: Uint8Array, right: Uint8Array): number {
     return left.length - right.length;
 }
 
+/**
+ * Whether `error` is the refusal of a read at `limit`, the first byte of an item refused for
+ * depth, rather than a finding about the bytes before it (`Decoder.readLimit`).
+ */
+export function reachedLimit(
+    error: HeaderError,
+    limit: number | undefined,
+): boolean {
+    return (
+        limit !== undefined &&
+        error.reason === "out_of_range" &&
+        error.offset === limit
+    );
+}
+
 /** A cursor over `bytes` that reads from `offset` (the `Decoder` of the reference reader). */
 export class Decoder {
     /** The offset of the next byte to read. */

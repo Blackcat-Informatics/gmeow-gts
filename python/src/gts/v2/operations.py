@@ -151,6 +151,19 @@ def descriptor(payload: bytes | memoryview) -> Descriptor:
     return result
 
 
+def check_snapshot_payload(payload: bytes | memoryview) -> None:
+    """Check `[role, body]` in byte order, the body as any closed item (P10 4.1).
+
+    A role outside 1 to 3 is malformed in a segment of any registry version.
+    """
+    cursor = _Decoder(payload, 0, ContentError)
+    cursor.record(2)
+    cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
+    cursor.closed_item()
+    if cursor.offset != len(payload):
+        raise ContentError("wrong_length", cursor.offset)
+
+
 def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
     """Check only the carrier of a snapshot or certification frame.
 
@@ -164,6 +177,9 @@ def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
     ):
         raise ContentError("forbidden_combination", 0)
     _Decoder(frame.content, 0, ContentError).record(0)
+    if not certification:
+        check_snapshot_payload(payload)
+        return
     try:
         whole = item_end(bytes(payload)) == len(payload)
     except ItemFramingError:
@@ -172,10 +188,6 @@ def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
         raise ContentError("wrong_length", 0)
     _Decoder(payload, 0, ContentError).closed_item()
     cursor = _Decoder(payload, 0, ContentError)
-    if not certification:
-        cursor.record(2)
-        cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
-        return
     if len(payload) > _CERTIFICATION_BYTES:
         raise ContentError("out_of_range", 0)
     cursor.record(4)

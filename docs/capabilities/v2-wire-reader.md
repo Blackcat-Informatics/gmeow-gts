@@ -16,7 +16,13 @@ bindings:
     - gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage
     - gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field
     - gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails
-    - gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
+    - gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_in_every_segment_in_the_wire_and_in_payloads
+    - gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_whatever_registry_version_the_reader_names
+    - gmeow_gts::test_crate::v2_wire_reader::the_depth_refusal_yields_to_the_content_record_only_where_content_is_judged
+    - gmeow_gts::test_crate::v2_wire_reader::a_depth_refusal_keeps_its_place_beside_the_other_rules_of_a_frame
+    - gmeow_gts::test_crate::v2_wire_reader::a_forward_read_judges_a_frame_as_the_whole_read_does
+    - gmeow_gts::v2::typed_judge::tests::a_shallow_string_index_failure_is_decided_before_the_cutoff
+    - gmeow_gts::test_crate::v2_wire_reader::a_rule_decided_before_the_too_deep_item_stands_before_the_refusal
     - gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound
     - gmeow_gts::test_crate::v2_index_writer::a_broken_row_or_pack_leaves_only_its_own_index_claim_unverified
     - gmeow_gts::test_crate::v2_index_writer::closing_indexes_of_a_version_3_segment_match_the_published_frames
@@ -95,9 +101,15 @@ A first-generation header gives the first-generation dispatch and an empty segme
 
 - A torn tail and an undelimitable tail are different framing reasons. The reader reports the offset and length of the tail in both cases and keeps every complete item before it, so a caller can repair or discard the tail knowingly.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails -->
-- A reader that declares registry version 3 or later refuses the first item deeper than 1024 levels, wherever the depth lies. In the wire framing the refusal ends the read at the first byte of that item. In a frame whose decoded payload is CBOR it leaves the payload unchecked with the reason `nesting_depth`, except that a typed failure decided by bytes before the refused item stands in its place. A reader of an earlier version applies no bound.
-<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads -->
-- The segment writer refuses to write an item deeper than the bound, so that it never writes what a reader of registry version 3 refuses, and a refusal writes nothing.
+- A reader refuses the first item deeper than 1024 levels in a segment of any declared registry version. In the wire framing the refusal ends the read at the first byte of that item. A frame's decoded payload is judged for depth where its type is one whose payload is CBOR and the registry version of the reader holds it; the refusal leaves the payload unchecked with the reason `nesting_depth`, except that a typed failure decided by bytes before the refused item stands in its place. Bytes that remain after the one item of a payload have no depth, and a payload that the payload check leaves damaged or unchecked is not measured. A judged `keys`, `certification` or `source_index` frame is not refused for depth, because its grammar names no item that deep. After a value of a newer registry version in a payload, a later truncation, head that is not the shortest or trailing byte can still be reported as malformed.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_in_every_segment_in_the_wire_and_in_payloads -->
+- The registry version that the reader input names does not switch the bound off: a reader input of version 1 or 2 refuses the same items as one of version 3.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_whatever_registry_version_the_reader_names -->
+- A rule on the values of a content record, and a value of a newer registry version there, stand before a depth refusal of the payload of a clear or sealed frame. The refusal stands where no rule of a part is judged: a frame whose link is broken, a frame that a field rule has made malformed, which keeps that finding beside the refusal, and a frame after the fold of its segment stopped, except an index. A segment that holds a `keys` or `sealed` frame has no index frame (P8-28): a read result judges each index or structural index frame of one `malformed_value` with `forbidden_combination`, with its payload verified and none of its claims checked, unless a typed failure of its payload is decided, which it reports instead, or its link is broken. A whole read gives no result for another index whose payload holds a value of a newer registry version.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::the_depth_refusal_yields_to_the_content_record_only_where_content_is_judged,gmeow_gts::test_crate::v2_wire_reader::a_depth_refusal_keeps_its_place_beside_the_other_rules_of_a_frame,gmeow_gts::v2::typed_judge::tests::a_shallow_string_index_failure_is_decided_before_the_cutoff,gmeow_gts::test_crate::v2_wire_reader::a_rule_decided_before_the_too_deep_item_stands_before_the_refusal -->
+- A forward read judges each frame by the judgement of the whole read: the checks of its envelope, link and payload and then those of its content run in one order and with one dictionary, and differ only by the steps that forward access does not run.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_forward_read_judges_a_frame_as_the_whole_read_does -->
+- The segment writer refuses to write an item deeper than the bound, so that it never writes what a reader refuses, and a refusal writes nothing.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_frame::the_segment_writer_refuses_an_item_deeper_than_the_nesting_bound -->
 - From registry version 3 a closing index frame is an `index` or a `structural_index` (P5 4.1a). A reader that holds version 3 for the segment reads the payload of a structural index as four fields and checks its type runs, its graph directory, its range root, its pack members and its head against the frames it covers by the claims of an index.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index -->
@@ -175,7 +187,10 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_depth_refusal_keeps_its_place_beside_the_other_rules_of_a_frame` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_forward_read_judges_a_frame_as_the_whole_read_does` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::a_rule_decided_before_the_too_deep_item_stands_before_the_refusal` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed` | test | [Constraints](#constraints) |
@@ -184,7 +199,9 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_wire_reader::dispatches_by_the_typed_generation_field` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::framing_distinguishes_torn_and_undelimitable_tails` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index` | test | [Constraints](#constraints) |
-| `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::the_depth_refusal_yields_to_the_content_record_only_where_content_is_judged` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_in_every_segment_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
+| `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_whatever_registry_version_the_reader_names` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_work_budget::a_certification_carrier_passes_the_generic_checks_only_after_a_segment` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_work_budget::every_snapshot_publication_fixture_reads_whole` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version` | test | [Constraints](#constraints) |
@@ -195,5 +212,6 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::v2::index::tests::the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::operations::tests::a_state_page_is_judged_in_field_order_against_its_decoded_length` | test | [Verification](#verification) |
 | `gmeow_gts::v2::reader::read_wire` | doctest | [Usage](#usage) |
+| `gmeow_gts::v2::typed_judge::tests::a_shallow_string_index_failure_is_decided_before_the_cutoff` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::typed_judge::tests::a_snapshot_payload_is_one_role_tagged_pair` | test | [Verification](#verification) |
 <!-- raf:generated:end -->

@@ -32,7 +32,8 @@ type evidenceVectorCase struct {
 	} `json:"capacity"`
 	ReadResult string `json:"read_result"`
 	Read       struct {
-		SealingInput *struct {
+		RegistryVersion uint64 `json:"registry_version"`
+		SealingInput    *struct {
 			SegmentKeys []struct {
 				KeyID      string `json:"key_id"`
 				SegmentKey string `json:"segment_key"`

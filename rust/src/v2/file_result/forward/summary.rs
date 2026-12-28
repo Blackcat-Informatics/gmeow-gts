@@ -18,7 +18,7 @@ use crate::v2::{
     reader::{PayloadCheck, PayloadState},
     sealing::malformed_code,
     sparse::{decode_rows, SourceRow},
-    string_index::Verdict,
+    string_index::{self, Verdict},
     summary::{check_content, check_payload, ClaimVerdict, Payload, SummaryClaims},
     HeaderError, MalformedReason,
 };
@@ -179,9 +179,19 @@ impl Context {
             }
             Some(Ok(_)) => Ok(FoldState::NotContent),
             Some(Err(error)) => self.refuse(error, frame, item, records),
-            None => Err(ResultError::Unsupported(
-                "a string index that the pass of its segment does not judge",
-            )),
+            // The pass of the segment judges verified payloads of values that it holds. A
+            // content value alone decides a frame that it leaves out (P1 6.3a).
+            None => match frame
+                .envelope
+                .as_ref()
+                .ok()
+                .and_then(|envelope| string_index::check_content(envelope.content).err())
+            {
+                Some(error) => self.refuse(error, frame, item, records),
+                None => Err(ResultError::Unsupported(
+                    "a string index that the pass of its segment does not judge",
+                )),
+            },
         }
     }
 

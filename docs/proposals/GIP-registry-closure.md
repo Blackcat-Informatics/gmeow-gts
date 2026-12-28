@@ -46,7 +46,7 @@ Use the [cross-part controls](../../vectors/v2/P7/admission.json) alongside the
 
 - Apply registry lower bounds before handling unknown codes. Algorithms 0 and 1
   fail the P6 field check even under a newer header. Keep the original P2 assignments.
-- Apply the P1 nesting limit by reader version. A wire refusal ends the read.
+- Apply the P1 nesting limit in a segment of any declared version. A wire refusal ends the read.
   A decoded payload refusal leaves the remaining framing available.
 - For the [sealed snapshot](GIP-snapshot-recipient.md), apply P8 §§6.6–6.8 and 7.2.
   Reject a known snapshot under a version 2 header and reject reference storage

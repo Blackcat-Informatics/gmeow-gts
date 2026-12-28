@@ -32,6 +32,15 @@ export function decodedOf(frame: WireFrame): Uint8Array | undefined {
         : undefined;
 }
 
+/** The decoded payload that is refused for depth in a frame whose part judges its content record (P1 section 6.3a). */
+export function refusedOf(frame: WireFrame): Uint8Array | undefined {
+    return "frame" in frame.envelope &&
+        frame.link.state !== "broken" &&
+        frame.payload.state.kind === "unchecked"
+        ? frame.payload.state.decoded
+        : undefined;
+}
+
 /** The reasons that the wire checks of a frame give for leaving it opaque. */
 export function wireReasons(frame: WireFrame): Set<OpaqueReason> {
     const found = new Set<OpaqueReason>();

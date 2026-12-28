@@ -57,6 +57,8 @@ export function closingIndex(
     return type === INDEX || (version >= 3n && type === STRUCTURAL_INDEX);
 }
 export const PARITY = 16n;
+const KEYS = 17n;
+const SEALED = 18n;
 
 /** The first malformed field of a frame and its absolute input offset. */
 export class FrameError extends Error {
@@ -362,11 +364,13 @@ export function frameIdentity(
     const checkFlags =
         newer !== undefined &&
         (frameType <= PARITY ||
+            (version >= 2n && (frameType === KEYS || frameType === SEALED)) ||
             closingIndex(frameType, version) ||
             (newer && versionThree(frameType, readerVersion)));
     let error = decoder.error("forbidden_combination");
     const critical = decoder.boolean();
-    if (checkFlags && critical !== frameType < COMMIT) throw error;
+    if (checkFlags && critical !== (frameType < COMMIT || frameType === SEALED))
+        throw error;
     error = decoder.error("forbidden_combination");
     const transparent = decoder.boolean();
     if (

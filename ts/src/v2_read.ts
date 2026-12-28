@@ -13,6 +13,7 @@ import { mustEncode } from "./wire.js";
 import {
     NESTED_TERM_PAYLOAD,
     foldContent,
+    holdsSealedFrames,
     unionFolds,
     type ContentContext,
     type ContentFold,
@@ -91,6 +92,7 @@ import {
     type WireSegment,
 } from "./v2_segment.js";
 import type { CommitReport } from "./v2_prefix.js";
+import { NESTING_LIMIT } from "./v2_framing.js";
 import { classifyOpaque, decodedOf, topReason } from "./v2_result_opaque.js";
 import {
     found,
@@ -623,6 +625,17 @@ function checkSegment(
     deferred: string[],
     registry: bigint,
 ): void {
+    // No closing index is checked in a segment that prohibits it (P8-28).
+    if (
+        segment.opener.kind === "header" &&
+        holdsSealedFrames(
+            segment,
+            segment.opener.header.registryVersion,
+            registry,
+        )
+    ) {
+        return;
+    }
     for (const frame of segment.frames) {
         if (frame.frameType === PARITY) continue;
         // A frame without its content is opaque and declares nothing (P7 1.3).
@@ -1069,13 +1082,52 @@ function foldingView(
                         payloadDigest: opened.payloadDigest,
                     },
                 },
-                payload: {
-                    storedMatches: undefined,
-                    state: { kind: "verified", decoded: opened.decoded },
-                },
+                payload: { storedMatches: undefined, state: opened.state },
             };
         }),
     };
+}
+
+/**
+ * Gives the frames of a segment the payload states that its fold settled (P1 section 6.3a): a clear
+ * frame has the state itself, and a sealed frame whose inner payload is refused for depth is opaque
+ * with the refusal on its own extent (P8 7.2, DEPTH).
+ */
+function settlePayloads(
+    segment: WireSegment,
+    openings: Openings,
+    settled: ContentFold["settled"],
+): void {
+    for (const frame of segment.frames) {
+        const { position } = frame;
+        const state = settled.get(position);
+        const inner = openings.inner.get(position);
+        if (inner === undefined) {
+            if (state !== undefined)
+                frame.payload = { ...frame.payload, state };
+            continue;
+        }
+        const final = state ?? inner.state;
+        if (final.kind !== "unchecked") continue;
+        const item = segment.items[position];
+        openings.opaque.set(position, "exceeds_capacity");
+        openings.payloads.set(position, {
+            state: "unchecked",
+            reason: "exceeds_capacity",
+        });
+        openings.findings.set(position, [
+            ...(openings.findings.get(position) ?? []),
+            {
+                code: "exceeds_capacity",
+                reason: "nesting_depth",
+                position: BigInt(position),
+                offset: BigInt(item.offset),
+                length: BigInt(item.end - item.offset),
+                count: BigInt(NESTING_LIMIT + 1),
+                subject: undefined,
+            },
+        ]);
+    }
 }
 
 /** The blob declarations of a segment by the position of the frame that gives them (P5 4.7). */
@@ -1280,6 +1332,11 @@ function openPacks(
         if (!key.applied) opaque.set(key.position, "malformed");
     }
     for (const frame of opened.frames) {
+        if (frame.inner?.state.kind === "unchecked") {
+            // The fold of the segment settles the refusal (`settlePayloads`).
+            inner.set(frame.position, frame.inner);
+            continue;
+        }
         if (frame.payload !== undefined) {
             payloads.set(
                 frame.position,
@@ -1580,6 +1637,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 .filter(([, reason]) => reason === "unsupported_critical")
                 .map(([position]) => position),
         ),
+        sealed: openings[ordinal].inner,
         declarations: declarationsOf(blobSegments[ordinal].declarations),
         lastCommit: lastValidOf(segment) ?? 0,
         forward,
@@ -1599,6 +1657,13 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 limit: capacity.labelledLines,
             },
             contextOf(segments[ordinal], ordinal, reported),
+        ),
+    );
+    contents.forEach((content, ordinal) =>
+        settlePayloads(
+            segments[ordinal],
+            openings[ordinal],
+            content.tag === "folded" ? content.fold.settled : new Map(),
         ),
     );
     // The canonical check forms the own fold of a segment that the size refuses (P7 4.6).
@@ -2118,6 +2183,16 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 outcome.kind !== "checked" ||
                 (frame?.frameType !== 21n && frame?.frameType !== INDEX) ||
                 isUnknownType(frame.frameType, registry)
+            ) {
+                continue;
+            }
+            // A prohibited index is not compared (P8-28).
+            if (
+                holdsSealedFrames(
+                    segment,
+                    header?.header.registryVersion,
+                    registry,
+                )
             ) {
                 continue;
             }

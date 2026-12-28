@@ -7,8 +7,11 @@
 //! after every byte and are not part of it.
 
 import { Decoder, HeaderError, type HeaderReason } from "./v2_decoder.js";
+import { admittedPayloadFailure, operationContent } from "./v2_admission.js";
+import { EXECUTABLE, SNAPSHOT, SUMMARY } from "./v2_frame.js";
 import {
     firstPayloadFailure,
+    payloadJudge,
     UnknownCode,
     unknownCode,
 } from "./v2_typed_judge.js";
@@ -78,6 +81,84 @@ function suppression(decoder: Decoder): void {
     }
 }
 
+/** Walks the list of a binding or suppression payload. */
+function records(decoder: Decoder, frameType: bigint): void {
+    const count = decoder.head(4);
+    for (let index = 0n; index < count; index++) {
+        if (frameType === BINDINGS) binding(decoder);
+        else suppression(decoder);
+    }
+}
+
+/**
+ * Whether the first value that decides a content frame of types 1 to 7, in its content record and
+ * then in its verified payload, is one that a segment above the reader's version may hold and the
+ * reader does not (P2-62). The rules that need the segment are not judged here.
+ */
+export function holdsNewerValue(
+    frameType: bigint,
+    content: Uint8Array,
+    payload: Uint8Array,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): boolean {
+    try {
+        if (frameType === BINDINGS || frameType === SUPPRESSION) {
+            records(new Decoder(payload, 0), frameType);
+        } else {
+            payloadJudge(
+                frameType,
+                content,
+                registryVersion,
+                readerVersion,
+            )?.(payload);
+        }
+    } catch (error) {
+        if (error instanceof HeaderError) return false;
+        if (error instanceof UnknownCode) {
+            return (
+                unknownCode(error, registryVersion, readerVersion) === undefined
+            );
+        }
+        throw error;
+    }
+    return false;
+}
+
+/**
+ * Whether the first value of the content record that decides the frame is one of a later registry
+ * version than the reader's: P2-62 gives the frame its outcome there, before its payload is judged.
+ */
+export function holdsNewerContentValue(
+    frameType: bigint,
+    content: Uint8Array | undefined,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): boolean {
+    try {
+        if (frameType === EXECUTABLE) {
+            if (content !== undefined) {
+                operationContent(
+                    frameType,
+                    content,
+                    registryVersion > readerVersion,
+                );
+            }
+        } else {
+            payloadJudge(frameType, content, registryVersion, readerVersion);
+        }
+    } catch (error) {
+        if (error instanceof HeaderError) return false;
+        if (error instanceof UnknownCode) {
+            return (
+                unknownCode(error, registryVersion, readerVersion) === undefined
+            );
+        }
+        throw error;
+    }
+    return false;
+}
+
 /** A typed failure of the grammar: its reason and the payload-relative offset where it is decided. */
 export interface TypedFailure {
     reason: HeaderReason;
@@ -100,6 +181,20 @@ export function firstTypedFailure(
     registryVersion: bigint,
     readerVersion: bigint,
 ): TypedFailure | undefined {
+    if (
+        frameType === SNAPSHOT ||
+        frameType === SUMMARY ||
+        frameType === EXECUTABLE
+    ) {
+        return admittedPayloadFailure(
+            frameType,
+            content,
+            payload,
+            refused,
+            registryVersion,
+            readerVersion,
+        );
+    }
     if (frameType !== BINDINGS && frameType !== SUPPRESSION) {
         return firstPayloadFailure(
             frameType,
@@ -113,11 +208,7 @@ export function firstTypedFailure(
     const decoder = new Decoder(payload, 0);
     decoder.readLimit = refused;
     try {
-        const count = decoder.head(4);
-        for (let index = 0n; index < count; index++) {
-            if (frameType === BINDINGS) binding(decoder);
-            else suppression(decoder);
-        }
+        records(decoder, frameType);
     } catch (error) {
         if (error instanceof HeaderError) {
             return error.reason === "out_of_range"

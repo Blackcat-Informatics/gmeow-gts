@@ -17,12 +17,13 @@ from .frame import (
     Frame,
     ReferenceStorage,
     UnknownStorage,
+    _is_cbor_root,
     _payload_digest,
     _PayloadFields,
     _read_payload_fields,
     _storage_matches,
 )
-from .framing import CBOR_PAYLOAD_TYPES, NESTING_LIMIT, depth_refusal
+from .framing import NESTING_LIMIT, depth_refusal
 
 if TYPE_CHECKING:
     from .marks import MarkLimits
@@ -72,6 +73,12 @@ class PayloadCheck:
     # The codec or storage tag of an unknown codec: the subject of its finding.
     codec: int | None = None
     pending: "_PendingPayload | None" = field(default=None, compare=False, repr=False)
+    # The decoded payload of a frame refused for depth: the content stage lifts the
+    # refusal when a value of the content record decides the frame (P3 1.4, step 1).
+    refused: bytes | memoryview | None = field(default=None, compare=False, repr=False)
+    # Whether the reason is that of the target of a `stored_reference`, whose own
+    # finding identifies the refusal (P1-40c): the referring frame has no finding.
+    inherited: bool = False
 
     def finish(self) -> "PayloadCheck":
         return self if self.pending is None else self.pending.finish()
@@ -142,8 +149,6 @@ class PayloadBudget:
         self.slot = 0
         self._synced_slot = -1
         self.defer = False
-        # Set by the reader of registry version 3 or later (P1 6.3a).
-        self.bound_nesting = False
         # The registry version the reader declares, and that of the segment whose
         # frames are checked: a deep payload's typed grammar is judged by P1 2.7.
         self.reader_version = 1
@@ -259,6 +264,7 @@ class PayloadBudget:
         starts: tuple[int, ...],
         *,
         newer: bool,
+        frame_type: int | None = None,
         reference: bool = False,
         segment_version: int = 1,
     ) -> PayloadCheck:
@@ -284,7 +290,7 @@ class PayloadBudget:
                 return (
                     PayloadCheck(checked.state, checked.stored_matches)
                     if checked.reason == "codec_constraint"
-                    else checked
+                    else refuse_unjudged(frame_type, checked, self.reader_version)
                 )
 
             return PayloadCheck(
@@ -292,7 +298,8 @@ class PayloadBudget:
             )
         if result.reason == "codec_constraint":
             return PayloadCheck(result.state, result.stored_matches)
-        return result
+        # A field rule gave the frame its `malformed_value`: its content is not judged.
+        return refuse_unjudged(frame_type, result, self.reader_version)
 
     def _check_sealed(self, frame: Frame, stored: bool | None) -> PayloadCheck:
         """Check a sealed frame's stored bytes as its container payload (P8 6.1)."""
@@ -409,7 +416,7 @@ class PayloadBudget:
             if target is None or target.state == "damaged":
                 return PayloadCheck("damaged", stored, "reference_target")
             if target.state == "unchecked":
-                return PayloadCheck("unchecked", stored, target.reason, target.count)
+                return _inherited(target.reason, target.count)
             assert target.decoded is not None
             decoded = target.decoded
             if len(decoded) != length:
@@ -419,23 +426,99 @@ class PayloadBudget:
             if len(decoded) != length:
                 return PayloadCheck("damaged", stored, "decoded_length")
 
-        if _payload_digest(decoded) != frame.payload_digest:
-            return PayloadCheck("damaged", stored, "payload_digest")
-        if (
-            self.bound_nesting
-            and isinstance(frame, Frame)
-            and frame.frame_type in CBOR_PAYLOAD_TYPES
-        ):
-            refusal = depth_refusal(decoded, NESTING_LIMIT)
-            # Imported here: the typed grammars import the reader, which imports us.
-            from ._nesting_probe import fails_before_refusal
+        return self._judge_decoded(frame, stored, decoded)
 
-            if refusal is not None and not fails_before_refusal(
-                frame, decoded, refusal, self.segment_version, self.reader_version
-            ):
-                # P1 6.3a form 2: the frame is refused for the depth of its payload
-                # unless its typed grammar fails on bytes before the refused item.
-                return PayloadCheck(
-                    "unchecked", stored, "nesting_depth", NESTING_LIMIT + 1
-                )
-        return PayloadCheck("verified", stored, decoded=decoded)
+    def _judge_decoded(
+        self,
+        frame: Frame | _PayloadFields,
+        stored: bool | None,
+        decoded: bytes | memoryview,
+    ) -> PayloadCheck:
+        checked = _check_digest(frame, stored, decoded)
+        if checked.state == "verified" and isinstance(frame, Frame):
+            return judge_depth(
+                frame, checked, self.segment_version, self.reader_version
+            )
+        return checked
+
+
+def _check_digest(
+    frame: Frame | _PayloadFields, stored: bool | None, decoded: bytes | memoryview
+) -> PayloadCheck:
+    if _payload_digest(decoded) != frame.payload_digest:
+        return PayloadCheck("damaged", stored, "payload_digest")
+    return PayloadCheck("verified", stored, decoded=decoded)
+
+
+def judge_depth(
+    frame: Frame, check: PayloadCheck, segment_version: int, reader_version: int
+) -> PayloadCheck:
+    """Refuse a verified payload that nests too deep (P1 6.3a, form 2).
+
+    The bound holds in a segment of any declared version. The refusal keeps the decoded
+    bytes for the content stage, which lifts it when a content value decides the frame.
+    """
+    # Imported here: the typed grammars import the reader, which imports this module.
+    from ._nesting_probe import refused_for_depth
+
+    assert check.decoded is not None
+    if not refused_for_depth(frame, check.decoded, segment_version, reader_version):
+        return check
+    return PayloadCheck(
+        "unchecked",
+        check.stored_matches,
+        "nesting_depth",
+        NESTING_LIMIT + 1,
+        refused=check.decoded,
+    )
+
+
+def refuse_unjudged(
+    frame_type: int | None, check: PayloadCheck, reader_version: int
+) -> PayloadCheck:
+    """Refuse a payload that nests too deep where no rule of the part is judged.
+
+    No typed finding is made for the frame, so none stands before the refusal (P1 6.3a,
+    SHALLOW FINDINGS).
+    """
+    if (
+        check.state != "verified"
+        or check.decoded is None
+        or not _is_cbor_root(frame_type, reader_version)
+        or depth_refusal(check.decoded) is None
+    ):
+        return check
+    return PayloadCheck(
+        "unchecked", check.stored_matches, "nesting_depth", NESTING_LIMIT + 1
+    )
+
+
+def settle_reference(
+    frame: Frame,
+    check: PayloadCheck,
+    target: PayloadCheck,
+    segment_version: int,
+    reader_version: int,
+) -> PayloadCheck:
+    """Recheck a `stored_reference` whose target the content stage has decided.
+
+    The wire phase resolves the reference against the depth refusal that it made of the
+    target, which the content stage can lift or make (P1 3.1a, P1-40c).
+    """
+    if check.reason not in (None, "nesting_depth", "decoded_length", "payload_digest"):
+        return check
+    if target.reason == "nesting_depth":
+        return _inherited(target.reason, target.count)
+    if not check.inherited or target.state != "verified":
+        return check
+    assert target.decoded is not None
+    if len(target.decoded) != frame.decoded_length:
+        return PayloadCheck("damaged", None, "decoded_length")
+    checked = _check_digest(frame, None, target.decoded)
+    if checked.state != "verified":
+        return checked
+    return judge_depth(frame, checked, segment_version, reader_version)
+
+
+def _inherited(reason: PayloadReason | None, count: int | None) -> PayloadCheck:
+    return PayloadCheck("unchecked", None, reason, count, inherited=True)

@@ -140,7 +140,7 @@ GtsV2FramePayload >> resultForDigest: computed nestingTyped: typed retaining: re
 		failure := typed value: bytes value: refusal.
 		^ failure
 			ifNil: [ GtsV2PayloadResult state: #unchecked reason: 'nesting_depth' count: GtsV2CborWalker nestingLimit + 1 ]
-			ifNotNil: [ (GtsV2PayloadResult state: #verified reason: nil count: nil) typedFailure: failure ] ].
+			ifNotNil: [ ((GtsV2PayloadResult state: #verified reason: nil count: nil) typedFailure: failure) keepDecoded: (retain ifTrue: [ bytes ]) ] ].
 	^ (GtsV2PayloadResult state: #verified reason: nil count: nil) keepDecoded: (retain ifTrue: [ bytes ])
 ]
 

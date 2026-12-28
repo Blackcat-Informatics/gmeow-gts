@@ -5,6 +5,9 @@ package ca.blackcatinformatics.gts.v2
 
 import java.math.BigInteger
 
+/** The frame type `empty_graphs`, whose content record is `[row_count]` (P3 section 3). */
+internal const val EMPTY_GRAPHS_TYPE = 5
+
 private val UINT_MAX: BigInteger = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 private val BLOCK_SIZES = intArrayOf(4, 7, 2, 4, 6, 2, 3)
 private const val LAST_FRAME_TYPE = 16
@@ -70,10 +73,18 @@ internal class PayloadWalk(private val w: RecordWalk) {
         return value.toInt()
     }
 
-    /** The content record of a row frame of type 2 to 4: the order code, then the count (P3 section 3). */
-    fun rowsContent() {
-        w.record(2)
-        code(2)
+    /**
+     * The content record of a row frame of type 2 to 5 in the order of its fields: the order code of types 2 to 4, then
+     * `row_count`, which is at least 1 (P3-23).
+     */
+    fun rowsContent(frameType: Int) {
+        if (frameType == EMPTY_GRAPHS_TYPE) {
+            w.record(1)
+        } else {
+            w.record(2)
+            code(2)
+        }
+        uint(1uL)
     }
 
     /** A signed integer: a head of major type 0 or 1, as a value. */

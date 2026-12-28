@@ -5,6 +5,8 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.NESTING_LIMIT
+import ca.blackcatinformatics.gts.v2.RegistryVersions
 
 /** Whole-input item walk for the GTS v2 reader (P7 sections 3.1 and 3.2). */
 
@@ -32,6 +34,9 @@ enum class Dispatch : Decision {
     NOT_THIS_FORMAT,
     ITEM_COUNT,
     READ_FAILED,
+
+    /** The first item of the input holds an item at depth [NESTING_LIMIT] + 1 (P1 6.3a). */
+    NESTING_DEPTH,
     ;
 
     val text: String get() = name.lowercase()
@@ -151,7 +156,8 @@ data class ReadFailure(val offset: Long, val length: Long) {
 /**
  * Generation dispatch and item observations for a whole byte input. `payloadBudget` is the decoded
  * total of the read: the inner payloads of sealed frames charge it too. `readFailure` is the failed read at which the
- * walk stopped, null when the walk did not meet one (P1 6.6).
+ * walk stopped, null when the walk did not meet one (P1 6.6). `depthRefusal` is the offset of the first byte of the item at
+ * depth `NESTING_LIMIT + 1` in the wire framing at which the read ended (P1 6.3a, P7 3.1), null when it met none.
  */
 data class WireRead(
     val opening: Opening,
@@ -162,12 +168,16 @@ data class WireRead(
     val readerRegistry: ULong = DEFAULT_READER_REGISTRY,
     val readFailure: ReadFailure? = null,
     val itemsDelimited: ULong = 0uL,
+    val depthRefusal: Long? = null,
 ) {
     internal var forwardRecoveries: List<RecoveryRun> = emptyList()
     internal var displacedChecks: List<ForwardSignature> = emptyList()
 
-    /** Whether the walk stopped before the end of the bytes, at `items_per_read` or at a failed read: no fold is formed (P1 6.4, P5 4.3). */
-    val stopped: Boolean get() = itemLimitOffset != null || readFailure != null
+    /**
+     * Whether the walk stopped before the end of the bytes, at `items_per_read`, at a depth refusal of the wire framing or at
+     * a failed read: no fold is formed (P1 6.4, P5 4.3, P7 3.1).
+     */
+    val stopped: Boolean get() = itemLimitOffset != null || readFailure != null || depthRefusal != null
 }
 
 /** The registry version a read implements by default (P1 2.7): the current registry. */
@@ -344,9 +354,15 @@ private class ItemWalk(
         var failure: FramingReason? = null
         val nextOffset =
             try {
-                itemEnd(input, start, end)
+                itemEnd(input, start, end, NESTING_LIMIT)
             } catch (error: ItemFramingError) {
-                if (error.reason == FramingReason.TORN_TAIL && end < input.size) return null
+                if (error.reason != FramingReason.UNDELIMITABLE_INPUT && end < input.size) return null
+                if (error.reason == FramingReason.NESTING_DEPTH) {
+                    // The read ends at the first byte of the refused item (P1 6.3a): nothing after it is delimited,
+                    // counted or held. The boundary ends at that byte.
+                    offset = input.size
+                    return Boundary(start, error.examinedEnd, FramingReason.NESTING_DEPTH)
+                }
                 // The bytes of an incomplete last item that the failed read cut off are unread, not a torn tail (P1 P1-73).
                 if (error.reason == FramingReason.TORN_TAIL && failed) return null
                 failure = error.reason
@@ -375,7 +391,7 @@ private class ItemWalk(
     /** Capture each accepted interpretation of a complete lost item while its primary successors are held. */
     fun prefixRecoveries(scanner: ResyncScanner, budget: PayloadBudget, item: Boundary, previous: Boundary?, successors: Boolean): RecoveryRun? {
         if (forwardStoredLimit == null || item.failure != null || !keptWhole(item)) return null
-        val countAtItem = count - held.count { it.failure != FramingReason.TORN_TAIL }.toULong()
+        val countAtItem = count - held.count { it.failure != FramingReason.TORN_TAIL && it.failure != FramingReason.NESTING_DEPTH }.toULong()
         if (countAtItem >= itemLimit) return null
         val start = if (previous != null && keptWhole(previous)) previous.offset + 1 else item.offset
         // Candidates before the split can be decided with the lost item alone. Scan that range once.
@@ -502,6 +518,8 @@ private fun WireWalk.openInput(firstAndSecond: Boolean): Opening {
     if (data.size == 0L) return Opening(if (walk.failed) Dispatch.READ_FAILED else Dispatch.EMPTY_INPUT)
     val first = walk.take() ?: return Opening(if (walk.stoppedAt == null) Dispatch.READ_FAILED else Dispatch.ITEM_COUNT)
 
+    if (first.failure == FramingReason.NESTING_DEPTH) return Opening(Dispatch.NESTING_DEPTH, firstItem = first)
+
     val decision: Decision
     val failure = first.failure
     if (failure != null) {
@@ -588,13 +606,14 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
             try {
                 decodeFrameAt(data, offset, segment.registryVersion, readerRegistry)
             } catch (error: FrameError) {
-                val check = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope, known >= STRING_INDEX_FRAME)
                 val frameType =
                     try {
                         Decoder(data, starts[0], ::FrameError).uint()
                     } catch (_: FrameError) {
                         null
                     }
+                val prepared = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope, known >= STRING_INDEX_FRAME)
+                val check = { unjudgedDepth(prepared(), frameType, RegistryVersions(segment.registryVersion, readerRegistry)) }
                 val frame = WireFrame(segment.items.size, frameType, fields.transparent, error, link, unchecked, detached,
                     isIndex(frameType, minOf(readerRegistry, segment.registryVersion)))
                 return Pair(checked(frame, check).also { remember(segment, it, false) }, withoutWitness)
@@ -603,7 +622,7 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
         val target = if (storage is ReferenceStorage) referenceTarget(segment, storage.target, decoded.frameType) else null
         val frame = WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, unchecked, detached,
             isIndex(decoded.frameType, minOf(readerRegistry, segment.registryVersion)))
-        return Pair(checked(frame, budget.prepare(decoded, segment.scope, target)).also { remember(segment, it, storage !is ReferenceStorage) }, withoutWitness)
+        return Pair(checked(frame, budget.prepare(decoded, segment.scope, RegistryVersions(segment.registryVersion, readerRegistry), target)).also { remember(segment, it, storage !is ReferenceStorage) }, withoutWitness)
     }
 
     /** Records an ordinary frame as a target that a later `stored_reference` of the segment may name (P1-40c). */
@@ -723,8 +742,9 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
             budget,
             itemLimitOffset = if (opening.decision == Dispatch.ITEM_COUNT) 0 else null,
             readerRegistry = readerRegistry,
-            readFailure = failure.takeIf { opening.decision != Dispatch.ITEM_COUNT },
+            readFailure = failure.takeIf { opening.decision != Dispatch.ITEM_COUNT && opening.decision != Dispatch.NESTING_DEPTH },
             itemsDelimited = walk.count,
+            depthRefusal = opening.firstItem?.end?.takeIf { opening.decision == Dispatch.NESTING_DEPTH },
         ).also(::attachObservations)
 
     val segments = ArrayList<WireSegment>()
@@ -744,9 +764,18 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
     if (opening.refusal != null) segment.refusals.add(opening.refusal)
     var previous = segment.opener.item
     var completed = true
+    var depthRefusal: Long? = null
     while (true) {
         val boundary = walk.take() ?: break
         budget.forwardTrace?.advanceTo(maxOf(visible, boundary.end))
+        if (boundary.failure == FramingReason.NESTING_DEPTH) {
+            // P1 6.3a stop rule: no scan and no later item; a pending frame has no witness (P7 3.1).
+            segment.settleWitness(kept = false)
+            recordSegment(segment.finish(data, previous.end))
+            depthRefusal = boundary.end
+            completed = false
+            break
+        }
         var item: Item? = null
         var opener: Opener? = null
         var frame: WireFrame? = null
@@ -864,5 +893,6 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
     if (repairs.isNotEmpty() && failure == null) {
         repaired = ByteString(data.patched(repairs.map { it.offset to it.data }))
     }
-    return WireRead(opening, budget, segments, walk.stoppedAt, repaired, readerRegistry, failure.takeIf { walk.stoppedAt == null }, walk.count).also(::attachObservations)
+    val failed = failure.takeIf { walk.stoppedAt == null && depthRefusal == null }
+    return WireRead(opening, budget, segments, walk.stoppedAt, repaired, readerRegistry, failed, walk.count, depthRefusal).also(::attachObservations)
 }

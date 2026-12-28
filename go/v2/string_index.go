@@ -4,7 +4,6 @@
 package v2
 
 import (
-	"math"
 	"math/bits"
 	"slices"
 
@@ -104,7 +103,7 @@ func (f unitFilter) contains(key uint64) bool {
 // checkStringIndexPayload checks the P5-23d grammar of a decoded payload. No count is
 // trusted for an allocation: the fingerprints are a view of the payload.
 func checkStringIndexPayload(payload []byte) (unitFilter, *contentFailure) {
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	c.record(4)
 	var f unitFilter
 	f.seed = c.uint()
@@ -123,27 +122,6 @@ func checkStringIndexPayload(payload []byte) (unitFilter, *contentFailure) {
 		return unitFilter{}, failure
 	}
 	return f, nil
-}
-
-func (p *cursor) stringIndexPayload() {
-	p.record(4)
-	p.uint()
-	start := p.pos
-	length := p.uint()
-	if !p.stopped() && (length < minFilterSegment || length > maxFilterSegment || length&(length-1) != 0) {
-		p.fail(OutOfRange, start)
-	}
-	start = p.pos
-	count := p.uintIn(1, math.MaxUint64, OutOfRange)
-	if !p.stopped() && count > (1<<32-1)/length-2 {
-		p.fail(OutOfRange, start)
-	}
-	start = p.pos
-	fingerprints := p.bytes(-1)
-	if !p.stopped() && uint64(len(fingerprints)) != 2*(count+2)*length {
-		p.fail(WrongLength, start)
-	}
-	p.end()
 }
 
 // stringIndexBinding is the content record of a string index: the occurrence it

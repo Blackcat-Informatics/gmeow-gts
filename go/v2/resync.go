@@ -116,8 +116,6 @@ type itemWalk struct {
 	offset int
 	count  uint64
 	limit  uint64
-	// depthLimit is zero when no nesting bound applies.
-	depthLimit int
 	// examined follows offset while a recovery lookahead ends inside an item.
 	examined int
 	framer   itemFramer
@@ -132,7 +130,7 @@ func (w *itemWalk) delimit(limit int) (boundary, bool) {
 	if w.examined >= limit {
 		return boundary{}, false
 	}
-	n, reason := w.framer.advance(w.data[w.examined:limit], w.depthLimit)
+	n, reason := w.framer.advance(w.data[w.examined:limit], nestingLimit)
 	w.examined += n
 	if reason == TornTail && limit < len(w.data) {
 		return boundary{}, false

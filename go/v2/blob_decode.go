@@ -70,7 +70,7 @@ func decodeUnitEntries(payload []byte, recipe bool, entryCount, totalLength uint
 	if entryCount < 1 || (recipe && entryCount < 2) {
 		return nil, &contentFailure{reason: OutOfRange}
 	}
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	entries := foldColumn(c, func() unitEntry {
 		c.record(2)
 		var entry unitEntry
@@ -144,7 +144,7 @@ func decodePack(payload []byte, memberCount, unitLength uint64, newer bool) ([]f
 	if memberCount == 0 {
 		return nil, &contentFailure{reason: OutOfRange}
 	}
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	c.record(2)
 	directory := foldColumn(c, func() packDirectoryEntry { return readPackMember(c, newer) })
 	bodies := c.body(2)

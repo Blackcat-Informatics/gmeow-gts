@@ -20,7 +20,7 @@ GtsV2SealedFinding class >> reasonCodeOf: name [
 		'unregistered_value'. 7. 'unordered_or_repeated'. 8. 'inconsistent_counts'. 9.
 		'forbidden_combination'. 10. 'codec_constraint'. 11. 'payload_digest'. 12. 'decoded_length'. 13.
 		'decode_failed'. 16. 'decoded_size'. 30. 'total_decoded'. 86. 'padding'. 93. 'sealed_ordinal'. 94.
-		'sealed_members'. 95. 'failed_openings'. 96. 'aead'. 97. 'commitment'. 98 }) at: name
+		'sealed_members'. 95. 'failed_openings'. 96. 'aead'. 97. 'commitment'. 98. 'nesting_depth'. 100 }) at: name
 ]
 
 { #category : #initialization }

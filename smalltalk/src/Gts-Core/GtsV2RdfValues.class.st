@@ -62,7 +62,7 @@ GtsV2RdfValues >> declare: type digest: digest size: length count: count bytes: 
 	| entries parts total actual key |
 	count < (type = 10 ifTrue: [ 2 ] ifFalse: [ 1 ])
 		ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
-	entries := GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :entry |
+	entries := GtsV2RdfColumns readItem: bytes with: [ :entry |
 		| pair |
 		pair := entry fields: 2.
 		{ (GtsV2RdfColumns body: pair next size: 32). pair next uint } ].

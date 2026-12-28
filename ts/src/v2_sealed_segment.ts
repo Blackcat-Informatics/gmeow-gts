@@ -16,9 +16,10 @@ import {
     type WorkBudget,
 } from "./v2_budget.js";
 import { judgeBlobFrame, PACK_FRAME } from "./v2_blobs.js";
+import { FoldStop } from "./v2_content.js";
 import { RdfProjectionError } from "./v2_rdf_cursor.js";
 import { snapshotPayload } from "./v2_admission.js";
-import { HeaderError } from "./v2_decoder.js";
+import { Decoder, HeaderError } from "./v2_decoder.js";
 import type { WireFrame, WireSegment } from "./v2_segment.js";
 import {
     judgeKeysFrame,
@@ -29,6 +30,8 @@ import {
 } from "./v2_keys.js";
 import { contextHash } from "./v2_integrity.js";
 import { SNAPSHOT, type Frame } from "./v2_frame.js";
+import { NESTING_LIMIT } from "./v2_framing.js";
+import { nestingState, type PayloadState } from "./v2_payload.js";
 import {
     checkInnerPayload,
     decodeSealedContent,
@@ -41,7 +44,6 @@ import {
     openSealed,
     parsePackDirectory,
     parseSealedInner,
-    type InnerRecord,
     type MemberEntry,
 } from "./v2_sealed.js";
 import {
@@ -82,6 +84,8 @@ export interface InnerFrame {
     decodedLength: bigint;
     payloadDigest: Uint8Array;
     decoded: Uint8Array;
+    /** The state of the inner payload as a clear frame has it: verified, or refused for depth. */
+    state: PayloadState;
     /** For a `sealed_members` frame, its entries in the order of P8 8.3. */
     members?: MemberEntry[];
 }
@@ -92,7 +96,11 @@ export interface SealedFrameOutcome extends MemberPassOutcome {
     fold: SealFold;
     /** The payload state the opening leaves the frame with, when the opening changed it (P8 7.2). */
     payload?: "verified" | "damaged" | "unchecked";
-    /** The inner frame, when the frame opened and passed steps 8 and 9 (P8 6.7). */
+    /**
+     * The inner frame, when the frame opened and passed steps 8 and 9 (P8 6.7). A payload refused
+     * for depth leaves the frame opaque with no finding here: the fold of the segment settles the
+     * refusal as it does for a clear frame, and its reader reports it.
+     */
     inner?: InnerFrame;
 }
 
@@ -156,16 +164,6 @@ function envelopeOf(frame: WireFrame) {
 }
 
 /**
- * The registry columns of P8-6: a `keys` frame is neither critical nor transparent, and a
- * `sealed` frame is critical and not transparent. Returns whether the frame's flags hold.
- */
-function flagsOf(envelope: Frame, sealed: boolean): boolean {
-    return sealed
-        ? envelope.critical && !envelope.transparent
-        : !envelope.critical && !envelope.transparent;
-}
-
-/**
  * The payload check of a sealed frame (P8 7.2 step 1): the stored bytes are `C`, compared with
  * `decoded_length` and `payload_digest` whatever the storage field holds, since no codec is run.
  * Returns the damage reason, or `undefined` when the payload is consistent.
@@ -183,14 +181,19 @@ function sealedPayloadDamage(
     return same ? undefined : "payload_digest";
 }
 
-/** The key index of a sealed frame, read from its envelope alone (P8 4.3). */
+/**
+ * The key index of a sealed frame, read from its content record whatever its other fields, link,
+ * payload or outcome (P8 4.3), or `undefined` when it cannot be read.
+ */
 function keyIndexOf(frame: WireFrame): bigint | undefined {
-    const envelope = envelopeOf(frame);
-    if (envelope === undefined || envelope.frameType !== SEALED_FRAME) {
-        return undefined;
+    if (frame.frameType !== SEALED_FRAME) return undefined;
+    try {
+        const content = new Decoder(frame.content, 0);
+        return content.head(4) === 0n ? undefined : content.uint();
+    } catch (error) {
+        if (error instanceof HeaderError) return undefined;
+        throw error;
     }
-    const content = decodeSealedContent(envelope.content);
-    return content.tag === "ok" ? content.content.keyIndex : undefined;
 }
 
 /**
@@ -294,7 +297,10 @@ export function openSealedSegment(
     };
 
     let ordinal = 0n;
-    let stopped = false;
+    const fold = new FoldStop(
+        opener.header.registryVersion,
+        input.readerRegistry,
+    );
     for (const frame of segment.frames) {
         const thisOrdinal = ordinal;
         if (
@@ -305,26 +311,14 @@ export function openSealedSegment(
         }
         const envelope = envelopeOf(frame);
         if (frame.frameType === KEYS_FRAME) {
+            // A frame after a stop is not judged (P7 R11).
+            if (fold.stopped) continue;
             if (
                 envelope === undefined ||
                 frame.link.state === "broken" ||
                 frame.payload.state.kind !== "verified"
             ) {
                 keys.push({ position: frame.position, applied: false });
-                continue;
-            }
-            if (!flagsOf(envelope, false)) {
-                findings.push({
-                    code: "malformed_value",
-                    reason: "forbidden_combination",
-                    position: frame.position,
-                    ...spanOf(frame.position),
-                });
-                keys.push({
-                    position: frame.position,
-                    applied: false,
-                    reason: "forbidden_combination",
-                });
                 continue;
             }
             const judged = judgeKeysFrame({
@@ -362,9 +356,18 @@ export function openSealedSegment(
             keys.push({ position: frame.position, applied: true });
             continue;
         }
-        if (frame.frameType !== SEALED_FRAME) continue;
-        // A critical inner type that this reader does not hold stops the fold: a later frame stays unopened (P8-33).
-        if (stopped) {
+        if (frame.frameType !== SEALED_FRAME) {
+            fold.observe({
+                frameType: frame.frameType,
+                critical: frame.critical === true,
+                broken: frame.link.state === "broken",
+                content: frame.content,
+                state: frame.payload.state,
+            });
+            continue;
+        }
+        // A sealed frame after a stop of the fold, by a clear or an inner frame, stays unopened (P8-33).
+        if (fold.stopped) {
             outcomes.push({
                 position: frame.position,
                 fold: { state: "opaque", reason: "stopped" },
@@ -390,7 +393,16 @@ export function openSealedSegment(
             outcome.fold.state === "opaque" &&
             outcome.fold.reason === "unsupported_critical"
         ) {
-            stopped = true;
+            fold.stopped = true;
+        }
+        if (outcome.inner !== undefined) {
+            fold.observe({
+                frameType: outcome.inner.frameType,
+                critical: true,
+                broken: false,
+                content: outcome.inner.content,
+                state: outcome.inner.state,
+            });
         }
         const index = keyIndexOf(frame);
         if (index !== undefined) sealedBefore.add(index);
@@ -460,15 +472,6 @@ function openFrame(args: OpenFrameArgs): FrameResult {
     // procedure.
     const envelope = envelopeOf(frame);
     if (frame.transparent || envelope === undefined) return opaque("malformed");
-    if (!flagsOf(envelope, true)) {
-        findings.push({
-            code: "malformed_value",
-            reason: "forbidden_combination",
-            position,
-            ...span,
-        });
-        return opaque("malformed");
-    }
     if (frame.link.state === "broken") return opaque("chain_break");
     if (frame.payload.state.kind === "unchecked") {
         return opaque("exceeds_capacity", "unchecked");
@@ -550,6 +553,19 @@ function openFrame(args: OpenFrameArgs): FrameResult {
         args.registryVersion,
         args.input.readerRegistry,
     );
+    if (parsed.tag === "nesting_depth") {
+        // A depth refusal is judged only now that the cipher and the commitment have accepted the
+        // frame, so it is no decryption oracle (P8 7.2 DEPTH); it counts no failed opening. In the
+        // inner record it is the result of step 8, and steps 9 and 10 are not reached.
+        findings.push({
+            code: "exceeds_capacity",
+            reason: "nesting_depth",
+            position,
+            count: BigInt(NESTING_LIMIT + 1),
+            ...span,
+        });
+        return opaque("exceeds_capacity", "unchecked");
+    }
     if (parsed.tag === "malformed") return malformed(parsed.reason);
 
     // Step 9: the inner payload (P1 5.4, steps 1, 5 and 7).
@@ -577,7 +593,33 @@ function openFrame(args: OpenFrameArgs): FrameResult {
         return opaque("unsupported_critical", "verified");
     }
 
-    // Step 10: the rules of the inner type that its fold judges.
+    // Step 10: the rules of the inner type that its fold judges. The inner payload is refused for
+    // depth as the payload of a clear frame of that type is (P8 7.2 DEPTH, P1 section 6.3a). No
+    // clear frame carries `sealed_members`, whose grammar fails before any item at the bound.
+    const frameType = innerFrameType(parsed.record.innerType);
+    const inner: InnerFrame = {
+        innerType: parsed.record.innerType,
+        frameType,
+        content: parsed.record.content,
+        decodedLength: parsed.record.decodedLength,
+        payloadDigest: parsed.record.payloadDigest,
+        decoded: payload.decoded,
+        state:
+            parsed.record.innerType === INNER_SEALED_MEMBERS
+                ? { kind: "verified", decoded: payload.decoded }
+                : nestingState(
+                      frameType,
+                      payload.decoded,
+                      args.input.readerRegistry,
+                      {
+                          content: parsed.record.content,
+                          registryVersion: args.registryVersion,
+                      },
+                  ),
+    };
+    if (inner.state.kind === "unchecked") {
+        return { ...opaque("exceeds_capacity", "unchecked"), inner };
+    }
     if (parsed.record.innerType === INNER_SNAPSHOT) {
         try {
             snapshotPayload(payload.decoded);
@@ -592,15 +634,7 @@ function openFrame(args: OpenFrameArgs): FrameResult {
             return opaque("malformed", "verified");
         }
     }
-    return foldInner(
-        parsed.record,
-        payload.decoded,
-        position,
-        args.ordinal,
-        findings,
-        span,
-        args.state,
-    );
+    return foldInner(inner, position, args.ordinal, findings, span, args.state);
 }
 
 /** The findings and the state of a step 9 that does not verify, in the reasons of P1. */
@@ -648,37 +682,29 @@ function reportPayload(
     }
 }
 
+/** The frame type that an inner type names: `external` is 12 and `pack` is 13 (P8 3.2). */
+function innerFrameType(innerType: bigint): bigint {
+    if (innerType === 8n) return 12n;
+    if (innerType === PACK_INNER) return PACK_FRAME;
+    if (innerType === INNER_SNAPSHOT) return SNAPSHOT;
+    return innerType;
+}
+
 /**
  * Step 10 of P8 7.2 for an inner frame that passed steps 8 and 9: the inner type's own rules.
  * For `sealed_members` these are the grammar, count, first and order of P8-43; the other types'
  * fold rules are not judged here, and their inner frame is returned for the fold of its type.
  */
 function foldInner(
-    record: InnerRecord,
-    decoded: Uint8Array,
+    inner: InnerFrame,
     position: number,
     ordinal: bigint,
     findings: SealFinding[],
     span: { offset: number; length: number },
     state: MemberPassOutcome,
 ): FrameResult {
-    const frameType =
-        record.innerType === 8n
-            ? 12n
-            : record.innerType === 9n
-              ? 13n
-              : record.innerType === INNER_SNAPSHOT
-                ? SNAPSHOT
-                : record.innerType;
-    const inner = {
-        innerType: record.innerType,
-        frameType,
-        content: record.content,
-        decodedLength: record.decodedLength,
-        payloadDigest: record.payloadDigest,
-        decoded,
-    };
-    if (record.innerType === PACK_INNER) {
+    const { content, decoded } = inner;
+    if (inner.innerType === PACK_INNER) {
         const parsed = parsePackDirectory(decoded);
         if (parsed.tag === "malformed") {
             findings.push({
@@ -694,7 +720,7 @@ function foldInner(
             };
         }
         try {
-            judgeBlobFrame(PACK_FRAME, record.content, decoded);
+            judgeBlobFrame(PACK_FRAME, content, decoded);
         } catch (error) {
             if (!(error instanceof RdfProjectionError)) throw error;
             findings.push({
@@ -712,8 +738,8 @@ function foldInner(
         state.packMembers = parsed.members;
         return { position, fold: { state: "folded" }, inner };
     }
-    if (record.innerType === INNER_SEALED_MEMBERS) {
-        const judged = judgeMemberIndex(record.content, decoded, ordinal);
+    if (inner.innerType === INNER_SEALED_MEMBERS) {
+        const judged = judgeMemberIndex(content, decoded, ordinal);
         if (judged.tag === "malformed") {
             findings.push({
                 code: "malformed_value",

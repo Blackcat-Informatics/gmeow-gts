@@ -22,7 +22,7 @@ type wireCapture struct {
 
 func newWireCapture(capacity ReadCapacity) wireCapture {
 	return wireCapture{
-		input:       forwardInput{limit: capacity.ItemsPerRead, depth: capacity.depthLimit()},
+		input:       forwardInput{limit: capacity.ItemsPerRead, depth: nestingLimit},
 		capacity:    capacity.StoredBytesPerFrame,
 		reader:      capacity.RegistryVersion,
 		prefixLimit: min(capacity.StoredBytesPerFrame, math.MaxUint64-resyncMax) + resyncMax,

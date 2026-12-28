@@ -30,6 +30,15 @@ bindings:
     - gmeow_gts::test_crate::v2_sealed_ab::the_writer_reproduces_the_pinned_bytes_of_file_a
     - gmeow_gts::test_crate::v2_sealed_ab::the_writer_reproduces_the_pinned_bytes_of_file_b
     - gmeow_gts::v2::sealing::crypto::tests::a_flipped_ciphertext_or_another_place_is_refused
+    - gmeow_gts::v2::sealing::inner::tests::a_deep_inner_record_is_refused_for_depth
+    - gmeow_gts::v2::sealing::inner::tests::a_deep_inner_payload_is_refused_for_depth
+    - gmeow_gts::v2::sealing::inner::tests::a_content_value_failure_stands_before_a_deep_inner_payload
+    - gmeow_gts::v2::sealing::inner::tests::a_shallow_typed_failure_stands_before_a_deep_inner_item
+    - gmeow_gts::v2::sealing::inner::tests::the_id_base_of_a_deep_inner_terms_frame_stands_before_a_newer_order
+    - gmeow_gts::v2::sealing::inner::tests::a_newer_inner_type_within_the_bound_is_unsupported_critical
+    - gmeow_gts::v2::sealing::inner::tests::a_sealed_snapshot_is_no_unknown_type_to_a_reader_of_version_3
+    - gmeow_gts::v2::sealing::inner::tests::an_inner_record_payload_is_judged_as_a_clear_frame_is
+    - gmeow_gts::v2::sealing::inner::tests::a_record_payload_is_typed_before_an_unknown_storage
   examples:
     - gmeow_gts::v2::sealing::SealKeys::derive
 depends: []
@@ -68,6 +77,24 @@ The worked example of the key wrap and of the sealed pack opens under the seed o
 - The padded length of a plaintext follows the Padme rule: lengths of 0 and 1 are kept, and a length that is already a multiple of its quantum is kept.
 <!-- raf:tested-by gmeow_gts::v2::sealing::crypto::tests::padme_reproduces_the_printed_examples -->
 
+- The inner record and the decoded inner payload are roots of their own under the nesting bound of 1024 levels, in a segment of any declared registry version. An item deeper than the bound in either refuses the sealed frame with `exceeds_capacity` and the reason `nesting_depth`, with its payload unchecked. A sealed snapshot, which is not admitted, is the exception.
+<!-- raf:tested-by gmeow_gts::v2::sealing::inner::tests::a_deep_inner_record_is_refused_for_depth,gmeow_gts::v2::sealing::inner::tests::a_deep_inner_payload_is_refused_for_depth -->
+
+- A failure that the bytes before the too-deep item decide stands in place of that refusal: a shape or type failure of the inner record, a value of `inner_content`, or a typed failure of the decoded payload.
+<!-- raf:tested-by gmeow_gts::v2::sealing::inner::tests::a_content_value_failure_stands_before_a_deep_inner_payload,gmeow_gts::v2::sealing::inner::tests::a_shallow_typed_failure_stands_before_a_deep_inner_item,gmeow_gts::v2::sealing::inner::tests::the_id_base_of_a_deep_inner_terms_frame_stands_before_a_newer_order -->
+
+- An opened `bindings` or `suppress` frame is judged by the checks of a clear frame of its type, and a failure leaves it unfolded.
+<!-- raf:tested-by gmeow_gts::v2::sealing::inner::tests::an_inner_record_payload_is_judged_as_a_clear_frame_is -->
+
+- The fields of an inner record are typed before its storage is judged, whether or not an item of the record is deeper than the nesting bound.
+<!-- raf:tested-by gmeow_gts::v2::sealing::inner::tests::a_record_payload_is_typed_before_an_unknown_storage -->
+
+- An inner type that the reader's registry version does not hold, in a segment of a later version, passes the checks of its record and payload and is `unsupported_critical`, which stops the fold of the segment.
+<!-- raf:tested-by gmeow_gts::v2::sealing::inner::tests::a_newer_inner_type_within_the_bound_is_unsupported_critical -->
+
+- A sealed snapshot, inner type 11, is not admitted: the reader opens no snapshot body from a sealed frame and judges the frame `malformed_value` with `unregistered_value`, in a segment of version 3 or later, whatever the body holds and however deep it nests.
+<!-- raf:tested-by gmeow_gts::v2::sealing::inner::tests::a_sealed_snapshot_is_no_unknown_type_to_a_reader_of_version_3 -->
+
 ## Explanation
 
 The keys of one segment are separate from the keys of every other, and the associated data binds a sealed frame to its place, so that a frame moved to another place or another segment fails to open instead of opening to other content. Committing to the key in the synthetic value keeps one ciphertext from opening under two keys. [P8](../v2/P8.md)
@@ -102,4 +129,13 @@ The known-answer tests compare each primitive with its published answer. The wor
 | `gmeow_gts::v2::sealing::SealKeys::derive` | doctest | [Usage](#usage) |
 | `gmeow_gts::v2::sealing::crypto::tests::a_flipped_ciphertext_or_another_place_is_refused` | test | [Constraints](#constraints) |
 | `gmeow_gts::v2::sealing::crypto::tests::padme_reproduces_the_printed_examples` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_content_value_failure_stands_before_a_deep_inner_payload` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_deep_inner_payload_is_refused_for_depth` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_deep_inner_record_is_refused_for_depth` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_newer_inner_type_within_the_bound_is_unsupported_critical` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_record_payload_is_typed_before_an_unknown_storage` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_sealed_snapshot_is_no_unknown_type_to_a_reader_of_version_3` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::a_shallow_typed_failure_stands_before_a_deep_inner_item` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::an_inner_record_payload_is_judged_as_a_clear_frame_is` | test | [Constraints](#constraints) |
+| `gmeow_gts::v2::sealing::inner::tests::the_id_base_of_a_deep_inner_terms_frame_stands_before_a_newer_order` | test | [Constraints](#constraints) |
 <!-- raf:generated:end -->

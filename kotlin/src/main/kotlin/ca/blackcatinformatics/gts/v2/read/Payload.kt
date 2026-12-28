@@ -6,8 +6,14 @@ package ca.blackcatinformatics.gts.v2.read
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.WireInputStream
+import ca.blackcatinformatics.gts.v2.CborField
+import ca.blackcatinformatics.gts.v2.NESTING_REFUSED_DEPTH
+import ca.blackcatinformatics.gts.v2.RegistryVersions
+import ca.blackcatinformatics.gts.v2.cborPayloadTypes
+import ca.blackcatinformatics.gts.v2.firstTypedFailure
 import com.github.luben.zstd.ZstdInputStream
 import java.io.IOException
+import java.math.BigInteger
 
 /** The first oversized stored element, in the order of P7 and PF-dist. */
 internal fun PayloadFields.oversizedElement(ceiling: ULong): ULong? =
@@ -28,6 +34,9 @@ enum class PayloadReason {
     DECODED_LENGTH,
     PAYLOAD_DIGEST,
     REFERENCE_TARGET,
+
+    /** The decoded payload holds an item at depth `NESTING_LIMIT + 1` (P1 6.3a, form 2). */
+    NESTING_DEPTH,
     ;
 
     val text: String get() = name.lowercase()
@@ -48,7 +57,10 @@ internal sealed interface ReferenceTarget {
 
 /**
  * The outcome of a payload check. `count` is the refused size or count of a capacity refusal and
- * `codec` the codec or storage tag of an unknown codec: the subject of its finding.
+ * `codec` the codec or storage tag of an unknown codec: the subject of its finding. `refused` is the decoded payload of a
+ * payload refused for its depth, which the content stage reads when a value of the content record decides the frame first
+ * (P1 6.3a, SHALLOW FINDINGS). `inherited` marks the `unchecked` state and reason that a `stored_reference` takes from its
+ * target: the target's finding identifies the refusal, and the reference has no finding of its own for it (P1-40c).
  */
 data class PayloadCheck(
     val state: PayloadState,
@@ -57,6 +69,8 @@ data class PayloadCheck(
     val count: ULong? = null,
     val decoded: ByteString? = null,
     val codec: ULong? = null,
+    val refused: ByteString? = null,
+    val inherited: Boolean = false,
 )
 
 /**
@@ -119,23 +133,26 @@ class PayloadBudget(
     fun allowsPlainCandidate(length: ULong): Boolean = length <= storedBytesPerFrame && length <= decodedBytesPerFrame
 
     /**
-     * Checks a frame whose payload fields have passed envelope validation. `scope` is the budget of the limits of an
+     * Checks a frame whose payload fields have passed envelope validation, in a segment of registry version
+     * `segmentRegistry` read by a reader of registry version `readerRegistry`. `scope` is the budget of the limits of an
      * honoured `hostile` mark over the frames of the scope of the frame (P7 2.1), or null.
      */
-    fun check(frame: Frame, scope: PayloadBudget? = null): PayloadCheck = prepare(frame, scope)()
+    fun check(frame: Frame, segmentRegistry: ULong, readerRegistry: ULong, scope: PayloadBudget? = null): PayloadCheck =
+        prepare(frame, scope, RegistryVersions(segmentRegistry, readerRegistry))()
 
     /**
      * Admits a frame against the capacity now and returns the decoding of its payload. `target` looks up the payload of
-     * the frame that a `stored_reference` names, when the frame has one (P1 3.1a).
+     * the frame that a `stored_reference` names, when the frame has one (P1 3.1a). `versions` judge the typed grammar of a
+     * payload that nests too deep (P1 6.3a).
      */
-    internal fun prepare(frame: Frame, scope: PayloadBudget?, target: (() -> ReferenceTarget)? = null): () -> PayloadCheck =
-        prepareFields(frame.payloadFields(), frame.checkStorage(), frame, scope, target)
+    internal fun prepare(frame: Frame, scope: PayloadBudget?, versions: RegistryVersions, target: (() -> ReferenceTarget)? = null): () -> PayloadCheck =
+        prepareFields(frame.payloadFields(), frame.checkStorage(), TypedFrame(frame, versions), scope, target)
 
     /** Requires a matching stored check before charging a repair's payload. */
-    fun recheck(frame: Frame): Boolean {
+    internal fun recheck(frame: Frame, versions: RegistryVersions): Boolean {
         val stored = frame.checkStorage()
         if (frame.storage != null && stored != true) return false
-        val checked = checkFields(frame.payloadFields(), stored, frame)
+        val checked = prepareFields(frame.payloadFields(), stored, TypedFrame(frame, versions), null)()
         return checked.state == PayloadState.VERIFIED || (frame.storage is CompressedStorage && checked.state == PayloadState.UNCHECKED)
     }
 
@@ -181,13 +198,13 @@ class PayloadBudget(
      * kept over the frames of the scope alone: a frame that `scope` refuses is `unchecked` as a capacity refusal is, and
      * stays in the total of the read (P7 2.1).
      */
-    fun checkFields(frame: PayloadFields, stored: Boolean?, whole: Frame? = null, scope: PayloadBudget? = null): PayloadCheck =
-        prepareFields(frame, stored, whole, scope)()
+    fun checkFields(frame: PayloadFields, stored: Boolean?, scope: PayloadBudget? = null): PayloadCheck =
+        prepareFields(frame, stored, null, scope)()
 
     private fun prepareFields(
         frame: PayloadFields,
         stored: Boolean?,
-        whole: Frame?,
+        whole: TypedFrame?,
         scope: PayloadBudget?,
         target: (() -> ReferenceTarget)? = null,
     ): () -> PayloadCheck {
@@ -196,14 +213,16 @@ class PayloadBudget(
         return { verifyFields(frame, stored, whole, target) }
     }
 
-    private fun verifyFields(frame: PayloadFields, stored: Boolean?, whole: Frame?, target: (() -> ReferenceTarget)? = null): PayloadCheck {
+    private fun verifyFields(frame: PayloadFields, stored: Boolean?, typed: TypedFrame?, target: (() -> ReferenceTarget)? = null): PayloadCheck {
+        val whole = typed?.frame
         val length = frame.decodedLength
         val payload = frame.storedPayload.view
         val storage = frame.storage
         val decoded = if (storage is ReferenceStorage) {
             when (val resolved = target?.invoke() ?: ReferenceTarget.Damaged) {
                 is ReferenceTarget.Damaged -> return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.REFERENCE_TARGET)
-                is ReferenceTarget.Unchecked -> return PayloadCheck(PayloadState.UNCHECKED, stored, resolved.reason, resolved.count, codec = resolved.codec)
+                is ReferenceTarget.Unchecked ->
+                    return PayloadCheck(PayloadState.UNCHECKED, stored, resolved.reason, resolved.count, codec = resolved.codec, inherited = true)
                 is ReferenceTarget.Verified -> {
                     if (resolved.decoded.view.size.toULong() != length) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.DECODED_LENGTH)
                     resolved.decoded
@@ -225,7 +244,93 @@ class PayloadBudget(
         }
         val digest = blake3Derive("gts2 payload") { decoded.view.forEachChunk(0, decoded.view.size, it::update) }
         if (!digest.contentEquals(frame.payloadDigest.bytes)) return PayloadCheck(PayloadState.DAMAGED, stored, PayloadReason.PAYLOAD_DIGEST)
+        if (typed != null && refusedForDepth(typed.frame.frameType, typed.frame.content, decoded, typed.versions)) {
+            return PayloadCheck(PayloadState.UNCHECKED, stored, PayloadReason.NESTING_DEPTH, NESTING_REFUSED_DEPTH.toULong(), refused = decoded)
+        }
         return PayloadCheck(PayloadState.VERIFIED, stored, decoded = decoded)
+    }
+}
+
+/** A frame whose envelope is valid, with the registry versions of its segment and of the reader. */
+internal class TypedFrame(val frame: Frame, val versions: RegistryVersions)
+
+/**
+ * Whether a frame of [frameType] is refused for the depth of its decoded payload (P1 6.3a, form 2), in a segment of any
+ * declared registry version: the payload is a CBOR root that holds an item at depth `NESTING_LIMIT + 1`, and the typed
+ * grammar of the type, which reads [content] and the payload bytes before that item and no later byte, finds no failure
+ * there. A typed failure before the refused item stands, and the grammar of the frame type reports it. For the frame types
+ * of registry version 3 that this reader decodes as CBOR, the state of the fold decides some rules (P5-23a), so this is
+ * whether the payload holds such an item: the fold runs their one grammar over the bytes before it and lifts the refusal
+ * where a failure stands.
+ */
+internal fun refusedForDepth(frameType: ULong, content: ByteString, decoded: ByteString, versions: RegistryVersions): Boolean {
+    if (!depthBounded(frameType, versions)) return false
+    val refusal = nestingRefusal(decoded.view) ?: return false
+    if (frameType !in cborPayloadTypes) return true
+    // The typed walk reads the bytes before the refused item from one array, so they number fewer than 2^31.
+    val before = decoded.view.copyOfRange(0, refusal)
+    val record = content.view.toByteArray()
+    return firstTypedFailure(frameType, CborField(before, 0, before.size), versions, CborField(record, 0, record.size)) == null
+}
+
+/**
+ * The payload check of a frame that a field rule of P1 3.1 has given its `malformed_value`. No rule of the part of its type
+ * is judged for such a frame, so a verified decoded payload of a [frameType] that this reader decodes as CBOR, and that
+ * holds an item at depth `NESTING_LIMIT + 1`, is refused whatever its shallower items hold (P1 6.3a, SHALLOW FINDINGS).
+ */
+internal fun unjudgedDepth(check: PayloadCheck, frameType: ULong?, versions: RegistryVersions): PayloadCheck {
+    val decoded = check.decoded ?: return check
+    if (frameType == null || !depthBounded(frameType, versions) || nestingRefusal(decoded.view) == null) return check
+    return PayloadCheck(PayloadState.UNCHECKED, check.storedMatches, PayloadReason.NESTING_DEPTH, NESTING_REFUSED_DEPTH.toULong(), refused = decoded)
+}
+
+/**
+ * Whether this reader decodes the payload of a frame of [frameType] as a CBOR root, which the nesting bound applies to.
+ * A `keys` frame is not in the set: P8-59 reads its payload in the order of its bytes, and every leaf of that grammar stands
+ * at depth at most 3, so the judgement of a judged frame fails before an item at depth `NESTING_LIMIT + 1`. This reader makes
+ * no depth refusal for a `keys` frame that P8-59 does not judge.
+ */
+internal fun depthBounded(frameType: ULong, versions: RegistryVersions): Boolean =
+    frameType in cborPayloadTypes || (frameType in LATER_CBOR_PAYLOADS && versions.reader >= 3uL)
+
+/** The frame types of registry version 3 whose decoded payload this reader decodes as CBOR (P5 4.5, P5 4.6, P10 4.1, P12). */
+private val LATER_CBOR_PAYLOADS = setOf(SNAPSHOT_FRAME, SUMMARY_FRAME, EXECUTABLE_FRAME, STRING_INDEX_FRAME)
+
+private val EMPTY_PAYLOAD: WireBytes = WireBytes.of(ByteArray(0))
+
+/** Whether [grammar], run over the content record and an empty payload, stops at a code of a newer registry version. */
+private fun contentUnknown(grammar: () -> Unit): Boolean =
+    try {
+        grammar()
+        false
+    } catch (_: UnknownContentCode) {
+        true
+    } catch (_: WireError) {
+        false
+    }
+
+/**
+ * Whether a value of the content record decides a frame whose payload is refused for depth (P1 6.3a, SHALLOW FINDINGS;
+ * P3 1.4 step 1): any failure of the content record of a `terms` frame, whose `id_base` is judged against [expectedBase],
+ * the running term count of the segment, or an enumeration value of a registry version above the reader's in the content
+ * of a row frame. Such a value stands before the refusal, and the payload is `verified`.
+ */
+internal fun contentPrecedesPayload(frameType: ULong, content: WireBytes, versions: RegistryVersions, expectedBase: BigInteger): Boolean {
+    val newer = versions.registry > versions.reader
+    return when (frameType) {
+        1uL ->
+            try {
+                // A count past the range of a uint differs from every `id_base` the record can state.
+                if (expectedBase.bitLength() > ULong.SIZE_BITS) return true
+                termsRecord(content, expectedBase.toLong().toULong(), newer)
+                false
+            } catch (_: WireError) {
+                true
+            } catch (_: UnknownContentCode) {
+                true
+            }
+        in 2uL..5uL -> contentUnknown { decodeRows(frameType.toInt(), content, EMPTY_PAYLOAD, RowOptions(newer)) }
+        else -> false
     }
 }
 

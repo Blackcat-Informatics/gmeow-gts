@@ -80,7 +80,7 @@ private fun walkRun(start: Long, context: RunContext, firstPredecessor: ByteArra
                 } catch (_: FrameError) {
                     return RunResult(end, false, null)
                 }
-            if (!frame.computedIdentifier(predecessor).contentEquals(frame.identifier.bytes) || !context.budget.recheck(frame)) {
+            if (!frame.computedIdentifier(predecessor).contentEquals(frame.identifier.bytes) || !context.budget.recheck(frame, context.registry)) {
                 return RunResult(end, false, null)
             }
             if (!frame.transparent) {

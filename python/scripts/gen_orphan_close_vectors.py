@@ -220,7 +220,8 @@ def _index(rows: list[str]) -> bytes:
     ]
     while kept and not kept[-1]:
         kept.pop()
-    # The nesting generator appends its rows last: stand before them.
+    # The rows stand directly before those of the nesting generator, which keeps the
+    # place of its first row.
     at = next(
         (i for i, line in enumerate(kept) if line.startswith("| `nesting-wire` |")),
         len(kept),

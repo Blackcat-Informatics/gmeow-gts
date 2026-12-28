@@ -275,33 +275,21 @@ func openedMember(content, payload []byte) sealedFrameOutcome {
 	}
 	first, _ := uintValue(fields.next())
 	count, _ := uintValue(fields.next())
-	end, reason := itemEnd(payload, 0)
-	if reason != "" || end != len(payload) {
-		return refuse(ReasonWrongLength)
-	}
-	if reason := grammar(payload); reason != "" {
-		return refuse(reasonCode(reason))
-	}
-	h, reason := typedHead(payload, 4)
-	if reason != "" {
-		return refuse(reasonCode(reason))
-	}
-	members := itemValues{remaining: payload[h.end:]}
+	// The entries name no item as deep as the nesting limit, so one that is too deep
+	// fails here first.
+	c := newPayloadCursor(payload)
 	result := &memberIndex{first: first}
-	for range h.value {
-		row, reason := array(members.next(), 3)
-		if reason != "" {
-			return refuse(reasonCode(reason))
-		}
-		digest, a := byteValue(row.next(), 32)
-		pack, b := uintValue(row.next())
-		index, c := uintValue(row.next())
-		if reason := firstReason(a, b, c); reason != "" {
-			return refuse(reasonCode(reason))
-		}
-		result.entries = append(result.entries, sealedMember{digest: [32]byte(digest), packOrdinal: pack, memberOrdinal: index})
+	result.entries = foldColumn(c, func() sealedMember {
+		c.record(3)
+		var entry sealedMember
+		copy(entry.digest[:], c.bytesOf(32))
+		entry.packOrdinal, entry.memberOrdinal = c.uint(), c.uint()
+		return entry
+	})
+	if failure := c.done(); failure != nil {
+		return refuse(reasonCode(failure.reason))
 	}
-	if count != h.value {
+	if count != uint64(len(result.entries)) {
 		return refuse(ReasonInconsistentCounts)
 	}
 	for index := 1; index < len(result.entries); index++ {

@@ -445,6 +445,26 @@ private fun readBlock(decoder: Decoder, newer: Boolean): Block {
 }
 
 /**
+ * Checks the content record of a `terms` frame in field order (P3 2.1) and returns its runs, whether it is canonical, and
+ * its restart interval. Throws [ContentError] for an `id_base` other than [expectedBase] and for any other violation, or
+ * [UnknownContentCode] for a code above the supported range in a segment [newer] than the reader's registry.
+ */
+internal fun termsRecord(content: WireBytes, expectedBase: ULong, newer: Boolean): TermsRecord {
+    val record = Decoder(content, 0, ::contentError)
+    record.record(4)
+    val offset = record.offset
+    if (record.uint() != expectedBase) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
+    val runs = readRuns(record, expectedBase, newer)
+    val canonical = contentCode(record, 2uL, newer) == 1uL
+    val restart = record.uint(minimum = 1uL)
+    if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
+    return TermsRecord(runs, canonical, restart)
+}
+
+/** The values of a `terms` content record after its `id_base`: the runs, whether it is canonical, and the restart interval. */
+internal class TermsRecord(val runs: List<Pair<ULong, ULong>>, val canonical: Boolean, val restart: ULong)
+
+/**
  * Decodes the storage forms of a term frame after its wire checks. Reconstructed text octets are
  * kept for the dictionary's per-term checks. Pass a single [FormedBudget] across all term frames
  * of the read. Triple components and datatype ids at or above `Int.MAX_VALUE` are cut to it.
@@ -456,16 +476,8 @@ fun decodeTerms(
     budget: FormedBudget,
     newer: Boolean = false,
 ): DecodedTerms {
-    val record = Decoder(content, 0, ::contentError)
-    record.record(4)
-    val offset = record.offset
-    val base = record.uint()
-    if (base != expectedBase) throw ContentError(WireReason.INCONSISTENT_COUNTS, offset)
-    val runs = readRuns(record, expectedBase, newer)
-    val canonical = contentCode(record, 2uL, newer) == 1uL
-    val restart = record.uint(minimum = 1uL)
-    if (record.offset != record.data.size) throw ContentError(WireReason.WRONG_LENGTH, record.offset)
-
+    val record = termsRecord(content, expectedBase, newer)
+    val runs = record.runs
     val decoder = Decoder(payload, 0, ::contentError)
     decoder.record(2)
     val blocksAt = decoder.offset
@@ -484,7 +496,7 @@ fun decodeTerms(
         for (prefix in block.front?.prefixes ?: continue) formed = formed.add(prefix.toBig())
     }
     budget.charge(formed)
-    val texts = blocks.map { it.front?.expand(restart, it.offset) ?: emptyList() }
+    val texts = blocks.map { it.front?.expand(record.restart, it.offset) ?: emptyList() }
     val used = LinkedHashSet<ULong>()
     for (block in blocks) {
         for (index in block.forms?.indexes ?: continue) {
@@ -497,7 +509,7 @@ fun decodeTerms(
     }
     val terms = ArrayList<WireTerm>()
     for ((block, reconstructed) in blocks.zip(texts)) terms.addAll(block.make(reconstructed, languages))
-    return DecodedTerms(base, restart, canonical, terms)
+    return DecodedTerms(expectedBase, record.restart, record.canonical, terms)
 }
 
 /** Returns the typed value as the content record `[kind, ...]`; throws [IllegalArgumentException] when it does not fit its kind. */

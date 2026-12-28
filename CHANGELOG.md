@@ -33,11 +33,13 @@ Package release numbers below identify the software being released.
   charge recipient unwraps, sealed openings and P6 composite verification before invoking the
   corresponding primitives. Python also charges whole-read labelling and conversion. P11
   bounds certification and renewal independently.
-- P1 bounds CBOR nesting at `1024` for a reader of registry version `3` or later. The first item at depth `1025` is refused with
+- P1 bounds CBOR nesting at `1024` in a segment of any declared registry version. The first item at depth `1025` is refused with
   `exceeds_capacity` and the new reason `nesting_depth` (P2 §9b, reason `100`). A refusal in the wire framing ends the read at the
-  first byte of the item with `length` `1` and `count` `1025`; a refusal in a decoded payload refuses its frame and the read
-  continues. The corpus adds `P1/nesting-wire` and `P1/nesting-payload` and cases of registry version `3` for the inputs that nest a
-  million deep, whose results for readers of earlier versions are unchanged. Writers refuse an item at depth `1025`.
+  first byte of the item with `length` `1` and `count` `1025`; a refusal in a decoded payload, in the inner record of a sealed frame
+  or in its decoded inner payload refuses the frame and the read continues. A typed failure decided before that item stands, as does
+  the outcome of a value of the content record, which is judged before the payload. The corpus adds `P1/nesting-wire`,
+  `P1/nesting-payload` and `P8/p8-nesting-depth`, and the inputs that nest a million deep are refused whatever version their segment
+  declares. Writers refuse an item at depth `1025`.
 - Registry version `2` is labelled as an intentional forward-looking suite pinned to
   `draft-connolly-cfrg-xwing-kem-11`. P2 defines the comparison with a future final X-Wing specification: exact equivalence can
   be documented in place, while any difference requires a new registry version and leaves version `2` semantics unchanged.

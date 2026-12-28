@@ -8,6 +8,7 @@ import {
     FramingError,
     head,
     itemEnd,
+    NESTING_LIMIT,
     type FramingReason,
 } from "./v2_framing.js";
 import { RESYNC_MAX, type Candidate, type ResyncScanner } from "./v2_resync.js";
@@ -52,9 +53,9 @@ export interface Boundary {
 
 /**
  * Walks the items of an input in order, holding the boundaries that a caller
- * peeked at. The walk stops at `limit` items (the item limit of the reader). With a
- * `depthLimit`, the first item deeper than it ends the walk with a boundary whose failure is
- * `nesting_depth` and whose `end` is the offset of the first byte of the refused item.
+ * peeked at. The walk stops at `limit` items (the item limit of the reader). The first item at
+ * depth `NESTING_LIMIT + 1` ends the walk with a boundary whose failure is `nesting_depth` and
+ * whose `end` is the offset of the first byte of the refused item (P1 section 6.3a).
  */
 export class ItemWalk {
     private offset = 0;
@@ -64,7 +65,6 @@ export class ItemWalk {
     constructor(
         private readonly data: Uint8Array,
         private readonly limit: number,
-        private readonly depthLimit?: number,
     ) {}
 
     /** The number of items taken so far, which count against the limit. */
@@ -79,7 +79,7 @@ export class ItemWalk {
         let stop = this.data.length;
         let failure: FramingReason | undefined;
         try {
-            stop = itemEnd(this.data.subarray(0, end), offset, this.depthLimit);
+            stop = itemEnd(this.data.subarray(0, end), offset, NESTING_LIMIT);
         } catch (error) {
             if (!(error instanceof FramingError)) throw error;
             if (

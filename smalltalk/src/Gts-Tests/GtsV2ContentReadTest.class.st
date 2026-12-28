@@ -151,3 +151,17 @@ GtsV2ContentReadTest >> testStructuralIndexPackDirectory [
 	result := (GtsV2ContentRead on: bytes) readers: 1 registryVersion: 3; result.
 	self assert: ((result seventh second first at: 17) last at: 11) isEmpty
 ]
+
+{ #category : #tests }
+GtsV2ContentReadTest >> testNestingCasesMatchTheirRecordedReadResults [
+	"P1 6.3a and P8 7.2 DEPTH: every case of the nesting entries of P1 and of P8 is rebuilt to its recorded read result: the segment ends before a refused top-level item, a broken or stopped frame keeps its refusal, a content value stands before it, and a sealed frame has the outcome of a clear frame of its inner type."
+	| failing |
+	failing := OrderedCollection new.
+	#( #('P1' 'nesting-') #('P8' 'p8-nesting-depth') ) do: [ :pair |
+		((GtsV2ReadCorpus entriesIn: pair first) select: [ :entry | entry first beginsWith: pair second ]) do: [ :entry |
+			(GtsV2ReadCorpus casesOf: entry second) do: [ :aCase | | outcome |
+				outcome := GtsV2ReadCorpus run: aCase in: pair first.
+				outcome first = #pass ifFalse: [
+					failing add: entry first, ':', (aCase at: 'label' ifAbsent: [ '' ]), ' ', outcome second asString ] ] ] ].
+	self assert: failing isEmpty description: failing printString
+]

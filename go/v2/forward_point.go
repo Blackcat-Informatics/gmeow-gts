@@ -239,8 +239,18 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 				file.LeftOut++
 			}
 			index.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
-			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool { return f.Code == FindingIndexClaimFailed })
-			index.Findings = mergeFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(index.Position)}, 11}}, index.Findings)
+			// The one malformed_value of the frame is now that of P8-28, which stands before
+			// a refusal for depth unless a field rule or the link leaves the content unjudged.
+			judged := index.Link != LinkStateBroken && !slices.ContainsFunc(index.Findings, func(f Finding) bool { return f.Code == FindingMalformedValue })
+			refused := func(f Finding) bool { return f.Code == FindingExceedsCapacity && f.Reason == ReasonNestingDepth }
+			if judged && slices.ContainsFunc(index.Findings, refused) {
+				index.Payload = PayloadRecord{Tag: PayloadTagVerified}
+			}
+			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool {
+				return f.Code == FindingIndexClaimFailed || f.Code == FindingMalformedValue || judged && refused(f)
+			})
+			index.Findings = mergeFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination,
+				Position: uintPointer(index.Position), Offset: uintPointer(index.Offset), Length: uintPointer(index.Length)}, 11}}, index.Findings)
 			s.Integrity = IntegrityDamaged
 		}
 	}

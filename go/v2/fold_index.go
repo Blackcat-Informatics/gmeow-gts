@@ -32,15 +32,14 @@ func lastIndexType(registry uint64) uint64 {
 	}
 }
 
-// checkIndexPayload checks the grammar of an index payload. afterStop is true when an
-// earlier frame of the segment stopped the fold: a frame type of the payload is then
-// any positive integer in a registry version above the reader’s.
-func checkIndexPayload(payload []byte, registry, reader uint64, structural, afterStop bool) *contentFailure {
-	c := newFoldCursor(payload)
+// checkIndexPayload checks the grammar of an index payload, whether or not an earlier
+// frame of the segment stopped the fold (P5 section 4.3).
+func checkIndexPayload(payload []byte, registry, reader uint64, structural bool) *contentFailure {
+	c := newPayloadCursor(payload)
 	last := lastIndexType(min(registry, reader))
 	frameType := func() {
 		code := c.uintBetween(1, math.MaxUint64, UnregisteredValue)
-		if code > last && c.reason == "" && (!afterStop || registry <= reader) {
+		if code > last && c.reason == "" {
 			if reason, decided := unknownCode(registry, reader, frameTypeSince(code)); decided {
 				c.reason = reason
 			} else {
@@ -58,7 +57,7 @@ func checkIndexPayload(payload []byte, registry, reader uint64, structural, afte
 	graphs := c.list()
 	for index := uint64(0); index < graphs && c.reason == ""; index++ {
 		c.record(2)
-		indexGraph(c, registry > reader, afterStop)
+		readRowGraph(c, registry > reader)
 		ranges := c.list()
 		for r := uint64(0); r < ranges && c.reason == ""; r++ {
 			c.record(4)
@@ -94,36 +93,6 @@ func checkIndexPayload(payload []byte, registry, reader uint64, structural, afte
 	return c.done()
 }
 
-// indexGraph reads one graph entry of the directory: the graph name, [1] or [2, id].
-// After a stop, a graph kind that the reader does not know is skipped whole.
-func indexGraph(c *foldCursor, future, afterStop bool) {
-	start := c.pos
-	size := c.list()
-	c.check(size != 0, WrongLength)
-	tag := c.uintBetween(1, 2, UnregisteredValue)
-	if tag > 2 && c.reason == UnregisteredValue {
-		c.unknown = future
-	}
-	c.check(size == tag, WrongLength)
-	if tag == 2 {
-		c.uint()
-	}
-	if !c.unknown || !afterStop {
-		return
-	}
-	c.reason, c.unknown, c.pos = "", false, start
-	fields := c.list()
-	c.uint()
-	for field := uint64(1); field < fields && c.reason == ""; field++ {
-		end, reason := itemEnd(c.data, c.pos)
-		if reason != "" {
-			c.reason = reason
-			return
-		}
-		c.pos = end
-	}
-}
-
 // indexFrame judges an index frame of the segment content: a payload that passes the
 // grammar is folded unless the fold has stopped, and one that fails gives the frame a
 // finding and an opaque reason.
@@ -131,7 +100,7 @@ func (b *resultBuild) indexFrame(ordinal, position int, decoded []byte, hasDecod
 	if !hasDecoded {
 		return
 	}
-	failure := checkIndexPayload(decoded, registry, b.registry, structural, stopped)
+	failure := checkIndexPayload(decoded, registry, b.registry, structural)
 	switch {
 	case failure == nil:
 		if !stopped {

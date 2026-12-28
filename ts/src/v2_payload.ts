@@ -27,8 +27,9 @@ import {
     depthRefusal,
     NESTING_LIMIT,
 } from "./v2_framing.js";
+import { lastFrameType } from "./v2_frame.js";
 import { REGISTRY_VERSION } from "./v2_header.js";
-import { firstTypedFailure } from "./v2_records.js";
+import { firstTypedFailure, holdsNewerContentValue } from "./v2_records.js";
 import { mustEncode } from "./wire.js";
 
 /** The capacity of one read (P1 section 5.4). */
@@ -69,7 +70,17 @@ export type PayloadDamage =
 export type PayloadState =
     | { kind: "verified"; decoded: Uint8Array }
     | { kind: "damaged"; damage: PayloadDamage }
-    | { kind: "unchecked"; refusal: PayloadRefusal };
+    /**
+     * `decoded` is held for a payload refused for depth: the content phase may lift the refusal.
+     * `repeated` marks the refusal of the target of a `stored_reference`: the finding at the target
+     * is the only one (P1 section 3.1a).
+     */
+    | {
+          kind: "unchecked";
+          refusal: PayloadRefusal;
+          decoded?: Uint8Array;
+          repeated?: true;
+      };
 
 /**
  * The result of the lookup of the target of a `stored_reference` (P1 section 3.1a): the decoded
@@ -80,6 +91,11 @@ export type ReferenceTarget =
     | { kind: "verified"; decoded: Uint8Array }
     | { kind: "unchecked"; refusal: PayloadRefusal }
     | { kind: "damaged" };
+
+/** What a `stored_reference` finds at an eligible target whose payload has `state`. */
+export function targetOf(state: PayloadState): ReferenceTarget {
+    return state.kind === "damaged" ? { kind: "damaged" } : state;
+}
 
 /** The payload check of one frame: the stored-check outcome, and the payload outcome. */
 export interface PayloadCheck {
@@ -117,43 +133,74 @@ function startsWith(data: Uint8Array, prefix: Uint8Array): boolean {
     );
 }
 
-/**
- * The depth refusal of a decoded payload that is a CBOR root of its own with an item at depth
- * 1025 (P1 section 6.3a). The scan only locates the refused item; a typed failure that the
- * grammar finds at an earlier offset stands, and no refusal is made for the payload.
- */
-function nestingRefusal(
-    frameType: bigint,
-    decoded: Uint8Array,
-    content: Uint8Array | undefined,
-    registryVersion: bigint,
-    readerVersion: bigint,
-): PayloadRefusal | undefined {
-    if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
-    const refused = depthRefusal(decoded, NESTING_LIMIT);
-    if (refused === undefined) return undefined;
-    // A typed failure decided before the refused item stands; the payload is then not refused.
-    if (
-        firstTypedFailure(
-            frameType,
-            decoded,
-            refused,
-            content,
-            registryVersion,
-            readerVersion,
-        ) !== undefined
-    ) {
-        return undefined;
-    }
-    return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
+/** The content record and the segment version by which the part of a frame's type judges it. */
+export interface PartJudgement {
+    content: Uint8Array | undefined;
+    registryVersion: bigint;
 }
 
-/** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
+/**
+ * The state of a decoded payload that passed its digest (P1 section 6.3a): refused when it is a
+ * CBOR root of its own that holds an item at depth 1025, and verified otherwise. The payload of a
+ * type that the reader does not hold is not interpreted and is no root.
+ *
+ * With `part`, a value of the content record that decides the frame, or a typed failure of the
+ * payload before the refused item, stands and no refusal is made. Without it no rule of the part
+ * is judged for the frame (a broken link, a malformed envelope, a stopped fold) and the refusal
+ * stands. The `id_base` of a `terms` frame and the interval of a `summary` are judged against their
+ * segment, so the content phase lifts those refusals.
+ */
+export function nestingState(
+    frameType: bigint,
+    decoded: Uint8Array,
+    readerVersion: bigint,
+    part: PartJudgement | undefined,
+): Exclude<PayloadState, { kind: "damaged" }> {
+    if (
+        !CBOR_PAYLOAD_TYPES.has(frameType) ||
+        frameType > lastFrameType(readerVersion)
+    ) {
+        return { kind: "verified", decoded };
+    }
+    const refused = depthRefusal(decoded, NESTING_LIMIT);
+    if (
+        refused === undefined ||
+        (part !== undefined &&
+            (holdsNewerContentValue(
+                frameType,
+                part.content,
+                part.registryVersion,
+                readerVersion,
+            ) ||
+                firstTypedFailure(
+                    frameType,
+                    decoded,
+                    refused,
+                    part.content,
+                    part.registryVersion,
+                    readerVersion,
+                ) !== undefined))
+    ) {
+        return { kind: "verified", decoded };
+    }
+    return {
+        kind: "unchecked",
+        refusal: { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) },
+        decoded,
+    };
+}
+
+/**
+ * The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4).
+ * `judged` tells whether the part of the frame's type judges the frame: a frame whose link is
+ * broken or whose envelope fails a field rule is not judged (P1 section 3.1).
+ */
 export function checkPayload(
     frame: PayloadFields,
     readerVersion: bigint,
     registryVersion: bigint,
     target?: ReferenceTarget,
+    judged = true,
 ): PayloadState {
     const stored = frame.storedPayload;
     const length = frame.decodedLength;
@@ -182,7 +229,11 @@ export function checkPayload(
             return { kind: "damaged", damage: "reference_target" };
         }
         if (target.kind === "unchecked") {
-            return { kind: "unchecked", refusal: target.refusal };
+            return {
+                kind: "unchecked",
+                refusal: target.refusal,
+                repeated: true,
+            };
         }
         decoded = target.decoded;
         if (BigInt(decoded.length) !== length) {
@@ -195,17 +246,22 @@ export function checkPayload(
     if (!equal(contextHash("gts2 payload", decoded), frame.payloadDigest)) {
         return { kind: "damaged", damage: "payload_digest" };
     }
-    if (readerVersion >= 3n && frame.frameType !== undefined) {
-        const refusal = nestingRefusal(
-            frame.frameType,
-            decoded,
-            frame.content instanceof Uint8Array ? frame.content : undefined,
-            registryVersion,
-            readerVersion,
-        );
-        if (refusal !== undefined) return { kind: "unchecked", refusal };
-    }
-    return { kind: "verified", decoded };
+    if (frame.frameType === undefined) return { kind: "verified", decoded };
+    // P1 section 6.3a bounds every decoded payload, in a segment of any declared version.
+    return nestingState(
+        frame.frameType,
+        decoded,
+        readerVersion,
+        judged
+            ? {
+                  content:
+                      frame.content instanceof Uint8Array
+                          ? frame.content
+                          : undefined,
+                  registryVersion,
+              }
+            : undefined,
+    );
 }
 
 /** Why the charge of a parity candidate was refused (P5 section 7.2, step 6). */
@@ -222,9 +278,9 @@ export class PayloadBudget {
     #prepaid: bigint | undefined;
 
     /**
-     * `readerVersion` is the registry version that the reader declares. From version 3 it applies
-     * the nesting bound to decoded payloads (P1 section 6.3a), and it is the version that a
-     * code of a segment is judged against (P1 section 2.7).
+     * `readerVersion` is the registry version that the reader declares: the version that a code
+     * of a segment is judged against (P1 section 2.7). The nesting bound of decoded payloads
+     * (P1 section 6.3a) applies at every version.
      */
     constructor(
         readonly capacity: ReadCapacity = DEFAULT_CAPACITY,
@@ -305,12 +361,13 @@ export class PayloadBudget {
             : { kind: "total_decoded", count };
     }
 
-    /** The payload check of `frame`, charged against this budget. */
+    /** The payload check of `frame`, charged against this budget; `judged` as in `checkPayload`. */
     check(
         frame: PayloadFields,
         storedMatches: boolean | undefined,
         registryVersion: bigint = REGISTRY_VERSION,
         target?: ReferenceTarget,
+        judged = true,
     ): PayloadCheck {
         const refusal = this.admit(frame);
         const state =
@@ -320,6 +377,7 @@ export class PayloadBudget {
                       this.readerVersion,
                       registryVersion,
                       target,
+                      judged,
                   )
                 : { kind: "unchecked" as const, refusal };
         return { storedMatches, state };

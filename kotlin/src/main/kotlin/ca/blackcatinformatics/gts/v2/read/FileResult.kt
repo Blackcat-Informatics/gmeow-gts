@@ -46,7 +46,7 @@ fun payloadState(check: PayloadCheck): TypedPayloadState =
         }
     }
 
-private val capacityReasons = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED)
+private val capacityReasons = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED, PayloadReason.NESTING_DEPTH)
 
 /**
  * Returns the P7 `fold_state` of a frame of a segment of a read: `opaque` with its reason for an

@@ -481,21 +481,31 @@ test("a typed failure before the first item deeper than 1024 stands for every fr
     }
 });
 
-test("a reader below registry version 3 applies no bound to a million-deep item and version 3 refuses it without failing", () => {
-    const wire = nestingInput("nesting-wire.array-1025-reader-version-2.bin");
-    assert.equal(readWire(wire, undefined, [], 2n).stop, undefined);
+test("the bound applies in a segment of version 1 at every reader version, a million deep included", () => {
+    // The corpus inputs declare registry version 1; neither that version nor the reader's
+    // declared version switches the bound off (P1 section 6.3a).
+    const wire = nestingInput("nesting-wire.array-1025-refused-with-tail.bin");
     const deep = Buffer.concat([
         wire.subarray(0, 11),
         Buffer.alloc(1_000_000, 0x81),
         Buffer.of(0x00),
     ]);
-    for (const version of [1n, 2n]) {
-        assert.doesNotThrow(() => readWire(deep, undefined, [], version));
+    const payload = nestingInput("nesting-payload.plain-1025-refused.bin");
+    for (const version of [1n, 2n, 3n]) {
+        for (const input of [wire, deep]) {
+            assert.deepEqual(readWire(input, undefined, [], version).stop, {
+                kind: "nesting_depth",
+                offset: 11 + NESTING_LIMIT,
+            });
+        }
+        const read = readWire(payload, undefined, [], version);
+        assert.equal(read.stop, undefined);
+        const state = read.segments[0].frames[0].payload.state;
+        assert.deepEqual(state.kind === "unchecked" && state.refusal, {
+            kind: "nesting_depth",
+            count: BigInt(NESTING_LIMIT + 1),
+        });
     }
-    assert.deepEqual(readWire(deep, undefined, [], 3n).stop, {
-        kind: "nesting_depth",
-        offset: 11 + NESTING_LIMIT,
-    });
 });
 
 test("a writer refuses a payload deeper than the bound and writes the deepest one it may", () => {

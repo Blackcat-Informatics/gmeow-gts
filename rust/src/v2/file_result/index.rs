@@ -4,8 +4,10 @@
 //! P5 section 4.3 findings for checked closing indexes and the P7 fold state of each index.
 
 use super::{
-    count, forward::Context, positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError,
-    SealedFinding, WireFrame, WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
+    count,
+    forward::{is_sealed_segment, Context},
+    positioned_finding, FoldOutcome, FoldState, ReadAccess, ResultError, SealedFinding, WireFrame,
+    WireItem, WireSegment, Writer, MALFORMED_VALUE, OPAQUE_MALFORMED,
 };
 use crate::v2::{
     frame::{INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION},
@@ -13,7 +15,7 @@ use crate::v2::{
     index_claims::CoveredClaims,
     reader::{ClosingFinding, ItemKind, PayloadState},
     sealing::{malformed_code, SEALED},
-    Decoder, HeaderError,
+    Decoder, HeaderError, MalformedReason,
 };
 use crate::wire;
 
@@ -257,6 +259,17 @@ pub(super) fn judge(
             )?,
         ));
         return Ok(FoldState::Opaque(3));
+    }
+    // P8-28: a segment that holds a `keys` or `sealed` frame has no index frame, so no claim of
+    // one is checked. A typed failure of the payload keeps the place it has.
+    if frame.payload.typed_failure.is_none() && is_sealed_segment(segment, place.registry) {
+        let finding = SealedFinding::at_item(
+            position,
+            MALFORMED_VALUE,
+            malformed_code(MalformedReason::ForbiddenCombination),
+        );
+        found.push((11, positioned_finding(&finding, item)?));
+        return Ok(FoldState::Opaque(OPAQUE_MALFORMED));
     }
     let check = segment
         .indexes

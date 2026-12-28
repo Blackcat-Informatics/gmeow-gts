@@ -8,10 +8,10 @@ use std::{borrow::Cow, io::Read};
 use structured_zstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::{
-    frame::{check_stored_chunks, payload_digest, Frame, Storage},
+    frame::{check_stored_chunks, last_frame_type, payload_digest, Frame, Storage},
     framing::{
         byte_chunks, nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REFUSED_DEPTH,
-        NESTING_REGISTRY_VERSION,
+        SHALLOW_PAYLOAD_TYPES,
     },
     typed_judge::typed_failure,
     Decoder, HeaderError, MalformedReason,
@@ -50,9 +50,9 @@ pub struct ReadCapacity {
     pub rebuilt_bytes_per_read: u64,
     /// The largest number of items accepted for one read.
     pub items_per_read: u64,
-    /// The registry version that the reader declares. From version 3 the reader bounds nesting
-    /// depth at 1024 in the wire framing and in each decoded payload (P1 6.3a); an earlier
-    /// version applies no bound.
+    /// The registry version that the reader declares. At every version, and in a segment of any
+    /// declared version, the reader bounds nesting depth at 1024 in the wire framing and in each
+    /// decoded payload (P1 6.3a).
     pub registry_version: u64,
     /// The access of the read.
     pub access: ReadAccess,
@@ -275,7 +275,6 @@ pub(super) struct PayloadBudget {
     total: u64,
     refused: bool,
     prepaid: Option<u64>,
-    bound_nesting: bool,
 }
 
 impl PayloadBudget {
@@ -289,7 +288,6 @@ impl PayloadBudget {
             total: 0,
             refused: false,
             prepaid: None,
-            bound_nesting: capacity.registry_version >= NESTING_REGISTRY_VERSION,
         }
     }
 
@@ -368,12 +366,7 @@ impl PayloadBudget {
         registry: u64,
     ) -> PayloadCheck<'a> {
         let (state, typed_failure) = match self.admit(fields) {
-            Ok(()) => check_payload(
-                fields,
-                self.bound_nesting,
-                registry,
-                self.capacity.registry_version,
-            ),
+            Ok(()) => check_payload(fields, registry, self.capacity.registry_version),
             Err(reason) => (PayloadState::Unchecked(reason), None),
         };
         PayloadCheck {
@@ -384,9 +377,37 @@ impl PayloadBudget {
     }
 }
 
+impl PayloadCheck<'_> {
+    /// Whether the decoded payload of a frame of `frame_type` is a root for the reader of registry
+    /// version `reader` and holds an item deeper than the nesting bound, with or without a typed
+    /// finding that stands before it.
+    pub(super) fn holds_too_deep(&self, frame_type: Option<u64>, reader: u64) -> bool {
+        match &self.state {
+            PayloadState::Deep { .. } => true,
+            PayloadState::Verified(payload) => {
+                frame_type.is_some_and(|kind| is_root(kind, reader))
+                    && nesting_refusal(payload, NESTING_LIMIT).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Refuse the payload for its depth and drop any typed finding: the outcome of a frame that
+    /// no rule of a part judges (P1 6.3a, "Shallow findings").
+    pub(super) fn refuse_depth(&mut self) {
+        self.state = PayloadState::Unchecked(PayloadRefusal::TOO_DEEP);
+        self.typed_failure = None;
+    }
+}
+
+/// Whether the decoded payload of a frame of `frame_type` is a CBOR root for the reader of
+/// registry version `reader` (P1 6.3a).
+fn is_root(frame_type: u64, reader: u64) -> bool {
+    CBOR_PAYLOAD_TYPES.contains(&frame_type) && frame_type <= last_frame_type(reader)
+}
+
 fn check_payload<'a>(
     fields: &PayloadFields<'a>,
-    bound_nesting: bool,
     registry: u64,
     reader: u64,
 ) -> (PayloadState<'a>, Option<HeaderError>) {
@@ -428,31 +449,9 @@ fn check_payload<'a>(
     if &payload_digest(&decoded) != fields.digest {
         return (PayloadState::Damaged(PayloadDamage::PayloadDigest), None);
     }
-    let nesting = fields
-        .cbor_type
-        .filter(|_| bound_nesting)
-        .and_then(|_| nesting_refusal(&decoded, NESTING_LIMIT));
-    // A typed failure decided before the first too-deep item stands in place of the refusal
-    // (P1 6.3a, "Shallow findings"): the payload stays verified and the frame is malformed.
-    // Without a too-deep item the walk covers the whole payload.
-    let failure = match (fields.cbor_type, nesting) {
-        (Some(frame_type), Some(offset)) => typed_failure(
-            frame_type,
-            &decoded,
-            Some(fields.content),
-            offset,
-            registry,
-            reader,
-        ),
-        (Some(frame_type), None) => typed_failure(
-            frame_type,
-            &decoded,
-            Some(fields.content),
-            decoded.len(),
-            registry,
-            reader,
-        ),
-        _ => None,
+    let (nesting, failure) = match fields.cbor_type.filter(|&kind| is_root(kind, reader)) {
+        Some(frame_type) => judge_cbor(frame_type, &decoded, fields.content, registry, reader),
+        None => (None, None),
     };
     match (nesting, failure) {
         (Some(offset), None) => (
@@ -466,6 +465,34 @@ fn check_payload<'a>(
     }
 }
 
+/// The nesting bound and the typed grammar over the decoded CBOR payload of a frame of
+/// `frame_type` with the content record `content`: the offset of the first too-deep item, and the
+/// first typed failure decided before it. A clear frame and the inner frame of a sealed frame are
+/// judged by this one function (P8 7.2, DEPTH).
+pub(super) fn judge_cbor(
+    frame_type: u64,
+    decoded: &[u8],
+    content: &[u8],
+    registry: u64,
+    reader: u64,
+) -> (Option<usize>, Option<HeaderError>) {
+    // The bound applies in a segment of any declared registry version (P1 6.3a).
+    let nesting = nesting_refusal(decoded, NESTING_LIMIT)
+        .filter(|_| !SHALLOW_PAYLOAD_TYPES.contains(&frame_type));
+    // A typed failure decided before the first too-deep item stands in place of the refusal
+    // (P1 6.3a, "Shallow findings"): the payload stays verified and the frame is malformed.
+    // Without a too-deep item the walk covers the whole payload.
+    let failure = typed_failure(
+        frame_type,
+        decoded,
+        Some(content),
+        nesting.unwrap_or(decoded.len()),
+        registry,
+        reader,
+    );
+    (nesting, failure)
+}
+
 /// The stored-check bytes of a storage that has none: the inner payload of a sealed record has no
 /// stored check, because the cipher authenticates every byte (P8 6.6).
 const NO_STORED_CHECK: [u8; 16] = [0; 16];
@@ -473,7 +500,7 @@ const NO_STORED_CHECK: [u8; 16] = [0; 16];
 /// The payload check of the inner payload of a sealed record (P8 7.2 step 9, P1 5.4 steps 3 to 7):
 /// `stored` is decoded by `codec`, or taken as the decoded payload when `codec` is `None`, and the
 /// decoded length and the payload digest are checked. Steps 1 and 2 of that check, the size limits,
-/// are the caller's.
+/// are the caller's, and so is the nesting bound on the decoded bytes.
 pub(super) fn check_inner<'a>(
     codec: Option<u64>,
     stored: &'a [u8],
@@ -498,9 +525,9 @@ pub(super) fn check_inner<'a>(
         signatures_size: 0,
         target: None,
     };
-    // INVARIANT: no CBOR type is named, so no nesting bound or typed grammar applies; the registry
-    // arguments are never read.
-    check_payload(&fields, false, 0, 0).0
+    // INVARIANT: no CBOR type is named, so this check applies no typed grammar and reads neither
+    // registry argument. The nesting bound of the inner payload is the caller's (P8 7.2, DEPTH).
+    check_payload(&fields, 0, 0).0
 }
 
 /// The generated zstd frame header `H(D)` of a decoded length `size` (P1, "The zstd constraint").

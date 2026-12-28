@@ -13,21 +13,12 @@ func indexFinding(position int, reason FindingReason) stepFinding {
 
 // checkedIndexes are the index frames of segment index whose payload passes the
 // grammar of P5 section 4.1, by position (python/src/gts/v2/content.py,
-// `checked_indexes`). The grammar of a frame after the fold stopped is the lenient one
-// of an index written for a later registry version.
+// `checked_indexes`).
 func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 	s := b.wire.Segments[index]
 	if b.sealedSegment(s) {
 		// Each index frame of a sealed segment is forbidden and opaque (P8-28): none is checked.
 		return nil
-	}
-	stopAt := -1
-	for _, found := range b.content.findings {
-		if found.segment == index && found.Code == FindingUnsupportedCritical && found.Position != nil {
-			if at := int(*found.Position); stopAt < 0 || at < stopAt {
-				stopAt = at
-			}
-		}
 	}
 	checked := make(map[int]*indexPayload)
 	for position, item := range s.Items {
@@ -38,7 +29,7 @@ func (b *resultBuild) checkedIndexes(index int) map[int]*indexPayload {
 		if !frame.isIndex() {
 			continue
 		}
-		if checkIndexPayload(frame.Payload.Decoded, s.Opener.Registry, b.registry, frame.structural, stopAt >= 0 && stopAt < position) != nil {
+		if checkIndexPayload(frame.Payload.Decoded, s.Opener.Registry, b.registry, frame.structural) != nil {
 			continue
 		}
 		if claim := parseIndexPayload(frame.Payload.Decoded); claim != nil {

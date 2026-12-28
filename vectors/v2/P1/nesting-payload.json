@@ -2,7 +2,7 @@
  "name": "nesting-payload",
  "section": "6.3a",
  "status": "built and matches",
- "note": "a bindings frame whose decoded payload is a root of its own, read by a reader that declares registry version 3: the list is depth 1 and each nested triple leaf adds two levels, so the payload with its deepest item at depth 1024 is read and the one with an item at depth 1025 is a frame opaque with exceeds_capacity, payload unchecked, and the finding nesting_depth with the offset and length of the frame on the wire and count 1025, after which the read continues and the commit is valid; a compressed payload is measured after decompression; a blob of binary bytes nested like CBOR is walked by no reader",
+ "note": "a bindings frame whose decoded payload is a root of its own, read by a reader that declares registry version 3: the list is depth 1 and each nested triple leaf adds two levels, so the payload with its deepest item at depth 1024 is read and the one with an item at depth 1025 is a frame opaque with exceeds_capacity, payload unchecked, and the finding nesting_depth with the offset and length of the frame on the wire and count 1025, after which the read continues and the commit is valid; a compressed payload is measured after decompression; a snapshot frame of a version 3 segment, whose body nests to the bound and no deeper, is refused in the same way; a blob of binary bytes nested like CBOR is walked by no reader",
  "cases": [
   {
    "label": "plain-1024-accepted",
@@ -150,6 +150,44 @@
     "access": "whole"
    },
    "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b000000200000000001810182808087028192000019010c810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810102030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b188f82020601820302820201808203078081871482021864810182020182020b8202188f82021904018b02189a187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
+   "result": {
+    "frame": {
+     "position": 1,
+     "opaque": "exceeds_capacity",
+     "payload_state": "unchecked",
+     "finding": [
+      "exceeds_capacity",
+      "nesting_depth",
+      {
+       "position": 1,
+       "count": 1025
+      }
+     ]
+    },
+    "end": "at_valid_commit"
+   }
+  },
+  {
+   "label": "snapshot-1025-refused",
+   "input_file": "nesting-payload.snapshot-1025-refused.bin",
+   "read": {
+    "readers": "second_only",
+    "registry_version": 3
+   },
+   "capacity": {
+    "stored_bytes_per_frame": 67108864,
+    "decoded_bytes_per_frame": 67108864,
+    "labelling_units": 18446744073709551615,
+    "cryptographic_units": 18446744073709551615,
+    "labelled_lines": 67108864,
+    "decoded_bytes_per_read": 68719476736,
+    "items_per_read": 67108864,
+    "rebuilt_bytes_per_read": 137438953472,
+    "formed_bytes_per_read": 137438953472,
+    "labelled_bytes_per_read": 137438953472,
+    "access": "whole"
+   },
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200001904d28101820258205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d820203820201810102030202008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e828b010b190455820213018203028101808203078081871482021864810182020182020b820219045582021904018b02190460187282020e01810181018081028080808082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000201",
    "result": {
     "frame": {
      "position": 1,

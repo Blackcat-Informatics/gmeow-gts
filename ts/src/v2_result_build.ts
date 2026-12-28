@@ -224,7 +224,9 @@ function frameWireFindings(
             ),
         );
     }
-    if (state.kind === "unchecked" && PAYLOAD_SIZE.has(state.refusal.kind)) {
+    // A reference to a refused target adds no finding to the one at the target (P1 section 3.1a).
+    const refused = state.kind === "unchecked" && state.repeated !== true;
+    if (refused && PAYLOAD_SIZE.has(state.refusal.kind)) {
         const refusal = state.refusal as { kind: Reason; count: bigint };
         out.push(
             found("exceeds_capacity", {
@@ -236,7 +238,7 @@ function frameWireFindings(
             }),
         );
     }
-    if (state.kind === "unchecked" && state.refusal.kind === "unknown_codec") {
+    if (refused && state.refusal.kind === "unknown_codec") {
         out.push(
             found("unknown_enumeration_value", {
                 reason: "unknown_codec",

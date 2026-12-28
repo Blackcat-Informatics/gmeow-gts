@@ -392,8 +392,8 @@ class WireInspectionTest {
     private fun events(data: ByteArray, registry: ULong): List<WireEvent> =
         assertIs<WireInspection.VersionTwo>(inspectWire(data, registryVersion = registry)).events.toList()
 
-    private fun assertRefusedAt(offset: Int, data: ByteArray, name: String) {
-        val events = events(data, 3uL)
+    private fun assertRefusedAt(offset: Int, data: ByteArray, name: String, registry: ULong = 3uL) {
+        val events = events(data, registry)
         assertEquals(WireEvent.Stop(offset, StopReason.NESTING_DEPTH), events.last(), name)
         assertEquals(1, events.count { it is WireEvent.Stop }, name)
     }
@@ -440,9 +440,11 @@ class WireInspectionTest {
         val undelimitable = vector("nesting-wire.undelimitable-before-refusal")
         assertEquals(WireEvent.Stop(11, StopReason.UNDELIMITABLE_INPUT), events(undelimitable, 3uL).last())
 
-        // A reader that declares registry version 2 applies no bound.
-        assertReadsToAValidCommit(vector("nesting-wire.array-1025-reader-version-2"), 2uL, "version 2")
-        assertReadsToAValidCommit(vector("nesting-wire.array-1025-reader-version-2"), 1uL, "version 1")
+        // The segment declares registry version 1; neither that version nor a reader that declares
+        // version 1 or 2 switches the bound off (P1 section 6.3a).
+        for (registry in listOf(1uL, 2uL)) {
+            assertRefusedAt(1035, vector("nesting-wire.array-1025-refused-with-tail"), "version $registry", registry)
+        }
 
         for (name in listOf("ser-deep-list.array-00", "ser-deep-list.array-a0")) {
             assertRefusedAt(1040, Path("../vectors/v2/P1/$name.bin").readBytes(), name)
@@ -458,12 +460,12 @@ class WireInspectionTest {
     fun aMillionLevelsOfNestingNeverFailTheProcess() {
         val torn = vector("torn-deep")
         val undelimitable = vector("undelimitable-deep")
-        assertRefusedAt(1035, torn, "torn-deep")
-        assertRefusedAt(1035, undelimitable, "undelimitable-deep")
-        assertEquals(WireEvent.Stop(11, StopReason.TORN_TAIL), events(torn, 1uL).last())
-        assertEquals(WireEvent.Stop(11, StopReason.UNDELIMITABLE_INPUT), events(undelimitable, 1uL).last())
         val array = vector("delimited-deep.array")
-        assertTrue(events(array, 1uL).none { it is WireEvent.Stop })
+        for (registry in listOf(1uL, 2uL, 3uL)) {
+            assertRefusedAt(1035, torn, "torn-deep", registry)
+            assertRefusedAt(1035, undelimitable, "undelimitable-deep", registry)
+            assertRefusedAt(1035, array, "delimited-deep.array", registry)
+        }
     }
 
     @Test
@@ -487,9 +489,14 @@ class WireInspectionTest {
             val frame = events.filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
             assertEquals(payload, frame.payload, label)
         }
-        // Registry version 2 measures nothing.
-        val frame = events(vector("nesting-payload.plain-1025-refused"), 2uL).filterIsInstance<WireEvent.Item>().first { it.kind == ItemKind.FRAME }
-        assertEquals(verified, frame.payload)
+        // A reader that declares version 1 or 2 refuses the frame in the same segment of version 1.
+        for (registry in listOf(1uL, 2uL)) {
+            val frame =
+                events(vector("nesting-payload.plain-1025-refused"), registry)
+                    .filterIsInstance<WireEvent.Item>()
+                    .first { it.kind == ItemKind.FRAME }
+            assertEquals(refused, frame.payload, "version $registry")
+        }
     }
 
     private fun frames(name: String): List<WireEvent.Item> =
