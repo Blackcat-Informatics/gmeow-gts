@@ -78,8 +78,7 @@ priv fn region_member(
     if packs.pack.count > 0 && packs.pack.bodies.len() + body.len() > PACK_BUDGET {
         close_pack(mut w, mut packs)
     }
-    if kind == BLOB || kind == CHUNK { packs.pack.locations.push((digest, packs.pack.count)) }
-    pack_member(mut packs.pack, kind, content, body)
+    pack_member(mut packs.pack, kind, digest, content, body)
 }
 
 priv fn region_unit(mut w: Writer, mut packs: Region, digest: [u8; 32], unit: [u8]) {

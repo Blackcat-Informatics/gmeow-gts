@@ -69,6 +69,24 @@ payloads of the same eligible type. This discloses equality and distance within 
   of each pack occurrence, including a pack stored by reference. Its graph
   directory counts rows as written, before the reader combines them.
 
+### Write searchable units
+
+Use `writer.searchable_blob(bytes, media, law)` or
+`writer.searchable_pack(move pack, law)` to write clear units followed
+by P5 substring filters. The calls return one `UnitTarget` or a list in
+pack directory order. Each target identifies the exact unit by ordinary
+position, optional member, digest and byte length. Only chunks and blobs
+get filters. Filters disclose information about the bytes. Use them only
+where the audience can test guessed substrings.
+
+Use `IndexLaw.Candidate` for hints. `IndexLaw.ExclusionAttested` allows
+exclusion only after a trusted signature covers the prefix through
+the filter. The writer emits no signature. It verifies every source key
+before writing. An empty pack, an unrepresentable filter or failure to
+assign the slots after 16 seeds raises `FilterRefusal` and leaves the
+writer unchanged. `gts.substring_keys(bytes)` returns the distinct
+three-byte and selected six-byte keys in unsigned order.
+
 ### Write a canonical IRI graph
 
 `graph.canonical(capacity)` returns a complete registry 3 segment for
@@ -400,6 +418,43 @@ every acceptance dimension as unevaluated. A successful binding alone
 establishes no trust or policy decision. `into_report()` consumes the
 observation and returns the read result.
 
+### Select and scan unit occurrences
+
+`SegmentReport.unit_indexes` lists the admitted P5 filters in target order.
+A verified comparison uses the named occurrence's decoded bytes. An
+unavailable source leaves the claim unverified. A proved contradiction
+adds `IndexClaimFailed` with reason `StringIndex`. A different occurrence
+of the same name cannot supply the comparison.
+
+Call `observation.unit_evidence(audience)` to retain the filters and
+signature results of a whole read. The caller assigns a 32-byte identifier
+to the authorized audience under the current trust and capacity settings.
+Change it when any of those inputs change. Compute
+`gts.selection_scope(bytes, audience)` once for the current immutable
+object. Recompute the scope after any change to the bytes, including a
+change to storage or signatures.
+
+`evidence.select(scope, request, literal)` takes a `UnitRequest` with the
+segment ordinal, target and probe limit. It reads no unit bodies. The
+result is `Unknown`, `Possible` or `Exclude`. Only a negative filter test
+with a verified comparison, an attested law and a single authenticated
+signature over the entire prefix can exclude an occurrence. A positive
+test still needs an exact scan. Short literals, stale evidence and
+insufficient probe limits yield `Unknown` without an index identifier.
+
+`evidence.select_collection(scope, requests, literal, output_bytes)`
+preserves order and repetition. The byte limit counts the encodings of
+the individual results alone. A refusal supplies no partial list.
+Both selection types have an `encode` method.
+
+Use `evidence.scan(scope, units, literal)` for an exact search. Supply
+`StreamUnit` entries in authorized logical order, including excluded units
+when a match can cross a boundary. Pack adjacency alone never implies a
+join. The result lists overlapping byte offsets across the concatenation.
+Check `complete` before relying on an absence. A gap interrupts matching
+and preserves the offsets of later units. Call
+`evidence.into_observation()` to recover the whole observation.
+
 ### Judge a whole observation
 
 Call `observation.accept(candidate, policy, checkpoint)` before consuming
@@ -552,7 +607,7 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
-The engine lacks summary, string and source index checks, signing,
+The engine lacks summary and source index checks, signing,
 sealing arbitrary frames, forward and sparse
 access, honoured marks, conversion from the first generation and checks
 for later parts and profiles. The reader refuses first-generation files with
@@ -648,6 +703,11 @@ For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimita
 The observer accepts inline read results and separate binary result files.
 A selection without current whole reads, work budget stops,
 sealing or wrap refusals or append outcomes exits with status 2.
+
+For the P5 substring corpus the observer compares key lists, whole-read
+claims and findings, encoded unit selections and exact scan offsets.
+It checks matches that cross several short units separately. It skips
+the historical reader and forward access.
 
 The observer compares the append decisions separately from reads. For the P1
 filler tables it reconstructs each original cut from the two marks and checks

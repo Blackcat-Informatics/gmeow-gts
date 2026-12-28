@@ -1333,7 +1333,10 @@ priv fn prepare_read(
         }
     }
     for s in mut r.segments {
-        if s.report.outcome == .Readable { check_final_index(mut s) }
+        if s.report.outcome == .Readable {
+            check_final_index(mut s)
+            check_unit_indexes(mut s)
+        }
     }
     let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     PendingRead {
@@ -1344,7 +1347,10 @@ priv fn prepare_read(
 
 priv fn verify_read(d: [u8], mut pending: PendingRead, mut v: Verifier) needs { ReadSignal } fails { ReadStopped } {
     for s in mut pending.state.segments {
-        if s.report.outcome == .Readable { check_signatures_of_segment(d, mut s, mut v)? }
+        if s.report.outcome == .Readable {
+            check_signatures_of_segment(d, mut s, mut v)?
+            sign_unit_claims(mut s.report)
+        }
     }
 }
 
@@ -1383,6 +1389,7 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
                 r.excluded.visible.unauthenticated_suppress += 1
             }
         }
+        if !pending.unavailable { retain_units(mut s) }
         s.report.labelling = move s.labels.statistics
         segments.push(s.report)
     }

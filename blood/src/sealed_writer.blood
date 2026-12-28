@@ -66,8 +66,8 @@ priv fn write_seal(mut w: Writer, sk: [u8; 32], id: [u8; 32], context: [u8], mov
 /// ordinal zero and ends at the pack, even when the pack exceeds Nr.
 priv fn pack_member_index(mut p: Pack) -> std.bytes.Bytes fails { SealRefusal } {
     p.locations.sort_by { a, b => {
-        if a.0 != b.0 { return byte_order(a.0, b.0) }
-        a.1.cmp(b.1)
+        if a.digest != b.digest { return byte_order(a.digest, b.digest) }
+        a.member.cmp(b.member)
     } }
     let content = std.bytes.Bytes.new()
     put_array(mut content, 2)
@@ -77,9 +77,9 @@ priv fn pack_member_index(mut p: Pack) -> std.bytes.Bytes fails { SealRefusal } 
     put_array(mut entries, p.locations.len())
     for loc in p.locations {
         put_array(mut entries, 3)
-        put_bytes(mut entries, loc.0)
+        put_bytes(mut entries, loc.digest)
         put_uint(mut entries, 1)
-        put_uint(mut entries, loc.1)
+        put_uint(mut entries, loc.member)
         if entries.len() > MAX_PADDED {
             entries.zeroize()
             fail .PlaintextTooLong

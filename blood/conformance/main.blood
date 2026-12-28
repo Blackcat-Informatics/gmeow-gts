@@ -56,6 +56,10 @@ priv struct Run {
     wrap_errors: u64 = 0
     input_refusals: u64 = 0
     refusal_errors: u64 = 0
+    substring_cases: u64 = 0
+    substring_errors: u64 = 0
+    selections: u64 = 0
+    scans: u64 = 0
     cancellations: u64 = 0
     cancellation_errors: u64 = 0
     crypto_stops: u64 = 0
@@ -146,6 +150,21 @@ priv fn offered_keys(c: std.json.Cursor) -> Option<gts.VerificationKeys> fails {
     .Some(move keys)
 }
 
+priv fn read_capacity(cap: std.json.Cursor) -> gts.Capacity fails { std.json.Bad } {
+    gts.Capacity {
+        stored_bytes_per_frame: cap.field("stored_bytes_per_frame")?.as_u64()?,
+        decoded_bytes_per_frame: cap.field("decoded_bytes_per_frame")?.as_u64()?,
+        labelling_units: cap.field("labelling_units")?.as_u64()?,
+        cryptographic_units: cap.field("cryptographic_units")?.as_u64()?,
+        labelled_lines: cap.field("labelled_lines")?.as_u64()?,
+        decoded_bytes_per_read: cap.field("decoded_bytes_per_read")?.as_u64()?,
+        items_per_read: cap.field("items_per_read")?.as_u64()?,
+        rebuilt_bytes_per_read: cap.field("rebuilt_bytes_per_read")?.as_u64()?,
+        formed_bytes_per_read: cap.field("formed_bytes_per_read")?.as_u64()?,
+        labelled_bytes_per_read: cap.field("labelled_bytes_per_read")?.as_u64()?,
+    }
+}
+
 /// A stopped P7 invocation supplies raw keys and capacity outside the
 /// result. Defer cases that require the forward schedule.
 priv fn budget_stop(
@@ -163,18 +182,7 @@ priv fn budget_stop(
     if signal is .None && !labelling && offered is .None { fail BadExpectation {} }
     let keys = offered ?? gts.VerificationKeys {}
     let input = load(dir, c.field("input_file")?.as_str()?)?
-    let options = gts.ReadOptions { capacity: gts.Capacity {
-        stored_bytes_per_frame: cap.field("stored_bytes_per_frame")?.as_u64()?,
-        decoded_bytes_per_frame: cap.field("decoded_bytes_per_frame")?.as_u64()?,
-        labelling_units: cap.field("labelling_units")?.as_u64()?,
-        cryptographic_units: cap.field("cryptographic_units")?.as_u64()?,
-        labelled_lines: cap.field("labelled_lines")?.as_u64()?,
-        decoded_bytes_per_read: cap.field("decoded_bytes_per_read")?.as_u64()?,
-        items_per_read: cap.field("items_per_read")?.as_u64()?,
-        rebuilt_bytes_per_read: cap.field("rebuilt_bytes_per_read")?.as_u64()?,
-        formed_bytes_per_read: cap.field("formed_bytes_per_read")?.as_u64()?,
-        labelled_bytes_per_read: cap.field("labelled_bytes_per_read")?.as_u64()?,
-    } }
+    let options = gts.ReadOptions { capacity: read_capacity(cap)? }
     let sealing = gts.SealingInput {}
     defer sealing.wipe()
     sealing_input(c, mut sealing)?
@@ -647,7 +655,10 @@ priv fn run_file(
         if companion == .None { fail BadExpectation {} }
     }
     let cases = list
-    while cases.next_elem()? is .Some(c) { run_case(mut run, dir, name, c, companion)? }
+    while cases.next_elem()? is .Some(c) {
+        if name == "string-index.json" { substring_case(mut run, dir, c)? }
+        else { run_case(mut run, dir, name, c, companion)? }
+    }
 }
 
 /// A description file, or an input that it names, that cannot be read.
@@ -745,6 +756,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         push_tally(mut run.lines, part, "current", run.current)
         push_tally(mut run.lines, part, "historical", run.historical)
+        if run.substring_cases > 0 {
+            run.lines.push_str("$part substring indexes: ${run.substring_cases} cases, ${run.selections} selections, ${run.scans} scans, ${run.substring_errors} mismatched\n")
+        }
         if run.wrap_refusals > 0 {
             run.lines.push_str("$part wrap refusals: ${run.wrap_refusals} compared, ${run.wrap_errors} mismatched\n")
         }
@@ -769,8 +783,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run.lines.push_str("$part not run: $n, $reason\n")
         }
         if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
-        if (run.current.mismatched > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.cancellation_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
-        if run.unavailable || run.current.matched + run.current.mismatched + run.appends + run.crypto_stops + run.cancellations + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
+        if (run.current.mismatched > 0 || run.substring_errors > 0 || run.append_errors > 0 || run.stop_errors > 0 || run.cancellation_errors > 0 || run.label_errors > 0 || run.refusal_errors > 0 || run.wrap_errors > 0) && status == 0 { status = 1 }
+        if run.unavailable || run.current.matched + run.current.mismatched + run.substring_cases + run.appends + run.crypto_stops + run.cancellations + run.label_stops + run.input_refusals + run.wrap_refusals == 0 {
             std.sys.Stdio.eprintln("$part: incomplete selection or no current whole reads, budget stops, sealing or wrap refusals or append outcomes")
             status = 2
         }

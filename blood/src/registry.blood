@@ -78,6 +78,7 @@ pub enum Reason {
     SnapshotLocator
     NestingDepth
     ReferenceTarget
+    StringIndex
     Canonical(CanonicalCheck)
 }
 
@@ -151,6 +152,7 @@ pub fn Reason.code(r: Reason) -> u64 {
         .SnapshotLocator => 99
         .NestingDepth => 100
         .ReferenceTarget => 103
+        .StringIndex => 104
         .Canonical(check) => 64 + check.code()
     }
 }

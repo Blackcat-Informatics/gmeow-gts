@@ -18,6 +18,8 @@ priv struct Content {
     terms: TermHeader = TermHeader { runs: [], group: 1 }
     members: Vec<Member> = []
     key: Option<KeyRecord> = .None
+    target: Option<(UnitTarget, bool)> = .None
+    filter: Option<UnitFilter> = .None
     refused: Option<u64> = .None
     facts: FrameFacts = FrameFacts {}
 }
@@ -37,6 +39,8 @@ priv fn inspect_content(c: [u8], t: u64, foreign: bool, base: Option<u64>) -> Co
         let m = read_member(c, mut at, t, foreign)?
         member_count(m)?
         result.members.push(move m)
+    } else if t == STRING_INDEX {
+        result.target = .Some(unit_target(c, foreign)?)
     } else if t == KEYS {
         gts.cbor.read_record(c, mut at, 2)?
         result.count = gts.cbor.read_uint(c, mut at)?
@@ -68,6 +72,8 @@ priv fn typed_payload(
         c.key = .Some(key_payload(p, c.count, c.units, foreign)?)
     } else if t == PACK {
         c.members = read_pack(p, c.count, c.units, foreign)?
+    } else if t == STRING_INDEX {
+        c.filter = .Some(unit_filter(p)?)
     } else if t == INDEX || t == STRUCTURAL_INDEX {
         c.facts.claims = .Some(index_payload(header, p, t == STRUCTURAL_INDEX, foreign)?)
     }
@@ -194,6 +200,19 @@ priv fn judge_content(
         } else {
             s.states[i].members = move content.members
             s.states[i].key = move content.key
+            if content.target is .Some(pair) && content.filter is .Some(filter) {
+                let (target, attested) = pair
+                let n = s.report.unit_indexes.len()
+                if n > 0 && target_order(s.report.unit_indexes[n - 1].target, target) != .Less {
+                    s.states[i].admitted = false
+                    content_finding(mut s.report.frames[i], content_fault(STRING_INDEX, .UnorderedOrRepeated))
+                } else {
+                    let claim = UnitIndexClaim {
+                        target, attested, filter: move filter, frame: i, position: s.report.frames[i].position,
+                    }
+                    s.report.unit_indexes.push(move claim)
+                }
+            }
         }
     }
     content.facts.reserved = move runs
