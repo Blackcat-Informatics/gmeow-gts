@@ -26,10 +26,10 @@ priv struct ParitySpan {
 
 /// The counts and the shard length that a span of `n` bytes fixes.
 @derive(Copy, Eq)
-priv struct Shards {
-    size: u64
-    data: u64
-    parity: u64
+pub struct Shards {
+    priv size: u64
+    priv data: u64
+    priv parity: u64
 }
 
 priv fn shards_of(n: u64) -> Shards {
@@ -42,8 +42,17 @@ priv fn shards_of(n: u64) -> Shards {
     Shards { size, data, parity: (data + 63) / 64 * 4 }
 }
 
+/// Bytes in one padded shard.
+pub fn Shards.shard_size(s: Shards) -> u64 { s.size }
+
+/// Number of data shards including any padded final shard.
+pub fn Shards.data_count(s: Shards) -> u64 { s.data }
+
+/// Number of parity shards across all stripes.
+pub fn Shards.parity_count(s: Shards) -> u64 { s.parity }
+
 /// The length of the payload of a span.
-priv fn Shards.payload_length(s: Shards) -> u64 {
+pub fn Shards.payload_length(s: Shards) -> u64 {
     let bytes = s.parity * s.size
     1 + gts.cbor.head_size(s.data) + 17 * s.data + gts.cbor.head_size(s.parity) + 17 * s.parity + gts.cbor.head_size(bytes) + bytes
 }
@@ -128,9 +137,16 @@ priv fn read_parity_candidate(
     ParityCandidate { end: at, content, payload, digest }
 }
 
+/// Return geometry 1 for a nonempty span of at most 4194304 bytes.
+/// Return None outside that interval.
+pub fn parity_shards(span: u64) -> Option<Shards> {
+    if span == 0 || span > SPAN_MAX { return .None }
+    .Some(shards_of(span))
+}
+
 /// Size of the complete geometry 1 payload for a nonempty span.
 /// A span beyond the 4194304-byte limit has no encoding.
 pub fn parity_payload_length(span: u64) -> Option<u64> {
-    if span == 0 || span > SPAN_MAX { return .None }
-    .Some(shards_of(span).payload_length())
+    let .Some(shards) = parity_shards(span) else { return .None }
+    .Some(shards.payload_length())
 }

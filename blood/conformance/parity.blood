@@ -4,6 +4,15 @@
 namespace conformance
 
 priv fn field_tables(field: gts.ParityField, result: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let values = field_values(field)
+    let powers = values.0
+    let table = values.1
+    std.enc.hex_str(powers) == result.field("exp")?.as_str()?
+        && table.len() == result.field("product_table_len")?.as_u64()?
+        && std.enc.hex_str(std.crypto.sha256(table)) == result.field("product_table_sha256")?.as_str()?
+}
+
+priv fn field_values(field: gts.ParityField) -> (std.bytes.Bytes, std.bytes.Bytes) {
     let powers = std.bytes.Bytes.new()
     let x: u8 = 1
     for i in 0..255 {
@@ -14,9 +23,7 @@ priv fn field_tables(field: gts.ParityField, result: std.json.Cursor) -> bool fa
     for a in 0..256 {
         for b in 0..256 { table.push_byte(field.product(a.to_u8(), b.to_u8())) }
     }
-    std.enc.hex_str(powers) == result.field("exp")?.as_str()?
-        && table.len() == result.field("product_table_len")?.as_u64()?
-        && std.enc.hex_str(std.crypto.sha256(table)) == result.field("product_table_sha256")?.as_str()?
+    (move powers, move table)
 }
 
 priv fn parity_rows(field: gts.ParityField, result: std.json.Cursor) -> bool fails { std.json.Bad, BadExpectation } {
@@ -95,4 +102,128 @@ priv fn parity_case(mut run: Run, name: str, c: std.json.Cursor) fails {
         run.lines.push_str("mismatch parity geometry $name\n")
         run.geometry_errors += 1
     }
+}
+
+priv fn geometry_fields(mut out: std.bytes.Bytes, name: str, c: std.json.Cursor) -> bool fails {
+    std.json.Bad, std.Malformed,
+} {
+    let field = gts.ParityField.new()
+    out.push_str(",\"result\":{")
+    if name == "P5/gf-tables.json" {
+        let values = field_values(field)
+        let digest = std.enc.hex_str(std.crypto.sha256(values.1))
+        out.push_str("\"exp\":\"${std.enc.hex_str(values.0)}\",\"product_table_sha256\":\"$digest\",")
+        out.push_str("\"product_table_len\":${values.1.len()}")
+    } else if name == "P5/parity-span-full.json" {
+        let .Some(full) = gts.parity_payload_length(4194304) else { return false }
+        let .Some(short) = gts.parity_payload_length(65536) else { return false }
+        out.push_str("\"full\":$full,\"short\":$short")
+    } else if name == "P5/parity-matrix.json" {
+        out.push_str("\"rows\":[")
+        for i in 0..4 {
+            if i > 0 { out.push_str(",") }
+            out.push_str("[")
+            for j in 0..64 {
+                if j > 0 { out.push_str(",") }
+                let .Some(k) = field.coefficient(i, j) else { return false }
+                out.push_u64(k.to_u64())
+            }
+            out.push_str("]")
+        }
+        out.push_str("]")
+    } else if name == "P5/gf-toy.json" {
+        let given = c.field("given")?
+        let data: Vec<Vec<u8>> = []
+        let erased: Vec<u64> = []
+        let shards = given.field("data_shards")?
+        while shards.next_elem()? is .Some(item) { data.push(std.enc.hex_decode_vec(item.as_str()?)?) }
+        let missing = given.field("erased")?
+        while missing.next_elem()? is .Some(item) { erased.push(item.as_u64()?) }
+        if data.len() != 3 || erased.len() != 2 || given.field("field_polynomial")?.as_str()? != "11d" { return false }
+        let rhs: Vec<u8> = []
+        let parity = std.bytes.Bytes.new()
+        out.push_str("\"rows\":[")
+        for i in 0..2 {
+            let row: [u8; 4] = [0; 4]
+            let known: [u8; 4] = [0; 4]
+            if i > 0 { out.push_str(",") }
+            out.push_str("[")
+            for j in 0..3 {
+                if data[j].len() != 4 { return false }
+                if j > 0 { out.push_str(",") }
+                let .Some(k) = field.coefficient(i, j) else { return false }
+                out.push_str("\"${std.enc.hex_str([k])}\"")
+                for b in 0..4 {
+                    let v = field.product(k, data[j][b])
+                    row[b] ^= v
+                    if !erased.contains(j) { known[b] ^= v }
+                }
+            }
+            for b in 0..4 { rhs.push(row[b] ^ known[b]) }
+            out.push_str("]")
+            parity.push_str(",\"P$i\":\"${std.enc.hex_str(row)}\"")
+        }
+        if !field.solve(erased, [0, 1], mut rhs) { return false }
+        out.push_str("]")
+        out.push_bytes(parity)
+        out.push_str(",\"solved\":[\"${std.enc.hex_str(rhs[..4])}\",\"${std.enc.hex_str(rhs[4..])}\"]")
+    } else { return false }
+    out.push_str("}")
+    true
+}
+
+priv fn span_geometry(mut out: std.bytes.Bytes, input: [u8]) -> bool {
+    let walk = gts.cbor.Walker.new()
+    let at: u64 = 0
+    while at < input.len() {
+        let .Complete { end } = walk.walk(input, at) else { return false }
+        if end - at >= 5 && input[at..at + 5] == b"\x8b\x02\x10\xf4\xf5" {
+            let pos = at + 5
+            let fields = try {
+                gts.cbor.read_record(input, mut pos, 5)?
+                let code = gts.cbor.read_uint(input, mut pos)?
+                let first = gts.cbor.read_uint(input, mut pos)?
+                let last = gts.cbor.read_uint(input, mut pos)?
+                (code, first, last)
+            }
+            let .Ok(span) = fields else { return false }
+            if span.0 != 1 || span.1 != 0 || span.2 != at { return false }
+            let .Some(s) = gts.parity_shards(at) else { return false }
+            out.push_str(",\"result\":{\"z\":${s.shard_size()},\"N\":${s.data_count()},\"D\":${s.parity_count() / 4},")
+            out.push_str("\"payload_length\":${s.payload_length()},\"data_digest_bytes\":${16 * s.data_count()},")
+            out.push_str("\"parity_digest_bytes\":${16 * s.parity_count()},\"digest_table_bytes\":${16 * (s.data_count() + s.parity_count())},")
+            out.push_str("\"parity_bytes\":${s.parity_count() * s.shard_size()},\"span\":[0,$at]}")
+            return true
+        }
+        at = end
+    }
+    false
+}
+
+priv fn short_run(mut out: std.bytes.Bytes, input: [u8], intact: [u8], c: std.json.Cursor) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    if input.len() != intact.len() { return false }
+    let first: u64 = 0
+    while first < input.len() && input[first] == intact[first] { first += 1 }
+    let end = first
+    while end < input.len() && input[end] != intact[end] { end += 1 }
+    if end == first || input[end..] != intact[end..] { return false }
+    let reader = reader_of(hex_field(c, "read_result")?)?
+    let report = gts.read(input, gts.ReadOptions { capacity: reader.capacity.clone() }) catch { _ => { fail BadExpectation {} } }
+    let outcome = ""
+    for segment in report.segments {
+        for frame in segment.frames {
+            for finding in frame.findings {
+                if finding.code == .Repaired { outcome = "repaired" }
+                if finding.code == .RepairFailed { outcome = "repair_failed" }
+            }
+        }
+    }
+    if outcome.is_empty() { return false }
+    if report.repaired_copy is .Some(copy) {
+        if outcome != "repaired" || copy.view_of() != intact { return false }
+    } else if outcome == "repaired" { return false }
+    out.push_str(",\"result\":{\"damaged\":[$first,${end - first}],\"outcome\":\"$outcome\"}")
+    true
 }

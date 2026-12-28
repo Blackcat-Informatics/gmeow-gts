@@ -121,3 +121,113 @@ priv fn proof_case(
         proof_result(mut run, name, c, gts.verify_inclusion(root, id, proof))?
     } else { fail BadExpectation {} }
 }
+
+priv fn emit_finding(mut out: std.bytes.Bytes, label: str, finding: gts.Finding, verify: bool) fails {
+    BadExpectation,
+} {
+    let .Some(reason) = finding.reason else { fail BadExpectation {} }
+    let text = "${finding.code.label()}/${reason.label()}"
+    out.push_str(",\"result\":{${std.json.encode(label)}:${std.json.encode(text)}}")
+    if verify {
+        let bytes = std.bytes.Bytes.new()
+        finding.encode(mut bytes)
+        out.push_str(",\"verify\":\"${std.enc.hex_str(bytes)}\"")
+    }
+}
+
+priv fn generate_paths(mut out: std.bytes.Bytes, name: str, c: std.json.Cursor) fails {
+    std.json.Bad, std.Malformed, BadExpectation, gts.ProofRefusal,
+} {
+    let ids = proof_ids(c)?
+    if name == "P5/range-roots-1-17.json" {
+        out.push_str(",\"result\":{\"roots\":{")
+        for i in 1..ids.len() + 1 {
+            if i > 1 { out.push_str(",") }
+            let root = gts.proof_root(ids[..i])?
+            out.push_str("\"$i\":\"${std.enc.hex_str(root.digest)}\"")
+        }
+        out.push_str("}}")
+        return
+    }
+    let consistency = name == "P5/proof-consistency-all.json"
+    let root = proof_reference(c, if consistency { "new_" } else { "" })?
+    if ids.len() != root.count || ids.is_empty() || gts.proof_root(ids)?.digest != root.digest { fail BadExpectation {} }
+    let common: Option<gts.Finding> = .None
+    out.push_str(",\"proofs\":[")
+    for i in 0..ids.len() {
+        if i > 0 { out.push_str(",") }
+        let proof = if consistency { gts.consistency_proof(ids, i + 1)? } else { gts.inclusion_proof(ids, i)? }
+        let finding = if consistency {
+            let old = gts.proof_root(ids[..i + 1])?
+            out.push_str("{\"old_count\":${old.count},\"old_root\":\"${std.enc.hex_str(old.digest)}\",")
+            gts.verify_consistency(old, root, proof)
+        } else {
+            out.push_str("{\"index\":$i,")
+            gts.verify_inclusion(root, ids[i], proof)
+        }
+        out.push_str("\"proof\":\"${std.enc.hex_str(proof)}\"}")
+        if common is .Some(previous) && previous != finding { fail BadExpectation {} }
+        common = .Some(move finding)
+    }
+    out.push_str("]")
+    let .Some(actual) = common else { fail BadExpectation {} }
+    emit_finding(mut out, "each", actual, true)?
+}
+
+priv fn proof_input(
+    root: str, m: CorpusManifest, job: std.json.Cursor, name: str, c: std.json.Cursor, field: str,
+) -> Vec<u8> needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    let path = resolve_input(m, name, c.field(field)?.as_str()?)?
+    if job.field("references")?.field(field)?.as_str()? != path { fail BadExpectation {} }
+    let file = checked_load(root, m, path)?
+    move file.bytes
+}
+
+priv fn proof_fields(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor,
+    name: str, c: std.json.Cursor, input: [u8], names: Vec<str>,
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+    gts.ProofRefusal, gts.ReadStopped,
+} {
+    if names.contains("proofs") || name == "P5/range-roots-1-17.json" {
+        generate_paths(mut out, name, c)?
+        return true
+    }
+    if names.contains("read_result") && !whole_fields(mut out, c, input, ["read_result"], name)? { return false }
+    let proof = proof_input(root, m, job, name, c, "proof_file")?
+    let finding = if name.starts_with("P5/proof-file") {
+        let cap = read_capacity(c.field("capacity")?)?
+        if c.opt_field("source_file")? is .Some(_) {
+            let source = proof_input(root, m, job, name, c, "source_file")?
+            let earlier = gts.observe(source, cap)?
+            let later = gts.observe(input, cap)?
+            earlier.verify_file(later, proof)?
+        } else {
+            let target = proof_input(root, m, job, name, c, "later_file")?
+            let earlier = gts.observe(input, cap)?
+            let reader = reader_of(hex_field(c, "later_read_result")?)?
+            let later = gts.observe_with_keys(target, cap, reader.keys)?
+            let actual = earlier.verify_file(later, proof)?
+            let encoded = std.bytes.Bytes.new()
+            let report = later.into_report()
+            if try { report.encode(mut encoded)? } is .Err(_) { return false }
+            out.push_str(",\"later_read_result\":\"${std.enc.hex_str(encoded)}\"")
+            move actual
+        }
+    } else if name.starts_with("P5/proof-consistency") {
+        let roots = c.opt_field("roots")? ?? c
+        gts.verify_consistency(proof_reference(roots, "old_")?, proof_reference(roots, "new_")?, proof)
+    } else if name == "P5/proof-range.json" {
+        gts.verify_range(proof_reference(c, "")?, proof_ids(c)?, proof)
+    } else {
+        gts.verify_inclusion(proof_reference(c, "")?, proof_digest(c.field("index_identifier")?)?, proof)
+    }
+    let label = c.field("label")?.as_str()?
+    let field = if name == "P5/proof-file-source-broken.json" { "source-broken" }
+        else if label.is_empty() || name == "P5/proof-file-equal-heads.json" { "case" } else { label }
+    emit_finding(mut out, field, finding, names.contains("verify"))?
+    true
+}
