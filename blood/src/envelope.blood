@@ -198,7 +198,7 @@ priv fn read_storage(d: [u8], mut e: Envelope, registry: u64, heads_only: bool) 
         e.storage = .Unknown(tag)
         return
     }
-    if t >= STATE_PAGE && t <= LAST_FRAME_TYPE {
+    if t == CERTIFICATION || t >= STATE_PAGE && t <= LAST_FRAME_TYPE {
         e.spoiled = true
         note(mut e, 7, .ForbiddenCombination)
     }
@@ -315,7 +315,7 @@ priv fn envelope_tail(d: [u8], mut e: Envelope, registry: u64, stored_limit: u64
     match try { check_signatures(d, e.at[10], registry, keep, mut e.signers)? } {
         .Ok(n) => {
             e.signatures = n
-            if t == STATE_PAGE && n > 0 { note(mut e, 10, .ForbiddenCombination) }
+            if (t == STATE_PAGE || t == CERTIFICATION) && n > 0 { note(mut e, 10, .ForbiddenCombination) }
         }
         .Err(v) => {
             e.signatures = 1

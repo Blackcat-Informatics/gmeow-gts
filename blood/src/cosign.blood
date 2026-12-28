@@ -49,7 +49,8 @@ priv fn cosign_writer(d: [u8], existing: bool) -> Writer fails { SignRefusal } {
                 push_leaf(mut writer.peaks, id)
                 writer.last = id
                 if existing && end == d.len() {
-                    if e.frame_type == .Some(STATE_PAGE) || e.signatures != e.signers.len() { fail .NoFrame }
+                    if e.frame_type == .Some(STATE_PAGE) || e.frame_type == .Some(CERTIFICATION)
+                        || e.signatures != e.signers.len() { fail .NoFrame }
                     for signer in e.signers {
                         if signer.algorithm != 2 || signer.value.len() != SIGNATURE_KEY_BYTES { fail .NoFrame }
                     }

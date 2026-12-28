@@ -93,6 +93,7 @@ priv fn content_fault(t: u64, reason: Reason) -> Finding {
 
 /// The first refused head in the decoded root, if this type has one.
 priv fn refused_head(mut w: gts.cbor.Walker, bytes: [u8], t: u64) -> u64 {
+    if t == CERTIFICATION && bytes.len() > 1048576 { return bytes.len() }
     if !holds_type(t) || t == COMMIT || t == STATE_PAGE || t == SEALED
         || t == CHUNK || t == BLOB || t == EXTERNAL { return bytes.len() }
     if w.walk(bytes, 0) is .TooDeep { at } { return at }
@@ -191,6 +192,17 @@ priv fn judge_content(
     let content = Content {}
     let saved = std.mem.replace(mut s.states[i].pending, .None)
     if s.states[i].admitted && saved is .Some(p) {
+        if e.frame_type == .Some(CERTIFICATION) {
+            if s.report.frames[i].payload != .Verified {
+                s.states[i].admitted = false
+                return
+            }
+            if try { check_carrier(s, i, d)? } is .Err(v) {
+                s.states[i].admitted = false
+                content_finding(mut s.report.frames[i], content_fault(CERTIFICATION, v.reason))
+            }
+            return
+        }
         if e.frame_type == .Some(SUMMARY) || e.frame_type == .Some(SOURCE_INDEX) {
             let t = e.frame_type ?? 0
             let header = d[e.at[4]..e.at[5]]

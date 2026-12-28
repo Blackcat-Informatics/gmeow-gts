@@ -115,6 +115,7 @@ priv fn job_row(
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${cases.hash}\"")
         return recipient_table(mut out, root, m, std.json.Cursor.new(cases.bytes), parts.after)?
     }
+    let carrier = access == "operation" && parts.before == "P11/admission.json"
     let search = names.len() == 1 && names[0] == "result" && (
         access == "operation" && (parts.before == "P5/collection-search.json" || parts.before == "P5/string-index.json")
         || access == "whole" && (parts.before == "P5/source-index.json" || parts.before == "P5/segment-summary.json" || parts.before == "P5/string-index.json"))
@@ -171,10 +172,10 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
-    if !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    if !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
-        if search || primitive || secure || example || proofs || signing || admission || forward { continue }
+        if carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
@@ -186,12 +187,12 @@ priv fn job_row(
             && name != "append_outcome" { return false }
     }
     let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
-    if !search && !primitive && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    if !carrier && !search && !primitive && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
     table.open(root, m, parts.before)?
     let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
     let c = std.json.Cursor.new(raw.view_of())
     let file = job.field("input_file")?.as_str()?.clone()
-    if (search || primitive || example || reasons || proofs || geometry) && access == "operation" {
+    if (carrier || search || primitive || example || reasons || proofs || geometry) && access == "operation" {
         if file != parts.before { fail BadExpectation {} }
     } else if reproduce {
         if !signing || file != parts.before { fail BadExpectation {} }
@@ -210,6 +211,7 @@ priv fn job_row(
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
     }
+    if carrier { return carrier_fields(mut out, root, m, c, names)? }
     if search { return search_fields(mut out, root, m, parts.before, c, input, access)? }
     if primitive { return sealing_fields(mut out, parts.before[3..], c)? }
     if parts.before == "P8/p8-wrap-kat.json" && access == "whole"

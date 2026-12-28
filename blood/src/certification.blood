@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P11 §1.1 checks statement structure and opaque evidence boundaries.
+/// Only an explicit verifier can authenticate the covered prefix.
+priv fn certification_rows(
+    d: [u8], mut at: u64, policy: u64, foreign: bool,
+) fails { gts.cbor.Violation } {
+    let n = gts.cbor.read_array(d, mut at)?
+    if n != policy { refuse(at, .InconsistentCounts)? }
+    let previous: u64 = 0
+    for i in 0..n {
+        gts.cbor.read_record(d, mut at, 2)?
+        let code = enumeration(d, mut at, 2, foreign)?
+        if code <= previous { refuse(at, .UnorderedOrRepeated)? }
+        let _ = gts.cbor.read_fixed(d, mut at, 64)?
+        previous = code
+    }
+    if previous != policy { refuse(at, .ForbiddenCombination)? }
+}
+
+priv fn certification_statement(d: [u8], offset: u64, foreign: bool) -> u64 fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 10)?
+    let domain = gts.cbor.read_text(d, mut at)?
+    if d[domain.from..domain.to] != b"gts2 certification" { refuse(at, .ForbiddenCombination)? }
+    let revision = gts.cbor.read_uint(d, mut at)?
+    if revision != 1 { refuse(at, if foreign && revision > 1 { .UnknownFrameType } else { .OutOfRange })? }
+    let policy = enumeration(d, mut at, 2, foreign)?
+    let _ = gts.cbor.read_fixed(d, mut at, 32)?
+    let purpose = gts.cbor.read_text(d, mut at)?
+    if purpose.len() == 0 || purpose.len() > 255 { refuse(at, .OutOfRange)? }
+    let sequence = positive(d, mut at)?
+    if policy == 1 && sequence != 1 { refuse(at, .ForbiddenCombination)? }
+    let previous = gts.cbor.read_option(d, mut at)?
+    if previous != (sequence > 1) { refuse(at, .ForbiddenCombination)? }
+    if previous {
+        gts.cbor.read_record(d, mut at, 4)?
+        let start = gts.cbor.read_uint(d, mut at)?
+        let length = positive(d, mut at)?
+        if start > offset || length > offset - start { refuse(at, .OutOfRange)? }
+        let _ = gts.cbor.read_fixed(d, mut at, 64)?
+        let _ = gts.cbor.read_fixed(d, mut at, 64)?
+    }
+    if gts.cbor.read_uint(d, mut at)? != offset { refuse(at, .InconsistentCounts)? }
+    certification_rows(d, mut at, policy, foreign)?
+    certification_rows(d, mut at, policy, foreign)?
+    if at != d.len() { refuse(at, .WrongLength)? }
+    policy
+}
+
+priv fn certification_payload(d: [u8], offset: u64, foreign: bool) fails { gts.cbor.Violation } {
+    if d.len() > 1048576 { refuse(0, .OutOfRange)? }
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 4)?
+    let span = gts.cbor.read_bytes(d, mut at)?
+    let policy = certification_statement(d[span.from..span.to], offset, foreign)?
+    let signatures = gts.cbor.read_array(d, mut at)?
+    if signatures != policy { refuse(at, .InconsistentCounts)? }
+    for i in 0..signatures { let _ = gts.cbor.read_bytes(d, mut at)? }
+    let timestamp = gts.cbor.read_option(d, mut at)?
+    if timestamp != (policy == 2) { refuse(at, .ForbiddenCombination)? }
+    if timestamp { let _ = gts.cbor.read_bytes(d, mut at)? }
+    let count = gts.cbor.read_array(d, mut at)?
+    if count > 16 { refuse(at, .OutOfRange)? }
+    if count != 0 && policy == 1 { refuse(at, .InconsistentCounts)? }
+    for i in 0..count { let _ = gts.cbor.read_bytes(d, mut at)? }
+    if at != d.len() { refuse(at, .WrongLength)? }
+}
+
+priv fn check_carrier(s: Segment, i: u64, d: [u8]) fails { gts.cbor.Violation } {
+    let offset = s.report.offset
+    let e = s.states[i].envelope
+    if offset == 0 || i != 0 || e.start < offset || e.start - offset != 11
+        || d[offset..e.start] != b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01" { refuse(0, .ForbiddenCombination)? }
+    let .Some(p) = e.payload else { fail gts.cbor.Violation { at: 0, reason: .WrongLength } }
+    certification_payload(d[p.from..p.to], offset, s.registry != REGISTRY_VERSION)?
+    if s.states.len() != 2 || s.lengths.len() != 3 { refuse(0, .ForbiddenCombination)? }
+    let commit = s.states[1].envelope
+    if commit.start != e.end || commit.frame_type != .Some(COMMIT) || commit.storage != .Plain
+        || commit.decoded_length != .Some(0) || commit.signatures != 0 || !commit.shaped
+        || commit.payload is .None { refuse(0, .ForbiddenCombination)? }
+    if commit.payload is .Some(body) && body.len() != 0 { refuse(0, .ForbiddenCombination)? }
+    let at = commit.at[4]
+    gts.cbor.read_record(d, mut at, 2)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { refuse(at, .ForbiddenCombination)? }
+}

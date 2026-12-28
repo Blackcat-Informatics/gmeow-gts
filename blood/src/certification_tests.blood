@@ -1,0 +1,61 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Empty evidence strings exercise generic framing without granting
+/// any trust. The extent is supplied independently of the prefix.
+priv fn carrier_example(policy: u64, sequence: u64, extent: u64, crls: u64) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    put_array(mut s, 10)
+    source_text(mut s, "gts2 certification")
+    put_uint(mut s, 1)
+    put_uint(mut s, policy)
+    put_bytes(mut s, [0u8; 32])
+    source_text(mut s, "archive")
+    put_uint(mut s, sequence)
+    if extent == 0 { s.push_bytes(b"\x81\x01") }
+    else {
+        s.push_bytes(b"\x82\x02\x84\x01")
+        put_uint(mut s, extent)
+        put_bytes(mut s, [0u8; 64])
+        put_bytes(mut s, [1u8; 64])
+    }
+    put_uint(mut s, 125)
+    for i in 0..2 {
+        put_array(mut s, policy)
+        for code in 1..=policy {
+            put_array(mut s, 2)
+            put_uint(mut s, code)
+            put_bytes(mut s, [0u8; 64])
+        }
+    }
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 4)
+    put_bytes(mut p, s)
+    put_array(mut p, policy)
+    for i in 0..policy { put_bytes(mut p, []) }
+    if policy == 1 { p.push_bytes(b"\x81\x01") } else { p.push_bytes(b"\x82\x02\x40") }
+    put_array(mut p, crls)
+    for i in 0..crls { put_bytes(mut p, []) }
+    move p
+}
+
+test "P11 policy one requires genesis and zero CRLs with opaque evidence" {
+    certification_payload(carrier_example(1, 1, 0, 0), 125, false)?
+    assert try { certification_payload(carrier_example(1, 1, 0, 1), 125, false)? } is .Err(v) && v.reason == .InconsistentCounts
+    assert try { certification_payload(carrier_example(1, 2, 124, 0), 125, false)? } is .Err(v) && v.reason == .ForbiddenCombination
+}
+
+test "P11 archival predecessor ends at the header without wrapping or overrun" {
+    certification_payload(carrier_example(2, 2, 124, 16), 125, false)?
+    for extent in [125u64, std.u64.MAX] {
+        assert try { certification_payload(carrier_example(2, 2, extent, 0), 125, false)? } is .Err(v) && v.reason == .OutOfRange
+    }
+    for sequence in [0u64, 2u64] {
+        let expected = if sequence == 0 { Reason.OutOfRange } else { Reason.ForbiddenCombination }
+        assert try { certification_payload(carrier_example(2, sequence, 0, 0), 125, false)? } is .Err(v) && v.reason == expected
+    }
+    assert try { certification_payload(carrier_example(2, 1, 124, 0), 125, false)? } is .Err(v) && v.reason == .ForbiddenCombination
+    assert try { certification_payload(carrier_example(2, 1, 0, 0), 126, false)? } is .Err(v) && v.reason == .InconsistentCounts
+}
