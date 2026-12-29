@@ -35,3 +35,81 @@ test "PF-rollset an item refusal postpones agreement even with the correct file 
     let complete = observe(data, Capacity {})?
     assert catalogue.agreement(1, .Some(move complete)) == .Some(.Complete)
 }
+
+test "PF-rollset a storage change preserves a head binding and separates byte and content bindings" {
+    let direct = Writer.new()
+    let shared = Writer.with_references()
+    let data = b"repeat-repeat-repeat-"
+    let _ = direct.chunked_blob(data,7,.None)?
+    let _ = shared.chunked_blob(data,7,.None)?
+    let head = direct.commit()
+    assert shared.commit() == head
+    let original = direct.finish()
+    let alternate = shared.finish()
+    let file = exact_digest(original)
+    assert exact_digest(alternate) != file
+    let readout = observe(original,Capacity {})?
+    let .Present(content) = readout.report.content_digest else { fail BadExample {} }
+    let catalogue = RollCatalogue {}
+    for (ordinal,key,id) in [(1u64,9u64,head),(2,17,file),(3,16,content)] {
+        catalogue.entries.insert(ordinal, RollEntry {
+            binding: key,file: .Some(file),identity: .Some(id),minimum: 0,maximum: 0,
+        })
+    }
+    assert catalogue.agreement(1,.Some(observe(alternate,Capacity {})?)) == .Some(.Complete)
+    assert catalogue.agreement(2,.Some(observe(alternate,Capacity {})?)) == .Some(.Replaced)
+    assert catalogue.agreement(3,.Some(observe(alternate,Capacity {})?)) == .Some(.Rewritten)
+    let limited = observe(original,Capacity { labelled_bytes_per_read: 0 })?
+    assert limited.report.content_digest == .Absent
+    assert catalogue.agreement(3,.Some(move limited)) == .None
+    let deep: Vec<u8> = []
+    append(mut deep,PLAIN)
+    for i in 0..1025 { deep.push(0x81) }
+    let refused = observe(deep,Capacity {})?
+    assert refused.report.findings[0].reason == .Some(.NestingDepth)
+    assert catalogue.agreement(3,.Some(move refused)) == .Some(.Replaced)
+}
+
+test "PF-rollset checks the final fold once at the last declaring segment and respects the check prefix" {
+    let first = start_segment(gts.hash.Contexts.new(),false,.None,.Some(7),false)
+    let second = start_segment(gts.hash.Contexts.new(),false,.None,.Some(7),false)
+    let last = Writer.new()
+    let ns = "https://w3id.org/gts/pf/rollset#"
+    let rdf = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    first.iri_graph(IriGraph {
+        iris: ["urn:cat",rdf.clone(),"${ns}Catalogue","${ns}orderPredicate","urn:time"],
+        quads: [Quad { subject: 0,predicate: 1,object: 2,graph: .None },Quad { subject: 0,predicate: 3,object: 4,graph: .None }],
+    })?
+    second.iri_graph(IriGraph {
+        iris: ["urn:member",rdf,"${ns}Member"],
+        quads: [Quad { subject: 0,predicate: 1,object: 2,graph: .None }],
+    })?
+    last.iri_graph(IriGraph {
+        iris: ["urn:cat","${ns}orderDatatype","urn:timestamp"],
+        quads: [Quad { subject: 0,predicate: 1,object: 2,graph: .None }],
+    })?
+    let _ = first.commit()
+    let _ = second.commit()
+    let _ = last.commit()
+    let bytes = first.finish()
+    append(mut bytes,second.finish())
+    append(mut bytes,last.finish())
+    let baseline = read(bytes,ReadOptions {})?
+    assert baseline.content_digest is .Present(_)
+    for n in [1u64,2,6] {
+        let checks = ProfileChecks.new()
+        assert checks.select(7,n)
+        let report = read(bytes,ReadOptions { profiles: checks })?
+        assert report.content_digest == baseline.content_digest && report.segments.len() == 3
+        let count: u64 = 0
+        for i in 0..3 {
+            for f in report.segments[i].findings {
+                if f.code == .ProfileViolation {
+                    assert i == 1 && f == violation(7,2,.None,.Some(1))
+                    count += 1
+                }
+            }
+        }
+        assert count == (if n == 1 { 0 } else { 1 })
+    }
+}
