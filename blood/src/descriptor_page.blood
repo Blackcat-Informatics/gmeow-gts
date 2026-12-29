@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Structural diagnostics for a descriptor page or manifest header.
+@derive(Copy, Eq, Show)
+pub enum DescriptorFault {
+    Size
+    Children
+    Key
+    Order
+    Target
+    Serves
+    Located
+    Arity
+    Mask
+    Nesting
+    Level
+    Capacity
+}
+
+priv struct DescriptorChild {
+    key: Vec<u8>
+    requirement: u64 = 0
+    coverage: u64 = 0
+    serves: Vec<u64> = []
+    loc: LocatedBlock
+}
+
+pub struct DescriptorPage {
+    pub level: u64
+    pub supported: bool = true
+    priv children: Vec<DescriptorChild> = []
+}
+
+/// Validate the common manifest header before following any references.
+/// None denotes a mask outside the unsigned integer domain.
+pub fn descriptor_header(arity: u64, mask: Option<u64>) fails { DescriptorFault } {
+    if arity != 7 && arity != 8 { fail .Arity }
+    if arity == 8 && mask is .None { fail .Mask }
+}
+
+/// Check a catalog page or nested payload before fetching its bytes.
+pub fn admit_descriptor(page: bool, depth: u64, encoded: u64, decoded: u64, limit: u64) fails { DescriptorFault } {
+    if page && (encoded > 4096 || decoded > 4096) { fail .Size }
+    if !page && depth > 2 { fail .Nesting }
+    if decoded > limit { fail .Capacity }
+}
+
+priv fn catalog_key_valid(key: [u8]) -> bool {
+    if key.len() == 3 && key[0] == 1 { return key[1] != 0 && key[2] != 0 }
+    key.len() == 4 && key[0] == 2 && key[1] > 0 && key[1] <= 64 && key[2] != 0 && key[3] != 0
+}
+
+priv fn descriptor_child(d: [u8], mut at: u64, parent: u64, level: u64, key: [u8])
+    -> DescriptorChild fails { DescriptorFault } {
+    let serves: Vec<u64> = []
+    let requirement: u64 = 1
+    let coverage: u64 = 0
+    if level == 0 {
+        let width: u64 = if key[0] == 1 { 4 } else { 2 }
+        gts.cbor.read_record(d,mut at,width) catch { _ => { fail .Target } }
+        if width == 4 { requirement = gts.cbor.read_uint(d,mut at) catch { _ => { fail .Target } } }
+        coverage = gts.cbor.read_uint(d,mut at) catch { _ => { fail .Target } }
+        if width == 4 {
+            let n = gts.cbor.read_array(d,mut at) catch { _ => { fail .Serves } }
+            if n == 0 || n > 64 { fail .Serves }
+            let previous: u64 = 0
+            for i in 0..n {
+                let class = gts.cbor.read_uint(d,mut at) catch { _ => { fail .Serves } }
+                if class <= previous || class > 64 { fail .Serves }
+                previous = class
+                serves.push(class)
+            }
+        } else { serves.push(key[1].to_u64()) }
+    }
+    let loc = snapshot_location(d,mut at,parent) catch { _ => { fail .Located } }
+    if level > 0 { admit_descriptor(true,0,loc.length,loc.decoded,std.u64.MAX)? }
+    DescriptorChild { key: key.to_vec(), requirement, coverage, serves: move serves, loc }
+}
+
+/// Parse a role-2 catalog page against its enclosing extent.
+/// A supported shape alone gives no evidence of coverage or authority.
+pub fn descriptor_page(d: [u8], offset: u64, encoded: u64, decoded: u64) -> DescriptorPage fails { DescriptorFault } {
+    admit_descriptor(true,0,encoded,decoded,std.u64.MAX)?
+    if d.len() < 4 || d[..4] != b"\x82\x02\x83\x04" { fail .Target }
+    let at: u64 = 4
+    let level = gts.cbor.read_uint(d,mut at) catch { _ => { fail .Level } }
+    if level > 64 { fail .Level }
+    let n = gts.cbor.read_array(d,mut at) catch { _ => { fail .Children } }
+    if n == 0 || n > 16 { fail .Children }
+    let page = DescriptorPage { level }
+    for i in 0..n {
+        gts.cbor.read_record(d,mut at,2) catch { _ => { fail .Target } }
+        let span = gts.cbor.read_bytes(d,mut at) catch { _ => { fail .Key } }
+        let key = d[span.from..span.to]
+        if !catalog_key_valid(key) { fail .Key }
+        if i > 0 && byte_order(page.children[i-1].key,key) != .Less { fail .Order }
+        let child = descriptor_child(d,mut at,offset,level,key)?
+        if level == 0 {
+            if child.requirement < 1 || child.requirement > 2 || child.coverage < 1 || child.coverage > 4
+                || child.serves[child.serves.len()-1] > 6 { page.supported = false }
+        }
+        page.children.push(move child)
+    }
+    if at != d.len() { fail .Target }
+    move page
+}

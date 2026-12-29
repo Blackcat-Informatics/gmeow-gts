@@ -19,7 +19,8 @@ pub struct SnapshotManifest {
 priv fn native_manifest(d: [u8], loc: LocatedBlock) -> SnapshotManifest fails { SnapshotFailure, gts.cbor.Violation } {
     let at: u64 = 2
     let size = gts.cbor.read_array(d, mut at)?
-    if size != 7 && size != 8 || gts.cbor.read_uint(d, mut at)? != 0 || gts.cbor.read_uint(d, mut at)? != 1 { fail .Structure }
+    descriptor_header(size,.Some(0)) catch { _ => { fail .Structure } }
+    if gts.cbor.read_uint(d, mut at)? != 0 || gts.cbor.read_uint(d, mut at)? != 1 { fail .Structure }
     let digest = gts.cbor.read_fixed(d, mut at, 32)?
     let terms = gts.cbor.read_uint(d, mut at)?
     let quads = gts.cbor.read_uint(d, mut at)?

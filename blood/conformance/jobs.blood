@@ -111,6 +111,10 @@ priv fn job_row(
         if parts.before != "P10/snapshot-publication/locator.json" { return false }
         return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
     }
+    if (parts.before == "P10/snapshot-descriptors/cases.json" || parts.before == "P10/snapshot-descriptors/physical/cases.json"
+        || parts.before == "P10/snapshot-descriptors/shapes.json") && access == "operation" {
+        return descriptor_jobs(mut out,root,m,job,parts.before,id,parts.after)?
+    }
     if parts.before == "P10/snapshot-native-layout/cases.json" && access == "operation" {
         return native_job(mut out, root, m, job, parts.before, id, parts.after)?
     }

@@ -42,6 +42,7 @@ priv struct LocatedBlock {
 pub struct SnapshotWork {
     pub limits: SnapshotLimits = SnapshotLimits {}
     pub ranges: Vec<(u64, u64)> = []
+    pub withheld: u64 = 0
     pub physical: u64 = 0
     pub decoded: u64 = 0
     pub blocks: u64 = 0
@@ -69,7 +70,10 @@ priv fn snapshot_fetch(mut work: SnapshotWork, offset: u64, length: u64, block: 
     work.ranges.push((offset, length))
     work.physical += length
     if block { work.blocks += 1 }
-    let .Some(data) = RangeSource.fetch(offset, length) else { fail .Withheld }
+    let .Some(data) = RangeSource.fetch(offset, length) else {
+        work.withheld += 1
+        fail .Withheld
+    }
     if data.len() != length { fail .Identity }
     data
 }
@@ -112,7 +116,7 @@ priv fn snapshot_block(mut work: SnapshotWork, loc: LocatedBlock) -> Vec<u8> nee
     let .Complete { end } = w.walk(data, 0) else { fail .Identity }
     if end != loc.length { fail .Identity }
     let frame = read_envelope(mut w, data, 0, end, REGISTRY_VERSION, 0)
-    if frame.frame_type != .Some(SNAPSHOT) || frame.fault != .None || frame.decoded_length != .Some(loc.decoded) { fail .Identity }
+    if frame.frame_type != .Some(SNAPSHOT) || data[frame.at[4]..frame.at[5]] != b"\x80" || frame.fault != .None || frame.decoded_length != .Some(loc.decoded) { fail .Identity }
     let .Some(p) = frame.payload else { fail .Identity }
     let keys = gts.hash.Contexts.new()
     if stored_check(keys, data, frame, .None) == .Some(.Mismatch) { fail .Identity }

@@ -124,6 +124,13 @@ pub fn snapshot_projection(state: GraphState, scope: ProjectionScope, cap: Capac
 pub fn SnapshotManifest.certify(m: SnapshotManifest, mut work: SnapshotWork, source: SnapshotProjection)
     -> bool needs { RangeSource } fails { SnapshotFailure } {
     if m.descriptors is .Some(_) { fail .Unsupported }
+    m.certify_families(mut work,source)?
+}
+
+/// Certify only the native family data. This does not verify the
+/// optional descriptor catalog, payloads or their exclusion laws.
+pub fn SnapshotManifest.certify_families(m: SnapshotManifest, mut work: SnapshotWork, source: SnapshotProjection)
+    -> bool needs { RangeSource } fails { SnapshotFailure } {
     if m.dataset != source.digest || m.terms != source.terms.len() || m.quads != source.rows.len()
         || m.graphs != source.graphs.len() { return false }
     for family in 0..11 {

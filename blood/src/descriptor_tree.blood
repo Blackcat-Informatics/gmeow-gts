@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A successful traversal proves catalog routing and the exact
+/// projection of required descriptors. It grants no payload authority.
+@derive(Copy)
+pub struct CatalogCertificate {
+    priv manifest: [u8; 32]
+    priv catalog: [u8; 32]
+}
+
+@derive(Copy, Eq, Show)
+pub enum CatalogFailure {
+    Key
+    Fence
+    Mask
+    Projection
+    Identity
+    Structure
+    Withheld
+    Capacity
+    Absent
+    Unsupported
+}
+
+priv struct DescriptorPath {
+    loc: LocatedBlock
+    minimum: Vec<u8> = []
+    upper: Vec<u8> = []
+    level: Option<u64> = .None
+}
+
+priv fn descriptor_fetch(mut work: SnapshotWork, loc: LocatedBlock, page: bool)
+    -> Vec<u8> needs { RangeSource } fails { CatalogFailure } {
+    admit_descriptor(page,0,loc.length,loc.decoded,work.limits.decoded_per_frame) catch {
+        DescriptorFault.Capacity => { fail .Capacity }
+        _ => { fail .Structure }
+    }
+    snapshot_block(mut work,loc) catch {
+        SnapshotFailure.Withheld => { fail .Withheld }
+        SnapshotFailure.Capacity => { fail .Capacity }
+        SnapshotFailure.Identity => { fail .Identity }
+        SnapshotFailure.Unsupported => { fail .Unsupported }
+        _ => { fail .Structure }
+    }
+}
+
+priv fn descriptor_range(mut work: SnapshotWork, root: LocatedBlock, low: [u8], upper: [u8])
+    -> Vec<DescriptorChild> needs { RangeSource } fails { CatalogFailure } {
+    let stack: Vec<DescriptorPath> = [DescriptorPath { loc: root }]
+    let entries: Vec<DescriptorChild> = []
+    while (try stack.pop()).ok() is .Some(node) {
+        let loc = node.loc
+        let d = descriptor_fetch(mut work,loc,true)?
+        let page = descriptor_page(d,loc.offset,loc.length,loc.decoded) catch {
+            DescriptorFault.Order => { fail .Key }
+            DescriptorFault.Key => { fail .Key }
+            _ => { fail .Structure }
+        }
+        if node.level is .Some(level) && level != page.level { fail .Structure }
+        if !node.minimum.is_empty() && node.minimum != page.children[0].key { fail .Fence }
+        let n = page.children.len()
+        if !node.upper.is_empty() && byte_order(page.children[n-1].key,node.upper) != .Less { fail .Fence }
+        if page.level == 0 {
+            for entry in move page.children {
+                if byte_order(entry.key,low) == .Less || !upper.is_empty() && byte_order(entry.key,upper) != .Less { continue }
+                entries.push(move entry)
+            }
+        } else {
+            for reverse in 0..n {
+                let i = n-1-reverse
+                let key = page.children[i].key
+                let end = if i+1 < n { page.children[i+1].key.clone() } else { node.upper.clone() }
+                if !upper.is_empty() && byte_order(key,upper) != .Less || !end.is_empty() && byte_order(end,low) != .Greater { continue }
+                stack.push(DescriptorPath { loc: page.children[i].loc, minimum: key.clone(), upper: move end, level: .Some(page.level-1) })
+            }
+        }
+    }
+    move entries
+}
+
+priv fn verify_catalog(entries: [DescriptorChild], mask: u64) fails { CatalogFailure } {
+    let actual: u64 = 0
+    let required: Map<Vec<u8>,u64> = Map.new()
+    let secondary: u64 = 0
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if i > 0 && byte_order(entries[i-1].key,e.key) != .Less { fail .Key }
+        if e.key[0] == 2 {
+            secondary += 1
+        } else if e.requirement == 1 {
+            for class in e.serves {
+                actual |= 1u64 << (class-1)
+                required.insert([2,class.to_u8(),e.key[1],e.key[2]],i)
+            }
+        } else if e.requirement != 2 { fail .Unsupported }
+    }
+    if actual != mask { fail .Mask }
+    if required.len() != secondary { fail .Projection }
+    for e in entries {
+        if e.key[0] == 1 { continue }
+        let .Some(i) = required.get_cloned(e.key) else { fail .Projection }
+        let primary = entries[i]
+        if e.coverage != primary.coverage || e.loc.pin != primary.loc.pin || e.loc.decoded != primary.loc.decoded { fail .Identity }
+    }
+}
+
+/// Check all catalog pages once, before trusting the mask or a class prefix.
+pub fn SnapshotManifest.certify_catalog(m: SnapshotManifest, mut work: SnapshotWork)
+    -> CatalogCertificate needs { RangeSource } fails { CatalogFailure } {
+    let .Some((mask,root)) = m.descriptors else { fail .Absent }
+    let entries = descriptor_range(mut work,root,[],[])?
+    verify_catalog(entries,mask)?
+    CatalogCertificate { manifest: m.pin, catalog: root.pin }
+}
+
+/// Inspect a class prefix without verifying the projection. This
+/// diagnostic count cannot decide required descriptor discovery.
+pub fn SnapshotManifest.catalog_prefix(m: SnapshotManifest,mut work: SnapshotWork,class: u64)
+    -> u64 needs { RangeSource } fails { CatalogFailure } {
+    let .Some((_,root)) = m.descriptors else { return 0 }
+    if class == 0 || class > 64 { fail .Unsupported }
+    descriptor_range(mut work,root,[2,class.to_u8()],[2,(class+1).to_u8()])?.len()
+}
+
+/// Count required entries for a class. Reuse only an exact certificate.
+/// Without one, use the entries from a complete local verification.
+pub fn SnapshotManifest.required_descriptors(m: SnapshotManifest,mut work: SnapshotWork,class: u64,
+    certificate: Option<CatalogCertificate>) -> u64 needs { RangeSource } fails { CatalogFailure } {
+    if class == 0 || class > 6 { fail .Unsupported }
+    let .Some((mask,root)) = m.descriptors else { return 0 }
+    if certificate is .Some(c) && c.manifest == m.pin && c.catalog == root.pin {
+        if mask & (1u64 << (class-1)) == 0 { return 0 }
+        let n = m.catalog_prefix(mut work,class)?
+        if n == 0 { fail .Mask }
+        return n
+    }
+    let entries = descriptor_range(mut work,root,[],[])?
+    verify_catalog(entries,mask)?
+    let n: u64 = 0
+    for entry in entries {
+        if entry.key[0] == 2 && entry.key[1].to_u64() == class { n += 1 }
+    }
+    n
+}
+
+/// Read a primary target by key. The returned payload is pinned.
+/// Check the payload's own grammar and coverage law before using it.
+pub fn SnapshotManifest.descriptor(m: SnapshotManifest,mut work: SnapshotWork,key: [u8])
+    -> ([u8; 32],Vec<u8>) needs { RangeSource } fails { CatalogFailure } {
+    if key.len() != 3 || key[0] != 1 { fail .Key }
+    let .Some((_,root)) = m.descriptors else { fail .Absent }
+    let end = key.to_vec()
+    end.push(0)
+    let entries = descriptor_range(mut work,root,key,end)?
+    if entries.is_empty() { fail .Absent }
+    let entry = entries[0]
+    let .Some(law) = descriptor_law(key[1].to_u64(),key[2].to_u64()) else { fail .Unsupported }
+    if entry.coverage != law.0 || entry.serves != law.1 { fail .Structure }
+    (entry.loc.pin,descriptor_fetch(mut work,entry.loc,false)?)
+}
