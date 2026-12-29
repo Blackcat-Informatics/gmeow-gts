@@ -174,21 +174,21 @@ pub fn ForwardWire.end_finding(w: ForwardWire, length: u64) -> Option<Finding> f
             .InputTooLong => fail .InputTooLong
             .ItemCount { offset } => .Some(Finding {
                 code: .ExceedsCapacity, reason: .Some(.ItemCount), offset: .Some(offset),
-                length: .Some(length - offset), count: .Some(add(w.items, 1)), step: STEP_ITEM,
+                length: .Some(length - offset), count: .Some(add(w.items, 1)), step: STEP_FRAMING,
             })
             .NestingDepth { offset } => .Some(Finding {
                 code: .ExceedsCapacity, reason: .Some(.NestingDepth), offset: .Some(offset),
-                length: .Some(1), count: .Some(gts.cbor.NESTING_LIMIT + 1), step: STEP_ITEM,
+                length: .Some(1), count: .Some(gts.cbor.NESTING_LIMIT + 1), step: STEP_FRAMING,
             })
             .Undelimitable { offset, .. } => .Some(Finding {
-                code: .UndelimitableInput, offset: .Some(offset), length: .Some(length - offset), step: STEP_ITEM,
+                code: .UndelimitableInput, offset: .Some(offset), length: .Some(length - offset), step: STEP_FRAMING,
             })
         }
     } else {
         if length != w.received { fail .InvalidLength }
         if w.received == w.boundary { return .None }
         .Some(Finding {
-            code: .TornTail, offset: .Some(w.boundary), length: .Some(length - w.boundary), step: STEP_ITEM,
+            code: .TornTail, offset: .Some(w.boundary), length: .Some(length - w.boundary), step: STEP_FRAMING,
         })
     }
 }

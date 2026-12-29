@@ -745,3 +745,24 @@ test "P8 a frame to which several opaque reasons apply takes the first in the st
     }
     assert wrong == 0
 }
+
+test "P7 the total decoded length counts a sealed frame for itself and again for its inner frame" {
+    let sk: [u8; 32] = [0; 32]
+    let id: [u8; 32] = [17; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let file = example_pack().finish_sealed(sk, id, b"file-1", 0)?
+    // The keys frame decodes to 46 bytes. The sealed pack states 112 with 44 inside, the sealed index 104 with 38 inside.
+    // Every stored frame is counted before the first inner frame, and one refusal refuses each later frame.
+    let pack: u64 = 46 + 112 + 104 + 44
+    let index: u64 = pack + 38
+    for (total, first, second) in [(pack - 1, false, false), (pack, true, false), (index - 1, true, false), (index, true, true)] {
+        let options = ReadOptions { capacity: Capacity { decoded_bytes_per_read: total } }
+        let frames = read_with_sealing(file, options, VerificationKeys {}, keys)?.segments[0].frames.clone()
+        for (frame, admitted) in [(frames[1].clone(), first), (frames[2].clone(), second)] {
+            assert (frame.fold == .Folded) == admitted
+            let refused = false
+            for f in frame.findings { if f.reason == .Some(.TotalDecoded) { refused = true } }
+            assert refused != admitted
+        }
+    }
+}

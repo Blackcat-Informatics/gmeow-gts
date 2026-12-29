@@ -695,7 +695,7 @@ priv fn advance_live(
         }
         if dispatch == .Other {
             r.result.findings.push(Finding {
-                code: .UnsupportedGeneration, offset: .Some(0), length: .Some(item.end), step: STEP_ITEM,
+                code: .UnsupportedGeneration, offset: .Some(0), length: .Some(item.end), step: STEP_GENERATION,
             })
             r.rejected = true
             return .Some(FrameBatch {})

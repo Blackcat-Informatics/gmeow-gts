@@ -1,5 +1,19 @@
 [
  [
+  "P1",
+  580,
+  582,
+  "ecc0477302d5f009939cf35c72bc4416f5c52474148029d783affb46e40bd50e",
+  "Choice of a writer that serves live readers."
+ ],
+ [
+  "P1",
+  719,
+  719,
+  "43392afeb05fd7484bb438a1e1c57c13bdd36c038ac23fde3e503ed5542c8bcc",
+  "Choice of a holder that joins files."
+ ],
+ [
   "P2",
   8,
   14,
@@ -203,6 +217,34 @@
   "Binds a later revision; no algorithm is retired in this one."
  ],
  [
+  "P5",
+  1168,
+  1168,
+  "817f7fd2c689aca6529fe90155d37fc8751ed4220da16b979b4892bb7289b760",
+  "Duty of whoever holds a certification of the earlier bytes."
+ ],
+ [
+  "P7",
+  666,
+  670,
+  "325058c2e2293b8b10fa0312ac4d87f1cc8800d9c6e790379d7b5c621208c083",
+  "Duty of the caller that claims the minimum capacity and chooses the limits of a read."
+ ],
+ [
+  "P7",
+  678,
+  692,
+  "7ade9214d512cfad916b7b05df2eb9ea47428e96bac45f1e99925a7cfc3287d5",
+  "Rule for whoever compares two readers; the suite performs the comparison."
+ ],
+ [
+  "P7",
+  838,
+  839,
+  "77415e804ed47130f1452f675ba0838796e077c30cf34ee22ef3d9dd1f182a6d",
+  "Duty of a later revision that registers a suite."
+ ],
+ [
   "P7",
   2155,
   2158,
@@ -313,6 +355,20 @@
   3282,
   "3927a7e412c5a5bf08e8c5424c6cc0ed714a62a8ef6a5a4a89c3571f65af6b36",
   "Binds the author of a profile: the kinds of rule that a check can state."
+ ],
+ [
+  "P8",
+  31,
+  32,
+  "b23507eb8271b24dbdb153f4282d59db98338363d52efb3b894568a0a2c58e0f",
+  "Duty of a holder toward its private maps and traces."
+ ],
+ [
+  "P8",
+  38,
+  41,
+  "4d1f54555ac017cb09594ac446ddfe0afeb69a723a99ab9dca6937653bf3a5c3",
+  "Duty of the maintainers when an algorithm is assigned or withdrawn."
  ],
  [
   "P8",

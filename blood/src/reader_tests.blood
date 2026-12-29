@@ -738,3 +738,151 @@ test "P7 a wire depth refusal decides no frame at or after it and ends a forward
     assert live.result.findings[0].offset == .Some(refused)
     assert live.result.segments[0].frames.len() == 2
 }
+
+priv fn resync_with(at: u64, value: [u8]) -> Vec<u8> {
+    let fields: Vec<Vec<u8>> = [
+        b"\x05".to_vec(), b"\x02".to_vec(), gts.hash.SCAN_PATTERN[3..].to_vec(), b"\x03".to_vec(), b"\x01".to_vec(),
+        b"\x81\x01".to_vec(), b"\x81\x01".to_vec(), b"\x0b".to_vec(), b"\x81\x01".to_vec(), b"\x80".to_vec(),
+        b"\x58\x20".to_vec(),
+    ]
+    for _ in 0..32 { fields[10].push(7) }
+    fields[at] = value.to_vec()
+    let out: Vec<u8> = PLAIN.to_vec()
+    out.push(0x8b)
+    for f in fields { append(mut out, f) }
+    out
+}
+
+test "P1 a resync item is judged field by field and only the grammar of its list judges a mark" {
+    let wide: Vec<u8> = b"\x98\x41".to_vec()
+    for i in 0..65u8 { append(mut wide, b"\x82\x18"); wide.push(100 + i); wide.push(0) }
+    let long: Vec<u8> = b"\x98\x40".to_vec()
+    for i in 0..64u8 {
+        append(mut long, b"\x84\x01\x83\x02\x1b\x00\x00\x00\x01\x00\x00\x00")
+        long.push(i)
+        append(mut long, b"\x1b\x00\x00\x00\x01\x00\x00\x00\x00\x01\x89")
+        for f in 1..10u8 { long.push(0x82); long.push(f); append(mut long, b"\x1b\x00\x00\x00\x01\x00\x00\x00\x00") }
+    }
+    assert long.len() == 2 + 64 * 123
+    let short = b"\x4f".to_vec()
+    append(mut short, gts.hash.SCAN_PATTERN[4..19])
+    let digest = b"\x82\x02\x41\x00".to_vec()
+    let cases: Vec<(u64, Vec<u8>, Reason)> = [
+        (1, b"\x20".to_vec(), .WrongType), (1, b"\x03".to_vec(), .OutOfRange),
+        (2, b"\x05".to_vec(), .WrongType), (2, move short, .OutOfRange), (2, b"\x40".to_vec(), .OutOfRange),
+        (7, b"\x20".to_vec(), .WrongType), (7, b"\x18\x0b".to_vec(), .NotDeterministic),
+        (8, b"\x00".to_vec(), .WrongType), (8, move digest, .WrongLength),
+        (10, b"\x00".to_vec(), .WrongType), (10, b"\x41\x00".to_vec(), .WrongLength),
+        // The list of marks: its type, the shape of an element, the count and the order.
+        (9, b"\x00".to_vec(), .WrongType), (9, b"\x81\x05".to_vec(), .WrongType), (9, b"\x81\x81\x20".to_vec(), .WrongType),
+        (9, b"\x81\x80".to_vec(), .WrongType), (9, move wide, .OutOfRange), (9, move long, .OutOfRange),
+        (9, b"\x82\x82\x18\x65\x00\x82\x18\x64\x00".to_vec(), .UnorderedOrRepeated),
+        (9, b"\x82\x82\x18\x64\x00\x82\x18\x64\x00".to_vec(), .UnorderedOrRepeated),
+        // The closed grammar holds at any depth of a mark.
+        (9, b"\x81\x82\x18\x64\x81\x18\x05".to_vec(), .NotDeterministic),
+        (9, b"\x81\x82\x18\x64\x9f\xff".to_vec(), .NotDeterministic),
+        (9, b"\x81\x82\x18\x64\xa0".to_vec(), .WrongType), (9, b"\x81\x82\x18\x64\xc0\x00".to_vec(), .WrongType),
+        (9, b"\x81\x82\x18\x64\xf9\x00\x00".to_vec(), .WrongType), (9, b"\x81\x82\x18\x64\xf6".to_vec(), .WrongType),
+        (9, b"\x81\x82\x18\x64\x61\xff".to_vec(), .WrongType),
+    ]
+    let wrong: Vec<u64> = []
+    for i in 0..cases.len() {
+        let (at, value, reason) = cases[i].clone()
+        let r = read(resync_with(at, value), ReadOptions {})?
+        assert r.segments.len() == 2
+        let s = r.segments[1]
+        // The place of the item is known only when the walk read a well-typed offset field.
+        let place = at > 7
+        let opener = Opener.Resync { scanned: false, displaced: !place, past: .Absent, marks_ignored: 0 }
+        if s.outcome != .Unreadable || s.opener != opener || s.findings.len() != 1
+            || s.findings[0].code != .MalformedValue || s.findings[0].reason != .Some(reason) { wrong.push(i) }
+    }
+    assert wrong == []
+    // An option with the tag 0, an option written as the empty array and a target written as the empty array.
+    let ignored: Vec<Vec<u8>> = [
+        b"\x81\x85\x02\x83\x02\x00\x01\x01\x81\x00\x01".to_vec(), b"\x81\x85\x02\x83\x02\x00\x01\x01\x80\x01".to_vec(),
+        b"\x81\x82\x03\x80".to_vec(),
+    ]
+    for value in ignored {
+        let s = read(resync_with(9, value), ReadOptions {})?.segments[1]
+        assert s.outcome == .Readable && s.findings.len() == 1 && s.findings[0].code == .LineageBegins
+        assert s.opener == .Resync { scanned: false, displaced: false, past: .Absent, marks_ignored: 1 }
+    }
+}
+
+/// Whether the list holds a finding of the code and every such finding has the step.
+priv fn made_by(list: [Finding], code: FindingCode, step: u8) -> bool {
+    let found = false
+    for f in list {
+        if f.code != code { continue }
+        if f.step != step { return false }
+        found = true
+    }
+    found
+}
+
+test "P7 section 3 generation, framing, opener, link, repair, signature and canonical findings name their steps" {
+    // R1 GENERATION.
+    assert made_by(read(b"", ReadOptions {})?.findings, .EmptyInput, 1)
+    assert made_by(read(b"\x82\x01\x01", ReadOptions {})?.findings, .NotThisFormat, 1)
+    let foreign = read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {})?
+    assert made_by(foreign.findings, .UnsupportedGeneration, 1)
+    // R2 FRAMING.
+    let torn = PLAIN.to_vec()
+    torn.push(0x81)
+    assert made_by(read(torn, ReadOptions {})?.findings, .TornTail, 2)
+    let lost = PLAIN.to_vec()
+    lost.push(0x1c)
+    assert made_by(read(lost, ReadOptions {})?.findings, .UndelimitableInput, 2)
+    assert made_by(read(b"\x1c", ReadOptions {})?.findings, .UndelimitableInput, 2)
+    let failure = ReadFailure { offset: PLAIN.len(), length: 1 }
+    assert made_by(read(PLAIN, ReadOptions { failure: .Some(failure) })?.findings, .ReadFailed, 2)
+    let counted = read(sample(3).bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })?
+    assert counted.findings[0].reason == .Some(.ItemCount) && counted.findings[0].step == 2
+    let deep = PLAIN.to_vec()
+    for _ in 0..1025 { deep.push(0x81) }
+    let nested = read(deep, ReadOptions {})?
+    assert nested.findings[0].reason == .Some(.NestingDepth) && nested.findings[0].step == 2
+    // R3 OPENER.
+    let header = PLAIN.to_vec()
+    header[4] = 2
+    assert made_by(read(header, ReadOptions {})?.segments[0].findings, .MalformedValue, 3)
+    header[3] = 4
+    assert made_by(read(header, ReadOptions {})?.segments[0].findings, .UnsupportedRegistryVersion, 3)
+    let first = Writer.new().finish()
+    let twice = first.clone()
+    append(mut twice, first)
+    assert made_by(read(twice, ReadOptions {})?.segments[1].findings, .LineageBegins, 3)
+    let next = Writer.for_append(mut first, ReadOptions {})?.finish()
+    // The lineage head begins after eleven header bytes and its two-byte head.
+    next[15] ^= 1
+    append(mut first, next)
+    assert made_by(read(first, ReadOptions {})?.segments[1].findings, .LineageMismatch, 3)
+    // R5 LINKS. A later frame heals the first identifier and nothing heals the last one.
+    let s = sample(3)
+    let healed = s.offsets[2] - 2
+    let last = s.bytes.len() - 2
+    s.bytes[healed] ^= 1
+    s.bytes[last] ^= 1
+    let links = read(s.bytes, ReadOptions {})?.segments[0].frames.clone()
+    assert made_by(links[0].findings, .HealedLink, 5) && made_by(links[2].findings, .ChainBreak, 5)
+    // R9 REPAIR and R10 UNPROTECTED TAIL.
+    let d = protected_blob(3500)
+    d[256] ^= 1
+    assert made_by(read(d, ReadOptions {})?.segments[0].frames[2].findings, .Repaired, 9)
+    for i in 1u64..5 { d[256 + i * 64] ^= 1 }
+    assert made_by(read(d, ReadOptions {})?.segments[0].frames[2].findings, .RepairFailed, 9)
+    let small = ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 16 } }
+    assert made_by(read(protected_blob(4), small)?.segments[0].findings, .UnprotectedTail, 10)
+    // R20 SIGNATURES.
+    let key = seeded(12)
+    defer key.wipe()
+    let signed = EvidenceWriter.new(key).finish_deterministic(key, .Commit)?
+    let unheld = read(signed, ReadOptions {})?.segments[0].frames.clone()
+    assert made_by(unheld[unheld.len() - 1].findings, .SignatureUnverified, 20)
+    signed[signed.len() - 1] ^= 1
+    let invalid = custody_read(signed, [key.held_key()])?.segments[0].frames.clone()
+    assert made_by(invalid[invalid.len() - 1].findings, .SignatureInvalid, 20)
+    // R22 CANONICAL CHECK.
+    assert made_by(read(claimed_writer().finish(), ReadOptions {})?.segments[0].findings, .CanonicalViolated, 22)
+}

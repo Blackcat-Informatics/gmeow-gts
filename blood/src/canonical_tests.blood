@@ -194,3 +194,122 @@ test "P7 storage comparison and compaction propagate encoder failure" {
         assert try { result.reference_storage()? } is .Err(_)
     }
 }
+
+/// A terms frame in the canonical order, of the IRIs `urn:` with one letter each.
+priv fn canonical_letters(mut w: Writer, base: u8, letters: [u8]) {
+    let n = letters.len().to_u8()
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0x84)
+    c.push_byte(base)
+    c.push_bytes(b"\x81\x82\x01")
+    c.push_byte(n)
+    c.push_bytes(b"\x01\x18\x40")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x01")
+    p.push_byte(0x80 + n)
+    for i in 0..letters.len() { p.push_byte(if i == 0 { 0 } else { 4 }) }
+    p.push_byte(0x80 + n)
+    for i in 0..letters.len() { p.push_byte(if i == 0 { 5 } else { 1 }) }
+    p.push_byte(0x44 + n)
+    p.push_bytes(b"urn:")
+    p.push_bytes(letters)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+/// One claimed segment for each shape. The last frame of shapes 0 to 8 cannot be folded.
+priv fn claimed_shape(shape: u64) -> Vec<u8> {
+    let w = if shape == 8 {
+        start_segment(gts.hash.Contexts.new(), false, .Some(Predecessor { head: [1; 32], ordinal: 0 }), .None, true)
+    } else { claimed_writer() }
+    let count = std.bytes.Bytes.new()
+    count.push_bytes(b"\x81\x01")
+    let bad = b"\x81\x00"
+    match shape {
+        0 | 8 => {}
+        1 => { let _ = emit(mut w, SUPPRESS, count, bad); return w.finish() }
+        2 => { let _ = emit(mut w, 200, count, bad); return w.finish() }
+        3 => { let _ = w.commit() }
+        4 => { write_iris(mut w, ["o"]); let _ = w.commit(); write_empty_graphs(mut w, 0, [0]) }
+        5 => { let _ = w.commit(); let _ = w.commit() }
+        6 => { let _ = w.blob(b"abc", .None) }
+        7 => { let _ = emit(mut w, VALUE, count, bad); return w.finish() }
+        9 | 10 => {
+            canonical_letters(mut w, 0, b"ops")
+            if shape == 9 { write_empty_graphs(mut w, 0, [0]) }
+            let sorted = std.bytes.Bytes.new()
+            sorted.push_bytes(b"\x82\x01\x01")
+            let _ = emit(mut w, 2, sorted, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+            if shape == 10 { write_empty_graphs(mut w, 0, [0]) }
+            let _ = w.commit()
+            return w.finish()
+        }
+        _ => {
+            for i in 0..2 {
+                canonical_letters(mut w, i.to_u8(), if i == 0 { b"o" } else { b"p" })
+                write_empty_graphs(mut w, i, [0])
+            }
+            let _ = w.commit()
+            return w.finish()
+        }
+    }
+    let _ = emit(mut w, 6, count, bad)
+    w.finish()
+}
+
+test "P7 section 4.6 a difference stands at the first item out of place and takes the check of its kind" {
+    let cases: [(CanonicalCheck, u64)] = [
+        (.Bindings, 1), (.Suppression, 1), (.FrameSequence, 1), (.Bindings, 2),
+        // An item before the unreadable one: a kind out of order, a second commit, a unit outside a pack. A value alone.
+        (.FrameSequence, 3), (.FrameSequence, 2), (.BlobRegion, 1), (.ValueRegion, 1), (.Header, 0),
+        // The late kind stands after the last item of a kind before its own, or in the item whose cut has room for it.
+        // In the canonical order nothing differs until the index that is missing.
+        (.FrameSequence, 2), (.FrameSequence, 5), (.Terms, 1),
+    ]
+    for i in 0..cases.len() {
+        let result = read(claimed_shape(i), ReadOptions {})?.segments[0].canonical_result
+        let (check, position) = cases[i]
+        assert (i, result.structure) == (i, .Failed(Difference { check, position }))
+    }
+}
+
+test "P4 a pack takes the region of the first later pack that declares a value or a blob" {
+    // For each later pack, 0 holds a chunk, 1 a value, 2 a blob, 3 a blob before a value.
+    let cases: [([u64; 2], CanonicalCheck)] = [
+        ([0, 0], .BlobRegion), ([1, 2], .ValueRegion), ([2, 1], .BlobRegion), ([0, 1], .ValueRegion), ([3, 1], .BlobRegion),
+    ]
+    for (later, area) in cases {
+        for damaged in [false, true] {
+            let w = claimed_writer()
+            let first = Pack.new()
+            let _ = first.chunk(b"unit")?
+            let _ = w.pack(move first)?
+            let end = w.out.len()
+            for kind in later {
+                let p = Pack.new()
+                if kind == 0 { let _ = p.chunk(b"other")? }
+                if kind >= 2 { let _ = p.blob(b"blob", .None) }
+                if kind == 1 || kind == 3 { let _ = p.value(b"text")? }
+                let _ = w.pack(move p)?
+            }
+            let bytes = w.finish()
+            // An intact chunk that nothing names is counted against its frame as well.
+            if damaged { bytes[end - 36] ^= 1 }
+            let s = read(bytes, ReadOptions {})?.segments[0]
+            assert (s.frames[0].payload == .Verified) != damaged
+            assert s.canonical_result.structure == .Failed(Difference { check: area, position: 1 })
+        }
+    }
+}
+
+test "P7 a declaration of another segment is no structure difference" {
+    let bytes = IriGraph {}.canonical_with_blobs([.External { digest: [7; 32], length: 5, media: .None }], Capacity {})?
+    append(mut bytes, IriGraph {}.canonical_with_blobs([.External { digest: [7; 32], length: 6, media: .None }], Capacity {})?)
+    let r = read(bytes, ReadOptions {})?
+    let conflicts: u64 = 0
+    for s in r.segments {
+        assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+        for f in s.frames { conflicts += finding_count(f.findings, .ConflictingDeclaration) }
+    }
+    assert r.segments.len() == 2 && conflicts == 1
+}

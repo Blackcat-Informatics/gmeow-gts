@@ -152,7 +152,7 @@ priv fn forward_stop(
         sort_findings(mut r.result.findings)
         for i in 0..r.result.findings.len() {
             let issue = r.result.findings[i]
-            if issue.step == STEP_ITEM && issue.offset == offset { r.suffix = .Some(i) }
+            if issue.step == STEP_FRAMING && issue.offset == offset { r.suffix = .Some(i) }
         }
     }
     .None
@@ -234,7 +234,7 @@ priv fn settle_run(mut r: ForwardRead, move run: ForwardRun, end: bool) -> Frame
         if held is .Some(saved) { return keep_failed_run(mut r, run, move saved)? }
         if lost != 0 { fail .Recovery }
         r.result.findings.push(Finding {
-            code: .NotThisFormat, offset: .Some(0), length: .Some(run.end), step: STEP_ITEM,
+            code: .NotThisFormat, offset: .Some(0), length: .Some(run.end), step: STEP_GENERATION,
         })
         sort_findings(mut r.result.findings)
         r.wire.boundary = result.point
@@ -268,7 +268,7 @@ priv fn close_forward(mut r: ForwardRead) needs { ReadSignal } fails { ForwardUn
     }
     if r.wire.stopped is .Some(_) { return }
     if r.wire.received() == 0 {
-        r.result.findings.push(Finding { code: .EmptyInput, step: STEP_ITEM })
+        r.result.findings.push(Finding { code: .EmptyInput, step: STEP_GENERATION })
     } else if !r.at_boundary() {
         let finding = r.wire.end_finding(r.wire.received()) catch { _ => { fail ForwardUnavailable.InFlight } }
         let .Some(f) = finding else { fail .InFlight }
@@ -313,7 +313,7 @@ pub fn ForwardRead.fail_read_cancellable(
         check_signal()?
     }
     r.result.findings.push(Finding {
-        code: .ReadFailed, offset: .Some(requested), length: .Some(length), step: STEP_ITEM,
+        code: .ReadFailed, offset: .Some(requested), length: .Some(length), step: STEP_FRAMING,
     })
     sort_findings(mut r.result.findings)
     r.result.end = .NotRead

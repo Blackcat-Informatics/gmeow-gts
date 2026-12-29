@@ -36,6 +36,8 @@ pub struct ReadOptions {
 }
 
 /// The steps of a read that produce findings, in the order in which a list holds their findings.
+const STEP_GENERATION: u8 = 1
+const STEP_FRAMING: u8 = 2
 const STEP_OPENER: u8 = 3
 const STEP_ITEM: u8 = 4
 const STEP_LINK: u8 = 5
@@ -1075,7 +1077,7 @@ priv fn accept(mut r: State, mut w: gts.cbor.Walker, d: [u8], previous: Option<P
     let torn = w.walk(d[..o], at) == .Torn
     r.findings.push(Finding {
         code: if torn { .TornTail } else { .UndelimitableInput }, offset: .Some(at), length: .Some(o - at),
-        step: STEP_ITEM,
+        step: STEP_FRAMING,
     })
     let n = r.segments.len()
     if n > 0 && !torn {
@@ -1086,7 +1088,11 @@ priv fn accept(mut r: State, mut w: gts.cbor.Walker, d: [u8], previous: Option<P
 }
 
 priv fn stop(mut r: State, code: FindingCode, offset: u64, length: u64) {
-    r.findings.push(Finding { code, offset: .Some(offset), length: .Some(length), step: STEP_ITEM })
+    let step = match code {
+        .NotThisFormat | .UnsupportedGeneration => STEP_GENERATION
+        _ => STEP_FRAMING
+    }
+    r.findings.push(Finding { code, offset: .Some(offset), length: .Some(length), step })
 }
 
 /// Reads the items of `d` from the first byte to the point at which the read ends.
@@ -1095,7 +1101,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
     let previous: Option<Previous> = .None
     let scanned = false
     if d.len() == 0 && !r.failed {
-        r.findings.push(Finding { code: .EmptyInput, step: STEP_ITEM })
+        r.findings.push(Finding { code: .EmptyInput, step: STEP_GENERATION })
         return
     }
     loop {
@@ -1108,7 +1114,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
         if r.count >= r.capacity.items_per_read {
             r.findings.push(Finding {
                 code: .ExceedsCapacity, reason: .Some(.ItemCount), offset: .Some(at), length: .Some(d.len() - at),
-                count: .Some(add(r.count, 1)), step: STEP_ITEM,
+                count: .Some(add(r.count, 1)), step: STEP_FRAMING,
             })
             close_segment(mut r, d, at)
             return
@@ -1116,7 +1122,7 @@ priv fn read_items(mut r: State, mut w: gts.cbor.Walker, d: [u8], options: ReadO
         if extent is .TooDeep { at: deep } {
             r.findings.push(Finding {
                 code: .ExceedsCapacity, reason: .Some(.NestingDepth), offset: .Some(deep), length: .Some(1),
-                count: .Some(gts.cbor.NESTING_LIMIT + 1), step: STEP_ITEM,
+                count: .Some(gts.cbor.NESTING_LIMIT + 1), step: STEP_FRAMING,
             })
             close_segment(mut r, d, at)
             return

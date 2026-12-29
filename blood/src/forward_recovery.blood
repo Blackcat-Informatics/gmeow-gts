@@ -223,7 +223,7 @@ priv fn scan_refusal(offset: u64, position: u64, total: u64) -> Finding {
 priv fn scan_gap(from: u64, to: u64, torn: bool) -> Finding {
     Finding {
         code: if torn { .TornTail } else { .UndelimitableInput }, offset: .Some(from),
-        length: .Some(to - from), step: STEP_ITEM,
+        length: .Some(to - from), step: STEP_FRAMING,
     }
 }
 
