@@ -487,3 +487,64 @@ test "PF-evidence a writer that commits every Ne frames, signs each commit and e
     }
     for g in report.segments[0].findings { assert g.code != .ProfileViolation }
 }
+
+test "evidence takes the authentication of a sealed suppression from the frame that carries it" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let p = ProfileChecks.new()
+    assert p.select(2, 8)
+    for signed in [false, true] {
+        let w = evidence_writer()
+        raw_key(mut w, id, 1, 0, b"")
+        let inner = sealed_record(w.keys, SUPPRESS, b"\x81\x00", b"\x80")?
+        write_seal(mut w, sk, id, b"x", move inner)
+        if signed { w.sign_last_deterministic(key)? }
+        let _ = w.commit()
+        let file = w.finish()
+        let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        defer input.wipe()
+        let r = read_with_sealing(file, ReadOptions { profiles: p }, keys, input)?
+        assert r.segments[0].frames[1].fold == .Folded && r.segments[0].frames[1].authenticated == signed
+        assert r.segments[0].findings.contains(violation(2, 7, .None, .Some(1))) != signed
+    }
+}
+
+/// The findings of one profile check over the file.
+priv fn check_findings(r: SegmentReport, profile: u64, check: u64) -> u64 {
+    let n: u64 = 0
+    for f in r.findings {
+        if f.subject == .Some(.ProfileCheck { profile, check }) { n += 1 }
+    }
+    n
+}
+
+test "P1 a check over the whole file joins a resumed segment to the segments before it" {
+    // Two prefixes of equal length: one suppresses, the other binds.
+    for (profile, check) in [(2u64, 7u64), (6, 1)] {
+        let counts: Vec<u64> = []
+        for suppress in [true, false] {
+            let w = Writer.new()
+            w.iri_graph(IriGraph { iris: ["p"] })?
+            if suppress { suppress_term(mut w, b"\x82\x01\x01") }
+            let _ = w.commit()
+            let file = w.finish()
+            let start = file.len()
+            let next = append_segment(mut file, ReadOptions {}, [HostileMark { strains: 2 }], .Some(profile))?
+            let _ = next.commit()
+            append(mut file, next.finish())
+            let p = ProfileChecks.new()
+            assert p.select(profile, if profile == 2 { 8 } else { 1 })
+            let r = read(file, ReadOptions { profiles: p })?
+            assert r.segments.len() == 2 && r.segments[1].offset == start && r.segments[1].opener is .Resync { .. }
+            assert check_findings(r.segments[0], profile, check) == 0
+            counts.push(check_findings(r.segments[1], profile, check))
+        }
+        // The later segment reports the frame of the earlier one.
+        assert counts.view_of() == [1, 0]
+    }
+}

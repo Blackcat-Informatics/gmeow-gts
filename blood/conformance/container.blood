@@ -63,16 +63,14 @@ priv fn container_projection(mut out: std.bytes.Bytes,r: gts.Report,input: [u8],
         let .Some(c) = r.content else { return false }
         let listing: Vec<str> = []
         let contains: Vec<str> = []
-        for i in c.visible_lines {
-            let .Quad(q) = c.lines[i] else { continue }
-            if q.graph != .None { continue }
-            let .Iri(p) = c.terms[q.predicate] else { continue }
-            let .Iri(value) = c.terms[q.object] else { continue }
-            if p == "https://w3id.org/gts/pf/container#resource" { listing.push(value.clone()) }
-            if p == "https://w3id.org/gts/pf/container#contains" { contains.push(value.clone()) }
+        for export in c.exports() {
+            for row in export.observations {
+                if row.resource is .Some(id) && c.terms[id] is .Iri(value) { listing.push(value.clone()) }
+                for id in row.contains {
+                    if c.terms[id] is .Iri(value) { contains.push(value.clone()) }
+                }
+            }
         }
-        listing.sort()
-        contains.sort()
         out.push_str("{\"listing\":${std.json.encode(listing)},\"contains\":${std.json.encode(contains)}}")
     } else { container_summary(mut out,r,false) }
     true

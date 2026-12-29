@@ -83,6 +83,13 @@ priv fn direct_size(d: [u8], map: LegacyMap) -> u64 fails { OutsideSourceView, g
 /// unsupported envelope returns OutsideSourceView. Invalid typed fields
 /// return a CBOR violation.
 pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> fails { OutsideSourceView, gts.cbor.Violation } {
+    let items: Vec<(u64, u64)> = []
+    source_envelope(d, capacity, mut items)?
+}
+
+/// Append the offset and length of each item that passes the checks.
+priv fn source_envelope(d: [u8], capacity: Capacity, mut extents: Vec<(u64, u64)>) -> Option<SourceStop>
+    fails { OutsideSourceView, gts.cbor.Violation } {
     let at: u64 = 0
     let w = gts.cbor.Walker.new()
     let items = capacity.items_per_read
@@ -169,6 +176,7 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
         }
         if header { ids.clear() } else { ids.push(id) }
         prior = .Some(id)
+        extents.push((at, end - at))
         at = end
     }
     if layout.declared && !layout.valid_footer { return .Some(SourceStop { reason: "source_damaged", offset: segment }) }

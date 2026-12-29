@@ -98,3 +98,37 @@ test "P5 numeric bounds compare integer arguments before union across predicate 
     let r = o.into_report()
     assert r.segments[0].summaries[0].range == .Some(.Verified)
 }
+
+test "P5 a membership key encodes a language literal, a blank label and a triple" {
+    let iri = std.crypto.sha256(b"\x82\x01\x65urn:p")
+    let blank = std.crypto.sha256(b"\x82\x00\x41a")
+    // The qualifier is hashed on its own: E("en") is 62 65 6e.
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(b"\x84\x02\x61x\x02")
+    put_bytes(mut text, std.crypto.sha256(b"\x62en"))
+    let literal = std.crypto.sha256(text)
+    assert SummaryTerm.iri("urn:p").key() == iri
+    // The label alone enters the key. The segment scope stands beside it.
+    assert SummaryTerm.blank(0, b"a").key() == blank && SummaryTerm.blank(7, b"a").key() == blank
+    let .Some(object) = SummaryTerm.literal("x", 2, "en") else { fail BadExample {} }
+    assert object.key() == literal
+    let whole = std.bytes.Bytes.new()
+    whole.push_bytes(b"\x84\x03")
+    for part in [blank, iri, literal] {
+        // Each component is a byte string of 32 bytes.
+        whole.push_bytes(b"\x58\x20")
+        whole.push_bytes(part)
+    }
+    let .Some(triple) = SummaryTerm.triple(SummaryTerm.blank(3, b"a"), SummaryTerm.iri("urn:p"), object) else { fail BadExample {} }
+    assert triple.key() == std.crypto.sha256(whole)
+    // Two literals of one language share one hash of the language text.
+    let file = Dataset {}
+    let keys = SummaryKeys {}
+    let language = intern_text(mut file, "en")
+    for word in ["x", "y"] {
+        let id = mapped_literal(mut file, word, language, 2)
+        summary_key(mut keys, file, id, 0)
+    }
+    assert keys.digests.len() == 2 && keys.language.len() == 1 && keys.datatype.is_empty()
+    assert keys.digests.get_cloned(0) == .Some(literal)
+}

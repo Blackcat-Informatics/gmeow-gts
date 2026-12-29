@@ -36,6 +36,20 @@
  ],
  [
   "L1",
+  73,
+  74,
+  "694300b16c83e05a224c212f140199de37e6b97f0bb2394a088eb501ef1b2e87",
+  "Defines the values that the text compares."
+ ],
+ [
+  "L1",
+  80,
+  81,
+  "5471427dac729849b902ddd63588c56c41575be574c639c72b44a22b60baef94",
+  "Defines the order of lists."
+ ],
+ [
+  "L1",
   124,
   137,
   "3cc69a19240be76099edd32874a4cf395d495d459f1c47845fef413024bca1a5",
@@ -99,6 +113,13 @@
  ],
  [
   "L1",
+  368,
+  368,
+  "6ae3e8c5416e0babdd27455cc377fa10a5d51823e68c03f3d9d9a999abf736e8",
+  "Remark that no other order changes the partition."
+ ],
+ [
+  "L1",
   392,
   392,
   "f484df85abd1e2c4eda2082c08b967855eab4b1a94928b295f4490f5284217c0",
@@ -127,6 +148,13 @@
  ],
  [
   "L1",
+  527,
+  528,
+  "22c8e90e99f4cfd98233526a21cbf2c3784aa6f9616bcbefad2e8eb7bd44bc68",
+  "Says that recursion has an iterative form."
+ ],
+ [
+  "L1",
   532,
   532,
   "70125fd84fcdb8d8e67686e057e5c0f6f45ff6e7b9270decdd56a84f50929364",
@@ -138,6 +166,20 @@
   564,
   "adb390ad2b188cab255df64d7c8a25ca584472f3c741452c8cf0aafcf503083a",
   "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  609,
+  610,
+  "73e264e9f383bb5c06c950b72d7c87261d763bd1d5b09c09ea3cc8643dd05cc2",
+  "Says how a text syntax presents the sequence."
+ ],
+ [
+  "L1",
+  689,
+  690,
+  "fb66274a2ab030789d7a24867b603b94000fa2f36607c166e88c87ab7e9555c4",
+  "Explains what an engine can know during a search."
  ],
  [
   "L1",
@@ -239,10 +281,73 @@
  ],
  [
   "L1",
+  969,
+  971,
+  "65499a471b00312f6a50f46fb057cf6d5fd6ab46ffc96746bb18fbca332ace6e",
+  "Remark on a refusal for width."
+ ],
+ [
+  "L1",
+  979,
+  983,
+  "e05d2d8e1d23a48117e989af8ce3ffd39dc1d753d30d4451a529e925f20c5032",
+  "Says which sum belongs to which quantity."
+ ],
+ [
+  "L1",
+  986,
+  986,
+  "44cb80572704092a529603c3a9ac44638010b96512e2b29aad7f2565321d199a",
+  "Says what an engine is free to leave out."
+ ],
+ [
+  "L1",
   1016,
   1033,
   "f99aff24dac46413b9729884867a4fcf7887e4becc13ded558c12e0afffcf47d",
   "Optional method: no rule requires it."
+ ],
+ [
+  "L1",
+  1035,
+  1040,
+  "3889850b57fb5d3750b1f81af7869e2d7b8b28d8349347dcc8ddf9fbd1e469af",
+  "Claim on determinism that follows from the rules."
+ ],
+ [
+  "L1",
+  1054,
+  1054,
+  "7369949b47ef2c6ba26fbbee659cedc76123a75c17d321a52d8d1ef35e948042",
+  "Remark on a second run."
+ ],
+ [
+  "L1",
+  1060,
+  1062,
+  "e529fd9ebe95e5ee90e8a44e66cd482cd6971fd70d41449d3551a9a1efe4316b",
+  "Spelling of a label in a text document, which this format does not write."
+ ],
+ [
+  "L1",
+  1063,
+  1065,
+  "4a083525ec55e867502bdbd6b598a739c42011c51666d3c9d0396753dae8d50c",
+  "Consequence of the spelling for a reader of names."
+ ],
+ [
+  "L1",
+  1067,
+  1067,
+  "d4e76d50e7ec96a8959e2b89e777543a56aa45d0bc0207700ffd9cd7788efe4e",
+  "Heading and scope of the section."
+ ],
+ [
+  "L1",
+  1071,
+  1072,
+  "34cbdb1e465120467d71aa7fe228f4212ba6cb7a89d0d47978c993de1b55fb6d",
+  "Says that nothing interprets the name."
  ],
  [
   "L1",
@@ -309,6 +414,13 @@
  ],
  [
   "L1",
+  1399,
+  1399,
+  "a76226aff463fef9d7c8f3261e8fcdc4cee0dd262e876797602376d7b5135807",
+  "Refers to the parts that give the order of debits."
+ ],
+ [
+  "L1",
   1416,
   1417,
   "da9bfa86b42c66a030925631a7fb34f4de082e8105607e75a5d2cb40374a8d84",
@@ -320,6 +432,13 @@
   1423,
   "33374c23fceec4f2dbb489ea611958a7dfe45a2151b3b49f0534198fdd0f7460",
   "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1483,
+  1485,
+  "33ac12b8ed0764af340ac6d716edfc9d8276b338c7ba3261a6774b7f02e88c7e",
+  "Derived bound on the number of checks."
  ],
  [
   "L1",
@@ -432,6 +551,13 @@
   1807,
   "f24c163ce18da274c5561115a8d8151bf608cfbb3a18b8bc931c178d38626495",
   "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "L1",
+  1849,
+  1849,
+  "9a88ce29fb4dfb50d0e4031f7d2d6f284facc2bbc707f8dc36d1a24497823026",
+  "Says that the figures of an engine are in no result."
  ],
  [
   "L1",
@@ -561,6 +687,41 @@
  ],
  [
   "P1",
+  105,
+  107,
+  "e62f1bd259a7c867451aa77f6a07127ddb1a69165a7629b48f076ef5f6d71905",
+  "Introduces the table of the primitive types."
+ ],
+ [
+  "P1",
+  133,
+  135,
+  "1c2747bdabb163c5f05e295c363430d124d74d1712eaf47e9e6f5f2b279f3a11",
+  "Names the grammars that reach the bound."
+ ],
+ [
+  "P1",
+  190,
+  192,
+  "8f20089df2aeb2cc02f243e73354eac14427accb3526154eacb11e1f4ef4ba3e",
+  "Says that labels and field names are descriptive."
+ ],
+ [
+  "P1",
+  277,
+  279,
+  "430b487f86439dc6aa8bb476d339b3d0abf99cec71f699a60eb70682a0309819",
+  "Introduces the counts; the rule for each count stands in the lines that follow."
+ ],
+ [
+  "P1",
+  307,
+  309,
+  "b3a03bd63bf5ab2b10bac9dadb2d36ba243ca43a7ade514db093257fa754cc2f",
+  "Refers to the storage rewrite, the guest state and the publication, whose parts carry the rules."
+ ],
+ [
+  "P1",
   350,
   352,
   "d7a70941c29fba97cca13548d3ae89f4e6b8663359f20f86a4442eedd50c0e18",
@@ -617,10 +778,31 @@
  ],
  [
   "P1",
+  669,
+  672,
+  "95a6718c3f8363f2de284a16d52715b58424158895589ea5d9a115414597d041",
+  "Names the four publications; their parts carry the rules."
+ ],
+ [
+  "P1",
   676,
   677,
   "949ae67381b37be4e6cd6cb57beea8ae9a896a7305d0914a6a0c7ab35f8ab48b",
   "Closes the list of dedicated segments."
+ ],
+ [
+  "P1",
+  686,
+  686,
+  "13f1bb26a2e80bcc9651b847721710bc3c40e28fefec3c281dfb8060d2b11edd",
+  "Refers to the parts that state each closing."
+ ],
+ [
+  "P1",
+  690,
+  691,
+  "5ba1de412ea57a00b5df01b4ee67d3ca06c54c3c6d62986bfaaca64562d222fc",
+  "Refers to the parts that state each closing."
  ],
  [
   "P1",
@@ -649,6 +831,13 @@
   821,
   "674a7c42648a19580f111699d3316e50926a86d4e39d55620aab1313a4387f17",
   "Says that no interval is fixed."
+ ],
+ [
+  "P1",
+  865,
+  865,
+  "d94b9c19803df10de52e1b9579b6cf24ea4276c1f545efd569d2a611f323d05e",
+  "Introduces the list that follows."
  ],
  [
   "P1",
@@ -694,6 +883,13 @@
  ],
  [
   "P1",
+  1174,
+  1174,
+  "80c6a0c6d6d0ce3662ff1eee325852808e0e9edaa912e94599dd02f9325e1736",
+  "Heading of the paragraphs that follow."
+ ],
+ [
+  "P1",
   1182,
   1189,
   "0828d06cc7fb0e72716aa481894b02032c01f9140f36881871d6e7abb391520c",
@@ -705,6 +901,153 @@
   1208,
   "02e8775dd29530de1759103f4a500c1f73b86b19621d1e29d0faa5e9f1faaf57",
   "Purpose of the marker and the probability of an accidental match."
+ ],
+ [
+  "P1",
+  1285,
+  1286,
+  "5ad8cabdb9a6f0700f495781998cafa4411816204a58d12d84df95d4742f3ea3",
+  "Introduces the table of marks."
+ ],
+ [
+  "P1",
+  1306,
+  1308,
+  "11aa40ba2a69f356d32cf229ac5829b47951f1e6b383f6a7de2327be920681b4",
+  "Says what no mark does and refers to suppression."
+ ],
+ [
+  "P1",
+  1313,
+  1313,
+  "30f8d6295385ed6d39c7579348f1d3d7ff458e2e4288284b39c74e61c30ffdd2",
+  "Introduces the list that follows."
+ ],
+ [
+  "P1",
+  1436,
+  1436,
+  "84ba5506345172af743e52fa6951f1565370cca79cd594e3182212901292bec0",
+  "Refers to another part."
+ ],
+ [
+  "P1",
+  1458,
+  1459,
+  "81d06413dde31780bac57bc537dceb918e663b3e5d84be6b81e0ceafb0119d91",
+  "Introduces the two cases."
+ ],
+ [
+  "P1",
+  1518,
+  1519,
+  "99b7d49e6f634c86d195330a63f4d43b512626d967dd4c5aaffc76c8e5ade214",
+  "Refers to P8 and repeats the place of the field checks."
+ ],
+ [
+  "P1",
+  1685,
+  1685,
+  "b4d5f8c503f3c9333f27609ac4be1876cc4204d0db300a9382b141f50d7558f7",
+  "States what a reference discloses."
+ ],
+ [
+  "P1",
+  1805,
+  1805,
+  "1ecf668f551a3f1ce216f5107fd7f04d38c62e8491dc5b833062b7e09118bd62",
+  "Heading of the shared records."
+ ],
+ [
+  "P1",
+  1821,
+  1822,
+  "0a82aef4abf051e67e47775216e82802ded35e116e82787c637aa243067bd1db",
+  "Says that the format does not judge the label; the rule follows."
+ ],
+ [
+  "P1",
+  1862,
+  1862,
+  "ad22f11c825d208e128bd5c26dc4cb0d520af8d6db94db7b94ac0869bde72cd1",
+  "Refers to another part."
+ ],
+ [
+  "P1",
+  1924,
+  1924,
+  "26765f807c19428e9436d2e3ee17d9366c9e87bdb540785305e1f104fbdc41e7",
+  "Refers to another part."
+ ],
+ [
+  "P1",
+  2001,
+  2004,
+  "d449ecce8b82073c3907993a30c09e0818533b86eaec1a6a0d1a4d13a4bbff77",
+  "Says what the header fixes and compares it with the capacity."
+ ],
+ [
+  "P1",
+  2056,
+  2057,
+  "5fc51edf0bce507377f8507b9f70a915d6194f577b7b4e2397a58c7529079eb2",
+  "Says what identifies a context; the hash carries the effect."
+ ],
+ [
+  "P1",
+  2084,
+  2085,
+  "b3c0bc05a787e9e86bfdee81012fa133a46167cca85b40d90a340e01d8b210bc",
+  "Refers to the digest that another part defines."
+ ],
+ [
+  "P1",
+  2139,
+  2150,
+  "e82a15c22cf01b28295fb7d0f06d7775a96c634ba4fd3f2a82aa94f6adc0f0cd",
+  "Security claim under stated assumptions; the preimages have their own cases."
+ ],
+ [
+  "P1",
+  2158,
+  2164,
+  "aa915526c8ca70a851031f7d8ae7e0549d34fce8846b80780ff87e44d1e6ae28",
+  "Security claim and a restatement of what a caller combines."
+ ],
+ [
+  "P1",
+  2169,
+  2169,
+  "65a53c7c87f6a42bcd0ab03d48276da79f9c27aad1283a115e822dc51f3321e2",
+  "Security claim about digest collisions."
+ ],
+ [
+  "P1",
+  2175,
+  2177,
+  "eb24189548559346e8a4af452572761de6cb1f432b919fc2a53ae69e08f5d5e2",
+  "Says what claims of other parts cover."
+ ],
+ [
+  "P1",
+  2566,
+  2567,
+  "dbb6d3b941ed307c8e326a29ff11adf91cc92d6e3d0c80c324062235e65f5dbe",
+  "Reason for the stop and a reference to the fate of the read."
+ ],
+ [
+  "P1",
+  2607,
+  2611,
+  "71251b86913b9a7353f79388457f164478221c62482cb85182f5bd79ba6d7977",
+  "Derived bound on the state of a depth tracker and an optional compression."
+ ],
+ [
+  "P1",
+  2667,
+  2667,
+  "b0db3dd3495a3c7162da7b94702dc378a3d41a6b42bd623ab5c34601b2b93d21",
+  "Introduces the list that follows."
  ],
  [
   "P1",
@@ -736,6 +1079,13 @@
  ],
  [
   "P1",
+  3059,
+  3060,
+  "4892a34135b0ec90c6c8edaa75fb9592ba1cd7ac441936d82f370ea2c14bfd5a",
+  "Explains which input reaches the stated difference."
+ ],
+ [
+  "P1",
   3075,
   3089,
   "f618eff09ed3390c7c2cf3a86b8b0da5358f63eb311f31db68eccfeb7f523585",
@@ -747,6 +1097,27 @@
   3138,
   "2628ff732bdbe0316f15ce7fd689437591f8cff42f68683733cd48fcffae40a6",
   "States what the guarantee does not cover."
+ ],
+ [
+  "P1",
+  3200,
+  3200,
+  "9e13f929de9367e46c39a7784c3200190eb62e12ff664eb0e2817d860b19abb3",
+  "Names the media type and says which validator an HTTP producer uses."
+ ],
+ [
+  "P1",
+  3202,
+  3204,
+  "96d6aec401c534bcb811b1a00dab0baf8fe695a7a0bc3a498b633cbd3bacd1d0",
+  "Names the media type and says which validator an HTTP producer uses."
+ ],
+ [
+  "P2",
+  16,
+  18,
+  "d09b948ecc1c2989a48d8074100fb51d150f4e1bd861dcc27987690686950416",
+  "Says how to read the tables and which tags belong to other operations."
  ],
  [
   "P2",
@@ -768,6 +1139,27 @@
   32,
   "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
   "How to read the BCP 14 key words."
+ ],
+ [
+  "P2",
+  56,
+  57,
+  "394f8f247abda970d2c5f58b0d1c0702fe4589689b6fce7f1eee1ef67bbce17a",
+  "Defines the declared version and the version of the reader."
+ ],
+ [
+  "P2",
+  93,
+  93,
+  "81646134aa80ea4ec1965e95b2c3d9efb99a867fb5905d0c47be24fe5cc10a23",
+  "Refers to the sections that complete the tables."
+ ],
+ [
+  "P2",
+  319,
+  320,
+  "af6a001549a6e72e42fec8188effd0bb0acaab5f2e60a3498680b0c8e2d28392",
+  "Introduces the table."
  ],
  [
   "P2",
@@ -1022,6 +1414,97 @@
   "Says where two other enumerations stand."
  ],
  [
+  "P2",
+  863,
+  865,
+  "ad6ba703d64ccd58bc28fb5bc60f99bf73e7a6f6ac6b18889be3170b84b4edbc",
+  "Names the fields that another part defines."
+ ],
+ [
+  "P2",
+  884,
+  884,
+  "cb0e9feca24ac6c95fbcc27631f2eba5e7adef227d83be6248243800c8e72826",
+  "Refers to the part that states the order."
+ ],
+ [
+  "P2",
+  1034,
+  1034,
+  "ef4963019331bac92928e73d59d0f9b5260a069c521681aaf9a8efb4ab8d523b",
+  "Introduces the list that follows."
+ ],
+ [
+  "P2",
+  1157,
+  1161,
+  "34d82ab2498ecedf7e85ed8965ed2f974cd363d266c1691b2aab88c73702e86a",
+  "Says where the values of the enumeration are used."
+ ],
+ [
+  "P2",
+  1274,
+  1274,
+  "685e27a403f6bebec9a1052d7afe713fd7e080b0b045d1690727c8972ea76d98",
+  "Introduces the list that follows."
+ ],
+ [
+  "P2",
+  1342,
+  1344,
+  "b6dcb9da8955c19a4a02fd55666d12932cb3c511ac9923fff58b17862ad4dbff",
+  "Introduces the two values that the rules compare."
+ ],
+ [
+  "P2",
+  1428,
+  1431,
+  "e52d4c73ce0ceee5dc7d55f39a212c1caf82f31698e3b7af799202b0a14f238e",
+  "States that readers agree; the rules of the parts give each result."
+ ],
+ [
+  "P2",
+  1448,
+  1448,
+  "92d6981f185211bb33183caa9c30cfaf6143457cda4520d48f51efd01309ae30",
+  "Introduces the list of the algorithms."
+ ],
+ [
+  "P2",
+  1491,
+  1492,
+  "fec461cec86a082acf659dca21ff727dec83c35ac54a31a1641d0757f4a920e7",
+  "Status of the cited draft."
+ ],
+ [
+  "P2",
+  1588,
+  1589,
+  "ff25874313045749c56fb186a1c8985b2cccce9c5e87963e4e37e531f73d77ec",
+  "Refers to the contract of an archived draft."
+ ],
+ [
+  "P2",
+  1652,
+  1652,
+  "690c99f1a7ee35c006598f4dffc249ec6aca99335f87613d808d68ec63934e8a",
+  "Says when the assignments become permanent."
+ ],
+ [
+  "P2",
+  1690,
+  1694,
+  "af38663b9c5c95eec7cc045d0f71a5f5177385e64e1f4a00768246a2a00dd4f1",
+  "Refers to the parts that define each check."
+ ],
+ [
+  "P2",
+  1705,
+  1707,
+  "38b9f0c037b206bfcdfe8b1ff23922f41bed2314f381f293400ab07683b4e997",
+  "Refers to the rules of another part."
+ ],
+ [
   "P3",
   8,
   14,
@@ -1065,6 +1548,27 @@
  ],
  [
   "P3",
+  76,
+  77,
+  "c716c5339b1f7c2613265014930acee11ace4d3a61aea79190725ac952e064e0",
+  "Citations, a list of constants and the meaning of the requirement words."
+ ],
+ [
+  "P3",
+  79,
+  82,
+  "e337d1f365e0a19198df86753568220e68a09d43a9bb12527eabfffa3f43f080",
+  "Citations, a list of constants and the meaning of the requirement words."
+ ],
+ [
+  "P3",
+  84,
+  87,
+  "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
+  "Citations, a list of constants and the meaning of the requirement words."
+ ],
+ [
+  "P3",
   93,
   95,
   "c2595baf65ec0372c329913979ca5df11b634335960f585daeb173f1aa29c889",
@@ -1076,6 +1580,125 @@
   117,
   "0dfbc0e93c110c323fe1c0db9860f67278086c2f660d32f366ee401e119306ce",
   "Refers to the rules of the canonical form."
+ ],
+ [
+  "P3",
+  160,
+  160,
+  "38961deba6f3cb6cd41e5d3c601b126d530908758e42e2bb531b02b083acaddb",
+  "Heading statement of the rules below it."
+ ],
+ [
+  "P3",
+  186,
+  187,
+  "e53122d20bb8907dcfe0e71142560cebb52cb48f5a2cfd22151e60536ffbd107",
+  "Says that a frame stores no marker for the kind of a line."
+ ],
+ [
+  "P3",
+  244,
+  244,
+  "e14bf17927cb5e0fa5bc2decc933e63d3597dd2f889a74521ca871fa77c88d92",
+  "Says what no step does."
+ ],
+ [
+  "P3",
+  262,
+  263,
+  "5cefa70bcd8342de4749549454c869d20278b92ce0e75370b9e09e1bd88acfec",
+  "Consequence of the five texts."
+ ],
+ [
+  "P3",
+  265,
+  265,
+  "f62d769533dcbe87fb7f4965aa658067651cde8d2640dab2f77f2bdf3c039da7",
+  "Introduces the rules that follow."
+ ],
+ [
+  "P3",
+  416,
+  416,
+  "292b5f3a635139168667a9a58cf77d856c5ddf8265f699b0c8980bb7bc6a6520",
+  "Refers to another part."
+ ],
+ [
+  "P3",
+  440,
+  440,
+  "5a68aae6fc75d8caba404167d5c901cb580fe8d5b22d3732f94596f9aef14bab",
+  "Refers to the charge of the payload."
+ ],
+ [
+  "P3",
+  463,
+  463,
+  "b00225ae20b256f784e83bf678341daf92cad8c547cebe10ac3e178ed224aab7",
+  "Refers to the places that state the behaviour."
+ ],
+ [
+  "P3",
+  540,
+  544,
+  "4c823959e19b74bf8d8aad879ab5d16c1d9472b63f01567342c2b09e3f27bc0f",
+  "Refers to the rule of units and compares it with the rule of ids."
+ ],
+ [
+  "P3",
+  720,
+  720,
+  "76361c494a2261e8b20c86f24d1e0829b175562e1531af8d4ba8f501eb478553",
+  "Refers to a rule of another part."
+ ],
+ [
+  "P3",
+  894,
+  900,
+  "cf56700db77132a413cc80c35d8de98a3473600d603bff44c142bc646c804a39",
+  "Explains which facts belong to the read and which to the fold."
+ ],
+ [
+  "P3",
+  906,
+  906,
+  "50d553501505aaed7f371ab296b10cab072994e2df67f4a5b2453e13fdace356",
+  "Refers to the rule of recipes."
+ ],
+ [
+  "P3",
+  913,
+  913,
+  "35deebaf12713ed686317aaccaa194d330fea40dba8a68e3f4a45e8301f138bb",
+  "Refers to the construction of the canonical file."
+ ],
+ [
+  "P3",
+  918,
+  919,
+  "d902e22962d01ae24c5da32d888102355db4b244268be0d3111d2057394bcd67",
+  "Refers to the orders of delivery."
+ ],
+ [
+  "P3",
+  925,
+  926,
+  "65c6a7a196dc0ad71f1eec0d19d3ae1965259b481a1ca30deb649e8c67a91a61",
+  "Explains on what the order depends."
+ ],
+ [
+  "P3",
+  983,
+  983,
+  "d88db6f08f92881fccfda517f2fc1aa9c2423e2f9f6697cc5ff7d901e725ff5f",
+  "Security claim about the hash of the labelling."
+ ],
+ [
+  "P3",
+  985,
+  988,
+  "76b94a1322a6680da75c5d7dd68bcf4a2bacd4a5a79fbf1d442b2dc9e554e2f7",
+  "Security claim about the hash of the labelling."
  ],
  [
   "P3",
@@ -1100,10 +1723,59 @@
  ],
  [
   "P3",
+  1163,
+  1164,
+  "5ddd1d0cb2547dd86ee4659a2e053aa3b34cad3ec870e0241fffbc7139b26aed",
+  "Says which counts include term nodes."
+ ],
+ [
+  "P3",
+  1165,
+  1165,
+  "1a331295b3872cde3f94baa4717a96a3167276204c9078d562b5c1945de9b2ec",
+  "Refers to another part."
+ ],
+ [
+  "P3",
   1183,
   1184,
   "57e00f34788f4137119ef32ce708efed865080ed2d583bd70ea713e9436834e5",
   "A claim about isomorphism, proved from the definitions."
+ ],
+ [
+  "P3",
+  1218,
+  1218,
+  "2b308fb89313e13fe3e55a7aace7e8704fe434f6b33294b631e16debeb585b85",
+  "Refers to another part and says what is never written."
+ ],
+ [
+  "P3",
+  1272,
+  1273,
+  "f05813b46508513b6894c20e19f7fabb58e80fce6032024bab84c99f37bb8f05",
+  "Says that the position is not used."
+ ],
+ [
+  "P3",
+  1279,
+  1280,
+  "5019aefb25991dd5c21848d408683e77c6f4146e1f9ded5ac925199490cd3576",
+  "Says that the format stores no identity and no label text."
+ ],
+ [
+  "P3",
+  1282,
+  1282,
+  "55f9f79bd90d22a80d75a20b4018b99b950a4234b92179d54c233f490b7c2062",
+  "Says that the format stores no identity and no label text."
+ ],
+ [
+  "P3",
+  1286,
+  1288,
+  "87bd1502b20bea3b260c844989982198a5be7717765ddfb50d85db9e035cece2",
+  "Lists what a reader does not do with a label."
  ],
  [
   "P3",
@@ -1121,6 +1793,20 @@
  ],
  [
   "P3",
+  1441,
+  1442,
+  "49983d9d3eee17a6d0a71aa79244043a561b6d4cb8fa99bc7e25197106b27832",
+  "Introduces the binding."
+ ],
+ [
+  "P3",
+  1458,
+  1458,
+  "c58851da8eb0396c22bb07d221e3d669d5bb96e2fdfdaceb6595b46bd6b92553",
+  "Introduces the steps."
+ ],
+ [
+  "P3",
   1584,
   1584,
   "60905146844652ddcce22e4ed801801ed21d7c49b5633e5e67fbee8a0d537b4c",
@@ -1132,6 +1818,83 @@
   1593,
   "2544a365ff9ef3581944f108de2e343947c6af4599f76c944571ca382bd89497",
   "A claim that follows from the hash assumptions."
+ ],
+ [
+  "P3",
+  1691,
+  1695,
+  "df7013fcc91b06c8762f11570163c43a724fd41177583c6cf506dc07beb9f518",
+  "Claim about the labelling under its hash assumption."
+ ],
+ [
+  "P3",
+  1701,
+  1702,
+  "b0f77d0694440c7857ce3c4fb0c1863d6af7d3098a427ac313f2ab8e7f83119a",
+  "Claim about the labelling under its hash assumption."
+ ],
+ [
+  "P3",
+  1721,
+  1722,
+  "765eb0a878892c1c84c3a48385316f942344b04e6d065c66c2fc3c06074176b9",
+  "Sums up the three things an entry is."
+ ],
+ [
+  "P3",
+  1805,
+  1806,
+  "b0012248d7d843cd164b3cc97f0ed7531c360583c1f7f53774b94349cf6d6190",
+  "Says that no other view exists."
+ ],
+ [
+  "P3",
+  1832,
+  1835,
+  "ee70d2feca772497c1ba745d25becdb724b7309ab5406d91c85261b380e289c1",
+  "Claim that follows from the rules of resolution."
+ ],
+ [
+  "P3",
+  1852,
+  1854,
+  "54fbd76e14cef311e703998dde1c436bf30c39d99226556659e762ce1733103b",
+  "Says which operations the claim leaves out."
+ ],
+ [
+  "P3",
+  1862,
+  1866,
+  "e3e30b6eda255dc4878846099fda5e50723fe926b9cf9644f3bc642bc9536633",
+  "Says where metadata stands and that no rule reads a vocabulary."
+ ],
+ [
+  "P3",
+  1944,
+  1951,
+  "4b2f1cafc31d7c05d1c4ed2f34a7ef8a30fae465b626da90fff85c279431910a",
+  "Compares the content digest with a digest of another standard."
+ ],
+ [
+  "P3",
+  2006,
+  2009,
+  "6f1a10734d312f4e8ad8158d5ab0f6778aee952edb1b915415c0274958ef343b",
+  "Introduces the section and refers to the constants."
+ ],
+ [
+  "P3",
+  2065,
+  2067,
+  "8f8c1b0a64233b206150c844ea2d92487cbfc3f26fbc0969fd18faf577529b24",
+  "Examples of the order."
+ ],
+ [
+  "P3",
+  2147,
+  2149,
+  "108cb7e0251ec8a9426784a021f492dc3cb7595dab5a271fe562338d4018ee73",
+  "Claim under the hash assumption of the labelling."
  ],
  [
   "P4",
@@ -1177,6 +1940,20 @@
  ],
  [
   "P4",
+  48,
+  48,
+  "c2710a154f279bf68e6303e819e5d47fd695d50cfce8bade37763b54885b8621",
+  "Terms that the sections define."
+ ],
+ [
+  "P4",
+  50,
+  54,
+  "97a4b7e8b712aec68134e4dc9bdc6d6f9236bc97ee705894ff7f0a101be9099b",
+  "Terms that the sections define."
+ ],
+ [
+  "P4",
   58,
   61,
   "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
@@ -1184,10 +1961,52 @@
  ],
  [
   "P4",
+  100,
+  102,
+  "597a27423ccaa906cd367766f4dce6989ef5dd5ea96e60fed9f3019053d7e1c4",
+  "Introduces the occurrences that the index can select."
+ ],
+ [
+  "P4",
+  126,
+  127,
+  "3a0ac439e3d07b4c73d4877bd78ffc13e379ca396f2df08ab579333b262b681b",
+  "Refers to another index and says what it does not establish."
+ ],
+ [
+  "P4",
+  131,
+  135,
+  "7ef229fff54c3164ab4368b480a7d1e5e4ba66da7d9195d3423f06cbc3cf0056",
+  "Introduces the chunker."
+ ],
+ [
+  "P4",
+  139,
+  139,
+  "dafb496338dad88e5f29eb715806b5b652e71dd588450de7e21ca7d4344d4b2a",
+  "Introduces the constants."
+ ],
+ [
+  "P4",
   285,
   287,
   "42031f99672e0a2312233a0436cfc5ba38bcf62f8a7b64c3c6208354c5f0fd3a",
   "Says where the records are fixed and names the entry record."
+ ],
+ [
+  "P4",
+  419,
+  419,
+  "f745b8981778f16f54f6ef2f0deb9269978d76c2bd90f51186d0c63e33627322",
+  "Says what an index claim does not show."
+ ],
+ [
+  "P4",
+  503,
+  505,
+  "f31104561f882d0d9f986651643335848dad75fb52d8414de554ac9d9429c790",
+  "Introduces the rebuild and refers to the steps."
  ],
  [
   "P4",
@@ -1226,10 +2045,24 @@
  ],
  [
   "P4",
+  734,
+  734,
+  "5d4ece7789819eb0a62aca640b8566ab467fdca43906588ff697afd3d9a1ae5d",
+  "Introduces the list that follows."
+ ],
+ [
+  "P4",
   817,
   846,
   "69de9ef6d84048b9939f938c186cf46b25a3d9eaad985bc3ee0cf0bb7275c17e",
   "Illustration with a pack size and unit cuts that the format does not use, as its first sentence says; the steps above are judged with the real constants."
+ ],
+ [
+  "P4",
+  879,
+  880,
+  "ef5f05d4e4b7a96fa3f1d1aa92ffbd713612372e92b4d622991496b13f90af7d",
+  "Security assumption."
  ],
  [
   "P5",
@@ -1268,6 +2101,13 @@
  ],
  [
   "P5",
+  40,
+  49,
+  "7e174e917fcff9d2f7f5ce061d94d91597b10e31b8bd1d97d135b4b490815894",
+  "Names terms that other parts define."
+ ],
+ [
+  "P5",
   50,
   53,
   "72be34a01594ec7629b09533f04d36d113e0cd505f92c12b4401df5afb4e91dd",
@@ -1296,6 +2136,55 @@
  ],
  [
   "P5",
+  83,
+  83,
+  "24bca2f1de45b5acf11418539d37380c9fd1ee568b7dcf09949a26a420476ad3",
+  "Introduces the preimages."
+ ],
+ [
+  "P5",
+  140,
+  140,
+  "24eace81af0d3e851247ec23ca3f7f04ca6882c4bbe21259d71f2d67cf3baf42",
+  "Bound on the memory of the method."
+ ],
+ [
+  "P5",
+  147,
+  148,
+  "8907fc2eca7e677212913f9576c395918725d8bf4996d733b32d282a7ca4c558",
+  "Security claim under stated assumptions."
+ ],
+ [
+  "P5",
+  150,
+  151,
+  "c1cb58598d864eb33779b10cda0fae5d66939958e2722cbe6e6c347bdb82bdc4",
+  "Security claim under stated assumptions."
+ ],
+ [
+  "P5",
+  156,
+  162,
+  "49e855d2e8ef15ce938a771c6701782462d0a742c2c4fe444a51ef0bc4b26c94",
+  "Explains what follows from the preimage of the root."
+ ],
+ [
+  "P5",
+  270,
+  275,
+  "938f1dee6e690c60c52bd6e2b72685551516326b01af32027cf896e7c557120f",
+  "Explains what a commit does not show."
+ ],
+ [
+  "P5",
+  297,
+  299,
+  "5c1222841d844093d04dc339cfe5933d1761bc2c6d521ed8321a40e40af0d901",
+  "Says what a proof is and that no file stores one."
+ ],
+ [
+  "P5",
   451,
   462,
   "a26e4990652bd60641fd3081e57272468552c08050aefedd675d307213ebb765",
@@ -1321,6 +2210,27 @@
   587,
   "036a7cb7ab76383e0c09024a46999cf94aed37d4973b1a0b67852250e2a427da",
   "Says what a complete list lets a reader conclude."
+ ],
+ [
+  "P5",
+  636,
+  642,
+  "9b601f7449f6d690226faad126fa28b4d7bbbe8c326329a557f2136325bdc864",
+  "Explains the use of offsets as hints; the reading procedure carries the rules."
+ ],
+ [
+  "P5",
+  724,
+  732,
+  "9ce24644d387af0ba2620bfa57d7cfe9a904115cd27e6bfee7152da70475b0da",
+  "Refers to the reading by range and repeats what a claim covers."
+ ],
+ [
+  "P5",
+  746,
+  746,
+  "4385545d6f144b2df70a017cd446835133c6324262b1ba2190ffc99be0eee93d",
+  "Refers to the reading by range."
  ],
  [
   "P5",
@@ -1359,6 +2269,34 @@
  ],
  [
   "P5",
+  866,
+  866,
+  "bdd6cd47c4bd15fc0ef2693eadcb293b6b8b6dce3f9fdc2432b4840dea4c199c",
+  "Refers to the canonical form and to disclosure."
+ ],
+ [
+  "P5",
+  868,
+  868,
+  "51f4bc1226a0275b1d3d828f75a49e44111c37c1a301e7dc964bb170385fa3d6",
+  "Refers to another part."
+ ],
+ [
+  "P5",
+  922,
+  924,
+  "a4bebac6dbe1c0b433750f1454028e65bb319bd0b0e77322f75792e370abd608",
+  "Explains why a positive proves nothing."
+ ],
+ [
+  "P5",
+  941,
+  943,
+  "e70db2120efd634c83ed4d37b50c625bdc9644d2fc28b9a87bf3080b7c926840",
+  "Bound on the work of the comparison."
+ ],
+ [
+  "P5",
   991,
   991,
   "9ae0cc5a9850012bbf4751fe60183a12e20cf9950855b260d6c3de73ceed2521",
@@ -1370,6 +2308,20 @@
   1066,
   "f7ab741cc77dc2d226d56799d96b5721932f6978f20a29665587fa35c9e9bea2",
   "Derived cost of the comparison."
+ ],
+ [
+  "P5",
+  1077,
+  1077,
+  "89fac0cfbefbcb743ed171db1acc95d65bbc7162286677baaaaebce9c6130aed",
+  "Explains what the check does not prove."
+ ],
+ [
+  "P5",
+  1086,
+  1088,
+  "553a17d0c59a18151ec1699978ac96e6cc0b010ea3a58466cacd226c3ddca8d9",
+  "Introduces parity."
  ],
  [
   "P5",
@@ -1387,6 +2339,48 @@
  ],
  [
   "P5",
+  1187,
+  1187,
+  "5ac55412ff36b1c59613aacf6cef18b28c3e3302782d17921f682d3ccbf22321",
+  "Introduces the definitions."
+ ],
+ [
+  "P5",
+  1198,
+  1199,
+  "679e756c6a5bd20f1e75380ae9b5b25eb8622e795e6182705bdbe309e5ef5341",
+  "Explains what a writer holds."
+ ],
+ [
+  "P5",
+  1260,
+  1260,
+  "c24915c6426b174997d8ebc498b6070955e00705bdb717f07aaecaf7d91ac083",
+  "Says that a digest names no offset."
+ ],
+ [
+  "P5",
+  1396,
+  1398,
+  "d8341857703343112054a821ce04b8027c3ef052232ca7f1e114da7c1cd575de",
+  "Says which cases this part reports nowhere."
+ ],
+ [
+  "P5",
+  1411,
+  1411,
+  "34518f9c530d482bbd505710a957160f61019acf83d76977bc756bca7357249b",
+  "Cost of the method and what a writer can hold."
+ ],
+ [
+  "P5",
+  1413,
+  1423,
+  "23b5b94d6057cbef0bf07f9cd82862e2c495546ea02e794d87bfc24727906bc3",
+  "Cost of the method and what a writer can hold."
+ ],
+ [
+  "P5",
   1436,
   1437,
   "32c7ef6e3e3d4e3e7bf83f0328139dd56d208ddd017573d5aeb7fedcfaa52a71",
@@ -1401,10 +2395,31 @@
  ],
  [
   "P5",
+  1505,
+  1514,
+  "2b141a994c1e3d48619c53e7120971bd7b7f2aabe236dd491be215c99d194541",
+  "Repeats the steps and refers to the reading by access."
+ ],
+ [
+  "P5",
   1654,
   1655,
   "fd441b70d1ab41e1a80b2988c3ad7887782bfc1712a5c8852dd15cf6d00ff5e4",
   "Cost of the scan, derived from the order of the parts above."
+ ],
+ [
+  "P5",
+  1695,
+  1696,
+  "f2e174427ef0d7d0254d70e5b34ac38937bf2062e598bef55a2d014a55108a8c",
+  "Refers to the reading by access."
+ ],
+ [
+  "P5",
+  1729,
+  1735,
+  "8a2b1ab469a575ea3f0d6918f09a5b52bef21c50c0fa81c31ba3b1aced5e38df",
+  "Bound on the memory of recovery."
  ],
  [
   "P6",
@@ -1471,6 +2486,41 @@
  ],
  [
   "P6",
+  76,
+  79,
+  "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
+  "Meaning of the requirement words and a reference to source selection."
+ ],
+ [
+  "P6",
+  81,
+  84,
+  "0bef56910affa52e7195399033dc8701563da4228c7d5ba00ce0aa228bb4a52d",
+  "Meaning of the requirement words and a reference to source selection."
+ ],
+ [
+  "P6",
+  217,
+  218,
+  "b52e5e476bfa8340df53b500d920bf407c4c9142c94df5c34a24f781cd68a3cf",
+  "Security claim and a statement that no part parses the identifier."
+ ],
+ [
+  "P6",
+  235,
+  236,
+  "7bfcf6624f1e6865cc6a27086a5be89cc541911e401adb658afb76eebf97cbb3",
+  "Says that expiry and revocation are outside the file."
+ ],
+ [
+  "P6",
+  270,
+  271,
+  "22a4163bbb5928a4cceb61a9fc91f303ad9998bfe3cb39e56328dc91c9935aed",
+  "Introduces the policy of the next section."
+ ],
+ [
+  "P6",
   275,
   275,
   "de2c049be9cb8c5aac6aa1c88937cde787c133ffb15c4381808e18cd87632eaf",
@@ -1496,6 +2546,34 @@
   373,
   "17bb759e226e95740ed369fe5488023e87c3d1e259a310fd92cc25c6620cb0c1",
   "Says why the policy refuses no honest signature."
+ ],
+ [
+  "P6",
+  377,
+  382,
+  "525b6adc082d80135b4f469bf610ebedc3c74cd3537fe8910cf0a419b2ef1cc5",
+  "Citation of the source of the construction."
+ ],
+ [
+  "P6",
+  406,
+  406,
+  "adf2ec0ff5a2c7d28f7f974f24f2880976b5ced3aff00611d635a62d8793baa2",
+  "Heading that cites the source."
+ ],
+ [
+  "P6",
+  411,
+  411,
+  "b478e43641fa977adae1c633fdef6199a25d49ca0c3ab610ec8c7569e563110d",
+  "Says what is outside this part."
+ ],
+ [
+  "P6",
+  463,
+  465,
+  "598df5d8ae54224106aa2ea67d1abe322b1e4768c8fe13c524f33a709af19eef",
+  "Introduces the signing rules."
  ],
  [
   "P6",
@@ -1625,10 +2703,66 @@
  ],
  [
   "P7",
+  48,
+  56,
+  "e07106627e41365e976f249bdbfb29b4823fc3f580f6c4cfe7e6f98b174f2e56",
+  "Names terms that other parts define."
+ ],
+ [
+  "P7",
   58,
   62,
   "1b2dc87209731a96d53b9dcee22fd533c6a76401a86c4d2f8a3a6ced5e764a15",
   "How to read the BCP 14 key words."
+ ],
+ [
+  "P7",
+  66,
+  68,
+  "5e285b71d65f93a37a211f8a73aac4003cde7484304b84fe40119c25335b5ef5",
+  "Introduces the content and the report."
+ ],
+ [
+  "P7",
+  69,
+  74,
+  "c055bc63dade0a0fbe27c793135f9c52432c996ba28d7479a42718949a76c321",
+  "Says where the statistics record of the labelling is delivered."
+ ],
+ [
+  "P7",
+  100,
+  103,
+  "3674b47eaf0855dfc942879db55291f783f0c71171d70c71d87c9fb2335ae29f",
+  "Consequence for a file whose labels name another labelling."
+ ],
+ [
+  "P7",
+  122,
+  123,
+  "956c55e3a953e2de997d380a738d620e115691c8c46695ee3724a9363a7450a7",
+  "Reason for one record structure."
+ ],
+ [
+  "P7",
+  209,
+  211,
+  "73d557904053809b9f5c5f989f9288ec4d865b22dd24c67c4194cc9eec090918",
+  "Explains the names of fields."
+ ],
+ [
+  "P7",
+  223,
+  223,
+  "b0080b10fbf19eba764e19d3e107c374881ccca2aec562ed4dfe6454361a66d2",
+  "Refers to the rule of another profile."
+ ],
+ [
+  "P7",
+  237,
+  239,
+  "fce3f9d4a6174e5147f1fdfce3d1799e3589953e209a93c7b024ff94db45212f",
+  "Says what the selection operations return."
  ],
  [
   "P7",
@@ -1653,6 +2787,27 @@
  ],
  [
   "P7",
+  620,
+  620,
+  "81a77310835b7e20f32ea4859b23fb8649cb784a22283fd11a70412fa1d18217",
+  "Continues a sentence on the totals."
+ ],
+ [
+  "P7",
+  649,
+  649,
+  "84d2f1e7a2ad62446993fa524e2e1e6bec7fa3ab6d292a673c7fd4c5d336a8f6",
+  "Says which accesses the minimum values bind."
+ ],
+ [
+  "P7",
+  655,
+  656,
+  "07289af9be1238dbd959cd4dbbbcf38875c74d3115f99df61986a61f68f778c5",
+  "Says how to read other requirements for a sparse reader."
+ ],
+ [
+  "P7",
   658,
   660,
   "be62e80e639325a9d9161b608d14e742bb14f91993f0ac8190f86cbe11c7ee37",
@@ -1660,10 +2815,24 @@
  ],
  [
   "P7",
+  760,
+  760,
+  "51c723ba48d147de65c93d3a1385b3e2101343ca8abb620d37ab4faab99f2b93",
+  "Continues a sentence whose rule is stated in the lines before it."
+ ],
+ [
+  "P7",
   819,
   822,
   "41e780892804f3512c8bf8f92302b6d4346d84e4de9f8f5dcedffad1a5e1fc67",
   "Says how stage tags are named and extended; the table below carries the values."
+ ],
+ [
+  "P7",
+  840,
+  840,
+  "ae06391f9f8b48d6e695fcb81d1d639c4feda219a88690a74b8a66c2efd73d6d",
+  "Refers to the limits of another part."
  ],
  [
   "P7",
@@ -1688,10 +2857,24 @@
  ],
  [
   "P7",
+  925,
+  925,
+  "b7ccb3132633290e9bf3b8e4ce9605a8100ad2f76aebd10d8850f9cc6ca83a94",
+  "Consequence of the capacities."
+ ],
+ [
+  "P7",
   998,
   999,
   "30cdd7b510ddeb65faf67839b2c686f154c43944d58a0f157c5d92a48fb58558",
   "Optional method that leaves the refusal unchanged."
+ ],
+ [
+  "P7",
+  1105,
+  1105,
+  "7b5359fc879dea17f144ef0c33e8fdc36d9494e31f84c8818fa8d16e9cc00bee",
+  "Says what the requirement does not depend on."
  ],
  [
   "P7",
@@ -1727,6 +2910,13 @@
   1156,
   "a34325da24e95c4cd0b406403cbc503b55a30872f2d9b19f8de31767f1225015",
   "Says which findings the table leaves out."
+ ],
+ [
+  "P7",
+  1441,
+  1441,
+  "fc8946239a2fdc045f84768b072843d4e38831b8eea6211512f0a6e32581022d",
+  "Refers to the steps of another part."
  ],
  [
   "P7",
@@ -1772,6 +2962,27 @@
  ],
  [
   "P7",
+  1826,
+  1830,
+  "f82d4e912dc27eaddb4f336ca6a85650d289eed3c2e027b1974309fd9d83612a",
+  "Derived bound on the state that a forward reader holds."
+ ],
+ [
+  "P7",
+  1833,
+  1834,
+  "f93c45dca52deacb59a85c4abb92edf889acda6f3ac2f720a42ceb0b608360de",
+  "Derived bound on the state that a forward reader holds."
+ ],
+ [
+  "P7",
+  1844,
+  1846,
+  "b771c8df83e557f2f611d97f0474ca8c134ba5c22016169ad90a6e9aed8adbbc",
+  "Derived bound on the state that a forward reader holds."
+ ],
+ [
+  "P7",
   1855,
   1861,
   "ab1d516010a76616046a90989c090481e8d043ba53caf47da17bec634b0ab787",
@@ -1779,10 +2990,31 @@
  ],
  [
   "P7",
+  1876,
+  1878,
+  "125d43c78fbdc49d2424fcb773a17ce4ad7918d6aa0ca420f73bb02e054db690",
+  "Derived bound on the state that a forward reader holds."
+ ],
+ [
+  "P7",
   1882,
   1883,
   "35e97863baccf1e3071b57124f7ab748dd4347990dbe235cb074b29276f944b5",
   "Derived bound on the size of the table."
+ ],
+ [
+  "P7",
+  1891,
+  1892,
+  "bfe100247f6b990eb81e47a052f627b89ddfb549b3d370933344d6c0cdcd9d2f",
+  "Derived bound on the state that a forward reader holds."
+ ],
+ [
+  "P7",
+  1896,
+  1896,
+  "399ab21d13359bf0976abae407c7ae84a2030b5da2862c35faf2d18137720c03",
+  "Derived bound on the state that a forward reader holds."
  ],
  [
   "P7",
@@ -1849,6 +3081,13 @@
  ],
  [
   "P7",
+  2304,
+  2304,
+  "5ae25502de51a0e26b0ab972419cb1ef0632d47696dcb11a967352523ecc930a",
+  "Says that no rebuild and no labelling runs."
+ ],
+ [
+  "P7",
   2341,
   2371,
   "263436623d4e0171f8c1b8fc51f3db1eb49795c1c2f1f19b160ea538bb2231ee",
@@ -1860,6 +3099,83 @@
   2423,
   "02b45c6eb5ea6a580e6408795beadeab81b7a328e5c6e2ab5f6fd2f39a8c4288",
   "Purpose of the operation."
+ ],
+ [
+  "P7",
+  2458,
+  2458,
+  "af32ce042237ed53c837db2ff8e6d1bf52d7da35f23b70f81f30c5b6b23c68bb",
+  "Says where the charges of the original read stand."
+ ],
+ [
+  "P7",
+  2479,
+  2480,
+  "65de7d2797cf7ca7c41f001d4eaa3574ef814c108fba4e7fc3291b45df2b63bd",
+  "Limits what an exclusion shows."
+ ],
+ [
+  "P7",
+  2489,
+  2495,
+  "51d863450ed32e29cda22c5d6b7f6586ab55539822a80e67260524998aa31d83",
+  "Optional method that finds index heads; the result does not depend on it."
+ ],
+ [
+  "P7",
+  2505,
+  2505,
+  "869f35a5e4642addcda56925fe530e9777a397b5654b0937ec5509875e43c0fe",
+  "Says where the charges of the original read stand."
+ ],
+ [
+  "P7",
+  2507,
+  2509,
+  "49555579193615c648e3a0802fc1ea76726bbc5ddb30a814ef68cfcd754ca0be",
+  "Bound on what a cache of the caller holds."
+ ],
+ [
+  "P7",
+  2510,
+  2510,
+  "2f786fddcc10732a8b64ac689b1eee84797f7c0f1ac61551f35807fa79abc7a5",
+  "Says what a caller does when evidence is gone."
+ ],
+ [
+  "P7",
+  2516,
+  2519,
+  "4e8f70f6b515a6c7c81fb440c9ef0131700920323046983873ef004bc4736122",
+  "Bound on the optional collection of heads."
+ ],
+ [
+  "P7",
+  2593,
+  2593,
+  "e78dbac6ada048050c4896e2c935ab6ee0fbefc286c3a3a5707a0dabbd02108a",
+  "Repeats that selection leaves a read unchanged."
+ ],
+ [
+  "P7",
+  2628,
+  2632,
+  "09f67b53567f64e8afb0edeb671f3e480d018b40f5ff41aa0bf37dd1700b8667",
+  "Optional method that shares reads between targets."
+ ],
+ [
+  "P7",
+  2637,
+  2638,
+  "f123352a4970b1bd33a002cfcd74e251db77daa6ebb70d0df5f3be3886e11152",
+  "Optional cache of the first and last bytes."
+ ],
+ [
+  "P7",
+  2672,
+  2672,
+  "36649ed2b2a661c73dadb88d925174dc30307f68c2b7c8ed37036cb7e3e5b32f",
+  "Consequence of what an identifier commits to."
  ],
  [
   "P7",
@@ -1877,6 +3193,20 @@
  ],
  [
   "P7",
+  2884,
+  2888,
+  "575eaa7b2f335f4d8716e81dba4f4f9f4eb35151e40156dd8b9b5018a1635170",
+  "Shows that the listed cases are complete."
+ ],
+ [
+  "P7",
+  3019,
+  3020,
+  "fb976344075efd554cbf23b392dcbb0c7adda507591404ccd80c85f258ebede7",
+  "Consequence of the rule on codecs."
+ ],
+ [
+  "P7",
   3095,
   3110,
   "26c9217c4746e1dcedfd7c9348b47d6d048bbe53e3cedfa01ee1d92fbb667b9b",
@@ -1888,6 +3218,55 @@
   3202,
   "d1b27ac1c8eaf03068f131fc0a473d51a3bf2e3e8689d8dd0565fac0d7f6f6fa",
   "List of corpus files that show the assertions."
+ ],
+ [
+  "P7",
+  3232,
+  3235,
+  "a13c39011436b8e3872752c551e7004c7e2c46ef62b776e8cd4b9d300027a666",
+  "Refers to the access table and gives an example."
+ ],
+ [
+  "P7",
+  3239,
+  3239,
+  "a54bf4503495e69510c7590b8a618d8290bc8e3451fb66a4f9938e5bc286607a",
+  "Says how the table of profiles grows."
+ ],
+ [
+  "P7",
+  3254,
+  3255,
+  "5ded49f7e46a39dd7a98ac586c195c1168d6b94ff686ae17b25df1db232fc69a",
+  "Repeats the rule that each check reports."
+ ],
+ [
+  "P7",
+  3256,
+  3262,
+  "c0967243c7a3cf81191a7813e01adf3e047e2f518b43f4cfec2bbc1eef354daf",
+  "Says what a profile cannot change."
+ ],
+ [
+  "P7",
+  3429,
+  3429,
+  "2557fadb01c6cf1306d2db97233eb3434ddc0031f496ca2d83a181f8a6987195",
+  "Introduces the steps of the example."
+ ],
+ [
+  "P7",
+  3542,
+  3542,
+  "2c158e0cd5921d9edaa2925297107b6311a62ad3ae08d83d799b16ffe62aa66e",
+  "Refers to the rule on the composite algorithm."
+ ],
+ [
+  "P7",
+  3579,
+  3581,
+  "63bada5836b0be7c2f0399e9d12a5705336a2b52a65f296084f4cba9797f553e",
+  "Describes the entry points of another engine."
  ],
  [
   "P8",
@@ -1905,6 +3284,13 @@
  ],
  [
   "P8",
+  15,
+  15,
+  "7e46f179cedb6555f85278533b60456e97c13fb4e6c1372334fb346991461c41",
+  "Refers to the parts that own these records."
+ ],
+ [
+  "P8",
   16,
   17,
   "52d0de36871de19b95130e090e2793b9b55b658441033673ce280f0db5694639",
@@ -1916,6 +3302,13 @@
   22,
   "862060ef10646998a2f2b02bd4c21e59a62f452b9b95ab53fe21f6ffd7de45c7",
   "States what the holders of a segment key can learn; no reader rule is added."
+ ],
+ [
+  "P8",
+  34,
+  35,
+  "0fac19e447bcd1a49b804af8b041ae5b6db27d2c2a09f4e681d064009c179947",
+  "Says which index stands in no seal; P8-28 carries the rule."
  ],
  [
   "P8",
@@ -2094,6 +3487,146 @@
  ],
  [
   "P8",
+  202,
+  203,
+  "5eeb6837e8f77290ca7e05c39a130402d3dc96ef7241b5fdc8a5b0f2758c58c8",
+  "Introduces the tables."
+ ],
+ [
+  "P8",
+  255,
+  255,
+  "40402966b8e9e77d411d95472df2c897783f71e24be15e093809ad0ef2391fb4",
+  "Introduces the list that follows."
+ ],
+ [
+  "P8",
+  340,
+  344,
+  "daf489987a1c6490c251b7fcca2d204377c10b9378a9277082a81a1aefad0289",
+  "Says where a segment key and its identifier come from."
+ ],
+ [
+  "P8",
+  440,
+  440,
+  "ab3d32488352fa316891b94fe5ff4b8fe2ed5518240c270438865e44ed0164de",
+  "Introduces the list that follows."
+ ],
+ [
+  "P8",
+  585,
+  587,
+  "56b32f5f25a9008c5013b1265ff41aa0608c1611c2825a7b9195c2c50f0473a4",
+  "Property of the encoding that the claims use."
+ ],
+ [
+  "P8",
+  625,
+  625,
+  "fd525e862e5c95457fcc65baafc0ae6b5179216b4c95a67478e508f20c5d0488",
+  "Says where the refusals of a writer go."
+ ],
+ [
+  "P8",
+  670,
+  671,
+  "a424af4974205a84fdad21e4286db51d3873c548b8040ca6534221af58abe82d",
+  "Reason for one policy."
+ ],
+ [
+  "P8",
+  698,
+  699,
+  "73618e4f17808a872b0b20781454737d1fb9c0ab4ca8a00c55174d464061d2e6",
+  "Explains a channel through lengths."
+ ],
+ [
+  "P8",
+  761,
+  762,
+  "a1979aeb5cee4281e3efb078fa756ee6f9b575b63317f01f2411310c366d8773",
+  "Introduces the private publication."
+ ],
+ [
+  "P8",
+  871,
+  871,
+  "6c85407eb2b12a1ec975b9ac5b96a9cc3dd8d2f0e47cdbf1c4c2b01a878ff0c3",
+  "Introduces the list that follows."
+ ],
+ [
+  "P8",
+  991,
+  997,
+  "ec64168a2e2817224979bffb1778084589526e7c623525f23f649a0e66cfe5ee",
+  "Explains what the two reasons disclose."
+ ],
+ [
+  "P8",
+  1021,
+  1022,
+  "0e8fa7c88c1e2fe7a3d4f72875fbb8c1e65037495be6332ffb5b8e0e82e8e55f",
+  "Explains what a clear name discloses."
+ ],
+ [
+  "P8",
+  1031,
+  1035,
+  "17c5e214b7ec219fd51d2ce370c92aa23115e29c15794f840dfee7af9ae4b055",
+  "Gives the reason for the index and refers to the rule on clear indexes."
+ ],
+ [
+  "P8",
+  1053,
+  1055,
+  "ac9ab2db4ee4592db431592076e575f6780926b4d2e599b94a0b00dfc35163aa",
+  "Security claim that follows from the digest check of a unit."
+ ],
+ [
+  "P8",
+  1231,
+  1234,
+  "262d686b90155580fc9a05c520de89f722f9c00e86a246d6f99c178701844142",
+  "Says what a recipient entry gives and what it does not give."
+ ],
+ [
+  "P8",
+  1253,
+  1253,
+  "3079bab1cafe3a2a5fffb5cb3ad5db851009106f60d055d51956f339f9cc090f",
+  "Says what the format discloses."
+ ],
+ [
+  "P8",
+  1255,
+  1264,
+  "235a9c8a95aa3195fcc23fc327d2211976d2ad90ea8c2f898d5606a883e1135c",
+  "Says what the format discloses."
+ ],
+ [
+  "P8",
+  1266,
+  1267,
+  "183f3d1137539daac46c530b078be0d3549e802d53f4fdeb2983efb6cb46b8a2",
+  "Says what the format discloses."
+ ],
+ [
+  "P8",
+  1274,
+  1276,
+  "5068518d6f5d47ababa3ac50feeba38fa1898c704505e28795a315a150f5e3c0",
+  "Says what the format discloses."
+ ],
+ [
+  "P8",
+  1309,
+  1310,
+  "7d277287dd280a976df763e85becc68921a90ed75fcb11b94b20846a33c3c986",
+  "Scope of the section on security."
+ ],
+ [
+  "P8",
   1314,
   1315,
   "2f5b3b051d2b48b1341dac791ff89312709fadf06ab11b23872575095b113b86",
@@ -2112,6 +3645,13 @@
   1338,
   "4b42db4fddb9f9adc72a091cd83d8b916436bdc94a04f27acbf2d337c91a3537",
   "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1345,
+  1345,
+  "1c233c109c79bb47eba89dd9eabe9a622b40f48d459c9d79788d9adbf116f737",
+  "Security claim of the construction."
  ],
  [
   "P8",
@@ -2185,6 +3725,13 @@
  ],
  [
   "P8",
+  1407,
+  1410,
+  "f6ad51ef523d24e8784e6a6b66a23c5f6ae4511e6c3e2ebd97ee96036a103336",
+  "Security claim of the construction."
+ ],
+ [
+  "P8",
   1414,
   1417,
   "a713125242e42aab4ed2b167f6edc08a6d8d9b19388c34ef398a0419e9286401",
@@ -2213,6 +3760,13 @@
  ],
  [
   "P8",
+  1431,
+  1433,
+  "43f6934c8120dc40cf38da03d1a7bf67442f9264b3773245912f84f18c847265",
+  "Says what the format does not claim."
+ ],
+ [
+  "P8",
   1434,
   1480,
   "aba498906a2a71042fa0a11ed13b04f95fe42dbcf89815fd48de3f0fe4f11244",
@@ -2224,6 +3778,13 @@
   1501,
   "164ee5d9c5bd23f3cf5d454d64b6fcf8e18407d2dc1888982a5a9ee9807e33f9",
   "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1513,
+  1513,
+  "196efe6150b70244918ccb5f73ac6761651d042a18f4846660e0128827ea10b6",
+  "Introduces the list that follows."
  ],
  [
   "P9",
@@ -2248,6 +3809,13 @@
  ],
  [
   "P9",
+  28,
+  31,
+  "8983d59c8a56451c67677f579562ffabf398b0f91a8d3710ee678b364e556165",
+  "Citation and scope of the first-generation text."
+ ],
+ [
+  "P9",
   32,
   32,
   "92072b5b865d7d9fbb19d9dd0cbddfc67cecc6f659bec49cf9dc44a4f502b2c6",
@@ -2259,6 +3827,13 @@
   40,
   "12821dea642a8010416534b227ba9ac1611069fcec6817f28eaa636b260190f6",
   "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P9",
+  41,
+  41,
+  "e1ce05b472bda81acc29d888ca947aafb10695e0badd0c0bb111cd5a7ee25b43",
+  "Notation and references to other parts."
  ],
  [
   "P9",
@@ -2287,6 +3862,13 @@
   62,
   "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
   "How to read the BCP 14 key words."
+ ],
+ [
+  "P9",
+  200,
+  201,
+  "1465e878db5d866fe85272b7cc18bd2719983ebbee6ae337d82625cccc3a96e5",
+  "Introduces the components of the source fold."
  ],
  [
   "P9",
@@ -2325,6 +3907,20 @@
  ],
  [
   "P9",
+  448,
+  449,
+  "1166f796893d327947b099e6f0d985b96f808682e2d1875c93a0c85a0f9ef004",
+  "Claim that follows from the mapping."
+ ],
+ [
+  "P9",
+  462,
+  466,
+  "5c748807f7bdf134d0118b69bd1b87754e694d642f2f2b3fb61396a5c30d6bda",
+  "Introduces the mapping and cites the claim on the renaming of nodes."
+ ],
+ [
+  "P9",
   470,
   470,
   "4258c53b9a3dddb953ef2887e7fc6134d7ff5561b30476ce8793fba00ffec378",
@@ -2332,10 +3928,45 @@
  ],
  [
   "P9",
+  695,
+  695,
+  "57749e463f116649bb0c2fd7dcdbea963c9f5573f08bbe0c08f6b7a23223826a",
+  "Refers to another section."
+ ],
+ [
+  "P9",
   868,
   871,
   "07ba2c6d93312fbe7d032b90233d4af84a3e44b73fe867f5c075554e63e4fd7f",
   "States that the two tables are complete; each key is judged at its own row."
+ ],
+ [
+  "P9",
+  954,
+  954,
+  "aa7cee47e6b376cf00fa3beccb54baafad4512e59f77670416bb932efb8571e0",
+  "Derived bounds on the work and the memory of the procedure."
+ ],
+ [
+  "P9",
+  956,
+  958,
+  "922afd864914640e0d39b9d508fe839a0bd369ec2a40c365ea64227d6f6aaa65",
+  "Derived bounds on the work and the memory of the procedure."
+ ],
+ [
+  "P9",
+  961,
+  962,
+  "fe90b4724fde177d3d9e335d6536253b53c0233bdfb4d10d3ce024a795901774",
+  "Derived bounds on the work and the memory of the procedure."
+ ],
+ [
+  "P9",
+  1026,
+  1029,
+  "50ebe53c6be61a5609c83eb556e1a9e939ecd646bbb1ceff7bed0ae3328a5c1a",
+  "Claim about the mapping; the check that follows tests it."
  ],
  [
   "P9",
@@ -2352,11 +3983,200 @@
   "States what is not claimed; it adds no engine rule."
  ],
  [
+  "P9",
+  1199,
+  1201,
+  "9eaf4ebb97f089f38f8099b11fe05e17939761f58cf2bd52d6d3abe8390f598f",
+  "Repeats the three items above it."
+ ],
+ [
+  "P9",
+  1210,
+  1211,
+  "c1e9c5595a1feb238d4073b96ea593858e00f250a50542586a29c5bf50887ab6",
+  "Repeats the steps of section 6 for the three reasons."
+ ],
+ [
+  "P10",
+  8,
+  8,
+  "928cfe877b768d7a869f0dacf0746c4208941fffc9aeb205326c619dad116c75",
+  "Purpose of the part."
+ ],
+ [
+  "P10",
+  12,
+  13,
+  "d028c79d6e6302550588301beb5e70f156aa2f0282d0a9d4a7b26743257fa5ba",
+  "Refers to the parts that supply the rules."
+ ],
+ [
+  "P10",
+  36,
+  36,
+  "115b36b7a9f3e4999913c7c5e4b2684c97fa88471f5889e5d4129104344660a6",
+  "Refers to section 5."
+ ],
+ [
+  "P10",
+  87,
+  87,
+  "327414bd9713830f2b6d3196de8a66de47becfc7d7e60578d84f1677c0ceeb74",
+  "Summary of section 8."
+ ],
+ [
+  "P10",
+  93,
+  94,
+  "146f7430bebea67b917dc93f4dcd09bda29d729e26597081e49ad976de1f3a9e",
+  "Refers to later sections."
+ ],
+ [
+  "P10",
+  110,
+  110,
+  "36026002a3d63227d004863951b56678b70945fcf2b79417e516c78fc35ec8a6",
+  "Introduces the descriptors."
+ ],
+ [
+  "P10",
+  207,
+  214,
+  "35bab37df43091c72e4095c4676f2066e35cc1f049fe3f8e96c2265c73477e0f",
+  "Derived bound on the size of a publication close."
+ ],
+ [
+  "P10",
+  355,
+  357,
+  "50f09245e68980893472e63bbbad664025b902b5d5cb00f5b0184c652acd4394",
+  "States the assumptions of the laws."
+ ],
+ [
+  "P10",
+  490,
+  490,
+  "f902438fe48f3b261e73a1a328ba804c2beabf59a5853b5da2e530cbae189c71",
+  "Claim that follows from the laws."
+ ],
+ [
+  "P10",
+  492,
+  493,
+  "f341c1623f3612be0eb1f4f5ed8e0e1b15b39e1bf464c09a652c92af84e123d5",
+  "Claim that follows from the laws."
+ ],
+ [
+  "P10",
+  505,
+  505,
+  "97a20dcf77f900a61ecd9be4713e3c0727c9d92fee22755e1e53ec9b7b69620c",
+  "Refers to the laws that support the claim."
+ ],
+ [
+  "P10",
+  668,
+  668,
+  "8ab662e23486f1044159239d9c1dda7f81f8db6b6d535f77743379b5e7c7915d",
+  "Refers to the trust assumptions and to the page rule."
+ ],
+ [
+  "P10",
+  672,
+  672,
+  "6fbb30d73329340b427aa5fd65af909a911840ed47a819f3c8d544be4e1dd305",
+  "Refers to the trust assumptions and to the page rule."
+ ],
+ [
+  "P10",
+  831,
+  831,
+  "05295e7f5d742e0e54e6427860e7da6ddd1ed4faa9ca244ffece1d2cfe289fc1",
+  "Repeats the evaluation order of the query language."
+ ],
+ [
+  "P10",
+  847,
+  847,
+  "b46dc83d598fa07204d2f5ab73277567ed0d09dc6c138d4add584198ef2887fc",
+  "Limits what the index is used for; no reader output depends on it."
+ ],
+ [
+  "P10",
+  913,
+  913,
+  "17a64c64924bc899637c943195cb9588e6d1e93b2490034677d171bc9432066e",
+  "Says what a set discloses."
+ ],
+ [
+  "P10",
+  943,
+  944,
+  "db15c64d7d2b4ef2c08547488e4b9ab78847768eb2a76b3d6793f797c1a0d69a",
+  "Derived bound on the size of an authority frame."
+ ],
+ [
   "P11",
   6,
   9,
   "a53f18faffab7f1a2164868daf1bc9fd27e47495189d8cfbe0b7ce7b4bb13ef0",
   "How to read the BCP 14 key words."
+ ],
+ [
+  "P11",
+  10,
+  10,
+  "77b48e77189cf5a0f9a2537edbeb74b6e74409a8debc0859e221b1748618f134",
+  "Notation."
+ ],
+ [
+  "P11",
+  15,
+  16,
+  "16a16f6ec404c0312f1f505e06b235b291cae221902a3df635c088541434ac48",
+  "Says what a certification claims and does not claim."
+ ],
+ [
+  "P11",
+  187,
+  187,
+  "a38a62f8476c7b3619c2076b57608035cc44d886f35b3d20251dc3a2e0d027ab",
+  "Explains the table."
+ ],
+ [
+  "P11",
+  239,
+  245,
+  "91f260a1077cb41ac6184d3c5eafb2529e4496dd87077db3741f383fcbe9aff1",
+  "Security claim of the renewal chain."
+ ],
+ [
+  "P12",
+  8,
+  11,
+  "b7fdac6e47b9de7a4359d81dfb5e52e2694f629bf6dabff5ab04dfeb537c1afe",
+  "Scope of the part."
+ ],
+ [
+  "P12",
+  666,
+  667,
+  "c33f8c9a7a22e57b4250c3dfe4f887b1581782374e788ddc0354f18ff0029200",
+  "Says what an operation claim leaves out."
+ ],
+ [
+  "P12",
+  682,
+  684,
+  "63e5dc0dcfc9d1f999a4da7b753c7283133ae549405b33fb2de5f457585f8633",
+  "Says that the operations define no new wire value."
+ ],
+ [
+  "GTS-SPEC",
+  6,
+  9,
+  "84bfbd666370f3f9699f30b02e1c1a608991800bb30613a882e642545a36280e",
+  "Introduction that points to the parts that govern."
  ],
  [
   "GTS-SPEC",
@@ -2381,10 +4201,101 @@
  ],
  [
   "GTS-SPEC",
+  23,
+  25,
+  "a0d2567d1cb9691a6b187c663acf09295798f656f9e89281898171502b06f76a",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  35,
+  35,
+  "e21b8d17356fc668a11606cd97caafaafcd97af82e19182bcbca4e0cd15cebc0",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
   37,
   40,
   "f79949f3942e95e1698fcc8dd8324fd289b2539ee5a23839f839ea66d0f61be1",
   "Navigation to companion and guide documents; no contract."
+ ],
+ [
+  "GTS-SPEC",
+  46,
+  50,
+  "d24f353a8f3005f6397a3b68fbec447923d9f1e79240eaabf6a0925b16014323",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  52,
+  56,
+  "c3f668fd9d55da3c6d21d2bf094bf2431d12f96f10d328720f855831fc7011e2",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  60,
+  63,
+  "89573a8429255d0a089394c05df8b3d540ad342a8bb68209cce84c6a0ce9a033",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  65,
+  73,
+  "a756872607ba569f9c89cd33244c76a220b59588f34144a7de57412707b33f18",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  75,
+  81,
+  "b4256f4a13140368ff71e3ac3d8276fb749e407778dbcd15e14e3561e1662962",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  87,
+  92,
+  "ddec0ab289b9b4a29d59397c6199731b0a69415245c08ce4722366e42426b13a",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  94,
+  99,
+  "d9cf37b4d3e6af0214f551b1085d5a12b03cb1a547cfbc239d45560a020e3760",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  103,
+  103,
+  "4f08bd252b0b301a88231a122edfc32b598e9b87aa442b210c000642a936d106",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  128,
+  133,
+  "19afb8289a94be139a60bbeee90aad0d2f914540866a9d9b7313bf83b12f7430",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  137,
+  139,
+  "547b575c6b4d394550966feafe938f637a40bfb70c613536164460d58157720b",
+  "Introduction that points to the parts that govern."
+ ],
+ [
+  "GTS-SPEC",
+  141,
+  143,
+  "f1203e4bc259024c96be5ea325c352a23508180ff537a8cb2425db7b6d2dd2b3",
+  "Introduction that points to the parts that govern."
  ],
  [
   "GTS-SPEC",
@@ -2413,5 +4324,467 @@
   160,
   "70728f37fa42f066bb365feec7ea9478a360d041b7cc3bc6b093ef1ae08204aa",
   "Navigation to the corpus instructions; no contract."
+ ],
+ [
+  "PF-bundle",
+  10,
+  13,
+  "24a1178979297f66a08f022f0e6c8b4e379075802b26a0972b95edd7be6b978b",
+  "Scope, citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-bundle",
+  28,
+  28,
+  "17d06c18908826446955706129b321fc840a63772da4f7c180d9915e1d69afcb",
+  "Scope, citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-bundle",
+  30,
+  32,
+  "ea782bb691b85c5eb8afdf1ce7e9aa14565661f0770eca9a4b6c7372b7e6d32f",
+  "Scope, citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-bundle",
+  34,
+  38,
+  "3df4c03e4fa9082df49966350c1537b9edba6265cff63014ed7529a3fd369375",
+  "Scope, citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-bundle",
+  40,
+  43,
+  "4a8a61e1e4fbad3fe82cb656e0ed51d1557d086ec052932d57aff7df7f5aed89",
+  "Scope, citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-bundle",
+  48,
+  48,
+  "221a15f5c429071c8d67afbadccc12be125d5eea0afd227352649996acd9a9af",
+  "Refers to the registry rule and introduces the list."
+ ],
+ [
+  "PF-bundle",
+  52,
+  52,
+  "804b4b98a749bcdddf888473a054567c8143804af027130089fb98b59c7ba4c5",
+  "Refers to the registry rule and introduces the list."
+ ],
+ [
+  "PF-bundle",
+  63,
+  63,
+  "85f65d39ec721873e2f0ca29dbedac143ef562817e0c46493fbaf4c25c935016",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-bundle",
+  165,
+  173,
+  "fe58903e489ea9b4aa9dbb97f5e166006aaf5e0aad9a61e6a64b1b8fba6243ef",
+  "Derived bound on the work of all nested reads."
+ ],
+ [
+  "PF-bundle",
+  209,
+  210,
+  "47f1f8954b4f6f8c87a93c12e40bdd9beca54108ed71f4c649c06e94b175c6cc",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-bundle",
+  276,
+  276,
+  "4aca7f0a2bda92af386ac422c6f289ebc00e2b710bc0134832e3adaaa4959558",
+  "Citation that ends a sentence whose rule is stated in the lines before it."
+ ],
+ [
+  "PF-container",
+  32,
+  32,
+  "17d06c18908826446955706129b321fc840a63772da4f7c180d9915e1d69afcb",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-container",
+  34,
+  39,
+  "d729218190fc8560f05cbf5aa2a5ea12045f3c258ab11bb2af0f8a11deb940aa",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-container",
+  41,
+  48,
+  "0bb69e9daa7826ba1c4f50a0b6db70ca176dc14cdf6d4f2dadd34ff392bf0e4e",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-container",
+  50,
+  53,
+  "4a8a61e1e4fbad3fe82cb656e0ed51d1557d086ec052932d57aff7df7f5aed89",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-container",
+  62,
+  62,
+  "804b4b98a749bcdddf888473a054567c8143804af027130089fb98b59c7ba4c5",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-container",
+  295,
+  297,
+  "175033a04b5b6ee212ee6e82704ebe36845149824ade9ce7cbcaac6e19e5dc32",
+  "Refers to the rules of the canonical form in other parts."
+ ],
+ [
+  "PF-container",
+  301,
+  302,
+  "1e36367355a9e34fb2762d6e95621476fd360b3eea85c991f2062bbbe2ee4c55",
+  "Leaves the behaviour of a server to the tool."
+ ],
+ [
+  "PF-container",
+  306,
+  309,
+  "87e947460a3c8006afa1ab0c6d0097e0aa5a3d1bf39016144c4f642f6ed228fb",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-container",
+  329,
+  329,
+  "7a39dbdc8b8f2141fb4e5b0d8395d4d6b09f16d13f204333624b9880fab2ff52",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-container",
+  398,
+  399,
+  "0720be48d84ca0812d54dfeb26153945c1ce050d0811ef8d9ad282385208d31b",
+  "Says which dataset a check reads; a line that the state hides is hidden in the file too, so no result differs."
+ ],
+ [
+  "PF-container",
+  467,
+  468,
+  "319513c7926619cbd4bf89c10fb24147ea6be30b65d4eec890947b1ce48f2c92",
+  "Arithmetic check of the printed bytes."
+ ],
+ [
+  "PF-dist",
+  10,
+  16,
+  "b2be2f469827e5b90be8f377b1aa428ef7497bbb44661ba98d62e096bd7a4e6c",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-dist",
+  31,
+  34,
+  "3f5b189cc9b16a923f94c93356fa1f0c003332c3090d0926bc903970772c0962",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-dist",
+  36,
+  39,
+  "4a8a61e1e4fbad3fe82cb656e0ed51d1557d086ec052932d57aff7df7f5aed89",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-dist",
+  48,
+  48,
+  "804b4b98a749bcdddf888473a054567c8143804af027130089fb98b59c7ba4c5",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-dist",
+  76,
+  76,
+  "e0ac9f8f9e89430440ac3de1b51b1dcb66205b82d592bd19ce5b900733146f24",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-dist",
+  203,
+  203,
+  "2551dba86bc408b2e3694625f70dd396cb7a127b00d7029004ac15a05491182e",
+  "Says what a consumer may conclude from an inconclusive result."
+ ],
+ [
+  "PF-evidence",
+  10,
+  13,
+  "573550d637715e737cf207e54cfff2d31d757fb5b15d2d620e1dfc2478098eda",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-evidence",
+  29,
+  32,
+  "0067d9fbb5481b4d4de0c8c3054b557b670e5471c87012223c8b6edc498527ca",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-evidence",
+  34,
+  37,
+  "4a8a61e1e4fbad3fe82cb656e0ed51d1557d086ec052932d57aff7df7f5aed89",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-evidence",
+  42,
+  42,
+  "221a15f5c429071c8d67afbadccc12be125d5eea0afd227352649996acd9a9af",
+  "Refers to the registry rule and introduces the list."
+ ],
+ [
+  "PF-evidence",
+  46,
+  46,
+  "804b4b98a749bcdddf888473a054567c8143804af027130089fb98b59c7ba4c5",
+  "Refers to the registry rule and introduces the list."
+ ],
+ [
+  "PF-evidence",
+  60,
+  60,
+  "85f65d39ec721873e2f0ca29dbedac143ef562817e0c46493fbaf4c25c935016",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-evidence",
+  77,
+  79,
+  "1640260047f55668ad6b6b579eccdc91c92bce7aec8727351e23a16a9c47212d",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-evidence",
+  117,
+  118,
+  "2b19af1dc33ec05bc71bf78c53bfebe5fd31155bd1f6bde58c40e5a4492a5ab6",
+  "Says that no check of a reader judges the writer rule."
+ ],
+ [
+  "PF-evidence",
+  144,
+  144,
+  "9c6744d54983868d47dd1a9f14eda530cd2e0b40970181e3a812d36f3f71b282",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-evidence",
+  212,
+  221,
+  "5b3005a3dda3574db75e93915babf6468afe1c724e51b494be0d68f78727fe67",
+  "Explains what the checks do not establish."
+ ],
+ [
+  "PF-files",
+  30,
+  30,
+  "17d06c18908826446955706129b321fc840a63772da4f7c180d9915e1d69afcb",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-files",
+  32,
+  38,
+  "3b544555e293eb838205025a060ec5c92c5ce6c20402c66e50369f8eb9594a53",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-files",
+  40,
+  45,
+  "32aa0cda5613a0f148d5876534c3c386417de67facae6c996eef43f6c0c98b99",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-files",
+  47,
+  50,
+  "4a8a61e1e4fbad3fe82cb656e0ed51d1557d086ec052932d57aff7df7f5aed89",
+  "Citations, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-files",
+  59,
+  59,
+  "804b4b98a749bcdddf888473a054567c8143804af027130089fb98b59c7ba4c5",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-files",
+  183,
+  185,
+  "79c0151e3fd619337816c4d1fd09dfaf8ed4ecc430ff9877aa48a015adac424b",
+  "Introduces the list that follows."
+ ],
+ [
+  "PF-files",
+  226,
+  227,
+  "bc32e4bca3dd511d1891811499eb364586a8ed3bf73f9d820822891a6f0300de",
+  "Says where a source access list goes; the properties carry the rules."
+ ],
+ [
+  "PF-files",
+  277,
+  279,
+  "ecca605c2f9e2ceb1ae72fc4d4fca9db2852ddecf64ad65ee4bd1b7183cce305",
+  "Says that the archive and an extraction are separate contracts."
+ ],
+ [
+  "PF-files",
+  400,
+  401,
+  "c57fdcddb210a3c24db959ee7a409adabb8e56ffb94239eba8d78b572f10ce59",
+  "Scope of the extraction contract."
+ ],
+ [
+  "PF-files",
+  411,
+  412,
+  "6c5828250bedd36b66733221070235db297270e111aba9aa5f67e2901c85e941",
+  "Leaves trust in a tree to the application."
+ ],
+ [
+  "PF-rollset",
+  12,
+  12,
+  "f2853594adc19488cbb2fcbd827a4730f087fa97153791bfe1f396f91fb2750a",
+  "Scope, citations and the meaning of the requirement words."
+ ],
+ [
+  "PF-rollset",
+  27,
+  27,
+  "17d06c18908826446955706129b321fc840a63772da4f7c180d9915e1d69afcb",
+  "Scope, citations and the meaning of the requirement words."
+ ],
+ [
+  "PF-rollset",
+  29,
+  31,
+  "3e4e10a2aff8c1a7ff752e151f9ce242c1eaad4a4df3d5307544428085d29ac2",
+  "Scope, citations and the meaning of the requirement words."
+ ],
+ [
+  "PF-rollset",
+  33,
+  33,
+  "5468ec02730e8c62ca690f480dc6d1863c84a48f3b058cf7e6d5ff7fb7519534",
+  "Scope, citations and the meaning of the requirement words."
+ ],
+ [
+  "PF-rollset",
+  46,
+  46,
+  "7699be539231871519d2c8a73f2c17cf404e45ae24eaac0cc65951f33532483a",
+  "Consequence of the vocabulary, which holds no filename."
+ ],
+ [
+  "PF-rollset",
+  119,
+  119,
+  "478527d558ad49aeadf19947ee6df2ecde6aed61f26860bcbdcf60dd1494f8f3",
+  "Derived bound on the cost of the checks."
+ ],
+ [
+  "PF-rollset",
+  171,
+  172,
+  "d16ccb9afa37425ef5102a65f55bfd62888b8d457479c49587fe7126b039a024",
+  "Advice on privacy and a derived bound."
+ ],
+ [
+  "PF-stream",
+  10,
+  13,
+  "cc965701b8aafe07a1689c0677d11e82d173a3c2c03a05f0dc9bb7b20d8418ee",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-stream",
+  27,
+  30,
+  "58990bd4fd1d4f8667c34e07d9c882d159ebd2ebf7cf9f2b5fb64009336891a4",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-stream",
+  32,
+  35,
+  "4a8a61e1e4fbad3fe82cb656e0ed51d1557d086ec052932d57aff7df7f5aed89",
+  "Scope, notation and the meaning of the requirement words."
+ ],
+ [
+  "PF-stream",
+  40,
+  40,
+  "221a15f5c429071c8d67afbadccc12be125d5eea0afd227352649996acd9a9af",
+  "Refers to the registry rule and introduces the list."
+ ],
+ [
+  "PF-stream",
+  44,
+  44,
+  "804b4b98a749bcdddf888473a054567c8143804af027130089fb98b59c7ba4c5",
+  "Refers to the registry rule and introduces the list."
+ ],
+ [
+  "PF-stream",
+  52,
+  52,
+  "85f65d39ec721873e2f0ca29dbedac143ef562817e0c46493fbaf4c25c935016",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-stream",
+  63,
+  63,
+  "73b96129003e158ad9b6e45e386077191e68f8523c0ba995a5747f85717e5e40",
+  "Reason for the constant."
+ ],
+ [
+  "PF-stream",
+  65,
+  69,
+  "59e168b79969103380a8d421a7522f066737557e199c520985860b54c90763b4",
+  "Reason for the constant."
+ ],
+ [
+  "PF-stream",
+  75,
+  76,
+  "8613a1999d6866f80c9b5716c95d57c60b522ca24aaeacc2b09f7a4a03829360",
+  "Scope of the profile; the checks and constants carry the rules."
+ ],
+ [
+  "PF-stream",
+  110,
+  110,
+  "43aa4bc22a137222b73e7f8aea846ec84df34ef4fdc47f133b492df2d6dc6a85",
+  "Advice on distributing a long stream."
+ ],
+ [
+  "PF-stream",
+  125,
+  125,
+  "9c6744d54983868d47dd1a9f14eda530cd2e0b40970181e3a812d36f3f71b282",
+  "Introduces the list that follows."
  ]
 ]

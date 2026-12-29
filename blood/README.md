@@ -416,6 +416,11 @@ archive that passes every check, and its next export names the latest one.
 Each later export has to keep the media types that the file already gives a
 blob.
 
+`content.exports()` lists the exports of a file that was read, each with its
+observations and the resources they contain. The exports follow the chain when
+it is valid. The observations follow the bytes of their resource IRIs. Each
+member is a term id of `content.terms`.
+
 ### Frame a byte stream
 
 Use `gts.ForwardWire.new(capacity)` to delimit items incrementally.

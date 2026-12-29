@@ -886,3 +886,50 @@ test "P7 section 3 generation, framing, opener, link, repair, signature and cano
     // R22 CANONICAL CHECK.
     assert made_by(read(claimed_writer().finish(), ReadOptions {})?.segments[0].findings, .CanonicalViolated, 22)
 }
+
+/// One segment whose header states the registry version and an option of
+/// the canonical form, with one blob frame.
+priv fn stated_form(registry: u8, form: u8) -> Vec<u8> {
+    let w = Writer.new()
+    w.out.clear()
+    w.out.push_bytes([0x87, 1, 2, registry, 1, 0x81, 1, 0x82, 2, form, 0x81, 1])
+    w.last = w.keys.header_id(w.out)
+    w.peaks = new_peaks(w.last)
+    let _ = w.blob(b"x", .None)
+    w.finish()
+}
+
+test "P1 an unknown canonical form is kept under a later registry and refused under a held one" {
+    let kept = read(stated_form(4, 9), ReadOptions {})?
+    let s = kept.segments[0]
+    assert s.outcome == .Readable && s.canonical == .Some(9)
+    assert s.frames.len() == 1 && s.frames[0].link == .Linked && s.frames[0].fold == .Folded
+    assert s.findings.len() == 1 && s.findings[0].code == .UnsupportedRegistryVersion
+    // The reader does not implement the form that the value names.
+    assert s.canonical_result == CanonicalResult {}
+    let held = read(stated_form(3, 9), ReadOptions {})?
+    assert held.segments[0].outcome == .Unreadable && held.segments[0].findings[0].code == .MalformedValue
+}
+
+test "P3 an unknown code under a later registry ends the judgment of its frame" {
+    // The order is the unknown code 9 and the payload is no text at all.
+    for registry in [4u8, 3] {
+        let w = Writer.new()
+        w.out.clear()
+        w.out.push_bytes([0x87, 1, 2, registry, 1, 0x81, 1, 0x81, 1, 0x81, 1])
+        w.last = w.keys.header_id(w.out)
+        w.peaks = new_peaks(w.last)
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x00\x81\x82\x01\x01\x09\x10")
+        let _ = emit(mut w, 1, c, b"\x00")
+        let f = read(w.finish(), ReadOptions {})?.segments[0].frames[0].clone()
+        if registry == 4 {
+            // A terms frame is critical, so its unknown value stops the fold.
+            assert f.fold == .Opaque(.UnsupportedCritical) && f.link == .Linked
+            assert f.findings[0].code == .UnsupportedCritical
+            for x in f.findings { assert x.code != .MalformedValue }
+        } else {
+            assert f.fold == .Opaque(.Malformed) && f.findings[0].reason == .Some(.UnregisteredValue)
+        }
+    }
+}

@@ -63,6 +63,7 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
         let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
         let scope = at + 1
         let m = legacy_map(mut w, d, at, end)?
+        source.items.push((scope - 1, end - scope + 1))
         at = end
         if m.fields.contains("gts") && !m.fields.contains("t") {
             catalog = source_catalog(mut w, d, m)?
@@ -129,6 +130,51 @@ priv fn source_hash(d: [u8]) -> [u8; 32] {
     hash.finish()
 }
 
+/// What one read of the source gives: its digest and the offset and
+/// length of each item (P9 §8.3 item 1).
+priv struct SourceRead {
+    bytes: [u8; 32]
+    items: Vec<(u64, u64)> = []
+}
+
+/// Two reads that differ in digest, item count or an item extent stop
+/// the conversion at offset zero.
+priv fn source_difference(first: SourceRead, second: SourceRead) -> Option<SourceStop> {
+    if first.bytes == second.bytes && first.items == second.items { return .None }
+    .Some(SourceStop { reason: "source_not_deterministic", offset: 0 })
+}
+
+/// P9 §6 steps 4 and 5: judge the read of the canonical result against
+/// the content digest of the mapped source. A refusal for capacity
+/// precedes a mismatch, and both have offset zero.
+priv fn result_stop(report: Report, expected: ContentDigest) -> Option<SourceStop> {
+    let limit = SourceStop { reason: "source_exceeds_capacity", offset: 0 }
+    let mismatch = SourceStop { reason: "content_mismatch", offset: 0 }
+    for f in report.findings {
+        if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return .Some(limit) }
+    }
+    if report.segments.len() != 1 { return .Some(mismatch) }
+    let s = report.segments[0]
+    for f in s.findings {
+        if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return .Some(limit) }
+    }
+    let errors = failed_conversion_read(report.findings) || failed_conversion_read(s.findings)
+    for frame in s.frames {
+        if failed_conversion_read(frame.findings) { errors = true }
+        for rebuild in frame.rebuilds {
+            if rebuild.state == .Refused { return .Some(limit) }
+        }
+        for f in frame.findings {
+            if f.code == .ExceedsCapacity { return .Some(limit) }
+        }
+    }
+    if errors || !claimed(s) || s.profile != .None || s.integrity != .Intact || s.canonical_result.structure != .Verified || s.canonical_result.labelling != .Verified
+        || !report.visible.complete() || report.left_out != 0 || s.content_digest != expected || report.content_digest != expected {
+        return .Some(mismatch)
+    }
+    .None
+}
+
 priv fn failed_conversion_read(findings: [Finding]) -> bool {
     for finding in findings {
         if finding.code.severity() is .Error | .Fatal { return true }
@@ -150,10 +196,12 @@ pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { Referenc
 pub fn convert_graph_cancellable(d: [u8], cap: Capacity) -> GraphConversion
     needs { ReferenceEncoder, ReadSignal } fails { OutsideSourceView, gts.cbor.Violation, EncoderFailed } {
     if ReadSignal.cancelled(.None,false) { return .Interrupted(.Cancelled) }
-    let original = source_hash(d)
-    if source_envelope_stop(d, cap)? is .Some(stop) { return .Stopped(stop) }
+    let checked = SourceRead { bytes: source_hash(d) }
+    if source_envelope(d, cap, mut checked.items)? is .Some(stop) { return .Stopped(stop) }
     let source = converted_graph(d, cap)?
-    if source_hash(d) != original { return .Stopped(SourceStop { reason: "source_not_deterministic", offset: 0 }) }
+    let mapped = SourceRead { bytes: source_hash(d), items: std.mem.replace(mut source.items, []) }
+    if source_difference(checked, mapped) is .Some(stop) { return .Stopped(stop) }
+    let original = checked.bytes
     let file = move source.file
     let sources = move source.blobs.sources
     let blobs = source_set(gts.hash.Contexts.new(), sources) catch { _ => { fail OutsideSourceView {} } }
@@ -186,29 +234,7 @@ pub fn convert_graph_cancellable(d: [u8], cap: Capacity) -> GraphConversion
         stop => { return .Interrupted(stop) }
     }
     let report = finish_read(bytes,move pending,move v.keys)
-    let mismatch = GraphConversion.Stopped(SourceStop { reason: "content_mismatch", offset: 0 })
-    for f in report.findings {
-        if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return conversion_limit() }
-    }
-    if report.segments.len() != 1 { return mismatch }
-    let s = report.segments[0]
-    for f in s.findings {
-        if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return conversion_limit() }
-    }
-    let errors = failed_conversion_read(report.findings) || failed_conversion_read(s.findings)
-    for frame in s.frames {
-        if failed_conversion_read(frame.findings) { errors = true }
-        for rebuild in frame.rebuilds {
-            if rebuild.state == .Refused { return conversion_limit() }
-        }
-        for f in frame.findings {
-            if f.code == .ExceedsCapacity { return conversion_limit() }
-        }
-    }
-    if errors || !claimed(s) || s.profile != .None || s.integrity != .Intact || s.canonical_result.structure != .Verified || s.canonical_result.labelling != .Verified
-        || !report.visible.complete() || report.left_out != 0 || s.content_digest != first || report.content_digest != first {
-        return mismatch
-    }
+    if result_stop(report, first) is .Some(stop) { return .Stopped(stop) }
     let proof = std.bytes.Bytes.new()
     put_array(mut proof, 4)
     put_bytes(mut proof, original)

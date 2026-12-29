@@ -8,6 +8,7 @@ priv const RDF_TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 priv const XSD_STRING: str = "http://www.w3.org/2001/XMLSchema#string"
 
 priv struct SourceGraph {
+    items: Vec<(u64, u64)> = []
     file: Dataset = Dataset {}
     terms: Vec<u64> = []
     scope: u64 = 0

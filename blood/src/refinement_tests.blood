@@ -370,3 +370,50 @@ test "L1 masks occurrences in slot order without rewriting tag bytes in counts o
     assert record.nodes == [id,b,a]
     assert std.enc.hex_str(record.bytes) == "44000000000000000b8205848101810181018101000000000000000404040100000000000000010404"
 }
+
+test "P3 two nested terms with one digest refuse the labelling after size and weight" {
+    // The interner separates symbols by every field and the digest covers
+    // only the source of a blank node, so these twins stand for a collision.
+    let file = Dataset {}
+    let p = mapped_iri(mut file, "urn:p")
+    let o = mapped_iri(mut file, "urn:o")
+    let g = mapped_iri(mut file, "urn:g")
+    let subjects: Vec<u64> = []
+    for text in ["", "twin"] {
+        let blank = intern_symbol(mut file, Symbol { text: text.clone(), source: b"\x82\x00\x41a"[..].to_vec() })
+        let inner = intern_symbol(mut file, Symbol { triple: .Some(Triple { subject: blank, predicate: p, object: o }) })
+        let outer = intern_symbol(mut file, Symbol { triple: .Some(Triple { subject: o, predicate: p, object: inner }) })
+        subjects.push(outer)
+    }
+    for i in 0..2 {
+        let graph = GraphFold {}
+        add_row(mut graph, Quad { subject: o, predicate: p, object: subjects[i], graph: .Some(g) }, 0)
+        if i == 1 { add_row(mut graph, Quad { subject: o, predicate: p, object: subjects[0], graph: .Some(g) }, 0) }
+        graph.uses = term_uses(file.names.keys_view(), graph)
+        assert graph.uses.nested.len() == i + 1
+        let findings: Vec<Finding> = []
+        let credit = LabellingCredit { remaining: 1000000 }
+        let budget = Budget { limit: 1000000 }
+        let digest = provide { ReadSignal.Clear } { label_set([], file, graph, mut budget, 15, mut findings, mut credit, mut OwnLabels {})? }
+        if i == 0 {
+            assert digest is .Present(_) && findings.is_empty() && credit.remaining < 1000000
+            continue
+        }
+        assert digest == .Absent && findings.len() == 1
+        assert findings[0].code == .LabellingRefused && findings[0].reason == .Some(.RefusalTermNode)
+        assert findings[0].position is .None
+        // No unit of the labelling was debited, and the weight was admitted.
+        assert credit.remaining == 1000000 && budget.total > 0 && !budget.refused
+        let short = Budget { limit: budget.total - 1 }
+        findings.clear()
+        let none = provide { ReadSignal.Clear } { label_set([], file, graph, mut short, 15, mut findings, mut credit, mut OwnLabels {})? }
+        assert none == .Absent && findings.len() == 1 && findings[0].reason == .Some(.RefusalWeight)
+        // The converter's labelling of such a fold gives no digest.
+        file.graph = move graph
+        let converted = provide { ReadSignal.Clear } { mapped_label(file, [], Capacity {}, mut OwnLabels {}, mut credit)? }
+        assert converted == .Absent
+        let .Stopped(stop) = conversion_limit() else { fail BadExample {} }
+        assert stop == SourceStop { reason: "source_exceeds_capacity", offset: 0 }
+        break
+    }
+}

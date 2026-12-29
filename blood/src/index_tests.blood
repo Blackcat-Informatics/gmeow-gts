@@ -175,3 +175,45 @@ test "P5 statistics count original predicates before alias collapse and require 
         }
     }
 }
+
+test "P5 a frame without a frame type is never the closing index of the locator" {
+    let w = Writer.new()
+    let _ = w.blob(b"one", .None)
+    write_index(mut w, .None)
+    let at = w.out.len()
+    write_index(mut w, .None)
+    // Element 1 of the last frame takes two bytes for the same code.
+    let bytes = w.out.view_of().to_vec()
+    assert bytes[at + 2].to_u64() == STRUCTURAL_INDEX
+    w.out.clear()
+    w.out.push_bytes(bytes[..at + 2])
+    w.out.push_byte(0x18)
+    w.out.push_bytes(bytes[at + 2..])
+    let last = w.out.len() - at
+    let file = finish_directory(move w, false, STRUCTURAL_INDEX)?
+    let wrong = file.clone()
+    let place = file.len() - 8
+    let distance = read_distance(file, place - 3)?
+    let shorter = std.bytes.Bytes.new()
+    shorter.push_u64_be(distance - (at - index_start(file, at)))
+    for i in 0..8 { wrong[place + i] = shorter.byte(i) }
+    let s = read(file, ReadOptions {})?.segments[0].clone()
+    assert s.frames.len() == 3 && s.frames[2].frame_type == .None && s.frames[2].length == last
+    for f in s.findings { assert f.reason != .Some(.IndexLocator) }
+    let named = false
+    for f in read(wrong, ReadOptions {})?.segments[0].findings { if f.reason == .Some(.IndexLocator) { named = true } }
+    assert named
+}
+
+/// The offset of the last frame that begins before `end`.
+priv fn index_start(file: [u8], end: u64) -> u64 {
+    let walker = gts.cbor.Walker.new()
+    let at: u64 = 0
+    let start: u64 = 0
+    while at < end {
+        start = at
+        let .Complete { end: next } = walker.walk(file, at) else { return 0 }
+        at = next
+    }
+    start
+}

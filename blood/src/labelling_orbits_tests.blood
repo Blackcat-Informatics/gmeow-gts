@@ -661,3 +661,183 @@ test "L1 section 8.1 the search-free pass spends 9 or 12 twin units on isomorphi
         assert k4pair.components[0].attaining[0] == 4 && k4pair.components[0].target_sizes[0] == 8
     }
 }
+
+priv struct WalkedComponent {
+    certificate: Certificate
+    ids: Map<str, u64>
+    lines: Vec<MaskedLine>
+    cells: Cells
+    ranks: Map<u64, u64>
+    /// Units that the search debits after the first refinement.
+    units: u64
+}
+
+priv fn walk_component(rows: [str], first_pass: bool) -> WalkedComponent needs { ReadSignal } fails { ReadStopped, BadExample } {
+    let names: Vec<Symbol> = []
+    let ids: Map<str, u64> = Map.new()
+    let lines: Vec<MaskedLine> = []
+    for row in rows { lines.push(example_line(mut names, mut ids, row)) }
+    let selected: Vec<u64> = []
+    for i in 0..lines.len() { selected.push(i) }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let ranks = source_ranks(names, TermNodes {}, lines, mut credit)?
+    let cells = fresh(lines, mut selected, mut credit)?
+    let failures: Vec<FailureSite> = []
+    let walk = Walk {}
+    let before = credit.remaining
+    let .Some(certificate) = search_component(ranks, lines, cells.clone(), first_pass, mut failures, mut credit, mut walk)?
+        else { fail BadExample {} }
+    WalkedComponent { certificate: move certificate, ids: move ids, lines: move lines, cells: move cells, ranks: move ranks, units: before - credit.remaining }
+}
+
+/// The classes that the maps of a completed call generate, as sorted names.
+priv fn mapped_classes(c: WalkedComponent) -> Vec<str> {
+    let names = c.ids.keys_view().to_vec()
+    names.sort()
+    let roots: Vec<u64> = []
+    let found: Vec<str> = []
+    for name in names {
+        let id = c.ids.get_cloned(name) ?? std.u64.MAX
+        let root = root_of(c.certificate.maps, id)
+        let place = roots.len()
+        for i in 0..roots.len() { if roots[i] == root { place = i } }
+        if place == roots.len() {
+            roots.push(root)
+            found.push(name.clone())
+        } else { found[place] = "${found[place]} $name" }
+    }
+    let joined: Vec<str> = []
+    for text in found { if text.contains(" ") { joined.push(text.clone()) } }
+    joined
+}
+
+test "L1 section 8.3 K1 relates twins only after the first child of a call" {
+    let node = Vertex { id: 0, colour: 0 }
+    let call = Call { first: 0, cells: Cells { nodes: [node, Vertex { id: 1, colour: 0 }, Vertex { id: 2, colour: 0 }, Vertex { id: 3, colour: 0 }] }, choices: [0, 1, 2, 3] }
+    let twins = Classes {}
+    join_nodes(mut twins, 0, 1)
+    join_nodes(mut twins, 2, 3)
+    // Before the first child no class of twins excludes a child.
+    skip_known(mut call, twins)
+    assert call.next == 0
+    call.next = 1
+    skip_known(mut call, twins)
+    assert call.next == 2
+    call.next = 3
+    skip_known(mut call, twins)
+    assert call.next == 4
+    // Without the class every later child is visited.
+    call.next = 1
+    skip_known(mut call, Classes {})
+    assert call.next == 1
+}
+
+test "L1 section 8.3 K2 keeps a bounded number of witnesses in the order of completion" {
+    // floor(2^22 / n) is 9 at the first size and 8 is the least bound.
+    for (n, bound) in [(466033u64, 9u64), (524288, 8), (1048576, 8)] {
+        let call = Call { first: 0, cells: Cells { nodes: Vec.filled(n, Vertex { id: 0, colour: 0 }) } }
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        provide { ReadSignal.Clear } {
+            for i in 0..bound + 1 {
+                let child = Certificate { bytes: 24, first: i, order: [i], levels: [Level {
+                    count: i, entries: [], children: 0, classes: [], split_units: 0, refine_units: 0,
+                }] }
+                let before = credit.remaining
+                remember(mut call, [], child, mut credit)?
+                // Each kept witness costs one unit and one for each eight bytes.
+                assert before - credit.remaining == std.num.min(i, bound) * 4
+                assert call.witnesses.len() == std.num.min(i + 1, bound)
+            }
+            for i in 0..bound { assert call.witnesses[i].first == i }
+            assert call.maps.parent.is_empty()
+            for (key, node) in [(bound, 100u64), (2, 101)] {
+                let later = Certificate { bytes: 24, first: node, order: [node], levels: [Level {
+                    count: key, entries: [], children: 0, classes: [], split_units: 0, refine_units: 0,
+                }] }
+                remember(mut call, [], later, mut credit)?
+            }
+            // The child above the bound names no map; a kept one does.
+            assert root_of(call.maps, 100) == 100 && root_of(call.maps, bound) == bound
+            assert root_of(call.maps, 101) == root_of(call.maps, 2)
+            assert call.witnesses.len() == bound
+        }
+    }
+}
+
+test "L1 section 8.3 K3 carries the maps of nested calls and the exchange of equal neighbours" {
+    provide { ReadSignal.Clear } {
+        // Two directed triangles below one node. Each nested rule 3 call
+        // owns its rotation; equal certificates add the exchange.
+        let star = ["h <p> a0", "h <p> a1", "h <p> a2", "h <p> b0", "h <p> b1", "h <p> b2", "a0 <q> a1", "a1 <q> a2", "a2 <q> a0"]
+        let equal = star[..].to_vec()
+        for row in ["b0 <q> b1", "b1 <q> b2", "b2 <q> b0"] { equal.push(row.clone()) }
+        assert mapped_classes(walk_component(equal, false)?) == ["a0 a1 a2 b0 b1 b2"]
+        let other = star[..].to_vec()
+        for row in ["b0 <r> b1", "b1 <r> b2", "b2 <r> b0"] { other.push(row.clone()) }
+        assert mapped_classes(walk_component(other, false)?) == ["a0 a1 a2", "b0 b1 b2"]
+        // The exchange sends each position to the same position.
+        assert mapped_classes(walk_component(["h <p> a", "h <p> b", "a <q> c", "b <q> d"], false)?) == ["a b", "c d"]
+        // A nested rule 2 call carries the exchange inside it.
+        assert mapped_classes(walk_component(["g <p> h", "g <p> i", "h <q> a", "h <q> b", "i <q> c", "i <q> d"], false)?)
+            == ["a b c d", "h i"]
+        // A call of rule 1 owns no map.
+        assert mapped_classes(walk_component(["a <p> b", "b <p> c"], false)?).is_empty()
+        // The twins of the target stay out of the maps of the nested call,
+        // while the exchange below its child is carried.
+        let square = mapped_classes(walk_component(["g <p> a", "g <p> b", "a <q> x", "a <q> y", "b <q> x", "b <q> y"], false)?)
+        assert square == ["a b"] || square == ["x y"]
+    }
+}
+
+test "L1 section 8.6 the search-free pass pays the events of the walk with its child sort and map check" {
+    // Fix h: 3. Split 4 nodes and 4 lines: 8. Each nested call fixes two
+    // nodes, three incidences and two entries for 17, sorts them for 12
+    // and forms a certificate of 100 bytes for 14. The outer call sorts
+    // both children for 30, checks one map over four lines of 3 units
+    // for 12 and forms a certificate of 224 bytes for 29.
+    let rows = ["h <p> a", "h <p> b", "a <q> c", "b <q> d"]
+    provide { ReadSignal.Clear } {
+        for first_pass in [true, false] {
+            assert walk_component(rows, first_pass)?.units == 3 + 8 + 2 * (17 + 12 + 14) + 30 + 12 + 29
+        }
+    }
+}
+
+test "L1 section 8.6 a stopped child pays its entries and nothing for its remainder" {
+    provide { ReadSignal.Clear } {
+        let c = walk_component(["h <p> a", "h <p> b", "a <q> c", "b <q> d"], false)?
+        for (count, units) in [(1u64, 11u64), (0, 3)] {
+            let best = Certificate { bytes: 24, first: 0, levels: [Level {
+                count, entries: [], children: 0, classes: [], split_units: 0, refine_units: 0,
+            }] }
+            let path: Map<u64, u64> = Map.new()
+            let credit = LabellingCredit { remaining: 100 }
+            let charge: u64 = 0
+            let work = fix_singletons(c.ranks, c.lines, c.cells, mut path, .Some(move best), mut credit, mut charge)?
+            // A child stops when it fixes more nodes than the best child.
+            assert (work is .None) == (count == 0)
+            assert 100 - credit.remaining == units
+        }
+    }
+}
+
+test "L1 section 8.1 a comparison of certificates ends at its first difference" {
+    let make = [(1u64, b"b", b"a"), (1, b"a", b"z"), (2, b"a", b"a")]
+    let certificates: Vec<Certificate> = []
+    for (count, first, second) in make {
+        let entries: Vec<std.bytes.Bytes> = []
+        for part in [first, second] {
+            let e = std.bytes.Bytes.new()
+            e.push_bytes(part)
+            entries.push(move e)
+        }
+        certificates.push(Certificate { bytes: 24, first: 0, levels: [Level {
+            count, entries: move entries, children: 0, classes: [], split_units: 0, refine_units: 0,
+        }] })
+    }
+    // The first entries differ, so the later and opposite pair has no part.
+    assert certificate_order(certificates[0], certificates[1]) == .Greater
+    // The number of fixed nodes stands before every entry.
+    assert certificate_order(certificates[0], certificates[2]) == .Less
+    assert certificate_order(certificates[1], certificates[1]) == .Equal
+}

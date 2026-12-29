@@ -234,3 +234,32 @@ test "P7 repeated length conflicts follow repeated digest findings at one pack" 
     assert list[2].length is .None && list[2].offset is .None && list[2].reason is .None
     assert report.blobs is .Some(entries) && entries.len() == 1 && entries[0].length == 1 && entries[0].state == .Complete
 }
+
+test "P3 the size counts only frames with a verified payload and bounds the nested terms" {
+    let w = Writer.new()
+    write_iris(mut w, ["urn:s", "urn:p"])
+    // Term 2 is a triple. Terms 3 and 4 are one triple with term 2 as object.
+    for (base, object) in [(2u8, 0u8), (3, 2), (4, 2)] {
+        let c = std.bytes.Bytes.new()
+        c.push_bytes([0x84, base, 0x81, 0x82, 4, 1, 2, 1])
+        let _ = emit(mut w, 1, c, [0x82, 0x81, 0x84, 4, 0x81, 0, 0x81, 1, 0x81, object, 0x80])
+    }
+    for object in [3u8, 4] {
+        quad_frame(mut w, 1, [0x84, 0x81, 0x82, 0x81, 1, 1, 0x81, 0x82, 1, 1, 0x81, object, 0x81, 0])
+    }
+    let last = w.out.len() - 35
+    let file = w.finish()
+    let r = read(file, ReadOptions { capacity: Capacity {} })?
+    assert r.segments[0].fold_size == .Some(4)
+    // Both rows are one line with one nested term.
+    let .Some(content) = r.content else { fail BadExample {} }
+    assert content.lines.len() == 1 && content.nested_positions.len() <= 2
+    // A refused size is known before any unit of labelling is spent.
+    let small = read(file, ReadOptions { capacity: Capacity { labelling_units: 0, labelled_lines: 3 } })?
+    assert small.segments[0].fold_size == .Some(4)
+    assert small.segments[0].findings[0].reason == .Some(.RefusalSize)
+    // The payload of the last row frame is damaged, so its row has no count.
+    file[last - 2] ^= 1
+    let damaged = read(file, ReadOptions {})?
+    assert damaged.segments[0].fold_size == .Some(3)
+}
