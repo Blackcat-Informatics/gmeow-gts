@@ -105,8 +105,12 @@ priv fn job_row(
 } {
     if job.field("suite_sha256")?.as_str()? != m.sha { fail BadExpectation {} }
     let parts = id.split_once("#") catch { _ => { fail BadExpectation {} } }
-    if job.field("scope")?.as_str()? != "current" || job.opt_field("recipe")? is .Some(_) { return false }
+    if job.field("scope")?.as_str()? != "current" { return false }
     let access = job.field("access")?.as_str()?.clone()
+    if job.opt_field("recipe")? is .Some(_) {
+        if parts.before != "P10/snapshot-publication/locator.json" { return false }
+        return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
+    }
     let names = fields_of(job)?
     if parts.before == "P8/snapshot-recipient/cases.json" && access == "operation" {
         if job.field("input_file")?.as_str()? != parts.before { fail BadExpectation {} }

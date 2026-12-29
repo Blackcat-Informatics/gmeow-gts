@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn sample_close(variant: u64, back: u64) -> Vec<u8> {
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x01\x83\x01\x82\x02\x84")
+    put_bytes(mut d, [0u8; 32])
+    put_uint(mut d, variant)
+    for i in 0..2 {
+        if i == 1 { d.push_bytes(b"\x81\x01") }
+        put_array(mut d, 4)
+        put_bytes(mut d, [1u8; 32])
+        put_uint(mut d, back)
+        put_uint(mut d, 100)
+        put_uint(mut d, 12)
+    }
+    let writer = Writer.new()
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 0)
+    let _ = emit(mut writer, SNAPSHOT, content, d)
+    let _ = writer.commit()
+    let distance = writer.out.len()
+    writer.out.push_bytes(b"\x82\x06\x1b")
+    writer.out.push_u64_be(distance)
+    let bytes = Vec.filled<u8>(256, 0)
+    bytes.push_bytes(writer.finish())
+    bytes
+}
+
+test "P10 a cold publication pin needs a valid variant, extent and commit" {
+    for variant in [1u64, 2] {
+        let bytes = sample_close(variant, 267)
+        let .Some(pin) = snapshot_pin(bytes, 212, .None) else { assert false
+            return }
+        assert snapshot_pin(bytes, 212, .Some(256)) == .Some(pin)
+        assert snapshot_pin(bytes, 212, .Some(255)) == .None
+        let last = bytes.len() - 13
+        bytes[last] = bytes[last] ^ 1
+        assert snapshot_pin(bytes, 212, .None) == .None
+    }
+    assert snapshot_pin(sample_close(3, 267), 212, .None) == .None
+    assert snapshot_pin(sample_close(1, 268), 212, .None) == .None
+    assert snapshot_pin(sample_close(1, 99), 212, .None) == .None
+}

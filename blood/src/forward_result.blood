@@ -76,6 +76,7 @@ pub struct ForwardRead {
     priv lengths: Vec<u64> = []
     priv lineage: Option<u64> = .None
     priv index: Option<u64> = .None
+    priv snapshot_suffix: Vec<u8> = []
     priv closing: Vec<Closing> = []
     priv misplaced: bool = false
     priv tail: Option<u64> = .None
@@ -217,6 +218,7 @@ priv fn displace_closing(mut r: ForwardRead) {
         if closing_finding(c, true) is .Some(f) { r.result.segments[segment].findings.push(f) }
     }
     r.closing.clear()
+    r.result.segments[segment].publication = .None
     r.misplaced = true
     r.result.segments[segment].integrity = .Damaged
     sort_findings(mut r.result.segments[segment].findings)
@@ -231,6 +233,9 @@ priv fn forward_closing(mut r: ForwardRead, item: WireItem) fails { ForwardUnava
     let c = closing_item(item.prefix, r.lengths, kind, 0, item.offset, item.end - item.offset,
         r.index, r.result.segments[segment].offset)
     if !(kind == LOCATOR && r.closing.len() == 1 && r.closing[0].kind == OFFSETS) { displace_closing(mut r) }
+    if kind == SNAPSHOT_LOCATOR && c.position == 3 && !r.misplaced && r.closing.is_empty() {
+        judge_snapshot(mut r.result.segments[segment], mut c, r.snapshot_suffix)
+    }
     r.closing.push(c)
     let misplaced = r.misplaced || is_misplaced(r.closing, r.closing.len() - 1, r.lengths.len() + 1)
     if closing_finding(c, misplaced) is .Some(f) {
@@ -270,7 +275,7 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
         forward_carrier(mut r, mut f)?
     } else if kind == KEYS || kind == SEALED {
         forward_opening(mut r, mut f, mut batch)?
-    } else if kind != COMMIT {
+    } else if kind != COMMIT && kind != SNAPSHOT {
         if kind == INDEX || kind == STRUCTURAL_INDEX {
             if r.frames.order.prohibited { return }
             for c in batch.indexes {
@@ -399,7 +404,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
     }
     if link.transparent
         || e.signatures != 0 && !item.kept_whole() && item.spill.order is .None
-        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != SUMMARY && kind != SOURCE_INDEX && kind != CERTIFICATION { fail .Frame }
+        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != SUMMARY && kind != SOURCE_INDEX && kind != CERTIFICATION && kind != SNAPSHOT { fail .Frame }
     let f = FrameReport {
         position: p.position, offset: item.offset, length: item.end - item.offset, frame_type: e.frame_type,
         transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,
@@ -640,6 +645,10 @@ priv fn publish_boundary(
             r.pending_commit = .None
             r.pending_signers.clear()
         }
+    }
+    if step.links.opener { r.snapshot_suffix.clear() }
+    if (step.links.opener || r.lengths.len() < 4) && item.kept_whole() && item.prefix.len() <= 429 - r.snapshot_suffix.len() {
+        r.snapshot_suffix.push_bytes(item.prefix)
     }
     if step.links.opener { forward_header(mut r, item, previous, scanned)? }
     else {

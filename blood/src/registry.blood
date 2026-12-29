@@ -339,6 +339,7 @@ const INDEX: u64 = 15
 const PARITY: u64 = 16
 const KEYS: u64 = 17
 const SEALED: u64 = 18
+const SNAPSHOT: u64 = 19
 const CERTIFICATION: u64 = 20
 const STRUCTURAL_INDEX: u64 = 21
 const SUMMARY: u64 = 22

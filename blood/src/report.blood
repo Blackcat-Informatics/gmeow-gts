@@ -135,6 +135,8 @@ pub struct SegmentReport {
     /// The first charge beyond the marked fold's L1 allowance and limit.
     pub labelling_limit: Option<LabellingLimit> = .None
     pub content_digest: ContentDigest = .Absent
+    /// P10 publication pin at the verified closing boundary, outside the P7 encoding.
+    pub publication: Option<[u8; 32]> = .None
     pub header_identifier: Option<[u8; 32]>
     pub registry_version: Option<u64>
     pub hash_algorithm: Option<u64>

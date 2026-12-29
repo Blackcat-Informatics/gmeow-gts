@@ -979,7 +979,13 @@ priv fn close_segment(mut r: State, d: [u8], end: u64) {
         s.report.anchored_frames += 1
     }
     for i in 0..s.closing.len() {
-        if closing_finding(s.closing[i], is_misplaced(s.closing, i, s.lengths.len())) is .Some(f) {
+        let misplaced = is_misplaced(s.closing, i, s.lengths.len())
+        if !misplaced && s.closing[i].kind == SNAPSHOT_LOCATOR {
+            let limit = s.closing[i].offset + s.closing[i].length
+            let base = s.report.offset
+            judge_snapshot(mut s.report, mut s.closing[i], d[base..limit])
+        }
+        if closing_finding(s.closing[i], misplaced) is .Some(f) {
             s.report.findings.push(f)
         }
     }

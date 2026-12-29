@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn located_child(d: [u8], mut at: u64, origin: u64, page: bool, manifest: bool) -> bool fails { gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, 4)?
+    let _ = gts.cbor.read_fixed(d, mut at, 32)?
+    let back = gts.cbor.read_uint(d, mut at)?
+    let stored = gts.cbor.read_uint(d, mut at)?
+    let decoded = gts.cbor.read_uint(d, mut at)?
+    stored > 0 && stored <= back && back <= origin && (!page || stored <= 4096)
+        && (!(page || manifest) || decoded <= 4096)
+}
+
+priv fn snapshot_option(d: [u8], mut at: u64) -> bool fails { gts.cbor.Violation } {
+    let count = gts.cbor.read_array(d, mut at)?
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if count != tag || count < 1 || count > 2 { refuse(at, .NotDeterministic)? }
+    count == 2
+}
+
+priv fn snapshot_root_shape(d: [u8], origin: u64) -> bool fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 2)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { return false }
+    gts.cbor.read_record(d, mut at, 3)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { return false }
+    if snapshot_option(d, mut at)? {
+        gts.cbor.read_record(d, mut at, 4)?
+        let _ = gts.cbor.read_fixed(d, mut at, 32)?
+        let variant = gts.cbor.read_uint(d, mut at)?
+        if variant != 1 && variant != 2 { return false }
+        if !located_child(d, mut at, origin, false, true)? { return false }
+        if snapshot_option(d, mut at)? && !located_child(d, mut at, origin, false, false)? { return false }
+    }
+    located_child(d, mut at, origin, true, false)? && at == d.len()
+}
+
+/// Verify the P10 QD-3 closing segment of a complete immutable extent.
+/// Return its P5 publication pin only for the exact closing grammar and
+/// an admitted root. A bounded suffix alone cannot prove that the opener
+/// was a top-level item. A streaming caller must also match its offset.
+pub fn snapshot_pin(d: [u8], decoded_limit: u64, observed_opener: Option<u64>) -> Option<[u8; 32]> {
+    closing_pin(d, decoded_limit, observed_opener, 0)
+}
+
+priv fn closing_pin(d: [u8], decoded_limit: u64, observed_opener: Option<u64>, base: u64) -> Option<[u8; 32]> {
+    if d.len() < 11 { return .None }
+    let marker = d.len() - 11
+    if d[marker..marker+3] != b"\x82\x06\x1b" { return .None }
+    let back: u64 = 0
+    for b in d[marker+3..] { back = (back << 8) | b.to_u64() }
+    if back == 0 || back > 418 || back > marker { return .None }
+    let start = marker - back
+    if observed_opener is .Some(offset) && offset != start { return .None }
+    let writer = Writer.new()
+    let origin = start + writer.out.len()
+    if origin >= marker || d[start..origin] != writer.out.view_of() { return .None }
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d[..marker], origin) else { return .None }
+    let e = read_envelope(mut w, d, origin, end, REGISTRY_VERSION, 0)
+    let .Some(span) = e.payload else { return .None }
+    let payload = d[span.from..span.to]
+    if payload.len() > decoded_limit || payload.len() > 212 { return .None }
+    let .Ok(true) = try { snapshot_root_shape(payload, base + origin)? } else { return .None }
+    // Reconstruct the only permitted plain root and commit, including
+    // the P1 links, root payload digest and P5 count and range root.
+    let empty = std.bytes.Bytes.new()
+    put_array(mut empty, 0)
+    let _ = emit(mut writer, SNAPSHOT, empty, payload)
+    let pin = writer.commit()
+    if writer.out.view_of() != d[start..marker] { return .None }
+    .Some(pin)
+}
+
+// P1-123. A withheld payload cannot disprove a claim. Distance and
+// placement are judged by the closing-item grammar independently.
+priv fn judge_snapshot(mut s: SegmentReport, mut c: Closing, close: [u8]) {
+    if c.kind != SNAPSHOT_LOCATOR || c.fault is .Some(_) || c.claim is .Some(_) { return }
+    if s.frames.len() != 2 || s.frames[0].frame_type != .Some(SNAPSHOT) || s.frames[1].frame_type != .Some(COMMIT)
+        || c.offset - s.offset > 418 {
+        c.claim = .Some(.SnapshotLocator)
+        return
+    }
+    for frame in s.frames {
+        if frame.payload == .Unchecked(.ExceedsCapacity) { return }
+    }
+    s.publication = closing_pin(close, 212, .Some(0), s.offset)
+    if s.publication is .None { c.claim = .Some(.SnapshotLocator) }
+}
