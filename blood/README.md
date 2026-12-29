@@ -1382,7 +1382,9 @@ The line check runs release tests and writes a row for every line of the
 specification entry point and each part in the documentation roster.
 Each entry in `line_witnesses.json` binds a part, inclusive line range,
 SHA-256 of the joined lines without a final newline and a test name,
-shared description or corpus job identifier. Supply `--expanded` with the
+shared description or corpus job identifier. A suffix such as `#0..9`
+requires all ten jobs from the same description. A missing job or a
+difference in any scheduled field fails the check. Supply `--expanded` with the
 expanded corpus for this revision to include individual jobs. The checker
 replays each named current job and requires exact agreement on all fields.
 Without this option, those jobs contribute no evidence.

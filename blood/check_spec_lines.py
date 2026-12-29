@@ -58,7 +58,9 @@ def check_printed_examples(checkout, observations):
         if "P1/preimage-identity.json#" in line:
             row = json.loads(line)
             data = bytes.fromhex(row["result"]["preimage"])
-            if len(data) != 109 or data[35:43] != bytes.fromhex("0e f4 f4 82 03 58 20 00"):
+            if len(data) != 109 or data[35:43] != bytes.fromhex(
+                "0e f4 f4 82 03 58 20 00"
+            ):
                 raise SystemExit("P1 commit preimage has different fields or length")
             continue
         if "P1/resync-marker.json#" in line:
@@ -115,7 +117,25 @@ def check_printed_examples(checkout, observations):
             raise SystemExit(f"P2 example {example} prints different bytes")
 
 
-def corpus_tests(args, ids):
+def corpus_groups(keys, schedule):
+    """Expand inclusive ranges into the exact jobs that must all pass."""
+    groups = {}
+    for key in keys:
+        entry, suffix = key.rsplit("#", 1)
+        if ".." not in suffix:
+            groups[key] = (key,)
+            continue
+        match = re.fullmatch(r"(0|[1-9][0-9]*)\.\.(0|[1-9][0-9]*)", suffix)
+        if not match:
+            raise SystemExit(f"Invalid corpus range {key}")
+        start, end = map(int, match.groups())
+        if not start < end or end - start + 1 > len(schedule):
+            raise SystemExit(f"Invalid corpus range {key}")
+        groups[key] = tuple(f"{entry}#{i}" for i in range(start, end + 1))
+    return groups
+
+
+def corpus_tests(args, keys):
     """Replay only named current jobs and check every scheduled field."""
     root = args.checkout.resolve() / "vectors/v2"
     sys.path.insert(0, str(root.parents[1] / "scripts"))
@@ -125,12 +145,14 @@ def corpus_tests(args, ids):
         args.expanded / "SHA256SUMS"
     ).read_bytes():
         raise SystemExit("Expanded corpus belongs to another revision")
-    jobs = {}
-    for entry in sorted({key.split("#")[0] for key in ids}):
-        rows, _ = suite.plan(root, entry)
-        for key, row in rows.items():
-            if key in ids and row[0]["scope"] == "current":
-                jobs[key] = row
+    schedule, _ = suite.plan(root)
+    groups = corpus_groups(keys, schedule)
+    ids = {key for members in groups.values() for key in members}
+    jobs = {
+        key: row
+        for key, row in schedule.items()
+        if key in ids and row[0]["scope"] == "current"
+    }
     if jobs.keys() != ids:
         raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
     scratch = HERE.parent / ".stage"
@@ -150,7 +172,7 @@ def corpus_tests(args, ids):
         if different != []:
             raise SystemExit(f"No exact Blood observation for {key} ({different})")
     print(f"Exact Blood corpus jobs {len(jobs)}", file=sys.stderr)
-    return jobs.keys()
+    return groups.keys()
 
 
 def main():
@@ -182,9 +204,9 @@ def main():
         with contextlib.redirect_stdout(sys.stderr):
             passed.update(check_crypto.check(args.checkout, args.observer))
     rows = json.loads((HERE / "line_witnesses.json").read_bytes())
-    ids = {row[-1] for row in rows if ".json#" in row[-1]}
-    if args.expanded and ids:
-        passed.update(corpus_tests(args, ids))
+    keys = {row[-1] for row in rows if ".json#" in row[-1]}
+    if args.expanded and keys:
+        passed.update(corpus_tests(args, keys))
     witnesses = defaultdict(list)
     for row in rows:
         part, start, end, digest, test = row
@@ -196,7 +218,7 @@ def main():
             raise SystemExit(
                 f"Review changed text at {part} lines {start} through {end} against {test}"
             )
-        if test in ids and not args.expanded:
+        if test in keys and not args.expanded:
             continue
         if not args.observer and test.endswith(".json"):
             continue
