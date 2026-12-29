@@ -87,3 +87,196 @@ priv fn state_image_job(mut out: std.bytes.Bytes, c: std.json.Cursor) -> bool fa
     }
     false
 }
+
+// Use the registry 3 working segment alone. The immutable prefix has
+// its own commit and would change the arrival and frame counts.
+priv fn page_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,c: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let input = c.field("input")?.as_str()?
+    if input != "crate" && input != "two-page" { return false }
+    let publication = checked_load(root,m,"P12/publication.json")?
+    let rows = std.json.Cursor.new(publication.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut rows)?.field("request_hex")?.as_str()?)?
+    let layout = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let source = checked_load(root,m,"P12/clear-0.gts")?
+    let (initial,_) = gts.publication_example(request,false) catch { _ => { fail BadExpectation {} } }
+    let n = initial.segment.len()
+    if n >= source.bytes.len() { fail BadExpectation {} }
+    let boundary = source.bytes.len()-n
+    if source.bytes[boundary..] != initial.segment.view_of() { fail BadExpectation {} }
+    let (file,d) = migrated_crate(source.bytes[..boundary],mut layout)?
+    if c.opt_field("edit")? is .Some(edit) {
+        if input == "two-page" {
+            return interrupted_job(mut out,d,layout,request,edit.as_str()?)?
+        }
+        let fault = match edit.as_str()? {
+            "Withhold the selected slot for page one" => "missing"
+            "Repeat coordinate zero in place of one" => "duplicate"
+            "Declare 73 bytes for the first 72-byte slot" => "slot-length"
+            "Set the page revision to three" => "page-revision"
+            "Clear the transparent flag" => "page-flags"
+            _ => { return false }
+        }
+        let changed = gts.crate_fault(fault,d,d,layout) catch { _ => { fail BadExpectation {} } }
+        if fault == "missing" || fault == "duplicate" {
+            let result = try { gts.recover_clear(changed,layout)? }
+            if result is .Err(.Incomplete) { out.push_str("\"incomplete\"") }
+            else if result is .Err(.Invalid) { out.push_str("\"invalid\"") }
+            else { fail BadExpectation {} }
+            return true
+        }
+        let report = gts.read(changed,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+        if report.segments.len() != 1 || report.segments[0].frames.is_empty() { fail BadExpectation {} }
+        let frame = report.segments[0].frames[0]
+        for other in report.segments[0].frames {
+            if other.link != .Linked || other.payload != .Verified { fail BadExpectation {} }
+        }
+        if report.end != .AtValidCommit || frame.findings.len() != 1 { fail BadExpectation {} }
+        let finding = frame.findings[0]
+        let .Some(reason) = finding.reason else { fail BadExpectation {} }
+        out.push_str("{\"finding\":\"${finding.code.label()}\",\"reason\":\"${reason.label()}\"}")
+        return true
+    }
+    let access = c.field("access")?.as_str()?
+    if access == "sparse" {
+        for byte in d { file.push(byte) }
+        let digest: Vec<u8> = []
+        for byte in layout.initial { digest.push(byte) }
+        let q = gts.RangeQuery { segment_end: file.len(),target: .Unit(move digest) }
+        let a = provide { gts.RangeSource.Bytes(file),gts.ReadSignal.Clear } {
+            gts.read_by_range(file.len(),move q,gts.Capacity {}) catch { _ => { fail BadExpectation {} } }
+        }
+        if a.reason != .Some(.Locator) || !a.items.is_empty() { fail BadExpectation {} }
+        out.push_str("{\"range_status\":\"unknown\",\"reason\":\"locator\"}")
+        return true
+    }
+    let report = gts.read(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 1 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let s = report.segments[0]
+    if s.frames.len() != 7 || s.frames[6].frame_type != .Some(14) { fail BadExpectation {} }
+    let authenticated: u64 = 0
+    for i in 0..6 {
+        let f = s.frames[i]
+        if f.frame_type != .Some(23) || !f.transparent || f.link != .Linked || f.payload != .Verified
+            || !f.findings.is_empty() || f.fold != .NotContent { fail BadExpectation {} }
+        if f.authenticated { authenticated += 1 }
+    }
+    if access == "whole" {
+        out.push_str("{\"page\":\"not_content\",\"committed_frames\":${s.committed_frames},\"authenticated_pages\":$authenticated}")
+        return true
+    }
+    if access != "forward" { return false }
+    let live = gts.ForwardRead.new(gts.Capacity {})
+    let at: u64 = 0
+    let pages: u64 = 0
+    let commits: u64 = 0
+    while at < d.len() {
+        let batch = live.next(d,mut at) catch { _ => { fail BadExpectation {} } }
+        if batch is .Some(b) {
+            for item in b.items {
+                let .Frame(id) = item.value else { fail BadExpectation {} }
+                if s.frames[6].effective_identifier == .Some(id) { commits += 1 }
+                else { pages += 1 }
+            }
+        }
+    }
+    let final = live.finish() catch { _ => { fail BadExpectation {} } }
+    if final.end != .AtValidCommit { fail BadExpectation {} }
+    out.push_str("{\"page_arrivals\":$pages,\"commit_arrivals\":$commits}")
+    true
+}
+
+// The byte fixture supplies epoch zero. The logical crate cases start
+// at epoch one with the same image and an indexed immutable release.
+priv fn migrated_crate(prefix: [u8],mut layout: gts.ClearLayout) -> (Vec<u8>,Vec<u8>) fails { BadExpectation } {
+    let (old,_,image) = frozen_crate(prefix,layout)?
+    let .Found(state) = gts.graph_state(prefix,gts.ReadOptions {},old.release) catch { _ => { fail BadExpectation {} } }
+        else { fail BadExpectation {} }
+    let manifest = old.manifest(0,image)
+    let frozen = gts.AssetPin.of(manifest)
+    if std.enc.hex_str(frozen.digest) != "5c4dc3ad272fddddb2a1ee5b7efc62784ad5e3154478b5398af113061f14933a" { fail BadExpectation {} }
+    let migration = std.bytes.Bytes.new()
+    migration.push_byte(0x83)
+    old.definition.encode(mut migration)
+    frozen.encode(mut migration)
+    gts.AssetPin.of(image).encode(mut migration)
+    let d = release_asset(state,"urn:x:e")?
+    let fields = record(d,gts.cbor.Span { from: 0,to: d.len() },10)?
+    let next = std.bytes.Bytes.new()
+    next.push_bytes(d[..fields[3].from])
+    next.push_byte(1)
+    next.push_bytes(d[fields[3].to..fields[9].from])
+    next.push_bytes(b"\x82\x02")
+    gts.AssetPin.of(migration).encode(mut next)
+    let pin = gts.AssetPin.of(next)
+    let assets: Vec<Vec<u8>> = []
+    for name in ["urn:x:a","urn:x:b","urn:x:c","urn:x:d"] { assets.push(release_asset(state,name)?) }
+    assets.push(std.bytes.Bytes.into_vec(move next))
+    assets.push(d)
+    assets.push(std.bytes.Bytes.into_vec(move manifest))
+    assets.push(std.bytes.Bytes.into_vec(move migration))
+    let (release,bytes) = gts.crate_release(assets) catch { _ => { fail BadExpectation {} } }
+    let report = gts.read(bytes,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 1 || !report.findings.is_empty() || !report.segments[0].findings.is_empty() { fail BadExpectation {} }
+    let checked = false
+    for f in report.segments[0].frames {
+        if !f.findings.is_empty() || f.link != .Linked || f.payload != .Verified { fail BadExpectation {} }
+        if f.index_compared { checked = true }
+    }
+    if !checked { fail BadExpectation {} }
+    let selection = gts.graph_state(bytes,gts.ReadOptions {},release) catch { _ => { fail BadExpectation {} } }
+    let .Found(current) = selection else { fail BadExpectation {} }
+    let i: u64 = 0
+    for name in ["urn:x:a","urn:x:b","urn:x:c","urn:x:d","urn:x:e","urn:x:f","urn:x:g","urn:x:h"] {
+        if release_asset(current,name)? != assets[i] { fail BadExpectation {} }
+        i += 1
+    }
+    let def = release_asset(current,"urn:x:e")?
+    let parts = record(def,gts.cbor.Span { from: 0,to: def.len() },10)?
+    let instance = octets(def,parts[2])?
+    let option = record(def,parts[9],2)?
+    let link = release_asset(current,"urn:x:h")?
+    let pins = record(link,gts.cbor.Span { from: 0,to: link.len() },3)?
+    if def[..parts[2].from] != b"\x8a\x6agts2 state\x01" || def[instance.from..instance.to] != old.instance
+        || number(def,parts[3])? != old.epoch+1 || asset_pin(def,parts[4])? != old.schema
+        || asset_pin(def,parts[5])? != old.layout || asset_pin(def,parts[6])? != gts.AssetPin.of(image)
+        || number(def,option[0])? != 2 || asset_pin(def,option[1])? != gts.AssetPin.of(link)
+        || asset_pin(link,pins[0])? != old.definition || asset_pin(link,pins[1])? != frozen
+        || asset_pin(link,pins[2])? != gts.AssetPin.of(image) { fail BadExpectation {} }
+    layout.release = release
+    layout.definition = pin.digest
+    layout.definition_bytes = pin.length
+    let segment = gts.initialize_clear(layout,image) catch { _ => { fail BadExpectation {} } }
+    (move bytes,move segment)
+}
+
+// Model completed flushes as persistent byte ranges in an isolated copy.
+priv fn interrupted_job(mut out: std.bytes.Bytes,d: [u8],l: gts.ClearLayout,request: [u8],edit: str)
+    -> bool fails { BadExpectation } {
+    let point = match edit {
+        "Stop after the first inactive page flush" => "before-decision"
+        "Write the decision payload but retain its old digest and identifier" => "interrupt-decision"
+        "Stop after decision flush before acknowledgement" => "durable"
+        "After commit corrupt a selected page and retain both decisions" => "damaged-winner"
+        _ => { return false }
+    }
+    let initial = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+    let update = crate_update(l,initial,request,"Set exposure 7 to 46 and exposure 16 to 17")?
+    let next = gts.prepare_clear(d,l,update) catch { _ => { fail BadExpectation {} } }
+    if next.selected.banks != [1u64,1] || next.selected.decision != 1 { fail BadExpectation {} }
+    let file = if point == "durable" { next.segment.clone() } else {
+        gts.crate_fault(point,d,next.segment,l) catch { _ => { fail BadExpectation {} } }
+    }
+    let result = try { gts.recover_clear(file,l)? }
+    if result is .Err(.Invalid) { out.push_str("\"invalid\"")
+        return true }
+    let .Ok(state) = result else { fail BadExpectation {} }
+    let exposures: Vec<u64> = []
+    for index in [7u64,16] {
+        let value = gts.read_state_number(state.image,l.pages,l.fields,2,index) catch { _ => { fail BadExpectation {} } }
+        let .Some(n) = value else { fail BadExpectation {} }
+        exposures.push(n)
+    }
+    out.push_str("{\"generation\":${state.generation},\"exposures\":${std.json.encode(exposures)}}")
+    true
+}

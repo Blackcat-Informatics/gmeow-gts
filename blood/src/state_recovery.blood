@@ -341,6 +341,31 @@ pub fn crate_fault(example: str,original: [u8],updated: [u8],l: ClearLayout) -> 
     for b in original { d.push(b) }
     let last = f.slots[5]
     match example {
+        "missing" => {
+            let prefix: Vec<u8> = []
+            for byte in original[..f.slots[1].start-2] { prefix.push(byte) }
+            return prefix
+        }
+        "duplicate" => {
+            let second = f.slots[1]
+            // The coordinate precedes the two 2-byte lengths and digest head.
+            if d[second.digest-7] != 1 { fail .Invalid }
+            d[second.digest-7] = 0
+            f.refresh(mut d,second)
+        }
+        "interrupt-decision" | "damaged-winner" => {
+            if updated.len() != d.len() { fail .Invalid }
+            for i in 3..5 {
+                let s = f.slots[i]
+                slot_copy(mut d,s.digest,updated[s.digest..s.id+32])
+            }
+            if example == "interrupt-decision" {
+                slot_copy(mut d,last.payload,updated[last.payload..last.payload+last.length])
+            } else {
+                slot_copy(mut d,last.digest,updated[last.digest..last.id+32])
+                d[f.slots[3].payload+8] ^= 1
+            }
+        }
         "before-decision" => {
             if updated.len() != d.len() { fail .Invalid }
             let s = f.slots[3]
@@ -363,6 +388,30 @@ pub fn crate_fault(example: str,original: [u8],updated: [u8],l: ClearLayout) -> 
         }
         "selected-older-page" => { d[f.slots[1].payload+8] ^= 1 }
         "legacy" => { return initial_clear(l,state.image,1) }
+        "slot-length" | "page-revision" | "page-flags" => {
+            let first = f.slots[0]
+            if first.length != 72 || d[first.digest-5] != 72 { fail .Invalid }
+            if example == "slot-length" { d[first.digest-5] = 73 }
+            else if example == "page-revision" { d[first.start+4] = 3 }
+            else {
+                // Clearing transparency puts this page in the ordinary
+                // chain. Rebind every later page and the terminal root.
+                d[first.start+2] = 0xf4
+                let w = Writer.new()
+                for slot in f.slots {
+                    let id = f.keys.frame_id(w.last,d[slot.start..slot.digest+32])
+                    slot_copy(mut d,slot.id,id)
+                    w.out.push_bytes(d[slot.start-2..slot.id+33])
+                    if slot.start == first.start {
+                        push_leaf(mut w.peaks,id)
+                        w.last = id
+                    }
+                }
+                let _ = w.commit()
+                return w.finish()
+            }
+            f.refresh(mut d,first)
+        }
         "mixed" => {
             let first = f.slots[0]
             d[first.start+4] = 1
@@ -381,8 +430,18 @@ pub fn initialize_clear(l: ClearLayout,image: [u8]) -> Vec<u8> fails { RecoveryE
     l.validate_image(image)?
     if gts.hash.Contexts.new().unit_digest(image) != l.initial { fail .Invalid }
     let d = initial_clear(l,image,2)
-    let recovered = recover_clear(d,l)?
-    if recovered.decision != 0 || recovered.image.view_of() != image { fail .Invalid }
+    let f = clear_file(d,l)?
+    let recovered = f.recover(d,l)?
+    if recovered.decision != 0 || recovered.generation != 0 || recovered.image.view_of() != image { fail .Invalid }
+    // Recovery deliberately ignores unselected pages. Initial publication
+    // requires two intact, equal copies before either bank can be used.
+    let n = l.pages.len()
+    for i in 0..=n {
+        let a = f.slots[i]
+        let b = f.slots[n+1+i]
+        if !f.intact(d,a) || !f.intact(d,b)
+            || d[a.payload..a.payload+a.length] != d[b.payload..b.payload+b.length] { fail .Invalid }
+    }
     d
 }
 

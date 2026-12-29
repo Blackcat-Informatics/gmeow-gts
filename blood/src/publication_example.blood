@@ -212,3 +212,27 @@ pub fn crate_layout(request: [u8]) -> ClearLayout fails { ImageError } {
         ],
     }
 }
+
+/// Bind the eight crate assets in order and close the release with a
+/// structural index. The caller checks the pins and migration record.
+pub fn crate_release(assets: [Vec<u8>]) -> ([u8;32],Vec<u8>) fails { ImageError } {
+    if assets.len() != 8 { fail .Invalid }
+    let w = Writer.new()
+    write_iris(mut w,["urn:x:a","urn:x:b","urn:x:c","urn:x:d","urn:x:e","urn:x:f","urn:x:g","urn:x:h"])
+    let names = std.bytes.Bytes.new()
+    put_array(mut names,assets.len())
+    for i in 0..assets.len() {
+        let digest = w.blob(assets[i],.None)
+        names.push_bytes(b"\x82\x82\x01")
+        put_uint(mut names,i)
+        names.push_bytes(b"\x82\x01\x82\x01")
+        put_bytes(mut names,digest)
+    }
+    let count = std.bytes.Bytes.new()
+    put_array(mut count,1)
+    put_uint(mut count,assets.len())
+    let _ = emit(mut w,6,count,names)
+    let release = w.commit()
+    let bytes = w.finish_indexed(false) catch { _ => { fail .Invalid } }
+    (release,move bytes)
+}

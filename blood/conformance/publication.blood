@@ -77,7 +77,10 @@ priv fn crate_update(l: gts.ClearLayout, s: gts.RecoveredImage, request: [u8], e
     }
     let id = std.crypto.sha256(std.bytes.of_str(edit))
     let r = std.bytes.Bytes.new()
-    r.push_bytes(request[..74])
+    r.push_bytes(b"\x87\x58\x20")
+    r.push_bytes(l.release)
+    let definition = gts.AssetPin { digest: l.definition,length: l.definition_bytes }
+    definition.encode(mut r)
     let expected: u64 = if changes.len() == 2 { 0 } else { 1 }
     r.push_byte(expected.to_u8())
     r.push_bytes(b"\x58\x20")
