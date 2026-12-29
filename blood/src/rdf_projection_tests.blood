@@ -114,3 +114,94 @@ test "RDF import retains a relative empty name and nonstandard literal texts byt
     assert all.terms[all.terms.len()-2].scalar == b"\x84\x02\x62a\n\x04\x66NO TAG"
     assert all.terms[all.terms.len()-1].scalar == b"\x84\x02\x61x\x01\x78\x35http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
 }
+
+test "P3 source order after refusal changes no projected quad" {
+    let w = Writer.new()
+    let h = std.bytes.Bytes.new()
+    h.push_bytes(b"\x84\x00\x82\x82\x01\x02\x82\x03\x03\x02\x10")
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x82\x84\x01\x82\x00\x09\x82\x0a\x01\x4bhttp://e/po\x82\x03\x83\x42ab\x41z\x42aa\x80")
+    let _ = emit(mut w,1,h,d)
+    quad_frame(mut w,3,b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x01\x00\x00\x83\x02\x01\x01")
+    let _ = w.commit()
+    let file = w.finish()
+    assert std.enc.hex_str(std.crypto.sha256(file)) == "6b958ab1390205bb3a21aa1315854f6d57364c2c949e15b068a89fe0d0ac1f88"
+    let sources = ["8200417a","8200426161","8200426162"]
+    for limit in [1u64,3] {
+        let report = read(file,ReadOptions { capacity: Capacity { labelled_lines: limit } })?
+        let .Some(fold) = report.content else { fail BadExample {} }
+        assert fold.lines.len() == 3 && fold.terms.len() == 5
+        assert fold.terms[0] == .Iri("http://e/o") && fold.terms[1] == .Iri("http://e/p")
+        assert (report.content_digest is .Present(_)) == (limit == 3)
+        if limit == 1 {
+            assert report.findings[0].reason == .Some(.RefusalSize)
+            for i in 0..3 {
+                let .Quad(q) = fold.lines[i] else { fail BadExample {} }
+                let .Blank { source,position } = fold.terms[q.subject] else { fail BadExample {} }
+                assert std.enc.hex_str(source) == sources[i] && position == .None
+            }
+        }
+        for scope in [ProjectionScope.Visible,.Whole] {
+            let projection = fold.rdf(scope)
+            assert projection.empty_graph_names.is_empty() && projection.quads.len() == 3
+            let seen: Set<str> = Set.new()
+            for q in projection.quads.items_view() {
+                assert q.predicate == 1 && q.object == 0 && q.graph == .None
+                let .Blank { source,.. } = fold.terms[q.subject] else { fail BadExample {} }
+                assert seen.insert(std.enc.hex_str(source))
+            }
+            for source in sources { assert seen.contains(source) }
+        }
+    }
+}
+
+test "P3 import of a reifier and a counted annotation keeps the projection and loses the binding" {
+    let w = Writer.new()
+    let h = std.bytes.Bytes.new()
+    h.push_bytes(b"\x84\x00\x82\x82\x01\x07\x82\x04\x01\x02\x10")
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x82\x84\x01\x87\x00\x09\x09\x09\x09\x09\x09\x87\x0a\x01\x01\x01\x01\x01\x01\x50http://e/spogrqv\x84\x04\x81\x00\x81\x01\x81\x02\x80")
+    let _ = emit(mut w,1,h,d)
+    for kind in [3u64,4] {
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x82\x02\x01")
+        let row = std.bytes.Bytes.new()
+        if kind == 3 { row.push_bytes(b"\x83\x81\x82\x82\x02\x03\x01\x81\x04\x81\x07") }
+        else { row.push_bytes(b"\x85\x81\x82\x82\x02\x03\x01\x81\x04\x81\x05\x81\x06\x81\x03") }
+        let _ = emit(mut w,kind,header,row)
+    }
+    let _ = w.blob(b"abc",.None)
+    let count = std.bytes.Bytes.new()
+    count.push_bytes(b"\x81\x01")
+    let binding = std.bytes.Bytes.new()
+    binding.push_bytes(b"\x81\x82\x82\x01\x00\x82\x01\x82\x01\x58\x20")
+    binding.push_bytes(std.enc.hex_decode_vec("fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab")?)
+    let _ = emit(mut w,6,count,binding)
+    let _ = w.commit()
+    let file = w.finish()
+    assert std.enc.hex_str(std.crypto.sha256(file)) == "3df267a784cbaca173a0f0ab327303fd6684f8aa8299415c475a5fa964eef3e1"
+    let r = read(file,ReadOptions {})?
+    let .Present(original) = r.content_digest else { fail BadExample {} }
+    let .Some(content) = r.content else { fail BadExample {} }
+    assert content.bindings.len() == 1 && content.lines.len() == 2
+    assert content.lines[1] is .Annotation(a) && a.count == 3
+    let state = GraphState {
+        name: [0;32],first_segment: 0,segment: 0,position: 0,content,
+        visible_content: VisibleContent {},blobs: [],values: [],verified: [],
+    }
+    for scope in [ProjectionScope.Visible,.Whole] {
+        let q = state.content.rdf(scope)
+        assert q.quads.len() == 2 && q.empty_graph_names.is_empty()
+        let plain = state.clone()
+        plain.content = FoldContent { terms: state.content.terms.clone(),visible_lines: [0,1] }
+        plain.content.terms.push(.Iri(RDF_REIFIES))
+        for row in q.quads.items_view() { plain.content.lines.push(.Quad(row)) }
+        let again = plain.content.rdf(scope)
+        assert again.quads.len() == 2 && again.empty_graph_names.is_empty()
+        for row in q.quads.items_view() { assert again.quads.contains(row) }
+        let imported = snapshot_projection(state,scope,Capacity {})?
+        let repeated = snapshot_projection(plain,scope,Capacity {})?
+        assert imported.rows == repeated.rows && imported.graphs == repeated.graphs
+        assert imported.digest == repeated.digest && imported.digest != original
+    }
+}

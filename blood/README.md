@@ -1470,6 +1470,16 @@ must agree after the generation claim, including any second copy of the
 record. The comparison reports matches by selector separately. It assigns
 no default and adds no line witnesses.
 
+The expanded run identifies reads that omit a separate operation such as
+proof verification, projection or ordered delivery. The log names the
+case and the omitted observation. Only the scheduled fields count toward
+an exact corpus match. For five compaction stops the checker also requests
+`compaction_result` on the same input and compares it to the stopped
+record defined by P7 and the P2 registries. These witnesses have names
+beginning with `Local P7 compaction stop`. The P3 projection tests reproduce
+the input bytes by digest and check fold delivery separately from membership
+in the unordered set of projected quads.
+
 The cryptographic check runs Blood and Rust against the same P6 and P8
 examples. Both compare against the published answers. The line report
 counts a shared vector only when `--observer` runs both engines successfully.

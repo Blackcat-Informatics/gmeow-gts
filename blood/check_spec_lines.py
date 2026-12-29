@@ -220,6 +220,53 @@ def check_reader_pairs(args, suite, schedule, root):
     )
 
 
+# P7 4.5 and the P2 finding and reason registries. Each stopped result
+# consists entirely of its tag, finding and optional reason.
+STOPS = {
+    "formed-refused": "8302148202185a",
+    "held": "830218198101",
+    "rebuild-refused": "83021482021859",
+    "refused-weight": "8302181a8202185b",
+    "refused": "8302181a82021820",
+}
+
+
+def read_only_cases():
+    """Identify the observation missing from each scheduled read."""
+    for name in STOPS:
+        yield f"P7/canonical__compaction__{name}.json#0", "compaction_result"
+    for name in ("held", "hidden", "refused-width", "segments", "term-places"):
+        yield f"P7/read__content-order-{name}.json#0", "fold delivery"
+    yield "P3/project__order.json#0", "fold delivery and projected set"
+    yield "P3/project__round-trip-idempotent.json#0", "projection after import"
+    yield "P3/state-selector-compaction.json#0", "resolution after compaction"
+    for name in ("file-detached-frame", "file-missing-segment", "without-payload"):
+        yield f"P5/proof-{name}.json#0", "proof comparison"
+    yield "P5/proof-file-detached-frame.json#1", "proof comparison"
+    for suffix in ("canonical", "refused"):
+        yield f"PF-container/container-listing-order-{suffix}.json#0", "listing order"
+    for suffix in ("", "-refused"):
+        yield f"PF-files/files-set-order{suffix}.json#0", "set delivery"
+
+
+def check_stops(args, suite, schedule):
+    """Repeat the same reads with a separate local compaction assertion."""
+    extra = {}
+    for name, stop in STOPS.items():
+        key = f"P7/canonical__compaction__{name}.json#0"
+        job, expected = schedule[key]
+        extra[key] = (
+            dict(job, fields=[*job["fields"], "compaction_result"]),
+            dict(expected, compaction_result=stop),
+        )
+    lines = observe_jobs(args, (job for job, _ in extra.values()))
+    for key, different in suite.comparisons(extra, lines):
+        if different != []:
+            raise SystemExit(f"Local compaction mismatch for {key} ({different})")
+    print(f"Local Blood compaction stops {len(extra)}", file=sys.stderr)
+    return {f"Local P7 compaction stop {name}" for name in STOPS}
+
+
 def corpus_tests(args, keys):
     """Replay only named current jobs and check every scheduled field."""
     root = args.checkout.resolve() / "vectors/v2"
@@ -233,6 +280,11 @@ def corpus_tests(args, keys):
     schedule, _ = suite.plan(root)
     groups = corpus_groups(keys, schedule)
     ids = {key for members in groups.values() for key in members}
+    limited = dict(read_only_cases())
+    for key in limited:
+        if key not in schedule or schedule[key][0]["fields"] != ["read_result"]:
+            raise SystemExit(f"Review scheduled observations for {key}")
+    ids.update(limited)
     jobs = {
         key: row
         for key, row in schedule.items()
@@ -248,7 +300,9 @@ def corpus_tests(args, keys):
         if different != []:
             raise SystemExit(f"No exact Blood observation for {key} ({different})")
     print(f"Exact Blood corpus jobs {len(jobs)}", file=sys.stderr)
-    return groups.keys()
+    for key, missing in limited.items():
+        print(f"{key} matched read_result only, excludes {missing}", file=sys.stderr)
+    return set(groups) | check_stops(args, suite, schedule)
 
 
 def outline_lines(observer, docs, sources):
@@ -349,7 +403,9 @@ def main():
             raise SystemExit(
                 f"Review changed text at {part} lines {start} through {end} against {test}"
             )
-        if test in keys and not args.expanded:
+        if not args.expanded and (
+            test in keys or test.startswith("Local P7 compaction stop ")
+        ):
             continue
         if not args.observer and test.endswith(".json"):
             continue
