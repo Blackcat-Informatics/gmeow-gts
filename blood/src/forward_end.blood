@@ -265,6 +265,7 @@ priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
 pub fn ForwardRead.fail_read(move r: ForwardRead, length: u64) -> ForwardResult fails { ForwardUnavailable } {
     defer r.frames.wipe()
     if r.held_run is .Some(_) { fail .Recovery }
+    if end_first(mut r) { return move r.result }
     if r.failed || r.wire.stopped is .Some(stop) && !(stop is .Undelimitable { .. }) { fail .Terminated }
     r.result.findings.push(Finding {
         code: .ReadFailed, offset: .Some(r.wire.received()), length: .Some(length), step: STEP_ITEM,

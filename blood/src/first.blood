@@ -1,0 +1,316 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// S1 payloads retain their original CBOR. Term indexes are local to a segment.
+pub struct FirstSegment {
+    pub offset: u64
+    pub terms: Vec<Vec<u8>> = []
+    pub quads: Vec<Vec<u8>> = []
+    pub reifies: Vec<Vec<u8>> = []
+    pub annotations: Vec<Vec<u8>> = []
+    pub suppressions: Vec<Vec<u8>> = []
+    pub metadata: Map<str, Vec<u8>> = Map.new()
+    pub blobs: Map<str, Vec<u8>> = Map.new()
+    pub blob_metadata: Map<str, Map<str, Vec<u8>>> = Map.new()
+    pub opaque: Vec<u64> = []
+    pub signed_frames: Vec<u64> = []
+    priv references: Vec<LegacyTerm> = []
+    priv ids: Vec<[u8;32]> = []
+    priv declared_streamable: bool = false
+    priv footer: bool = false
+}
+
+pub struct FirstResult {
+    pub items: Vec<(u64,u64,str)> = []
+    pub segments: Vec<FirstSegment> = []
+    pub diagnostics: Vec<(str,u64)> = []
+    pub torn: Option<u64> = .None
+}
+
+priv fn FirstSegment.rows(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],span: gts.cbor.Span,kind: str)
+    -> str fails { OutsideSourceView,gts.cbor.Violation } {
+    let rules = SourceRules {}
+    let old = s.references.len()
+    if kind == "terms" || kind == "quads" {
+        legacy_rows(mut w,d,span,kind == "terms",mut s.references,mut rules)?
+    } else {
+        legacy_extra_rows(mut w,d,span,kind,s.references,mut rules)?
+    }
+    if rules.first < 15 {
+        s.references.truncate(old)
+        return if rules.first == 5 { "ForwardReference" } else { "PositionConstraint" }
+    }
+    for row in source_array(mut w,d,span)? {
+        let data = d[row.from..row.to].to_vec()
+        if kind == "terms" { s.terms.push(move data) }
+        else if kind == "quads" {
+            if !s.quads.contains(data) { s.quads.push(move data) }
+        } else if kind == "reifies" { s.reifies.push(move data) }
+        else { s.annotations.push(move data) }
+    }
+    ""
+}
+
+priv fn FirstSegment.merge_meta(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],span: gts.cbor.Span)
+    fails { OutsideSourceView,gts.cbor.Violation } {
+    let map = legacy_map(mut w,d,span.from,span.to)?
+    for key in map.fields.keys_view() {
+        let v = legacy_field(map,key)
+        s.metadata.insert(key.clone(),d[v.from..v.to].to_vec())
+    }
+}
+
+priv fn FirstSegment.fold(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],span: gts.cbor.Span,kind: str)
+    -> str fails { OutsideSourceView,gts.cbor.Violation } {
+    if kind == "terms" || kind == "quads" || kind == "reifies" || kind == "annot" {
+        return s.rows(mut w,d,span,kind)?
+    }
+    if kind == "meta" { s.merge_meta(mut w,d,span)? }
+    else if kind == "suppress" { s.suppressions.push(d[span.from..span.to].to_vec()) }
+    else if kind == "index" {
+        if !index_matches(mut w,d,span,s.ids)? { return "IndexMmrError" }
+        s.footer = true
+    } else if kind == "snapshot" {
+        let snapshot = legacy_map(mut w,d,span.from,span.to)?
+        let part = FirstSegment { offset: s.offset }
+        for name in ["terms","quads","reifies","annot"] {
+            if snapshot.fields.get_cloned(name) is .Some(rows) {
+                let error = part.rows(mut w,d,rows,name)?
+                if !error.is_empty() { return error }
+            }
+        }
+        if snapshot.fields.get_cloned("meta") is .Some(meta) { part.merge_meta(mut w,d,meta)? }
+        if snapshot.fields.get_cloned("blobs") is .Some(blobs) {
+            let at = blobs.from
+            let .Whole(h) = gts.cbor.read_head(d,at) else { return "DamagedFrame" }
+            if h.major != 5 || h.info >= 28 { return "DamagedFrame" }
+            at += h.size
+            for i in 0..h.arg {
+                let key = gts.cbor.read_fixed(d,mut at,32)?
+                let value = gts.cbor.read_bytes(d,mut at)?
+                let hash = gts.blake3.Hasher.new()
+                hash.update(d[value.from..value.to])
+                if hash.finish() != d[key.from..key.to] { return "DamagedFrame" }
+                part.blobs.insert(std.enc.hex_str(d[key.from..key.to]),d[value.from..value.to].to_vec())
+            }
+        }
+        s.blob_metadata.clear()
+        s.blobs = move part.blobs
+        s.terms = move part.terms
+        s.references = move part.references
+        s.quads = move part.quads
+        s.annotations = move part.annotations
+        s.reifies = move part.reifies
+        s.metadata = move part.metadata
+    } else { return "UnknownFrameType" }
+    ""
+}
+
+priv struct FirstWalk {
+    catalog: SourceCatalog = SourceCatalog {}
+    prior: Option<[u8;32]> = .None
+    left: u64
+    cap: Capacity
+    result: FirstResult = FirstResult {}
+}
+
+priv fn FirstWalk.complete(mut r: FirstWalk) {
+    if r.result.segments.is_empty() { return }
+    let s = r.result.segments[r.result.segments.len()-1]
+    if s.declared_streamable && !s.footer { r.result.diagnostics.push(("StreamableLayoutError",s.offset)) }
+}
+
+priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: LegacyMap,body: [u8],span: gts.cbor.Span)
+    fails { OutsideSourceView,gts.cbor.Violation } {
+    let fields = LegacyMap {}
+    if m.fields.get_cloned("pub") is .Some(pub_span) {
+        fields = legacy_map(mut w,d,pub_span.from,pub_span.to)?
+    }
+    let mapping = BlobMapping {}
+    let name = ""
+    if m.fields.contains("d") {
+        let at = span.from
+        let raw = gts.cbor.read_bytes(body,mut at)?
+        let hash = gts.blake3.Hasher.new()
+        hash.update(body[raw.from..raw.to])
+        name = std.enc.hex_str(hash.finish())
+        s.blobs.insert(name.clone(),body[raw.from..raw.to].to_vec())
+    } else {
+        let .Some(key) = fields.fields.get_cloned("digest") else { fail OutsideSourceView {} }
+        let text = digest_position(mut mapping,d,key)?
+        if !text.starts_with("blake3:") || text.len() != 71 { fail OutsideSourceView {} }
+        name = text[7..].clone()
+    }
+    let merged = s.blob_metadata.get_cloned(name) ?? Map.new()
+    for key in fields.fields.keys_view() {
+        let value = legacy_field(fields,key)
+        merged.insert(key.clone(),d[value.from..value.to].to_vec())
+    }
+    s.blob_metadata.insert(name,move merged)
+}
+
+priv fn FirstWalk.frame(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,m: LegacyMap,s: u64)
+    -> str fails { OutsideSourceView,gts.cbor.Violation } {
+    let kind = source_string(d,legacy_field(m,"t")) ?? ""
+    if m.fields.contains("sig") { r.result.segments[s].signed_frames.push(at) }
+    if direct_size(d,m)? > r.cap.stored_bytes_per_frame { return "RecursionLimit" }
+    let bound = std.num.min(r.left,r.cap.decoded_bytes_per_frame)
+    match source_payload(mut w,d,m,r.catalog,bound)? {
+        .Direct(n) => {
+            if n > bound { return "RecursionLimit" }
+            r.left -= n
+            if kind == "blob" {
+                r.result.segments[s].blob(mut w,d,m,d,legacy_field(m,"d"))?
+                return ""
+            }
+            r.result.segments[s].fold(mut w,d,legacy_field(m,"d"),kind)?
+        }
+        .Decoded(bytes) => {
+            r.left -= bytes.len()
+            let .Complete { end } = source_extent(mut w,bytes,0)? else { return "DamagedFrame" }
+            if end != bytes.len() { return "DamagedFrame" }
+            if kind == "blob" {
+                r.result.segments[s].blob(mut w,d,m,bytes,gts.cbor.Span { from: 0,to: end })?
+                return ""
+            }
+            r.result.segments[s].fold(mut w,bytes,gts.cbor.Span { from: 0,to: end },kind)?
+        }
+        .Limit => "RecursionLimit"
+        .Unavailable => "UnknownCodec"
+    }
+}
+
+priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,end: u64)
+    -> str fails { OutsideSourceView,gts.cbor.Violation } {
+    let m = legacy_map(mut w,d,at,end)?
+    let header = m.fields.contains("gts") && !m.fields.contains("t")
+    let index = r.result.items.len()-1
+    r.result.items[index] = (at,end-at,if header { "header" } else { "frame" })
+    let id = legacy_id(d,m,"id")?
+    let valid = legacy_digest(d,m,header,true)? == id || legacy_digest(d,m,header,false)? == id
+    let prior = r.prior
+    r.prior = .Some(id)
+    if header {
+        r.complete()
+        r.catalog = SourceCatalog {}
+        r.result.segments.push(FirstSegment {
+            offset: at, declared_streamable: source_string(d,legacy_field(m,"layout")) == .Some("streamable"),
+        })
+        let v = legacy_field(m,"v").from
+        if !valid || source_string(d,legacy_field(m,"gts")) != .Some("GTS1")
+            || gts.cbor.read_uint(d,mut v)? != 1 { return "DamagedFrame" }
+        r.catalog = source_catalog(mut w,d,m)?
+        return ""
+    }
+    if r.result.segments.is_empty() { return "EmptyFile" }
+    let s = r.result.segments.len()-1
+    if !valid || d[at] == 0xd9 {
+        r.result.segments[s].opaque.push(at)
+        return "DamagedFrame"
+    }
+    if prior != .Some(legacy_id(d,m,"prev")?) { r.result.diagnostics.push(("BrokenChain",at)) }
+    let error = r.frame(mut w,d,at,m,s)?
+    r.result.segments[s].ids.push(id)
+    if !error.is_empty() { r.result.segments[s].opaque.push(at) }
+    error
+}
+
+/// Walk an S1 sequence without converting the frames to generation two.
+/// The caller retains the source bytes for opaque and unverified signed items.
+pub fn read_first(d: [u8],cap: Capacity) -> FirstResult {
+    let r = FirstWalk { left: cap.decoded_bytes_per_read,cap: cap.clone() }
+    let w = gts.cbor.Walker.new()
+    let at: u64 = 0
+    while at < d.len() {
+        if r.result.items.len() >= cap.items_per_read {
+            r.result.diagnostics.push(("RecursionLimit",at))
+            break
+        }
+        let extent = source_extent(mut w,d,at) catch { OutsideSourceView {} => { .Undelimitable } }
+        let .Complete { end } = extent else {
+            if extent is .Torn {
+                r.result.torn = .Some(at)
+                r.result.diagnostics.push(("TornAppendError",at))
+            } else { r.result.diagnostics.push(("DamagedFrame",at)) }
+            break
+        }
+        r.result.items.push((at,end-at,"other"))
+        let error = r.item(mut w,d,at,end) catch {
+            OutsideSourceView {} => { "DamagedFrame" }
+            gts.cbor.Violation { .. } => { "DamagedFrame" }
+        }
+        if !error.is_empty() { r.result.diagnostics.push((error,at)) }
+        at = end
+    }
+    if r.result.segments.is_empty() { r.result.diagnostics.push(("EmptyFile",0)) }
+    r.complete()
+    move r.result
+}
+
+/// Encode the S1 item ledger, interrupted offset and diagnostics independently.
+pub fn FirstResult.encode(r: FirstResult) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out,3)
+    put_array(mut out,r.items.len())
+    for item in r.items {
+        put_array(mut out,3)
+        put_uint(mut out,item.0)
+        put_uint(mut out,item.1)
+        source_text(mut out,item.2)
+    }
+    encode_option(mut out,r.torn)
+    put_array(mut out,r.diagnostics.len())
+    for diag in r.diagnostics {
+        put_array(mut out,2)
+        source_text(mut out,diag.0)
+        put_uint(mut out,diag.1)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Dispatch a complete first-generation map by its version before reading the rest.
+pub fn offer_first(d: [u8],cap: Capacity) -> Option<FirstResult> {
+    let w = gts.cbor.Walker.new()
+    if !(w.walk(d,0) is .Complete { .. }) || first_version(mut w,d,0) != .Some(1) { return .None }
+    .Some(read_first(d,cap))
+}
+
+/// Wrap the separate S1 ledger as the opaque P9 first_generation variant.
+pub fn FirstResult.whole(r: FirstResult,options: ReadOptions,keys: VerificationKeys) -> Vec<u8> {
+    wrap_first(r,options,keys,1)
+}
+
+priv fn wrap_first(r: FirstResult,options: ReadOptions,keys: VerificationKeys,access: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out,7)
+    put_uint(mut out,2)
+    put_uint(mut out,REGISTRY_VERSION)
+    put_profiles(options.profiles,mut out)
+    put_capacity(mut out,options.capacity,access)
+    if options.marks is .Some(limits) {
+        out.push_bytes(b"\x82\x02")
+        limits.encode(mut out)
+    } else { encode_option(mut out,.None) }
+    keys.encode(mut out)
+    out.push_bytes(b"\x82\x01")
+    put_bytes(mut out,r.encode())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub enum GenerationResult {
+    First(FirstResult)
+    Current(Report)
+}
+
+/// Route the entire input by its first item. S1 keeps its own diagnostics and
+/// does not interpret current-generation keys. Current reads retain the
+/// cancellation, capacity and key validation failures of read_cancellable.
+pub fn read_generations(d: [u8],options: ReadOptions,keys: VerificationKeys,sealing: SealingInput)
+    -> GenerationResult needs { ReadSignal } fails { ReadStopped,SealingInputRefused } {
+    if offer_first(d,options.capacity) is .Some(first) { return .First(move first) }
+    let report = read_cancellable(d,options,keys,sealing)?
+    report.dual_reader = true
+    .Current(move report)
+}

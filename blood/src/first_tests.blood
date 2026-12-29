@@ -1,0 +1,46 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P9 S1 tagged genesis resolves a local zstd dictionary and gzip before folding" {
+    let header = std.enc.hex_decode_vec("d9d9f7a66176016269645820809e87d69341022eabcae303a7b9b5c24f3ba99ae8bd22710126632fd3e42b6a63636174a206a46170a2656c6576656c036677696e646f770a63636c7368636f6d707265737363646374656c6f63616c646e616d65647a73746407a36170a1656c6576656c0163636c7368636f6d7072657373646e616d6564677a697063646374a1656c6f63616c581d75726e3a72657065617465643a6c6f6e673a6964656e7469666965723a6367747364475453316470726f666767656e65726963")?
+    let terms = std.enc.hex_decode_vec("a56164581c28b52ffd204d9d00005882a2616b006176781e73700200c023d2ad8e6174657465726d73617881066269645820f7b8071efbe5f7ad7003332df7d246a5f6ad4ceb996338ebe389da9cf741388264707265765820809e87d69341022eabcae303a7b9b5c24f3ba99ae8bd22710126632fd3e42b6a")?
+    let rows = std.enc.hex_decode_vec("a5616458191f8b08000000000004ff6b6c6660640000ab4653ac050000006174657175616473617881076269645820cd8b10e406ee5f3ae44df19b4e996fa4fe9774d5d44f3c42d00295103e3f58dc64707265765820f7b8071efbe5f7ad7003332df7d246a5f6ad4ceb996338ebe389da9cf7413882")?
+    let file = header.clone()
+    append(mut file,terms)
+    append(mut file,rows)
+    let .Some(first) = offer_first(file,Capacity {}) else { assert false
+        return }
+    assert first.diagnostics.is_empty() && first.segments.len() == 1
+    assert first.segments[0].terms.len() == 2 && first.segments[0].quads.len() == 1
+    assert std.enc.hex_str(first.segments[0].quads[0]) == "83000100"
+    let walk = ForwardRead.new(Capacity {})
+    walk.include_first()?
+    for i in 0..file.len() {
+        let pos: u64 = 0
+        let chunk = file[i..i+1]
+        let batch = walk.next(chunk,mut pos)?
+        assert pos == 1 && batch is .None
+        walk.visit({ view =>
+            assert view.delegated is .None && view.findings.is_empty() && view.segments.is_empty()
+        })?
+    }
+    let end = walk.finish()?
+    let .Some(delegated) = end.delegated else { assert false
+        return }
+    assert delegated.encode() == first.encode()
+    assert delegated.segments[0].quads == first.segments[0].quads
+    let cut = read_first(file[..file.len()-1],Capacity {})
+    assert cut.torn == .Some(header.len()+terms.len()) && cut.segments[0].quads.is_empty()
+    let limit = read_first(file,Capacity { decoded_bytes_per_frame: 4 })
+    assert limit.diagnostics[0].0 == "RecursionLimit" && limit.segments[0].terms.is_empty()
+    append(mut file,header)
+    let joined = read_first(file,Capacity {})
+    assert joined.segments.len() == 2 && joined.segments[1].terms.is_empty()
+    file[header.len()+terms.len()-1] ^= 1
+    let bad = read_first(file,Capacity {})
+    assert bad.diagnostics[0].0 == "DamagedFrame" && bad.diagnostics[0].1 == header.len()
+    assert bad.segments[0].opaque[0] == header.len()
+    assert offer_first(b"\xa1\x61v\x02",Capacity {}) is .None
+}

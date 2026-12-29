@@ -102,16 +102,16 @@ pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUna
         if s.content_digest == .Unsupported { fail .SegmentDigest(s.ordinal) }
     }
     if report.content_digest == .Unsupported { fail .FileDigest }
-    put_read_result(mut out, report.capacity, 1, report.profiles, report.marks, report.verification_keys, report.segments,
+    put_read_result(mut out, report.capacity, 1, report.dual_reader, report.profiles, report.marks, report.verification_keys, report.segments,
         report.findings, report.content_digest, report.visible, report.end, report.left_out)
 }
 
 priv fn put_read_result(
-    mut out: std.bytes.Bytes, cap: Capacity, access: u64, profiles: ProfileChecks, marks: Option<MarkLimits>, keys: VerificationKeys,
+    mut out: std.bytes.Bytes, cap: Capacity, access: u64, dual_reader: bool, profiles: ProfileChecks, marks: Option<MarkLimits>, keys: VerificationKeys,
     segments: [SegmentReport], findings: [Finding], digest: ContentDigest, visible: Visibility, end: FileEnd, left_out: u64,
 ) {
     put_array(mut out, 7)
-    put_uint(mut out, 1)
+    put_uint(mut out, if dual_reader { 2 } else { 1 })
     put_uint(mut out, REGISTRY_VERSION)
     put_profiles(profiles, mut out)
     put_capacity(mut out, cap, access)

@@ -21,6 +21,8 @@ pub enum ForwardUnavailable {
 /// Caller-owned fields at the current input point. The arrival
 /// records and their values are separate from the read result.
 pub struct ForwardResult {
+    priv dual_reader: bool = false
+    pub delegated: Option<FirstResult> = .None
     priv profiles: ProfileChecks = ProfileChecks {}
     pub marks: Option<MarkLimits> = .None
     priv verifier: Verifier = Verifier { remaining: 0 }
@@ -35,7 +37,12 @@ pub struct ForwardResult {
 /// Append the P7 read_result with forward access, mark limits, canonical verification keys,
 /// absent content digests and the original caller limits.
 pub fn ForwardResult.encode(r: ForwardResult, mut out: std.bytes.Bytes) {
-    put_read_result(mut out, r.capacity, 2, r.profiles, r.marks, r.verifier.keys, r.segments, r.findings,
+    if r.delegated is .Some(first) {
+        let options = ReadOptions { capacity: r.capacity.clone(),profiles: r.profiles,marks: r.marks }
+        out.push_bytes(wrap_first(first,options,r.verifier.keys,2))
+        return
+    }
+    put_read_result(mut out, r.capacity, 2, r.dual_reader, r.profiles, r.marks, r.verifier.keys, r.segments, r.findings,
         .Absent, r.visible, r.end, r.left_out)
 }
 
@@ -62,6 +69,7 @@ priv fn feed_past(mut past: ForwardPast, offset: u64, bytes: [u8]) {
 /// keeps the report and any earlier batches it needs. The wire
 /// reader retains the preceding prefix for candidate scans.
 pub struct ForwardRead {
+    priv first_bytes: Option<std.bytes.Bytes> = .None
     priv retain_units: bool = false
     priv carrier_header: bool = false
     priv carrier: CarrierPlacement = .Absent
@@ -108,6 +116,18 @@ pub fn ForwardRead.new(cap: Capacity) -> ForwardRead {
         wire: ForwardWire.new(cap), frames: ForwardFrames.new(0, cap), credit: ForwardRecovery.new(cap),
         result: ForwardResult { capacity: cap.clone(), verifier: Verifier { remaining: cap.cryptographic_units } },
     }
+}
+
+/// Enable first-generation dispatch before any bytes arrive.
+pub fn ForwardRead.include_first(mut r: ForwardRead) fails { ForwardUnavailable } {
+    if r.failed || r.wire.received() != 0 { fail .Terminated }
+    r.result.dual_reader = true
+}
+
+priv fn end_first(mut r: ForwardRead) -> bool {
+    let .Some(bytes) = std.mem.replace(mut r.first_bytes,.None) else { return false }
+    r.result.delegated = .Some(read_first(bytes,r.result.capacity))
+    true
 }
 
 /// Set the hostile mark limits before consuming the first byte.
@@ -513,6 +533,13 @@ pub fn ForwardRead.next(
 ) -> Option<FrameBatch> fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if r.failed { fail ForwardUnavailable.Terminated }
     errdefer r.wipe()
+    if std.mem.replace(mut r.first_bytes,.None) is .Some(buffer) {
+        let start = at
+        count_remainder(mut r.wire,d,mut at)?
+        buffer.push_bytes(d[start..at])
+        r.first_bytes = .Some(move buffer)
+        return .None
+    }
     if r.rejected {
         count_remainder(mut r.wire, d, mut at)?
         return .None
@@ -552,6 +579,12 @@ pub fn ForwardRead.next(
     if item.offset == 0 && item.kept_whole() {
         let w = gts.cbor.Walker.new()
         let dispatch = generation(mut w, item.prefix, 0, item.end)
+        if dispatch == .Other && r.result.dual_reader && first_version(mut w,item.prefix,0) == .Some(1) {
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_bytes(item.prefix)
+            r.first_bytes = .Some(move bytes)
+            return .None
+        }
         if dispatch == .Other {
             r.result.findings.push(Finding {
                 code: .UnsupportedGeneration, offset: .Some(0), length: .Some(item.end), step: STEP_ITEM,
@@ -759,6 +792,6 @@ pub fn ForwardRead.visit(r: ForwardRead, visit: ForwardResult -> ()) fails { For
 pub fn ForwardRead.finish(move r: ForwardRead) -> ForwardResult fails { ForwardUnavailable } {
     if r.failed { fail .Terminated }
     defer r.frames.wipe()
-    close_forward(mut r)?
+    if !end_first(mut r) { close_forward(mut r)? }
     move r.result
 }

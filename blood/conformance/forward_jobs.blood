@@ -103,6 +103,8 @@ priv fn forward_failure(
     let started: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
     let .Some(walk) = started else { return false }
     defer walk.wipe()
+    let dual = c.opt_field("read")? is .Some(params) && params.opt_str("readers")? == .Some("first_and_second")
+    if dual && try { walk.include_first()? } is .Err(_) { return false }
     if try { walk.select_profiles(profiles)? } is .Err(_) { return false }
     let at: u64 = 0
     let history: Vec<gts.ArrivalRecord> = []
@@ -197,6 +199,8 @@ priv fn forward_fields(
     let started: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
     let .Some(walk) = started else { return false }
     defer walk.wipe()
+    let dual = c.opt_field("read")? is .Some(params) && params.opt_str("readers")? == .Some("first_and_second")
+    if dual && try { walk.include_first()? } is .Err(_) { return false }
     let history: Vec<gts.ArrivalRecord> = []
     if try { walk.select_profiles(reader.profiles)? } is .Err(_) { return false }
     let terminal = false
@@ -230,6 +234,7 @@ priv fn forward_fields(
                 let independent: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
                 let .Some(prefix) = independent else { return false }
                 defer prefix.wipe()
+                if dual && try { prefix.include_first()? } is .Err(_) { return false }
                 if try { prefix.select_profiles(reader.profiles)? } is .Err(_) { return false }
                 let cursor: u64 = 0
                 if !feed_forward(mut prefix, input[..to], mut cursor, mut history, false) { return false }

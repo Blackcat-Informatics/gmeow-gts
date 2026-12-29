@@ -275,27 +275,27 @@ priv fn is_version_key(d: [u8], at: u64) -> bool {
 }
 
 /// Whether the complete item at `from` is a header of the first generation or of its grammar.
-priv fn is_first_generation(mut w: gts.cbor.Walker, d: [u8], from: u64) -> bool {
+priv fn first_version(mut w: gts.cbor.Walker, d: [u8], from: u64) -> Option<u64> {
     let at = from
-    let .Whole(h) = gts.cbor.read_head(d, at) else { return false }
+    let .Whole(h) = gts.cbor.read_head(d, at) else { return .None }
     if h.major == gts.cbor.TAG && h.arg == 55799 {
         at += h.size
-        let .Whole(inner) = gts.cbor.read_head(d, at) else { return false }
+        let .Whole(inner) = gts.cbor.read_head(d, at) else { return .None }
         h = inner
     }
-    if h.major != gts.cbor.MAP { return false }
+    if h.major != gts.cbor.MAP { return .None }
     at += h.size
     let pairs = if h.info < 28 { h.arg } else { std.u64.MAX }
     for i in 0..pairs {
-        if d[at] == 0xff { return false }
+        if d[at] == 0xff { return .None }
         let key = at
-        let .Complete { end } = w.walk(d, at) else { return false }
+        let .Complete { end } = w.walk(d, at) else { return .None }
         at = end
-        if is_version_key(d, key) { return loose_uint(d, mut at) is .Some(_) }
-        let .Complete { end: next } = w.walk(d, at) else { return false }
+        if is_version_key(d, key) { return loose_uint(d, mut at) }
+        let .Complete { end: next } = w.walk(d, at) else { return .None }
         at = next
     }
-    false
+    .None
 }
 
 /// Decides the generation of a file by its complete first item `d[from..end]`.
@@ -307,7 +307,7 @@ priv fn generation(mut w: gts.cbor.Walker, d: [u8], from: u64, end: u64) -> Gene
             return if g < 2 { .NoFormat } else if g == 2 { .This } else { .Other }
         }
     }
-    if is_first_generation(mut w, d, from) { .Other } else { .NoFormat }
+    if first_version(mut w, d, from) is .Some(_) { .Other } else { .NoFormat }
 }
 
 /// A tested occurrence starts at the marker's array head. Keep

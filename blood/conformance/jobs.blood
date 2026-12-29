@@ -380,7 +380,7 @@ priv fn job_row(
         if parts.before == "PF-rollset/rollset-holder.json" && name == "holder" { continue }
         if projection || paired || conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
-        if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
+        if access == "whole" && (name == "first_generation_result" || name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
             || name == "output_sha256" || name == "output_read_result"
             || name == "projection" && (parts.before.starts_with("P4/") || parts.before.starts_with("P3/project__"))) { continue }

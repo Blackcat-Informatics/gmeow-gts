@@ -82,6 +82,14 @@ priv fn plain_lines(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
 priv fn whole_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str,
 ) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let delegate = false
+    for field in names { if field == "first_generation_result" { delegate = true } }
+    let selector = if c.opt_field("read")? is .Some(params) { params.opt_str("readers")? } else { Option<str>.None }
+    // P7 section 7 supplies the reader for the worked examples.
+    let example_reader = description == "P7/read__minimal.json" || description == "P7/read__torn-tail.json"
+        || description == "P7/read__damaged-and-healed.json" || description == "P7/canonical__construction.json"
+        || description == "P7/canonical__check__verified.json" || description == "P7/canonical__check__no-encoder.json"
+    let both = selector == .Some("first_and_second") || (delegate || example_reader) && selector is .None
     let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
     let copy_hash = false
     let copy_read = false
@@ -113,7 +121,8 @@ priv fn whole_fields(
             out.push_str(",\"append_outcome\":{\"outcome\":\"${append_word(outcome)}\"")
             if c.field("append_outcome")?.opt_field("code")? is .Some(_) { out.push_str(",\"code\":${outcome.code()}") }
             out.push_str("}")
-        } else if name == "read_result" { read = true }
+        } else if name == "first_generation_result" { continue }
+        else if name == "read_result" { read = true }
         else if name == "read_stopped" { stop = true }
         else if name == "compaction_result" || name == "compaction_outcome" { compact = true }
         else if name == "forward_end_result_sha256" { fragments = true }
@@ -241,7 +250,19 @@ priv fn whole_fields(
     if fragments && !signature_fragments(mut out, c, input, options.capacity, keys)? { return false }
     let flag = Shared.new_atomic(signal is .Some(_))
     let result = provide { gts.ReadSignal.Flag(move flag) } {
-        read_signalled(input, options, keys, sealing)?
+        if both {
+            let result = generation_read(input,options,keys,sealing)?
+            match result {
+                .Err(reason) => Result<gts.Report,gts.ReadStopped>.Err(reason)
+                .Ok(.First(first)) => {
+                    if !delegate || names.len() != 2 { return false }
+                    let wrapped = first.whole(options,keys)
+                    out.push_str(",\"first_generation_result\":\"${std.enc.hex_str(first.encode())}\",\"read_result\":\"${std.enc.hex_str(wrapped)}\"")
+                    return true
+                }
+                .Ok(.Current(report)) => Result<gts.Report,gts.ReadStopped>.Ok(move report)
+            }
+        } else { read_signalled(input, options, keys, sealing)? }
     }
     let encoded = std.bytes.Bytes.new()
     match result {
@@ -253,7 +274,10 @@ priv fn whole_fields(
             if files && !files_projection(mut out, report) { return false }
             if stream && !stream_projection(mut out, report, read) { return false }
             if !read { return stream }
-            check_storage(mut report, input, c, "read")?
+            // The second P7 section 7.4 invocation lacks the reference encoder.
+            if description != "P7/canonical__check__no-encoder.json" || c.opt_field("read")? is .Some(_) {
+                check_storage(mut report, input, c, "read")?
+            }
             if copy_hash || copy_read {
                 let .Some(copy) = report.repaired_copy else { return false }
                 if copy_hash {
@@ -324,4 +348,13 @@ priv fn budget_fields(
     }
     out.push_str("}")
     true
+}
+
+priv fn generation_read(input: [u8],options: gts.ReadOptions,keys: gts.VerificationKeys,sealing: gts.SealingInput)
+    -> Result<gts.GenerationResult,gts.ReadStopped> needs { gts.ReadSignal } fails { BadExpectation } {
+    let result = gts.read_generations(input,options,keys,sealing) catch {
+        gts.SealingInputRefused { .. } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move result)
 }
