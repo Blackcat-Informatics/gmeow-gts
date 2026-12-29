@@ -1,0 +1,172 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+@derive(Copy,Eq,Show)
+pub enum TransferError { Trap,Denied,Unsupported }
+
+/// One contiguous intersection of declared and externally granted
+/// numeric field access. Reads and writes are independent permissions.
+pub struct NumericGrant {
+    pub id: u64
+    pub first: u64
+    pub count: u64
+    pub readable: bool = false
+    pub writable: bool = false
+}
+
+priv fn NumericGrant.check(g: NumericGrant,fields: [StateNumber],id: u64,start: u64,count: u64,write: bool)
+    -> u64 fails { TransferError } {
+    if g.id > 0xffffffff || g.first > 0xffffffff || g.count == 0 || g.count-1 > 0xffffffff-g.first { fail .Unsupported }
+    if count == 0 || count > 1024 || start > 0xffffffff || count-1 > 0xffffffff-start { fail .Trap }
+    if id != g.id || start < g.first || start-g.first >= g.count || count > g.count-(start-g.first)
+        || write && !g.writable || !write && !g.readable { fail .Denied }
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if f.id != id { continue }
+        if g.first >= f.count || g.count > f.count-g.first { fail .Denied }
+        return i
+    }
+    fail .Denied
+}
+
+priv fn extend_number(f: StateNumber,value: u64) -> u64 {
+    if !f.signed || f.width == 64 || value >> (f.width-1) == 0 { return value }
+    value | (std.u64.MAX << f.width)
+}
+
+/// Encode a full-width unsigned argument without passing through a signed integer.
+pub fn unsigned_argument(value: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    append_integer(mut bytes,value,8)
+    move bytes
+}
+
+priv fn append_integer(mut bytes: Vec<u8>,value: u64,size: u64) {
+    for j in 0..size { bytes.push(((value >> (8*j)) & 255).to_u8()) }
+}
+
+/// Read a bounded numeric transfer from a validated staged image.
+/// The caller validates the transaction handle and meters this operation.
+pub fn numeric_read(image: [u8],pages: [u64],fields: [StateNumber],g: NumericGrant,id: u64,start: u64,count: u64)
+    -> Vec<u8> fails { TransferError } {
+    let f = fields[g.check(fields,id,start,count,false)?]
+    let _ = checked_element(image,pages,fields,id,start) catch { _ => { fail TransferError.Trap } }
+    let bytes: Vec<u8> = []
+    for i in start..start+count {
+        let n = read_element(image,f,i)
+        bytes.push(if n == .None { 0 } else { 1 })
+        let extended = extend_number(f,n ?? 0)
+        append_integer(mut bytes,extended,(f.width+7)/8)
+    }
+    move bytes
+}
+
+/// Validate every record before staging any part of a numeric transfer.
+/// Supply an admitted layout, metered work and a live transaction handle.
+pub fn numeric_write(mut image: Vec<u8>,pages: [u64],fields: [StateNumber],g: NumericGrant,
+    id: u64,start: u64,count: u64,bytes: [u8]) fails { TransferError } {
+    let f = fields[g.check(fields,id,start,count,true)?]
+    let _ = checked_element(image,pages,fields,id,start) catch { _ => { fail TransferError.Trap } }
+    let size = (f.width+7)/8
+    if bytes.len() != count*(size+1) { fail .Trap }
+    let mask = std.u64.MAX >> (64-f.width)
+    let values: Vec<u64> = []
+    for i in 0..count {
+        let pos = i*(size+1)
+        let flag = bytes[pos]
+        let raw: u64 = 0
+        for j in 0..size { raw |= bytes[pos+1+j].to_u64() << (8*j) }
+        let value = raw & mask
+        if flag > 1 || flag == 0 && (f.presence == .None || raw != 0)
+            || flag == 1 && !admits_number(f,value)
+            || (extend_number(f,value) & (std.u64.MAX >> (64-8*size))) != raw { fail .Trap }
+        values.push(value)
+    }
+    for i in 0..count {
+        let n: Option<u64> = if bytes[i*(size+1)] == 1 { .Some(values[i]) } else { .None }
+        store_element(mut image,f,start+i,n)
+    }
+}
+
+/// Copy into a Wasm read buffer only after validating its full capacity.
+pub fn wasm_copy_out(mut memory: Vec<u8>,address: u64,capacity: u64,bytes: [u8]) -> u64 fails { TransferError } {
+    if memory.len() > 0x100000000 || address > 0xffffffff || capacity > 0xffffffff || address > memory.len() || capacity > memory.len()-address
+        || bytes.len() > 65536 || bytes.len() > capacity { fail .Trap }
+    for i in 0..bytes.len() { memory[address+i] = bytes[i] }
+    bytes.len()
+}
+
+/// Convert the restricted Lua char arguments to a binary string.
+pub fn lua_char(values: [i64]) -> Vec<u8> fails { TransferError } {
+    if values.is_empty() || values.len() > 255 { fail .Trap }
+    let bytes: Vec<u8> = []
+    for v in values {
+        if v < 0 || v > 255 { fail .Trap }
+        bytes.push(v.to_u8())
+    }
+    move bytes
+}
+
+test "P12 numeric records require canonical extension and stage atomically" {
+    let fields = [StateNumber { id: 1,count: 2,first: 0,width: 3,stride: 3,
+        signed: true,minimum: 5,maximum: 2,presence: .Some(6) }]
+    let image: Vec<u8> = [0]
+    let g = NumericGrant { id: 1,first: 0,count: 2,writable: true,readable: true }
+    for bad in [[1u8,5],[1,252],[0,1],[2,0],[1,3]] {
+        let r = try { numeric_write(mut image,[1],fields,g,1,0,2,[1,2,bad[0],bad[1]])? }
+        assert r is .Err(.Trap) && image[0] == 0
+    }
+    numeric_write(mut image,[1],fields,g,1,0,2,[1,253,1,2])?
+    assert image[0] == 0xd5
+    numeric_write(mut image,[1],fields,g,1,1,1,[0,0])?
+    assert numeric_read(image,[1],fields,g,1,0,2)? == [1u8,253,0,0]
+}
+
+test "P12 packed transfers enforce access direction and count bounds" {
+    let fields = [StateNumber { id: 1,count: 1025,first: 0,width: 1,stride: 1,maximum: 1 }]
+    let image: Vec<u8> = []
+    for i in 0..129 { image.push(0) }
+    let g = NumericGrant { id: 1,first: 0,count: 1025,readable: true }
+    assert numeric_read(image,[129],fields,g,1,1,1024)?.len() == 2048
+    for count in [0u64,1025] {
+        let r = try { numeric_read(image,[129],fields,g,1,0,count)? }
+        assert r is .Err(.Trap)
+    }
+    let denied = try { numeric_write(mut image,[129],fields,g,1,1,1,[1,1])? }
+    assert denied is .Err(.Denied)
+    g.writable = true
+    g.readable = false
+    let read = try { numeric_read(image,[129],fields,g,1,1,1)? }
+    assert read is .Err(.Denied)
+    for bad in [[0u8,0],[1,3]] {
+        let r = try { numeric_write(mut image,[129],fields,g,1,1,1,bad)? }
+        assert r is .Err(.Trap)
+    }
+    numeric_write(mut image,[129],fields,g,1,1,1,[1,1])?
+    assert image[0] == 2
+    g.first = 0xffffffff
+    let wide = try { numeric_write(mut image,[129],fields,g,1,1,1,[1,0])? }
+    assert wide is .Err(.Unsupported)
+}
+
+test "P12 Wasm validates unused capacity and Lua char preserves binary values" {
+    let memory: Vec<u8> = [9,9,9,9]
+    let data = lua_char([0,255])?
+    for size in [1u64,4,0xffffffff] {
+        let r = try { wasm_copy_out(mut memory,1,size,data)? }
+        assert r is .Err(.Trap) && memory == [9u8,9,9,9]
+    }
+    assert wasm_copy_out(mut memory,1,3,data)? == 2
+    assert memory == [9u8,0,255,9]
+    let values: Vec<i64> = []
+    for i in 0..257 {
+        let r = try { lua_char(values)? }
+        if i == 0 || i == 256 { assert r is .Err(.Trap) }
+        else { assert r is .Ok(_) }
+        values.push(0)
+    }
+    let negative = try { lua_char([-1])? }
+    assert negative is .Err(.Trap)
+}

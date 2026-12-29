@@ -29,7 +29,7 @@ priv fn StateNumber.order_key(f: StateNumber, n: u64) -> u64 {
     if f.signed { n ^ (1 << (f.width - 1)) } else { n }
 }
 
-priv fn StateNumber.admits(f: StateNumber, n: u64) -> bool {
+priv fn admits_number(f: StateNumber, n: u64) -> bool {
     if f.width < 64 && n >= (1 << f.width) { return false }
     let k = f.order_key(n)
     if k < f.order_key(f.minimum) || k > f.order_key(f.maximum) { return false }
@@ -84,7 +84,7 @@ priv fn StateNumber.validate(f: StateNumber, ends: [u64], image: [u8], mut used:
             reserve_bit(mut used,at+j)?
             if state_bit(image,at+j) { n = n | (1 << j) }
         }
-        if present && !f.admits(n) || !present && n != 0 { fail .Invalid }
+        if present && !admits_number(f,n) || !present && n != 0 { fail .Invalid }
     }
 }
 
@@ -124,6 +124,10 @@ priv fn checked_element(image: [u8], pages: [u64], fields: [StateNumber],
 pub fn read_state_number(image: [u8], pages: [u64], fields: [StateNumber],
     id: u64, index: u64) -> Option<u64> fails { ImageError } {
     let f = fields[checked_element(image,pages,fields,id,index)?]
+    read_element(image,f,index)
+}
+
+priv fn read_element(image: [u8],f: StateNumber,index: u64) -> Option<u64> {
     if f.presence is .Some(p) && !state_bit(image,p+index) { return .None }
     let at = f.first + index * f.stride
     let n: u64 = 0
@@ -139,8 +143,12 @@ pub fn edit_state_number(mut image: Vec<u8>, pages: [u64], fields: [StateNumber]
     id: u64, index: u64, replacement: Option<u64>) fails { ImageError } {
     let target = fields[checked_element(image,pages,fields,id,index)?]
     if replacement is .Some(n) {
-        if !target.admits(n) { fail .Invalid }
+        if !admits_number(target,n) { fail .Invalid }
     } else if target.presence == .None { fail .Invalid }
+    store_element(mut image,target,index,replacement)
+}
+
+priv fn store_element(mut image: Vec<u8>,target: StateNumber,index: u64,replacement: Option<u64>) {
     let at = target.first + index * target.stride
     let value = replacement ?? 0
     for j in 0..target.width { set_state_bit(mut image,at+j,((value >> j) & 1) != 0) }

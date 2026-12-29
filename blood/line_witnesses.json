@@ -4028,5 +4028,20 @@
   ["P1", 613, 615, "383de4766baa6bcafe2a8519843fde5f74891125d2dfa9722a9f6ee8dd9a1b05", "gts.P1 fitting removes measurements and collapses duplicate advice before dropping byte targets"],
   ["P1", 816, 817, "8765eaec55e56fdd794ecbb96390863b03a6af8c76b5293f580dce43cde1de6f", "gts.P1 fitting removes measurements and collapses duplicate advice before dropping byte targets"],
   ["P1", 1099, 1099, "11ee257e6f8fc2c85c6ae1fd5d0ee1a8bcc3950a70c484975f64bb8795e5ca09", "gts.P1 fitting removes measurements and collapses duplicate advice before dropping byte targets"],
-  ["P1", 1102, 1104, "aa614b408862ef2e62c9ecb6860a377c1b8ee8ee274e984d7cc9d4b25cf60830", "gts.P1 fitting removes measurements and collapses duplicate advice before dropping byte targets"]
+  ["P1", 1102, 1104, "aa614b408862ef2e62c9ecb6860a377c1b8ee8ee274e984d7cc9d4b25cf60830", "gts.P1 fitting removes measurements and collapses duplicate advice before dropping byte targets"],
+  ["P12", 451, 454, "00f1f8c5e580665222d29ad3a4244a7e44ae48c960e72bf6658b6015eb9fe4e6", "P12/publication.json#31"],
+  ["P12", 418, 419, "4a9eec6c00b579e9bef417baf2221fa765d0f057971c3684c4853492f1f1b178", "P12/publication.json#32"],
+  ["P12", 439, 439, "7481b9b5a1847a0e227e5c92d208968a540171db63010bbfb85b63a3b0bc38ab", "P12/publication.json#32"],
+  ["P12", 468, 469, "ee7b35dca2245171b47655cddecba82d5d44fb82cf9cbee3a35a89817ced9928", "P12/publication.json#33"],
+  ["P12", 416, 417, "e9047166886d2d427cc3dac3986491ff6eab1e83294a20c3262c015783d7c6a3", "P12/state-operations.json#42"],
+  ["P12", 525, 526, "a59fc4873b0b127105a4c205dc2567893c763d6a42fcba55eb06482783b785ed", "P12/state-operations.json#48"],
+  ["P12", 423, 424, "2828e1f5751ca1c057946abdf90c89c7283abad0c14873b22891c332457a9424", "P12/state-operations.json#49"],
+  ["P12", 438, 438, "b3c7bb358cd56447d834053b8115c9787701a55f655b2dc11c93797a7d6bd100", "P12/state-operations.json#49"],
+  ["P12", 413, 415, "d301b5bb9bdf404cc5a7bdc8976f586c94ff8f6fcd8da6e8047342cfa6c8a65d", "gts.P12 numeric records require canonical extension and stage atomically"],
+  ["P12", 418, 420, "dba8c2b835f5ac0538377c5acbcdac3538359c0c637ba57ad3b00a15337b0220", "gts.P12 numeric records require canonical extension and stage atomically"],
+  ["P12", 424, 424, "6dc3fd92080682b09b4d1dd9b217609741b39fdf3a64430873098a3807f17a71", "gts.P12 numeric records require canonical extension and stage atomically"],
+  ["P12", 421, 423, "1e7dc967e098fbbf4317ac4fba56fc627538b8b2370d2f7cd374ba984c1594ba", "gts.P12 packed transfers enforce access direction and count bounds"],
+  ["P12", 438, 439, "99fc2e49f60d25243545184eb50dcf502cecbd31b24560801017cd8c0e262acd", "gts.P12 packed transfers enforce access direction and count bounds"],
+  ["P12", 451, 455, "569d67945a43ede60aa5061a2990d6d62d11ee4ba27093c17c4377a8f377acc4", "gts.P12 Wasm validates unused capacity and Lua char preserves binary values"],
+  ["P12", 468, 469, "ee7b35dca2245171b47655cddecba82d5d44fb82cf9cbee3a35a89817ced9928", "gts.P12 Wasm validates unused capacity and Lua char preserves binary values"]
 ]

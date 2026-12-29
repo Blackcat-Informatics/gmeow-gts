@@ -41,3 +41,55 @@ priv fn integer_example(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fai
     }
     true
 }
+
+priv fn transfer_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,c: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    if c.field("input")?.as_str()? != "operation" { return false }
+    let edit = c.field("edit")?.as_str()?
+    if edit == "Supply integer 256 to char" {
+        let r = try { gts.lua_char([256])? }
+        if !(r is .Err(.Trap)) { fail BadExpectation {} }
+        out.push_str("\"trap\"")
+        return true
+    }
+    if edit == "Transfer the largest unsigned 64-bit integer" {
+        let bytes = std.enc.hex_str(gts.unsigned_argument(std.u64.MAX))
+        out.push_str("{\"bytes\":\"$bytes\"}")
+        return true
+    }
+    if edit == "Request a status transfer spanning entries 257 and 258 with only 257 admitted" {
+        let g = gts.NumericGrant { id: 1,first: 257,count: 1,readable: true }
+        let f = gts.StateNumber { id: 1,count: 1024,first: 0,width: 2,stride: 2,maximum: 3,codes: .Some([0,1,3]) }
+        let d = [0u8;256]
+        d[64] = 0xf3
+        let r = try { gts.numeric_read(d,[256],[f],g,1,257,2)? }
+        if !(r is .Err(.Denied)) { fail BadExpectation {} }
+        out.push_str("\"denied\"")
+        return true
+    }
+    let publication = checked_load(root,m,"P12/publication.json")?
+    let rows = std.json.Cursor.new(publication.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut rows)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let image: Vec<u8> = []
+    for i in 0..132 { image.push(0) }
+    image[30] = 44
+    let before = image.clone()
+    let g = gts.NumericGrant { id: 2,first: 7,count: 1,readable: true,writable: true }
+    if edit == "Read the three-byte exposure transfer with Wasm capacity two" {
+        let data = gts.numeric_read(image,l.pages,l.fields,g,2,7,1) catch { _ => { fail BadExpectation {} } }
+        let memory: Vec<u8> = [255,255,255]
+        let r = try { gts.wasm_copy_out(mut memory,0,2,data)? }
+        if !(r is .Err(.Trap)) || memory != [255u8,255,255] { fail BadExpectation {} }
+        out.push_str("{\"status\":\"trap\",\"copied\":0}")
+    } else if edit == "Supply presence byte two" {
+        let r = try { gts.numeric_write(mut image,l.pages,l.fields,g,2,7,1,[2,46,0])? }
+        if !(r is .Err(.Trap)) || image != before { fail BadExpectation {} }
+        out.push_str("{\"status\":\"trap\",\"staged\":0}")
+    } else if edit == "Write slot eight instead" {
+        let r = try { gts.numeric_write(mut image,l.pages,l.fields,g,2,8,1,[1,46,0])? }
+        if !(r is .Err(.Denied)) || image != before { fail BadExpectation {} }
+        out.push_str("\"denied\"")
+    } else { return false }
+    true
+}

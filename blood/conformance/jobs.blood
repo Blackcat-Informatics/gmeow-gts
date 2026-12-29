@@ -145,17 +145,18 @@ priv fn job_row(
     let names = fields_of(job)?
     if parts.before == "P12/publication.json" && access == "operation" {
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
-        if index > 11 && (index < 25 || index > 30) && (index < 38 || index > 43) { return false }
+        if index > 11 && (index < 25 || index > 33) && (index < 38 || index > 43) { return false }
         table.open(root,m,parts.before)?
         let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
         if index >= 2 {
             if names.len() != 1 || names[0] != "result" { fail BadExpectation {} }
-            if index >= 25 && index <= 30 {
+            if index >= 25 && index <= 33 {
                 let .Some(hash) = m.files.get_view(parts.before) else { fail BadExpectation {} }
                 if job.field("input_file")?.as_str()? != parts.before || job.field("input_sha256")?.as_str()? != hash {
                     fail BadExpectation {}
                 }
                 out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+                if index >= 31 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
                 return integer_example(mut out,std.json.Cursor.new(raw.view_of()))?
             }
             if index >= 38 { return observation_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),std.json.Cursor.new(table.rows[0].view_of()))? }
@@ -178,6 +179,7 @@ priv fn job_row(
         }
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
         if index >= 9 && index <= 17 || index >= 21 && index <= 26 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index == 42 || index == 48 || index == 49 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         return state_image_job(mut out,std.json.Cursor.new(raw.view_of()))?
     }
     if parts.before == "P7/admission.json" && job.field("input_file")?.as_str()? == parts.before {
