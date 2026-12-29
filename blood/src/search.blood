@@ -224,7 +224,9 @@ priv fn search_component(
         } else {
             let branch = !call.choices.is_empty()
             let twin_units: u64 = 0
-            if first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit, mut twin_units)? {
+            let failed = first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit, mut twin_units)?
+            if first_pass { walk.guarantee_twins = add(walk.guarantee_twins,twin_units) }
+            if failed {
                 failures.push(FailureSite {
                     path_position: path.len(), tied_cell: call.choices.len(), first: call.choices[0],
                 })

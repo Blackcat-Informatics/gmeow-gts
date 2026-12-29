@@ -3,6 +3,28 @@
 
 namespace conformance
 
+// Count unescaped column delimiters, including the two outside pipes.
+// A backslash inside a code span can protect an alternative in a cell.
+priv fn table_width(line: str,separator: bool) -> u64 {
+    if !line.ends_with("|") { return 0 }
+    let bytes = std.bytes.of_str(line)
+    let escaped = false
+    let count: u64 = 0
+    for b in bytes.view_of() {
+        if b == 124 && !escaped { count += 1 }
+        escaped = b == 92 && !escaped
+    }
+    if count < 3 { return 0 }
+    if separator {
+        let cells = line.split("|")
+        for i in 1..cells.len()-1 {
+            let cell = cells[i].trim()
+            if cell != "---" && cell != "---:" && cell != ":---" && cell != ":---:" { return 0 }
+        }
+    }
+    count-1
+}
+
 // Numbered sections may have lettered insertions before the next integer.
 // Sections beneath an unnumbered heading cannot inherit an earlier number.
 priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 {
@@ -13,10 +35,35 @@ priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 
     let depth: u64 = 0
     let n: u64 = 0
     let fenced = false
+    let opening: u64 = 0
+    let example: u64 = 0
+    let examples = ["1","2","3","4","5","5b","6","6/2","6/3","7","8","9","10","11","12"]
+    let columns: u64 = 0
+    let table: u64 = 0
     let first_section = true
     for line in text.lines() {
         n += 1
+        if !fenced && line.starts_with("|") {
+            let count = table_width(line,table == 1)
+            if count == 0 || table != 0 && count != columns { return n }
+            columns = count
+            if table < 2 { out.push_str("$part $n\n") }
+            table += 1
+            continue
+        }
+        if table != 0 && table < 3 { return n }
+        table = 0
         if line.starts_with("```") {
+            if fenced {
+                if line != "```" || n == opening+1 { return n }
+            } else {
+                opening = n
+                if line != "```text" {
+                    if part != "L1" || example >= examples.len() || line != "```example-${examples[example]}" { return n }
+                    example += 1
+                }
+            }
+            out.push_str("$part $n\n")
             fenced = !fenced
             continue
         }
@@ -83,6 +130,7 @@ priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 
         }
         out.push_str("$part $n\n")
     }
+    if table != 0 && table < 3 || part == "L1" && example != examples.len() { return n+1 }
     if depth < 2 || fenced { return n+1 }
     0
 }
@@ -111,7 +159,7 @@ priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.S
         let d = std.sys.Fs.read_text(std.path.join(root,file))?
         let line = outline(d,part,index,mut out)
         if line != 0 {
-            std.sys.Stdio.eprintln("$file line $line has an inconsistent heading or section number")
+            std.sys.Stdio.eprintln("$file line $line has an inconsistent heading, table or code fence")
             return 1
         }
     }
@@ -130,4 +178,18 @@ test "publication headings preserve numbered parents and the normative title" {
     }
     let insertion = "### 1.1 First\n### 1.1a Insertion\n### 1.2 Second\n"
     assert outline("$base$insertion","P1",index,mut out) == 0
+}
+
+test "publication tables keep escaped alternatives and examples keep their boundaries" {
+    let out = std.bytes.Bytes.new()
+    let base = "# GTS v2 specification\n## Scope\n"
+    let table = "| Kind | Value |\n|---|---:|\n"
+    assert outline("${base}${table}| field | a\\|b |\n","GTS-SPEC","",mut out) == 0
+    for bad in ["| field | a|b |","| field |"] {
+        assert outline("${base}${table}$bad","GTS-SPEC","",mut out) != 0
+    }
+    for block in ["```text\n```","```text\nx\n```text","```text\nx","```example-1\nx\n```"] {
+        assert outline("$base$block","GTS-SPEC","",mut out) != 0
+    }
+    assert outline("${base}```text\n| data\n```","GTS-SPEC","",mut out) == 0
 }

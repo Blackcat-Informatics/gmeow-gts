@@ -76,6 +76,8 @@ pub struct LabellingLimit {
 /// second pass makes walk charges. Each charge saturates before testing.
 @derive(Copy)
 priv struct Walk {
+    // The guarantee pass has its own bound, outside the limited walk.
+    guarantee_twins: u64 = 0
     charges: WalkCharges = WalkCharges {}
     limit: u64 = std.u64.MAX
     units: u64 = 0

@@ -191,6 +191,14 @@ def outline_lines(observer, docs, sources):
         for n, line in enumerate(lines, 1)
         if line.startswith("#")
     }
+    for part, lines in sources.items():
+        fenced = False
+        for n, line in enumerate(lines, 1):
+            if line.startswith("```"):
+                expected.add((part, n))
+                fenced = not fenced
+            elif not fenced and re.fullmatch(r"\|(?: *:?-{3}:? *\|)+", line):
+                expected.update(((part, n - 1), (part, n)))
     index = sources["GTS-SPEC"]
     start = index.index("## Normative documents")
     end = index.index("## Informative documents", start)
