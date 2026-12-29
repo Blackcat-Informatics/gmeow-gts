@@ -487,3 +487,261 @@ test "P8 an opened frame is refused for depth in either root only where no typed
     }
     assert wrong == 0
 }
+
+/// The n-th draw holds n in every byte, starting from 1.
+priv layer NumberedDraw: std.sys.Random {
+    let drawn: Atomic<u64> = Atomic.new(1u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        assert n == 64
+        Vec.filled(n, drawn.fetch_add(1, .Relaxed).to_u8())
+    }
+}
+
+priv fn wrap_outcome(recipients: [WrapRecipient]) -> str needs { std.sys.Random } fails { SealRefusal, std.os.Errno } {
+    let _ = example_pack().finish_for_recipients([3; 32], [9; 32], b"file", 0, recipients) catch {
+        SealRefusal.DuplicateRecipient => { return "repeated" }
+        SealRefusal.NoRecipients => { return "empty" }
+        std.os.Errno { code } if code == 5 => { return "entropy" }
+        _ => ?
+    }
+    "written"
+}
+
+test "P8 each wrap draws 64 bytes from the random service and a refused recipient list writes nothing" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let a = recipient_public_key([7; 32])
+    let b = recipient_public_key([8; 32])
+    provide { FailedDraw } { assert wrap_outcome([WrapRecipient.new(a)?])? == "entropy" }
+    provide { std.sys.Random.Fixed } {
+        assert wrap_outcome([WrapRecipient.new(a)?, WrapRecipient.new(a)?])? == "repeated"
+        assert wrap_outcome([])? == "empty"
+        assert wrap_outcome([WrapRecipient.new(a)?])? == "written"
+    }
+    assert try { WrapRecipient.new(a[..1215])? } is .Err(.InvalidRecipientKey)
+    let file = provide { NumberedDraw } {
+        example_pack().finish_for_recipients(sk, id, b"file", 0, [WrapRecipient.new(a)?, WrapRecipient.new(b)?])?
+    }
+    // Entries stand in the order of the recipient identifiers and take the draws in that order.
+    let order = if byte_order(recipient_key_id(a), recipient_key_id(b)) == .Less { [a, b] } else { [b, a] }
+    let at: u64 = 0
+    for i in 0..2 {
+        let coins: [u8; 64] = [(i + 1).to_u8(); 64]
+        let enc: [u8; 1120] = [0; 1120]
+        let shared: [u8; 32] = [0; 32]
+        assert xwing_encap(order[i], coins, mut enc, mut shared)
+        let found = false
+        while !found && at + 1120 <= file.len() {
+            if file[at..at + 1120] == enc[..] { found = true } else { at += 1 }
+        }
+        assert found
+    }
+}
+
+test "P8 a writer derives no search index from sealed bytes and stores every sealed payload plain" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let graph = IriGraph {
+        iris: ["https://example.org/a", "https://example.org/p"],
+        quads: [Quad { subject: 0, predicate: 1, object: 0, graph: .None }], empty_graphs: [],
+    }
+    for sealed in [false, true] {
+        let w = Writer.new()
+        w.iri_graph(graph)?
+        if sealed {
+            write_key(mut w, id, b"index", 0, b"")
+            let unit = sealed_record(w.keys, 3, b"\x81\x01", b"clear only to key holders")?
+            write_seal(mut w, sk, id, b"index", move unit)
+        }
+        let size = w.out.len()
+        let count = w.ordinary_count()
+        for plan in [
+            IndexPlan { first: 0, count: 2, families: [1, 2, 3, 4, 5, 6] },
+            IndexPlan { first: 0, count, families: [1] }, IndexPlan { first: 0, count: 2, predicate: .Some(2) },
+        ] {
+            let result = try { w.index_interval(plan, Capacity {})? }
+            if sealed {
+                assert result is .Err(e) && e == .Unavailable
+                assert w.out.len() == size
+            } else {
+                assert result is .Ok(_)
+                break
+            }
+        }
+    }
+    // A content segment that holds an index of its clear units is not sealed.
+    let w = Writer.new()
+    let _ = w.searchable_blob(b"searchable text", .None, .Candidate)?
+    assert try { w.prepare_sealed()? } is .Err(.IneligibleFrame)
+    // Six thousand equal bytes stay one stored payload of that length.
+    let long: Vec<u8> = Vec.filled(6000, 97)
+    let q = Writer.new()
+    let _ = q.blob(long, .None)
+    let bytes = q.prepare_sealed()?.finish(sk, id, b"plain", 0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let r = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    assert r.segments[0].frames[1].length > 6000 && r.segments[0].frames[1].fold == .Folded
+    assert r.blobs is .Some(names) && names.len() == 1
+}
+
+priv fn raw_key(mut w: Writer, id: [u8; 32], cipher: u8, recipients: u64, entries: [u8]) {
+    let content = std.bytes.Bytes.new()
+    content.push_bytes(b"\x82\x01")
+    put_uint(mut content, recipients)
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x82\x81\x83")
+    put_bytes(mut payload, id)
+    payload.push_byte(cipher)
+    payload.push_bytes(b"\x41\x78")
+    put_array(mut payload, recipients)
+    payload.push_bytes(entries)
+    let _ = emit(mut w, KEYS, content, payload)
+}
+
+test "P8 a foreign registry leaves an unknown cipher, suite or sealed storage without a violation" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    // An entry of suite 9 with lengths that suite 1 refuses.
+    let entry = std.bytes.Bytes.new()
+    entry.push_bytes(b"\x85\x09")
+    put_bytes(mut entry, id)
+    put_bytes(mut entry, id)
+    entry.push_bytes(b"\x40\x40")
+    // Cases: a known file, an unknown cipher, an unknown suite, an unknown storage tag and an unknown codec.
+    for registry in [2u8, 3] {
+        for case in 0..5 {
+            let w = Writer.new()
+            w.out.set(3, registry)
+            w.last = w.keys.header_id(w.out)
+            w.opener_id = w.last
+            w.peaks = new_peaks(w.last)
+            if case == 2 { raw_key(mut w, id, 1, 1, entry) } else { raw_key(mut w, id, if case == 1 { 9 } else { 1 }, 0, b"") }
+            let fields = pack_fields(example_pack())
+            let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
+            // The record ends in 81 01 (plain storage) and the 44 payload bytes with their head, then zeros.
+            if case > 2 {
+                let whole = std.bytes.Bytes.new()
+                let mark: u64 = 0
+                while padded.view_of()[mark..mark + 4] != b"\x81\x01\x58\x2c" { mark += 1 }
+                whole.push_bytes(padded.view_of()[..mark])
+                if case == 3 { whole.push_bytes(b"\x81\x09") } else { whole.push_bytes(b"\x82\x02\x18\x63") }
+                whole.push_bytes(padded.view_of()[mark + 2..mark + 48])
+                whole.resize(padded_length(whole.len()), 0)
+                padded = move whole
+            }
+            write_seal(mut w, sk, id, b"x", move padded)
+            let _ = w.commit()
+            let bytes = w.finish()
+            let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+            defer input.wipe()
+            let r = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input)?
+            let key = r.segments[0].frames[0].clone()
+            let seal = r.segments[0].frames[1].clone()
+            assert key.payload == .Verified
+            // The opened pack holds one chunk that no recipe names, and no member index follows it (P8-45).
+            let opened = seal.fold == .Folded && seal.findings.len() == 2 && seal.findings[0].code == .UnreferencedUnit
+                && seal.findings[1].code == .IndexClaimFailed && seal.findings[1].reason == .Some(.SealedMembers)
+            if registry == 2 {
+                assert key.findings.is_empty() && key.fold == .Folded
+                if case == 1 {
+                    assert seal.fold == .Opaque(.MissingKey) && seal.findings.len() == 1
+                    let f = seal.findings[0]
+                    assert f.code == .SegmentKeyNotHeld && f.count == .Some(1) && f.position == .Some(2)
+                } else if case > 2 {
+                    assert seal.fold == .Opaque(.UnknownCodec) && seal.payload == .Unchecked(.UnknownCodec)
+                    assert seal.findings.len() == 1 && seal.findings[0].code == .UnknownEnumerationValue
+                    assert seal.findings[0].reason == .Some(.UnknownCodec)
+                } else { assert opened }
+            } else if case == 0 {
+                assert key.fold == .Folded && opened
+            } else if case < 3 {
+                assert key.fold == .Opaque(.Malformed) && key.findings.len() == 1
+                assert key.findings[0].code == .MalformedValue && key.findings[0].reason == .Some(.UnregisteredValue)
+            } else {
+                assert seal.fold == .Opaque(.Malformed) && seal.findings.len() == 1
+                assert seal.findings[0].code == .MalformedValue && seal.findings[0].reason == .Some(.UnregisteredValue)
+            }
+        }
+    }
+}
+
+/// Append a frame of any type. A wrong predecessor breaks its link and a wrong digest damages its payload.
+priv fn raw_frame(
+    mut w: Writer, kind: u64, critical: bool, content: [u8], payload: [u8], unknown_codec: bool, linked: bool, intact: bool,
+) {
+    let digest = w.keys.payload_digest(payload)
+    if !intact { digest[0] ^= 1 }
+    put_array(mut w.out, 11)
+    put_uint(mut w.out, FRAME)
+    let start = w.out.len()
+    put_uint(mut w.out, kind)
+    put_bool(mut w.out, critical)
+    put_bool(mut w.out, false)
+    w.out.push_bytes(content)
+    put_uint(mut w.out, payload.len())
+    put_bytes(mut w.out, digest)
+    let other: [u8; 32] = [1; 32]
+    let id = w.keys.frame_id(if linked { w.last } else { other }, w.out.view_of()[start..])
+    if unknown_codec {
+        w.out.push_bytes(b"\x83\x02\x18\x63")
+        put_bytes(mut w.out, [0u8; 16])
+    } else { w.out.push_bytes(b"\x81\x01") }
+    put_bytes(mut w.out, payload)
+    put_bytes(mut w.out, id)
+    put_array(mut w.out, 0)
+    push_leaf(mut w.peaks, id)
+    w.last = id
+}
+
+test "P8 a frame to which several opaque reasons apply takes the first in the stated order" {
+    // The frame may follow a fold stop. Its type is unassigned (99), a blob whose flags break its row, a blob or a seal.
+    // Fields: after a stop, type, critical (for a blob: flags of its row), unknown codec, linked, intact, decoded limit, expected reason.
+    let cases: [(bool, u64, bool, bool, bool, bool, u64, Opaque)] = [
+        (true, 9, false, false, false, false, 1000, .Malformed),
+        (false, 9, false, false, false, false, 1000, .Malformed),
+        (false, 9, false, false, true, true, 3, .Malformed),
+        (true, 9, true, false, false, false, 1000, .ChainBreak),
+        (false, 99, true, true, false, true, 1000, .ChainBreak),
+        (true, 9, true, false, true, false, 1000, .Stopped),
+        (true, 99, true, true, true, true, 1000, .Stopped),
+        (false, 99, true, false, true, false, 1000, .Damaged),
+        (false, 18, true, false, true, false, 1000, .Damaged),
+        (false, 99, true, true, true, true, 1000, .UnsupportedCritical),
+        (false, 99, true, false, true, true, 3, .UnsupportedCritical),
+        (false, 99, false, true, true, true, 1000, .UnknownCodec),
+        (false, 99, false, false, true, true, 3, .ExceedsCapacity),
+        (false, 18, true, false, true, true, 100, .ExceedsCapacity),
+        (false, 18, true, false, true, true, 1000, .MissingKey),
+        (false, 99, false, false, true, true, 1000, .UnknownFrameType),
+    ]
+    let id: [u8; 32] = [9; 32]
+    // Bit i is set when case i has another outcome.
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i]
+        let w = Writer.new()
+        w.out.set(3, 2)
+        w.last = w.keys.header_id(w.out)
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        if c.0 { raw_frame(mut w, 98, true, b"\x80", b"", false, true, true) }
+        if c.1 == SEALED { write_key(mut w, id, b"order", 0, b"") }
+        let at = w.ordinary_count()
+        let content = std.bytes.Bytes.new()
+        let payload: Vec<u8> = b"unit".to_vec()
+        if c.1 == SEALED {
+            content.push_bytes(b"\x83\x00\x01")
+            put_bytes(mut content, [5u8; 32])
+            payload = Vec.filled(112, 5)
+        } else if c.1 == 99 { content.push_byte(0x80) } else {
+            content.push_bytes(b"\x82")
+            put_bytes(mut content, w.keys.unit_digest(payload))
+            put_media(mut content, .None)
+        }
+        raw_frame(mut w, c.1, if c.1 == BLOB { c.2 == is_critical(BLOB) } else { c.2 }, content, payload, c.3, c.4, c.5)
+        let r = read(w.finish(), ReadOptions { capacity: Capacity { decoded_bytes_per_frame: c.6 } })?
+        if r.segments[0].frames[at].fold != .Opaque(c.7) { wrong |= 1 << i }
+    }
+    assert wrong == 0
+}

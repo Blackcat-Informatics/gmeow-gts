@@ -126,6 +126,41 @@
   "Binds the author of a profile: the kinds of rule that a check can state."
  ],
  [
+  "P8",
+  346,
+  349,
+  "b3a719e4d69211692190137af78ed4340fe21a12a71df271818e6419c1b84b3f",
+  "Binds whoever makes the segment key: its source of entropy."
+ ],
+ [
+  "P8",
+  350,
+  350,
+  "d026d15243c325357e018a1969307c23a30aaf001473259c85685cc537f4d5b3",
+  "Binds whoever names the segment key: the identifier is independent of the key."
+ ],
+ [
+  "P8",
+  628,
+  630,
+  "0452c279b7edb6609fc91423a2b5bf9c5889a262d6131af83242a7e448da7e59",
+  "Binds the holders of one segment key: the count that they share."
+ ],
+ [
+  "P8",
+  646,
+  648,
+  "d3715faadda295241d531fe3f9e8f17ff035e070001c6e750964946197b8d112",
+  "Binds the holder who seals several files under one key: a context for each."
+ ],
+ [
+  "P8",
+  1301,
+  1305,
+  "fff3f8055fdec3c9f365ebf9fff7c50d0de0ec3e561a7256c5ae3622a3193fba",
+  "Binds the client's operator: how to fetch when offsets and timing are private."
+ ],
+ [
   "P12",
   659,
   661,
