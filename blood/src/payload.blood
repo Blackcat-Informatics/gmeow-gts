@@ -190,6 +190,14 @@ priv fn judge_content(
         s.states[i].admitted = false
     }
     let content = Content {}
+    if s.states[i].admitted && e.frame_type == .Some(STATE_PAGE) {
+        let page = try { check_page_header(d[e.at[4]..e.at[5]],s.registry,e.decoded_length ?? 0)? }
+        if page is .Err(v) {
+            s.states[i].admitted = false
+            content_finding(mut s.report.frames[i],content_fault(STATE_PAGE,v.reason))
+        }
+        return
+    }
     let saved = std.mem.replace(mut s.states[i].pending, .None)
     if s.states[i].admitted && saved is .Some(p) {
         if e.frame_type == .Some(CERTIFICATION) {

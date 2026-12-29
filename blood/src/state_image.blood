@@ -1,0 +1,187 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Numeric part of a resolved P12 layout. Store signed values and bounds
+/// as width-bit two's complement. A present dictionary lists enum codes.
+pub struct StateNumber {
+    pub id: u64
+    pub count: u64
+    pub first: u64
+    pub width: u64
+    pub stride: u64
+    pub presence: Option<u64> = .None
+    pub signed: bool = false
+    pub minimum: u64 = 0
+    pub maximum: u64
+    pub codes: Option<Vec<u64>> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImageError {
+    Invalid
+    Overflow
+    Capacity
+}
+
+priv fn StateNumber.order_key(f: StateNumber, n: u64) -> u64 {
+    if f.signed { n ^ (1 << (f.width - 1)) } else { n }
+}
+
+priv fn StateNumber.admits(f: StateNumber, n: u64) -> bool {
+    if f.width < 64 && n >= (1 << f.width) { return false }
+    let k = f.order_key(n)
+    if k < f.order_key(f.minimum) || k > f.order_key(f.maximum) { return false }
+    if f.codes is .Some(codes) { return codes.contains(n) }
+    true
+}
+
+priv fn state_bit(d: [u8], at: u64) -> bool {
+    (d[at / 8] & (1u8 << (at % 8).to_u8())) != 0
+}
+
+priv fn set_state_bit(mut d: Vec<u8>, at: u64, value: bool) {
+    let mask = 1u8 << (at % 8).to_u8()
+    if state_bit(d,at) != value { d[at / 8] = d[at / 8] ^ mask }
+}
+
+priv fn reserve_bit(mut used: Vec<u8>, at: u64) fails { ImageError } {
+    if state_bit(used,at) { fail .Invalid }
+    set_state_bit(mut used,at,true)
+}
+
+priv fn StateNumber.validate(f: StateNumber, ends: [u64], image: [u8], mut used: Vec<u8>) fails { ImageError } {
+    if f.count == 0 || f.width == 0 || f.width > 64 || f.stride < f.width { fail .Invalid }
+    let last = f.count - 1
+    if last > (std.u64.MAX - f.first) / f.stride { fail .Overflow }
+    let start = f.first + last * f.stride
+    if f.width - 1 > std.u64.MAX - start { fail .Overflow }
+    if f.presence is .Some(p) && last > std.u64.MAX - p { fail .Overflow }
+    let bits = image.len() * 8
+    if start + (f.width - 1) >= bits { fail .Invalid }
+    if f.presence is .Some(p) && p + last >= bits { fail .Invalid }
+    if f.width < 64 && (f.maximum >= (1 << f.width) || f.minimum >= (1 << f.width)) { fail .Invalid }
+    if f.order_key(f.minimum) > f.order_key(f.maximum) { fail .Invalid }
+    if f.codes is .Some(codes) {
+        if f.signed || codes.is_empty() { fail .Invalid }
+        for i in 0..codes.len() {
+            if codes[i] < f.minimum || codes[i] > f.maximum || i > 0 && codes[i-1] >= codes[i] { fail .Invalid }
+        }
+    }
+    let page: u64 = 0
+    for i in 0..f.count {
+        let at = f.first + i * f.stride
+        while at >= ends[page] { page += 1 }
+        if at + f.width > ends[page] { fail .Invalid }
+        let present = true
+        if f.presence is .Some(p) {
+            reserve_bit(mut used,p+i)?
+            present = state_bit(image,p+i)
+        }
+        let n: u64 = 0
+        for j in 0..f.width {
+            reserve_bit(mut used,at+j)?
+            if state_bit(image,at+j) { n = n | (1 << j) }
+        }
+        if present && !f.admits(n) || !present && n != 0 { fail .Invalid }
+    }
+}
+
+priv fn checked_element(image: [u8], pages: [u64], fields: [StateNumber],
+    id: u64, index: u64) -> u64 fails { ImageError } {
+    if pages.len() > 4096 || fields.len() > 4096 { fail .Capacity }
+    let ends: Vec<u64> = []
+    let size: u64 = 0
+    for n in pages {
+        if n == 0 { fail .Invalid }
+        if n > 65536 { fail .Capacity }
+        size += n
+        ends.push(size * 8)
+    }
+    if size == 0 || size != image.len() { fail .Invalid }
+    let used: Vec<u8> = []
+    for i in 0..size { used.push(0) }
+    let previous: u64 = 0
+    let selected = fields.len()
+    for i in 0..fields.len() {
+        let f = fields[i]
+        if f.id <= previous { fail .Invalid }
+        previous = f.id
+        f.validate(ends,image,mut used)?
+        if f.id == id { selected = i }
+    }
+    for i in 0..size {
+        if (image[i] & used[i]) != image[i] { fail .Invalid }
+    }
+    if selected == fields.len() { fail .Invalid }
+    let target = fields[selected]
+    if index >= target.count { fail .Invalid }
+    selected
+}
+
+/// Read a validated numeric image, distinguishing an absent value from zero.
+pub fn read_state_number(image: [u8], pages: [u64], fields: [StateNumber],
+    id: u64, index: u64) -> Option<u64> fails { ImageError } {
+    let f = fields[checked_element(image,pages,fields,id,index)?]
+    if f.presence is .Some(p) && !state_bit(image,p+index) { return .None }
+    let at = f.first + index * f.stride
+    let n: u64 = 0
+    for j in 0..f.width {
+        if state_bit(image,at+j) { n = n | (1 << j) }
+    }
+    .Some(n)
+}
+
+/// Validate a numeric image before editing a single element. An absent
+/// replacement clears a nullable element. On error the image is unchanged.
+pub fn edit_state_number(mut image: Vec<u8>, pages: [u64], fields: [StateNumber],
+    id: u64, index: u64, replacement: Option<u64>) fails { ImageError } {
+    let target = fields[checked_element(image,pages,fields,id,index)?]
+    if replacement is .Some(n) {
+        if !target.admits(n) { fail .Invalid }
+    } else if target.presence == .None { fail .Invalid }
+    let at = target.first + index * target.stride
+    let value = replacement ?? 0
+    for j in 0..target.width { set_state_bit(mut image,at+j,((value >> j) & 1) != 0) }
+    if target.presence is .Some(p) { set_state_bit(mut image,p+index,replacement != .None) }
+}
+
+test "P12 signed limits and clearing a present value preserve neighbouring bits" {
+    let image: Vec<u8> = [0x80]
+    let fields = [StateNumber { id: 1,count: 1,first: 0,width: 3,stride: 3,
+        signed: true,minimum: 5,maximum: 2,presence: .Some(3) },
+        StateNumber { id: 2,count: 1,first: 7,width: 1,stride: 1,maximum: 1 }]
+    for value in [5u64,2,0] {
+        edit_state_number(mut image,[1],fields,1,0,.Some(value))?
+        assert image[0] == 0x88 + value.to_u8()
+    }
+    for value in [4u64,3,8] {
+        let ok: Option<()> = try { edit_state_number(mut image,[1],fields,1,0,.Some(value))? }
+        assert ok == .None && image[0] == 0x88
+    }
+    edit_state_number(mut image,[1],fields,1,0,.None)?
+    assert image[0] == 0x80
+}
+
+test "P12 rejects split values, aliased presence, dirty padding and absent data before mutation" {
+    for i in 0..6 {
+        let image: Vec<u8> = [0,0]
+        let f = StateNumber { id: 1,count: 1,first: 0,width: 2,stride: 2,maximum: 3,presence: .Some(8) }
+        let index: u64 = 0
+        match i {
+            0 => {
+                f.first = 7
+                f.presence = .None
+            }
+            1 => f.presence = .Some(1)
+            2 => image[1] = 2
+            3 => image[0] = 1
+            4 => index = 1
+            _ => f.presence = .Some(16)
+        }
+        let before = image.clone()
+        let result = try { edit_state_number(mut image,[1,1],[f],1,index,.Some(2))? }
+        assert result is .Err(.Invalid) && image == before
+    }
+}

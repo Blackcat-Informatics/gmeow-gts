@@ -160,3 +160,57 @@ priv fn blank_result(mut out: std.bytes.Bytes, name: str, r: gts.Report, input: 
     out.push_str("}")
     true
 }
+
+priv fn automorphic_labels(mut out: std.bytes.Bytes,source: [u8],input: [u8],exchanged: [u8]) -> bool fails { BadExpectation } {
+    let compact = gts.compact(source,gts.ReadOptions {},gts.CompactOptions {}) catch { _ => { fail BadExpectation {} } }
+    let .Written(canonical) = compact.result else { return false }
+    if canonical != input { return false }
+    let first = paired_nodes(compact.source)?
+    let report = gts.read(input,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let second = paired_nodes(report)?
+    if first.len() != 2 || second.len() != 2 || report.segments.len() != 1 { return false }
+    if report.segments[0].canonical_result.labelling != .Verified { return false }
+    let .Some(content) = report.content else { return false }
+    let .Quad(row) = content.lines[0] else { return false }
+    let .Triple { object: inner,.. } = content.terms[row.object] else { return false }
+    let .Triple { object: leaf,.. } = content.terms[inner] else { return false }
+    let .Iri(c) = content.terms[leaf] else { return false }
+    let stored: Vec<str> = []
+    let permutation: Vec<u64> = []
+    let ids: Vec<u64> = []
+    for node in first {
+        let label = std.bytes.Bytes.new()
+        snap_uint(mut label,node.blank)
+        stored.push(std.enc.hex_str(label))
+        let name = std.text.from_utf8_slice(label.view_of()) catch { _ => { fail BadExpectation {} } }
+        for j in 0..second.len() { if second[j].label == "_:(0,$name)" { ids.push(j) } }
+    }
+    if ids.len() != 2 { return false }
+    for i in ids {
+        for j in 0..first.len() { if first[j].blank == second[i].blank { permutation.push(j) } }
+    }
+    if permutation.len() != 2 { return false }
+    let u = second[ids[0]]
+    let w = second[ids[1]]
+    if c != "http://e/c" { return false }
+    let prefix = c[..c.len()-1]
+    let swapped = gts.exchanged_labels_example(prefix) catch { _ => { fail BadExpectation {} } }
+    if swapped != exchanged { return false }
+    let negative = gts.read(swapped,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let levels = negative.segments[0].canonical_result
+    if levels.structure != .Verified || !(levels.labelling is .Failed(_)) { return false }
+    let .Some(diff) = levels.first_difference() else { return false }
+    if diff.check != .Labelling { return false }
+    let same = permutation[0] == 0 && permutation[1] == 1
+    out.push_str(",\"result\":{\"c\":${std.json.encode(c)},\"tried\":[[${std.json.encode(c[c.len()-1..])},$same]]")
+    out.push_str(",\"Pu\":${u.blank},\"Pw\":${w.blank},\"Pnu\":${u.position},\"Pnw\":${w.position}")
+    out.push_str(",\"Tau\":{\"u0\":\"u${permutation[0]}\",\"u1\":\"u${permutation[1]}\"}")
+    out.push_str(",\"stored_labels\":{\"u0\":\"${stored[0]}\",\"u1\":\"${stored[1]}\"}")
+    out.push_str(",\"positions_of_the_first_run\":{\"${first[0].label}\":${first[0].blank},\"${first[1].label}\":${first[1].blank}}")
+    out.push_str(",\"term_nodes\":{\"n0\":{\"d\":\"${u.d}\",\"source_identifier\":\"815820${u.d}\",\"position\":${u.position}}")
+    out.push_str(",\"n1\":{\"d\":\"${w.d}\",\"source_identifier\":\"815820${w.d}\",\"position\":${w.position}}}")
+    out.push_str(",\"canonical_sha256\":\"${std.enc.hex_str(std.crypto.sha256(canonical))}\",\"canonical_bytes\":${canonical.len()}")
+    out.push_str(",\"labelling\":[\"verified\"],\"second_case\":{\"structure\":[\"verified\"],\"labelling\":[\"failed\"]")
+    out.push_str(",\"first_difference\":[\"labelling\",${diff.position}],\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(swapped))}\"}}")
+    true
+}

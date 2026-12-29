@@ -602,6 +602,24 @@ and repaired bytes. An unavailable canonical level or an unsupported
 digest returns `ResultUnavailable` and leaves the buffer
 unchanged. The encoded findings can still reveal sealed content.
 
+### Inspect working pages and edit numeric images
+
+A whole read checks a linked, verified state page under P12-4. It checks
+the revision, release and definition pin, bank, coordinate and slot length.
+It leaves the slot opaque and excludes the page from the ordinary chain.
+
+Use `read_state_number` and `edit_state_number` for a logical image
+whose resolved layout contains only numeric and enum fields. Supply the
+page lengths and the complete list of `StateNumber` fields in ID order.
+Use the low bits of a two's complement value at the field width for
+signed values and bounds. Supply the sorted codes of an admitted enum
+dictionary. An absent value clears its bits and its presence bit.
+Both calls validate the whole image. A refused edit leaves it unchanged.
+
+The caller resolves the definition and verifies the dictionary pins.
+An edit changes the supplied image in memory. It does not publish a
+generation or establish the currency of a working file.
+
 ### Check a wire position
 
 Use `gts.cbor.Walker.new().reaches(bytes, hint)` to test an offset

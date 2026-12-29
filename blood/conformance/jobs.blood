@@ -143,6 +143,16 @@ priv fn job_row(
         return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
     }
     let names = fields_of(job)?
+    if parts.before == "P12/state-operations.json" && access == "operation" {
+        if names.len() != 1 || names[0] != "result" || job.field("input_file")?.as_str()? != parts.before { fail BadExpectation {} }
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        table.open(root,m,parts.before)?
+        let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+        let .Some(hash) = m.files.get_view(parts.before) else { fail BadExpectation {} }
+        if job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+        return state_image_job(mut out,std.json.Cursor.new(raw.view_of()))?
+    }
     if parts.before == "P7/admission.json" && job.field("input_file")?.as_str()? == parts.before {
         let raw = checked_load(root,m,parts.before)?
         if raw.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
@@ -282,6 +292,12 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if parts.before == "P7/canonical__labels-automorphic.json" {
+        let original = checked_load(root,m,"P3/lowering-blank-inside.bin")?
+        if !whole_fields(mut out,c,input,["read_result"],parts.before)? { return false }
+        let exchanged = checked_load(root,m,"P7/canonical__check__exchanged-labels.bin")?
+        return automorphic_labels(mut out,original.bytes,input,exchanged.bytes)?
+    }
     if projection { return fidelity(mut out,c,input,twins,names.contains("strict_visible"))? }
     if paired {
         let path = resolve_input(m, parts.before, c.field("source_file")?.as_str()?)?

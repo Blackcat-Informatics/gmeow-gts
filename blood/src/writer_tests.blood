@@ -167,3 +167,77 @@ test "writer rejects undefined ids and repeated annotation aliases before emitti
     assert try { w.iri_graph(g)? } is .Err(_)
     assert w.finish() == PLAIN
 }
+
+test "P7 minimal and torn reads encode every field with the second only reader claim" {
+    let w = Writer.new()
+    let _ = w.commit()
+    let file = w.finish()
+    let opts = ReadOptions { capacity: Capacity {
+        decoded_bytes_per_read: 68719476736, items_per_read: 67108864,
+        rebuilt_bytes_per_read: 137438953472, formed_bytes_per_read: 137438953472,
+    } }
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes(std.enc.hex_decode_vec("870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080")?)
+    assert expected.len() == 85
+    expected.push_bytes(std.enc.hex_decode_vec("870281920000187d810182025820")?)
+    expected.push_bytes(gts.hash.Contexts.new().header_id(PLAIN))
+    expected.push_bytes(std.enc.hex_decode_vec("820203820201810101030101008085f4820205820205820205810182025820")?)
+    let empty = std.enc.hex_decode_vec("bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e")?
+    expected.push_bytes(empty)
+    expected.push_bytes(std.enc.hex_decode_vec("818b010b187282020e0181018101808102808080")?)
+    assert expected.len() == 85 + 3 + 126
+    for torn in [false,true] {
+        let record = std.bytes.Bytes.new()
+        record.push_bytes(expected)
+        if torn {
+            append(mut file,b"\x8b\x02\x0e")
+            record.push_bytes(std.enc.hex_decode_vec("8187098101810181018202187d8202038101")?)
+        } else { record.push_byte(0x80) }
+        record.push_bytes(b"\x82\x02\x58\x20")
+        record.push_bytes(empty)
+        record.push_bytes(b"\x82\x01\x00")
+        if torn { record.push_bytes(b"\x05\x01") } else { record.push_bytes(b"\x02\x00") }
+        let actual = std.bytes.Bytes.new()
+        let r = read(file,opts)?
+        r.encode(mut actual)?
+        assert actual.len() == (if torn { 273 } else { 256 })
+        assert actual.view_of() == record.view_of()
+    }
+}
+
+test "P7 payload damage and a healed commit preserve the empty fold and leave one frame out" {
+    let w = Writer.new()
+    let entries = std.bytes.Bytes.new()
+    let c = describe_unit(w.keys.unit_digest(b"x"),1,mut entries)
+    let _ = emit(mut w,CHUNK,c,b"x")
+    let first = w.out.len()
+    let _ = w.commit()
+    let second = w.out.len()
+    let _ = w.commit()
+    let bytes = w.finish()
+    bytes[first-36] ^= 1
+    bytes[second-2] ^= 1
+    let r = read(bytes,ReadOptions {})?
+    let s = r.segments[0]
+    assert s.anchored_frames == 3 && s.committed_frames == 3 && s.integrity == .Damaged
+    assert r.end == .AtValidCommit && r.left_out == 1 && r.visible.complete()
+    assert s.frames[0].link == .Linked && s.frames[0].fold == .Opaque(.Damaged)
+    assert s.frames[1].link == .Healed && s.frames[2].link == .Linked
+    for i in 0..3 {
+        let f = s.frames[i]
+        if i > 0 { assert f.payload == .Verified && f.fold == .NotContent }
+        if i == 2 { assert f.findings.is_empty() }
+        else {
+            assert f.findings.len() == 1
+            let finding = f.findings[0]
+            assert finding.position == .Some(i+1) && finding.offset == .Some(f.offset) && finding.length == .Some(f.length)
+            if i == 0 { assert finding.code == .DamagedFrame && finding.reason == .Some(.PayloadDigest) }
+            else { assert finding.code == .HealedLink && finding.reason == .None }
+        }
+    }
+    let .Present(digest) = r.content_digest else {
+        assert false
+        return
+    }
+    assert std.enc.hex_str(digest) == "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
+}

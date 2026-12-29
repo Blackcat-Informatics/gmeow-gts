@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn state_image_job(mut out: std.bytes.Bytes, c: std.json.Cursor) -> bool fails { std.json.Bad,BadExpectation } {
+    let label = c.field("label")?.as_str()?
+    let status = c.field("input")?.as_str()? == "status"
+    if !status && c.field("input")?.as_str()? != "crate" { return false }
+    let image: Vec<u8> = []
+    let pages: Vec<u64> = []
+    let fields: Vec<gts.StateNumber> = []
+    if status {
+        pages.push(256)
+        fields.push(gts.StateNumber { id: 1, count: 1024, first: 0, width: 2, stride: 2,
+            maximum: 3, codes: .Some([0,1,3]) })
+    } else {
+        pages.push(64)
+        pages.push(68)
+        fields.push(gts.StateNumber { id: 1, count: 32, first: 0, width: 16, stride: 32,
+            signed: true, minimum: 32768, maximum: 32767, presence: .Some(1024) })
+        let first: u64 = 16
+        let stride: u64 = 32
+        if label == "alias" && c.field("edit")?.as_str()? == "Set the first exposure bit to zero" { first = 0 }
+        if label == "overflow" && c.field("edit")?.as_str()? == "Set the exposure stride to 18446744073709551615" { stride = std.u64.MAX }
+        fields.push(gts.StateNumber { id: 2, count: 32, first, width: 16, stride, maximum: 65535 })
+    }
+    for size in pages { for i in 0..size { image.push(0) } }
+    if status { image[64] = 0xf3 } else { image[30] = 44 }
+    let keys = gts.hash.Contexts.new()
+    let initial = std.enc.hex_str(keys.unit_digest(image))
+    if status {
+        if initial != "75f87b347d74e12e233e07faf10e560e11586a6ecbbc5bf78a257ccd25f4b8e9" { fail BadExpectation {} }
+    } else if initial != "d81d6dd27f528e5529bd31351f843c29cb2887733b14559e859d147d461f2b18" { fail BadExpectation {} }
+    if label == "initial" {
+        let t = gts.read_state_number(image,pages,fields,1,7) catch { _ => { fail BadExpectation {} } }
+        let e = gts.read_state_number(image,pages,fields,2,7) catch { _ => { fail BadExpectation {} } }
+        if t != .None { fail BadExpectation {} }
+        let .Some(minutes) = e else { fail BadExpectation {} }
+        let nonzero: Vec<Vec<u64>> = []
+        for i in 0..image.len() {
+            if image[i] != 0 { nonzero.push([i,image[i].to_u64()]) }
+        }
+        out.push_str("{\"length\":${image.len()},\"nonzero_bytes\":${std.json.encode(nonzero)},\"temperature_7\":\"absent\",\"exposure_7\":$minutes}")
+        return true
+    }
+    let id: u64 = 2
+    let index: u64 = 7
+    let value: u64 = 46
+    if c.opt_field("change")? is .Some(raw) {
+        let change = raw
+        id = match next_part(mut change)?.as_str()? {
+            "temperature" | "status" => 1
+            "exposure" => 2
+            "other" => 3
+            _ => { fail BadExpectation {} }
+        }
+        index = next_part(mut change)?.as_u64()?
+        value = next_part(mut change)?.as_u64()?
+        if change.next_elem()? is .Some(_) { fail BadExpectation {} }
+    } else if label != "alias" && label != "overflow" { return false }
+    let before = image.clone()
+    gts.edit_state_number(mut image,pages,fields,id,index,.Some(value)) catch { err => {
+        if before != image { fail BadExpectation {} }
+        match err {
+            .Invalid => out.push_str("\"invalid\"")
+            .Overflow => out.push_str("\"overflow\"")
+            .Capacity => out.push_str("\"capacity\"")
+        }
+        return true
+    } }
+    let read = gts.read_state_number(image,pages,fields,id,index) catch { _ => { fail BadExpectation {} } }
+    if read != .Some(value) { fail BadExpectation {} }
+    if label == "present-zero" {
+        out.push_str("{\"bytes_28_31\":\"${std.enc.hex_str(image[28..32])}\",\"byte_128\":${image[128]},\"temperature_7\":\"present\"}")
+        return true
+    }
+    if label == "packed" {
+        let at = index * 2 / 8
+        let mask = [3u8 << ((index * 2) % 8).to_u8()]
+        if std.enc.hex_str(keys.unit_digest(image)) != "1d5cda4ad4a626c726bb900134afbdf101587965eb0de9964dd2b107a1bf6971" { fail BadExpectation {} }
+        for i in 0..image.len() {
+            if i != at && before[i] != image[i] { fail BadExpectation {} }
+        }
+        out.push_str("{\"offset\":$at,\"mask\":\"${std.enc.hex_str(mask)}\",\"before\":\"${std.enc.hex_str(before[at..at+1])}\",\"after\":\"${std.enc.hex_str(image[at..at+1])}\",\"other_bytes\":\"unchanged\"}")
+        return true
+    }
+    false
+}
