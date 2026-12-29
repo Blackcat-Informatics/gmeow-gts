@@ -303,10 +303,16 @@ priv fn sealing_input(c: std.json.Cursor, mut keys: gts.SealingInput) fails {
 }
 
 priv fn sealed_read(
-    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput, both: bool = false,
 ) -> Result<gts.Report, gts.ReadStopped> fails { BadExpectation } {
     provide { gts.ReadSignal.Clear } {
-        read_signalled(input, options, keys, sealing)?
+        if both {
+            match generation_read(input,options,keys,sealing)? {
+                .Ok(.Current(report)) => .Ok(move report)
+                .Ok(.First(_)) => { fail BadExpectation {} }
+                .Err(stop) => .Err(stop)
+            }
+        } else { read_signalled(input, options, keys, sealing)? }
     }
 }
 

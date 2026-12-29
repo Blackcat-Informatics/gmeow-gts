@@ -44,3 +44,47 @@ test "P9 S1 tagged genesis resolves a local zstd dictionary and gzip before fold
     assert bad.segments[0].opaque[0] == header.len()
     assert offer_first(b"\xa1\x61v\x02",Capacity {}) is .None
 }
+
+test "P9 the first version pair controls both claims and preserves the entire delegated input" {
+    let options = ReadOptions {}
+    let keys = VerificationKeys {}
+    let suffix = Writer.new()
+    let _ = suffix.commit()
+    let tail = suffix.finish()
+    for hex in ["a1617601","d9d9f7a1617601","da0000d9f7bf7f606176ff01ff","a2617601617602","bf61780061761801ff"] {
+        let file = std.enc.hex_decode_vec(hex)?
+        append(mut file,tail)
+        let single = read(file,options)?
+        assert single.segments.is_empty() && single.findings.len() == 1
+        assert single.findings[0].code == .UnsupportedGeneration
+        let both = provide { ReadSignal.Clear } { read_generations(file,options,keys,SealingInput {})? }
+        let .First(first) = both else { fail BadExample {} }
+        let direct = read_first(file,options.capacity)
+        assert first.encode() == direct.encode()
+        let wrapped = first.whole(options,keys)
+        assert wrapped[..2] == b"\x87\x02"
+        let walker = gts.cbor.Walker.new()
+        let at: u64 = 1
+        for i in 0..6 {
+            let .Complete { end } = walker.walk(wrapped,at) else { fail BadExample {} }
+            at = end
+        }
+        assert wrapped[at..at+2] == b"\x82\x01"
+        at += 2
+        let body = gts.cbor.read_bytes(wrapped,mut at)?
+        assert at == wrapped.len() && wrapped[body.from..body.to] == direct.encode()
+    }
+    for hex in ["a26176f4617601","a1617801","820101","a2617602617601","a1617602","8701030101810181018101"] {
+        let file = std.enc.hex_decode_vec(hex)?
+        append(mut file,tail)
+        let code: FindingCode = if hex == "a26176f4617601" || hex == "a1617801" || hex == "820101" {
+            .NotThisFormat
+        } else { .UnsupportedGeneration }
+        let single = read(file,options)?
+        let both = provide { ReadSignal.Clear } { read_generations(file,options,keys,SealingInput {})? }
+        let .Current(dual) = both else { fail BadExample {} }
+        assert single.segments.is_empty() && dual.segments.is_empty()
+        assert single.findings.len() == 1 && single.findings[0].code == code
+        assert single.findings == dual.findings
+    }
+}

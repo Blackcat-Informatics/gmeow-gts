@@ -196,7 +196,7 @@ priv fn proof_fields(
         generate_paths(mut out, name, c)?
         return true
     }
-    if names.contains("read_result") && !whole_fields(mut out, c, input, ["read_result"], name)? { return false }
+    if names.contains("read_result") && !whole_fields(mut out, c, input, ["read_result"], name, job.opt_str("readers")?)? { return false }
     let proof = proof_input(root, m, job, name, c, "proof_file")?
     let finding = if name.starts_with("P5/proof-file") {
         let cap = read_capacity(c.field("capacity")?)?

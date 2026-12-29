@@ -131,7 +131,7 @@ priv fn state_findings(mut out: std.bytes.Bytes, mut first: bool, findings: [gts
 
 /// P3 §7.2 selects the same final commit on each read. A named
 /// state must actually deliver the single 17-byte blob.
-priv fn sealed_state_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8]) -> bool fails {
+priv fn sealed_state_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], both: bool) -> bool fails {
     std.json.Bad, std.Malformed, BadExpectation,
 } {
     let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
@@ -141,7 +141,7 @@ priv fn sealed_state_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input:
         defer sealing.wipe()
         let request = if label == "keyless" { c } else { c.field("companion_reads")?.field(label)? }
         sealing_input(request, mut sealing)?
-        let .Ok(report) = sealed_read(input, options, keys, sealing)? else { return false }
+        let .Ok(report) = sealed_read(input, options, keys, sealing, both && label == "keyless")? else { return false }
         if report.segments.len() != 1 { return false }
         let s = report.segments[0]
         if s.frames.is_empty() || s.integrity != .Intact { return false }
@@ -185,14 +185,14 @@ priv fn sealed_state_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input:
     true
 }
 
-priv fn wrap_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8]) -> bool fails {
+priv fn wrap_fields(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], both: bool) -> bool fails {
     std.json.Bad, std.Malformed, BadExpectation,
 } {
     let sealing = gts.SealingInput {}
     defer sealing.wipe()
     sealing_input(c, mut sealing)?
     let options = gts.ReadOptions { capacity: read_capacity(c.field("capacity")?)? }
-    let .Ok(report) = sealed_read(input, options, gts.VerificationKeys {}, sealing)? else { return false }
+    let .Ok(report) = sealed_read(input, options, gts.VerificationKeys {}, sealing, both)? else { return false }
     if report.segments.len() != 1 || !report_field(mut out, "read_result", report) { return false }
     let s = report.segments[0]
     let .Some(header) = s.header_identifier else { return false }

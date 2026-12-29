@@ -81,8 +81,7 @@ priv fn compact_fields(
     // Compaction itself works on generation two. Check that dispatch
     // preserves every other byte of the source report.
     if both {
-        let result = provide { gts.ReadSignal.Clear } { generation_read(input,options,keys,sealing)? }
-        let .Ok(.Current(report)) = result else { return false }
+        let .Ok(report) = sealed_read(input,options,keys,sealing,true)? else { return false }
         let single = std.bytes.Bytes.new()
         let dual = std.bytes.Bytes.new()
         if try { run.source.encode(mut single)? } is .Err(_) { return false }

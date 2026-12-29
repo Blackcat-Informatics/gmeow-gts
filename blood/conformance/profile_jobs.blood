@@ -72,7 +72,8 @@ priv fn rollset_fields(
     let capacity = read_capacity(c.field("capacity")?)?
     if reader.capacity != capacity || reader.access != 1 { fail BadExpectation {} }
     let options = gts.ReadOptions { capacity: capacity.clone(), profiles: reader.profiles }
-    let report = gts.read(input, options) catch { _ => { fail BadExpectation {} } }
+    let both = job.opt_str("readers")? == .Some("first_and_second")
+    let .Ok(report) = sealed_read(input,options,reader.keys,gts.SealingInput {},both)? else { return false }
     let .Some(cat) = report.rollset() else { return false }
     let encoded = std.bytes.Bytes.new()
     report.encode(mut encoded) catch { _ => { fail BadExpectation {} } }

@@ -159,10 +159,16 @@ def reader_pairs(root, schedule):
     for key, (job, _) in schedule.items():
         if job["scope"] != "current" or job["access"] != "whole":
             continue
-        if set(job["fields"]) not in ({"read_result"}, {"read_result", "result"}):
+        if "read_result" not in job["fields"]:
             continue
         path, number = key.rsplit("#", 1)
-        if path.split("/")[0] not in {"P2", "P3", "P7", "PF-dist"}:
+        # A first-generation input changes the variant and delegation,
+        # not just the declaration. Its P9 comparison runs separately.
+        if path in {
+            "P9/reader__mixed.json",
+            "P9/reader__first-and-second.json",
+            "P9/reader__second-only.json",
+        }:
             continue
         case = json.loads((root / path).read_bytes())["cases"][int(number)]
         if "readers" not in case.get("read", {}):
@@ -309,7 +315,7 @@ def main():
     parser.add_argument(
         "--reader-pairs",
         action="store_true",
-        help="exercise both generation selectors on unqualified whole reads in P2, P3, P7 and PF-dist",
+        help="exercise both generation selectors on whole reads without a selector on current-generation inputs",
     )
     args = parser.parse_args()
     if args.reader_pairs and not args.expanded:

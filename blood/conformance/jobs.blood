@@ -477,11 +477,11 @@ priv fn job_row(
     if primitive { return sealing_fields(mut out, parts.before[3..], c)? }
     if parts.before == "P8/p8-wrap-kat.json" && access == "whole"
         && names.len() == 2 && names.contains("read_result") && names.contains("result") {
-        return wrap_fields(mut out, c, input)?
+        return wrap_fields(mut out, c, input, job.opt_str("readers")? == .Some("first_and_second"))?
     }
     if parts.before == "P8/p8-state-sealed-blob.json" && access == "whole"
         && names.len() == 2 && names.contains("read_result") && names.contains("result") {
-        return sealed_state_fields(mut out, c, input)?
+        return sealed_state_fields(mut out, c, input, job.opt_str("readers")? == .Some("first_and_second"))?
     }
     if secure { return secure_job(mut out, root, m, job, c, input)? }
     if chunks { return chunk_projection(mut out, parts.before, c, input)? }
