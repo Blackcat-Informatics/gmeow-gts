@@ -569,3 +569,95 @@ test "L1 a rotation skips only its checked orbit and fails after individualisati
         assert result.levels[0].attaining == 4 && result.order == [0,3,2,1]
     }
 }
+
+test "L1 section 7.10 examples report their printed targets, group orders and failures" {
+    provide { ReadSignal.Clear } {
+        let complete: Vec<str> = []
+        for x in ["a","b","c","d"] {
+            for y in ["a","b","c","d"] { if x != y { complete.push("$x <p> $y") } }
+        }
+        let k4 = guarantee_graph(complete,24,.None)?
+        let targets = [4u64,3,2]
+        assert k4.components[0].target_sizes == targets && k4.components[0].attaining == targets
+        // Refinement singles out the hub, so its equal leaves never branch.
+        let hub = guarantee_graph(["h <q> <s>","h <p> l1","h <p> l2"],2,.None)?
+        assert hub.calls[2] == 0 && hub.singled_out == 1 && hub.unsettled == 2
+        let paley: Vec<str> = []
+        for i in 0..13 {
+            for step in [1u64,3,4,9,10,12] {
+                let j = (i+step)%13
+                paley.push("v$i <p> v$j")
+            }
+        }
+        let qr = guarantee_graph(paley,78,.Some((0,13)))?
+        assert qr.blank_nodes == 13 && qr.blank_bearing_lines == 78
+    }
+}
+
+test "L1 an automorphism of the input keeps annotation counts" {
+    // Each node annotates the same subject. Exchanging the nodes keeps
+    // the set of lines only when their counts are equal.
+    for (second,attaining,classes) in [(3u64,2u64,1u64),(4,1,2)] {
+        let rows: Vec<L1Line> = []
+        for (name,count) in [(97u8,3u64),(98,second)] {
+            rows.push(L1Line { kind: 0x42,count,terms: [[.Iri([115])],[.Iri([112])],[.Blank([name])]] })
+        }
+        let r = label_lines(rows,0,std.u64.MAX)?
+        assert r.statistics.guaranteed && r.statistics.top_multiplicities.len() == classes
+        assert r.statistics.group_order.len() == attaining - 1
+        if attaining == 2 {
+            assert r.statistics.group_order == [GroupFactor { kind: .Sym,value: 2,exponent: 1 }]
+        }
+        for name in [99u8,100] {
+            // One component: the pair now hangs from a shared graph node.
+            rows.push(L1Line { kind: 0x42,count: if name == 99 { 3 } else { second },
+                graph: .Some([.Blank([103])]),terms: [[.Iri([115])],[.Iri([112])],[.Blank([name])]] })
+        }
+        let joined = label_lines(rows[2..],0,std.u64.MAX)?
+        assert joined.statistics.top_components == 1 && joined.statistics.guaranteed
+        assert joined.statistics.group_order.len() == attaining - 1
+    }
+}
+
+test "L1 the allowance and the walk total saturate instead of refusing" {
+    let top = std.u64.MAX
+    assert allowance_product(1u64 << 63,2) == top && allowance_product(top,top) == top
+    assert allowance_product(top,1) == top && allowance_product(0,top) == 0 && allowance_product(3,5) == 15
+    assert add(top,1) == top && add(top - 1,1) == top
+    // A saturated allowance raises the bound to the largest integer.
+    let walk = Walk { units: top - 1 }
+    assert walk_charge(mut walk,9) && walk.units == top && walk_charge(mut walk,top) && walk.units == top
+    let bounded = Walk { units: 5,limit: 9 }
+    assert walk_charge(mut bounded,4) && !walk_charge(mut bounded,top) && bounded.units == top
+}
+
+test "L1 section 8.1 the search-free pass spends 9 or 12 twin units on isomorphic four-cycles" {
+    provide { ReadSignal.Clear } {
+        for (rows,units) in [
+            (["a <p> b","b <p> c","c <p> d","d <p> a"],9u64),
+            (["a <p> c","c <p> b","b <p> d","d <p> a"],12),
+        ] {
+            let names: Vec<Symbol> = []
+            let ids: Map<str,u64> = Map.new()
+            let lines: Vec<MaskedLine> = []
+            for row in rows { lines.push(example_line(mut names,mut ids,row)) }
+            let selected: Vec<u64> = [0,1,2,3]
+            let credit = LabellingCredit { remaining: std.u64.MAX }
+            let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+            let cells = fresh(lines,mut selected,mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let _ = search_component(ranks,lines,move cells,true,mut failures,mut credit,mut walk)?
+            // The failed test costs 3 units for each line it reads.
+            assert walk.guarantee_twins == units && failures.len() == 1
+        }
+        let pair: Vec<str> = []
+        for (x,y) in [("a0","a1"),("a0","a2"),("a0","a3"),("a1","a2"),("a1","a3"),
+            ("b0","b1"),("b0","b2"),("b0","b3"),("b1","b2"),("b1","b3"),("a2","b2"),("a3","b3")] {
+            pair.push("$x <p> $y")
+            pair.push("$y <p> $x")
+        }
+        let k4pair = guarantee_graph(pair,16,.Some((0,8)))?
+        assert k4pair.components[0].attaining[0] == 4 && k4pair.components[0].target_sizes[0] == 8
+    }
+}

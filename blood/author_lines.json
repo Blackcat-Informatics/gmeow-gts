@@ -1,6 +1,13 @@
 [
  [
   "P2",
+  8,
+  14,
+  "5f341a5c37b45259ddc0b2cf52924ff8d2cb60b1b2bb1992d7611baf1817332a",
+  "Names whom the registry's requirements bind: its change controller and later revisions."
+ ],
+ [
+  "P2",
   67,
   69,
   "37718ed2771fe16c160a7c568e834e579c5767520c91c512cb665f6dc6def017",
@@ -57,6 +64,27 @@
  ],
  [
   "P2",
+  1485,
+  1487,
+  "ee56cb403634a8fce59c0a17a4c847b62e81cb44cde4aa111957ec83fa00cc83",
+  "Binds the maintainers of the registry: what registry 3 includes and who governs its log."
+ ],
+ [
+  "P2",
+  1494,
+  1497,
+  "73d2bd2aef65473c109e40ab79ab79518cd211a493b715d2d62a8021a8577b48",
+  "Binds the maintainers of the registry: the comparison with a final X-Wing text."
+ ],
+ [
+  "P2",
+  1499,
+  1501,
+  "ab3cbca7034bdcd7793ebfb995c2f227e699762bd744d4a12f96ee05863e07c5",
+  "Binds the maintainers of the registry: withdrawal of a suite after a defect."
+ ],
+ [
+  "P2",
   1505,
   1506,
   "cfcb2b80060b5f8fcd2dd7c16726ce12ae2324d5702986d05cc0f49147808686",
@@ -68,6 +96,62 @@
   1511,
   "55b01c839603fe183e96a9c50909e23d6f66c9a84d7268540f7d10e4f011d4c7",
   "Binds the author of a profile: what its document can define."
+ ],
+ [
+  "P2",
+  1538,
+  1544,
+  "d911ff587d3dfac24cf9cc232d40a9a8d8099a79ed2837d0bae4f85b8c403c4f",
+  "Binds the maintainers of the registry: who assigns a code."
+ ],
+ [
+  "P2",
+  1546,
+  1549,
+  "1c84806d21e73c72a498d5a991023213716f026d9745ad2f77e69a03b2e2ba42",
+  "Binds the maintainers of the registry: what the log records."
+ ],
+ [
+  "P2",
+  1578,
+  1580,
+  "7f9c1e9df08e32515f9f1d1e7a750ea939af1aff6d054f70b87b089e2d901160",
+  "Binds the maintainers of the registry: allocation in landing order."
+ ],
+ [
+  "P2",
+  1582,
+  1586,
+  "00cc1980931dd3ace64b9331543adcb44ab8a9ea86d01bb2ce84ac82da43cf09",
+  "Binds the maintainers of the registry: reopening and closing the registry."
+ ],
+ [
+  "P2",
+  1594,
+  1602,
+  "9e0a53ad7deeee239079dcc0725e703a89f3d582c6ef44856280651e1757494b",
+  "Binds the maintainers of the registry: no private range, and how an experiment proceeds."
+ ],
+ [
+  "P2",
+  1611,
+  1613,
+  "4eb651e6aaac768987ca988da8d51975a7f75d530c4e327e8146cbeced0a8ab2",
+  "Binds a later revision; no algorithm is retired in this one."
+ ],
+ [
+  "P2",
+  1615,
+  1615,
+  "fa9f384edbce838d8a82d198f71778d7dbe18cc0ef6df6c7e52ca3b4623f8bfe",
+  "Binds a later revision; no algorithm is retired in this one."
+ ],
+ [
+  "P2",
+  1618,
+  1619,
+  "610abbffa445766331d744dc03ad189370c7b39fe3277eebdd02e23846db87d5",
+  "Binds a later revision; no algorithm is retired in this one."
  ],
  [
   "P2",
@@ -105,11 +189,95 @@
   "Binds the registry author: withdrawal of a value assigned in error."
  ],
  [
+  "P2",
+  1637,
+  1638,
+  "8e91c2fe2cd10b9f50c459611bf8e0e3447ac7fff79c6fd61b70de01fc87ee55",
+  "Binds the maintainers of the registry: no private, experimental or reserved range."
+ ],
+ [
+  "P2",
+  1644,
+  1648,
+  "a2652f8b24bab9c5aaf3207a950e4e051948a5834a0c12fd8fe509c8cce7418f",
+  "Binds a later revision; no algorithm is retired in this one."
+ ],
+ [
+  "P7",
+  3116,
+  3116,
+  "07a92dd3b0cfcd8072b342233803b717aac20dfe28b256a389983752824d3deb",
+  "Binds whoever publishes a claim: a claim is a record of its documentation."
+ ],
+ [
+  "P7",
+  3130,
+  3134,
+  "69f65b858fe7b0999a16b4788c1ee3cee45855a03918149d53a344edc3675a7d",
+  "Binds whoever publishes a claim: the revision and corpus it names."
+ ],
+ [
   "P7",
   3148,
   3148,
   "751f926c1d1e854eda18b53649feb648f1df89e6ad83e009f2862f3d2417e232",
   "Binds the claimant: no claim of a tier, a mode or a subset."
+ ],
+ [
+  "P7",
+  3167,
+  3169,
+  "6d3d23e72c62ec689cef646a9309eabc2cbf964ce9f61644d657f7e4decaf077",
+  "Binds whoever publishes a claim: the evidence held for each field."
+ ],
+ [
+  "P7",
+  3174,
+  3178,
+  "94eeb544b61c393ab3ea4797b4872975391838dffc2a21e1b8900059cae42667",
+  "Binds whoever publishes a claim: the evidence held for each field."
+ ],
+ [
+  "P7",
+  3182,
+  3183,
+  "976c6350b3670bb60b259c39ff6e5ccd665f00a95c312a1093bb580e02424cfb",
+  "Binds whoever publishes a claim: the evidence held for a snapshot assertion."
+ ],
+ [
+  "P7",
+  3187,
+  3193,
+  "2e136f32d69896e7600de35e30ed50e6b407c98e9c0882f9aed123bc38a81e0e",
+  "Binds whoever publishes a claim: the evidence held for a snapshot assertion."
+ ],
+ [
+  "P7",
+  3204,
+  3206,
+  "48dadde09e4120f8e82b8dd44491b8c2e9de75133b0e9915206b0325311e3b24",
+  "Binds whoever publishes a claim: its inventory of query operations."
+ ],
+ [
+  "P7",
+  3208,
+  3213,
+  "c0df4ad2c705f86157154e8c4314a73148862a6413726638480bfd0894e18b73",
+  "Binds whoever publishes a claim: what a recorded outcome names."
+ ],
+ [
+  "P7",
+  3217,
+  3222,
+  "a4cba2645208b5bd54894dff8c60af0c1d4eaf38cc2c6224ae133f71dbd949e8",
+  "Binds whoever publishes a claim: working state operations are reported apart."
+ ],
+ [
+  "P7",
+  3223,
+  3228,
+  "81771f347f7f6cf99817b8eacd90fb3df48ce6391aa753afcb8828cb959caf5b",
+  "Binds whoever publishes a claim: the evidence operations are reported apart."
  ],
  [
   "P7",

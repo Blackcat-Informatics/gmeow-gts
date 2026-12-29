@@ -1,5 +1,1139 @@
 [
  [
+  "L1",
+  6,
+  7,
+  "66cceaabf439ecb7a20f7d5a715a603146f59902ed27603ca5b22964dceb3508",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "L1",
+  9,
+  16,
+  "cd0650e0e19c1e14e7bb28f3407984f465efdb49b73e2b9e2432b3a29f261631",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "L1",
+  41,
+  41,
+  "eb467ae92ec1bec1811efb277636218a7f9a1442ef1585418f0585319db31179",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  61,
+  62,
+  "ee01527bba1b7ea8809e62c5cfa6f3733c95061f34a34b0584900df46d1802cb",
+  "Restates that a label is output only."
+ ],
+ [
+  "L1",
+  64,
+  67,
+  "e9e78ea61690dfc33f042bef5ba48261d59754894262be0cb92f2ba73d976ae4",
+  "How to read the BCP 14 key words."
+ ],
+ [
+  "L1",
+  124,
+  137,
+  "3cc69a19240be76099edd32874a4cf395d495d459f1c47845fef413024bca1a5",
+  "What the kinds of line denote; the format decides which lines it supplies."
+ ],
+ [
+  "L1",
+  151,
+  158,
+  "e9363ba94a0b67483fa1deaebc99998199d023952f8b413f4f025d154a619ebe",
+  "What the kinds of line denote; the format decides which lines it supplies."
+ ],
+ [
+  "L1",
+  173,
+  173,
+  "e904c9ccfa425ff0b055d2c533462314d35a529b055e8abe41d49bb46d827427",
+  "What the kinds of line denote; the format decides which lines it supplies."
+ ],
+ [
+  "L1",
+  177,
+  177,
+  "2b4b295c009657040786193484c8fb4de0595622a5f9d08bfedd03fce7e098f0",
+  "What the kinds of line denote; the format decides which lines it supplies."
+ ],
+ [
+  "L1",
+  186,
+  187,
+  "9821cf0000cc6159854b899e09d7b17b274c62a4cd4747181d882a0239cccc31",
+  "How a later version is named."
+ ],
+ [
+  "L1",
+  281,
+  282,
+  "5e4739936b75d2cea62613f5df71e266b5648bee3f6958ee8106122c3f6cb648",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  291,
+  294,
+  "daa914ad64aa9a8dcec18e2cc8c77b06abe33674ae939220fa972d130295fe75",
+  "Lists what each rule reads; each rule is stated in its own section."
+ ],
+ [
+  "L1",
+  298,
+  303,
+  "b2af5965b3ef7bc2ca6ae5a4e2626230c19a7c39cb430f4cfd5768b50032dfa7",
+  "Lists what each rule reads; each rule is stated in its own section."
+ ],
+ [
+  "L1",
+  305,
+  312,
+  "4bf8f4c4f3ffccd0d2a30b7c2acd451696d1a129bb24974ec9b594e7b9c9574d",
+  "Lists what each rule reads; each rule is stated in its own section."
+ ],
+ [
+  "L1",
+  392,
+  392,
+  "f484df85abd1e2c4eda2082c08b967855eab4b1a94928b295f4490f5284217c0",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  412,
+  415,
+  "3112fce8c95ed062c94fcf0e19abe098c89505239be0bd99cd523ee2bee94221",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  419,
+  419,
+  "e21dbbedcb72173c072f8e634b3a5b2c8d8fd521560cfd2cbae558e9afd4dd2e",
+  "How a later version is named."
+ ],
+ [
+  "L1",
+  490,
+  499,
+  "76794680ccb8f0ce82592b353a7f3a81d0c32c55be4856017149d7d6ca9bc952",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  532,
+  532,
+  "70125fd84fcdb8d8e67686e057e5c0f6f45ff6e7b9270decdd56a84f50929364",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  557,
+  564,
+  "adb390ad2b188cab255df64d7c8a25ca584472f3c741452c8cf0aafcf503083a",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  702,
+  702,
+  "4f7f2d3740ef68b2359d2208a3064ba37301b32bd601f337c1860617cd1f6f0d",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  704,
+  712,
+  "a8f40d0d1e368bc4653f7003750d0da4927fd31ae246ac950f0a3551f9a0038c",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  739,
+  741,
+  "20f612b11cb238a2d0e7669af15b309d02768fdcdd34e280bd6f6270210925fa",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  764,
+  765,
+  "a3aba54301b893fdcbab10b71951c69163d5a5ff66ebd5b8f9846b194c13cf84",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  771,
+  772,
+  "01f81063ba7ccd28e8eb825a554eb0746e6fb6e30ce18c9262a1aeace05e95a7",
+  "States what is not defined here."
+ ],
+ [
+  "L1",
+  773,
+  779,
+  "99c85c84798a75482d1859eed28cc9e499f6093f813895492d09c5b4948d825e",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  780,
+  784,
+  "bd0c3f7ae1f822754aeaf7c63f53837f9d573f6681a3ed4ac1b103dfeb8c797d",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  816,
+  826,
+  "12093a38414049b9e2a520376b8fc2c0c4ffb030ff4fa7f012e9191ade0177c0",
+  "Which label spellings meet the condition of the lemma; it adds no engine rule."
+ ],
+ [
+  "L1",
+  828,
+  843,
+  "209751d31e16a84f485a05d3b2396b6f1a352bb0ed41ad5a26f9c6825de0b796",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  853,
+  862,
+  "8af839dd9dbfe25043e501ec5617514abeb5fbce6d9868b1967a4e40297b95bf",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  878,
+  882,
+  "8dc3ddcfb7b8bf020da0bde4609b8ef3dcf8a2f19ac627132d6261ef80a896f4",
+  "An order that the text states has no effect on the result."
+ ],
+ [
+  "L1",
+  894,
+  895,
+  "df3517a48fe12142e34584cd7138af17421ae56c4a10bd19b898c7207e3da579",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  907,
+  908,
+  "003d89fb718d764eb4128ff54e39da2f0109bc16b989c71a3c56b8363f810684",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  957,
+  957,
+  "1fadbfb00abd6ee1d969e71e3dc3b70762eeeb20bb1070663ea1469c1d176ce4",
+  "How a later version is named."
+ ],
+ [
+  "L1",
+  1016,
+  1033,
+  "f99aff24dac46413b9729884867a4fcf7887e4becc13ded558c12e0afffcf47d",
+  "Optional method: no rule requires it."
+ ],
+ [
+  "L1",
+  1082,
+  1087,
+  "014e3ee990d9672f8fb70751684a70156ee3493c721d3d71096f084816504f44",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1099,
+  1099,
+  "10c22bcf4c768b515be4e94bcafc71bf3e8fb5f70b2584bcc8c7533217f2e7f9",
+  "A value made with another function is outside the text."
+ ],
+ [
+  "L1",
+  1100,
+  1114,
+  "b2a00b806910056041575efa0ff61ce959ea0dfb75fbd9e4ad3e6d4f25c08239",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1154,
+  1161,
+  "8b378d1d2a761f4e3f52f97a6ba60686b88cc2c45a223b791da6bfeefb4f38b0",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1169,
+  1177,
+  "67e0fb14a367c7238c30baaff4acdbaa199455a79c747fbccfd2e9fda2d9b92b",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1181,
+  1184,
+  "2589d033ca5ea29c8d5d26f60c4d56225b4a4df6b55886d553eaa04a2ac1d37c",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1339,
+  1357,
+  "18546af7d0c519c97d8492998738c4bce3e94b55e5ebe12b0c2990830df0fc8b",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1374,
+  1375,
+  "d4ddf07a488375571c3fd6e427cb050a7275b2117cf528490c27e60fa4ffc4ce",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1380,
+  1387,
+  "9ef7bbf71a2b157018c57cbdf2848a86f307dab853a42fbd572e34dd8f355da3",
+  "Bounds on the size of the search; they add no engine rule."
+ ],
+ [
+  "L1",
+  1416,
+  1417,
+  "da9bfa86b42c66a030925631a7fb34f4de082e8105607e75a5d2cb40374a8d84",
+  "Restates how certificates are compared."
+ ],
+ [
+  "L1",
+  1421,
+  1423,
+  "33374c23fceec4f2dbb489ea611958a7dfe45a2151b3b49f0534198fdd0f7460",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1602,
+  1608,
+  "8c5572d662d82bc3b2304bfc056148acd1742227821d9869f0fe68023a985db1",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1609,
+  1621,
+  "e3780c2b1e5ee73c029a02ec885529c4dee644c6215ee7d9372c5074352f9543",
+  "Property proved from the rules; it adds no engine rule."
+ ],
+ [
+  "L1",
+  1630,
+  1632,
+  "1e1cac4ac94100247c89e62958b9075aaec34fd25e6195c7fd6a3e8323f60167",
+  "Bounds on the size of the search; they add no engine rule."
+ ],
+ [
+  "L1",
+  1636,
+  1641,
+  "71c33de1e321fcf5b9b894f4a3a8af9d368000131b0c516561ffbdcb7d6baee3",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1654,
+  1654,
+  "6ad466bc761140bcd6fe822f382e9556fc1dcfc1a7af2d35e6ce58c38213607c",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1664,
+  1676,
+  "eece2526a13538fe59ece766f60abe9df5a1884840164b7bd48f8ea7bdd89ee7",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1679,
+  1679,
+  "8eaa5057a4ab7be4fba660b778f27a415faf173fb304f61119e78ded8c95ff97",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1684,
+  1709,
+  "1a814a34f0985ab4348d287446712040146213b9f3b54630d2cdf473b2eeb0d9",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1711,
+  1712,
+  "f0a68249988a46ec336222a3f50c113075427046152f85f0df89919482f67115",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1714,
+  1723,
+  "0969e8f3bcce04bf22a6ac66e9fab79a5a002b50e7acf5ee543752b273ca21f1",
+  "Optional method: the text says that none is normative."
+ ],
+ [
+  "L1",
+  1725,
+  1732,
+  "7892a737ca3e59605f80a9bf4672d3cdc6238bdba9627f8248a8c0b6fab96e1d",
+  "Methods that do not give the result; the inputs of 10.5 test the result."
+ ],
+ [
+  "L1",
+  1750,
+  1757,
+  "f990ddc219683debeba050e2951d9cf73e02eb641e1eaf722504ebb70b161c5a",
+  "Methods that do not give the result; the inputs of 10.5 test the result."
+ ],
+ [
+  "L1",
+  1761,
+  1761,
+  "b107dd1022f0fbdb9d652576b5eec1d97c0fab92b25fddd2ce40d57a054e3129",
+  "States what is not defined here."
+ ],
+ [
+  "L1",
+  1763,
+  1769,
+  "111571bcfd3bef390142d4ea0f6cd8318d4c84a23ee4e1b9590741b55c827118",
+  "States what is not defined here."
+ ],
+ [
+  "L1",
+  1771,
+  1781,
+  "2c66ea542fa3cf506dbd4ebbc665cab47678f4a4e86eac51560b639fbdef4cee",
+  "States what is not defined here."
+ ],
+ [
+  "L1",
+  1803,
+  1807,
+  "f24c163ce18da274c5561115a8d8151bf608cfbb3a18b8bc931c178d38626495",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "L1",
+  3446,
+  3450,
+  "ff51fbf2dda1aaf563894dd9945e74fc56a80d099f91642e2818cb0164695eda",
+  "List of external documents cited."
+ ],
+ [
+  "L1",
+  3452,
+  3454,
+  "303795c5510d2faddcbf9910e3fd362c19968b20ea7ba82c6cd80fc5e753c18a",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P1",
+  8,
+  12,
+  "caac6b20f8756157e7029debc76ea81e8df4fa8e919a0db41c96c3d3ed9d5ee2",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P1",
+  14,
+  15,
+  "20acc6d53ebaeec54f2c05f6e0ae4d83dc8242a247737a5aa8ca0e1240e343a7",
+  "Name and version of the specification document."
+ ],
+ [
+  "P1",
+  17,
+  23,
+  "53f1aa619a522ae71878872137b1c5522465302ff377aeafc602f6a757342f1b",
+  "List of the parts of the specification."
+ ],
+ [
+  "P1",
+  55,
+  55,
+  "a44a7e8f04839045eb5ca49d5992f701e25e17e4feb71e8c081671caa77ed80f",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P1",
+  63,
+  65,
+  "69d546922d520e25bffb6512736c60ba3fd6f4bcb338a6d28aed39e3b4716e54",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P1",
+  66,
+  67,
+  "bee9f2fe26d31f1a4025c483004e9b7807c66bd2e720b9f492040be4b5c257b8",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P1",
+  73,
+  76,
+  "9a2d80250f85c09d4633eef8395763b4374f2dd2739ae9e3ee1981ead18faf1c",
+  "How requirement numbers are used as names."
+ ],
+ [
+  "P2",
+  20,
+  25,
+  "15477345e8eae1170d3cbe5d5d9c6e158d67c097a0a601cc8a64b1e440eaae28",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P2",
+  27,
+  27,
+  "d8afb202cb0fdfa0854cacdb194b565382b6d37b1c3d3449601f1ce20b0786e2",
+  "How the labelling specification is cited."
+ ],
+ [
+  "P2",
+  29,
+  32,
+  "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
+  "How to read the BCP 14 key words."
+ ],
+ [
+  "P3",
+  8,
+  14,
+  "ac6dd39c912626f15f4a4b1d5d08913c462ec7036f220469d6e37d381ddb9192",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P3",
+  16,
+  16,
+  "9cd8ba465b3f3a52a0c54ac5ba6bc3ec8fb1a80ec6f0e74b610e102c5f0bdef6",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P3",
+  18,
+  40,
+  "6f0bb77059c9200622ee34d8868d706fea32deb5c893bd04ea6ce0e64b803ff4",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P3",
+  54,
+  64,
+  "e5cd13b1a48abc8ac046d4ed88eadf68c20a3e9e1dba9ba6ff1cd08719adbdd9",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P3",
+  66,
+  66,
+  "c1a2cf0f357d4c467d645463b26796da28bf3fd42323b8b91c0726e53a98be66",
+  "List of external documents cited."
+ ],
+ [
+  "P3",
+  68,
+  75,
+  "7ee8be474ac5ebc586c92e4ea877772598c2eaefb44ce2045e1830652a76a1bf",
+  "List of external documents cited."
+ ],
+ [
+  "P4",
+  8,
+  13,
+  "b595cd964dc208c1da758fe50d58d699bffdcf2ec01dd35a0a631185bdbf56f9",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P4",
+  15,
+  15,
+  "f4e318fa895c6f43ffd735b7327efa280b59c059b6096ae973e66079db33f0c0",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P4",
+  17,
+  31,
+  "cc5b2c74940a4f0e13b015a5a1aeec72b44e8a51e6c3aa3700bb04802a36e7cf",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P4",
+  33,
+  39,
+  "09f243038c43b9b2d4f55c76b63953f608adac4c55a3a3541f7a5e603f45dfb2",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P4",
+  41,
+  41,
+  "c1a2cf0f357d4c467d645463b26796da28bf3fd42323b8b91c0726e53a98be66",
+  "List of external documents cited."
+ ],
+ [
+  "P4",
+  43,
+  46,
+  "400a1589fac4edc4f476e1071a59d0596cc64d757f54e4731f162595491d84e0",
+  "List of external documents cited."
+ ],
+ [
+  "P4",
+  58,
+  61,
+  "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
+  "How to read the BCP 14 key words."
+ ],
+ [
+  "P5",
+  8,
+  12,
+  "5aa12667e12cf4e233c9c18f57de4921bf9449123a512611086278e23fd133dd",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P5",
+  14,
+  14,
+  "9cd8ba465b3f3a52a0c54ac5ba6bc3ec8fb1a80ec6f0e74b610e102c5f0bdef6",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P5",
+  16,
+  27,
+  "d57e53a4366197eda7964c2ff9d564192aab2679ab566912f87cb8219bed8bcb",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P5",
+  29,
+  29,
+  "cdd3a77a6094aaa934156296bd91fd48136d5fbb6bcd491060a52f07075d5e0c",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P5",
+  31,
+  39,
+  "3a28790afe29b8288cc1a9d915fd6880d7028da9a3a5e32203074ff467d11f2a",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P5",
+  50,
+  53,
+  "72be34a01594ec7629b09533f04d36d113e0cd505f92c12b4401df5afb4e91dd",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P5",
+  55,
+  55,
+  "c1a2cf0f357d4c467d645463b26796da28bf3fd42323b8b91c0726e53a98be66",
+  "List of external documents cited."
+ ],
+ [
+  "P5",
+  57,
+  61,
+  "1c31ee44bb9c8626c1d266ea786a168561e2a54085dce23d0672267b23a4dced",
+  "List of external documents cited."
+ ],
+ [
+  "P5",
+  63,
+  66,
+  "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
+  "How to read the BCP 14 key words."
+ ],
+ [
+  "P5",
+  1436,
+  1437,
+  "32c7ef6e3e3d4e3e7bf83f0328139dd56d208ddd017573d5aeb7fedcfaa52a71",
+  "Probability of an unseen change; it adds no engine rule."
+ ],
+ [
+  "P6",
+  8,
+  13,
+  "cfbe7819e4f63bdb2a0ce9bc5018d1f382a677466088886cdc845f3289902e13",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P6",
+  15,
+  15,
+  "9cd8ba465b3f3a52a0c54ac5ba6bc3ec8fb1a80ec6f0e74b610e102c5f0bdef6",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P6",
+  17,
+  32,
+  "a74ede090f38b74ea1a3af463dc4ac1d279eb5b0c997b4440eb3078992868f1d",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P6",
+  34,
+  34,
+  "cdd3a77a6094aaa934156296bd91fd48136d5fbb6bcd491060a52f07075d5e0c",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P6",
+  36,
+  43,
+  "ff3a98f3368df93ec48782f3fa272b4996d9944b96f0e4f89f9e6ee5bcf78bf5",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P6",
+  55,
+  57,
+  "f4699b1efb36218f955d74b6f6cd18920dbc4169d132c21fc98e5d21b175c740",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P6",
+  59,
+  59,
+  "1af3ef144348c041595e7109113f3ef6be6c4911629abb7142c90c99e9857827",
+  "List of external documents cited."
+ ],
+ [
+  "P6",
+  61,
+  71,
+  "2d59e0d9f23d24048d48e2fd3f606a8a8dc3383660ddde65be985dd00e2d9d46",
+  "List of external documents cited."
+ ],
+ [
+  "P6",
+  73,
+  74,
+  "3fc6fab632c3a7e4fb05206178f0c046214e583368eba3b6fe9e4be22135886d",
+  "List of external documents cited."
+ ],
+ [
+  "P6",
+  679,
+  679,
+  "852d99b1fbbeda9002c894ea180593f0cd9e268e37ad29c9603fa87fc8f29af8",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P6",
+  681,
+  687,
+  "afd3346606ceaafbd38710c0e71873be9b23e422c258e5240e9d94d6c16bc3fa",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P6",
+  689,
+  692,
+  "e612db7c86fc6c99fed2a859e9e259fcb3ddb00d5f4d2b09e5e377cc4955f74d",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P6",
+  710,
+  714,
+  "47ff9d24d4ff7b3a8452b9cfbec4385893787596bb30b9748fb0bbd87e4e7eb8",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P6",
+  764,
+  769,
+  "b56e16299ee23c714d45072fccb944fed76c0ed5a315c687acc95051ea04b2e2",
+  "Rationale for the signing modes."
+ ],
+ [
+  "P6",
+  771,
+  773,
+  "62a291513a1c3bed64e94b632d7676f001c8a9fd9f9394560cc74f9d2482e075",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P6",
+  775,
+  781,
+  "123d2ccc2b24996ab6bdb7982df1e3673bcb4608c5d3e0df4feba023ef5b417d",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P7",
+  8,
+  14,
+  "fc8c22adade3a86dfe206ae30eef12f0b92c77e95c9862a417a8d2417463e821",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P7",
+  16,
+  16,
+  "9cd8ba465b3f3a52a0c54ac5ba6bc3ec8fb1a80ec6f0e74b610e102c5f0bdef6",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P7",
+  18,
+  39,
+  "611120d1e6db559bf685d7a3318e6e4a87270cd955151558f841aaba3fd30aac",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P7",
+  41,
+  44,
+  "a729e635763dda42dd79b6f2f6c10a2372eedcf9a7b6a599c743a7eacca1a50b",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P7",
+  46,
+  46,
+  "98862beed46124eb48d2fcef9c4bc632ed5315265eb760198707dc646f978eae",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P7",
+  58,
+  62,
+  "1b2dc87209731a96d53b9dcee22fd533c6a76401a86c4d2f8a3a6ced5e764a15",
+  "How to read the BCP 14 key words."
+ ],
+ [
+  "P7",
+  3195,
+  3202,
+  "d1b27ac1c8eaf03068f131fc0a473d51a3bf2e3e8689d8dd0565fac0d7f6f6fa",
+  "List of corpus files that show the assertions."
+ ],
+ [
+  "P8",
+  8,
+  11,
+  "27d68e6752c3cf88a75f48233429a2ee7427317e62099ad9a1405d83a3c0297b",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P8",
+  46,
+  49,
+  "20d7720cc88c5af05c73134ea4dc45e03f7119d7f7ebf21e1dcc83d8817b3100",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P8",
+  51,
+  51,
+  "cdd3a77a6094aaa934156296bd91fd48136d5fbb6bcd491060a52f07075d5e0c",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P8",
+  53,
+  60,
+  "4105bb00794bf9fb54323ab1ad5c05c11256f5edaf30726a424982c60573c04d",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P8",
+  63,
+  64,
+  "33f00078fe5b8491b26705bee8b7630eb25a276eb5a179135badd597800711e0",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P8",
+  72,
+  72,
+  "9e335967c58e0a1d68a2504e95c2bcc96fa1979bfad5d5f8a6d6ed59e0d95477",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P8",
+  91,
+  92,
+  "f90e5892a35793639984ec1bb4c3a13247a23e24fe790d274b03ab558e162cdb",
+  "Restates rules of the container that P1 states."
+ ],
+ [
+  "P8",
+  94,
+  121,
+  "c99317ccdc4e8d324d14a4ac7ec74b8e53965a67b2fd62e11abe0e6b14ef5b4f",
+  "Restates rules of the container that P1 states."
+ ],
+ [
+  "P8",
+  123,
+  126,
+  "2354cc45129bf78f5cc9df5f75447fd7ba32cf519f7212cf7f8c890a7eab1eb5",
+  "Restates rules of the container that P1 states."
+ ],
+ [
+  "P8",
+  128,
+  134,
+  "c7e9a311880101647fc3d18084972e17dba5eb3ec5fe9a62f7ff95a739ab32c3",
+  "Restates rules of the container that P1 states."
+ ],
+ [
+  "P8",
+  136,
+  139,
+  "8d3628af1ac67d79759a41e0699170e61b2b9d6df64a3ff46cde05338a6ee56f",
+  "Restates rules of the container that P1 states."
+ ],
+ [
+  "P8",
+  1314,
+  1315,
+  "2f5b3b051d2b48b1341dac791ff89312709fadf06ab11b23872575095b113b86",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1317,
+  1334,
+  "04429d3b609174b2dcf2c1269247acf56af87116fdcff4403d4ffa4fe7552a7a",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1336,
+  1338,
+  "4b42db4fddb9f9adc72a091cd83d8b916436bdc94a04f27acbf2d337c91a3537",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1347,
+  1351,
+  "dff0b2c3588d3cda0503b191d6d493af2b19ec0866b02fb0fc5fd082f982fccf",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1355,
+  1357,
+  "d1a0f8f6072dcc41a6cba8405e195a7adfd8a4966daf07f9c247cd0ffa33b8ca",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1359,
+  1362,
+  "8a26832c618ba0b7c51216d3b626dc2e6e6835b08633281c2eff39d6b920514a",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1364,
+  1370,
+  "55f5121e36375458fb79cd43df200b61cb9bd34323387638cb0970c53ae19e47",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1372,
+  1377,
+  "628039e5a3edeca784ba9a053187b5b0e1099ad6f47aa083cab97f75ee4742a3",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1379,
+  1383,
+  "4d77cae820f028d0d4cd59216251b159fcbc735aed86e3b79873d83a1ff2e80e",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1385,
+  1388,
+  "9fc02f8e831026ff625f3b4de35b55113bad5f012ee2f6c16e2e583091bb9ffd",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1392,
+  1395,
+  "4d989d91543525cb09b72abc65e3d34f97214e1027670dbb68e95e9595d08f97",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1397,
+  1397,
+  "d35c98e5adc6542e5b6100ddb46ac53d28ffd073a001b772168667a5c48b2ce3",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1401,
+  1405,
+  "445ddb311630bb0fb4314802dbac398f687a7470403e9ef7d796e6a3d1c8790c",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1414,
+  1417,
+  "a713125242e42aab4ed2b167f6edc08a6d8d9b19388c34ef398a0419e9286401",
+  "Security claim or its assumptions; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1419,
+  1421,
+  "f6925d60d5bee37aeb45649ae9d17500f58a16cbd760601873bab941e178633a",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1425,
+  1427,
+  "8846b38face9a1f62bc39e6041d374833360358dc0458370f19e031af56aa668",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1429,
+  1430,
+  "59cb87131dd826692bcb001723fae78ec81130922bdb263a00269bec7a3bf098",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1434,
+  1480,
+  "aba498906a2a71042fa0a11ed13b04f95fe42dbcf89815fd48de3f0fe4f11244",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P8",
+  1481,
+  1501,
+  "164ee5d9c5bd23f3cf5d454d64b6fcf8e18407d2dc1888982a5a9ee9807e33f9",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P9",
+  8,
+  15,
+  "549d34e68cc88811fa93752398323378f94612ad60e212f3bc6910c2171a1684",
+  "Summary of what the part contains; each rule is stated in its own section."
+ ],
+ [
+  "P9",
+  17,
+  17,
+  "468ceef3b33fff3da12c6a38304b3f5104fa60dfa66e1d119ed2e57a6c5becc6",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P9",
+  19,
+  27,
+  "7c9bb2e8f4711d822eb82278ed72af546d5c7822d02962c52e82bfb79ae7015e",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P9",
+  32,
+  32,
+  "92072b5b865d7d9fbb19d9dd0cbddfc67cecc6f659bec49cf9dc44a4f502b2c6",
+  "Dependency list: names where other parts state their rules."
+ ],
+ [
+  "P9",
+  34,
+  40,
+  "12821dea642a8010416534b227ba9ac1611069fcec6817f28eaa636b260190f6",
+  "Notation used to write the text; no rule of its own."
+ ],
+ [
+  "P9",
+  43,
+  43,
+  "c1a2cf0f357d4c467d645463b26796da28bf3fd42323b8b91c0726e53a98be66",
+  "List of external documents cited."
+ ],
+ [
+  "P9",
+  45,
+  55,
+  "2f5873970bb0ff6a71b1e6833ec5d56df46090d31c6c27d2e54d70c3b73af561",
+  "List of external documents cited."
+ ],
+ [
+  "P9",
+  57,
+  57,
+  "d4cdad43b2a3b51815c7ebb7c41eb7ed2941073b10594bfc0698c96ebcb0f959",
+  "States that the part has no constant."
+ ],
+ [
+  "P9",
+  59,
+  62,
+  "42eae71788e20208157aaf80b9fdcac93ca3d78cc93612a7eaf9699908071bbf",
+  "How to read the BCP 14 key words."
+ ],
+ [
+  "P9",
+  1038,
+  1038,
+  "ab9d18d75a95851c5dff371488b0686099f166f67fb8c8d054ba0d54f72c316c",
+  "Points to the conventions that the claim uses."
+ ],
+ [
+  "P9",
+  1040,
+  1053,
+  "8823bb9ee72dcd954b3b2c75bd9500a5ab72cdfac8a7b913ac8362eb1d20d964",
+  "States what is not claimed; it adds no engine rule."
+ ],
+ [
+  "P11",
+  6,
+  9,
+  "a53f18faffab7f1a2164868daf1bc9fd27e47495189d8cfbe0b7ce7b4bb13ef0",
+  "How to read the BCP 14 key words."
+ ],
+ [
   "GTS-SPEC",
   11,
   11,
