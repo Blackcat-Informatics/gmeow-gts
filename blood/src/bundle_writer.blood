@@ -54,21 +54,7 @@ pub fn BundleWriter.nested_file(
     let _ = b.names.insert(name.clone())
     let digest = b.w.blob(file, media)
     b.w.iri_graph(graph)?
-    let count = std.bytes.Bytes.new()
-    put_array(mut count, 1)
-    put_uint(mut count, 1)
-    let binding = std.bytes.Bytes.new()
-    put_array(mut binding, 1)
-    put_array(mut binding, 2)
-    put_array(mut binding, 2)
-    put_uint(mut binding, 1)
-    put_uint(mut binding, term)
-    put_array(mut binding, 2)
-    put_uint(mut binding, 1)
-    put_array(mut binding, 2)
-    put_uint(mut binding, 1)
-    put_bytes(mut binding, digest)
-    let _ = emit(mut b.w, 6, count, binding)
+    write_blob_bindings(mut b.w, [(term, digest)])
     digest
 }
 

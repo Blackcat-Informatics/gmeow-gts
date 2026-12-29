@@ -320,6 +320,31 @@ let _ = outer.nested_file("urn:child", child.finish(), .None)?
 let file = outer.finish(.Commit)?
 ```
 
+### Write a file tree
+
+`FilesWriter.entry(entry)` writes one `TreeEntry` of a PF-files tree. A path
+is a list of names as bytes, and the empty path is the root. No name is
+split or joined. Write each directory before what it holds and each regular
+file before its hard links. `EntryKind` carries what its kind requires: the
+bytes of a regular file, a link target or two device numbers. An
+`EntryRefusal` names the rule that an entry breaks and leaves the segment
+unchanged. An entry is a blank node unless `name` gives it an IRI.
+
+```blood
+let tree = gts.FilesWriter.new()
+tree.entry(gts.TreeEntry { path: [b"docs".to_vec()], kind: .Directory })?
+tree.entry(gts.TreeEntry {
+    path: [b"docs".to_vec(), b"a.txt".to_vec()],
+    kind: .RegularFile { bytes: b"text".to_vec(), media: .None },
+    permissions: [.OwnerRead, .OwnerWrite],
+})?
+let file = tree.finish(.Commit)?
+```
+
+Use `Writer.term_quads(terms, rows)` for statements over IRIs, blank nodes,
+typed values and text literals. Each id of a row indexes `terms`. A blank
+node belongs to its segment, and equal labels in one segment are one node.
+
 ### Frame a byte stream
 
 Use `gts.ForwardWire.new(capacity)` to delimit items incrementally.

@@ -1,0 +1,264 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// An entry with a kind code, or none for 0, and no path.
+priv fn raw_entry(mut f: FilesWriter, code: u64) -> u64 {
+    let s = files_blank(mut f)
+    files_state(mut f, s, 40, 18)
+    if code != 0 { files_state(mut f, s, 2, code - 1) }
+    s
+}
+
+priv fn octet_term(mut f: FilesWriter, text: str) -> u64 { files_term(mut f, .Value(.Octets(std.bytes.of_str(text)))) }
+
+/// A well-formed list of member terms. Return its head.
+priv fn raw_list(mut f: FilesWriter, members: [u64]) -> u64 {
+    let head = files_blank(mut f)
+    let node = head
+    for i in 0..members.len() {
+        files_state(mut f, node, 41, members[i])
+        if i + 1 < members.len() {
+            let next = files_blank(mut f)
+            files_state(mut f, node, 42, next)
+            node = next
+        } else { files_state(mut f, node, 42, 42) }
+    }
+    head
+}
+
+/// An entry of a kind code at a path of one name.
+priv fn raw_place(mut f: FilesWriter, code: u64, name: str) -> u64 {
+    let s = raw_entry(mut f, code)
+    let member = octet_term(mut f, name)
+    let head = raw_list(mut f, [member])
+    files_state(mut f, s, 1, head)
+    s
+}
+
+/// The failing checks and their counts in the only segment.
+priv fn check_counts(bytes: [u8], count: u64) -> Vec<(u64, u64)> fails { ReadFailed } {
+    let r = read(bytes, tree_options(count)) catch { _ => { fail ReadFailed {} } }
+    let list: Vec<(u64, u64)> = []
+    for c in 1..12 {
+        for f in r.segments[0].findings {
+            for n in 1..200 { if f == violation(5, c, .None, .Some(n)) { list.push((c, n)) } }
+        }
+    }
+    list
+}
+
+@derive(Show)
+priv struct ReadFailed {}
+
+test "PF-files a path is one well-formed list or the empty path" {
+    let f = FilesWriter.new()
+    let c = octet_term(mut f, "c")
+    // No path, and two paths.
+    let _ = raw_entry(mut f, 24)
+    let twice = raw_entry(mut f, 24)
+    for name in ["a", "b"] {
+        let member = octet_term(mut f, name)
+        let head = raw_list(mut f, [member])
+        files_state(mut f, twice, 1, head)
+    }
+    // A literal and an IRI are outside the range as well.
+    let literal = raw_entry(mut f, 24)
+    files_state(mut f, literal, 1, c)
+    let iri = raw_entry(mut f, 24)
+    let named = files_term(mut f, .Iri("urn:list"))
+    files_state(mut f, named, 41, c)
+    files_state(mut f, named, 42, 42)
+    files_state(mut f, iri, 1, named)
+    // Two entries share one list.
+    let shared = raw_list(mut f, [c])
+    for _ in 0..2 {
+        let s = raw_entry(mut f, 24)
+        files_state(mut f, s, 1, shared)
+    }
+    // A cycle, a node with two members and a node without a rest.
+    let cycle = raw_entry(mut f, 24)
+    let first = files_blank(mut f)
+    let second = files_blank(mut f)
+    files_state(mut f, cycle, 1, first)
+    files_state(mut f, first, 41, c)
+    files_state(mut f, first, 42, second)
+    files_state(mut f, second, 41, c)
+    files_state(mut f, second, 42, first)
+    let double = raw_entry(mut f, 24)
+    let node = raw_list(mut f, [c])
+    files_state(mut f, double, 1, node)
+    files_state(mut f, node, 41, named)
+    let open = raw_entry(mut f, 24)
+    let end = files_blank(mut f)
+    files_state(mut f, open, 1, end)
+    files_state(mut f, end, 41, c)
+    // A statement in a named graph makes no entry.
+    let outside = files_blank(mut f)
+    f.rows.push(Quad { subject: outside, predicate: 39, object: 18, graph: .Some(named) })
+    assert check_counts(f.finish(.Commit)?, 11)? == [(1, 9), (9, 2)]
+}
+
+test "PF-files components, equal paths and parents are judged by typed values" {
+    let f = FilesWriter.new()
+    f.entry(tree_entry("d", .Directory))?
+    f.entry(tree_entry("d/ok", .Fifo))?
+    f.entry(tree_entry("p", .Fifo))?
+    for name in ["", ".", ".."] { let _ = raw_place(mut f, 24, name) }
+    // Text never equals octets, even with the datatype and form that octets generate.
+    let hex = files_term(mut f, .Iri("http://www.w3.org/2001/XMLSchema#hexBinary"))
+    for (text, datatype) in [("A1", 43u64), ("FF41", hex)] {
+        let member = files_term(mut f, .Text { lexical: text.clone(), datatype })
+        let s = raw_entry(mut f, 24)
+        let head = raw_list(mut f, [member])
+        files_state(mut f, s, 1, head)
+    }
+    // Two equal paths are two entries at fault.
+    for _ in 0..2 { let _ = raw_place(mut f, 24, "x") }
+    // A parent that is absent, and one that is not a directory.
+    for name in ["gone", "p"] {
+        let s = raw_entry(mut f, 24)
+        let parent = octet_term(mut f, name)
+        let leaf = octet_term(mut f, "leaf")
+        let head = raw_list(mut f, [parent, leaf])
+        files_state(mut f, s, 1, head)
+    }
+    let bytes = f.finish(.Commit)?
+    assert check_counts(bytes, 11)? == [(2, 5), (3, 2), (4, 2)]
+    // An entry without a valid path is not listed.
+    assert tree_listing(read(bytes, tree_options(11))?)?.len() == 7
+}
+
+test "PF-files kinds, bindings and property counts each count their own subjects" {
+    let f = FilesWriter.new()
+    // Check 5: no kind, two kinds, an unknown kind and a root that is no directory.
+    let _ = raw_place(mut f, 0, "a")
+    let two = raw_place(mut f, 24, "b")
+    files_state(mut f, two, 2, 26)
+    let odd = raw_place(mut f, 0, "c")
+    let other = files_term(mut f, .Iri("urn:kind"))
+    files_state(mut f, odd, 2, other)
+    let root = raw_entry(mut f, 24)
+    files_state(mut f, root, 1, 42)
+    // Check 6: no binding, two bindings and a directory with one.
+    let _ = raw_place(mut f, 20, "d")
+    let pin = f.w.blob(b"x", .None)
+    let bound = raw_place(mut f, 20, "e")
+    f.bindings.push((bound, pin))
+    f.bindings.push((bound, [7; 32]))
+    let directory = raw_place(mut f, 21, "f")
+    f.bindings.push((directory, pin))
+    // A binding to an undeclared blob is a finding of the core alone.
+    let undeclared = raw_place(mut f, 20, "g")
+    f.bindings.push((undeclared, [9; 32]))
+    // Check 7: a repeated property, then each kind and record without a required one.
+    let one = files_term(mut f, .Value(.Uint(1)))
+    let owner = raw_place(mut f, 24, "h")
+    files_state(mut f, owner, 5, one)
+    files_value(mut f, owner, 5, .Uint(2))
+    let device = raw_place(mut f, 25, "i")
+    files_state(mut f, device, 9, one)
+    let _ = raw_place(mut f, 22, "j")
+    let _ = raw_place(mut f, 23, "k")
+    let holder = raw_place(mut f, 24, "l")
+    let attribute = files_blank(mut f)
+    files_state(mut f, holder, 13, attribute)
+    files_value(mut f, attribute, 14, .Octets(b"n".to_vec()))
+    let record = files_blank(mut f)
+    files_state(mut f, holder, 16, record)
+    files_value(mut f, record, 18, .Octets(Vec.new()))
+    let bytes = f.finish(.Commit)?
+    assert check_counts(bytes, 11)? == [(5, 4), (6, 3), (7, 6), (9, 1)]
+    let missing: u64 = 0
+    for x in faults(read(bytes, tree_options(11))?) {
+        if x.code == .MissingDependency && x.reason == .Some(.Blob) { missing += 1 }
+    }
+    assert missing == 2
+}
+
+test "PF-files domains, ranges, hard links and records fail in a prefix of the checks" {
+    let f = FilesWriter.new()
+    let one = files_term(mut f, .Value(.Uint(1)))
+    let empty = octet_term(mut f, "")
+    let text = octet_term(mut f, "t")
+    let word = files_term(mut f, .Text { lexical: "1", datatype: 43 })
+    let blank = files_term(mut f, .Text { lexical: "", datatype: 43 })
+    let iri = files_term(mut f, .Iri("urn:other"))
+    // Check 8: no entry, another kind twice, no record, and one record of two entries.
+    files_state(mut f, iri, 5, one)
+    let pipe = raw_place(mut f, 24, "a")
+    files_state(mut f, pipe, 9, one)
+    let socket = raw_place(mut f, 27, "b")
+    files_state(mut f, socket, 11, text)
+    let bare = raw_place(mut f, 24, "c")
+    files_state(mut f, bare, 18, text)
+    let shared = files_blank(mut f)
+    files_state(mut f, pipe, 13, shared)
+    files_state(mut f, socket, 13, shared)
+    files_state(mut f, shared, 14, text)
+    files_state(mut f, shared, 15, empty)
+    // Check 9: a count for a time, text for a count, empty octets, another IRI and an empty key.
+    for (name, code, object) in [("d", 4u64, one), ("e", 5, word), ("f", 7, empty), ("g", 3, iri)] {
+        let s = raw_place(mut f, 24, name)
+        files_state(mut f, s, code, object)
+    }
+    let keyed = raw_place(mut f, 24, "h")
+    let record = files_blank(mut f)
+    files_state(mut f, keyed, 16, record)
+    files_state(mut f, record, 17, blank)
+    files_state(mut f, record, 18, empty)
+    // Check 10: a directory, a term that is no entry, and a literal, which fails check 9 too.
+    let directory = raw_place(mut f, 21, "i")
+    for (name, target) in [("j", directory), ("k", iri), ("l", one)] {
+        let s = raw_place(mut f, 23, name)
+        files_state(mut f, s, 12, target)
+    }
+    // Check 11: two attributes with one name, and two records with one key.
+    for (name, code, key) in [("m", 13u64, text), ("n", 16, word)] {
+        let s = raw_place(mut f, 24, name)
+        for _ in 0..2 {
+            let r = files_blank(mut f)
+            files_state(mut f, s, code, r)
+            files_state(mut f, r, code + 1, key)
+            files_state(mut f, r, code + 2, empty)
+        }
+    }
+    let bytes = f.finish(.Commit)?
+    let all: Vec<(u64, u64)> = [(8, 5), (9, 6), (10, 3), (11, 2)]
+    assert check_counts(bytes, 11)? == all
+    for n in 7..12 { assert check_counts(bytes, n)?.len() == n - 7 }
+    let beyond = ProfileChecks.new()
+    assert !beyond.select(5, 12)
+    // A file that fails its checks still has the result that the core gives it.
+    let checked = read(bytes, tree_options(11))?
+    let bare = read(bytes, ReadOptions {})?
+    assert checked.content_digest == bare.content_digest && checked.end == bare.end
+    assert checked.segments[0].integrity == bare.segments[0].integrity
+    assert checked.segments[0].frames.len() == bare.segments[0].frames.len()
+    assert bare.segments[0].findings == [Finding { code: .ProfileNotChecked, subject: .Some(.Profile(5)), step: 21 }]
+}
+
+test "PF-files hiding an entry hides its statements and breaks each hard link to it" {
+    let f = FilesWriter.new()
+    let file = tree_entry("f", plain_file("x"))
+    file.name = .Some("urn:f")
+    file.attributes = [([1], [2])]
+    f.entry(file)?
+    f.entry(tree_entry("h", .HardLink(tree_path("f"))))?
+    let bytes = f.finish(.Commit)?
+    // A later segment of the profile hides the entry by its IRI.
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(5), false)
+    let _ = w.term_quads([.Iri("urn:f")], [])?
+    suppress_term(mut w, b"\x82\x01\x00")
+    let _ = w.commit()
+    append(mut bytes, w.finish())
+    let r = read(bytes, tree_options(11))?
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    assert fold.bindings.len() == 1 && fold.visible_bindings.is_empty()
+    // The link lacks its target, and the attribute record belongs to no entry.
+    assert bundle_violations(r.segments[0]).is_empty()
+    assert faults(r) == [violation(5, 7, .None, .Some(1)), violation(5, 8, .None, .Some(1))]
+    assert tree_listing(r)? == [(23, tree_path("h"))]
+}

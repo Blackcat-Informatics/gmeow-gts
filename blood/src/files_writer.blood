@@ -1,0 +1,348 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// One permission of a POSIX file mode, in the listing order of PF-files §2.1.
+@derive(Copy, Eq, Show)
+pub enum FilePermission {
+    OwnerRead
+    OwnerWrite
+    OwnerExecute
+    GroupRead
+    GroupWrite
+    GroupExecute
+    OtherRead
+    OtherWrite
+    OtherExecute
+    SetUserId
+    SetGroupId
+    Sticky
+}
+
+/// The kind of an entry with exactly the properties that its kind requires.
+@derive(Eq, Show)
+pub enum EntryKind {
+    RegularFile { bytes: Vec<u8>, media: Option<str> }
+    Directory
+    /// The content of the link, never split or resolved.
+    SymbolicLink(Vec<u8>)
+    /// The path of a regular file already written.
+    HardLink(Vec<Vec<u8>>)
+    Fifo
+    CharacterDevice { major: u64, minor: u64 }
+    BlockDevice { major: u64, minor: u64 }
+    Socket
+}
+
+/// One entry of a tree. The path is a list of names, and the empty path is
+/// the root. An entry without an IRI name is a blank node, which a later
+/// segment cannot name in a statement.
+@derive(Eq, Show)
+pub struct TreeEntry {
+    pub path: Vec<Vec<u8>>
+    pub kind: EntryKind
+    pub name: Option<str> = .None
+    /// A set. Order and repetition have no effect.
+    pub permissions: Vec<FilePermission> = []
+    /// Seconds from 1970-01-01T00:00:00Z and nanoseconds.
+    pub modified: Option<(i64, u32)> = .None
+    pub owner_id: Option<u64> = .None
+    pub group_id: Option<u64> = .None
+    pub owner_name: Option<Vec<u8>> = .None
+    pub group_name: Option<Vec<u8>> = .None
+    /// Extended attributes as names and values.
+    pub attributes: Vec<(Vec<u8>, Vec<u8>)> = []
+    /// Extended header records as keys and values.
+    pub records: Vec<(str, Vec<u8>)> = []
+}
+
+/// An entry refused before any byte of the segment changes.
+@derive(Copy, Eq, Show)
+pub enum EntryRefusal {
+    /// A component is empty, one dot or two dots.
+    InvalidComponent
+    /// The root entry is not a directory.
+    RootKind
+    RepeatedPath
+    /// A proper prefix of the path is not a directory already written.
+    MissingParent
+    /// The IRI already names an entry or belongs to the vocabulary.
+    RepeatedName
+    /// An owner name, group name, link target, attribute name or record key is empty.
+    EmptyValue
+    /// The hard link does not name a regular file already written.
+    LinkTarget
+    /// Two attributes have one name, or two records one key.
+    RepeatedRecord
+    /// The time is outside the range of a typed value.
+    InvalidTime
+}
+
+/// The IRI of each code of files_code, from code 1. The writer defines the
+/// list first, so the id of an IRI is its code minus 1.
+priv fn files_vocabulary() -> Vec<str> {
+    let list: Vec<str> = []
+    for name in ["path", "kind", "permission", "modified", "ownerId", "groupId", "ownerName", "groupName",
+        "deviceMajor", "deviceMinor", "linkTarget", "hardLinkOf", "extendedAttribute", "attributeName",
+        "attributeValue", "archiveRecord", "recordKey", "recordValue", "Entry", "RegularFile", "Directory",
+        "SymbolicLink", "HardLink", "Fifo", "CharacterDevice", "BlockDevice", "Socket", "OwnerRead",
+        "OwnerWrite", "OwnerExecute", "GroupRead", "GroupWrite", "GroupExecute", "OtherRead", "OtherWrite",
+        "OtherExecute", "SetUserId", "SetGroupId", "Sticky"] {
+        list.push("https://w3id.org/gts/pf/files#$name")
+    }
+    for name in ["type", "first", "rest", "nil"] { list.push("http://www.w3.org/1999/02/22-rdf-syntax-ns#$name") }
+    list.push("http://www.w3.org/2001/XMLSchema#string")
+    list
+}
+
+priv fn entry_code(k: EntryKind) -> u64 {
+    match k {
+        .RegularFile { .. } => 20
+        .Directory => 21
+        .SymbolicLink(_) => 22
+        .HardLink(_) => 23
+        .Fifo => 24
+        .CharacterDevice { .. } => 25
+        .BlockDevice { .. } => 26
+        .Socket => 27
+    }
+}
+
+priv fn permission_code(p: FilePermission) -> u64 {
+    match p {
+        .OwnerRead => 28
+        .OwnerWrite => 29
+        .OwnerExecute => 30
+        .GroupRead => 31
+        .GroupWrite => 32
+        .GroupExecute => 33
+        .OtherRead => 34
+        .OtherWrite => 35
+        .OtherExecute => 36
+        .SetUserId => 37
+        .SetGroupId => 38
+        .Sticky => 39
+    }
+}
+
+/// A written path. The code is that of its kind.
+@derive(Copy)
+priv struct FilePlace {
+    term: u64
+    code: u64
+}
+
+/// One PF-files segment. Parents precede their children and a regular file
+/// precedes its hard links, so every entry is complete when it is accepted.
+pub struct FilesWriter {
+    priv w: Writer
+    /// The terms, rows and bindings that follow the last flush.
+    priv terms: Vec<WriteTerm>
+    priv rows: Vec<Quad>
+    priv bindings: Vec<(u64, [u8; 32])>
+    priv labels: u64
+    priv names: Set<str>
+    /// The term of each distinct component.
+    priv components: Map<Vec<u8>, u64>
+    /// Each path below its parent. Place 0 is the root.
+    priv edges: Map<FileEdge, u64>
+    priv places: Vec<FilePlace>
+}
+
+/// Start the first segment of a file.
+pub fn FilesWriter.new() -> FilesWriter {
+    let names: Set<str> = Set.new()
+    let terms: Vec<WriteTerm> = []
+    for iri in files_vocabulary() {
+        let _ = names.insert(iri.clone())
+        terms.push(.Iri(iri.clone()))
+    }
+    FilesWriter {
+        w: start_segment(gts.hash.Contexts.new(), false, .None, .Some(5), false),
+        terms, rows: [], bindings: [], labels: 0, names,
+        components: Map.new(), edges: Map.new(), places: [FilePlace { term: 0, code: 0 }],
+    }
+}
+
+priv fn files_term(mut f: FilesWriter, move t: WriteTerm) -> u64 {
+    f.terms.push(move t)
+    f.w.term_base + f.terms.len() - 1
+}
+
+priv fn files_blank(mut f: FilesWriter) -> u64 {
+    let label = std.bytes.Bytes.new()
+    put_uint(mut label, f.labels)
+    f.labels += 1
+    files_term(mut f, .Blank(std.bytes.Bytes.into_vec(move label)))
+}
+
+/// State a property by its code. The object is a term id.
+priv fn files_state(mut f: FilesWriter, subject: u64, code: u64, object: u64) {
+    f.rows.push(Quad { subject, predicate: code - 1, object, graph: .None })
+}
+
+priv fn files_value(mut f: FilesWriter, subject: u64, code: u64, move value: TypedValue) {
+    let object = files_term(mut f, .Value(move value))
+    files_state(mut f, subject, code, object)
+}
+
+/// Find a written path from the root.
+priv fn files_place(f: FilesWriter, path: [Vec<u8>]) -> Option<u64> {
+    let at: u64 = 0
+    for name in path {
+        let .Some(component) = f.components.get_cloned(name) else { return .None }
+        let .Some(next) = f.edges.get_cloned(FileEdge { parent: at, component }) else { return .None }
+        at = next
+    }
+    .Some(at)
+}
+
+priv fn check_entry(f: FilesWriter, e: TreeEntry) -> u64 fails { EntryRefusal } {
+    for name in e.path {
+        if name.is_empty() || name.view_of() == b"." || name.view_of() == b".." { fail .InvalidComponent }
+    }
+    let parent: u64 = 0
+    if e.path.is_empty() {
+        if e.kind != .Directory { fail .RootKind }
+        if f.places[0].code != 0 { fail .RepeatedPath }
+    } else {
+        // A path exists only below directories, so its parent stands for every prefix.
+        let .Some(at) = files_place(f, e.path[..e.path.len() - 1]) else { fail .MissingParent }
+        if at != 0 && f.places[at].code != 21 { fail .MissingParent }
+        if files_place(f, e.path) != .None { fail .RepeatedPath }
+        parent = at
+    }
+    if e.name is .Some(name) && f.names.contains(name) { fail .RepeatedName }
+    if e.owner_name is .Some(name) && name.is_empty() { fail .EmptyValue }
+    if e.group_name is .Some(name) && name.is_empty() { fail .EmptyValue }
+    match e.kind {
+        .SymbolicLink(target) => { if target.is_empty() { fail .EmptyValue } }
+        .HardLink(target) => {
+            let .Some(at) = files_place(f, target) else { fail .LinkTarget }
+            if f.places[at].code != 20 { fail .LinkTarget }
+        }
+        _ => {}
+    }
+    if e.modified is .Some(time) {
+        let value = TypedValue.Time { seconds: time.0, nanoseconds: time.1 }
+        if (try validate_values([value], 0)).ok() is .None { fail .InvalidTime }
+    }
+    let attributes: Set<Vec<u8>> = Set.new()
+    for pair in e.attributes {
+        if pair.0.is_empty() { fail .EmptyValue }
+        if !attributes.insert(pair.0.clone()) { fail .RepeatedRecord }
+    }
+    let records: Set<str> = Set.new()
+    for pair in e.records {
+        if pair.0.is_empty() { fail .EmptyValue }
+        if !records.insert(pair.0.clone()) { fail .RepeatedRecord }
+    }
+    parent
+}
+
+/// Each list node is a new blank node with one rdf:first and one rdf:rest.
+priv fn write_path(mut f: FilesWriter, subject: u64, path: [Vec<u8>]) -> u64 {
+    let last: u64 = 0
+    for i in 0..path.len() {
+        let node = files_blank(mut f)
+        if i == 0 { files_state(mut f, subject, 1, node) } else { files_state(mut f, last, 42, node) }
+        let component = f.components.get_cloned(path[i]) ?? std.u64.MAX
+        if component == std.u64.MAX {
+            component = files_term(mut f, .Value(.Octets(path[i].clone())))
+            f.components.insert(path[i].clone(), component)
+        }
+        files_state(mut f, node, 41, component)
+        last = node
+        if i + 1 == path.len() {
+            files_state(mut f, node, 42, 42)
+            return component
+        }
+    }
+    files_state(mut f, subject, 1, 42)
+    0
+}
+
+/// Write one entry with its path list, properties, records and, for a
+/// regular file, its blob and binding. A refused entry changes nothing.
+pub fn FilesWriter.entry(mut f: FilesWriter, e: TreeEntry) fails { EntryRefusal, Refused } {
+    let parent = check_entry(f, e)?
+    let code = entry_code(e.kind)
+    let subject = if e.name is .Some(name) {
+        let _ = f.names.insert(name.clone())
+        files_term(mut f, .Iri(name.clone()))
+    } else { files_blank(mut f) }
+    files_state(mut f, subject, 40, 18)
+    files_state(mut f, subject, 2, code - 1)
+    let component = write_path(mut f, subject, e.path)
+    if e.path.is_empty() {
+        f.places[0] = FilePlace { term: subject, code }
+    } else {
+        f.edges.insert(FileEdge { parent, component }, f.places.len())
+        f.places.push(FilePlace { term: subject, code })
+    }
+    let mode: Set<u64> = Set.new()
+    for p in e.permissions {
+        if mode.insert(permission_code(p)) { files_state(mut f, subject, 3, permission_code(p) - 1) }
+    }
+    if e.modified is .Some(time) {
+        files_value(mut f, subject, 4, .Time { seconds: time.0, nanoseconds: time.1 })
+    }
+    if e.owner_id is .Some(id) { files_value(mut f, subject, 5, .Uint(id)) }
+    if e.group_id is .Some(id) { files_value(mut f, subject, 6, .Uint(id)) }
+    if e.owner_name is .Some(name) { files_value(mut f, subject, 7, .Octets(name.clone())) }
+    if e.group_name is .Some(name) { files_value(mut f, subject, 8, .Octets(name.clone())) }
+    match e.kind {
+        .RegularFile { bytes, media } => {
+            let digest = f.w.blob(bytes, media)
+            f.bindings.push((subject, digest))
+        }
+        .SymbolicLink(target) => files_value(mut f, subject, 11, .Octets(target.clone()))
+        .HardLink(target) => {
+            if files_place(f, target) is .Some(at) { files_state(mut f, subject, 12, f.places[at].term) }
+        }
+        .CharacterDevice { major, minor } | .BlockDevice { major, minor } => {
+            files_value(mut f, subject, 9, .Uint(major))
+            files_value(mut f, subject, 10, .Uint(minor))
+        }
+        _ => {}
+    }
+    for pair in e.attributes {
+        let record = files_blank(mut f)
+        files_state(mut f, subject, 13, record)
+        files_value(mut f, record, 14, .Octets(pair.0.clone()))
+        files_value(mut f, record, 15, .Octets(pair.1.clone()))
+    }
+    for pair in e.records {
+        let record = files_blank(mut f)
+        files_state(mut f, subject, 16, record)
+        let key = files_term(mut f, .Text { lexical: pair.0.clone(), datatype: 43 })
+        files_state(mut f, record, 17, key)
+        files_value(mut f, record, 18, .Octets(pair.1.clone()))
+    }
+    if f.rows.len() >= 4096 { files_flush(mut f)? }
+}
+
+/// Rows stand by predicate, which gives each property one run.
+priv fn files_flush(mut f: FilesWriter) fails { Refused } {
+    write_terms(mut f.w, f.terms, 0)?
+    f.terms.clear()
+    f.rows.sort_by { a, b => {
+        if a.predicate != b.predicate { return a.predicate.cmp(b.predicate) }
+        if a.subject != b.subject { return a.subject.cmp(b.subject) }
+        a.object.cmp(b.object)
+    } }
+    write_statements(mut f.w, 0, IriGraph { quads: f.rows.clone() }, false, 0, f.rows.len())
+    f.rows.clear()
+    write_blob_bindings(mut f.w, f.bindings)
+    f.bindings.clear()
+}
+
+/// Write the pending statements, commit and close the segment.
+pub fn FilesWriter.finish(move f: FilesWriter, closing: SegmentClose) -> Vec<u8> fails { Refused } {
+    files_flush(mut f)?
+    let w = move f.w
+    close_prefix(mut w)
+    close_writer(move w, closing)?
+}
