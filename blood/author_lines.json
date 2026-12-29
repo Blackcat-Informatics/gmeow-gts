@@ -1,0 +1,142 @@
+[
+ [
+  "P2",
+  67,
+  69,
+  "37718ed2771fe16c160a7c568e834e579c5767520c91c512cb665f6dc6def017",
+  "Binds a revision of the registry: it preserves assigned codes, labels, meanings and shapes."
+ ],
+ [
+  "P2",
+  70,
+  71,
+  "a6e4b8d5c6ac9e4a748180a38e9475a294809c176319ddc75386e7ec43ac865a",
+  "Binds the author of an addition: the order in which new codes are allocated."
+ ],
+ [
+  "P2",
+  79,
+  80,
+  "84cdca520020ded0df0019dbd60d1e1904697dc5acdad72632d85e79aecd3e8b",
+  "Binds the claimant: a claim of a registry version admits no exception."
+ ],
+ [
+  "P2",
+  83,
+  83,
+  "d8a691ab798ddb5550eb69235bf7cb29be4b8abe1c37b4d52ef6ff989a25bf08",
+  "Binds the author of an algorithm addition: it needs an accepted proposal."
+ ],
+ [
+  "P2",
+  427,
+  428,
+  "0d5816d8f3008250bd0afa32ebde6405ca4749870551d9b89eeaa9ac60734b2a",
+  "Binds the author of a profile assignment: the table grows by appending alone."
+ ],
+ [
+  "P2",
+  1296,
+  1296,
+  "513327148ef7f6cf989b7db46d0744f027c2c0ebd19899ce24cdb72dc0a16ac6",
+  "Binds the author of an added reason: the code that it takes."
+ ],
+ [
+  "P2",
+  1432,
+  1432,
+  "6a1aa05623d5e970ad7cb21394228a7503a907ae1f4e814059f1622a0c82b2e1",
+  "Binds the registry author: two enumerations take no further value."
+ ],
+ [
+  "P2",
+  1476,
+  1476,
+  "78547cc87774cdc103ec1823b7dc882b8529a6bae43a1d9d24f4e6de0151cb8f",
+  "Binds the claimant: a missing member rules out the claim."
+ ],
+ [
+  "P2",
+  1505,
+  1506,
+  "cfcb2b80060b5f8fcd2dd7c16726ce12ae2324d5702986d05cc0f49147808686",
+  "Binds the author of a profile or of a registry version: neither one changes the other."
+ ],
+ [
+  "P2",
+  1507,
+  1511,
+  "55b01c839603fe183e96a9c50909e23d6f66c9a84d7268540f7d10e4f011d4c7",
+  "Binds the author of a profile: what its document can define."
+ ],
+ [
+  "P2",
+  1621,
+  1622,
+  "4b61ab62d97d2abc56c212f72b47a391e7c79696e1df09e0b2890bc254c0e738",
+  "Binds the proposal process: who assigns a code."
+ ],
+ [
+  "P2",
+  1623,
+  1626,
+  "1cf572b16af6095f740a941b1dc5986d922979b9d867a44bf9931ff0743131db",
+  "Binds the author of a registry change: the tables and the log that the change updates."
+ ],
+ [
+  "P2",
+  1627,
+  1629,
+  "2ff09552c03e197f51297b74b7d66545487dba4204d39b3a1f2dd556e7aade5c",
+  "Binds the authors of competing changes: allocation order and collisions."
+ ],
+ [
+  "P2",
+  1630,
+  1634,
+  "d251be138fd7068db1b9d0cdb2ad1c7efc34fd5de7f80a04a9a1a3d9b6b9a6c2",
+  "Binds the author of a registry change and the claimant: assignment entries and publication."
+ ],
+ [
+  "P2",
+  1635,
+  1635,
+  "3259d23e2530b859bfc3e9ace4892bf1ff3c1bed8328e425201459e9279f917a",
+  "Binds the registry author: withdrawal of a value assigned in error."
+ ],
+ [
+  "P7",
+  3148,
+  3148,
+  "751f926c1d1e854eda18b53649feb648f1df89e6ad83e009f2862f3d2417e232",
+  "Binds the claimant: no claim of a tier, a mode or a subset."
+ ],
+ [
+  "P7",
+  3276,
+  3277,
+  "f64c49875eb9ae4bc307eaad3eb674b0d6c5142c12f43602aca737f492e85b0f",
+  "Binds the author of a profile: what a profile leaves unchanged."
+ ],
+ [
+  "P7",
+  3279,
+  3282,
+  "3927a7e412c5a5bf08e8c5424c6cc0ed714a62a8ef6a5a4a89c3571f65af6b36",
+  "Binds the author of a profile: the kinds of rule that a check can state."
+ ],
+ [
+  "P12",
+  659,
+  661,
+  "b58e5ef1ab2731671e7cf2c1b507fd09ef54a45bff0f5ea7484a4fdaaefb5382",
+  "Binds the claimant: operations are reported apart, with their revisions and limits."
+ ],
+ [
+  "P12",
+  668,
+  672,
+  "25e4a7cc049b8cb77b6507bb7f38c2280e3bf91ba385b4411aba31d0a13659b0",
+  "Binds the claimant: independent results and measurements before a claim is published."
+ ]
+]

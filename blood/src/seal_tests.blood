@@ -406,3 +406,84 @@ test "P8 worked pack distinguishes outer damage and failed openings from inner p
         assert a.view_of() == b.view_of()
     }
 }
+
+/// One bindings payload with n triples nested in its first leaf. The integers of the innermost
+/// leaf stand at depth 2n + 4, so 510 reaches depth 1024 and 511 reaches an item at depth 1025.
+priv fn nested_bindings(n: u64) -> Vec<u8> {
+    let p: Vec<u8> = []
+    append(mut p, b"\x81\x82")
+    for i in 0..n { append(mut p, b"\x82\x03\x83\x82\x01\x00\x82\x01\x00") }
+    append(mut p, b"\x82\x01\x00\x82\x02\x58\x20")
+    for i in 0..32 { p.push(5) }
+    p
+}
+
+test "P8 an opened frame is refused for depth in either root only where no typed error comes first" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let arrays: Vec<u8> = Vec.filled(1030, 0x81)
+    let empty_map: Vec<u8> = b"\x82\xa0".to_vec()
+    append(mut empty_map, arrays)
+    let long_record: Vec<u8> = b"\x81\x8a\x02".to_vec()
+    append(mut long_record, arrays)
+    let foreign_content: Vec<u8> = Vec.filled(1030, 0x81)
+    foreign_content.push(1)
+    // Registry, inner type, content, payload, then the reason of a refusal or of a typed error.
+    let cases: [(u8, u64, Vec<u8>, Vec<u8>, Option<Reason>, Option<Reason>)] = [
+        // The payload root at the bound is judged whole: a triple leaf without a leaf of tag 2 (P3 7.1).
+        // One level more is refused, although the same error stands behind the refused head.
+        (3, 6, b"\x81\x01".to_vec(), nested_bindings(510), .None, .Some(.ForbiddenCombination)),
+        (3, 6, b"\x81\x01".to_vec(), nested_bindings(511), .Some(.NestingDepth), .None),
+        (2, 6, b"\x81\x01".to_vec(), nested_bindings(511), .Some(.NestingDepth), .None),
+        // The two typed errors that P1 6.3a names, each before the refused head.
+        (3, 6, b"\x81\x01".to_vec(), empty_map.clone(), .None, .Some(.WrongType)),
+        (3, 6, b"\x81\x01".to_vec(), long_record.clone(), .None, .Some(.WrongLength)),
+        // The inner record is a root of its own. An assigned type fixes the shape of its content.
+        (3, 6, foreign_content.clone(), b"\x80".to_vec(), .None, .Some(.WrongType)),
+        // A foreign type leaves the content open, so nothing decides before depth 1025.
+        (2, 99, foreign_content.clone(), b"\x80".to_vec(), .Some(.NestingDepth), .None),
+    ]
+    // Bit i is set when case i has another outcome.
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        let w = Writer.new()
+        w.out.set(3, c.0)
+        w.last = w.keys.header_id(w.out)
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        write_key(mut w, id, b"depth", 0, b"")
+        let padded = sealed_record(w.keys, c.1, c.2, c.3)?
+        write_seal(mut w, sk, id, b"depth", move padded)
+        let _ = w.blob(b"after", .None)
+        let _ = w.commit()
+        let bytes = w.finish()
+        let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        let whole = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input)?
+        let live = ForwardRead.with_sealing(Capacity {}, VerificationKeys {}, move input)?
+        let at: u64 = 0
+        while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+        let forward = live.finish()?
+        for f in [whole.segments[0].frames[1].clone(), forward.segments[0].frames[1].clone()] {
+            let depth: u64 = 0
+            let typed: Option<Reason> = .None
+            for x in f.findings {
+                if x.reason == .Some(.NestingDepth) {
+                    depth += 1
+                    assert x.code == .ExceedsCapacity && x.count == .Some(1025) && x.position == .Some(2)
+                    assert x.offset == .Some(f.offset) && x.length == .Some(f.length)
+                }
+                if x.code == .MalformedValue { typed = x.reason }
+            }
+            let fold: Fold = if depth == 1 { .Opaque(.ExceedsCapacity) } else { .Opaque(.Malformed) }
+            let refused = depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.fold == fold
+            let decided = depth == 0 && f.payload == .Verified && (typed is .None || f.fold == fold)
+            let right = if c.4 is .Some(_) { refused && typed is .None } else { decided && typed == c.5 }
+            if !right { wrong |= 1 << i }
+        }
+        // The read goes on after the frame.
+        assert whole.segments[0].frames[2].fold == .Folded && forward.segments[0].frames[2].fold == .Folded
+        assert whole.end == .AtValidCommit && forward.end == .AtValidCommit
+    }
+    assert wrong == 0
+}

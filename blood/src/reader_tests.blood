@@ -104,6 +104,29 @@ test "the worked examples of framing give their outcomes" {
     assert item_reason(b"\x82\x02\x00")? == .Some(.WrongLength)
     assert item_reason(b"\x82\x03\x19\x01\x21")? == .Some(.NotDeterministic)
     assert item_reason(b"\x81\x00")? == .Some(.UnregisteredValue)
+    // Ten elements where a frame has eleven.
+    let short = read(b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01\x8a\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00", ReadOptions {})?
+    assert short.segments[0].findings.len() == 1 && short.segments[0].findings[0].reason == .Some(.WrongLength)
+    assert short.segments[0].items == 2 && short.segments[0].frames.is_empty()
+    // A tear keeps the header and counts no frame.
+    let torn = read(b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01\x8b\x02\x0e", ReadOptions {})?
+    assert torn.segments.len() == 1 && torn.segments[0].items == 1 && torn.segments[0].frames.is_empty()
+    // The empty map at depth 1025, the same at depth 1024, and the arrays without it.
+    let arrays: Vec<u8> = Vec.filled(1024, 0x81)
+    assert file_finding(arrays)? == (FindingCode.TornTail, Option.Some(11u64), Option.Some(1024u64))
+    arrays.push(0xa0)
+    assert file_finding(arrays)? == (FindingCode.ExceedsCapacity, Option.Some(1035u64), Option.Some(1u64))
+    assert item_reason(arrays)? is .None
+    assert item_reason(arrays[1..])? == .Some(.WrongType)
+    let whole = PLAIN.to_vec()
+    append(mut whole, arrays)
+    let refused = read(whole, ReadOptions {})?
+    assert refused.findings.len() == 1 && refused.findings[0].reason == .Some(.NestingDepth)
+    assert refused.findings[0].count == .Some(1025)
+    // The header alone, and a file without a byte.
+    let header = read(PLAIN, ReadOptions {})?
+    assert header.segments.len() == 1 && header.segments[0].items == 1 && header.segments[0].frames.is_empty()
+    assert header.findings.is_empty() && header.segments[0].findings.is_empty()
     assert read(b"", ReadOptions {})?.findings[0].code == .EmptyInput
     assert read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {})?.findings[0].code == .UnsupportedGeneration
 }
@@ -666,4 +689,52 @@ test "P1 an explicit marks input prevents filler even without a hostile target" 
         read_resync_place(suffix,mut at,mut opener)?
         assert opener.offset == .Some(offset)
     }
+}
+
+test "P7 the item limit stops only where a byte remains and counts one past the limit" {
+    let s = sample(3)
+    // The header and three frames are four items.
+    for case in [(4u64, false, false), (3, false, true), (4, true, true)] {
+        let file = s.bytes.clone()
+        if case.1 { file.push(0x87) }
+        let r = read(file, ReadOptions { capacity: Capacity { items_per_read: case.0 } })?
+        let limits: u64 = 0
+        for f in r.findings {
+            if f.reason == .Some(.ItemCount) {
+                assert f.code == .ExceedsCapacity && f.count == .Some(case.0 + 1)
+                limits += 1
+            }
+        }
+        assert limits == (if case.2 { 1u64 } else { 0 })
+        assert r.segments[0].items == case.0
+        assert (r.end == .NotRead) == case.2
+    }
+}
+
+test "P7 a wire depth refusal decides no frame at or after it and ends a forward read at the next input point" {
+    let s = sample(2)
+    let file = s.bytes.clone()
+    let start = file.len()
+    // A seven element array holding 1025 nested arrays: the refused item begins 1024 bytes in.
+    file.push(0x87)
+    for i in 0..1025 { file.push(0x81) }
+    let refused = start + 1024
+    let later = resync_item(file.len())
+    append(mut file, later)
+    let r = read(file, ReadOptions {})?
+    assert r.end == .NotRead && r.content is .None && r.content_digest == .Absent
+    assert r.segments.len() == 1 && r.segments[0].frames.len() == 2
+    assert r.segments[0].content_digest == .Absent
+    assert r.findings.len() == 1 && r.findings[0].reason == .Some(.NestingDepth)
+    assert r.findings[0].offset == .Some(refused)
+
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    while at < refused { let _ = live.next(file[..refused], mut at)? }
+    assert live.result.end != .NotRead && live.result.findings.is_empty()
+    let _ = live.next(file[..refused + 1], mut at)?
+    assert live.result.end == .NotRead && live.result.findings.len() == 1
+    assert live.result.findings[0].reason == .Some(.NestingDepth)
+    assert live.result.findings[0].offset == .Some(refused)
+    assert live.result.segments[0].frames.len() == 2
 }

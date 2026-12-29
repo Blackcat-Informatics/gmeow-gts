@@ -435,3 +435,190 @@ test "P7 a stopped read keeps the row findings of each frame under forward acces
         if stopped { assert whole.content_digest == .Absent && whole.blobs is .None }
     }
 }
+/// A blob frame whose payload holds an acceptable resync item, and the offset of that item.
+priv fn write_carrier(mut w: Writer) -> u64 {
+    let start = w.out.len()
+    // Every offset used here takes two argument bytes, so the place does not move with its value.
+    let probe = Writer.new()
+    let guess = resync_item(1000)
+    let _ = probe.blob(guess, .None)
+    let place = start + probe.out.len() - 11 - 34 - 1 - guess.len()
+    let payload = resync_item(place)
+    while payload.len() < guess.len() { payload.push_byte(0) }
+    let _ = w.blob(payload, .None)
+    place
+}
+
+/// Reads a carrier `Q1`, the item, and a linked blob `Q2` when `after` is set. A second segment at the
+/// carried resync item shows that the item lost framing.
+priv fn after_carrier(registry: u8, item: [u8], after: bool) -> (Report, u64) fails { ReadStopped } {
+    let w = Writer.new()
+    w.out.set(3, registry)
+    w.last = w.keys.header_id(w.out)
+    w.opener_id = w.last
+    let _ = w.blob(b"T".to_vec(), .None)
+    // The filler frame takes the carrier past offset 256.
+    let filler: Vec<u8> = Vec.filled(256, 0x41)
+    let _ = w.blob(filler, .None)
+    let place = write_carrier(mut w)
+    w.out.push_bytes(item)
+    if after { let _ = w.blob(b"Q2", .None) }
+    let file = w.finish()
+    assert file[place..place + 20] == gts.hash.SCAN_PATTERN[..]
+    (read(file, ReadOptions {})?, place)
+}
+
+test "P1 only an item whose structure fails loses framing and scans the item before it" {
+    let locator = b"\x82\x06\x1b\x00\x00\x00\x00\x00\x00\x00\x01"
+    let nothing: Vec<u8> = []
+    // The registry of the segment, the item, whether a linked frame follows, whether framing is lost.
+    let cases: [(u8, Vec<u8>, bool, bool)] = [
+        (3, move nothing, true, false),
+        // An unknown kind fails under registry 3 only. An assigned kind keeps its grammar under both.
+        (3, b"\x82\x07\x01".to_vec(), true, true),
+        (4, b"\x82\x07\x01".to_vec(), true, false),
+        (3, b"\x82\x06\x01".to_vec(), true, true),
+        (4, b"\x82\x06\x01".to_vec(), true, true),
+        // A well-formed closing item out of place passes, and its claim is not judged here.
+        (3, locator.to_vec(), true, false),
+        (4, locator.to_vec(), true, false),
+        (3, b"\x82\x04\x80".to_vec(), true, false),
+        // The first generation begins with a map. Another generation gives an unreadable opener.
+        (3, b"\xa0".to_vec(), true, true),
+        (4, b"\xa0".to_vec(), true, true),
+        (3, b"\x87\x01\x03\x03\x01\x81\x01\x81\x01\x81\x01".to_vec(), false, true),
+        // A second file joined at its header, and a resync item that states another place.
+        (3, PLAIN.to_vec(), false, false),
+        (3, resync_item(1).view_of().to_vec(), false, false),
+        // Bytes that cannot be delimited and an incomplete item.
+        (3, b"\x1c".to_vec(), false, true),
+        (3, b"\x8b\x02\x0e".to_vec(), false, true),
+    ]
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        let (r, place) = after_carrier(c.0, c.1, c.2)?
+        let carried = false
+        for s in r.segments { if s.offset == place { carried = true } }
+        if carried != c.3 { wrong |= 1 << i }
+        if !c.3 && c.2 {
+            // Without a scan the segment holds every frame, each linked.
+            if r.segments.len() != 1 || r.segments[0].frames.len() != 4 { wrong |= 1 << i + 16 }
+            for f in r.segments[0].frames { if f.link != .Linked { wrong |= 1 << i + 32 } }
+        }
+    }
+    assert wrong == 0
+    let (foreign, _) = after_carrier(4, b"\x82\x07\x01", true)?
+    let found = foreign.segments[0].findings
+    assert found.len() == 2 && found[0].code == .UnsupportedRegistryVersion
+    assert found[1].code == .UnknownEnumerationValue && found[1].reason == .Some(.UnknownItemKind)
+}
+
+test "P1 a frame loses framing by its fields and its link and never by its payload" {
+    // Each case changes the last frame of the segment, which follows the carrier.
+    let results: Vec<bool> = []
+    for case in 0..6 {
+        let w = Writer.new()
+        let filler: Vec<u8> = Vec.filled(256, 0x41)
+        let _ = w.blob(filler, .None)
+        let place = write_carrier(mut w)
+        let at = w.out.len()
+        if case == 4 { let _ = emit(mut w, PARITY, shaped_content(PARITY, 1), b"") }
+        else { let _ = w.blob(b"body", .None) }
+        let file = w.finish()
+        let end = file.len()
+        // The payload of the blob ends before the identifier (34 bytes) and the empty signature list.
+        if case == 1 { file[end - 36] ^= 1 }
+        // The critical flag of a blob is true by its type.
+        if case == 2 { file[at + 3] = 0xf4; relink(mut file) }
+        // The stored identifier itself, with no later frame as a witness.
+        if case == 3 { file[end - 2] ^= 1 }
+        if case == 4 { file[at + 3] = 0xf5; relink(mut file) }
+        if case == 5 {
+            // A content of a floating point number, which the closed grammar admits in no item.
+            let d = file[..at + 5].to_vec()
+            append(mut d, b"\xf9\x00\x00")
+            append(mut d, file[at + 41..])
+            file = move d
+        }
+        let r = read(file, ReadOptions {})?
+        let carried = false
+        for s in r.segments { if s.offset == place { carried = true } }
+        results.push(carried)
+        if case == 1 { assert r.segments[0].frames[2].payload == .Damaged && r.segments[0].frames[2].link == .Linked }
+    }
+    assert results == [false, false, true, true, true, true]
+}
+
+test "P1 a scan starts after the first byte of the item before and never enters a frame healed by the lost item" {
+    // The item before the lost bytes is itself an acceptable resync item.
+    let file = PLAIN.to_vec()
+    append(mut file, resync_item(11))
+    let tail = file.len()
+    file.push(0x1c)
+    let r = read(file, ReadOptions {})?
+    assert r.segments.len() == 2 && r.segments[1].offset == 11
+    assert r.findings.len() == 1 && r.findings[0].offset == .Some(tail) && r.findings[0].length == .Some(1)
+    for healed in [false, true] {
+        let w = Writer.new()
+        let filler: Vec<u8> = Vec.filled(256, 0x41)
+        let _ = w.blob(filler, .None)
+        let place = write_carrier(mut w)
+        let at = w.out.len()
+        let _ = w.blob(b"witness", .None)
+        let d = w.finish()
+        // The witness links to the computed identifier of the carrier and fails by its critical flag.
+        d[at + 3] = 0xf4
+        relink(mut d)
+        if healed { d[at - 2] ^= 1 }
+        let s = read(d, ReadOptions {})?.segments.clone()
+        if healed {
+            assert s.len() == 1 && s[0].frames[1].link == .Healed && s[0].frames.len() == 3
+        } else { assert s.len() == 2 && s[1].offset == place }
+    }
+}
+
+test "P1 a clear payload is refused for depth only where its check and the order of its rules leave room" {
+    let arrays: Vec<u8> = Vec.filled(1030, 0x81)
+    let typed: Vec<u8> = b"\x82\xa0".to_vec()
+    append(mut typed, arrays)
+    let trailing: Vec<u8> = b"\x80".to_vec()
+    append(mut trailing, arrays)
+    // Sound, broken link, field rule, stopped fold, damaged payload, bytes after the one item.
+    let wrong: u64 = 0
+    for case in 0..6 {
+        let w = Writer.new()
+        if case == 3 { let c = std.bytes.Bytes.new(); c.push_byte(0x80); let _ = emit(mut w, 99, c, b"") }
+        if case == 1 { w.last = [9; 32] }
+        let content = std.bytes.Bytes.new()
+        content.push_bytes(b"\x81\x01")
+        let at = w.out.len()
+        let _ = emit(mut w, 6, content, if case == 5 { trailing } else { typed })
+        if case == 2 { w.out.set(at + 3, 0xf4) }
+        let file = w.finish()
+        if case == 3 { file[3] = 4; file[13 + 2] = 0xf5; relink(mut file) }
+        if case == 2 { relink(mut file) }
+        if case == 4 { file[file.len() - 36] ^= 1 }
+        let s = read(file, ReadOptions {})?.segments[0].clone()
+        let f = s.frames[s.frames.len() - 1].clone()
+        // No commit follows, which the last frame states.
+        f.findings.retain { x => x.code != .UncommittedTail }
+        let depth: u64 = 0
+        let wrong_type: u64 = 0
+        for x in f.findings {
+            if x.reason == .Some(.NestingDepth) { depth += 1 }
+            if x.reason == .Some(.WrongType) { wrong_type += 1 }
+        }
+        // The typed error, the refusal, the state of the payload and the number of findings.
+        let right = match case {
+            0 => wrong_type == 1 && depth == 0 && f.payload == .Verified && f.findings.len() == 1
+            1 => wrong_type == 0 && depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.findings.len() == 2 && f.link == .Broken
+            2 => wrong_type == 0 && depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.findings.len() == 2 && f.link == .Linked
+            3 => wrong_type == 0 && depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.findings.len() == 1
+            4 => wrong_type == 0 && depth == 0 && f.payload == .Damaged && f.findings.len() == 1
+            _ => wrong_type == 0 && depth == 0 && f.payload == .Verified && f.findings.len() == 1 && f.findings[0].code == .MalformedValue
+        }
+        if !right { wrong |= 1 << case }
+    }
+    assert wrong == 0
+}

@@ -480,6 +480,27 @@ def outline_lines(observer, docs, sources):
     return found, requirements, labels
 
 
+def reasoned_lines(path, status, sources):
+    """Read lines that no engine run can witness, each with its reason.
+
+    An editorial line states no rule. An author line states a duty that only
+    an author, a claimant or a process can meet. Neither counts as witnessed.
+    """
+    reasons = {}
+    for part, start, end, digest, reason in json.loads(path.read_bytes()):
+        lines = sources[part]
+        if not 1 <= start <= end <= len(lines):
+            raise SystemExit(f"Invalid {status} row {part}:{start}-{end}")
+        excerpt = "\n".join(lines[start - 1 : end]).encode()
+        if hashlib.sha256(excerpt).hexdigest() != digest:
+            raise SystemExit(f"Review changed {status} text at {part} {start}-{end}")
+        for line in range(start, end + 1):
+            if (part, line) in reasons:
+                raise SystemExit(f"Repeated {status} line {part}:{line}")
+            reasons[part, line] = reason
+    return reasons
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -517,18 +538,10 @@ def main():
         with contextlib.redirect_stdout(sys.stderr):
             passed.update(check_crypto.check(args.checkout, args.observer))
     rows = json.loads((HERE / "line_witnesses.json").read_bytes())
-    editorial = {}
-    for part, start, end, digest, reason in json.loads(
-        (HERE / "editorial_lines.json").read_bytes()
-    ):
-        lines = sources[part]
-        if not 1 <= start <= end <= len(lines):
-            raise SystemExit(f"Invalid editorial row {part}:{start}-{end}")
-        excerpt = "\n".join(lines[start - 1 : end]).encode()
-        if hashlib.sha256(excerpt).hexdigest() != digest:
-            raise SystemExit(f"Review changed editorial text at {part} {start}-{end}")
-        for line in range(start, end + 1):
-            editorial[part, line] = reason
+    unwitnessed = {
+        status: reasoned_lines(HERE / f"{status}_lines.json", status, sources)
+        for status in ("editorial", "author")
+    }
     keys = {
         row[-1]
         for row in rows
@@ -581,12 +594,16 @@ def main():
                 if not evidence:
                     status = "structure"
                 evidence.append("Blood specification outline")
-            if (part, n) in editorial:
+            for reasoned, reasons in unwitnessed.items():
+                if (part, n) not in reasons:
+                    continue
                 if evidence or (part, n) in conflicts or (part, n) in structure:
-                    raise SystemExit(f"Editorial line has other evidence at {part}:{n}")
+                    raise SystemExit(
+                        f"{reasoned} line has other evidence at {part}:{n}"
+                    )
                 if line.strip():
-                    status = "editorial"
-                    evidence.append(f"editorial: {editorial[part, n]}")
+                    status = reasoned
+                    evidence.append(f"{reasoned}: {reasons[part, n]}")
             if (part, n) in conflicts:
                 test = conflicts[part, n]
                 if evidence or not line.strip():

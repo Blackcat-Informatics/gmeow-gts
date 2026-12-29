@@ -48,11 +48,14 @@ priv fn read_inner(
     gts.cbor.read_record(d, mut at, 6)?
     let tag = enumeration(d, mut at, if foreign { std.u64.MAX } else { 11 }, false)?
     let from = at
-    let .Complete { end: to } = w.walk(d, from) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    // A record cut at a refused head can end inside its content.
+    let extent = w.walk(d, from)
+    let to = if extent is .Complete { end: last } { last } else { d.len() }
     if tag <= 9 { check_shape(mut w, d, from, CONTENT[inner_type(tag)])? }
     else if tag == 10 { check_shape(mut w, d, from, "uu")? }
     else if tag == 11 { check_shape(mut w, d, from, "")? }
     else { gts.cbor.check_closed(d, from, to)? }
+    if !(extent is .Complete { .. }) { refuse(d.len(), .WrongLength)? }
     at = to
     let length = gts.cbor.read_uint(d, mut at)?
     let digest = stored_id(d, gts.cbor.read_fixed(d, mut at, 32)?)
@@ -66,6 +69,14 @@ priv fn read_inner(
     Inner { tag, content: gts.cbor.Span { from, to }, length, digest, storage, payload }
 }
 
+/// The typed error of an inner record that stands before its refused head at `cut`.
+priv fn record_fault(mut w: gts.cbor.Walker, d: [u8], cut: u64, foreign: bool) -> Option<Reason> {
+    let _ = read_inner(mut w, d[..cut], cut, foreign) catch {
+        v => return if v.at < cut { .Some(v.reason) } else { .None }
+    }
+    .None
+}
+
 priv fn refuse_inner(mut frame: FrameReport, why: Reason, count: u64) {
     frame.payload = .Unchecked(.ExceedsCapacity)
     opening_finding(mut frame, .ExceedsCapacity, why, .Some(count))
@@ -76,30 +87,33 @@ priv fn damaged_inner(mut frame: FrameReport, why: Reason) {
     opening_finding(mut frame, .DamagedFrame, why, .None)
 }
 
-priv fn inner_snapshot(mut w: gts.cbor.Walker, p: [u8], foreign: bool) fails { gts.cbor.Violation } {
+priv fn inner_snapshot(mut w: gts.cbor.Walker, p: [u8], foreign: bool, complete: bool) fails { gts.cbor.Violation } {
     let at: u64 = 0
     gts.cbor.read_record(p, mut at, 2)?
     let _ = enumeration(p, mut at, 3, foreign)?
+    if !complete { return gts.cbor.check_closed(p, at, p.len())? }
     let .Complete { end } = w.walk(p, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
     gts.cbor.check_closed(p, at, end)?
     exact_end(p, end)?
 }
 
+/// Judge the opened content on `p`, which ends at the first refused head unless `complete`.
+/// A cut payload admits nothing. It returns true when no typed error precedes the cut.
 priv fn admit_inner(
-    mut w: gts.cbor.Walker, mut s: Segment, i: u64, ordinal: u64, tag: u64, header: [u8], p: [u8],
+    mut w: gts.cbor.Walker, mut s: Segment, i: u64, ordinal: u64, tag: u64, header: [u8], p: [u8], complete: bool,
     mut terms: SegmentTerms, mut formed: Budget,
-) fails { gts.cbor.Violation } {
+) -> bool fails { gts.cbor.Violation } {
     let foreign = s.registry != REGISTRY_VERSION
     if tag > 11 { refuse(0, .UnknownFrameType)? }
     s.states[i].inner = .Some(tag)
     if tag == 11 {
-        inner_snapshot(mut w, p, foreign)?
-        return
+        inner_snapshot(mut w, p, foreign, complete) catch { v => return undecided(v, p, complete)? }
+        return !complete
     }
     if tag == 10 {
-        let claims = member_claims(header, p, ordinal)?
+        let claims = member_claims(header, p, ordinal) catch { v => return undecided(v, p, complete)? }
         s.states[i].member_index = .Some(move claims)
-        return
+        return false
     }
     let t = inner_type(tag)
     let base = terms.next
@@ -108,16 +122,27 @@ priv fn admit_inner(
         if !runs.is_empty() { s.facts.insert(i, FrameFacts { reserved: move runs }) }
     }
     let c = inspect_content(header, t, foreign, base)?
-    typed_payload(mut c, header, p, t, foreign, mut formed, mut terms.spellings, true)?
+    typed_payload(mut c, header, p, t, foreign, mut formed, mut terms.spellings, complete) catch {
+        v => return undecided(v, p, complete)?
+    }
+    if !complete { return true }
     if c.refused is .Some(n) {
         opening_finding(mut s.report.frames[i], .ExceedsCapacity, .TotalFormed, .Some(n))
-        return
+        return false
     }
     s.states[i].members = move c.members
     if t <= 7 {
         if s.facts.remove(i) is .Some(data) { c.facts.reserved = data.reserved.clone() }
         s.facts.insert(i, move c.facts)
     }
+    false
+}
+
+/// Whether a violation leaves the refusal of a cut payload standing. The tear at the cut and an
+/// unknown value decide nothing before it. Every other violation is the result of the frame.
+priv fn undecided(v: gts.cbor.Violation, p: [u8], complete: bool) -> bool fails { gts.cbor.Violation } {
+    if complete || v.at < p.len() && v.reason != .UnknownFrameType { fail v }
+    true
 }
 
 priv fn inspect_inner_payload(
@@ -132,11 +157,16 @@ priv fn inspect_inner_payload(
         damaged_inner(mut s.report.frames[i], .PayloadDigest)
         return
     }
-    if inner.tag != 8 && w.walk(p, 0) is .TooDeep { .. } {
+    let cut = p.len()
+    if inner.tag != 8 && inner.tag <= 11 && w.walk(p, 0) is .TooDeep { at } { cut = at }
+    let result = try {
+        admit_inner(mut w, mut s, i, ordinal, inner.tag, header, p[..cut], cut == p.len(), mut terms, mut formed)?
+    }
+    if result is .Ok(true) {
+        s.states[i].inner = .None
         refuse_inner(mut s.report.frames[i], .NestingDepth, gts.cbor.NESTING_LIMIT + 1)
         return
     }
-    let result = try { admit_inner(mut w, mut s, i, ordinal, inner.tag, header, p, mut terms, mut formed)? }
     if result is .Err(v) {
         if v.reason == .UnknownFrameType {
             terms.stopped = true
@@ -155,8 +185,10 @@ priv fn open_inner(
     let w = gts.cbor.Walker.new()
     let end = match w.walk(d, 0) {
         .Complete { end } => end
-        .TooDeep { .. } => {
-            refuse_inner(mut s.report.frames[i], .NestingDepth, gts.cbor.NESTING_LIMIT + 1)
+        .TooDeep { at: cut } => {
+            if record_fault(mut w, d, cut, s.registry != REGISTRY_VERSION) is .Some(reason) {
+                malformed_at(mut s.report.frames[i], reason)
+            } else { refuse_inner(mut s.report.frames[i], .NestingDepth, gts.cbor.NESTING_LIMIT + 1) }
             return
         }
         _ => {
@@ -219,12 +251,19 @@ priv fn open_inner(
 }
 
 /// Check the grammar, padding and envelope rules of one authenticated
-/// plaintext under P8 section 7.2 step 8. The caller must authenticate
+/// plaintext under P8 section 7.2 step 8. A record that nests past the
+/// limit before any violation gives the reason of its depth refusal. The caller must authenticate
 /// the plaintext first. Return the first violation without decompressing
 /// the payload, following references or admitting content.
 pub fn inner_record_issue(d: [u8],registry: u64) -> Option<Reason> {
     let walker = gts.cbor.Walker.new()
-    let .Complete { end } = walker.walk(d,0) else { return .Some(.WrongLength) }
+    let end = match walker.walk(d,0) {
+        .Complete { end } => end
+        .TooDeep { at: cut } => {
+            return .Some(record_fault(mut walker,d,cut,registry != REGISTRY_VERSION) ?? .NestingDepth)
+        }
+        _ => { return .Some(.WrongLength) }
+    }
     let _ = read_inner(mut walker,d,end,registry != REGISTRY_VERSION) catch {
         gts.cbor.Violation { at,reason } => { return .Some(reason) }
     }
