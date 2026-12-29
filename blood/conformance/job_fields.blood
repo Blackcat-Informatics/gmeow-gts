@@ -80,11 +80,15 @@ priv fn plain_lines(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
 }
 
 priv fn whole_fields(
-    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str,
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str, requested: Option<str> = .None,
 ) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let delegate = false
     for field in names { if field == "first_generation_result" { delegate = true } }
     let selector = if c.opt_field("read")? is .Some(params) { params.opt_str("readers")? } else { Option<str>.None }
+    if requested is .Some(choice) {
+        if selector is .Some(_) || (choice != "second_only" && choice != "first_and_second") { fail BadExpectation {} }
+        selector = .Some(choice.clone())
+    }
     // P7 section 7 supplies the reader for the worked examples.
     let example_reader = description == "P7/read__minimal.json" || description == "P7/read__torn-tail.json"
         || description == "P7/read__damaged-and-healed.json" || description == "P7/canonical__construction.json"

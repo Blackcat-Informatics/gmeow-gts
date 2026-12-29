@@ -415,7 +415,7 @@ priv fn job_row(
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
     if parts.before == "P7/canonical__labels-automorphic.json" {
         let original = checked_load(root,m,"P3/lowering-blank-inside.bin")?
-        if !whole_fields(mut out,c,input,["read_result"],parts.before)? { return false }
+        if !whole_fields(mut out,c,input,["read_result"],parts.before,job.opt_str("readers")?)? { return false }
         let exchanged = checked_load(root,m,"P7/canonical__check__exchanged-labels.bin")?
         return automorphic_labels(mut out,original.bytes,input,exchanged.bytes)?
     }
@@ -438,18 +438,18 @@ priv fn job_row(
             if bytes != input { fail BadExpectation {} }
         } else if !same_conversion_head(bytes, input, cap)? { fail BadExpectation {} }
         out.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"")
-        return whole_fields(mut out, c, input, ["read_result"], parts.before)?
+        return whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)?
     }
     if conversion { return envelope_results(mut out, input, c, names.contains("result_sha256"))? }
     if parts.before == "P3/bindings-leaf-deep.json" {
-        if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
         return leaf_fields(mut out, root, m, c, input)?
     }
     if empty_rdf { return empty_projection(mut out, c)? }
     if extraction { return extraction_case(mut out, c, names)? }
     if names.len() == 2 && names.contains("result") && names.contains("read_result")
         && (parts.before == "P1/continue-close.json" || parts.before == "P1/equal-heads-different-bytes.json") {
-        if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
         return segment_comparison(mut out, root, m, parts.before, input)?
     }
     if holder { return rollset_fields(mut out, root, m, job, c, input)? }
@@ -487,7 +487,7 @@ priv fn job_row(
     if chunks { return chunk_projection(mut out, parts.before, c, input)? }
     if access == "whole" && names.len() == 2 && names.contains("read_result") && names.contains("result")
         && (parts.before == "P2/registry__fields__all.json" || parts.before == "P2/registry__frame_type__columns.json") {
-        if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
         if parts.before == "P2/registry__fields__all.json" { return finding_columns(mut out, root, m, input)? }
         return frame_columns(mut out, input)?
     }
@@ -500,7 +500,7 @@ priv fn job_row(
     if reasons { return registry_reasons(mut out) }
     if geometry {
         if names.contains("read_result") {
-            if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
+            if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
             if parts.before == "P5/parity-short-run.json" {
                 let intact = checked_load(root, m, "P5/parity-short-run.intact.bin")?
                 return short_run(mut out, input, intact.bytes, c)?
@@ -542,9 +542,9 @@ priv fn job_row(
         let original = checked_load(root, m, source_file)?
         if original.hash != request.field("source_sha256")?.as_str()? { fail BadExpectation {} }
         if !separate_compaction(mut out, c, original.bytes)? { return false }
-        return whole_fields(mut out, c, input, ["read_result"], parts.before)?
+        return whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)?
     }
-    whole_fields(mut out, c, input, names, parts.before)?
+    whole_fields(mut out, c, input, names, parts.before, job.opt_str("readers")?)?
 }
 
 priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, gts.ReferenceEncoder } fails {
@@ -568,6 +568,15 @@ priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Std
         match result {
             .Some(true) => {
                 out.push_str("}\n")
+                if job.opt_str("readers")? is .Some(choice) {
+                    if job.field("access")?.as_str()? != "whole" { fail BadExpectation {} }
+                    let result = hex_field(std.json.Cursor.new(out),"read_result")?
+                    let fields = record(result,gts.cbor.Span { from: 0,to: result.len() },7)?
+                    let claim = number(result,fields[0])?
+                    if !((choice == "second_only" && claim == 1) || (choice == "first_and_second" && claim == 2)) {
+                        fail BadExpectation {}
+                    }
+                }
                 std.sys.Stdio.write_out(out)?
             }
             .Some(false) => {

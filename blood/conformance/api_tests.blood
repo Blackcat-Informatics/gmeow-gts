@@ -60,6 +60,7 @@ test "the job adapter measures bytes and reports its own claim and result" {
     gts.read(data, gts.ReadOptions {})?.encode(mut actual)?
     let expected = std.enc.hex_str(actual)
     let other = actual.into_vec()
+    let actual_last = other[other.len()-1]
     other[1] = 2
     other[other.len() - 1] = 1
     let stored = std.enc.hex_str(other)
@@ -85,6 +86,20 @@ test "the job adapter measures bytes and reports its own claim and result" {
         assert result.field("read_result")?.as_str()? == expected
         assert result.field("result")?.field("result_hex")?.as_str()? == expected
         assert result.field("input_sha256")?.as_str()? == sha
+        // Select the generation independently of the stored claim and
+        // the deliberately damaged last byte in the example result.
+        other[other.len()-1] = actual_last
+        for choice in ["first_and_second","second_only","unknown"] {
+            let invocation = std.bytes.of_str("{\"readers\":\"$choice\",\"scope\":\"current\",\"access\":\"whole\",\"input_file\":\"P/x.bin\",\"input_sha256\":\"$sha\",\"suite_sha256\":\"$suite\",\"fields\":[\"read_result\"]}")
+            let observation = std.bytes.Bytes.new()
+            let ok: Option<bool> = try { job_row(mut table,"examples",m,std.json.Cursor.new(invocation),"P/x.json#0",mut observation)? }
+            if choice == "unknown" { assert ok == .None
+                continue }
+            assert ok == .Some(true)
+            observation.push_str("}")
+            let wanted = if choice == "first_and_second" { std.enc.hex_str(other) } else { expected.clone() }
+            assert std.json.Cursor.new(observation).field("read_result")?.as_str()? == wanted
+        }
         std.sys.Fs.write("examples/P/x.bin", std.bytes.of_str("different"))?
         let invalid: Option<bool> = try { job_row(mut table, "examples", m, job, "P/x.json#0", mut out)? }
         assert invalid == .None

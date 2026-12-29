@@ -664,3 +664,61 @@ test "P1 an earlier value changes only resolution and join evidence after resync
         assert l.view_of() == r.view_of()
     }
 }
+
+test "P7 refused labelling sorts by source before filtering the hidden wire row" {
+    // Reproduce the hidden, term-places and segments inputs. The read
+    // record alone cannot distinguish different orders of delivery.
+    let digests = [
+        "691aed38deab8bf637e6fbaddb7585ea929238cd02ae7401b5b6189c9d3f681e",
+        "d19ab74f0afd8136d5722135431711600dea7ef7f51e57adf8bed4393e2ec7df",
+        "e5bfee0265d43a6102ff1a92dd09df21da52ed1a2daf2bc01eee7b641900fd43",
+    ]
+    for i in 0..3 {
+        let file: Vec<u8> = []
+        let segments: u64 = if i == 2 { 2 } else { 1 }
+        for j in 0..segments {
+            let w = Writer.for_append(mut file,ReadOptions {})?
+            let header = std.bytes.Bytes.new()
+            let terms = std.bytes.Bytes.new()
+            terms.push_bytes(b"\x82\x82\x84\x01\x82\x00\x09\x82\x0a\x01\x4bhttp://e/po\x82\x03")
+            if i == 2 {
+                header.push_bytes(b"\x84\x00\x82\x82\x01\x02\x82\x03\x01\x02\x10")
+                terms.push_bytes(b"\x81\x41b\x80")
+                let _ = emit(mut w,1,header,terms)
+                quad_frame(mut w,1,b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x02")
+            } else {
+                header.push_bytes(b"\x84\x00\x82\x82\x01\x02\x82\x03\x02\x02\x10")
+                terms.push_bytes(b"\x82\x41b\x41a\x80")
+                let _ = emit(mut w,1,header,terms)
+                quad_frame(mut w,2,b"\x84\x81\x82\x81\x01\x02\x81\x82\x00\x02\x82\x01\x00\x82\x02\x01")
+            }
+            if i == 0 {
+                let count = std.bytes.Bytes.new()
+                count.push_bytes(b"\x81\x01")
+                let entry = std.bytes.Bytes.new()
+                entry.push_bytes(b"\x81\x82\x02\x84\x82\x01\x03\x82\x01\x00\x82\x01\x01\x81\x01")
+                let _ = emit(mut w,7,count,entry)
+            }
+            let _ = w.commit()
+            append(mut file,w.finish())
+        }
+        assert std.enc.hex_str(std.crypto.sha256(file)) == digests[i]
+        let r = read(file,ReadOptions { capacity: Capacity { labelled_lines: 1 } })?
+        assert r.findings.len() == 1 && r.findings[0].code == .LabellingRefused
+        assert r.findings[0].reason == .Some(.RefusalSize) && r.findings[0].position == .None
+        let .Some(fold) = r.content else { fail BadExample {} }
+        assert fold.terms.len() == 4 && fold.lines.len() == 2
+        assert fold.terms[0] == .Iri("http://e/o") && fold.terms[1] == .Iri("http://e/p")
+        for k in 0..2 {
+            let ordinal: u8 = if i == 2 { k.to_u8() } else { 0 }
+            let label: u8 = if i == 2 || k == 1 { 98 } else { 97 }
+            assert fold.terms[k+2] == .Blank { source: [0x82,ordinal,0x41,label], position: .None }
+            assert fold.lines[k] == .Quad(Quad { subject: k+2, predicate: 1, object: 0, graph: .None })
+        }
+        assert fold.visible_named_graphs == [.None]
+        if i == 0 {
+            assert fold.visible_lines == [1] && fold.suppression.len() == 1
+            assert fold.suppression[0].encoded == b"\x82\x02\x84\x82\x01\x02\x82\x01\x01\x82\x01\x00\x81\x01"
+        } else { assert fold.visible_lines == [0,1] && fold.suppression.is_empty() }
+    }
+}
