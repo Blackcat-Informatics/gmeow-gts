@@ -29,3 +29,183 @@ priv fn boundary_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: s
     out.push_str(",\"directory_digest\":\"${std.enc.hex_str(digest)}\",\"result\":{\"chunks_length\":${cost.chunks},\"siblings\":${cost.siblings}}")
     true
 }
+
+priv layer PinnedDevice(data: [u8],validator: [u8;32],action: str,other: [u8],
+    move calls: Shared<Atomic<u64>>): gts.PageRanges {
+    fn fetch(offset: u64,length: u64,expected: [u8;32]) -> Option<Vec<u8>> {
+        let step = calls.with { n => n.fetch_add(1,.Relaxed) }
+        if expected != validator || step >= 3 { return .None }
+        if step == 2 && (action == "lost-range" || action == "strong_validator-changed") { return .None }
+        if offset > data.len() || length > data.len()-offset { return .Some([]) }
+        if step == 1 && action == "wrong-decision" {
+            if offset+length > other.len() { return .None }
+            return .Some(other[offset..offset+length].to_vec())
+        }
+        if step == 2 && action == "substitution" {
+            // Two banks of identical geometry between the opener and commit.
+            let start = offset-(data.len()-11-114)/2
+            return .Some(data[start..start+length].to_vec())
+        }
+        .Some(data[offset..offset+length].to_vec())
+    }
+}
+
+priv fn evidence_row(mut list: std.json.Cursor,index: u64) -> std.json.Cursor fails { BadExpectation,std.json.Bad } {
+    for i in 0..index { let _ = next_part(mut list)? }
+    next_part(mut list)?
+}
+
+priv fn edit_proof(mut proof: Vec<u8>,action: str) fails { BadExpectation } {
+    let fields = record(proof,gts.cbor.Span { from: 0,to: proof.len() },5)?
+    let span = octets(proof,fields[3])?
+    let last = fields[4].from
+    match action {
+        "proof_revision-2" => proof[fields[1].from] = 2
+        "cut" => {
+            let size = span.to-span.from-1
+            proof[span.from-2] = (size>>8).to_u8()
+            proof[span.from-1] = size.to_u8()
+            for j in last..proof.len() { proof[j-1] = proof[j] }
+            let .Ok(_) = try proof.pop() else { fail BadExpectation {} }
+        }
+        "reorder" => {
+            if proof.len()-last != 69 { fail BadExpectation {} }
+            for k in 0..34 { proof.swap(last+1+k,last+35+k) }
+        }
+        "extra" => {
+            proof[last] += 1
+            proof.push(0x58)
+            proof.push(0x20)
+            for i in 0..32 { proof.push(0) }
+        }
+        "bad-neighbour" => proof[span.from] ^= 1
+        _ => {}
+    }
+}
+
+priv fn pinned_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,kind: str,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let material = checked_load(root,m,"P12/working-state-evidence/cases.json")?
+    let cases = std.json.Cursor.new(material.bytes)
+    let action = ""
+    let number_in_table = index
+    if kind != "proof" {
+        let path = if kind == "page" { "P12/working-evidence.json" } else { "P12/working-state-evidence/controls.json" }
+        let desc = checked_load(root,m,path)?
+        let control_rows = std.json.Cursor.new(desc.bytes).field("cases")?
+        let control = evidence_row(mut control_rows,index)?
+        action = control.field("label")?.as_str()?.clone()
+        if kind == "page" {
+            number_in_table = 3
+            if control.field("given")?.opt_field("extra_sibling")? is .Some(_) { action = "extra" }
+        } else {
+            number_in_table = match control.field("input")?.as_str()? {
+                "page-0" => 0
+                "page-31" => 1
+                "page-64" => 2
+                "private-1.gts-0" => 5
+                _ => { return false }
+            }
+        }
+    }
+    let row_rows = cases.field("proofs")?
+    let row = evidence_row(mut row_rows,number_in_table)?
+    let private = number_in_table >= 5
+    let wide = number_in_table < 3
+    let state_path = if wide { "P12/working-state-evidence/first.gts" }
+        else if private { "P12/private-1.gts" } else { "P12/clear-1.gts" }
+    let state = checked_load(root,m,state_path)?
+    let first_rows = cases.field("cases")?
+    let first = evidence_row(mut first_rows,0)?
+    let publication = checked_load(root,m,"P12/publication.json")?
+    let example_rows = std.json.Cursor.new(publication.bytes).field("cases")?
+    let example = evidence_row(mut example_rows,if private { 1 } else { 0 })?
+    let request = std.enc.hex_decode_vec(if wide { first.field("request_hex")?.as_str()? } else { example.field("request_hex")?.as_str()? })?
+    let l = if wide {
+        let r = record(request,gts.cbor.Span { from: 0,to: request.len() },7)?
+        let release = octets(request,r[0])?
+        let pin = asset_pin(request,r[1])?
+        gts.ClearLayout { release: key_id(request[release.from..release.to])?,definition: pin.digest,
+            definition_bytes: pin.length,initial: gts.AssetPin.of([0u8;4160]).digest,pages: Vec.filled(65,64),fields: [] }
+    } else { gts.crate_layout(request) catch { _ => { fail BadExpectation {} } } }
+    let boundary: u64 = if wide { first.field("immutable_length")?.as_u64()? } else if private { 1603 } else { 1567 }
+    if boundary >= state.bytes.len() { fail BadExpectation {} }
+    let prefix = gts.read(state.bytes[..boundary],gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if prefix.end != .AtValidCommit { fail BadExpectation {} }
+    let proof = if wide {
+        let path = "P12/working-state-evidence/${row.field("input_file")?.as_str()?}"
+        let input = checked_load(root,m,path)?
+        if path != job.field("input_file")?.as_str()? || input.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        input.bytes.clone()
+    } else {
+        if state_path != job.field("input_file")?.as_str()? || state.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        std.enc.hex_decode_vec(row.field("proof_hex")?.as_str()?)?
+    }
+    let alternate = checked_load(root,m,"P12/working-state-evidence/alternate.gts")?
+    let validator = key_id(std.enc.hex_decode_vec(state.hash)?)?
+    let pin = key_id(std.enc.hex_decode_vec(row.field("decision_id")?.as_str()?)?)?
+    let coordinate = if action == "wrong-coordinate" { 30 } else { row.field("coordinate")?.as_u64()? }
+    edit_proof(mut proof,action)?
+    let grant = gts.PageGrant { decision: if action == "authority-file_only" { .None } else { .Some(pin) },
+        generation: 1,bank: 1,validator,disclose_page: action != "disclosure_grant-false",
+        disclose_proof: action != "wrong-audience",proof_limit: proof.len(),hash_limit: 16777216 }
+    let key: Option<[u8;32]> = if private { .Some([0x20;32]) } else { .None }
+    let secret: Option<[u8;32]> = if private && action != "private-missing" { .Some([0x30;32]) } else { .None }
+    let calls = Shared.new_atomic(0u64)
+    defer calls.release_atomic()
+    let input = state.bytes[boundary..]
+    let other = alternate.bytes[boundary..]
+    let writes = Shared.new_atomic(8u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    if kind == "proof" {
+        if proof.is_empty() { fail BadExpectation {} }
+        grant.proof_limit -= 1
+        let refused = provide { PinnedDevice(input,validator,action,other,calls.share()) } {
+            provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+                try { gts.pinned_page(l,grant,coordinate,proof,key,secret)? }
+            }
+        }
+        if !(refused is .Err(.Capacity)) || (calls.with { n => n.load(.Acquire) }) != 0
+            || (attempts.with { n => n.load(.Acquire) }) != 0 { fail BadExpectation {} }
+        grant.proof_limit += 1
+    }
+    let result = provide { PinnedDevice(input,validator,action,other,calls.share()) } {
+        provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+            try { gts.pinned_page(l,grant,coordinate,proof,key,secret)? }
+        }
+    }
+    let hash = job.field("input_sha256")?.as_str()?
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    let count = calls.with { n => n.load(.Acquire) }
+    if result is .Err(e) {
+        let status = match e {
+            .Untrusted => "untrusted"
+            .Denied => "denied"
+            .Unsupported => "unsupported"
+            .Unavailable => "unavailable"
+            .Invalid => "invalid"
+            .Opaque => "opaque"
+            _ => { fail BadExpectation {} }
+        }
+        if (e == .Denied || e == .Untrusted) && count != 0 { fail BadExpectation {} }
+        if kind == "page" { out.push_str(",\"result\":{\"outcome\":\"$status\",\"released_bytes\":0}") }
+        else if kind == "control" { out.push_str(",\"result\":{\"status\":\"$status\",\"page\":null}") }
+        else { fail BadExpectation {} }
+        return true
+    }
+    let .Ok(page) = result else { fail BadExpectation {} }
+    if count != 3 { fail BadExpectation {} }
+    if kind == "page" {
+        if page.cost.siblings != 0 { fail BadExpectation {} }
+        out.push_str(",\"result\":{\"directory_bytes\":${page.cost.chunks},\"chunk_bytes\":${page.cost.chunks},\"siblings\":[],\"released_bytes\":${page.image.len()}}")
+        return true
+    }
+    out.push_str(",\"decision_id\":\"${std.enc.hex_str(page.decision)}\",\"coordinate\":${page.coordinate},\"bank\":${page.bank}")
+    out.push_str(",\"generation\":${page.generation},\"page\":\"${std.enc.hex_str(page.image)}\",\"identifier\":\"${std.enc.hex_str(page.identifier)}\"")
+    out.push_str(",\"chunk_bytes\":${page.cost.chunks},\"siblings\":${page.cost.siblings},\"result\":\"verified\"")
+    true
+}

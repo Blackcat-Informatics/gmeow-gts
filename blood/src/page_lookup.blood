@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Read a range relative to the working opener under one strong validator.
+/// Return None on a read error or representation change. Return a short
+/// result only for a physically missing extent.
+pub service PageRanges {
+    fn fetch(offset: u64,length: u64,validator: [u8;32]) -> Option<Vec<u8>>
+}
+
+pub struct PageGrant {
+    pub decision: Option<[u8;32]>
+    pub generation: u64
+    pub bank: u64
+    pub validator: [u8;32]
+    pub disclose_page: bool
+    pub disclose_proof: bool
+    pub proof_limit: u64
+    pub hash_limit: u64
+}
+
+pub struct VerifiedPage {
+    pub decision: [u8;32]
+    pub coordinate: u64
+    pub bank: u64
+    pub generation: u64
+    pub identifier: [u8;32]
+    pub image: Vec<u8>
+    pub cost: DirectoryCost
+}
+
+priv fn fetch_exact(offset: u64,length: u64,validator: [u8;32]) -> Vec<u8> needs { PageRanges } fails { RecoveryError } {
+    let .Some(data) = PageRanges.fetch(offset,length,validator) else { fail .Unavailable }
+    if data.len() < length { fail .Incomplete }
+    if data.len() != length { fail .Invalid }
+    data
+}
+
+priv struct FetchedSlot {
+    bytes: Vec<u8>
+    slot: ClearSlot
+    identifier: [u8;32]
+}
+
+// Derive the extent from the admitted page lengths. Never read a length
+// from another slot to locate the requested one.
+priv fn fetch_slot(f: ClearFile,l: ClearLayout,base: u64,bank: u64,i: u64,encrypted: bool,validator: [u8;32])
+    -> FetchedSlot needs { PageRanges } fails { RecoveryError } {
+    let n = l.pages.len()
+    let pos = base
+    for b in 0..=bank {
+        for j in 0..=n {
+            let logical = if j < n { 8+l.pages[j] } else { 136+(n+7)/8 }
+            let length = if encrypted { (logical+255)/256*256+80 } else { logical }
+            let (slot,header,storage) = slot_geometry(l,2,b,j,length,0)
+            let digest = slot.digest
+            let payload = slot.payload
+            let id = slot.id
+            if b != bank || j != i { pos += id+33
+                continue }
+            let data = fetch_exact(pos,id+33,validator)?
+            if data[..5] != b"\x8b\x02\x17\xf4\xf5" || data[5..digest] != header.view_of()
+                || data[digest+32..payload] != storage.view_of() || data[id-2..id] != b"\x58\x20"
+                || data[id+32] != 0x80 { fail .Invalid }
+            if !slot_intact(f,data,slot) { fail .Invalid }
+            let identifier = stored_id(data,gts.cbor.Span { from: id,to: id+32 })
+            return FetchedSlot { bytes: move data,slot,identifier }
+        }
+    }
+    fail .Invalid
+}
+
+priv fn page_body(f: ClearFile,l: ClearLayout,frame: FetchedSlot,bank: u64,i: u64,
+    key_id: Option<[u8;32]>,secret: Option<[u8;32]>) -> std.bytes.Bytes needs { SecretUsage } fails { RecoveryError } {
+    let s = frame.slot
+    if key_id is .Some(k) {
+        let .Some(key) = secret else { fail .Opaque }
+        defer std.mem.volatile_zero(mut key)
+        let .Some(plain) = authenticate_slot(f,frame.bytes,l,bank,i,s,k,key)? else { fail .Invalid }
+        return plain
+    }
+    let result = std.bytes.Bytes.new()
+    result.push_bytes(frame.bytes[s.payload..s.payload+s.length])
+    result
+}
+
+/// Check a compact proof against an independently admitted decision.
+/// The range service pins the representation and the usage service binds
+/// the supplied epoch secret. No other page or decision is fetched.
+pub fn pinned_page(l: ClearLayout,grant: PageGrant,i: u64,proof: [u8],
+    key_id: Option<[u8;32]>,secret: Option<[u8;32]>) -> VerifiedPage
+    needs { PageRanges,SecretUsage } fails { RecoveryError } {
+    if !grant.disclose_page || !grant.disclose_proof { fail .Denied }
+    let .Some(pin) = grant.decision else { fail .Untrusted }
+    let n = l.pages.len()
+    if n > 4096 || proof.len() > grant.proof_limit { fail .Capacity }
+    if i >= n || grant.bank > 1 { fail .Invalid }
+    for length in l.pages {
+        if length == 0 { fail .Invalid }
+        if length > 65536 { fail .Capacity }
+    }
+    let w = Writer.new()
+    let opener = fetch_exact(0,w.out.len(),grant.validator)?
+    if opener != w.out.view_of() { fail .Invalid }
+    let f = ClearFile { keys: gts.hash.Contexts.new(),opener: w.opener_id,revision: 2 }
+    let private = key_id is .Some(_)
+    let decision = fetch_slot(f,l,opener.len(),grant.bank,n,private,grant.validator)?
+    if decision.identifier != pin { fail .Invalid }
+    let body = page_body(f,l,decision,grant.bank,n,key_id,secret)?
+    defer body.zeroize()
+    let _ = prefer_decision(l,2,body,b"")?
+    if std.bytes.load_u64_le(body,0) != grant.generation { fail .Invalid }
+    let selection = body.view_of()[136..]
+    let bank: u64 = if state_bit(selection,i) { 1 } else { 0 }
+    let page = fetch_slot(f,l,opener.len(),bank,i,private,grant.validator)?
+    let digest = stored_id(body,gts.cbor.Span { from: 104,to: 136 })
+    let cost = verify_directory(proof,n,i,selection,page.identifier,digest,grant.hash_limit)?
+    let value = page_body(f,l,page,bank,i,key_id,secret)?
+    defer value.zeroize()
+    let generation = std.bytes.load_u64_le(value,0)
+    if generation > grant.generation { fail .Invalid }
+    VerifiedPage { decision: pin,coordinate: i,bank,generation,identifier: page.identifier,
+        image: value.view_of()[8..].to_vec(),cost }
+}

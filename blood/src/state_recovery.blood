@@ -27,6 +27,7 @@ pub struct RecoveredImage {
 @derive(Copy,Eq,Show)
 pub enum RecoveryError {
     Unavailable
+    Untrusted
     Opaque
     Denied
     Incomplete
@@ -112,19 +113,14 @@ priv fn working_file(d: [u8],l: ClearLayout,encrypted: bool) -> ClearFile fails 
             if rev != file.revision { fail .Invalid }
             let logical = if i < n { 8+l.pages[i] } else if rev == 1 { 136 } else { 136+(n+7)/8 }
             let length = if encrypted { (logical+255)/256*256+80 } else { logical }
-            let header = slot_content(l,rev,bank,i,length)
-            put_uint(mut header,length)
-            header.push_bytes(b"\x58\x20")
-            let digest = pos+5+header.len()
-            let storage = std.bytes.Bytes.new()
-            storage.push_bytes(b"\x81\x01")
-            put(mut storage,gts.cbor.BYTES,length)
-            let payload = digest+32+storage.len()
-            let id = payload+length+2
+            let (slot,header,storage) = slot_geometry(l,rev,bank,i,length,pos)
+            let digest = slot.digest
+            let payload = slot.payload
+            let id = slot.id
             if id+33 > d.len() { fail .Incomplete }
             if d[pos+5..digest] != header.view_of() || d[digest+32..payload] != storage.view_of()
                 || d[id-2..id] != b"\x58\x20" || d[id+32] != 0x80 { fail .Invalid }
-            file.slots.push(ClearSlot { start: pos+2,digest,payload,length,id })
+            file.slots.push(slot)
             pos = id+33
         }
     }
@@ -602,4 +598,18 @@ pub fn private_crate_fault(request: [u8],padding: bool) -> Vec<u8> fails { Recov
     }
     f.refresh(mut d,s)
     d
+}
+
+priv fn slot_geometry(l: ClearLayout,rev: u64,b: u64,j: u64,length: u64,pos: u64)
+    -> (ClearSlot,std.bytes.Bytes,std.bytes.Bytes) {
+    let header = slot_content(l,rev,b,j,length)
+    put_uint(mut header,length)
+    header.push_bytes(b"\x58\x20")
+    let digest = pos+5+header.len()
+    let storage = std.bytes.Bytes.new()
+    storage.push_bytes(b"\x81\x01")
+    put(mut storage,gts.cbor.BYTES,length)
+    let payload = digest+32+storage.len()
+    let id = payload+length+2
+    (ClearSlot { start: pos+2,digest,payload,length,id },move header,move storage)
 }

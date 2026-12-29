@@ -24,6 +24,12 @@ priv fn open_private_slot(f: ClearFile,d: [u8],l: ClearLayout,bank: u64,i: u64,
     let n = l.pages.len()
     let slot = f.slots[bank*(n+1)+i]
     if !slot_intact(f,d,slot) { return .None }
+    authenticate_slot(f,d,l,bank,i,slot,key_id,secret)?
+}
+
+priv fn authenticate_slot(f: ClearFile,d: [u8],l: ClearLayout,bank: u64,i: u64,slot: ClearSlot,
+    key_id: [u8;32],secret: [u8;32]) -> Option<std.bytes.Bytes> needs { SecretUsage } fails { RecoveryError } {
+    let n = l.pages.len()
     let size = if i < n { 8+l.pages[i] } else if f.revision == 1 { 136 } else { 136+(n+7)/8 }
     let ad = page_ad(f.opener,slot_content(l,f.revision,bank,i,slot.length),key_id)
     if !SecretUsage.reserve_open() { fail .Capacity }

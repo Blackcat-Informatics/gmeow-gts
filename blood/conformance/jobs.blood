@@ -156,6 +156,17 @@ priv fn job_row(
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
         return execute_crate(mut out,root,m,c)?
     }
+    if access == "operation" && parts.before == "P12/working-state-evidence/cases.json" && parts.after.starts_with("proofs/") {
+        let index = std.num.parse_u64(parts.after[7..parts.after.len()]) catch { _ => { fail BadExpectation {} } }
+        return pinned_job(mut out,root,m,job,id,"proof",index)?
+    }
+    if access == "operation" && (parts.before == "P12/working-state-evidence/controls.json" || parts.before == "P12/working-evidence.json") {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        let page = parts.before == "P12/working-evidence.json"
+        if page && index < 6 || !page && index >= 5 && index <= 14 {
+            return pinned_job(mut out,root,m,job,id,if page { "page" } else { "control" },index)?
+        }
+    }
     if parts.before == "P12/working-state-evidence/boundaries.json" && access == "operation" {
         if names.len() != 2 || !names.contains("directory_digest") || !names.contains("result") { fail BadExpectation {} }
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
