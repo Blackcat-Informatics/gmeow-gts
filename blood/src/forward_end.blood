@@ -39,12 +39,19 @@ priv fn resume_forward(mut r: ForwardRead, decision: ForwardDecision, end: bool)
         if span.from <= r.result.segments[i].offset { fail .Recovery }
         r.result.segments[i].length = span.from - r.result.segments[i].offset
     }
+    let all = FrameBatch {}
+    // A lost successor cannot heal the preceding frame. Its stored
+    // identifier survives the scan, but only a live decision delivers it.
+    if !end && r.frames.links.pending is .Some(prior) {
+        let .Some(waiting) = r.frames.order.witness else { fail .Recovery }
+        if prior.link != .Broken || prior.effective != .Some(waiting.arrival.identifier) { fail .Recovery }
+        deliver(mut all, waiting.arrival, 0, .Frame(waiting.arrival.identifier))
+    }
     let previous = r.frames.links.last
     r.wire = ForwardWire.resume(r.result.capacity, decision) catch { _ => { fail ForwardUnavailable.Recovery } }
     r.frames.resume(span.from, r.result.segments.len())
     r.frames.links.last = previous
     let at: u64 = 0
-    let all = FrameBatch {}
     while at < decision.replay.len() {
         let start = at
         let next = r.wire.next(decision.replay, mut at) catch {
@@ -105,7 +112,6 @@ priv fn forward_stop(
             r.result.end = .NotRead
         }
         .Undelimitable { .. } => {
-            if r.frames.links.pending is .Some(_) { fail ForwardUnavailable.Recovery }
             if first {
                 let suffix = take_wire_item(mut r.wire)
                 let lost_run = r.credit.damaged(r.previous, suffix, r.wire.item_count(), r.lengths.len()) catch { _ => { fail ForwardUnavailable.Recovery } }
@@ -240,7 +246,6 @@ priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
     if r.wire.received() == 0 {
         r.result.findings.push(Finding { code: .EmptyInput, step: STEP_ITEM })
     } else if !r.at_boundary() {
-        if r.frames.links.pending is .Some(_) { fail .Recovery }
         let finding = r.wire.end_finding(r.wire.received()) catch { _ => { fail ForwardUnavailable.InFlight } }
         let .Some(f) = finding else { fail .InFlight }
         let tail = take_wire_item(mut r.wire)

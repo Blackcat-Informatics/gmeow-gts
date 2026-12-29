@@ -77,3 +77,92 @@ test "P6 a signature after a break keeps its ordinary ordinal and covers only th
     let signature = s.frames[2].signatures[0]
     assert signature.ordinary_position == 2 && signature.coverage_first == 2 && signature.coverage_end == 3
 }
+
+test "P7 signed frames preserve the prefix verdict through torn and undelimitable successors and live restart" {
+    let seeds: [u8;64] = [13;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let w = Writer.new()
+    let _ = w.blob(b"proof", .None)
+    let _ = w.commit()
+    let index = w.out.len() - 2
+    w.sign_last_deterministic(key)?
+    let source = w.finish()
+    for broken in [false, true] {
+        for mode in 0..3 {
+            let bytes = source.clone()
+            if broken { bytes[index] ^= 1 }
+            if mode == 0 { bytes.push(0x81) }
+            else { bytes.push(0xff) }
+            if mode == 2 { append(mut bytes, resync_item(source.len() + 1)) }
+            let cap = Capacity {}
+            let live = ForwardRead.with_keys(cap, keys)?
+            let at: u64 = 0
+            let delivered: u64 = 0
+            while at < bytes.len() {
+                let next = live.next(bytes[..at + 1], mut at)?
+                if next is .Some(batch) {
+                    for arrival in batch.items {
+                        if arrival.record.position == 2 {
+                            assert at == (if broken { bytes.len() } else { source.len() })
+                            delivered += 1
+                        }
+                    }
+                }
+            }
+            assert delivered == (if broken && mode != 2 { 0 } else { 1 })
+            let r = live.finish()?
+            compare_boundary(bytes, cap, false, r)?
+            let s = r.segments[0]
+            let f = s.frames[1]
+            let sig = f.signatures[0]
+            assert sig.ordinary_position == 1 && sig.authenticated == !broken
+            assert sig.key_id == keys.trusted_keys[0]
+            if broken {
+                assert sig.coverage_first == 1 && sig.coverage_end == 1
+                assert f.link == .Broken && f.signatures[0].status == .ClassicalFailed
+                assert s.authenticated_frames == 0
+            } else {
+                assert sig.coverage_first == 0 && sig.coverage_end == 2
+                assert f.link == .Linked && f.signatures[0].status == .Valid
+                assert s.authenticated_frames == 2
+            }
+        }
+    }
+}
+
+test "P7 a signed single key reuses its verification when the sealed neighbour decides layout" {
+    let seeds: [u8;64] = [19;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let w = Writer.new()
+    write_key(mut w, [23;32], b"scope", 0, b"")
+    w.sign_last_deterministic(key)?
+    let cut = w.out.len()
+    ciphertext(mut w, 1)
+    let bytes = w.finish()
+    let cap = Capacity { cryptographic_units: 640 }
+    let live = ForwardRead.with_keys(cap, keys)?
+    let at: u64 = 0
+    let _ = live.next(bytes, mut at)?
+    assert live.next(bytes, mut at)? is .Some(batch) && batch.items.is_empty()
+    assert at == cut
+    for i in 0..2 {
+        live.visit({ r =>
+            let f = r.segments[0].frames[0]
+            assert f.fold == .Opaque(.Malformed) && f.signatures[0].status == .Valid
+            assert f.authenticated && r.verifier.remaining == 0
+        })?
+    }
+    assert live.next(bytes, mut at)? is .Some(batch) && batch.items.len() == 2
+    let r = live.finish()?
+    compare_boundary(bytes, cap, false, r)?
+    let f = r.segments[0].frames[0]
+    assert f.fold == .Folded && f.signatures[0].status == .Valid
+    assert f.findings.len() == 1 && f.findings[0].code == .UncommittedTail
+    assert f.authenticated && r.verifier.remaining == 0
+}

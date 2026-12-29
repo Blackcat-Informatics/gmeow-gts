@@ -332,3 +332,101 @@ test "P1 interrupted restart inside a partial marker recovers the next opener" {
         assert report.findings[0].length == .Some(offset - start)
     }
 }
+
+test "P7 broken links keep the stored identifier and await the recovery decision before delivery" {
+    for mode in 0..7 {
+        let w = Writer.new()
+        let _ = w.blob(b"broken", .None)
+        let stored = w.last
+        let bytes = w.finish()
+        let boundary = bytes.len()
+        bytes[boundary - 2] ^= 1
+        stored[31] ^= 1
+        let cap = Capacity {}
+        if mode == 0 { cap.items_per_read = 2 }
+        let live = ForwardRead.new(cap)
+        let at: u64 = 0
+        let _ = live.next(bytes, mut at)?
+        let .Some(batch) = live.next(bytes, mut at)? else { fail LinkError.Incomplete }
+        if mode == 0 {
+            assert batch.items.len() == 1 && is_identifier(batch.items[0], 0, 1, stored)
+        } else { assert batch.items.is_empty() }
+        live.visit({ view =>
+            let f = view.segments[0].frames[0]
+            assert f.link == .Broken && f.effective_identifier == .Some(stored)
+            assert f.fold == .Opaque(.ChainBreak) && view.left_out == 1
+        })?
+        if mode == 1 {
+            let other = Writer.new()
+            let body: Vec<u8> = Vec.filled(4096, 0x61)
+            let _ = other.blob(body, .None)
+            append(mut bytes, other.finish())
+            assert live.next(bytes, mut at)? is .Some(b) && b.items.is_empty()
+            assert live.next(bytes, mut at)? is .Some(b) && b.items.len() == 4 && is_identifier(b.items[0], 0, 1, stored)
+        } else if mode == 2 {
+            let deep: Vec<u8> = Vec.filled(1026, 0x81)
+            append(mut bytes, deep)
+            assert live.next(bytes, mut at)? is .None && at == boundary + 1025
+        } else if mode == 3 || mode == 4 {
+            bytes.push(0x81)
+            assert live.next(bytes, mut at)? is .None
+        } else if mode >= 5 {
+            bytes.push(0xff)
+            assert live.next(bytes, mut at)? is .None
+            if mode == 6 {
+                append(mut bytes, resync_item(boundary + 1))
+                assert live.next(bytes, mut at)? is .Some(b) && b.items.len() == 1 && is_identifier(b.items[0], 0, 1, stored)
+            }
+        }
+        let r = if mode == 3 { live.fail_read(7)? } else { live.finish()? }
+        compare_boundary(bytes, cap, mode == 3, r)?
+        bytes[boundary - 2] ^= 1
+        let control = ForwardRead.new(cap)
+        at = 0
+        let _ = control.next(bytes, mut at)?
+        assert control.next(bytes, mut at)? is .Some(b) && b.items.len() == 3
+        assert at == boundary
+        while at < bytes.len() {
+            let _ = control.next(bytes, mut at)?
+            if mode == 2 { break }
+        }
+        let valid = if mode == 3 { control.fail_read(7)? } else { control.finish()? }
+        compare_boundary(bytes, cap, mode == 3, valid)?
+        assert valid.segments[0].frames[0].link == .Linked && valid.segments[0].frames[0].fold == .Folded
+        let f = r.segments[0].frames[0]
+        assert f.link == .Broken && f.effective_identifier == .Some(stored)
+        assert f.fold == .Opaque(.ChainBreak) && f.findings[0].code == .ChainBreak
+        if mode == 1 || mode == 6 { assert r.segments.len() == 2 }
+        if mode == 2 { assert r.findings[0].reason == .Some(.NestingDepth) }
+        if mode == 3 { assert r.findings[0].code == .ReadFailed }
+        if mode == 4 { assert r.end == .Torn }
+        if mode >= 5 { assert r.findings[0].code == .UndelimitableInput && r.findings[0].length == .Some(1) }
+    }
+}
+
+priv fn compare_boundary(bytes: [u8], cap: Capacity, failed: bool, live: ForwardResult) fails { ReadStopped } {
+    let options = ReadOptions { capacity: cap.clone() }
+    if failed { options.failure = .Some(ReadFailure { offset: bytes.len(), length: 7 }) }
+    let ordinary = read_with_keys(bytes, options, live.verifier.keys)?
+    assert ordinary.end == live.end
+    assert ordinary.left_out == live.left_out
+    assert ordinary.segments.len() == live.segments.len()
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    put_findings(mut a, ordinary.findings)
+    put_findings(mut b, live.findings)
+    assert a.view_of() == b.view_of()
+    for i in 0..live.segments.len() {
+        let s = ordinary.segments[i]
+        let t = live.segments[i]
+        assert s.authenticity == t.authenticity && s.authenticated_frames == t.authenticated_frames
+        assert s.anchored_frames == t.anchored_frames && s.committed_frames == t.committed_frames
+        assert s.frames.len() == t.frames.len()
+        for j in 0..s.frames.len() {
+            assert s.frames[j].effective_identifier == t.frames[j].effective_identifier
+            s.frames[j].encode(mut a)
+            t.frames[j].encode(mut b)
+            assert a.view_of() == b.view_of()
+        }
+    }
+}

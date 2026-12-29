@@ -443,7 +443,10 @@ value declarations remain available.
 A pending ordinary frame has a broken link and contributes no
 arrivals. When its successor heals it, the reader updates the
 identifier, integrity, fold and commit prefix before delivering
-both frames in order. The original payload charge stands. A change of
+both frames in order. A torn or undelimitable successor leaves the
+stored identifier in the result. A live resync decision delivers that
+identifier once. Declaring the end adds no arrival. The original
+payload charge stands. A change of
 signed identifier costs another eligible verification. Repeated visits
 reuse the result. Use `ForwardRead.traced` and `verification_work` to
 observe the successful signature and input debits of a verification walk,
@@ -453,7 +456,9 @@ The reader checks the past digest of a placed resync item from a running
 hash of the original prefix. The past limit spends no payload credit.
 Parity checks compare the data and parity shards at arrival, report the
 unprotected tail and perform no repair. The next ordinary item decides
-a pending key layout. A missing segment key gives one finding whose count
+a pending key layout. At the item limit a single key has no following
+sealed frame and the reader reports its layout failure immediately.
+A missing segment key gives one finding whose count
 grows with each use. An earlier index prohibited by sealing loses its
 claims in the result and keeps its earlier arrivals.
 

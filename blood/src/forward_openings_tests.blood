@@ -56,7 +56,7 @@ test "P8 a later key resolution updates the first sealed use even with a bad ord
 test "P7 pending keys settle at the count boundary or opener and terminal stops keep the listing" {
     for mode in 0..6 {
         let w = Writer.new()
-        clear_keys(mut w)
+        write_key(mut w, [23;32], b"scope", 0, b"")
         let id = w.last
         let bytes = w.finish()
         let boundary = bytes.len()
@@ -90,6 +90,7 @@ test "P7 pending keys settle at the count boundary or opener and terminal stops 
             live.visit({ view => assert view.findings.is_empty() && view.end == .NoCommit })?
         }
         let result = if mode == 4 { live.fail_read(7)? } else { live.finish()? }
+        compare_boundary(bytes, cap, mode == 4, result)?
         let f = result.segments[0].frames[0]
         assert f.link == .Linked && f.payload == .Verified && f.fold == .Opaque(.Malformed)
         assert f.findings[0].code == .MalformedValue
