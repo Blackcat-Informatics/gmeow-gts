@@ -166,3 +166,155 @@ test "P7 a signed single key reuses its verification when the sealed neighbour d
     assert f.findings.len() == 1 && f.findings[0].code == .UncommittedTail
     assert f.authenticated && r.verifier.remaining == 0
 }
+
+test "P7 a recovered signed key waits for opening and retains spent work on discard" {
+    let seeds: [u8;64] = [19;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { held_keys: [held] }
+    let id: [u8;32] = [17;32]
+    let sk: [u8;32] = [7;32]
+    let plain = Writer.new()
+    plain.iri_graph(IriGraph { iris: ["urn:example:terms:1"] })?
+    let plan = plain.prepare_sealed()?
+    defer wipe_plan(mut plan)
+    let outer = Writer.new()
+    let w = Writer.new()
+    w.out = resync_item(outer.out.len() + 3)
+    w.last = stored_id(w.out, gts.cbor.Span { from: w.out.len() - 32, to: w.out.len() })
+    w.opener_id = w.last
+    w.peaks = new_peaks(w.last)
+    write_key(mut w, id, b"scope", 0, b"")
+    w.sign_last_deterministic(key)?
+    let split = w.out.len()
+    let data = std.mem.replace(mut plan.frames[0].data, std.bytes.Bytes.new())
+    let opening = 8 + blocks_of_eight(data.len() + 16)
+    assert opening == 20
+    write_seal(mut w, sk, id, b"scope", move data)
+    let separated = Writer.new()
+    put_bytes(mut separated.out, w.out.view_of()[..split])
+    let first = separated.out.len()
+    separated.out.push_bytes(w.out.view_of()[split..])
+    let parts = separated.finish()
+    for units in [663u64,664] {
+        let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        let live = ForwardRead.with_sealing(Capacity { cryptographic_units: units }, keys, move input)?
+        let at: u64 = 0
+        while at < first { let _ = live.next(parts, mut at)? }
+        live.verification_work({ spent, _ => assert spent == 644 })
+        assert at == first
+        let batch = live.next(parts, mut at) catch {
+            ReadStopped.FrameOpening => {
+                assert units == 663 && at == parts.len()
+                continue
+            }
+            _ => { fail LinkError.Incomplete }
+        }
+        assert units == 664 && batch is .None && at == parts.len()
+        live.visit({ r => assert r.verifier.remaining == 0 && r.segments[1].frames[1].fold == .Folded })?
+        let terminal = live.finish()?
+        assert terminal.verifier.remaining == 0 && terminal.segments[1].frames[1].fold == .Folded
+    }
+    put_bytes(mut outer.out, w.out)
+    let bytes = outer.finish()
+    let boundary = bytes.len()
+    append(mut bytes, b"\x59\x20\x08")
+    for i in 0..8200 { bytes.push(0) }
+    for small in [false,true] {
+        for credit in [575 + opening,643 + opening,644 + opening] {
+            let cap = Capacity { stored_bytes_per_frame: 4096, cryptographic_units: credit }
+            let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+            let live = ForwardRead.with_sealing(cap, keys, move input)?
+            let at: u64 = 0
+            let stopped = false
+            while at < boundary {
+                let limit = if small { at + 1 } else { bytes.len() }
+                let batch = live.next(bytes[..limit], mut at) catch {
+                    ReadStopped.FrameOpening => {
+                        assert credit == 575 + opening
+                        stopped = true
+                        break
+                    }
+                    ReadStopped.SignatureVerification => {
+                        assert credit == 643 + opening
+                        stopped = true
+                        break
+                    }
+                    _ => { fail LinkError.Incomplete }
+                }
+                if at == boundary { assert batch is .None }
+            }
+            assert at == boundary && stopped == (credit < 644 + opening)
+            if stopped {
+                live.verification_work({ spent, _ =>
+                    assert spent == (if credit == 595 { 576 } else { 596 })
+                })
+                continue
+            }
+            let terminal = live.clone().finish()?
+            assert terminal.segments.len() == 2 && terminal.verifier.remaining == 0
+            assert terminal.segments[1].frames[0].signatures[0].status == .Valid
+            for i in 0..2 {
+                live.visit({ result =>
+                    assert result.segments.len() == 2 && result.verifier.remaining == 0
+                    assert result.segments[1].frames[0].signatures[0].status == .Valid
+                    assert result.segments[1].frames[1].fold == .Folded
+                })?
+                if i == 0 { assert live.next(bytes[..at + 1], mut at)? is .None }
+            }
+            while at < bytes.len() {
+                let limit = if small { at + 1 } else { bytes.len() }
+                let _ = live.next(bytes[..limit], mut at)?
+            }
+            let report = live.finish()?
+            assert report.segments.len() == 1 && report.verifier.remaining == 0
+        }
+    }
+}
+
+test "P7 recovered commit authentication follows the last accepted root and release waits for a boundary" {
+    let seeds: [u8;64] = [23;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    for extra in [false,true] {
+        let outer = Writer.new()
+        let w = Writer.new()
+        w.out = resync_item(outer.out.len() + 3)
+        w.last = stored_id(w.out, gts.cbor.Span { from: w.out.len() - 32, to: w.out.len() })
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        let _ = w.commit()
+        w.sign_last_deterministic(key)?
+        if extra { let _ = w.commit() }
+        put_bytes(mut outer.out, w.out)
+        let cut = outer.out.len()
+        let _ = w.blob(b"x", .None)
+        outer.out.push_bytes(w.out.view_of()[cut - 14..])
+        let next = outer.out.len()
+        let _ = w.blob([1u8;4200], .None)
+        outer.out.push_bytes(w.out.view_of()[next - 14..])
+        let bytes = outer.finish()
+        let live = ForwardRead.traced(Capacity { cryptographic_units: 640 }, keys)?
+        let at: u64 = 0
+        while at < cut { let _ = live.next(bytes, mut at)? }
+        live.visit({ r =>
+            assert r.end == (if extra { FileEnd.AtValidCommit } else { FileEnd.AtAuthenticatedCommit })
+        })?
+        live.verification_work({ spent, events =>
+            assert spent == 640 && events[events.len()-1] is .Signature(68)
+        })
+        let delivered: u64 = 0
+        while at < bytes.len() {
+            if live.next(bytes, mut at)? is .Some(batch) {
+                if at < bytes.len() { assert batch.items.is_empty() }
+                delivered += batch.items.len()
+            }
+        }
+        assert delivered > 0
+        let report = live.finish()?
+        assert report.verifier.remaining == 0 && report.end == .AfterCommit
+    }
+}

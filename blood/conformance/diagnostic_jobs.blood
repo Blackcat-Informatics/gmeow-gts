@@ -46,6 +46,7 @@ priv struct Diagnostic {
 priv fn registry_reading(
     mut out: std.bytes.Bytes, report: gts.Report, input: [u8], target: str, mut selected: Option<Diagnostic>,
 ) -> bool {
+    if !registered_report(report) { return false }
     let list: Vec<gts.Finding> = []
     for f in report.findings { list.push(f.clone()) }
     for s in report.segments {

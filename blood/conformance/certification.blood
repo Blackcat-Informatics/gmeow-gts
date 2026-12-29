@@ -129,7 +129,7 @@ priv fn carrier_fields(
         let step: Option<Option<gts.FrameBatch>> = try { walk.next(data, mut at)? }
         if step is .None { return false }
     }
-    let .Ok(forward) = try { walk.finish()? } else { return false }
+    let .Some(forward) = terminal_forward(move walk) else { return false }
     if forward.segments.len() != r.segments.len() { return false }
     let live = forward.segments[forward.segments.len() - 1]
     if live.frames.len() != s.frames.len() || live.frames[0].fold != s.frames[0].fold

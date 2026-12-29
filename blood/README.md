@@ -414,9 +414,8 @@ step for a byte target to limit.
 
 Call `walk.next(bytes, mut at)` until
 `at` reaches the end of the supplied slice. Each call consumes through
-one boundary and returns the new `FrameBatch`, or consumes the rest of
-the slice and returns `None` for an unfinished item or a count
-refusal. A depth refusal stops at the deciding byte. Keep any
+one boundary and returns the new `FrameBatch`. A held boundary, an
+unfinished item or a count refusal returns `None`. A depth refusal stops at the deciding byte. Keep any
 arrival records and values the application needs.
 
 Use `walk.visit` to inspect the current `ForwardResult`. A partial
@@ -472,13 +471,15 @@ candidate charge ends the search and leaves the suffix visible.
 A wire or link error, a work stop or `ForwardUnavailable` ends this
 walk. Discard the failed walk. Earlier handovers remain valid.
 The reader holds a failed item through the recovery decision.
-Live visits project the last complete boundary from retained bytes
-with independent credit. An accepted opener replaces the failed
+A complete recovered prefix spends opening credit before signature
+credit. Visits reuse that result while the successor is incomplete.
+Discarding the recovered segment preserves its spent credit. A work
+stop during replay or at declared end returns `ReadStopped`. An accepted opener replaces the failed
 item and releases the recovered arrivals at the decision boundary.
 A signature on a later ordinary frame keeps its ordinary position
 across a broken link. Its coverage starts after the break.
 
-Nested scans, live projections of held runs with secret keys,
+Nested scans, held keys without a complete recovered opener,
 a parity span that continues after an omitted payload,
 some malformed key layouts and signatures outside the retained prefix
 still require separate handling. Sealed member index checks and private

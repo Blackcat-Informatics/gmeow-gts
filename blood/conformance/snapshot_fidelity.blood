@@ -45,7 +45,7 @@ priv fn twin_positions(mut out: std.bytes.Bytes, input: [u8], state: gts.GraphSt
             }
         }
     }
-    let .Ok(_) = try { walk.finish()? } else { return false }
+    let .Some(_) = terminal_forward(move walk) else { return false }
     out.push_str("]")
     true
 }

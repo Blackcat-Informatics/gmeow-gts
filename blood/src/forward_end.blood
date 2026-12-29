@@ -15,7 +15,7 @@ priv fn append_batch(mut all: FrameBatch, move batch: FrameBatch) {
 /// suffix can also contain later complete items. At declared end
 /// their fields are part of the result and their arrivals stay out
 /// of the listing. A live search releases the replayed arrivals.
-priv fn resume_forward(mut r: ForwardRead, decision: ForwardDecision, end: bool) -> FrameBatch fails { ForwardUnavailable } {
+priv fn resume_forward(mut r: ForwardRead, decision: ForwardDecision, end: bool) -> FrameBatch fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     let .Some(span) = decision.opener else { fail .Recovery }
     if span.from < r.wire.boundary() { fail .Recovery }
     if decision.gap is .None && r.result.segments.is_empty() { fail .Recovery }
@@ -51,27 +51,30 @@ priv fn resume_forward(mut r: ForwardRead, decision: ForwardDecision, end: bool)
     r.wire = ForwardWire.resume(r.result.capacity, decision) catch { _ => { fail ForwardUnavailable.Recovery } }
     r.frames.resume(span.from, r.result.segments.len())
     r.frames.links.last = previous
+    r.replaying = true
     let at: u64 = 0
     while at < decision.replay.len() {
         let start = at
         let next = r.wire.next(decision.replay, mut at) catch {
             stop => {
                 if !end || !(stop is .Undelimitable { .. }) { fail ForwardUnavailable.Recovery }
-                let status: Option<Option<FrameBatch>> = try { forward_stop(mut r, stop, decision.replay, mut at)? }
-                if !(status is .Some(.None)) || at != decision.replay.len() { fail ForwardUnavailable.Recovery }
+                let status = forward_stop(mut r, stop, decision.replay, mut at)?
+                if status is .Some(_) || at != decision.replay.len() { fail ForwardUnavailable.Recovery }
                 if r.lost_run is .Some(search) && !search.pending.is_empty() { fail ForwardUnavailable.Recovery }
+                check_recovered(mut r, decision.replay, span.from)?
                 return move all
             }
         }
         let .Some(item) = next else {
             if end { fail .Recovery }
+            check_recovered(mut r, decision.replay, span.from)?
             return move all
         }
-        let batch: Option<FrameBatch> = try { forward_boundary(mut r, move item, start == 0)? }
-        let .Some(b) = batch else { fail .Recovery }
+        let b = forward_boundary(mut r, move item, start == 0)?
         if r.held_run is .Some(_) { fail .Recovery }
         if !end { append_batch(mut all, move b) }
     }
+    check_recovered(mut r, decision.replay, span.from)?
     move all
 }
 
@@ -100,7 +103,7 @@ priv fn count_remainder(mut w: ForwardWire, d: [u8], mut at: u64) fails { WireSt
 /// input. A depth refusal ends at its deciding byte.
 priv fn forward_stop(
     mut r: ForwardRead, stop: WireStop, d: [u8], mut at: u64,
-) -> Option<FrameBatch> fails { ForwardUnavailable, WireStop } {
+) -> Option<FrameBatch> fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     let first = r.suffix is .None
     match stop {
         .ItemCount { .. } => {
@@ -177,7 +180,7 @@ priv fn healed_at_end(r: ForwardRead, run: ForwardRun, step: FrameStep) -> bool 
 
 /// Restore the original boundaries after a successful healing test
 /// or a count stop that prevented the candidate scan.
-priv fn keep_failed_run(mut r: ForwardRead, run: ForwardRun, move step: FrameStep) -> FrameBatch fails { ForwardUnavailable } {
+priv fn keep_failed_run(mut r: ForwardRead, run: ForwardRun, move step: FrameStep) -> FrameBatch fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     let data = run.bytes.view_of()
     let start = run.end - run.first
     if data.len() != start + run.distance { fail .Recovery }
@@ -185,21 +188,37 @@ priv fn keep_failed_run(mut r: ForwardRead, run: ForwardRun, move step: FrameSte
     step.arrivals.displaced = .None
     let held = WireItem { offset: run.lost, end: run.end, prefix: [] }
     for byte in data[run.lost - run.first..start] { held.prefix.push(byte) }
-    let batch: Option<FrameBatch> = try { publish_boundary(mut r, move held, move step, r.held_head, false)? }
-    let .Some(all) = batch else { fail .Recovery }
+    let all = publish_boundary(mut r, move held, move step, r.held_head, false)?
     r.wire.received = run.end
     let at = start
     while at < data.len() {
-        let .Some(item) = r.wire.next(data, mut at) catch { _ => { fail ForwardUnavailable.Recovery } } else { break }
-        let after: Option<FrameBatch> = try { forward_boundary(mut r, move item, false)? }
-        let .Some(next) = after else { fail .Recovery }
+        let .Some(item) = r.wire.next(data, mut at)? else { break }
+        let next = forward_boundary(mut r, move item, false)?
         if r.held_run is .Some(_) { fail .Recovery }
         append_batch(mut all, move next)
     }
     move all
 }
 
-priv fn settle_run(mut r: ForwardRead, move run: ForwardRun, end: bool) -> FrameBatch fails { ForwardUnavailable } {
+priv fn settle_run(mut r: ForwardRead, move run: ForwardRun, end: bool) -> FrameBatch fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    if !r.projection.is_empty() {
+        let healed = r.held_step is .Some(step) && step.links.frame is .Some(link) && link.pending && healed_at_end(r, run, step)?
+        if run.blocked || healed { discard_projection(mut r.projection) }
+        else {
+            let view = r.projection.pop() catch { _ => { fail ForwardUnavailable.Recovery } }
+            view.wire.items = std.num.min(view.wire.max_items, add(view.wire.items, run.items - view.projected_items))
+            r.frames.wipe()
+            r = move view
+            r.release = std.num.max(r.release, run.end + run.distance)
+            let batch = std.mem.replace(mut r.held_arrivals, FrameBatch {})
+            let at = r.wire.received() - run.first
+            let bytes = run.bytes.view_of()
+            while at < bytes.len() {
+                if r.next(bytes, mut at)? is .Some(more) { append_batch(mut batch, move more) }
+            }
+            return move batch
+        }
+    }
     let held = std.mem.replace(mut r.held_step, .None)
     if held is .Some(step) && step.links.frame is .Some(link) && link.pending && healed_at_end(r, run, step)? {
         let .Some(saved) = std.mem.replace(mut held, .None) else { fail .Recovery }
@@ -224,10 +243,12 @@ priv fn settle_run(mut r: ForwardRead, move run: ForwardRun, end: bool) -> Frame
     resume_forward(mut r, result, end)?
 }
 
-priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
+priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if r.rejected { return }
     if std.mem.replace(mut r.held_run, .None) is .Some(run) {
+        let overflow = std.mem.replace(mut run.overflow, .None)
         let _ = settle_run(mut r, move run, true)?
+        if overflow is .Some(wire) { r.wire = move wire }
         if r.rejected || r.at_boundary() { return }
     }
     if r.lost_run is .Some(_) {
@@ -269,6 +290,7 @@ priv fn close_forward(mut r: ForwardRead) fails { ForwardUnavailable } {
 /// A closed or previously refused walk cannot fail a second time.
 pub fn ForwardRead.fail_read(move r: ForwardRead, length: u64) -> ForwardResult fails { ForwardUnavailable } {
     defer r.frames.wipe()
+    defer discard_projection(mut r.projection)
     if r.held_run is .Some(_) { fail .Recovery }
     if end_first(mut r) { return move r.result }
     if r.failed || r.wire.stopped is .Some(stop) && !(stop is .Undelimitable { .. }) { fail .Terminated }
@@ -278,4 +300,62 @@ pub fn ForwardRead.fail_read(move r: ForwardRead, length: u64) -> ForwardResult 
     sort_findings(mut r.result.findings)
     r.result.end = .NotRead
     move r.result
+}
+
+priv fn discard_projection(mut views: Vec<ForwardRead>) {
+    for view in mut views { view.wipe() }
+    views.clear()
+}
+
+/// A scan can recover a complete signed segment before the live
+/// decision. Keep its state for replay. Only spent work survives
+/// if a later count, depth or size limit prevents acceptance.
+priv fn project_recovery(mut r: ForwardRead) fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let .Some(run) = r.held_run else { return }
+
+    if r.held_step is .Some(step) && step.links.frame is .Some(link) && link.pending && healed_at_end(r, run, step)? { return }
+    let credit = projected_credit(r.credit)
+    let past = r.past.clone()
+    let prefix = run.clone()
+    let decision = decide_run(mut credit, mut prefix, true, mut past) catch { _ => { fail ForwardUnavailable.Recovery } }
+    let .Some(span) = decision.opener else { return }
+    let view = r.clone()
+    errdefer view.wipe()
+    view.held_run = .None
+    view.projected_items = run.items
+    view.credit = move credit
+    view.past = move past
+    if view.held_step is .Some(_) {
+        view.frames.links.last = view.held_head
+        if view.frames.links.pending is .Some(pending) && pending.offset == run.lost { view.frames.links.pending = .None }
+    }
+    view.held_step = .None
+    view.wire.boundary = std.num.min(span.from, run.lost)
+    errdefer retain_work(mut r, view)
+    let batch = resume_forward(mut view, decision, false)?
+    retain_work(mut r, view)
+    view.held_arrivals = move batch
+    r.projection.push(move view)
+}
+
+priv fn retain_work(mut r: ForwardRead, view: ForwardRead) {
+    r.result.verifier.remaining = view.result.verifier.remaining
+    if r.result.verifier.tracing { r.result.verifier.debits = view.result.verifier.debits.clone() }
+}
+
+/// Advance the retained interpretation only at complete boundaries.
+/// The live listing remains withheld until the scan decision.
+priv fn extend_projection(mut r: ForwardRead, run: ForwardRun) fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let view = r.projection.pop() catch { _ => { fail ForwardUnavailable.Recovery } }
+    errdefer view.wipe()
+    errdefer retain_work(mut r, view)
+    view.wire.items = std.num.min(view.wire.max_items, add(view.wire.items, run.items - view.projected_items))
+    view.projected_items = run.items
+    let bytes = run.bytes.view_of()
+    let at = view.wire.received() - run.first
+    while at < bytes.len() {
+        if view.next(bytes, mut at)? is .Some(more) { append_batch(mut view.held_arrivals, move more) }
+    }
+    retain_work(mut r, view)
+    r.projection.push(move view)
 }

@@ -54,7 +54,7 @@ priv fn budget_leaf(mut out: std.bytes.Bytes, d: [u8], desc: std.json.Cursor, st
         let at: u64 = 0
         let history: Vec<gts.ArrivalRecord> = []
         if !feed_forward(mut walk, d, mut at, mut history, false) { return false }
-        let .Ok(report) = try { walk.finish()? } else { return false }
+        let .Some(report) = terminal_forward(move walk) else { return false }
         if report.segments.is_empty() { return false }
         let .Ok(value) = try { gts.observed_close(d, report.segments[report.segments.len()-1])? } else { return false }
         value

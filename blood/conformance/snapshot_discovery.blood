@@ -156,7 +156,7 @@ priv fn discovery_job(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, jo
                 if published != (at == d.len()) { return false }
             }
         }
-        let .Ok(r) = try { walk.finish()? } else { return false }
+        let .Some(r) = terminal_forward(move walk) else { return false }
         let last = r.segments[r.segments.len()-1]
         let .Some(pin) = last.publication else { return false }
         out.push_str("{\"start\":${last.offset},\"bytes\":${d.len()-last.offset},\"publication\":\"${std.enc.hex_str(pin)}\"}")

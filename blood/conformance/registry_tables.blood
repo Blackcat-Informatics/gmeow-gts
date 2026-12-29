@@ -505,3 +505,76 @@ priv fn frame_columns(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { Bad
     }
     false
 }
+
+/// P2-48 delegates the four numeric columns to each profile.
+priv fn profile_columns(f: gts.Finding) -> bool {
+    let .Some(.ProfileCheck { profile, check }) = f.subject else { return false }
+    let maxima: [u64; 7] = [5, 8, 2, 5, 11, 17, 6]
+    if profile == 0 || profile > maxima.len() || check == 0 || check > maxima[profile - 1] { return false }
+    let position = match profile {
+        1 => check >= 3
+        2 => check >= 2 && check <= 6
+        3 => true
+        _ => false
+    }
+    let count = match profile {
+        1 => check >= 2 && check <= 4
+        2 => check == 2 || check == 3 || check == 6 || check == 7
+        6 => check != 14
+        _ => true
+    }
+    (f.position is .Some(_)) == position && (f.count is .Some(_)) == count
+}
+
+/// Validate the actual record before it is projected to any subset
+/// of the requested output columns. An absent field differs from zero.
+priv fn registered_finding(f: gts.Finding, rules: [(gts.FindingCode, str, Vec<u64>)], file: bool) -> bool {
+    let code = f.code.code()
+    if code == 0 || code > rules.len() { return false }
+    let rule = rules[code - 1]
+    if rule.0 != f.code || (f.reason is .Some(_)) != rule.1.contains("r")
+        || (f.subject is .Some(_)) != rule.1.contains("s")
+        || (f.offset is .Some(_)) != rule.1.contains("o")
+        || (f.length is .Some(_)) != rule.1.contains("l") { return false }
+    if f.reason is .Some(reason) {
+        let permitted = false
+        for value in rule.2 { if value == reason.code() { permitted = true } }
+        if !permitted { return false }
+    }
+    if f.code == .ProfileViolation { return profile_columns(f) }
+    if (f.count is .Some(_)) != rule.1.contains("c") { return false }
+    if f.code == .ExceedsCapacity {
+        if f.reason == .Some(.NestingDepth) {
+            return f.count == .Some(1025) && (if file { f.position is .None && f.length == .Some(1) } else { f.position is .Some(_) })
+        }
+        return (f.position is .Some(_)) == (f.reason != .Some(.ItemCount))
+    }
+    if (f.position is .Some(_)) != rule.1.contains("p") { return false }
+    match f.code {
+        .UnknownEnumerationValue => match f.reason {
+            .Some(.UnknownCodec) => f.subject is .Some(.Codec(_))
+            .Some(.UnknownFrameType) => f.subject is .Some(.FrameType(_))
+            .Some(.UnknownItemKind) => f.subject is .Some(.ItemKind(_))
+            _ => false
+        }
+        .UnsupportedCritical => f.subject is .Some(.FrameType(_))
+        .SignatureInvalid | .SignatureUnverified => f.subject is .Some(.SignatureAlgorithm(_))
+        .ProfileNotChecked => f.subject is .Some(.Profile(_))
+        _ => true
+    }
+}
+
+priv fn registered_report(report: gts.Report) -> bool {
+    let rules = registry_rules()
+    for f in report.findings { if !registered_finding(f, rules, true) { return false } }
+    for segment in report.segments {
+        for f in segment.findings { if !registered_finding(f, rules, false) { return false } }
+        for frame in segment.frames {
+            for f in frame.findings {
+                if !registered_finding(f, rules, false) { return false }
+                if f.position is .Some(n) && n != frame.position { return false }
+            }
+        }
+    }
+    true
+}

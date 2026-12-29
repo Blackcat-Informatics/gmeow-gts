@@ -279,6 +279,7 @@ priv fn whole_fields(
     let encoded = std.bytes.Bytes.new()
     match result {
         .Ok(report) => {
+            if !registered_report(report) { return false }
             if fold && !fold_summary(mut out, description, report, input, c)? { return false }
             if capacity_case && !capacity_result(mut out,report,input,c,description)? { return false }
             if container && !container_projection(mut out,report,input,options,keys,description)? { return false }

@@ -22,6 +22,7 @@ pub fn ForwardRead.with_sealing(
 
 /// Erase the opening keys and terminate an unfinished walk.
 pub fn ForwardRead.wipe(mut r: ForwardRead) {
+    discard_projection(mut r.projection)
     r.frames.wipe()
     r.failed = true
 }

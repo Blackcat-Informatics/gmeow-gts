@@ -239,7 +239,7 @@ priv fn forward_fields(
                 if try { prefix.select_profiles(reader.profiles)? } is .Err(_) { return false }
                 let cursor: u64 = 0
                 if !feed_forward(mut prefix, input[..to], mut cursor, mut history, false) { return false }
-                let .Ok(snapshot) = try { std.mem.replace(mut prefix, gts.ForwardRead.new(cap)).finish()? } else { return false }
+                let .Some(snapshot) = terminal_forward(std.mem.replace(mut prefix, gts.ForwardRead.new(cap))) else { return false }
                 point_json(mut out, snapshot, history, at, true, detailed)
                 continue
             }
@@ -247,7 +247,7 @@ priv fn forward_fields(
         }
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
-    let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
+    let .Some(report) = terminal_forward(std.mem.replace(mut walk, gts.ForwardRead.new(cap))) else { return false }
     if zero {
         if cap.labelling_units != 0 || report.end == .NotRead { return false }
         for s in report.segments {
@@ -293,7 +293,7 @@ priv fn signature_fragments(
         }
     }
     if at != input.len() { fail BadExpectation {} }
-    let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
+    let .Some(report) = terminal_forward(std.mem.replace(mut walk, gts.ForwardRead.new(cap))) else { return false }
     let bytes = std.bytes.Bytes.new()
     report.encode(mut bytes)
     let hash = std.enc.hex_str(std.crypto.sha256(bytes))
@@ -411,7 +411,7 @@ priv fn oversized_parity(
         if !feed_forward(mut walk, input[..end], mut at, mut history, false) { return false }
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
-    let .Ok(result) = try { walk.finish()? } else { return false }
+    let .Some(result) = terminal_forward(move walk) else { return false }
     let bytes = std.bytes.Bytes.new()
     result.encode(mut bytes)
     let hash = std.enc.hex_str(std.crypto.sha256(bytes))
@@ -434,4 +434,10 @@ priv fn oversized_parity(
     }
     out.push_str("]")
     true
+}
+
+/// A job requiring a complete result cannot match a terminal stop.
+priv fn terminal_forward(move walk: gts.ForwardRead) -> Option<gts.ForwardResult> {
+    let result: Option<gts.ForwardResult> = try { walk.finish()? }
+    move result
 }

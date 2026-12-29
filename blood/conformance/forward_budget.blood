@@ -80,7 +80,7 @@ priv fn signed_replay(
         reason.encode(mut bytes)
         out.push_str("],\"read_stopped\":\"${std.enc.hex_str(bytes)}\"")
     } else {
-        let .Ok(report) = try { walk.finish()? } else { return false }
+        let .Some(report) = terminal_forward(move walk) else { return false }
         report.encode(mut bytes)
         out.push_str("],\"read_result\":\"${std.enc.hex_str(bytes)}\"")
     }

@@ -55,6 +55,7 @@ pub struct ForwardRun {
     priv position: u64
     priv bytes: std.bytes.Bytes = std.bytes.Bytes.new()
     priv after: gts.cbor.Framer = gts.cbor.Framer.new()
+    priv overflow: Option<ForwardWire> = .None
     priv following: bool = false
     priv lost_framing: bool = false
     priv distance: u64 = 0
@@ -124,6 +125,10 @@ pub fn ForwardRun.ready(run: ForwardRun) -> bool { run.ready }
 /// scan horizon. Leave the first byte beyond that point untouched.
 /// A successor too long to keep still delays the decision.
 pub fn ForwardRun.feed(mut run: ForwardRun, d: [u8], mut at: u64) fails { ScanError } {
+    feed_run(mut run, d, mut at, false)?
+}
+
+priv fn feed_run(mut run: ForwardRun, d: [u8], mut at: u64, stop_at_item: bool) fails { ScanError } {
     if at > d.len() { fail .InvalidRun }
     while !run.ready && at < d.len() {
         let point = run.end + run.distance
@@ -156,6 +161,7 @@ pub fn ForwardRun.feed(mut run: ForwardRun, d: [u8], mut at: u64) fails { ScanEr
             }
         }
         if run.following && run.distance >= RESYNC_MAX { run.ready = true }
+        if stop_at_item && progress == .Complete { return }
     }
 }
 

@@ -84,7 +84,7 @@ priv fn forward_admission(mut out: std.bytes.Bytes,d: [u8],early: bool) -> bool 
             if !protected { before.push(item.record.index) }
         }
     }
-    let .Ok(r) = try { walk.finish()? } else { return false }
+    let .Some(r) = terminal_forward(move walk) else { return false }
     if r.segments.len() != 1 { return false }
     let s = r.segments[0]
     let positions = prohibited_positions(s)

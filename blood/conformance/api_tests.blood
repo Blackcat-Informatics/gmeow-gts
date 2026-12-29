@@ -223,3 +223,76 @@ test "registry tables reject an extra assignment and a flipped critical flag" {
     let bad = std.json.Cursor.new(b"{\"1\":{\"label\":\"terms\",\"critical\":false,\"transparent\":false}}")
     assert !registry_flags(bad, frames)?
 }
+
+test "P2 the diagnostic projection rejects the wrong subject, reason and capacity location" {
+    let rules = registry_rules()
+    let f = gts.Finding { code: .UnknownEnumerationValue, position: .Some(7) }
+    for pair in [(gts.Reason.UnknownCodec, gts.Subject.Codec(99)), (.UnknownFrameType,.FrameType(99)), (.UnknownItemKind,.ItemKind(99))] {
+        f.reason = .Some(pair.0)
+        f.subject = .Some(pair.1)
+        assert registered_finding(f, rules, false)
+        f.subject = .Some(.SignatureAlgorithm(99))
+        assert !registered_finding(f, rules, false)
+    }
+    f.code = .SignatureUnverified
+    assert !registered_finding(f, rules, false)
+    f.reason = .Some(.KeyNotHeld)
+    assert registered_finding(f, rules, false)
+    f.reason = .None
+    assert !registered_finding(f, rules, false)
+    f.code = .UnsupportedCritical
+    assert !registered_finding(f, rules, false)
+    f.subject = .Some(.FrameType(18))
+    assert registered_finding(f, rules, false)
+    f.offset = .Some(0)
+    assert !registered_finding(f, rules, false)
+    let depth = gts.Finding {
+        code: .ExceedsCapacity, reason: .Some(.NestingDepth), offset: .Some(17), length: .Some(1), count: .Some(1025),
+    }
+    assert registered_finding(depth, rules, true) && !registered_finding(depth, rules, false)
+    depth.position = .Some(0)
+    assert !registered_finding(depth, rules, true) && registered_finding(depth, rules, false)
+    depth.count = .Some(1024)
+    assert !registered_finding(depth, rules, false)
+    depth.reason = .Some(.ItemCount)
+    assert !registered_finding(depth, rules, true)
+    depth.position = .None
+    assert registered_finding(depth, rules, true)
+    depth.reason = .Some(.TotalDecoded)
+    assert !registered_finding(depth, rules, true)
+}
+
+test "P2 profile checks distinguish absent numeric columns from zero" {
+    let rules = registry_rules()
+    // Each pair gives the checks with a position and those with a count.
+    let profiles: Vec<(u64, Vec<u64>, Vec<u64>)> = [
+        (5,[3,4,5],[2,3,4]),
+        (8,[2,3,4,5,6],[2,3,6,7]),
+        (2,[1,2],[1,2]),
+        (5,[],[1,2,3,4,5]),
+        (11,[],[1,2,3,4,5,6,7,8,9,10,11]),
+        (17,[],[1,2,3,4,5,6,7,8,9,10,11,12,13,15,16,17]),
+        (6,[],[1,2,3,4,5,6]),
+    ]
+    for i in 0..profiles.len() {
+        let row = profiles[i]
+        for check in 0..row.0 + 2 {
+            let positioned = false
+            let counted = false
+            for n in row.1 { if n == check { positioned = true } }
+            for n in row.2 { if n == check { counted = true } }
+            for bits in 0..16 {
+                let f = gts.Finding {
+                    code: .ProfileViolation, subject: .Some(.ProfileCheck { profile: i + 1, check }),
+                    position: if bits & 1 == 1 { .Some(0) } else { .None },
+                    count: if bits & 2 == 2 { .Some(0) } else { .None },
+                    offset: if bits & 4 == 4 { .Some(0) } else { .None },
+                    length: if bits & 8 == 8 { .Some(0) } else { .None },
+                }
+                let valid = check > 0 && check <= row.0 && bits < 4
+                    && (bits & 1 == 1) == positioned && (bits & 2 == 2) == counted
+                assert registered_finding(f, rules, false) == valid
+            }
+        }
+    }
+}
