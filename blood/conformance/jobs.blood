@@ -158,18 +158,19 @@ priv fn job_row(
     }
     if parts.before == "P12/publication.json" && access == "operation" {
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
-        if index > 11 && (index < 25 || index > 43) { return false }
+        if index > 11 && (index < 20 || index > 43) { return false }
         table.open(root,m,parts.before)?
         let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
         if index >= 2 {
             if names.len() != 1 || names[0] != "result" { fail BadExpectation {} }
-            if index >= 25 && index <= 37 {
+            if index >= 20 && index <= 37 {
                 let .Some(hash) = m.files.get_view(parts.before) else { fail BadExpectation {} }
                 if job.field("input_file")?.as_str()? != parts.before || job.field("input_sha256")?.as_str()? != hash {
                     fail BadExpectation {}
                 }
                 out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
-                if index >= 34 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+                if index == 24 { return equivalent_crates(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+                if index < 24 || index >= 34 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
                 if index >= 31 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
                 return integer_example(mut out,std.json.Cursor.new(raw.view_of()))?
             }
@@ -193,7 +194,8 @@ priv fn job_row(
         }
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
         if index >= 9 && index <= 17 || index >= 21 && index <= 26 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
-        if index >= 40 && index <= 41 || index >= 43 && index <= 47 || index >= 50 && index <= 54 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index == 37 { return descriptor_arrivals(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index >= 38 && index <= 41 || index >= 43 && index <= 47 || index >= 50 && index <= 54 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         if index == 42 || index == 48 || index == 49 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         return state_image_job(mut out,std.json.Cursor.new(raw.view_of()))?
     }

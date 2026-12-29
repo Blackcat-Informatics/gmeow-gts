@@ -700,6 +700,14 @@ request digest, authorization, locks, durability barriers, ordered writes
 and recovery after an uncertain outcome. The in-memory candidate alone
 cannot acknowledge a commit.
 
+For a fresh request use `publish_clear` with `ClearStorage` under the
+exclusive lock. Persist each listed payload, digest and identifier
+range in order. Flush and return a fresh read of the locked segment.
+The publisher compares the page readback before issuing the decision
+write. A decision needs a second flush and verified recovery, even for
+an unchanged image. A failed write, flush or verification returns
+`Indeterminate` without an image. Withhold all outputs and effects.
+
 For recovery after an uncertain clear publication, call `retry_clear`
 under the exclusive lock with the original expected generation, invocation
 ID and request digest. Provide `RetryStorage` to recheck authorization,

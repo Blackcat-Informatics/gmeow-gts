@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+// Model a storage device by independently applying the three writes in
+// each phase and comparing the entire result with the intended snapshot.
+priv layer CrateDevice(original: [u8],pages: [u8],final_bytes: [u8],ack: bool,
+    move phases: Shared<Atomic<u64>>): gts.ClearStorage {
+    fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>> {
+        let before = if decision { pages } else { original }
+        let expected = if decision { final_bytes } else { pages }
+        if changes.len() != 3 || image != expected || before.len() != image.len() { return .None }
+        let applied = before.to_vec()
+        for part in changes {
+            if part.to > applied.len() || part.from >= part.to { return .None }
+            for i in part.from..part.to { applied[i] = image[i] }
+        }
+        if applied != expected { return .None }
+        let phase = phases.with { n => n.fetch_add(1,.Relaxed) }
+        if decision && (phase != 1 || !ack) || !decision && phase != 0 { return .None }
+        .Some(move applied)
+    }
+}
+
+priv fn guest_retry(mut out: std.bytes.Bytes,action: str,initial: [u8],l: gts.ClearLayout,u: gts.ClearUpdate)
+    -> bool fails { BadExpectation } {
+    let next = gts.prepare_clear(initial,l,u) catch { _ => { fail BadExpectation {} } }
+    let pages = gts.crate_fault("before-decision",initial,next.segment,l) catch { _ => { fail BadExpectation {} } }
+    let phases = Shared.new_atomic(0u64)
+    defer phases.release_atomic()
+    let ack = action == "Repeat the committed request"
+    let outcome = provide { CrateDevice(initial,pages,next.segment,ack,phases.share()) } {
+        try { gts.publish_clear(initial,l,u)? }
+    }
+    if (phases.with { n => n.load(.Acquire) }) != 2 { fail BadExpectation {} }
+    if ack {
+        if !(outcome is .Ok(.Committed(_))) { fail BadExpectation {} }
+        let submitted = provide { PublishedCrate(next.segment,l,u.request,true) } {
+            try { gts.submit_clear(next.segment,l,u)? }
+        }
+        let .Ok(.Retry(.Committed(generation))) = submitted else { fail BadExpectation {} }
+        out.push_str("{\"generation\":$generation,\"additional_guest_calls\":0,\"additional_effects\":0}")
+        return true
+    }
+    if !(outcome is .Ok(.Indeterminate)) { fail BadExpectation {} }
+    if action == "Fail the decision flush" {
+        out.push_str("{\"status\":\"indeterminate\",\"released_outputs\":0,\"released_effects\":0}")
+        return true
+    }
+    let stored = next.segment.clone()
+    let flush = true
+    match action {
+        "Fail decision flush after writing all bytes. Retry recovery with the barrier still failing" => flush = false
+        "Fail decision flush, restart and complete the barrier and matching verification" => {}
+        "Lose the unacknowledged decision on restart. Recover the original request" => stored = pages.clone()
+        "Fail decision flush. Complete the retry barrier but fail selected page verification" => {
+            stored = gts.crate_fault("damaged-winner",initial,next.segment,l) catch { _ => { fail BadExpectation {} } }
+        }
+        _ => { return false }
+    }
+    let recovered = provide { PublishedCrate(stored,l,u.request,flush) } {
+        gts.retry_clear(l,u.expected,u.invocation,u.request)
+    }
+    match recovered {
+        .Committed(generation) => out.push_str("{\"status\":\"committed\",\"generation\":$generation")
+        .Indeterminate(.Barrier) | .Indeterminate(.Unmatched) => out.push_str("{\"status\":\"indeterminate\"")
+        .Indeterminate(.Recovery(.Invalid)) => out.push_str("{\"status\":\"indeterminate\",\"diagnostic\":\"invalid\"")
+        _ => { fail BadExpectation {} }
+    }
+    out.push_str(",\"additional_guest_calls\":0,\"outputs\":0,\"effects\":0}")
+    true
+}

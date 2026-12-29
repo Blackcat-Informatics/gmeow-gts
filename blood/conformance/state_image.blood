@@ -289,11 +289,11 @@ priv fn interrupted_job(mut out: std.bytes.Bytes,d: [u8],l: gts.ClearLayout,requ
 
 // A successful simulated flush publishes the candidate to this snapshot.
 // Recovery can only read back a copy and cannot stage changes.
-priv layer PublishedCrate(snapshot: [u8],l: gts.ClearLayout,admitted: [u8;32]): gts.RetryStorage {
+priv layer PublishedCrate(snapshot: [u8],l: gts.ClearLayout,admitted: [u8;32],flush: bool): gts.RetryStorage {
     fn authorized(release: [u8;32],definition: gts.AssetPin,request: [u8;32]) -> bool {
         release == l.release && definition.digest == l.definition && definition.length == l.definition_bytes && request == admitted
     }
-    fn barrier() -> bool { true }
+    fn barrier() -> bool { flush }
     fn reread() -> Option<Vec<u8>> {
         let bytes: Vec<u8> = []
         for b in snapshot { bytes.push(b) }
@@ -307,7 +307,7 @@ priv fn repeat_job(mut out: std.bytes.Bytes,d: [u8],l: gts.ClearLayout,request: 
     let first = crate_update(l,initial,request,"first")?
     let candidate = gts.prepare_clear(d,l,first) catch { _ => { fail BadExpectation {} } }
     let snapshot = candidate.segment.clone()
-    let committed = provide { PublishedCrate(snapshot,l,first.request) } {
+    let committed = provide { PublishedCrate(snapshot,l,first.request,true) } {
         gts.retry_clear(l,first.expected,first.invocation,first.request)
     }
     if committed != .Committed(1) { fail BadExpectation {} }
@@ -315,7 +315,7 @@ priv fn repeat_job(mut out: std.bytes.Bytes,d: [u8],l: gts.ClearLayout,request: 
         else if action.ends_with("different request digest") { "conflicting" }
         else { "first" }
     let second = crate_update(l,initial,request,again)?
-    let result = provide { PublishedCrate(snapshot,l,second.request) } {
+    let result = provide { PublishedCrate(snapshot,l,second.request,true) } {
         try { gts.submit_clear(snapshot,l,second)? }
     }
     match result {

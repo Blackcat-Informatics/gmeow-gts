@@ -4206,5 +4206,22 @@
   ["P12", 522, 522, "0819077e8737f2297a0c79b45b4a2534dafb5b231f565a6e7a3a4096eadfa2d7", "P12/executables.json#2"],
   ["P12", 378, 379, "0417e58ced162c01d44c1d266c36e5ea9dd197058cbb1d6898b7fffbb327b360", "P12/executables.json#3"],
   ["P12", 524, 524, "1a1752407069729a4a3a1aeba8b6f8c1b9ab50b84a684e140b24c507ba0eb85c", "P12/executables.json#3"],
-  ["P12", 447, 447, "18ebf0686153ad988f5bbffe6ea6a53de5e499bba6e3b741764400cf7a948dae", "P12/state-operations.json#45"]
+  ["P12", 447, 447, "18ebf0686153ad988f5bbffe6ea6a53de5e499bba6e3b741764400cf7a948dae", "P12/state-operations.json#45"],
+  ["P12", 323, 328, "dccc3cdd99fba3472a11fa2c8b8749a377204acd85409642d0ef90f39053e123", "P12/publication.json#20"],
+  ["P12", 333, 335, "54e14198f84596c03bae739239169f7765e55a9503085e990926055812a45e3c", "P12/publication.json#20"],
+  ["P12", 327, 331, "94232df4d339eb3becdecf00498af6c20a43548d088e0f76d7475d2a61cdbe6f", "P12/publication.json#21"],
+  ["P12", 332, 333, "50e6df7b58d2b09a525f60aafd88c40be7b31cbb4eb5fc4ce7a748f187904144", "P12/publication.json#22"],
+  ["P12", 328, 329, "48eed02af6a9db7ae81dfe76e625094b9c36f6b52c775155f6ab9e3061dafdfb", "P12/publication.json#23"],
+  ["P12", 333, 334, "31cf25656a02d85b3c0a0b2071847277c379440b3d8a78671746daf375f405a0", "P12/publication.json#23"],
+  ["P12", 491, 493, "2b539ddac136ca9bf0ea8ee0893f47aadf80d7a809664efa76899cf8c0e6bebe", "P12/publication.json#24"],
+  ["P12", 352, 353, "4986b099c02f43754fe27ef430a6f6467c3a0e158abc614423e7881498bf6a38", "P12/state-operations.json#37"],
+  ["P12", 397, 400, "ff45340242907b4210206a865a4e106aedaea9c75162523c8ed62f8f3d9687fe", "P12/state-operations.json#37"],
+  ["P12", 302, 304, "1abd72930f1e5515cdaf91f6324d75f6d5cc5a6518423ccb47357025649ba5fe", "P12/state-operations.json#38"],
+  ["P12", 335, 337, "39e192d7b48d8742f57a39630abc337b6a924a16feb37d9623120f21f9be4693", "P12/state-operations.json#38"],
+  ["P12", 320, 321, "45def708034d0c7f100bef11b53f8c4e3c02d641bbac91a5ece9c87a0e2318cb", "P12/state-operations.json#39"],
+  ["P12", 309, 313, "e8418097a72713ec86bd3c1e72aab59cc6fa031270c877952e2c31233c69effa", "gts.P12 page verification gates decision writes and a no-op still publishes"],
+  ["P12", 315, 318, "8b0d7e521fb6734a701b61cd71f4a43db8763ef17c23191e9a8c84de247b9e19", "gts.P12 page verification gates decision writes and a no-op still publishes"],
+  ["P12", 320, 321, "45def708034d0c7f100bef11b53f8c4e3c02d641bbac91a5ece9c87a0e2318cb", "gts.P12 page verification gates decision writes and a no-op still publishes"],
+  ["P7", 436, 436, "75f1e9beb15143da8ff58f71b7d7ae2391e6e6c93e9f63251fef10d7720f5961", "P12/state-operations.json#37"],
+  ["P7", 1500, 1500, "0b79c319a5a8670419ccb8b51c432706eea7450c20185c9f986e6c15d512d291", "P12/state-operations.json#37"]
 ]
