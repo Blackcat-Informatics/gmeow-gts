@@ -611,3 +611,56 @@ test "P7 width refusal preserves the first structural difference" {
         else { assert result.first_difference() == .Some(Difference { check: .Terms,position: 1 }) }
     }
 }
+
+test "P1 an earlier value changes only resolution and join evidence after resync" {
+    for restate in [false,true] {
+        let left = Writer.new()
+        let digest = left.value(b"v")?
+        let _ = left.commit()
+        let a = left.finish()
+        let right = Writer.new()
+        let _ = right.value(b"w")?
+        let _ = right.commit()
+        let b = right.finish()
+        assert a.len() == b.len() && a != b
+        let start = a.len()
+        let w = Writer.for_marked_append(mut a,ReadOptions {},[HostileMark { strains: 2 }])?
+        if restate { let _ = w.value(b"v")? }
+        three_iris(mut w,b"spo")
+        reference_text(mut w,3,digest,1)
+        quad_frame(mut w,1,b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00")
+        let _ = w.commit()
+        let suffix = w.finish()
+        append(mut a,suffix)
+        append(mut b,suffix)
+        let x = read(a,ReadOptions {})?
+        let y = read(b,ReadOptions {})?
+        assert x.segments.len() == 2 && y.segments.len() == 2
+        assert x.segments[1].offset == start && y.segments[1].offset == start
+        assert x.segments[1].opener is .Resync { past: .Matches,.. }
+        assert y.segments[1].opener is .Resync { past: .Differs,.. }
+        assert x.content_digest is .Present(_)
+        assert x.segments[1].content_digest == y.segments[1].content_digest
+        if restate {
+            assert y.content_digest == x.content_digest && x.segments[1].content_digest is .Present(_)
+        } else {
+            assert y.content_digest == .Absent && x.segments[1].content_digest == .Absent
+        }
+        assert y.segments[1].findings.len() == 1
+        assert y.segments[1].findings[0].code == .LineageMismatch
+        y.segments[1].findings.clear()
+        if !restate {
+            let missing = y.segments[1].frames[1].findings.pop()?
+            assert missing.code == .MissingDependency && missing.reason == .Some(.Value)
+            let opaque = y.segments[1].frames[2].findings.pop()?
+            assert opaque.code == .OpaqueTerm
+        }
+        let .Resync { scanned,displaced,marks_ignored,.. } = y.segments[1].opener else { assert false }
+        y.segments[1].opener = .Resync { scanned,displaced,marks_ignored,past: .Matches }
+        let l = std.bytes.Bytes.new()
+        let r = std.bytes.Bytes.new()
+        put_segment_result(mut l,x.segments[1])
+        put_segment_result(mut r,y.segments[1])
+        assert l.view_of() == r.view_of()
+    }
+}
