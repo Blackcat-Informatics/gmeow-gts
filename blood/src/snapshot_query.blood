@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A primitive scan supplied by a verifier. Use one injective spelling
+/// per canonical term across layouts. The empty string names the default
+/// graph and a leading question mark denotes a pattern variable.
+/// Binding identifies the entire P10 binding, independent of layout.
+pub struct QueryScan {
+    pub name: str
+    pub binding: str
+    pub pattern: Vec<str>
+    pub kind: str
+    pub rows: Vec<Vec<str>> = []
+}
+
+/// A bag entry carries the scans proving this particular occurrence.
+pub struct QueryWitness {
+    pub values: Map<str,str> = Map.new()
+    pub proof: Vec<str> = []
+}
+
+/// Compound evidence in consultation order. For an incomplete answer
+/// the number of observed entries is only a lower bound.
+pub struct QueryEvidence {
+    pub consulted: Vec<str> = []
+    pub failure: Option<str> = .None
+    pub stopped_at: Option<str> = .None
+    priv binding: Option<str> = .None
+}
+
+pub struct QueryBag {
+    priv binding: str
+    pub complete: bool = true
+    pub rows: Vec<QueryWitness> = []
+    pub undecided: Vec<QueryWitness> = []
+    pub deciding: Vec<str> = []
+}
+
+priv fn match_pattern(pattern: [str], row: [str], name: str) -> Option<QueryWitness> {
+    let result = QueryWitness { proof: [name.clone()] }
+    for i in 0..4 {
+        let key = pattern[i]
+        if key.starts_with("?") {
+            if row[i].is_empty() { return .None }
+            if result.values.get_view(key) is .Some(old) && old != row[i] { return .None }
+            result.values.insert(key.clone(),row[i].clone())
+        } else if key != row[i] { return .None }
+    }
+    .Some(move result)
+}
+
+/// Consult a certified primitive. Disallow mixing bindings even if the
+/// two manifests have numerically identical ranks.
+pub fn QueryEvidence.consult(mut trace: QueryEvidence, scan: QueryScan) -> QueryBag fails { SnapshotFailure } {
+    if trace.failure is .Some(_) { fail .Structure }
+    if trace.binding is .Some(previous) {
+        if previous != scan.binding {
+            trace.failure = .Some("binding")
+            fail .Unsupported
+        }
+    } else { trace.binding = .Some(scan.binding.clone()) }
+    if !trace.consulted.contains(scan.name) { trace.consulted.push(scan.name.clone()) }
+    if scan.kind == "failed" || scan.kind == "unsupported" {
+        trace.failure = .Some(scan.kind.clone())
+        trace.stopped_at = .Some(scan.name.clone())
+        fail .Unsupported
+    }
+    if scan.pattern.len() != 4 || scan.kind != "absent" && scan.kind != "exact" && scan.kind != "incomplete"
+        || scan.kind == "absent" && !scan.rows.is_empty() { fail .Structure }
+    let result = QueryBag { binding: scan.binding.clone(), complete: scan.kind != "incomplete", deciding: [scan.name.clone()] }
+    for row in scan.rows {
+        if row.len() != 4 { fail .Structure }
+        if match_pattern(scan.pattern,row,scan.name) is .Some(witness) { result.rows.push(move witness) }
+    }
+    move result
+}
+
+priv fn union_scans(mut names: Vec<str>, more: [str]) {
+    for name in more { if !names.contains(name) { names.push(name.clone()) } }
+}
+
+priv fn combine_witness(a: QueryWitness, b: QueryWitness) -> Option<QueryWitness> {
+    let result = QueryWitness { proof: a.proof.clone() }
+    union_scans(mut result.proof,b.proof)
+    for key in a.values.keys_view() {
+        if a.values.get_cloned(key) is .Some(value) { result.values.insert(key.clone(),move value) }
+    }
+    for key in b.values.keys_view() {
+        let .Some(value) = b.values.get_cloned(key) else { return .None }
+        if result.values.get_view(key) is .Some(prior) && prior != value { return .None }
+        result.values.insert(key.clone(),move value)
+    }
+    .Some(move result)
+}
+
+/// A complete empty operand proves the join empty by itself.
+pub fn join_scans(a: QueryBag, b: QueryBag) -> QueryBag fails { SnapshotFailure } {
+    if a.binding != b.binding { fail .Unsupported }
+    if a.complete && a.rows.is_empty() { return QueryBag { binding: a.binding.clone(), deciding: a.deciding.clone() } }
+    if b.complete && b.rows.is_empty() { return QueryBag { binding: a.binding.clone(), deciding: b.deciding.clone() } }
+    let result = QueryBag { binding: a.binding.clone(), complete: a.complete && b.complete, deciding: a.deciding.clone() }
+    union_scans(mut result.deciding,b.deciding)
+    for left in a.rows {
+        for right in b.rows {
+            if combine_witness(left,right) is .Some(row) { result.rows.push(move row) }
+        }
+    }
+    move result
+}
+
+/// Substitute the outer mapping before selecting the inner scan.
+pub fn correlated_scans(mut trace: QueryEvidence, move outer: QueryBag, inner: [str], scans: [QueryScan], op: str)
+    -> QueryBag fails { SnapshotFailure } {
+    if op != "exists" && op != "not_exists" && op != "bind_join" { fail .Unsupported }
+    if trace.binding != .Some(outer.binding.clone()) { fail .Unsupported }
+    let result = QueryBag { binding: move outer.binding, complete: outer.complete, deciding: move outer.deciding }
+    for row in move outer.rows {
+        let pattern: Vec<str> = []
+        for slot in inner { pattern.push(row.values.get_cloned(slot) ?? slot.clone()) }
+        let index = for i in 0..scans.len() {
+            if scans[i].pattern == pattern { break i }
+        } else { fail .Structure }
+        let hits = trace.consult(scans[index])?
+        union_scans(mut result.deciding,hits.deciding)
+        if op == "bind_join" {
+            if !hits.complete { result.complete = false }
+            for hit in hits.rows {
+                if combine_witness(row,hit) is .Some(witness) { result.rows.push(move witness) }
+            }
+        } else if !hits.complete && hits.rows.is_empty() {
+            result.complete = false
+            result.undecided.push(move row)
+        } else if (op == "not_exists") == hits.rows.is_empty() {
+            union_scans(mut row.proof,hits.deciding)
+            result.rows.push(move row)
+        }
+    }
+    move result
+}
+
+priv fn same_mapping(a: QueryWitness,b: QueryWitness) -> bool {
+    if a.values.len() != b.values.len() { return false }
+    for key in a.values.keys_view() {
+        if a.values.get_cloned(key) != b.values.get_cloned(key) { return false }
+    }
+    true
+}
+
+/// Retain the requested variables. A missing list keeps them all.
+/// Distinct keeps one proof for each distinct mapping.
+pub fn project_scans(move bag: QueryBag, variables: Option<Vec<str>>, distinct: bool) -> QueryBag {
+    let result = QueryBag { binding: move bag.binding, complete: bag.complete, deciding: move bag.deciding, undecided: move bag.undecided }
+    for witness in move bag.rows {
+        if variables is .Some(names) {
+            let kept: Map<str,str> = Map.new()
+            for key in names {
+                if witness.values.get_cloned(key) is .Some(value) { kept.insert(key.clone(),move value) }
+            }
+            witness.values = move kept
+        }
+        if distinct {
+            let seen = for previous in result.rows {
+                if same_mapping(previous,witness) { break true }
+            } else { false }
+            if seen { continue }
+        }
+        result.rows.push(move witness)
+    }
+    move result
+}
+
+/// Start a fresh consultation with no binding selected.
+pub fn QueryEvidence.new() -> QueryEvidence { QueryEvidence {} }

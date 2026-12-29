@@ -121,6 +121,12 @@ priv fn job_row(
         return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
     }
     let names = fields_of(job)?
+    if parts.before == "P10/snapshot-query-evidence/cases.json" && access == "operation" {
+        let cases = checked_load(root,m,parts.before)?
+        if job.field("input_file")?.as_str()? != parts.before || cases.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${cases.hash}\"")
+        return compound_query(mut out,std.json.Cursor.new(cases.bytes),parts.after)?
+    }
     if parts.before == "P8/snapshot-recipient/cases.json" && access == "operation" {
         if job.field("input_file")?.as_str()? != parts.before { fail BadExpectation {} }
         let cases = checked_load(root, m, parts.before)?
