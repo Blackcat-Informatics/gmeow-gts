@@ -643,18 +643,27 @@ test "P7 whole result preserves independent capacity and hostile limit fields" {
 }
 
 test "P1 an explicit marks input prevents filler even without a hostile target" {
-    let file = sample(1).bytes
-    append(mut file,b"\x82\x44\x01")
+    // A 486-byte string after the 11-byte opener ends at offset 500.
+    let file: Vec<u8> = []
+    append(mut file,PLAIN)
+    append(mut file,b"\x59\x01\xe6")
+    for i in 0..384 { file.push(0x61) }
+    assert file.len() == 398
     let original = file.clone()
-    assert read(file,ReadOptions {})?.filler == 4
-    let options = ReadOptions { marks: .Some(MarkLimits {}) }
-    let marked = read(file,options)?
-    assert marked.end == .Torn && marked.filler == 0
-    let suffix = Writer.for_append(mut file,options)?.finish()
-    assert file == original
-    assert suffix[..20] == gts.hash.SCAN_PATTERN[..]
-    let at: u64 = 0
-    let opener = no_fields()
-    read_resync_place(suffix,mut at,mut opener)?
-    assert opener.offset == .Some(file.len())
+    for enabled in [false,true] {
+        let options = ReadOptions {}
+        if enabled { options.marks = .Some(MarkLimits {}) }
+        let report = read(file,options)?
+        let count: u64 = if enabled { 0 } else { 102 }
+        let offset: u64 = if enabled { 398 } else { 500 }
+        assert report.end == .Torn && report.filler == count
+        let suffix = Writer.for_append(mut file,options)?.finish()
+        assert file == original
+        for i in 0..count { assert suffix[i] == 0 }
+        assert suffix[count..count+20] == gts.hash.SCAN_PATTERN[..]
+        let at = count
+        let opener = no_fields()
+        read_resync_place(suffix,mut at,mut opener)?
+        assert opener.offset == .Some(offset)
+    }
 }

@@ -406,3 +406,89 @@ priv fn check_fragments(lines: [MaskedLine],cells: Cells,splitter: u64,prior: [u
         for k in start..total { if sizes[k] > 0 { queued[k] = pending || k != omit } }
     }
 }
+
+/// Independently decode L1 §6.8 for the relation blank <p> blank.
+/// The path map shrinks on return from a child. The next final position
+/// advances across siblings. No source names enter this reconstruction.
+priv fn rebuild_edges(
+    levels: [Level], mut next: u64, mut path: Vec<u64>, mut offset: u64, mut edges: u64,
+) {
+    let level = levels[next]
+    next += 1
+    let inherited = path.len()
+    assert level.count > 0
+    for i in 0..level.count {
+        path.push(offset)
+        offset += 1
+    }
+    for i in 0..level.entries.len() {
+        let d = level.entries[i].view_of()
+        assert d.len() == 38 && d[8..10] == b"\x40\x05"
+        assert d[18..29] == b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x05" && d[37] == 0x20
+        let a = std.bytes.load_u64_be(d,10)
+        let b = std.bytes.load_u64_be(d,29)
+        let m = std.bytes.load_u64_be(d,0)
+        assert m == std.num.max(a,b) && inherited <= m && m < path.len()
+        if i > 0 { assert byte_order(level.entries[i-1],d) == .Less }
+        let bit = 1u64 << (8*path[a]+path[b])
+        assert edges & bit == 0
+        edges |= bit
+    }
+    for j in 0..level.children {
+        rebuild_edges(levels,mut next,mut path,mut offset,mut edges)
+        assert path.len() == inherited+level.count
+    }
+    path.truncate(inherited)
+}
+
+priv fn check_edge_certificate(c: Certificate, lines: [MaskedLine], selected: [u64]) fails { BadExample } {
+    let path: Vec<u64> = []
+    let next: u64 = 0
+    let size: u64 = 0
+    let actual: u64 = 0
+    rebuild_edges(c.levels,mut next,mut path,mut size,mut actual)
+    assert next == c.levels.len() && path.is_empty() && size == c.order.len() && size <= 8
+    let positions: Map<u64,u64> = Map.new()
+    for i in 0..size { positions.insert(c.order[i],i) }
+    assert positions.len() == size
+    let expected: u64 = 0
+    for id in selected {
+        let row = lines[id]
+        let .Some(a) = positions.get_cloned(row.nodes[0]) else { fail BadExample {} }
+        let .Some(b) = positions.get_cloned(row.nodes[1]) else { fail BadExample {} }
+        expected |= 1u64 << (8*a+b)
+    }
+    assert actual == expected
+}
+
+test "L1 REBUILD recovers directed edges from certificates alone across sibling offsets" {
+    provide { ReadSignal.Clear } {
+        let rows = ["a <p> a","a <p> b","a <p> c","b <p> a","b <p> b","b <p> c","c <p> a","c <p> b","c <p> c",
+            "a <p> d","b <p> d","c <p> d","d <p> e","d <p> f","d <p> g"]
+        for mask in 1..513 {
+            let names: Vec<Symbol> = []
+            let ids: Map<str,u64> = Map.new()
+            let lines: Vec<MaskedLine> = []
+            for i in 0..rows.len() {
+                let include = if mask == 512 { i >= 9 } else { mask & (1u64 << i) != 0 }
+                if include {
+                    lines.push(example_line(mut names,mut ids,rows[i]))
+                }
+            }
+            let credit = LabellingCredit { remaining: std.u64.MAX }
+            let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+            for selected in move connected(lines) {
+                let cells = fresh(lines,mut selected,mut credit)?
+                let failures: Vec<FailureSite> = []
+                let walk = Walk {}
+                let .Some(c) = search_component(ranks,lines,move cells,false,mut failures,mut credit,mut walk)?
+                    else { fail BadExample {} }
+                check_edge_certificate(c,lines,selected)?
+                if mask == 512 {
+                    assert c.levels.len() == 7 && c.levels[0].children == 6
+                    assert c.levels[0].classes == [3,3]
+                }
+            }
+        }
+    }
+}

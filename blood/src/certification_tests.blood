@@ -128,3 +128,31 @@ test "P11 missing commit and partial commit are torn but another complete frame 
     p.items = 3
     assert verify_archive(file, p).status == 7
 }
+
+test "P11 unseen checkpoint outranks no carrier but never a torn item or refusal" {
+    let writer = Writer.new()
+    let _ = writer.commit()
+    let file = writer.finish()
+    let p = ArchivePolicy {
+        mode: 1, archive: [0u8; 32], purpose: "archive",
+        now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
+        issuer: [], grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+        scan: file.len(),
+    }
+    let empty = verify_archive(file,p)
+    assert empty.status == 3 && empty.relation == 1
+    assert empty.chain.is_empty() && empty.offset == .None
+    assert empty.hashes.is_empty() && empty.signers.is_empty()
+    p.checkpoint = .Some(ArchiveHead {
+        sequence: 1, offset: file.len(), length: 512, sha: [1u8;64], sha3: [2u8;64],
+    })
+    let unseen = verify_archive(file,p)
+    assert unseen.status == 8 && unseen.relation == 4
+    assert unseen.chain.is_empty() && unseen.offset == .None
+    let torn = verify_archive(file[..file.len()-1],p)
+    assert torn.status == 6 && torn.relation == 4
+    p.scan -= 1
+    let refused = verify_archive(file,p)
+    assert refused.status == 7 && refused.relation == 4
+    assert refused.chain.is_empty() && refused.hashes.is_empty() && refused.signers.is_empty()
+}
