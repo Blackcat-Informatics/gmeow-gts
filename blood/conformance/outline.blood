@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+// Numbered sections may have lettered insertions before the next integer.
+// Sections beneath an unnumbered heading cannot inherit an earlier number.
+priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 {
+    let seen: Set<str> = Set.new()
+    let parent: Vec<str> = ["","","","",""]
+    let next = [1u64;5]
+    let letters = [0u64;5]
+    let depth: u64 = 0
+    let n: u64 = 0
+    let fenced = false
+    let first_section = true
+    for line in text.lines() {
+        n += 1
+        if line.starts_with("```") {
+            fenced = !fenced
+            continue
+        }
+        if fenced || !line.starts_with("#") { continue }
+        let fields = line.split(" ")
+        if line.trim() != line || fields.len() < 2 || fields[1] == "" || !seen.insert(line.clone()) { return n }
+        let level: u64 = match fields[0] {
+            "#" => 1
+            "##" => 2
+            "###" => 3
+            "####" => 4
+            _ => { return n }
+        }
+        if level > depth+1 || level == 1 && depth != 0 { return n }
+        depth = level
+        for k in level+1..5 {
+            next[k] = 1
+            letters[k] = 0
+        }
+        parent[level] = ""
+        if level == 1 {
+            if part == "GTS-SPEC" {
+                if line != "# GTS v2 specification" { return n }
+            } else if part == "L1" {
+                if line != "# Canonical labelling of blank nodes: version 1" { return n }
+            } else if part.starts_with("PF-") {
+                if !line.starts_with("# Profile $part: ") { return n }
+            } else {
+                let title = line.split_once(": ") catch { _ => {
+                    line.split_once(". ") catch { _ => { return n } }
+                } }
+                if title.before != "# Part $part" || title.after == "" { return n }
+                let expected = "| [$part](v2/$part.md) | ${title.after} |"
+                let found = false
+                for row in index.lines() { if row == expected { found = true } }
+                if !found { return n }
+            }
+        } else if part != "GTS-SPEC" {
+            let token = fields[1]
+            let bytes = std.bytes.of_str(token)
+            if bytes[0] >= 48 && bytes[0] <= 57 {
+                if fields.len() < 3 || level == 2 && !token.ends_with(".") { return n }
+                let parts = token.split(".")
+                let components = if level == 2 { 2u64 } else { level-1 }
+                if parts.len() != components { return n }
+                let name = if level == 2 { parts[0] } else { token }
+                if level > 2 && (parent[level-1] == "" || !name.starts_with("${parent[level-1]}.")) { return n }
+                let number = parts[level-2]
+                if level == 2 && first_section && number == "0" {
+                    next[2] = 0
+                }
+                if level == 2 { first_section = false }
+                if number == "${next[level]}" {
+                    next[level] += 1
+                    letters[level] = 0
+                } else {
+                    let suffixes = ["a","b","c","d"]
+                    if next[level] == 1 || letters[level] >= suffixes.len() { return n }
+                    let prior = next[level]-1
+                    if number != "$prior${suffixes[letters[level]]}" { return n }
+                    letters[level] += 1
+                }
+                parent[level] = name.clone()
+            } else if level == 2 { return n }
+        }
+        out.push_str("$part $n\n")
+    }
+    if depth < 2 || fenced { return n+1 }
+    0
+}
+
+priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,std.Malformed } {
+    let index = std.sys.Fs.read_text(std.path.join(root,"GTS-SPEC.md"))?
+    let out = std.bytes.Bytes.new()
+    for part in parts {
+        let file = if part == "GTS-SPEC" { "GTS-SPEC.md" } else { "v2/$part.md" }
+        if part != "GTS-SPEC" {
+            let count: u64 = 0
+            let position: u64 = 0
+            for row in index.lines() {
+                position += 1
+                if row.starts_with("| [$part](") {
+                    if !row.starts_with("| [$part]($file) | ") { return 1 }
+                    out.push_str("GTS-SPEC $position\n")
+                    count += 1
+                }
+            }
+            if count != 1 {
+                std.sys.Stdio.eprintln("expected one normative link for $part")
+                return 1
+            }
+        }
+        let d = std.sys.Fs.read_text(std.path.join(root,file))?
+        let line = outline(d,part,index,mut out)
+        if line != 0 {
+            std.sys.Stdio.eprintln("$file line $line has an inconsistent heading or section number")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+test "publication headings preserve numbered parents and the normative title" {
+    let out = std.bytes.Bytes.new()
+    let index = "| [P1](v2/P1.md) | Model and wire |"
+    let base = "# Part P1: Model and wire\n## 0. Scope\n## 1. Model\n"
+    assert outline(base,"P1",index,mut out) == 0
+    assert outline(base,"P1","| [P1](v2/P1.md) | Registry |",mut out) == 1
+    for bad in ["### 2.1 First","### 1.2 Gap","## 1. Duplicate","#### 1.1.1 Missing","## 0. Again"] {
+        assert outline("$base$bad","P1",index,mut out) == 4
+    }
+    let insertion = "### 1.1 First\n### 1.1a Insertion\n### 1.2 Second\n"
+    assert outline("$base$insertion","P1",index,mut out) == 0
+}

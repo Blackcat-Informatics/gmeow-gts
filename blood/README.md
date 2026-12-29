@@ -1420,6 +1420,9 @@ python3 blood/check_crypto.py "$SPEC_ROOT" .stage/blood-observe
 
 The line check runs release tests and writes a row for every line of the
 specification entry point and each part in the documentation roster.
+With `--observer`, Blood checks the heading hierarchy, section numbers,
+core titles and normative links. Rows checked only for document structure
+have status `structure`. The `witnessed` count excludes these rows.
 Each entry in `line_witnesses.json` binds a part, inclusive line range,
 SHA-256 of the joined lines without a final newline and a test name,
 shared description or corpus job identifier. A suffix such as `#0..9`

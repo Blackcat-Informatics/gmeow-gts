@@ -175,6 +175,45 @@ def corpus_tests(args, keys):
     return groups.keys()
 
 
+def outline_lines(observer, docs, sources):
+    """Keep navigation checks separate from evidence about engine behavior."""
+    if not observer:
+        return set()
+    run = subprocess.run(
+        [observer.resolve(), docs, "--outline", *sources],
+        text=True,
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    expected = {
+        (part, n)
+        for part, lines in sources.items()
+        for n, line in enumerate(lines, 1)
+        if line.startswith("#")
+    }
+    index = sources["GTS-SPEC"]
+    start = index.index("## Normative documents")
+    end = index.index("## Informative documents", start)
+    links = []
+    for n, line in enumerate(index[start:end], start + 1):
+        match = re.fullmatch(r"\| \[([^]]+)\]\(v2/\1\.md\) \| .+ \|", line)
+        if match:
+            links.append(match[1])
+            expected.add(("GTS-SPEC", n))
+    if links != list(sources)[1:]:
+        raise SystemExit("Normative links disagree with the documentation roster")
+    found = set()
+    for row in run.stdout.splitlines():
+        part, number = row.split()
+        key = part, int(number)
+        if key in found or key not in expected:
+            raise SystemExit(f"Unexpected Blood outline entry {row}")
+        found.add(key)
+    if found != expected:
+        raise SystemExit(f"Missing Blood outline entries {sorted(expected - found)}")
+    return found
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -199,6 +238,7 @@ def main():
         *(docs / "v2" / f"{p}.md" for p in roster["normative_parts"]),
     ]
     sources = {p.stem: p.read_text().splitlines() for p in paths}
+    structure = outline_lines(args.observer, docs, sources)
     passed = tests()
     if args.observer:
         with contextlib.redirect_stdout(sys.stderr):
@@ -233,6 +273,10 @@ def main():
         for n, line in enumerate(lines, 1):
             evidence = witnesses[part, n]
             status = "witnessed" if evidence else "unmapped"
+            if (part, n) in structure:
+                if not evidence:
+                    status = "structure"
+                evidence.append("Blood specification outline")
             if not line.strip():
                 status = "blank"
             counts[status] += 1

@@ -902,8 +902,16 @@ priv fn Run.has_checks(r: Run) -> bool {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 2 {
-        std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking | conformance VECTORS --jobs FILE")
+        std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking | conformance VECTORS --jobs FILE | conformance DOCS --outline PART...")
         return 2
+    }
+    if args.len() > 2 && args[1] == "--outline" {
+        return check_outline(args[0],args[2..]) catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read the specification outline")
+                return 2
+            }
+        }
     }
     if args.len() == 3 && args[1] == "--jobs" {
         let path = encoder_path() catch {
