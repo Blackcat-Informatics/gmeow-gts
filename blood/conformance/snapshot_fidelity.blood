@@ -1,0 +1,137 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn projected_counts(mut out: std.bytes.Bytes, state: gts.GraphState, cap: gts.Capacity, scope: gts.ProjectionScope)
+    -> bool {
+    let .Ok(p) = try { gts.snapshot_projection(state,scope,cap)? } else { return false }
+    let .Ok(loss) = try { gts.projection_loss(state,scope)? } else { return false }
+    let empty: u64 = 0
+    for pair in p.graphs { if pair.1 == 0 { empty += 1 } }
+    out.push_str("{\"dataset_digest\":\"${std.enc.hex_str(p.digest)}\",\"quads\":${p.rows.len()},\"empty_graphs\":$empty,\"loss\":{")
+    let comma = false
+    for (key,count) in [("hidden_lines_omitted",loss.hidden),("reifier_lines",loss.reifiers),("annotation_lines",loss.annotations),
+        ("annotation_multiplicity",loss.multiplicity),("coincident_rows",loss.coincident),("typed_value_pairs",loss.values),
+        ("bindings",loss.bindings),("suppressions",loss.suppressions),("blob_entries",loss.blobs)] {
+        if count == 0 { continue }
+        if comma { out.push_str(",") }
+        comma = true
+        out.push_str("\"$key\":$count")
+    }
+    out.push_str("}}")
+    true
+}
+
+priv fn twin_positions(mut out: std.bytes.Bytes, input: [u8], state: gts.GraphState, cap: gts.Capacity) -> bool {
+    let .Ok(p) = try { gts.snapshot_projection(state,.Visible,cap)? } else { return false }
+    emit_hex(mut out,"dataset_digest",p.digest)
+    out.push_str(",\"blank_positions\":[")
+    let walk = gts.ForwardRead.new(cap)
+    let at: u64 = 0
+    let comma = false
+    while at < input.len() {
+        let result: Option<Option<gts.FrameBatch>> = try { walk.next(input,mut at)? }
+        let .Some(batch) = result else { return false }
+        if batch is .Some(b) {
+            for item in b.items {
+                if item.value is .Term(t) && t.kind == 3 {
+                    let segment = item.record.segment
+                    let .Some(pos) = p.blank_position(segment,t.raw) else { return false }
+                    if comma { out.push_str(",") }
+                    comma = true
+                    out.push_str("[$segment,\"${std.enc.hex_str(t.raw)}\",$pos]")
+                }
+            }
+        }
+    }
+    let .Ok(_) = try { walk.finish()? } else { return false }
+    out.push_str("]")
+    true
+}
+
+priv fn strict_visible(mut out: std.bytes.Bytes, state: gts.GraphState) -> bool fails { BadExpectation } {
+    let c = state.content
+    let projection = c.rdf(.Visible)
+    let empty: Vec<str> = []
+    let valid = true
+    for id in projection.empty_graph_names.items_view() {
+        let .Iri(iri) = c.terms[id] else { return false }
+        if !rdf_iri(iri)? {
+            out.push_str("{\"refused\":\"invalid_iri\",\"term\":[\"iri\",${std.json.encode(iri)}],\"site\":\"empty_graph\"}")
+            return true
+        }
+        empty.push(iri.clone())
+    }
+    let used: Set<u64> = Set.new()
+    for q in projection.quads.items_view() {
+        for id in [q.subject,q.predicate,q.object] { let _ = used.insert(id) }
+        if q.graph is .Some(g) { let _ = used.insert(g) }
+    }
+    let changes: Vec<Vec<str>> = []
+    let left = false
+    let right = false
+    let i = c.terms.len()
+    while i > 0 {
+        i -= 1
+        if !used.contains(i) { continue }
+        if c.terms[i] is .Triple { subject,predicate,object } {
+            for id in [subject,predicate,object] { let _ = used.insert(id) }
+            continue
+        }
+        let _ = rdf_term(c,state.values,i,mut valid,0)?
+        if !valid { return false }
+        if c.terms[i] is .Language { language,direction,.. } {
+            let normalized = std.text.ascii_lower_str(language)
+            if language != normalized { changes.push([language.clone(),normalized]) }
+            if direction == .Some(.LeftToRight) { left = true }
+            if direction == .Some(.RightToLeft) { right = true }
+        }
+    }
+    let .Ok(n) = try { gts.normalized_quad_count(state,.Visible)? } else { return false }
+    out.push_str("{\"quads\":$n")
+    if !changes.is_empty() {
+        out.push_str(",\"normalized_languages\":${std.json.encode(changes)},\"coalesced_quads\":${projection.quads.len()-n}")
+    }
+    let dirs: Vec<str> = []
+    if left { dirs.push("ltr") }
+    if right { dirs.push("rtl") }
+    if !dirs.is_empty() { out.push_str(",\"directions\":${std.json.encode(dirs)}") }
+    if !empty.is_empty() { out.push_str(",\"empty_graphs\":${std.json.encode(empty)}") }
+    let whole = c.rdf(.Whole)
+    let candidates: Set<u64> = Set.new()
+    for id in whole.empty_graph_names.items_view() { let _ = candidates.insert(id) }
+    for row in whole.quads.items_view() {
+        if row.graph is .Some(id) { let _ = candidates.insert(id) }
+    }
+    for row in projection.quads.items_view() {
+        if row.graph is .Some(id) { let _ = candidates.remove(id) }
+    }
+    for id in projection.empty_graph_names.items_view() { let _ = candidates.remove(id) }
+    if candidates.len() > 1 { return false }
+    for id in candidates.items_view() {
+        let .Iri(name) = c.terms[id] else { return false }
+        out.push_str(",\"absent_graph\":${std.json.encode(name)}")
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn fidelity(mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], twins: bool, strict: bool)
+    -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let cap = if twins { gts.Capacity {} } else { read_capacity(c.field("capacity")?)? }
+    let options = gts.ReadOptions { capacity: cap.clone() }
+    let id = proof_digest(c.field("state")?)?
+    let .Ok(.Found(state)) = try { gts.graph_state(input,options,id)? } else { return false }
+    if twins { return twin_positions(mut out,input,state,cap) }
+    let .Ok(report) = try { gts.read(input,options)? } else { return false }
+    let .Present(digest) = report.content_digest else { return false }
+    emit_hex(mut out,"file_fold_digest",digest)
+    out.push_str(",\"visible\":")
+    if !projected_counts(mut out,state,cap,.Visible) { return false }
+    out.push_str(",\"whole\":")
+    if !projected_counts(mut out,state,cap,.Whole) { return false }
+    if !strict { return true }
+    out.push_str(",\"strict_visible\":")
+    strict_visible(mut out,state)?
+}

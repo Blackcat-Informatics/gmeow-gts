@@ -191,11 +191,13 @@ priv fn job_row(
         && names.len() == 2 && names.contains("proof") && names.contains("read_result")
     let conversion = access == "whole" && envelope_example(parts.before) && names.contains("result")
         && (names.len() == 1 || names.len() == 2 && names.contains("result_sha256"))
-    if !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+    let twins = parts.before == "P10/snapshot-projection-fidelity/twins.json" && access == "operation"
+    let projection = twins || parts.before == "P10/snapshot-projection-fidelity/cases.json" && access == "whole"
+    if !projection && !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if parts.before == "PF-rollset/rollset-holder.json" && name == "holder" { continue }
-        if paired || conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
+        if projection || paired || conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
@@ -230,6 +232,7 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if projection { return fidelity(mut out,c,input,twins,names.contains("strict_visible"))? }
     if paired {
         let path = resolve_input(m, parts.before, c.field("source_file")?.as_str()?)?
         if job.field("references")?.field("source_file")?.as_str()? != path { fail BadExpectation {} }

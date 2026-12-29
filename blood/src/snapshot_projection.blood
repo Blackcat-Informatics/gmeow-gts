@@ -3,7 +3,7 @@
 
 namespace gts
 
-priv fn projection_file(state: GraphState, scope: ProjectionScope) -> Dataset fails { SnapshotFailure } {
+priv fn projection_file(state: GraphState, scope: ProjectionScope, normalize: bool) -> Dataset fails { SnapshotFailure } {
     let file = Dataset {}
     let ids: Vec<u64> = []
     for term in state.content.terms {
@@ -15,7 +15,8 @@ priv fn projection_file(state: GraphState, scope: ProjectionScope) -> Dataset fa
                 mapped_literal(mut file, lexical, ids[datatype], 1)
             }
             .Language { lexical, language, direction } => {
-                let qualifier = intern_text(mut file, language.clone())
+                let spelling = if normalize { std.text.ascii_lower_str(language) } else { language.clone() }
+                let qualifier = intern_text(mut file, move spelling)
                 let form: u64 = match direction {
                     .None => 2
                     .Some(.LeftToRight) => 3
@@ -55,6 +56,7 @@ pub struct SnapshotProjection {
     pub digest: [u8; 32]
     pub rows: Vec<[u64; 4]> = []
     pub graphs: Vec<(u64,u64)> = []
+    priv blanks: Map<Vec<u8>,u64> = Map.new()
     priv terms: Vec<NativeKey> = []
 }
 
@@ -84,7 +86,7 @@ priv fn source_scalar(file: Dataset, term: OrderedTerm) -> NativeKey fails { Sna
 /// Apply P3 labelling to the projected import, including its empty graphs.
 pub fn snapshot_projection(state: GraphState, scope: ProjectionScope, cap: Capacity)
     -> SnapshotProjection fails { SnapshotFailure } {
-    let file = projection_file(state, scope)?
+    let file = projection_file(state, scope, false)?
     if add(file.graph.quads.len(), file.graph.empty.len()) > cap.labelled_lines { fail .Capacity }
     let credit = LabellingCredit { remaining: cap.labelling_units }
     let labels = OwnLabels { capture: true }
@@ -92,6 +94,10 @@ pub fn snapshot_projection(state: GraphState, scope: ProjectionScope, cap: Capac
     let .Present(digest) = result else { fail .Capacity }
     let dict = ranked_dictionary(gts.hash.Contexts.new(), file, file.graph, labels, true)
     let source = SnapshotProjection { digest }
+    for id in file.graph.uses.blanks.items_view() {
+        let .Some(pos) = labels.positions.get_cloned(id) else { fail .Structure }
+        source.blanks.insert(file.names.keys_view()[id].source.clone(),pos)
+    }
     for term in dict.terms {
         if file.names.keys_view()[term.symbol].triple is .Some(t) {
             let o = dict.ids[t.object]
@@ -146,4 +152,60 @@ pub fn SnapshotManifest.certify(m: SnapshotManifest, mut work: SnapshotWork, sou
         }
     }
     true
+}
+
+/// Resolve a source blank within this projection. Unused names have no position.
+pub fn SnapshotProjection.blank_position(p: SnapshotProjection, segment: u64, label: [u8]) -> Option<u64> {
+    p.blanks.get_cloned(blank_symbol(segment,label).source)
+}
+
+/// Count distinct projected quads after ASCII language normalization.
+/// The caller must first admit every used term for strict RDF conversion.
+pub fn normalized_quad_count(state: GraphState, scope: ProjectionScope) -> u64 fails { SnapshotFailure } {
+    projection_file(state,scope,true)?.graph.quads.len()
+}
+
+/// Counts on the selected source state. Multiplicity is the sum of all
+/// selected annotation counts. Fail with Capacity if that sum exceeds uint.
+pub struct ProjectionLoss {
+    pub hidden: u64 = 0
+    pub reifiers: u64 = 0
+    pub annotations: u64 = 0
+    pub multiplicity: u64 = 0
+    pub coincident: u64 = 0
+    pub values: u64
+    pub bindings: u64
+    pub suppressions: u64
+    pub blobs: u64
+}
+
+/// Compute source distinctions lost when converting a named fold.
+pub fn projection_loss(state: GraphState, scope: ProjectionScope) -> ProjectionLoss fails { SnapshotFailure } {
+    let c = state.content
+    let loss = ProjectionLoss { values: state.values.len(), bindings: c.bindings.len(),
+        suppressions: c.suppression.len(), blobs: state.blobs.len() }
+    let visible: u64 = 0
+    let candidates: u64 = 0
+    for i in 0..c.lines.len() {
+        if scope is .Visible {
+            if visible == c.visible_lines.len() || c.visible_lines[visible] != i {
+                loss.hidden += 1
+                continue
+            }
+            visible += 1
+        }
+        match c.lines[i] {
+            .EmptyGraph(_) => { continue }
+            .Quad(_) => {}
+            .Reifier { .. } => { loss.reifiers += 1 }
+            .Annotation(a) => {
+                loss.annotations += 1
+                if a.count > std.u64.MAX-loss.multiplicity { fail .Capacity }
+                loss.multiplicity += a.count
+            }
+        }
+        candidates += 1
+    }
+    loss.coincident = candidates-c.rdf(scope).quads.len()
+    loss
 }

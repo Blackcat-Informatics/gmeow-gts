@@ -2587,5 +2587,22 @@
   ["P10", 658, 659, "1f77f113e5d9b0d4921deed2c9d0b4ab3fa3c1954c4ea5a594c590e80e8d14dd", "P10/snapshot-native-layout/cases.json#queries/5"],
   ["P10", 663, 666, "bdf16ff54f40c503be5139b581106564f5063b504a921f9526e8bd1052d5306b", "P10/snapshot-native-layout/cases.json#queries/1"],
   ["P10", 663, 666, "bdf16ff54f40c503be5139b581106564f5063b504a921f9526e8bd1052d5306b", "P10/snapshot-native-layout/cases.json#graph_scoped/1"],
-  ["P10", 669, 671, "81729312e0c27d5a0c5cd54fe37546bbb8ab8591229123bfed36aeccdbbd8dce", "P10/snapshot-native-layout/cases.json#layout"]
+  ["P10", 669, 671, "81729312e0c27d5a0c5cd54fe37546bbb8ab8591229123bfed36aeccdbbd8dce", "P10/snapshot-native-layout/cases.json#layout"],
+  ["P10", 45, 45, "b282ffa4c7d19dd57b34708ac2a8bf2c982c73eabf5e6450498833b78bcbf4fc", "P10/snapshot-projection-fidelity/cases.json#5"],
+  ["P10", 54, 56, "2df178bfd812b47086aef7d472812eefe37c33e41100287e718309a1b326c201", "P10/snapshot-projection-fidelity/cases.json#5"],
+  ["P10", 62, 62, "360d870ebfb5d8d65e363240274bac461295d71240418e0d8a8a382d6f31abe3", "P10/snapshot-projection-fidelity/cases.json#7"],
+  ["P10", 67, 68, "9058e3f0d43c045746a74d64374a3f2bfd636e2adf160fdd8d2cfe576b42c01d", "P10/snapshot-projection-fidelity/cases.json#6"],
+  ["P10", 77, 77, "e3a5588b41aef67ae5e6aacfc70d797a3f21ef7bd7e94d76ad090c830dd093fd", "P10/snapshot-projection-fidelity/cases.json#2"],
+  ["P10", 327, 327, "b8c213bd302ca2d3b2d4393693097837426d770178167be8e061fe98589c72c1", "P10/snapshot-projection-fidelity/cases.json#9"],
+  ["P10", 328, 328, "ab187a13a89fd694c0dcebe19362c786412ee353b5facc95b5ca9bd04f7bfee1", "P10/snapshot-projection-fidelity/cases.json#5"],
+  ["P10", 329, 329, "0852a8730b8d6431d432c3608171fb9e7a19707f0bafd4b608a8fb3e3191ea34", "P10/snapshot-projection-fidelity/cases.json#7"],
+  ["P10", 335, 335, "c51e45e4b2cb8f981a6316a5e817cf1e963f3c6741fcfb2a2409dfc079239df0", "P10/snapshot-projection-fidelity/cases.json#2"],
+  ["P10", 337, 337, "aa2e4f9024280fbc87df4cd5433b21df12c914aa1b9dc19fa904d3739f26d0f1", "P10/snapshot-projection-fidelity/cases.json#3"],
+  ["P10", 338, 339, "8905bb94373c2af95053b34edf314c39d233456865a10b87b1be1b3f76ad8d8c", "P10/snapshot-projection-fidelity/cases.json#2"],
+  ["P10", 341, 341, "b83ef4dae5d1eef4e61d68ac6a39b12677b4c6d75eddd82bb4577b81f3e9635e", "P10/snapshot-projection-fidelity/cases.json#0"],
+  ["P10", 345, 345, "bb4d05068d2f932790f3a77dd7e0df95a2933d1b801357ce1f7ccace3e9c04d4", "P10/snapshot-projection-fidelity/cases.json#8"],
+  ["P10", 347, 347, "129c7982a0632cd5fd66e08a37ce7cf883f11e362e766f3dc1cf86fab082e37a", "P10/snapshot-projection-fidelity/cases.json#7"],
+  ["P10", 79, 79, "516da35b0c08d104c9b1c1b6406c7b2c952e68867b96fc0ee2645fa8841ca55b", "P10/snapshot-projection-fidelity/twins.json#0"],
+  ["P10", 79, 79, "516da35b0c08d104c9b1c1b6406c7b2c952e68867b96fc0ee2645fa8841ca55b", "P10/snapshot-projection-fidelity/twins.json#1"],
+  ["P10", 341, 341, "b83ef4dae5d1eef4e61d68ac6a39b12677b4c6d75eddd82bb4577b81f3e9635e", "P10/snapshot-projection-fidelity/cases.json#1"]
 ]
