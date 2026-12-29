@@ -23,12 +23,23 @@ priv fn install_slot(mut image: Vec<u8>,source: [u8],slot: ClearSlot,mut changes
     }
 }
 
+/// Authority held constant by the exclusive file lock. The protected
+/// prefix is the number of certified bytes within the working segment.
+@derive(Copy)
+pub struct ClearGrant {
+    pub release: [u8;32]
+    pub protected: u64
+    pub pages: u64
+}
+
 /// Publish a fresh authorized request while the caller holds the exclusive
 /// lock. Supply the verified post-barrier storage image and reserve the
 /// complete verification budget first. Resolve uncertain writes by retry_clear.
 /// Preflight errors precede all writes. No failure exposes tentative bytes.
-pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate)
+pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate,grant: ClearGrant)
     -> ClearPublication needs { ClearStorage } fails { RecoveryError } {
+    if grant.release != l.release { fail .Denied }
+    if grant.pages < l.pages.len() { fail .Capacity }
     let candidate = prepare_clear(d,l,u)?
     let f = clear_file(d,l)?
     let n = l.pages.len()
@@ -38,14 +49,16 @@ pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate)
     for i in 0..n {
         if next.generations[i] != next.generation { continue }
         let slot = f.slots[next.banks[i]*(n+1)+i]
+        if slot.digest < grant.protected { fail .Denied }
         install_slot(mut pending,candidate.segment,slot,mut changes)
     }
+    let decision = f.slots[next.decision*(n+1)+n]
+    if decision.digest < grant.protected { fail .Denied }
     if !changes.is_empty() {
         let .Some(pages) = ClearStorage.persist(pending,changes,false) else { return .Indeterminate }
         if pages != pending { return .Indeterminate }
         changes.clear()
     }
-    let decision = f.slots[next.decision*(n+1)+n]
     install_slot(mut pending,candidate.segment,decision,mut changes)
     if pending != candidate.segment { return .Indeterminate }
     let .Some(bytes) = ClearStorage.persist(pending,changes,true) else { return .Indeterminate }
@@ -75,7 +88,7 @@ test "P12 page verification gates decision writes and a no-op still publishes" {
         defer writes.release_atomic()
         let image: Vec<u8> = if i == 5 { [0,0] } else { [3,4] }
         let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: move image }
-        let result = provide { PageReadback(i,writes.share()) } { publish_clear(initial,l,u)? }
+        let result = provide { PageReadback(i,writes.share()) } { publish_clear(initial,l,u,ClearGrant { release: l.release,protected: 0,pages: 2 })? }
         let count = writes.with { n => n.load(.Acquire) }
         assert count == (if i == 1 || i == 2 || i == 5 { 1 } else { 2 })
         if i == 0 || i == 5 {

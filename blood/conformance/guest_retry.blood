@@ -31,12 +31,12 @@ priv fn guest_retry(mut out: std.bytes.Bytes,action: str,initial: [u8],l: gts.Cl
     defer phases.release_atomic()
     let ack = action == "Repeat the committed request"
     let outcome = provide { CrateDevice(initial,pages,next.segment,ack,phases.share()) } {
-        try { gts.publish_clear(initial,l,u)? }
+        try { gts.publish_clear(initial,l,u,gts.ClearGrant { release: l.release,protected: 0,pages: 2 })? }
     }
     if (phases.with { n => n.load(.Acquire) }) != 2 { fail BadExpectation {} }
     if ack {
         if !(outcome is .Ok(.Committed(_))) { fail BadExpectation {} }
-        let submitted = provide { PublishedCrate(next.segment,l,u.request,true) } {
+        let submitted = provide { PublishedCrate(next.segment,l,u.request,true,next.segment.len()) } {
             try { gts.submit_clear(next.segment,l,u)? }
         }
         let .Ok(.Retry(.Committed(generation))) = submitted else { fail BadExpectation {} }
@@ -59,7 +59,7 @@ priv fn guest_retry(mut out: std.bytes.Bytes,action: str,initial: [u8],l: gts.Cl
         }
         _ => { return false }
     }
-    let recovered = provide { PublishedCrate(stored,l,u.request,flush) } {
+    let recovered = provide { PublishedCrate(stored,l,u.request,flush,stored.len()) } {
         gts.retry_clear(l,u.expected,u.invocation,u.request)
     }
     match recovered {
@@ -69,5 +69,55 @@ priv fn guest_retry(mut out: std.bytes.Bytes,action: str,initial: [u8],l: gts.Cl
         _ => { fail BadExpectation {} }
     }
     out.push_str(",\"additional_guest_calls\":0,\"outputs\":0,\"effects\":0}")
+    true
+}
+
+priv fn clear_storage_job(mut out: std.bytes.Bytes,prefix: [u8],d: [u8],l: gts.ClearLayout,request: [u8],action: str)
+    -> bool fails { BadExpectation } {
+    let before = gts.read(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if before.segments.len() != 1 || before.segments[0].frames.len() != 7 { fail BadExpectation {} }
+    let frames = before.segments[0].frames
+    if action == "Fail the read of one decision" {
+        for index in [2u64,5] {
+            let limit = frames[index].offset+frames[index].length/2
+            let read = provide { PublishedCrate(d,l,[0;32],true,limit) } { try { gts.read_clear(l)? } }
+            if !(read is .Err(.Unavailable)) { fail BadExpectation {} }
+        }
+        out.push_str("\"unavailable\"")
+        return true
+    }
+    let state = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+    let u = crate_update(l,state,request,"first")?
+    let next = gts.prepare_clear(d,l,u) catch { _ => { fail BadExpectation {} } }
+    let pages = gts.crate_fault("before-decision",d,next.segment,l) catch { _ => { fail BadExpectation {} } }
+    let phases = Shared.new_atomic(0u64)
+    defer phases.release_atomic()
+    let grant = gts.ClearGrant { release: l.release,
+        protected: if action == "An admitted P11 prefix covers the write extent" { d.len() } else { 0 },
+        pages: if action == "Admit one page for a two-page image" { 1 } else { 2 } }
+    let result = provide { CrateDevice(d,pages,next.segment,true,phases.share()) } {
+        try { gts.publish_clear(d,l,u,grant)? }
+    }
+    let count = phases.with { n => n.load(.Acquire) }
+    if count == 0 && result is .Err(.Denied) { out.push_str("\"denied\"")
+        return true }
+    if count == 0 && result is .Err(.Capacity) { out.push_str("\"capacity\"")
+        return true }
+    let .Ok(.Committed(current)) = result else { fail BadExpectation {} }
+    if count != 2 || current.image != u.image { fail BadExpectation {} }
+    let file = prefix.to_vec()
+    for b in next.segment { file.push(b) }
+    let after = gts.read(file,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if file[..prefix.len()] != prefix || after.end != .AtValidCommit || after.segments.len() < 2 { fail BadExpectation {} }
+    let working = after.segments[after.segments.len()-1]
+    if working.offset != prefix.len() || working.frames.len() != 7 { fail BadExpectation {} }
+    for i in 0..6 {
+        let f = working.frames[i]
+        if !frames[i].transparent || !f.transparent || f.payload != .Verified || f.link != .Linked
+            || f.length != frames[i].length || f.offset != prefix.len()+frames[i].offset { fail BadExpectation {} }
+    }
+    if d[..frames[0].offset] != next.segment[..frames[0].offset] || frames[6].frame_type != .Some(14)
+        || d[frames[6].offset..] != next.segment[frames[6].offset..] { fail BadExpectation {} }
+    out.push_str("{\"bytes_30_31\":\"${std.enc.hex_str(current.image[30..32])}\",\"generation\":${current.generation},\"following_commit\":\"unchanged\",\"immutable_index\":\"unchanged\",\"parity_stream\":\"unchanged\"}")
     true
 }

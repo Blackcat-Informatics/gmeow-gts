@@ -193,7 +193,7 @@ priv fn job_row(
             return observation_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),next_part(mut rows)?)?
         }
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
-        if index >= 9 && index <= 17 || index >= 21 && index <= 26 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index == 1 || index >= 9 && index <= 19 || index >= 21 && index <= 27 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         if index == 37 { return descriptor_arrivals(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         if index >= 38 && index <= 41 || index >= 43 && index <= 47 || index >= 50 && index <= 54 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         if index == 42 || index == 48 || index == 49 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }

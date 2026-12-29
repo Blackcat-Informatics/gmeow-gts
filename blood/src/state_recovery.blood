@@ -26,6 +26,8 @@ pub struct RecoveredImage {
 
 @derive(Copy,Eq,Show)
 pub enum RecoveryError {
+    Unavailable
+    Denied
     Incomplete
     Invalid
     Capacity

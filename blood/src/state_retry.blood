@@ -18,6 +18,13 @@ pub enum RetryDiagnostic { Authority,Barrier,Read,Recovery(RecoveryError),Unmatc
 @derive(Copy,Eq,Show)
 pub enum RetryResult { Committed(u64),Conflict,Indeterminate(RetryDiagnostic) }
 
+/// Read the complete locked segment. A device failure prevents selection
+/// even when one intact decision was already read.
+pub fn read_clear(l: ClearLayout) -> RecoveredImage needs { RetryStorage } fails { RecoveryError } {
+    let .Some(bytes) = RetryStorage.reread() else { fail .Unavailable }
+    recover_clear(bytes,l)?
+}
+
 /// Resolve an uncertain clear publication without the ability to write,
 /// execute guest code or release effects. Supply the admitted layout and
 /// the original request identity. Only a verified match proves commitment.
@@ -25,8 +32,10 @@ pub fn retry_clear(l: ClearLayout,expected: u64,invocation: [u8;32],request: [u8
     let pin = AssetPin { digest: l.definition,length: l.definition_bytes }
     if !RetryStorage.authorized(l.release,pin,request) { return .Indeterminate(.Authority) }
     if !RetryStorage.barrier() { return .Indeterminate(.Barrier) }
-    let .Some(bytes) = RetryStorage.reread() else { return .Indeterminate(.Read) }
-    let state = recover_clear(bytes,l) catch { e => { return .Indeterminate(.Recovery(e)) } }
+    let state = read_clear(l) catch {
+        RecoveryError.Unavailable => { return .Indeterminate(.Read) }
+        e => { return .Indeterminate(.Recovery(e)) }
+    }
     if invocation == [0u8;32] || state.invocation != invocation { return .Indeterminate(.Unmatched) }
     if state.request != request { return .Conflict }
     if state.generation == 0 || state.generation-1 != expected { return .Indeterminate(.Unmatched) }
