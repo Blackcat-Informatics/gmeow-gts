@@ -32,6 +32,7 @@ pub enum RecoveryError {
     Unsupported
     Overflow
     Stale
+    RetryRequired
     Conflict
 }
 
@@ -235,7 +236,7 @@ priv fn ClearFile.refresh(f: ClearFile,mut d: Vec<u8>,s: ClearSlot) {
 
 /// Prepare a separate revision 2 segment from an authorized, already
 /// resolved request. Supply its exact digest and proposed logical image.
-/// An identical retry returns the recovered selection and zero writes.
+/// An identical retry requires a barrier. Use submit_clear for ordinary requests.
 /// The caller owns locking, barriers, durable writes and acknowledgement.
 pub fn prepare_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearCandidate fails { RecoveryError } {
     let f = clear_file(d,l)?
@@ -246,7 +247,7 @@ pub fn prepare_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearCandidate fa
     for b in d { bytes.push(b) }
     if u.invocation == current.invocation {
         if u.request != current.request || current.generation == 0 || current.generation-1 != u.expected { fail .Conflict }
-        return ClearCandidate { segment: move bytes,written: 0,selected: move current }
+        fail .RetryRequired
     }
     if u.expected != current.generation { fail .Stale }
     if current.generation == std.u64.MAX { fail .Overflow }
@@ -470,8 +471,8 @@ test "P12 restart at every changed byte selects only a complete decision" {
         }
     }
     assert interrupted == candidate.segment
-    let retry = prepare_clear(interrupted,l,u)?
-    assert retry.written == 0 && retry.segment == interrupted
+    let retry = try { prepare_clear(interrupted,l,u)? }
+    assert retry is .Err(.RetryRequired)
     u.request[0] ^= 1
     let conflict = try { prepare_clear(interrupted,l,u)? }
     assert conflict is .Err(.Conflict)

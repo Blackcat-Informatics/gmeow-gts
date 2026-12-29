@@ -65,23 +65,29 @@ priv fn crate_update(l: gts.ClearLayout, s: gts.RecoveredImage, request: [u8], e
     -> gts.ClearUpdate fails { BadExpectation } {
     let image = s.image.clone()
     let changes: Vec<(u64,u64)> = []
+    let id = std.crypto.sha256(std.bytes.of_str(edit))
+    let expected: u64 = 1
     match edit {
+        "first" | "other" | "conflicting" => {
+            expected = 0
+            if edit == "conflicting" { id = std.crypto.sha256(b"first") }
+            changes.push((7,if edit == "conflicting" { 47 } else { 46 }))
+        }
         "Set only exposure 16 to 17 with a fresh ID expecting generation 1" => changes.push((16,17))
         "Set only exposure 7 to 48 with a fresh ID expecting generation 1" => changes.push((7,48))
         "Set exposure 7 to 46 with a fresh ID expecting generation 1" => changes.push((7,46))
         "Set exposure 7 to 46 and exposure 16 to 17" => {
+            expected = 0
             changes.push((7,46))
             changes.push((16,17))
         }
         _ => { fail BadExpectation {} }
     }
-    let id = std.crypto.sha256(std.bytes.of_str(edit))
     let r = std.bytes.Bytes.new()
     r.push_bytes(b"\x87\x58\x20")
     r.push_bytes(l.release)
     let definition = gts.AssetPin { digest: l.definition,length: l.definition_bytes }
     definition.encode(mut r)
-    let expected: u64 = if changes.len() == 2 { 0 } else { 1 }
     r.push_byte(expected.to_u8())
     r.push_bytes(b"\x58\x20")
     r.push_bytes(id)

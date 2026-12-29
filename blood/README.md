@@ -650,12 +650,21 @@ to check a revision 1 or 2 segment. Recovery verifies both decisions,
 then checks the selected pages and the complete image. A damaged selected
 page fails recovery even when the older decision verifies.
 
-Use `prepare_clear` with an authorized update to construct a separate
+Use `submit_clear` for an authorized ordinary request. It routes a matching
+retry through the recovery barrier. The lower-level `prepare_clear` returns
+`RetryRequired` for that case. A fresh request produces a separate
 revision 2 candidate. It reports mutable bytes and verifies the selection
 by reading the candidate again. The host manages the immutable prefix,
 request digest, authorization, locks, durability barriers, ordered writes
 and recovery after an uncertain outcome. The in-memory candidate alone
 cannot acknowledge a commit.
+
+For recovery after an uncertain clear publication, call `retry_clear`
+under the exclusive lock with the original expected generation, invocation
+ID and request digest. Provide `RetryStorage` to recheck authorization,
+flush pending writes and reread the segment from storage in that order.
+The result gives the committed generation, a conflict or an indeterminate
+outcome with its diagnostic. A retry has no write or guest interface.
 
 `FrozenSource.manifest` encodes a frozen image without a graph or projection.
 Use `StateHead.freshness` with an independently admitted head. The observer

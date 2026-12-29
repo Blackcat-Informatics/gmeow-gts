@@ -109,7 +109,13 @@ priv fn page_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,c: std.jso
         if input == "two-page" {
             return interrupted_job(mut out,d,layout,request,edit.as_str()?)?
         }
-        let fault = match edit.as_str()? {
+        let action = edit.as_str()?
+        if action == "Commit two distinct requests expecting generation zero in order"
+            || action == "Repeat the committed request with the same ID and digest"
+            || action == "Repeat the committed ID with a different request digest" {
+            return repeat_job(mut out,d,layout,request,action)?
+        }
+        let fault = match action {
             "Withhold the selected slot for page one" => "missing"
             "Repeat coordinate zero in place of one" => "duplicate"
             "Declare 73 bytes for the first 72-byte slot" => "slot-length"
@@ -278,5 +284,45 @@ priv fn interrupted_job(mut out: std.bytes.Bytes,d: [u8],l: gts.ClearLayout,requ
         exposures.push(n)
     }
     out.push_str("{\"generation\":${state.generation},\"exposures\":${std.json.encode(exposures)}}")
+    true
+}
+
+// A successful simulated flush publishes the candidate to this snapshot.
+// Recovery can only read back a copy and cannot stage changes.
+priv layer PublishedCrate(snapshot: [u8],l: gts.ClearLayout,admitted: [u8;32]): gts.RetryStorage {
+    fn authorized(release: [u8;32],definition: gts.AssetPin,request: [u8;32]) -> bool {
+        release == l.release && definition.digest == l.definition && definition.length == l.definition_bytes && request == admitted
+    }
+    fn barrier() -> bool { true }
+    fn reread() -> Option<Vec<u8>> {
+        let bytes: Vec<u8> = []
+        for b in snapshot { bytes.push(b) }
+        .Some(move bytes)
+    }
+}
+
+priv fn repeat_job(mut out: std.bytes.Bytes,d: [u8],l: gts.ClearLayout,request: [u8],action: str)
+    -> bool fails { BadExpectation } {
+    let initial = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+    let first = crate_update(l,initial,request,"first")?
+    let candidate = gts.prepare_clear(d,l,first) catch { _ => { fail BadExpectation {} } }
+    let snapshot = candidate.segment.clone()
+    let committed = provide { PublishedCrate(snapshot,l,first.request) } {
+        gts.retry_clear(l,first.expected,first.invocation,first.request)
+    }
+    if committed != .Committed(1) { fail BadExpectation {} }
+    let again = if action.starts_with("Commit ") { "other" }
+        else if action.ends_with("different request digest") { "conflicting" }
+        else { "first" }
+    let second = crate_update(l,initial,request,again)?
+    let result = provide { PublishedCrate(snapshot,l,second.request) } {
+        try { gts.submit_clear(snapshot,l,second)? }
+    }
+    match result {
+        .Err(.Stale) => out.push_str("[\"committed\",\"stale\"]")
+        .Err(.Conflict) => out.push_str("\"conflict\"")
+        .Ok(.Retry(.Committed(generation))) => out.push_str("{\"generation\":$generation}")
+        _ => { fail BadExpectation {} }
+    }
     true
 }

@@ -177,7 +177,7 @@ priv fn job_row(
             return observation_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),next_part(mut rows)?)?
         }
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
-        if index == 9 || index == 10 || index >= 14 && index <= 17 || index >= 21 && index <= 26 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index >= 9 && index <= 17 || index >= 21 && index <= 26 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
         return state_image_job(mut out,std.json.Cursor.new(raw.view_of()))?
     }
     if parts.before == "P7/admission.json" && job.field("input_file")?.as_str()? == parts.before {

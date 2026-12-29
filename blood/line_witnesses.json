@@ -3590,5 +3590,11 @@
   ["P12", 261, 262, "f26068915320fd6a6b024312655edb4120db2f6765e26de877fc53bd92ed9a39", "P12/state-operations.json#15"],
   ["P12", 264, 266, "59ae4250124ba941b3edb5eb6c5b05bc2eb1b2d653c0afc90cccb5f06f8fdc46", "P12/state-operations.json#16"],
   ["P12", 315, 318, "8b0d7e521fb6734a701b61cd71f4a43db8763ef17c23191e9a8c84de247b9e19", "P12/state-operations.json#16"],
-  ["P12", 272, 273, "7a7ddee067bfb228bedc6d786ad6c98d9961d6d2c057e4478fcfe9763f35960f", "P12/state-operations.json#17"]
+  ["P12", 272, 273, "7a7ddee067bfb228bedc6d786ad6c98d9961d6d2c057e4478fcfe9763f35960f", "P12/state-operations.json#17"],
+  ["P12", 299, 301, "c544b78e71b778db6738e2fdbc0c3ec7efce4a8265bc3327a057d09989297bd6", "P12/state-operations.json#11"],
+  ["P12", 302, 304, "1abd72930f1e5515cdaf91f6324d75f6d5cc5a6518423ccb47357025649ba5fe", "P12/state-operations.json#12"],
+  ["P12", 336, 337, "52d03fec787f259c47af20dc8bb4ac07dfc5fadd4f4e548a4d131c7e98f64e8b", "P12/state-operations.json#12"],
+  ["P12", 298, 299, "719941dc666ba92f932bc2ad340cfb7ef83acd7d89d2fcd552e6028a29df1c27", "P12/state-operations.json#13"],
+  ["P12", 331, 332, "02a371721556c6e0ae30b3accc33af043013bedb63bb2e65aa4201fd5bcf0d88", "P12/state-operations.json#13"],
+  ["P12", 323, 335, "b0153094e385517ce503cf70950ee669915ce2e99aa2a5c970bbe0a88b11453b", "gts.P12 recovery only requires a barrier and a matching decision after restart"]
 ]
