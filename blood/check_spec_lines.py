@@ -345,7 +345,7 @@ def corpus_tests(args, keys):
 def outline_lines(observer, docs, sources):
     """Keep navigation checks separate from evidence about engine behavior."""
     if not observer:
-        return set()
+        return set(), {}
     run = subprocess.run(
         [observer.resolve(), docs, "--outline", *sources],
         text=True,
@@ -386,8 +386,34 @@ def outline_lines(observer, docs, sources):
             expected.add(("GTS-SPEC", n))
     if links != list(sources)[1:]:
         raise SystemExit("Normative links disagree with the documentation roster")
+    # Match declarations independently of the Blood parser, including the
+    # five P10 namespaces. A reference alone never counts as a declaration.
+    namespaces = [re.escape(p) for p in sources if p not in ("GTS-SPEC", "P10")]
+    namespaces.extend(("QS", "QSA", "QE", "QD", "QT"))
+    name = rf"(?:{'|'.join(namespaces)})-[0-9]+[a-z]?"
+    declaration = re.compile(rf"(?:\*\*({name})\.\*\*|^\d+\. `({name})`)")
+    reference = re.compile(rf"\b{name}\b")
+    expected_names = {}
+    cited = set()
+    for part, lines in sources.items():
+        for n, line in enumerate(lines, 1):
+            cited.update(reference.findall(line))
+            for match in declaration.finditer(line):
+                if (part, n) in expected_names:
+                    raise SystemExit(f"Multiple requirement declarations at {part}:{n}")
+                expected_names[part, n] = match[1] or match[2]
     found = set()
+    requirements = {}
+    declared = set()
     for row in run.stdout.splitlines():
+        if row.startswith("requirement "):
+            _, part, number, label = row.split()
+            key = part, int(number)
+            if label in declared or expected_names.get(key) != label:
+                raise SystemExit(f"Unexpected Blood requirement declaration {row}")
+            declared.add(label)
+            requirements[key] = label
+            continue
         part, number = row.split()
         key = part, int(number)
         if key in found or key not in expected:
@@ -395,7 +421,10 @@ def outline_lines(observer, docs, sources):
         found.add(key)
     if found != expected:
         raise SystemExit(f"Missing Blood outline entries {sorted(expected - found)}")
-    return found
+    if requirements != expected_names or cited != declared:
+        raise SystemExit(f"Unresolved requirement names {sorted(cited - declared)}")
+    print(f"Unique Blood requirement declarations {len(declared)}", file=sys.stderr)
+    return found, requirements
 
 
 def main():
@@ -429,7 +458,7 @@ def main():
         *(docs / "v2" / f"{p}.md" for p in roster["normative_parts"]),
     ]
     sources = {p.stem: p.read_text().splitlines() for p in paths}
-    structure = outline_lines(args.observer, docs, sources)
+    structure, requirements = outline_lines(args.observer, docs, sources)
     passed = tests()
     if args.observer:
         with contextlib.redirect_stdout(sys.stderr):
@@ -469,7 +498,7 @@ def main():
             else:
                 witnesses[part, line].append(test)
     out = csv.writer(sys.stdout)
-    out.writerow(("source", "line", "status", "passing_tests", "text"))
+    out.writerow(("source", "line", "status", "passing_tests", "text", "requirement"))
     counts = Counter()
     for part, lines in sources.items():
         for n, line in enumerate(lines, 1):
@@ -490,7 +519,16 @@ def main():
             if not line.strip():
                 status = "blank"
             counts[status] += 1
-            out.writerow((part, n, status, " | ".join(evidence), line))
+            out.writerow(
+                (
+                    part,
+                    n,
+                    status,
+                    " | ".join(evidence),
+                    line,
+                    requirements.get((part, n), ""),
+                )
+            )
     print(dict(counts), file=sys.stderr)
     if (counts["unmapped"] or counts["conflict"]) and not args.inventory:
         raise SystemExit(1)

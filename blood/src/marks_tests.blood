@@ -64,6 +64,17 @@ test "P7 displaced byte targets judge only covered folds and preserve all frame 
     assert r.segments[1].content_digest == .Absent && r.content_digest == .Absent
     assert r.findings[0].reason == .Some(.RefusalSize)
     for s in r.segments { assert s.frames[0].payload == .Verified && s.frames[0].fold == .Folded }
+    let live = ForwardRead.new(Capacity {})
+    live.honour(MarkLimits {
+        stored_bytes_per_frame: 0, labelled_lines: 0, labelled_bytes_per_read: 0, labelling_units: 0,
+    })?
+    let at: u64 = 0
+    while at < joined.len() { let _ = live.next(joined,mut at)? }
+    let point = live.finish()?
+    assert point.segments.len() == 3 && point.left_out == 0
+    for segment in point.segments {
+        assert segment.frames[0].payload == .Verified && segment.frames[0].fold == .Folded
+    }
     options.marks = .Some(MarkLimits { labelled_bytes_per_read: 0 })
     let short = read(joined, options)?
     assert short.findings[0].reason == .Some(.RefusalWeight)
@@ -253,4 +264,52 @@ test "P1 fitting removes measurements and collapses duplicate advice before drop
     assert gts.cbor.read_option(file,mut at)?
     let _ = read_digest(file,mut at,true)?
     assert file[at..at+9] == b"\x81\x84\x01\x83\x02\x00\x01\x02\x80"
+}
+
+test "P7 a zero mark limit on guaranteed input leaves both work credits in force" {
+    let file: Vec<u8> = []
+    let writer = Writer.for_marked_append(mut file,ReadOptions {},[HostileMark { strains: 3 }])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x03\x01\x82\x01\x02\x02\x18\x40")
+    let _ = emit(mut writer,1,c,b"\x82\x82\x82\x03\x81\x41a\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:po\x80")
+    quad_frame(mut writer,1,b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let bytes = writer.finish()
+    let keys = VerificationKeys { trusted_keys: [[1;32]] }
+    let options = ReadOptions {
+        capacity: Capacity { labelling_units: 110, cryptographic_units: 6 },
+        marks: .Some(MarkLimits { labelling_units: 0 }),
+    }
+    let ok = read_with_keys(bytes, options, keys)?
+    assert ok.labelling is .Some(s) && s.guaranteed && s.broken_by.is_empty()
+    assert ok.labelling_limit is .None && ok.content_digest is .Present(_)
+    assert ok.segments[0].content_digest == ok.content_digest
+    options.capacity.labelling_units = 109
+    assert try { read_with_keys(bytes, options, keys)? } is .Err(.FileLabelling)
+    options.capacity.labelling_units = 54
+    assert try { read_with_keys(bytes, options, keys)? } is .Err(.OwnFoldLabelling)
+    options.capacity.cryptographic_units = 5
+    assert try { read_with_keys(bytes, options, keys)? } is .Err(.KeyInputValidation)
+}
+
+test "P7 refusing a marked quad preserves the smaller digest and counts the opaque row frame" {
+    let file: Vec<u8> = []
+    let w = Writer.for_marked_append(mut file, ReadOptions {}, [HostileMark { strains: 1 }])?
+    three_iris(mut w,b"spo")
+    let before = read(w.out.view_of(),ReadOptions {})?
+    quad_frame(mut w,2,b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x00")
+    let bytes = w.finish()
+    let full = read(bytes,ReadOptions {})?
+    assert full.left_out == 0 && full.content_digest != before.content_digest
+    for use_mark in [false,true] {
+        let options = ReadOptions {}
+        if use_mark { options.marks = .Some(MarkLimits { decoded_bytes_per_read: 17 }) }
+        else { options.capacity.decoded_bytes_per_read = 17 }
+        let result = read(bytes,options)?
+        assert result.content_digest is .Present(_) && result.content_digest == before.content_digest
+        assert result.left_out == 1 && result.segments[0].frames.len() == 2
+        let frame = result.segments[0].frames[1]
+        assert frame.payload == .Unchecked(.ExceedsCapacity) && frame.fold == .Opaque(.ExceedsCapacity)
+        assert frame.link == .Linked && frame.effective_identifier == full.segments[0].frames[1].effective_identifier
+        assert frame.findings[0].code == .ExceedsCapacity && frame.findings[0].reason == .Some(.TotalDecoded)
+    }
 }

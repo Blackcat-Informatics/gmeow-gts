@@ -109,7 +109,8 @@ priv fn forward_failure(
     let at: u64 = 0
     let history: Vec<gts.ArrivalRecord> = []
     if !feed_forward(mut walk, input[..failure.offset], mut at, mut history, true) { return false }
-    let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).fail_read(failure.length)? } else { return false }
+    let failed: Option<gts.ForwardResult> = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).fail_read(failure.length)? }
+    let .Some(report) = failed else { return false }
     let bytes = std.bytes.Bytes.new()
     report.encode(mut bytes)
     let hex = std.enc.hex_str(bytes)

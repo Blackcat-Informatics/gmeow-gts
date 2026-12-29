@@ -430,3 +430,24 @@ priv fn compare_boundary(bytes: [u8], cap: Capacity, failed: bool, live: Forward
         }
     }
 }
+
+test "P1 a failed request discards pending resync and records the actual offset through a partial successor" {
+    let outer = Writer.new()
+    put_bytes(mut outer.out, resync_item(outer.out.len() + 2))
+    let bytes = outer.finish()
+    let boundary = bytes.len()
+    append(mut bytes,b"\x43ab")
+    for end in [boundary,bytes.len()] {
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < end { let _ = walk.next(bytes[..end],mut at)? }
+        walk.visit({ r => assert r.segments.len() == 2 })?
+        let normal = walk.clone().finish()?
+        assert normal.segments.len() == 2
+        let failed = walk.fail_read(97)?
+        assert failed.segments.len() == 1 && failed.end == .NotRead
+        assert failed.findings.len() == 1 && failed.findings[0].code == .ReadFailed
+        assert failed.findings[0].offset == .Some(end) && failed.findings[0].length == .Some(97)
+        assert failed.segments[0].length == boundary
+    }
+}

@@ -184,3 +184,53 @@ test "P3 counts duplicate declarations before union and charges a file after its
     assert size.content_digest == .Absent && size.segments[0].content_digest == .Absent
     assert size.blobs is .Some(set) && set.len() == 1
 }
+
+test "P7 two invalid unit digests in one pack produce two equal frame findings" {
+    let p = Pack.new()
+    let _ = p.blob(b"a", .None)
+    let _ = p.blob(b"b", .None)
+    let _ = p.blob(b"c", .None)
+    p.bodies.clear()
+    p.bodies.push_bytes(b"xby")
+    let writer = Writer.new()
+    let _ = writer.pack(move p)?
+    let _ = writer.commit()
+    let bytes = writer.finish()
+    let report = read(bytes,ReadOptions {})?
+    let frame = report.segments[0].frames[0]
+    assert frame.findings.len() == 2
+    assert frame.findings[0] == frame.findings[1]
+    assert frame.findings[0].code == .DamagedFrame && frame.findings[0].position == .Some(frame.position)
+    assert frame.findings[0].reason == .Some(.PayloadDigest)
+    assert frame.findings[0].offset == .Some(frame.offset) && frame.findings[0].length == .Some(frame.length)
+    assert frame.fold == .Folded && report.blobs is .Some(entries) && entries.len() == 3
+    assert frame.verified.len() == 1 && frame.verified[0].bytes == b"b"
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    while at < bytes.len() { let _ = walk.next(bytes,mut at)? }
+    let forward = walk.finish()?
+    assert forward.segments[0].frames[0].findings == frame.findings
+}
+
+test "P7 repeated length conflicts follow repeated digest findings at one pack" {
+    let writer = Writer.new()
+    let digest = writer.blob(b"a",.None)
+    let p = Pack.new()
+    for i in 0..2 {
+        let content = std.bytes.Bytes.new()
+        put_array(mut content,2)
+        put_bytes(mut content,digest)
+        put_media(mut content,.None)
+        pack_member(mut p,BLOB,digest,content,b"xyz"[..2+i])
+    }
+    let _ = writer.pack(move p)?
+    let _ = writer.commit()
+    let report = read(writer.finish(),ReadOptions {})?
+    let frame = report.segments[0].frames[1]
+    let list = frame.findings
+    assert list.len() == 4 && list[0] == list[1] && list[2] == list[3]
+    assert list[0].code == .DamagedFrame && list[0].reason == .Some(.PayloadDigest)
+    assert list[2].code == .ConflictingDeclaration && list[2].position == .Some(frame.position)
+    assert list[2].length is .None && list[2].offset is .None && list[2].reason is .None
+    assert report.blobs is .Some(entries) && entries.len() == 1 && entries[0].length == 1 && entries[0].state == .Complete
+}

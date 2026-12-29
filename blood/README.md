@@ -430,7 +430,9 @@ item leaves the last boundary in force. Call `walk.finish()` to
 declare the end and obtain the terminal result. If a request for
 the next bytes fails, call `walk.fail_read(length)` with the
 requested length. A failed read records the requested range and
-preserves earlier framing findings. It performs no end scan.
+preserves earlier framing findings. It rejects candidates in a pending
+scan and performs no end scan. Use `walk.fail_read_cancellable(length)`
+to keep the caller signal active while judging the received items.
 The empty live prefix has no finding. Declaring the end of empty input
 gives `empty_input`. Use `result.encode(mut bytes)` for the P7 record
 with forward access. The digest fields stay absent. The caller owns
@@ -1509,7 +1511,11 @@ specification entry point and each part in the documentation roster.
 With `--observer`, Blood checks the heading hierarchy, section numbers,
 publication license notices, normative links and core titles. It checks
 profile titles against P2 and resolves each quoted dependency heading
-in the named part. Rows checked only for document structure
+in the named part. The `requirement` column gives the identifier on a
+declaration line. Blood checks ownership, uniqueness and P8's consecutive
+numbering. The checker compares declaration locations and resolves
+numbered references in the known namespaces. An identifier alone gives
+no evidence of implementation behavior. Rows checked only for document structure
 have status `structure`. The `witnessed` count excludes these rows.
 Each entry in `line_witnesses.json` binds a part, inclusive line range,
 SHA-256 of the joined lines without a final newline and a test name,

@@ -103,7 +103,7 @@ pub struct ForwardRead {
     priv lost_run: Option<ForwardRegion> = .None
     priv held_step: Option<FrameStep> = .None
     priv held_head: [u8; 32] = [0; 32]
-    priv original_projection: bool = false
+    priv projected_scan: ProjectedScan = .Original
     priv projected_items: u64 = 0
     priv projection: Vec<ForwardRead> = []
     priv held_arrivals: FrameBatch = FrameBatch {}

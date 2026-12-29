@@ -234,6 +234,13 @@ priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.S
                 let _ = headings.insert("$part ${number.after}")
             }
         }
+        if part != "GTS-SPEC" {
+            let bad = requirement_index(d,part,mut out)
+            if bad != 0 {
+                std.sys.Stdio.eprintln("$file line $bad has an inconsistent requirement identifier")
+                return 1
+            }
+        }
         let line = outline(d,part,index,mut out)
         if line != 0 {
             std.sys.Stdio.eprintln("$file line $line has an inconsistent heading, table or code fence")
@@ -279,4 +286,68 @@ test "profile dependencies resolve every section in the named part" {
     assert cited_sections("- `P1`: \"The header\", \"The generation\";", headings)
     assert !cited_sections("- `P1`: \"The header\", \"The finding table\";", headings)
     assert !cited_sections("- `P1`: \"The header;", headings)
+}
+
+/// The requirement namespace belongs to a part. Insertions such as
+/// P5-23a and P5-23b name distinct rules. Only P8 requires dense numbering.
+priv fn requirement_index(d: str, part: str, mut out: std.bytes.Bytes) -> u64 {
+    let names: Set<str> = Set.new()
+    let n: u64 = 0
+    let fenced = false
+    for line in d.lines() {
+        n += 1
+        if line.starts_with("```") { fenced = !fenced }
+        if fenced { continue }
+        let label = ""
+        if line.contains(".**") {
+            let fields = line.split("**")
+            if fields.len() >= 3 && fields[1].ends_with(".") && fields[1].contains("-") && !fields[1].contains(" ") {
+                label = fields[1][..fields[1].len()-1].clone()
+            }
+        } else if part == "P2" || part == "P8" {
+            if try { line.split_once(". `")? } is .Ok(fields) && fields.after.starts_with("$part-") {
+                let ordinal: Option<u64> = try { std.num.parse_u64(fields.before)? }
+                if ordinal is .None { continue }
+                let .Ok(tag) = try { fields.after.split_once("`")? } else { return n }
+                label = tag.before.clone()
+            }
+        }
+        if label == "" { continue }
+        let width = if part == "P10" {
+            let .Ok(prefix) = try { label.split_once("-")? } else { return n }
+            match prefix.before {
+                "QS" | "QD" | "QE" | "QSA" | "QT" => ()
+                _ => { return n }
+            }
+            prefix.before.len()
+        } else {
+            if !label.starts_with("$part-") { return n }
+            part.len()
+        }
+        if !names.insert(label.clone()) { return n }
+        let digits = std.bytes.of_str(label[width+1..])
+        if digits.is_empty() || digits.byte(0) == 48 { return n }
+        for i in 0..digits.len() {
+            let b = digits.byte(i)
+            if b >= 48 && b <= 57 { continue }
+            if i == 0 || i + 1 != digits.len() || b < 97 || b > 122 { return n }
+        }
+        out.push_str("requirement $part $n $label\n")
+    }
+    if names.is_empty() { return n + 1 }
+    if part == "P8" {
+        for i in 1..=names.len() {
+            if !names.contains("P8-$i") { return n + 1 }
+        }
+    }
+    0
+}
+
+test "requirement names permit insertions and reject duplicates, other owners and gaps in P8" {
+    let out = std.bytes.Bytes.new()
+    assert requirement_index("**P5-3.**\n**P5-3a.**\n**P5-1.**","P5",mut out) == 0
+    assert requirement_index("**P5-3.**\n**P5-3.**","P5",mut out) == 2
+    assert requirement_index("**P4-3.**","P5",mut out) == 1
+    assert requirement_index("1. `P8-1` A\n**P8-3.** B","P8",mut out) != 0
+    assert requirement_index("1. `P8-1` A\n**P8-2.** B","P8",mut out) == 0
 }
