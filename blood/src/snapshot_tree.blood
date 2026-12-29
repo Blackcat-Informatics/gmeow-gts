@@ -1,0 +1,150 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct NativeNode {
+    loc: LocatedBlock
+    height: Option<u64> = .None
+    first: u64 = 0
+    end: u64
+    minimum: Option<NativeKey> = .None
+    upper: Option<NativeKey> = .None
+}
+
+priv struct NativeInterval {
+    family: u64
+    single: bool = false
+    ordinal: Option<u64> = .None
+    low: Option<NativeKey> = .None
+    high: Option<NativeKey> = .None
+}
+
+priv struct NativeEntry {
+    ordinal: u64
+    key: NativeKey
+    count: u64 = 0
+}
+
+priv struct NativeRead {
+    entries: Vec<NativeEntry> = []
+    verified: Vec<[u8; 32]> = []
+    missing: Vec<[u8; 32]> = []
+}
+
+priv fn intersects(query: NativeInterval, node: NativeNode) -> bool {
+    if query.ordinal is .Some(i) { return node.first <= i && i < node.end }
+    if query.low is .Some(low) && node.upper is .Some(end) && native_order(low, end) != .Less { return false }
+    if query.high is .Some(high) && node.minimum is .Some(start) && native_order(high, start) == .Less { return false }
+    true
+}
+
+priv fn native_fence(node: NativeNode, ordinal: u64, key: NativeKey) fails { SnapshotFailure } {
+    if ordinal >= node.end { fail .Structure }
+    if ordinal == node.first && node.minimum is .Some(start) && native_order(key, start) != .Equal { fail .Structure }
+    if node.upper is .Some(upper) && native_order(key, upper) != .Less { fail .Structure }
+}
+
+priv fn native_directory(d: [u8], mut at: u64, terms: u64, node: NativeNode, query: NativeInterval, mut stack: Vec<NativeNode>)
+    fails { gts.cbor.Violation, SnapshotFailure } {
+    let height = gts.cbor.read_uint(d, mut at)?
+    let n = gts.cbor.read_array(d, mut at)?
+    if height == 0 || height > 64 || n == 0 || node.height is .None && n < 2
+        || node.height is .Some(h) && h != height { fail .Structure }
+    let children: Vec<NativeNode> = []
+    for i in 0..n {
+        gts.cbor.read_record(d, mut at, 3)?
+        let first = gts.cbor.read_uint(d, mut at)?
+        if i == 0 && first != node.first { fail .Structure }
+        let k = native_key(d, mut at, query.family, terms, first, .None)?
+        native_fence(node, first, k)?
+        let loc = snapshot_location(d, mut at, node.loc.offset)?
+        if i > 0 {
+            let .Some(previous) = children[i-1].minimum else { fail .Structure }
+            if first <= children[i-1].first || native_order(previous, k) != .Less { fail .Structure }
+            children[i-1].end = first
+            children[i-1].upper = .Some(duplicate_key(k))
+        }
+        let child = NativeNode { loc, height: .Some(height-1), first, end: node.end, minimum: .Some(move k) }
+        if i == n-1 && node.upper is .Some(bound) { child.upper = .Some(duplicate_key(bound)) }
+        children.push(move child)
+    }
+    children.reverse()
+    for child in move children {
+        if intersects(query, child) { stack.push(move child) }
+    }
+}
+
+priv fn native_records(d: [u8], mut at: u64, m: SnapshotManifest, node: NativeNode, query: NativeInterval, mut result: NativeRead)
+    fails { gts.cbor.Violation, SnapshotFailure } {
+    if node.height is .Some(h) && h != 0 { fail .Structure }
+    let n = gts.cbor.read_array(d, mut at)?
+    if n != node.end - node.first { fail .Structure }
+    let prior: Option<[u64; 4]> = .None
+    let previous = NativeKey {}
+    for i in 0..n {
+        let ordinal = node.first + i
+        if query.family == 1 { gts.cbor.read_record(d, mut at, 2)? }
+        let key = native_key(d, mut at, query.family, m.terms, ordinal, prior)?
+        let count = if query.family == 1 { gts.cbor.read_uint(d, mut at)? } else { 0 }
+        if count > m.quads || i > 0 && native_order(previous, key) != .Less { fail .Structure }
+        native_fence(node, ordinal, key)?
+        prior = .Some(key.fields)
+        previous = duplicate_key(key)
+        if query.ordinal is .Some(pos) && pos != ordinal { continue }
+        if query.low is .Some(lo) && native_order(key, lo) == .Less { continue }
+        if query.high is .Some(hi) && native_order(key, hi) == .Greater { continue }
+        result.entries.push(NativeEntry { ordinal, key: move key, count })
+    }
+}
+
+priv fn native_visit(d: [u8], m: SnapshotManifest, node: NativeNode, query: NativeInterval,
+    mut result: NativeRead, mut stack: Vec<NativeNode>) fails { gts.cbor.Violation, SnapshotFailure } {
+    let at: u64 = 2
+    let width = gts.cbor.read_array(d, mut at)?
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if gts.cbor.read_uint(d, mut at)? != query.family { fail .Structure }
+    if width == 3 && tag == 3 { native_records(d, mut at, m, node, query, mut result)? }
+    else if width == 4 && tag == 2 {
+        if query.single { fail .Unsupported }
+        native_directory(d, mut at, m.terms, node, query, mut stack)? }
+    else { fail .Structure }
+    if at != d.len() { fail .Structure }
+}
+
+priv fn family_count(m: SnapshotManifest, family: u64) -> u64 {
+    if family == 0 { m.terms } else if family == 1 { m.graphs } else { m.quads }
+}
+
+priv fn native_read(m: SnapshotManifest, mut work: SnapshotWork, query: NativeInterval)
+    -> NativeRead needs { RangeSource } fails { SnapshotFailure } {
+    let result = NativeRead {}
+    let end = family_count(m, query.family)
+    if m.embedded.get_cloned(query.family) is .Some(bytes) {
+        let loc = LocatedBlock { pin: m.pin, offset: 0, length: 0, decoded: 0 }
+        let at: u64 = 0
+        native_records(bytes, mut at, m, NativeNode { loc, end }, query, mut result) catch {
+            gts.cbor.Violation { .. } => { fail .Structure }
+            _ => ?
+        }
+        result.verified.push(m.pin)
+        return move result
+    }
+    let .Some(loc) = m.families.get_cloned(query.family) else { fail .Unsupported }
+    let stack: Vec<NativeNode> = [NativeNode { loc, end }]
+    while (try stack.pop()).ok() is .Some(node) {
+        let d = snapshot_block(mut work, node.loc) catch {
+            SnapshotFailure.Withheld => {
+                result.missing.push(node.loc.pin)
+                continue
+            }
+            _ => ?
+        }
+        native_visit(d, m, node, query, mut result, mut stack) catch {
+            gts.cbor.Violation { .. } => { fail .Structure }
+            _ => ?
+        }
+        result.verified.push(node.loc.pin)
+    }
+    move result
+}

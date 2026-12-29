@@ -710,6 +710,27 @@ no content digest. Its blank nodes use source order and have no final
 positions. The result includes visibility, ordered values, blob entries
 and verified declarations with their original segment and item positions.
 
+### Read a native snapshot
+
+Use `gts.discover_close` with an immutable `RangeSource` and a
+`SnapshotWork` budget. Select the default manifest or follow the
+catalog with `select_manifest`. An independently supplied pin and
+absolute extent can also start a read through `gts.pinned_manifest`.
+
+`SnapshotManifest.scan` takes a prefix in the requested permutation
+and returns SPOG tuples in that order. Check `missing` before using
+an empty result as evidence of absence. `lookup_term` and `resolve_term`
+map between encoded snapshot terms and local ranks. `graph_count`
+distinguishes an explicitly empty graph from an absent graph.
+
+Use `gts.snapshot_projection` on a selected graph state and pass
+the result to `SnapshotManifest.certify` to compare the digest,
+dictionary, inventory and every advertised order. This check covers
+a single native layout without descriptors. Core scans can read
+a manifest with a descriptor catalog without fetching that catalog.
+They establish neither authority nor freshness. The caller must
+supply a trusted binding and keep the representation fixed.
+
 ### Check local recipient visibility
 
 `gts.recipient_visibility` takes an authorized source selection, its

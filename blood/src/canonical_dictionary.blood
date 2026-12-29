@@ -25,7 +25,7 @@ priv struct CanonicalDictionary {
 
 /// Components are interned before their parents. One reverse pass
 /// closes the set over nested triples and explicit datatype IRIs.
-priv fn dictionary_members(file: Dataset, g: GraphFold) -> Vec<bool> {
+priv fn dictionary_members(file: Dataset, g: GraphFold, snapshot: bool) -> Vec<bool> {
     let used: Vec<bool> = []
     let names = file.names.keys_view()
     for i in 0..names.len() { used.push(false) }
@@ -50,7 +50,7 @@ priv fn dictionary_members(file: Dataset, g: GraphFold) -> Vec<bool> {
             used[t.predicate] = true
             used[t.object] = true
         }
-        if names[i].literal is .Some(t) && t.form == 1 && !g.values.contains(i) { used[t.qualifier] = true }
+        if !snapshot && names[i].literal is .Some(t) && t.form == 1 && !g.values.contains(i) { used[t.qualifier] = true }
     }
     used
 }
@@ -151,7 +151,11 @@ priv fn triple_order(names: [Symbol], ids: [u64], x: u64, y: u64) -> Ordering {
 }
 
 priv fn canonical_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFold, labels: OwnLabels) -> CanonicalDictionary {
-    let used = dictionary_members(file, g)
+    ranked_dictionary(keys, file, g, labels, false)
+}
+
+priv fn ranked_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFold, labels: OwnLabels, snapshot: bool) -> CanonicalDictionary {
+    let used = dictionary_members(file, g, snapshot)
     let dict = CanonicalDictionary {}
     let names = file.names.keys_view()
     let depths: Map<u64, u64> = Map.new()
@@ -165,7 +169,9 @@ priv fn canonical_dictionary(keys: gts.hash.Contexts, file: Dataset, g: GraphFol
             if depth == layers.len() { layers.push([]) }
             layers[depth].push(id)
         } else {
-            let term = base_term(mut dict, keys, file, g, id, labels)
+            let term = if snapshot && names[id].literal is .Some(_) {
+                OrderedTerm { symbol: id, kind: 2 }
+            } else { base_term(mut dict, keys, file, g, id, labels) }
             dict.terms.push(move term)
         }
     }

@@ -53,13 +53,14 @@ priv fn snapshot_fetch(mut work: SnapshotWork, offset: u64, length: u64, block: 
     if work.carrier is .Some(_) {
         if block && work.blocks >= work.limits.blocks_per_query { fail .Capacity }
         let .Some(carrier) = std.mem.replace(mut work.carrier, .None) else { fail .Structure }
+        let before = work.ranges.len()
         let attempt = try { carrier_slice(mut carrier, mut work, offset, length)? }
         work.carrier = .Some(move carrier)
+        if block && (attempt is .Ok(_) || work.ranges.len() > before) { work.blocks += 1 }
         let bytes = match move attempt {
             .Ok(data) => move data
             .Err(reason) => { fail reason }
         }
-        if block { work.blocks += 1 }
         return bytes
     }
     let cap = work.limits
@@ -78,6 +79,12 @@ priv fn admit_snapshot(work: SnapshotWork, size: u64, decoded: u64) fails { Snap
         || work.decoded > work.limits.decoded_bytes || decoded > work.limits.decoded_bytes - work.decoded { fail .Capacity }
 }
 
+/// Resolve a P10 backward reference without unsigned wraparound.
+pub fn snapshot_child_start(parent: u64, back: u64, length: u64) -> u64 fails { SnapshotFailure } {
+    if length == 0 || length > back || back > parent { fail .Extent }
+    parent - back
+}
+
 priv fn snapshot_location(d: [u8], mut at: u64, origin: u64) -> LocatedBlock
     fails { SnapshotFailure, gts.cbor.Violation } {
     gts.cbor.read_record(d, mut at, 4)?
@@ -85,14 +92,22 @@ priv fn snapshot_location(d: [u8], mut at: u64, origin: u64) -> LocatedBlock
     let back = gts.cbor.read_uint(d, mut at)?
     let length = gts.cbor.read_uint(d, mut at)?
     let decoded = gts.cbor.read_uint(d, mut at)?
-    if length == 0 || length > back || back > origin { fail .Extent }
-    LocatedBlock { pin: stored_id(d, span), offset: origin - back, length, decoded }
+    LocatedBlock { pin: stored_id(d, span), offset: snapshot_child_start(origin, back, length)?, length, decoded }
 }
 
 priv fn snapshot_block(mut work: SnapshotWork, loc: LocatedBlock) -> Vec<u8> needs { RangeSource } fails { SnapshotFailure } {
     admit_snapshot(work, loc.length, loc.decoded)?
-    let data = snapshot_fetch(mut work, loc.offset, loc.length, true)?
-    admit_snapshot(work, loc.length, loc.decoded)?
+    // Reserve the inner decode before a carrier can spend the balance.
+    let before = work.blocks
+    work.decoded += loc.decoded
+    let attempt = try { snapshot_fetch(mut work, loc.offset, loc.length, true)? }
+    let data = match move attempt {
+        .Ok(bytes) => move bytes
+        .Err(reason) => {
+            if work.blocks == before { work.decoded -= loc.decoded }
+            fail reason
+        }
+    }
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(data, 0) else { fail .Identity }
     if end != loc.length { fail .Identity }
@@ -103,7 +118,6 @@ priv fn snapshot_block(mut work: SnapshotWork, loc: LocatedBlock) -> Vec<u8> nee
     if stored_check(keys, data, frame, .None) == .Some(.Mismatch) { fail .Identity }
     let stored = data[p.from..p.to]
     let decoded: Vec<u8> = []
-    work.decoded += loc.decoded
     if frame.storage == .Plain { decoded = stored.to_vec() }
     else if frame.storage is .Compressed { known: true, .. } {
         if !has_codec_header(stored, loc.decoded) || !inflate(stored, loc.decoded, mut decoded) { fail .Identity }

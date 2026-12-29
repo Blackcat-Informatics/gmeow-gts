@@ -11,14 +11,15 @@ pub struct SnapshotManifest {
     pub terms: u64
     pub quads: u64
     pub graphs: u64
+    priv descriptors: Option<(u64, LocatedBlock)> = .None
+    priv embedded: Map<u64, Vec<u8>> = Map.new()
     priv families: Map<u64, LocatedBlock> = Map.new()
 }
 
 priv fn native_manifest(d: [u8], loc: LocatedBlock) -> SnapshotManifest fails { SnapshotFailure, gts.cbor.Violation } {
     let at: u64 = 2
     let size = gts.cbor.read_array(d, mut at)?
-    if size == 8 { fail .Unsupported }
-    if size != 7 || gts.cbor.read_uint(d, mut at)? != 0 || gts.cbor.read_uint(d, mut at)? != 1 { fail .Structure }
+    if size != 7 && size != 8 || gts.cbor.read_uint(d, mut at)? != 0 || gts.cbor.read_uint(d, mut at)? != 1 { fail .Structure }
     let digest = gts.cbor.read_fixed(d, mut at, 32)?
     let terms = gts.cbor.read_uint(d, mut at)?
     let quads = gts.cbor.read_uint(d, mut at)?
@@ -32,15 +33,31 @@ priv fn native_manifest(d: [u8], loc: LocatedBlock) -> SnapshotManifest fails { 
         let family = gts.cbor.read_uint(d, mut at)?
         if i < 6 && family != i || i > 0 && family <= previous || family > 10 { fail .Structure }
         previous = family
-        if at < d.len() && d[at] == 0x82 { fail .Unsupported }
+        if at < d.len() && d[at] == 0x82 {
+            at += 1
+            if gts.cbor.read_uint(d, mut at)? != 3 { fail .Structure }
+            let start = at
+            let checked = NativeRead {}
+            let node = NativeNode { loc, end: family_count(result, family) }
+            native_records(d, mut at, result, node, NativeInterval { family }, mut checked)?
+            result.embedded.insert(family, d[start..at].to_vec())
+            continue
+        }
         result.families.insert(family, snapshot_location(d, mut at, loc.offset)?)
+    }
+    if size == 8 {
+        gts.cbor.read_record(d, mut at, 2)?
+        let mask = gts.cbor.read_uint(d, mut at)?
+        let catalog = snapshot_location(d, mut at, loc.offset)?
+        if catalog.length > 4096 || catalog.decoded > 4096 { fail .Structure }
+        result.descriptors = .Some((mask,catalog))
     }
     if at != d.len() { fail .Structure }
     move result
 }
 
 /// Fetch the default revision-1 manifest. An empty default is absent.
-/// Inline families and descriptor extensions are unsupported here.
+/// Core scans leave the optional descriptor catalog unopened.
 pub fn SnapshotClose.default_manifest(s: SnapshotClose, mut work: SnapshotWork)
     -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
     let .Some(loc) = s.manifest else { fail .Absent }
@@ -63,44 +80,68 @@ pub struct SnapshotRows {
     pub rows: Vec<[u64; 4]> = []
 }
 
-priv fn spog_rows(d: [u8], manifest: SnapshotManifest, loc: LocatedBlock) -> SnapshotRows
-    fails { SnapshotFailure, gts.cbor.Violation } {
-    let at: u64 = 2
-    let width = gts.cbor.read_array(d, mut at)?
-    let tag = gts.cbor.read_uint(d, mut at)?
-    if tag == 2 { fail .Unsupported }
-    if width != 3 || tag != 3 || gts.cbor.read_uint(d, mut at)? != 2 { fail .Structure }
-    let count = gts.cbor.read_array(d, mut at)?
-    if count != manifest.quads { fail .Structure }
-    let result = SnapshotRows { pin: loc.pin }
-    let last: [u64; 4] = [0; 4]
-    for i in 0..count {
-        gts.cbor.read_record(d, mut at, 4)?
-        let row: [u64; 4] = [0; 4]
-        let greater = false
-        for j in 0..4 {
-            let rank = gts.cbor.read_uint(d, mut at)?
-            if rank > manifest.terms || j < 3 && rank == 0 { fail .Structure }
-            if !greater && rank < last[j] { fail .Structure }
-            if rank > last[j] { greater = true }
-            row[j] = rank
-        }
-        if !greater { fail .Structure }
-        last = row
-        result.rows.push(row)
-    }
-    if at != d.len() { fail .Structure }
+/// Read the SPOG order from one page. A multi-page order requires scan.
+pub fn SnapshotManifest.spog_leaf(m: SnapshotManifest, mut work: SnapshotWork)
+    -> SnapshotRows needs { RangeSource } fails { SnapshotFailure } {
+    let read = native_read(m, mut work, NativeInterval { family: 2, single: true })?
+    if !read.missing.is_empty() { fail .Withheld }
+    let result = SnapshotRows { pin: read.verified[0] }
+    for entry in read.entries { result.rows.push(entry.key.fields) }
     move result
 }
 
-/// Read a located single-page SPOG family. A directory requires a
-/// traversal and returns Unsupported. Refusal supplies no absence.
-pub fn SnapshotManifest.spog_leaf(m: SnapshotManifest, mut work: SnapshotWork)
-    -> SnapshotRows needs { RangeSource } fails { SnapshotFailure } {
-    let .Some(loc) = m.families.get_cloned(2) else { fail .Structure }
-    let d = snapshot_block(mut work, loc)?
-    spog_rows(d, m, loc) catch {
-        gts.cbor.Violation { .. } => { fail .Structure }
-        _ => ?
+/// Load a pinned manifest at an absolute extent in a source of size total.
+pub fn pinned_manifest(mut work: SnapshotWork, total: u64, pin: [u8; 32], offset: u64, length: u64, decoded: u64)
+    -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
+    if offset > total || length == 0 || length > total - offset { fail .Extent }
+    fetch_native_manifest(mut work, LocatedBlock { pin, offset, length, decoded })?
+}
+
+/// Matching SPOG tuples in the requested order, with block evidence.
+/// A missing pin makes this result incomplete even if rows is empty.
+pub struct SnapshotMatches {
+    pub rows: Vec<[u64; 4]> = []
+    pub verified: Vec<[u8; 32]> = []
+    pub missing: Vec<[u8; 32]> = []
+}
+
+/// Scan a prefix in an advertised order under this manifest's pin.
+/// The prefix follows the selected order. A named scan excludes graph zero.
+pub fn SnapshotManifest.scan(m: SnapshotManifest, mut work: SnapshotWork, order: u64, prefix: [u64], named: bool)
+    -> SnapshotMatches needs { RangeSource } fails { SnapshotFailure } {
+    if order < 1 || order > 9 || prefix.len() > 4 { fail .Unsupported }
+    let family = order + 1
+    if !m.families.contains(family) && !m.embedded.contains(family) { fail .Unsupported }
+    let slots = permutation(family)?
+    let low: [u64; 4] = [0; 4]
+    let high: [u64; 4] = [std.u64.MAX; 4]
+    for i in 0..prefix.len() {
+        low[i] = prefix[i]
+        high[i] = prefix[i]
     }
+    if named && slots[0] == 3 && low[0] == 0 {
+        if high[0] == 0 { return SnapshotMatches {} }
+        low[0] = 1
+    }
+    let query = NativeInterval { family, low: .Some(NativeKey { fields: low }), high: .Some(NativeKey { fields: high }) }
+    let read = native_read(m, mut work, query)?
+    let result = SnapshotMatches { verified: move read.verified, missing: move read.missing }
+    for entry in read.entries {
+        let row: [u64; 4] = [0; 4]
+        for i in 0..4 { row[slots[i]] = entry.key.fields[i] }
+        if !named || row[3] > 0 { result.rows.push(row) }
+    }
+    move result
+}
+
+/// Inventory count and authenticated path for a named graph.
+/// A missing deciding page yields Withheld. Zero denotes a present empty graph.
+pub fn SnapshotManifest.graph_count(m: SnapshotManifest, mut work: SnapshotWork, id: u64)
+    -> (u64,Vec<[u8; 32]>) needs { RangeSource } fails { SnapshotFailure } {
+    if id == 0 || id > m.terms { fail .Absent }
+    let key = NativeKey { fields: [id,0,0,0] }
+    let read = native_read(m, mut work, NativeInterval { family: 1, low: .Some(duplicate_key(key)), high: .Some(move key) })?
+    if !read.missing.is_empty() { fail .Withheld }
+    if read.entries.is_empty() { fail .Absent }
+    (read.entries[0].count,move read.verified)
 }

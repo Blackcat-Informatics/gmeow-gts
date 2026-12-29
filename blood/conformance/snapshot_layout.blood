@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn tiny_read(d: [u8], pin: [u8; 32], loc: (u64,u64,u64), graph: u64)
+    -> Vec<[u8; 32]> needs { gts.RangeSource } fails { gts.SnapshotFailure } {
+    let work = gts.SnapshotWork {}
+    let layout = gts.pinned_manifest(mut work,d.len(),pin,loc.0,loc.1,loc.2)?
+    let (count,path) = layout.graph_count(mut work, graph)?
+    if count != 0 || path.is_empty() || path.len() != work.blocks && work.blocks != path.len()+1 { fail .Structure }
+    let evidence: Vec<[u8; 32]> = [layout.pin]
+    for item in path { if item != layout.pin { evidence.push(item) } }
+    if evidence.len() != work.blocks { fail .Structure }
+    evidence
+}
+
+priv fn tiny_packing(mut out: std.bytes.Bytes, d: [u8], file: str, source: gts.SnapshotProjection, graph: u64,
+    pin: [u8; 32]) -> bool fails { BadExpectation } {
+    let loc = last_layout(d,pin) catch { _ => { fail BadExpectation {} } }
+    let work = gts.SnapshotWork {}
+    let result = provide { gts.RangeSource.Bytes(d) } {
+        try {
+            let layout = gts.pinned_manifest(mut work,d.len(),pin,loc.0,loc.1,loc.2)?
+            if !layout.certify(mut work,source)? { return false }
+            tiny_read(d,pin,loc,graph)?
+        }
+    }
+    let .Ok(path) = result else { return false }
+    let withheld = path[path.len()-1]
+    let missing = provide { NativeSource(d,.Some(withheld)) } { try { tiny_read(d,pin,loc,graph)? } }
+    if !(missing is .Err(.Withheld)) { return false }
+    out.push_str("{\"file\":\"$file\",\"manifest\":\"${std.enc.hex_str(pin)}\",\"start\":${loc.0},\"encoded_length\":${loc.1},\"decoded_length\":${loc.2}")
+    out.push_str(",\"empty_graph\":{\"operation\":\"quad scan in the named graph\",\"outcome\":\"absent\",\"evidence\":[")
+    for i in 0..path.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("\"${std.enc.hex_str(path[i])}\"")
+    }
+    out.push_str("],\"withheld\":\"${std.enc.hex_str(withheld)}\",\"withheld_outcome\":\"incomplete\"}}")
+    true
+}
+
+priv fn native_boundaries(mut out: std.bytes.Bytes) -> bool {
+    let max = std.u64.MAX
+    let key = std.bytes.Bytes.new()
+    key.push_bytes(b"\x84")
+    for i in 0..4 { snap_uint(mut key,max) }
+    let .Ok(child) = try { gts.snapshot_child_start(max,1,1)? } else { return false }
+    if !(try { gts.snapshot_child_start(child,max,1)? } is .Err(.Extent))
+        || !(try { gts.snapshot_child_start(max,1,2)? } is .Err(.Extent)) { return false }
+    out.push_str(",\"uint_boundaries\":{\"full_width_quad_key\":\"${std.enc.hex_str(key)}\",\"last_parent_start\":\"$max\",\"backward_distance\":1,\"encoded_length\":1,\"child_start\":\"$child\"")
+    out.push_str(",\"invalid_extents\":[{\"parent\":\"$child\",\"back\":\"$max\",\"encoded\":1},{\"parent\":\"$max\",\"back\":\"1\",\"encoded\":2}]}")
+    true
+}
+
+priv fn native_layout(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, name: str, desc: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let source = native_source(root,m,name,desc,"source.bin")?
+    let data = checked_load(root,m,resolve_input(m,name,"snapshot.bin")?)?
+    let pin = proof_digest(desc.field("pin")?)?
+    let (start,length,decoded) = last_layout(data.bytes,pin) catch { _ => { fail BadExpectation {} } }
+    let work = gts.SnapshotWork {}
+    provide { gts.RangeSource.Bytes(data.bytes) } {
+        let .Ok(layout) = try { gts.pinned_manifest(mut work,data.bytes.len(),pin,start,length,decoded)? } else { return false }
+        let .Ok(true) = try { layout.certify(mut work,source)? } else { return false }
+        emit_hex(mut out,"dataset_digest",source.digest)
+        emit_hex(mut out,"pin",layout.pin)
+        out.push_str(",\"manifest\":{\"start\":$start,\"encoded_length\":$length,\"decoded_length\":$decoded},\"dictionary\":[")
+        for i in 0..layout.terms {
+            let .Ok(term) = try { layout.resolve_term(mut work,i+1,1048576)? } else { return false }
+            if i > 0 { out.push_str(",") }
+            out.push_str("[${i+1},\"${std.enc.hex_str(term)}\"]")
+        }
+        out.push_str("],\"graphs\":[")
+        for i in 0..source.graphs.len() {
+            if i > 0 { out.push_str(",") }
+            let (id,n) = source.graphs[i]
+            out.push_str("[$id,$n]")
+        }
+        out.push_str("]")
+        let .Ok(rows) = try { layout.scan(mut work,1,[],false)? } else { return false }
+        if !rows.missing.is_empty() { return false }
+        emit_matches(mut out,"quads_spog",rows)
+    }
+    let tiny = desc.field("tiny_packings")?
+    let projection = native_source(root,m,name,tiny,"tiny-source.bin")?
+    if projection.rows.len() != 1 || projection.graphs.len() != 1 { return false }
+    let graph = projection.graphs[0].0
+    let state = proof_digest(tiny.field("source_state")?)?
+    out.push_str(",\"tiny_packings\":{\"source_state\":\"${std.enc.hex_str(state)}\",\"graph_id\":$graph,\"matching_row\":${std.json.encode(projection.rows[0][..].to_vec())}")
+    emit_hex(mut out,"dataset_digest",projection.digest)
+    for packing in ["inline","located"] {
+        let item = tiny.field(packing)?
+        let file = item.field("file")?.as_str()?.clone()
+        let bytes = checked_load(root,m,resolve_input(m,name,file)?)?
+        out.push_str(",\"$packing\":")
+        if !tiny_packing(mut out,bytes.bytes,file,projection,graph,proof_digest(item.field("manifest")?)?)? { return false }
+    }
+    out.push_str("}")
+    native_boundaries(mut out)
+}
