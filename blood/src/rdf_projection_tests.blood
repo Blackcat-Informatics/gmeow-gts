@@ -39,3 +39,78 @@ test "RDF projection omits a fully hidden graph and keeps only explicit visible 
     assert whole.empty_graph_names.len() == 2 && whole.empty_graph_names.contains(5)
     assert !whole.empty_graph_names.contains(3)
 }
+
+test "Projected import preserves lexical case and empty names through both visibility scopes" {
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    let other = Quad { subject: 0, predicate: 1, object: 3, graph: .None }
+    let state = GraphState {
+        name: [0; 32], first_segment: 0, segment: 0, position: 0,
+        visible_content: VisibleContent {}, blobs: [], values: [], verified: [],
+        content: FoldContent {
+            terms: [.Iri("s"), .Iri("p"),
+                .Language { lexical: "x", language: "EN", direction: .None },
+                .Language { lexical: "x", language: "en", direction: .None },
+                .Iri("g"), .Iri("hidden")],
+            lines: [.Annotation(Annotation { row: q, count: 3 }), .Quad(q),
+                .Quad(other), .EmptyGraph(4), .EmptyGraph(5)],
+            visible_lines: [0, 2, 3],
+        },
+    }
+    for scope in [ProjectionScope.Visible, .Whole] {
+        let .Ok(actual) = try { snapshot_projection(state, scope, Capacity {})? } else {
+            assert false
+            return
+        }
+        let plain = state.clone()
+        plain.content.lines = [.Quad(other), .EmptyGraph(4), .Quad(q)]
+        plain.content.visible_lines = [0, 1, 2]
+        if scope is .Whole {
+            plain.content.lines.push(.EmptyGraph(5))
+            plain.content.visible_lines.push(3)
+        }
+        let n: u64 = if scope is .Whole { 2 } else { 1 }
+        assert actual.rows.len() == 2 && actual.graphs.len() == n
+        assert actual.terms.len() == 4 + n
+        assert actual.terms[actual.terms.len()-2].scalar == b"\x84\x02\x61x\x02\x62EN"
+        assert actual.terms[actual.terms.len()-1].scalar == b"\x84\x02\x61x\x02\x62en"
+        for (_, count) in actual.graphs { assert count == 0 }
+        for variant in [ProjectionScope.Visible, .Whole] {
+            let .Ok(imported) = try { snapshot_projection(plain, variant, Capacity {})? } else {
+                assert false
+                return
+            }
+            assert imported.digest == actual.digest
+            assert imported.rows == actual.rows && imported.graphs == actual.graphs
+        }
+    }
+}
+
+test "RDF import retains a relative empty name and nonstandard literal texts byte for byte" {
+    let q = Quad { subject: 0, predicate: 1, object: 3, graph: .None }
+    let state = GraphState {
+        name: [0; 32], first_segment: 0, segment: 0, position: 0,
+        visible_content: VisibleContent {}, blobs: [], values: [], verified: [],
+        content: FoldContent {
+            terms: [.Iri("s"), .Iri("p"), .Iri("g"),
+                .Language { lexical: "a\n", language: "NO TAG", direction: .Some(.RightToLeft) },
+                .Iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"),
+                .Typed { lexical: "x", datatype: 4 }],
+            lines: [.EmptyGraph(2), .Quad(q),
+                .Quad(Quad { subject: 0, predicate: 1, object: 5, graph: .None })],
+            visible_lines: [0],
+        },
+    }
+    let .Ok(empty) = try { snapshot_projection(state,.Visible,Capacity {})? } else {
+        assert false
+        return
+    }
+    assert empty.rows.is_empty() && empty.graphs == [(1,0)]
+    assert empty.terms.len() == 1 && empty.terms[0].scalar == b"\x82\x01\x61g"
+    let .Ok(all) = try { snapshot_projection(state,.Whole,Capacity {})? } else {
+        assert false
+        return
+    }
+    assert all.rows.len() == 2 && all.graphs == [(1,0)]
+    assert all.terms[all.terms.len()-2].scalar == b"\x84\x02\x62a\n\x04\x66NO TAG"
+    assert all.terms[all.terms.len()-1].scalar == b"\x84\x02\x61x\x01\x78\x35http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+}

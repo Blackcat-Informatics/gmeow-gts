@@ -166,3 +166,59 @@ test "P1 a local array ending on a known boundary does not establish its own sta
     assert w.reaches(d, 0) && !w.reaches(d, 1) && w.reaches(d, 3)
     assert w.reaches(d, 4) && !w.reaches(d, d.len())
 }
+
+test "P1 signed endpoints and shortest negative heads preserve the full argument" {
+    for (n, encoded) in [(0u64,"20"),(23,"37"),(24,"3818"),(255,"38ff"),(256,"390100"),
+                         (std.u64.MAX,"3bffffffffffffffff")] {
+        let e = Encoder.new()
+        e.negative(n)?
+        let d = e.finish()?
+        assert d.view_of() == hex(encoded).view_of()
+        let at: u64 = 0
+        let h = read_integer(d,mut at)?
+        assert h.major == NEGATIVE && h.arg == n && at == d.len()
+        at = 0
+        assert try { read_uint(d,mut at)? } is .Err(_)
+    }
+    for s in ["3817","3900ff","3a0000ffff","3b00000000ffffffff"] {
+        let at: u64 = 0
+        let .Err(v) = try { read_integer(hex(s),mut at)? } else {
+            assert false
+            return
+        }
+        assert v.reason == .NotDeterministic && v.at == 0
+    }
+}
+
+test "P1 present empty values and an all-zero digest remain distinct from absent" {
+    let e = Encoder.new()
+    e.array(6)?
+    e.array(1)?
+    e.uint(1)?
+    e.array(2)?
+    e.uint(2)?
+    e.uint(0)?
+    e.array(2)?
+    e.uint(2)?
+    e.bytes(b"")?
+    e.array(2)?
+    e.uint(2)?
+    e.text("")?
+    e.array(2)?
+    e.uint(2)?
+    e.array(0)?
+    e.array(2)?
+    e.uint(2)?
+    e.bytes([0u8;32])?
+    let data = e.finish()?
+    assert data.view_of() == hex("868101820200820240820260820280820258200000000000000000000000000000000000000000000000000000000000000000").view_of()
+    let at: u64 = 0
+    read_record(data,mut at,6)?
+    assert !read_option(data,mut at)?
+    assert read_option(data,mut at)? && read_uint(data,mut at)? == 0
+    assert read_option(data,mut at)? && read_bytes(data,mut at)?.len() == 0
+    assert read_option(data,mut at)? && read_text(data,mut at)?.len() == 0
+    assert read_option(data,mut at)? && read_array(data,mut at)? == 0
+    assert read_option(data,mut at)? && read_fixed(data,mut at,32)?.len() == 32
+    assert at == data.len()
+}

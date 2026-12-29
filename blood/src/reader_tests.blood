@@ -623,3 +623,21 @@ test "P1 plain payload checks distinguish decoded length and digest from a forei
         if mode == 4 { assert f.payload == .Damaged && f.findings[0].reason == .Some(.WrongType) }
     }
 }
+
+test "P7 whole result preserves independent capacity and hostile limit fields" {
+    let cap = Capacity {
+        stored_bytes_per_frame: 1, decoded_bytes_per_frame: 2, labelling_units: 3,
+        cryptographic_units: 4, labelled_lines: 5, decoded_bytes_per_read: 6,
+        items_per_read: 7, rebuilt_bytes_per_read: 8, formed_bytes_per_read: 9,
+        labelled_bytes_per_read: 10,
+    }
+    let limits = MarkLimits {
+        stored_bytes_per_frame: 11, decoded_bytes_per_frame: 12, labelling_units: 13,
+        labelled_lines: 14, decoded_bytes_per_read: 15, rebuilt_bytes_per_read: 16,
+        formed_bytes_per_read: 17, labelled_bytes_per_read: 18,
+    }
+    let report = read(PLAIN, ReadOptions { capacity: cap, marks: .Some(limits) })?
+    let out = std.bytes.Bytes.new()
+    report.encode(mut out)?
+    assert std.enc.hex_str(out.view_of()[..30]) == "870103808b0102030405060708090a018202880b0c0d0e0f101112828080"
+}
