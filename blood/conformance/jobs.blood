@@ -188,6 +188,9 @@ priv fn job_row(
     if access == "operation" && parts.before == "P12/working-state-handoff/pair.json" {
         return handoff_job(mut out,root,m,job,id)?
     }
+    if access == "operation" && (id == "P12/validation-delivery.json#0" || id == "P12/state-operations.json#61") {
+        return validation_time(mut out,root,m,job,id)?
+    }
     if access == "operation" && (id == "P12/validation-delivery.json#1" || id == "P12/publication.json#44"
         || id == "P12/state-operations.json#62") {
         return validation_pack(mut out,root,m,job,id)?

@@ -3,7 +3,7 @@
 
 namespace gts
 
-// FIPS 204 ML-DSA-65. The polynomials have 256 coefficients, with
+// FIPS 204 ML-DSA-65 and ML-DSA-87. The polynomials have 256 coefficients, with
 // ordinary residues in [0, q) throughout the NTT. Products fit in 46 bits.
 const ML_Q: u64 = 8380417
 const ML_GAMMA1: u64 = 524288
@@ -66,17 +66,21 @@ priv fn ml_inverse(mut a: [u64; 256], roots: [u64; 256]) {
 
 /// SampleInBall with exactly 49 signed positions.
 priv fn ml_challenge(seed: [u8]) -> [u64; 256] {
+    ml_challenge_weight(seed,49)
+}
+
+priv fn ml_challenge_weight(seed: [u8],weight: u64) -> [u64;256] {
     let h = std.crypto.Shake256.new()
     h.update(seed)
     let signs: [u8; 8] = [0; 8]
     h.squeeze(mut signs)
     let out: [u64; 256] = [0; 256]
     let byte: [u8; 1] = [0]
-    for i in 207..256 {
+    for i in 256-weight..256 {
         h.squeeze(mut byte)
         while byte[0].to_u64() > i { h.squeeze(mut byte) }
         let j = byte[0].to_u64()
-        let bit = i - 207
+        let bit = i - (256-weight)
         let sign = (signs[bit / 8] >> (bit % 8).to_u8()) & 1
         out[i] = out[j]
         out[j] = if sign == 0 { 1 } else { ML_Q - 1 }
@@ -129,18 +133,18 @@ priv fn ml_unpack(bytes: [u8], width: u64, mut out: [u64; 256]) {
 
 /// HintBitUnpack rejects out-of-order indices, invalid endpoints and
 /// nonzero unused bytes before accepting the sparse hint vector.
-priv fn ml_hints(encoded: [u8], mut hints: [[bool; 256]; 6]) -> bool {
+priv fn ml_hints(encoded: [u8], rows: u64, omega: u64, mut hints: [[bool; 256]; 8]) -> bool {
     let start: u64 = 0
-    for i in 0..6 {
-        let end = encoded[ML_OMEGA + i].to_u64()
-        if end < start || end > ML_OMEGA { return false }
+    for i in 0..rows {
+        let end = encoded[omega + i].to_u64()
+        if end < start || end > omega { return false }
         for j in start..end {
             if j > start && encoded[j - 1] >= encoded[j] { return false }
             hints[i][encoded[j].to_u64()] = true
         }
         start = end
     }
-    for j in start..ML_OMEGA { if encoded[j] != 0 { return false } }
+    for j in start..omega { if encoded[j] != 0 { return false } }
     true
 }
 
@@ -172,28 +176,45 @@ priv fn ml_mu(key: [u8], message: [u8], context: [u8]) -> [u8; 64] {
 /// pure ML-DSA. Its length occupies exactly one byte.
 priv fn ml_verify(key: [u8], message: [u8], signature: [u8], context: [u8]) -> bool {
     if key.len() != 1952 || signature.len() != 3309 || context.len() > 255 { return false }
-    let hints: [[bool; 256]; 6] = [[false; 256]; 6]
-    if !ml_hints(signature[3248..], mut hints) { return false }
+    ml_check(key,message,signature,context,false)
+}
+
+/// Verify the pure FIPS 204 signature of a DER signed attribute set.
+/// P11 fixes an empty context and the largest parameter set.
+pub fn verify_ml87(key: [u8],message: [u8],signature: [u8]) -> bool {
+    if key.len() != 2592 || signature.len() != 4627 { return false }
+    ml_check(key,message,signature,b"",true)
+}
+
+priv fn ml_check(key: [u8],message: [u8],signature: [u8],context: [u8],archival: bool) -> bool {
+    let rows: u64 = if archival { 8 } else { 6 }
+    let cols = rows-1
+    let omega = if archival { 75 } else { ML_OMEGA }
+    let weight: u64 = if archival { 60 } else { 49 }
+    let beta = if archival { 120 } else { ML_BETA }
+    let length = rows*8
+    let hints: [[bool;256];8] = [[false;256];8]
+    if !ml_hints(signature[length+640*cols..],rows,omega,mut hints) { return false }
     let roots = ml_roots()
-    let z: [[u64; 256]; 5] = [[0; 256]; 5]
-    for j in 0..5 {
-        let start = 48 + 640 * j
+    let z: [[u64; 256]; 7] = [[0; 256]; 7]
+    for j in 0..cols {
+        let start = length + 640 * j
         ml_unpack(signature[start..start + 640], 20, mut z[j])
         for i in 0..256 {
             let n = z[j][i]
-            if n <= ML_BETA || n >= 2 * ML_GAMMA1 - ML_BETA { return false }
+            if n <= beta || n >= 2 * ML_GAMMA1 - beta { return false }
             z[j][i] = (ML_Q + ML_GAMMA1 - n) % ML_Q
         }
         ml_ntt(mut z[j], roots)
     }
     let mu = ml_mu(key, message, context)
-    let c = ml_challenge(signature[..48])
+    let c = ml_challenge_weight(signature[..length],weight)
     ml_ntt(mut c, roots)
     let check = std.crypto.Shake256.new()
     check.update(mu)
-    for r in 0..6 {
+    for r in 0..rows {
         let row: [u64; 256] = [0; 256]
-        for j in 0..5 { ml_accumulate(mut row, key[..32], r, j, z[j]) }
+        for j in 0..cols { ml_accumulate(mut row, key[..32], r, j, z[j]) }
         let t: [u64; 256] = [0; 256]
         let start = 32 + 320 * r
         ml_unpack(key[start..start + 320], 10, mut t)
@@ -210,7 +231,12 @@ priv fn ml_verify(key: [u8], message: [u8], signature: [u8], context: [u8]) -> b
         }
         check.update(packed)
     }
-    let digest: [u8; 48] = [0; 48]
+    if archival {
+        let digest = [0u8;64]
+        check.squeeze(mut digest)
+        return digest[..] == signature[..64]
+    }
+    let digest = [0u8;48]
     check.squeeze(mut digest)
     digest[..] == signature[..48]
 }

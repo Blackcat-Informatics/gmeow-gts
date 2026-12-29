@@ -4654,5 +4654,15 @@
   ["P12", 208, 209, "21543e4fce5c402d9064a0afa4dad9aca561cea7606b5486285923494dd5f73c", "P12/working-state-handoff/pair.json#controls/16"],
   ["P12", 35, 36, "96507619e40e38c090ca6ead7e3e8cfe4aad4d57327448e1f332d86c0a2495c7", "P12/working-state-handoff/pair.json#controls/17"],
   ["P12", 996, 997, "f7869e354686d96b3482776ed2e852dc0b80059d172f24b73dae9f858d5e9a85", "P12/working-state-handoff/pair.json#controls/18"],
-  ["P12", 959, 960, "ef0e7573d942b444a8db063591b5ecb7b63bc53e0d5473d14269c9bd15e88682", "P12/working-state-handoff/pair.json#controls/19"]
+  ["P12", 959, 960, "ef0e7573d942b444a8db063591b5ecb7b63bc53e0d5473d14269c9bd15e88682", "P12/working-state-handoff/pair.json#controls/19"],
+  ["P12", 626, 630, "1311883c73a2dc5a77dea8d150af47e3842e2dcda561b39e17243706ec4eb078", "P12/validation-delivery.json#0"],
+  ["P12", 631, 636, "c3e54419e9159f43270846772e26057bed557861580267603a365b81a5a7b853", "P12/validation-delivery.json#0"],
+  ["P12", 627, 630, "cc6b072365523e6163e00b383bc312aa84a84384522368f06ca368b890f07b2b", "P12/state-operations.json#61"],
+  ["P11", 40, 54, "30fb8218a6f529de6b11a78fefb1b1f76c12871fcf3942034aa6bb8e310a1776", "P12/validation-delivery.json#0"],
+  ["P11", 117, 127, "7b5f15b1b01e21aff5ee157ae89acfdac88643fe6184b124707505fd720b2574", "P12/validation-delivery.json#0"],
+  ["P11", 128, 142, "0d6342d59cb9a26b3473b80b8d853a7a52ce93f1aa3b5d1a4fb1a82550a73d8a", "P12/validation-delivery.json#0"],
+  ["P11", 153, 171, "fb73cbbf12608e107ee2b99a940df8a65dc479f97f8e290b1b5b7f429d320f88", "P12/validation-delivery.json#0"],
+  ["P11", 178, 179, "59db7fe1809bf4afd3984e79cc4d217f5f0f9e139740e9b3c7dc8fe16d1f248c", "P12/validation-delivery.json#0"],
+  ["P11", 183, 186, "f961f9ed95ab33954fdb59c578a03f6c343a097b4398490e6e355c628edac396", "P12/validation-delivery.json#0"],
+  ["P11", 202, 209, "d3659b3db392638cb64247f0ba632a9a9975bf2c628b4f4aa04b4fb1d61511f5", "P12/validation-delivery.json#0"]
 ]
