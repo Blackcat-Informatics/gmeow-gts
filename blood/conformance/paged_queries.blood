@@ -195,9 +195,12 @@ priv fn paged_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.
     let rows = doc.field("cases")?
     for j in 0..index { let _ = next_part(mut rows)? }
     let c = next_part(mut rows)?.field("input")?
-    if c.opt_field("kind")? is .Some(_) { return false }
+
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${data.hash}\",\"result\":{")
-    let ok = if c.opt_field("drivers")? is .Some(_) { paged_drivers(mut out,c,doc.field("projection")?)? }
+    let ok = if c.opt_field("kind")? is .Some(_) {
+        let table = checked_load(root,m,"P10/snapshot-descriptors/ucd-17.0.0.json")?
+        paged_index(mut out,c,doc,data.bytes,table.bytes)?
+    } else if c.opt_field("drivers")? is .Some(_) { paged_drivers(mut out,c,doc.field("projection")?)? }
         else if c.opt_field("forward")? is .Some(_) || c.opt_field("member_local_to_global")? is .Some(_) { paged_mapping(mut out,c)? }
         else { paged_fold(mut out,c)? }
     out.push_str("}")

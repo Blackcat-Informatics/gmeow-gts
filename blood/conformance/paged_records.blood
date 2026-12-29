@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn paged_terms(c: std.json.Cursor) -> Vec<(u64,str,str)> fails { std.json.Bad,BadExpectation } {
+    let list = c.field("dictionary")?
+    let terms: Vec<(u64,str,str)> = [(0,"","")]
+    while list.next_elem()? is .Some(item) {
+        let term = item
+        let tag = next_part(mut term)?.as_u64()?
+        let lexical = next_part(mut term)?.as_str()?.clone()
+        let datatype = ""
+        if tag == 2 {
+            if next_part(mut term)?.as_u64()? != 1 { fail BadExpectation {} }
+            datatype = next_part(mut term)?.as_str()?.clone()
+        } else if tag != 1 { fail BadExpectation {} }
+        terms.push((tag,move lexical,move datatype))
+    }
+    move terms
+}
+
+priv fn decision_unavailable(mut out: std.bytes.Bytes,c: std.json.Cursor,reason: str) fails { std.json.Bad } {
+    let required = c.opt_field("invocation")? is .Some(mode) && mode.as_str()? == "required"
+        && c.opt_field("requirement")? is .Some(policy) && policy.as_str()? == "required"
+    if required { out.push_str("\"outcome\":\"incomplete\",\"reason\":\"$reason\"") }
+    else { out.push_str("\"outcome\":\"core\",\"finding\":\"$reason\"") }
+}
+
+priv fn paged_text(mut out: std.bytes.Bytes,c: std.json.Cursor,index: gts.PagedIndex,u: gts.DescriptorUnicode,
+    terms: [(u64,str,str)],rows: [gts.Quad]) -> bool fails { std.json.Bad,BadExpectation } {
+    if !index.parameters.is_empty() { return false }
+    let source: Vec<gts.IndexedLiteral> = []
+    for q in rows {
+        if terms[q.object].0 != 2 { continue }
+        if index.kind == 1 && terms[q.predicate].1 != "http://www.w3.org/2000/01/rdf-schema#label" { continue }
+        source.push(gts.IndexedLiteral { subject: q.subject,text: terms[q.object].1.clone() })
+    }
+    let records: Vec<gts.PagedRecord> = []
+    if index.kind == 1 {
+        for e in u.entries(source) { records.push(gts.text_record(e.0,e.1,.Some(e.2.clone()))) }
+    } else {
+        for e in u.postings(source) {
+            for subject in e.1 { records.push(gts.text_record(e.0,subject,.None)) }
+        }
+    }
+    if !index.certifies(records) { return false }
+    if c.opt_field("changed_audience")? is .Some(change) && change.as_bool()? {
+        decision_unavailable(mut out,c,"binding")?
+        return true
+    }
+    if c.opt_field("omit_record")? is .Some(omit) {
+        let skip = omit.as_u64()?
+        if skip >= index.records.len() { return false }
+        let certified = index.certifies_omission(records,skip)
+        out.push_str("\"certified\":$certified,\"may_exclude\":$certified")
+        return true
+    }
+    if c.opt_field("replace_last_fence")? is .Some(item) {
+        let pair = item
+        let text = next_part(mut pair)?.as_str()?.clone()
+        let fence = gts.text_record(text,next_part(mut pair)?.as_u64()?,.None)
+        if index.last_fence(fence.key) { return false }
+        decision_unavailable(mut out,c,"payload")?
+        return true
+    }
+    let token = c.field("token")?.as_str()?
+    let missing = if c.opt_field("missing_leaf")? is .Some(v) { v.as_u64()? } else { std.u64.MAX }
+    let leaves: Set<u64> = Set.new()
+    let result: Vec<u64> = []
+    let i: u64 = 0
+    for e in u.postings(source) {
+        for subject in e.1 {
+            if e.0 == token {
+                if index.leaves[i] == missing {
+                    decision_unavailable(mut out,c,"withheld")?
+                    return true
+                }
+                leaves.insert(index.leaves[i])
+                result.push(subject)
+            }
+            i += 1
+        }
+    }
+    out.push_str("\"subjects\":${std.json.encode(result)},\"deciding_leaves\":${leaves.len()}")
+    true
+}
+
+priv fn paged_graph(mut out: std.bytes.Bytes,c: std.json.Cursor,index: gts.PagedIndex,edges: [(u64,u64)])
+    -> bool fails { std.json.Bad,BadExpectation } {
+    let records: Vec<gts.PagedRecord> = []
+    let nodes: Vec<u64> = []
+    let objects: Vec<u64> = []
+    for pair in edges { nodes.push(pair.0)
+        objects.push(pair.1) }
+    if index.kind == 5 {
+        nodes.sort_by { a,b => a.cmp(b) }
+        nodes.dedup()
+        objects.sort_by { a,b => a.cmp(b) }
+        objects.dedup()
+        for node in nodes { records.push(gts.numeric_record([1,node])) }
+        for node in objects { records.push(gts.numeric_record([2,node])) }
+        if !index.certifies(records) { return false }
+        let rank = c.field("rank")?.as_u64()?
+        let present = if c.field("role")?.as_u64()? == 1 { nodes.contains(rank) } else { objects.contains(rank) }
+        let outcome = if present { "candidate" } else { "absent" }
+        out.push_str("\"outcome\":\"$outcome\"")
+        return true
+    }
+    let graph = gts.predicate_graph(edges)
+    for obj in objects { nodes.push(obj) }
+    nodes.sort_by { a,b => a.cmp(b) }
+    nodes.dedup()
+    for n in nodes {
+        let .Some(component) = graph.components.get_cloned(n) else { return false }
+        records.push(gts.numeric_record([1,n,component]))
+    }
+    for pair in graph.edges { records.push(gts.numeric_record([2,pair.0,pair.1])) }
+    for n in nodes { if graph.cycles.contains(n) { records.push(gts.numeric_record([3,n])) } }
+    if !index.certifies(records) { return false }
+    let (start,end) = rank_pair(c.field("edge")?)?
+    if !c.field("positive_length")?.as_bool()? && start == end && nodes.contains(start) {
+        out.push_str("\"candidate\":true")
+    } else if graph.reaches(start,end) {
+        out.push_str("\"candidate\":true,\"verify_edges\":true")
+    } else { out.push_str("\"outcome\":\"absent\"") }
+    true
+}
+
+priv fn paged_integer(mut out: std.bytes.Bytes,c: std.json.Cursor,index: gts.PagedIndex,
+    terms: [(u64,str,str)],edges: [(u64,u64)]) -> bool fails { std.json.Bad } {
+    if index.parameters[2] != 3 { return false }
+    let target = c.field("integer_equal")?.as_u64()?
+    let records: Vec<gts.PagedRecord> = []
+    let candidates: Vec<u64> = []
+    let matches: Vec<u64> = []
+    for edge in edges {
+        let term = terms[edge.1]
+        let integer = term.2 == "http://www.w3.org/2001/XMLSchema#integer"
+        let record = gts.integer_record(edge.0,edge.1,term.1,integer)
+        let residual = gts.integer_record(edge.0,edge.1,"",false)
+        let wanted = gts.integer_record(edge.0,edge.1,"$target",true)
+        if record.key == residual.key || record.key == wanted.key {
+            candidates.push(edge.0)
+            if integer && (try std.num.parse_u64(term.1)).ok() == .Some(target) { matches.push(edge.0) }
+        }
+        records.push(move record)
+    }
+    records.sort_by { a,b => a.key.cmp(b.key) }
+    if !index.certifies(records) { return false }
+    candidates.sort_by { a,b => a.cmp(b) }
+    matches.sort_by { a,b => a.cmp(b) }
+    out.push_str("\"candidate_subjects\":${std.json.encode(candidates)},\"matching_subjects\":${std.json.encode(matches)}")
+    true
+}
+
+priv fn paged_statistics(mut out: std.bytes.Bytes,index: gts.PagedIndex,rows: [gts.Quad],edges: [(u64,u64)]) -> bool {
+    let k = index.parameters[2]
+    if k == 0 || k > 64 { return false }
+    let subjects: Set<u64> = Set.new()
+    let frequency: Map<u64,u64> = Map.new()
+    for pair in edges {
+        subjects.insert(pair.0)
+        frequency.insert(pair.1,(frequency.get_cloned(pair.1) ?? 0)+1)
+    }
+    let records: Vec<gts.PagedRecord> = [gts.numeric_record([1,edges.len(),subjects.len(),frequency.len()])]
+    let top: Vec<(u64,u64)> = []
+    for rank in frequency.keys_view() { top.push((rank,frequency.get_cloned(rank) ?? 0)) }
+    top.sort_by { a,b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    let chosen: Vec<u64> = []
+    for i in 0..std.num.min(top.len(),k) { chosen.push(top[i].0) }
+    chosen.sort_by { a,b => a.cmp(b) }
+    for rank in chosen { records.push(gts.numeric_record([2,rank,frequency.get_cloned(rank) ?? 0])) }
+    let groups: Map<Vec<u64>,u64> = Map.new()
+    for subject in subjects.items_view() {
+        let ps: Vec<u64> = []
+        for row in rows {
+            if row.subject == subject && (row.graph ?? 0) == index.parameters[0] { ps.push(row.predicate) }
+        }
+        ps.sort_by { a,b => a.cmp(b) }
+        ps.dedup()
+        let count = groups.get_cloned(ps) ?? 0
+        groups.insert(move ps,count+1)
+    }
+    let keys: Vec<Vec<u64>> = []
+    for key in groups.keys_view() { keys.push(key.clone()) }
+    keys.sort_by { a,b => a.cmp(b) }
+    for key in keys { records.push(gts.predicate_record(key,groups.get_cloned(key) ?? 0)) }
+    if !index.certifies(records) { return false }
+    out.push_str("\"can_prune\":false")
+    true
+}
+
+priv fn paged_index(mut out: std.bytes.Bytes,c: std.json.Cursor,doc: std.json.Cursor,d: [u8],table: [u8])
+    -> bool fails { std.json.Bad,BadExpectation } {
+    let kind = c.field("kind")?.as_u64()?
+    let offset = doc.field("catalog_offset")?.as_u64()?
+    let .Ok(index) = try { gts.standalone_index(d,offset,kind)? } else { return false }
+    let projection = doc.field("projection")?
+    let terms = paged_terms(projection)?
+    let entries = projection.field("quads")?
+    let rows: Vec<gts.Quad> = []
+    while entries.next_elem()? is .Some(item) {
+        let row = query_quad(item)?
+        if row.object >= terms.len() || row.predicate >= terms.len() || row.subject >= terms.len() { return false }
+        rows.push(row)
+    }
+    if kind <= 2 {
+        let .Ok(u) = try { gts.DescriptorUnicode.load(table)? } else { return false }
+        return paged_text(mut out,c,index,u,terms,rows)?
+    }
+    if index.parameters.len() != (if kind == 3 || kind == 6 { 3 } else { 2 }) { return false }
+    let edges: Vec<(u64,u64)> = []
+    for row in rows {
+        if row.predicate == index.parameters[1] && (row.graph ?? 0) == index.parameters[0] { edges.push((row.subject,row.object)) }
+    }
+    if kind == 3 { return paged_statistics(mut out,index,rows,edges) }
+    if kind == 6 { return paged_integer(mut out,c,index,terms,edges)? }
+    paged_graph(mut out,c,index,edges)?
+}

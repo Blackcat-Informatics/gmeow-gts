@@ -45,7 +45,7 @@ pub struct DescriptorDecision {
 }
 
 priv fn descriptor_law(kind: u64, revision: u64) -> Option<(u64,Vec<u64>)> {
-    if revision != 1 { return .None }
+    if revision != 1 && !(revision == 2 && kind >= 1 && kind <= 3) { return .None }
     match kind {
         1 => .Some((1,[2]))
         2 => .Some((1,[3]))
@@ -59,6 +59,8 @@ priv fn descriptor_law(kind: u64, revision: u64) -> Option<(u64,Vec<u64>)> {
 
 priv fn descriptor_issue(d: DescriptorOffer) -> Option<str> {
     if d.withheld { return .Some("withheld") }
+    // The revision 1 invocation has no paged record evaluator.
+    if d.revision != 1 { return .Some("unsupported") }
     let .Some(law) = descriptor_law(d.kind,d.revision) else { return .Some("unsupported") }
     if d.requirement < 1 || d.requirement > 2 || d.coverage < 1 || d.coverage > 4 { return .Some("unsupported") }
     if !d.valid_payload || d.coverage != law.0 || d.serves != law.1 { return .Some("payload") }
