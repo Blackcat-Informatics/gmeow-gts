@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn publication_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,c: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let label = c.field("label")?.as_str()?
+    if label != "clear" && label != "private" { return false }
+    let encrypted = label == "private"
+    let path = "P12/$label-0.gts"
+    let target = "$label-1.gts"
+    let refs = job.field("references")?
+    if job.field("input_file")?.as_str()? != path || refs.field("input_file")?.as_str()? != path
+        || c.field("input_file")?.as_str()? != "$label-0.gts" || refs.field("output_file")?.as_str()? != "P12/$target" { fail BadExpectation {} }
+    let source = checked_load(root,m,path)?
+    if source.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let request = std.enc.hex_decode_vec(c.field("request_hex")?.as_str()?)?
+    if std.enc.hex_str(gts.hash.Contexts.new().unit_digest(request)) != c.field("request_digest")?.as_str()? { fail BadExpectation {} }
+    let (initial,next) = gts.publication_example(request,encrypted) catch { _ => { fail BadExpectation {} } }
+    if initial.segment.len() >= source.bytes.len() || initial.segment.len() != next.segment.len()
+        || initial.reserved != next.reserved { fail BadExpectation {} }
+    let boundary = source.bytes.len()-initial.segment.len()
+    if source.bytes[boundary..] != initial.segment.view_of() { fail BadExpectation {} }
+    // The pinned immutable releases have foreign openers. P2-56
+    // requires the registry finding and verification of every link.
+    let prefix = gts.read(source.bytes[..boundary],gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if prefix.segments.len() != 1 || prefix.end != .AtValidCommit || !prefix.findings.is_empty() { fail BadExpectation {} }
+    let origin = prefix.segments[0]
+    if origin.registry_version != .Some(1) || origin.findings.len() != 1
+        || origin.findings[0].code != .UnsupportedRegistryVersion || origin.committed_frames != origin.frames.len() { fail BadExpectation {} }
+    for f in origin.frames {
+        if f.link != .Linked || f.payload != .Verified || !f.findings.is_empty() { fail BadExpectation {} }
+    }
+    let .Some(release) = state_commit(prefix.segments[0]) else { fail BadExpectation {} }
+    if request[3..35] != release { fail BadExpectation {} }
+    let assembled = std.bytes.Bytes.new()
+    assembled.push_bytes(source.bytes[..boundary])
+    assembled.push_bytes(next.segment)
+    let output = std.enc.hex_str(std.crypto.sha256(assembled))
+    let expected = checked_load(root,m,"P12/$target")?
+    if expected.bytes.view_of() != assembled.view_of() { fail BadExpectation {} }
+    let report = gts.read_sound(next.segment,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let s = report.segments[0]
+    if s.frames.len() != 7 || s.committed_frames != 1 { fail BadExpectation {} }
+    let a = next.selection & 1
+    let b = (next.selection >> 1) & 1
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"output_sha256\":\"$output\"")
+    out.push_str(",\"result\":{\"file\":\"$target\",\"selected_banks\":[$a,$b],\"page_generations\":[${next.generations[0]},${next.generations[1]}],\"written\":${next.written},\"reserved\":${next.reserved}}")
+    true
+}

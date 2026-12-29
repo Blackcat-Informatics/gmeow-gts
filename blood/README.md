@@ -620,6 +620,14 @@ The caller resolves the definition and verifies the dictionary pins.
 An edit changes the supplied image in memory. It does not publish a
 generation or establish the currency of a working file.
 
+Use `publication_example` only with the two public P12 publication
+requests. It returns the initial and updated working segments in order.
+The observer checks the immutable prefix separately and compares the
+complete files byte for byte. It checks both page banks, the selected
+directory, the decision and the mutable byte counts. The private example
+uses fixed public keys and salts and opens each protected slot to check
+the plaintext. Never use those inputs to protect application data.
+
 ### Check a wire position
 
 Use `gts.cbor.Walker.new().reaches(bytes, hint)` to test an offset
