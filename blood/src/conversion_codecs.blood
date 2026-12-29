@@ -10,7 +10,7 @@ priv struct LegacyCodec {
 
 priv struct SourceCatalog {
     codecs: Map<u64, LegacyCodec> = Map.new()
-    extensions: bool = false
+    extensions: Map<u64, LegacyMap> = Map.new()
 }
 
 priv fn source_catalog(mut w: gts.cbor.Walker, d: [u8], header: LegacyMap) -> SourceCatalog
@@ -28,7 +28,10 @@ priv fn source_catalog(mut w: gts.cbor.Walker, d: [u8], header: LegacyMap) -> So
         let name = source_string(d, legacy_field(spec, "name")) ?? ""
         let cls = source_string(d, legacy_field(spec, "cls")) ?? ""
         for key in spec.fields.keys_view() {
-            if key != "cls" && key != "name" && key != "dct" && key != "p" { catalog.extensions = true }
+            if key != "cls" && key != "name" && key != "dct" && key != "p" {
+                catalog.extensions.insert(id, spec.clone())
+                break
+            }
         }
         if cls == "encrypt" { continue }
         let codec = LegacyCodec { name }

@@ -112,6 +112,11 @@ priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: boo
         let sub = legacy_map(mut w, d, value.from, value.to)?
         if kind == "suppress" { legacy_targets(mut w, d, sub, terms, mut rules)? }
         else {
+            if sub.fields.get_cloned("blobs") is .Some(blobs) {
+                let scratch = SourceGraph {}
+                let rule = snapshot_blobs(mut w, d, blobs, mut scratch, false)?
+                if rule < 15 { reject_source(mut rules, rule) }
+            }
             let local: Vec<LegacyTerm> = []
             for key in ["terms", "quads"] {
                 if sub.fields.get_cloned(key) is .Some(span) {

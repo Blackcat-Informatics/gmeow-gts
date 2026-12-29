@@ -1036,6 +1036,7 @@ including signatures. A co-signature change requires a new checkpoint.
 | P6 | Hedged and deterministic composite signing, co-signing, verification of both components, coverage, trust and frame authentication |
 | P7 | Sparse graph and unit queries, whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, single-key segment writing, inner frames, encrypted member indexes and seal scope |
+| P9 | Conversion of deterministic first-generation graph sources, metadata, blob declarations, suppression, index checks and sidecar proof verification |
 
 The reader checks the size of each segment fold and the file fold before
 labelling. It counts rows, entries, blob declarations, typed values and nested
@@ -1169,10 +1170,20 @@ a broken link or an unreadable term with a refused value candidate can
 make a state unavailable. The reader distinguishes that case from a
 missing commit.
 
-The engine lacks multi-key and mixed clear and sealed writing,
-full forward access, conversion from the first generation and checks
-for later parts and profiles. The reader refuses first-generation files with
-`UnsupportedGeneration`. The package has no general-purpose command-line interface.
+Use `convert_graph` for an immutable first-generation source and a whole-read
+capacity. Conversion returns the canonical file and proof together, a source
+stop or a budget stop. Use `check_conversion` on the three supplied byte
+strings to obtain the first failing P9 §7.2 check, or zero on agreement.
+Both operations require definite source items and deterministic text keys
+in the envelopes. Transformed input support covers terms and quads.
+Unsupported shapes can raise `OutsideSourceView`. Conversion does not
+establish the full S1 reader contract or independently compare all source
+and result visibility decisions. The reader claims `second_only` and
+refuses first-generation files with `UnsupportedGeneration`.
+
+The engine lacks multi-key and mixed clear and sealed writing, full forward
+access and checks for later parts and profiles. The package has no
+general-purpose command-line interface.
 
 Use `ParityField.new()` for P5 field products, geometry 1 coefficients and
 erasure recovery. For `field.solve(columns, rows, mut rhs)`, subtract the

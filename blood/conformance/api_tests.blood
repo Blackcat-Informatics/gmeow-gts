@@ -186,11 +186,6 @@ test "registry readings bind the primary bytes and derive severity and diagnosti
     assert missing is .None
 }
 
-priv layer NoEncoder: gts.ReferenceEncoder {
-    fn held() -> bool { false }
-    fn compress(bytes: [u8]) -> Option<Vec<u8>> { .None }
-}
-
 test "registry tables reject an extra assignment and a flipped critical flag" {
     let extra = std.json.Cursor.new(b"{\"1\":\"zstd\",\"2\":\"extra\"}")
     let count: Option<u64> = try { spellings(extra, 1, "zstd")? }

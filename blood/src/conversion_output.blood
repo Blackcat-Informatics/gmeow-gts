@@ -22,14 +22,40 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
         at = end
         if m.fields.contains("gts") && !m.fields.contains("t") {
             catalog = source_catalog(mut w, d, m)?
-            if catalog.extensions { fail OutsideSourceView {} }
             source.scope = scope
             mapped_header(mut source, d, m)?
+            if !catalog.extensions.is_empty() {
+                let map = instance(mut source, "Map")
+                property(mut source, source.segment, "catalogExtension", map)
+                for code in catalog.extensions.keys_view() {
+                    let .Some(spec) = catalog.extensions.get_view(code) else { fail OutsideSourceView {} }
+                    let .Some(ext) = carried_map(mut source, d, spec.fields, ["name", "cls", "dct", "p"])? else { fail OutsideSourceView {} }
+                    let key = integer_term(mut source, code)
+                    map_entry(mut source, map, key, ext)
+                }
+            }
             continue
         }
         if m.fields.contains("sig") { source.signatures += 1 }
         let kind = source_string(d, legacy_field(m, "t")) ?? ""
         start_frame(mut source, d, m, kind)?
+        let id = remember_digest(mut source.blobs, legacy_id(d, m, "id")?)
+        source.current = source.history.len()
+        source.history.push(FrameRows { id })
+        if kind == "suppress" {
+            if m.fields.contains("x") { fail OutsideSourceView {} }
+            directive(mut w, mut source, d, legacy_field(m, "d"))?
+            continue
+        }
+        if kind == "blob" {
+            if m.fields.contains("x") { fail OutsideSourceView {} }
+            let fields = if m.fields.get_cloned("pub") is .Some(span) {
+                legacy_map(mut w, d, span.from, span.to)?
+            } else { LegacyMap {} }
+            let text = collect_blob(mut source.blobs, d, m.fields.get_cloned("d"), fields)?
+            source.history[source.current].blobs.push((text, m.fields.contains("d")))
+            continue
+        }
         if kind == "index" {
             let span = legacy_field(m, "d")
             let index = legacy_map(mut w, d, span.from, span.to)?
@@ -47,8 +73,10 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
             if m.fields.contains("x") { fail OutsideSourceView {} }
             let s = legacy_field(m, "d")
             let snapshot = legacy_map(mut w, d, s.from, s.to)?
-            if snapshot.fields.contains("blobs") { fail OutsideSourceView {} }
-            if carried_map(mut source, d, snapshot.fields, ["terms", "quads", "reifies", "annot", "meta"])? is .Some(ext) {
+            if snapshot.fields.get_cloned("blobs") is .Some(blobs) {
+                let _ = snapshot_blobs(mut w, d, blobs, mut source, true)?
+            }
+            if carried_map(mut source, d, snapshot.fields, ["terms", "quads", "reifies", "annot", "meta", "blobs"])? is .Some(ext) {
                 frame_property(mut source, "payloadExtension", ext)
             }
             if snapshot.fields.get_cloned("meta") is .Some(span) { merge_metadata(mut w, mut source, d, span)? }
@@ -73,15 +101,17 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
         }
     }
     flush_metadata(mut source, d)?
+    finish_source_blobs(mut source, d)?
+    resolve_directives(mut source)
     source.file.graph.uses = term_uses(source.file.names.keys_view(), source.file.graph)
     source
 }
 
-priv fn mapped_label(file: Dataset, cap: Capacity, mut labels: OwnLabels, mut credit: LabellingCredit) -> ContentDigest fails { ReadStopped } {
+priv fn mapped_label(file: Dataset, entries: [BlobEntry], cap: Capacity, mut labels: OwnLabels, mut credit: LabellingCredit) -> ContentDigest fails { ReadStopped } {
     let budget = Budget { limit: cap.labelled_bytes_per_read }
     let findings: Vec<Finding> = []
     provide { ReadSignal.Clear } {
-        label_set([], file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
+        label_set(entries, file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
     }
 }
 
@@ -113,19 +143,22 @@ pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { Referenc
     let source = converted_graph(d, cap)?
     if source_hash(d) != original { return .Stopped(SourceStop { reason: "source_not_deterministic", offset: 0 }) }
     let file = move source.file
-    let size = line_count(file.graph) + file.graph.values.len() + file.graph.uses.nested.len()
+    let sources = move source.blobs.sources
+    let blobs = source_set(gts.hash.Contexts.new(), sources) catch { _ => { fail OutsideSourceView {} } }
+    let size = blobs.entries.len() + file.graph.records.len() + line_count(file.graph) + file.graph.values.len() + file.graph.uses.nested.len()
     if size > cap.labelled_lines { return conversion_limit() }
     let credit = LabellingCredit { remaining: cap.labelling_units }
     let initial = OwnLabels {}
-    let .Ok(first) = try { mapped_label(file, cap, mut initial, mut credit)? } else { return .Budget(7) }
+    let .Ok(first) = try { mapped_label(file, blobs.entries, cap, mut initial, mut credit)? } else { return .Budget(7) }
     let .Present(digest) = first else { return conversion_limit() }
     let labels = OwnLabels { capture: true }
-    let .Ok(second) = try { mapped_label(file, cap, mut labels, mut credit)? } else { return .Budget(8) }
+    let .Ok(second) = try { mapped_label(file, blobs.entries, cap, mut labels, mut credit)? } else { return .Budget(8) }
     if second != first { fail OutsideSourceView {} }
     let writer = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
     let dict = canonical_dictionary(writer.keys, file, file.graph, labels)
     canonical_values(mut writer, file, dict)
-    let bytes = finish_fold(move writer, file, file.graph, dict, 0, digest) catch { _ => { fail OutsideSourceView {} } }
+    if !blobs.entries.is_empty() { write_sources(mut writer, blobs, sources) }
+    let bytes = finish_fold(move writer, file, file.graph, dict, blobs.entries.len(), digest) catch { _ => { fail OutsideSourceView {} } }
     if ReferenceEncoder.held() {
         let stored = CompactionResult.Written(move bytes).reference_storage()?
         let .Written(encoded) = move stored else { fail EncoderFailed {} }
@@ -164,4 +197,37 @@ pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { Referenc
     put_uint(mut proof, source.segments)
     put_uint(mut proof, source.signatures)
     .Converted { file: move bytes, proof: proof.into_vec() }
+}
+
+/// Check the supplied files and sidecar in P9 §7.2 order. Return zero
+/// on agreement or the first failed check. An unsupported source or
+/// exhausted labelling budget prevents a verdict. Malformed CBOR in
+/// the proof raises a violation, as do invalid typed source fields.
+pub fn check_conversion(source: [u8], result: [u8], proof: [u8], cap: Capacity) -> u64
+    fails { OutsideSourceView, gts.cbor.Violation, ReadStopped } {
+    let at: u64 = 0
+    if gts.cbor.read_array(proof, mut at)? != 4 { fail OutsideSourceView {} }
+    let original = gts.cbor.read_fixed(proof, mut at, 32)?
+    if source_hash(source)[..] != proof[original.from..original.to] { return 1 }
+    let content = gts.cbor.read_fixed(proof, mut at, 32)?
+    let segments = gts.cbor.read_uint(proof, mut at)?
+    let signatures = gts.cbor.read_uint(proof, mut at)?
+    if at != proof.len() { fail OutsideSourceView {} }
+    if source_envelope_stop(source, cap)? is .Some(_) { fail OutsideSourceView {} }
+    let mapped = converted_graph(source, cap)?
+    if segments != mapped.segments || signatures != mapped.signatures { return 2 }
+    let report = read(result, ReadOptions { capacity: cap.clone() })?
+    if report.segments.len() != 1 || !report.visible.complete() || failed_conversion_read(report.findings) { return 3 }
+    let segment = report.segments[0]
+    if !claimed(segment) || segment.integrity != .Intact || segment.canonical_result.structure != .Verified
+        || segment.canonical_result.labelling != .Verified || failed_conversion_read(segment.findings)
+        || segment.content_digest != report.content_digest { return 3 }
+    for frame in segment.frames { if failed_conversion_read(frame.findings) { return 3 } }
+    let .Present(actual) = report.content_digest else { return 3 }
+    if actual[..] != proof[content.from..content.to] { return 3 }
+    let blobs = source_set(gts.hash.Contexts.new(), mapped.blobs.sources) catch { _ => { fail OutsideSourceView {} } }
+    let labels = OwnLabels {}
+    let credit = LabellingCredit { remaining: cap.labelling_units }
+    let .Present(expected) = mapped_label(mapped.file, blobs.entries, cap, mut labels, mut credit)? else { fail OutsideSourceView {} }
+    if actual == expected { 0 } else { 4 }
 }

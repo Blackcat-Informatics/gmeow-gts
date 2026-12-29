@@ -15,6 +15,10 @@ priv struct SourceGraph {
     signatures: u64 = 0
     dataset: u64 = 0
     segment: u64 = 0
+    deferred: Vec<DeferredTarget> = []
+    history: Vec<FrameRows> = []
+    current: u64 = 0
+    blobs: BlobMapping = BlobMapping {}
     serial: u64 = 0
     frame: Option<u64> = .None
     frame_type: str = ""
@@ -149,9 +153,13 @@ priv fn mapped_rows(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8], s:
         if kind == "reifies" {
             let triple = Triple { subject: ids[1], predicate: ids[2], object: ids[3] }
             let id = intern_symbol(mut source.file, Symbol { triple: .Some(triple) })
+            let record = row_selector(6, [ids[0], id])
+            if graph is .Some(g) { record.slots.push(.Term(g)) }
+            source.history[source.current].rows.push(move record)
             source.file.graph.reifiers.insert(ReifierBinding { reifier: ids[0], triple: id, graph })
         } else {
             let q = Quad { subject: ids[0], predicate: ids[1], object: ids[2], graph }
+            source.history[source.current].rows.push(row_selector(if kind == "annot" { 7 } else { 2 }, ids))
             add_row(mut source.file.graph, q, if kind == "annot" { 1 } else { 0 })
         }
     }

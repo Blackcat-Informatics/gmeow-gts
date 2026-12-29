@@ -174,13 +174,15 @@ priv fn job_row(
     let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
     let .Some(index) = row else { return false }
     if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
+    let paired = parts.before == "P9/convert__storage-two-converters.json" && access == "whole"
+        && names.len() == 2 && names.contains("proof") && names.contains("read_result")
     let conversion = access == "whole" && envelope_example(parts.before) && names.contains("result")
         && (names.len() == 1 || names.len() == 2 && names.contains("result_sha256"))
     if !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
         if parts.before == "PF-rollset/rollset-holder.json" && name == "holder" { continue }
-        if conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
+        if paired || conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
         if access == "whole" && (name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
             || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
@@ -215,6 +217,26 @@ priv fn job_row(
     let input = primary.bytes
     if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if paired {
+        let path = resolve_input(m, parts.before, c.field("source_file")?.as_str()?)?
+        if job.field("references")?.field("source_file")?.as_str()? != path { fail BadExpectation {} }
+        let original = checked_load(root, m, path)?
+        let cap = read_capacity(c.field("capacity")?)?
+        let reference_storage = c.field("converter")?.field("holds_reference_encoder")?.as_bool()?
+        let converted = if reference_storage {
+            gts.convert_graph(original.bytes, cap) catch { _ => { fail BadExpectation {} } }
+        } else {
+            provide { NoEncoder } {
+                gts.convert_graph(original.bytes, cap) catch { _ => { fail BadExpectation {} } }
+            }
+        }
+        let .Converted { file: bytes, proof } = converted else { fail BadExpectation {} }
+        if reference_storage {
+            if bytes != input { fail BadExpectation {} }
+        } else if !same_conversion_head(bytes, input, cap)? { fail BadExpectation {} }
+        out.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"")
+        return whole_fields(mut out, c, input, ["read_result"], parts.before)?
+    }
     if conversion { return envelope_results(mut out, input, c, names.contains("result_sha256"))? }
     if parts.before == "P3/bindings-leaf-deep.json" {
         if !whole_fields(mut out, c, input, ["read_result"], parts.before)? { return false }
