@@ -178,6 +178,10 @@ pub fn read_with_sealing(
 pub fn read_cancellable(
     d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
 ) -> Report needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    if options.profiles.bundle > 0 {
+        let progress = BundleProgress {}
+        return bundle_read(d,options,verification,input,mut progress)?
+    }
     let v = verifier(verification, options.capacity.cryptographic_units)?
     let o = Openings {}
     defer wipe_openings(mut o)
@@ -252,6 +256,13 @@ pub fn measure_read(
 ) -> ReadWork fails { ReadStopped, SealingInputRefused } {
     provide { ReadSignal.Clear } {
         let cap = options.capacity
+        if options.profiles.bundle != 0 {
+            let progress = BundleProgress {}
+            let _ = bundle_read(d,options,verification,input,mut progress)?
+            return ReadWork { key_input: progress.key_input,own: progress.own,file: progress.file,
+                cryptographic: cap.cryptographic_units-progress.remaining.cryptographic_units,
+                labelling: cap.labelling_units-progress.remaining.labelling_units }
+        }
         let v = verifier(verification, cap.cryptographic_units)?
         let o = Openings {}
         defer wipe_openings(mut o)

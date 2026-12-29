@@ -149,3 +149,41 @@ test "stream interval reports the first excess position and final count through 
         assert hits == (if count > 200 { 1 } else { 0 })
     }
 }
+
+priv fn outer_bundle(child: [u8]) -> Vec<u8> fails { Refused } {
+    let w = start_segment(gts.hash.Contexts.new(),false,.None,.Some(4),false)
+    let pin = w.blob(child,.None)
+    let graph = IriGraph {
+        iris: ["urn:child","http://www.w3.org/1999/02/22-rdf-syntax-ns#type","https://w3id.org/gts/pf/bundle#NestedFile"],
+        quads: [Quad { subject: 0,predicate: 1,object: 2,graph: .None }],empty_graphs: [],
+    }
+    w.iri_graph(graph)?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x81\x82\x82\x01\x00\x82\x01\x82\x01")
+    put_bytes(mut p,pin)
+    let _ = emit(mut w,6,c,p)
+    let _ = w.commit()
+    w.finish()
+}
+
+test "PF-bundle reads to depth four and propagates an unread fifth child" {
+    let base = Writer.new()
+    let _ = base.commit()
+    let d = base.finish()
+    for i in 0..4 { d = outer_bundle(d)? }
+    let p = ProfileChecks.new()
+    assert p.select(4,5)
+    let options = ReadOptions { profiles: p }
+    let four = read(d,options)?
+    assert four.nested_results.len() == 4
+    assert four.segments[0].findings.is_empty()
+    for i in 0..4 {
+        assert four.nested_results[i].depth == i+1
+        assert four.nested_results[i].result is .Ok(_)
+    }
+    let five = read(outer_bundle(d)?,options)?
+    assert five.nested_results.len() == 4
+    assert five.segments[0].findings.contains(violation(4,5,.None,.Some(1)))
+}

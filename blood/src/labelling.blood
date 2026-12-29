@@ -269,11 +269,14 @@ priv fn label_folds(
         segments[i].labels = move labels
         segments[i].report.content_digest = digest
     }
+    credit.weight = budget.total
     check_signal()?
     if total > limit || total > file_labels.limits.labelled_lines { return no_label(.RefusalSize, 18, mut findings) }
     if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
     if !supported || !dataset.graph.complete { return .Unsupported }
     credit.own_units = capacity.labelling_units - credit.remaining
     credit.stage = .FileLabelling
-    label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut file_labels)?
+    let result = label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut file_labels)?
+    credit.weight = budget.total
+    result
 }

@@ -8,7 +8,7 @@ namespace gts
 /// offers two trusted key ids. The first debit spends all six units.
 priv layer ReadSignal.AtSecondKey: ReadSignal {
     let count: Atomic<u64> = Atomic.new(0u64)
-    fn cancelled() -> bool { count.fetch_add(1, .Relaxed) == 2 }
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool { count.fetch_add(1, .Relaxed) == 2 }
 }
 
 test "P7 cancellation at a failed key debit precedes a budget stop" {

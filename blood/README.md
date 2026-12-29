@@ -574,7 +574,15 @@ Whole reads default to no profile checks. Use `ProfileChecks.new()` and
 `select(profile, n)` to request checks 1 through `n`. Set
 `ReadOptions.profiles` to that selection. Distribution (1) supports
 checks 1 through 5, evidence (2) supports checks 1 through 8 and
-stream (3) supports checks 1 and 2. Evidence checks reuse the
+stream (3) supports checks 1 and 2. Bundle (4) supports checks 1 through 5.
+Whole bundle reads process distinct verified blobs in breadth-first name
+order through depth four. The seven shared allowances apply across the
+entire tree. Use `report.encode_nested(mut out)` for the separate P7 list.
+Use `bundle_read` with `BundleProgress` to identify a stopping child.
+The cancellation provider receives the optional work stage and an entry
+flag for each key schedule. A stop discards all pending reports.
+
+Evidence checks reuse the
 signature results. The last readable evidence segment reports the
 file-wide count of unauthenticated folded suppressions. An invalid
 selection returns false and preserves the previous selection. A declared

@@ -1334,6 +1334,7 @@ priv fn frame_integrity(f: FrameReport) -> Integrity {
 /// The whole read immediately before R20. No part of this state is
 /// delivered if a signature debit stops the read.
 priv struct PendingRead {
+    rebuilt: u64
     state: State
     dataset: Option<Dataset>
     labels: OwnLabels
@@ -1430,7 +1431,7 @@ priv fn prepare_read(
     }
     let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     PendingRead {
-        state: move r, dataset: move retained, labels: move labels, credit: move credit, limit,
+        rebuilt: rebuilt.total,state: move r, dataset: move retained, labels: move labels, credit: move credit, limit,
         unavailable, complete, blobs, content_digest, iri_graph, values, visible_content, content,
     }
 }
@@ -1520,6 +1521,13 @@ pub fn read(d: [u8], options: ReadOptions) -> Report fails { ReadStopped } {
 /// debit returns only ReadStopped, before the corresponding operation.
 pub fn read_with_keys(d: [u8], options: ReadOptions, keys: VerificationKeys) -> Report fails { ReadStopped } {
     provide { ReadSignal.Clear } {
+        if options.profiles.bundle > 0 {
+            let progress = BundleProgress {}
+            return bundle_read(d,options,keys,SealingInput {},mut progress) catch {
+                SealingInputRefused { .. } => { fail .KeyInputValidation }
+                _ => ?
+            }
+        }
         let v = verifier(keys, options.capacity.cryptographic_units)?
         let o = Openings {}
         read_validated(d, options, move v, [], mut o)?

@@ -212,6 +212,8 @@ pub fn FileEnd.code(e: FileEnd) -> u64 {
 
 /// The wire result of a file.
 pub struct Report {
+    /// Breadth-first PF-bundle results, separate from the outer encoding.
+    pub nested_results: Vec<NestedResult> = []
     priv profiles: ProfileChecks = ProfileChecks {}
     priv capacity: Capacity
     /// The caller's unchanged P7 limits, even when no mark applies.

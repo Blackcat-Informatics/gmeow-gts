@@ -8,6 +8,7 @@ namespace gts
 /// The walk limit in L1 §8.3 is a separate quantity.
 priv struct LabellingCredit {
     remaining: u64
+    weight: u64 = 0
     file_units: u64 = 0
     own_units: u64 = 0
     stage: ReadStopped = .OwnFoldLabelling
@@ -15,14 +16,14 @@ priv struct LabellingCredit {
 
 priv fn debit(mut credit: LabellingCredit, n: u64) needs { ReadSignal } fails { ReadStopped } {
     if n == 0 { return }
-    check_signal()?
+    if ReadSignal.cancelled(.Some(credit.stage),false) { fail .Cancelled }
     if n > credit.remaining { fail credit.stage }
     credit.remaining -= n
 }
 
 priv fn debit_product(mut credit: LabellingCredit, a: u64, b: u64) needs { ReadSignal } fails { ReadStopped } {
     if a == 0 || b == 0 { return }
-    check_signal()?
+    if ReadSignal.cancelled(.Some(credit.stage),false) { fail .Cancelled }
     charge_product(mut credit, a, b)?
 }
 

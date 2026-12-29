@@ -111,6 +111,9 @@ priv fn job_row(
         if parts.before != "P10/snapshot-publication/locator.json" { return false }
         return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
     }
+    if parts.before == "PF-bundle/work.json" && access == "operation" {
+        return bundle_work(mut out,root,m,job,parts.before,id,parts.after)?
+    }
     if parts.before == "P10/paged-descriptors.json" && access == "operation" {
         return paged_job(mut out,root,m,job,parts.before,id,parts.after)?
     }

@@ -102,7 +102,7 @@ priv fn key_debit(mut v: Verifier, cost: u64) needs { ReadSignal } fails { ReadS
 }
 
 priv fn crypto_debit(mut v: Verifier, cost: u64, stage: ReadStopped) needs { ReadSignal } fails { ReadStopped } {
-    check_signal()?
+    if ReadSignal.cancelled(.Some(stage),false) { fail .Cancelled }
     if cost > v.remaining { fail stage }
     v.remaining -= cost
     if v.tracing && stage == .SignatureVerification { v.debits.push(.Signature(cost)) }
@@ -114,7 +114,7 @@ priv fn blocks_of_eight(n: u64) -> u64 { n / 8 + if n % 8 == 0 { 0 } else { 1 } 
 /// has one observation point, including all offered duplicates.
 priv fn ordering_debit(mut v: Verifier, n: u64, scan: u64) needs { ReadSignal } fails { ReadStopped } {
     if n < 2 { return }
-    check_signal()?
+    if ReadSignal.cancelled(.Some(.KeyInputValidation),false) { fail .Cancelled }
     let count = rounds(n)
     if scan > v.remaining / count { fail .KeyInputValidation }
     v.remaining -= scan * count
@@ -130,7 +130,7 @@ priv fn held_order(a: HeldKey, b: HeldKey) -> Ordering {
 
 /// Tag 9. No entry is copied, indexed or hashed until its debit succeeds.
 priv fn verifier(keys: VerificationKeys, units: u64) -> Verifier needs { ReadSignal } fails { ReadStopped } {
-    check_signal()?
+    if ReadSignal.cancelled(.Some(.KeyInputValidation),true) { fail .Cancelled }
     start_verifier(keys, units, false)?
 }
 
