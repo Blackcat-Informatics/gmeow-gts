@@ -1,0 +1,339 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Single-entry, straight-line i32 subset of the P12 Wasm contract.
+pub struct WasmEntry {
+    priv pin: AssetPin
+    priv entry: str
+    priv imports: Vec<str>
+    priv body: Vec<u8>
+    priv memory: u64
+    priv stack: u64
+}
+
+priv fn wasm_byte(d: [u8],mut p: u64) -> u8 fails { GuestFailure } {
+    if p >= d.len() { fail .Invalid }
+    let v = d[p]
+    p += 1
+    v
+}
+
+priv fn wasm_number(d: [u8],mut p: u64,signed: bool) -> u64 fails { GuestFailure } {
+    let n: u64 = 0
+    for j in 0..5 {
+        let b = wasm_byte(d,mut p)?
+        if j == 4 && (if signed { b > 7 && b < 120 } else { b > 15 }) { fail .Invalid }
+        n |= (b.to_u64() & 127) << (7*j)
+        if b < 128 {
+            if signed && b >= 64 { n |= std.u64.MAX << (7*j+7) }
+            return n & 0xffffffff
+        }
+    }
+    fail .Invalid
+}
+
+priv fn wasm_range(d: [u8],mut p: u64) -> gts.cbor.Span fails { GuestFailure } {
+    let n = wasm_number(d,mut p,false)?
+    if n > d.len()-p { fail .Invalid }
+    let start = p
+    p += n
+    gts.cbor.Span { from: start,to: p }
+}
+
+priv fn wasm_label(d: [u8],mut p: u64) -> str fails { GuestFailure } {
+    let s = wasm_range(d,mut p)?
+    std.text.from_utf8_slice(d[s.from..s.to]) catch { _ => { fail GuestFailure.Invalid } }
+}
+
+priv fn wasm_arity(label: str) -> u64 fails { GuestFailure } {
+    match label {
+        "input" | "output" => 4
+        "read" | "write" => 6
+        _ => { fail .Unsupported }
+    }
+}
+
+priv fn wasm_stack(d: [u8],names: [str]) -> u64 fails { GuestFailure } {
+    let p: u64 = 0
+    let height: u64 = 0
+    let peak: u64 = 0
+    while p < d.len() {
+        let op = wasm_byte(d,mut p)?
+        let take: u64 = 0
+        let give: u64 = 1
+        match op {
+            0x0b => {
+                if p != d.len() || height != 1 { fail .Invalid }
+                return peak
+            }
+            0xff => { fail .Invalid }
+            0x20 => { if wasm_number(d,mut p,false)? != 0 { fail .Invalid } }
+            0x41 => { let _ = wasm_number(d,mut p,true)? }
+            0x10 => {
+                let index = wasm_number(d,mut p,false)?
+                if index > names.len() { fail .Invalid }
+                if index == names.len() { fail .Unsupported }
+                take = wasm_arity(names[index])?
+            }
+            0x1a => {
+                take = 1
+                give = 0
+            }
+            0x6a => take = 2
+            0x2f | 0x3b => {
+                if wasm_number(d,mut p,false)? > 1 { fail .Invalid }
+                let _ = wasm_number(d,mut p,false)?
+                if op == 0x3b {
+                    take = 2
+                    give = 0
+                } else { take = 1 }
+            }
+            _ => { fail .Unsupported }
+        }
+        if height < take { fail .Invalid }
+        height = height-take+give
+        if height > peak { peak = height }
+    }
+    fail .Invalid
+}
+
+/// Validate the supported module shape and stack before initialization.
+/// Supply the admitted descriptor entry and allowed imports. No code runs.
+pub fn compile_wasm(mut meter: GuestMeter,d: [u8],pin: AssetPin,entry: str,allowed: [str]) -> WasmEntry fails { GuestFailure } {
+    for label in allowed { let _ = wasm_arity(label)? }
+    meter.program(d.len())?
+    if AssetPin.of(d) != pin { fail .Invalid }
+    if d.len() < 8 || d[..8] != b"\x00asm\x01\x00\x00\x00" { fail .Invalid }
+    let p: u64 = 8
+    let types: Vec<u64> = []
+    let names: Vec<str> = []
+    let last: u8 = 0
+    let memory: u64 = 0
+    let body: Vec<u8> = []
+    let stack: u64 = 0
+    let sections: u64 = 0
+    while p < d.len() {
+        let tag = wasm_byte(d,mut p)?
+        let span = wasm_range(d,mut p)?
+        let s = d[span.from..span.to]
+        let at: u64 = 0
+        if tag == 0 {
+            let _ = wasm_label(s,mut at)?
+            continue
+        }
+        if tag <= last { fail .Invalid }
+        last = tag
+        sections += 1
+        let n = wasm_number(s,mut at,false)?
+        match tag {
+            1 => {
+                for i in 0..n {
+                    if wasm_byte(s,mut at)? != 0x60 { fail .Invalid }
+                    let arity = wasm_number(s,mut at,false)?
+                    for j in 0..arity { if wasm_byte(s,mut at)? != 0x7f { fail .Unsupported } }
+                    if wasm_number(s,mut at,false)? != 1 || wasm_byte(s,mut at)? != 0x7f { fail .Unsupported }
+                    types.push(arity)
+                }
+            }
+            2 => {
+                for i in 0..n {
+                    if wasm_label(s,mut at)? != "gts" { fail .Unsupported }
+                    let name = wasm_label(s,mut at)?
+                    let admitted = false
+                    for label in allowed { if label == name { admitted = true } }
+                    if !admitted || wasm_byte(s,mut at)? != 0 { fail .Unsupported }
+                    let t = wasm_number(s,mut at,false)?
+                    if t >= types.len() || types[t] != wasm_arity(name)? { fail .Invalid }
+                    names.push(move name)
+                }
+            }
+            3 => {
+                if n != 1 { fail .Unsupported }
+                let t = wasm_number(s,mut at,false)?
+                if t >= types.len() || types[t] != 1 { fail .Invalid }
+            }
+            5 => {
+                if n != 1 || wasm_byte(s,mut at)? != 1 { fail .Unsupported }
+                let pages = wasm_number(s,mut at,false)?
+                let maximum = wasm_number(s,mut at,false)?
+                if pages > maximum || maximum > 65536 { fail .Invalid }
+                memory = pages*65536
+            }
+            7 => {
+                if n != 2 || entry == "memory" { fail .Unsupported }
+                let exported = false
+                for i in 0..n {
+                    let label = wasm_label(s,mut at)?
+                    let kind = wasm_byte(s,mut at)?
+                    let index = wasm_number(s,mut at,false)?
+                    if label == entry && kind == 0 && index == names.len() && !exported { exported = true }
+                    else if label != "memory" || kind != 2 || index != 0 { fail .Invalid }
+                }
+                if !exported { fail .Invalid }
+            }
+            10 => {
+                if n != 1 { fail .Invalid }
+                let code = wasm_range(s,mut at)?
+                let i = code.from
+                if wasm_number(s[..code.to],mut i,false)? != 0 { fail .Unsupported }
+                stack = wasm_stack(s[i..code.to],names)?
+                for b in s[i..code.to] { body.push(b) }
+            }
+            _ => { fail .Unsupported }
+        }
+        if at != s.len() { fail .Invalid }
+    }
+    if sections != 6 { fail .Unsupported }
+    WasmEntry { pin,entry: entry.clone(),imports: move names,body: move body,memory,stack }
+}
+
+/// Recheck the invocation contract and charge the full logical compilation
+/// before reusing a previously validated immutable module.
+pub fn reuse_wasm(mut meter: GuestMeter,cached: WasmEntry,pin: AssetPin,entry: str,allowed: [str]) fails { GuestFailure } {
+    if cached.pin != pin || cached.entry != entry { fail .Invalid }
+    for label in allowed { let _ = wasm_arity(label)? }
+    meter.program(pin.length)?
+    for name in cached.imports {
+        let admitted = false
+        for label in allowed { if label == name { admitted = true } }
+        if !admitted { fail .Unsupported }
+    }
+}
+
+/// A successful invocation returns only staged data. The caller owns publication.
+pub struct GuestResult {
+    pub image: Vec<u8>
+    pub output: Vec<u8>
+}
+
+priv fn host_failure(e: TransferError) -> GuestFailure {
+    match e {
+        .Trap => .Trap
+        .Denied => .Denied
+        .Unsupported => .Unsupported
+    }
+}
+
+priv fn wasm_call(mut meter: GuestMeter,mut staged: GuestResult,l: ClearLayout,g: NumericGrant,
+    input: [u8],mut memory: Vec<u8>,name: str,args: [u64]) -> u64 fails { GuestFailure } {
+    meter.debit(.Call,1)?
+    if args[0] != 1 { fail .Trap }
+    let address = args[args.len()-2]
+    let size = args[args.len()-1]
+    if address > memory.len() || size > memory.len()-address { fail .Trap }
+    if name == "input" {
+        if args[1] != 0 { fail .Trap }
+        return wasm_copy_out(mut memory,address,size,input) catch { _ => { fail GuestFailure.Trap } }
+    }
+    if name == "output" {
+        if args[1] != 0 || !staged.output.is_empty() || size != 2 { fail .Trap }
+        meter.debit(.Output,size)?
+        meter.debit(.Memory,size)?
+        for b in memory[address..address+size] { staged.output.push(b) }
+        return size
+    }
+    let id = args[1]
+    let start = args[2]
+    let count = args[3]
+    let index = check_grant(g,l.fields,id,start,count,name == "write") catch { e => { fail host_failure(e) } }
+    meter.debit(.Memory,staged.image.len()+8*l.pages.len()+count*9)?
+    if name == "read" {
+        let data = numeric_read(staged.image,l.pages,l.fields,g,id,start,count) catch { e => { fail host_failure(e) } }
+        return wasm_copy_out(mut memory,address,size,data) catch { _ => { fail GuestFailure.Trap } }
+    }
+    meter.touch(l.fields[index],start,count)?
+    numeric_write(mut staged.image,l.pages,l.fields,g,id,start,count,memory[address..address+size]) catch { e => { fail host_failure(e) } }
+    size
+}
+
+/// Run one admitted two-byte input and output operation in fresh memory.
+/// The caller supplies an authorized field range and validated numeric image.
+/// Discard all intermediate state on a failed charge, trap or invalid result.
+pub fn invoke_wasm(mut meter: GuestMeter,program: WasmEntry,l: ClearLayout,g: NumericGrant,
+    image: [u8],input: [u8]) -> GuestResult fails { GuestFailure } {
+    if input.len() != 2 { fail .Invalid }
+    meter.initialize(input.len(),0,program.memory)?
+    meter.debit(.Memory,8*program.stack+image.len())?
+    let staged = GuestResult { image: [],output: [] }
+    for b in image { staged.image.push(b) }
+    let memory: Vec<u8> = []
+    for i in 0..program.memory { memory.push(0) }
+    let stack: Vec<u64> = []
+    for i in 0..program.stack { stack.push(0) }
+    let p: u64 = 0
+    let h: u64 = 0
+    let d = program.body
+    while p < d.len() {
+        meter.debit(.Instruction,1)?
+        let op = wasm_byte(d,mut p)?
+        match op {
+            0x0b => {
+                if stack[0] != 0 || staged.output.len() != 2 { fail .InvalidResult }
+                return move staged
+            }
+            0x20 => {
+                let _ = wasm_number(d,mut p,false)?
+                stack[h] = 1
+                h += 1
+            }
+            0x41 => {
+                stack[h] = wasm_number(d,mut p,true)?
+                h += 1
+            }
+            0x10 => {
+                let index = wasm_number(d,mut p,false)?
+                let name = program.imports[index]
+                let base = h-wasm_arity(name)?
+                let result = wasm_call(mut meter,mut staged,l,g,input,mut memory,name,stack[base..h])?
+                stack[base] = result
+                h = base+1
+            }
+            0x1a => h -= 1
+            0x6a => {
+                h -= 1
+                stack[h-1] = (stack[h-1]+stack[h]) & 0xffffffff
+            }
+            0x2f | 0x3b => {
+                let _ = wasm_number(d,mut p,false)?
+                let offset = wasm_number(d,mut p,false)?
+                let base = if op == 0x3b { h-2 } else { h-1 }
+                let address = stack[base]+offset
+                if address+2 > memory.len() { fail .Trap }
+                if op == 0x3b {
+                    let value = stack[h-1]
+                    memory[address] = (value & 255).to_u8()
+                    memory[address+1] = ((value >> 8) & 255).to_u8()
+                    h -= 2
+                } else {
+                    stack[base] = memory[address].to_u64()+256*memory[address+1].to_u64()
+                }
+            }
+            _ => { fail .Unsupported }
+        }
+    }
+    fail .Invalid
+}
+
+test "P12 Wasm separates malformed calls from unavailable features" {
+    let recursion = try { wasm_stack([0x10,0,0x0b],[])? }
+    assert recursion is .Err(.Unsupported)
+    let missing = try { wasm_stack([0x10,1,0x0b],[])? }
+    assert missing is .Err(.Invalid)
+    let opcode = try { wasm_stack([0xff,0x0b],[])? }
+    assert opcode is .Err(.Invalid)
+    let underflow = try { wasm_stack([0x41,0,0x6a,0x0b],[])? }
+    assert underflow is .Err(.Invalid)
+}
+
+test "P12 Wasm input capacity may exceed the transfer bound" {
+    let meter = guest_meter([0,0,1,0,0],[0,0,1,0,0],0,0,1,true)?
+    let memory: Vec<u8> = []
+    for i in 0..65537 { memory.push(99) }
+    let staged = GuestResult { image: [],output: [] }
+    let l = ClearLayout { release: [0;32],definition: [0;32],definition_bytes: 1,initial: [0;32],pages: [],fields: [] }
+    let g = NumericGrant { id: 1,first: 0,count: 1 }
+    let n = wasm_call(mut meter,mut staged,l,g,[1,2],mut memory,"input",[1,0,0,65537])?
+    assert n == 2 && memory[0] == 1 && memory[1] == 2 && memory[2] == 99 && memory[65536] == 99
+}

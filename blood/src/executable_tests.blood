@@ -138,3 +138,25 @@ test "P12 whole and forward reads check executable revision before the first des
         assert a.view_of() == b.view_of()
     }
 }
+
+test "P12 external authority cannot widen an operation or infer write access" {
+    let p = descriptor_sample(b"\x80",b"\x82\x83\x01\x00\x02\x83\x01\x02\x01",b"\x80")
+    let e = inspect_executable(p,false)?
+    let fields = [StateNumber { id: 1,count: 4,first: 0,width: 2,stride: 2,maximum: 3 }]
+    let g = NumericGrant { id: 1,first: 1,count: 2,readable: true }
+    admit_numeric(e,fields,g)?
+    g.writable = true
+    let write = try { admit_numeric(e,fields,g)? }
+    assert write is .Err(.Denied)
+    g.writable = false
+    g.count = 3
+    let outside = try { admit_numeric(e,fields,g)? }
+    assert outside is .Err(.Denied)
+    e.reads[1].first = 3
+    let gap = try { admit_numeric(e,fields,g)? }
+    assert gap is .Err(.Denied)
+    g.count = 1
+    e.reads[1].first = 4
+    let beyond = try { admit_numeric(e,fields,g)? }
+    assert beyond is .Err(.Denied)
+}

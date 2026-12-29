@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn crate_code(d: [u8]) -> (gts.Executable,[u8;32],[u8;32],Vec<u8>) fails { BadExpectation } {
+    let report = gts.read_sound(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.end != .AtValidCommit || report.segments.len() != 1 { fail BadExpectation {} }
+    let frames = report.segments[0].frames
+    let .Some(release) = frames[frames.len()-1].effective_identifier else { fail BadExpectation {} }
+    let walker = gts.cbor.Walker.new()
+    for f in frames {
+        if f.frame_type != .Some(24) { continue }
+        let .Some(id) = f.effective_identifier else { fail BadExpectation {} }
+        let p = f.offset+1
+        for i in 0..8 {
+            let .Complete { end: next } = walker.walk(d,p) else { fail BadExpectation {} }
+            p = next
+        }
+        let s = gts.cbor.read_bytes(d,mut p) catch { _ => { fail BadExpectation {} } }
+        let e = gts.inspect_executable(d[s.from..s.to],false) catch { _ => { fail BadExpectation {} } }
+        if e.operation != "urn:gts:op" || e.abi != 1 || e.runtime != "wasm-core-1" { fail BadExpectation {} }
+        for frame in frames {
+            for asset in frame.verified {
+                if asset.digest == e.code.digest && asset.bytes.len() == e.code.length {
+                    return (move e,id,release,asset.bytes.clone())
+                }
+            }
+        }
+    }
+    fail BadExpectation {}
+}
+
+priv fn execute_crate(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,c: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    if c.field("input")?.as_str()? != "operation" { return false }
+    let action = if c.opt_field("edit")? is .Some(a) { a.as_str()? } else { c.field("runtime")?.as_str()? }
+    let file = checked_load(root,m,"P12/wasm.gts")?
+    let (e,id,release,code) = crate_code(file.bytes)?
+    let manifest = checked_load(root,m,"P12/executables.json")?
+    let cases = std.json.Cursor.new(manifest.bytes).field("cases")?
+    let selected = next_part(mut cases)?
+    if selected.field("input_file")?.as_str()? != "wasm.gts" || selected.field("operation")?.as_str()? != e.operation
+        || selected.field("release")?.as_str()? != std.enc.hex_str(release) { fail BadExpectation {} }
+    if e.inputs.len() != 1 || e.outputs.len() != 1 { fail BadExpectation {} }
+    for i in 0..2 {
+        let param = if i == 0 { e.inputs[0] } else { e.outputs[0] }
+        if param.kind != "uint" || param.width != 2 || param.unit != "minutes" || param.label != "exposure" { fail BadExpectation {} }
+    }
+    let required = gts.InvocationContract { release,descriptor: id,definition: e.definition,schema: e.schema,
+        layout: e.layout,code: e.code,abi: 1,runtime: "wasm-core-1" }
+    let actual: Option<gts.AssetPin> = .Some(gts.AssetPin.of(code))
+    if action == "Withhold required code" { actual = .None }
+    if action == "Substitute code bytes, ABI, schema or release separately" {
+        for i in 0..4 {
+            let altered = code.clone()
+            altered[0] ^= 1
+            let offered: Option<gts.AssetPin> = if i == 0 { .Some(gts.AssetPin.of(altered)) } else { actual }
+            if i == 1 { required.abi = 2 }
+            if i == 2 { required.schema.digest[0] ^= 1 }
+            if i == 3 { required.release[0] ^= 1 }
+            let check = try { gts.check_contract(e,release,id,offered,required)? }
+            if !(check is .Err(.Mismatch)) { fail BadExpectation {} }
+            required.abi = 1
+            required.schema = e.schema
+            required.release = release
+        }
+        out.push_str("\"mismatch\"")
+        return true
+    }
+    gts.check_contract(e,release,id,actual,required) catch {
+        gts.ContractError.Incomplete => {
+            out.push_str("\"incomplete\"")
+            return true
+        }
+        _ => { fail BadExpectation {} }
+    }
+    let grant = e.limits
+    let pin = e.code
+    let work: u64 = 1048576
+    let rev: u64 = 1
+    match action {
+        "Admit zero compile work on a warm cache" => {
+            let warm = gts.guest_meter(e.limits,grant,work,work,rev,true) catch { _ => { fail BadExpectation {} } }
+            let cached = gts.compile_wasm(mut warm,code,pin,e.entry,e.imports) catch { _ => { fail BadExpectation {} } }
+            let hit = gts.guest_meter(e.limits,grant,work,work,rev,true) catch { _ => { fail BadExpectation {} } }
+            gts.reuse_wasm(mut hit,cached,pin,e.entry,e.imports) catch { _ => { fail BadExpectation {} } }
+            if hit.charges() != warm.charges() { fail BadExpectation {} }
+            let cold = gts.guest_meter(e.limits,grant,0,work,rev,true) catch { _ => { fail BadExpectation {} } }
+            let result = try { gts.reuse_wasm(mut cold,cached,pin,e.entry,e.imports)? }
+            if !(result is .Err(.Capacity(.Compile))) || cold.charges()[0] != 0 { fail BadExpectation {} }
+            out.push_str("{\"status\":\"capacity\",\"entry_calls\":0}")
+            return true
+        }
+        "Exhaust the memory allowance during initialization" => grant[1] = 65536
+        "Supply a runtime unable to enforce the pinned meter" => rev = 0
+        "Set the instruction bound to zero" => grant[0] = 0
+        "Set the memory bound to zero" => grant[1] = 0
+        "Supply a pinned malformed module or syntactically invalid source" => {
+            code.truncate(9)
+            pin = gts.AssetPin.of(code)
+        }
+        "Trap after staging the update" | "Omit a required output" => {
+            let found = false
+            for i in 0..code.len()-10 {
+                if code[i..i+10] != b"\x20\x00\x41\x00\x41\x01\x41\x02\x10\x03" { continue }
+                if found { fail BadExpectation {} }
+                found = true
+                if action.starts_with("Trap") { code[i] = 0x41 }
+                else { code[i+9] = 2 }
+            }
+            if !found { fail BadExpectation {} }
+            pin = gts.AssetPin.of(code)
+        }
+        "Declare and authorize an unsupported import" => {
+            for i in 0..code.len()-4 {
+                if code[i..i+4] == b"read" { code[i] = 0x62 }
+            }
+            e.imports.push("bead")
+            pin = gts.AssetPin.of(code)
+        }
+        "wasm-core-1" => {}
+        _ => { return false }
+    }
+    let meter = gts.guest_meter(e.limits,grant,work,1048576,rev,true) catch {
+        gts.GuestFailure.Unsupported => {
+            out.push_str("\"unsupported\"")
+            return true
+        }
+        _ => { fail BadExpectation {} }
+    }
+    let program = gts.compile_wasm(mut meter,code,pin,e.entry,e.imports) catch {
+        gts.GuestFailure.Invalid => {
+            out.push_str("\"invalid\"")
+            return true
+        }
+        gts.GuestFailure.Unsupported => {
+            out.push_str("\"unsupported\"")
+            return true
+        }
+        _ => { fail BadExpectation {} }
+    }
+    let publication = checked_load(root,m,"P12/publication.json")?
+    let rows = std.json.Cursor.new(publication.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut rows)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    l.release = release
+    l.definition = e.definition.digest
+    l.definition_bytes = e.definition.length
+    let image: Vec<u8> = []
+    for i in 0..132 { image.push(0) }
+    image[30] = 44
+    let g = gts.NumericGrant { id: 2,first: 7,count: 1,readable: true,writable: true }
+    gts.admit_numeric(e,l.fields,g) catch { _ => { fail BadExpectation {} } }
+    let staged = gts.invoke_wasm(mut meter,program,l,g,image,[2,0]) catch {
+        gts.GuestFailure.Trap => {
+            if meter.charges()[4] != 2 || image[30] != 44 { fail BadExpectation {} }
+            out.push_str("\"trap\"")
+            return true
+        }
+        gts.GuestFailure.InvalidResult => {
+            if meter.charges()[4] != 2 || image[30] != 44 { fail BadExpectation {} }
+            out.push_str("\"invalid_result\"")
+            return true
+        }
+        gts.GuestFailure.Capacity(kind) => {
+            let expected = if grant[0] == 0 { gts.GuestResource.Instruction } else { gts.GuestResource.Memory }
+            if kind != expected || meter.charges()[0] != 0 { fail BadExpectation {} }
+            if kind == .Memory && grant[1] != 0 {
+                out.push_str("{\"status\":\"capacity\",\"entry_calls\":0}")
+            } else { out.push_str("\"capacity\"") }
+            return true
+        }
+        _ => { fail BadExpectation {} }
+    }
+    if staged.output != [46u8,0] { fail BadExpectation {} }
+    let initial = gts.initialize_clear(l,image) catch { _ => { fail BadExpectation {} } }
+    let r = std.bytes.Bytes.new()
+    r.push_bytes(b"\x87\x58\x20")
+    r.push_bytes(l.release)
+    e.definition.encode(mut r)
+    r.push_byte(0)
+    for b in [0x69u8,0x61,0x62] {
+        r.push_bytes(b"\x58\x20")
+        for i in 0..32 { r.push_byte(b) }
+    }
+    r.push_bytes(b"\x82\x66invoke\x84\x6aurn:gts:op\x58\x20")
+    r.push_bytes(id)
+    r.push_bytes(b"\x81\x42\x02\x00\x80")
+    let digest = gts.hash.Contexts.new().unit_digest(r.view_of())
+    let update = gts.ClearUpdate { expected: 0,invocation: [0x69;32],request: digest,image: staged.image.clone() }
+    let next = gts.prepare_clear(initial,l,update) catch { _ => { fail BadExpectation {} } }
+    let recovered = gts.recover_clear(next.segment,l) catch { _ => { fail BadExpectation {} } }
+    image[30] = 46
+    if recovered.image != image { fail BadExpectation {} }
+    let generation = recovered.generation
+    out.push_str("{\"image\":\"updated-crate\",\"generation\":$generation}")
+    true
+}

@@ -8,6 +8,7 @@ pub enum TransferError { Trap,Denied,Unsupported }
 
 /// One contiguous intersection of declared and externally granted
 /// numeric field access. Reads and writes are independent permissions.
+@derive(Copy)
 pub struct NumericGrant {
     pub id: u64
     pub first: u64
@@ -16,7 +17,7 @@ pub struct NumericGrant {
     pub writable: bool = false
 }
 
-priv fn NumericGrant.check(g: NumericGrant,fields: [StateNumber],id: u64,start: u64,count: u64,write: bool)
+priv fn check_grant(g: NumericGrant,fields: [StateNumber],id: u64,start: u64,count: u64,write: bool)
     -> u64 fails { TransferError } {
     if g.id > 0xffffffff || g.first > 0xffffffff || g.count == 0 || g.count-1 > 0xffffffff-g.first { fail .Unsupported }
     if count == 0 || count > 1024 || start > 0xffffffff || count-1 > 0xffffffff-start { fail .Trap }
@@ -51,7 +52,7 @@ priv fn append_integer(mut bytes: Vec<u8>,value: u64,size: u64) {
 /// The caller validates the transaction handle and meters this operation.
 pub fn numeric_read(image: [u8],pages: [u64],fields: [StateNumber],g: NumericGrant,id: u64,start: u64,count: u64)
     -> Vec<u8> fails { TransferError } {
-    let f = fields[g.check(fields,id,start,count,false)?]
+    let f = fields[check_grant(g,fields,id,start,count,false)?]
     let _ = checked_element(image,pages,fields,id,start) catch { _ => { fail TransferError.Trap } }
     let bytes: Vec<u8> = []
     for i in start..start+count {
@@ -67,7 +68,7 @@ pub fn numeric_read(image: [u8],pages: [u64],fields: [StateNumber],g: NumericGra
 /// Supply an admitted layout, metered work and a live transaction handle.
 pub fn numeric_write(mut image: Vec<u8>,pages: [u64],fields: [StateNumber],g: NumericGrant,
     id: u64,start: u64,count: u64,bytes: [u8]) fails { TransferError } {
-    let f = fields[g.check(fields,id,start,count,true)?]
+    let f = fields[check_grant(g,fields,id,start,count,true)?]
     let _ = checked_element(image,pages,fields,id,start) catch { _ => { fail TransferError.Trap } }
     let size = (f.width+7)/8
     if bytes.len() != count*(size+1) { fail .Trap }
@@ -169,4 +170,39 @@ test "P12 Wasm validates unused capacity and Lua char preserves binary values" {
     }
     let negative = try { lua_char([-1])? }
     assert negative is .Err(.Trap)
+}
+
+/// Restrict an external numeric grant to access also declared by the program.
+/// Refuse a request for any range crossing a gap between declarations.
+pub fn admit_numeric(e: Executable,fields: [StateNumber],g: NumericGrant) fails { TransferError } {
+    validate_ranges(e.reads,fields)?
+    validate_ranges(e.writes,fields)?
+    if !g.readable && !g.writable { fail .Denied }
+    if g.readable {
+        let _ = check_grant(g,fields,g.id,g.first,1,false)?
+        declared_range(e.reads,g)?
+    }
+    if g.writable {
+        let _ = check_grant(g,fields,g.id,g.first,1,true)?
+        declared_range(e.writes,g)?
+    }
+}
+
+priv fn declared_range(ranges: [FieldRange],g: NumericGrant) fails { TransferError } {
+    let next = g.first
+    for r in ranges {
+        if r.id != g.id || r.first > next || next-r.first >= r.count { continue }
+        if r.count-(next-r.first) >= g.count-(next-g.first) { return }
+        next = r.first+r.count
+    }
+    fail .Denied
+}
+
+priv fn validate_ranges(ranges: [FieldRange],fields: [StateNumber]) fails { TransferError } {
+    let index: u64 = 0
+    for r in ranges {
+        while index < fields.len() && fields[index].id < r.id { index += 1 }
+        if index >= fields.len() || fields[index].id != r.id
+            || r.first >= fields[index].count || r.count > fields[index].count-r.first { fail .Denied }
+    }
 }

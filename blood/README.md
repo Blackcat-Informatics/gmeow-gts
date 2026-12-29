@@ -613,7 +613,7 @@ the revision before checking the descriptor.
 
 Use `inspect_executable` on the decoded descriptor payload. Pass `false`
 for registry 3. The result gives the operation, asset names and pins,
-entry point, runtime, ABI, imports, effects and limits. The check accepts
+entry point, runtime, ABI, parameters, field ranges, imports, effects and limits. The check accepts
 unfamiliar runtime and import names. It checks parameter widths, list
 sizes, set order and disjoint grants without resolving assets or running
 guest code.
@@ -622,6 +622,32 @@ Use `GuestWord.eval` to evaluate one Wasm or Lua integer operation on
 bit patterns. A missing result denotes a trap. Evaluate the remainder
 separately even when the quotient traps. This interface does not load
 a guest program or dispatch its instructions.
+
+For the numeric guest interface, check authority and resolve the release
+before calling `check_contract`. Supply independently required pins and
+the digest and size of the available code. Check retries and the expected
+generation before dispatch. Use `admit_numeric` to check an external
+range against the declaration. Reads and writes require separate grants.
+Use `numeric_read` and `numeric_write` on a staging copy. Each call checks
+the whole numeric image. A bulk write checks every record before editing.
+
+The Wasm interpreter supports one straight-line i32 function with one
+handle, a bounded exported memory and direct calls to the four imports
+used by the crate example. It accepts one two-byte input and requires one
+two-byte output. Other program shapes can return `Unsupported`. Keep the
+program and its grants within the admitted invocation. Call `compile_wasm`
+or check a cached entry with `reuse_wasm` before `invoke_wasm`. Only the
+successful result carries staged bytes. Publication is a separate step.
+
+Use a fresh `guest_meter` for each invocation. Revision 1 counts the
+program length twice for work, once per pass. It reserves 512 bytes
+plus 64 bytes per program byte for compiler storage. A cache hit costs the same. The runtime charges cumulative
+logical allocations, instructions before dispatch, host calls before
+service, output before copying and each distinct dirty byte once.
+`charges` reports the five descriptor counters in order, followed by
+compilation work and compiler storage. Each dirty byte costs eight bytes of storage for
+its offset. Use `refusal` for the first refused resource and requested total. These logical charges do not
+measure physical process memory.
 
 Use `read_state_number` and `edit_state_number` for a logical image
 whose resolved layout contains only numeric and enum fields. Supply the

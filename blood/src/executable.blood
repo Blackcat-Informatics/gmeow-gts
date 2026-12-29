@@ -3,6 +3,20 @@
 
 namespace gts
 
+@derive(Copy,Eq)
+pub struct FieldRange {
+    pub id: u64
+    pub first: u64
+    pub count: u64
+}
+
+pub struct GuestParameter {
+    pub label: str
+    pub kind: str
+    pub unit: str
+    pub width: u64
+}
+
 /// Release assets named by an inert operation descriptor.
 pub struct Executable {
     pub operation: str
@@ -15,6 +29,10 @@ pub struct Executable {
     pub definition: AssetPin
     pub schema: AssetPin
     pub layout: AssetPin
+    pub inputs: Vec<GuestParameter>
+    pub outputs: Vec<GuestParameter>
+    pub reads: Vec<FieldRange>
+    pub writes: Vec<FieldRange>
     pub imports: Vec<str>
     pub effects: Vec<str>
     pub limits: [u64;5]
@@ -42,17 +60,19 @@ priv fn operation_count(d: [u8],mut at: u64) -> u64 fails { gts.cbor.Violation }
     n
 }
 
-priv fn parameter_list(d: [u8],mut at: u64) fails { gts.cbor.Violation } {
+priv fn parameter_list(d: [u8],mut at: u64) -> Vec<GuestParameter> fails { gts.cbor.Violation } {
+    let result: Vec<GuestParameter> = []
     let n = operation_count(d,mut at)?
     let labels: Set<str> = Set.new()
     for i in 0..n {
         gts.cbor.read_record(d,mut at,4)?
         let start = at
-        if !labels.insert(operation_text(d,mut at,255)?) { refuse(start,.UnorderedOrRepeated)? }
+        let label = operation_text(d,mut at,255)?
+        if !labels.insert(label.clone()) { refuse(start,.UnorderedOrRepeated)? }
         let type_at = at
         let kind = operation_text(d,mut at,255)?
         if kind != "int" && kind != "uint" && kind != "object" && kind != "bytes" { refuse(type_at,.ForbiddenCombination)? }
-        let _ = operation_text(d,mut at,255)?
+        let unit = operation_text(d,mut at,255)?
         let width = at
         let size = positive(d,mut at)?
         let valid = match kind {
@@ -61,7 +81,9 @@ priv fn parameter_list(d: [u8],mut at: u64) fails { gts.cbor.Violation } {
             _ => size == 1 || size == 2 || size == 4 || size == 8
         }
         if !valid { refuse(width,.OutOfRange)? }
+        result.push(GuestParameter { label: move label,kind: move kind,unit: move unit,width: size })
     }
+    move result
 }
 
 priv fn operation_set(d: [u8],mut at: u64) -> Vec<str> fails { gts.cbor.Violation } {
@@ -78,7 +100,8 @@ priv fn operation_set(d: [u8],mut at: u64) -> Vec<str> fails { gts.cbor.Violatio
     labels
 }
 
-priv fn operation_grants(d: [u8],mut at: u64) fails { gts.cbor.Violation } {
+priv fn operation_grants(d: [u8],mut at: u64) -> Vec<FieldRange> fails { gts.cbor.Violation } {
+    let result: Vec<FieldRange> = []
     let n = operation_count(d,mut at)?
     let previous: u64 = 0
     let last: u64 = 0
@@ -95,7 +118,9 @@ priv fn operation_grants(d: [u8],mut at: u64) fails { gts.cbor.Violation } {
         if count-1 > std.u64.MAX-first { refuse(width,.OutOfRange)? }
         last = first+(count-1)
         previous = id
+        result.push(FieldRange { id,first,count })
     }
+    move result
 }
 
 /// Check the P12 descriptor without resolving any asset or executing code.
@@ -116,16 +141,42 @@ pub fn inspect_executable(d: [u8],foreign: bool) -> Executable fails { gts.cbor.
     let definition = operation_pin(d,mut at,foreign)?
     let schema = operation_pin(d,mut at,foreign)?
     let layout = operation_pin(d,mut at,foreign)?
-    parameter_list(d,mut at)?
-    parameter_list(d,mut at)?
+    let inputs = parameter_list(d,mut at)?
+    let outputs = parameter_list(d,mut at)?
     let imports = operation_set(d,mut at)?
-    operation_grants(d,mut at)?
-    operation_grants(d,mut at)?
+    let reads = operation_grants(d,mut at)?
+    let writes = operation_grants(d,mut at)?
     let effects = operation_set(d,mut at)?
     gts.cbor.read_record(d,mut at,5)?
     let limits: [u64;5] = [0;5]
     for i in 0..5 { limits[i] = gts.cbor.read_uint(d,mut at)? }
     exact_end(d,at)?
     Executable { operation: move operation,code_iri: move code_iri,code,entry: move entry,runtime: move runtime,
+        inputs: move inputs,outputs: move outputs,reads: move reads,writes: move writes,
         abi,definition_iri: move definition_iri,definition,schema,layout,imports: move imports,effects: move effects,limits }
+}
+
+/// Pins and runtime independently supplied by an invocation contract.
+pub struct InvocationContract {
+    pub release: [u8;32]
+    pub descriptor: [u8;32]
+    pub definition: AssetPin
+    pub schema: AssetPin
+    pub layout: AssetPin
+    pub code: AssetPin
+    pub abi: u64
+    pub runtime: str
+}
+
+@derive(Copy,Eq,Show)
+pub enum ContractError { Incomplete,Mismatch }
+
+/// Check asset availability and the independently required pins before
+/// retry and generation checks. Authority must already have been established.
+pub fn check_contract(e: Executable,release: [u8;32],descriptor: [u8;32],actual: Option<AssetPin>,
+    required: InvocationContract) fails { ContractError } {
+    let .Some(pin) = actual else { fail .Incomplete }
+    if release != required.release || descriptor != required.descriptor || e.definition != required.definition
+        || e.schema != required.schema || e.layout != required.layout || e.code != required.code
+        || pin != e.code || e.abi != required.abi || e.runtime != required.runtime { fail .Mismatch }
 }
