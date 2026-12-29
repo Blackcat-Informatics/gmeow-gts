@@ -345,10 +345,11 @@ priv fn accent_keys() -> Map<str, Vec<str>> {
 
 test "extract disk gives the corpus results for every tree case" {
     provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
-        // A corpus without tree cases gives none here. A named corpus must have some.
-        let named = std.sys.Env.var("GTS_EXTRACTION_CASES")
-        let source = named.clone() ?? "../vectors/v2/PF-files/safe-extraction.json"
-        let text = std.sys.Fs.read_text(source)?
+        // The governing corpus must be named. Its tree cases are required, so a
+        // copy without them fails here instead of passing with nothing checked.
+        let source = std.sys.Env.var("GTS_EXTRACTION_CASES")
+        assert source.is_some()
+        let text = std.sys.Fs.read_text(source.clone() ?? "")?
         let cases = std.json.Cursor.new(std.bytes.of_str(text)).field("cases")?
         let published: u64 = 0
         let refused: u64 = 0
@@ -392,7 +393,7 @@ test "extract disk gives the corpus results for every tree case" {
             (move pair.1).close()
             published += 1
         }
-        assert named == .None || published == 2 && refused == 14
+        assert published == 2 && refused == 14
     }
 }
 
