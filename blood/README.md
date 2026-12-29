@@ -1328,7 +1328,9 @@ capacity. Conversion returns the canonical file and proof together, a source
 stop or a budget stop. Use `check_conversion` on the three supplied byte
 strings to obtain the first failing P9 §7.2 check, or zero on agreement.
 Both operations require definite source items and deterministic text keys
-in the envelopes. Transformed input support covers terms and quads.
+in the envelopes. Transformed input support covers terms, quads and
+inline blobs. A transformed blob yields raw octets. A transformed row
+payload must decode to one CBOR item.
 Unsupported shapes can raise `OutsideSourceView`. Conversion does not
 establish the full S1 reader contract or independently compare all source
 and result visibility decisions. The reader claims `second_only` and
@@ -1340,6 +1342,15 @@ retains the current header for its codec dictionary. It returns the S1
 result at the end of input. The item buffer can grow to the largest
 individual item and the returned fold and diagnostics grow with their
 contents. This path makes no fixed memory guarantee.
+
+`read_first` and forward delegation preserve per-segment metadata and
+expose its shallow file merge, including later fields for the same blob.
+An unknown codec gives `UnknownCodec`. An encryption stage without an
+opening key gives `MissingKey`. The segment's opaque nodes retain the
+frame offset, available identifier, type, reason, signature status and
+the original CBOR of the public envelope and recipients. Treat fields
+of a damaged frame as untrusted. Explicit opaque frames describe their
+own nodes. Neither path verifies first-generation signatures.
 
 The engine lacks multi-key and mixed clear and sealed writing, full forward
 access and checks for later parts and profiles. The package has no
@@ -1480,6 +1491,16 @@ job outside the exact comparisons must be a paired read. For each such
 job the checker also compares the ordinary invocation with `second_only`
 and requires the only difference from the scheduled result to be the
 reader claim. It lists these conditional matches separately.
+
+P7-2 and P9-1 require the reader's own claim. The ordinary Blood reader
+claims `second_only` because it implements only part of S1. P7-10 requires
+equal declarations for a comparison. An explicit case input or a worked
+example can request a different invocation. Where neither the case nor
+its construction selects a reader, the ordinary invocation keeps the
+Blood claim. The corpus fallback for an omitted `read` lists capacity,
+inputs, profiles and marks. It gives no rule to derive `readers` from the
+expected answer. A match only under `first_and_second` remains conditional
+and supplies no evidence for a claim of S1 conformance.
 
 The expanded run identifies reads that omit a separate operation such as
 proof verification, projection or ordered delivery. The log names the

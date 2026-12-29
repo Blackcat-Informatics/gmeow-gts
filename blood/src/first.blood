@@ -3,6 +3,29 @@
 
 namespace gts
 
+/// S1 §7.6 clear fields. Empty byte vectors mean absent. Present fields
+/// retain their CBOR encoding. No field of a damaged frame is trusted.
+pub struct FirstOpaque {
+    pub offset: u64
+    pub id: Option<[u8;32]>
+    pub kind: str
+    pub reason: str
+    pub signature: str
+    pub public_data: Vec<u8>
+    pub recipients: Vec<u8>
+}
+
+priv fn opaque_item(d: [u8],m: LegacyMap,at: u64,id: Option<[u8;32]>,kind: str,reason: str,signed: bool) -> FirstOpaque {
+    let visible = legacy_field(m,"pub")
+    let recipients = legacy_field(m,"to")
+    FirstOpaque {
+        offset: at,id,kind: kind.clone(),reason: reason.clone(),
+        signature: if signed || reason == "damaged" { "unverified" } else { "none" },
+        public_data: d[visible.from..visible.to].to_vec(),
+        recipients: d[recipients.from..recipients.to].to_vec(),
+    }
+}
+
 /// S1 payloads retain their original CBOR. Term indexes are local to a segment.
 pub struct FirstSegment {
     pub offset: u64
@@ -14,7 +37,7 @@ pub struct FirstSegment {
     pub metadata: Map<str, Vec<u8>> = Map.new()
     pub blobs: Map<str, Vec<u8>> = Map.new()
     pub blob_metadata: Map<str, Map<str, Vec<u8>>> = Map.new()
-    pub opaque: Vec<u64> = []
+    pub opaque: Vec<FirstOpaque> = []
     pub signed_frames: Vec<u64> = []
     priv references: Vec<LegacyTerm> = []
     priv ids: Vec<[u8;32]> = []
@@ -23,6 +46,8 @@ pub struct FirstSegment {
 }
 
 pub struct FirstResult {
+    pub metadata: Map<str, Vec<u8>> = Map.new()
+    pub blob_metadata: Map<str, Map<str, Vec<u8>>> = Map.new()
     pub items: Vec<(u64,u64,str)> = []
     pub segments: Vec<FirstSegment> = []
     pub diagnostics: Vec<(str,u64)> = []
@@ -119,10 +144,20 @@ priv struct FirstWalk {
 priv fn FirstWalk.complete(mut r: FirstWalk) {
     if r.result.segments.is_empty() { return }
     let s = r.result.segments[r.result.segments.len()-1]
+    for i in 0..s.metadata.len() {
+        r.result.metadata.insert(s.metadata.keys_view()[i].clone(),s.metadata.values_view()[i].clone())
+    }
+    for i in 0..s.blob_metadata.len() {
+        let name = s.blob_metadata.keys_view()[i]
+        let fields = s.blob_metadata.values_view()[i]
+        let merged = r.result.blob_metadata.get_cloned(name) ?? Map.new()
+        for j in 0..fields.len() { merged.insert(fields.keys_view()[j].clone(),fields.values_view()[j].clone()) }
+        r.result.blob_metadata.insert(name.clone(),move merged)
+    }
     if s.declared_streamable && !s.footer { r.result.diagnostics.push(("StreamableLayoutError",s.offset)) }
 }
 
-priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: LegacyMap,body: [u8],span: gts.cbor.Span)
+priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: LegacyMap,move decoded: Option<Vec<u8>>)
     fails { OutsideSourceView,gts.cbor.Violation } {
     let fields = LegacyMap {}
     if m.fields.get_cloned("pub") is .Some(pub_span) {
@@ -131,12 +166,18 @@ priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: 
     let mapping = BlobMapping {}
     let name = ""
     if m.fields.contains("d") {
-        let at = span.from
-        let raw = gts.cbor.read_bytes(body,mut at)?
+        let body = match move decoded {
+            .Some(bytes) => move bytes
+            .None => {
+                let at = legacy_field(m,"d").from
+                let raw = gts.cbor.read_bytes(d,mut at)?
+                d[raw.from..raw.to].to_vec()
+            }
+        }
         let hash = gts.blake3.Hasher.new()
-        hash.update(body[raw.from..raw.to])
+        hash.update(body)
         name = std.enc.hex_str(hash.finish())
-        s.blobs.insert(name.clone(),body[raw.from..raw.to].to_vec())
+        s.blobs.insert(name.clone(),move body)
     } else {
         let .Some(key) = fields.fields.get_cloned("digest") else { fail OutsideSourceView {} }
         let text = digest_position(mut mapping,d,key)?
@@ -151,6 +192,16 @@ priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: 
     s.blob_metadata.insert(name,move merged)
 }
 
+priv fn explicit_opaque(mut w: gts.cbor.Walker,d: [u8],span: gts.cbor.Span,at: u64,signed: bool)
+    -> FirstOpaque fails { OutsideSourceView,gts.cbor.Violation } {
+    let node = legacy_map(mut w,d,span.from,span.to)?
+    let id = legacy_id(d,node,"id")?
+    let .Some(kind) = source_string(d,legacy_field(node,"type")) else { fail OutsideSourceView {} }
+    let .Some(reason) = source_string(d,legacy_field(node,"reason")) else { fail OutsideSourceView {} }
+    if reason != "damaged" && reason != "missing-key" && reason != "unknown-codec" { fail OutsideSourceView {} }
+    opaque_item(d,node,at,.Some(id),kind,reason,signed)
+}
+
 priv fn FirstWalk.frame(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,m: LegacyMap,s: u64,header: [u8])
     -> str fails { OutsideSourceView,gts.cbor.Violation } {
     let kind = source_string(d,legacy_field(m,"t")) ?? ""
@@ -161,23 +212,35 @@ priv fn FirstWalk.frame(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,
         .Direct(n) => {
             if n > bound { return "RecursionLimit" }
             r.left -= n
+            if kind == "opaque" {
+                let node = explicit_opaque(mut w,d,legacy_field(m,"d"),at,m.fields.contains("sig"))?
+                r.result.segments[s].opaque.push(move node)
+                return ""
+            }
             if kind == "blob" {
-                r.result.segments[s].blob(mut w,d,m,d,legacy_field(m,"d"))?
+                r.result.segments[s].blob(mut w,d,m,.None)?
                 return ""
             }
             r.result.segments[s].fold(mut w,d,legacy_field(m,"d"),kind)?
         }
         .Decoded(bytes) => {
             r.left -= bytes.len()
+            if kind == "blob" {
+                r.result.segments[s].blob(mut w,d,m,.Some(move bytes))?
+                return ""
+            }
             let .Complete { end } = source_extent(mut w,bytes,0)? else { return "DamagedFrame" }
             if end != bytes.len() { return "DamagedFrame" }
-            if kind == "blob" {
-                r.result.segments[s].blob(mut w,d,m,bytes,gts.cbor.Span { from: 0,to: end })?
+            if kind == "opaque" {
+                let span = gts.cbor.Span { from: 0,to: end }
+                let node = explicit_opaque(mut w,bytes,span,at,m.fields.contains("sig"))?
+                r.result.segments[s].opaque.push(move node)
                 return ""
             }
             r.result.segments[s].fold(mut w,bytes,gts.cbor.Span { from: 0,to: end },kind)?
         }
         .Limit => "RecursionLimit"
+        .MissingKey => "MissingKey"
         .Unavailable => "UnknownCodec"
     }
 }
@@ -188,7 +251,16 @@ priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],start: u6
     let header = m.fields.contains("gts") && !m.fields.contains("t")
     let index = r.result.items.len()-1
     r.result.items[index] = (at,end-start,if header { "header" } else { "frame" })
-    let id = legacy_id(d,m,"id")?
+    let supplied: Option<[u8;32]> = try { legacy_id(d,m,"id")? }
+    let .Some(id) = supplied else {
+        r.prior = .None
+        if !header && !r.result.segments.is_empty() {
+            let s = r.result.segments.len()-1
+            let kind = source_string(d,legacy_field(m,"t")) ?? ""
+            r.result.segments[s].opaque.push(opaque_item(d,m,at,.None,kind,"damaged",true))
+        }
+        return "DamagedFrame"
+    }
     let valid = legacy_digest(d,m,header,true)? == id || legacy_digest(d,m,header,false)? == id
     let prior = r.prior
     r.prior = .Some(id)
@@ -206,14 +278,23 @@ priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],start: u6
     }
     if r.result.segments.is_empty() { return "EmptyFile" }
     let s = r.result.segments.len()-1
-    if !valid || d[start] == 0xd9 {
-        r.result.segments[s].opaque.push(at)
-        return "DamagedFrame"
+    let error = "DamagedFrame"
+    if valid && d[start] != 0xd9 {
+        let prev: Option<[u8;32]> = try { legacy_id(d,m,"prev")? }
+        if prev is .None || prior != prev { r.result.diagnostics.push(("BrokenChain",at)) }
+        error = r.frame(mut w,d,at,m,s,opener) catch {
+            OutsideSourceView {} => { "DamagedFrame" }
+            gts.cbor.Violation { .. } => { "DamagedFrame" }
+        }
     }
-    if prior != .Some(legacy_id(d,m,"prev")?) { r.result.diagnostics.push(("BrokenChain",at)) }
-    let error = r.frame(mut w,d,at,m,s,opener)?
     r.result.segments[s].ids.push(id)
-    if !error.is_empty() { r.result.segments[s].opaque.push(at) }
+    if !error.is_empty() && error != "UnknownFrameType" {
+        let reason = if error == "MissingKey" { "missing-key" }
+            else if error == "UnknownCodec" { "unknown-codec" } else { "damaged" }
+        let kind = source_string(d,legacy_field(m,"t")) ?? ""
+        let node = opaque_item(d,m,at,.Some(id),kind,reason,m.fields.contains("sig"))
+        r.result.segments[s].opaque.push(move node)
+    }
     error
 }
 

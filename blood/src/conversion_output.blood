@@ -48,11 +48,15 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
             continue
         }
         if kind == "blob" {
-            if m.fields.contains("x") { fail OutsideSourceView {} }
+            let decoded: Option<Vec<u8>> = match source_payload(mut w,d,m,catalog,cap.decoded_bytes_per_frame)? {
+                .Decoded(bytes) => Option.Some(move bytes)
+                .Direct(_) => Option.None
+                _ => { fail OutsideSourceView {} }
+            }
             let fields = if m.fields.get_cloned("pub") is .Some(span) {
                 legacy_map(mut w, d, span.from, span.to)?
             } else { LegacyMap {} }
-            let text = collect_blob(mut source.blobs, d, m.fields.get_cloned("d"), fields)?
+            let text = collect_blob(mut source.blobs, d, m.fields.get_cloned("d"), fields,move decoded)?
             source.history[source.current].blobs.push((text, m.fields.contains("d")))
             continue
         }

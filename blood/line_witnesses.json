@@ -7097,5 +7097,12 @@
   ["P7", 2865, 2865, "ba409d8ff42c63c094bd7bf88c7a29442bedfbc287808e2343fa5705bb6cde9e", "Local P9 recompaction"],
   ["P9", 311, 312, "a259573ecf1ba85354749ae6dc437f3433099a91df00a19a567b03ce16789ca3", "gts.P9 streaming resumes a deep definite item and distinguishes cuts from invalid heads"],
   ["P9", 314, 314, "b3bb37b47a4f8ef07e908011538175c927280b2ff0c6c9905f0985826f6baa23", "gts.P9 streaming resumes a deep definite item and distinguishes cuts from invalid heads"],
-  ["P9", 93, 95, "a17a11db47f10b5bd9a17683495f487242060f93399b235b929036395206ac19", "gts.P9 S1 tagged genesis resolves a local zstd dictionary and gzip before folding"]
+  ["P9", 93, 95, "a17a11db47f10b5bd9a17683495f487242060f93399b235b929036395206ac19", "gts.P9 S1 tagged genesis resolves a local zstd dictionary and gzip before folding"],
+  ["P9", 646, 648, "20311637bd2b1fbbc9eabab6e5120a59c35e9ffb7784f4efb42abfdd50e83f04", "gts.P9 decoded blob octets bypass CBOR and retain their digest and merged metadata"],
+  ["P9", 650, 653, "f29b54c3f9ae482c69292945f7a18b8d16e9b6df8daabb5487bbdf5735524837", "gts.P9 decoded blob octets bypass CBOR and retain their digest and merged metadata"],
+  ["P9", 1104, 1105, "553fad2dd66e8514e985ddfd574939ec0e50881f491d2dbb9c3d87a87809f6af", "gts.P9 decoded blob octets bypass CBOR and retain their digest and merged metadata"],
+  ["P9", 1113, 1114, "15106caead025683e97cf0270bdaad285e79769d58da81289f90649421e436ea", "gts.P9 decoded blob octets bypass CBOR and retain their digest and merged metadata"],
+  ["P9", 97, 100, "96e0b21105482e0f75f83164601e7ad558a1349b4d786519caba734af089e7de", "gts.P9 opaque nodes preserve clear fields and metadata merges only after local folding"],
+  ["P9", 610, 612, "037519761daa59c004b7b0d0352e2108d9e293dbf668af0b9218a1ba64d9c743", "gts.P9 opaque nodes preserve clear fields and metadata merges only after local folding"],
+  ["P9", 1107, 1110, "2fbcce37aba6a3fc902790ffb7d1400ab279ba5e480f9a9a7082ecc5ae4ef22b", "gts.P9 opaque nodes preserve clear fields and metadata merges only after local folding"]
 ]

@@ -4,7 +4,7 @@
 namespace gts
 
 priv struct LegacyBlob {
-    data: Option<gts.cbor.Span> = .None
+    data: Option<Vec<u8>> = .None
     fields: Map<str, gts.cbor.Span> = Map.new()
     name: Option<[u8; 32]> = .None
     node: Option<u64> = .None
@@ -33,17 +33,24 @@ priv fn digest_position(mut b: BlobMapping, d: [u8], span: gts.cbor.Span) -> str
     remember_digest(mut b, id)
 }
 
-priv fn collect_blob(mut b: BlobMapping, d: [u8], data: Option<gts.cbor.Span>, fields: LegacyMap) -> str
+priv fn collect_blob(mut b: BlobMapping, d: [u8], data: Option<gts.cbor.Span>, fields: LegacyMap,
+    move decoded: Option<Vec<u8>> = .None) -> str
     fails { gts.cbor.Violation } {
     let text = ""
-    let bytes: Option<gts.cbor.Span> = .None
+    let bytes: Option<Vec<u8>> = .None
     if data is .Some(value) {
-        let at = value.from
-        let span = gts.cbor.read_bytes(d, mut at)?
-        bytes = .Some(span)
+        let body = match move decoded {
+            .Some(raw) => move raw
+            .None => {
+                let at = value.from
+                let span = gts.cbor.read_bytes(d, mut at)?
+                d[span.from..span.to].to_vec()
+            }
+        }
         let h = gts.blake3.Hasher.new()
-        h.update(d[span.from..span.to])
+        h.update(body)
         text = remember_digest(mut b, h.finish())
+        bytes = .Some(move body)
     } else {
         text = digest_position(mut b, d, legacy_field(fields, "digest"))?
     }
@@ -52,7 +59,7 @@ priv fn collect_blob(mut b: BlobMapping, d: [u8], data: Option<gts.cbor.Span>, f
         b.positions.insert(text.clone(), i)
         b.entries.push(LegacyBlob {})
     }
-    if bytes is .Some(_) { b.entries[i].data = bytes }
+    if bytes is .Some(_) { b.entries[i].data = move bytes }
     for key in fields.fields.keys_view() {
         b.entries[i].fields.insert(key.clone(), legacy_field(fields, key))
     }
@@ -85,11 +92,10 @@ priv fn finish_source_blobs(mut s: SourceGraph, d: [u8]) fails { OutsideSourceVi
         let rep = blob_text(d, fields, "rep")?
         let extra = carried_map(mut s, d, fields, ["mt", "rep", "digest"])?
         let node: u64 = 0
-        if s.blobs.entries[i].data is .Some(span) {
-            let body = d[span.from..span.to]
+        if std.mem.replace(mut s.blobs.entries[i].data,.None) is .Some(body) {
             let digest = contexts.unit_digest(body)
             s.blobs.entries[i].name = .Some(digest)
-            s.blobs.sources.push(.Present { bytes: body.to_vec(), media: media.clone() })
+            s.blobs.sources.push(.Present { bytes: move body, media: media.clone() })
             if rep is .None && extra is .None { continue }
             node = instance(mut s, "BlobDeclaration")
             let binding = source_referent(.Blob(digest))

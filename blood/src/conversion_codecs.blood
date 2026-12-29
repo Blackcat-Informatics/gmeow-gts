@@ -10,6 +10,7 @@ priv struct LegacyCodec {
 
 priv struct SourceCatalog {
     codecs: Map<u64, LegacyCodec> = Map.new()
+    encryption: Set<u64> = Set.new()
     extensions: Map<u64, LegacyMap> = Map.new()
 }
 
@@ -33,7 +34,10 @@ priv fn source_catalog(mut w: gts.cbor.Walker, d: [u8], header: LegacyMap) -> So
                 break
             }
         }
-        if cls == "encrypt" { continue }
+        if cls == "encrypt" {
+            catalog.encryption.insert(id)
+            continue
+        }
         let codec = LegacyCodec { name }
         if spec.fields.get_cloned("dct") is .Some(key) {
             let .Some(tag) = source_string(d, key) else { continue }
@@ -51,6 +55,7 @@ priv fn source_catalog(mut w: gts.cbor.Walker, d: [u8], header: LegacyMap) -> So
 priv enum SourcePayload {
     Direct(u64)
     Decoded(Vec<u8>)
+    MissingKey
     Unavailable
     Limit
 }
@@ -85,6 +90,7 @@ priv fn source_payload_with_header(mut w: gts.cbor.Walker, header: [u8], d: [u8]
         at = chain[length].from
         if source_major(d, chain[length]) != 0 { return .Unavailable }
         let id = gts.cbor.read_uint(d, mut at)?
+        if catalog.encryption.contains(id) { return .MissingKey }
         let .Some(codec) = catalog.codecs.get_view(id) else { return .Unavailable }
         let bound = limit
         if codec.name == "gzip" {

@@ -31,7 +31,7 @@ priv fn legacy_digest_type(d: [u8], s: gts.cbor.Span) -> bool {
     span is .Some(_)
 }
 
-priv fn legacy_blob(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, mut rules: SourceRules)
+priv fn legacy_blob(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, mut rules: SourceRules, decoded: Option<[u8;32]> = .None)
     fails { OutsideSourceView, gts.cbor.Violation } {
     let inline = m.fields.contains("d")
     let data = legacy_field(m, "d")
@@ -47,10 +47,12 @@ priv fn legacy_blob(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, mut rules: So
         if !legacy_digest_type(d, digest) { reject_source(mut rules, 14) }
     } else if fields.fields.contains("digest") && source_major(d, data) == 2 {
         let at = data.from
-        let span = gts.cbor.read_bytes(d, mut at)?
-        let h = gts.blake3.Hasher.new()
-        h.update(d[span.from..span.to])
-        let hash = h.finish()
+        let hash = if decoded is .Some(value) { value } else {
+            let span = gts.cbor.read_bytes(d, mut at)?
+            let h = gts.blake3.Hasher.new()
+            h.update(d[span.from..span.to])
+            h.finish()
+        }
         if source_major(d, digest) == 2 {
             at = digest.from
             let raw = gts.cbor.read_bytes(d, mut at)?

@@ -116,7 +116,7 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
             let size = match payload {
                 .Limit => { return .Some(limit) }
                 .Direct(n) => n
-                .Unavailable => 0
+                .Unavailable | .MissingKey => 0
                 .Decoded(bytes) => bytes.len()
             }
             if size > capacity.decoded_bytes_per_frame || size > decoded { return .Some(limit) }
@@ -126,7 +126,9 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
         let id = legacy_id(d, map, "id")?
         if legacy_digest(d, map, header, true)? != id && legacy_digest(d, map, header, false)? != id { return .Some(damaged) }
         if header { catalog = source_catalog(mut w, d, map)? }
-        if payload is .Unavailable { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
+        if payload is .Unavailable || payload is .MissingKey {
+            return .Some(SourceStop { reason: "source_not_decodable", offset: at })
+        }
         if header && source_string(d, legacy_field(map, "layout")) == .Some("streamable") && lacks_footer(mut w, d, end)? {
             return .Some(damaged)
         }
@@ -136,6 +138,12 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
             if source_major(d, span) != 5 { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
             if !index_matches(mut w, d, span, ids)? { return .Some(damaged) }
             15u64
+        } else if payload is .Decoded(body) && source_string(d,legacy_field(map,"t")) == .Some("blob") {
+            let hash = gts.blake3.Hasher.new()
+            hash.update(body)
+            let rules = SourceRules {}
+            legacy_blob(mut w,d,map,mut rules,.Some(hash.finish()))?
+            rules.first
         } else if payload is .Decoded(bytes) {
             let kind = source_string(d, legacy_field(map, "t")) ?? ""
             if kind != "quads" && kind != "terms" { fail OutsideSourceView {} }
