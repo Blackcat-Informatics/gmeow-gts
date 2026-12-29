@@ -7,6 +7,35 @@ priv fn envelope_example(name: str) -> bool {
     name.starts_with("P9/convert__")
 }
 
+priv fn map_member(d: [u8], start: u64, key: [u8]) -> u64 fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Whole(h) = gts.cbor.read_head(d, start) else { fail BadExpectation {} }
+    if h.major != 5 { fail BadExpectation {} }
+    let at = start + h.size
+    for i in 0..h.arg {
+        let text = gts.cbor.read_text(d, mut at) catch { _ => { fail BadExpectation {} } }
+        if d[text.from..text.to] == key { return at }
+        let .Complete { end } = w.walk(d, at) else { fail BadExpectation {} }
+        at = end
+    }
+    fail BadExpectation {}
+}
+
+priv fn metadata_depth(d: [u8]) -> u64 fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, 0) else { fail BadExpectation {} }
+    let at = map_member(d, map_member(d, end, b"d")?, b"deep")?
+    let depth: u64 = 0
+    while at < d.len() {
+        let .Whole(h) = gts.cbor.read_head(d, at) else { fail BadExpectation {} }
+        if h.major != 4 { return depth }
+        if h.arg != 1 { fail BadExpectation {} }
+        at += h.size
+        depth += 1
+    }
+    fail BadExpectation {}
+}
+
 priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor, hash: bool) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let .Some(summary) = c.opt_field("result")? else { return false }
     let .Some(rows) = summary.opt_field("conversions")? else { return false }
@@ -35,6 +64,12 @@ priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Curs
             }
         }
         let .Some(answer) = result else { return false }
+        if summary.opt_field("depth_of_the_conversion")? is .Some(_) {
+            if count != 0 { fail BadExpectation {} }
+            let depth = metadata_depth(source)?
+            let stopped = !(answer is .Converted { .. })
+            details.push_str(",\"depth_of_the_conversion\":$depth,\"source_bytes\":${source.len()},\"stopped\":$stopped")
+        }
         if count > 0 { out.push_str(",") }
         count += 1
         out.push_str("{\"source\":{\"hex\":\"${std.enc.hex_str(source)}\"}")

@@ -48,7 +48,7 @@ priv fn source_array(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span) -> Vec<g
     let n = gts.cbor.read_array(d, mut at)?
     let result: Vec<gts.cbor.Span> = []
     for i in 0..n {
-        let .Complete { end } = w.walk(d, at) else { fail OutsideSourceView {} }
+        let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
         result.push(gts.cbor.Span { from: at, to: end })
         at = end
     }

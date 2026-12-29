@@ -13,6 +13,15 @@ priv struct SourceGraph {
     scope: u64 = 0
     segments: u64 = 0
     signatures: u64 = 0
+    dataset: u64 = 0
+    segment: u64 = 0
+    serial: u64 = 0
+    frame: Option<u64> = .None
+    frame_type: str = ""
+    ordinal: u64 = 0
+    frames: u64 = 0
+    has_meta: bool = false
+    metadata: Map<str, gts.cbor.Span> = Map.new()
 }
 
 priv fn mapped_iri(mut file: Dataset, text: str) -> u64 {
@@ -37,15 +46,8 @@ priv fn statement(mut file: Dataset, graph: u64, subject: u64, property: str, ob
     add_row(mut file.graph, Quad { subject, predicate, object, graph: .Some(graph) }, 0)
 }
 
-priv fn known_keys(map: LegacyMap, keys: [str]) fails { OutsideSourceView } {
-    for key in map.fields.keys_view() {
-        let found = for allowed in keys { if key == allowed { break true } } else { false }
-        if !found { fail OutsideSourceView {} }
-    }
-}
-
 priv fn mapped_header(mut source: SourceGraph, d: [u8], m: LegacyMap) fails { OutsideSourceView } {
-    known_keys(m, ["gts", "v", "id", "cat", "prof", "dct", "layout"])?
+    flush_metadata(mut source, d)?
     if source_string(d, legacy_field(m, "gts")) != .Some("GTS1") { fail OutsideSourceView {} }
     let profile = source_string(d, legacy_field(m, "prof")) ?? "generic"
     let dataset = mapped_blank(mut source.file, 0, b"D")
@@ -67,6 +69,16 @@ priv fn mapped_header(mut source: SourceGraph, d: [u8], m: LegacyMap) fails { Ou
         let tag = mapped_literal(mut source.file, layout, string, 1)
         statement(mut source.file, dataset, segment, "${VOCAB}layout", tag)
     }
+    source.dataset = dataset
+    source.segment = segment
+    source.frames = 0
+    if m.fields.get_cloned("meta") is .Some(span) {
+        let meta = value_term(mut source, d, span)?
+        property(mut source, segment, "headerMeta", meta)
+    }
+    if carried_map(mut source, d, m.fields, ["gts", "v", "id", "cat", "prof", "dct", "layout", "meta"])? is .Some(node) {
+        property(mut source, segment, "headerExtension", node)
+    }
     source.terms.clear()
     source.segments += 1
 }
@@ -84,12 +96,10 @@ priv fn conversion_term(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8]
     let kind = gts.cbor.read_uint(d, mut at)?
     let v = legacy_field(m, "v")
     if kind == 0 {
-        known_keys(m, ["k", "v"])?
         let .Some(text) = source_string(d, v) else { fail OutsideSourceView {} }
         return mapped_iri(mut source.file, text)
     }
     if kind == 1 {
-        known_keys(m, ["k", "v", "l", "dir", "dt"])?
         let .Some(text) = source_string(d, v) else { fail OutsideSourceView {} }
         if source_string(d, legacy_field(m, "l")) is .Some(lang) {
             let qualifier = intern_text(mut source.file, lang)
@@ -102,7 +112,6 @@ priv fn conversion_term(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8]
         return mapped_literal(mut source.file, text, datatype, 1)
     }
     if kind == 2 {
-        known_keys(m, ["k", "v"])?
         if v.to > v.from {
             let .Whole(h) = gts.cbor.read_head(d, v.from) else { fail OutsideSourceView {} }
             if h.info == 31 { fail OutsideSourceView {} }
@@ -110,7 +119,6 @@ priv fn conversion_term(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8]
         }
         return mapped_blank(mut source.file, source.scope * 2 + 1, std.bytes.of_str("${source.terms.len()}"))
     }
-    known_keys(m, ["k", "tt"])?
     let tt = source_array(mut w, d, legacy_field(m, "tt"))?
     if tt.len() != 3 { fail OutsideSourceView {} }
     let triple = Triple {
@@ -121,10 +129,15 @@ priv fn conversion_term(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8]
 
 priv fn mapped_rows(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8], s: gts.cbor.Span, kind: str)
     fails { OutsideSourceView, gts.cbor.Violation } {
+    let index: u64 = 0
     for row in source_array(mut w, d, s)? {
         if kind == "terms" {
             let m = legacy_map(mut w, d, row.from, row.to)?
             let id = conversion_term(mut w, mut source, d, m)?
+            let at = legacy_field(m, "k").from
+            let code = gts.cbor.read_uint(d, mut at)?
+            term_note(mut source, d, m, index, id, code)?
+            index += 1
             source.terms.push(id)
             continue
         }

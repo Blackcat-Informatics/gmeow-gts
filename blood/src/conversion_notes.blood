@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn frame_node(mut s: SourceGraph) -> u64 {
+    if s.frame is .Some(node) { return node }
+    let node = instance(mut s, "Frame")
+    property(mut s, node, "inSegment", s.segment)
+    let ordinal = integer_term(mut s, s.ordinal)
+    property(mut s, node, "frameOrdinal", ordinal)
+    let name = s.frame_type.clone()
+    let kind = text_term(mut s, name, XSD_STRING)
+    property(mut s, node, "frameType", kind)
+    s.frame = .Some(node)
+    node
+}
+
+priv fn frame_property(mut s: SourceGraph, key: str, value: u64) {
+    let node = frame_node(mut s)
+    property(mut s, node, key, value)
+}
+
+priv fn start_frame(mut s: SourceGraph, d: [u8], m: LegacyMap, kind: str) fails { OutsideSourceView } {
+    s.frame = .None
+    s.ordinal = s.frames
+    s.frames += 1
+    s.frame_type = kind.clone()
+    for key in ["pub", "to"] {
+        if key == "pub" && kind == "blob" { continue }
+        if m.fields.get_cloned(key) is .Some(span) {
+            let value = value_term(mut s, d, span)?
+            frame_property(mut s, key, value)
+        }
+    }
+    if carried_map(mut s, d, m.fields, ["t", "d", "id", "prev", "sig", "x", "pub", "to"])? is .Some(ext) {
+        frame_property(mut s, "extension", ext)
+    }
+}
+
+priv fn term_note(mut s: SourceGraph, d: [u8], m: LegacyMap, index: u64, term: u64, kind: u64)
+    fails { OutsideSourceView } {
+    let keys = match kind {
+        1 => carried_map(mut s, d, m.fields, ["k", "v", "l", "dir", "dt"])?
+        3 => carried_map(mut s, d, m.fields, ["k", "tt"])?
+        _ => carried_map(mut s, d, m.fields, ["k", "v"])?
+    }
+    let .Some(map) = keys else { return }
+    let node = instance(mut s, "TermNote")
+    frame_property(mut s, "termNote", node)
+    let ordinal = integer_term(mut s, index)
+    property(mut s, node, "termIndex", ordinal)
+    property(mut s, node, "termValue", term)
+    property(mut s, node, "termKeys", map)
+}

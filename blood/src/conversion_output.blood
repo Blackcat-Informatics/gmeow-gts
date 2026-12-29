@@ -16,7 +16,7 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
     let catalog = SourceCatalog {}
     let at: u64 = 0
     while at < d.len() {
-        let .Complete { end } = w.walk(d, at) else { fail OutsideSourceView {} }
+        let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
         let scope = at + 1
         let m = legacy_map(mut w, d, at, end)?
         at = end
@@ -27,14 +27,31 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
             mapped_header(mut source, d, m)?
             continue
         }
-        known_keys(m, ["t", "d", "id", "prev", "sig", "x"])?
         if m.fields.contains("sig") { source.signatures += 1 }
         let kind = source_string(d, legacy_field(m, "t")) ?? ""
+        start_frame(mut source, d, m, kind)?
+        if kind == "index" {
+            let span = legacy_field(m, "d")
+            let index = legacy_map(mut w, d, span.from, span.to)?
+            if carried_map(mut source, d, index.fields, ["count", "head", "mmr", "ti", "dict", "off"])? is .Some(ext) {
+                frame_property(mut source, "payloadExtension", ext)
+            }
+            continue
+        }
+        if kind == "meta" {
+            if m.fields.contains("x") { fail OutsideSourceView {} }
+            merge_metadata(mut w, mut source, d, legacy_field(m, "d"))?
+            continue
+        }
         if kind == "snapshot" {
             if m.fields.contains("x") { fail OutsideSourceView {} }
             let s = legacy_field(m, "d")
             let snapshot = legacy_map(mut w, d, s.from, s.to)?
-            known_keys(snapshot, ["terms", "quads", "reifies", "annot"])?
+            if snapshot.fields.contains("blobs") { fail OutsideSourceView {} }
+            if carried_map(mut source, d, snapshot.fields, ["terms", "quads", "reifies", "annot", "meta"])? is .Some(ext) {
+                frame_property(mut source, "payloadExtension", ext)
+            }
+            if snapshot.fields.get_cloned("meta") is .Some(span) { merge_metadata(mut w, mut source, d, span)? }
             let outer = std.mem.replace(mut source.terms, [])
             let segment_scope = source.scope
             source.scope = scope
@@ -55,6 +72,7 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
             _ => { fail OutsideSourceView {} }
         }
     }
+    flush_metadata(mut source, d)?
     source.file.graph.uses = term_uses(source.file.names.keys_view(), source.file.graph)
     source
 }
@@ -84,7 +102,7 @@ priv fn failed_conversion_read(findings: [Finding]) -> bool {
     false
 }
 
-/// Convert deterministic S1 graph frames with no metadata or extensions.
+/// Convert deterministic S1 graph frames with direct metadata and header extensions.
 /// Other source shapes give OutsideSourceView. Malformed typed fields
 /// outside the supported checks give a CBOR violation. The two passes
 /// borrow one immutable byte slice, so their boundaries cannot change.

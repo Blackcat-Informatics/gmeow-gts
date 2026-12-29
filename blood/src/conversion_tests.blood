@@ -56,3 +56,12 @@ test "P9 reverse gzip and zstd by local id and stop on the first oversized inter
     assert source_payload(mut w, bytes, m, catalog, inner.len() - 1)? is .Limit
     assert source_payload(mut w, bytes, m, catalog, inner.len())? is .Unavailable
 }
+
+test "P9 source extent counts children beyond the second generation depth limit" {
+    let d: Vec<u8> = Vec.filled(4096, 0x81)
+    let w = gts.cbor.Walker.new()
+    assert source_extent(mut w, d, 0)? == .Torn
+    d.push_bytes(b"\xa1\x61k\xc2\x42\x81\xff\x00")
+    assert source_extent(mut w, d, 0)? == .Complete { end: 4103 }
+    assert source_extent(mut w, d[..4102], 0)? == .Torn
+}

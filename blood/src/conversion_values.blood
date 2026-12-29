@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv const RDF_NS: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+
+priv fn fresh_node(mut s: SourceGraph) -> u64 {
+    s.serial += 1
+    mapped_blank(mut s.file, 1, std.bytes.of_str("${s.serial}"))
+}
+
+priv fn property(mut s: SourceGraph, node: u64, key: str, value: u64) {
+    statement(mut s.file, s.dataset, node, "${VOCAB}$key", value)
+}
+
+priv fn instance(mut s: SourceGraph, name: str) -> u64 {
+    let id = fresh_node(mut s)
+    let class = mapped_iri(mut s.file, "${VOCAB}$name")
+    statement(mut s.file, s.dataset, id, RDF_TYPE, class)
+    id
+}
+
+priv fn carried(mut s: SourceGraph, move value: TypedValue, kind: u64) -> u64 {
+    let id = intern_value(mut s.file, move value)
+    s.file.graph.values.insert(id, kind)
+    id
+}
+
+priv fn integer_term(mut s: SourceGraph, n: u64) -> u64 {
+    carried(mut s, .Int { negative: false, argument: n }, 3)
+}
+
+priv fn text_term(mut s: SourceGraph, value: str, datatype: str) -> u64 {
+    let id = mapped_iri(mut s.file, datatype)
+    mapped_literal(mut s.file, value, id, 1)
+}
+
+priv fn map_entry(mut s: SourceGraph, node: u64, key: u64, value: u64) {
+    let entry = fresh_node(mut s)
+    property(mut s, node, "entry", entry)
+    property(mut s, entry, "key", key)
+    property(mut s, entry, "value", value)
+}
+
+priv fn simple_term(mut s: SourceGraph, h: gts.cbor.Head) -> u64 {
+    if h.info >= 25 {
+        let bits = match h.info {
+            25 => wide_float(h.arg, 5, 10)
+            26 => wide_float(h.arg, 8, 23)
+            _ => h.arg
+        }
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_u64_be(bits)
+        return text_term(mut s, std.enc.hex_str_in(bytes, .Upper), "${VOCAB}Float64")
+    }
+    match h.arg {
+        20 | 21 => carried(mut s, .Bool(h.arg == 21), 1)
+        22 => mapped_iri(mut s.file, "${VOCAB}Null")
+        23 => mapped_iri(mut s.file, "${VOCAB}Undefined")
+        _ => text_term(mut s, "${h.arg}", "${VOCAB}Simple")
+    }
+}
+
+priv fn take_child(mut ids: Vec<u64>) -> u64 fails { OutsideSourceView } {
+    ids.pop() catch { _ => { fail OutsideSourceView {} } }
+}
+
+// Reverse the token order of one bounded item. Each container consumes
+// its children in source order without recursing on the host stack.
+priv fn value_term(mut s: SourceGraph, d: [u8], span: gts.cbor.Span) -> u64 fails { OutsideSourceView } {
+    let offsets: Vec<u64> = []
+    let at = span.from
+    while at < span.to {
+        offsets.push(at)
+        let .Whole(h) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+        if h.info >= 28 { fail OutsideSourceView {} }
+        at += h.size
+        if h.major == 2 || h.major == 3 {
+            if at > span.to || h.arg > span.to - at { fail OutsideSourceView {} }
+            at += h.arg
+        }
+    }
+    if at != span.to { fail OutsideSourceView {} }
+    let ids: Vec<u64> = []
+    while (try offsets.pop()).ok() is .Some(pos) {
+        let .Whole(h) = gts.cbor.read_head(d, pos) else { fail OutsideSourceView {} }
+        let start = pos + h.size
+        let id = match h.major {
+            0 | 1 => carried(mut s, .Int { negative: h.major == 1, argument: h.arg }, 3)
+            2 => carried(mut s, .Octets(d[start..start+h.arg].to_vec()), 5)
+            3 => {
+                let text = std.text.from_utf8_slice(d[start..start+h.arg]) catch { _ => { fail OutsideSourceView {} } }
+                text_term(mut s, text, XSD_STRING)
+            }
+            4 => {
+                let nil = mapped_iri(mut s.file, "${RDF_NS}nil")
+                let first = nil
+                let last = nil
+                for i in 0..h.arg {
+                    let node = fresh_node(mut s)
+                    if i == 0 { first = node }
+                    else { statement(mut s.file, s.dataset, last, "${RDF_NS}rest", node) }
+                    statement(mut s.file, s.dataset, node, "${RDF_NS}first", take_child(mut ids)?)
+                    last = node
+                }
+                if last != nil { statement(mut s.file, s.dataset, last, "${RDF_NS}rest", nil) }
+                first
+            }
+            5 => {
+                let node = instance(mut s, "Map")
+                for i in 0..h.arg {
+                    let key = take_child(mut ids)?
+                    map_entry(mut s, node, key, take_child(mut ids)?)
+                }
+                node
+            }
+            6 => {
+                let node = instance(mut s, "Tagged")
+                let tag = integer_term(mut s, h.arg)
+                property(mut s, node, "tag", tag)
+                property(mut s, node, "content", take_child(mut ids)?)
+                node
+            }
+            _ => simple_term(mut s, h)
+        }
+        ids.push(id)
+    }
+    if ids.len() != 1 { fail OutsideSourceView {} }
+    ids[0]
+}
+
+priv fn carried_map(mut s: SourceGraph, d: [u8], fields: Map<str, gts.cbor.Span>, skip: [str]) -> Option<u64> fails { OutsideSourceView } {
+    let result: Option<u64> = .None
+    for name in fields.keys_view() {
+        let ignored = for key in skip { if key == name { break true } } else { false }
+        if ignored { continue }
+        if result is .None { result = .Some(instance(mut s, "Map")) }
+        let .Some(span) = fields.get_cloned(name) else { fail OutsideSourceView {} }
+        let key = text_term(mut s, name, XSD_STRING)
+        let value = value_term(mut s, d, span)?
+        if result is .Some(node) { map_entry(mut s, node, key, value) }
+    }
+    result
+}
+
+priv fn flush_metadata(mut s: SourceGraph, d: [u8]) fails { OutsideSourceView } {
+    if !s.has_meta { return }
+    let fields = std.mem.replace(mut s.metadata, Map.new())
+    let node = carried_map(mut s, d, fields, [])? ?? instance(mut s, "Map")
+    property(mut s, s.segment, "segmentMeta", node)
+    s.has_meta = false
+}
+
+priv fn merge_metadata(mut w: gts.cbor.Walker, mut s: SourceGraph, d: [u8], span: gts.cbor.Span)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let m = legacy_map(mut w, d, span.from, span.to)?
+    s.has_meta = true
+    for key in m.fields.keys_view() {
+        s.metadata.insert(key.clone(), legacy_field(m, key))
+    }
+}

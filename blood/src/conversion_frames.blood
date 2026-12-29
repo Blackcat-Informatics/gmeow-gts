@@ -13,7 +13,7 @@ priv fn legacy_metadata(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, mut r
     let at = s.from + h.size
     for i in 0..h.arg {
         for j in 0..2 {
-            let .Complete { end } = w.walk(d, at) else { fail OutsideSourceView {} }
+            let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
             let item = gts.cbor.Span { from: at, to: end }
             if source_major(d, item) == 3 {
                 if source_string(d, item) is .None { reject_source(mut rules, 9) }

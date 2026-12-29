@@ -22,7 +22,7 @@ priv fn source_catalog(mut w: gts.cbor.Walker, d: [u8], header: LegacyMap) -> So
     let at = s.from + h.size
     for i in 0..h.arg {
         let id = gts.cbor.read_uint(d, mut at)?
-        let .Complete { end } = w.walk(d, at) else { fail OutsideSourceView {} }
+        let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
         let spec = legacy_map(mut w, d, at, end)?
         at = end
         let name = source_string(d, legacy_field(spec, "name")) ?? ""
@@ -66,7 +66,7 @@ priv fn source_payload(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, catalog: S
     let chain = source_array(mut w, d, x)?
     let value = legacy_field(m, "d")
     if chain.is_empty() { return .Direct(direct_size(d, m)?) }
-    if source_major(d, value) != 2 { fail OutsideSourceView {} }
+    if source_major(d, value) != 2 { return .Unavailable }
     let at = value.from
     let span = gts.cbor.read_bytes(d, mut at)?
     let bytes = d[span.from..span.to].to_vec()
