@@ -371,7 +371,7 @@ test "P6 a foreign algorithm precedes a missing key in findings but follows it i
     d[d.len() - 1] = 0x82
     add_signature(mut d, 2, 7)
     add_signature(mut d, 3, 6)
-    let r = read(d, ReadOptions {})?
+    let r = read(d, ReadOptions { capacity: Capacity { cryptographic_units: 0 } })?
     let f = r.segments[0].frames[1]
     assert f.position == 3 && f.link == .Linked
     assert f.signatures.len() == 2
