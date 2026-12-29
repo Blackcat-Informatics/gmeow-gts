@@ -1468,7 +1468,11 @@ The observer runs each case with `second_only` and `first_and_second`.
 Exactly one invocation must match every scheduled field. The two records
 must agree after the generation claim, including any second copy of the
 record. The comparison reports matches by selector separately. It assigns
-no default and adds no line witnesses.
+no default and adds no line witnesses. With this option every current
+job outside the exact comparisons must be a paired read. For each such
+job the checker also compares the ordinary invocation with `second_only`
+and requires the only difference from the scheduled result to be the
+reader claim. It lists these conditional matches separately.
 
 The expanded run identifies reads that omit a separate operation such as
 proof verification, projection or ordered delivery. The log names the
@@ -1476,7 +1480,10 @@ case and the omitted observation. Only the scheduled fields count toward
 an exact corpus match. For five compaction stops the checker also requests
 `compaction_result` on the same input and compares it to the stopped
 record defined by P7 and the P2 registries. These witnesses have names
-beginning with `Local P7 compaction stop`. The P3 projection tests reproduce
+beginning with `Local P7 compaction stop`. The P9 conversion case schedules
+the conversion and its proof. The separate `Local P9 recompaction` check
+compacts the converted bytes with the reference encoder and compares every
+byte with the published conversion result. The P3 projection tests reproduce
 the input bytes by digest and check fold delivery separately from membership
 in the unordered set of projected quads.
 

@@ -175,7 +175,7 @@ def reader_pairs(root, schedule):
             yield key
 
 
-def check_reader_pairs(args, suite, schedule, root):
+def check_reader_pairs(args, suite, schedule, root, exact_ids):
     """Check both readers without supplying an inferred corpus default."""
     jobs = {key: schedule[key] for key in reader_pairs(root, schedule)}
     if not jobs:
@@ -194,6 +194,25 @@ def check_reader_pairs(args, suite, schedule, root):
             if not different:
                 matches[claim] += 1
         reports.append((comparisons, rows))
+    conditional = {
+        key: row
+        for key, row in schedule.items()
+        if row[0]["scope"] == "current" and key not in exact_ids
+    }
+    missing = conditional.keys() - jobs.keys()
+    if missing:
+        raise SystemExit(f"Uncompared current jobs {sorted(missing)}")
+    if conditional:
+        ordinary = observe_jobs(args, (job for job, _ in conditional.values()))
+        for key, different in suite.comparisons(conditional, ordinary):
+            if different != ["read_result"] or reports[1][0][key] != []:
+                raise SystemExit(f"Review conditional reader evidence for {key}")
+        for line in ordinary:
+            row = json.loads(line)
+            key = row["id"]
+            if row != reports[0][1][key]:
+                raise SystemExit(f"Unexpected ordinary invocation for {key}")
+            print(f"{key} matches only with first_and_second", file=sys.stderr)
     for key in jobs:
         if sum(diff[key] == [] for diff, _ in reports) != 1:
             raise SystemExit(f"Expected one exact reader observation for {key}")
@@ -218,6 +237,7 @@ def check_reader_pairs(args, suite, schedule, root):
         f"Paired Blood reads {len(jobs)}, exact by selector {dict(matches)}",
         file=sys.stderr,
     )
+    print(f"Conditional reader matches {len(conditional)}", file=sys.stderr)
 
 
 # P7 4.5 and the P2 finding and reason registries. Each stopped result
@@ -249,8 +269,8 @@ def read_only_cases():
         yield f"PF-files/files-set-order{suffix}.json#0", "set delivery"
 
 
-def check_stops(args, suite, schedule):
-    """Repeat the same reads with a separate local compaction assertion."""
+def check_compaction(args, suite, schedule):
+    """Exercise compaction separately from the scheduled read or conversion."""
     extra = {}
     for name, stop in STOPS.items():
         key = f"P7/canonical__compaction__{name}.json#0"
@@ -259,12 +279,24 @@ def check_stops(args, suite, schedule):
             dict(job, fields=[*job["fields"], "compaction_result"]),
             dict(expected, compaction_result=stop),
         )
+    key = "P9/convert__compaction-equal.json#0"
+    job, expected = schedule[key]
+    if job["fields"] != ["result"]:
+        raise SystemExit(f"Review scheduled observations for {key}")
+    (conversion,) = expected["result"]["conversions"]
+    extra[key] = (
+        dict(job, fields=["result", "recompacted"]),
+        dict(expected, recompacted=conversion["result"]["hex"]),
+    )
     lines = observe_jobs(args, (job for job, _ in extra.values()))
     for key, different in suite.comparisons(extra, lines):
         if different != []:
             raise SystemExit(f"Local compaction mismatch for {key} ({different})")
-    print(f"Local Blood compaction stops {len(extra)}", file=sys.stderr)
-    return {f"Local P7 compaction stop {name}" for name in STOPS}
+    print(f"Local Blood compaction stops {len(STOPS)}", file=sys.stderr)
+    print("P9 conversion matched the separate Blood recompaction", file=sys.stderr)
+    return {f"Local P7 compaction stop {name}" for name in STOPS} | {
+        "Local P9 recompaction"
+    }
 
 
 def corpus_tests(args, keys):
@@ -293,7 +325,7 @@ def corpus_tests(args, keys):
     if jobs.keys() != ids:
         raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
     if args.reader_pairs:
-        check_reader_pairs(args, suite, schedule, root)
+        check_reader_pairs(args, suite, schedule, root, ids)
     lines = observe_jobs(args, (job for job, _ in jobs.values()))
     check_printed_examples(args.checkout, lines)
     for key, different in suite.comparisons(jobs, lines):
@@ -302,7 +334,7 @@ def corpus_tests(args, keys):
     print(f"Exact Blood corpus jobs {len(jobs)}", file=sys.stderr)
     for key, missing in limited.items():
         print(f"{key} matched read_result only, excludes {missing}", file=sys.stderr)
-    return set(groups) | check_stops(args, suite, schedule)
+    return set(groups) | check_compaction(args, suite, schedule)
 
 
 def outline_lines(observer, docs, sources):
@@ -404,7 +436,8 @@ def main():
                 f"Review changed text at {part} lines {start} through {end} against {test}"
             )
         if not args.expanded and (
-            test in keys or test.startswith("Local P7 compaction stop ")
+            test in keys
+            or test.startswith(("Local P7 compaction stop ", "Local P9 recompaction"))
         ):
             continue
         if not args.observer and test.endswith(".json"):

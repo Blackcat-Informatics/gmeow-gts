@@ -44,13 +44,14 @@ priv fn conversion_bytes(mut out: std.bytes.Bytes, bytes: [u8], compact: bool) {
     } else { out.push_str("{\"hex\":\"${std.enc.hex_str(bytes)}\"}") }
 }
 
-priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor, hash: bool) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
+priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor, hash: bool, recompact: bool) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let .Some(summary) = c.opt_field("result")? else { return false }
     let .Some(rows) = summary.opt_field("conversions")? else { return false }
     let multiple = c.opt_field("capacities_read")? is .Some(_)
     let list = if multiple { c.field("capacities_read")? } else { c.field("result")? }
     let count: u64 = 0
     let sha: Option<str> = .None
+    let repeated: Option<str> = .None
     let details = std.bytes.Bytes.new()
     if c.opt_field("proof_checks")? is .Some(listed) {
         let checks = listed
@@ -112,6 +113,14 @@ priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Curs
                     details.push_str(",\"same_bytes_without_encoder\":${bytes == file}")
                 }
                 if hash { sha = .Some(std.enc.hex_str(std.crypto.sha256(file))) }
+                if recompact {
+                    if count != 1 || !gts.ReferenceEncoder.held() { fail BadExpectation {} }
+                    let options = gts.ReadOptions { capacity: capacity.clone() }
+                    let again = gts.compact(file,options,gts.CompactOptions {}) catch { _ => { fail BadExpectation {} } }
+                    let result = again.result.reference_storage() catch { _ => { fail BadExpectation {} } }
+                    let .Written(bytes) = result else { fail BadExpectation {} }
+                    repeated = .Some(std.enc.hex_str(bytes))
+                }
                 let size = summary.opt_field("size")? is .Some(_)
                 let extent = summary.opt_field("index_decoded_length")? is .Some(_)
                 let rebuilt = summary.opt_field("T")? is .Some(_)
@@ -159,6 +168,11 @@ priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Curs
     out.push_str("]")
     out.push_bytes(details)
     out.push_str("}")
+    if recompact {
+        let .Some(bytes) = repeated else { fail BadExpectation {} }
+        if count != 1 { fail BadExpectation {} }
+        out.push_str(",\"recompacted\":\"$bytes\"")
+    }
     if hash {
         let .Some(value) = sha else { return false }
         if count != 1 { return false }

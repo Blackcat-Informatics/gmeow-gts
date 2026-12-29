@@ -371,7 +371,7 @@ priv fn job_row(
     let paired = parts.before == "P9/convert__storage-two-converters.json" && access == "whole"
         && names.len() == 2 && names.contains("proof") && names.contains("read_result")
     let conversion = access == "whole" && envelope_example(parts.before) && names.contains("result")
-        && (names.len() == 1 || names.len() == 2 && names.contains("result_sha256"))
+        && (names.len() == 1 || names.len() == 2 && (names.contains("result_sha256") || names.contains("recompacted")))
     let twins = parts.before == "P10/snapshot-projection-fidelity/twins.json" && access == "operation"
     let projection = twins || parts.before == "P10/snapshot-projection-fidelity/cases.json" && access == "whole"
     if !projection && !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
@@ -440,7 +440,7 @@ priv fn job_row(
         out.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"")
         return whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)?
     }
-    if conversion { return envelope_results(mut out, input, c, names.contains("result_sha256"))? }
+    if conversion { return envelope_results(mut out, input, c, names.contains("result_sha256"), names.contains("recompacted"))? }
     if parts.before == "P3/bindings-leaf-deep.json" {
         if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
         return leaf_fields(mut out, root, m, c, input)?
