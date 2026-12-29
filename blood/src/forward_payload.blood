@@ -108,6 +108,13 @@ pub fn ForwardFrames.with_verified(f: ForwardFrames, visit: [u8] -> ()) -> bool 
 pub fn ForwardFrames.step(
     mut f: ForwardFrames, item: WireItem, at_limit: bool, mut recovery: ForwardRecovery,
 ) -> FrameStep fails { LinkError, ReadStopped } {
+    provide { ReadSignal.Clear } { step_signalled(mut f, item, at_limit, mut recovery)? }
+}
+
+/// Use the live read signal for R11.
+priv fn step_signalled(
+    mut f: ForwardFrames, item: WireItem, at_limit: bool, mut recovery: ForwardRecovery,
+) -> FrameStep needs { ReadSignal } fails { LinkError, ReadStopped } {
     let head = f.links.last
     let links = f.links.step(item, at_limit)?
     f.current = .Absent
@@ -139,9 +146,7 @@ pub fn ForwardFrames.step(
         step.commit = advance_range(mut f.range, d, link, e, payload, f.links.stored_limit)
         step.payload = .Some(move payload)
     }
-    provide { ReadSignal.Clear } {
-        step.arrivals = frame_arrivals(mut f, item, d, step, move basis, at_limit, mut recovery)?
-    }
+    step.arrivals = frame_arrivals(mut f, item, d, step, move basis, at_limit, mut recovery)?
     step
 }
 

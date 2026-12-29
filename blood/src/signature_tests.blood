@@ -202,6 +202,13 @@ test "P6 detached commit refuses a torn tail, a foreign opener and a signature f
     assert try { Writer.for_cosign(file)? } is .Err(.NoFrame)
 }
 
+priv layer ReadSignal.AtCryptoDebit(target: ReadStopped, prior: u64): ReadSignal {
+    let seen: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>, entry: bool) -> bool {
+        !entry && stage == .Some(target) && seen.fetch_add(1, .Relaxed) == prior
+    }
+}
+
 test "P7 sealed credit example spends 840 and stops at the second signature with 839" {
     let seeds: [u8;64] = [12;64]
     let key = SigningKey.from_seeds(mut seeds)
@@ -274,6 +281,39 @@ test "P7 sealed credit example spends 840 and stops at the second signature with
             result.encode(mut record)
             if baseline.is_empty() { baseline.push_bytes(record) }
             assert baseline.view_of() == record.view_of()
+        }
+    }
+    for width in [bytes.len(),1] {
+        for (stage,prior,limit,spent,point) in [
+            (ReadStopped.RecipientUnwrap,0u64,681u64,644u64,opened),
+            (.FrameOpening,0,703,682,opened),
+            (.SignatureVerification,0,771,704,first),
+            (.SignatureVerification,1,839,772,bytes.len()),
+        ] {
+            provide { ReadSignal.AtCryptoDebit(stage,prior) } {
+                let live = ForwardRead.start_cancellable(Capacity { cryptographic_units: limit },keys,input.clone())?
+                defer live.wipe()
+                let at: u64 = 0
+                let previous: u64 = 0
+                let cancelled = false
+                while at < bytes.len() {
+                    let end = std.num.min(at + width,bytes.len())
+                    let batch = live.next_cancellable(bytes[..end],mut at) catch {
+                        ReadStopped.Cancelled => {
+                            cancelled = true
+                            break
+                        }
+                        _ => ?
+                    }
+                    if batch is .Some(_) { previous = at }
+                }
+                assert cancelled && at == point && previous < point && live.failed
+                live.verification_work({ cost, _ => assert cost == spent })
+                assert live.frames.sealing.input.recipient_keys.is_empty()
+                assert live.frames.sealing.openings.expanded.is_empty()
+                assert live.frames.sealing.openings.buckets.is_empty()
+                assert try { live.visit({ _ => assert false })? } is .Err(.Terminated)
+            }
         }
     }
     for pair in [(643u64,ReadStopped.KeyInputValidation),(681,.RecipientUnwrap),(703,.FrameOpening),(771,.SignatureVerification),(839,.SignatureVerification)] {
@@ -438,5 +478,45 @@ test "P7 canonical verifier sets preserve the read and file charges across raw o
         assert result.segments[0].frames[1].signatures[0].status == .Valid
         capacity.cryptographic_units -= 1
         assert try { read_with_keys(bytes,ReadOptions { capacity: move capacity },keys)? } is .Err(.SignatureVerification)
+    }
+}
+
+test "P7 a held successor checks cancellation before verification even without an accepted opener" {
+    let seeds: [u8;64] = [7;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()] }
+    let w = Writer.new()
+    // The final byte is a possible scan marker until the successor starts.
+    w.out.push_bytes(b"\x41\x8b")
+    let held = w.out.len()
+    let _ = w.blob(b"proof",.None)
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    assert bytes.len() - held < RESYNC_MAX
+    for cancelled in [false,true] {
+        let live = ForwardRead.traced(Capacity { cryptographic_units: 634 },keys)?
+        let at: u64 = 0
+        while at < held { let _ = live.next(bytes, mut at)? }
+        assert at == held
+        if cancelled {
+            provide { ReadSignal.AtCryptoDebit(.SignatureVerification,0) } {
+                assert ({
+                    let _ = live.next_cancellable(bytes,mut at)?
+                    false
+                } catch {
+                    ReadStopped.Cancelled => true
+                    _ => ?
+                })
+            }
+            assert at == bytes.len() && live.failed
+            live.verification_work({ spent, _ => assert spent == 566 })
+        } else {
+            assert live.next(bytes,mut at)? is .None
+            live.verification_work({ spent, _ => assert spent == 634 })
+            live.visit({ result => assert result.segments[0].frames[0].signatures[0].status == .Valid })?
+            let report = live.finish()?
+            assert report.verifier.remaining == 0 && report.segments[0].frames[0].signatures[0].status == .Valid
+        }
     }
 }

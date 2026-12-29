@@ -10,13 +10,22 @@ namespace gts
 pub fn ForwardRead.with_sealing(
     cap: Capacity, keys: VerificationKeys, move input: SealingInput,
 ) -> ForwardRead fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } { ForwardRead.start_cancellable(cap, keys, move input)? }
+}
+
+/// Validate the raw lists under the caller signal before accepting bytes.
+pub fn ForwardRead.start_cancellable(
+    cap: Capacity, keys: VerificationKeys, move input: SealingInput,
+) -> ForwardRead needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
     let supplied = move input
     defer supplied.wipe()
-    let r = ForwardRead.with_keys(cap, keys)?
-    let remaining = cap.clone()
-    remaining.cryptographic_units = r.result.verifier.remaining
-    r.frames = ForwardFrames.with_sealing(remaining, std.mem.replace(mut supplied, SealingInput {}))?
-    r.result.verifier.remaining = r.frames.sealing.verifier.remaining
+    let r = ForwardRead.new(cap)
+    errdefer r.wipe()
+    r.result.verifier = verifier(keys, cap.cryptographic_units)?
+    validate_sealing(mut r.result.verifier, supplied, mut r.frames.sealing.openings)?
+    check_signal()?
+    r.frames.sealing.input = std.mem.replace(mut supplied, SealingInput {})
+    r.frames.sealing.verifier.remaining = r.result.verifier.remaining
     r
 }
 

@@ -234,3 +234,16 @@ test "L1 records keep repeated occurrences and positions past fifteen in split k
         assert matches_relabelling([record],[[9],[7],[1]],result.lines,result.digest)
     }
 }
+
+test "L1 one blank keeps position zero when a ground record changes the whole digest" {
+    let quad = L1Line { kind: 0x40, terms: [[.Blank([0x61])],[.Iri([0x70])],[.Iri([0x6f])]] }
+    let record = L1Line { kind: 0x44, payload: [0xff], terms: [[.Iri([0x72])]] }
+    let plain = label_lines([quad.clone()], std.u64.MAX, std.u64.MAX)?
+    let both = label_lines([record,quad], std.u64.MAX, std.u64.MAX)?
+    assert plain.lines.len() == 1 && both.lines.len() == 2
+    assert both.digest != plain.digest && both.lines[0].view_of() == plain.lines[0].view_of()
+    assert plain.entries.len() == 1 && both.entries.len() == 1
+    assert plain.entries[0].source == [0x61] && both.entries[0].source == [0x61]
+    assert plain.lines[0].byte(1) == 5
+    for i in 2..10 { assert both.lines[0].byte(i) == 0 }
+}

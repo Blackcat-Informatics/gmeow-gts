@@ -194,6 +194,8 @@ def check_reader_pairs(args, suite, schedule, root, exact_ids):
             if not different:
                 matches[claim] += 1
         reports.append((comparisons, rows))
+    if not all(matches.values()) or len(matches) != 2:
+        raise SystemExit("Missing exact observation for a reader claim")
     conditional = {
         key: row
         for key, row in schedule.items()
@@ -334,7 +336,10 @@ def corpus_tests(args, keys):
     print(f"Exact Blood corpus jobs {len(jobs)}", file=sys.stderr)
     for key, missing in limited.items():
         print(f"{key} matched read_result only, excludes {missing}", file=sys.stderr)
-    return set(groups) | check_compaction(args, suite, schedule)
+    passed = set(groups) | check_compaction(args, suite, schedule)
+    if args.reader_pairs:
+        passed.add("Blood paired reader claims")
+    return passed
 
 
 def outline_lines(observer, docs, sources):
@@ -354,6 +359,15 @@ def outline_lines(observer, docs, sources):
         if line.startswith("#")
     }
     for part, lines in sources.items():
+        expected.update(((part, 1), (part, 2)))
+        if part.startswith("PF-"):
+            expected.add((part, 6))
+            start = lines.index(
+                "It depends on these parts, cited by part and section title:"
+            )
+            stop = lines.index("", start + 2)
+            expected.add((part, start + 1))
+            expected.update((part, n + 1) for n in range(start + 2, stop))
         fenced = False
         for n, line in enumerate(lines, 1):
             if line.startswith("```"):
@@ -392,7 +406,7 @@ def main():
     parser.add_argument(
         "--inventory",
         action="store_true",
-        help="allow unmapped lines in a development report",
+        help="allow unmapped lines and conflicts in a development report",
     )
     parser.add_argument(
         "--observer", type=Path, help="run shared cryptographic vectors"
@@ -424,6 +438,7 @@ def main():
     keys = {row[-1] for row in rows if ".json#" in row[-1]}
     if args.expanded and keys:
         passed.update(corpus_tests(args, keys))
+    conflicts = {}
     witnesses = defaultdict(list)
     for row in rows:
         part, start, end, digest, test = row
@@ -440,12 +455,19 @@ def main():
             or test.startswith(("Local P7 compaction stop ", "Local P9 recompaction"))
         ):
             continue
+        if not args.reader_pairs and test == "Blood paired reader claims":
+            continue
         if not args.observer and test.endswith(".json"):
             continue
+        counterexample = test.startswith("conflict: ")
+        test = test.removeprefix("conflict: ")
         if test not in passed:
             raise SystemExit(f"Missing test for {row}")
         for line in range(start, end + 1):
-            witnesses[part, line].append(test)
+            if counterexample:
+                conflicts[part, line] = test
+            else:
+                witnesses[part, line].append(test)
     out = csv.writer(sys.stdout)
     out.writerow(("source", "line", "status", "passing_tests", "text"))
     counts = Counter()
@@ -457,12 +479,20 @@ def main():
                 if not evidence:
                     status = "structure"
                 evidence.append("Blood specification outline")
+            if (part, n) in conflicts:
+                test = conflicts[part, n]
+                if evidence or not line.strip():
+                    raise SystemExit(
+                        f"Conflicting coverage classifications at {part}:{n}"
+                    )
+                status = "conflict"
+                print(f"{part}:{n} contradicted by {test}", file=sys.stderr)
             if not line.strip():
                 status = "blank"
             counts[status] += 1
             out.writerow((part, n, status, " | ".join(evidence), line))
     print(dict(counts), file=sys.stderr)
-    if counts["unmapped"] and not args.inventory:
+    if (counts["unmapped"] or counts["conflict"]) and not args.inventory:
         raise SystemExit(1)
 
 

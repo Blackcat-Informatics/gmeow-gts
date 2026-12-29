@@ -408,6 +408,13 @@ keys as well. Validation, opening and verification spend one cryptographic
 budget. Call `walk.wipe()` before abandoning a walk with keys. Both
 terminal calls erase opening material.
 
+For cancellation, provide a `ReadSignal` and call `ForwardRead.start_cancellable`,
+`walk.next_cancellable` and `walk.finish_cancellable`. The reader checks
+the signal at logical boundaries and before debits, including verification
+during recovery. A stop closes the walk and erases opening material.
+Earlier deliveries stand. A partial chunk alone does not create an
+observation point.
+
 Use `walk.honour(limits)` before the first byte to apply hostile scope
 marks after global admission. Forward access has no labelling or rebuild
 step for a byte target to limit.
@@ -1500,7 +1507,9 @@ python3 blood/check_crypto.py "$SPEC_ROOT" .stage/blood-observe
 The line check runs release tests and writes a row for every line of the
 specification entry point and each part in the documentation roster.
 With `--observer`, Blood checks the heading hierarchy, section numbers,
-core titles and normative links. Rows checked only for document structure
+publication license notices, normative links and core titles. It checks
+profile titles against P2 and resolves each quoted dependency heading
+in the named part. Rows checked only for document structure
 have status `structure`. The `witnessed` count excludes these rows.
 Each entry in `line_witnesses.json` binds a part, inclusive line range,
 SHA-256 of the joined lines without a final newline and a test name,
@@ -1513,7 +1522,10 @@ Without this option, those jobs contribute no evidence.
 Review both the passage and the assertion before adding a binding.
 A witness means the test exercises behavior in that passage. It gives no
 assurance about other conditions on the same line. Changed text or an
-absent test fails the check. Omit `--inventory` to fail on any unmapped
+absent test fails the check. A test name prefixed with `conflict:` and a space
+identifies a counterexample to the pinned text. The inventory prints
+the test name on standard error and excludes the line from passing
+evidence. Omit `--inventory` to fail on any conflict or unmapped
 nonblank line.
 
 Add `--reader-pairs` to an expanded inventory to run both generation
@@ -1524,7 +1536,8 @@ The observer runs each case with `second_only` and `first_and_second`.
 Exactly one invocation must match every scheduled field. The two records
 must agree after the generation claim, including any second copy of the
 record. The comparison reports matches by selector separately. It assigns
-no default and adds no line witnesses. With this option every current
+no default. The paired checks witness the claim tags and equality of
+the rest of the record for second-generation inputs. With this option every current
 job outside the exact comparisons must be a paired read. For each such
 job the checker also compares the ordinary invocation with `second_only`
 and requires the only difference from the scheduled result to be the

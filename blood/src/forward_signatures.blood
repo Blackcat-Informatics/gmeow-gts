@@ -18,7 +18,7 @@ pub fn ForwardRead.with_keys(cap: Capacity, keys: VerificationKeys) -> ForwardRe
 /// signer ranges into the previous item for the second subject.
 priv fn forward_signatures(
     mut r: ForwardRead, d: [u8], signers: [Signer], mut f: FrameReport,
-) fails { ReadStopped } {
+) needs { ReadSignal } fails { ReadStopped } {
     let segment = r.result.segments.len() - 1
     let ordinal = r.ordinary
     let eligible = f.frame_type != .Some(COMMIT) || r.result.segments[segment].committed_frames == ordinal + 1
@@ -39,10 +39,8 @@ priv fn forward_signatures(
         })
         return
     }
-    provide { ReadSignal.Clear } {
-        verify_records(d, signers, r.frames.order.header, id, ordinal, r.coverage_start, eligible,
-            mut f, mut r.result.verifier)?
-    }
+    verify_records(d, signers, r.frames.order.header, id, ordinal, r.coverage_start, eligible,
+        mut f, mut r.result.verifier)?
     for signature in f.signatures {
         if signature.authenticated {
             f.authenticated = true
@@ -118,16 +116,14 @@ priv struct RecoveredCheck {
     records: Vec<Signer>
 }
 
-priv fn check_recovered(mut r: ForwardRead, replay: [u8], start_offset: u64) fails { ReadStopped } {
+priv fn check_recovered(mut r: ForwardRead, replay: [u8], start_offset: u64) needs { ReadSignal } fails { ReadStopped } {
     r.replaying = false
     let checks = std.mem.replace(mut r.checks, [])
     if checks.is_empty() { return }
     let start = checks[0].segment
     for c in checks {
-        provide { ReadSignal.Clear } {
-            verify_records(replay[c.offset - start_offset..], c.records, c.header, c.id, c.ordinal, c.first, c.eligible,
-                mut r.result.segments[c.segment].frames[c.index], mut r.result.verifier)?
-        }
+        verify_records(replay[c.offset - start_offset..], c.records, c.header, c.id, c.ordinal, c.first, c.eligible,
+            mut r.result.segments[c.segment].frames[c.index], mut r.result.verifier)?
     }
     for index in start..r.result.segments.len() {
         let s = empty_segment()

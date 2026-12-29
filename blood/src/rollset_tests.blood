@@ -113,3 +113,74 @@ test "PF-rollset checks the final fold once at the last declaring segment and re
         assert count == (if n == 1 { 0 } else { 1 })
     }
 }
+
+test "PF-rollset a signed catalogue binds bytes independently of its checks and rejects text-only ordinals" {
+    let member = Writer.new()
+    let _ = member.blob(b"entry", .None)
+    let head = member.commit()
+    let data = member.finish()
+    let file = exact_digest(data)
+    let ns = "https://w3id.org/gts/pf/rollset#"
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(7), false)
+    w.iri_graph(IriGraph {
+        iris: ["urn:catalogue", "urn:member", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+            "${ns}Catalogue", "${ns}Member", "${ns}member", "${ns}orderPredicate", "urn:time",
+            "${ns}orderDatatype", value_datatype(2), "${ns}binds", "${ns}bytes"],
+        quads: [
+            Quad { subject: 0, predicate: 2, object: 3, graph: .None },
+            Quad { subject: 1, predicate: 2, object: 4, graph: .None },
+            Quad { subject: 0, predicate: 5, object: 1, graph: .None },
+            Quad { subject: 0, predicate: 6, object: 7, graph: .None },
+            Quad { subject: 0, predicate: 8, object: 9, graph: .None },
+            Quad { subject: 1, predicate: 10, object: 11, graph: .None },
+        ],
+    })?
+    let hashes: Vec<TypedValue> = []
+    for digest in [head, file] {
+        let octets: Vec<u8> = []
+        append(mut octets, digest)
+        hashes.push(.Octets(move octets))
+    }
+    hashes.push(.Uint(1))
+    hashes.push(.Uint(99))
+    hashes.push(.Uint(0))
+    let rows: Vec<Quad> = []
+    for i in 0..6 {
+        rows.push(Quad { subject: 0, predicate: i + 1, object: if i == 5 { 2 } else { i }, graph: .None })
+    }
+    let _ = w.value_quads(["urn:member","${ns}head","${ns}fileDigest","${ns}ordinal","${ns}entryCount",
+        "${ns}orderMin","${ns}orderMax"], hashes, rows)?
+    let _ = w.commit()
+    let seeds: [u8;64] = [19;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    let checks = ProfileChecks.new()
+    assert checks.select(7,6)
+    let report = read_with_keys(bytes, ReadOptions { profiles: checks }, keys)?
+    let base = read_with_keys(bytes, ReadOptions {}, keys)?
+    assert report.end == .AtAuthenticatedCommit && base.end == report.end
+    assert base.content_digest == report.content_digest && report.content_digest is .Present(_)
+    let .Some(catalogue) = report.rollset() else { fail BadExample {} }
+    assert catalogue.count() == 1 && catalogue.agreement(1,.None) == .Some(.Missing)
+    assert catalogue.agreement(1,.Some(observe(data, Capacity {})?)) == .Some(.Complete)
+    let foreign = data.clone()
+    foreign[4] = 2
+    let other = observe(foreign, Capacity {})?
+    assert other.report.segments[0].hash_algorithm != .Some(1)
+    let .Some(bound) = catalogue.entries.get_cloned(1) else { fail BadExample {} }
+    bound.identity = .Some(exact_digest(foreign))
+    catalogue.entries.insert(1, move bound)
+    assert catalogue.agreement(1,.Some(move other)) == .Some(.Replaced)
+    let .Some(fold) = report.content else { fail BadExample {} }
+    let .Some(values) = report.values else { fail BadExample {} }
+    let index = roll_rows(fold)
+    let node = index.members.items_view()[0]
+    let .Some(ordinal) = index.properties.get_cloned(RollProperty { node, field: 7 }) else { fail BadExample {} }
+    let .Some(datatype) = index.properties.get_cloned(RollProperty { node: index.catalogues.items_view()[0], field: 6 }) else { fail BadExample {} }
+    fold.terms[ordinal] = .Typed { lexical: "1", datatype }
+    assert roll_failures(index, fold, values, 6) == [0,1,0,0,0,0]
+}

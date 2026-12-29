@@ -103,6 +103,7 @@ pub struct ForwardRead {
     priv lost_run: Option<ForwardRegion> = .None
     priv held_step: Option<FrameStep> = .None
     priv held_head: [u8; 32] = [0; 32]
+    priv original_projection: bool = false
     priv projected_items: u64 = 0
     priv projection: Vec<ForwardRead> = []
     priv held_arrivals: FrameBatch = FrameBatch {}
@@ -373,7 +374,7 @@ priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
 /// Only the immediately preceding frame can change. Preserve its
 /// payload verdict, original charge and commit comparisons, then
 /// consume its newly released content before that of the witness.
-priv fn heal_forward(mut r: ForwardRead, prior: ForwardLink, mut batch: FrameBatch) fails { ForwardUnavailable, ReadStopped } {
+priv fn heal_forward(mut r: ForwardRead, prior: ForwardLink, mut batch: FrameBatch) needs { ReadSignal } fails { ForwardUnavailable, ReadStopped } {
     if prior.link != .Healed { fail .Recovery }
     let segment = r.result.segments.len() - 1
     let f = r.result.segments[segment].frames.pop() catch { _ => { fail ForwardUnavailable.Frame } }
@@ -409,7 +410,7 @@ priv fn heal_forward(mut r: ForwardRead, prior: ForwardLink, mut batch: FrameBat
     record_forward_frame(mut r, move f)
 }
 
-priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) fails { ForwardUnavailable, ReadStopped } {
+priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) needs { ReadSignal } fails { ForwardUnavailable, ReadStopped } {
     let segment = r.result.segments.len() - 1
     let .Some(link) = step.links.frame else { fail .Frame }
     let .Some(e) = step.links.envelope else { fail .Frame }
@@ -536,8 +537,23 @@ priv fn refresh_tail(mut r: ForwardRead) {
 pub fn ForwardRead.next(
     mut r: ForwardRead, d: [u8], mut at: u64,
 ) -> Option<FrameBatch> fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    provide { ReadSignal.Clear } { ForwardRead.next_cancellable(mut r, d, mut at)? }
+}
+
+/// Check cancellation at logical boundaries and before each debit, independent of chunk size.
+pub fn ForwardRead.next_cancellable(
+    mut r: ForwardRead, d: [u8], mut at: u64,
+) -> Option<FrameBatch> needs { ReadSignal } fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if r.failed { fail ForwardUnavailable.Terminated }
     errdefer r.wipe()
+    let next = advance_live(mut r,d,mut at)?
+    if next is .Some(_) { check_signal()? }
+    move next
+}
+
+priv fn advance_live(
+    mut r: ForwardRead, d: [u8], mut at: u64,
+) -> Option<FrameBatch> needs { ReadSignal } fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if std.mem.replace(mut r.first_stream,.None) is .Some(stream) {
         let start = at
         count_remainder(mut r.wire,d,mut at)?
@@ -562,13 +578,8 @@ pub fn ForwardRead.next(
             return .Some(release_batch(mut r, move batch))
         }
         if run.items > count && !run.lost_framing {
-            if !r.projection.is_empty() {
-                if r.held_step is .Some(step) && step.links.frame is .Some(link) && link.pending && healed_at_end(r, run, step)? {
-                    discard_projection(mut r.projection)
-                } else { extend_projection(mut r, run)? }
-            }
             r.held_run = .Some(move run)
-            if r.projection.is_empty() { project_recovery(mut r)? }
+            project_recovery(mut r)?
             return .None
         }
         if at < d.len() {
@@ -626,6 +637,7 @@ pub fn ForwardRead.next(
         feed_past(mut r.past, received, d[start..at])
     }
     if item.offset == 0 && item.kept_whole() {
+        check_signal()?
         let w = gts.cbor.Walker.new()
         let dispatch = generation(mut w, item.prefix, 0, item.end)
         if dispatch == .Other && r.result.dual_reader && first_version(mut w,item.prefix,0) == .Some(1) {
@@ -688,12 +700,13 @@ priv fn hold_run(mut r: ForwardRead, item: WireItem) fails { ForwardUnavailable 
     r.held_run = .Some(move run)
 }
 
-priv fn metered_step(mut r: ForwardRead, item: WireItem, limit: bool) -> FrameStep fails { LinkError, ReadStopped } {
+priv fn metered_step(mut r: ForwardRead, item: WireItem, limit: bool) -> FrameStep needs { ReadSignal } fails { LinkError, ReadStopped } {
     defer r.result.verifier.remaining = r.frames.sealing.verifier.remaining
-    r.frames.step(item, limit, mut r.credit)?
+    check_signal()?
+    step_signalled(mut r.frames, item, limit, mut r.credit)?
 }
 
-priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool) -> FrameBatch fails {
+priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool) -> FrameBatch needs { ReadSignal } fails {
     ForwardUnavailable, LinkError, ReadStopped,
 } {
     let limit = r.wire.item_count() == r.result.capacity.items_per_read
@@ -701,6 +714,7 @@ priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool)
     let previous = r.frames.links.last
     r.frames.sealing.verifier.remaining = r.result.verifier.remaining
     let step = metered_step(mut r, item, limit)?
+    check_signal()?
     if step.arrivals.scan is .Some(_) {
         if scanned { fail .Recovery }
         if step.arrivals.scan != .Some(item.offset) {
@@ -738,7 +752,7 @@ priv fn forward_boundary(mut r: ForwardRead, move item: WireItem, scanned: bool)
 
 priv fn publish_boundary(
     mut r: ForwardRead, move item: WireItem, move step: FrameStep, previous: [u8; 32], scanned: bool,
-) -> FrameBatch fails { ForwardUnavailable, ReadStopped } {
+) -> FrameBatch needs { ReadSignal } fails { ForwardUnavailable, ReadStopped } {
     step.arrivals.content.reverse()
     step.arrivals.openings.reverse()
     settle_forward_key(mut r, step.arrivals)?
@@ -817,43 +831,23 @@ pub fn ForwardRead.visit(r: ForwardRead, visit: ForwardResult -> ()) fails { For
         visit(r.projection[0].result)
         return
     }
-    if r.held_run is .Some(run) {
-        // Project only retained bytes. An unfinished successor does
-        // not extend the last complete boundary or spend live credit.
-        let sealing = r.frames.sealing
-        if !sealing.input.segment_keys.is_empty() || !sealing.input.recipient_keys.is_empty()
-            || !sealing.openings.buckets.is_empty() || !sealing.openings.expanded.is_empty() { fail .Recovery }
-        let view = r.clone()
-        defer view.wipe()
-        let .Some(prefix) = std.mem.replace(mut view.held_run, .None) else { fail .Recovery }
-        let w = gts.cbor.Walker.new()
-        let at = run.end - run.first
-        let data = run.bytes.view_of()
-        while at < data.len() {
-            let .Complete { end } = w.walk(data, at) else { break }
-            at = end
-        }
-        if at == run.end - run.first && !run.following {
-            prefix.distance = 0
-            prefix.blocked = false
-        } else { prefix.distance = at - (run.end - run.first) }
-        let bytes = std.mem.replace(mut prefix.bytes, std.bytes.Bytes.new()).into_vec()
-        bytes.truncate(at)
-        prefix.bytes.push_bytes(bytes)
-        view.wire.received = prefix.end + prefix.distance
-        let _ = settle_run(mut view, move prefix, true) catch { _ => { fail ForwardUnavailable.Recovery } }
-        visit(view.result)
-        return
-    }
+    if r.held_run is .Some(_) { fail .Recovery }
     visit(r.result)
 }
 
 /// Declare the end and scan any partial item for resync. A tear
 /// appears only here. Unsupported recovery fails without a result.
 pub fn ForwardRead.finish(move r: ForwardRead) -> ForwardResult fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    provide { ReadSignal.Clear } { ForwardRead.finish_cancellable(move r)? }
+}
+
+/// Check the terminal stage and propagate any stop from the final scan.
+pub fn ForwardRead.finish_cancellable(move r: ForwardRead) -> ForwardResult needs { ReadSignal } fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if r.failed { fail .Terminated }
     defer r.frames.wipe()
     defer discard_projection(mut r.projection)
+    check_signal()?
     if !end_first(mut r) { close_forward(mut r)? }
+    check_signal()?
     move r.result
 }

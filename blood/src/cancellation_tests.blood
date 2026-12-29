@@ -69,3 +69,91 @@ test "P7 cancellation spends no credit and returns the fieldless stop" {
         assert bytes.view_of() == b"\x81\x02"
     }
 }
+
+test "P7 forward cancellation stops at key entry, a complete item and declared end" {
+    provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+        let keys = VerificationKeys { trusted_keys: [[1;32]] }
+        assert ({
+            let _ = ForwardRead.start_cancellable(Capacity { cryptographic_units: 0 },keys,SealingInput {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        assert walk.next_cancellable(PLAIN[..1],mut at)? is .None
+        assert ({
+            let _ = walk.next_cancellable(PLAIN,mut at)?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        assert at == PLAIN.len() && walk.failed
+        let empty = ForwardRead.new(Capacity {})
+        assert ({
+            let _ = empty.finish_cancellable()?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+    }
+}
+
+test "P7 cancellation at the first framing refusal hides the terminal point" {
+    provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+        for limit in [0u64,2] {
+            let live = ForwardRead.new(Capacity { items_per_read: limit })
+            let at: u64 = 0
+            assert ({
+                let _ = live.next_cancellable(b"\xff",mut at)?
+                false
+            } catch {
+                ReadStopped.Cancelled => true
+                _ => ?
+            })
+            assert at == 1 && live.failed
+            assert try { live.visit({ _ => assert false })? } is .Err(.Terminated)
+        }
+    }
+}
+
+test "P7 cancellation at a held successor preserves the prior point and withholds the next one" {
+    let outer = Writer.new()
+    put_bytes(mut outer.out, resync_item(outer.out.len() + 2))
+    let bytes = outer.finish()
+    let cut = bytes.len()
+    append(mut bytes,b"\x42ab")
+    for split in [false,true] {
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < cut { let _ = walk.next(bytes[..cut],mut at)? }
+        assert walk.held_run is .Some(_) && !walk.projection.is_empty()
+        let prior = walk.projection[0].result.clone()
+        walk.visit({ point => assert point.segments.len() == 2 })?
+        provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+            if split {
+                assert walk.next_cancellable(bytes[..cut + 2],mut at)? is .None
+                walk.visit({ point => assert point.segments.len() == 2 })?
+            }
+            assert ({
+                let _ = walk.next_cancellable(bytes,mut at)?
+                false
+            } catch {
+                ReadStopped.Cancelled => true
+                _ => ?
+            })
+        }
+        assert at == bytes.len() && walk.projection.is_empty()
+        assert try { walk.visit({ _ => assert false })? } is .Err(.Terminated)
+        assert ({ let _ = walk.finish()?
+            false
+        } catch {
+            ForwardUnavailable.Terminated => true
+            _ => ?
+        })
+        assert prior.segments.len() == 2 && prior.segments[1].length == cut - prior.segments[1].offset
+    }
+}

@@ -135,9 +135,67 @@ priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 
     0
 }
 
+/// Resolve each quoted heading against the part that the citation
+/// names. A matching heading in a different part cannot satisfy it.
+priv fn cited_sections(row: str, headings: Set<str>) -> bool {
+    let tokens = row.split("`")
+    if tokens.len() < 3 || tokens[0] != "- " { return false }
+    let names = row.split("\"")
+    if names.len() < 3 || names.len() % 2 != 1 { return false }
+    let i: u64 = 1
+    while i < names.len() {
+        if !headings.contains("${tokens[1]} ${names[i]}") { return false }
+        i += 2
+    }
+    true
+}
+
+priv fn profile_references(
+    text: str, part: str, registry: str, headings: Set<str>, mut out: std.bytes.Bytes,
+) -> u64 {
+    let n: u64 = 0
+    let start: u64 = 0
+    let title = ""
+    let row = ""
+    for line in text.lines() {
+        n += 1
+        if line.starts_with("# Profile ") { title = line[2..].clone() }
+        if n == 6 {
+            if title == "" || !registry.contains("| `${part[3..]}` | $title |")
+                || line != "Title of this document, as the profile table of `P2` names it: `$title`." { return n }
+            out.push_str("$part $n\n")
+        }
+        if line == "It depends on these parts, cited by part and section title:" {
+            start = n
+            continue
+        }
+        if start == 0 { continue }
+        if line.starts_with("  ") {
+            row = "$row ${line.trim()}"
+            continue
+        }
+        if row != "" {
+            if !cited_sections(row, headings) { return n - 1 }
+            if line == "" {
+                out.push_str("$part $start\n")
+                for j in start + 2..n { out.push_str("$part $j\n") }
+                return 0
+            }
+        }
+        if line.starts_with("- ") { row = line.clone() }
+        else if n != start + 1 || line != "" { return n }
+    }
+    n + 1
+}
+
 priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,std.Malformed } {
     let index = std.sys.Fs.read_text(std.path.join(root,"GTS-SPEC.md"))?
     let out = std.bytes.Bytes.new()
+    let registry = std.sys.Fs.read_text(std.path.join(root,"v2/P2.md"))?
+    let headings: Set<str> = Set.new()
+    let terms = index.split("\n")
+    if terms.len() < 3 || !terms[0].starts_with("<!-- SPDX-FileCopyrightText: ") || !terms[0].ends_with(" -->")
+        || terms[1] != "<!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->" { return 1 }
     for part in parts {
         let file = if part == "GTS-SPEC" { "GTS-SPEC.md" } else { "v2/$part.md" }
         if part != "GTS-SPEC" {
@@ -157,6 +215,25 @@ priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.S
             }
         }
         let d = std.sys.Fs.read_text(std.path.join(root,file))?
+        if !d.starts_with("${terms[0]}\n${terms[1]}\n") {
+            std.sys.Stdio.eprintln("$file publication license differs from the specification entry point")
+            return 1
+        }
+        out.push_str("$part 1\n$part 2\n")
+        if part.starts_with("PF-") {
+            let bad = profile_references(d, part, registry, headings, mut out)
+            if bad != 0 {
+                std.sys.Stdio.eprintln("$file line $bad has an unresolved profile title or dependency")
+                return 1
+            }
+        } else {
+            for heading in d.lines() {
+                if !heading.starts_with("##") { continue }
+                let .Ok(level) = try { heading.split_once(" ")? } else { return 1 }
+                let .Ok(number) = try { level.after.split_once(" ")? } else { continue }
+                let _ = headings.insert("$part ${number.after}")
+            }
+        }
         let line = outline(d,part,index,mut out)
         if line != 0 {
             std.sys.Stdio.eprintln("$file line $line has an inconsistent heading, table or code fence")
@@ -192,4 +269,14 @@ test "publication tables keep escaped alternatives and examples keep their bound
         assert outline("$base$block","GTS-SPEC","",mut out) != 0
     }
     assert outline("${base}```text\n| data\n```","GTS-SPEC","",mut out) == 0
+}
+
+test "profile dependencies resolve every section in the named part" {
+    let headings: Set<str> = Set.new()
+    let _ = headings.insert("P1 The header")
+    let _ = headings.insert("P1 The generation")
+    let _ = headings.insert("P2 The finding table")
+    assert cited_sections("- `P1`: \"The header\", \"The generation\";", headings)
+    assert !cited_sections("- `P1`: \"The header\", \"The finding table\";", headings)
+    assert !cited_sections("- `P1`: \"The header;", headings)
 }
