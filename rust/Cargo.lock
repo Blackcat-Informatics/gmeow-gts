@@ -2159,9 +2159,9 @@ dependencies = [
 
 [[package]]
 name = "raf-okf"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "336ac9e4462f0fce766848b32e37af397198eebcd26dd901269548695f871c64"
+checksum = "fac043acfe74ba14024f4091a4d5706f3328b26ffa650b05f3059d4cf18f311c"
 dependencies = [
  "purrdf-core",
  "purrdf-hash",
@@ -2211,9 +2211,9 @@ dependencies = [
 
 [[package]]
 name = "raf-workplan"
-version = "0.10.0"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46e22023ce8c80e7ce29fd0bfe272dd49916549bc391c6f306077b6de8e14106"
+checksum = "b93a526591abb0aeb4d55ccfafd556b1752d3fa3b8e5f1751abf9d0f6eaf35c7"
 dependencies = [
  "imara-diff",
  "proc-macro2",
