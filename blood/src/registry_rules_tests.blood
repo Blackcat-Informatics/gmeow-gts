@@ -102,3 +102,220 @@ test "P2 the uncommitted and unprotected tails are reported once and closing ite
     assert unprotected == 1
     assert s.items > s.frames.len() + 1
 }
+
+/// Every finding of a report in one list.
+priv fn all_findings(r: Report) -> Vec<Finding> {
+    let found = r.findings.clone()
+    for s in r.segments {
+        for f in s.findings { found.push(f.clone()) }
+        for frame in s.frames { for f in frame.findings { found.push(f.clone()) } }
+    }
+    found
+}
+
+/// Read under every allowance from zero to one above `total`. The reason
+/// appears exactly below it, alone among the capacity reasons.
+priv fn reported_only_above(file: [u8], total: u64, reason: Reason, limit: fn(u64) -> Capacity) -> bool fails { ReadStopped } {
+    for n in 0u64..total + 2 {
+        let count: u64 = 0
+        for f in all_findings(read(file, ReadOptions { capacity: limit(n) })?) {
+            if f.code != .ExceedsCapacity && f.code != .LabellingRefused { continue }
+            if f.reason != .Some(reason) || f.subject is .Some(_) { return false }
+            count += 1
+        }
+        if (count > 0) != (n < total) { return false }
+    }
+    true
+}
+
+test "P2 each capacity reason appears exactly when its own total is above the limit and has no subject" {
+    let blobs = Writer.new()
+    for size in [4u64, 4, 1] { let _ = blobs.blob(b"aaaa"[..size], .None) }
+    let _ = blobs.commit()
+    let file = blobs.finish()
+    assert reported_only_above(file, 9, .TotalDecoded, { n => Capacity { decoded_bytes_per_read: n } })?
+    // The opener, three blobs and the commit.
+    assert reported_only_above(file, 5, .ItemCount, { n => Capacity { items_per_read: n } })?
+    let units = Writer.new()
+    let _ = units.chunked_blob(b"aaaab", 2, .None)?
+    let _ = units.chunked_blob(b"xy", 1, .None)?
+    let _ = units.commit()
+    assert reported_only_above(units.finish(), 7, .TotalRebuilt, { n => Capacity { rebuilt_bytes_per_read: n } })?
+    let terms = Writer.new()
+    iri_run(mut terms, 0, 3)
+    iri_run(mut terms, 2, 2)
+    let _ = terms.commit()
+    assert reported_only_above(terms.finish(), 5, .TotalFormed, { n => Capacity { formed_bytes_per_read: n } })?
+    let rows = Writer.new()
+    three_iris(mut rows, b"spo")
+    quad_frame(mut rows, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let _ = rows.commit()
+    let graph = rows.finish()
+    // One line of 32 bytes in the own fold and in the file fold.
+    assert reported_only_above(graph, 1, .RefusalSize, { n => Capacity { labelled_lines: n } })?
+    assert reported_only_above(graph, 64, .RefusalWeight, { n => Capacity { labelled_bytes_per_read: n } })?
+}
+
+/// One signed segment that ends with a parity frame, which no signature covers.
+priv fn parity_copy(key: SigningKey) -> Vec<u8> fails { SignRefusal } {
+    let w = Writer.new()
+    let _ = w.blob(b"covered", .None)
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    w.finish_with_parity()
+}
+
+test "P2 authenticity counts every ordinary frame except the closing indexes" {
+    let seeds: [u8; 64] = [3; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()], trusted_keys: [key.held_key().key_id] }
+    let empty = read_with_keys(Writer.new().finish(), ReadOptions {}, keys)?
+    assert empty.segments[0].frames.is_empty() && empty.segments[0].authenticity == .Unauthenticated
+    for structural in [false, true] {
+        let w = Writer.new()
+        let _ = w.blob(b"covered", .None)
+        let _ = w.commit()
+        let unsigned = read_with_keys(w.out.view_of(), ReadOptions {}, keys)?
+        assert unsigned.segments[0].authenticity == .Unauthenticated
+        w.sign_last_deterministic(key)?
+        let signed = read_with_keys(w.out.view_of(), ReadOptions {}, keys)?
+        assert signed.segments[0].authenticity == .Authenticated
+        write_index(mut w, if structural { .None } else { .Some(FoldIndex { lines: 0, records: 0, blanks: 0, predicates: [], digest: [0; 32] }) })
+        let indexed = read_with_keys(w.out.view_of(), ReadOptions {}, keys)?
+        let s = indexed.segments[0]
+        assert s.frames.len() == 3 && !s.frames[2].transparent && !s.frames[2].authenticated
+        assert s.authenticity == .Authenticated
+        let shielded = parity_copy(key)?
+        let covered = read_with_keys(shielded, ReadOptions {}, keys)?.segments[0]
+        assert covered.frames[covered.frames.len() - 1].transparent && covered.authenticity == .Authenticated
+        let _ = w.blob(b"later", .None)
+        let mixed = read_with_keys(w.finish(), ReadOptions {}, keys)?
+        assert mixed.segments[0].authenticity == .PartlyAuthenticated
+    }
+}
+
+test "P2 rebuild states carry the reason of their one finding and only a forward read leaves a rebuild unrun" {
+    let w = Writer.new()
+    test_value(mut w, b"abc", 3, b"abc")
+    test_unit(mut w, b"abc", b"abc")
+    test_value(mut w, b"abc", 4, b"abc")
+    test_value(mut w, b"abc", 3, b"bad")
+    test_value(mut w, b"abc", 3, b"abc")
+    test_value(mut w, b"abc", 3, b"abc")
+    let _ = w.commit()
+    let file = w.finish()
+    let r = read(file, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 14 } })?
+    let expected = [
+        (0u64, RebuildState.Incomplete(.Chunk), Option.Some(Reason.Chunk)),
+        (2, .Incomplete(.BlobLength), .Some(.BlobLength)),
+        (3, .Incomplete(.BlobDigest), .Some(.BlobDigest)),
+        (4, .Verified, .None),
+        (5, .Refused, .Some(.TotalRebuilt)),
+    ]
+    for row in expected {
+        let f = r.segments[0].frames[row.0]
+        assert f.rebuilds.len() == 1 && f.rebuilds[0].state == row.1
+        if row.2 is .Some(reason) { assert f.findings.len() == 1 && f.findings[0].reason == .Some(reason) }
+        else { assert f.findings.is_empty() }
+    }
+    let forward = forward_report(file, Capacity {})?
+    for row in expected { assert forward.segments[0].frames[row.0].rebuilds[0].state == .NotRun }
+    // The access reason of a canonical claim has the same reader.
+    let claim = start_segment(gts.hash.Contexts.new(), false, .None, .None, true).finish()
+    let one = forward_report(claim, Capacity {})?.segments[0].canonical_result
+    let other = read(claim, ReadOptions {})?.segments[0].canonical_result
+    assert one.structure == .Access && one.labelling == .Access && one.storage == .Access
+    assert other.structure != .Access && other.labelling != .Access && other.storage != .Access
+}
+
+priv fn lineage_reasons(file: [u8], segment: u64) -> Vec<Option<Reason>> fails { ReadStopped } {
+    let found: Vec<Option<Reason>> = []
+    for f in read(file, ReadOptions {})?.segments[segment].findings {
+        if f.code == .LineageMismatch { found.push(f.reason) }
+    }
+    found
+}
+
+test "P2 a lineage is compared only with a readable segment before it that states what is compared" {
+    let k = gts.hash.Contexts.new()
+    let absent = start_segment(gts.hash.Contexts.new(), false, .None, .None, false).finish()
+    let present = start_segment(gts.hash.Contexts.new(), false, .Some(Predecessor { head: [7; 32], ordinal: 4 }), .None, false).finish()
+    assert lineage_reasons(present, 0)? == [Option.Some(Reason.Ordinal)]
+    let detached = present.clone()
+    detached[3] = 2
+    detached[4] = 23
+    assert read(detached, ReadOptions {})?.segments[0].outcome == .LinksUnavailable
+    assert lineage_reasons(detached, 0)?.is_empty()
+    let unreadable = present.clone()
+    unreadable[4] = 23
+    assert read(unreadable, ReadOptions {})?.segments[0].outcome == .Unreadable
+    for ordinal in [4u64, 5, 9] {
+        for known in [false, true] {
+            for before in [absent.clone(), present.clone(), detached.clone(), unreadable.clone()] {
+                let head = if known { k.header_id(before) } else { [8u8; 32] }
+                let file = before.clone()
+                append(mut file, start_segment(gts.hash.Contexts.new(), false, .Some(Predecessor { head, ordinal }), .None, false).finish())
+                let expected: Vec<Option<Reason>> = []
+                if (before == absent || before == present) && !known { expected.push(.Some(.Head)) }
+                if before == present && ordinal != 5 { expected.push(.Some(.Ordinal)) }
+                assert lineage_reasons(file, 1)? == expected
+            }
+        }
+    }
+}
+
+test "P2 visibility counts each unfolded and each unauthenticated suppress frame in both forms" {
+    let seeds: [u8; 64] = [3; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()], trusted_keys: [key.held_key().key_id] }
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["p"] })?
+    suppress_term(mut w, b"\x82\x01\x00")
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let signed = w.out.view_of()
+    assert read_with_keys(signed, ReadOptions {}, keys)?.visible == Visibility {}
+    assert read(signed, ReadOptions {})?.visible == Visibility { unauthenticated_suppress: 1 }
+    let start = w.out.len()
+    suppress_term(mut w, b"\x82\x01\x00")
+    let _ = w.commit()
+    let file = w.finish()
+    assert read_with_keys(file, ReadOptions {}, keys)?.visible == Visibility { unauthenticated_suppress: 1 }
+    assert read(file, ReadOptions {})?.visible == Visibility { unauthenticated_suppress: 2 }
+    // Change the term position in the payload of the second suppress frame.
+    let damaged = file.clone()
+    let at = start
+    while damaged[at..at + 6] != b"\x81\x82\x01\x82\x01\x00" { at += 1 }
+    damaged[at + 5] = 1
+    let r = read_with_keys(damaged, ReadOptions {}, keys)?
+    assert r.segments[0].frames[3].fold is .Opaque(_)
+    assert r.visible == Visibility { unfolded_suppress: 1 }
+    assert read(damaged, ReadOptions {})?.visible == Visibility { unfolded_suppress: 1, unauthenticated_suppress: 1 }
+}
+
+test "P2 a forward read runs only the stream checks and leaves every other declared profile unchecked" {
+    let all = ProfileChecks {}
+    for profile in 1u64..8 { assert all.select(profile, 1) }
+    for profile in 1u64..9 {
+        let file = start_segment(gts.hash.Contexts.new(), false, .None, .Some(profile), false).finish()
+        let live = ForwardRead.new(Capacity {})
+        live.select_profiles(all)?
+        let at: u64 = 0
+        while at < file.len() { let _ = live.next(file, mut at)? }
+        let r = live.finish()?
+        let unchecked: u64 = 0
+        for f in r.segments[0].findings {
+            if f.code == .ProfileNotChecked {
+                unchecked += 1
+                assert f.subject == .Some(.Profile(profile)) && f.reason is .None
+            }
+            assert f.code != .ProfileViolation
+        }
+        assert unchecked == (if profile == 3 { 0 } else { 1 })
+        let whole: u64 = 0
+        for f in read(file, ReadOptions { profiles: all })?.segments[0].findings { if f.code == .ProfileNotChecked { whole += 1 } }
+        assert whole == (if profile == 8 { 1 } else { 0 })
+    }
+}

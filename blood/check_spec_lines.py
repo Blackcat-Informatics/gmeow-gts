@@ -22,6 +22,9 @@ HERE = Path(__file__).resolve().parent
 
 # Evidence that exists only when the paired whole reads run.
 PAIRED_EVIDENCE = ("Blood paired reader claims", "Blood PF-dist consumer decisions")
+# A corpus read that matches only when the reader declares both generations.
+# A witness names that declaration, because the corpus does not state it.
+BOTH_READERS = "first_and_second "
 
 
 def tests(checkout):
@@ -271,6 +274,7 @@ def check_reader_pairs(args, suite, schedule, root, exact_ids):
         file=sys.stderr,
     )
     print(f"Conditional reader matches {len(conditional)}", file=sys.stderr)
+    return {BOTH_READERS + key for key in conditional}
 
 
 # P7 4.5 and the P2 finding and reason registries. Each stopped result
@@ -357,8 +361,9 @@ def corpus_tests(args, keys):
     }
     if jobs.keys() != ids:
         raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
+    conditional = set()
     if args.reader_pairs:
-        check_reader_pairs(args, suite, schedule, root, ids)
+        conditional = check_reader_pairs(args, suite, schedule, root, ids)
         check_distributions(args, suite, schedule)
     lines = observe_jobs(args, (job for job, _ in jobs.values()))
     check_printed_examples(args.checkout, lines)
@@ -370,7 +375,7 @@ def corpus_tests(args, keys):
         print(f"{key} matched read_result only, excludes {missing}", file=sys.stderr)
     passed = set(groups) | check_compaction(args, suite, schedule)
     if args.reader_pairs:
-        passed.update(PAIRED_EVIDENCE)
+        passed.update(PAIRED_EVIDENCE, conditional)
     return passed
 
 
@@ -524,7 +529,11 @@ def main():
             raise SystemExit(f"Review changed editorial text at {part} {start}-{end}")
         for line in range(start, end + 1):
             editorial[part, line] = reason
-    keys = {row[-1] for row in rows if ".json#" in row[-1]}
+    keys = {
+        row[-1]
+        for row in rows
+        if ".json#" in row[-1] and not row[-1].startswith(BOTH_READERS)
+    }
     if args.expanded and keys:
         passed.update(corpus_tests(args, keys))
     conflicts = {}
@@ -546,7 +555,9 @@ def main():
             or test.startswith(("Local P7 compaction stop ", "Local P9 recompaction"))
         ):
             continue
-        if not args.reader_pairs and test in PAIRED_EVIDENCE:
+        if not args.reader_pairs and (
+            test in PAIRED_EVIDENCE or test.startswith(BOTH_READERS)
+        ):
             continue
         if not args.observer and test.endswith(".json"):
             continue
