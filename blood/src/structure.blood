@@ -119,8 +119,9 @@ priv fn index_present(s: Segment, i: u64) -> bool {
 /// Compare the verified chain against the reconstructed frame commitments.
 /// The lengths used to place parity include the segment's own signatures
 /// and storage. Neither parity payloads nor accelerator bytes are claimed.
-priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])], value_packs: u64) -> CanonicalLevel {
+priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])], value_packs: u64, wide: Option<u64>) -> CanonicalLevel {
     let position: u64 = 1
+    let annotation_frame: u64 = 0
     let ordinary: u64 = 0
     let stream = s.lengths[0]
     for i in 0..s.states.len() {
@@ -135,6 +136,10 @@ priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])], value_packs: u
             if ordinary < expected.len() {
                 let (want, id) = expected[ordinary]
                 if kind != want { return difference(.FrameSequence, position) }
+                if kind == 4 {
+                    if wide == .Some(annotation_frame) { return difference(.Rows,position) }
+                    annotation_frame += 1
+                }
                 if frame.effective_identifier != .Some(id) {
                     let check = frame_check(s, i, kind)
                     if kind == PACK && (ordinary < value_packs) != (check == .ValueRegion) {
@@ -172,13 +177,28 @@ priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel 
         if unpacked(kind) && s.report.frames[i].position == 1 { return difference(frame_check(s, i, kind), 1) }
     }
     let .Some(file) = dataset else { return .Unavailable }
-    if !s.graph.complete || s.graph.overflow { return .Unavailable }
+    if !s.graph.complete { return .Unavailable }
     let w = start_segment(gts.hash.Contexts.new(), false, .None, s.report.profile, true)
     w.reconstruct = true
     let dict = canonical_dictionary(w.keys, file, s.graph, OwnLabels {})
     canonical_values(mut w, file, dict)
     let value_packs = w.expected.len()
     if !reconstruct_blobs(mut w, s) { return .Unavailable }
-    let _ = write_fold(mut w, file, s.graph, dict)
-    compare_sequence(s, w.expected, value_packs)
+    let rows = write_fold(mut w, file, s.graph, dict)
+    // Counts wider than a uint have no canonical row. Compare all earlier
+    // items normally, including the dictionary and any earlier row cuts.
+    let wide: Option<u64> = .None
+    if s.graph.wide_annotations.len() > 0 {
+        let oversized: Set<Quad> = Set.new()
+        for q in s.graph.annotations.keys_view() {
+            if s.graph.wide_annotations.contains(q) { oversized.insert(renumber(q,dict.ids)) }
+        }
+        for i in 0..rows.annotations.len() {
+            if oversized.contains(rows.annotations[i].row) {
+                wide = .Some(i / ROW_BUDGET)
+                break
+            }
+        }
+    }
+    compare_sequence(s, w.expected, value_packs,wide)
 }

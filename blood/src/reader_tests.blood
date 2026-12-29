@@ -451,6 +451,10 @@ test "P7 result encoding leaves the caller buffer intact for an unevaluated cano
     let _ = w.commit()
     let report = read(w.finish(), ReadOptions {})?
     assert report.segments[0].canonical_result.labelling == .LabellingRefused
+    let evaluated = std.bytes.Bytes.new()
+    report.encode(mut evaluated)?
+    assert !evaluated.view_of().is_empty()
+    report.segments[0].canonical_result.structure = .Unavailable
     let out = std.bytes.Bytes.new()
     out.push_bytes(b"prefix")
     assert try { report.encode(mut out)? } is .Err(.CanonicalCheck(0))

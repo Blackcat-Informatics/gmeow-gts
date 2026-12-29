@@ -3119,5 +3119,19 @@
   ["PF-container", 407, 409, "1d503686c4aa967eee50b5ef833fd06d27c2265ec54313c9136d242482f76066", "PF-container/container-export-state-sealed.json#0"],
   ["PF-container", 411, 414, "cf35b410fe3c9871b6574c299b59c1b0aaa50531d6dc84a3a360f3db7864ea11", "PF-container/container-octets-non-utf8.json#0"],
   ["PF-container", 411, 414, "cf35b410fe3c9871b6574c299b59c1b0aaa50531d6dc84a3a360f3db7864ea11", "PF-container/container-media-type-hex-text.json#0"],
-  ["PF-container", 411, 414, "cf35b410fe3c9871b6574c299b59c1b0aaa50531d6dc84a3a360f3db7864ea11", "PF-container/container-observation-status-text.json#0"]
+  ["PF-container", 411, 414, "cf35b410fe3c9871b6574c299b59c1b0aaa50531d6dc84a3a360f3db7864ea11", "PF-container/container-observation-status-text.json#0"],
+  ["P7", 3119, 3124, "d08827ef57cd88ddefc9db62aaf831418037b3fdbe7840cc47106251bade01a2", "P7/conformance__claim.json#0"],
+  ["P7", 3119, 3124, "d08827ef57cd88ddefc9db62aaf831418037b3fdbe7840cc47106251bade01a2", "P7/conformance__claim.json#1"],
+  ["P7", 561, 564, "1a00c6ee5988cb80378e37396679375006d2bb4d7eb2328d7e56f221baedfc9f", "P7/read__capacity__items-damaged-region.json#0"],
+  ["P7", 566, 577, "53501f2a3f1d2148f444b0fcd64a184d94acc88cba7ea59fefabc6896351f5d5", "P7/read__capacity__items-damaged-region.json#0"],
+  ["P7", 636, 637, "1bb2ac679a59c015a750266d8bd25d1bc0e7afc7dca911f72bf56d7aafed44af", "P7/read__capacity__count-saturates.json#0"],
+  ["P7", 639, 640, "4aacb6bf746828a7249bde2f3b2c6a58c0b4d0d4084bd0c1907f7a4157b9354f", "P7/read__capacity__count-saturates.json#0"],
+  ["P7", 713, 715, "8acf794365d694e5cdb91a6904e8d2c259db6a8467ed99290cd9155c84a2ffed", "P7/read__capacity__items-damaged-region.json#0"],
+  ["P7", 2937, 2938, "a8c5c61f707715e5078bb463338ba8c731d1ee4aac8bbaec2b4d13bab9b7f1ef", "gts.P7 width refusal preserves the first structural difference"],
+  ["P7", 1539, 1539, "9fac62cc2a8ce84f07071dd6b9c8541b1cd7962e5a64a50c447d3f5d11899d30", "gts.P7 a forward result holds its boundary until the byte closing the commit"],
+  ["P3", 549, 554, "c0b7fd40cff714325db7c7c94f29d48d86a13c7034f59aa40f9d0519d9a37d94", "P7/read__value-length__three.json#0"],
+  ["P3", 549, 554, "c0b7fd40cff714325db7c7c94f29d48d86a13c7034f59aa40f9d0519d9a37d94", "P7/read__value-length__four.json#0"],
+  ["P3", 549, 554, "c0b7fd40cff714325db7c7c94f29d48d86a13c7034f59aa40f9d0519d9a37d94", "P7/read__value-length__pairs.json#0"],
+  ["P3", 558, 559, "02341ea95ad10f91fc6d6d1a76854e9c8716181e6544f1f4c581627ae336ee23", "P7/read__value-length__four.json#0"],
+  ["P1", 2685, 2687, "ea9ba445c90cdcd3aae5847669a76b8b2439b38453c25a6480534da715ef8298", "P7/read__capacity__items-damaged-region.json#0"]
 ]

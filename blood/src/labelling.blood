@@ -210,7 +210,7 @@ priv fn label_set(
     let .Some(nodes) = build_nodes(dataset, graph.uses) else {
         return no_label(.RefusalTermNode, step, mut findings)
     }
-    if graph.overflow { return no_label(.RefusalWidth, step, mut findings) }
+    if graph.wide_annotations.len() > 0 { return no_label(.RefusalWidth, step, mut findings) }
     let result = line_digest(entries, dataset, graph, nodes, cost, mut credit, mut labels)?
     if labels.refusal is .Some(_) { return no_label(.RefusalLimit, step, mut findings) }
     result

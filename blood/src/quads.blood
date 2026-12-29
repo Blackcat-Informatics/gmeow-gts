@@ -70,7 +70,7 @@ priv struct GraphFold {
     values: Map<u64, u64> = Map.new()
     held: bool = false
     held_rows: u64 = 0
-    overflow: bool = false
+    wide_annotations: Set<Quad> = Set.new()
     complete: bool = true
 }
 
@@ -105,7 +105,7 @@ priv fn add_row(mut g: GraphFold, q: Quad, count: u64) {
         g.quads.insert(q, true)
     } else {
         let previous = g.annotations.get_cloned(q) ?? 0
-        if count > std.u64.MAX - previous { g.overflow = true }
+        if count > std.u64.MAX - previous { g.wide_annotations.insert(q) }
         g.annotations.insert(q, add(previous, count))
     }
 }

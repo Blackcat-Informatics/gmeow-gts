@@ -143,6 +143,18 @@ priv fn job_row(
         return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
     }
     let names = fields_of(job)?
+    if parts.before == "P7/conformance__claim.json" && access == "operation" {
+        let raw = checked_load(root,m,parts.before)?
+        if job.field("input_file")?.as_str()? != parts.before || raw.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        let rows = std.json.Cursor.new(raw.bytes).field("cases")?
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        for i in 0..index { let _ = next_part(mut rows)? }
+        let doc = next_part(mut rows)?.field("record")?
+        let bytes = claim_record(doc) catch { _ => { fail BadExpectation {} } }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+        out.push_str(",\"claim_hex\":\"${std.enc.hex_str(bytes)}\",\"length\":${bytes.len()}")
+        return true
+    }
     if parts.before == "P10/snapshot-query-evidence/cases.json" && access == "operation" {
         let cases = checked_load(root,m,parts.before)?
         if job.field("input_file")?.as_str()? != parts.before || cases.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
@@ -203,7 +215,8 @@ priv fn job_row(
     let long_item = access == "forward" && parts.before == "P7/stream-parity-long-item.json"
         && names.len() == 2 && names.contains("forward_end_result_sha256") && names.contains("whole_parity_findings")
     let forward = long_item || budget || access == "forward" && names[0] == "read_result"
-        && (names.len() == 1 || names[1] == "stream_points" && (names.len() == 2
+        && (names.len() == 1 || parts.before == "P7/forward-zero-labelling.json" && names.len() == 2 && names[1] == "result"
+            || names[1] == "stream_points" && (names.len() == 2
             || names.len() == 3 && (names[2] == "lengths" || names[2] == "failed_read_result"
                 || names[2] == "fold_lines" || names[2] == "whole_findings_sample" || names[2] == "whole_lines_order_positions")
             || names.len() == 4 && names[2] == "whole_read_result" && names[3] == "whole_item_classes"))

@@ -207,7 +207,8 @@ priv fn forward_fields(
         if !failed || !forward_failure(mut out, c, input, cap, failure, keys, sealing, reader.profiles)? { return false }
     } else if failed { return false }
     if names.len() == 3 && names[2] == "lengths" && !forward_lengths(mut out, input, cap, reader.profiles)? { return false }
-    let listing = names.len() > 1 && !failed
+    let zero = names.len() == 2 && names[1] == "result"
+    let listing = names.len() > 1 && !failed && !zero
     if listing {
         let points = c.field("stream_points")?
         out.push_str(",\"stream_points\":[")
@@ -241,6 +242,13 @@ priv fn forward_fields(
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
     let .Ok(report) = try { std.mem.replace(mut walk, gts.ForwardRead.new(cap)).finish()? } else { return false }
+    if zero {
+        if cap.labelling_units != 0 || report.end == .NotRead { return false }
+        for s in report.segments {
+            if s.labelling is .Some(_) || s.content_digest != .Absent { return false }
+        }
+        out.push_str(",\"result\":{\"labelling_spent\":0}")
+    }
     if terminal { point_json(mut out, report, history, at, true, detailed) }
     if listing { out.push_str("]") }
     if names.len() > 2 && !failed && names[2] != "lengths" {

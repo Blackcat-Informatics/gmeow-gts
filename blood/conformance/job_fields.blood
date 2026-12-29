@@ -94,6 +94,7 @@ priv fn whole_fields(
     let diagnostics = false
     let recovery = false
     let files = false
+    let capacity_case = false
     let bundle = false
     let container = false
     let fold = false
@@ -126,6 +127,11 @@ priv fn whole_fields(
         else if name == "result" {
             if description.starts_with("P3/") && fold_description(description) {
                 fold = true
+                continue
+            }
+            if description.starts_with("P7/read__value-length__") || description == "P7/read__capacity__count-saturates.json"
+                || description == "P7/read__capacity__items-damaged-region.json" {
+                capacity_case = true
                 continue
             }
             if description.starts_with("PF-container/") {
@@ -241,6 +247,7 @@ priv fn whole_fields(
     match result {
         .Ok(report) => {
             if fold && !fold_summary(mut out, description, report, input, c)? { return false }
+            if capacity_case && !capacity_result(mut out,report,input,c,description)? { return false }
             if container && !container_projection(mut out,report,input,options,keys,description)? { return false }
             if bundle && !bundle_projection(mut out,report) { return false }
             if files && !files_projection(mut out, report) { return false }

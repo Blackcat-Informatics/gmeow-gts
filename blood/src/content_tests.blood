@@ -591,3 +591,23 @@ test "P3 a generated literal duplicates an inline spelling only in a canonical f
         } else { assert frame.findings.is_empty() }
     }
 }
+
+test "P7 width refusal preserves the first structural difference" {
+    for ordered in [true,false] {
+        let w = start_segment(gts.hash.Contexts.new(),false,.None,.None,true)
+        if ordered { write_iris(mut w,["a","p","r"]) }
+        else { three_iris(mut w,b"par") }
+        for count in [std.u64.MAX,1u64] {
+            let p = std.bytes.Bytes.new()
+            p.push_bytes(b"\x85\x81\x82\x81\x01\x01\x81\x02\x81\x00\x81\x01\x81")
+            put_uint(mut p,count)
+            annotation_rows(mut w,1,p)
+        }
+        let _ = w.commit()
+        let r = read(w.finish(),ReadOptions {})?
+        let result = r.segments[0].canonical_result
+        assert result.labelling == .LabellingRefused
+        if ordered { assert result.first_difference() == .Some(Difference { check: .Rows,position: 2 }) }
+        else { assert result.first_difference() == .Some(Difference { check: .Terms,position: 1 }) }
+    }
+}

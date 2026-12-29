@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Encode a supplied documentation example independently of this reader's
+/// own generation support. Require an ordered list of assigned prefixes.
+priv fn claim_record(record: std.json.Cursor) -> std.bytes.Bytes fails { std.json.Bad,gts.cbor.EncodeError,BadExpectation } {
+    let readers = record.field("readers")?.field("value")?.as_u64()?
+    let registry = record.field("registry_version")?.as_u64()?
+    if readers < 1 || readers > 2 || registry != gts.REGISTRY_VERSION { fail BadExpectation {} }
+    let e = gts.cbor.Encoder.new()
+    e.array(6)?
+    e.uint(readers)?
+    e.uint(registry)?
+    let rows = record.field("profiles")?
+    let pairs: Vec<(u64,u64)> = []
+    let profiles = gts.ProfileChecks.new()
+    let previous: u64 = 0
+    while rows.next_elem()? is .Some(row) {
+        let id = row.field("profile")?.as_u64()?
+        let count = row.field("checks")?.as_u64()?
+        if id <= previous || !profiles.select(id,count) { fail BadExpectation {} }
+        pairs.push((id,count))
+        previous = id
+    }
+    e.array(pairs.len())?
+    for p in pairs {
+        e.array(2)?
+        e.uint(p.0)?
+        e.uint(p.1)?
+    }
+    let cap = record.field("capacity")?
+    let c = read_capacity(cap)?
+    e.array(11)?
+    for n in [c.stored_bytes_per_frame,c.decoded_bytes_per_frame,c.labelling_units,c.cryptographic_units,
+        c.labelled_lines,c.decoded_bytes_per_read,c.items_per_read,c.rebuilt_bytes_per_read,c.formed_bytes_per_read,
+        c.labelled_bytes_per_read] { e.uint(n)? }
+    let access = cap.field("access")?.as_str()?
+    if access == "whole" { e.uint(1)? }
+    else if access == "forward" { e.uint(2)? }
+    else if access == "sparse" { e.uint(3)? }
+    else { fail BadExpectation {} }
+    e.truth(record.field("writes_canonical")?.as_bool()?)?
+    e.truth(record.field("holds_reference_encoder")?.as_bool()?)?
+    e.finish()?
+}
+
+priv fn capacity_result(mut out: std.bytes.Bytes,r: gts.Report,input: [u8],c: std.json.Cursor,description: str) -> bool
+    fails { std.json.Bad,BadExpectation } {
+    if description.starts_with("P7/read__value-length__") {
+        out.push_str(",\"result\":{\"length\":${input.len()}}")
+        return true
+    }
+    if description == "P7/read__capacity__count-saturates.json" {
+        for s in r.segments {
+            for frame in s.frames {
+                for f in frame.findings {
+                    if f.code == .ExceedsCapacity && f.reason == .Some(.TotalDecoded) && f.count is .Some(n) {
+                        out.push_str(",\"result\":{\"count\":$n,\"bytes\":${input.len()}}")
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+    let caps = c.field("capacities_read")?
+    let full = read_capacity(c.field("capacity")?)?
+    let items: u64 = 0
+    for segment in r.segments { items += segment.items }
+    let refused: Option<u64> = .None
+    let count: Option<u64> = .None
+    let terminal: Option<(u64,u64,u64,bool)> = .None
+    while caps.next_elem()? is .Some(row) {
+        let cap = read_capacity(row)?
+        let report = gts.read(input,gts.ReadOptions { capacity: cap.clone() }) catch { _ => { fail BadExpectation {} } }
+        let stopped = false
+        let tail: Option<(u64,u64)> = .None
+        for f in report.findings {
+            if f.code == .ExceedsCapacity && f.reason == .Some(.ItemCount) {
+                count = f.count
+                refused = .Some(cap.items_per_read)
+                stopped = true
+            }
+            if f.code == .UndelimitableInput && f.offset is .Some(start) && f.length is .Some(n)
+                && start+n == input.len() { tail = .Some((start,n)) }
+        }
+        if cap == full && stopped { return false }
+        if tail is .Some(t) { terminal = .Some((cap.items_per_read,t.0,t.1,stopped)) }
+    }
+    let .Some(t) = terminal else { return false }
+    let .Some(b) = refused else { return false }
+    let .Some(n) = count else { return false }
+    out.push_str(",\"result\":{\"items\":$items,\"items_per_read_no_finding\":${full.items_per_read},\"items_per_read_item_count\":$b,\"count\":$n")
+    out.push_str(",\"terminal_region\":{\"limit\":${t.0},\"offset\":${t.1},\"length\":${t.2},\"item_count\":${t.3}}}")
+    true
+}
