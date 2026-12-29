@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn boundary_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,c: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad } {
+    let n = c.field("page_count")?.as_u64()?
+    let index = c.field("coordinate")?.as_u64()?
+    if n > 4096 || index >= n { fail BadExpectation {} }
+    let path = "P12/working-state-evidence/${c.field("proof")?.field("input_file")?.as_str()?}"
+    if job.field("input_file")?.as_str()? != path { fail BadExpectation {} }
+    let proof = checked_load(root,m,path)?
+    if proof.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let selection: Vec<u8> = Vec.filled((n+7)/8,0)
+    let directory = std.bytes.Bytes.new()
+    directory.push_bytes(selection)
+    for i in 0..n {
+        directory.push_u64_le(i)
+        directory.push_bytes([0u8;24])
+    }
+    let generated = gts.directory_proof(directory,n,index) catch { _ => { fail BadExpectation {} } }
+    if generated != proof.bytes || directory.len() != c.field("directory_length")?.as_u64()? { fail BadExpectation {} }
+    let start = selection.len()+32*index
+    let identifier = key_id(directory.view_of()[start..start+32])?
+    let digest = std.hash.blake3_derive_key("gts2 unit",directory)
+    let cost = gts.verify_directory(proof.bytes,n,index,selection,identifier,digest,std.u64.MAX) catch { _ => { fail BadExpectation {} } }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${proof.hash}\"")
+    out.push_str(",\"directory_digest\":\"${std.enc.hex_str(digest)}\",\"result\":{\"chunks_length\":${cost.chunks},\"siblings\":${cost.siblings}}")
+    true
+}

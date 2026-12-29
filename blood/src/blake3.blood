@@ -218,3 +218,20 @@ pub fn Hasher.finish(h: Hasher) -> [u8; 32] {
     }
     out
 }
+
+/// Compute a P12 directory node from one complete or final chunk.
+/// Only a one-chunk message uses the root output here.
+pub fn directory_leaf(key: [u32;8],chunk: [u8],index: u64,root: bool) -> [u32;8] {
+    let h = Hasher.derive(key)
+    h.chunk = index
+    h.update(chunk)
+    if root { return root_words(h) }
+    compress(h.cv,words(h.block,0,h.block_len),index,h.block_len,block_flags(h,true))
+}
+
+/// Combine ordered directory chaining values. Set root only for the
+/// final compression, which yields the first eight digest words.
+pub fn directory_parent(key: [u32;8],left: [u32;8],right: [u32;8],root: bool) -> [u32;8] {
+    let flags = DERIVE_KEY_MATERIAL | PARENT
+    compress(key,parent_words(left,right),0,64,if root { flags | ROOT } else { flags })
+}

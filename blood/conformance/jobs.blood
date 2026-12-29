@@ -156,6 +156,13 @@ priv fn job_row(
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
         return execute_crate(mut out,root,m,c)?
     }
+    if parts.before == "P12/working-state-evidence/boundaries.json" && access == "operation" {
+        if names.len() != 2 || !names.contains("directory_digest") || !names.contains("result") { fail BadExpectation {} }
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        table.open(root,m,parts.before)?
+        let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+        return boundary_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()))?
+    }
     if parts.before == "P12/publication.json" && access == "operation" {
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
         if index > 15 && (index < 20 || index > 43) { return false }

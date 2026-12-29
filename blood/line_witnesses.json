@@ -4530,5 +4530,12 @@
   ["L1", 3234, 3235, "368d4c414abf5a47af6ca3fd3060616a1fa3c347281d412ab9944885411b01d3", "gts.L1 worked example 12.11 checks canonical lines, positions and statistics"],
   ["L1", 3311, 3312, "479667f2f5fc72d7d7def99f90c3bc1e5226eb4d38733f5d89e303972fe53b02", "gts.L1 worked example 12.12 checks canonical lines, positions and statistics"],
   ["L1", 896, 901, "90a502755756f8f829fb3d91b1fc93a0c2a7a5b9592ac03a85ee047ef3cd948e", "gts.L1 worked example 12.12 checks canonical lines, positions and statistics"],
-  ["L1", 3349, 3350, "d455a22a93adcf5b326ffb96863cc01cb7c2feb340843e765fd68457fa1bf390", "gts.L1 worked example 12.12 checks canonical lines, positions and statistics"]
+  ["L1", 3349, 3350, "d455a22a93adcf5b326ffb96863cc01cb7c2feb340843e765fd68457fa1bf390", "gts.L1 worked example 12.12 checks canonical lines, positions and statistics"],
+  ["P12", 734, 736, "7935a0d2c6ac73ce42b60ca7cb0f515ce8e76b0f22544e0c10e3e1c6919f0d41", "P12/working-state-evidence/boundaries.json#0..4"],
+  ["P12", 740, 740, "7a83151d03d2ba6cd2a9b56013a5c7c31761cbdae6063afab739cd4579cb5fd9", "P12/working-state-evidence/boundaries.json#0..4"],
+  ["P12", 743, 743, "1d1d8c6924748f6fe60eca9f152be1165f53c5d630d5000654e5e303278c33f9", "P12/working-state-evidence/boundaries.json#0..4"],
+  ["P12", 746, 759, "a8a42b40cf15f7956ea7be67b07f4826fe1a2db57532cf1a04cdfffa6618db73", "P12/working-state-evidence/boundaries.json#0..4"],
+  ["P12", 766, 773, "0f4d6fc8f26f894911a41eed1c6d32c29a37744e50a67332682841bb9941a8b7", "P12/working-state-evidence/boundaries.json#0..4"],
+  ["P12", 760, 766, "e35c88a7bf3ca6d9185163c3ad852b2617dbef1290f8a731397c3bb684b1a640", "gts.P12 directory proofs enforce size before hashing and bind split identifiers to their absolute position"],
+  ["P12", 773, 774, "a0cb069bd4a2373391d310281b31f14cf12165ba011422f89b759dc70e43d000", "gts.P12 directory proofs enforce size before hashing and bind split identifiers to their absolute position"]
 ]
