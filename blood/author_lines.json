@@ -161,6 +161,48 @@
   "Binds the client's operator: how to fetch when offsets and timing are private."
  ],
  [
+  "P11",
+  148,
+  150,
+  "35960579a86ecb33f431bf43d62e4da1b31f13ba74ef09c01e04fd810ad0389d",
+  "Binds whoever deploys the policy: approval, validation and trust infrastructure."
+ ],
+ [
+  "P11",
+  211,
+  211,
+  "1762afaea9e829dbc99afc6fbb0b6fb6a467559b70ebd201eeff1ebb37cfacae",
+  "Binds the archive's owner: which certificates to keep for offline checks."
+ ],
+ [
+  "P11",
+  237,
+  238,
+  "118f2f999044e71d9eb8b4ab5d307e33c89ec9d2d0eb6ee34f2adda5ffc62645",
+  "Binds the authors of a successor revision and the operator's renewal schedule."
+ ],
+ [
+  "P11",
+  251,
+  253,
+  "790a0a5ab0a41a936877dbd1afe7fa6a060c58f1841312d0aaa59bc654b64200",
+  "Binds the archive's operator: infrastructure choice and rehashing before retirement."
+ ],
+ [
+  "P11",
+  346,
+  348,
+  "5a7ca48ada13d81ab4d5295094aa5082b815f4a76d2a7b930602ebc5de991b48",
+  "Binds the caller that stores the checkpoint; the verifier returns a relation and keeps none."
+ ],
+ [
+  "P12",
+  532,
+  534,
+  "813f51e6c87d973e901acf37d85668715142d2a34b8a172d52d1af8a5c90a10b",
+  "Binds the host's adapter that dispatches committed intents."
+ ],
+ [
   "P12",
   659,
   661,
@@ -169,9 +211,23 @@
  ],
  [
   "P12",
+  662,
+  665,
+  "90552b22e444f0e1a8040b94cec2b57c7ad4613e918d1813a274e63b4edcc344",
+  "Binds whoever publishes a claim: which operations it covers and what it names."
+ ],
+ [
+  "P12",
   668,
   672,
   "25e4a7cc049b8cb77b6507bb7f38c2280e3bf91ba385b4411aba31d0a13659b0",
   "Binds the claimant: independent results and measurements before a claim is published."
+ ],
+ [
+  "P12",
+  674,
+  678,
+  "26cd39c5795708a26034a884d11cc3491a7ab8f03652e4642d02cb10beb8ace9",
+  "Binds whoever publishes a claim: the evidence operations are reported apart."
  ]
 ]
