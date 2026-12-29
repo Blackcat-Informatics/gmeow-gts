@@ -68,6 +68,8 @@ pub struct FrameReport {
     /// Decoded byte credit consumed through this frame's payload
     /// check, including earlier candidate charges. Outside P7 encoding.
     pub charged_through_item: u64
+    /// True if the whole reader compared the closing index at R19.
+    pub index_compared: bool = false
     pub stored: Option<Stored>
     pub signatures: Vec<SignatureResult> = []
     /// Whether an authenticating signature binds this ordinary frame.

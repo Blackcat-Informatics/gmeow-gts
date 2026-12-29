@@ -255,6 +255,7 @@ priv fn compare_index(basis: IndexBasis, c: Claims, position: u64) -> ClosingInd
 /// Structural claims can be checked at the same time as the commit roots.
 priv fn check_index(peaks: Peaks, covered: Covered, c: Claims, mut f: FrameReport) {
     if f.fold == .Opaque(.Malformed) { return }
+    f.index_compared = true
     let result = compare_index(index_basis(peaks, covered.head), c, f.position)
     if !result.head_matches { false_claim(mut f, .IndexHead) }
     if !result.root_matches { false_claim(mut f, .IndexRoot) }

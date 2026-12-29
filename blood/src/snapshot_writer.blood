@@ -157,3 +157,18 @@ pub fn indexed_close_sizes(d: [u8]) -> (u64, u64, u64) fails { SnapshotFailure }
     let .Complete { end: last } = w.walk(indexed, back + size) else { fail .Structure }
     (size, last - back - size, indexed.len() - last)
 }
+
+/// Append an authority payload to an ordinary segment. The caller
+/// supplies the closed role body. Refuse an incomplete or noncanonical
+/// body before changing the writer. This does not verify its authority.
+pub fn Writer.authority_body(mut w: Writer,body: [u8]) fails { gts.cbor.Violation } {
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(body,0) else { refuse(0,.WrongLength)?
+        return }
+    exact_end(body,end)?
+    gts.cbor.check_closed(body,0,end)?
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x03")
+    p.push_bytes(body)
+    let _ = write_native(mut w,0,p)
+}

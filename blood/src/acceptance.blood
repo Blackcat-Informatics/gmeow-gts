@@ -207,7 +207,7 @@ priv fn judge_segment(mut a: SecureAcceptance, s: SegmentReport, p: SecurePolicy
     for f in s.frames {
         if f.transparent || f.effective_identifier == .None { continue }
         let ordinal = counts.len() - 1
-        if f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX) {
+        if requires_coverage(f) {
             if ordinal < s.committed_frames { committed += 1 } else { tail = true }
         }
         counts.push(committed)
@@ -266,4 +266,22 @@ priv fn evaluate_checkpoint(
     let computed = policy_checkpoint(policy, digest)
     if checkpoint != computed[..] { reject(mut a, .CheckpointMismatch, .None, .None) }
     a
+}
+
+/// Count the committed ordinary positions which require secure coverage.
+/// Their ordinals start at zero and include gaps for both closing indexes.
+pub fn SegmentReport.required_positions(s: SegmentReport) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    let ordinal: u64 = 0
+    for f in s.frames {
+        if f.transparent || f.effective_identifier == .None { continue }
+        if ordinal >= s.committed_frames { break }
+        if requires_coverage(f) { positions.push(ordinal) }
+        ordinal += 1
+    }
+    positions
+}
+
+priv fn requires_coverage(f: FrameReport) -> bool {
+    f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX)
 }

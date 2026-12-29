@@ -217,3 +217,16 @@ priv fn open_inner(
         _ => malformed_at(mut s.report.frames[i], .ForbiddenCombination)
     }
 }
+
+/// Check the grammar, padding and envelope rules of one authenticated
+/// plaintext under P8 section 7.2 step 8. The caller must authenticate
+/// the plaintext first. Return the first violation without decompressing
+/// the payload, following references or admitting content.
+pub fn inner_record_issue(d: [u8],registry: u64) -> Option<Reason> {
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(d,0) else { return .Some(.WrongLength) }
+    let _ = read_inner(mut walker,d,end,registry != REGISTRY_VERSION) catch {
+        gts.cbor.Violation { at,reason } => { return .Some(reason) }
+    }
+    .None
+}

@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Construct P7 admission examples from the ordered item descriptions.
+/// Test keys are public and the combinations can deliberately violate
+/// segment rules. Never use these bytes to store application content.
+pub fn admission_example(items: [str],profile: Option<u64>) -> Vec<u8> fails { Refused,SignRefusal,SealRefusal } {
+    if items.is_empty() { fail Refused { finding: Finding { code: .EmptyInput } } }
+    let w = start_segment(gts.hash.Contexts.new(),false,.None,profile,items[0] == "canonical header")
+    let context = std.bytes.Bytes.new()
+    for item in items { source_text(mut context,item) }
+    let id = std.crypto.sha256(context.view_of())
+    let parity = false
+    let closing = false
+    let last: u64 = 0
+    for item in items {
+        match item {
+            "header" | "canonical header" => {}
+            "keys" => write_key(mut w,id,b"admission",0,[])
+            "sealed" => {
+                let inner = sealed_record(w.keys,11,b"\x80",b"\x82\x02\x80")?
+                write_seal(mut w,id,id,b"admission",move inner)
+            }
+            "blob" => { let _ = w.blob(b"body",.None) }
+            "index" => {
+                write_index(mut w,.Some(FoldIndex { lines: 0,records: 0,blanks: 0,predicates: [],digest: [0;32] }))
+                last = INDEX
+            }
+            "structural_index" => {
+                write_index(mut w,.None)
+                last = STRUCTURAL_INDEX
+            }
+            "valid commit" | "commit" | "signed valid commit" => {
+                let _ = w.commit()
+                if item == "signed valid commit" {
+                    let seeds: [u8;64] = [0;64]
+                    let key = SigningKey.from_seeds(mut seeds)
+                    defer key.wipe()
+                    w.sign_last_deterministic(key)?
+                }
+            }
+            "final short span parity" => parity = true
+            "offsets" => closing = true
+            "locator" => {
+                if !closing { fail Refused { finding: Finding { code: .MalformedValue } } }
+                return finish_directory(move w,parity,last)?
+            }
+            _ => { fail Refused { finding: Finding { code: .MalformedValue } } }
+        }
+    }
+    w.finish()
+}

@@ -143,6 +143,15 @@ priv fn job_row(
         return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
     }
     let names = fields_of(job)?
+    if parts.before == "P7/admission.json" && job.field("input_file")?.as_str()? == parts.before {
+        let raw = checked_load(root,m,parts.before)?
+        if raw.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        let rows = std.json.Cursor.new(raw.bytes).field("cases")?
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        for i in 0..index { let _ = next_part(mut rows)? }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+        return admission_operation(mut out,next_part(mut rows)?,access)?
+    }
     if parts.before == "P7/conformance__claim.json" && access == "operation" {
         let raw = checked_load(root,m,parts.before)?
         if job.field("input_file")?.as_str()? != parts.before || raw.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
