@@ -1,0 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn integer_answer(value: Option<u64>) -> str {
+    if value is .Some(bits) { return "${bits.cast_signed()}" }
+    "\"trap\""
+}
+
+priv fn integer_example(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fails { std.json.Bad,BadExpectation } {
+    if c.field("input")?.as_str()? != "operation" { return false }
+    let field = if c.opt_field("operands")? is .Some(_) { "operands" }
+        else if c.opt_field("left_shift")? is .Some(_) { "left_shift" }
+        else { "add" }
+    let values = c.field(field)?
+    let x = next_part(mut values)?.as_i64()?.cast_unsigned()
+    let y = next_part(mut values)?.as_i64()?.cast_unsigned()
+    if values.next_elem()? is .Some(_) { fail BadExpectation {} }
+    let wasm = gts.GuestWord.Wasm64
+    let lua = gts.GuestWord.Lua
+    if field == "operands" {
+        let a = wasm.eval(.Divide,x,y,false)
+        let b = lua.eval(.Divide,x,y,false)
+        let aq = integer_answer(a)
+        let bq = integer_answer(b)
+        let ar = integer_answer(wasm.eval(.Remainder,x,y,false))
+        let br = integer_answer(lua.eval(.Remainder,x,y,false))
+        if b is .None {
+            out.push_str("{\"wasm_div\":$aq,\"lua_div\":$bq}")
+        } else if a is .None {
+            out.push_str("{\"wasm_i64_div\":$aq,\"wasm_i64_rem\":$ar,\"lua_div_rem\":[$bq,$br]}")
+        } else {
+            out.push_str("{\"wasm_div_rem\":[$aq,$ar],\"lua_div_rem\":[$bq,$br]}")
+        }
+    } else {
+        let op = if field == "add" { gts.IntegerOp.Add } else { gts.IntegerOp.Left }
+        let a = integer_answer(wasm.eval(op,x,y,false))
+        let b = integer_answer(lua.eval(op,x,y,false))
+        out.push_str("{\"wasm_i64\":$a,\"lua\":$b}")
+    }
+    true
+}

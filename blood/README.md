@@ -618,6 +618,11 @@ unfamiliar runtime and import names. It checks parameter widths, list
 sizes, set order and disjoint grants without resolving assets or running
 guest code.
 
+Use `GuestWord.eval` to evaluate one Wasm or Lua integer operation on
+bit patterns. A missing result denotes a trap. Evaluate the remainder
+separately even when the quotient traps. This interface does not load
+a guest program or dispatch its instructions.
+
 Use `read_state_number` and `edit_state_number` for a logical image
 whose resolved layout contains only numeric and enum fields. Supply the
 page lengths and the complete list of `StateNumber` fields in ID order.

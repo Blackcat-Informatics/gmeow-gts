@@ -3553,5 +3553,16 @@
   ["P2", 987, 987, "0b0869c2f4e450f07a4a7604abf89c5117285377b1c7e1b3d92c68531c139537", "P2/finding__unreferenced_unit.json#0"],
   ["P2", 946, 946, "147ad0fa66087caeb21b7da6feb320d507dfbc58f9ed884adde843486ac1c84b", "P2/finding__unsupported_critical.json#0"],
   ["P2", 943, 943, "7ae64410d001a75e6de0394e9adbba7da563391ae87d9d20c36bd933ceb55f35", "P2/finding__unsupported_generation.json#0"],
-  ["P2", 944, 944, "3af35dff0dec0366a2320b06c7448df0c548c58ed658b3111b2f674ea50d0198", "P2/finding__unsupported_registry_version.json#0"]
+  ["P2", 944, 944, "3af35dff0dec0366a2320b06c7448df0c548c58ed658b3111b2f674ea50d0198", "P2/finding__unsupported_registry_version.json#0"],
+  ["P12", 483, 483, "7bae4f0cff4d9ce2ad1ce5a1fd1ed696a5f58112ef426ff9c29b20afb33dd0a3", "P12/publication.json#25"],
+  ["P12", 489, 490, "31c21b7338ab5b445c2238097f2112350839faf3cca8ab3f536e34eb3292511d", "P12/publication.json#25"],
+  ["P12", 484, 484, "d371a516ecba8afd5db29a0b580e8a64aa55ccdb158a5ce79086ae97a16c88ef", "P12/publication.json#26"],
+  ["P12", 486, 486, "41f9a074eb16a9801848075a72471a219270b873351c603e040cd7100a7aa868", "P12/publication.json#27..28"],
+  ["P12", 476, 477, "c9b7b701cd63efd2c00bf8aa4a67e557f6c1b2384123891005a817922e1c71a1", "P12/publication.json#29"],
+  ["P12", 477, 478, "3916849735c7b3c58798fb8193864a6561e99db874416e3efa6348dcd71c4ca5", "P12/publication.json#30"],
+  ["P12", 476, 478, "1a848730b91550bf30683d771242c11fa0e740a98fee941fe546c808cdf14a2a", "gts.P12 guest words separate signed traps from remainders and handle negative shifts at both widths"],
+  ["P12", 482, 482, "4f24a3ed696be62297bc626672b8473ababea7c3698c965a44056d1bbe10bc9f", "gts.P12 guest words separate signed traps from remainders and handle negative shifts at both widths"],
+  ["P12", 485, 485, "fbd6b2ccd5858b1d14a6bd5ae5001ff48c56e5c65a3b60bcd25e467c5f6e8a93", "gts.P12 guest words separate signed traps from remainders and handle negative shifts at both widths"],
+  ["P12", 486, 487, "9eacf1fa6025af41a8b35b237e6ac6b0ed05f0f3d848b80f788a7bbb47733785", "gts.P12 guest words separate signed traps from remainders and handle negative shifts at both widths"],
+  ["P12", 478, 478, "3891853591215f56493fcedf3ceee01b684c45a71d4f411223f9f4cc7e73b1eb", "P12/publication.json#25"]
 ]
