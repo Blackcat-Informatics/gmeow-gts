@@ -213,3 +213,79 @@ test "P9 decoded blob octets bypass CBOR and retain their digest and merged meta
     let .Some(local) = joined.segments[0].blob_metadata.get_cloned(name) else { fail BadExample {} }
     assert !local.contains("rep")
 }
+test "P9 compressed structural frames produce the direct mapping and reject extra items and false heads" {
+    // The same S1 snapshot, reification, annotation, metadata, suppression
+    // and closing index are carried directly and through gzip.
+    let header = std.enc.hex_decode_vec("a561760162696458201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd63636174a108a263636c7368636f6d7072657373646e616d6564677a69706367747364475453316470726f666767656e65726963")?
+    let direct = header.clone()
+    let compressed = header.clone()
+    for (a,b) in [
+        ("a46164a3646d657461a16161f56571756164738183000102657465726d7384a2616b0061766575726e3a73a2616b0061766575726e3a70a2616b0061766575726e3a6fa2616b0061766575726e3a72617468736e617073686f7462696458203966eb796d3d3d8f0fd22cdf43a77c4dece1424029e411ed2dd234c78fdab039647072657658201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd",
+            "a5616458451f8b08000000000002ff5b9c929b5a92b83031f16b6a6169624a7163330323536a496a516e71cba2c46c86c4b2d4d2a23cab62247601123b1f895d04002653e1234c000000617468736e617073686f7461788108626964582040d53193c7d9e25d1efffe3e66362c5094e5037d86415e4929fac0b2dc512ff3647072657658201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd"),
+        ("a46164818403000102617467726569666965736269645820bfec1f14551454a28f335d06c08dabbf283604804586c065342582a1714c0096647072657658203966eb796d3d3d8f0fd22cdf43a77c4dece1424029e411ed2dd234c78fdab039",
+            "a56164581a1f8b08000000000002ff6b6c6166606402000f8fe8c50600000061746772656966696573617881086269645820885e2280afac483373e30ca07ec6992bf8af4f58d152c4c617029e69facd95906470726576582040d53193c7d9e25d1efffe3e66362c5094e5037d86415e4929fac0b2dc512ff3"),
+        ("a461648183030102617465616e6e6f746269645820113315cef539dbc8f6dd998c99e302aed53bbcfc275a8d266a11c4901637807364707265765820bfec1f14551454a28f335d06c08dabbf283604804586c065342582a1714c0096",
+            "a5616458191f8b08000000000002ff6b6c6666640200de991b4005000000617465616e6e6f746178810862696458208b790ae5b52a9f4eb9c43e0b6fab6e9db59658df8532477d4c2be88f3a024d4364707265765820885e2280afac483373e30ca07ec6992bf8af4f58d152c4c617029e69facd9590"),
+        ("a46164a1616b8201026174646d6574616269645820f564e07dc9ec053d18ff94a10eadc1a3ccb2304d982584803e93eba14045ca7464707265765820113315cef539dbc8f6dd998c99e302aed53bbcfc275a8d266a11c49016378073",
+            "a56164581a1f8b08000000000002ff5b9898ddc4c8040094d2533e060000006174646d65746161788108626964582072141afa2b789814cf70e568a41a60b0f203473ac57c29e5654c3d65fffdf0c2647072657658208b790ae5b52a9f4eb9c43e0b6fab6e9db59658df8532477d4c2be88f3a024d43"),
+        ("a46164a1677461726765747381a262696400646b696e64647465726d617468737570707265737362696458205cdddf1c82bcefd7dc8c1d3309846bfa1b8c6d0f973a6a134741ae6e4b6b30f864707265765820f564e07dc9ec053d18ff94a10eadc1a3ccb2304d982584803e93eba14045ca74",
+            "a56164582d1f8b08000000000002ff5b985e9258949e5a52dcb82829338521253b332f25a524b5281700738550731900000061746873757070726573736178810862696458203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f81146470726576582072141afa2b789814cf70e568a41a60b0f203473ac57c29e5654c3d65fffdf0c2"),
+        ("a46164a2646865616458205cdddf1c82bcefd7dc8c1d3309846bfa1b8c6d0f973a6a134741ae6e4b6b30f865636f756e7405617465696e6465786269645820a5eccbeccc3467dc8340894fe4893c9a6c928aff114c5274e107f34cfc362c6e647072657658205cdddf1c82bcefd7dc8c1d3309846bfa1b8c6d0f973a6a134741ae6e4b6b30f8",
+            "a5616458461f8b08000000000002ff012f00d0ffa2646865616458203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f811465636f756e7405a5129a452f000000617465696e6465786178810862696458208dd2ae1c0a5ae2cce879a701f0c21a43205105f99cf9b9e089c142db0dfa36be647072657658203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f8114"),
+    ] {
+        direct.push_bytes(std.enc.hex_decode_vec(a)?)
+        compressed.push_bytes(std.enc.hex_decode_vec(b)?)
+    }
+    let fold = read_first(compressed,Capacity {})
+    assert fold.diagnostics.is_empty() && fold.segments[0].terms.len() == 4
+    assert fold.segments[0].quads.len() == 1 && fold.segments[0].reifies.len() == 1
+    assert fold.segments[0].annotations.len() == 1 && fold.segments[0].suppressions.len() == 1
+    assert fold.metadata.get_cloned("a") == .Some([0xf5])
+    assert fold.metadata.get_cloned("k") == .Some([0x82,1,2])
+    provide { PlainConversion } {
+        let .Converted { file,proof } = convert_graph(direct,Capacity {})? else { fail BadExample {} }
+        let .Converted { file: other,proof: second } = convert_graph(compressed,Capacity {})? else { fail BadExample {} }
+        assert file == other && proof != second
+        assert proof.len() == 71 && second.len() == 71
+        assert proof[..3] == b"\x84\x58\x20" && proof[35..] == second[35..]
+        assert proof[35..37] == b"\x58\x20" && proof[69..] == b"\x01\x00"
+        let report = read(other,ReadOptions {})?
+        assert report.segments.len() == 1 && report.segments[0].content_digest == report.content_digest
+        let .Present(digest) = report.content_digest else { fail BadExample {} }
+        assert digest[..] == proof[37..69]
+        let .Some(content) = report.content else { fail BadExample {} }
+        assert content.suppression.len() == 1 && content.suppression[0].kind == .SuppressTerm
+        let .Term(subject) = content.suppression[0].slots[0] else { fail BadExample {} }
+        assert content.terms[subject] == .Iri("urn:s")
+        let seen: [bool;3] = [false;3]
+        for i in 0..content.lines.len() {
+            let line = content.lines[i]
+            if line is .Quad(q) && q.subject == subject {
+                assert q.graph == .None && !content.visible_lines.contains(i)
+                assert content.terms[q.predicate] == .Iri("urn:p") && content.terms[q.object] == .Iri("urn:o")
+                seen[0] = true
+            }
+            if line is .Reifier { reifier,triple,graph } {
+                assert graph == .None && content.terms[reifier] == .Iri("urn:r")
+                let .Triple { subject: s,predicate,object } = content.terms[triple] else { fail BadExample {} }
+                assert s == subject && content.terms[predicate] == .Iri("urn:p") && content.terms[object] == .Iri("urn:o")
+                seen[1] = true
+            }
+            if line is .Annotation(a) {
+                assert a.count == 1 && a.row.graph == .None && content.terms[a.row.subject] == .Iri("urn:r")
+                assert content.terms[a.row.predicate] == .Iri("urn:p") && content.terms[a.row.object] == .Iri("urn:o")
+                seen[2] = true
+            }
+        }
+        assert seen == [true;3]
+        assert check_conversion(direct,file,proof,Capacity {})? == 0
+        assert check_conversion(compressed,other,second,Capacity {})? == 0
+    }
+    let malformed = header.clone()
+    malformed.push_bytes(std.enc.hex_decode_vec("a5616458461f8b08000000000002ff5b9c929b5a92b83031f16b6a6169624a7163330323536a496a516e71cba2c46c86c4b2d4d2a23cab62247601123b1f895dc40000238b2c004d000000617468736e617073686f74617881086269645820d80643e2af9576e68ad47540e612961970ac7530c10743f38b8943cda6a7a718647072657658201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd")?)
+    assert source_envelope_stop(malformed,Capacity {})? == .Some(SourceStop { reason: "source_not_decodable",offset: header.len() })
+    compressed.truncate(compressed.len()-163)
+    let offset = compressed.len()
+    compressed.push_bytes(std.enc.hex_decode_vec("a5616458261f8b08000000000002ff5b9492919a9812a1c04000a426e797e695b00200a2ad89852f000000617465696e6465786178810862696458209f3019553352f724fbaf3416463f838b3f14b8919e537742196881486deb5262647072657658203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f8114")?)
+    assert source_envelope_stop(compressed,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset })
+}

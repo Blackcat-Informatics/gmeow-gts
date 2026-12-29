@@ -1328,9 +1328,10 @@ capacity. Conversion returns the canonical file and proof together, a source
 stop or a budget stop. Use `check_conversion` on the three supplied byte
 strings to obtain the first failing P9 §7.2 check, or zero on agreement.
 Both operations require definite source items and deterministic text keys
-in the envelopes. Transformed input support covers terms, quads and
-inline blobs. A transformed blob yields raw octets. A transformed row
-payload must decode to one CBOR item.
+in the envelopes. After reversing a transform chain the converter takes
+inline blob data as raw octets. It requires every other decoded payload
+to contain one CBOR item and checks that item under the same rules as a
+direct payload.
 Unsupported shapes can raise `OutsideSourceView`. Conversion does not
 establish the full S1 reader contract or independently compare all source
 and result visibility decisions. The reader claims `second_only` and

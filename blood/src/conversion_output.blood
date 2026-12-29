@@ -10,6 +10,50 @@ pub enum GraphConversion {
     Budget(u64)
 }
 
+priv fn map_source_body(mut w: gts.cbor.Walker,mut source: SourceGraph,d: [u8],span: gts.cbor.Span,kind: str,scope: u64)
+    fails { OutsideSourceView,gts.cbor.Violation } {
+    if kind == "suppress" {
+        directive(mut w, mut source, d, span)?
+        return
+    }
+    if kind == "index" {
+        let index = legacy_map(mut w, d, span.from, span.to)?
+        if carried_map(mut source, d, index.fields, ["count", "head", "mmr", "ti", "dict", "off"])? is .Some(ext) {
+            frame_property(mut source, "payloadExtension", ext)
+        }
+        return
+    }
+    if kind == "meta" {
+        merge_metadata(mut w, mut source, d, span)?
+        return
+    }
+    if kind == "snapshot" {
+        let s = span
+        let snapshot = legacy_map(mut w, d, s.from, s.to)?
+        if snapshot.fields.get_cloned("blobs") is .Some(blobs) {
+            let _ = snapshot_blobs(mut w, d, blobs, mut source, true)?
+        }
+        if carried_map(mut source, d, snapshot.fields, ["terms", "quads", "reifies", "annot", "meta", "blobs"])? is .Some(ext) {
+            frame_property(mut source, "payloadExtension", ext)
+        }
+        if snapshot.fields.get_cloned("meta") is .Some(span) { merge_metadata(mut w, mut source, d, span)? }
+        let outer = std.mem.replace(mut source.terms, [])
+        let segment_scope = source.scope
+        source.scope = scope
+        for name in ["terms", "quads", "reifies", "annot"] {
+            if snapshot.fields.get_cloned(name) is .Some(rows) {
+                mapped_rows(mut w, mut source, d, rows, name)?
+            }
+        }
+        for id in source.terms { outer.push(id) }
+        source.terms = move outer
+        source.scope = segment_scope
+        return
+    }
+    if kind != "terms" && kind != "quads" && kind != "reifies" && kind != "annot" { fail OutsideSourceView {} }
+    mapped_rows(mut w,mut source,d,span,kind)?
+}
+
 priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSourceView, gts.cbor.Violation } {
     let w = gts.cbor.Walker.new()
     let source = SourceGraph {}
@@ -42,11 +86,6 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
         let id = remember_digest(mut source.blobs, legacy_id(d, m, "id")?)
         source.current = source.history.len()
         source.history.push(FrameRows { id })
-        if kind == "suppress" {
-            if m.fields.contains("x") { fail OutsideSourceView {} }
-            directive(mut w, mut source, d, legacy_field(m, "d"))?
-            continue
-        }
         if kind == "blob" {
             let decoded: Option<Vec<u8>> = match source_payload(mut w,d,m,catalog,cap.decoded_bytes_per_frame)? {
                 .Decoded(bytes) => Option.Some(move bytes)
@@ -60,51 +99,13 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
             source.history[source.current].blobs.push((text, m.fields.contains("d")))
             continue
         }
-        if kind == "index" {
-            let span = legacy_field(m, "d")
-            let index = legacy_map(mut w, d, span.from, span.to)?
-            if carried_map(mut source, d, index.fields, ["count", "head", "mmr", "ti", "dict", "off"])? is .Some(ext) {
-                frame_property(mut source, "payloadExtension", ext)
-            }
-            continue
-        }
-        if kind == "meta" {
-            if m.fields.contains("x") { fail OutsideSourceView {} }
-            merge_metadata(mut w, mut source, d, legacy_field(m, "d"))?
-            continue
-        }
-        if kind == "snapshot" {
-            if m.fields.contains("x") { fail OutsideSourceView {} }
-            let s = legacy_field(m, "d")
-            let snapshot = legacy_map(mut w, d, s.from, s.to)?
-            if snapshot.fields.get_cloned("blobs") is .Some(blobs) {
-                let _ = snapshot_blobs(mut w, d, blobs, mut source, true)?
-            }
-            if carried_map(mut source, d, snapshot.fields, ["terms", "quads", "reifies", "annot", "meta", "blobs"])? is .Some(ext) {
-                frame_property(mut source, "payloadExtension", ext)
-            }
-            if snapshot.fields.get_cloned("meta") is .Some(span) { merge_metadata(mut w, mut source, d, span)? }
-            let outer = std.mem.replace(mut source.terms, [])
-            let segment_scope = source.scope
-            source.scope = scope
-            for name in ["terms", "quads", "reifies", "annot"] {
-                if snapshot.fields.get_cloned(name) is .Some(rows) {
-                    mapped_rows(mut w, mut source, d, rows, name)?
-                }
-            }
-            for id in source.terms { outer.push(id) }
-            source.terms = move outer
-            source.scope = segment_scope
-            continue
-        }
-        if kind != "terms" && kind != "quads" && kind != "reifies" && kind != "annot" { fail OutsideSourceView {} }
-        match source_payload(mut w, d, m, catalog, cap.decoded_bytes_per_frame)? {
-            .Direct(_) => mapped_rows(mut w, mut source, d, legacy_field(m, "d"), kind)?
-            .Decoded(bytes) => mapped_rows(mut w, mut source, bytes, gts.cbor.Span { from: 0, to: bytes.len() }, kind)?
+        match source_payload(mut w,d,m,catalog,cap.decoded_bytes_per_frame)? {
+            .Direct(_) => map_source_body(mut w,mut source,d,legacy_field(m,"d"),kind,scope)?
+            .Decoded(bytes) => map_source_body(mut w,mut source,bytes,gts.cbor.Span { from: 0,to: bytes.len() },kind,scope)?
             _ => { fail OutsideSourceView {} }
         }
     }
-    flush_metadata(mut source, d)?
+    flush_metadata(mut source)?
     finish_source_blobs(mut source, d)?
     resolve_directives(mut source)
     source.file.graph.uses = term_uses(source.file.names.keys_view(), source.file.graph)

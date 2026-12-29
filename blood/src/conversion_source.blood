@@ -132,13 +132,7 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
         if header && source_string(d, legacy_field(map, "layout")) == .Some("streamable") && lacks_footer(mut w, d, end)? {
             return .Some(damaged)
         }
-        let rule = if !header && source_string(d, legacy_field(map, "t")) == .Some("index") {
-            if payload is .Decoded(_) { fail OutsideSourceView {} }
-            let span = legacy_field(map, "d")
-            if source_major(d, span) != 5 { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
-            if !index_matches(mut w, d, span, ids)? { return .Some(damaged) }
-            15u64
-        } else if payload is .Decoded(body) && source_string(d,legacy_field(map,"t")) == .Some("blob") {
+        let rule = if payload is .Decoded(body) && source_string(d,legacy_field(map,"t")) == .Some("blob") {
             let hash = gts.blake3.Hasher.new()
             hash.update(body)
             let rules = SourceRules {}
@@ -146,15 +140,12 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
             rules.first
         } else if payload is .Decoded(bytes) {
             let kind = source_string(d, legacy_field(map, "t")) ?? ""
-            if kind != "quads" && kind != "terms" { fail OutsideSourceView {} }
             let .Complete { end: length } = source_extent(mut w, bytes, 0)? else {
                 return .Some(SourceStop { reason: "source_not_decodable", offset: at })
             }
             if length != bytes.len() { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
-            let rules = SourceRules {}
-            legacy_rows(mut w, bytes, gts.cbor.Span { from: 0, to: length }, kind == "terms", mut terms, mut rules)?
-            rules.first
-        } else { legacy_fields(mut w, d, map, header, mut terms)? }
+            legacy_body(mut w,bytes,gts.cbor.Span { from: 0,to: length },kind,mut terms,ids)?
+        } else { legacy_fields(mut w, d, map, header, mut terms,ids)? }
         if rule < 15 { return .Some(SourceStop { reason: source_reason(rule), offset: at }) }
         if header { ids.clear() } else { ids.push(id) }
         prior = .Some(id)

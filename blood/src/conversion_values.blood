@@ -144,10 +144,16 @@ priv fn carried_map(mut s: SourceGraph, d: [u8], fields: Map<str, gts.cbor.Span>
     result
 }
 
-priv fn flush_metadata(mut s: SourceGraph, d: [u8]) fails { OutsideSourceView } {
+priv fn flush_metadata(mut s: SourceGraph) fails { OutsideSourceView } {
     if !s.has_meta { return }
     let fields = std.mem.replace(mut s.metadata, Map.new())
-    let node = carried_map(mut s, d, fields, [])? ?? instance(mut s, "Map")
+    let node = instance(mut s,"Map")
+    for i in 0..fields.len() {
+        let key = text_term(mut s,fields.keys_view()[i],XSD_STRING)
+        let bytes = fields.values_view()[i]
+        let value = value_term(mut s,bytes,gts.cbor.Span { from: 0,to: bytes.len() })?
+        map_entry(mut s,node,key,value)
+    }
     property(mut s, s.segment, "segmentMeta", node)
     s.has_meta = false
 }
@@ -157,6 +163,7 @@ priv fn merge_metadata(mut w: gts.cbor.Walker, mut s: SourceGraph, d: [u8], span
     let m = legacy_map(mut w, d, span.from, span.to)?
     s.has_meta = true
     for key in m.fields.keys_view() {
-        s.metadata.insert(key.clone(), legacy_field(m, key))
+        let span = legacy_field(m,key)
+        s.metadata.insert(key.clone(),d[span.from..span.to].to_vec())
     }
 }

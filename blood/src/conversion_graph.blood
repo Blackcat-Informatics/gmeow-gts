@@ -25,7 +25,7 @@ priv struct SourceGraph {
     ordinal: u64 = 0
     frames: u64 = 0
     has_meta: bool = false
-    metadata: Map<str, gts.cbor.Span> = Map.new()
+    metadata: Map<str, Vec<u8>> = Map.new()
 }
 
 priv fn mapped_iri(mut file: Dataset, text: str) -> u64 {
@@ -51,7 +51,7 @@ priv fn statement(mut file: Dataset, graph: u64, subject: u64, property: str, ob
 }
 
 priv fn mapped_header(mut source: SourceGraph, d: [u8], m: LegacyMap) fails { OutsideSourceView } {
-    flush_metadata(mut source, d)?
+    flush_metadata(mut source)?
     if source_string(d, legacy_field(m, "gts")) != .Some("GTS1") { fail OutsideSourceView {} }
     let profile = source_string(d, legacy_field(m, "prof")) ?? "generic"
     let dataset = mapped_blank(mut source.file, 0, b"D")

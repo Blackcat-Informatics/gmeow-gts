@@ -88,7 +88,7 @@ priv fn legacy_targets(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, terms: [Le
     }
 }
 
-priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: bool, mut terms: Vec<LegacyTerm>) -> u64
+priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: bool, mut terms: Vec<LegacyTerm>,ids: [[u8;32]]) -> u64
     fails { OutsideSourceView, gts.cbor.Violation } {
     let rules = SourceRules {}
     if header {
@@ -102,13 +102,24 @@ priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: boo
         return rules.first
     }
     let kind = source_string(d, legacy_field(m, "t")) ?? ""
-    let value = legacy_field(m, "d")
+    if kind == "blob" {
+        legacy_blob(mut w,d,m,mut rules)?
+        return rules.first
+    }
+    legacy_body(mut w,d,legacy_field(m,"d"),kind,mut terms,ids)?
+}
+
+priv fn legacy_body(mut w: gts.cbor.Walker,d: [u8],value: gts.cbor.Span,kind: str,
+    mut terms: Vec<LegacyTerm>,ids: [[u8;32]]) -> u64 fails { OutsideSourceView,gts.cbor.Violation } {
+    let rules = SourceRules {}
+    if kind == "index" {
+        if source_major(d,value) != 5 { return 8 }
+        return if index_matches(mut w,d,value,ids)? { 15 } else { 3 }
+    }
     if kind == "terms" || kind == "quads" {
         legacy_rows(mut w, d, value, kind == "terms", mut terms, mut rules)?
     } else if kind == "meta" {
         legacy_metadata(mut w, d, value, mut rules)?
-    } else if kind == "blob" {
-        legacy_blob(mut w, d, m, mut rules)?
     } else if kind == "suppress" || kind == "snapshot" {
         if source_major(d, value) != 5 { return if kind == "snapshot" { 8 } else { 14 } }
         let sub = legacy_map(mut w, d, value.from, value.to)?
@@ -135,8 +146,7 @@ priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: boo
         }
     } else if kind == "reifies" || kind == "annot" {
         legacy_extra_rows(mut w, d, value, kind, terms, mut rules)?
-    } else if kind == "index" { fail OutsideSourceView {} }
-    else { reject_source(mut rules, 12) }
+    } else { reject_source(mut rules, 12) }
     rules.first
 }
 
