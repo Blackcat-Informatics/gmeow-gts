@@ -107,7 +107,7 @@ priv fn job_row(
     let parts = id.split_once("#") catch { _ => { fail BadExpectation {} } }
     if job.field("scope")?.as_str()? != "current" { return false }
     let access = job.field("access")?.as_str()?.clone()
-    if job.opt_field("recipe")? is .Some(_) {
+    if parts.before != "P11/negative.json" && job.opt_field("recipe")? is .Some(_) {
         if parts.before != "P10/snapshot-publication/locator.json" { return false }
         return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
     }
@@ -141,6 +141,11 @@ priv fn job_row(
     }
     if parts.before == "P10/snapshot-publication/discovery.json" && access == "operation" {
         return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
+    }
+    if access == "operation" && (parts.before == "P11/manifest.json" || parts.before == "P11/negative.json"
+        || parts.before == "P11/admission.json" && (parts.after == "1" || parts.after == "2" || parts.after == "3")) {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        return archive_job(mut out,root,m,job,id,parts.before,index)?
     }
     let names = fields_of(job)?
     if parts.before == "P12/executables.json" && access == "operation" {

@@ -3,12 +3,6 @@
 
 namespace conformance
 
-priv fn evidence_binding(d: [u8],span: gts.cbor.Span,role: u64,digest: [u8;64]) -> bool fails { BadExpectation } {
-    let row = record(d,span,2)?
-    let hash = octets(d,row[1])?
-    number(d,row[0])? == role && d[hash.from..hash.to] == digest
-}
-
 priv fn validation_time(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str)
     -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
     let logical = id == "P12/state-operations.json#61"
@@ -28,64 +22,27 @@ priv fn validation_time(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job
     let oids = c.field("infrastructure_algorithms")?
     let allowed: Vec<str> = []
     while oids.next_elem()? is .Some(item) { allowed.push(item.as_str()?.clone()) }
-    for name in ["1.2.840.113549.1.1.1","1.2.840.113549.1.1.13","2.16.840.1.101.3.4.2.3","2.16.840.1.101.3.4.2.1"] {
-        if !allowed.contains(name) { fail BadExpectation {} }
-    }
     if c.field("timestamp_policy")?.as_str()? != "1.3.6.1.4.1.32473.1" || c.field("policy")?.as_u64()? != 2 { fail BadExpectation {} }
     let signed = verify_shipment(root,m,prefix.bytes)?
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(prefix.bytes)
     bytes.push_bytes(suffix.bytes)
     let d = bytes.view_of()
-    let report = gts.read(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
-    if report.end != .AtValidCommit || report.segments.len() != 3 { fail BadExpectation {} }
-    let last = report.segments[2]
-    if last.offset != prefix.bytes.len() || last.committed_frames != 2 || last.frames.len() != 2
-        || last.frames[0].frame_type != .Some(20) || last.findings.len() != 1 || last.findings[0].code != .LineageBegins { fail BadExpectation {} }
-    for frame in last.frames {
-        if frame.link != .Linked || frame.payload != .Verified || !frame.findings.is_empty() { fail BadExpectation {} }
+    let policy = gts.ArchivePolicy {
+        mode: 2,archive: proof_digest(c.field("archive")?)?,purpose: c.field("purpose")?.as_str()?.clone(),
+        issuer: move ca.bytes,now,external: [],allowed: move allowed,max_age: 86400,
+        timestamp_policy: b"\x2b\x06\x01\x04\x01\x81\xfd\x59\x01".to_vec(),
+        grants: [
+            gts.ArchiveGrant { name: "ml",role: 1,first: 1,last: 1,leaf: move ml.bytes },
+            gts.ArchiveGrant { name: "slh",role: 2,first: 1,last: 1,leaf: move slh.bytes },
+            gts.ArchiveGrant { name: "tsa",role: 3,first: 1,last: 1,leaf: move tsa.bytes },
+        ],
     }
-    let payload = private_payload(d,last.frames[0])?
-    let fields = record(d,payload,4)?
-    let statement = octets(d,fields[0])?
-    let parts = record(d,statement,10)?
-    let archive = octets(d,parts[3])?
-    let expected_archive = proof_digest(c.field("archive")?)?
-    if number(d,parts[2])? != 2 || d[archive.from..archive.to] != expected_archive
-        || observation_text(d,parts[4])? != c.field("purpose")?.as_str()? || number(d,parts[5])? != 1
-        || number(d,parts[7])? != prefix.bytes.len() || d[parts[6].from..parts[6].to] != b"\x81\x01" { fail BadExpectation {} }
-    let hashes = record(d,parts[8],2)?
-    let roles = record(d,parts[9],2)?
-    if !evidence_binding(d,hashes[0],1,std.crypto.sha512(prefix.bytes))?
-        || !evidence_binding(d,hashes[1],2,std.crypto.sha3_512(prefix.bytes))?
-        || !evidence_binding(d,roles[0],1,std.crypto.sha512(ml.bytes))?
-        || !evidence_binding(d,roles[1],2,std.crypto.sha512(slh.bytes))? { fail BadExpectation {} }
-    let sigs = record(d,fields[1],2)?
-    let one = octets(d,sigs[0])?
-    let two = octets(d,sigs[1])?
-    let msg = d[statement.from..statement.to]
-    gts.verify_detached(d[one.from..one.to],msg,ml.bytes,2,1) catch { _ => { fail BadExpectation {} } }
-    gts.verify_detached(d[two.from..two.to],msg,slh.bytes,2,2) catch { _ => { fail BadExpectation {} } }
-    let imprint = std.bytes.Bytes.new()
-    imprint.push_bytes(b"\x84\x77gts2 certification time")
-    imprint.push_bytes(d[fields[0].from..fields[1].to])
-    imprint.push_bytes(d[fields[3].from..fields[3].to])
-    let present = record(d,fields[2],2)?
-    if number(d,present[0])? != 2 { fail BadExpectation {} }
-    let token = octets(d,present[1])?
-    let time = gts.evidence_timestamp(d[token.from..token.to],tsa.bytes,ca.bytes,b"\x2b\x06\x01\x04\x01\x81\xfd\x59\x01",
-        std.crypto.sha512(imprint)) catch { _ => { fail BadExpectation {} } }
-    if time > now { fail BadExpectation {} }
-    let lists = record(d,fields[3],1)?
-    let crl = octets(d,lists[0])?
-    let status = gts.direct_list(d[crl.from..crl.to],ca.bytes) catch { _ => { fail BadExpectation {} } }
-    if !status.current(time,86400) { fail BadExpectation {} }
-    for i in 0..3 {
-        let cert = if i == 0 { ml.bytes.view_of() } else if i == 1 { slh.bytes.view_of() } else { tsa.bytes.view_of() }
-        gts.check_leaf(cert,ca.bytes,time,i == 2) catch { _ => { fail BadExpectation {} } }
-        let revoked = status.revokes(cert,time) catch { _ => { fail BadExpectation {} } }
-        if revoked { fail BadExpectation {} }
-    }
+    let verified = gts.verify_archive(d,policy)
+    if verified.status != 1 || verified.chain.len() != 1 { fail BadExpectation {} }
+    let head = verified.chain[0].head
+    if head.offset != prefix.bytes.len() || head.sequence != 1 || head.length != suffix.bytes.len() { fail BadExpectation {} }
+    let time = verified.chain[0].evaluated
     let pub_data = checked_load(root,m,"P12/publication.json")?
     let table = std.json.Cursor.new(pub_data.bytes).field("cases")?
     let request = std.enc.hex_decode_vec(next_part(mut table)?.field("request_hex")?.as_str()?)?

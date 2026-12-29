@@ -98,3 +98,33 @@ test "P11 forward placement follows the carrier, commit and next item across byt
     assert final.segments[1].frames[0].fold == .Opaque(.Malformed)
     assert final.segments[1].frames[0].findings == whole.segments[1].frames[0].findings
 }
+
+test "P11 missing commit and partial commit are torn but another complete frame is invalid" {
+    let first = Writer.new()
+    let _ = first.commit()
+    let file = first.finish()
+    let w = Writer.new()
+    let content = std.bytes.Bytes.new()
+    content.push_byte(0x80)
+    let _ = emit(mut w, CERTIFICATION, content, carrier_example(1, 1, 0, 0))
+    let boundary = file.len() + w.out.len()
+    let _ = w.commit()
+    let complete = file.len() + w.out.len()
+    let _ = w.commit()
+    append(mut file, w.finish())
+    let p = ArchivePolicy {
+        mode: 1, archive: [0u8; 32], purpose: "archive",
+        now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
+        issuer: [], grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+    }
+    for end in boundary..complete {
+        let r = verify_archive(file[..end], p)
+        assert r.status == 6 && r.chain.is_empty() && r.offset == .None
+    }
+    let checked = verify_archive(file[..complete], p)
+    assert checked.status == 4 && checked.hashes == [2u64]
+    let invalid = verify_archive(file, p)
+    assert invalid.status == 4 && invalid.offset == .None
+    p.items = 3
+    assert verify_archive(file, p).status == 7
+}

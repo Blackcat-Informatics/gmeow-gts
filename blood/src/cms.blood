@@ -4,6 +4,7 @@
 namespace gts
 
 /// A malformed or contradictory certification component.
+@derive(Copy)
 pub struct InvalidEvidence {}
 
 @derive(Copy)
