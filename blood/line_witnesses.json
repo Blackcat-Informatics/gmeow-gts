@@ -2837,5 +2837,15 @@
   ["P10", 724, 724, "203d007c6cf92bdfff575d3dacd43bb977713b1a37d4f883a4e361c5e0049e8e", "P10/snapshot-descriptors/shapes.json#40"],
   ["P10", 724, 724, "203d007c6cf92bdfff575d3dacd43bb977713b1a37d4f883a4e361c5e0049e8e", "P10/snapshot-descriptors/shapes.json#41"],
   ["P10", 724, 724, "203d007c6cf92bdfff575d3dacd43bb977713b1a37d4f883a4e361c5e0049e8e", "P10/snapshot-descriptors/shapes.json#42"],
-  ["P10", 117, 118, "c9edae78d5975236c151e9b7d19496a7d8f96c1c795cf67c7427def82d65e008", "gts.P10 catalog root level 64 is valid and level 65 fails before descent"]
+  ["P10", 117, 118, "c9edae78d5975236c151e9b7d19496a7d8f96c1c795cf67c7427def82d65e008", "gts.P10 catalog root level 64 is valid and level 65 fails before descent"],
+  ["P10", 728, 728, "0371fe6f9daf6ff09b34c1c029f7f87e7162ae39e68210983efe3f3b035a95db", "P10/snapshot-descriptors/witnesses.json#entries/0"],
+  ["P10", 728, 728, "0371fe6f9daf6ff09b34c1c029f7f87e7162ae39e68210983efe3f3b035a95db", "P10/snapshot-descriptors/witnesses.json#labels/0"],
+  ["P10", 728, 728, "0371fe6f9daf6ff09b34c1c029f7f87e7162ae39e68210983efe3f3b035a95db", "P10/snapshot-descriptors/witnesses.json#labels/1"],
+  ["P10", 728, 728, "0371fe6f9daf6ff09b34c1c029f7f87e7162ae39e68210983efe3f3b035a95db", "P10/snapshot-descriptors/witnesses.json#labels/2"],
+  ["P10", 728, 728, "0371fe6f9daf6ff09b34c1c029f7f87e7162ae39e68210983efe3f3b035a95db", "P10/snapshot-descriptors/witnesses.json#labels/3"],
+  ["P10", 728, 728, "0371fe6f9daf6ff09b34c1c029f7f87e7162ae39e68210983efe3f3b035a95db", "P10/snapshot-descriptors/witnesses.json#labels/4"],
+  ["P10", 729, 729, "cac914f654723a5ec38616cee5b2dc978ac5f21ebe6b846d7fc491d16d9f33e9", "P10/snapshot-descriptors/witnesses.json#tokens/0"],
+  ["P10", 729, 729, "cac914f654723a5ec38616cee5b2dc978ac5f21ebe6b846d7fc491d16d9f33e9", "P10/snapshot-descriptors/witnesses.json#postings/0"],
+  ["P10", 729, 729, "cac914f654723a5ec38616cee5b2dc978ac5f21ebe6b846d7fc491d16d9f33e9", "P10/snapshot-descriptors/witnesses.json#scopes/0"],
+  ["P10", 729, 729, "cac914f654723a5ec38616cee5b2dc978ac5f21ebe6b846d7fc491d16d9f33e9", "P10/snapshot-descriptors/witnesses.json#scopes/1"]
 ]

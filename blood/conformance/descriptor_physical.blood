@@ -142,7 +142,12 @@ priv fn descriptor_authority(mut out: std.bytes.Bytes, root: str, m: CorpusManif
     let .Ok(projected) = try { gts.snapshot_projection(selected,.Visible,gts.Capacity {})? } else { return false }
     if layout.dataset != proof_digest(binding.field("dataset")?)? { return false }
     let .Ok(true) = try { layout.certify_families(mut work,projected)? } else { return false }
-    let .Ok((pin,_)) = try { layout.descriptor(mut work,[1,1,1])? } else { return false }
+    let table = checked_load(root,m,"P10/snapshot-descriptors/ucd-17.0.0.json")?
+    let .Ok(u) = try { gts.DescriptorUnicode.load(table.bytes)? } else { return false }
+    let .Ok((pin,labels)) = try { layout.descriptor(mut work,[1,1,1])? } else { return false }
+    let .Ok(true) = try { projected.matches_index(u,1,labels)? } else { return false }
+    let .Ok((_,postings)) = try { layout.descriptor(mut work,[1,2,1])? } else { return false }
+    let .Ok(true) = try { projected.matches_index(u,2,postings)? } else { return false }
     let other = auth.field("segment")?.as_str()?.clone()
     let data = checked_load(root,m,resolve_input(m,name,other)?)?
     let earlier = gts.SnapshotWork {}
