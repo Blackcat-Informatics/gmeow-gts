@@ -492,3 +492,44 @@ test "L1 REBUILD recovers directed edges from certificates alone across sibling 
         }
     }
 }
+test "L1 a rotation skips only its checked orbit and fails after individualisation" {
+    provide { ReadSignal.Clear } {
+        let names: Vec<Symbol> = []
+        let ids: Map<str,u64> = Map.new()
+        let lines: Vec<MaskedLine> = []
+        for row in ["a <p> b","b <p> c","c <p> d","d <p> a"] {
+            lines.push(example_line(mut names,mut ids,row))
+        }
+        let selected: Vec<u64> = [0,1,2,3]
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+        let cells = fresh(lines,mut selected,mut credit)?
+        let call = new_call(ranks,cells.clone())
+        let all = [0u64,1,2,3]
+        assert call.choices == all
+        call.next = 1
+        // Reflection reverses every directed edge.
+        check_map(lines,cells,all,[0,3,2,1],false,mut call.maps,mut credit)?
+        skip_known(mut call,Classes {})
+        assert call.next == 1 && call.maps.parent.is_empty()
+        // A half turn links a to c but cannot skip b.
+        check_map(lines,cells,all,[2,3,0,1],false,mut call.maps,mut credit)?
+        skip_known(mut call,Classes {})
+        assert call.next == 1 && root_of(call.maps,0) == root_of(call.maps,2)
+        let quarter = [1u64,2,3,0]
+        check_map(lines,cells,all,quarter,false,mut call.maps,mut credit)?
+        skip_known(mut call,Classes {})
+        assert call.next == 4
+        let child = cells.clone()
+        refine_cells(lines,mut child,.Some(0),mut credit)?
+        let local = Classes {}
+        check_map(lines,child,all,quarter,false,mut local,mut credit)?
+        assert local.parent.is_empty()
+        let failures: Vec<FailureSite> = []
+        let walk = Walk {}
+        call.best = search_component(ranks,lines,move child,false,mut failures,mut credit,mut walk)?
+        call.attaining = [0,1]
+        let .Some(result) = finish_call(move call,Classes {}) else { fail BadExample {} }
+        assert result.levels[0].attaining == 4 && result.order == [0,3,2,1]
+    }
+}
