@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn put_location(mut d: std.bytes.Bytes, loc: LocatedBlock, origin: u64) {
+    put_array(mut d, 4)
+    put_bytes(mut d, loc.pin)
+    put_uint(mut d, origin - loc.offset)
+    put_uint(mut d, loc.length)
+    put_uint(mut d, loc.decoded)
+}
+
+priv fn write_native(mut w: Writer, base: u64, payload: [u8]) -> LocatedBlock {
+    let at = w.out.len()
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 0)
+    let _ = emit(mut w, SNAPSHOT, content, payload)
+    LocatedBlock { pin: w.keys.payload_digest(payload), offset: base + at, length: w.out.len() - at, decoded: payload.len() }
+}
+
+priv fn empty_layout(mut w: Writer, base: u64, dataset: [u8; 32]) -> LocatedBlock {
+    let pages: Vec<LocatedBlock> = []
+    for i in 0..6 {
+        let page = std.bytes.Bytes.new()
+        page.push_bytes(b"\x82\x02\x83\x03")
+        put_uint(mut page, i)
+        put_array(mut page, 0)
+        pages.push(write_native(mut w, base, page))
+    }
+    let manifest = std.bytes.Bytes.new()
+    manifest.push_bytes(b"\x82\x02\x87\x00\x01")
+    put_bytes(mut manifest, dataset)
+    manifest.push_bytes(b"\x00\x00\x00\x86")
+    for i in 0..6 {
+        put_array(mut manifest, 2)
+        put_uint(mut manifest, i)
+        put_location(mut manifest, pages[i], base + w.out.len())
+    }
+    write_native(mut w, base, manifest)
+}
+
+priv fn put_listing(mut d: std.bytes.Bytes, state: [u8; 32], manifest: LocatedBlock, origin: u64) {
+    put_array(mut d, 4)
+    put_bytes(mut d, state)
+    put_uint(mut d, 1)
+    put_location(mut d, manifest, origin)
+    d.push_bytes(b"\x81\x01")
+}
+
+priv struct PublicationEntry {
+    key: Vec<u8>
+    state: [u8; 32]
+    child: Option<LocatedBlock> = .None
+}
+
+priv fn selector_name(kind: u8, id: [u8; 32]) -> Vec<u8> {
+    let key: Vec<u8> = [kind, 1]
+    key.push_bytes(id)
+    key
+}
+
+// All offers in this history share a projection and a manifest. At
+// the two shared keys the least state is the QD-4 winner.
+priv fn history_catalog(mut w: Writer, base: u64, manifest: LocatedBlock, dataset: [u8; 32], states: [[u8; 32]])
+    -> LocatedBlock fails { SnapshotFailure } {
+    let entries: Vec<PublicationEntry> = []
+    for state in states { entries.push(PublicationEntry { key: selector_name(1, state), state }) }
+    entries.sort_by { a, b => byte_order(a.key, b.key) }
+    let least = entries[0].state
+    entries.push(PublicationEntry { key: selector_name(2, dataset), state: least })
+    entries.push(PublicationEntry { key: selector_name(3, manifest.pin), state: least })
+    let level: u64 = 0
+    loop {
+        let parents: Vec<PublicationEntry> = []
+        let first: u64 = 0
+        while first < entries.len() {
+            let end = std.num.min(first + 16, entries.len())
+            let page = std.bytes.Bytes.new()
+            page.push_bytes(b"\x82\x02\x83\x67catalog")
+            put_uint(mut page, level)
+            put_array(mut page, end - first)
+            for i in first..end {
+                let entry = entries[i]
+                put_array(mut page, 2)
+                put_bytes(mut page, entry.key)
+                if entry.child is .Some(child) { put_location(mut page, child, base + w.out.len()) }
+                else { put_listing(mut page, entry.state, manifest, base + w.out.len()) }
+            }
+            let loc = write_native(mut w, base, page)
+            if loc.length > 4096 || loc.decoded > 4096 { fail .Structure }
+            if first == 0 && end == entries.len() { return loc }
+            parents.push(PublicationEntry { key: entries[first].key.clone(), state: least, child: .Some(loc) })
+            first = end
+        }
+        entries = move parents
+        level += 1
+    }
+}
+
+/// Publish a nonempty history of commits on the empty dataset. Every
+/// state selects one shared visible layout. The default is the latest
+/// state. Zero commits give Absent. An oversized page gives Structure.
+pub fn publish_empty_history(count: u64) -> (Vec<u8>, [u8; 32], [u8; 32]) fails { SnapshotFailure } {
+    if count == 0 { fail .Absent }
+    let history = Writer.new()
+    let states: Vec<[u8; 32]> = []
+    for i in 0..count { states.push(history.commit()) }
+    let data = history.finish()
+    let lines: Vec<std.bytes.Bytes> = []
+    let dataset = canonical_line_digest(mut lines)
+    let blocks = Writer.new()
+    let manifest = empty_layout(mut blocks, data.len(), dataset)
+    data.push_bytes(blocks.finish())
+    let tree = Writer.new()
+    let directory = history_catalog(mut tree, data.len(), manifest, dataset, states)?
+    data.push_bytes(tree.finish())
+    let close = Writer.new()
+    let origin = data.len() + close.out.len()
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x82\x01\x83\x01\x82\x02")
+    put_listing(mut payload, states[count-1], manifest, origin)
+    put_location(mut payload, directory, origin)
+    let _ = write_native(mut close, data.len(), payload)
+    let pin = close.commit()
+    let distance = close.out.len()
+    if distance > 418 { fail .Structure }
+    data.push_bytes(close.finish())
+    data.push_bytes(b"\x82\x06\x1b")
+    let marker = std.bytes.Bytes.new()
+    marker.push_u64_be(distance)
+    data.push_bytes(marker)
+    (move data, states[0], pin)
+}
+
+/// Build a conventional indexed copy of the root and commit of a
+/// verified publication close. Return the index, offsets and locator
+/// lengths for comparing the two lookup strategies. Invalid closing
+/// evidence or an unencodable directory gives Structure.
+pub fn indexed_close_sizes(d: [u8]) -> (u64, u64, u64) fails { SnapshotFailure } {
+    let .Some(pin) = snapshot_pin(d, 212, .None) else { fail .Structure }
+    let at = d.len() - 11
+    let back = read_distance(d, at) catch { _ => { fail .Structure } }
+    let writer = Writer.new()
+    let start = at - back + writer.out.len()
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, start) else { fail .Structure }
+    let frame = read_envelope(mut w, d, start, end, REGISTRY_VERSION, 0)
+    let .Some(p) = frame.payload else { fail .Structure }
+    let _ = write_native(mut writer, 0, d[p.from..p.to])
+    if writer.commit() != pin { fail .Identity }
+    let lines: Vec<std.bytes.Bytes> = []
+    let stats = FoldIndex { lines: 0, records: 0, blanks: 0, predicates: [], digest: canonical_line_digest(mut lines) }
+    write_index(mut writer, .Some(move stats))
+    let size = writer.out.len() - back
+    let indexed = finish_directory(move writer, false, INDEX) catch { _ => { fail .Structure } }
+    let .Complete { end: last } = w.walk(indexed, back + size) else { fail .Structure }
+    (size, last - back - size, indexed.len() - last)
+}

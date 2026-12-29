@@ -1,0 +1,155 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Certified position and link of one P4 frame within an immutable
+/// carrier. The member index is present only for a pack.
+@derive(Eq)
+pub struct SnapshotOccurrence {
+    pub offset: u64
+    pub length: u64
+    pub decoded: u64
+    pub previous: [u8; 32]
+    pub identifier: [u8; 32]
+    pub segment: u64
+    pub position: u64
+    pub member: Option<u64>
+}
+
+/// A caller-supplied occurrence map for one P4 object. Keep the
+/// representation fixed throughout the query. Supply only certified
+/// first occurrences of units in the declaration segment.
+pub struct SnapshotCarrier {
+    pub declaration: SnapshotOccurrence
+    pub digest: [u8; 32]
+    pub length: u64
+    pub logical: u64 = 0
+    pub external: Vec<(u64, u64)> = []
+    priv positions: Map<DigestKey, SnapshotOccurrence> = Map.new()
+    priv members: Vec<Member> = []
+    priv last_unit: Option<SnapshotOccurrence> = .None
+    priv cached: Vec<Member> = []
+    priv outside: Option<Vec<u8>> = .None
+}
+
+pub fn SnapshotCarrier.unit(mut c: SnapshotCarrier, digest: [u8; 32], at: SnapshotOccurrence) fails { SnapshotFailure } {
+    let key = digest_key(digest)
+    if c.positions.contains(key) || at.segment != c.declaration.segment || at.position > c.declaration.position { fail .Structure }
+    if at.position == c.declaration.position {
+        let copy = at.clone()
+        copy.member = c.declaration.member
+        if copy != c.declaration || at.member is .None { fail .Structure }
+    }
+    c.positions.insert(key, at.clone())
+}
+
+/// Supply the complete authorized external representation. An
+/// incorrect length or P4 digest fails before any interval is served.
+pub fn SnapshotCarrier.external_bytes(mut c: SnapshotCarrier, move bytes: Vec<u8>) fails { SnapshotFailure } {
+    if bytes.len() != c.length || gts.hash.Contexts.new().unit_digest(bytes) != c.digest { fail .Identity }
+    c.outside = .Some(move bytes)
+}
+
+priv fn carrier_members(d: [u8], loc: SnapshotOccurrence) -> Vec<Member> fails { SnapshotFailure, gts.cbor.Violation } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, 0) else { fail .Identity }
+    if end != loc.length { fail .Identity }
+    let e = read_envelope(mut w, d, 0, end, REGISTRY_VERSION, 0)
+    let .Some(kind) = e.frame_type else { fail .Structure }
+    if kind < CHUNK || kind > PACK || kind == VALUE || e.fault != .None || type_rule(e) is .Some(_) { fail .Structure }
+    let keys = gts.hash.Contexts.new()
+    let .Some(id) = e.identifier else { fail .Identity }
+    if stored_id(d, id) != loc.identifier || compute_id(keys, d, e, loc.previous) != .Some(loc.identifier)
+        || e.decoded_length != .Some(loc.decoded) || stored_check(keys, d, e, .None) == .Some(.Mismatch) { fail .Identity }
+    let .Some(p) = e.payload else { fail .Identity }
+    let stored = d[p.from..p.to]
+    let decoded: Vec<u8> = []
+    if e.storage == .Plain { decoded = stored.to_vec() }
+    else if e.storage is .Compressed { known: true, .. } {
+        if !has_codec_header(stored, loc.decoded) || !inflate(stored, loc.decoded, mut decoded) { fail .Identity }
+    } else { fail .Unsupported }
+    if check_decoded(keys, d, e, decoded).state != .Verified { fail .Identity }
+    let content = inspect_content(d[e.at[4]..e.at[5]], kind, false, .None)?
+    if kind == PACK {
+        if loc.member is .None { fail .Structure }
+        content.members = read_pack(decoded, content.count, content.units, false)?
+    } else {
+        if loc.member is .Some(_) { fail .Structure }
+        read_body(mut content.members[0], decoded)?
+    }
+    for m in content.members {
+        if (m.kind == CHUNK || m.kind == BLOB) && keys.unit_digest(m.unit) != m.digest { fail .Identity }
+    }
+    move content.members
+}
+
+priv fn carrier_read(mut work: SnapshotWork, loc: SnapshotOccurrence) -> Vec<Member> needs { RangeSource } fails { SnapshotFailure } {
+    admit_snapshot(work, loc.length, loc.decoded)?
+    let bytes = snapshot_fetch(mut work, loc.offset, loc.length, false)?
+    work.decoded += loc.decoded
+    carrier_members(bytes, loc) catch {
+        gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+}
+
+priv fn append_slice(mut out: Vec<u8>, members: [Member], at: SnapshotOccurrence, entry: Entry, start: u64, end: u64)
+    fails { SnapshotFailure } {
+    let i = at.member ?? 0
+    if i >= members.len() { fail .MissingUnit }
+    let m = members[i]
+    if m.kind != BLOB && m.kind != CHUNK || m.digest != entry.digest || m.length != entry.length { fail .Identity }
+    out.push_bytes(m.unit[start..end])
+}
+
+priv fn carrier_slice(mut c: SnapshotCarrier, mut work: SnapshotWork, offset: u64, length: u64) -> Vec<u8>
+    needs { RangeSource } fails { SnapshotFailure } {
+    if offset > c.length || length > c.length - offset { fail .Extent }
+    if length == 0 { return [] }
+    if length > std.u64.MAX - c.logical { fail .Capacity }
+    c.logical += length
+    if c.members.is_empty() { c.members = carrier_read(mut work, c.declaration)? }
+    let i = c.declaration.member ?? 0
+    if i >= c.members.len() { fail .Structure }
+    let m = c.members[i]
+    if m.digest != c.digest || m.length != c.length { fail .Identity }
+    let end = offset + length
+    if m.kind == BLOB { return m.unit[offset..end].to_vec() }
+    if m.kind == EXTERNAL {
+        let .Some(bytes) = c.outside else { fail .NoLocation }
+        if length > work.limits.bytes_per_request || work.ranges.len() + c.external.len() >= work.limits.requests
+            || work.physical > work.limits.physical_bytes || length > work.limits.physical_bytes - work.physical { fail .Capacity }
+        work.physical += length
+        c.external.push((offset, length))
+        return bytes[offset..end].to_vec()
+    }
+    if m.kind != RECIPE { fail .Structure }
+    let data: Vec<u8> = []
+    let pos: u64 = 0
+    for entry in m.entries {
+        let stop = pos + entry.length
+        if offset < stop && end > pos {
+            let .Some(unit) = c.positions.get_cloned(digest_key(entry.digest)) else { fail .MissingUnit }
+            let from = std.num.max(offset, pos) - pos
+            let to = std.num.min(end, stop) - pos
+            if unit.position == c.declaration.position {
+                append_slice(mut data, c.members, unit, entry, from, to)?
+            } else {
+                if c.last_unit != .Some(unit.clone()) {
+                    c.cached = carrier_read(mut work, unit)?
+                    c.last_unit = .Some(unit.clone())
+                }
+                append_slice(mut data, c.cached, unit, entry, from, to)?
+            }
+        }
+        pos = stop
+    }
+    if data.len() != length || length == c.length && gts.hash.Contexts.new().unit_digest(data) != c.digest { fail .Identity }
+    move data
+}
+
+/// Bind a fresh query to the certified occurrence of a P4 declaration.
+pub fn SnapshotCarrier.new(declaration: SnapshotOccurrence, digest: [u8; 32], length: u64) -> SnapshotCarrier {
+    SnapshotCarrier { declaration: declaration.clone(), digest, length }
+}

@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn range_list(mut out: std.bytes.Bytes, work: gts.SnapshotWork) {
+    out.push_str("[")
+    for i in 0..work.ranges.len() {
+        if i != 0 { out.push_str(",") }
+        let r = work.ranges[i]
+        out.push_str("[${r.0},${r.1}]")
+    }
+    out.push_str("]")
+}
+
+priv fn report_layout(mut out: std.bytes.Bytes, n: u64, layout: gts.SnapshotManifest, work: gts.SnapshotWork) {
+    out.push_str("{\"source_bytes\":$n,\"requests\":${work.ranges.len()},\"physical_bytes\":${work.physical},\"decoded_bytes\":${work.decoded},\"manifest\":\"${std.enc.hex_str(layout.pin)}\",\"ranges\":")
+    range_list(mut out, work)
+    out.push_str("}")
+}
+
+priv fn growth_source(published: [u8]) -> Vec<u8> {
+    let writer = gts.Writer.new()
+    let pad = Vec.filled<u8>(1048576, 0)
+    let _ = writer.blob(pad, .None)
+    let _ = writer.commit()
+    let data = writer.finish()
+    data.push_bytes(published)
+    data
+}
+
+priv fn bootstrap_reads(mut out: std.bytes.Bytes, d: [u8], pin: [u8; 32]) -> bool {
+    out.push_str("{")
+    for prefetch in [false, true] {
+        let work = gts.SnapshotWork {}
+        let result = provide { gts.RangeSource.Bytes(d) } { try { gts.discover_close(mut work, d.len(), prefetch, .Some(pin))? } }
+        let value = match result {
+            .Ok(s) => std.enc.hex_str(s.pin)
+            .Err(.NotPublished) => "not_published"
+            _ => { return false }
+        }
+        if prefetch { out.push_str(",\"prefetch\":") } else { out.push_str("\"exact\":") }
+        out.push_str("[\"$value\",")
+        range_list(mut out, work)
+        out.push_str(",${work.physical}]")
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn packing_row(mut out: std.bytes.Bytes, d: [u8]) -> bool needs { gts.RangeSource } fails { gts.SnapshotFailure } {
+    let work = gts.SnapshotWork {}
+    let close = gts.discover_close(mut work, d.len(), false, .None)?
+    let layout = close.default_manifest(mut work)?
+    let page = layout.spog_leaf(mut work)?
+    if page.rows.len() != 1 { return false }
+    out.push_str("{\"publication\":\"${std.enc.hex_str(close.pin)}\",\"row\":${std.json.encode(page.rows[0][..].to_vec())},\"dataset\":\"${std.enc.hex_str(layout.dataset)}\",\"physical_bytes\":${work.physical},\"ranges\":")
+    range_list(mut out, work)
+    out.push_str("}")
+    true
+}
+
+priv fn select_layout(mut out: std.bytes.Bytes, field: str, d: [u8], state: [u8; 32], first: gts.SnapshotClose,
+    original: gts.SnapshotManifest) -> bool needs { gts.RangeSource } fails { gts.SnapshotFailure } {
+    let work = gts.SnapshotWork {}
+    let close = gts.discover_close(mut work, d.len(), field == "default_prefetch", .None)?
+    if field == "second_publication" {
+        out.push_str("\"${std.enc.hex_str(close.pin)}\"")
+        return true
+    }
+    if field == "compaction" {
+        let probe = gts.SnapshotWork {}
+        if !(try { close.select_manifest(mut probe, .State(state), 1)? } is .Err(.Absent)) { return false }
+        let layout = close.select_manifest(mut work, .Dataset(original.dataset), 1)?
+        let .Some(replacement) = close.state else { return false }
+        if replacement == state { return false }
+        out.push_str("{\"removed_state\":\"${std.enc.hex_str(state)}\",\"replacement_state\":\"${std.enc.hex_str(replacement)}\",\"surviving_dataset\":\"${std.enc.hex_str(layout.dataset)}\",\"publication\":\"${std.enc.hex_str(close.pin)}\",\"resolved\":")
+        report_layout(mut out, d.len(), layout, work)
+        out.push_str("}")
+        return true
+    }
+    let layout = if field.starts_with("default_") { close.default_manifest(mut work)? }
+        else { close.select_manifest(mut work, .State(state), 1)? }
+    if layout.dataset != original.dataset { return false }
+    if field == "competing_manifests" {
+        let other = close.select_manifest(mut work, .Manifest(original.pin), 1)?
+        if other.dataset != original.dataset { return false }
+        let a = std.enc.hex_str(layout.pin)
+        let b = std.enc.hex_str(other.pin)
+        if a >= b { return false }
+        out.push_str("[\"$a\",\"$b\"]")
+        return true
+    }
+    if field != "after_append" && close.pin != first.pin { return false }
+    report_layout(mut out, d.len(), layout, work)
+    true
+}
+
+priv fn discovery_job(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, field: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    let raw = checked_load(root, m, name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let start = checked_load(root, m, resolve_input(m, name, "source.bin")?)?
+    let standalone = checked_load(root, m, resolve_input(m, name, "standalone.bin")?)?
+    let d = standalone.bytes
+    let .Ok(report) = try { gts.read(start.bytes, gts.ReadOptions {})? } else { return false }
+    if report.segments.len() != 1 || report.segments[0].commit_roots.is_empty() { return false }
+    let .Some(state) = state_commit(report.segments[0]) else { return false }
+    let work = gts.SnapshotWork {}
+    let first = provide { gts.RangeSource.Bytes(d) } {
+        gts.discover_close(mut work, d.len(), false, .None) catch { _ => { fail BadExpectation {} } }
+    }
+    if first.state != .Some(state) { return false }
+    let original = provide { gts.RangeSource.Bytes(d) } {
+        first.default_manifest(mut work) catch { _ => { fail BadExpectation {} } }
+    }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\",\"$field\":")
+    if field == "source_state" { out.push_str("\"${std.enc.hex_str(state)}\"") }
+    else if field == "first_publication" { out.push_str("\"${std.enc.hex_str(first.pin)}\"") }
+    else if field == "dataset" { out.push_str("\"${std.enc.hex_str(original.dataset)}\"") }
+    else if field == "index_comparison" {
+        let .Ok((index, offsets, locator)) = try { gts.indexed_close_sizes(d)? } else { return false }
+        let length = d.len() - 11 - first.start
+        out.push_str("{\"indexed_exact\":[$locator,${index+offsets},$length],\"direct_exact\":[11,$length],\"indexed_prefetch_max\":${418+index+11+locator},\"direct_prefetch_max\":429}")
+    } else if field == "catalog_growth" {
+        out.push_str("[")
+        for count in [1u64, 17, 257] {
+            if count > 1 { out.push_str(",") }
+            let .Ok((bytes, earliest, pin)) = try { gts.publish_empty_history(count)? } else { return false }
+            let read = gts.SnapshotWork {}
+            let .Ok(layout) = provide { gts.RangeSource.Bytes(bytes) } {
+                try {
+                    let close = gts.discover_close(mut read, bytes.len(), false, .Some(pin))?
+                    close.select_manifest(mut read, .State(earliest), 1)?
+                }
+            } else { return false }
+            let body = std.bytes.Bytes.new()
+            report_layout(mut body, bytes.len(), layout, read)
+            out.push_str("{\"keys\":${count+2},")
+            out.push_bytes(body.view_of()[1..])
+        }
+        out.push_str("]")
+    } else if field == "forward" {
+        let walk = gts.ForwardRead.new(gts.Capacity {})
+        let history: Vec<gts.ArrivalRecord> = []
+        let at: u64 = 0
+        while at < d.len() {
+            if !feed_forward(mut walk, d[..at+1], mut at, mut history, false) { return false }
+            if walk.at_boundary() {
+                let published = false
+                walk.visit({ view =>
+                    if !view.segments.is_empty() && view.segments[view.segments.len()-1].publication is .Some(_) { published = true }
+                }) catch { _ => { fail BadExpectation {} } }
+                if published != (at == d.len()) { return false }
+            }
+        }
+        let .Ok(r) = try { walk.finish()? } else { return false }
+        let last = r.segments[r.segments.len()-1]
+        let .Some(pin) = last.publication else { return false }
+        out.push_str("{\"start\":${last.offset},\"bytes\":${d.len()-last.offset},\"publication\":\"${std.enc.hex_str(pin)}\"}")
+    } else if field == "transport" {
+        let digest = gts.hash.Contexts.new().unit_digest(d)
+        out.push_str("{\"object_digest\":\"${std.enc.hex_str(digest)}\",\"object_length\":${d.len()},\"mappings\":{")
+        for kind in ["inline", "recipe", "pack", "external"] {
+            if kind != "inline" { out.push_str(",") }
+            out.push_str("\"$kind\":")
+            let object = checked_load(root, m, resolve_input(m, name, "object-$kind.bin")?)?
+            let valid = provide { gts.RangeSource.Bytes(object.bytes) } {
+                carrier_query(mut out, object.bytes, d, kind, first.pin) catch { _ => { fail BadExpectation {} } }
+            }
+            if !valid { return false }
+        }
+        out.push_str("}}")
+    } else if field == "packing_rows" {
+        let other = checked_load(root, m, resolve_input(m, name, "repacked.bin")?)?
+        out.push_str("[")
+        for i in 0..2 {
+            if i > 0 { out.push_str(",") }
+            let file = if i == 0 { d.view_of() } else { other.bytes.view_of() }
+            let .Ok(true) = provide { gts.RangeSource.Bytes(file) } { try { packing_row(mut out, file)? } } else { return false }
+        }
+        out.push_str("]")
+    } else {
+        let filename = match field {
+            "standalone" | "default_exact" | "default_prefetch" => "standalone.bin"
+            "before_append" | "source_growth" | "bootstrap" => "published.bin"
+            "after_append" | "second_publication" | "competing_manifests" => "competing.bin"
+            "compaction" => "compacted.bin"
+            _ => { return false }
+        }
+        let input = checked_load(root, m, resolve_input(m, name, filename)?)?
+        if field == "bootstrap" {
+            let huge = growth_source(input.bytes)
+            let tail = input.bytes.clone()
+            tail.push_bytes(start.bytes)
+            out.push_str("{\"standalone\":")
+            if !bootstrap_reads(mut out, d, first.pin) { return false }
+            out.push_str(",\"large\":")
+            if !bootstrap_reads(mut out, huge, first.pin) { return false }
+            out.push_str(",\"ordinary_append\":")
+            if !bootstrap_reads(mut out, tail, first.pin) { return false }
+            out.push_str(",\"short\":")
+            if !bootstrap_reads(mut out, d[..9], first.pin) { return false }
+            out.push_str("}")
+            return true
+        }
+        let file = if field == "source_growth" { growth_source(input.bytes) } else { move input.bytes }
+        let result = provide { gts.RangeSource.Bytes(file) } { try { select_layout(mut out, field, file, state, first, original)? } }
+        return result is .Ok(true)
+    }
+    true
+}

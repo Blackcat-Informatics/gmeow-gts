@@ -111,6 +111,12 @@ priv fn job_row(
         if parts.before != "P10/snapshot-publication/locator.json" { return false }
         return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
     }
+    if parts.before == "P10/snapshot-budget/cases.json" && access == "operation" {
+        return snapshot_budget_job(mut out, root, m, job, parts.before, id, parts.after)?
+    }
+    if parts.before == "P10/snapshot-publication/discovery.json" && access == "operation" {
+        return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
+    }
     let names = fields_of(job)?
     if parts.before == "P8/snapshot-recipient/cases.json" && access == "operation" {
         if job.field("input_file")?.as_str()? != parts.before { fail BadExpectation {} }

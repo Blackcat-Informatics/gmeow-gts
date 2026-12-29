@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn snapshot_ceiling(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } {
+    if c.opt_field(key)? is .Some(value) { return value.as_u64()? }
+    std.u64.MAX
+}
+
+priv fn query_budget(c: std.json.Cursor) -> gts.SnapshotLimits fails { std.json.Bad } {
+    gts.SnapshotLimits {
+        requests: snapshot_ceiling(c, "requests")?,
+        physical_bytes: snapshot_ceiling(c, "physical_bytes")?,
+        decoded_bytes: snapshot_ceiling(c, "decoded_bytes")?,
+        bytes_per_request: snapshot_ceiling(c, "bytes_per_request")?,
+        blocks_per_query: snapshot_ceiling(c, "blocks_per_query")?,
+        decoded_per_frame: snapshot_ceiling(c, "decoded_per_frame")?,
+        encoded_per_frame: snapshot_ceiling(c, "encoded_per_frame")?,
+    }
+}
+
+priv fn charged_requests(mut out: std.bytes.Bytes, work: gts.SnapshotWork, ranges: std.json.Cursor)
+    fails { std.json.Bad, BadExpectation } {
+    out.push_str(",\"requests\":[")
+    for i in 0..work.ranges.len() {
+        let found = for key in ["locator", "close", "manifest", "leaf"] {
+            let pair = ranges.field(key)?
+            let .Some(offset) = pair.next_elem()? else { fail BadExpectation {} }
+            let position = offset.as_u64()?
+            let .Some(size) = pair.next_elem()? else { fail BadExpectation {} }
+            if work.ranges[i] == (position, size.as_u64()?) { break key }
+        } else { fail BadExpectation {} }
+        if i != 0 { out.push_str(",") }
+        out.push_str("\"$found\"")
+    }
+    out.push_str("],\"blocks\":${work.blocks},\"decoded_bytes\":${work.decoded}")
+}
+
+priv fn budget_leaf(mut out: std.bytes.Bytes, d: [u8], desc: std.json.Cursor, start: str, mut work: gts.SnapshotWork)
+    -> bool needs { gts.RangeSource } fails { BadExpectation, std.json.Bad, std.Malformed } {
+    let pin = proof_digest(desc.field("publication")?)?
+    let close = if start == "cold" {
+        let result = try { gts.discover_close(mut work, d.len(), false, .Some(pin))? }
+        if result is .Err(.Capacity) {
+            out.push_str(",\"verified\":[],\"missing\":\"close\"")
+            return true
+        }
+        let .Ok(value) = result else { return false }
+        value
+    } else {
+        if start != "cached" && start != "observed" { fail BadExpectation {} }
+        let walk = gts.ForwardRead.new(gts.Capacity {})
+        let at: u64 = 0
+        let history: Vec<gts.ArrivalRecord> = []
+        if !feed_forward(mut walk, d, mut at, mut history, false) { return false }
+        let .Ok(report) = try { walk.finish()? } else { return false }
+        if report.segments.is_empty() { return false }
+        let .Ok(value) = try { gts.observed_close(d, report.segments[report.segments.len()-1])? } else { return false }
+        value
+    }
+    if pin != close.pin { return false }
+    let earlier = gts.SnapshotWork {}
+    let loaded = try {
+        if start == "cached" { close.default_manifest(mut earlier)? }
+        else { close.default_manifest(mut work)? }
+    }
+    if loaded is .Err(.Capacity) {
+        out.push_str(",\"verified\":[\"publication\"],\"missing\":\"manifest\"")
+        return true
+    }
+    let .Ok(layout) = loaded else { return false }
+    if layout.pin != proof_digest(desc.field("manifest")?)? { return false }
+    let result = try { layout.spog_leaf(mut work)? }
+    if result is .Err(.Capacity) {
+        out.push_str(",\"verified\":[\"publication\",\"manifest\"],\"missing\":\"leaf\"")
+        return true
+    }
+    let .Ok(page) = result else { return false }
+    if page.pin != proof_digest(desc.field("leaf")?)? || page.rows.len() != 1 { return false }
+    let row = desc.field("row")?
+    for rank in page.rows[0] {
+        let .Some(item) = row.next_elem()? else { fail BadExpectation {} }
+        if item.as_u64()? != rank { return false }
+    }
+    if row.next_elem()? is .Some(_) { return false }
+    out.push_str(",\"verified\":[\"publication\",\"manifest\",\"leaf\"],\"missing\":null")
+    true
+}
+
+priv fn snapshot_budget_job(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, number: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let raw = checked_load(root, m, name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let desc = std.json.Cursor.new(raw.bytes)
+    let source = checked_load(root, m, resolve_input(m, name, desc.field("source")?.as_str()?)?)?
+    let index = std.num.parse_u64(number) catch { _ => { fail BadExpectation {} } }
+    let cases = desc.field("cases")?
+    for i in 0..index { let _ = cases.next_elem()? }
+    let .Some(row) = cases.next_elem()? else { fail BadExpectation {} }
+    let _ = row.next_elem()?
+    let .Some(start) = row.next_elem()? else { fail BadExpectation {} }
+    let initial = start.as_str()?.clone()
+    let .Some(limits) = row.next_elem()? else { fail BadExpectation {} }
+    let work = gts.SnapshotWork { limits: query_budget(limits)? }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    let success = provide { gts.RangeSource.Bytes(source.bytes) } {
+        budget_leaf(mut out, source.bytes, desc, initial, mut work)?
+    }
+    charged_requests(mut out, work, desc.field("ranges")?)?
+    success
+}

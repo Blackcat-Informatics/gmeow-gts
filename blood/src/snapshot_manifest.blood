@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A verified native manifest. Its family pins are scoped to the
+/// original immutable representation. Use that same source for reads.
+pub struct SnapshotManifest {
+    pub pin: [u8; 32]
+    pub dataset: [u8; 32]
+    pub terms: u64
+    pub quads: u64
+    pub graphs: u64
+    priv families: Map<u64, LocatedBlock> = Map.new()
+}
+
+priv fn native_manifest(d: [u8], loc: LocatedBlock) -> SnapshotManifest fails { SnapshotFailure, gts.cbor.Violation } {
+    let at: u64 = 2
+    let size = gts.cbor.read_array(d, mut at)?
+    if size == 8 { fail .Unsupported }
+    if size != 7 || gts.cbor.read_uint(d, mut at)? != 0 || gts.cbor.read_uint(d, mut at)? != 1 { fail .Structure }
+    let digest = gts.cbor.read_fixed(d, mut at, 32)?
+    let terms = gts.cbor.read_uint(d, mut at)?
+    let quads = gts.cbor.read_uint(d, mut at)?
+    let graphs = gts.cbor.read_uint(d, mut at)?
+    let result = SnapshotManifest { pin: loc.pin, dataset: stored_id(d, digest), terms, quads, graphs }
+    let count = gts.cbor.read_array(d, mut at)?
+    if count < 6 || count > 11 { fail .Structure }
+    let previous: u64 = 0
+    for i in 0..count {
+        gts.cbor.read_record(d, mut at, 2)?
+        let family = gts.cbor.read_uint(d, mut at)?
+        if i < 6 && family != i || i > 0 && family <= previous || family > 10 { fail .Structure }
+        previous = family
+        if at < d.len() && d[at] == 0x82 { fail .Unsupported }
+        result.families.insert(family, snapshot_location(d, mut at, loc.offset)?)
+    }
+    if at != d.len() { fail .Structure }
+    move result
+}
+
+/// Fetch the default revision-1 manifest. An empty default is absent.
+/// Inline families and descriptor extensions are unsupported here.
+pub fn SnapshotClose.default_manifest(s: SnapshotClose, mut work: SnapshotWork)
+    -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
+    let .Some(loc) = s.manifest else { fail .Absent }
+    fetch_native_manifest(mut work, loc)?
+}
+
+priv fn fetch_native_manifest(mut work: SnapshotWork, loc: LocatedBlock) -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
+    if loc.decoded > 4096 { fail .Structure }
+    let body = snapshot_block(mut work, loc)?
+    native_manifest(body, loc) catch {
+        gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+}
+
+/// Verified direct leaf of a native SPOG family. Ranks are local to
+/// this manifest. A caller must separately establish derivation.
+pub struct SnapshotRows {
+    pub pin: [u8; 32]
+    pub rows: Vec<[u64; 4]> = []
+}
+
+priv fn spog_rows(d: [u8], manifest: SnapshotManifest, loc: LocatedBlock) -> SnapshotRows
+    fails { SnapshotFailure, gts.cbor.Violation } {
+    let at: u64 = 2
+    let width = gts.cbor.read_array(d, mut at)?
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if tag == 2 { fail .Unsupported }
+    if width != 3 || tag != 3 || gts.cbor.read_uint(d, mut at)? != 2 { fail .Structure }
+    let count = gts.cbor.read_array(d, mut at)?
+    if count != manifest.quads { fail .Structure }
+    let result = SnapshotRows { pin: loc.pin }
+    let last: [u64; 4] = [0; 4]
+    for i in 0..count {
+        gts.cbor.read_record(d, mut at, 4)?
+        let row: [u64; 4] = [0; 4]
+        let greater = false
+        for j in 0..4 {
+            let rank = gts.cbor.read_uint(d, mut at)?
+            if rank > manifest.terms || j < 3 && rank == 0 { fail .Structure }
+            if !greater && rank < last[j] { fail .Structure }
+            if rank > last[j] { greater = true }
+            row[j] = rank
+        }
+        if !greater { fail .Structure }
+        last = row
+        result.rows.push(row)
+    }
+    if at != d.len() { fail .Structure }
+    move result
+}
+
+/// Read a located single-page SPOG family. A directory requires a
+/// traversal and returns Unsupported. Refusal supplies no absence.
+pub fn SnapshotManifest.spog_leaf(m: SnapshotManifest, mut work: SnapshotWork)
+    -> SnapshotRows needs { RangeSource } fails { SnapshotFailure } {
+    let .Some(loc) = m.families.get_cloned(2) else { fail .Structure }
+    let d = snapshot_block(mut work, loc)?
+    spog_rows(d, m, loc) catch {
+        gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+}
