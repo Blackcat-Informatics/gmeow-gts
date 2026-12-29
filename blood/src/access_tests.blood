@@ -347,3 +347,91 @@ test "P1 a parity geometry of a later registry gives no finding after the fold s
         }
     }
 }
+
+priv fn finding_count(findings: [Finding], code: FindingCode) -> u64 {
+    let n: u64 = 0
+    for f in findings { if f.code == code { n += 1 } }
+    n
+}
+
+test "P7 a commit releases the rows after a broken frame under whole access and never under forward access" {
+    let row = Quad { subject: 1, predicate: 0, object: 1, graph: .None }
+    for committed in [false, true] {
+        let w = Writer.new()
+        write_iris(mut w, ["urn:p", "urn:s"])
+        // The identifier of this frame names a predecessor that the file does not hold.
+        let broken: [u8; 32] = [9; 32]
+        w.last = broken
+        let _ = w.blob(b"broken", .None)
+        write_statements(mut w, 0, IriGraph { quads: [row] }, false, 0, 1)
+        if committed { let _ = w.commit() }
+        // The run of the broken frame is decided 4096 bytes past its end (P7 R5).
+        // This frame carries the input past that point.
+        let filler: Vec<u8> = Vec.filled(8192, 0x41)
+        let before_filler = w.out.len()
+        let _ = w.blob(filler, .None)
+        let file = w.finish()
+
+        let whole = read(file, ReadOptions {})?
+        let f = whole.segments[0].frames
+        assert f[1].link == .Broken && f[2].link == .Linked && f[2].fold == .Folded
+        assert finding_count(f[2].findings, .OpaqueTerm) == (if committed { 0u64 } else { 1 })
+        assert (whole.iri_graph is .Some(g) && g.quads.len() == 1) == committed
+
+        let live = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        let rows: u64 = 0
+        while at < file.len() {
+            let .Some(batch) = live.next(file, mut at)? else { continue }
+            for item in batch.items {
+                if item.value is .Row(.Quad(value)) {
+                    // Status 2 is held, and an empty list of open questions is settled.
+                    assert value == row && item.record.position == 3
+                    assert item.record.status == 2 && item.record.open.is_empty()
+                    assert at > before_filler
+                    rows += 1
+                }
+            }
+        }
+        let forward = live.finish()?
+        assert rows == 1
+        assert forward.segments[0].committed_frames == whole.segments[0].committed_frames
+        assert (forward.segments[0].committed_frames > 0) == committed
+        assert finding_count(forward.segments[0].frames[2].findings, .OpaqueTerm) == 1
+    }
+}
+
+test "P7 a stopped read keeps the row findings of each frame under forward access and reports none under whole access" {
+    let w = Writer.new()
+    write_iris(mut w, ["urn:p", "urn:s"])
+    // The subject is an id that no earlier terms frame defines.
+    write_statements(mut w, 0, IriGraph { quads: [Quad { subject: 7, predicate: 0, object: 1, graph: .None }] }, false, 0, 1)
+    let base = w.finish()
+    for mode in 0..4 {
+        let file = base.clone()
+        let options = ReadOptions {}
+        if mode == 1 {
+            options.capacity.items_per_read = 3
+            append(mut file, b"\x82\x04\x80")
+        } else if mode == 2 {
+            let deep: Vec<u8> = Vec.filled(1026, 0x81)
+            append(mut file, deep)
+        } else if mode == 3 {
+            options.failure = .Some(ReadFailure { offset: file.len(), length: 7 })
+        }
+        let whole = read(file, options)?
+        let live = ForwardRead.new(options.capacity.clone())
+        let at: u64 = 0
+        while at < file.len() {
+            let _ = live.next(file, mut at)?
+            if live.result.end == .NotRead { break }
+        }
+        let forward = if mode == 3 { live.fail_read(7)? } else { live.finish()? }
+        let stopped = mode > 0
+        assert forward.end == whole.end && (whole.end == .NotRead) == stopped
+        assert finding_count(forward.segments[0].frames[1].findings, .ForwardReference) == 1
+        assert finding_count(whole.segments[0].frames[1].findings, .ForwardReference) == (if stopped { 0u64 } else { 1 })
+        assert (whole.content is .None) == stopped
+        if stopped { assert whole.content_digest == .Absent && whole.blobs is .None }
+    }
+}

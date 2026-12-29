@@ -7984,12 +7984,9 @@
   ["P7", 1476, 1481, "b7a8ee58a288f4e3b4186808f3258a4ccf1e83684b742e42a294d45bac0bfc5e", "P8/p8-length.json#2"],
   ["P7", 1476, 1481, "b7a8ee58a288f4e3b4186808f3258a4ccf1e83684b742e42a294d45bac0bfc5e", "P7/read__capacity__rebuilt-sealed.json#0"],
   ["P7", 1556, 1556, "4d9b082d28fcc405fe0687d52f9eaacab42a1a41387344ad522f1ff0c3da0d1d", "gts.P7 forward access differs from whole access only by its table in clear and parity files"],
-  ["P7", 1561, 1561, "bdacb04a5e9829da15a63c9593accd35111b603ad7ed1a616bbca1ce818203af", "gts.P7 forward access differs from whole access only by its table in clear and parity files"],
   ["P7", 1562, 1562, "7a6cbf7bf80d3b813d8d5de9c729fe1de89ebfa9c69ca2dd0ec04a211701d668", "gts.P7 forward access differs from whole access only by its table in clear and parity files"],
   ["P7", 1563, 1563, "2d1e179055f3c6caedb2a5507933efa5d9e9e98b46fb964641f781eb95c332dd", "gts.P7 forward access differs from whole access only by its table in clear and parity files"],
-  ["P7", 1566, 1566, "828fefa4ee7cb646ffab205e9fd4fb328fd02628f52a0630d8cd27542cf7e244", "gts.P7 forward access differs from whole access only by its table in clear and parity files"],
-  ["P7", 1567, 1567, "dd5ae2d7fed1fe1ff18325c48f3665617a34b46295c6e8a1da8bdee0d2a186cc", "gts.P7 forward access differs from whole access only by its table in clear and parity files"],
-  ["P7", 1542, 1542, "0c788cd214428e914fa76844d84ac8b53131f858b74ea12c32e5f41734b43d43", "gts.P7 forward access differs from whole access only by its table in sealed files"],
-  ["P7", 1565, 1565, "81152969b32fb7fcfe54855806c91a4500fff21f1c68f7ab4afae19cb6ec197c", "gts.P7 forward access differs from whole access only by its table in sealed files"],
-  ["P7", 1547, 1547, "81efe8ef82c0132c01ceaec2238abc9e9241732c0cec9458b0944c42f3dde78e", "gts.P7 both accesses count hidden suppression and sealed frames under an opener without links"]
+  ["P7", 1547, 1547, "81efe8ef82c0132c01ceaec2238abc9e9241732c0cec9458b0944c42f3dde78e", "gts.P7 both accesses count hidden suppression and sealed frames under an opener without links"],
+  ["P7", 1561, 1561, "bdacb04a5e9829da15a63c9593accd35111b603ad7ed1a616bbca1ce818203af", "gts.P7 a commit releases the rows after a broken frame under whole access and never under forward access"],
+  ["P7", 1566, 1566, "828fefa4ee7cb646ffab205e9fd4fb328fd02628f52a0630d8cd27542cf7e244", "gts.P7 a stopped read keeps the row findings of each frame under forward access and reports none under whole access"]
 ]
