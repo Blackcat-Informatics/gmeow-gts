@@ -184,3 +184,55 @@ test "P12 directory proofs enforce size before hashing and bind split identifier
     let swapped = try { verify_directory(reordered,4088,2032,selection,id,digest,exact)? }
     assert swapped is .Err(.Invalid)
 }
+
+pub struct ChangedNode {
+    pub first: u64
+    pub leaves: u64
+    pub digest: [u8;32]
+}
+
+priv struct UnitTree {
+    key: [u32;8]
+    leaves: u64
+    nodes: Vec<[u32;8]> = []
+    changes: Vec<ChangedNode> = []
+}
+
+// Store nodes in postorder. A subtree with n leaves occupies 2*n-1
+// consecutive entries, ending at its root.
+priv fn UnitTree.visit(mut t: UnitTree,data: [u8],old: [u8],first: u64,n: u64,base: u64) -> ([u32;8],bool) {
+    let index = base+2*n-2
+    let root = n == t.leaves
+    let value = if n == 1 {
+        let a = first*1024
+        let b = std.num.min(a+1024,data.len())
+        if old.len() != 0 && old[a..b] == data[a..b] { return (t.nodes[index],false) }
+        gts.blake3.directory_leaf(t.key,data[a..b],first,root)
+    } else {
+        let left = directory_split(n)
+        let (a,x) = t.visit(data,old,first,left,base)
+        let (b,y) = t.visit(data,old,first+left,n-left,base+2*left-1)
+        if !x && !y { return (t.nodes[index],false) }
+        gts.blake3.directory_parent(t.key,a,b,root)
+    }
+    if old.len() == 0 { t.nodes.push(value) }
+    else {
+        t.nodes[index] = value
+        t.changes.push(ChangedNode { first,leaves: n,digest: directory_bytes(value) })
+    }
+    (value,true)
+}
+
+/// Check a fixed-size transition between two fully verified byte strings.
+/// Bound each tree before allocation and check both roots independently.
+pub fn unit_changes(old: [u8],data: [u8],max_nodes: u64) -> Vec<ChangedNode> fails { RecoveryError } {
+    if old.len() == 0 || old.len() != data.len() { fail .Invalid }
+    let leaves = (data.len()-1)/1024+1
+    if 2*leaves-1 > max_nodes { fail .Capacity }
+    let tree = UnitTree { key: gts.blake3.context_key("gts2 unit"),leaves }
+    let (before,_) = tree.visit(old,old[..0],0,leaves,0)
+    if tree.nodes.len() != 2*leaves-1 || directory_bytes(before) != AssetPin.of(old).digest { fail .Invalid }
+    let (after,_) = tree.visit(data,old,0,leaves,0)
+    if directory_bytes(after) != AssetPin.of(data).digest { fail .Invalid }
+    move tree.changes
+}

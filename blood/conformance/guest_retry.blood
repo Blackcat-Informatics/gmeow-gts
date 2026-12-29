@@ -7,6 +7,7 @@ namespace conformance
 // each phase and comparing the entire result with the intended snapshot.
 priv layer CrateDevice(original: [u8],pages: [u8],final_bytes: [u8],ack: bool,
     move phases: Shared<Atomic<u64>>): gts.ClearStorage {
+    fn exclusive() -> bool { true }
     fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>> {
         let before = if decision { pages } else { original }
         let expected = if decision { final_bytes } else { pages }

@@ -107,6 +107,37 @@ priv fn decision_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: s
     let state = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
     let (directory,decision) = gts.clear_directory(d,l) catch { _ => { fail BadExpectation {} } }
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if !control && index >= 2 {
+        let start = gts.recover_clear(original,l) catch { _ => { fail BadExpectation {} } }
+        let (prior,_) = gts.clear_directory(original,l) catch { _ => { fail BadExpectation {} } }
+        let old = if index == 2 { prior.view_of() } else { start.image.view_of() }
+        let next = if index == 2 { directory.view_of() } else { state.image.view_of() }
+        let nodes = gts.unit_changes(old,next,9) catch { _ => { fail BadExpectation {} } }
+        out.push_str(",\"before\":\"${std.enc.hex_str(gts.AssetPin.of(old).digest)}\",\"after\":\"${std.enc.hex_str(gts.AssetPin.of(next).digest)}\",\"changed_nodes\":[")
+        for i in 0..nodes.len() {
+            if i > 0 { out.push_str(",") }
+            let v = nodes[i]
+            out.push_str("[${v.first},${v.leaves},\"${std.enc.hex_str(v.digest)}\"]")
+        }
+        out.push_str("]")
+        return true
+    }
+    if control && index == 22 {
+        let fields = record(a,gts.cbor.Span { from: 0,to: a.len() },7)?
+        let invocation = octets(a,fields[3])?
+        let pos = fields[2].from
+        let end = a.len()-1
+        a[pos] = 1
+        a[invocation.from] ^= 1
+        a[end] ^= 1
+        let image = state.image.clone()
+        image[32*64-1] ^= 1
+        let second = gts.ClearUpdate { expected: 1,invocation: key_id(a[invocation.from..invocation.to])?,
+            request: gts.AssetPin.of(a).digest,image: move image }
+        check_revocation(d,l,second,false)?
+        out.push_str(",\"result\":{\"status\":\"indeterminate\",\"effects\":0}")
+        return true
+    }
     if control && index == 20 {
         let u = proof_update(a,l)?
         let retry = provide { PublishedCrate(d,l,u.request,true,d.len()) } {
@@ -184,6 +215,18 @@ priv fn shipment_receipt(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,jo
     let rows = std.json.Cursor.new(checks.bytes).field("cases")?
     let given = evidence_row(mut rows,index)?.field("given")?
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{")
+    if given.opt_field("fence")? is .Some(fence) {
+        let timeout = match fence.as_str()? {
+            "lease_timeout_only" => true
+            "lost_after_first_write" => false
+            _ => { return false }
+        }
+        let u = crate_update(l,state,request,"Set only exposure 7 to 48 with a fresh ID expecting generation 1")?
+        check_revocation(d,l,u,timeout)?
+        if timeout { out.push_str("\"outcome\":\"unsupported\",\"writes\":0}") }
+        else { out.push_str("\"outcome\":\"indeterminate\",\"publication_fenced\":true}") }
+        return true
+    }
     if given.opt_field("decision_witness")? is .Some(value) {
         let other = decision
         other[0] ^= 1
@@ -211,4 +254,27 @@ priv fn shipment_receipt(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,jo
         _ => { fail BadExpectation {} }
     }
     true
+}
+
+priv layer RevokingDevice(timeout: bool,move calls: Shared<Atomic<u64>>): gts.ClearStorage {
+    fn exclusive() -> bool { !timeout && calls.with { n => n.load(.Acquire) } == 0 }
+    fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>> {
+        let phase = calls.with { n => n.fetch_add(1,.AcqRel) }
+        if timeout || phase != 0 || decision || changes.is_empty() { return .None }
+        .Some(image.to_vec())
+    }
+}
+
+priv fn check_revocation(d: [u8],l: gts.ClearLayout,u: gts.ClearUpdate,timeout: bool) fails { BadExpectation } {
+    let calls = Shared.new_atomic(0u64)
+    defer calls.release_atomic()
+    let grant = gts.ClearGrant { release: l.release,protected: 0,pages: l.pages.len() }
+    let first = provide { RevokingDevice(timeout,calls.share()) } { try { gts.publish_clear(d,l,u,grant)? } }
+    if timeout {
+        if !(first is .Err(.Unsupported)) { fail BadExpectation {} }
+    } else if !(first is .Ok(.Indeterminate)) { fail BadExpectation {} }
+    let again = provide { RevokingDevice(timeout,calls.share()) } { try { gts.publish_clear(d,l,u,grant)? } }
+    if !(again is .Err(.Unsupported)) || (calls.with { n => n.load(.Acquire) }) != (if timeout { 0 } else { 1 }) {
+        fail BadExpectation {}
+    }
 }

@@ -6,7 +6,10 @@ namespace gts
 /// Persist exactly the supplied mutable ranges of the locked segment,
 /// in order. Flush the writes durably and return a fresh storage read.
 /// Any write, barrier or read failure returns None.
+/// Enforce the same live grant atomically with every write. On revocation
+/// reject delayed writes and fence publication until reconciliation.
 pub service ClearStorage {
+    fn exclusive() -> bool
     fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>>
 }
 
@@ -38,6 +41,7 @@ pub struct ClearGrant {
 /// Preflight errors precede all writes. No failure exposes tentative bytes.
 pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate,grant: ClearGrant)
     -> ClearPublication needs { ClearStorage } fails { RecoveryError } {
+    if !ClearStorage.exclusive() { fail .Unsupported }
     if grant.release != l.release { fail .Denied }
     if grant.pages < l.pages.len() { fail .Capacity }
     let candidate = prepare_clear(d,l,u)?
@@ -56,19 +60,21 @@ pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate,grant: ClearGrant)
     if decision.digest < grant.protected { fail .Denied }
     if !changes.is_empty() {
         let .Some(pages) = ClearStorage.persist(pending,changes,false) else { return .Indeterminate }
-        if pages != pending { return .Indeterminate }
+        if !ClearStorage.exclusive() || pages != pending { return .Indeterminate }
         changes.clear()
     }
     install_slot(mut pending,candidate.segment,decision,mut changes)
     if pending != candidate.segment { return .Indeterminate }
     let .Some(bytes) = ClearStorage.persist(pending,changes,true) else { return .Indeterminate }
     let .Ok(state) = try { recover_clear(bytes,l)? } else { return .Indeterminate }
+    if !ClearStorage.exclusive() { return .Indeterminate }
     if state.generation != next.generation || state.image != next.image || state.invocation != next.invocation
         || state.request != next.request || state.decision != next.decision || state.banks != next.banks { return .Indeterminate }
     .Committed(move state)
 }
 
 priv layer PageReadback(failure: u64,move writes: Shared<Atomic<u64>>): ClearStorage {
+    fn exclusive() -> bool { true }
     fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>> {
         let _ = writes.with { n => n.fetch_add(1,.Relaxed) }
         if decision && failure == 3 || !decision && failure == 1 { return .None }
