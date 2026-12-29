@@ -80,16 +80,6 @@ priv fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
 /// Request only Unicode transformations from the host standard library.
 /// No tree, policy, expected observation or GTS module enters this process.
 priv fn portable_keys(name: str) -> Vec<str> needs { std.sys.Process } fails { BadExpectation, std.json.Bad } {
-    let ascii = true
-    for i in 0..name.len() {
-        if name.byte(i) >= 128 { ascii = false }
-    }
-    let end = name.len()
-    while end > 0 && (name.byte(end - 1) == 32 || name.byte(end - 1) == 46) { end -= 1 }
-    if ascii {
-        let lower = std.text.ascii_lower_str(name)
-        return [name.clone(), lower.clone(), name.clone(), name.clone(), lower.clone(), lower.clone(), std.text.ascii_lower_str(name[0..end].clone())]
-    }
     let command = std.sys.command("python3")
     command.args.push("-I")
     command.args.push("-S")
@@ -101,12 +91,6 @@ priv fn portable_keys(name: str) -> Vec<str> needs { std.sys.Process } fails { B
     let keys = strings(std.json.Cursor.new(std.bytes.of_str(output.stdout)))?
     if keys.len() != 7 || keys[0] != name { fail BadExpectation {} }
     keys
-}
-
-priv struct Refusal {
-    entry: u64
-    code: str
-    detail: str = ""
 }
 
 priv fn extract_entries(input: std.json.Cursor) -> Vec<gts.ExtractionEntry> fails { std.json.Bad, std.Malformed } {
@@ -124,54 +108,7 @@ priv fn extract_entries(input: std.json.Cursor) -> Vec<gts.ExtractionEntry> fail
         if row.field("symlink_target")?.kind()? != .Null { entry.target = hex_field(row, "symlink_target")? }
         entries.push(move entry)
     }
-    entries.sort_by { a, b => gts.path_order(a.stored, b.stored) }
     entries
-}
-
-priv fn map_entries(mut entries: Vec<gts.ExtractionEntry>, input: std.json.Cursor, reversible: bool,
-    mut errors: Vec<Refusal>,
-) needs { std.sys.Process } fails { std.json.Bad, BadExpectation, std.Malformed } {
-    let limit = input.field("max_component_bytes")?.as_u64()?
-    let controls = strings(input.field("reserved_names")?)?
-    controls.push(".gts2-control")
-    let reserved: Vec<Vec<str>> = []
-    for control in controls { reserved.push(portable_keys(control)?) }
-    let labels = ["exact", "casefold", "nfc", "nfd", "nfc_casefold", "nfd_casefold", "windows"]
-    let prior: Vec<Vec<str>> = []
-    for i in 0..entries.len() {
-        let host: Vec<str> = []
-        let last: Vec<str> = []
-        for component in entries[i].stored {
-            let pair = gts.portable_name(std.enc.hex_decode_vec(component)?, reversible, limit)
-            let reason = pair.1.clone()
-            if reason.is_empty() {
-                last = portable_keys(pair.0)?
-                for keys in reserved {
-                    for k in 0..7 {
-                        if keys[k] == last[k] { reason = "adapter_reserved_name" }
-                    }
-                }
-            }
-            if !reason.is_empty() {
-                errors.push(Refusal { entry: i, code: move reason, detail: component.clone() })
-                last.clear()
-                break
-            }
-            host.push(pair.0.clone())
-        }
-        if !last.is_empty() {
-            let depth = host.len() - 1
-            for j in 0..i {
-                if prior[j].is_empty() || entries[j].host.len() != host.len()
-                    || entries[j].host[0..depth] != host[0..depth] { continue }
-                for k in 0..7 {
-                    if prior[j][k] == last[k] { errors.push(Refusal { entry: i, code: "host_collision", detail: labels[k].clone() }) }
-                }
-            }
-        }
-        prior.push(move last)
-        entries[i].host = move host
-    }
 }
 
 priv fn stored_index(entries: [gts.ExtractionEntry], path: [str]) -> Option<u64> {
@@ -187,48 +124,18 @@ priv fn preflight(mut out: std.bytes.Bytes, input: std.json.Cursor) -> bool need
     let entries = extract_entries(input)?
     let mode = input.field("mapping")?.as_str()?
     if mode != "exact" && mode != "reversible" { return false }
-    let reversible = mode == "reversible"
-    let errors: Vec<Refusal> = []
-    map_entries(mut entries, input, reversible, mut errors)?
-    let permissions = ["allow_acls", "allow_privileged_owner", "allow_security_xattrs", "allow_setid"]
-    let reasons = ["acl_refused", "privileged_owner_refused", "security_xattr_refused", "setid_refused"]
-    for i in 0..entries.len() {
-        let e = entries[i]
-        if i > 0 && entries[i - 1].stored == e.stored { errors.push(Refusal { entry: i, code: "duplicate_path" }) }
-        if e.stored.is_empty() && e.kind != "directory" { errors.push(Refusal { entry: i, code: "root_not_directory" }) }
-        if e.stored.len() > 1 {
-            if stored_index(entries, e.stored[0..e.stored.len() - 1]) is .Some(parent) {
-                if entries[parent].kind != "directory" { errors.push(Refusal { entry: i, code: "parent_not_directory" }) }
-            } else { errors.push(Refusal { entry: i, code: "missing_parent" }) }
-        }
-        for j in 0..4 {
-            if (e.metadata[j] || j == 3 && e.metadata[4]) && !permitted(input, permissions[j])? {
-                errors.push(Refusal { entry: i, code: reasons[j].clone() })
-            }
-        }
-        let reason = ""
-        if e.kind == "symlink" {
-            if !permitted(input, "allow_symlinks")? { reason = "symlink_refused" }
-            else if e.host.len() == e.stored.len() { reason = gts.symbolic_target(entries, e, reversible) }
-        } else if e.kind == "hardlink" {
-            if !permitted(input, "allow_hardlinks")? { reason = "hardlink_refused" }
-            else if stored_index(entries, e.hard) is .Some(target) {
-                if entries[target].kind != "regular" { reason = "hardlink_target_not_regular" }
-                else if entries[target].metadata != e.metadata { reason = "hardlink_metadata_mismatch" }
-            } else { reason = "hardlink_target_not_regular" }
-        } else if e.kind == "regular" {
-            if !e.verified { reason = "content_not_verified" }
-        } else if e.kind != "directory" && !permitted(input, "allow_special")? {
-            errors.push(Refusal { entry: i, code: "special_refused", detail: e.kind.clone() })
-        }
-        if !reason.is_empty() { errors.push(Refusal { entry: i, code: move reason }) }
+    let policy = gts.ExtractionPolicy {
+        reversible: mode == "reversible", component_bytes: input.field("max_component_bytes")?.as_u64()?,
+        reserved: strings(input.field("reserved_names")?)?, acls: permitted(input, "allow_acls")?,
+        privileged_owner: permitted(input, "allow_privileged_owner")?,
+        security_attributes: permitted(input, "allow_security_xattrs")?, set_id: permitted(input, "allow_setid")?,
+        symbolic_links: permitted(input, "allow_symlinks")?, hard_links: permitted(input, "allow_hardlinks")?,
+        special_files: permitted(input, "allow_special")?,
     }
+    let keys: Map<str, Vec<str>> = Map.new()
+    for name in gts.names_needing_keys(entries, policy) { keys.insert(name.clone(), portable_keys(name)?) }
+    let errors = gts.plan_extraction(mut entries, policy, keys)
     if !errors.is_empty() {
-        errors.sort_by { a, b => {
-            if a.entry != b.entry { a.entry.cmp(b.entry) }
-            else if a.code != b.code { a.code.cmp(b.code) }
-            else { a.detail.cmp(b.detail) }
-        } }
         out.push_str(",\"result\":{\"decision\":\"refused\",\"refusals\":[")
         for i in 0..errors.len() {
             let e = errors[i]
