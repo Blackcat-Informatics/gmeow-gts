@@ -641,3 +641,20 @@ test "P7 whole result preserves independent capacity and hostile limit fields" {
     report.encode(mut out)?
     assert std.enc.hex_str(out.view_of()[..30]) == "870103808b0102030405060708090a018202880b0c0d0e0f101112828080"
 }
+
+test "P1 an explicit marks input prevents filler even without a hostile target" {
+    let file = sample(1).bytes
+    append(mut file,b"\x82\x44\x01")
+    let original = file.clone()
+    assert read(file,ReadOptions {})?.filler == 4
+    let options = ReadOptions { marks: .Some(MarkLimits {}) }
+    let marked = read(file,options)?
+    assert marked.end == .Torn && marked.filler == 0
+    let suffix = Writer.for_append(mut file,options)?.finish()
+    assert file == original
+    assert suffix[..20] == gts.hash.SCAN_PATTERN[..]
+    let at: u64 = 0
+    let opener = no_fields()
+    read_resync_place(suffix,mut at,mut opener)?
+    assert opener.offset == .Some(file.len())
+}

@@ -1429,7 +1429,7 @@ priv fn prepare_read(
             check_unit_indexes(mut s)
         }
     }
-    let complete = !failed && !r.refused && !r.formed.refused && !rebuilt.refused
+    let complete = r.marks is .None && !failed && !r.refused && !r.formed.refused && !rebuilt.refused
     PendingRead {
         rebuilt: rebuilt.total,state: move r, dataset: move retained, labels: move labels, credit: move credit, limit,
         unavailable, complete, blobs, content_digest, iri_graph, values, visible_content, content,
