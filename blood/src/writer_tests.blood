@@ -36,6 +36,26 @@ test "storage election keeps every identity and commit through a repeated chunk"
     let direct = a.finish()
     let refs = b.finish()
     assert refs.len() < direct.len()
+    assert refs[..PLAIN.len()] == direct[..PLAIN.len()]
+    let walker = gts.cbor.Walker.new()
+    let i = PLAIN.len()
+    let j = PLAIN.len()
+    for ordinal in 0..8 {
+        let .Complete { end: left } = walker.walk(direct,i) else { fail BadIndexFixture {} }
+        let .Complete { end: right } = walker.walk(refs,j) else { fail BadIndexFixture {} }
+        let original = read_envelope(mut walker,direct,i,left,REGISTRY_VERSION,0)
+        let written = read_envelope(mut walker,refs,j,right,REGISTRY_VERSION,0)
+        if ordinal == 1 || ordinal == 2 {
+            assert direct[i..original.at[7]] == refs[j..written.at[7]]
+            assert refs[written.at[7]..written.at[9]] == b"\x82\x03\x00\x40"
+            assert direct[original.at[9]..left] == refs[written.at[9]..right]
+        } else {
+            assert direct[i..left] == refs[j..right]
+        }
+        i = left
+        j = right
+    }
+    assert i == direct.len() && j == refs.len()
     let r = read_sound(refs, ReadOptions {})?
     assert r.segments[0].committed_frames == 7
     assert r.segments[0].frames[7].findings[0].code == .UncommittedTail
@@ -240,4 +260,23 @@ test "P7 payload damage and a healed commit preserve the empty fold and leave on
         return
     }
     assert std.enc.hex_str(digest) == "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
+}
+
+test "P1 a full parity span before a direct target consumes no reference ordinal" {
+    let w = Writer.with_references()
+    let _ = w.blob(Vec.filled(SPAN_MAX,0x5au8),.None)
+    let _ = w.blob(b"target",.None)
+    let _ = w.blob(b"target",.None)
+    let _ = w.commit()
+    let bytes = w.finish_with_parity()
+    let report = read_sound(bytes,ReadOptions {})?
+    let frames = report.segments[0].frames
+    assert frames[1].frame_type == .Some(PARITY) && frames[1].transparent
+    assert frames[2].verified[0].bytes == b"target"
+    let ref = frames[3]
+    assert ref.payload == .Verified && ref.verified[0].bytes == b"target"
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker,bytes,ref.offset,ref.offset+ref.length,REGISTRY_VERSION,0)
+    assert bytes[e.at[7]..e.at[9]] == b"\x82\x03\x01\x40"
+    assert report.segments[0].committed_frames == 4
 }

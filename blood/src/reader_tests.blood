@@ -241,6 +241,17 @@ test "a read stops at the item limit and at a wire depth past the bound" {
     let refused = read(deep, ReadOptions {})?
     assert refused.findings[0].reason == .Some(.NestingDepth)
     assert refused.findings[0].offset == .Some(1035)
+    let restart = resync_item(deep.len())
+    append(mut deep,restart)
+    let suffix = Writer.new()
+    let _ = suffix.blob(b"later",.None)
+    let protected = suffix.finish_with_parity()
+    append(mut deep,protected)
+    let stopped = read(deep,ReadOptions {})?
+    assert stopped.segments.len() == 1 && stopped.segments[0].frames.is_empty()
+    assert stopped.findings.len() == 1 && stopped.findings[0].reason == .Some(.NestingDepth)
+    assert stopped.findings[0].offset == .Some(1035) && stopped.findings[0].length == .Some(1)
+    assert stopped.findings[0].count == .Some(1025)
 }
 
 test "every prefix and every changed byte has a result, and no changed frame reads as sound" {
@@ -531,4 +542,84 @@ test "P4 a blob outside a pack carries its own canonical violation" {
     assert s.findings.is_empty() && s.canonical_result.structure == .Failed(Difference { check: .BlobRegion, position: 1 })
     assert s.frames[0].findings.len() == 1 && s.frames[0].findings[0].reason == .Some(.Canonical(.BlobRegion))
     assert s.frames[0].fold == .Folded && report.left_out == 0
+}
+
+test "P1 a text identifier leaves a computed predecessor only when the identity fields are typed" {
+    let file = sample(4)
+    let original = read(file.bytes,ReadOptions {})?
+    let end = file.offsets[2]
+    // The blob identity ends in a 32-byte digest. Its plain storage
+    // and three-byte payload occupy six bytes before the identifier.
+    let id = end-35
+    let digest = id-6-34
+    assert file.bytes[id..id+2] == b"\x58\x20" && file.bytes[digest..digest+2] == b"\x58\x20"
+    for well_typed in [true,false] {
+        let changed: Vec<u8> = []
+        append(mut changed,file.bytes[..digest])
+        if well_typed { append(mut changed,file.bytes[digest..digest+34]) }
+        else { changed.push(1) }
+        append(mut changed,file.bytes[digest+34..id])
+        append(mut changed,b"\x61x")
+        append(mut changed,file.bytes[end-1..])
+        let result = read(changed,ReadOptions {})?
+        let frames = result.segments[0].frames
+        assert frames.len() == 4 && frames[0].link == .Broken && frames[0].fold == .Opaque(.Malformed)
+        assert frames[0].findings[0].code == .MalformedValue
+        assert frames[0].payload == (if well_typed { .Verified } else { .Damaged })
+        assert frames[0].findings.len() == (if well_typed { 2 } else { 1 })
+        let tail = frames[if well_typed { 0 } else { 1 }].findings[1]
+        assert tail.position == .Some(if well_typed { 1 } else { 2 })
+        assert tail.code == .UncommittedTail && tail.count == .Some(if well_typed { 4 } else { 3 })
+        if well_typed {
+            assert frames[0].effective_identifier == original.segments[0].frames[0].effective_identifier
+            assert frames[1].link == .Linked
+        } else {
+            assert frames[0].effective_identifier == .None && frames[1].link == .Broken
+            assert frames[1].findings[0].code == .ChainBreak
+        }
+        assert frames[2].link == .Linked && frames[3].link == .Linked
+    }
+}
+
+test "P1 plain payload checks distinguish decoded length and digest from a foreign codec refusal" {
+    let k = gts.hash.Contexts.new()
+    let payload = b"\x05\x06"
+    for mode in 0..5 {
+        let header = PLAIN
+        if mode >= 3 { header[3] = 2 }
+        let identity = std.bytes.Bytes.new()
+        identity.push_bytes(b"\x09\xf5\xf4\x82")
+        put_bytes(mut identity,k.unit_digest(payload))
+        identity.push_bytes(b"\x81\x01")
+        if mode == 4 { identity.push_bytes(b"\x612") }
+        else { put_uint(mut identity,if mode == 1 { 3 } else { 2 }) }
+        put_bytes(mut identity,k.payload_digest(payload))
+        let d = std.bytes.Bytes.new()
+        d.push_bytes(header)
+        d.push_bytes(b"\x8b\x02")
+        d.push_bytes(identity)
+        if mode >= 3 {
+            d.push_bytes(b"\x83\x02\x02")
+            let stored = k.stored_hash(2,payload)
+            put_bytes(mut d,stored[..16])
+        } else { d.push_bytes(b"\x81\x01") }
+        if mode == 2 { put_bytes(mut d,b"\x05\x07") } else { put_bytes(mut d,payload) }
+        put_bytes(mut d,k.frame_id(k.header_id(header),identity))
+        d.push_byte(0x80)
+        let r = read(d,ReadOptions {})?
+        let f = r.segments[0].frames[0]
+        if mode < 4 { assert f.link == .Linked }
+        if mode < 4 { assert f.findings[f.findings.len()-1].code == .UncommittedTail }
+        if mode == 0 { assert f.payload == .Verified && f.findings.len() == 1 }
+        if mode == 1 || mode == 2 {
+            let why = if mode == 1 { Reason.DecodedLength } else { Reason.PayloadDigest }
+            assert f.payload == .Damaged && f.findings.len() == 2
+            assert f.findings[0].code == .DamagedFrame && f.findings[0].reason == .Some(why)
+        }
+        if mode == 3 {
+            assert f.payload == .Unchecked(.UnknownCodec) && f.stored == .Some(.Matches)
+            assert f.findings[0].code == .UnknownEnumerationValue && f.findings[0].reason == .Some(.UnknownCodec)
+        }
+        if mode == 4 { assert f.payload == .Damaged && f.findings[0].reason == .Some(.WrongType) }
+    }
 }
