@@ -111,6 +111,9 @@ priv fn job_row(
         if parts.before != "P10/snapshot-publication/locator.json" { return false }
         return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
     }
+    if (parts.before == "P10/snapshot-authority/cases.json" || parts.before == "P10/snapshot-query-evidence/invocations.json") && access == "operation" {
+        return authority_jobs(mut out,root,m,job,parts.before,id,parts.after)?
+    }
     if parts.before == "P10/snapshot-descriptors/witnesses.json" && access == "operation" {
         return unicode_jobs(mut out,root,m,job,parts.before,id,parts.after)?
     }

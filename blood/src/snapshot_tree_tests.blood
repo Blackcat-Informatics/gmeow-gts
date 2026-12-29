@@ -60,3 +60,13 @@ test "P10 catalog root level 64 is valid and level 65 fails before descent" {
     d[5] = 65
     assert try { descriptor_page(d,100,150,d.len())? } is .Err(.Level)
 }
+
+test "P10 checkpoint capacity precedes carrier reads and incomplete input cannot establish freshness" {
+    let history: [u8;32] = [0;32]
+    assert try { ReleaseSelections.open(history,7,9,8)? } is .Err(.Capacity)
+    let .Ok(set) = try { ReleaseSelections.open(history,7,8,8)? } else {
+        assert false
+        return
+    }
+    assert set.freshness(history).0 == "unavailable"
+}

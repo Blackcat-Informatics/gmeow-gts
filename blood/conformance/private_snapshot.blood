@@ -142,34 +142,11 @@ priv fn check_authority(
     wrapper: [u8], expected: [u8], issuer: [u8; 32], public: [u8],
 ) -> bool fails { BadExpectation } {
     let parts = record(wrapper, gts.cbor.Span { from: 0, to: wrapper.len() }, 2)?
-    if number(wrapper, parts[0])? != 3 || gts.verification_key_id(2, public) != issuer { return false }
+    if number(wrapper, parts[0])? != 3 { return false }
     let content = octets(wrapper, parts[1])?
     let data = wrapper[content.from..content.to]
-    let writer = gts.Writer.new()
-    let opener = writer.finish()
-    if data.len() <= opener.len() || data[..opener.len()] != opener.view_of() { return false }
-    let walker = gts.cbor.Walker.new()
-    let limit = std.num.min(data.len(), opener.len() + 8192)
-    let .Complete { end } = walker.walk(data[..limit], opener.len()) else { return false }
-    let bytes = std.bytes.Bytes.new()
-    bytes.push_bytes(public)
-    let held = gts.HeldKey { key_id: issuer, algorithm: 2, public_key: bytes.into_vec() }
-    let keys = gts.VerificationKeys { held_keys: [held], trusted_keys: [issuer] }
-    let .Ok(r) = try { gts.read_with_keys(data, gts.ReadOptions {}, keys)? } else { return false }
-    if r.segments.len() != 1 { return false }
-    let s = r.segments[0]
-    if s.frames.len() != 2 || s.integrity != .Intact || s.frames[1].frame_type != .Some(14)
-        || s.committed_frames != 2 { return false }
-    let f = s.frames[0]
-    if f.frame_type != .Some(19) || f.signatures.len() != 1 || !f.signatures[0].authenticated { return false }
-    if f.offset != opener.len() || f.offset + f.length != end || f.link != .Linked
-        || f.signatures[0].key_id != issuer || f.signatures[0].algorithm != 2
-        || s.frames[1].link != .Linked || !s.frames[1].signatures.is_empty() || s.items != 3 { return false }
-    let fields = snapshot_envelope(data, f)?
-    if data[fields[2].from..fields[4].to] != b"\xf4\xf4\x80"
-        || data[fields[7].from..fields[7].to] != b"\x81\x01" { return false }
-    let payload = octets(data, fields[8])?
-    data[payload.from..payload.to] == expected
+    let .Some(payload) = gts.assertion_payload(data,issuer,public) else { return false }
+    payload.view_of() == expected
 }
 
 priv fn publication_count(
