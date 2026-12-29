@@ -72,12 +72,21 @@ pub enum EntryRefusal {
     RepeatedName
     /// An owner name, group name, link target, attribute name or record key is empty.
     EmptyValue
-    /// The hard link does not name a regular file already written.
+    /// The hard link does not name a regular file already written, or names
+    /// one that an earlier segment holds as a blank node.
     LinkTarget
     /// Two attributes have one name, or two records one key.
     RepeatedRecord
     /// The time is outside the range of a typed value.
     InvalidTime
+    /// No visible entry has the path to remove or replace.
+    MissingEntry
+    /// The directory still holds an entry.
+    NotEmpty
+    /// A visible hard link names the entry.
+    Linked
+    /// An earlier segment equal to another one holds the entry as a blank node.
+    Unnameable
 }
 
 /// The IRI of each code of files_code, from code 1. The writer defines the
@@ -127,11 +136,30 @@ priv fn permission_code(p: FilePermission) -> u64 {
     }
 }
 
-/// A written path. The code is that of its kind.
-@derive(Copy)
+/// How this segment names a node of the tree.
+@derive(Eq, Show)
+priv enum FileNodeName {
+    /// A term id of this segment.
+    Here(u64)
+    /// An entry of an earlier segment with an IRI.
+    Named(str)
+    /// A blank node of the first segment that holds the frame.
+    Held { frame: [u8; 32], label: Vec<u8> }
+    Lost
+}
+
+/// One path. Code 0 means that no visible entry has it.
 priv struct FilePlace {
-    term: u64
-    code: u64
+    code: u64 = 0
+    node: FileNodeName = .Lost
+    parent: u64 = 0
+    /// The entries directly below this one.
+    children: u64 = 0
+    /// The hard links that name this entry.
+    links: u64 = 0
+    /// The place that a hard link names.
+    target: Option<u64> = .None
+    records: Vec<FileNodeName> = []
 }
 
 /// One PF-files segment. Parents precede their children and a regular file
@@ -144,15 +172,22 @@ pub struct FilesWriter {
     priv bindings: Vec<(u64, [u8; 32])>
     priv labels: u64
     priv names: Set<str>
-    /// The term of each distinct component.
+    /// Each distinct component and its term in this segment.
     priv components: Map<Vec<u8>, u64>
+    priv component_terms: Vec<Option<u64>>
     /// Each path below its parent. Place 0 is the root.
     priv edges: Map<FileEdge, u64>
     priv places: Vec<FilePlace>
+    /// The nodes to suppress at the next flush.
+    priv hidden: Vec<FileNodeName>
 }
 
 /// Start the first segment of a file.
 pub fn FilesWriter.new() -> FilesWriter {
+    files_segment(start_segment(gts.hash.Contexts.new(), false, .None, .Some(5), false))
+}
+
+priv fn files_segment(move w: Writer) -> FilesWriter {
     let names: Set<str> = Set.new()
     let terms: Vec<WriteTerm> = []
     for iri in files_vocabulary() {
@@ -160,9 +195,8 @@ pub fn FilesWriter.new() -> FilesWriter {
         terms.push(.Iri(iri.clone()))
     }
     FilesWriter {
-        w: start_segment(gts.hash.Contexts.new(), false, .None, .Some(5), false),
-        terms, rows: [], bindings: [], labels: 0, names,
-        components: Map.new(), edges: Map.new(), places: [FilePlace { term: 0, code: 0 }],
+        w: move w, terms, rows: [], bindings: [], labels: 0, names, components: Map.new(),
+        component_terms: [], edges: Map.new(), places: [FilePlace {}], hidden: [],
     }
 }
 
@@ -188,7 +222,7 @@ priv fn files_value(mut f: FilesWriter, subject: u64, code: u64, move value: Typ
     files_state(mut f, subject, code, object)
 }
 
-/// Find a written path from the root.
+/// Find a known path from the root, with or without a visible entry.
 priv fn files_place(f: FilesWriter, path: [Vec<u8>]) -> Option<u64> {
     let at: u64 = 0
     for name in path {
@@ -199,21 +233,99 @@ priv fn files_place(f: FilesWriter, path: [Vec<u8>]) -> Option<u64> {
     .Some(at)
 }
 
-priv fn check_entry(f: FilesWriter, e: TreeEntry) -> u64 fails { EntryRefusal } {
+/// Give a path its place. Its parent already has one.
+priv fn add_place(mut f: FilesWriter, path: [Vec<u8>]) -> u64 {
+    let at: u64 = 0
+    for name in path {
+        let component = f.components.get_cloned(name) ?? f.component_terms.len()
+        if component == f.component_terms.len() {
+            f.components.insert(name.clone(), component)
+            f.component_terms.push(.None)
+        }
+        let edge = FileEdge { parent: at, component }
+        let next = f.edges.get_cloned(edge) ?? f.places.len()
+        if next == f.places.len() {
+            f.edges.insert(edge, next)
+            f.places.push(FilePlace { parent: at })
+        }
+        at = next
+    }
+    at
+}
+
+/// Give a place its visible entry and count it at its parent.
+priv fn fill_place(mut f: FilesWriter, at: u64, code: u64, move node: FileNodeName) {
+    f.places[at].code = code
+    f.places[at].node = move node
+    if at != 0 { f.places[f.places[at].parent].children += 1 }
+}
+
+priv fn link_place(mut f: FilesWriter, at: u64, target: u64) {
+    f.places[at].target = .Some(target)
+    f.places[target].links += 1
+}
+
+/// The visible entry of a path that can be hidden.
+priv fn check_hidden(f: FilesWriter, path: [Vec<u8>]) -> u64 fails { EntryRefusal } {
+    let .Some(at) = files_place(f, path) else { fail .MissingEntry }
+    if f.places[at].code == 0 { fail .MissingEntry }
+    if f.places[at].links > 0 { fail .Linked }
+    if f.places[at].node == .Lost { fail .Unnameable }
+    for node in f.places[at].records { if node == .Lost { fail .Unnameable } }
+    at
+}
+
+/// Hide an entry with its records. An IRI needs a term of this segment.
+priv fn hide_place(mut f: FilesWriter, at: u64) {
+    if f.places[at].node is .Named(name) {
+        let id = files_term(mut f, .Iri(name.clone()))
+        f.hidden.push(.Here(id))
+    } else { f.hidden.push(f.places[at].node.clone()) }
+    for node in f.places[at].records.clone() {
+        if node is .Named(name) {
+            let id = files_term(mut f, .Iri(name.clone()))
+            f.hidden.push(.Here(id))
+        } else { f.hidden.push(node.clone()) }
+    }
+    f.places[at].records.clear()
+    if f.places[at].target is .Some(target) { f.places[target].links -= 1 }
+    f.places[at].target = .None
+    f.places[at].code = 0
+    if at != 0 { f.places[f.places[at].parent].children -= 1 }
+}
+
+/// Hide the entry of a path, its records and its binding. Remove the
+/// entries of a directory and the hard links of a file before it. A
+/// refused removal changes nothing.
+pub fn FilesWriter.remove(mut f: FilesWriter, path: [Vec<u8>]) fails { EntryRefusal } {
+    let at = check_hidden(f, path)?
+    if at != 0 && f.places[at].children > 0 { fail .NotEmpty }
+    hide_place(mut f, at)
+}
+
+/// Hide the entry of the same path and write a new one. A directory that
+/// holds entries stays a directory. Remove the hard links of a file before
+/// it and write them again after it. The new entry is a new term.
+pub fn FilesWriter.replace(mut f: FilesWriter, e: TreeEntry) fails { EntryRefusal, Refused } {
+    check_entry(f, e, true)?
+    let at = check_hidden(f, e.path)?
+    if at != 0 && f.places[at].children > 0 && e.kind != .Directory { fail .NotEmpty }
+    hide_place(mut f, at)
+    write_entry(mut f, e)?
+}
+
+priv fn check_entry(f: FilesWriter, e: TreeEntry, replace: bool) fails { EntryRefusal } {
     for name in e.path {
         if name.is_empty() || name.view_of() == b"." || name.view_of() == b".." { fail .InvalidComponent }
     }
-    let parent: u64 = 0
     if e.path.is_empty() {
         if e.kind != .Directory { fail .RootKind }
-        if f.places[0].code != 0 { fail .RepeatedPath }
     } else {
         // A path exists only below directories, so its parent stands for every prefix.
         let .Some(at) = files_place(f, e.path[..e.path.len() - 1]) else { fail .MissingParent }
         if at != 0 && f.places[at].code != 21 { fail .MissingParent }
-        if files_place(f, e.path) != .None { fail .RepeatedPath }
-        parent = at
     }
+    if !replace && files_place(f, e.path) is .Some(at) && f.places[at].code != 0 { fail .RepeatedPath }
     if e.name is .Some(name) && f.names.contains(name) { fail .RepeatedName }
     if e.owner_name is .Some(name) && name.is_empty() { fail .EmptyValue }
     if e.group_name is .Some(name) && name.is_empty() { fail .EmptyValue }
@@ -221,7 +333,8 @@ priv fn check_entry(f: FilesWriter, e: TreeEntry) -> u64 fails { EntryRefusal } 
         .SymbolicLink(target) => { if target.is_empty() { fail .EmptyValue } }
         .HardLink(target) => {
             let .Some(at) = files_place(f, target) else { fail .LinkTarget }
-            if f.places[at].code != 20 { fail .LinkTarget }
+            if f.places[at].code != 20 || !(f.places[at].node is .Here(_) | .Named(_)) { fail .LinkTarget }
+            if files_place(f, e.path) == .Some(at) { fail .LinkTarget }
         }
         _ => {}
     }
@@ -239,35 +352,35 @@ priv fn check_entry(f: FilesWriter, e: TreeEntry) -> u64 fails { EntryRefusal } 
         if pair.0.is_empty() { fail .EmptyValue }
         if !records.insert(pair.0.clone()) { fail .RepeatedRecord }
     }
-    parent
 }
 
 /// Each list node is a new blank node with one rdf:first and one rdf:rest.
-priv fn write_path(mut f: FilesWriter, subject: u64, path: [Vec<u8>]) -> u64 {
+priv fn write_path(mut f: FilesWriter, subject: u64, path: [Vec<u8>]) {
+    if path.is_empty() { files_state(mut f, subject, 1, 42) }
     let last: u64 = 0
     for i in 0..path.len() {
         let node = files_blank(mut f)
         if i == 0 { files_state(mut f, subject, 1, node) } else { files_state(mut f, last, 42, node) }
-        let component = f.components.get_cloned(path[i]) ?? std.u64.MAX
+        let index = f.components.get_cloned(path[i]) ?? 0
+        let component = f.component_terms[index] ?? std.u64.MAX
         if component == std.u64.MAX {
             component = files_term(mut f, .Value(.Octets(path[i].clone())))
-            f.components.insert(path[i].clone(), component)
+            f.component_terms[index] = .Some(component)
         }
         files_state(mut f, node, 41, component)
         last = node
-        if i + 1 == path.len() {
-            files_state(mut f, node, 42, 42)
-            return component
-        }
+        if i + 1 == path.len() { files_state(mut f, node, 42, 42) }
     }
-    files_state(mut f, subject, 1, 42)
-    0
 }
 
 /// Write one entry with its path list, properties, records and, for a
 /// regular file, its blob and binding. A refused entry changes nothing.
 pub fn FilesWriter.entry(mut f: FilesWriter, e: TreeEntry) fails { EntryRefusal, Refused } {
-    let parent = check_entry(f, e)?
+    check_entry(f, e, false)?
+    write_entry(mut f, e)?
+}
+
+priv fn write_entry(mut f: FilesWriter, e: TreeEntry) fails { Refused } {
     let code = entry_code(e.kind)
     let subject = if e.name is .Some(name) {
         let _ = f.names.insert(name.clone())
@@ -275,13 +388,9 @@ pub fn FilesWriter.entry(mut f: FilesWriter, e: TreeEntry) fails { EntryRefusal,
     } else { files_blank(mut f) }
     files_state(mut f, subject, 40, 18)
     files_state(mut f, subject, 2, code - 1)
-    let component = write_path(mut f, subject, e.path)
-    if e.path.is_empty() {
-        f.places[0] = FilePlace { term: subject, code }
-    } else {
-        f.edges.insert(FileEdge { parent, component }, f.places.len())
-        f.places.push(FilePlace { term: subject, code })
-    }
+    let at = add_place(mut f, e.path)
+    fill_place(mut f, at, code, .Here(subject))
+    write_path(mut f, subject, e.path)
     let mode: Set<u64> = Set.new()
     for p in e.permissions {
         if mode.insert(permission_code(p)) { files_state(mut f, subject, 3, permission_code(p) - 1) }
@@ -300,7 +409,13 @@ pub fn FilesWriter.entry(mut f: FilesWriter, e: TreeEntry) fails { EntryRefusal,
         }
         .SymbolicLink(target) => files_value(mut f, subject, 11, .Octets(target.clone()))
         .HardLink(target) => {
-            if files_place(f, target) is .Some(at) { files_state(mut f, subject, 12, f.places[at].term) }
+            if files_place(f, target) is .Some(file) {
+                let object: u64 = 0
+                if f.places[file].node is .Here(id) { object = id }
+                if f.places[file].node is .Named(name) { object = files_term(mut f, .Iri(name.clone())) }
+                files_state(mut f, subject, 12, object)
+                link_place(mut f, at, file)
+            }
         }
         .CharacterDevice { major, minor } | .BlockDevice { major, minor } => {
             files_value(mut f, subject, 9, .Uint(major))
@@ -310,12 +425,14 @@ pub fn FilesWriter.entry(mut f: FilesWriter, e: TreeEntry) fails { EntryRefusal,
     }
     for pair in e.attributes {
         let record = files_blank(mut f)
+        f.places[at].records.push(.Here(record))
         files_state(mut f, subject, 13, record)
         files_value(mut f, record, 14, .Octets(pair.0.clone()))
         files_value(mut f, record, 15, .Octets(pair.1.clone()))
     }
     for pair in e.records {
         let record = files_blank(mut f)
+        f.places[at].records.push(.Here(record))
         files_state(mut f, subject, 16, record)
         let key = files_term(mut f, .Text { lexical: pair.0.clone(), datatype: 43 })
         files_state(mut f, record, 17, key)
@@ -337,6 +454,37 @@ priv fn files_flush(mut f: FilesWriter) fails { Refused } {
     f.rows.clear()
     write_blob_bindings(mut f.w, f.bindings)
     f.bindings.clear()
+    write_hidden(mut f.w, f.hidden)
+    f.hidden.clear()
+}
+
+/// One suppress frame with a term entry for each node.
+priv fn write_hidden(mut w: Writer, nodes: [FileNodeName]) {
+    if nodes.is_empty() { return }
+    let count = std.bytes.Bytes.new()
+    put_array(mut count, 1)
+    put_uint(mut count, nodes.len())
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, nodes.len())
+    for node in nodes {
+        put_array(mut p, 2)
+        put_uint(mut p, 1)
+        put_array(mut p, 2)
+        match node {
+            .Here(id) => {
+                put_uint(mut p, 1)
+                put_uint(mut p, id)
+            }
+            .Held { frame, label } => {
+                put_uint(mut p, 2)
+                put_array(mut p, 2)
+                put_bytes(mut p, frame)
+                put_bytes(mut p, label)
+            }
+            _ => assert false
+        }
+    }
+    let _ = emit(mut w, 7, count, p)
 }
 
 /// Write the pending statements, commit and close the segment.

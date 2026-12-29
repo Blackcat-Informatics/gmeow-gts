@@ -144,12 +144,12 @@ test "PF-files a refused entry changes nothing and leaves the tree valid" {
         (TreeEntry { path: tree_path("a"), kind: .Fifo, modified: .Some((253402300800, 0)) }, .InvalidTime),
     ]
     for (e, reason) in bad {
-        assert try { check_entry(f, e)? } is .Err(seen) && seen == reason
+        assert try { check_entry(f, e, false)? } is .Err(seen) && seen == reason
         assert (try f.entry(e)).ok() is .None
     }
     assert [f.terms.len(), f.rows.len(), f.w.out.len(), f.places.len(), f.labels] == state
     f.entry(TreeEntry { path: [], kind: .Directory })?
-    let again = try { check_entry(f, TreeEntry { path: [], kind: .Directory })? }
+    let again = try { check_entry(f, TreeEntry { path: [], kind: .Directory }, false)? }
     assert again is .Err(reason) && reason == .RepeatedPath
     let r = read(f.finish(.Commit)?, tree_options(11))?
     assert faults(r).is_empty() && tree_listing(r)?.len() == 4

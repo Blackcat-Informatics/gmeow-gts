@@ -7664,5 +7664,10 @@
   ["P3", 485, 485, "e892432865627455be8c831018368abb7acb2a1861355f05259c6d73084220e6", "gts.P3 a mixed terms frame holds one block for each run in arrival order"],
   ["P3", 301, 302, "8a2b628be233d36d062f281bc7a8609cdecb222c88d21b01bbb04989796f0086", "gts.P3 names over several restart groups read back in a second frame"],
   ["P3", 326, 326, "ae76b421749b774f7d0320d20fda2be84698257a74a59607c6168fbc718313d3", "gts.P3 names over several restart groups read back in a second frame"],
-  ["P3", 418, 420, "8ec202be0876cafd7196bc0c85f97816f4f902a0c4010c7ae68a933dcf901db9", "gts.P3 names over several restart groups read back in a second frame"]
+  ["P3", 418, 420, "8ec202be0876cafd7196bc0c85f97816f4f902a0c4010c7ae68a933dcf901db9", "gts.P3 names over several restart groups read back in a second frame"],
+  ["PF-files", 92, 93, "19752c0c97fe4fe19b02aaa00d89e7869db8f8aefd587e92ba8fbab5805c9352", "gts.PF-files a later segment removes and changes entries with their records and links"],
+  ["PF-files", 258, 264, "1f8048d46f681ef733310285aabb0c9365af8925d244c7844eec3a2cb1ede2cd", "gts.PF-files a later segment removes and changes entries with their records and links"],
+  ["PF-files", 266, 267, "3cfb2145d75875020741711a86b985860610a19b6b5d36f5b243530d7ca75e71", "gts.PF-files a later segment removes and changes entries with their records and links"],
+  ["PF-files", 258, 264, "1f8048d46f681ef733310285aabb0c9365af8925d244c7844eec3a2cb1ede2cd", "gts.PF-files hiding an entry hides its statements and breaks each hard link to it"],
+  ["PF-files", 266, 267, "3cfb2145d75875020741711a86b985860610a19b6b5d36f5b243530d7ca75e71", "gts.PF-files entries written and hidden in one segment leave a valid tree"]
 ]

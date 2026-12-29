@@ -341,6 +341,13 @@ tree.entry(gts.TreeEntry {
 let file = tree.finish(.Commit)?
 ```
 
+`FilesWriter.for_append(file, options, marks)` continues the visible tree of
+an existing file in a new segment. It refuses a tree that fails a check or
+that the read does not give in full. `remove(path)` hides an entry with its
+records. `replace(entry)` also writes a new entry at the same path. Remove
+the hard links of a file before it, and give the new entry another IRI or
+none. The earlier entries stay in the file as history.
+
 Use `Writer.term_quads(terms, rows)` for statements over IRIs, blank nodes,
 typed values and text literals. Each id of a row indexes `terms`. A blank
 node belongs to its segment, and equal labels in one segment are one node.

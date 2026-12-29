@@ -50,7 +50,7 @@ priv fn check_counts(bytes: [u8], count: u64) -> Vec<(u64, u64)> fails { ReadFai
     list
 }
 
-@derive(Show)
+@derive(Copy, Show)
 priv struct ReadFailed {}
 
 test "PF-files a path is one well-formed list or the empty path" {
