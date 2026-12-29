@@ -42,6 +42,44 @@ both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the
 run `pixi exec --channel conda-forge --spec "openssl=4.1.1" -- just merge-check`.
 A failing command stops the gate and returns a nonzero exit status.
 
+### Dependency guidance for coding agents
+
+Crates can ship guidance that coding agents read. The `raf-skills.ttl` files in `rust` and
+`rust/fuzz` record the client directories and every approved guide by package, name and digest.
+Neither workspace has a direct locked dependency that offers guidance, so both files hold the
+client directories only.
+
+Use cargo-raf-census 0.12.0 for this setup, installed in a directory of its own. The version on
+`PATH` stays the one pinned in `rust/Cargo.toml`, which has no `discovery-skills` command and runs
+the checks, hooks and receipts. Run the following on Linux from the repository root.
+
+```bash
+cargo install --locked --version '=0.12.0' --root "$PWD/.stage/raf-setup" cargo-raf-census
+census="$PWD/.stage/raf-setup/bin/cargo-raf-census"
+parent="gmeow-gts=$PWD/rust"
+cargo fetch --locked --manifest-path rust/Cargo.toml
+cargo fetch --locked --manifest-path rust/fuzz/Cargo.toml
+"$census" discovery-skills --workspace rust
+"$census" discovery-skills --workspace rust/fuzz --local "$parent"
+"$census" discovery-skills --workspace rust --sync
+"$census" discovery-skills --workspace rust/fuzz --local "$parent" --sync
+```
+
+The first two `discovery-skills` commands list the guidance of the direct locked dependencies. The
+fuzz workspace depends on the parent crate by path and needs the `--local` grant. The `--sync`
+commands write `.agents/skills` and `.claude/skills` in each workspace. Git ignores these copies.
+A second sync changes no file.
+
+Repeat the discovery after a change to either `Cargo.lock`. Before approving a guide, read it and
+each of its references with `--dependency PACKAGE --open DIGEST`, then record the exact package,
+name and digest in that workspace's `raf-skills.ttl`. Remove the approval of a guide that is no
+longer offered. Sync refuses an approval that matches no offer.
+
+Sync always installs `raf-discovery`, which is part of Census and explains how to search for
+guidance. It is not guidance from a dependency and needs no approval. Its command names
+`cargo raf-census`; run the setup executable in its place. Installed files show only that the copies
+exist. Reload the client and check its skill list to see whether it uses them.
+
 ### Language coverage
 
 Use the [conformance handbook](docs/GTS-CONFORMANCE.md) and the same pinned corpus for
