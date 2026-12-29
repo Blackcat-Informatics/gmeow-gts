@@ -259,3 +259,60 @@ priv fn observation_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job
     out.push_str("}")
     true
 }
+
+priv fn validation_pack(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let data = checked_load(root,m,"P12/validation-delivery.json")?
+    let rows = std.json.Cursor.new(data.bytes).field("cases")?
+    let c = evidence_row(mut rows,1)?
+    let pack = checked_load(root,m,"P12/validation-private.gts")?
+    let path = if id == "P12/publication.json#44" { "P12/validation.gts" }
+        else if id == "P12/state-operations.json#62" { "P12/state-operations.json" } else { "P12/validation-private.gts" }
+    let .Some(hash) = m.files.get_view(path) else { fail BadExpectation {} }
+    if job.field("input_file")?.as_str()? != path || job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+    let pin = gts.AssetPin { digest: key_id(hex_field(c,"member_digest")?)?,length: c.field("member_size")?.as_u64()? }
+    let audience = [0x43u8;32]
+    let missing = try { gts.private_carrier(pack.bytes,pin,audience,audience,.None,gts.ReadOptions {})? }
+    if !(missing is .Err(.Opaque)) { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+    if id == "P12/state-operations.json#62" {
+        out.push_str("{\"completeness\":\"opaque\"}")
+        return true
+    }
+    let key = gts.RecipientKey { suite: 1,recipient_key_id: key_id(hex_field(c,"recipient_key_id")?)?,
+        seed: key_id(hex_field(c,"recipient_seed")?)? }
+    let wrong = try { gts.private_carrier(pack.bytes,pin,[0x42;32],audience,.Some(gts.RecipientKey { suite: 1,recipient_key_id: key.recipient_key_id,seed: key.seed }),gts.ReadOptions {})? }
+    if !(wrong is .Err(.Opaque)) { fail BadExpectation {} }
+    let inner = gts.private_carrier(pack.bytes,pin,audience,audience,.Some(key),gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let original = checked_load(root,m,"P12/validation.gts")?
+    if inner != original.bytes { fail BadExpectation {} }
+    let judgment = verify_shipment(root,m,inner)?
+    out.push_str("{\"authorized_signature\":\"${judgment.signature}\"")
+    if id == "P12/publication.json#44" { out.push_str(",\"unauthorized_completeness\":\"opaque\",\"outer_signature_suffices\":false}") }
+    else { out.push_str(",\"missing_recipient\":\"opaque\",\"wrong_audience\":\"opaque\"}") }
+    true
+}
+
+priv fn verify_shipment(root: str,m: CorpusManifest,inner: [u8]) -> StatementJudgment
+    needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let audience = [0x43u8;32]
+    let publication = checked_load(root,m,"P12/publication.json")?
+    let cases = std.json.Cursor.new(publication.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut cases)?.field("request_hex")?.as_str()?)?
+    let layout = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let (source,policy,image) = frozen_crate(inner,layout)?
+    let manifest = source.manifest(0,image)
+    let public = checked_load(root,m,"P12/validator.bin")?
+    let signer = gts.verification_key_id(2,public.bytes)
+    let keys = gts.VerificationKeys { trusted_keys: [signer],held_keys: [
+        gts.HeldKey { key_id: signer,algorithm: 2,public_key: move public.bytes },
+    ] }
+    let report = gts.read_with_keys(inner,gts.ReadOptions {},keys) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let last = report.segments[1]
+    if last.frames.len() != 3 || last.committed_frames != 3 || last.frames[0].verified.len() != 1
+        || last.frames[0].verified[0].bytes.view_of() != manifest.view_of() { fail BadExpectation {} }
+    let judgment = statement_judgment(last.frames[1],gts.AssetPin.of(manifest),policy,signer,"accept cargo",audience,.Some(audience))?
+    if judgment.signature != "verified" || judgment.scope != "verified" || judgment.authority != "verified" { fail BadExpectation {} }
+    move judgment
+}

@@ -150,16 +150,39 @@ pub fn initialize_private(l: ClearLayout,image: [u8],key_id: [u8;32],secret: [u8
     let p = PageProtection { key_id,secret,salts: move salts }
     defer std.mem.volatile_zero(mut p.secret)
     let d = initial_segment(l,image,2,p)
-    let f = working_file(d,l,true)?
-    let state = recover_private(d,l,key_id,.Some(secret))?
-    defer std.mem.volatile_zero(mut state.image)
-    if state.decision != 0 || state.generation != 0 || state.image.view_of() != image { fail .Invalid }
-    for i in 0..=n {
-        let .Some(a) = open_private_slot(f,d,l,0,i,key_id,secret)? else { fail .Invalid }
-        defer a.zeroize()
-        let .Some(b) = open_private_slot(f,d,l,1,i,key_id,secret)? else { fail .Invalid }
-        defer b.zeroize()
-        if a.view_of() != b.view_of() { fail .Invalid }
-    }
+    verify_private_initial(d,l,image,key_id,secret)?
     d
+}
+
+/// Verify a private initial segment with exactly one open per physical
+/// slot. Both banks must agree with the admitted image and both decisions
+/// must name the same all-zero selection over bank zero.
+pub fn verify_private_initial(d: [u8],l: ClearLayout,image: [u8],key_id: [u8;32],secret: [u8;32])
+    needs { SecretUsage } fails { RecoveryError } {
+    let f = working_file(d,l,true)?
+    if f.revision != 2 { fail .Unsupported }
+    validate_working_image(l,image)?
+    if AssetPin.of(image).digest != l.initial { fail .Invalid }
+    let n = l.pages.len()
+    let directory = std.bytes.Bytes.new()
+    for i in 0..(n+7)/8 { directory.push_byte(0) }
+    for i in 0..n {
+        let page = f.slots[i]
+        directory.push_bytes(d[page.id..page.id+32])
+    }
+    let digest = AssetPin.of(directory).digest
+    for bank in 0..2 {
+        let at: u64 = 0
+        for i in 0..=n {
+            let .Some(body) = open_private_slot(f,d,l,bank,i,key_id,secret)? else { fail .Invalid }
+            defer body.zeroize()
+            let b = body.view_of()
+            if std.bytes.load_u64_le(b,0) != 0 { fail .Invalid }
+            if i < n {
+                if b[8..] != image[at..at+l.pages[i]] { fail .Invalid }
+                at += l.pages[i]
+            } else if b[8..40] != l.initial || b[40..104] != [0u8;64] || b[104..136] != digest
+                || b[136..] != directory.view_of()[..(n+7)/8] { fail .Invalid }
+        }
+    }
 }

@@ -104,7 +104,15 @@ priv fn page_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,c: std.jso
     if n >= source.bytes.len() { fail BadExpectation {} }
     let boundary = source.bytes.len()-n
     if source.bytes[boundary..] != initial.segment.view_of() { fail BadExpectation {} }
+    let previous = gts.AssetPin { digest: layout.definition,length: layout.definition_bytes }
     let (file,d) = migrated_crate(source.bytes[..boundary],mut layout)?
+    if c.field("label")?.as_str()? == "epoch" {
+        let selected = gts.AssetPin { digest: layout.definition,length: layout.definition_bytes }
+        let _ = gts.recover_clear(d,layout) catch { _ => { fail BadExpectation {} } }
+        if selected == previous { fail BadExpectation {} }
+        out.push_str("\"mismatch\"")
+        return true
+    }
     if c.opt_field("change")? is .Some(change) {
         let row = change
         if next_part(mut row)?.as_str()? != "exposure" || next_part(mut row)?.as_u64()? != 7

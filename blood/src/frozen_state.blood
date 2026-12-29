@@ -198,3 +198,31 @@ pub fn transaction_freshness(manifest: Freshness,decision: [u8;32],other: Option
     let .Some(id) = other else { return .Unknown }
     if id == decision { .Current } else { .Invalid }
 }
+
+/// Read one sealed evidence carrier using a recipient admitted for the
+/// requested audience. Return its exact member for separate verification.
+/// The outer commit confers no authority on the inner statement.
+pub fn private_carrier(pack: [u8],pin: AssetPin,audience: [u8;32],grant: [u8;32],recipient: Option<RecipientKey>,
+    options: ReadOptions) -> Vec<u8> fails { RecoveryError } {
+    let input = SealingInput {}
+    defer input.wipe()
+    if recipient is .Some(key) { input.recipient_keys.push(key) }
+    if audience != grant { fail .Opaque }
+    let report = read_with_sealing(pack,options,VerificationKeys {},input) catch { _ => { fail .Invalid } }
+    if report.end != .AtValidCommit || report.segments.len() != 1 { fail .Invalid }
+    let segment = report.segments[0]
+    if segment.committed_frames != segment.frames.len() { fail .Incomplete }
+    let found: Option<Vec<u8>> = .None
+    for frame in segment.frames {
+        if frame.frame_type != .Some(SEALED) { continue }
+        if frame.fold == .Opaque(.MissingKey) { fail .Opaque }
+        if frame.link != .Linked || frame.payload != .Verified || frame.fold is .Opaque(_) { fail .Invalid }
+        for member in frame.verified {
+            if member.digest != pin.digest { continue }
+            if found is .Some(_) || member.kind != .Blob || AssetPin.of(member.bytes) != pin { fail .Invalid }
+            found = .Some(member.bytes.clone())
+        }
+    }
+    let .Some(bytes) = found else { fail .Incomplete }
+    move bytes
+}

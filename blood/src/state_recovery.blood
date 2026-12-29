@@ -693,6 +693,7 @@ pub struct Continuity {
     pub version: bool
 }
 
+@derive(Copy)
 pub enum VerificationUse {
     Publication
     Freeze

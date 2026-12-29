@@ -402,3 +402,32 @@ priv fn descriptor_arrivals(mut out: std.bytes.Bytes,root: str,m: CorpusManifest
     out.push_str("{\"descriptor_arrivals\":[\"frame\"],\"guest_calls\":0}")
     true
 }
+
+priv fn inspect_example(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,hidden: bool)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let catalog = checked_load(root,m,"P12/executables.json")?
+    let rows = std.json.Cursor.new(catalog.bytes).field("cases")?
+    let row = next_part(mut rows)?
+    let file = checked_load(root,m,"P12/${row.field("input_file")?.as_str()?}")?
+    if hidden {
+        let pack = gts.Pack.new()
+        let _ = pack.blob(file.bytes,.None)
+        let sealed = pack.finish_sealed([0x31;32],[0x32;32],b"operation",0) catch { _ => { fail BadExpectation {} } }
+        let public = gts.read(sealed,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+        if public.end != .AtValidCommit || public.segments.len() != 1 { fail BadExpectation {} }
+        let missing = false
+        for f in public.segments[0].frames {
+            if f.frame_type == .Some(24) || !f.verified.is_empty() { fail BadExpectation {} }
+            if f.fold == .Opaque(.MissingKey) { missing = true }
+        }
+        if !missing { fail BadExpectation {} }
+        out.push_str("{\"visibility\":\"opaque\",\"descriptor_disclosures\":0,\"guest_calls\":0}")
+        return true
+    }
+    let (e,_,release,asset,_) = crate_code(file.bytes)?
+    let .Some(code) = asset else { fail BadExpectation {} }
+    if release != proof_digest(row.field("release")?)? || e.operation != row.field("operation")?.as_str()?
+        || gts.AssetPin.of(code) != e.code { fail BadExpectation {} }
+    out.push_str("{\"guest_calls\":0,\"effects\":0,\"descriptor\":\"verified\"}")
+    true
+}

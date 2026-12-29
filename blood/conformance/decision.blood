@@ -237,6 +237,20 @@ priv fn shipment_receipt(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,jo
     let rows = std.json.Cursor.new(checks.bytes).field("cases")?
     let given = evidence_row(mut rows,index)?.field("given")?
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{")
+    if index == 14 {
+        if given.field("reservation")?.as_str()? != "unresolved" { fail BadExpectation {} }
+        let (prior,_,_) = frozen_crate(source.bytes[..1567],l)?
+        let old = shipment_head(prior,state)
+        let next = old.clone()
+        next.epoch += 1
+        next.generation = 0
+        next.manifest = gts.AssetPin.of(prior.manifest(0,state.image))
+        if gts.serving_head(old,next,old.manifest,.Some(old.clone()),true) != .Fenced
+            || gts.serving_head(old,next,next.manifest,.Some(old.clone()),true) != .Fenced
+            || gts.serving_head(old,next,old.manifest,.Some(old.clone()),false) != .Source { fail BadExpectation {} }
+        out.push_str("\"outcome\":\"indeterminate\",\"retain_both\":true,\"publication_fenced\":true}")
+        return true
+    }
     if index == 6 || index == 7 {
         let freeze = index == 7
         if freeze && given.field("operation")?.as_str()? != "freeze"

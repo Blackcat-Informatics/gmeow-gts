@@ -53,11 +53,11 @@ pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate,grant: ClearGrant)
     for i in 0..n {
         if next.generations[i] != next.generation { continue }
         let slot = f.slots[next.banks[i]*(n+1)+i]
-        if slot.digest < grant.protected { fail .Denied }
+        allow_mutation(slot.digest,grant.protected)?
         install_slot(mut pending,candidate.segment,slot,mut changes)
     }
     let decision = f.slots[next.decision*(n+1)+n]
-    if decision.digest < grant.protected { fail .Denied }
+    allow_mutation(decision.digest,grant.protected)?
     if !changes.is_empty() {
         let .Some(pages) = ClearStorage.persist(pending,changes,false) else { return .Indeterminate }
         if !ClearStorage.exclusive() || pages != pending { return .Indeterminate }
