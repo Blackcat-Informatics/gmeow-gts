@@ -34,8 +34,11 @@ priv fn passes_wire(f: FrameReport, e: Envelope) -> bool {
 }
 
 priv fn placement(items: [ProtectedItem], span: ParitySpan) -> bool {
-    if items.is_empty() { return false }
-    let last = items[items.len() - 1]
+    !items.is_empty() && ends_span(items[items.len() - 1], span)
+}
+
+/// A parity frame stands directly after the item that reaches the end of its span.
+priv fn ends_span(last: ProtectedItem, span: ParitySpan) -> bool {
     last.start < span.end && span.end <= last.end && (span.end - span.first == SPAN_MAX || last.end == span.end)
 }
 

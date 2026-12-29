@@ -13,7 +13,6 @@ pub fn ForwardRead.select_profiles(mut r: ForwardRead, p: ProfileChecks) fails {
 @derive(Copy)
 priv struct ForwardStreamChecks {
     excess: Option<u64> = .None
-    item: u64 = 0
     parity: u64 = 0
     frame: u64 = 0
 }
@@ -21,7 +20,7 @@ priv struct ForwardStreamChecks {
 /// The interval ends at a valid commit. If the commit just healed,
 /// remove its provisional contribution to the preceding interval.
 priv fn stream_boundary(
-    mut cursor: ForwardStreamChecks, mut s: SegmentReport, p: ForwardProtection, ordinary: u64, checks: u64,
+    mut cursor: ForwardStreamChecks, mut s: SegmentReport, mut p: ForwardProtection, ordinary: u64, checks: u64,
 ) {
     let last = s.frames.len() - 1
     if s.frames[last].effective_identifier is .None { return }
@@ -46,15 +45,19 @@ priv fn stream_boundary(
             sort_findings(mut s.frames[i].findings)
         }
     }
-    if checks < 2 { return }
+    if checks < 2 {
+        p.reaching.clear()
+        return
+    }
     // Only a later ordinary frame makes a full span due. Examine
     // each reached item and each possible parity position once.
-    while cursor.item < p.items.len() {
-        let item = p.items[cursor.item]
-        if item.position >= s.frames[last].position { break }
-        cursor.item += 1
+    let waiting = std.mem.replace(mut p.reaching, [])
+    for item in waiting {
+        if item.position >= s.frames[last].position {
+            p.reaching.push(item)
+            continue
+        }
         let before = item.start / SPAN_MAX
-        if before == item.end / SPAN_MAX { continue }
         while cursor.frame < last && s.frames[cursor.frame].position < item.position { cursor.frame += 1 }
         let next = cursor.frame
         let missing: u64 = 0

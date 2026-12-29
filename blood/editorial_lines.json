@@ -834,6 +834,48 @@
  ],
  [
   "P7",
+  2035,
+  2039,
+  "6ab4f9250d08e84ec94a4638951113309794ff0d6f99bc595c7b5dcb05f1ff5b",
+  "Determinism of an answer and the holder's duty to keep the file unchanged; no reader rule is added."
+ ],
+ [
+  "P7",
+  2341,
+  2371,
+  "263436623d4e0171f8c1b8fc51f3db1eb49795c1c2f1f19b160ea538bb2231ee",
+  "States what an answer does not establish; each item limits a claim and adds no reader rule."
+ ],
+ [
+  "P7",
+  2423,
+  2423,
+  "02b45c6eb5ea6a580e6408795beadeab81b7a328e5c6e2ab5f6fd2f39a8c4288",
+  "Purpose of the operation."
+ ],
+ [
+  "P7",
+  2688,
+  2689,
+  "460a72418efe441ad85ff356f77d6c3efcc9249fa4e84791d0bd8d4df204b2ed",
+  "Introduces the constants that the entries below state."
+ ],
+ [
+  "P7",
+  2723,
+  2724,
+  "95a0f7fb64a48b7fc36626804351100dfd94f44ea51340135b5202e60a7f0653",
+  "Rationale for the window constant."
+ ],
+ [
+  "P7",
+  3095,
+  3110,
+  "26c9217c4746e1dcedfd7c9348b47d6d048bbe53e3cedfa01ee1d92fbb667b9b",
+  "List of the frames that no constant bounds; an observation about sizes, not a rule."
+ ],
+ [
+  "P7",
   3195,
   3202,
   "d1b27ac1c8eaf03068f131fc0a473d51a3bf2e3e8689d8dd0565fac0d7f6f6fa",

@@ -204,6 +204,27 @@
  ],
  [
   "P7",
+  2155,
+  2158,
+  "f93141b4222cd4cf084b6edfc50a026107756f37d77e66b8791f4511ccb27a22",
+  "Duty of the holder that assembles an interval from unit answers."
+ ],
+ [
+  "P7",
+  2373,
+  2373,
+  "34070e8c908321af6c1392e045b630cd892b827ca57c5505f23b8d594c0d4502",
+  "Choice of the holder."
+ ],
+ [
+  "P7",
+  2916,
+  2916,
+  "33bbd02dd2e783f788e217881633163a1fcc7b4a5f5adf87810259cdb4b1b42e",
+  "Duty of the caller that owns the source file."
+ ],
+ [
+  "P7",
   3116,
   3116,
   "07a92dd3b0cfcd8072b342233803b717aac20dfe28b256a389983752824d3deb",

@@ -385,8 +385,8 @@ priv fn record_forward_frame(mut r: ForwardRead, move f: FrameReport) {
     if f.link != .Broken && !r.unanchored { r.result.segments[segment].anchored_frames += 1 }
     r.result.segments[segment].frames.push(move f)
     if r.result.profiles.stream > 0 && r.result.segments[segment].profile == .Some(3) {
-        stream_boundary(mut r.stream, mut r.result.segments[segment], r.protection, r.ordinary, r.result.profiles.stream)
-    }
+        stream_boundary(mut r.stream, mut r.result.segments[segment], mut r.protection, r.ordinary, r.result.profiles.stream)
+    } else { r.protection.reaching.clear() }
 }
 
 /// Only the immediately preceding frame can change. Preserve its
@@ -401,7 +401,7 @@ priv fn heal_forward(mut r: ForwardRead, prior: ForwardLink, mut batch: FrameBat
     r.result.left_out -= 1
     if f.frame_type == .Some(SEALED) { r.result.visible.unopened_sealed -= 1 }
     if f.frame_type == .Some(SUPPRESS) { r.result.visible.unfolded_suppress -= 1 }
-    if r.protection.items.len() == 2 { r.protection.items[0].passes = true }
+    if r.protection.count == 2 { r.protection.opener.passes = true }
     f.link = .Healed
     f.effective_identifier = prior.effective
     f.fold = .NotContent
@@ -545,7 +545,7 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) n
     }
     forward_signatures(mut r, item.prefix, e.signers, mut f)?
     protect_item(mut r.protection, r.frames.links.keys, item, p.position, passes_wire(f, e))
-    if r.protection.items.len() == 2 { r.protection.items[0].passes = f.link != .Broken }
+    if r.protection.count == 2 { r.protection.opener.passes = f.link != .Broken }
     record_forward_frame(mut r, move f)
     if link.effective is .None {
         // It has no ordinal and ends no count, but it moves the end of the file (P1 §3.4).

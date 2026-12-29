@@ -7,8 +7,21 @@ namespace gts
 /// Only spans ending inside the latest ordinary item can pass
 /// placement. Keep their digests and the unfinished span. Before
 /// 256 KiB the eventual shard size still depends on the next item.
+///
+/// No list here grows with the number of items. The failing ranges
+/// reach back to the span in which the latest item starts, and past
+/// 256 KiB of a span they are rounded out to its shards.
 priv struct ForwardProtection {
-    items: Vec<ProtectedItem> = []
+    count: u64 = 0
+    last: ProtectedItem = ProtectedItem { position: 0, start: 0, end: 0, offset: 0, passes: false }
+    /// The opener passes once the first ordinary frame is linked to it.
+    opener: ProtectedItem = ProtectedItem { position: 0, start: 0, end: 0, offset: 0, passes: false }
+    /// Ascending, separate ranges of the stream whose items do not pass.
+    failing: Vec<(u64, u64)> = []
+    /// Items that reach the end of a span and wait for the profile check.
+    reaching: Vec<ProtectedItem> = []
+    /// The file offset of the first uncovered byte, when it has arrived.
+    tail: Option<u64> = .None
     spans: Vec<ParitySpan> = []
     length: u64 = 0
     covered: u64 = 0
@@ -24,9 +37,23 @@ priv fn protect_item(
 ) {
     let start = p.length
     p.length += item.end - item.offset
-    if position == 0 { p.covered = p.length }
-    p.items.push(ProtectedItem { position, start, end: p.length, offset: item.offset, passes })
+    let entry = ProtectedItem { position, start, end: p.length, offset: item.offset, passes }
+    p.count += 1
+    p.last = entry
+    if position == 0 {
+        p.covered = p.length
+        p.opener = entry
+    } else {
+        if p.tail is .None { p.tail = .Some(item.offset) }
+        if !passes {
+            let n = p.failing.len()
+            if n > 0 && p.failing[n - 1].1 == start { p.failing[n - 1] = (p.failing[n - 1].0, p.length) }
+            else { p.failing.push((start, p.length)) }
+        }
+    }
+    if start / SPAN_MAX != p.length / SPAN_MAX { p.reaching.push(entry) }
     let first = start - start % SPAN_MAX
+    round_failing(mut p, first)
     if first > p.first {
         let drop = (first - p.first) / 4096
         if drop <= p.hashes.len() {
@@ -60,6 +87,32 @@ priv fn protect_item(
     }
 }
 
+/// Drop the ranges before the span that starts at first. Round a range out to
+/// whole shards once its span has the 256 KiB that fix the shard size, then join ranges that meet.
+priv fn round_failing(mut p: ForwardProtection, first: u64) {
+    let n: u64 = 0
+    for i in 0..p.failing.len() {
+        let (from, to) = p.failing[i]
+        if to <= first { continue }
+        if p.length - (from - from % SPAN_MAX) >= 262144 { from -= from % 4096 }
+        let end = to - 1
+        if p.length - (end - end % SPAN_MAX) >= 262144 { to = std.num.min(p.length, end - end % 4096 + 4096) }
+        if n > 0 && p.failing[n - 1].1 >= from { p.failing[n - 1] = (p.failing[n - 1].0, std.num.max(p.failing[n - 1].1, to)) }
+        else {
+            p.failing[n] = (from, to)
+            n += 1
+        }
+    }
+    p.failing.truncate(n)
+}
+
+/// Whether an item that does not pass holds a byte of the range.
+priv fn range_fails(p: ForwardProtection, from: u64, to: u64) -> bool {
+    if from < p.opener.end && !p.opener.passes { return true }
+    for (a, b) in p.failing { if a < to && from < b { return true } }
+    false
+}
+
 priv fn forward_shard(
     p: ForwardProtection, k: gts.hash.Contexts, start: u64, size: u64,
 ) -> [u8; 32] {
@@ -75,12 +128,11 @@ priv fn forward_shard(
 priv fn compare_forward_shards(
     mut p: ForwardProtection, k: gts.hash.Contexts, span: ParitySpan, payload: [u8], limit: u64, mut f: FrameReport,
 ) fails { ForwardUnavailable } {
-    if !placement(p.items, span) {
+    if p.count == 0 || !ends_span(p.last, span) {
         f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
         return
     }
-    let last = p.items[p.items.len() - 1]
-    if last.end - last.start > limit { return }
+    if p.last.end - p.last.start > limit { return }
     if p.missing { fail .Frame }
     let layout = shards_of(span.end - span.first)
     let at = 1 + gts.cbor.head_size(layout.data)
@@ -91,13 +143,7 @@ priv fn compare_forward_shards(
         let hash = forward_shard(p, k, start, layout.size)
         if hash[..16] != payload[at + 1..at + 17] {
             data += 1
-            let j = item_at(p.items, start)
-            let passing = true
-            while j < p.items.len() && p.items[j].start < std.num.min(span.end, add(start, layout.size)) {
-                if !p.items[j].passes { passing = false }
-                j += 1
-            }
-            if passing { unexplained += 1 }
+            if !range_fails(p, start, std.num.min(span.end, add(start, layout.size))) { unexplained += 1 }
         }
         at += 17
     }
@@ -120,16 +166,18 @@ priv fn compare_forward_shards(
             code: .ParityUnexplained, position: .Some(f.position), count: .Some(unexplained), step: STEP_PARITY,
         })
     }
-    p.covered = std.num.max(p.covered, span.end)
+    if span.end <= p.covered { return }
+    // The placement puts the end of the span inside the last item.
+    p.covered = span.end
+    p.tail = if span.end < p.last.end { .Some(p.last.offset + (span.end - p.last.start)) } else { .None }
 }
 
 priv fn protection_tail(p: ForwardProtection, mut s: SegmentReport) {
     if !p.judged { return }
     s.findings.retain { issue => issue.code != .UnprotectedTail }
-    if p.length <= p.covered { return }
-    let part = p.items[item_at(p.items, p.covered)]
+    let .Some(offset) = p.tail else { return }
     s.findings.push(Finding {
-        code: .UnprotectedTail, offset: .Some(part.offset + (p.covered - part.start)),
+        code: .UnprotectedTail, offset: .Some(offset),
         length: .Some(p.length - p.covered), step: 10,
     })
     sort_findings(mut s.findings)
