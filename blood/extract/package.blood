@@ -3,5 +3,11 @@
 Package {
     name: "extract"
     deps: [Dep { name: "gts", source: .Path { path: ".." }, caps: [] }]
-    caps: []
+    caps: [.Random]
+    test_caps: [.Env, .Fs]
+    ffi: Ffi { symbols: [
+        "openat", "mkdirat", "unlinkat", "renameat2", "linkat", "symlinkat", "readlinkat", "mknodat", "statx",
+        "getdents64", "read", "write", "fsync", "close", "fchmod", "fchown", "fchownat", "futimens", "utimensat",
+        "geteuid", "getegid",
+    ] }
 }

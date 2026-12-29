@@ -352,6 +352,42 @@ Use `Writer.term_quads(terms, rows)` for statements over IRIs, blank nodes,
 typed values and text literals. Each id of a row indexes `terms`. A blank
 node belongs to its segment, and equal labels in one segment are one node.
 
+### Extract a file tree
+
+The separate package `blood/extract` performs safe host extraction version `1` on Linux. It calls
+the host through handles, so it uses foreign functions. The library `gts` uses none. Read the
+tree and verify its blobs first. The package takes the same `gts.TreeEntry` values that the writer
+takes, and `RegularFile` holds the verified bytes.
+
+`plan` checks the whole tree without the host. It returns every refusal, or a plan with the digest
+of the finished tree. `extract` then builds a private tree beside the destination, reads it back,
+compares its digest with that of the plan and publishes it in one operation. `Posix` is the service
+of host calls.
+
+```blood
+let principal = extract.current_principal((1700000000, 0))
+let planned = extract.plan(move tree, gts.ExtractionPolicy {}, principal)
+if planned is .Ok(p) {
+    let pair = extract.extract(move p, "/srv/archive", "out", .None)?
+    // pair.0 is Published, Refused or Indeterminate.
+    (move pair.1).close()
+}
+```
+
+An entry without a time gets the time of the principal. To replace a tree, pass the identity and
+digest that `observe` returned for it. The extractor exchanges the two trees, checks both names and
+keeps the old tree until `commit`. It reverses a failed exchange once. When it cannot prove the
+result, it reports `Indeterminate`, keeps both trees and leaves the decision to `recover`.
+
+The package has these limits:
+
+- It refuses extended attributes, access control lists, sockets and devices, with or without permission.
+- It refuses a file or directory whose mode stops its owner from reading it, because it could not check the result.
+- In exact mode it refuses a name outside ASCII, because it has no Unicode data.
+- The tree digest covers names, types, modes, owners, modification times, links and content. It does not cover
+  extended attributes or access times.
+- It reports owner names, group names, archive records and the permissions of symbolic links as not applied.
+
 ### Write a container archive
 
 `ContainerWriter.export(node, observations)` writes one export of a

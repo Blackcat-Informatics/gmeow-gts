@@ -3,16 +3,211 @@
 
 namespace extract
 
-/// Plan the extraction of a tree without touching the host. Entries
-/// carry the stored path, kind and verification of each member. The
-/// result lists every refusal, sorted by entry, and the construction
-/// order when there are none.
-pub fn plan(mut entries: Vec<gts.ExtractionEntry>, policy: gts.ExtractionPolicy) -> Result<Vec<gts.ConstructionStep>, Vec<gts.ExtractionRefusal>> {
-    let keys: Map<str, Vec<str>> = Map.new()
-    for name in gts.names_needing_keys(entries.view_of(), policy) {
-        keys.insert(name.clone(), gts.ascii_keys(name) ?? [])
+/// One immutable plan of PF-files §7.2. The entries are in path order and
+/// begin with the root, which has owner permissions when the tree has none.
+pub struct Plan {
+    pub entries: Vec<gts.TreeEntry>
+    /// The stored and host path of each entry.
+    pub mapped: Vec<gts.ExtractionEntry>
+    pub reversible: bool
+    /// The digest of the finished tree under TREE_DIGEST.
+    pub digest: str
+    /// The properties that the extraction does not apply, by entry.
+    pub refused: Vec<(u64, str)>
+    priv steps: Vec<gts.ConstructionStep>
+    priv rows: Vec<TreeRow>
+    /// The entry that holds the content of each hard link.
+    priv sources: Vec<Option<u64>>
+    priv places: Map<str, u64>
+}
+
+/// The owner that new objects get and the time of an entry that states none.
+@derive(Copy)
+pub struct Principal {
+    pub owner: [u64; 2]
+    pub time: (i64, u32)
+}
+
+priv fn stored_path(path: [Vec<u8>]) -> Vec<str> {
+    let result: Vec<str> = []
+    for name in path { result.push(std.enc.hex_str_in(name, .Lower)) }
+    result
+}
+
+/// One text for a path. No mapped name holds the separator.
+priv fn host_key(path: [str]) -> str {
+    let out = ""
+    for name in path { out.push("/$name") }
+    out
+}
+
+/// The bit of each permission in a POSIX mode.
+priv fn mode_bits(list: [gts.FilePermission]) -> u32 {
+    let mode: u32 = 0
+    for p in list {
+        mode = mode | match p {
+            .OwnerRead => 0x100
+            .OwnerWrite => 0x80
+            .OwnerExecute => 0x40
+            .GroupRead => 0x20
+            .GroupWrite => 0x10
+            .GroupExecute => 0x8
+            .OtherRead => 0x4
+            .OtherWrite => 0x2
+            .OtherExecute => 0x1
+            .SetUserId => 0x800
+            .SetGroupId => 0x400
+            .Sticky => 0x200
+        }
     }
-    let refusals = gts.plan_extraction(mut entries, policy, keys)
-    if !refusals.is_empty() { return .Err(refusals) }
-    .Ok(gts.construction_order(entries.view_of()))
+    mode
+}
+
+priv fn attribute_flags(e: gts.TreeEntry, p: Principal) -> [bool; 5] {
+    let mode = mode_bits(e.permissions)
+    let flags = [false, (e.owner_id ?? p.owner[0]) != p.owner[0] || (e.group_id ?? p.owner[1]) != p.owner[1],
+        false, mode & 0x800 != 0, mode & 0x400 != 0]
+    for pair in e.attributes {
+        if pair.0.view_of().starts_with(b"system.posix_acl_") { flags[0] = true }
+        else if !pair.0.view_of().starts_with(b"user.") { flags[2] = true }
+    }
+    flags
+}
+
+/// The kind that the preflight reads and the host kind of the object.
+priv fn kind_names(k: gts.EntryKind) -> (str, u32) {
+    match k {
+        .RegularFile { .. } => ("regular", KIND_REGULAR)
+        .Directory => ("directory", KIND_DIRECTORY)
+        .SymbolicLink(_) => ("symlink", KIND_SYMLINK)
+        .HardLink(_) => ("hardlink", KIND_REGULAR)
+        .Fifo => ("fifo", KIND_FIFO)
+        .CharacterDevice { .. } => ("char_device", 0)
+        .BlockDevice { .. } => ("block_device", 0)
+        .Socket => ("socket", 0)
+    }
+}
+
+/// The refusals of this adapter beyond those of the shared preflight.
+priv fn adapter_refusals(entries: [gts.TreeEntry]) -> Vec<gts.ExtractionRefusal> {
+    let refusals: Vec<gts.ExtractionRefusal> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let kind = kind_names(e.kind)
+        // The host adapter creates a FIFO and no device or socket.
+        if kind.1 == 0 { refusals.push(gts.ExtractionRefusal { entry: i, code: "special_unsupported", detail: kind.0.clone() }) }
+        if !e.attributes.is_empty() { refusals.push(gts.ExtractionRefusal { entry: i, code: "attribute_unsupported" }) }
+        // The staged tree is read again after its metadata is applied.
+        let needed: u32 = if kind.1 == KIND_DIRECTORY { 0x140 } else if kind.1 == KIND_SYMLINK { 0 } else { 0x100 }
+        if mode_bits(e.permissions) & needed != needed {
+            refusals.push(gts.ExtractionRefusal { entry: i, code: "mode_not_verifiable" })
+        }
+    }
+    refusals
+}
+
+priv fn planned_rows(entries: [gts.TreeEntry], mapped: [gts.ExtractionEntry], sources: [Option<u64>], p: Principal) -> Vec<TreeRow> {
+    let names: Vec<u64> = Vec.filled(entries.len(), 1)
+    let firsts: Vec<u64> = Vec.filled(entries.len(), std.u64.MAX)
+    for i in 0..entries.len() {
+        let object = sources[i] ?? i
+        if object != i { names[object] += 1 }
+        if firsts[object] == std.u64.MAX { firsts[object] = i }
+    }
+    let rows: Vec<TreeRow> = []
+    for i in 0..entries.len() {
+        let object = sources[i] ?? i
+        let e = entries[object]
+        let path: Vec<Vec<u8>> = []
+        for name in mapped[i].host { path.push(std.bytes.of_str(name)) }
+        let kind = kind_names(e.kind).1
+        let row = TreeRow {
+            path: move path, kind, mode: if kind == KIND_SYMLINK { 0x1FF } else { mode_bits(e.permissions) },
+            owner: [e.owner_id ?? p.owner[0], e.group_id ?? p.owner[1]], modified: e.modified ?? p.time,
+        }
+        if kind != KIND_DIRECTORY {
+            row.links = names[object]
+            if firsts[object] != i { row.first = .Some(firsts[object]) }
+            else {
+                row.content = match e.kind {
+                    .RegularFile { bytes, .. } => {
+                        let h = content_hasher()
+                        h.update(bytes)
+                        h.finish().to_vec()
+                    }
+                    .SymbolicLink(target) => target.clone()
+                    _ => std.bytes.of_str("0:0")
+                }
+            }
+        }
+        rows.push(move row)
+    }
+    rows
+}
+
+/// Plan the extraction of a tree without touching the host. The bytes of
+/// each regular file are those of its verified blob. The result lists every
+/// refusal in path order. No refusal gives a plan.
+pub fn plan(
+    move tree: Vec<gts.TreeEntry>, policy: gts.ExtractionPolicy, principal: Principal,
+) -> Result<Plan, Vec<gts.ExtractionRefusal>> {
+    let entries = move tree
+    let rooted = false
+    for e in entries { if e.path.is_empty() { rooted = true } }
+    if !rooted {
+        entries.push(gts.TreeEntry { path: [], kind: .Directory, permissions: [.OwnerRead, .OwnerWrite, .OwnerExecute] })
+    }
+    entries.sort_by { a, b => gts.path_order(stored_path(a.path), stored_path(b.path)) }
+    let mapped: Vec<gts.ExtractionEntry> = []
+    for e in entries {
+        let item = gts.ExtractionEntry {
+            stored: stored_path(e.path), kind: kind_names(e.kind).0.clone(), verified: true, metadata: attribute_flags(e, principal),
+        }
+        match e.kind {
+            .HardLink(target) => { item.hard = stored_path(target) }
+            .SymbolicLink(target) => { item.target = target.clone() }
+            _ => {}
+        }
+        mapped.push(move item)
+    }
+    let keys: Map<str, Vec<str>> = Map.new()
+    for name in gts.names_needing_keys(mapped, policy) { keys.insert(name.clone(), gts.ascii_keys(name) ?? []) }
+    let refusals = gts.plan_extraction(mut mapped, policy, keys)
+    for r in adapter_refusals(entries) { refusals.push(r.clone()) }
+    let places: Map<str, u64> = Map.new()
+    let sources: Vec<Option<u64>> = []
+    for i in 0..mapped.len() { places.insert(host_key(mapped[i].stored), i) }
+    for i in 0..entries.len() {
+        let source: Option<u64> = .None
+        if entries[i].kind is .HardLink(target) { source = places.get_cloned(host_key(stored_path(target))) }
+        if source is .Some(at) {
+            let a = entries[i]
+            let b = entries[at]
+            if mode_bits(a.permissions) != mode_bits(b.permissions) || a.modified != b.modified
+                || a.owner_id != b.owner_id || a.group_id != b.group_id {
+                refusals.push(gts.ExtractionRefusal { entry: i, code: "hardlink_metadata_mismatch" })
+            }
+        }
+        sources.push(source)
+    }
+    if !refusals.is_empty() {
+        refusals.sort_by { a, b => a.entry.cmp(b.entry) }
+        return .Err(refusals)
+    }
+    let refused: Vec<(u64, str)> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.owner_name != .None { refused.push((i, "owner_name")) }
+        if e.group_name != .None { refused.push((i, "group_name")) }
+        if !e.records.is_empty() { refused.push((i, "archive_records")) }
+        // The host gives every symbolic link one fixed mode.
+        if e.kind is .SymbolicLink(_) && mode_bits(e.permissions) != 0x1FF { refused.push((i, "link_permissions")) }
+    }
+    places.clear()
+    for i in 0..mapped.len() { places.insert(host_key(mapped[i].host), i) }
+    let rows = planned_rows(entries, mapped, sources, principal)
+    .Ok(Plan {
+        steps: gts.construction_order(mapped), digest: tree_digest(rows), reversible: policy.reversible,
+        entries: move entries, mapped: move mapped, refused, rows: move rows, sources, places: move places,
+    })
 }

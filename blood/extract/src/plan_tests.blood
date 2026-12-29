@@ -3,25 +3,57 @@
 
 namespace extract
 
-/// Stored components are lower-case hexadecimal. 646f6373 is "docs" and
-/// 612e747874 is "a.txt".
-priv fn entry(path: [str], kind: str, verified: bool) -> gts.ExtractionEntry {
-    gts.ExtractionEntry { stored: path.to_vec(), kind: kind.clone(), verified, metadata: [false; 5] }
+const TIME: (i64, u32) = (1700000000, 500)
+
+priv fn owner() -> Principal { Principal { owner: [1000, 1000], time: TIME } }
+
+priv fn node(path: [str], kind: gts.EntryKind) -> gts.TreeEntry {
+    let names: Vec<Vec<u8>> = []
+    for name in path { names.push(std.bytes.of_str(name)) }
+    gts.TreeEntry { path: names, kind: kind.clone(), permissions: [.OwnerRead, .OwnerWrite, .OwnerExecute] }
 }
 
-test "extract a directory with one regular file schedules creation before metadata" {
-    let entries: Vec<gts.ExtractionEntry> = [
-        entry(["646f6373"], "directory", true), entry(["646f6373", "612e747874"], "regular", true),
-    ]
-    let r = plan(mut entries, gts.ExtractionPolicy {})
-    assert r is .Ok(steps) && steps.len() == 4
-    assert r is .Ok(order) && order[0].entry == 0 && !order[0].metadata && order[1].entry == 1
-        && order[2].entry == 1 && order[2].metadata && order[3].entry == 0 && order[3].metadata
+priv fn file(text: str) -> gts.EntryKind { .RegularFile { bytes: std.bytes.of_str(text), media: .None } }
+
+priv fn codes(r: Result<Plan, Vec<gts.ExtractionRefusal>>) -> Vec<str> {
+    let list: Vec<str> = []
+    if r is .Err(refusals) { for e in refusals { list.push(e.code.clone()) } }
+    list
 }
 
-test "extract refuses a missing parent and an unverified file" {
-    let entries: Vec<gts.ExtractionEntry> = [entry(["646f6373", "612e747874"], "regular", false)]
-    let r = plan(mut entries, gts.ExtractionPolicy {})
-    assert r is .Err(list) && list.len() == 2
-    assert r is .Err(codes) && codes[0].code == "content_not_verified" && codes[1].code == "missing_parent"
+test "extract plan schedules creation before metadata with the root last" {
+    let r = plan([node(["docs", "a.txt"], file("a")), node(["docs"], .Directory)], gts.ExtractionPolicy {}, owner())
+    assert codes(r).is_empty()
+    assert r is .Ok(p) && p.entries.len() == 3 && p.steps.len() == 5 && p.steps[0].entry == 1 && p.steps[1].entry == 2
+        && p.steps[2].metadata && p.steps[4].metadata && p.steps[4].entry == 0
+}
+
+test "extract plan refuses a missing parent, an attribute and an unreadable mode" {
+    let hidden = node(["b"], file("b"))
+    hidden.permissions = [.OwnerWrite]
+    hidden.attributes = [(b"security.capability".to_vec(), [1])]
+    let r = plan([node(["docs", "a.txt"], file("a")), move hidden], gts.ExtractionPolicy {}, owner())
+    let list = codes(r)
+    assert list.len() == 4
+    assert list.contains("missing_parent") && list.contains("security_xattr_refused")
+    assert list.contains("attribute_unsupported") && list.contains("mode_not_verifiable")
+}
+
+test "extract plan refuses a hard link whose metadata differs from its file" {
+    let link = node(["b"], .HardLink([b"a".to_vec()]))
+    link.permissions = [.OwnerRead]
+    let r = plan([node(["a"], file("a")), move link], gts.ExtractionPolicy { hard_links: true }, owner())
+    assert codes(r) == ["hardlink_metadata_mismatch"]
+}
+
+test "extract plan refuses links, special files, set-id modes and other owners by default" {
+    let set_id = node(["d"], file("d"))
+    set_id.permissions.push(.SetUserId)
+    set_id.owner_id = .Some(0)
+    let r = plan([node(["a"], .SymbolicLink(b"d".to_vec())), node(["b"], .HardLink([b"d".to_vec()])), node(["c"], .Fifo), move set_id],
+        gts.ExtractionPolicy {}, owner())
+    let list = codes(r)
+    for code in ["symlink_refused", "hardlink_refused", "special_refused", "setid_refused", "privileged_owner_refused"] {
+        assert list.contains(code)
+    }
 }
