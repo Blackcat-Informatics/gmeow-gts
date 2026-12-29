@@ -44,6 +44,8 @@ pub enum ReadStopped {
     OwnFoldLabelling
     FileLabelling
     CanonicalLabelling
+    ConverterLabelling
+    ConverterCompaction
 }
 
 pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
@@ -59,10 +61,12 @@ pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
         .OwnFoldLabelling => 3
         .FileLabelling => 4
         .CanonicalLabelling => 6
+        .ConverterLabelling => 7
+        .ConverterCompaction => 8
     }
     put_array(mut out, 3)
     put_uint(mut out, 1)
-    put_uint(mut out, if stop is .OwnFoldLabelling | .FileLabelling | .CanonicalLabelling { 0 } else { 1 })
+    put_uint(mut out, if stop is .OwnFoldLabelling | .FileLabelling | .CanonicalLabelling | .ConverterLabelling | .ConverterCompaction { 0 } else { 1 })
     put_uint(mut out, tag)
 }
 

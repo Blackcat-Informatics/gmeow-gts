@@ -147,12 +147,21 @@ priv fn read_validated(
 priv fn validated_input(
     d: [u8], options: ReadOptions, mut v: Verifier, keys: [SegmentKey], mut o: Openings, compacting: Option<CompactScope>,
 ) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
+    staged_input(d,options,mut v,keys,mut o,compacting,.OwnFoldLabelling)?
+}
+
+/// P9 uses the ordinary read sequence with a single labelling tag
+/// for the own fold, file fold and canonical check.
+priv fn staged_input(
+    d: [u8], options: ReadOptions, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
+    compacting: Option<CompactScope>, stage: ReadStopped,
+) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
     check_signal()?
     let r = walk_input(d, options)
     check_signal()?
     open_tables(d, mut r, mut v, keys, mut o)?
     check_signal()?
-    let pending = prepare_read(d, options, move r, compacting)?
+    let pending = prepare_read(d, options, move r, compacting,stage)?
     check_signal()?
     verify_read(d, mut pending, mut v)?
     check_signal()?

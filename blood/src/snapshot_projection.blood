@@ -90,7 +90,9 @@ pub fn snapshot_projection(state: GraphState, scope: ProjectionScope, cap: Capac
     if add(file.graph.quads.len(), file.graph.empty.len()) > cap.labelled_lines { fail .Capacity }
     let credit = LabellingCredit { remaining: cap.labelling_units }
     let labels = OwnLabels { capture: true }
-    let result = mapped_label(file, [], cap, mut labels, mut credit) catch { _ => { fail .Capacity } }
+    let result = provide { ReadSignal.Clear } {
+        mapped_label(file, [], cap, mut labels, mut credit) catch { _ => { fail .Capacity } }
+    }
     let .Present(digest) = result else { fail .Capacity }
     let dict = ranked_dictionary(gts.hash.Contexts.new(), file, file.graph, labels, true)
     let source = SnapshotProjection { digest }

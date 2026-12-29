@@ -188,3 +188,34 @@ test "P7 a selected pack must name every matching member and a damaged link is n
     let broken = ask_unit(d, digest, Capacity {})?
     assert broken.reason == .Some(.Identifier) && broken.items.is_empty()
 }
+
+priv layer ReadSignal.SecondQuery: ReadSignal {
+    let calls: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool {
+        assert stage == .None && !entry
+        let prior = calls.fetch_add(1,.Relaxed)
+        assert prior < 2
+        prior == 1
+    }
+}
+
+test "P7 sparse cancellation at a no-range query keeps the prior answer and closes the read" {
+    let w = Writer.new()
+    let digest = w.blob(b"first",.None)
+    let data = w.finish_indexed(true)?
+    let q = RangeQuery { segment_end: data.len(),target: .Unit(range_bytes(digest)) }
+    let reader = SparseRead.new(data.len(),Capacity { cryptographic_units: 0,labelling_units: 0 })
+    provide { RangeSource.Bytes(data),ReadSignal.SecondQuery } {
+        let answer = reader.next(q.clone())?
+        let before = std.bytes.Bytes.new()
+        answer.encode(mut before)
+        let invalid = RangeQuery { segment_end: 0,target: .Graph(.None) }
+        assert try { reader.next(move invalid)? } is .Err(.Cancelled)
+        assert try { reader.next(move q)? } is .Err(.Cancelled)
+        let after = std.bytes.Bytes.new()
+        answer.encode(mut after)
+        assert before.view_of() == after.view_of()
+        assert answer.reason == .None && answer.items.len() == 1 && answer.charged > 0
+        assert answer.items[0].value is .Unit(bytes) && bytes.view_of() == b"first"
+    }
+}

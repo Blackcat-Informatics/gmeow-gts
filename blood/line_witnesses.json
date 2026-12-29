@@ -7282,5 +7282,21 @@
   ["P7", 989, 990, "cdb98139265a35da7b96b984ef938d88553c8a26d6c14700e219eeaee913fabf", "gts.P7 sealed credit example spends 840 and stops at the second signature with 839"],
   ["P7", 1083, 1083, "f75e82ce9f7c558a05de9c3e27db205ca4310775b65e3dae8e3c86d0c497089d", "gts.P7 sealed credit example spends 840 and stops at the second signature with 839"],
   ["P7", 978, 978, "2dad3876fa0fafd97781299a97633cc996c427dda89849bc12e1fdd421b8aa99", "gts.P6 a foreign algorithm precedes a missing key in findings but follows it in the list"],
-  ["P7", 979, 980, "a3123f6fb78b16f30dbdb1d10dee815bc2ef2509e987cc77f2bff04ff48d0411", "gts.P8 X-Wing unwrap runs once, shares the opening budget and checks a direct candidate"]
+  ["P7", 979, 980, "a3123f6fb78b16f30dbdb1d10dee815bc2ef2509e987cc77f2bff04ff48d0411", "gts.P8 X-Wing unwrap runs once, shares the opening budget and checks a direct candidate"],
+  ["P9", 168, 168, "02d17da9d2d98b90593ceeb420b9a5d69c2d3a93aad045206555e08676cef703", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P9", 938, 938, "e717112923de81cf5ea44d00e439dbc87f70bed3474f127ea1403dfbcb40ab72", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P9", 946, 952, "798a2d28422c132c0e3a0056f8247787e632b3352da5fd9546bee10c9ad3bb2b", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P9", 970, 973, "13a6bcfea99dbbe428ca98aedf22b35c0896c7562cd2d0a859e32d356a8cb750", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P9", 975, 978, "a68a0bf64cd08a8837271d685f083b82f1a439f9532d31fbcc04688b784a7baf", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P9", 980, 980, "97cc4b3a931e09bcf27375e0a065232c6720602ac2864f9b8178790171f52657", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P7", 832, 833, "21d099c4ef2b4e7e9428239ac4f7903d1fb58d1528ec42b669848cfe2bacca1f", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P7", 923, 924, "17a03cd8980777e2571bf8e16638de5b7a874f7222d7e3343a139e0952fecb1e", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P7", 1003, 1006, "e4b616e446fb2b87c00a4b549afe29419f11cf2a711a4e7f85658e7171acffd5", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P7", 1016, 1019, "f5443623ef3bc4b3bcfacc81d9091a9a47e9ba827a277ad1f5b35ee8c5514eb1", "gts.P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit"],
+  ["P7", 831, 831, "df8a6f5342601042bd1119939bd5bd6a796e98143175e5d38a4a00f40ef6140b", "gts.P7 the separate canonical labelling charge follows the own and file folds"],
+  ["P7", 874, 874, "1413670eb73f8a3c3da1ff9e5eb9e7471db1de3957fc9f47a8624aac1706dc08", "gts.P7 sparse cancellation at a no-range query keeps the prior answer and closes the read"],
+  ["P7", 920, 922, "1746cf209d2199c2b2e97a591642e57e279200573d66de0660c0129d7caebae3", "gts.P7 sparse cancellation at a no-range query keeps the prior answer and closes the read"],
+  ["P7", 1001, 1001, "91ff8ef086376fb8ee2a6a517d91cd1bf6547274295bb55e818d40a3ee32801f", "gts.P7 sparse cancellation at a no-range query keeps the prior answer and closes the read"],
+  ["P7", 1027, 1027, "4b16678d8811e2b098d34d026b232ba38dc580ab634037e5eba9aece4f1294df", "gts.P7 sparse cancellation at a no-range query keeps the prior answer and closes the read"],
+  ["P7", 1573, 1575, "e900f02e9b09e79d71517168706d4830886200c0c29204968969a1ea25d5afd9", "gts.P7 sparse cancellation at a no-range query keeps the prior answer and closes the read"]
 ]

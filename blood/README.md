@@ -520,7 +520,10 @@ Use `gts.read_by_range(length, move query, move capacity)` for a P7
 sparse read. Supply a `gts.RangeSource` that returns the requested
 bytes of one stable file or `.None` on failure. The reader observes
 `gts.ReadSignal` once before LOCATE. Cancellation gives
-`ReadStopped.Cancelled` without an answer.
+`ReadStopped.Cancelled` without an answer. For a series of queries,
+create `SparseRead.new(length, move capacity)` and call
+`next(move query)` for each one. Cancellation ends that series.
+Earlier answers remain usable.
 
 ```blood
 let query = gts.RangeQuery {
@@ -1345,7 +1348,12 @@ missing commit.
 
 Use `convert_graph` for an immutable first-generation source and a whole-read
 capacity. Conversion returns the canonical file and proof together, a source
-stop or a budget stop. Use `check_conversion` on the three supplied byte
+stop or `Interrupted(ReadStopped)`. Use `convert_graph_cancellable`
+with a `ReadSignal` to observe cancellation during conversion. The
+initial labelling and the final read use stage 7. Compaction uses
+stage 8. All five runs spend one labelling credit. Cancellation at
+a debit takes precedence over a budget stop. Neither interruption
+returns a file or a proof. Use `check_conversion` on the three supplied byte
 strings to obtain the first failing P9 §7.2 check, or zero on agreement.
 Both operations require definite source items and deterministic text keys
 in the envelopes. After reversing a transform chain the converter takes

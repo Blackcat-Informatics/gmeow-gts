@@ -161,7 +161,11 @@ priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Curs
                 conversion_bytes(mut out, file, result_compact)
                 out.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"}")
             }
-            .Budget(stage) => out.push_str(",\"read_stopped\":\"8301000$stage\"}")
+            .Interrupted(stop) => {
+                let encoded = std.bytes.Bytes.new()
+                stop.encode(mut encoded)
+                out.push_str(",\"read_stopped\":\"${std.enc.hex_str(encoded)}\"}")
+            }
         }
     }
     if multiple && list.next_elem()? is .Some(_) { fail BadExpectation {} }

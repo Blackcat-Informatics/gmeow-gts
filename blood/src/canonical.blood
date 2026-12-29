@@ -196,7 +196,7 @@ priv fn check_canonical(mut pending: PendingRead) needs { ReadSignal } fails { R
     let used = pending.state.capacity.labelling_units - pending.credit.remaining
     if pending.credit.stage == .OwnFoldLabelling { pending.credit.own_units = used }
     pending.credit.file_units = used - pending.credit.own_units
-    pending.credit.stage = .CanonicalLabelling
+    if pending.credit.stage != .ConverterLabelling { pending.credit.stage = .CanonicalLabelling }
     for s in mut pending.state.segments {
         if !claimed(s.report) { continue }
         check_signal()?

@@ -1366,7 +1366,7 @@ priv fn walk_input(d: [u8], options: ReadOptions) -> State {
 }
 
 priv fn prepare_read(
-    d: [u8], options: ReadOptions, move r: State, compacting: Option<CompactScope>,
+    d: [u8], options: ReadOptions, move r: State, compacting: Option<CompactScope>, stage: ReadStopped,
 ) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
     let failed = r.failed
     let limit = if options.failure is .Some(f) { std.num.min(d.len(), f.offset) } else { d.len() }
@@ -1388,7 +1388,7 @@ priv fn prepare_read(
             r.excluded.count += 1
         }
     }
-    let credit = LabellingCredit { remaining: r.capacity.labelling_units }
+    let credit = LabellingCredit { remaining: r.capacity.labelling_units,stage }
     let retained: Option<Dataset> = .None
     let labels = OwnLabels { capture: true }
     if r.file_marked { labels.limits = r.marks ?? MarkLimits {} }

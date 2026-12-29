@@ -310,6 +310,18 @@ priv fn sparse_directory(mut r: Sparse, length: u64) -> Claims needs { RangeSour
     c
 }
 
+/// A series of queries over one stable file. A cancelled query
+/// terminates this read. Answers already delivered remain usable.
+pub struct SparseRead {
+    priv length: u64
+    priv capacity: Capacity
+    priv stopped: bool = false
+}
+
+pub fn SparseRead.new(length: u64,move capacity: Capacity) -> SparseRead {
+    SparseRead { length,capacity }
+}
+
 /// Read the rows or unit occurrences named by a segment's index and heads.
 /// The source must supply one stable file of the stated length.
 /// Cancellation at LOCATE stops without an answer. A failed check
@@ -317,7 +329,20 @@ priv fn sparse_directory(mut r: Sparse, length: u64) -> Claims needs { RangeSour
 pub fn read_by_range(
     length: u64, move query: RangeQuery, move capacity: Capacity,
 ) -> RangeAnswer needs { RangeSource, ReadSignal } fails { ReadStopped } {
-    check_signal()?
+    let reader = SparseRead.new(length,move capacity)
+    reader.next(move query)?
+}
+
+/// Observe the signal once at LOCATE, even for an invalid segment end.
+/// After cancellation every later call fails without consulting the source.
+pub fn SparseRead.next(mut reader: SparseRead,move query: RangeQuery)
+    -> RangeAnswer needs { RangeSource,ReadSignal } fails { ReadStopped } {
+    if reader.stopped || ReadSignal.cancelled(.None,false) {
+        reader.stopped = true
+        fail .Cancelled
+    }
+    let capacity = reader.capacity.clone()
+    let length = reader.length
     let formed = Budget { limit: capacity.formed_bytes_per_read }
     let r = Sparse { formed, result: RangeAnswer { query, capacity }, keys: gts.hash.Contexts.new() }
     let result = try {

@@ -7,7 +7,7 @@ namespace gts
 pub enum GraphConversion {
     Converted { file: Vec<u8>, proof: Vec<u8> }
     Stopped(SourceStop)
-    Budget(u64)
+    Interrupted(ReadStopped)
 }
 
 priv fn map_source_body(mut w: gts.cbor.Walker,mut source: SourceGraph,d: [u8],span: gts.cbor.Span,kind: str,scope: u64)
@@ -112,12 +112,11 @@ priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSo
     source
 }
 
-priv fn mapped_label(file: Dataset, entries: [BlobEntry], cap: Capacity, mut labels: OwnLabels, mut credit: LabellingCredit) -> ContentDigest fails { ReadStopped } {
+priv fn mapped_label(file: Dataset, entries: [BlobEntry], cap: Capacity, mut labels: OwnLabels, mut credit: LabellingCredit) -> ContentDigest needs { ReadSignal } fails { ReadStopped } {
     let budget = Budget { limit: cap.labelled_bytes_per_read }
     let findings: Vec<Finding> = []
-    provide { ReadSignal.Clear } {
-        label_set(entries, file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
-    }
+    check_signal()?
+    label_set(entries, file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
 }
 
 priv fn conversion_limit() -> GraphConversion {
@@ -143,6 +142,14 @@ priv fn failed_conversion_read(findings: [Finding]) -> bool {
 /// borrow one immutable byte slice, so their boundaries cannot change.
 /// A held reference encoder must succeed or conversion fails with EncoderFailed.
 pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { ReferenceEncoder } fails { OutsideSourceView, gts.cbor.Violation, EncoderFailed } {
+    provide { ReadSignal.Clear } { convert_graph_cancellable(d,cap)? }
+}
+
+/// Observe the caller at stage boundaries and before every debit.
+/// An interruption returns only the P7 stop, without output or proof.
+pub fn convert_graph_cancellable(d: [u8], cap: Capacity) -> GraphConversion
+    needs { ReferenceEncoder, ReadSignal } fails { OutsideSourceView, gts.cbor.Violation, EncoderFailed } {
+    if ReadSignal.cancelled(.None,false) { return .Interrupted(.Cancelled) }
     let original = source_hash(d)
     if source_envelope_stop(d, cap)? is .Some(stop) { return .Stopped(stop) }
     let source = converted_graph(d, cap)?
@@ -152,12 +159,13 @@ pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { Referenc
     let blobs = source_set(gts.hash.Contexts.new(), sources) catch { _ => { fail OutsideSourceView {} } }
     let size = blobs.entries.len() + file.graph.records.len() + line_count(file.graph) + file.graph.values.len() + file.graph.uses.nested.len()
     if size > cap.labelled_lines { return conversion_limit() }
-    let credit = LabellingCredit { remaining: cap.labelling_units }
+    let credit = LabellingCredit { remaining: cap.labelling_units,stage: .ConverterLabelling }
     let initial = OwnLabels {}
-    let .Ok(first) = try { mapped_label(file, blobs.entries, cap, mut initial, mut credit)? } else { return .Budget(7) }
+    let first = mapped_label(file, blobs.entries, cap, mut initial, mut credit) catch { stop => { return .Interrupted(stop) } }
     let .Present(digest) = first else { return conversion_limit() }
     let labels = OwnLabels { capture: true }
-    let .Ok(second) = try { mapped_label(file, blobs.entries, cap, mut labels, mut credit)? } else { return .Budget(8) }
+    credit.stage = .ConverterCompaction
+    let second = mapped_label(file, blobs.entries, cap, mut labels, mut credit) catch { stop => { return .Interrupted(stop) } }
     if second != first { fail OutsideSourceView {} }
     let writer = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
     let dict = canonical_dictionary(writer.keys, file, file.graph, labels)
@@ -171,7 +179,13 @@ pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { Referenc
     }
     let options = ReadOptions { capacity: cap.clone() }
     options.capacity.labelling_units = credit.remaining
-    let .Ok(report) = try { read(bytes, options)? } else { return .Budget(7) }
+    let v = Verifier { remaining: cap.cryptographic_units }
+    let openings = Openings {}
+    defer wipe_openings(mut openings)
+    let pending = staged_input(bytes,options,mut v,[],mut openings,.None,.ConverterLabelling) catch {
+        stop => { return .Interrupted(stop) }
+    }
+    let report = finish_read(bytes,move pending,move v.keys)
     let mismatch = GraphConversion.Stopped(SourceStop { reason: "content_mismatch", offset: 0 })
     for f in report.findings {
         if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return conversion_limit() }
@@ -233,6 +247,6 @@ pub fn check_conversion(source: [u8], result: [u8], proof: [u8], cap: Capacity) 
     let blobs = source_set(gts.hash.Contexts.new(), mapped.blobs.sources) catch { _ => { fail OutsideSourceView {} } }
     let labels = OwnLabels {}
     let credit = LabellingCredit { remaining: cap.labelling_units }
-    let .Present(expected) = mapped_label(mapped.file, blobs.entries, cap, mut labels, mut credit)? else { fail OutsideSourceView {} }
+    let .Present(expected) = provide { ReadSignal.Clear } { mapped_label(mapped.file, blobs.entries, cap, mut labels, mut credit)? } else { fail OutsideSourceView {} }
     if actual == expected { 0 } else { 4 }
 }
