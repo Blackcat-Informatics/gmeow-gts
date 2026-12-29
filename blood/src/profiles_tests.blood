@@ -462,3 +462,28 @@ test "PF-dist the worked finding has the printed 27 bytes" {
     assert out.len() == 27
     assert out == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x01\x82\x02\x03\x82\x02\x05\x81\x01\x81\x01\x82\x02\x1a\x04\x00\x00\x01"
 }
+
+test "PF-evidence a writer that commits every Ne frames, signs each commit and ends on a commit raises no evidence violation" {
+    let checks = ProfileChecks.new()
+    assert checks.select(2,4)
+    let options = ReadOptions { profiles: checks }
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = evidence_writer()
+    for i in 0..1024 {
+        let _ = w.blob(b"x",.None)
+        if i == 1023 {
+            let _ = w.commit()
+            w.sign_last_deterministic(key)?
+        }
+    }
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    let report = read(bytes,options)?
+    for f in report.segments[0].frames {
+        for g in f.findings { assert g.code != .ProfileViolation }
+    }
+    for g in report.segments[0].findings { assert g.code != .ProfileViolation }
+}
