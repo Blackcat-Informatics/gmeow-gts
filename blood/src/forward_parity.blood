@@ -146,12 +146,8 @@ priv fn forward_parity(
         r.frames.links.last, r.frames.order.header, mut r.protection.spans, e, f.link, check, p.position, mut f.findings)
     for finding in mut f.findings { finding.position = .Some(p.position) }
     if foreign {
-        f.fold = match f.payload {
-            .Verified => .Opaque(.UnknownFrameType)
-            .Damaged => .Opaque(.Damaged)
-            .Unchecked(.ExceedsCapacity) => .Opaque(.ExceedsCapacity)
-            .Unchecked(.UnknownCodec) => .Opaque(.UnknownCodec)
-        }
+        let stop = false
+        f.fold = fold_state(f, false, true, false, false, r.frames.order.stopped, mut stop)
         r.result.left_out += 1
     } else {
         r.protection.judged = true

@@ -23,6 +23,9 @@ pub struct FrameBatch {
     priv recipient_faults: Vec<Reason> = []
     priv key_layout: Option<(u64, bool)> = .None
     priv terminal_key: Option<u64> = .None
+    /// Whether the fold had stopped before the frame of this boundary, and before the frame it heals.
+    priv stopped: bool = false
+    priv prior_stopped: bool = false
     /// R19 comparisons released in delivery order. A later P8-28
     /// finding at the same position removes the comparison from
     /// that prefix result, while its earlier arrivals stand.
@@ -35,6 +38,11 @@ pub struct FrameBatch {
     /// frame survives with its stored identifier. Deliver this item
     /// alone in place of the held batch.
     pub displaced: Option<FrameArrival> = .None
+}
+
+/// Whether this boundary decides the layout of the keys frame at `position`.
+priv fn settles_key(b: FrameBatch, position: u64) -> bool {
+    b.key_layout is .Some(decided) && decided.0 == position
 }
 
 priv struct WaitingFrame {
@@ -55,6 +63,8 @@ priv struct FrameOrder {
     ordinal: u64 = 0
     opened: bool = false
     stopped: bool = false
+    /// Whether the fold had stopped before the last frame.
+    before: bool = false
     prohibited: bool = false
     sites: Vec<IndexSite> = []
     witness: Option<WaitingFrame> = .None
@@ -73,6 +83,8 @@ priv struct FrameOrder {
     used: Set<u64> = Set.new()
 }
 
+priv fn WaitingFrame.key_used(w: WaitingFrame) -> bool { w.key is .Some(key) && key.used }
+
 /// Only the tests before layout can make a keys frame wait.
 /// A repeated key id fails immediately. Recipient checks follow
 /// layout and cannot change the point at which the frame arrives.
@@ -85,7 +97,7 @@ priv fn waiting_key(f: ForwardFrames, d: [u8], e: Envelope, p: ForwardPayload) -
     let .Direct(source) = f.current else { return .None }
     let .Ok(record) = try { key_payload(f.direct[source].bytes, c.count, c.units, foreign)? } else { return .None }
     if f.order.assigned.contains(digest_key(record.id)) { return .None }
-    .Some(ForwardKey { source, record: move record })
+    .Some(ForwardKey { source, record: move record, used: f.order.used.contains(f.order.assigned.len()) })
 }
 
 priv fn settle_identifier(
@@ -99,6 +111,13 @@ priv fn settle_identifier(
     let frame = waiting
     if prior.link == .Healed && batch.scan is .Some(_) { batch.displaced = .Some(frame.arrival) }
     if prior.effective is .Some(id) { frame.arrival.identifier = id }
+    if frame.content is .Some(p) && p.cut is .Some(cut) {
+        if prior.link == .Healed {
+            deliver_refused(mut f, mut batch, frame.arrival, p.kind, p.plain, p.header, p.source, cut)
+        }
+        f.direct[p.source].bytes = []
+        return
+    }
     if prior.link == .Healed && frame.key is .Some(_) {
         f.order.layout = .Some(move frame)
         return
@@ -108,7 +127,7 @@ priv fn settle_identifier(
         deliver_sealed(mut f, mut batch, frame.arrival, move data, mut recovery)?
     }
     if prior.link == .Healed && frame.content is .Some(p) {
-        deliver_content(mut f, mut batch, frame.arrival, p.kind, p.header, p.source, p.basis)
+        deliver_content(mut f, mut batch, frame.arrival, p.kind, p.plain, p.header, p.source, p.basis)
     }
 }
 
@@ -116,7 +135,7 @@ priv fn decide_layout(mut order: FrameOrder, index: Option<u64>, mut batch: Fram
     if std.mem.replace(mut order.layout, .None) is .Some(frame) {
         let next = order.assigned.len()
         batch.key_layout = .Some((frame.arrival.position, false))
-        if index == .Some(next) && !order.used.contains(next) && std.mem.replace(mut frame.key, .None) is .Some(key) {
+        if index == .Some(next) && !frame.key_used() && std.mem.replace(mut frame.key, .None) is .Some(key) {
             order.assigned.insert(digest_key(key.record.id), next)
             key.eligible = recipient_checks(key.record, order.assigned, mut batch.recipient_faults)
             order.keys.push(move key)
@@ -124,6 +143,11 @@ priv fn decide_layout(mut order: FrameOrder, index: Option<u64>, mut batch: Fram
         }
         deliver(mut batch, frame.arrival, 0, .Frame(frame.arrival.identifier))
     }
+    observe_index(mut order, index)
+}
+
+/// Every sealed frame that names an index before its key counts, whatever else is wrong with it.
+priv fn observe_index(mut order: FrameOrder, index: Option<u64>) {
     if index is .Some(i) && i >= order.assigned.len() { let _ = order.used.insert(i) }
 }
 
@@ -158,10 +182,14 @@ priv fn frame_arrivals(
         batch.scan = .Some(item.offset)
     }
     observe_layout(mut f.order, item, step, mut batch)
+    batch.prior_stopped = f.order.before
     if step.links.prior is .Some(prior) { settle_identifier(mut f, mut batch, prior, mut recovery)? }
+    batch.stopped = f.order.stopped
+    f.order.before = f.order.stopped
     let index: Option<u64> = .None
     if step.links.envelope is .Some(e) && element_length(e, 4) <= f.links.stored_limit { index = seal_index(d, e) }
     if !(step.links.frame is .Some(link) && link.transparent) { decide_layout(mut f.order, index, mut batch) }
+    else { observe_index(mut f.order, index) }
     if step.links.opener {
         let ordinal = if f.order.opened { f.order.ordinal + 1 } else { f.order.ordinal }
         f.order = FrameOrder { ordinal, opened: true, header: f.links.last }
@@ -186,16 +214,33 @@ priv fn frame_arrivals(
         if e.frame_type == .Some(1) { f.order.declared.last = .None }
         if e.frame_type is .Some(t) && t >= 2 && t <= 4 { f.order.rows[t - 2] = .None }
     }
-    if link.transparent || p.finding is .Some(reason) && reason.reason == .Some(.NestingDepth) { return batch }
+    if link.transparent { return batch }
     let .Some(id) = link.effective else { return batch }
     let arrival = FrameArrival { segment: f.order.ordinal, position: p.position, identifier: id }
+    if p.finding is .Some(reason) && reason.reason == .Some(.NestingDepth) {
+        let .Some(source) = f.refused else { return batch }
+        let kind = e.frame_type ?? 0
+        let plain = e.storage == .Plain
+        let .Some(cut) = f.cut else { return batch }
+        if e.fault is .Some(_) || type_rule(e) is .Some(_) { f.direct[source].bytes = [] }
+        else if link.pending {
+            f.order.witness = .Some(WaitingFrame { arrival, key: .None, content: .Some(PendingContent {
+                kind, plain, source, basis: .None, header: range_bytes(d[e.at[4]..e.at[5]]), cut: .Some(cut),
+            }) })
+        } else {
+            deliver_refused(mut f, mut batch, arrival, kind, plain, d[e.at[4]..e.at[5]], source, cut)
+            f.direct[source].bytes = []
+        }
+        return batch
+    }
     let key = waiting_key(f, d, e, p)
     if at_limit && key is .Some(_) {
         batch.terminal_key = .Some(p.position)
         key = .None
     }
     let kind = e.frame_type ?? 0
-    let typed = (kind >= 1 && kind <= PACK || kind == EXECUTABLE || kind == STRING_INDEX || kind == SUMMARY || kind == SOURCE_INDEX || kind == INDEX || kind == STRUCTURAL_INDEX)
+    let bad_key = kind == KEYS && key is .None && batch.terminal_key != .Some(p.position)
+    let typed = (bad_key || kind >= 1 && kind <= PACK || kind == EXECUTABLE || kind == STRING_INDEX || kind == SUMMARY || kind == SOURCE_INDEX || kind == INDEX || kind == STRUCTURAL_INDEX)
         && e.fault is .None && type_rule(e) is .None && p.state == .Verified
     let seal: Option<ForwardSeal> = .None
     if kind == SEALED && p.state == .Verified && e.fault is .None && f.current is .Direct(source) {
@@ -204,7 +249,9 @@ priv fn frame_arrivals(
     if link.pending {
         let waiting = WaitingFrame { arrival, key: move key, seal: move seal }
         if typed && f.current is .Direct(source) {
-            waiting.content = .Some(PendingContent { kind, source, basis: move basis, header: range_bytes(d[e.at[4]..e.at[5]]) })
+            waiting.content = .Some(PendingContent {
+                kind, plain: e.storage == .Plain, source, basis: move basis, header: range_bytes(d[e.at[4]..e.at[5]]),
+            })
         }
         f.order.witness = .Some(move waiting)
     } else if link.link == .Linked && key is .Some(_) {
@@ -215,7 +262,7 @@ priv fn frame_arrivals(
             deliver_sealed(mut f, mut batch, arrival, move data, mut recovery)?
         }
         if link.link == .Linked && typed && f.current is .Direct(source) {
-            deliver_content(mut f, mut batch, arrival, kind, d[e.at[4]..e.at[5]], source, basis)
+            deliver_content(mut f, mut batch, arrival, kind, e.storage == .Plain, d[e.at[4]..e.at[5]], source, basis)
         }
     }
     batch

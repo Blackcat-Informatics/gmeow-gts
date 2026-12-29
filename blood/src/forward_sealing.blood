@@ -16,6 +16,8 @@ priv struct ForwardKey {
     source: u64
     record: KeyRecord
     eligible: Vec<u64> = []
+    /// Whether a sealed frame before this one already names the index of the key.
+    used: bool = false
     resolution: ResolutionState = .Pending
 }
 

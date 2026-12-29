@@ -69,7 +69,7 @@ priv fn forward_opening(mut r: ForwardRead, mut f: FrameReport, mut batch: Frame
     let segment = r.result.segments.len() - 1
     if f.frame_type == .Some(KEYS) {
         if batch.terminal_key != .Some(f.position) {
-            if r.frames.order.layout is .None { fail .Content }
+            if r.frames.order.layout is .None && !settles_key(batch, f.position) { fail .Content }
             r.layout.pending = .Some(r.result.segments[segment].frames.len())
             r.layout.integrity = r.result.segments[segment].integrity
         }

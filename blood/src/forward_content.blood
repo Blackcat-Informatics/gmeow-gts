@@ -164,13 +164,62 @@ priv fn deliver_claims(mut batch: FrameBatch, frame: FrameArrival, move c: Claim
 /// witness settles the link. Never run R11 on a broken link.
 priv struct PendingContent {
     kind: u64
+    plain: bool
     header: Vec<u8>
     source: u64
     basis: Option<IndexBasis>
+    /// The refused head, when the depth of the payload is past the limit.
+    cut: Option<u64> = .None
+}
+
+/// A rule that the bytes before a refused head decide stands in place of the depth refusal (P1 §6.3a).
+/// Without one the frame stays unchecked and gives no arrival.
+priv fn deliver_refused(
+    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, plain: bool, header: [u8],
+    source: u64, cut: u64,
+) {
+    if f.order.stopped && t != INDEX && t != STRUCTURAL_INDEX || t == CERTIFICATION { return }
+    let bytes = f.direct[source].bytes
+    let foreign = f.links.registry != REGISTRY_VERSION
+    let fault: Option<Finding> = .None
+    if t == SUMMARY || t == SOURCE_INDEX {
+        let body = false
+        let result = try {
+            if t == SUMMARY {
+                let summary = check_interval(header, source, f.order.terms.summary_end, bytes.len())?
+                body = true
+                read_summary(mut summary, bytes[..cut], foreign)?
+            } else {
+                let index = source_header(header, source, f.order.terms.source_ends, foreign)?
+                body = true
+                read_postings(mut index, bytes[..cut])?
+            }
+        }
+        if result is .Err(v) && (!body || v.at < cut && v.reason != .UnknownFrameType) {
+            fault = .Some(content_fault(t, v.reason))
+        }
+    } else {
+        let content = Content {}
+        fault = inspect_payload(header, t, plain, bytes, cut, f.links.registry, f.order.scope.base,
+            mut f.formed, mut f.order.terms.spellings, mut content)
+    }
+    let .Some(issue) = fault else { return }
+    if issue.code == .UnsupportedCritical { f.order.stopped = true }
+    deliver(mut batch, frame, 0, .Frame(frame.identifier))
+    batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+}
+
+/// The rule that keeps a keys frame from waiting for the layout of the frame after it.
+priv fn key_fault(f: ForwardFrames, header: [u8], plain: bool, bytes: [u8]) -> Finding {
+    let content = Content {}
+    let budget = Budget { limit: std.u64.MAX }
+    let spellings = Spellings {}
+    inspect_payload(header, KEYS, plain, bytes, bytes.len(), f.links.registry, .None, mut budget, mut spellings,
+        mut content) ?? content_fault(KEYS, .UnorderedOrRepeated)
 }
 
 priv fn deliver_content(
-    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, header: [u8], source: u64,
+    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, plain: bool, header: [u8], source: u64,
     basis: Option<IndexBasis>,
 ) {
     let foreign = f.links.registry != REGISTRY_VERSION
@@ -182,7 +231,13 @@ priv fn deliver_content(
         return
     }
     if t == INDEX || t == STRUCTURAL_INDEX {
-        if f.order.prohibited { return }
+        if f.order.prohibited {
+            // P8-28 is a finding of the segment. It does not replace a violation of the index itself.
+            if try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } is .Err(v) {
+                batch.content.push(ForwardCheck { position: frame.position, fault: .Some(content_fault(t, v.reason)) })
+            }
+            return
+        }
         let .Some(covered) = basis else { return }
         match try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } {
             .Ok(c) => {
@@ -196,6 +251,12 @@ priv fn deliver_content(
         return
     }
     if f.order.stopped { return }
+    if t == KEYS {
+        let issue = key_fault(f, header, plain, bytes)
+        if issue.code == .UnsupportedCritical { f.order.stopped = true }
+        batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+        return
+    }
     let result = try {
         let c = inspect_content(header, t, open_header(t,f.links.registry), f.order.scope.base)?
         typed_payload(mut c, header, bytes, t, foreign, mut f.formed, mut f.order.terms.spellings, true)?

@@ -57,6 +57,9 @@ pub struct ForwardFrames {
     priv position: u64 = 0
     priv direct: Vec<DirectPayload> = []
     priv current: PayloadLocation = .Absent
+    /// The offset of the refused head in the last payload, and the ordinary frame that holds its bytes.
+    priv cut: Option<u64> = .None
+    priv refused: Option<u64> = .None
     priv scratch: Vec<u8> = []
 }
 
@@ -118,6 +121,8 @@ priv fn step_signalled(
     let head = f.links.last
     let links = f.links.step(item, at_limit)?
     f.current = .Absent
+    f.cut = .None
+    f.refused = .None
     f.scratch.clear()
     if links.opener {
         f.position = 0
@@ -174,6 +179,9 @@ priv fn forward_payload(
         if direct && (link.link != .Broken || link.pending) && check.state == .Verified {
             entry.bytes = std.mem.replace(mut f.scratch, [])
             f.current = .Direct(f.direct.len())
+        } else if direct && (link.link != .Broken || link.pending) && f.cut is .Some(_) {
+            entry.bytes = std.mem.replace(mut f.scratch, [])
+            f.refused = .Some(f.direct.len())
         }
         f.direct.push(move entry)
     }
@@ -207,8 +215,9 @@ priv fn forward_check(
     }
     if check.plain is .Some(p) { f.scratch = range_bytes(d[p.from..p.to]) }
     let w = gts.cbor.Walker.new()
-    if refused_head(mut w, f.scratch, e.frame_type ?? 0) < f.scratch.len() {
-        f.scratch.clear()
+    let cut = refused_head(mut w, f.scratch, e.frame_type ?? 0)
+    if cut < f.scratch.len() {
+        f.cut = .Some(cut)
         return over_capacity(.NestingDepth, gts.cbor.NESTING_LIMIT + 1)
     }
     f.current = .Scratch

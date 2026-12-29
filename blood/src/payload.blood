@@ -142,13 +142,11 @@ priv fn reserve_header(
 /// A typed decision only wins if its deciding bytes precede the
 /// refused head. Unknown payload tags do not end the depth walk.
 priv fn inspect_payload(
-    d: [u8], e: Envelope, bytes: [u8], cut: u64, registry: u64, base: Option<u64>,
+    c: [u8], t: u64, plain: bool, bytes: [u8], cut: u64, registry: u64, base: Option<u64>,
     mut budget: Budget, mut spellings: Spellings, mut result: Content,
 ) -> Option<Finding> {
-    let t = e.frame_type ?? 0
-    if (t == SEALED || t == KEYS) && e.storage != .Plain { return .Some(content_fault(t, .ForbiddenCombination)) }
+    if (t == SEALED || t == KEYS) && !plain { return .Some(content_fault(t, .ForbiddenCombination)) }
     if t == SEALED { return .None }
-    let c = d[e.at[4]..e.at[5]]
     let content = inspect_content(c, t, open_header(t,registry), base) catch {
         gts.cbor.Violation { at, reason } => { return .Some(content_fault(t, reason)) }
     }
@@ -200,6 +198,10 @@ priv fn judge_content(
     }
     if terms.stopped && e.frame_type != .Some(INDEX) && e.frame_type != .Some(STRUCTURAL_INDEX) {
         s.states[i].admitted = false
+    }
+    if terms.stopped && s.states[i].foreign_parity {
+        // P1-38 gives the finding of an unknown geometry only while the fold runs.
+        s.report.frames[i].findings.retain { f => f.code != .UnknownEnumerationValue }
     }
     let content = Content {}
     if s.states[i].admitted && e.frame_type == .Some(STATE_PAGE) {
@@ -261,10 +263,13 @@ priv fn judge_content(
             } else if !verified { s.states[i].admitted = false }
             return
         }
+        let header = d[e.at[4]..e.at[5]]
+        let t = e.frame_type ?? 0
+        let plain = e.storage == .Plain
         let issue = if p.plain is .Some(span) {
-            inspect_payload(d, e, d[span.from..span.to], p.cut, s.registry, base, mut budget, mut terms.spellings, mut content)
+            inspect_payload(header, t, plain, d[span.from..span.to], p.cut, s.registry, base, mut budget, mut terms.spellings, mut content)
         } else {
-            inspect_payload(d, e, p.decoded, p.cut, s.registry, base, mut budget, mut terms.spellings, mut content)
+            inspect_payload(header, t, plain, p.decoded, p.cut, s.registry, base, mut budget, mut terms.spellings, mut content)
         }
         if issue is .Some(f) {
             if f.code == .UnsupportedCritical { terms.stopped = true }
