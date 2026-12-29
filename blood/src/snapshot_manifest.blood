@@ -11,6 +11,7 @@ pub struct SnapshotManifest {
     pub terms: u64
     pub quads: u64
     pub graphs: u64
+    priv location: Option<LocatedBlock> = .None
     priv descriptors: Option<(u64, LocatedBlock)> = .None
     priv embedded: Map<u64, Vec<u8>> = Map.new()
     priv families: Map<u64, LocatedBlock> = Map.new()
@@ -25,7 +26,7 @@ priv fn native_manifest(d: [u8], loc: LocatedBlock) -> SnapshotManifest fails { 
     let terms = gts.cbor.read_uint(d, mut at)?
     let quads = gts.cbor.read_uint(d, mut at)?
     let graphs = gts.cbor.read_uint(d, mut at)?
-    let result = SnapshotManifest { pin: loc.pin, dataset: stored_id(d, digest), terms, quads, graphs }
+    let result = SnapshotManifest { location: .Some(loc), pin: loc.pin, dataset: stored_id(d, digest), terms, quads, graphs }
     let count = gts.cbor.read_array(d, mut at)?
     if count < 6 || count > 11 { fail .Structure }
     let previous: u64 = 0
@@ -145,4 +146,12 @@ pub fn SnapshotManifest.graph_count(m: SnapshotManifest, mut work: SnapshotWork,
     if !read.missing.is_empty() { fail .Withheld }
     if read.entries.is_empty() { fail .Absent }
     (read.entries[0].count,move read.verified)
+}
+
+/// Reopen the selected pinned manifest under a separate verification
+/// pass. The range source must identify the same immutable publication.
+pub fn SnapshotManifest.reopen(m: SnapshotManifest,mut work: SnapshotWork)
+    -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
+    let .Some(loc) = m.location else { fail .NoLocation }
+    fetch_native_manifest(mut work,loc)?
 }
