@@ -8,6 +8,7 @@ import contextlib
 import csv
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -23,10 +24,13 @@ HERE = Path(__file__).resolve().parent
 PAIRED_EVIDENCE = ("Blood paired reader claims", "Blood PF-dist consumer decisions")
 
 
-def tests():
+def tests(checkout):
+    # The extraction test requires the tree cases of the corpus that governs the checkout.
+    cases = checkout.resolve() / "vectors/v2/PF-files/safe-extraction.json"
     run = subprocess.run(
         ["blood", "test", "--release", "--json"],
         cwd=HERE,
+        env={**os.environ, "GTS_EXTRACTION_CASES": str(cases)},
         stdout=subprocess.PIPE,
         check=False,
     )
@@ -503,7 +507,7 @@ def main():
     ]
     sources = {p.stem: p.read_text().splitlines() for p in paths}
     structure, requirements, labels = outline_lines(args.observer, docs, sources)
-    passed = tests()
+    passed = tests(args.checkout)
     if args.observer:
         with contextlib.redirect_stdout(sys.stderr):
             passed.update(check_crypto.check(args.checkout, args.observer))

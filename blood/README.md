@@ -1636,13 +1636,15 @@ production security decisions.
 
 ## Checks
 
-Tests and builds need Clang 16 or later. Run from the repository root.
+Tests and builds need Clang 16 or later. Run from the repository root. `SPEC_ROOT` is
+the absolute path of the checkout with the specification and corpus. The extraction
+tests require its file tree cases and fail without them.
 
 ```bash
 mkdir -p .stage
 cd blood
 blood check
-blood test
+GTS_EXTRACTION_CASES="$SPEC_ROOT/vectors/v2/PF-files/safe-extraction.json" blood test
 blood lint
 blood build conformance.main -o ../.stage/blood-observe
 ../.stage/blood-observe ../vectors/v2 --chunking
