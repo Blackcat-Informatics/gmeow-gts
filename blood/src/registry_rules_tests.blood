@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Every opener of the file declares registry 3 and BLAKE3-256.
+priv fn current_openers(file: [u8], segments: u64) -> bool fails { ReadStopped } {
+    let r = read(file, ReadOptions {})?
+    if r.segments.len() != segments { return false }
+    for s in r.segments {
+        if s.registry_version != .Some(3) || s.hash_algorithm != .Some(1) || s.header_identifier is .None { return false }
+    }
+    true
+}
+
+test "P2 no writer, profile, storage election or content changes the registry or the hash of a new segment" {
+    let graph = IriGraph { iris: ["urn:s", "urn:p"], quads: [Quad { subject: 0, predicate: 1, object: 0, graph: .None }] }
+    let plain = Writer.new()
+    plain.iri_graph(graph)?
+    let _ = plain.commit()
+    let file = plain.finish()
+    assert current_openers(file, 1)?
+    let refs = Writer.with_references()
+    let _ = refs.blob(b"content", .Some("text/plain"))
+    let _ = refs.commit()
+    assert current_openers(refs.finish(), 1)?
+    assert current_openers(StreamWriter.new().finish(true)?, 1)?
+    assert current_openers(BundleWriter.new().finish(.Commit)?, 1)?
+    assert current_openers(FilesWriter.new().finish(.IndexParity)?, 1)?
+    // The canonical constructor, compaction and a segment with sealed frames.
+    assert current_openers(graph.canonical(Capacity {})?, 1)?
+    let .Written(compacted) = compact(file, ReadOptions {}, CompactOptions { profile: .Some(4) })?.result else { fail BadIndexFixture {} }
+    assert current_openers(compacted, 1)?
+    let sealed = admission_example(["header", "keys", "sealed", "commit"], .None)?
+    assert read(sealed, ReadOptions {})?.segments[0].frames.any({ f => f.frame_type == .Some(SEALED) })
+    assert current_openers(sealed, 1)?
+    provide { PlainConversion } {
+        let source = std.enc.hex_decode_vec(MINIMAL_SOURCE)?
+        let .Converted { file: converted, proof: _ } = convert_graph(source, Capacity {})? else { fail BadIndexFixture {} }
+        assert current_openers(converted, 1)?
+    }
+    // An append after a clean end, and a resync opener after a torn item.
+    let appended = file.clone()
+    let next = Writer.for_append(mut appended, ReadOptions {})?
+    let _ = next.commit()
+    append(mut appended, next.finish())
+    assert current_openers(appended, 2)?
+    let torn = file.clone()
+    append(mut torn, b"\x8b\x02")
+    let restart = Writer.for_append(mut torn, ReadOptions {})?
+    let _ = restart.commit()
+    append(mut torn, restart.finish())
+    let r = read(torn, ReadOptions {})?
+    assert r.segments.len() == 2 && r.segments[1].registry_version == .Some(3) && r.segments[1].hash_algorithm == .Some(1)
+    assert torn[..file.len()] == file
+}
+
+test "P2 a foreign segment keeps its bytes and content after it opens a new registry 3 segment" {
+    let w = Writer.new()
+    let _ = w.commit()
+    let foreign = w.finish()[..PLAIN.len()].to_vec()
+    foreign[3] = 2
+    let file = foreign.clone()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    let _ = next.blob(b"new", .None)
+    let _ = next.commit()
+    assert file == foreign
+    append(mut file, next.finish())
+    assert file[..foreign.len()] == foreign
+    let r = read(file, ReadOptions {})?
+    assert r.segments.len() == 2
+    assert r.segments[0].registry_version == .Some(2) && r.segments[1].registry_version == .Some(3)
+    assert r.segments[0].length == foreign.len()
+}
+
+test "P2 the uncommitted and unprotected tails are reported once and closing items stay outside them" {
+    let w = Writer.new()
+    let _ = w.commit()
+    for i in 0u64..5 { let _ = w.blob([i.to_u8()], .None) }
+    let r = read(w.finish(), ReadOptions {})?
+    let tails: u64 = 0
+    for f in r.segments[0].frames { for x in f.findings { if x.code == .UncommittedTail { tails += 1; assert x.count == .Some(5) } } }
+    for x in r.segments[0].findings { assert x.code != .UncommittedTail }
+    assert tails == 1
+    // A short span leaves no protected prefix when the parity frame itself is out of reach.
+    let p = Writer.new()
+    let _ = p.blob(b"protected content", .None)
+    let _ = p.commit()
+    let file = p.finish_indexed(true)?
+    let limited = read(file, ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 24 } })?
+    let s = limited.segments[0]
+    let unprotected: u64 = 0
+    for x in s.findings {
+        if x.code == .UnprotectedTail {
+            unprotected += 1
+            let parity = s.frames[s.frames.len() - 1]
+            assert parity.frame_type == .Some(PARITY)
+            assert x.offset == .Some(PLAIN.len()) && x.length == .Some(parity.offset - PLAIN.len())
+        }
+    }
+    for f in s.frames { for x in f.findings { assert x.code != .UnprotectedTail } }
+    assert unprotected == 1
+    assert s.items > s.frames.len() + 1
+}
