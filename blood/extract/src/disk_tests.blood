@@ -20,7 +20,7 @@ priv fn site(t: std.r#test.TempDir) -> Site needs { std.sys.Fs } fails { std.sys
 
 priv fn planned(move tree: Vec<gts.TreeEntry>) -> Plan needs { Posix } fails { HostRefusal } {
     let policy = gts.ExtractionPolicy { hard_links: true, special_files: true, symbolic_links: true }
-    let r = plan(move tree, policy, current_principal(TIME))
+    let r = plan(move tree, policy, current_principal(TIME), Map.new())
     match move r {
         .Ok(p) => p
         .Err(list) => { fail HostRefusal { code: list[0].code.clone() } }
@@ -84,7 +84,7 @@ test "extract disk writes reversible names" {
         let t = std.r#test.TempDir.new()?
         defer t.close_quiet()
         let s = site(t)?
-        let r = plan([node(["a:b"], file("x"))], gts.ExtractionPolicy { reversible: true }, current_principal(TIME))
+        let r = plan([node(["a:b"], file("x"))], gts.ExtractionPolicy { reversible: true }, current_principal(TIME), Map.new())
         let .Ok(p) = move r else { assert false; return }
         let pair = extract(move p, s.base, "out", .None)?
         assert pair.0 is .Published(done) && done.reversible
@@ -332,6 +332,17 @@ priv fn case_entry(c: std.json.Cursor) -> Option<gts.TreeEntry> fails { std.json
     .Some(e)
 }
 
+/// The Unicode keys of the letter e with an acute accent in both forms. The
+/// corpus needs no other.
+priv fn accent_keys() -> Map<str, Vec<str>> {
+    let whole = "\u{e9}"
+    let parts = "e\u{301}"
+    let keys: Map<str, Vec<str>> = Map.new()
+    keys.insert(whole.clone(), [whole.clone(), whole.clone(), whole.clone(), parts.clone(), whole.clone(), parts.clone(), whole.clone()])
+    keys.insert(parts.clone(), [parts.clone(), parts.clone(), whole.clone(), parts.clone(), whole.clone(), parts.clone(), parts.clone()])
+    keys
+}
+
 test "extract disk gives the corpus results for every tree case" {
     provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
         // A corpus without tree cases gives none here. A named corpus must have some.
@@ -341,8 +352,6 @@ test "extract disk gives the corpus results for every tree case" {
         let cases = std.json.Cursor.new(std.bytes.of_str(text)).field("cases")?
         let published: u64 = 0
         let refused: u64 = 0
-        // Cases that this extractor refuses for a reason of its own.
-        let other: Vec<str> = []
         while cases.next_elem()? is .Some(row) {
             let .Some(input) = row.opt_field("input")? else { continue }
             let .Some(rows) = input.opt_field("entries")? else { continue }
@@ -351,7 +360,8 @@ test "extract disk gives the corpus results for every tree case" {
             while rows.next_elem()? is .Some(item) {
                 if case_entry(item)? is .Some(e) { tree.push(e.clone()) } else { verified = false }
             }
-            if !verified { other.push("content_not_verified"); continue }
+            // The extractor cannot receive such a tree. The reader of the tree refuses it.
+            assert verified
             let policy = gts.ExtractionPolicy {
                 reversible: input.field("mapping")?.as_str()? == "reversible", reserved: json_texts(input.field("reserved_names")?)?,
                 hard_links: json_flag(input, "allow_hardlinks")?, symbolic_links: json_flag(input, "allow_symlinks")?,
@@ -359,11 +369,10 @@ test "extract disk gives the corpus results for every tree case" {
             let expected = row.field("result")?
             let t = std.r#test.TempDir.new()?
             defer t.close_quiet()
-            let r = plan(move tree, policy, current_principal(TIME))
+            let r = plan(move tree, policy, current_principal(TIME), accent_keys())
             if expected.field("decision")?.as_str()? == "refused" {
                 let found = codes(r)
                 assert !found.is_empty() && std.sys.Fs.list(t.path())?.is_empty()
-                if found.contains("name_keys_unavailable") { other.push("name_keys_unavailable"); continue }
                 let wanted = expected.field("refusals")?
                 while wanted.next_elem()? is .Some(e) { assert found.contains(e.field("code")?.as_str()?) }
                 refused += 1
@@ -383,6 +392,28 @@ test "extract disk gives the corpus results for every tree case" {
             (move pair.1).close()
             published += 1
         }
-        assert named == .None || published > 0 && refused > 0
+        assert named == .None || published == 2 && refused == 14
+    }
+}
+
+priv fn listed(name: str) -> Vec<Vec<u8>> { [std.bytes.of_str(name)] }
+
+test "extract disk writes the tree of a verified read" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let rwx: Vec<gts.FilePermission> = [.OwnerRead, .OwnerWrite, .OwnerExecute]
+        let f = gts.FilesWriter.new()
+        f.entry(gts.TreeEntry { path: listed("a"), kind: file("first"), permissions: rwx.clone(), modified: .Some((99, 1)) })?
+        f.entry(gts.TreeEntry { path: listed("b"), kind: .HardLink(listed("a")), permissions: rwx.clone(), modified: .Some((99, 1)) })?
+        f.entry(gts.TreeEntry { path: listed("p"), kind: .Fifo, permissions: rwx.clone() })?
+        let bytes = f.finish(.Commit)?
+        let report = gts.read(bytes, gts.ReadOptions {})?
+        let pair = extract(planned(report.file_tree()?)?, s.base, "out", .None)?
+        assert pair.0 is .Published(_)
+        assert std.sys.Fs.read_text("${s.base}/out/b")? == "first"
+        assert object_at(AT_FDCWD, std.bytes.of_str("${s.base}/out/a"))?.modified == (99, 1)
+        (move pair.1).close()
     }
 }

@@ -147,9 +147,11 @@ priv fn planned_rows(entries: [gts.TreeEntry], mapped: [gts.ExtractionEntry], so
 
 /// Plan the extraction of a tree without touching the host. The bytes of
 /// each regular file are those of its verified blob. The result lists every
-/// refusal in path order. No refusal gives a plan.
+/// refusal in path order. No refusal gives a plan. The keys are the seven
+/// of gts.plan_extraction for names outside ASCII, from the caller's Unicode
+/// data. Such a name without its keys is refused.
 pub fn plan(
-    move tree: Vec<gts.TreeEntry>, policy: gts.ExtractionPolicy, principal: Principal,
+    move tree: Vec<gts.TreeEntry>, policy: gts.ExtractionPolicy, principal: Principal, keys: Map<str, Vec<str>>,
 ) -> Result<Plan, Vec<gts.ExtractionRefusal>> {
     let entries = move tree
     let rooted = false
@@ -170,8 +172,6 @@ pub fn plan(
         }
         mapped.push(move item)
     }
-    let keys: Map<str, Vec<str>> = Map.new()
-    for name in gts.names_needing_keys(mapped, policy) { keys.insert(name.clone(), gts.ascii_keys(name) ?? []) }
     let refusals = gts.plan_extraction(mut mapped, policy, keys)
     for r in adapter_refusals(entries) { refusals.push(r.clone()) }
     let places: Map<str, u64> = Map.new()

@@ -356,8 +356,8 @@ node belongs to its segment, and equal labels in one segment are one node.
 
 The separate package `blood/extract` performs safe host extraction version `1` on Linux. It calls
 the host through handles, so it uses foreign functions. The library `gts` uses none. Read the
-tree and verify its blobs first. The package takes the same `gts.TreeEntry` values that the writer
-takes, and `RegularFile` holds the verified bytes.
+whole file first. `Report.file_tree` gives its `gts.TreeEntry` values when every check of the
+profile passes and the file holds the verified bytes of every regular file.
 
 `plan` checks the whole tree without the host. It returns every refusal, or a plan with the digest
 of the finished tree. `extract` then builds a private tree beside the destination, reads it back,
@@ -366,7 +366,7 @@ of host calls.
 
 ```blood
 let principal = extract.current_principal((1700000000, 0))
-let planned = extract.plan(move tree, gts.ExtractionPolicy {}, principal)
+let planned = extract.plan(report.file_tree()?, gts.ExtractionPolicy {}, principal, Map.new())
 if planned is .Ok(p) {
     let pair = extract.extract(move p, "/srv/archive", "out", .None)?
     // pair.0 is Published, Refused or Indeterminate.
@@ -383,7 +383,8 @@ The package has these limits:
 
 - It refuses extended attributes, access control lists, sockets and devices, with or without permission.
 - It refuses a file or directory whose mode stops its owner from reading it, because it could not check the result.
-- In exact mode it refuses a name outside ASCII, because it has no Unicode data.
+- It has no Unicode data. In exact mode it refuses a name outside ASCII unless the caller gives its seven
+  collision keys in the last argument of `plan`.
 - The tree digest covers names, types, modes, owners, modification times, links and content. It does not cover
   extended attributes or access times.
 - It reports owner names, group names, archive records and the permissions of symbolic links as not applied.

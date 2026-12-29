@@ -22,7 +22,7 @@ priv fn codes(r: Result<Plan, Vec<gts.ExtractionRefusal>>) -> Vec<str> {
 }
 
 test "extract plan schedules creation before metadata with the root last" {
-    let r = plan([node(["docs", "a.txt"], file("a")), node(["docs"], .Directory)], gts.ExtractionPolicy {}, owner())
+    let r = plan([node(["docs", "a.txt"], file("a")), node(["docs"], .Directory)], gts.ExtractionPolicy {}, owner(), Map.new())
     assert codes(r).is_empty()
     assert r is .Ok(p) && p.entries.len() == 3 && p.steps.len() == 5 && p.steps[0].entry == 1 && p.steps[1].entry == 2
         && p.steps[2].metadata && p.steps[4].metadata && p.steps[4].entry == 0
@@ -32,7 +32,7 @@ test "extract plan refuses a missing parent, an attribute and an unreadable mode
     let hidden = node(["b"], file("b"))
     hidden.permissions = [.OwnerWrite]
     hidden.attributes = [(b"security.capability".to_vec(), [1])]
-    let r = plan([node(["docs", "a.txt"], file("a")), move hidden], gts.ExtractionPolicy {}, owner())
+    let r = plan([node(["docs", "a.txt"], file("a")), move hidden], gts.ExtractionPolicy {}, owner(), Map.new())
     let list = codes(r)
     assert list.len() == 4
     assert list.contains("missing_parent") && list.contains("security_xattr_refused")
@@ -42,7 +42,7 @@ test "extract plan refuses a missing parent, an attribute and an unreadable mode
 test "extract plan refuses a hard link whose metadata differs from its file" {
     let link = node(["b"], .HardLink([b"a".to_vec()]))
     link.permissions = [.OwnerRead]
-    let r = plan([node(["a"], file("a")), move link], gts.ExtractionPolicy { hard_links: true }, owner())
+    let r = plan([node(["a"], file("a")), move link], gts.ExtractionPolicy { hard_links: true }, owner(), Map.new())
     assert codes(r) == ["hardlink_metadata_mismatch"]
 }
 
@@ -51,7 +51,7 @@ test "extract plan refuses links, special files, set-id modes and other owners b
     set_id.permissions.push(.SetUserId)
     set_id.owner_id = .Some(0)
     let r = plan([node(["a"], .SymbolicLink(b"d".to_vec())), node(["b"], .HardLink([b"d".to_vec()])), node(["c"], .Fifo), move set_id],
-        gts.ExtractionPolicy {}, owner())
+        gts.ExtractionPolicy {}, owner(), Map.new())
     let list = codes(r)
     for code in ["symlink_refused", "hardlink_refused", "special_refused", "setid_refused", "privileged_owner_refused"] {
         assert list.contains(code)

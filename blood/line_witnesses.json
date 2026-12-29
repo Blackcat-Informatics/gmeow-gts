@@ -7747,5 +7747,8 @@
   ["PF-files", 549, 553, "4f99f681ffc08f59e3ed2440ca0a2b35fcfe0606c47a2b58752731554e2c518d", "extract.extract disk leaves an unsafe reversal alone and recovers under authority"],
   ["PF-files", 443, 444, "4a47e44cbafa00c0404ce6de7cde3b53c69508269de07a2155b469e067db0b01", "extract.extract plan schedules creation before metadata with the root last"],
   ["PF-files", 476, 476, "ea29391452b52b07dc61e7ff910b86d9779bccd460511d282377cc53c777b6be", "extract.extract plan schedules creation before metadata with the root last"],
-  ["PF-files", 452, 452, "ed5ccf946d1269460cb41e1ed79496aaf3b706c5bd84e430aefd8bad9229bf47", "extract.extract plan refuses links, special files, set-id modes and other owners by default"]
+  ["PF-files", 452, 452, "ed5ccf946d1269460cb41e1ed79496aaf3b706c5bd84e430aefd8bad9229bf47", "extract.extract plan refuses links, special files, set-id modes and other owners by default"],
+  ["PF-files", 408, 409, "acc4ae06a9c397057d4e3b7f421cb32351db85fb2f007abd2173f14cee93c715", "gts.PF-files a verified read gives back every entry that the writer took"],
+  ["PF-files", 409, 410, "eef444307e69c9387c735fc5383e078d043d277bb1b592f0d977a7ecb9b96853", "gts.PF-files no tree comes from a file that lacks the verified bytes of an entry"],
+  ["PF-files", 450, 450, "d2a22502e3ee81cf409666b3f34b6423eb9dd14bd7078e1947f1860f550d8ba8", "gts.PF-files no tree comes from a file that lacks the verified bytes of an entry"]
 ]
