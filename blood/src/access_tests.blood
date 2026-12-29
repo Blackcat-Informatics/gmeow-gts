@@ -622,3 +622,215 @@ test "P1 a clear payload is refused for depth only where its check and the order
     }
     assert wrong == 0
 }
+/// The findings of one quads frame over an IRI (id 0), a blank node (1), an integer (2) and an
+/// unreadable triple (3), given as rows of subject, predicate and object.
+priv fn row_findings(rows: [[u8; 3]]) -> Report fails { Refused, ReadStopped } {
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:a"), .Blank(b"b".to_vec()), .Value(.Uint(7))], [])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x03\x81\x82\x04\x01\x02\x01")
+    // The predicate of the triple is the blank node.
+    let _ = emit(mut w, 1, c, b"\x82\x81\x84\x04\x81\x00\x81\x01\x81\x00\x80")
+    // One predicate value for all rows keeps the runs apart from the question.
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x84\x81\x82\x81\x01")
+    put_uint(mut p, rows.len())
+    let runs: Vec<(u8, u64)> = []
+    for r in rows {
+        if runs.len() > 0 && runs[runs.len() - 1].0 == r[1] { runs[runs.len() - 1].1 += 1 }
+        else { runs.push((r[1], 1)) }
+    }
+    put_array(mut p, runs.len())
+    for r in runs {
+        put_array(mut p, 2)
+        put_uint(mut p, r.0.to_u64())
+        put_uint(mut p, r.1)
+    }
+    for column in [2u64, 0] {
+        put_array(mut p, rows.len())
+        let last: u8 = 0
+        for r in rows {
+            let v = r[column]
+            if v >= last { put_uint(mut p, (v - last).to_u64()) } else { p.push_byte(0x20 + (last - v - 1)) }
+            last = v
+        }
+    }
+    quad_frame(mut w, rows.len(), p)
+    let _ = w.commit()
+    read(w.finish(), ReadOptions {})?
+}
+
+test "P3 the first condition that holds drops or holds a row and a frame reports each code once" {
+    // Subject, predicate and object of one row, then the counts of forward_reference, opaque_term and
+    // position_constraint, the lines, and whether the content digest is present.
+    let cases: [(Vec<[u8; 3]>, u64, u64, u64, u64, bool)] = [
+        ([[0u8, 0, 2]].to_vec(), 0, 0, 0, 1, true),
+        // An undefined id comes before an unreadable term and before a position rule.
+        ([[3u8, 0, 9]].to_vec(), 1, 0, 0, 0, true),
+        ([[0u8, 1, 9]].to_vec(), 1, 0, 0, 0, true),
+        // An unreadable term comes before a position rule, and holds the row.
+        ([[0u8, 1, 3]].to_vec(), 0, 1, 0, 0, false),
+        ([[2u8, 0, 0]].to_vec(), 0, 0, 1, 0, true),
+        // Two rows of each kind and one sound row.
+        ([[0u8, 0, 9], [1, 0, 9], [0, 0, 3], [1, 0, 3], [2, 0, 0], [2, 0, 1], [0, 0, 0]].to_vec(), 1, 1, 1, 1, false),
+    ]
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        let r = row_findings(c.0)?
+        let f = r.segments[0].frames[2].findings
+        let .Some(fold) = r.content else { fail BadIndexFixture {} }
+        let right = finding_count(f, .ForwardReference) == c.1 && finding_count(f, .OpaqueTerm) == c.2
+            && finding_count(f, .PositionConstraint) == c.3 && f.len() == c.1 + c.2 + c.3
+            && fold.lines.len() == c.4 && (r.content_digest is .Present(_)) == c.5
+        if !right { wrong |= 1 << i }
+    }
+    assert wrong == 0
+}
+
+test "P3 unreadable terms keep their ids and a frame reports each of the three codes once" {
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:s"), .Blank(b"b".to_vec())], [])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x02\x83\x82\x02\x02\x82\x04\x04\x82\x01\x01\x02\x10")
+    let p = std.bytes.Bytes.new()
+    // Ids 2 and 3 have lexical forms that are not UTF-8.
+    p.push_bytes(b"\x82\x83\x87\x02\x82\x00\x00\x82\x01\x01\x42\xff\xfe\x82\x01\x01\x82\x00\x00\x80")
+    // Ids 4 and 5 name a later id. Ids 6 and 7 have a blank node as predicate.
+    p.push_bytes(b"\x84\x04\x84\x00\x00\x00\x00\x84\x00\x00\x01\x01\x84\x18\x64\x18\x64\x00\x00")
+    p.push_bytes(b"\x84\x01\x81\x00\x81\x05\x45urn:o\x80")
+    let _ = emit(mut w, 1, c, p)
+    // The objects are ids 8, 2, 4 and 6.
+    quad_frame(mut w, 4, b"\x84\x81\x82\x81\x01\x04\x81\x82\x00\x04\x84\x08\x25\x02\x02\x84\x00\x00\x00\x00")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let f = r.segments[0].frames
+    assert f[1].fold == .Folded && f[1].findings.len() == 3
+    for code in [FindingCode.IllFormedTerm, FindingCode.ForwardReference, FindingCode.PositionConstraint] {
+        assert finding_count(f[1].findings, code) == 1
+    }
+    assert f[2].findings.len() == 1 && f[2].findings[0].code == .OpaqueTerm
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    // The IRI after the unreadable terms still has id 8.
+    assert fold.lines.len() == 1 && fold.terms.contains(ContentTerm.Iri("urn:o"))
+    assert r.content_digest == .Absent
+}
+
+test "P3 a binding or an entry with a triple leaf that breaks a position rule is held at any depth" {
+    let pair = std.bytes.Bytes.new()
+    pair.push_bytes(b"\x82\x02\x82")
+    let absent: [u8; 32] = [5; 32]
+    put_bytes(mut pair, absent)
+    pair.push_bytes(b"\x41u")
+    // Ids 0, 1 and 2 are an IRI, a blank node and an integer.
+    let iri: Vec<u8> = b"\x82\x01\x00".to_vec()
+    let blank: Vec<u8> = b"\x82\x01\x01".to_vec()
+    let number: Vec<u8> = b"\x82\x01\x02".to_vec()
+    let away: Vec<u8> = pair.view_of().to_vec()
+    let triple: Vec<u8> = b"\x82\x03\x83".to_vec()
+    for part in [iri.clone(), iri.clone(), away.clone()] { append(mut triple, part) }
+    let cases: [(Vec<u8>, Vec<u8>, bool)] = [
+        (iri.clone(), iri.clone(), false), (blank.clone(), iri.clone(), false), (away.clone(), iri.clone(), false),
+        (number.clone(), iri.clone(), true), (triple.clone(), iri.clone(), true),
+        (iri.clone(), blank.clone(), true), (iri.clone(), number.clone(), true),
+        (iri.clone(), away.clone(), true), (iri.clone(), triple.clone(), true),
+    ]
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        for deep in [0u64, 1, 300] {
+            let leaf: Vec<u8> = []
+            for j in 0..deep {
+                append(mut leaf, b"\x82\x03\x83")
+                append(mut leaf, iri)
+                append(mut leaf, iri)
+            }
+            append(mut leaf, b"\x82\x03\x83")
+            append(mut leaf, c.0)
+            append(mut leaf, c.1)
+            append(mut leaf, away)
+            for binding in [false, true] {
+                let w = Writer.new()
+                let _ = w.term_quads([.Iri("urn:a"), .Blank(b"b".to_vec()), .Value(.Uint(7))], [])?
+                if binding {
+                    let digest = w.blob(b"blob", .None)
+                    let content = std.bytes.Bytes.new()
+                    content.push_bytes(b"\x81\x01")
+                    let p = std.bytes.Bytes.new()
+                    p.push_bytes(b"\x81\x82")
+                    p.push_bytes(leaf)
+                    p.push_bytes(b"\x82\x01\x82\x01")
+                    put_bytes(mut p, digest)
+                    let _ = emit(mut w, 6, content, p)
+                } else { suppress_term(mut w, leaf) }
+                let _ = w.commit()
+                let r = read(w.finish(), ReadOptions {})?
+                let f = r.segments[0].frames[if binding { 2u64 } else { 1 }].clone()
+                let held = finding_count(f.findings, .OpaqueTerm) == 1 && r.content_digest == .Absent
+                if f.fold != .Folded || held != c.2 { wrong |= 1 << i }
+            }
+        }
+    }
+    assert wrong == 0
+}
+
+test "P3 a refused weight forms no whole nested term" {
+    // The whole texts of these terms together exceed 16 GB. Their ids take three columns of small integers.
+    let n: u64 = 60000
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:a")], [])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x01\x81\x82\x04")
+    put_uint(mut c, n)
+    c.push_bytes(b"\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x04")
+    for column in 0..3 {
+        put_array(mut p, n)
+        for i in 0..n { put_uint(mut p, if column == 2 { i } else { 0 }) }
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    let row = std.bytes.Bytes.new()
+    row.push_bytes(b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81")
+    put_uint(mut row, n)
+    row.push_bytes(b"\x81\x00")
+    quad_frame(mut w, 1, row)
+    let _ = w.commit()
+    // No credit is left for a call of L1.
+    let cap = Capacity { labelled_bytes_per_read: 100000, labelling_units: 0 }
+    let r = read(w.finish(), ReadOptions { capacity: cap })?
+    assert r.findings.len() == 1 && r.findings[0].code == .LabellingRefused
+    assert r.findings[0].reason == .Some(.RefusalWeight) && r.findings[0].position is .None
+    assert r.segments[0].findings.len() == 1 && r.segments[0].findings[0].reason == .Some(.RefusalWeight)
+    assert r.content is .Some(fold) && fold.lines.len() == 1
+}
+
+priv fn plain_row(s: u64, p: u64, o: u64) -> Quad { Quad { subject: s, predicate: p, object: o, graph: .None } }
+
+test "P3 no vocabulary changes a fold and a writer declares arrival for terms and rows out of order" {
+    let rdf = [
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+        "http://www.w3.org/2002/07/owl#sameAs", "urn:x", "urn:y",
+    ]
+    let plain = ["urn:a", "urn:b", "urn:c", "urn:x", "urn:y"]
+    let quads: [Quad] = [plain_row(4, 2, 3), plain_row(3, 1, 4), plain_row(3, 0, 1), plain_row(4, 2, 4)]
+    for i in 0..2 {
+        let names: Vec<str> = []
+        for n in if i == 0 { rdf } else { plain } { names.push(n.clone()) }
+        let w = Writer.new()
+        // The terms and the rows are written from the last to the first.
+        let terms: Vec<WriteTerm> = []
+        for j in 0..5 { terms.push(.Iri(names[4 - j].clone())) }
+        let rows: Vec<Quad> = []
+        for q in quads { rows.push(plain_row(4 - q.subject, 4 - q.predicate, 4 - q.object)) }
+        let _ = w.term_quads(terms, rows)?
+        let _ = w.commit()
+        let r = read(w.finish(), ReadOptions {})?
+        assert faults(r).is_empty()
+        let .Some(g) = r.iri_graph else { fail BadIndexFixture {} }
+        for j in 0..5 { assert g.iris[j] == names[j] }
+        assert g.quads.len() == 4 && r.visible_content is .Some(v) && v.lines == 4
+        for q in quads { assert g.quads.contains(q) }
+    }
+}
