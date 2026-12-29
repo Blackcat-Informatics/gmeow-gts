@@ -33,6 +33,10 @@ priv fn asset_pin(d: [u8], field: gts.cbor.Span) -> gts.AssetPin fails { BadExpe
 }
 
 priv fn frozen_crate(data: [u8],l: gts.ClearLayout) -> (gts.FrozenSource,gts.AssetPin,Vec<u8>) fails { BadExpectation } {
+    shipment_release(data,l,false)?
+}
+
+priv fn shipment_release(data: [u8],l: gts.ClearLayout,encrypted: bool) -> (gts.FrozenSource,gts.AssetPin,Vec<u8>) fails { BadExpectation } {
     let selection = gts.graph_state(data,gts.ReadOptions {},l.release) catch { _ => { fail BadExpectation {} } }
     let .Found(state) = selection else { fail BadExpectation {} }
     let schema = gts.AssetPin.of(release_asset(state,"urn:x:a")?)
@@ -46,10 +50,23 @@ priv fn frozen_crate(data: [u8],l: gts.ClearLayout) -> (gts.FrozenSource,gts.Ass
     if d[fields[0].from..fields[0].to] != b"\x6agts2 state" || number(d,fields[1])? != 1
         || number(d,fields[3])? != 0 || schema != asset_pin(d,fields[4])? || layout != asset_pin(d,fields[5])?
         || asset_pin(d,fields[6])? != gts.AssetPin.of(image) || gts.AssetPin.of(image).digest != l.initial
-        || d[fields[7].from..] != b"\x82\x18\x40\x18\x44\x82\x65clear\x81\x01\x81\x01" { fail BadExpectation {} }
+        || d[fields[7].from..fields[8].from] != b"\x82\x18\x40\x18\x44" || d[fields[9].from..] != b"\x81\x01" { fail BadExpectation {} }
+    let protection = record(d,fields[8],2)?
+    let label = observation_text(d,protection[0])?
+    let size = if encrypted {
+        let key = record(d,protection[1],2)?
+        let value = octets(d,key[1])?
+        if number(d,key[0])? != 2 || d[value.from..value.to] != [0x20u8;32] { fail BadExpectation {} }
+        value.to-value.from
+    } else {
+        if d[protection[1].from..protection[1].to] != b"\x81\x01" { fail BadExpectation {} }
+        0
+    }
+    let private_slots = gts.private_definition(number(d,fields[1])?,label,size) catch { _ => { fail BadExpectation {} } }
+    if private_slots != encrypted { fail BadExpectation {} }
     let bytes = octets(d,fields[2])?
     let instance = key_id(d[bytes.from..bytes.to])?
-    if instance != [0x11u8;32] { fail BadExpectation {} }
+    if instance != (if encrypted { [0x12u8;32] } else { [0x11u8;32] }) { fail BadExpectation {} }
     let source = gts.FrozenSource { release: l.release,definition,instance,epoch: 0,schema,layout }
     (move source,policy,move image)
 }

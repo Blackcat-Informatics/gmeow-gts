@@ -4602,5 +4602,21 @@
   ["P12", 788, 789, "a4929eed02ddb8959ffbf1decd0c79d4ef3a0c706eee392462b84719d503d0e2", "P12/working-evidence.json#6"],
   ["P12", 825, 826, "38480c3b6c1985d6c5d1aa15ee86a0333ef8d553ebdae2dbf58ad1fde1215034", "P12/working-evidence.json#7"],
   ["P12", 783, 786, "f4fd6ada2224eaa366989ce6b64d9f633e89863daa54ffee358aa40727e11356", "gts.P12 only continuous publication permits retaining verified nodes"],
-  ["P12", 825, 826, "38480c3b6c1985d6c5d1aa15ee86a0333ef8d553ebdae2dbf58ad1fde1215034", "gts.P12 only continuous publication permits retaining verified nodes"]
+  ["P12", 825, 826, "38480c3b6c1985d6c5d1aa15ee86a0333ef8d553ebdae2dbf58ad1fde1215034", "gts.P12 only continuous publication permits retaining verified nodes"],
+  ["P12", 212, 213, "63921983ba1e4d4372b4a88248236e5f04c7ce27530daf14c781b64e4654001f", "P12/publication.json#16"],
+  ["P12", 217, 219, "d3dbbe94356929ff2abbfddc4d51fe0be4f893782d7d44042c270ea667184c17", "P12/publication.json#17"],
+  ["P12", 243, 245, "7733e54ac54efa36e3908d08fdd17137f4560db75768bd47934b85bd06026d5f", "P12/publication.json#18"],
+  ["P12", 284, 287, "53e96a2fa7f736670bb4924bb206991452a067b391bd7b2f13d2a285231f2d78", "P12/publication.json#18"],
+  ["P12", 267, 269, "6865a1787fa5b3b63df664c77f2b7f6a910892003c00d448925cbf1a8f36332a", "P12/working-state-evidence/controls.json#0"],
+  ["P12", 309, 311, "9aecc59c4264c595421e2e032c297efbdb5304817bd2c6df7724553aa4e9537e", "P12/working-state-evidence/controls.json#0"],
+  ["P12", 205, 206, "1b5f03ba40047f9d29f31e0a2f6c308c0e6c475a4a6430737ef4620218957194", "P12/working-state-evidence/controls.json#1"],
+  ["P12", 267, 269, "6865a1787fa5b3b63df664c77f2b7f6a910892003c00d448925cbf1a8f36332a", "P12/working-state-evidence/controls.json#1"],
+  ["P12", 309, 311, "9aecc59c4264c595421e2e032c297efbdb5304817bd2c6df7724553aa4e9537e", "P12/working-state-evidence/controls.json#1"],
+  ["P12", 212, 213, "63921983ba1e4d4372b4a88248236e5f04c7ce27530daf14c781b64e4654001f", "P12/working-state-evidence/controls.json#2"],
+  ["P12", 933, 934, "04c14277c65a0539aade1a32c8e64cc5c2953b265a7b017c5e7707b4fd355787", "P12/working-state-evidence/controls.json#2"],
+  ["P12", 940, 941, "52e252547e2867246b71cc7487cc5bd2e0732c576a7f557bfddc9f4a161588cc", "P12/working-state-evidence/controls.json#2"],
+  ["P12", 206, 207, "74c8a0fb6a5774b5b9bbe54018a7094a19f23d3d72f6e5dabdc57887935f88e1", "P12/working-state-evidence/controls.json#3"],
+  ["P12", 942, 942, "a89786f67a0f0ba83b1a94826a4b1925660348c934dbb3ecd041f8130ce2dfa4", "P12/working-state-evidence/controls.json#3"],
+  ["P12", 255, 256, "4eaf988972cfa1fcffc768a341b3fdb25327f3badc2d162881c528ee354734c7", "P12/working-state-evidence/controls.json#4"],
+  ["P12", 937, 938, "592a9945e187328624db36c55bbe92e9b7f0be53dd0b0b5e2047098f91c60cff", "P12/working-state-evidence/controls.json#4"]
 ]

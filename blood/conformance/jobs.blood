@@ -170,6 +170,8 @@ priv fn job_row(
     if access == "operation" && (parts.before == "P12/working-state-evidence/controls.json" || parts.before == "P12/working-evidence.json") {
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
         let page = parts.before == "P12/working-evidence.json"
+        if !page && index >= 2 && index <= 4 { return failed_selection(mut out,root,m,job,id,index)? }
+        if !page && index < 2 { return interruption(mut out,root,m,job,id,index)? }
         if page && index >= 6 && index <= 13 { return shipment_receipt(mut out,root,m,job,id,index)? }
         if !page && index >= 15 && index <= 26 { return decision_job(mut out,root,m,job,id,true,index)? }
         if page && index < 6 || !page && index >= 5 && index <= 14 {
@@ -185,6 +187,7 @@ priv fn job_row(
     }
     if parts.before == "P12/publication.json" && access == "operation" {
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        if index >= 16 && index <= 18 { return private_transition(mut out,root,m,job,id,index)? }
         if index > 15 && (index < 20 || index > 43) { return false }
         table.open(root,m,parts.before)?
         let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }

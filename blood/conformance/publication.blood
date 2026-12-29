@@ -69,6 +69,10 @@ priv fn crate_update(l: gts.ClearLayout, s: gts.RecoveredImage, request: [u8], e
     let expected: u64 = 1
     let field: u64 = if edit == "private-present-zero" { 1 } else { 2 }
     match edit {
+        "interrupted-page" => {
+            id = [0x52;32]
+            changes.push((7,48))
+        }
         "private-present-zero" => changes.push((7,0))
         "first" | "other" | "conflicting" => {
             expected = 0

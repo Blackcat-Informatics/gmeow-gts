@@ -358,7 +358,19 @@ priv fn encode_update(d: [u8],l: ClearLayout,f: ClearFile,current: RecoveredImag
     (move bytes,written)
 }
 
+priv fn initial_slot(mut w: Writer,l: ClearLayout,revision: u64,bank: u64,i: u64,body: [u8],p: PageProtection) -> [u8;32] {
+    if p.salts.is_empty() { return emit(mut w,STATE_PAGE,slot_content(l,revision,bank,i,body.len()),body) }
+    let content = slot_content(l,revision,bank,i,((body.len()+255)/256)*256+80)
+    let ad = page_ad(w.opener_id,content,p.key_id)
+    let sealed = seal_page(ad,p.salts[bank*(l.pages.len()+1)+i],p.secret,body)
+    emit(mut w,STATE_PAGE,content,sealed)
+}
+
 priv fn initial_clear(l: ClearLayout, image: [u8],revision: u64) -> Vec<u8> {
+    initial_segment(l,image,revision,PageProtection.Clear())
+}
+
+priv fn initial_segment(l: ClearLayout,image: [u8],revision: u64,p: PageProtection) -> Vec<u8> {
     let w = Writer.new()
     let zero = std.bytes.Bytes.new()
     for i in 0..((l.pages.len()+7)/8) { zero.push_byte(0) }
@@ -370,8 +382,8 @@ priv fn initial_clear(l: ClearLayout, image: [u8],revision: u64) -> Vec<u8> {
             let payload = std.bytes.Bytes.new()
             payload.push_u64_le(0)
             payload.push_bytes(image[at..at+l.pages[i]])
-            let content = slot_content(l,revision,bank,i,payload.len())
-            let id = emit(mut w,STATE_PAGE,content,payload)
+            let id = initial_slot(mut w,l,revision,bank,i,payload,p)
+            payload.zeroize()
             ids.push_bytes(id)
             if bank == 0 { initial.push_bytes(id) }
             at += l.pages[i]
@@ -388,7 +400,8 @@ priv fn initial_clear(l: ClearLayout, image: [u8],revision: u64) -> Vec<u8> {
             decision.push_bytes(w.keys.unit_digest(directory))
             decision.push_bytes(zero)
         }
-        let _ = emit(mut w,STATE_PAGE,slot_content(l,revision,bank,l.pages.len(),decision.len()),decision)
+        let _ = initial_slot(mut w,l,revision,bank,l.pages.len(),decision,p)
+        decision.zeroize()
     }
     let _ = w.commit()
     w.finish()

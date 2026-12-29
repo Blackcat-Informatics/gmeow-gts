@@ -129,3 +129,37 @@ pub fn prepare_private(d: [u8],l: ClearLayout,u: ClearUpdate,key_id: [u8;32],sec
     let selected = recover_private(bytes,l,key_id,.Some(secret))?
     checked_update(move bytes,written,move selected,u)?
 }
+
+/// Initialize both banks of a fresh admitted epoch. Bind the ledger
+/// to the new secret and supply a new salt for every physical slot.
+pub fn initialize_private(l: ClearLayout,image: [u8],key_id: [u8;32],secret: [u8;32])
+    -> Vec<u8> needs { SecretUsage,PageEntropy } fails { RecoveryError } {
+    let n = l.pages.len()
+    if n == 0 { fail .Invalid }
+    if n > 4096 || l.definition_bytes > 1048576 { fail .Capacity }
+    validate_working_image(l,image)?
+    if AssetPin.of(image).digest != l.initial { fail .Invalid }
+    let slots = 2*(n+1)
+    if !SecretUsage.reserve_encryptions(slots) { fail .Capacity }
+    let salts: Vec<[u8;32]> = []
+    for i in 0..slots {
+        let .Some(salt) = PageEntropy.fresh() else { fail .Unavailable }
+        if salts.contains(salt) { fail .Unavailable }
+        salts.push(salt)
+    }
+    let p = PageProtection { key_id,secret,salts: move salts }
+    defer std.mem.volatile_zero(mut p.secret)
+    let d = initial_segment(l,image,2,p)
+    let f = working_file(d,l,true)?
+    let state = recover_private(d,l,key_id,.Some(secret))?
+    defer std.mem.volatile_zero(mut state.image)
+    if state.decision != 0 || state.generation != 0 || state.image.view_of() != image { fail .Invalid }
+    for i in 0..=n {
+        let .Some(a) = open_private_slot(f,d,l,0,i,key_id,secret)? else { fail .Invalid }
+        defer a.zeroize()
+        let .Some(b) = open_private_slot(f,d,l,1,i,key_id,secret)? else { fail .Invalid }
+        defer b.zeroize()
+        if a.view_of() != b.view_of() { fail .Invalid }
+    }
+    d
+}
