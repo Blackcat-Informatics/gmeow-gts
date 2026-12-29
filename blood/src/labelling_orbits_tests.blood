@@ -41,6 +41,7 @@ priv fn labelled_graph(mask: u64,reverse: bool,symmetries: u64) -> (str,[u64;3],
         include_line(mut cost,30)
         partition_line(mut lines,mut free,move row)
     }
+    if mask != 0 { check_stable_pairs(free)? }
     assert fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
     let digest = canonical_line_digest(mut lines)
     let .Some(stats) = labels.statistics else { fail BadExample {} }
@@ -274,5 +275,134 @@ test "L1 shortcut counterexamples preserve source ties, certificate precedence a
         shared.push("x0 <p> x1")
         shared.push("x0 <p> x2")
         check_local_order(shared,order)?
+    }
+}
+
+// For directed edges with one predicate a line class is determined by
+// its two endpoint colours and whether the occurrences share one node.
+// A loop contributes one label [0,1], distinct from [0] and [1].
+priv fn edge_class(line: MaskedLine,colours: [u64;3]) -> u64 {
+    let a = line.nodes[0]
+    let b = line.nodes[1]
+    if a == b { 9+colours[a] } else { 3*colours[a]+colours[b] }
+}
+
+priv fn stable_pair(lines: [MaskedLine],colours: [u64;3],n: u64) -> bool {
+    let counts = [[0u64;27];3]
+    for line in lines {
+        let a = line.nodes[0]
+        let b = line.nodes[1]
+        let k = edge_class(line,colours)
+        counts[a][k] += 1
+        if a != b { counts[b][12+k] += 1 }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            if colours[i] == colours[j] && counts[i] != counts[j] { return false }
+        }
+    }
+    true
+}
+
+// Enumerate every partition on up to three nodes independently of the
+// queue. Each stable pair must refine every intermediate partition.
+priv fn check_stable_pairs(lines: [MaskedLine]) needs { ReadSignal } fails { ReadStopped } {
+    let selected: Vec<u64> = []
+    for i in 0..lines.len() { selected.push(i) }
+    let cells = initial_cells(lines,mut selected)
+    let n = cells.nodes.len()
+    let stable: Vec<[u64;3]> = []
+    for colours in [[0u64,0,0],[0,0,1],[0,1,0],[0,1,1],[0,1,2]] {
+        if stable_pair(lines,colours,n) { stable.push(colours) }
+    }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let previous = [0u64;12]
+    let queued = [false;12]
+    let pops: u64 = 0
+    walk_cells(lines,mut cells,.None,mut credit) { before,p,popped =>
+        let groups = [0u64;12]
+        let start: u64 = 0
+        while start < p.order.len() {
+            for i in start..start+p.size[start] { groups[p.order[i]] = start }
+            start += p.size[start]
+        }
+        if popped is .Some(splitter) {
+            pops += 1
+            assert pops <= 2*p.order.len()
+            assert queued[splitter]
+            for k in 0..splitter { assert !queued[k] }
+            queued[splitter] = false
+            check_fragments(lines,before,splitter,previous,groups,mut queued)
+        } else {
+            queued[0] = true
+            queued[n] = true
+        }
+        for v in 0..p.order.len() {
+            assert p.pending[v] == queued[v]
+            previous[v] = groups[v]
+        }
+        for colours in stable {
+            for i in 0..n {
+                for j in 0..i {
+                    if colours[before.nodes[i].id] == colours[before.nodes[j].id] { assert groups[i] == groups[j] }
+                }
+            }
+            for i in 0..lines.len() {
+                for j in 0..i {
+                    if edge_class(lines[before.lines[i].id],colours) == edge_class(lines[before.lines[j].id],colours) {
+                        assert groups[n+i] == groups[n+j]
+                    }
+                }
+            }
+        }
+    }?
+    for pending in queued { assert !pending }
+    let actual = [0u64;3]
+    for node in cells.nodes { actual[node.id] = node.colour }
+    assert stable_pair(lines,actual,n)
+    for x in cells.lines {
+        for y in cells.lines {
+            assert (x.colour == y.colour) == (edge_class(lines[x.id],actual) == edge_class(lines[y.id],actual))
+        }
+    }
+}
+
+// Reconstruct the labels directly from the two columns. Check all
+// vertices including non-neighbours, independently of the sparse walk.
+priv fn check_fragments(lines: [MaskedLine],cells: Cells,splitter: u64,prior: [u64;12],
+    after: [u64;12],mut queued: [bool;12]) {
+    let n = cells.nodes.len()
+    let total = n+lines.len()
+    let keys: Vec<Vec<u64>> = []
+    for v in 0..total {
+        let key: Vec<u64> = []
+        for w in 0..total {
+            if prior[w] != splitter || (v < n) == (w < n) { continue }
+            let id = cells.nodes[if v < n { v } else { w }].id
+            let line = lines[cells.lines[if v < n { w-n } else { v-n }].id]
+            if id == line.nodes[0] { key.push(if id == line.nodes[1] { 2 } else { 1 }) }
+            else if id == line.nodes[1] { key.push(3) }
+        }
+        key.sort()
+        keys.push(move key)
+    }
+    for v in 0..total {
+        let offset = prior[v]
+        for w in 0..total {
+            if prior[w] != prior[v] { continue }
+            let i: u64 = 0
+            while i < keys[w].len() && i < keys[v].len() && keys[w][i] == keys[v][i] { i += 1 }
+            if i < keys[v].len() && (i == keys[w].len() || keys[w][i] < keys[v][i]) { offset += 1 }
+        }
+        assert after[v] == offset
+    }
+    for start in 0..total {
+        let sizes = [0u64;12]
+        for v in 0..total { if prior[v] == start { sizes[after[v]] += 1 } }
+        if sizes[start] == 0 { continue }
+        let omit = start
+        for k in start..total { if sizes[k] > sizes[omit] { omit = k } }
+        let pending = queued[start]
+        for k in start..total { if sizes[k] > 0 { queued[k] = pending || k != omit } }
     }
 }
