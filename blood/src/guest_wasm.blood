@@ -48,11 +48,7 @@ priv fn wasm_label(d: [u8],mut p: u64) -> str fails { GuestFailure } {
 }
 
 priv fn wasm_arity(label: str) -> u64 fails { GuestFailure } {
-    match label {
-        "input" | "output" => 4
-        "read" | "write" => 6
-        _ => { fail .Unsupported }
-    }
+    numeric_arity(label)?+2
 }
 
 priv fn wasm_stack(d: [u8],names: [str]) -> u64 fails { GuestFailure } {
@@ -107,6 +103,19 @@ pub fn compile_wasm(mut meter: GuestMeter,d: [u8],pin: AssetPin,entry: str,allow
     if AssetPin.of(d) != pin { fail .Invalid }
     if d.len() < 8 || d[..8] != b"\x00asm\x01\x00\x00\x00" { fail .Invalid }
     let p: u64 = 8
+    // Check the section directory before selecting the supported
+    // function subset. A start function is forbidden even if empty.
+    while p < d.len() {
+        let section = wasm_byte(d,mut p)?
+        let span = wasm_range(d,mut p)?
+        if section == 8 {
+            let at = span.from
+            let _ = wasm_number(d[..span.to],mut at,false)?
+            if at != span.to { fail .Invalid }
+            fail .Unsupported
+        }
+    }
+    p = 8
     let types: Vec<u64> = []
     let names: Vec<str> = []
     let last: u8 = 0

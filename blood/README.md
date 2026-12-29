@@ -639,6 +639,21 @@ program and its grants within the admitted invocation. Call `compile_wasm`
 or check a cached entry with `reuse_wasm` before `invoke_wasm`. Only the
 successful result carries staged bytes. Publication is a separate step.
 
+The Lua interpreter accepts one returned table with a single function,
+local bindings, decimal integers, addition, floor division, remainder,
+`byte`, `char` and the same four host calls. Use `numeric_program` to
+select either interpreter by its descriptor and `NumericProgram.invoke`
+to run it. Each Lua call has a fresh handle and string pool. Its meter
+charges three instructions to form and return the entry table, then one
+per compiled operation. It reserves 32 bytes for initialization, 16 for
+the handle and 64 per operation for stack, local and string slots.
+
+The two published crate programs return the same bytes and image for
+44 plus 2 and for 44 plus 65491. Their common successful range ends there.
+For 44 plus 65492 the Wasm store writes the low 16 bits, zero. The Lua
+program passes 256 to `char` and traps before staging a write. Compare
+their results only on the stated inputs.
+
 Use a fresh `guest_meter` for each invocation. Revision 1 counts the
 program length twice for work, once per pass. It reserves 512 bytes
 plus 64 bytes per program byte for compiler storage. A cache hit costs the same. The runtime charges cumulative

@@ -127,3 +127,37 @@ test "P12 dirty charges count shared packed bytes and presence once" {
     let r = try { m.touch(f,8,1)? }
     assert r is .Err(.Capacity(.Dirty))
 }
+
+// Handle and indexes only. Wasm adds an address and capacity, and Lua
+// supplies a trailing string on calls that send bytes to the host.
+priv fn numeric_arity(label: str) -> u64 fails { GuestFailure } {
+    match label {
+        "input" | "output" => 2
+        "read" | "write" => 4
+        _ => { fail .Unsupported }
+    }
+}
+
+/// An admitted entry uses one selected runtime for the entire invocation.
+pub enum NumericProgram {
+    Wasm(WasmEntry)
+    Lua(LuaEntry)
+}
+
+pub fn numeric_program(mut meter: GuestMeter,e: Executable,code: [u8],available: bool)
+    -> NumericProgram fails { GuestFailure } {
+    if !available || e.abi != 1 { fail .Unsupported }
+    match e.runtime {
+        "wasm-core-1" => .Wasm(compile_wasm(mut meter,code,e.code,e.entry,e.imports)?)
+        "lua-5.4" => .Lua(compile_lua(mut meter,code,e.code,e.entry,e.imports)?)
+        _ => { fail .Unsupported }
+    }
+}
+
+pub fn NumericProgram.invoke(program: NumericProgram,mut meter: GuestMeter,l: ClearLayout,g: NumericGrant,
+    image: [u8],input: [u8]) -> GuestResult fails { GuestFailure } {
+    match program {
+        .Wasm(w) => invoke_wasm(mut meter,w,l,g,image,input)?
+        .Lua(p) => invoke_lua(mut meter,p,l,g,image,input)?
+    }
+}

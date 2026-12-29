@@ -45,9 +45,8 @@ priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 
             } else if part.starts_with("PF-") {
                 if !line.starts_with("# Profile $part: ") { return n }
             } else {
-                let title = line.split_once(": ") catch { _ => {
-                    line.split_once(". ") catch { _ => { return n } }
-                } }
+                let separator = if line.starts_with("# Part $part. ") { ". " } else { ": " }
+                let .Ok(title) = try { line.split_once(separator)? } else { return n }
                 if title.before != "# Part $part" || title.after == "" { return n }
                 let expected = "| [$part](v2/$part.md) | ${title.after} |"
                 let found = false
