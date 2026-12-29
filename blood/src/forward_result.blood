@@ -69,7 +69,7 @@ priv fn feed_past(mut past: ForwardPast, offset: u64, bytes: [u8]) {
 /// keeps the report and any earlier batches it needs. The wire
 /// reader retains the preceding prefix for candidate scans.
 pub struct ForwardRead {
-    priv first_bytes: Option<std.bytes.Bytes> = .None
+    priv first_stream: Option<FirstStream> = .None
     priv retain_units: bool = false
     priv carrier_header: bool = false
     priv carrier: CarrierPlacement = .Absent
@@ -125,8 +125,8 @@ pub fn ForwardRead.include_first(mut r: ForwardRead) fails { ForwardUnavailable 
 }
 
 priv fn end_first(mut r: ForwardRead) -> bool {
-    let .Some(bytes) = std.mem.replace(mut r.first_bytes,.None) else { return false }
-    r.result.delegated = .Some(read_first(bytes,r.result.capacity))
+    let .Some(stream) = std.mem.replace(mut r.first_stream,.None) else { return false }
+    r.result.delegated = .Some(finish_first_stream(move stream))
     true
 }
 
@@ -533,11 +533,11 @@ pub fn ForwardRead.next(
 ) -> Option<FrameBatch> fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
     if r.failed { fail ForwardUnavailable.Terminated }
     errdefer r.wipe()
-    if std.mem.replace(mut r.first_bytes,.None) is .Some(buffer) {
+    if std.mem.replace(mut r.first_stream,.None) is .Some(stream) {
         let start = at
         count_remainder(mut r.wire,d,mut at)?
-        buffer.push_bytes(d[start..at])
-        r.first_bytes = .Some(move buffer)
+        feed_first(mut stream,d[start..at])
+        r.first_stream = .Some(move stream)
         return .None
     }
     if r.rejected {
@@ -580,9 +580,9 @@ pub fn ForwardRead.next(
         let w = gts.cbor.Walker.new()
         let dispatch = generation(mut w, item.prefix, 0, item.end)
         if dispatch == .Other && r.result.dual_reader && first_version(mut w,item.prefix,0) == .Some(1) {
-            let bytes = std.bytes.Bytes.new()
-            bytes.push_bytes(item.prefix)
-            r.first_bytes = .Some(move bytes)
+            let stream = new_first_stream(r.result.capacity)
+            feed_first(mut stream,item.prefix)
+            r.first_stream = .Some(move stream)
             return .None
         }
         if dispatch == .Other {

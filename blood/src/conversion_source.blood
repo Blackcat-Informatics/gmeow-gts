@@ -174,9 +174,23 @@ priv fn lacks_footer(mut w: gts.cbor.Walker, d: [u8], start: u64) -> bool fails 
 priv fn source_extent(mut w: gts.cbor.Walker, d: [u8], start: u64) -> gts.cbor.Extent fails { OutsideSourceView } {
     let result = w.walk(d, start)
     if !(result is .TooDeep { .. }) { return result }
-    let at = start
-    let pending: u64 = 1
+    let scan = DeepSource { at: start }
+    deep_source_extent(mut scan,d)?
+}
+
+// Resume only at the start of a head. A partial string or an impossible
+// child count can become complete when the next input slice arrives.
+priv struct DeepSource {
+    at: u64 = 0
+    pending: u64 = 1
+}
+
+priv fn deep_source_extent(mut scan: DeepSource,d: [u8]) -> gts.cbor.Extent fails { OutsideSourceView } {
+    let at = scan.at
+    let pending = scan.pending
     while pending != 0 {
+        scan.at = at
+        scan.pending = pending
         let h = match gts.cbor.read_head(d, at) {
             .Whole(head) => head
             .Cut => { return .Torn }

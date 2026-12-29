@@ -38,10 +38,27 @@ test "P9 S1 tagged genesis resolves a local zstd dictionary and gzip before fold
     append(mut file,header)
     let joined = read_first(file,Capacity {})
     assert joined.segments.len() == 2 && joined.segments[1].terms.is_empty()
+    let stream = new_first_stream(Capacity {})
+    feed_first(mut stream,file)
+    assert stream.offset == file.len() && stream.item.is_empty()
+    assert stream.header == header && stream.walk.result.segments[0].quads == first.segments[0].quads
+    feed_first(mut stream,terms)
+    feed_first(mut stream,rows[..rows.len()-1])
+    assert stream.item.len() == rows.len()-1
+    let torn = finish_first_stream(move stream)
+    assert torn.torn == .Some(file.len()+terms.len())
+    assert torn.segments[1].offset == file.len()-header.len()
+    assert torn.segments[1].terms == first.segments[0].terms && torn.segments[1].quads.is_empty()
     file[header.len()+terms.len()-1] ^= 1
     let bad = read_first(file,Capacity {})
     assert bad.diagnostics[0].0 == "DamagedFrame" && bad.diagnostics[0].1 == header.len()
     assert bad.segments[0].opaque[0] == header.len()
+    for cap in [Capacity {},Capacity { items_per_read: 2 },Capacity { decoded_bytes_per_frame: 4 }] {
+        let damaged = new_first_stream(cap)
+        feed_first(mut damaged,file)
+        let outcome = finish_first_stream(move damaged)
+        assert outcome.encode() == read_first(file,cap).encode()
+    }
     assert offer_first(b"\xa1\x61v\x02",Capacity {}) is .None
 }
 
@@ -86,5 +103,29 @@ test "P9 the first version pair controls both claims and preserves the entire de
         assert single.segments.is_empty() && dual.segments.is_empty()
         assert single.findings.len() == 1 && single.findings[0].code == code
         assert single.findings == dual.findings
+    }
+}
+test "P9 streaming resumes a deep definite item and distinguishes cuts from invalid heads" {
+    let file: Vec<u8> = Vec.filled(4096,0x81)
+    file.push_bytes(b"\xa1\x61k\xc2\x59\x20\x00")
+    for i in 0..8192 { file.push(0x41) }
+    file.push_bytes(b"\xa1\x61t\x61x\x1c\x81")
+    for end in [4095u64,4101,4102,4103,12294,12295,12300,file.len()] {
+        let expected = read_first(file[..end],Capacity {})
+        for size in [1u64,13,4096,file.len()] {
+            let stream = new_first_stream(Capacity {})
+            let at: u64 = 0
+            while at < end {
+                let limit = std.num.min(end,at+size)
+                feed_first(mut stream,file[at..limit])
+                at = limit
+            }
+            let actual = finish_first_stream(move stream)
+            assert actual.encode() == expected.encode()
+            if end == file.len() {
+                assert actual.items.len() == 2 && actual.items[1].0 == 12295
+                assert actual.torn == .None
+            }
+        }
     }
 }

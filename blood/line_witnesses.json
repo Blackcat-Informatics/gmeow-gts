@@ -7094,5 +7094,8 @@
   ["P9", 930, 931, "31d1fbc93a6bf058c9813ae794ded8e19fd099df217d7ffe5c3c2a957121ad2c", "P9/convert__compaction-equal.json#0"],
   ["P7", 2846, 2846, "9222ea93c46fa2e1b278c738975fb8a4ec27438054d7032cbe4e64ec7ff538dd", "Local P9 recompaction"],
   ["P7", 2859, 2859, "3406263ba3ca58030389e014fa8ceba28ee9846a93d036f58e34cf8e88a3ddb7", "Local P9 recompaction"],
-  ["P7", 2865, 2865, "ba409d8ff42c63c094bd7bf88c7a29442bedfbc287808e2343fa5705bb6cde9e", "Local P9 recompaction"]
+  ["P7", 2865, 2865, "ba409d8ff42c63c094bd7bf88c7a29442bedfbc287808e2343fa5705bb6cde9e", "Local P9 recompaction"],
+  ["P9", 311, 312, "a259573ecf1ba85354749ae6dc437f3433099a91df00a19a567b03ce16789ca3", "gts.P9 streaming resumes a deep definite item and distinguishes cuts from invalid heads"],
+  ["P9", 314, 314, "b3bb37b47a4f8ef07e908011538175c927280b2ff0c6c9905f0985826f6baa23", "gts.P9 streaming resumes a deep definite item and distinguishes cuts from invalid heads"],
+  ["P9", 93, 95, "a17a11db47f10b5bd9a17683495f487242060f93399b235b929036395206ac19", "gts.P9 S1 tagged genesis resolves a local zstd dictionary and gzip before folding"]
 ]

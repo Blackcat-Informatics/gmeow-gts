@@ -64,6 +64,12 @@ priv fn dictionary_decode(raw: [u8], encoded: [u8], limit: u64) -> Vec<u8> fails
 
 priv fn source_payload(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, catalog: SourceCatalog, limit: u64) -> SourcePayload
     fails { OutsideSourceView, gts.cbor.Violation } {
+    source_payload_with_header(mut w,d,d,m,catalog,limit)?
+}
+
+// Catalogue spans address the segment header even when the frame arrives separately.
+priv fn source_payload_with_header(mut w: gts.cbor.Walker, header: [u8], d: [u8], m: LegacyMap,
+    catalog: SourceCatalog, limit: u64) -> SourcePayload fails { OutsideSourceView, gts.cbor.Violation } {
     let .Some(x) = m.fields.get_cloned("x") else { return .Direct(direct_size(d, m)?) }
     if source_major(d, x) != 4 { return .Unavailable }
     let chain = source_array(mut w, d, x)?
@@ -88,7 +94,7 @@ priv fn source_payload(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, catalog: S
             bytes = move decoded
         } else if codec.name == "zstd" {
             let result = try {
-                if codec.dictionary is .Some(dict) { dictionary_decode(d[dict.from..dict.to], bytes, bound)? }
+                if codec.dictionary is .Some(dict) { dictionary_decode(header[dict.from..dict.to], bytes, bound)? }
                 else { std.compress.zstd.decompress(bytes, bound)? }
             }
             if result is .Err(.OutputTooLarge) { return .Limit }

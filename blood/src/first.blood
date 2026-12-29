@@ -151,13 +151,13 @@ priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: 
     s.blob_metadata.insert(name,move merged)
 }
 
-priv fn FirstWalk.frame(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,m: LegacyMap,s: u64)
+priv fn FirstWalk.frame(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,m: LegacyMap,s: u64,header: [u8])
     -> str fails { OutsideSourceView,gts.cbor.Violation } {
     let kind = source_string(d,legacy_field(m,"t")) ?? ""
     if m.fields.contains("sig") { r.result.segments[s].signed_frames.push(at) }
     if direct_size(d,m)? > r.cap.stored_bytes_per_frame { return "RecursionLimit" }
     let bound = std.num.min(r.left,r.cap.decoded_bytes_per_frame)
-    match source_payload(mut w,d,m,r.catalog,bound)? {
+    match source_payload_with_header(mut w,header,d,m,r.catalog,bound)? {
         .Direct(n) => {
             if n > bound { return "RecursionLimit" }
             r.left -= n
@@ -182,12 +182,12 @@ priv fn FirstWalk.frame(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,
     }
 }
 
-priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,end: u64)
+priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],start: u64,end: u64,at: u64,opener: [u8])
     -> str fails { OutsideSourceView,gts.cbor.Violation } {
-    let m = legacy_map(mut w,d,at,end)?
+    let m = legacy_map(mut w,d,start,end)?
     let header = m.fields.contains("gts") && !m.fields.contains("t")
     let index = r.result.items.len()-1
-    r.result.items[index] = (at,end-at,if header { "header" } else { "frame" })
+    r.result.items[index] = (at,end-start,if header { "header" } else { "frame" })
     let id = legacy_id(d,m,"id")?
     let valid = legacy_digest(d,m,header,true)? == id || legacy_digest(d,m,header,false)? == id
     let prior = r.prior
@@ -206,15 +206,24 @@ priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],at: u64,e
     }
     if r.result.segments.is_empty() { return "EmptyFile" }
     let s = r.result.segments.len()-1
-    if !valid || d[at] == 0xd9 {
+    if !valid || d[start] == 0xd9 {
         r.result.segments[s].opaque.push(at)
         return "DamagedFrame"
     }
     if prior != .Some(legacy_id(d,m,"prev")?) { r.result.diagnostics.push(("BrokenChain",at)) }
-    let error = r.frame(mut w,d,at,m,s)?
+    let error = r.frame(mut w,d,at,m,s,opener)?
     r.result.segments[s].ids.push(id)
     if !error.is_empty() { r.result.segments[s].opaque.push(at) }
     error
+}
+
+priv fn FirstWalk.accept(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],start: u64,end: u64,at: u64,opener: [u8]) {
+    r.result.items.push((at,end-start,"other"))
+    let error = r.item(mut w,d,start,end,at,opener) catch {
+        OutsideSourceView {} => { "DamagedFrame" }
+        gts.cbor.Violation { .. } => { "DamagedFrame" }
+    }
+    if !error.is_empty() { r.result.diagnostics.push((error,at)) }
 }
 
 /// Walk an S1 sequence without converting the frames to generation two.
@@ -236,14 +245,13 @@ pub fn read_first(d: [u8],cap: Capacity) -> FirstResult {
             } else { r.result.diagnostics.push(("DamagedFrame",at)) }
             break
         }
-        r.result.items.push((at,end-at,"other"))
-        let error = r.item(mut w,d,at,end) catch {
-            OutsideSourceView {} => { "DamagedFrame" }
-            gts.cbor.Violation { .. } => { "DamagedFrame" }
-        }
-        if !error.is_empty() { r.result.diagnostics.push((error,at)) }
+        r.accept(mut w,d,at,end,at,d)
         at = end
     }
+    finish_first(move r)
+}
+
+priv fn finish_first(move r: FirstWalk) -> FirstResult {
     if r.result.segments.is_empty() { r.result.diagnostics.push(("EmptyFile",0)) }
     r.complete()
     move r.result
@@ -313,4 +321,82 @@ pub fn read_generations(d: [u8],options: ReadOptions,keys: VerificationKeys,seal
     let report = read_cancellable(d,options,keys,sealing)?
     report.dual_reader = true
     .Current(move report)
+}
+
+// Codec spans refer to the current header. Keep it and the unfinished
+// item separately so consuming a frame releases its wire bytes.
+priv struct FirstStream {
+    walk: FirstWalk
+    framer: gts.cbor.Framer = gts.cbor.Framer.new()
+    deep: Option<DeepSource> = .None
+    header: Vec<u8> = []
+    item: Vec<u8> = []
+    offset: u64 = 0
+    stopped: bool = false
+}
+
+priv fn new_first_stream(cap: Capacity) -> FirstStream {
+    FirstStream { walk: FirstWalk { left: cap.decoded_bytes_per_read,cap: cap.clone() } }
+}
+
+priv fn feed_first(mut s: FirstStream,d: [u8]) {
+    let at: u64 = 0
+    let w = gts.cbor.Walker.new()
+    while at < d.len() && !s.stopped {
+        if s.walk.result.items.len() >= s.walk.cap.items_per_read {
+            s.walk.result.diagnostics.push(("RecursionLimit",s.offset))
+            s.stopped = true
+            return
+        }
+        let start = at
+        let status = gts.cbor.Progress.InFlight
+        if std.mem.replace(mut s.deep,.None) is .Some(scan) {
+            let n = std.num.min(d.len()-at,4096)
+            s.item.push_bytes(d[at..at+n])
+            at += n
+            let extent = deep_source_extent(mut scan,s.item) catch { OutsideSourceView {} => { .Undelimitable } }
+            match extent {
+                .Complete { end } => {
+                    at -= s.item.len()-end
+                    s.item.truncate(end)
+                    status = .Complete
+                }
+                .Torn => {
+                    s.deep = .Some(move scan)
+                    continue
+                }
+                _ => { status = .Undelimitable }
+            }
+        } else {
+            status = s.framer.consume(d,mut at)
+            s.item.push_bytes(d[start..at])
+            if status == .TooDeep {
+                s.framer = gts.cbor.Framer.new()
+                s.deep = .Some(DeepSource {})
+                at -= 1
+                s.item.truncate(s.item.len()-1)
+                continue
+            }
+        }
+        if status == .InFlight { return }
+        if status != .Complete {
+            s.walk.result.diagnostics.push(("DamagedFrame",s.offset))
+            s.stopped = true
+            return
+        }
+        let before = s.walk.result.segments.len()
+        s.walk.accept(mut w,s.item,0,s.item.len(),s.offset,s.header)
+        s.offset += s.item.len()
+        if s.walk.result.segments.len() != before {
+            s.header = std.mem.replace(mut s.item,[])
+        } else { s.item.truncate(0) }
+    }
+}
+
+priv fn finish_first_stream(move s: FirstStream) -> FirstResult {
+    if !s.stopped && !s.item.is_empty() {
+        s.walk.result.torn = .Some(s.offset)
+        s.walk.result.diagnostics.push(("TornAppendError",s.offset))
+    }
+    finish_first(move s.walk)
 }

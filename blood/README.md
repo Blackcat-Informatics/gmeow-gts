@@ -1332,7 +1332,14 @@ in the envelopes. Transformed input support covers terms and quads.
 Unsupported shapes can raise `OutsideSourceView`. Conversion does not
 establish the full S1 reader contract or independently compare all source
 and result visibility decisions. The reader claims `second_only` and
-refuses first-generation files with `UnsupportedGeneration`.
+refuses first-generation files with `UnsupportedGeneration` by default.
+
+Call `ForwardRead.include_first()` before supplying input to exercise P9
+delegation. After dispatch the reader folds each complete S1 item and
+retains the current header for its codec dictionary. It returns the S1
+result at the end of input. The item buffer can grow to the largest
+individual item and the returned fold and diagnostics grow with their
+contents. This path makes no fixed memory guarantee.
 
 The engine lacks multi-key and mixed clear and sealed writing, full forward
 access and checks for later parts and profiles. The package has no
