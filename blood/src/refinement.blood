@@ -4,37 +4,37 @@
 namespace gts
 
 
-/// An incidence holds all the free occurrence numbers of one node in
-/// one line. A record can name four lowered triples with two free
-/// leaves each. Pack their one-based numbers in four bits each. Zero
-/// pads a proper prefix, so unsigned order is L1 list order.
-@derive(Copy)
+/// L1 §4.1 labels contain every free position in increasing order.
+/// A record can repeat a blank across arbitrarily many terms.
 priv struct Incidence {
     vertex: u64
-    label: u64
-    elements: u64
+    label: Vec<u64>
 }
 
 priv fn connect_line(mut edges: Vec<Vec<Incidence>>, line: u64, ids: [u64]) {
+    let index: Map<u64,u64> = Map.new()
+    let links: Vec<Incidence> = []
     for i in 0..ids.len() {
         let node = ids[i]
-        let label: u64 = 0
-        let repeated = false
-        let shift: u64 = 32
-        for j in 0..ids.len() {
-            if ids[j] != node { continue }
-            if j < i {
-                repeated = true
-                break
-            }
-            shift -= 4
-            label |= (j + 1) << shift
+        if index.get_cloned(node) is .Some(slot) {
+            links[slot].label.push(i)
+        } else {
+            index.insert(node,links.len())
+            links.push(Incidence { vertex: node,label: [i] })
         }
-        if repeated { continue }
-        let elements = (32 - shift) / 4
-        edges[node].push(Incidence { vertex: line, label, elements })
-        edges[line].push(Incidence { vertex: node, label, elements })
     }
+    for link in links {
+        edges[link.vertex].push(Incidence { vertex: line,label: link.label.clone() })
+    }
+    edges[line] = move links
+}
+
+priv fn split_key_order(a: [Vec<u64>], b: [Vec<u64>]) -> Ordering {
+    for i in 0..std.num.min(a.len(),b.len()) {
+        let order = key_order(a[i],b[i])
+        if order != .Equal { return order }
+    }
+    a.len().cmp(b.len())
 }
 
 /// L1 §5.1 stores nodes before lines. Adding the node count to every
@@ -76,7 +76,7 @@ priv fn key_order(a: [u64], b: [u64]) -> Ordering {
 
 /// Only vertices with a nonempty key need to move. The untouched
 /// vertices stay in the first fragment, whose key is the empty list.
-priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<u64>]) {
+priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<Vec<u64>>]) {
     let c = p.colour[touched[0]]
     let end = c + p.size[c]
     let first = end - touched.len()
@@ -118,7 +118,7 @@ priv fn refine(
     cells: Cells, visit: (Cells, Partition, Option<u64>) -> (),
 ) -> u64 needs { ReadSignal } fails { ReadStopped } {
     let units: u64 = 0
-    let keys: Vec<Vec<u64>> = []
+    let keys: Vec<Vec<Vec<u64>>> = []
     for i in 0..edges.len() { keys.push([]) }
     let touched: Vec<u64> = []
     let lengths: Vec<u64> = Vec.filled(edges.len(), 0)
@@ -138,7 +138,7 @@ priv fn refine(
                 if p.size[p.colour[v]] == 1 { continue }
                 if lengths[v] == 0 { touched.push(v) }
                 lengths[v] += 1
-                sizes[v] += edge.elements
+                sizes[v] += edge.label.len()
             }
         }
         // L1 §8.6 item 4. Account for every nonempty key, even
@@ -149,32 +149,40 @@ priv fn refine(
             let next = start + 1
             while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
             let bucket: u64 = if next - start < p.size[p.colour[touched[start]]] { 1 } else { 0 }
-            // All charges of one split have a single observation
-            // point, independent of the order of vertices in the cell.
-            check_signal()?
+            // Aggregate the label sorts without spending a partial debit
+            // if the sum exceeds the credit. Allocation and key sorting
+            // each have their own cancellation point.
+            let sort = LabellingCredit { remaining: credit.remaining, stage: credit.stage }
+            let observed = false
             let scan = 2 * bucket
             for j in start..next {
                 let v = touched[j]
                 let t = lengths[v]
-                charge_product(mut credit, rounds(t), 2 * t + sizes[v])?
+                if t > 1 && !observed {
+                    if ReadSignal.cancelled(.Some(credit.stage),false) { fail .Cancelled }
+                    observed = true
+                }
+                charge_product(mut sort, rounds(t), 2 * t + sizes[v])?
                 scan += 2 + t + sizes[v]
             }
-            charge_product(mut credit, 1 + rounds(next - start + bucket), scan)?
+            credit.remaining = sort.remaining
+            debit(mut credit,scan)?
+            debit_product(mut credit,rounds(next - start + bucket),scan)?
             start = next
         }
         for i in c..c + p.size[c] {
             for edge in edges[p.order[i]] {
                 let v = edge.vertex
-                if lengths[v] != 0 { keys[v].push(edge.label) }
+                if lengths[v] != 0 { keys[v].push(edge.label.clone()) }
             }
         }
-        for v in touched { keys[v].sort() }
+        for v in touched { keys[v].sort_by { a,b => key_order(a,b) } }
         start = 0
         while start < touched.len() {
             let next = start + 1
             while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
             let group = touched.slice(start, next)
-            group.sort_by { a, b => key_order(keys[a], keys[b]) }
+            group.sort_by { a, b => split_key_order(keys[a], keys[b]) }
             split_cell(mut p, group, keys)
             start = next
         }

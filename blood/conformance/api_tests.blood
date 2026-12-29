@@ -97,8 +97,9 @@ test "the job adapter measures bytes and reports its own claim and result" {
                 continue }
             assert ok == .Some(true)
             observation.push_str("}")
-            let wanted = if choice == "first_and_second" { std.enc.hex_str(other) } else { expected.clone() }
-            assert std.json.Cursor.new(observation).field("read_result")?.as_str()? == wanted
+            let actual = std.json.Cursor.new(observation).field("read_result")?.as_str()?
+            if choice == "first_and_second" { assert actual == std.enc.hex_str(other) }
+            else { assert actual == expected }
         }
         std.sys.Fs.write("examples/P/x.bin", std.bytes.of_str("different"))?
         let invalid: Option<bool> = try { job_row(mut table, "examples", m, job, "P/x.json#0", mut out)? }

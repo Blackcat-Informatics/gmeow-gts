@@ -1210,6 +1210,21 @@ also contribute one record per distinct pair. A literal stored only as
 text contributes no pair. The reader includes accepted bindings and
 suppression entries in the digest even when their targets are unresolved.
 
+Use `label_lines` to exercise L1 directly on a sequence of `L1Line`
+values. Each term is a preorder list of `L1Atom` values. A triple takes
+three children. A direction is absent or carries the L1 tag `0x30` or
+`0x31`. Blank identifiers and constants are byte strings. The input
+check compares graph names and repeated lines before masking. The
+result lists the sources in position order with their component,
+local position and copy index. The walk limit and work credit are
+independent. This interface accepts in-memory sequences and counts
+that fit in unsigned 64-bit fields.
+
+`matches_relabelling` checks a bijection, the sorted lines it produces
+and their digest. Use `compare_labelling` to verify canonical order by
+recomputation. A limit refusal leaves that comparison undecided. A
+failed work debit stops the operation without a verdict.
+
 The reader stores a triple by the ids of its components. When a triple
 appears inside another triple, the labelled set gives it one term node and
 one record, even if several terms share it. The reader computes node

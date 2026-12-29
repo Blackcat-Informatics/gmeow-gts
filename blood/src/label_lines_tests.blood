@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "L1 typed inputs preserve empty identifiers and distinguish record masks from their bytes" {
+    let empty = label_lines([],0,0)?
+    assert std.enc.hex_str(empty.digest) == "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
+    assert empty.lines.is_empty() && empty.entries.is_empty() && empty.statistics.blank_nodes == 0
+    let row = L1Line { kind: 0x44,payload: [0x6d],terms: [[.Blank([])]] }
+    let ids: Map<Vec<u8>,u64> = Map.new()
+    let mask = mask_l1_line(row,mut ids)
+    assert std.enc.hex_str(mask.bytes) == "4400000000000000016d000000000000000104"
+    let labelled = label_lines([row],0,std.u64.MAX)?
+    assert labelled.entries.len() == 1 && labelled.entries[0].source.is_empty()
+    assert std.enc.hex_str(labelled.lines[0]) == "4400000000000000016d0000000000000001050000000000000000"
+}
+
+test "L1 refuses malformed lines in rule order before spending work" {
+    let q = L1Line { kind: 0x40,terms: [[.Blank([1])],[.Iri([2])],[.Blank([3])]] }
+    let ann = q.clone()
+    ann.kind = 0x42
+    ann.count = 1
+    let more = ann.clone()
+    more.count = 8
+    let zero = ann.clone()
+    zero.count = 0
+    let unknown = L1Line { kind: 0x45 }
+    let bad = q.clone()
+    bad.terms[1] = [.Blank([2])]
+    let binding = L1Line { kind: 0x41,terms: [[.Iri([])],[.Blank([])]] }
+    let invalid = L1Line { kind: 0x44,terms: [[.Triple,.Blank([])]] }
+    let direction = L1Line { kind: 0x43,terms: [[.Literal { lexical: [],datatype: [],language: .None,direction: .Some(0x32) }]] }
+    assert try { check_l1_input([unknown.clone(),unknown.clone()])? } is .Err(L1Refusal.Input(.Kind))
+    assert try { check_l1_input([unknown.clone(),q.clone(),q.clone()])? } is .Err(L1Refusal.Input(.Repeated))
+    assert try { check_l1_input([more,ann.clone()])? } is .Err(L1Refusal.Input(.Repeated))
+    let record = L1Line { kind: 0x44,payload: [255],terms: [[.Blank([])]] }
+    assert try { check_l1_input([record.clone(),record])? } is .Err(L1Refusal.Input(.Repeated))
+    assert try { check_l1_input([ann.clone(),zero.clone(),unknown.clone()])? } is .Err(L1Refusal.Input(.Count))
+    for item in [bad,binding,invalid,direction] {
+        assert try { check_l1_input([zero.clone(),unknown.clone(),item.clone()])? } is .Err(L1Refusal.Input(.Slot))
+    }
+    let input = [q,ann]
+    let ok = label_lines(input,std.u64.MAX,std.u64.MAX)?
+    assert ok.lines.len() == 2 && ok.lines[0].byte(0) == 0x40 && ok.lines[1].byte(0) == 0x42
+    ok.lines.swap(0,1)
+    assert compare_labelling(input,ok.lines,std.u64.MAX,std.u64.MAX)? is .Refuted
+}
+
+test "L1 carried graphs compare complete terms before masking" {
+    let empty = L1Line { kind: 0x43,terms: [[.Triple,.Blank([97]),.Iri([112]),.Blank([98])]] }
+    let row = L1Line { kind: 0x40,terms: [[.Blank([97])],[.Iri([112])],[.Blank([98])]],
+        graph: .Some([.Triple,.Blank([98]),.Iri([112]),.Blank([97])]) }
+    let ok = label_lines([row.clone(),empty.clone()],std.u64.MAX,std.u64.MAX)?
+    assert ok.lines.len() == 2 && ok.lines[1].byte(0) == 0x43 && ok.lines[1].byte(1) == 3
+    let other = L1Line { kind: 0x43,terms: [[.Triple,.Blank([97]),.Iri([112]),.Iri([111])]] }
+    let named = L1Line { kind: 0x40,terms: [[.Blank([120])],[.Iri([112])],[.Blank([121])]],
+        graph: .Some([.Triple,.Blank([98]),.Iri([112]),.Iri([111])]) }
+    let record = L1Line { kind: 0x44,terms: other.terms.clone() }
+    let accepted = label_lines([named,other,record],std.u64.MAX,std.u64.MAX)?
+    assert accepted.entries.len() == 4 && accepted.lines.len() == 3
+    row.graph = .Some(empty.terms[0].clone())
+    assert try { check_l1_input([row,empty])? } is .Err(L1Refusal.Graph { variant: 3,source: .None })
+    let x = L1Line { kind: 0x43,terms: [[.Blank([97,98])]] }
+    let y = L1Line { kind: 0x43,terms: [[.Blank([97])]] }
+    let bind = L1Line { kind: 0x41,terms: [[.Blank([97])],[.Triple,.Iri([]),.Blank([0]),.Iri([])]],
+        graph: .Some(x.terms[0].clone()) }
+    let ann = L1Line { kind: 0x42,count: 1,terms: [[.Blank([97])],[.Iri([])],[.Iri([])]],graph: .Some(y.terms[0].clone()) }
+    assert try { check_l1_input([x.clone(),bind.clone()])? } is .Err(L1Refusal.Graph { variant: 2,source: .Some(s) }) && s == [97,98]
+    assert try { check_l1_input([bind,x,ann,y])? } is .Err(L1Refusal.Graph { variant: 2,source: .Some(s) }) && s == [97]
+}
+
+test "L1 opaque payloads and annotation counts order the canonical sequence" {
+    let a = L1Line { kind: 0x44, payload: [0xff],terms: [[.Blank([1])],[.Blank([2])]] }
+    let b = L1Line { kind: 0x44, payload: [0xff],terms: [[.Blank([2])],[.Blank([1])]] }
+    let count = L1Line { kind: 0x42,count: 256,terms: [[.Iri([])],[.Iri([])],[.Iri([])]] }
+    let earlier = L1Line { kind: 0x42,count: 255,terms: [[.Iri([0xff])],[.Iri([])],[.Iri([])]] }
+    let rows: Vec<L1Line> = [a,b,count,earlier,L1Line { kind: 0x44 },L1Line { kind: 0x44,payload: [0,0] },
+        L1Line { kind: 0x44,payload: [0xff] }]
+    let ok = label_lines(rows,std.u64.MAX,std.u64.MAX)?
+    assert ok.lines.len() == 7
+    assert ok.lines[0].byte(8) == 255 && ok.lines[1].byte(7) == 1 && ok.lines[1].byte(8) == 0
+    assert std.enc.hex_str(ok.lines[2]) == "4400000000000000000000000000000000"
+    assert std.enc.hex_str(ok.lines[3]) == "440000000000000001ff0000000000000000"
+    assert ok.lines[4].byte(17) == 2 && ok.lines[4].byte(26) == 0 && ok.lines[4].byte(35) == 1
+    assert ok.lines[5].byte(17) == 2 && ok.lines[5].byte(26) == 1 && ok.lines[5].byte(35) == 0
+    assert ok.lines[6].byte(8) == 2 && ok.lines[6].byte(9) == 0
+    rows.reverse()
+    let other = label_lines(rows,std.u64.MAX,std.u64.MAX)?
+    assert other.digest == ok.digest
+}
+
+test "L1 literal options preserve arbitrary octets and nested occurrences" {
+    let literal = L1Atom.Literal { lexical: [4,255],datatype: [0],language: .Some([]),direction: .Some(0x31) }
+    let row = L1Line { kind: 0x44,payload: [4],terms: [[.Triple,.Blank([]),.Triple,.Blank([]),.Iri([]),literal,.Blank([255])]] }
+    let ids: Map<Vec<u8>,u64> = Map.new()
+    let mask = mask_l1_line(row,mut ids)
+    assert mask.nodes == [0,0,1] && mask.offsets == [19,21,62]
+    assert std.enc.hex_str(mask.bytes) == "4400000000000000010400000000000000010304030401000000000000000002000000000000000204ff000000000000000100210000000000000000213104"
+    let ok = label_lines([row],std.u64.MAX,std.u64.MAX)?
+    assert ok.entries.len() == 2 && ok.lines[0].len() == mask.bytes.len()+24
+    assert ok.lines[0].byte(9) == 4 && ok.lines[0].byte(19) == 5 && ok.lines[0].byte(29) == 5
+    let varied: Vec<L1Line> = []
+    for lang in [Option<Vec<u8>>.None,.Some([]),.Some([65]),.Some([97])] {
+        for direction in [Option<u8>.None,.Some(0x30),.Some(0x31)] {
+            varied.push(L1Line { kind: 0x43,terms: [[.Literal {
+                lexical: [],datatype: [],language: lang.clone(),direction,
+            }]] })
+        }
+    }
+    let result = label_lines(varied,0,std.u64.MAX)?
+    assert result.lines.len() == 12 && result.entries.is_empty()
+    for i in 0..12 {
+        let bytes = result.lines[i].view_of()
+        assert bytes[0] == 0x43 && bytes[1] == 2 && bytes[18] == (if i < 3 { 0x20 } else { 0x21 })
+        if i >= 6 { assert bytes[27] == (if i < 9 { 65 } else { 97 }) }
+        if i%3 == 0 { assert bytes[bytes.len()-1] == 0x20 }
+        else {
+            assert bytes[bytes.len()-2] == 0x21
+            assert bytes[bytes.len()-1] == (if i%3 == 1 { 0x30 } else { 0x31 })
+        }
+    }
+}
+
+test "L1 stable identities survive embedding while inserted copies change only later copy ranks" {
+    let rows: Vec<L1Line> = []
+    for name in ["x","y"] {
+        rows.push(L1Line { kind: 0x40,terms: [[.Iri([115])],[.Iri([112])],[.Blank(std.bytes.of_str(name))]] })
+    }
+    let alone = label_lines(rows[..1],0,std.u64.MAX)?
+    rows.push(L1Line { kind: 0x40,terms: [[.Blank([97])],[.Iri([113])],[.Blank([98])]] })
+    rows.push(L1Line { kind: 0x40,terms: [[.Blank([98])],[.Iri([113])],[.Blank([97])]] })
+    let before = label_lines(rows,std.u64.MAX,std.u64.MAX)?
+    rows.push(L1Line { kind: 0x40,terms: [[.Iri([115])],[.Iri([112])],[.Blank([120,109])]] })
+    let after = label_lines(rows,std.u64.MAX,std.u64.MAX)?
+    assert std.enc.hex_str(after.digest) == "2beb1c82ddc64626c22dccad3b4fef61937f24048ff0f5fede09fe8a901edebb"
+    assert std.enc.hex_str(alone.entries[0].component) == "6211858a72c62f8bdb28901f92922559f6a4b59a4f97b704b965fe4206ff5a28"
+    assert after.entries.len() == 5 && after.statistics.top_multiplicities == [3,1]
+    let order = ["x","xm","y","a","b"]
+    for i in 0..5 {
+        let entry = after.entries[i]
+        assert entry.source == std.bytes.of_str(order[i])
+        if i < 3 {
+            assert entry.component == alone.entries[0].component
+            assert entry.local == 0 && entry.copy == i
+        } else {
+            assert entry.component == before.entries[i-1].component
+            assert entry.local == i-3 && entry.copy == 0
+        }
+    }
+    assert before.entries[1].source == [121] && before.entries[1].copy == 1
+    assert before.entries[1].component == after.entries[2].component
+    assert before.digest != after.digest
+}
+
+test "L1 a bijective relabelling can be noncanonical and verification separates refusals from work stops" {
+    let q = L1Line { kind: 0x40,terms: [[.Blank([97])],[.Iri([112])],[.Blank([98])]] }
+    let input = [q.clone()]
+    let canonical = label_lines(input,0,std.u64.MAX)?
+    assert canonical.statistics.guaranteed && canonical.statistics.calls[2] == 0
+    let first = canonical.entries[0].source
+    let second = canonical.entries[1].source
+    let order = [first.clone(),second.clone()]
+    assert matches_relabelling(input,order,canonical.lines,canonical.digest)
+    assert !matches_relabelling(input,[first.clone(),first.clone()],canonical.lines,canonical.digest)
+    assert !matches_relabelling(input,[first.clone()],canonical.lines,canonical.digest)
+    assert !matches_relabelling(input,[first.clone(),second.clone(),[]],canonical.lines,canonical.digest)
+    let wrong = canonical.digest
+    wrong[0] ^= 1
+    assert !matches_relabelling(input,order,canonical.lines,wrong)
+    let reversed = canonical.lines.clone()
+    reversed[0].set(9,reversed[0].byte(9)^1)
+    reversed[0].set(28,reversed[0].byte(28)^1)
+    let digest = canonical_line_digest(mut reversed)
+    assert !matches_relabelling(input,order,reversed,digest)
+    assert matches_relabelling(input,[second.clone(),first.clone()],reversed,digest)
+    assert compare_labelling(input,reversed,0,std.u64.MAX)? is .Refuted
+    assert compare_labelling(input,canonical.lines,0,std.u64.MAX)? is .Confirmed
+    assert compare_labelling([q.clone(),q],canonical.lines,0,0)? is .Refuted
+    assert try { compare_labelling(input,canonical.lines,0,0)? } is .Err(.OwnFoldLabelling)
+}
+
+test "L1 each single quad debit stops before its operation and retains the previous prefix balance" {
+    let input = L1Line { kind: 0x40,terms: [
+        [.Blank([97])],[.Iri(std.bytes.of_str("urn:p"))],[.Iri(std.bytes.of_str("urn:o"))],
+    ] }
+    let ids: Map<Vec<u8>,u64> = Map.new()
+    let line = mask_l1_line(input,mut ids)
+    assert line.bytes.len() == 31 && line.nodes == [0]
+    let names = [Symbol { source: [97] }]
+    let free = [line]
+    let cost = LineCost {}
+    include_line(mut cost,39)
+    // Split once, start once, then each pass pops two cells, fixes
+    // the singleton and emits one certificate. The final sort costs six.
+    let prefix: u64 = 0
+    for amount in [2u64,5,1,1,9,10,1,1,9,10,6] {
+        let credit = LabellingCredit { remaining: prefix+amount-1 }
+        let labels = OwnLabels { capture: true }
+        let lines: Vec<std.bytes.Bytes> = []
+        let stopped = provide { ReadSignal.Clear } {
+            try { fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)? }
+        }
+        assert stopped is .Err(.OwnFoldLabelling)
+        assert credit.remaining == amount-1 && lines.is_empty() && labels.positions.is_empty()
+        assert labels.refusal is .None && labels.statistics is .None
+        prefix += amount
+    }
+    assert prefix == 55
+    let exact = label_lines([input.clone()],0,55)?
+    let more = label_lines([input],std.u64.MAX,std.u64.MAX)?
+    assert exact.digest == more.digest && exact.lines[0].len() == 39
+    assert exact.statistics.guaranteed && exact.statistics.units == more.statistics.units
+    assert exact.entries[0].component == more.entries[0].component
+    let ground = L1Line { kind: 0x44 }
+    assert try { compare_labelling([ground.clone()],[],0,3)? } is .Err(.OwnFoldLabelling)
+    let charged = label_lines([ground],0,4)?
+    assert charged.statistics.weight == 17 && charged.lines[0].len() == 17
+    assert charged.entries.is_empty() && charged.statistics.components.is_empty()
+}
+
+test "L1 records keep repeated occurrences and positions past fifteen in split keys" {
+    for repeats in [8u64,9,13,14,15] {
+        let record = L1Line { kind: 0x44 }
+        for i in 0..repeats+2 {
+            let id: u8 = if i < repeats { 9 } else if i == repeats { 7 } else { 1 }
+            record.terms.push([.Blank([id])])
+        }
+        let result = label_lines([record.clone()],std.u64.MAX,std.u64.MAX)?
+        assert result.entries.len() == 3
+        assert result.entries[0].source == [9]
+        assert result.entries[1].source == [7]
+        assert result.entries[2].source == [1]
+        assert matches_relabelling([record],[[9],[7],[1]],result.lines,result.digest)
+    }
+}

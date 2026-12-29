@@ -115,6 +115,8 @@ priv fn claimed(report: SegmentReport) -> bool {
 }
 
 priv struct OwnLabels {
+    capture_identities: bool = false
+    identities: Vec<[u8;32]> = []
     limits: MarkLimits = MarkLimits {}
     refusal: Option<LabellingLimit> = .None
     statistics: Option<LabellingStatistics> = .None

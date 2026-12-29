@@ -117,3 +117,33 @@ test "P8 X-Wing recipient validation refuses an inconsistent seed before reading
     }
     assert false
 }
+
+test "P8 section 13.7 derives the published context and wrapping key digest from the fixed KEM output" {
+    let shared: [u8;32] = [0;32]
+    let sk: [u8;32] = [0;32]
+    for i in 0..32 {
+        shared[i] = (64+i).to_u8()
+        sk[i] = i.to_u8()
+    }
+    let header = gts.hash.Contexts.new().header_id(PLAIN)
+    let info = wrap_info(header,[0x44;32],[0x11;32])
+    assert info.len() == 104
+    assert std.enc.hex_str(info) == "8458205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d015820444444444444444444444444444444444444444444444444444444444444444458201111111111111111111111111111111111111111111111111111111111111111"
+    let context = std.bytes.Bytes.new()
+    context.push_byte(0)
+    context.push_bytes(wrap_extract(b"",b"psk_id_hash",b""))
+    context.push_bytes(wrap_extract(b"",b"info_hash",info))
+    assert std.enc.hex_str(context) == "00bcc3fca55d6d276085e2eab4b5565d370fca95069ee7bebb0a197b2556a5839f110997dfcac66879bdeadec56f38b31644add1acd200bd243a45fb7335cb996d"
+    assert std.enc.hex_str(wrap_extract(shared,b"secret",b"")) == "6eb8c7e1fa146fa53261108b87ec3798ba4a0d415b7790ae69638c7f1761b1dc"
+    let key: [u8;32] = [0;32]
+    let nonce: [u8;12] = [0;12]
+    wrap_schedule(shared,info,mut key,mut nonce)
+    assert std.enc.hex_str(std.crypto.sha256(key)) == "37aeb554ffd54a82aafd7f66986dea4c0de400c99b2be692c7a25315e6e81783"
+    assert std.enc.hex_str(nonce) == "42ea1e46e687c893d8602dec"
+    let wrapped = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key,nonce,b"",sk,mut wrapped)?
+    assert std.enc.hex_str(wrapped) == "0226f62d27510d36f77e7abc680dbec0b06bcb9e9fd7ed067a378b53d84b97b1d0343cd4a25728bfed376fdebc1bca05"
+    let plain = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(key,nonce,b"",wrapped,mut plain)?
+    assert plain.view_of() == sk[..]
+}

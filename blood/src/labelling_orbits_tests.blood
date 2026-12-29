@@ -111,6 +111,24 @@ test "L1 all three-node directed graphs agree with exhaustive isomorphism in bot
         let (result,assignment,canonical) = provide { ReadSignal.Clear } { labelled_graph(mask,false,symmetries)? }
         let reversed = provide { ReadSignal.Clear } { labelled_graph(mask,true,symmetries)? }
         assert result == reversed.0 && assignment == reversed.1
+        let input: Vec<L1Line> = []
+        let alphabet = ["a","b","c"]
+        for i in 0..9 {
+            let j = 8-i
+            if mask & (1u64 << j) == 0 { continue }
+            input.push(L1Line { kind: 0x40,terms: [
+                [.Blank(std.bytes.of_str(alphabet[j/3]))],[.Iri([112])],[.Blank(std.bytes.of_str(alphabet[j%3]))],
+            ] })
+        }
+        let typed = label_lines(input,std.u64.MAX,std.u64.MAX)?
+        let bytes = std.bytes.Bytes.new()
+        for line in typed.lines { bytes.push_bytes(line) }
+        assert std.enc.hex_str(bytes) == result
+        assert typed.entries.len() == typed.statistics.blank_nodes
+        for i in 0..typed.entries.len() {
+            let source = typed.entries[i].source
+            assert assignment[source[0]-97] == i
+        }
         let fixed = provide { ReadSignal.Clear } { labelled_graph(canonical,true,symmetries)? }
         assert fixed.0 == result && fixed.2 == canonical
         for i in 0..3 { assert fixed.1[i] == 3 || fixed.1[i] == i }
@@ -216,6 +234,24 @@ test "L1 seed five changes the COMPL walk and limit outcome while preserving can
         }
     }
     assert free.len() == 40
+    let typed: Vec<L1Line> = []
+    for row in free {
+        let pair: Vec<Vec<L1Atom>> = []
+        for id in row.nodes {
+            let i = names[id].source[1]-48
+            let name = std.bytes.Bytes.new()
+            name.push_u64_be(permutation[i])
+            if !pair.is_empty() { pair.push([.Iri([112])]) }
+            pair.push([.Blank(name.into_vec())])
+        }
+        typed.push(L1Line { kind: 0x40, terms: move pair })
+    }
+    let full = label_lines(typed,4539,std.u64.MAX)?
+    assert compare_labelling(typed,full.lines,3506,std.u64.MAX)? is .Undecided(r)
+        && r.units > 3506 && !r.broken_by.is_empty()
+    assert compare_labelling(typed,full.lines,4539,std.u64.MAX)? is .Confirmed
+    assert compare_labelling(typed,full.lines,4538,std.u64.MAX)? is .Undecided(last)
+        && last.units == 4539 && last.nodes == 8 && !last.broken_by.is_empty()
     let first: Vec<std.bytes.Bytes> = []
     for run in 0..3 {
         if run == 1 {
@@ -238,7 +274,7 @@ test "L1 seed five changes the COMPL walk and limit outcome while preserving can
             assert labels.refusal is .Some(r) && r.units > 3506 && !r.broken_by.is_empty()
         } else {
             assert ok && labels.statistics is .Some(s) && s.allowance == 2608 && s.limited_units == labels.limits.labelling_units
-            let _ = canonical_line_digest(mut lines)
+            assert canonical_line_digest(mut lines) == full.digest
             assert lines.len() == 40
             if run == 0 { first = move lines }
             else { for i in 0..40 { assert first[i].view_of() == lines[i].view_of() } }

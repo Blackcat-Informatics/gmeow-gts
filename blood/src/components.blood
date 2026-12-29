@@ -218,6 +218,7 @@ priv fn fix_components(
             stats.top_multiplicities.push(1)
             previous = .Some(c.identity)
         }
+        if labels.capture_identities { labels.identities.push(c.identity) }
         stats.components.push(move c.statistics)
         if labels.capture {
             for id in c.positions.keys_view() {

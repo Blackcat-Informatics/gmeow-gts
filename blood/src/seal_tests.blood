@@ -32,11 +32,42 @@ test "P8 section 13.4 emits the complete sealed pack, member index and commit" {
     let p = example_pack()
     let file = p.finish_sealed(sk, id, b"file-1", 4294967294)?
     assert file.len() == 704
+    assert std.enc.hex_str(file[..11]) == "8701020301810181018101"
+    assert std.enc.hex_str(file[11..140]) == "8b0211f4f4820100182e5820f47e626a75d7c6ff7be0efedf98ad934be4919272ddbf7eb0af92dae44da37848101582e82818358201111111111111111111111111111111111111111111111111111111111111111014666696c652d31805820dfe3820bead8408ce255c6997a7396c9604f1d019534e9994085a3521f07324b80"
+    assert std.enc.hex_str(file[140..369]) == "8b0212f5f4830001582042a1901f08921cd749c484664c36ce960d25662df4471ba6d929bc40b407312e18705820cfdeac95ad59a28c24fe55ca7f7594638e11ef8df2aed9bff612f1ac9b83d998810158702117a6b2220355fd3ce692058212f3f108584646ec6405e51d29efe08336daac438b8840ad4bc7ff81fd09f3ec1b67fb8076a675d64f5e3524489c6327dbeb0fa2a600ef43bcd63bb98ad62d955b7a5593253f2b42d38a251321379785fbb9dee737ac4d796f8b16254ce2ac6c90fce7582070971dac53dea737b8461aa1610e518db7bf6a7e0fc5db0c6d04889be5b319c480"
+    let aead: [u8;32] = [0;32]
+    let commit: [u8;32] = [0;32]
+    seal_keys(sk,mut aead,mut commit)
+    let salt: [u8;32] = [0;32]
+    assert std.enc.hex_str(std.crypto.hmac_sha256(salt,sk)) == "46bd320605c5a6b6163ab70bc6345b92a5f908e79fe58979c23ebb47d1a5e307"
+    assert std.enc.hex_str(aead) == "da2d6ab179deb700f11d6eb37ce9d9d0edf01cd46ca20f81d16975092e93e73f"
+    assert std.enc.hex_str(commit) == "0369b8f733f62e5debdac14665f5faa8530d24e5de5abdac5e8c40db2e909c89"
     assert std.enc.hex_str(file[150..162]) == "42a1901f08921cd749c48466"
     assert std.enc.hex_str(std.crypto.sha256(file)) == "7f84f27b10307e0947cece9aece29ed819e256392cecfd8a6655938094e8cb69"
     let ad = seal_ad(gts.hash.Contexts.new().header_id(PLAIN), id, b"file-1", 0, 1)
     let sv = stored_id(file, gts.cbor.Span { from: 150, to: 182 })
     let opened = open_ciphertext(sk, ad, sv, file[222..334])?
+    let hashes = gts.hash.Contexts.new()
+    let header = hashes.header_id(file[..11])
+    assert std.enc.hex_str(header) == "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d"
+    assert std.enc.hex_str(ad) == "8558205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d582011111111111111111111111111111111111111111111111111111111111111114666696c652d310001"
+    let context: [u8;64] = [0;64]
+    assert seal_ad(header,id,context,std.u64.MAX,std.u64.MAX).len() == 153
+    assert std.enc.hex_str(opened) == "8609820103182c58206866ca18c1bb3dede76969e9116f7feb78cd87e31d0758c71b8f6e30499a34568101582c82818301815820fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab034361626300000000000000"
+    assert synthetic_value(commit,ad,opened) == sv
+    let index_sv = stored_id(file,gts.cbor.Span { from: 379,to: 411 })
+    let index_ad = seal_ad(header,id,b"file-1",0,2)
+    let index = open_ciphertext(sk,index_ad,index_sv,file[451..555])?
+    assert index.view_of()[..7] == b"\x86\x0a\x82\x00\x01\x18\x26"
+    assert index.view_of()[43..49] == b"\x58\x26\x81\x83\x58\x20"
+    assert index.view_of()[49..81] == hashes.unit_digest(b"abc")[..]
+    assert index.view_of()[81..83] == b"\x01\x00"
+    assert hashes.unit_digest(b"abc")[..] == opened.view_of()[52..84]
+    assert hashes.payload_digest(opened.view_of()[45..89])[..] == opened.view_of()[9..41]
+    assert hashes.payload_digest(file[222..334])[..] == file[186..218]
+    for pair in [(44u64,44u64),(82,88),(89,96),(100,104),(129,144),(1000,1024),(1025,1088),(134217728,134217728)] {
+        assert padded_length(pair.0) == pair.1
+    }
     assert opened.len() == 96 && opened.view_of()[86..89] == b"abc"
     sv[31] = sv[31] ^ 1
     assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Commitment)
@@ -70,6 +101,7 @@ test "P8 direct keys admit sealed units, the index and the exact tag 2 budget" {
     assert s.integrity == .Intact && report.visible.complete()
     assert s.frames[1].fold == .Folded && s.frames[1].findings.len() == 1
     assert s.frames[1].findings[0].code == .UnreferencedUnit
+    assert s.frames[1].findings[0].code.severity() == .Information
     assert s.frames[2].fold == .Folded && s.frames[2].findings.is_empty()
     options.capacity.cryptographic_units = 52
     let _ = read_with_sealing(file, options, VerificationKeys {}, keys) catch {
@@ -308,4 +340,69 @@ test "P8 append seals bind the resync opener and survive recipient unwrapping" {
 test "P8 a pack stays whole at the member run boundary" {
     assert !starts_run(SEALED_RUN - 1, 1) && starts_run(SEALED_RUN - 1, 2)
     assert !starts_run(SEALED_RUN, 0) && starts_run(SEALED_RUN + 1, 0)
+}
+
+test "P8 worked pack distinguishes outer damage and failed openings from inner padding and count errors" {
+    let sk: [u8;32] = [0;32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8;32] = [17;32]
+    let source = example_pack().finish_sealed(sk,id,b"file-1",0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id,segment_key: sk }] }
+    defer keys.wipe()
+    let reasons = [Reason.Aead,.Commitment,.Commitment,.SealedOrdinal,.PayloadDigest,.Aead,.Aead,.Padding,.InconsistentCounts,.PayloadDigest,.Aead,.Aead]
+    for i in 0..reasons.len() {
+        let prior = Predecessor { head: [8;32],ordinal: 0 }
+        let w = header_writer(gts.hash.Contexts.new(),false,if i == 11 { .Some(prior) } else { .None })
+        write_key(mut w,id,if i == 6 { b"file-2" } else { b"file-1" },0,b"")
+        let sv = stored_id(source,gts.cbor.Span { from: 150,to: 182 })
+        let ad = seal_ad(w.opener_id,id,b"file-1",0,1)
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(source[222..334])
+        if i == 0 { sv[0] ^= 1 }
+        if i == 1 { sv[12] ^= 1 }
+        if i == 2 { sv[31] ^= 1 }
+        if i == 5 { bytes.set(0,bytes.byte(0)^1) }
+        if i == 10 { write_seal(mut w,sk,id,b"file-1",open_ciphertext(sk,ad,sv,bytes)?) }
+        if i >= 7 && i <= 9 {
+            let plain = open_ciphertext(sk,ad,sv,bytes)?
+            if i == 7 { plain.push_byte(0) }
+            else { plain.set(3,2) }
+            if i == 9 { plain.set(9,plain.byte(9)^1) }
+            bytes = seal_plaintext(sk,ad,plain,mut sv)
+        }
+        let fields = std.bytes.Bytes.new()
+        fields.push_bytes(b"\x83\x00")
+        put_uint(mut fields,if i == 3 || i == 10 { 2 } else { 1 })
+        put_bytes(mut fields,sv)
+        let _ = emit(mut w,SEALED,fields,bytes)
+        let _ = w.commit()
+        let file = w.finish()
+        if i == 4 { file[222] ^= 1 }
+        let ordinary = read_with_sealing(file,ReadOptions {},VerificationKeys {},keys)?
+        let live = ForwardRead.with_sealing(Capacity {},VerificationKeys {},keys.clone())?
+        let at: u64 = 0
+        while at < file.len() { let _ = live.next(file,mut at)? }
+        let failed = i < 3 || i == 5 || i == 6 || i >= 10
+        let failures: u64 = 0
+        for bucket in live.frames.sealing.openings.buckets { failures += bucket.failures }
+        assert failures == (if failed { 1 } else { 0 })
+        let incremental = live.finish()?
+        if i == 3 {
+            let public = read(file,ReadOptions {})?
+            let findings = public.segments[0].frames[1].findings
+            assert findings.len() == 1 && findings[0].code == .MalformedValue
+            assert findings[0].reason == .Some(.SealedOrdinal)
+        }
+        let pos: u64 = if i == 10 { 2 } else { 1 }
+        let frame = ordinary.segments[0].frames[pos]
+        let expected: FindingCode = if failed { FindingCode.SealFailed } else if i == 4 || i == 9 { .DamagedFrame } else { .MalformedValue }
+        assert frame.findings.len() == 1
+        assert frame.findings[0].code == expected && frame.findings[0].reason == .Some(reasons[i])
+        assert frame.fold is .Opaque(_)
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        frame.encode(mut a)
+        incremental.segments[0].frames[pos].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
 }

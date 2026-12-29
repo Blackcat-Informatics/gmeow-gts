@@ -49,19 +49,15 @@ priv struct TwinTests {
     rows: Vec<Vec<Vertex>> = []
 }
 
-priv fn seen_node(ids: [u64], i: u64) -> bool {
-    for j in 0..i { if ids[j] == ids[i] { return true } }
-    false
-}
 
 priv fn twin_index(lines: [MaskedLine], cells: Cells) -> TwinTests {
     let tests = TwinTests {}
     for v in cells.lines {
         let ids = lines[v.id].nodes
         tests.images.insert(Image { colour: v.colour, nodes: ids.clone() })
-        for i in 0..ids.len() {
-            let id = ids[i]
-            if seen_node(ids, i) { continue }
+        let seen: Set<u64> = Set.new()
+        for id in ids {
+            if !seen.insert(id) { continue }
             let slot = tests.incident.get_cloned(id) ?? tests.rows.len()
             if slot == tests.rows.len() {
                 tests.incident.insert(id, slot)

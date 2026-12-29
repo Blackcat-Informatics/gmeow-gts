@@ -163,8 +163,9 @@ priv fn component_statistics(lines: [MaskedLine], cells: Cells) -> ComponentStat
         stats.units[0] += cost
         stats.line_bytes += line.bytes.len()
         stats.label_elements += line.nodes.len()
-        for j in 0..line.nodes.len() {
-            if !seen_node(line.nodes, j) {
+        let seen: Set<u64> = Set.new()
+        for id in line.nodes {
+            if seen.insert(id) {
                 stats.incidences += 1
                 w = add(w, cost)
             }

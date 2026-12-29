@@ -45,11 +45,11 @@ priv fn fixing_debit(
     for v in cells.lines {
         let line = lines[v.id]
         let full = true
-        for i in 0..line.nodes.len() {
-            let id = line.nodes[i]
+        let seen: Set<u64> = Set.new()
+        for id in line.nodes {
             if path.contains(id) { continue }
             if !removed.contains(id) { full = false }
-            else if !seen_node(line.nodes, i) { units += 1 }
+            else if seen.insert(id) { units += 1 }
         }
         if full {
             let cost = start_cost(line) + line.nodes.len()

@@ -248,6 +248,11 @@ test "L1 the 13-node Paley graph walks checked maps at the exact two-fold credit
     assert report.content_digest is .Present(_) && report.content_digest == report.segments[0].content_digest
 }
 
+priv layer ReadSignal.AtKeySort: ReadSignal {
+    let count: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool { count.fetch_add(1,.Relaxed) == 3 }
+}
+
 test "L1 five unequal split keys spend 90 sort units and charge an untouched bucket once" {
     // The three lines induce the five key shapes of L1 §8.6.
     // Extra untouched vertices share the empty key with vertex zero.
@@ -263,25 +268,37 @@ test "L1 five unequal split keys spend 90 sort units and charge an untouched buc
         occurrences.push(7)
         occurrences.push(2)
         occurrences.push(4)
-        for sort in [89u64,90] {
+        for units in [12u64,44,74,164,165] {
             let p = Partition {}
             start_cell(mut p, n, false)
             start_cell(mut p, 3, true)
             // 13 occurrences, label sorts of 6 and 26, key allocation of 30.
-            let credit = LabellingCredit { remaining: 13+6+26+30+sort }
+            let credit = LabellingCredit { remaining: units }
             let result = provide { ReadSignal.Clear } {
                 try { refine(mut p, edges, occurrences, mut credit, Cells {}, { _, _, _ => () })? }
             }
             // Exact credit permits the split but cannot pop the next cell.
             assert result is .Err(.OwnFoldLabelling)
-            if sort == 89 {
+            if units < 165 {
                 assert p.size[0] == n
+                if units == 12 { assert credit.remaining == 12 }
+                if units == 44 { assert credit.remaining == 31 }
+                if units == 74 { assert credit.remaining == 29 }
+                if units == 164 { assert credit.remaining == 89 }
             } else {
                 assert p.size[0] == 1 + extra
                 for i in 1..5 { assert p.size[extra+i] == 1 }
                 assert credit.remaining == 0
             }
         }
+        let unmodified = Partition {}
+        start_cell(mut unmodified,n,false)
+        start_cell(mut unmodified,3,true)
+        let short = LabellingCredit { remaining: 164 }
+        provide { ReadSignal.AtKeySort } {
+            assert try { refine(mut unmodified,edges,occurrences,mut short,Cells {},{ _,_,_ => () })? } is .Err(.Cancelled)
+        }
+        assert short.remaining == 89 && unmodified.size[0] == n
     }
 }
 
