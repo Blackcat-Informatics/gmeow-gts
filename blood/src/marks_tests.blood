@@ -198,3 +198,59 @@ test "L1 COMPL(3,5) accepts 3506 walk units and refuses the final charge one uni
     options.capacity.labelling_units = 0
     assert try { read(bytes, options)? } is .Err(.OwnFoldLabelling)
 }
+
+test "P1 a restarted append marks only the remaining filler and records the enlarged tear" {
+    let initial = sample(1)
+    let start = initial.offsets[1]
+    let base = initial.bytes.len()-5
+    for written in 0..=5 {
+        let file = initial.bytes.slice(0,base)
+        for i in 0..written { file.push(0) }
+        let before = file.clone()
+        let writer = Writer.for_marked_append(mut file,ReadOptions {},[HostileMark { strains: 2 }])?
+        assert file == before
+        let suffix = writer.finish()
+        append(mut file,suffix)
+        let at = initial.bytes.len()
+        for i in base..at { assert file[i] == 0 }
+        let opener = no_fields()
+        read_resync_place(file,mut at,mut opener)?
+        assert gts.cbor.read_option(file,mut at)?
+        let past = read_digest(file,mut at,true)?
+        assert file[past.from..past.to] == gts.hash.Contexts.new().unit_digest(file[..initial.bytes.len()])
+        let count = gts.cbor.read_array(file,mut at)?
+        assert count == (if written < 5 { 3 } else { 1 })
+        if written < 5 {
+            assert file[at..at+4] == b"\x82\x03\x83\x02"
+            at += 4
+            assert gts.cbor.read_uint(file,mut at)? == base+written
+            assert gts.cbor.read_uint(file,mut at)? == 5-written
+        }
+        assert file[at..at+6] == b"\x84\x01\x81\x01\x02\x80"
+        at += 6
+        if written < 5 {
+            assert file[at..at+4] == b"\x85\x02\x83\x02"
+            at += 4
+            assert gts.cbor.read_uint(file,mut at)? == start
+            assert gts.cbor.read_uint(file,mut at)? == base+written-start
+            assert file[at..at+4] == b"\x09\x81\x01\x01"
+        }
+    }
+}
+
+test "P1 fitting removes measurements and collapses duplicate advice before dropping byte targets" {
+    let file = sample(1).bytes
+    let size = file.len()
+    let marks: Vec<HostileMark> = []
+    for i in 0..65 {
+        marks.push(HostileMark { strains: 2,target: .Bytes { offset: 0,length: 1 },measures: [(1,i)] })
+    }
+    let w = Writer.for_marked_append(mut file,ReadOptions {},marks)?
+    append(mut file,w.finish())
+    let at = size
+    let opener = no_fields()
+    read_resync_place(file,mut at,mut opener)?
+    assert gts.cbor.read_option(file,mut at)?
+    let _ = read_digest(file,mut at,true)?
+    assert file[at..at+9] == b"\x81\x84\x01\x83\x02\x00\x01\x02\x80"
+}
