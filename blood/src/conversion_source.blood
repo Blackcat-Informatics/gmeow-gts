@@ -91,6 +91,8 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
     let terms: Vec<LegacyTerm> = []
     let ids: Vec<[u8; 32]> = []
     let prior: Option<[u8; 32]> = .None
+    let layout = FirstLayout {}
+    let segment: u64 = 0
     if d.is_empty() { return .Some(SourceStop { reason: "source_damaged", offset: 0 }) }
     while at < d.len() {
         let limit = SourceStop { reason: "source_exceeds_capacity", offset: at }
@@ -106,6 +108,9 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
         if h.major != 5 && h.major != 6 { return .Some(damaged) }
         let map = legacy_map(mut w, d, at, end)?
         let header = map.fields.contains("gts") && !map.fields.contains("t")
+        if header && layout.declared && !layout.valid_footer {
+            return .Some(SourceStop { reason: "source_damaged", offset: segment })
+        }
         let payload = SourcePayload.Direct(0)
         if header {
             let .Some(v) = map.fields.get_cloned("v") else { return .Some(damaged) }
@@ -129,8 +134,10 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
         if payload is .Unavailable || payload is .MissingKey {
             return .Some(SourceStop { reason: "source_not_decodable", offset: at })
         }
-        if header && source_string(d, legacy_field(map, "layout")) == .Some("streamable") && lacks_footer(mut w, d, end)? {
-            return .Some(damaged)
+        if header {
+            segment = at
+            layout = FirstLayout { declared: source_string(d, legacy_field(map, "layout")) == .Some("streamable") }
+            if layout.declared && lacks_footer(mut w, d, end)? { return .Some(damaged) }
         }
         let rule = if payload is .Decoded(body) && source_string(d,legacy_field(map,"t")) == .Some("blob") {
             let hash = gts.blake3.Hasher.new()
@@ -146,11 +153,25 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
             if length != bytes.len() { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
             legacy_body(mut w,bytes,gts.cbor.Span { from: 0,to: length },kind,mut terms,ids)?
         } else { legacy_fields(mut w, d, map, header, mut terms,ids)? }
-        if rule < 15 { return .Some(SourceStop { reason: source_reason(rule), offset: at }) }
+        let kind = source_string(d,legacy_field(map,"t")) ?? ""
+        if rule < 15 {
+            if layout.declared && kind == "index" && !layout.valid_footer && lacks_footer(mut w,d,end)? {
+                return .Some(SourceStop { reason: "source_damaged", offset: segment })
+            }
+            return .Some(SourceStop { reason: source_reason(rule), offset: at })
+        }
+        if layout.declared && !header && map.fields.contains("d") {
+            if payload is .Decoded(body) {
+                observe_source_layout(mut layout,mut w,body,gts.cbor.Span { from: 0,to: body.len() },kind,terms,ids.len(),true)?
+            } else {
+                observe_source_layout(mut layout,mut w,d,legacy_field(map,"d"),kind,terms,ids.len(),false)?
+            }
+        }
         if header { ids.clear() } else { ids.push(id) }
         prior = .Some(id)
         at = end
     }
+    if layout.declared && !layout.valid_footer { return .Some(SourceStop { reason: "source_damaged", offset: segment }) }
     .None
 }
 

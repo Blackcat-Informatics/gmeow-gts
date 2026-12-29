@@ -289,3 +289,61 @@ test "P9 compressed structural frames produce the direct mapping and reject extr
     compressed.push_bytes(std.enc.hex_decode_vec("a5616458261f8b08000000000002ff5b9492919a9812a1c04000a426e797e695b00200a2ad89852f000000617465696e6465786178810862696458209f3019553352f724fbaf3416463f838b3f14b8919e537742196881486deb5262647072657658203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f8114")?)
     assert source_envelope_stop(compressed,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset })
 }
+
+test "P9 streamable source coverage ends at the last adjacent index and respects digest order" {
+    let header = std.enc.hex_decode_vec("a661760162696458203f0e832408263fef2fcfebae3e70cc8b2872016fcdc3eb49c9ff1c37dfb8d0e863636174a06367747364475453316470726f666767656e65726963666c61796f75746a73747265616d61626c65")?
+    let terms = std.enc.hex_decode_vec("a4616483a2616b0061766575726e3a61a2616b006176782268747470733a2f2f773369642e6f72672f6774732f73747265616d23646967657374a2616b0161767847626c616b65333a336165376438303566363738396136343032616362373061643430393661383561353662663638303465616632356330343933616336393735343864333062356174657465726d736269645820bd6e366935616d298213369bb133a97c407497a38240a03239ad43c13bb40ff7647072657658203f0e832408263fef2fcfebae3e70cc8b2872016fcdc3eb49c9ff1c37dfb8d0e8")?
+    let description = std.enc.hex_decode_vec("a46164818300010261746571756164736269645820e261e2b07c761a16e41e266f38db9a9b133442aba4f0d9cf27236275a58c678f64707265765820bd6e366935616d298213369bb133a97c407497a38240a03239ad43c13bb40ff7")?
+    let announced = std.enc.hex_decode_vec("a461644178617464626c6f6262696458207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d364707265765820e261e2b07c761a16e41e266f38db9a9b133442aba4f0d9cf27236275a58c678f")?
+    let footer = std.enc.hex_decode_vec("a46164a2646865616458207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d365636f756e7403617465696e6465786269645820b87474f318eee263da409665e0cdd40697c71591180322856b9e4e7972c56fd8647072657658207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d3")?
+    let tail = std.enc.hex_decode_vec("a461644179617464626c6f6262696458206c90842af9a0cabd67fe1d681d4f4bfe882bfe5d76809778ea9b0508729a180364707265765820b87474f318eee263da409665e0cdd40697c71591180322856b9e4e7972c56fd8")?
+    let extended = std.enc.hex_decode_vec("a46164a2646865616458206c90842af9a0cabd67fe1d681d4f4bfe882bfe5d76809778ea9b0508729a180365636f756e7405617465696e6465786269645820b528704c32eb52b1cfbbb8a48d7bd2b7585e9779e67d38f5a1174fd407b04838647072657658206c90842af9a0cabd67fe1d681d4f4bfe882bfe5d76809778ea9b0508729a1803")?
+    let gap = std.enc.hex_decode_vec("a46164a264686561645820e261e2b07c761a16e41e266f38db9a9b133442aba4f0d9cf27236275a58c678f65636f756e7402617465696e646578626964582053e2776d47453d771b502c5eabfb8dbd6f1f967d7c939fa395642e54c17c1cfe647072657658207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d3")?
+    let early = std.enc.hex_decode_vec("a461644178617464626c6f6262696458207bb20c3d8320fe70073cc55f5ab81863707e834a6d9d126711f4f2807feefb1464707265765820bd6e366935616d298213369bb133a97c407497a38240a03239ad43c13bb40ff7")?
+    let late = std.enc.hex_decode_vec("a46164818300010261746571756164736269645820aa4f7ac4d804d33c9af1d9f248beb962f7861498ba5aead15c8c506999788d40647072657658207bb20c3d8320fe70073cc55f5ab81863707e834a6d9d126711f4f2807feefb14")?
+    let last = std.enc.hex_decode_vec("a46164a264686561645820aa4f7ac4d804d33c9af1d9f248beb962f7861498ba5aead15c8c506999788d4065636f756e7403617465696e6465786269645820b9a2a485b1987ffd28ff23de2e7a83af950bbe1b444a05af16d45b1d469511a064707265765820aa4f7ac4d804d33c9af1d9f248beb962f7861498ba5aead15c8c506999788d40")?
+    for mode in 0..6 {
+        let file = header.clone()
+        append(mut file,terms)
+        if mode == 5 {
+            append(mut file,early)
+            append(mut file,late)
+            append(mut file,last)
+        } else {
+            append(mut file,description)
+            append(mut file,announced)
+            if mode == 4 { append(mut file,gap) }
+            else if mode != 0 {
+                append(mut file,footer)
+                if mode >= 2 { append(mut file,tail) }
+                if mode == 3 { append(mut file,extended) }
+            }
+        }
+        let whole = read_first(file,Capacity {})
+        let stream = new_first_stream(Capacity {})
+        for i in 0..file.len() { feed_first(mut stream,file[i..i+1]) }
+        assert stream.walk.result.diagnostics.is_empty()
+        let live = finish_first_stream(move stream)
+        assert live.diagnostics == whole.diagnostics
+        assert live.segments[0].blobs.len() == (if mode == 2 || mode == 3 { 2 } else { 1 })
+        assert live.segments[0].quads.len() == 1
+        if mode == 1 || mode == 2 {
+            assert whole.diagnostics.is_empty()
+            assert source_envelope_stop(file,Capacity {})? == .None
+        }
+        else {
+            assert whole.diagnostics.len() == 1
+            assert whole.diagnostics[0] == ("StreamableLayoutError",0)
+            assert source_envelope_stop(file,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset: 0 })
+            let joined = header.clone()
+            append(mut joined,terms)
+            append(mut joined,description)
+            append(mut joined,announced)
+            append(mut joined,footer)
+            let offset = joined.len()
+            append(mut joined,file)
+            assert source_envelope_stop(joined,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset })
+            assert read_first(joined,Capacity {}).diagnostics[0] == ("StreamableLayoutError",offset)
+        }
+    }
+}

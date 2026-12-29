@@ -23,6 +23,7 @@ priv fn source_reason(rule: u64) -> str {
 priv struct LegacyTerm {
     kind: u64 = 4
     iri: Option<str> = .None
+    digest_text: Option<str> = .None
 }
 
 priv fn legacy_field(m: LegacyMap, key: str) -> gts.cbor.Span {
@@ -119,6 +120,9 @@ priv fn source_term(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, terms: [L
                     if iri != "http://www.w3.org/1999/02/22-rdf-syntax-ns#$name" { reject_source(mut rules, 9) }
                 }
             } else { reject_source(mut rules, 9) }
+        }
+        if source_string(d,v) is .Some(value) && value.len() == 71 && value.starts_with("blake3:") {
+            return LegacyTerm { kind, digest_text: .Some(value[7..].clone()) }
         }
     } else if kind == 2 {
         if m.fields.contains("v") && source_major(d, v) != 3 { reject_source(mut rules, 9) }

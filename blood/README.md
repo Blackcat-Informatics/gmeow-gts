@@ -1358,6 +1358,14 @@ the original CBOR of the public envelope and recipients. Treat fields
 of a damaged frame as untrusted. Explicit opaque frames describe their
 own nodes. Neither path verifies first-generation signatures.
 
+For a streamable segment, the last intact index must immediately follow
+its covered prefix. Each inline blob in that prefix needs an earlier
+quad with the `stream:digest` predicate and its decoded digest as a
+literal. Appending a blob after the index leaves the claim unchanged
+until another index covers it. The reader reports `StreamableLayoutError`
+at the segment header when the segment ends. Conversion reports
+`source_damaged` at that offset.
+
 The engine lacks multi-key and mixed clear and sealed writing, full forward
 access and checks for later parts and profiles. The package has no
 general-purpose command-line interface.

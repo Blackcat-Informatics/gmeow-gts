@@ -7148,5 +7148,8 @@
   ["P6", 616, 622, "33592d0a65282d60969e92bd9c3f0179d4953f2e2d7e8ba7801125fe707bc1e0", "gts.P7 signed frames preserve the prefix verdict through torn and undelimitable successors and live restart"],
   ["P1", 2978, 2981, "f31f9ef94728632fa970980a690000dc260a4165f3fc11a8048558db5f375895", "gts.P7 broken links keep the stored identifier and await the recovery decision before delivery"],
   ["P1", 2984, 2986, "13b17a86f2f83af3a87a767b545f72d2718bfecd4cf21ca5d61ff2a34f0e0c56", "gts.P7 broken links keep the stored identifier and await the recovery decision before delivery"],
-  ["P1", 3033, 3036, "30dc506708505fca0e389d02e7d944556b17d6b685174aacc532fe83e12baa03", "gts.P7 broken links keep the stored identifier and await the recovery decision before delivery"]
+  ["P1", 3033, 3036, "30dc506708505fca0e389d02e7d944556b17d6b685174aacc532fe83e12baa03", "gts.P7 broken links keep the stored identifier and await the recovery decision before delivery"],
+  ["P9", 193, 194, "2b5b4c59b6b1ba4ed72e5d0241a29438f15d8fa6b45108f32410152f97466d72", "gts.P9 streamable source coverage ends at the last adjacent index and respects digest order"],
+  ["P9", 303, 305, "3c225915203b3b64b04b9e80570ad4b5de8f420989817d12af40bca28019a2a5", "gts.P9 streamable source coverage ends at the last adjacent index and respects digest order"],
+  ["P9", 1098, 1098, "172a137ad3fa06b785004cbb17c2a70d796b57fac8815d452f7b4801a0077233", "gts.P9 streamable source coverage ends at the last adjacent index and respects digest order"]
 ]

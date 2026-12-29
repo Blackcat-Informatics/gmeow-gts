@@ -41,8 +41,54 @@ pub struct FirstSegment {
     pub signed_frames: Vec<u64> = []
     priv references: Vec<LegacyTerm> = []
     priv ids: Vec<[u8;32]> = []
-    priv declared_streamable: bool = false
-    priv footer: bool = false
+    priv layout: FirstLayout = FirstLayout {}
+}
+
+priv struct FirstLayout {
+    declared: bool = false
+    descriptions: Map<str,bool> = Map.new()
+    unannounced: bool = false
+    valid_footer: bool = false
+}
+
+/// Only validated quads can announce a later inline blob.
+priv fn FirstLayout.describe(mut layout: FirstLayout,d: [u8],row: gts.cbor.Span,terms: [LegacyTerm])
+    fails { gts.cbor.Violation } {
+    let at = row.from
+    let _ = gts.cbor.read_array(d,mut at)?
+    let _ = gts.cbor.read_uint(d,mut at)?
+    let predicate = gts.cbor.read_uint(d,mut at)?
+    let object = gts.cbor.read_uint(d,mut at)?
+    if terms[predicate].iri == .Some("https://w3id.org/gts/stream#digest") && terms[object].digest_text is .Some(value) {
+        layout.descriptions.insert(value.clone(),true)
+    }
+}
+
+/// Snapshot ordering at the last intact footer. Later appends have
+/// no ordering obligation until a new footer covers them.
+priv fn FirstLayout.cover(mut layout: FirstLayout,mut w: gts.cbor.Walker,d: [u8],span: gts.cbor.Span,frames: u64)
+    fails { OutsideSourceView,gts.cbor.Violation } {
+    let index = legacy_map(mut w,d,span.from,span.to)?
+    layout.valid_footer = false
+    if index.fields.get_cloned("count") is .Some(field) && index.fields.contains("head") {
+        let at = field.from
+        let count = gts.cbor.read_uint(d,mut at)?
+        layout.valid_footer = count == frames && count > 0 && !layout.unannounced
+    }
+}
+
+priv fn observe_source_layout(mut layout: FirstLayout,mut w: gts.cbor.Walker,d: [u8],span: gts.cbor.Span,
+    kind: str,terms: [LegacyTerm],frames: u64,decoded: bool) fails { OutsideSourceView,gts.cbor.Violation } {
+    if kind == "index" { layout.cover(mut w,d,span,frames)? }
+    else if kind == "quads" {
+        for row in source_array(mut w,d,span)? { layout.describe(d,row,terms)? }
+    } else if kind == "blob" {
+        let at = span.from
+        let raw = if decoded { span } else { gts.cbor.read_bytes(d,mut at)? }
+        let hash = gts.blake3.Hasher.new()
+        hash.update(d[raw.from..raw.to])
+        if !layout.descriptions.contains(std.enc.hex_str(hash.finish())) { layout.unannounced = true }
+    }
 }
 
 pub struct FirstResult {
@@ -71,6 +117,7 @@ priv fn FirstSegment.rows(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],spa
         let data = d[row.from..row.to].to_vec()
         if kind == "terms" { s.terms.push(move data) }
         else if kind == "quads" {
+            if s.layout.declared { s.layout.describe(d,row,s.references)? }
             if !s.quads.contains(data) { s.quads.push(move data) }
         } else if kind == "reifies" { s.reifies.push(move data) }
         else { s.annotations.push(move data) }
@@ -96,7 +143,7 @@ priv fn FirstSegment.fold(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],spa
     else if kind == "suppress" { s.suppressions.push(d[span.from..span.to].to_vec()) }
     else if kind == "index" {
         if !index_matches(mut w,d,span,s.ids)? { return "IndexMmrError" }
-        s.footer = true
+        if s.layout.declared { s.layout.cover(mut w,d,span,s.ids.len())? }
     } else if kind == "snapshot" {
         let snapshot = legacy_map(mut w,d,span.from,span.to)?
         let part = FirstSegment { offset: s.offset }
@@ -154,7 +201,7 @@ priv fn FirstWalk.complete(mut r: FirstWalk) {
         for j in 0..fields.len() { merged.insert(fields.keys_view()[j].clone(),fields.values_view()[j].clone()) }
         r.result.blob_metadata.insert(name.clone(),move merged)
     }
-    if s.declared_streamable && !s.footer { r.result.diagnostics.push(("StreamableLayoutError",s.offset)) }
+    if s.layout.declared && !s.layout.valid_footer { r.result.diagnostics.push(("StreamableLayoutError",s.offset)) }
 }
 
 priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: LegacyMap,move decoded: Option<Vec<u8>>)
@@ -177,6 +224,7 @@ priv fn FirstSegment.blob(mut s: FirstSegment,mut w: gts.cbor.Walker,d: [u8],m: 
         let hash = gts.blake3.Hasher.new()
         hash.update(body)
         name = std.enc.hex_str(hash.finish())
+        if s.layout.declared && !s.layout.descriptions.contains(name) { s.layout.unannounced = true }
         s.blobs.insert(name.clone(),move body)
     } else {
         let .Some(key) = fields.fields.get_cloned("digest") else { fail OutsideSourceView {} }
@@ -268,7 +316,7 @@ priv fn FirstWalk.item(mut r: FirstWalk,mut w: gts.cbor.Walker,d: [u8],start: u6
         r.complete()
         r.catalog = SourceCatalog {}
         r.result.segments.push(FirstSegment {
-            offset: at, declared_streamable: source_string(d,legacy_field(m,"layout")) == .Some("streamable"),
+            offset: at, layout: FirstLayout { declared: source_string(d,legacy_field(m,"layout")) == .Some("streamable") },
         })
         let v = legacy_field(m,"v").from
         if !valid || source_string(d,legacy_field(m,"gts")) != .Some("GTS1")
