@@ -1466,6 +1466,9 @@ priv fn finish_read(d: [u8], move pending: PendingRead, move keys: VerificationK
             predecessor = .Some(Predecessor { head: last.chain.head, ordinal: last.lineage ?? 0 })
         }
     }
+    if r.profiles.container > 0 && pending.content is .Some(content) && values is .Some(literals) && pending.blobs is .Some(entries) {
+        check_container(mut r.segments,content,literals,entries,r.keys,r.profiles.container)
+    }
     let segment_count = r.segments.len()
     for s in move r.segments {
         let previous = !segments.is_empty() && segments[segments.len() - 1].outcome == .Readable

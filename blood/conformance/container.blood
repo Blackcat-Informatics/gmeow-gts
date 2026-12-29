@@ -1,0 +1,79 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn container_issues(mut profile: Vec<(u64,str)>,mut core: Vec<str>,issues: [gts.Finding]) {
+    for f in issues {
+        if f.subject is .Some(.ProfileCheck { profile: 6,check }) && f.code == .ProfileViolation {
+            let n = if f.count is .Some(count) { "$count" } else { "null" }
+            profile.push((check,"[$check,$n]"))
+        } else {
+            let reason = if f.reason is .Some(r) { std.json.encode(r.label()) } else { "null" }
+            core.push("[\"${f.code.label()}\",$reason]")
+        }
+    }
+}
+
+priv fn container_summary(mut out: std.bytes.Bytes,r: gts.Report,visible: bool) {
+    let profile: Vec<(u64,str)> = []
+    let core: Vec<str> = []
+    container_issues(mut profile,mut core,r.findings)
+    for s in r.segments {
+        container_issues(mut profile,mut core,s.findings)
+        for f in s.frames { container_issues(mut profile,mut core,f.findings) }
+    }
+    out.push_str("{\"profile\":[")
+    profile.sort_by { a,b => a.0.cmp(b.0) }
+    for i in 0..profile.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str(profile[i].1)
+    }
+    out.push_str("],\"core\":[")
+    core.sort()
+    for i in 0..core.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str(core[i])
+    }
+    out.push_str("]")
+    if visible {
+        let v = r.visible
+        if v.complete() { out.push_str(",\"visible\":[1,${v.unauthenticated_suppress}]") }
+        else { out.push_str(",\"visible\":[2,${v.unfolded_suppress},${v.unopened_sealed},${v.unauthenticated_suppress}]") }
+    }
+    out.push_str("}")
+}
+
+priv fn container_projection(mut out: std.bytes.Bytes,r: gts.Report,input: [u8],options: gts.ReadOptions,
+    keys: gts.VerificationKeys,description: str) -> bool fails { BadExpectation } {
+    out.push_str(",\"result\":")
+    if description == "PF-container/container-export-state-sealed.json" {
+        let sealing = gts.SealingInput {}
+        defer sealing.wipe()
+        let key: [u8;32] = [0;32]
+        for i in 0..32 { key[i] = i.to_u8() }
+        sealing.segment_keys.push(gts.SegmentKey { key_id: [17;32],segment_key: key })
+        let .Ok(opened) = sealed_read(input,options,keys,sealing)? else { return false }
+        out.push_str("{\"keyless\":")
+        container_summary(mut out,r,true)
+        out.push_str(",\"key\":")
+        container_summary(mut out,opened,true)
+        out.push_str("}")
+    } else if description == "PF-container/container-listing-order.json" {
+        let .Some(c) = r.content else { return false }
+        let listing: Vec<str> = []
+        let contains: Vec<str> = []
+        for i in c.visible_lines {
+            let .Quad(q) = c.lines[i] else { continue }
+            if q.graph != .None { continue }
+            let .Iri(p) = c.terms[q.predicate] else { continue }
+            let .Iri(value) = c.terms[q.object] else { continue }
+            if p == "https://w3id.org/gts/pf/container#resource" { listing.push(value.clone()) }
+            if p == "https://w3id.org/gts/pf/container#contains" { contains.push(value.clone()) }
+        }
+        listing.sort()
+        contains.sort()
+        out.push_str("{\"listing\":${std.json.encode(listing)},\"contains\":${std.json.encode(contains)}}")
+    } else { container_summary(mut out,r,false) }
+    true
+}

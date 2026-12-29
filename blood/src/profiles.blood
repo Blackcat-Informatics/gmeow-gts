@@ -11,6 +11,7 @@ pub struct ProfileChecks {
     priv evidence: u64 = 0
     priv stream: u64 = 0
     priv bundle: u64 = 0
+    priv container: u64 = 0
     priv files: u64 = 0
     priv rollset: u64 = 0
 }
@@ -27,22 +28,23 @@ pub fn ProfileChecks.select(mut p: ProfileChecks, profile: u64, n: u64) -> bool 
     else if profile == 3 && n <= 2 { p.stream = n }
     else if profile == 4 && n <= 5 { p.bundle = n }
     else if profile == 5 && n <= 11 { p.files = n }
+    else if profile == 6 && n <= 17 { p.container = n }
     else if profile == 7 && n <= 6 { p.rollset = n }
     else { return false }
     true
 }
 
 priv fn check_count(p: ProfileChecks, profile: u64) -> u64 {
-    match profile { 1 => p.distribution, 2 => p.evidence, 3 => p.stream, 4 => p.bundle, 5 => p.files, 7 => p.rollset, _ => 0 }
+    match profile { 1 => p.distribution, 2 => p.evidence, 3 => p.stream, 4 => p.bundle, 5 => p.files, 6 => p.container, 7 => p.rollset, _ => 0 }
 }
 
 priv fn put_profiles(p: ProfileChecks, mut out: std.bytes.Bytes) {
     let n: u64 = 0
-    for code in [1u64, 2, 3, 4, 5, 7] {
+    for code in [1u64, 2, 3, 4, 5, 6, 7] {
         if check_count(p, code) > 0 { n += 1 }
     }
     put_array(mut out, n)
-    for code in [1u64, 2, 3, 4, 5, 7] {
+    for code in [1u64, 2, 3, 4, 5, 6, 7] {
         if check_count(p, code) == 0 { continue }
         put_array(mut out, 2)
         put_uint(mut out, code)

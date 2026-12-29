@@ -582,6 +582,12 @@ Use `bundle_read` with `BundleProgress` to identify a stopping child.
 The cancellation provider receives the optional work stage and an entry
 flag for each key schedule. A stop discards all pending reports.
 
+Container (6) supports checks 1 through 17 on whole reads. Checks 15
+through 17 use the resolved commit's run, including hidden content.
+Blank nodes retain their source segment and label across the two folds.
+The reader compares blob declarations separately from rebuild status.
+An unresolved export leaves its history unchecked.
+
 Evidence checks reuse the
 signature results. The last readable evidence segment reports the
 file-wide count of unauthenticated folded suppressions. An invalid

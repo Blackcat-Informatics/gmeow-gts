@@ -95,6 +95,7 @@ priv fn whole_fields(
     let recovery = false
     let files = false
     let bundle = false
+    let container = false
     let fold = false
     let fragments = false
     let plain = false
@@ -125,6 +126,10 @@ priv fn whole_fields(
         else if name == "result" {
             if description.starts_with("P3/") && fold_description(description) {
                 fold = true
+                continue
+            }
+            if description.starts_with("PF-container/") {
+                container = true
                 continue
             }
             if description.starts_with("PF-bundle/") {
@@ -236,6 +241,7 @@ priv fn whole_fields(
     match result {
         .Ok(report) => {
             if fold && !fold_summary(mut out, description, report, input, c)? { return false }
+            if container && !container_projection(mut out,report,input,options,keys,description)? { return false }
             if bundle && !bundle_projection(mut out,report) { return false }
             if files && !files_projection(mut out, report) { return false }
             if stream && !stream_projection(mut out, report, read) { return false }

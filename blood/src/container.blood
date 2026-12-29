@@ -1,0 +1,323 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct ContainerNode {
+    export_node: bool = false
+    observation: bool = false
+    fields: Vec<(u64,u64)> = []
+    bindings: Vec<RecordTarget> = []
+    kind: u64 = 0
+    owners: u64 = 0
+    place: Option<u64> = .None
+    current: Option<u64> = .None
+    reachable: bool = false
+}
+
+priv fn ContainerNode.single(n: ContainerNode,k: u64) -> Option<u64> {
+    let found: Option<u64> = .None
+    for p in n.fields {
+        if p.0 != k { continue }
+        if found != .None { return .None }
+        found = .Some(p.1)
+    }
+    found
+}
+
+priv fn container_word(t: ContentTerm) -> u64 {
+    let .Iri(s) = t else { return 0 }
+    if s == "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" { return 30 }
+    let prefix = "https://w3id.org/gts/pf/container#"
+    if !s.starts_with(prefix) { return 0 }
+    match s[prefix.len()..] {
+        "previousExport" => 1
+        "root" => 2
+        "retrievedBy" => 3
+        "exportedAt" => 4
+        "complete" => 5
+        "export" => 6
+        "resource" => 7
+        "retrievedIri" => 8
+        "kind" => 9
+        "retrievedAt" => 10
+        "lastModified" => 11
+        "mediaType" => 12
+        "entityTag" => 13
+        "graph" => 14
+        "status" => 15
+        "auxiliaryFor" => 16
+        "relationType" => 17
+        "contains" => 18
+        "parent" => 19
+        "managedPredicate" => 20
+        "Export" => 21
+        "Observation" => 22
+        "RdfResource" => 23
+        "NonRdfResource" => 24
+        "ContainerResource" => 25
+        "Unreadable" => 26
+        "Absent" => 27
+        _ => 0
+    }
+}
+
+priv fn container_nodes(c: FoldContent) -> Vec<ContainerNode> {
+    let nodes: Vec<ContainerNode> = []
+    for t in c.terms { nodes.push(ContainerNode {}) }
+    for i in c.visible_lines {
+        let .Quad(q) = c.lines[i] else { continue }
+        if q.graph != .None { continue }
+        let k = container_word(c.terms[q.predicate])
+        if k == 30 {
+            let ty = container_word(c.terms[q.object])
+            if ty == 21 { nodes[q.subject].export_node = true }
+            if ty == 22 { nodes[q.subject].observation = true }
+        } else if k > 0 { nodes[q.subject].fields.push((k,q.object)) }
+    }
+    for i in c.visible_bindings {
+        let b = c.bindings[i]
+        if b.slots.len() == 1 && b.slots[0] is .Term(id) && b.target is .Some(target) {
+            nodes[id].bindings.push(target)
+        }
+    }
+    for i in 0..nodes.len() {
+        if !nodes[i].observation { continue }
+        if nodes[i].single(9) is .Some(id) { nodes[i].kind = container_word(c.terms[id]) }
+        for p in nodes[i].fields {
+            if p.0 == 14 { nodes[p.1].owners += 1 }
+        }
+    }
+    nodes
+}
+
+priv fn container_range(c: FoldContent,v: [ValueLiteral],nodes: [ContainerNode],k: u64,id: u64) -> bool {
+    let t = c.terms[id]
+    if k == 1 || k == 6 { return nodes[id].export_node && t is .Iri(_) }
+    if k == 9 { let word = container_word(t)
+        return word >= 23 && word <= 27 }
+    if k == 14 { return t is .Iri(_) | .Blank { .. } }
+    if k == 4 || k == 5 || k == 10 || k == 11 || k == 12 || k == 13 || k == 15 || k == 17 {
+        let .Value(i) = t else { return false }
+        if k == 5 { return v[i].value is .Bool(_) }
+        if k == 15 { return v[i].value is .Uint(_) }
+        if k == 4 || k == 10 || k == 11 { return v[i].value is .Time { .. } }
+        let .Octets(bytes) = v[i].value else { return false }
+        return !bytes.is_empty()
+    }
+    t is .Iri(_)
+}
+
+priv fn container_properties(c: FoldContent,v: [ValueLiteral],nodes: [ContainerNode],mut counts: [u64;18]) {
+    let pairs: Map<Vec<u8>,u64> = Map.new()
+    let duplicated: Set<u64> = Set.new()
+    for i in 0..nodes.len() {
+        let n = nodes[i]
+        let size = [0u64;21]
+        let wrong = false
+        let invalid = !(c.terms[i] is .Iri(_))
+        for p in n.fields {
+            size[p.0] += 1
+            if p.0 <= 5 {
+                if !n.export_node { wrong = true }
+                if !container_range(c,v,nodes,p.0,p.1) { invalid = true }
+            } else if !n.observation || !container_range(c,v,nodes,p.0,p.1) { wrong = true }
+        }
+        if n.export_node {
+            if n.bindings.len() != 1 || !(n.bindings[0] is .State(_)) { counts[2] += 1 }
+            if invalid || size[1] > 1 || size[2] != 1 || size[3] != 1 || size[4] != 1 || size[5] != 1 { counts[4] += 1 }
+        }
+        if n.observation {
+            for k in [6u64,7,9,10] { if size[k] != 1 { wrong = true } }
+            for k in [8u64,11,12,13,14,15,16,19] { if size[k] > 1 { wrong = true } }
+            if size[17] != (if size[16] > 0 { 1u64 } else { 0u64 }) { wrong = true }
+            let shared = false
+            let resources: Vec<u64> = []
+            let exports: Vec<u64> = []
+            for p in n.fields {
+                if p.0 == 14 && nodes[p.1].owners > 1 { shared = true }
+                if p.0 == 6 { exports.push(p.1) }
+                if p.0 == 7 { resources.push(p.1) }
+            }
+            if !resources.is_empty() && !exports.is_empty() {
+                exports.sort()
+                resources.sort()
+                let pair = std.bytes.Bytes.new()
+                put_array(mut pair,exports.len())
+                for id in exports { put_uint(mut pair,id) }
+                put_array(mut pair,resources.len())
+                for id in resources { put_uint(mut pair,id) }
+                let key = pair.into_vec()
+                if pairs.get_cloned(key) is .Some(first) {
+                    duplicated.insert(first)
+                    duplicated.insert(i)
+                } else { pairs.insert(move key,i) }
+            }
+            if shared { counts[8] += 1 }
+            if n.kind >= 23 && n.kind <= 27 {
+                let graph = if n.kind == 23 { size[14] == 1 } else if n.kind == 25 { size[14] <= 1 } else { size[14] == 0 }
+                let binding = if n.kind == 24 { n.bindings.len() == 1 && n.bindings[0] is .Blob(_) && size[12] > 0 }
+                    else { n.bindings.is_empty() }
+                if !graph || !binding || size[15] > 1 || n.kind != 26 && size[15] > 0 || n.kind != 25 && size[18] > 0
+                    || n.kind == 27 && size[11]+size[12]+size[13] > 0 { counts[7] += 1 }
+            }
+        }
+        if wrong { counts[5] += 1 }
+    }
+    counts[6] = duplicated.len()
+}
+
+/// A unique successor at every step rules out forks. A disconnected
+/// cycle leaves the traversal short of the number of exports.
+priv fn container_chain(mut nodes: Vec<ContainerNode>,mut counts: [u64;18]) -> Option<u64> {
+    let next: Map<u64,u64> = Map.new()
+    let first: Option<u64> = .None
+    let bad = false
+    let exports: u64 = 0
+    for i in 0..nodes.len() {
+        if !nodes[i].export_node { continue }
+        exports += 1
+        let seen = false
+        for p in nodes[i].fields {
+            if p.0 != 1 { continue }
+            if seen || next.get_cloned(p.1) != .None || !nodes[p.1].export_node { bad = true }
+            seen = true
+            next.insert(p.1,i)
+        }
+        if !seen {
+            if first != .None { bad = true }
+            first = .Some(i)
+        }
+    }
+    let place: u64 = 0
+    while first is .Some(id) && !bad && place < exports {
+        nodes[id].place = .Some(place)
+        place += 1
+        if place == exports { return .Some(id) }
+        first = next.get_cloned(id)
+    }
+    counts[3] = if exports == 0 { 1 } else { exports }
+    .None
+}
+
+priv fn container_live(nodes: [ContainerNode],id: u64) -> bool {
+    let .Some(obs) = nodes[id].current else { return false }
+    nodes[obs].kind != 27
+}
+
+priv fn container_current(mut nodes: Vec<ContainerNode>,latest: u64,mut counts: [u64;18]) {
+    for i in 0..nodes.len() {
+        if !nodes[i].observation { continue }
+        let .Some(r) = nodes[i].single(7) else { continue }
+        let .Some(x) = nodes[i].single(6) else { continue }
+        if nodes[r].current is .Some(old) && nodes[old].single(6) is .Some(prev)
+            && (nodes[prev].place ?? 0) > (nodes[x].place ?? 0) { continue }
+        nodes[r].current = .Some(i)
+    }
+    let edges: Vec<Vec<u64>> = []
+    for n in nodes { edges.push([]) }
+    for r in 0..nodes.len() {
+        let .Some(i) = nodes[r].current else { continue }
+        let missing = false
+        for p in nodes[i].fields {
+            if p.0 == 18 {
+                if nodes[p.1].current == .None { missing = true }
+                if container_live(nodes,p.1) { edges[r].push(p.1) }
+            }
+            if !container_live(nodes,r) { continue }
+            if p.0 == 16 && !container_live(nodes,p.1) { counts[11] += 1 }
+            if p.0 == 16 || p.0 == 19 { edges[p.1].push(r) }
+        }
+        if missing && container_live(nodes,r) { counts[12] += 1 }
+    }
+    let queue: Vec<u64> = []
+    if nodes[latest].single(2) is .Some(root) { queue.push(root) }
+    while (try queue.pop()).ok() is .Some(id) {
+        if nodes[id].reachable { continue }
+        nodes[id].reachable = true
+        for to in edges[id] { queue.push(to) }
+    }
+    for i in 0..nodes.len() {
+        if !nodes[i].reachable && container_live(nodes,i) { counts[13] += 1 }
+    }
+}
+
+priv fn container_graph(line: ContentLine) -> Option<u64> {
+    match line {
+        .Quad(q) => q.graph
+        .Annotation(a) => a.row.graph
+        .EmptyGraph(id) => .Some(id)
+        .Reifier { graph, .. } => graph
+    }
+}
+
+priv fn container_graphs(c: FoldContent,nodes: [ContainerNode],mut counts: [u64;18]) {
+    let named: Set<u64> = Set.new()
+    let used: Map<u64,u64> = Map.new()
+    let shared: Set<u64> = Set.new()
+    let default_id = nodes.len()
+    for i in c.visible_lines {
+        let line = c.lines[i]
+        let graph = container_graph(line) ?? default_id
+        let stack: Vec<u64> = []
+        if graph != default_id {
+            named.insert(graph)
+            stack.push(graph)
+        }
+        match line {
+            .Quad(q) => {
+                let naming = graph == default_id && nodes[q.subject].observation && container_word(c.terms[q.predicate]) == 14
+                if !naming || q.subject != q.object { stack.push(q.subject) }
+                if !naming { stack.push(q.object) }
+            }
+            .Annotation(a) => { stack.push(a.row.subject)
+                stack.push(a.row.object) }
+            .Reifier { reifier,triple,.. } => { stack.push(reifier)
+                stack.push(triple) }
+            .EmptyGraph(_) => {}
+        }
+        while (try stack.pop()).ok() is .Some(id) {
+            if c.terms[id] is .Triple { subject,object,.. } {
+                stack.push(subject)
+                stack.push(object)
+            }
+            if !(c.terms[id] is .Blank { .. }) { continue }
+            if used.get_cloned(id) is .Some(other) {
+                if graph != other && (graph != default_id && nodes[graph].owners > 0 || other != default_id && nodes[other].owners > 0) {
+                    shared.insert(id)
+                }
+            } else { used.insert(id,graph) }
+        }
+    }
+    for i in 0..nodes.len() {
+        if named.contains(i) && nodes[i].owners == 0 { counts[9] += 1 }
+    }
+    counts[10] = shared.len()
+}
+
+priv fn check_container(mut segments: Vec<Segment>,c: FoldContent,v: [ValueLiteral],blobs: [BlobEntry],keys: gts.hash.Contexts,limit: u64) {
+    let last: Option<u64> = .None
+    let counts = [0u64;18]
+    for i in 0..segments.len() {
+        let s = segments[i]
+        for j in 0..s.states.len() {
+            if s.report.frames[j].frame_type == .Some(SUPPRESS) || s.states[j].inner == .Some(SUPPRESS) { counts[1] += 1 }
+        }
+        if s.report.outcome != .Readable || s.report.profile != .Some(6) { continue }
+        last = .Some(i)
+        if limit >= 14 && s.report.canonical_result.claimed {
+            segments[i].report.findings.push(violation(6,14,.None,.None))
+        }
+    }
+    let .Some(at) = last else { return }
+    let nodes = container_nodes(c)
+    container_properties(c,v,nodes,mut counts)
+    container_graphs(c,nodes,mut counts)
+    if container_chain(mut nodes,mut counts) is .Some(latest) && counts[4]+counts[5]+counts[6] == 0 {
+        container_current(mut nodes,latest,mut counts)
+    }
+    if limit >= 15 { container_history(mut segments,c,v,blobs,keys,nodes,mut counts) }
+    for k in 1..limit+1 {
+        if counts[k] > 0 { segments[at].report.findings.push(violation(6,k,.None,.Some(counts[k]))) }
+    }
+}
