@@ -257,7 +257,7 @@ priv fn whole_fields(
     }
     if compact {
         if signal is .Some(_) || !projection.is_empty() { return false }
-        return compact_fields(mut out, c, input, names, options, keys, sealing, compact_hex)?
+        return compact_fields(mut out, c, input, names, options, keys, sealing, compact_hex, both)?
     }
     if fragments && !signature_fragments(mut out, c, input, options.capacity, keys)? { return false }
     let flag = Shared.new_atomic(signal is .Some(_))

@@ -138,6 +138,82 @@ def corpus_groups(keys, schedule):
     return groups
 
 
+def observe_jobs(args, invocations):
+    scratch = HERE.parent / ".stage"
+    scratch.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=scratch) as stream:
+        for job in invocations:
+            print(json.dumps(job), file=stream)
+        stream.flush()
+        run = subprocess.run(
+            [args.observer.resolve(), args.expanded, "--jobs", stream.name],
+            text=True,
+            stdout=subprocess.PIPE,
+            check=True,
+        )
+    return run.stdout.splitlines()
+
+
+def reader_pairs(root, schedule):
+    """Select by operation and missing input, independently of result bytes."""
+    for key, (job, _) in schedule.items():
+        if job["scope"] != "current" or job["access"] != "whole":
+            continue
+        if set(job["fields"]) not in ({"read_result"}, {"read_result", "result"}):
+            continue
+        path, number = key.rsplit("#", 1)
+        if path.split("/")[0] not in {"P2", "P3", "P7", "PF-dist"}:
+            continue
+        case = json.loads((root / path).read_bytes())["cases"][int(number)]
+        if "readers" not in case.get("read", {}):
+            yield key
+
+
+def check_reader_pairs(args, suite, schedule, root):
+    """Check both readers without supplying an inferred corpus default."""
+    jobs = {key: schedule[key] for key in reader_pairs(root, schedule)}
+    if not jobs:
+        raise SystemExit("No paired reader invocations")
+    reports = []
+    matches = Counter()
+    for claim in ("second_only", "first_and_second"):
+        lines = observe_jobs(
+            args, (dict(job, readers=claim) for job, _ in jobs.values())
+        )
+        comparisons = dict(suite.comparisons(jobs, lines))
+        rows = {row["id"]: row for row in map(json.loads, lines)}
+        for key, different in comparisons.items():
+            if different is None:
+                raise SystemExit(f"Missing {claim} observation for {key}")
+            if not different:
+                matches[claim] += 1
+        reports.append((comparisons, rows))
+    for key in jobs:
+        if sum(diff[key] == [] for diff, _ in reports) != 1:
+            raise SystemExit(f"Expected one exact reader observation for {key}")
+        records = []
+        for tag, (_, rows) in enumerate(reports, 1):
+            row = rows[key]
+            encoded = row.pop("read_result")
+            data = bytes.fromhex(encoded)
+            if data[:2] != bytes((0x87, tag)):
+                raise SystemExit(f"Incorrect reader claim for {key}")
+            # The two worked reads also publish a second copy of the record.
+            duplicate = key in {
+                "P7/read__minimal.json#0",
+                "P7/read__damaged-and-healed.json#0",
+            }
+            if duplicate and row.pop("result") != {"result_hex": encoded}:
+                raise SystemExit(f"Different duplicate read result for {key}")
+            records.append((data[2:], json.dumps(row, sort_keys=True)))
+        if records[0] != records[1]:
+            raise SystemExit(f"Reader selection changed another field for {key}")
+    print(
+        f"Paired Blood reads {len(jobs)}, exact by selector {dict(matches)}",
+        file=sys.stderr,
+    )
+
+
 def corpus_tests(args, keys):
     """Replay only named current jobs and check every scheduled field."""
     root = args.checkout.resolve() / "vectors/v2"
@@ -158,20 +234,11 @@ def corpus_tests(args, keys):
     }
     if jobs.keys() != ids:
         raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
-    scratch = HERE.parent / ".stage"
-    scratch.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=scratch) as stream:
-        for job, _ in jobs.values():
-            print(json.dumps(job), file=stream)
-        stream.flush()
-        run = subprocess.run(
-            [args.observer.resolve(), args.expanded, "--jobs", stream.name],
-            text=True,
-            stdout=subprocess.PIPE,
-            check=True,
-        )
-    check_printed_examples(args.checkout, run.stdout.splitlines())
-    for key, different in suite.comparisons(jobs, run.stdout.splitlines()):
+    if args.reader_pairs:
+        check_reader_pairs(args, suite, schedule, root)
+    lines = observe_jobs(args, (job for job, _ in jobs.values()))
+    check_printed_examples(args.checkout, lines)
+    for key, different in suite.comparisons(jobs, lines):
         if different != []:
             raise SystemExit(f"No exact Blood observation for {key} ({different})")
     print(f"Exact Blood corpus jobs {len(jobs)}", file=sys.stderr)
@@ -239,7 +306,14 @@ def main():
         "--observer", type=Path, help="run shared cryptographic vectors"
     )
     parser.add_argument("--expanded", type=Path, help="expanded v2 corpus directory")
+    parser.add_argument(
+        "--reader-pairs",
+        action="store_true",
+        help="exercise both generation selectors on unqualified whole reads in P2, P3, P7 and PF-dist",
+    )
     args = parser.parse_args()
+    if args.reader_pairs and not args.expanded:
+        parser.error("--reader-pairs requires --expanded")
     if args.expanded and not args.observer:
         parser.error("--expanded requires --observer")
     docs = args.checkout / "docs"

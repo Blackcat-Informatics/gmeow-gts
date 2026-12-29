@@ -150,6 +150,19 @@ test "compaction reports the operation bytes and reads its output separately fro
     out.push_str("}")
     let fields = std.json.Cursor.new(out)
     assert fields.field("read_result")?.as_str()? == hex
+    let dual = std.bytes.Bytes.new()
+    dual.push_str("{\"id\":0")
+    provide { NoEncoder } {
+        assert whole_fields(mut dual,std.json.Cursor.new(doc),input,names,
+            "P7/canonical__compaction__missing-unit.json",.Some("first_and_second"))?
+    }
+    dual.push_str("}")
+    let again = std.json.Cursor.new(dual)
+    let record = hex_field(again,"read_result")?
+    assert record[..2] == b"\x87\x02" && record[2..] == source.view_of()[2..]
+    assert again.field("output_read_result")?.as_str()? == fields.field("output_read_result")?.as_str()?
+    assert again.field("output_sha256")?.as_str()? == fields.field("output_sha256")?.as_str()?
+    assert hex_field(again.field("result")?,"result_hex")? == hex_field(fields.field("result")?,"result_hex")?
     let operation = hex_field(fields.field("result")?, "result_hex")?
     assert operation[..2] == b"\x82\x01"
     let at: u64 = 2

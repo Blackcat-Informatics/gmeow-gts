@@ -1460,6 +1460,15 @@ assurance about other conditions on the same line. Changed text or an
 absent test fails the check. Omit `--inventory` to fail on any unmapped
 nonblank line.
 
+Add `--reader-pairs` to an expanded inventory to run both generation
+selectors on current whole reads in P2, P3, P7 and PF-dist that omit
+`read.readers` and request only `read_result` or that record and `result`.
+The observer runs each case with `second_only` and `first_and_second`.
+Exactly one invocation must match every scheduled field. The two records
+must agree after the generation claim, including any second copy of the
+record. The comparison reports matches by selector separately. It assigns
+no default and adds no line witnesses.
+
 The cryptographic check runs Blood and Rust against the same P6 and P8
 examples. Both compare against the published answers. The line report
 counts a shared vector only when `--observer` runs both engines successfully.
