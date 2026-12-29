@@ -1,0 +1,181 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn shard_layout(d: [u8],pin: [u8;32],state: [u8;32],global: gts.SnapshotProjection,mut work: gts.SnapshotWork)
+    -> gts.ShardSet fails { gts.SnapshotFailure } {
+    provide { gts.RangeSource.Bytes(d) } {
+        let close = gts.discover_close(mut work,d.len(),false,.Some(pin))?
+        if close.state != .Some(state) { fail .Identity }
+        close.shards(mut work,global)?
+    }
+}
+
+priv fn shard_stop(mut out: std.bytes.Bytes,outcome: str) -> bool {
+    out.push_str(",\"outcome\":\"$outcome\",\"count\":null")
+    true
+}
+
+priv fn shard_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,name: str,
+    id: str,operation: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let raw = checked_load(root,m,name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let doc = std.json.Cursor.new(raw.bytes)
+    let inventory = operation == "inventory"
+    let variant = "complete"
+    let mode = "both"
+    let scope = "any"
+    if !inventory {
+        if !operation.starts_with("scenarios/") { return false }
+        let index = std.num.parse_u64(operation[10..]) catch { _ => { fail BadExpectation {} } }
+        let rows = doc.field("scenarios")?
+        for i in 0..index { let _ = next_part(mut rows)? }
+        let row = next_part(mut rows)?
+        variant = next_part(mut row)?.as_str()?.clone()
+        mode = next_part(mut row)?.as_str()?.clone()
+        scope = next_part(mut row)?.as_str()?.clone()
+    }
+    let source = checked_load(root,m,resolve_input(m,name,"source.bin")?)?
+    let state = proof_digest(doc.field("source_state")?)?
+    let .Ok(.Found(selected)) = try { gts.graph_state(source.bytes,gts.ReadOptions {},state)? } else { return false }
+    let .Ok(global) = try { gts.snapshot_projection(selected,.Visible,gts.Capacity {})? } else { return false }
+    if global.digest != proof_digest(doc.field("projection")?)? { return false }
+    let set = checked_load(root,m,resolve_input(m,name,"set-$variant.bin")?)?
+    let pin = proof_digest(doc.field("pins")?.field(variant)?)?
+    let work = gts.SnapshotWork {}
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    let layout = match try { shard_layout(set.bytes,pin,state,global,mut work)? } {
+        .Ok(value) => move value
+        .Err(.Structure) => { return shard_stop(mut out,"failed/structure") }
+        _ => { return false }
+    }
+    if layout.members.len() != 2 { return false }
+    let certified: Vec<Vec<[u64;4]>> = []
+    let observed: Vec<[u64;4]> = []
+    let positions = std.bytes.Bytes.new()
+    let incomplete = false
+    let prefix = doc.field("prefix_sp")?
+    let subject = next_part(mut prefix)?.as_u64()?
+    let predicate = next_part(mut prefix)?.as_u64()?
+    let graph = doc.field("nonmatching_graph")?.as_u64()?
+    let count: u64 = 0
+    for i in 0..2 {
+        let side = if i == 0 { "left" } else { "right" }
+        let part = checked_load(root,m,resolve_input(m,name,"$side-source.bin")?)?
+        let local = layout.members[i].state
+        let .Ok(.Found(member)) = try { gts.graph_state(part.bytes,gts.ReadOptions {},local)? } else { return false }
+        let file = checked_load(root,m,resolve_input(m,name,"$side.bin")?)?
+        let attempt = provide { gts.RangeSource.Bytes(set.bytes) } {
+            try { layout.certify_member(mut work,i,global,file.bytes,member)? }
+        }
+        match attempt {
+            .Ok(value) => { certified.push(value.clone()) }
+            .Err(.Identity) => { return shard_stop(mut out,"not certified") }
+            _ => { return false }
+        }
+        if inventory {
+            let .Ok(projection) = try { gts.snapshot_projection(member,.Visible,gts.Capacity {})? } else { return false }
+            positions.push_str(",\"$side\":")
+            if !blank_positions(mut positions,projection) { return false }
+        }
+    }
+    let query = gts.SnapshotWork {}
+    for i in 0..layout.members.len() {
+        if i == 1 && mode == "right withheld" {
+            incomplete = true
+            continue
+        }
+        let filename = if i == 0 { "left.bin" } else if mode == "substitute stale.bin for right" { "stale.bin" } else { "right.bin" }
+        let resolved = checked_load(root,m,resolve_input(m,name,filename)?)?
+        let request = layout.members[i]
+        if resolved.bytes.len() != request.extent { return shard_stop(mut out,"failed/identity") }
+        let valid = provide { gts.RangeSource.Bytes(resolved.bytes) } {
+            try { request.verify_publication(mut query,resolved.bytes.len())? }
+        }
+        if valid is .Err(.Identity) { return shard_stop(mut out,"failed/identity") }
+        if valid is .Err(_) { return false }
+        let rows = certified[i]
+        for row in rows {
+            if row[0] == subject && row[1] == predicate && (scope == "any" || row[3] == graph) { count += 1 }
+            observed.push(row)
+        }
+    }
+    if inventory { return shard_inventory(mut out,root,m,name,doc,global,layout,positions,observed,subject,predicate)? }
+    let outcome = if incomplete { "incomplete" } else if count == 0 { "absent" } else { "exact" }
+    out.push_str(",\"outcome\":\"$outcome\",\"count\":$count")
+    true
+}
+
+priv fn blank_positions(mut out: std.bytes.Bytes,p: gts.SnapshotProjection) -> bool {
+    let .Some(shared) = p.object_blank("https://example.org/a") else { return false }
+    out.push_str("{\"shared\":${shared.1}")
+    if p.object_blank("https://example.org/m") is .Some(other) { out.push_str(",\"other\":${other.1}") }
+    out.push_str("}")
+    true
+}
+
+priv fn shard_inventory(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,name: str,doc: std.json.Cursor,
+    global: gts.SnapshotProjection,layout: gts.ShardSet,positions: std.bytes.Bytes,rows: [ [u64;4] ],subject: u64,predicate: u64)
+    -> bool needs { std.sys.Fs } fails { std.sys.IoError,std.compress.zstd.Error,std.json.Bad,BadExpectation } {
+    out.push_str(",\"pins\":{")
+    for variant in ["complete","gap","overlap","wrong-blank"] {
+        let set = checked_load(root,m,resolve_input(m,name,"set-$variant.bin")?)?
+        let check = gts.SnapshotWork {}
+        let .Ok(close) = provide { gts.RangeSource.Bytes(set.bytes) } {
+            try { gts.discover_close(mut check,set.bytes.len(),false,.None)? }
+        } else { return false }
+        if variant != "complete" { out.push_str(",") }
+        out.push_str("\"$variant\":\"${std.enc.hex_str(close.pin)}\"")
+    }
+    out.push_str("},\"members\":[\"${std.enc.hex_str(layout.members[0].publication)}\",\"${std.enc.hex_str(layout.members[1].publication)}\"]")
+    out.push_str(",\"blank_positions\":{\"global\":")
+    if !blank_positions(mut out,global) { return false }
+    out.push_bytes(positions.view_of())
+    out.push_str("},\"graph_inventory\":[")
+    let empty = ""
+    for i in 0..global.graphs.len() {
+        let item = global.graphs[i]
+        if i > 0 { out.push_str(",") }
+        out.push_str("[${item.0},${item.1}]")
+        if item.1 == 0 {
+            let .Some(iri) = global.iri(item.0) else { return false }
+            if !iri.starts_with("https://example.org/") { return false }
+            empty = iri[20..].clone()
+        }
+    }
+    out.push_str("],\"empty\":${std.json.encode(empty)}")
+    let .Some(shared) = global.object_blank("https://example.org/a") else { return false }
+    let matching = gts.SnapshotMatches {}
+    let objects = gts.SnapshotMatches {}
+    let ordered = gts.SnapshotMatches {}
+    let join = doc.field("join")?
+    let p = join.field("p")?.as_u64()?
+    let q = join.field("q")?.as_u64()?
+    let tail = join.field("tail")?.as_u64()?
+    let projected: Vec<u64> = []
+    for row in rows {
+        if row[0] == subject && row[1] == predicate { matching.rows.push(row) }
+        if row[2] == shared.0 { objects.rows.push(row) }
+        ordered.rows.push(row)
+        if row[1] == p && row[3] == 0 {
+            for other in rows {
+                if other[0] == row[2] && other[1] == q && other[2] == tail && other[3] == 0 { projected.push(row[2]) }
+            }
+        }
+    }
+    ordered.rows.sort_by { a,b =>
+        if a[2] != b[2] { a[2].cmp(b[2]) }
+        else if a[0] != b[0] { a[0].cmp(b[0]) }
+        else if a[1] != b[1] { a[1].cmp(b[1]) }
+        else { a[3].cmp(b[3]) }
+    }
+    emit_matches(mut out,"rows",matching)
+    out.push_str(",\"projected_rows\":${std.json.encode(projected)},\"blank_queries\":{\"shared_object\":${shared.0}")
+    emit_matches(mut out,"shared_rows",objects)
+    emit_matches(mut out,"object_order",ordered)
+    out.push_str("}")
+    true
+}

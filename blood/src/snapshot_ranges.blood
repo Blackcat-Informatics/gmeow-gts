@@ -133,6 +133,7 @@ priv fn snapshot_block(mut work: SnapshotWork, loc: LocatedBlock) -> Vec<u8> nee
 
 /// A verified P5 close. It proves neither source certification nor freshness.
 pub struct SnapshotClose {
+    pub variant: Option<u64> = .None
     pub pin: [u8; 32]
     pub start: u64
     pub state: Option<[u8; 32]> = .None
@@ -143,18 +144,19 @@ pub struct SnapshotClose {
 priv fn root_listing(payload: [u8], pin: [u8; 32], start: u64, origin: u64) -> SnapshotClose
     fails { SnapshotFailure, gts.cbor.Violation } {
     let at: u64 = 4
+    let variant: Option<u64> = .None
     let state: Option<[u8; 32]> = .None
     let manifest: Option<LocatedBlock> = .None
     if snapshot_option(payload, mut at)? {
         gts.cbor.read_record(payload, mut at, 4)?
         let span = gts.cbor.read_fixed(payload, mut at, 32)?
         state = .Some(stored_id(payload, span))
-        let _ = gts.cbor.read_uint(payload, mut at)?
+        variant = .Some(gts.cbor.read_uint(payload, mut at)?)
         manifest = .Some(snapshot_location(payload, mut at, origin)?)
         if snapshot_option(payload, mut at)? { let _ = snapshot_location(payload, mut at, origin)? }
     }
     let directory = snapshot_location(payload, mut at, origin)?
-    SnapshotClose { pin, start, state, manifest, directory }
+    SnapshotClose { pin, start, state, variant, manifest, directory }
 }
 
 priv fn admitted_close(mut work: SnapshotWork, d: [u8], base: u64, expected: Option<[u8; 32]>) -> SnapshotClose

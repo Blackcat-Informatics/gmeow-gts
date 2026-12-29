@@ -1,0 +1,205 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn rank_pairs(c: std.json.Cursor) -> Vec<(u64,u64)> fails { std.json.Bad,BadExpectation } {
+    let list = c
+    let result: Vec<(u64,u64)> = []
+    while list.next_elem()? is .Some(entry) { result.push(rank_pair(entry)?) }
+    move result
+}
+
+priv fn rank_pair(c: std.json.Cursor) -> (u64,u64) fails { std.json.Bad,BadExpectation } {
+    let pair = c
+    let first = next_part(mut pair)?.as_u64()?
+    let second = next_part(mut pair)?.as_u64()?
+    if pair.next_elem()? is .Some(_) { fail BadExpectation {} }
+    (first,second)
+}
+
+priv fn paged_mapping(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fails { std.json.Bad,BadExpectation } {
+    if c.opt_field("forward")? is .Some(f) {
+        let pairs = rank_pairs(f)?
+        let .Ok(inverse) = try { gts.inverse_blanks(pairs)? } else { return false }
+        if c.opt_field("inverse")? is .Some(given) {
+            let certified = inverse == rank_pairs(given)?
+            out.push_str("\"certified\":$certified")
+        } else {
+            let target = c.field("global_lookup")?.as_u64()?
+            let pos: Option<u64> = .None
+            out.push_str("\"inverse\":[")
+            for i in 0..inverse.len() {
+                let pair = inverse[i]
+                if i != 0 { out.push_str(",") }
+                out.push_str("[${pair.0},${pair.1}]")
+                if target == pair.0 { pos = .Some(pair.1) }
+            }
+            out.push_str("],\"local_position\":${std.json.encode(pos)}")
+        }
+        return true
+    }
+    let slot = c.field("shared_slot")?.as_u64()?
+    let maps = c.field("member_local_to_global")?
+    let trace = gts.QueryEvidence.new()
+    let scans: Vec<gts.QueryScan> = []
+    for side in ["left","right"] {
+        let pairs = rank_pairs(next_part(mut maps)?)?
+        let scan = gts.QueryScan { name: side.clone(),binding: "global",pattern: ["?subject","join","key",""],kind: "exact" }
+        let rows = c.field(side)?
+        while rows.next_elem()? is .Some(item) {
+            let row = item
+            for j in 0..slot { let _ = next_part(mut row)? }
+            let rank = next_part(mut row)?.as_u64()?
+            let global = for pair in pairs { if pair.0 == rank { break pair.1 } } else { return false }
+            scan.rows.push(["$global","join","key",""])
+        }
+        scans.push(move scan)
+    }
+    let .Ok(left) = try { trace.consult(scans[0])? } else { return false }
+    let .Ok(right) = try { trace.consult(scans[1])? } else { return false }
+    let .Ok(joined) = try { gts.join_scans(left,right)? } else { return false }
+    out.push_str("\"global_subjects\":${std.json.encode(solution_ranks(joined.rows,"?subject")?)}")
+    true
+}
+
+priv fn solution_ranks(rows: [gts.QueryWitness],name: str) -> Vec<u64> fails { BadExpectation } {
+    let result: Vec<u64> = []
+    for row in rows {
+        let .Some(text) = row.values.get_view(name) else { fail BadExpectation {} }
+        let n = std.num.parse_u64(text) catch { _ => { fail BadExpectation {} } }
+        result.push(n)
+    }
+    result.sort_by { a,b => a.cmp(b) }
+    move result
+}
+
+priv fn query_quad(c: std.json.Cursor) -> gts.Quad fails { std.json.Bad,BadExpectation } {
+    let row = c
+    let subject = next_part(mut row)?.as_u64()?
+    let predicate = next_part(mut row)?.as_u64()?
+    let object = next_part(mut row)?.as_u64()?
+    let g = next_part(mut row)?.as_u64()?
+    gts.Quad { subject,predicate,object,graph: if g == 0 { .None } else { .Some(g) } }
+}
+
+priv fn paged_drivers(mut out: std.bytes.Bytes,c: std.json.Cursor,projection: std.json.Cursor)
+    -> bool fails { std.json.Bad,BadExpectation } {
+    let trace = gts.QueryEvidence.new()
+    let outer_scan = gts.QueryScan { name: "drivers",binding: "projection",pattern: ["?s","p","o",""],kind: "exact" }
+    let .Ok(outer) = try { trace.consult(outer_scan)? } else { return false }
+    let negated = c.opt_field("not_exists_predicate")? is .Some(_)
+    let predicate = c.field(if negated { "not_exists_predicate" } else { "predicate" })?.as_u64()?
+    let withheld = if c.opt_field("withheld_subject")? is .Some(v) { v.as_u64()? } else { 0 }
+    let scans: Vec<gts.QueryScan> = []
+    let drivers = c.field("drivers")?
+    let seen: Set<str> = Set.new()
+    while drivers.next_elem()? is .Some(value) {
+        let witness = gts.QueryWitness { proof: ["drivers"] }
+        let subject = if value.raw()? == b"null" { "?s" } else { std.json.encode(value.as_u64()?) }
+        if subject != "?s" { witness.values.insert("?s",subject.clone()) }
+        outer.rows.push(move witness)
+        if seen.contains(subject) { continue }
+        seen.insert(subject.clone())
+        let scan = gts.QueryScan { name: "subject-$subject",binding: "projection",pattern: [subject.clone(),"$predicate","?o",""],kind: "exact" }
+        if subject == "$withheld" { scan.kind = "incomplete" }
+        else {
+            let quads = projection.field("quads")?
+            while quads.next_elem()? is .Some(item) {
+                let q = query_quad(item)?
+                if q.graph is .None { scan.rows.push(["${q.subject}","${q.predicate}","${q.object}",""]) }
+            }
+        }
+        scans.push(move scan)
+    }
+    let op = if negated { "not_exists" } else { "bind_join" }
+    let .Ok(result) = try { gts.correlated_scans(mut trace,move outer,["?s","$predicate","?o",""],scans,op)? } else { return false }
+    if negated {
+        let status = if result.complete { "exact" } else { "incomplete" }
+        out.push_str("\"outcome\":\"$status\",\"kept\":${std.json.encode(solution_ranks(result.rows,"?s")?)},\"undecided\":${std.json.encode(solution_ranks(result.undecided,"?s")?)}")
+    } else {
+        let objects = solution_ranks(result.rows,"?o")?
+        out.push_str("\"objects\":${std.json.encode(objects)},\"count\":${objects.len()}")
+    }
+    true
+}
+
+priv fn star_subjects(fold: gts.FoldContent,scope: gts.ProjectionScope,first: u64,second: u64) -> Vec<u64> {
+    let rows = fold.rdf(scope)
+    let result: Vec<u64> = []
+    for q in rows.quads.items_view() {
+        if q.predicate != first { continue }
+        for other in rows.quads.items_view() {
+            if other.subject == q.subject && other.graph == q.graph && other.predicate == second { result.push(q.subject) }
+        }
+    }
+    result.sort_by { a,b => a.cmp(b) }
+    result.dedup()
+    move result
+}
+
+priv fn paged_fold(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fails { std.json.Bad,BadExpectation } {
+    let fold = gts.FoldContent {}
+    if c.opt_field("segments")? is .Some(segments) {
+        let list = segments
+        let (p,q) = rank_pair(c.field("predicates")?)?
+        let hide: Option<gts.Quad> = if c.opt_field("hide_quad")? is .Some(row) { .Some(query_quad(row)?) } else { .None }
+        while list.next_elem()? is .Some(group) {
+            let segment = group
+            while segment.next_elem()? is .Some(item) {
+                let row = query_quad(item)?
+                if hide != .Some(row) { fold.visible_lines.push(fold.lines.len()) }
+                fold.lines.push(.Quad(row))
+            }
+        }
+        let whole = star_subjects(fold,.Whole,p,q)
+        if hide is .None { out.push_str("\"subjects\":${std.json.encode(whole)}") }
+        else {
+            let visible = star_subjects(fold,.Visible,p,q)
+            out.push_str("\"visible_subjects\":${std.json.encode(visible)},\"whole_subjects\":${std.json.encode(whole)}")
+        }
+        return true
+    }
+    if c.opt_field("annotation_counts")? is .Some(counts) {
+        let (a,b) = rank_pair(counts)?
+        let other = gts.FoldContent {}
+        let row = gts.Quad { subject: 1,predicate: 2,object: 3,graph: .None }
+        let second = if c.field("same_quad")?.as_bool()? { row } else { gts.Quad { subject: 4,predicate: 2,object: 3,graph: .None } }
+        fold.lines.push(.Annotation(gts.Annotation { row,count: a }))
+        other.lines.push(.Annotation(gts.Annotation { row: second,count: b }))
+        let equal = fold.rdf(.Whole).quads.contains(second)
+        let same = fold.lines == other.lines && !c.field("distinct_referents")?.as_bool()?
+        out.push_str("\"equal_projection\":$equal,\"equal_fold\":$same")
+        return true
+    }
+    let annotation = query_quad(c.field("annotation")?)?
+    fold.lines.push(.Annotation(gts.Annotation { row: annotation,count: 1 }))
+    fold.lines.push(.Quad(query_quad(c.field("quad")?)?))
+    if !c.field("hide_annotation")?.as_bool()? { fold.visible_lines.push(0) }
+    fold.visible_lines.push(1)
+    let projected = fold.rdf(.Visible)
+    let visible: Vec<Vec<u64>> = []
+    for q in projected.quads.items_view() { visible.push([q.subject,q.predicate,q.object,q.graph ?? 0]) }
+    out.push_str("\"visible_quads\":${std.json.encode(visible)}")
+    true
+}
+
+priv fn paged_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,name: str,id: str,number: str)
+    -> bool needs { std.sys.Fs } fails { std.sys.IoError,std.compress.zstd.Error,std.json.Bad,BadExpectation } {
+    let raw = checked_load(root,m,name)?
+    let doc = std.json.Cursor.new(raw.bytes)
+    let file = resolve_input(m,name,doc.field("input_file")?.as_str()?)?
+    let data = checked_load(root,m,file)?
+    if job.field("input_file")?.as_str()? != file || job.field("input_sha256")?.as_str()? != data.hash { fail BadExpectation {} }
+    let index = std.num.parse_u64(number) catch { _ => { fail BadExpectation {} } }
+    let rows = doc.field("cases")?
+    for j in 0..index { let _ = next_part(mut rows)? }
+    let c = next_part(mut rows)?.field("input")?
+    if c.opt_field("kind")? is .Some(_) { return false }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${data.hash}\",\"result\":{")
+    let ok = if c.opt_field("drivers")? is .Some(_) { paged_drivers(mut out,c,doc.field("projection")?)? }
+        else if c.opt_field("forward")? is .Some(_) || c.opt_field("member_local_to_global")? is .Some(_) { paged_mapping(mut out,c)? }
+        else { paged_fold(mut out,c)? }
+    out.push_str("}")
+    ok
+}

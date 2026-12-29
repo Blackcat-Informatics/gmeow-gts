@@ -14,6 +14,7 @@ priv struct NativeNode {
 
 priv struct NativeInterval {
     family: u64
+    blank_map: bool = false
     single: bool = false
     ordinal: Option<u64> = .None
     low: Option<NativeKey> = .None
@@ -45,6 +46,12 @@ priv fn native_fence(node: NativeNode, ordinal: u64, key: NativeKey) fails { Sna
     if node.upper is .Some(upper) && native_order(key, upper) != .Less { fail .Structure }
 }
 
+priv fn interval_key(d: [u8],mut at: u64,query: NativeInterval,terms: u64,ordinal: u64,prior: Option<[u64;4]>)
+    -> NativeKey fails { gts.cbor.Violation,SnapshotFailure } {
+    if query.blank_map { return NativeKey { fields: [gts.cbor.read_uint(d,mut at)?,0,0,0] } }
+    native_key(d,mut at,query.family,terms,ordinal,prior)?
+}
+
 priv fn native_directory(d: [u8], mut at: u64, terms: u64, node: NativeNode, query: NativeInterval, mut stack: Vec<NativeNode>)
     fails { gts.cbor.Violation, SnapshotFailure } {
     let height = gts.cbor.read_uint(d, mut at)?
@@ -56,7 +63,7 @@ priv fn native_directory(d: [u8], mut at: u64, terms: u64, node: NativeNode, que
         gts.cbor.read_record(d, mut at, 3)?
         let first = gts.cbor.read_uint(d, mut at)?
         if i == 0 && first != node.first { fail .Structure }
-        let k = native_key(d, mut at, query.family, terms, first, .None)?
+        let k = interval_key(d,mut at,query,terms,first,.None)?
         native_fence(node, first, k)?
         let loc = snapshot_location(d, mut at, node.loc.offset)?
         if i > 0 {
@@ -84,10 +91,10 @@ priv fn native_records(d: [u8], mut at: u64, m: SnapshotManifest, node: NativeNo
     let previous = NativeKey {}
     for i in 0..n {
         let ordinal = node.first + i
-        if query.family == 1 { gts.cbor.read_record(d, mut at, 2)? }
-        let key = native_key(d, mut at, query.family, m.terms, ordinal, prior)?
-        let count = if query.family == 1 { gts.cbor.read_uint(d, mut at)? } else { 0 }
-        if count > m.quads || i > 0 && native_order(previous, key) != .Less { fail .Structure }
+        if query.family == 1 || query.blank_map { gts.cbor.read_record(d, mut at, 2)? }
+        let key = interval_key(d,mut at,query,m.terms,ordinal,prior)?
+        let count = if query.family == 1 || query.blank_map { gts.cbor.read_uint(d, mut at)? } else { 0 }
+        if !query.blank_map && count > m.quads || i > 0 && native_order(previous, key) != .Less { fail .Structure }
         native_fence(node, ordinal, key)?
         prior = .Some(key.fields)
         previous = duplicate_key(key)
@@ -131,6 +138,12 @@ priv fn native_read(m: SnapshotManifest, mut work: SnapshotWork, query: NativeIn
         return move result
     }
     let .Some(loc) = m.families.get_cloned(query.family) else { fail .Unsupported }
+    read_native_tree(m,mut work,query,loc,end)?
+}
+
+priv fn read_native_tree(m: SnapshotManifest,mut work: SnapshotWork,query: NativeInterval,loc: LocatedBlock,end: u64)
+    -> NativeRead needs { RangeSource } fails { SnapshotFailure } {
+    let result = NativeRead {}
     let stack: Vec<NativeNode> = [NativeNode { loc, end }]
     while (try stack.pop()).ok() is .Some(node) {
         let d = snapshot_block(mut work, node.loc) catch {
