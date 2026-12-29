@@ -352,6 +352,33 @@ Use `Writer.term_quads(terms, rows)` for statements over IRIs, blank nodes,
 typed values and text literals. Each id of a row indexes `terms`. A blank
 node belongs to its segment, and equal labels in one segment are one node.
 
+### Write a container archive
+
+`ContainerWriter.export(node, observations)` writes one export of a
+PF-container archive in one call: the observations by resource, each with
+its graph or blob, a commit, the export node with its state binding, and a
+second commit. It returns the name of the state. `Observed` carries what
+each kind holds. A resource that is gone is `Absent`, and nothing is
+suppressed. Blank nodes of a `ResourceGraph` belong to that graph alone. An
+`ExportRefusal` leaves the segment unchanged.
+
+```blood
+let archive = gts.ContainerWriter.new()
+let state = archive.export(gts.ExportNode {
+    name: "https://agent.example/x/1", root: "https://pod.example/",
+    retrieved_by: "https://agent.example/a", exported_at: (1794736802, 0), complete: true,
+}, [gts.Observation {
+    resource: "https://pod.example/", retrieved_at: (1794736800, 0),
+    content: .ContainerResource { contains: [], graph: .None },
+}])?
+let file = archive.finish(.Commit)?
+```
+
+`ContainerWriter.for_append(file, options, marks)` starts a segment after an
+archive that passes every check, and its next export names the latest one.
+Each later export has to keep the media types that the file already gives a
+blob.
+
 ### Frame a byte stream
 
 Use `gts.ForwardWire.new(capacity)` to delimit items incrementally.

@@ -4,14 +4,15 @@
 namespace gts
 
 
-/// An existing file whose tree a new segment cannot continue.
+/// An existing file whose profile content a new segment cannot continue.
 @derive(Copy, Eq, Show)
-pub enum TreeRefusal {
+pub enum ContinueRefusal {
     /// A frame that can hold entries is opaque, a row or entry is held, or
     /// the read stopped before the fold.
     Unavailable
-    /// The visible tree fails a check of PF-files.
-    InvalidTree
+    /// The visible content fails a check of the profile, or holds none of it
+    /// where the profile needs some.
+    Invalid
 }
 
 /// Start a segment after an existing file and continue its visible tree.
@@ -20,7 +21,7 @@ pub enum TreeRefusal {
 /// regular file needs an IRI name before a new hard link can name it.
 pub fn FilesWriter.for_append(
     mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark],
-) -> FilesWriter fails { AppendError, ReadStopped, TreeRefusal } {
+) -> FilesWriter fails { AppendError, ReadStopped, ContinueRefusal } {
     let w = append_segment(mut file, options, marks, .Some(5))?
     let f = files_segment(move w)
     let r = read(file, options)?
@@ -75,14 +76,19 @@ priv fn earlier_name(t: ContentTerm, frames: Map<u64, [u8; 32]>) -> FileNodeName
     }
 }
 
-priv fn load_tree(mut f: FilesWriter, r: Report) fails { TreeRefusal } {
+/// Whether every frame that can hold content is folded with every row.
+priv fn fully_folded(r: Report) -> bool {
+    for s in r.segments {
+        for frame in s.frames { if frame.fold is .Opaque(_) { return false } }
+    }
+    r.visible.complete() && r.content is .Some(fold) && fold.held_rows == 0
+}
+
+priv fn load_tree(mut f: FilesWriter, r: Report) fails { ContinueRefusal } {
+    if !fully_folded(r) { fail .Unavailable }
     let .Some(fold) = r.content else { fail .Unavailable }
     let .Some(values) = r.values else { fail .Unavailable }
-    if !r.visible.complete() || fold.held_rows > 0 { fail .Unavailable }
-    for s in r.segments {
-        for frame in s.frames { if frame.fold is .Opaque(_) { fail .Unavailable } }
-    }
-    if !check_tree(r, fold, values) { fail .InvalidTree }
+    if !check_tree(r, fold, values) { fail .Invalid }
     let frames = segment_frames(r)
     let nodes = file_nodes(fold)
     let entries: Map<u64, u64> = Map.new()

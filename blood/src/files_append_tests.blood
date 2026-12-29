@@ -103,7 +103,7 @@ test "PF-files an append refuses a tree that is invalid or not fully read" {
     assert (try FilesWriter.for_append(mut invalid, ReadOptions {}, [])).ok() is .None
     let r = read(invalid, ReadOptions {})?
     let g = FilesWriter.new()
-    assert try { load_tree(mut g, r)? } is .Err(reason) && reason == .InvalidTree
+    assert try { load_tree(mut g, r)? } is .Err(reason) && reason == .Invalid
     let limited = ReadOptions {}
     limited.capacity.decoded_bytes_per_read = 8
     let partial = read(first_tree()?, limited)?
