@@ -187,3 +187,278 @@ test "PF-bundle reads to depth four and propagates an unread fifth child" {
     assert five.nested_results.len() == 4
     assert five.segments[0].findings.contains(violation(4,5,.None,.Some(1)))
 }
+
+test "PF-dist a verified file requires all checks and a complete whole read even without any violation" {
+    let w = Writer.new()
+    let _ = w.blob(b"body",.None)
+    let _ = w.commit()
+    let source = w.finish()
+    let product = compact(source,ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let checks = ProfileChecks.new()
+    assert read(bytes,ReadOptions {})?.distribution() == .Inconclusive
+    for n in 1..=5 {
+        assert checks.select(1,n)
+        let report = read(bytes,ReadOptions { profiles: checks })?
+        assert report.segments[0].registry_version == .Some(3)
+        assert report.distribution() == (if n == 5 { Distribution.Verified } else { .Inconclusive })
+    }
+    let options = ReadOptions { profiles: checks }
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    while at < bytes.len() { let _ = walk.next(bytes,mut at)? }
+    assert walk.finish()?.distribution() == .Inconclusive
+    assert read(source,options)?.distribution() == .Refuted
+    assert read([],options)?.distribution() == .Refuted
+    let first = provide { ReadSignal.Clear } {
+        read_generations(b"\xa1\x61v\x01",options,VerificationKeys {},SealingInput {})?
+    }
+    assert first.distribution() == .Refuted
+    let torn = bytes.clone()
+    torn.push(0x81)
+    assert read(torn,options)?.distribution() == .Refuted
+    let short = ReadOptions { profiles: checks,capacity: Capacity { items_per_read: 1 } }
+    assert read(source,short)?.distribution() == .Inconclusive
+    let failed = ReadOptions { profiles: checks,failure: .Some(ReadFailure { offset: source.len(),length: 17 }) }
+    assert read(source,failed)?.distribution() == .Inconclusive
+}
+
+test "PF-dist refuting facts survive incomplete verification except on failed and count-limited reads" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let options = ReadOptions { profiles: checks }
+    let w = Writer.new()
+    let _ = w.blob(b"body",.None)
+    let _ = w.commit()
+    let product = compact(w.finish(),ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let small = ReadOptions { profiles: checks,capacity: Capacity { decoded_bytes_per_read: 0 } }
+    assert read(bytes,small)?.distribution() == .Inconclusive
+    let pair = bytes.clone()
+    append(mut pair,bytes)
+    let report = read(pair,small)?
+    assert report.segments.len() == 2 && report.distribution() == .Refuted
+    for s in report.segments {
+        let seen: u64 = 0
+        for finding in s.findings {
+            if finding == violation(1,2,.None,.Some(2)) { seen += 1 }
+        }
+        assert seen == 1
+    }
+    let begins: u64 = 0
+    for finding in report.segments[1].findings { if finding.code == .LineageBegins { begins += 1 } }
+    assert begins == 1
+    let whole = read(bytes,options)?
+    whole.segments[0].canonical_result.storage = .Differs
+    assert whole.distribution() == .Verified
+    whole.visible.unopened_sealed = 1
+    assert whole.distribution() == .Inconclusive
+    whole.visible.unopened_sealed = 0
+    whole.content_digest = .Absent
+    assert whole.distribution() == .Inconclusive
+    whole.segments[0].frames[0].findings.push(violation(1,3,.Some(1),.Some(67108865)))
+    assert whole.distribution() == .Refuted
+}
+
+test "PF-dist each condition of a verified file changes the verdict on its own" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let options = ReadOptions { profiles: checks }
+    let w = Writer.new()
+    let _ = w.blob(b"body",.None)
+    let _ = w.commit()
+    let product = compact(w.finish(),ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let apart = Difference { check: .Header,position: 1 }
+    for n in 0..24 {
+        let r = read(bytes,options)?
+        assert r.distribution() == .Verified
+        let expected = Distribution.Inconclusive
+        if n == 0 { r.segments[0].header_identifier = .None }
+        if n == 1 { r.segments[0].canonical_result.claimed = false }
+        if n == 2 { r.segments[0].canonical_result.structure = .ExceedsCapacity }
+        if n == 3 { r.segments[0].canonical_result.labelling = .LabellingRefused }
+        if n == 4 { r.segments[0].content_digest = .Present([7; 32]) }
+        if n == 5 { r.segments[0].offset = 1 }
+        if n == 6 { r.segments[0].integrity = .IntactUnchecked }
+        if n == 7 { r.segments[0].integrity = .NotChecked }
+        if n == 8 { r.visible.unfolded_suppress = 1 }
+        if n == 9 { r.segments[0].findings.push(Finding { code: .ProfileNotChecked }) }
+        if n == 10 { r.segments[0].frames[0].findings.push(Finding { code: .ProfileNotChecked }) }
+        if n == 11 { r.segments[0].findings.push(Finding { code: .ExceedsCapacity }) }
+        if n == 12 { r.segments[0].frames[0].findings.push(Finding { code: .ExceedsCapacity }) }
+        if n == 13 { r.findings.push(Finding { code: .ExceedsCapacity }) }
+        if n == 14 { r.segments[0].canonical_result.labelling = .EncoderNotHeld }
+        if n >= 15 { expected = .Refuted }
+        if n == 15 { r.segments[0].profile = .None }
+        if n == 16 { r.segments[0].profile = .Some(2) }
+        if n == 17 { r.segments[0].canonical_result.structure = .Failed(apart) }
+        if n == 18 { r.segments[0].canonical_result.labelling = .Failed(apart) }
+        if n == 19 { r.segments[0].integrity = .Damaged }
+        if n == 20 { r.findings.push(Finding { code: .TornTail }) }
+        if n == 21 { r.findings.push(Finding { code: .UndelimitableInput }) }
+        if n == 22 { r.segments[0].findings.push(violation(1,1,.None,.None)) }
+        if n == 23 { r.segments[0].frames[0].findings.push(violation(1,5,.Some(1),.None)) }
+        assert r.distribution() == expected
+        // An unfinished verification never cancels a refuting fact.
+        r.visible.unopened_sealed = 1
+        assert r.distribution() == expected
+        // A failed read says nothing about the bytes it did not reach.
+        r.findings.push(Finding { code: .ReadFailed })
+        assert r.distribution() == .Inconclusive
+    }
+    let r = read(bytes,options)?
+    // Another profile's violation and the authenticity leave the verdict unchanged.
+    r.segments[0].findings.push(violation(2,1,.None,.None))
+    assert r.segments[0].authenticity == .Unauthenticated && r.distribution() == .Verified
+}
+
+test "PF-dist ceilings admit an element of two to the 26 and refuse one byte more without decoding it" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let options = ReadOptions {
+        profiles: checks,
+        capacity: Capacity { stored_bytes_per_frame: 134217728,decoded_bytes_per_frame: 134217728 },
+    }
+    // The external content holds 45 bytes beside its media type.
+    for over in 0..2 {
+        let media = std.text.repeat("m",67108864 - 45 + over)
+        let w = Writer.new()
+        let _ = w.external(b"",.Some(media.clone()))
+        let _ = w.commit()
+        let source = w.finish()
+        let plain = compact(source,options,CompactOptions {})?
+        let .Written(canonical) = plain.result else { fail BadIndexFixture {} }
+        let large = read(canonical,options)?
+        assert large.segments[0].canonical_result.structure == .Verified
+        assert large.segments[0].canonical_result.labelling == .Verified
+        let refused = false
+        let _ = compact(source,options,CompactOptions { profile: .Some(1) }) catch {
+            CompactError.NoDistribution => {
+                refused = true
+                plain
+            }
+            e => { fail e }
+        }
+        assert refused == (over == 1)
+        let direct = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+        let _ = direct.external(b"",.Some(media))
+        let findings = read(direct.finish(),options)?.segments[0].frames[0].findings
+        let expected = violation(1,4,.Some(1),.Some(67108865))
+        assert findings.contains(expected) == (over == 1)
+        let seen: u64 = 0
+        for f in findings { if f.code == .ProfileViolation { assert f == expected; seen += 1 } }
+        assert seen == over
+    }
+}
+
+test "PF-dist reports a frame over both ceilings beside each capacity finding" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let w = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+    let _ = w.blob(Vec.filled<u8>(67108865,7),.None)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let wide = Capacity { stored_bytes_per_frame: 134217728 }
+    let findings = read(bytes,ReadOptions { capacity: wide,profiles: checks })?.segments[0].frames[0].findings
+    assert findings.contains(violation(1,3,.Some(1),.Some(67108865)))
+    assert findings.contains(violation(1,4,.Some(1),.Some(67108865)))
+    let decoded = false
+    for f in findings { if f.code == .ExceedsCapacity && f.reason == .Some(.DecodedSize) { decoded = true } }
+    assert decoded
+    let minimum = read(bytes,ReadOptions { profiles: checks })?.segments[0].frames[0].findings
+    let stored = false
+    for f in minimum { if f.code == .ExceedsCapacity && f.reason == .Some(.StoredSize) { stored = true } }
+    assert stored && minimum.contains(violation(1,4,.Some(1),.Some(67108865)))
+}
+
+test "PF-dist finds a keys or sealed frame type as read in every registry and none in an untyped item" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,4)
+    let four = ReadOptions { profiles: checks }
+    assert checks.select(1,5)
+    let five = ReadOptions { profiles: checks }
+    for kind in [17u64,18,3] {
+        let w = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+        let content = std.bytes.Bytes.new()
+        content.push_bytes(b"\x81\x01")
+        let start = w.out.len()
+        let _ = emit(mut w,kind,content,b"")
+        let bytes = w.finish()
+        for registry in [3u8,4] {
+            bytes[3] = registry
+            let expected = violation(1,5,.Some(1),.None)
+            assert read(bytes,five)?.segments[0].frames[0].findings.contains(expected) == (kind != 3)
+            assert !read(bytes,four)?.segments[0].frames[0].findings.contains(expected)
+            // A transparent frame is judged as any frame.
+            bytes[start + 4] = 0xf5
+            assert read(bytes,five)?.segments[0].frames[0].findings.contains(expected) == (kind != 3)
+            bytes[start + 4] = 0xf4
+        }
+        // The type element is null, so the item has no type to judge.
+        bytes[3] = 3
+        assert bytes[start + 2] == (if kind == 17 { 17u8 } else if kind == 18 { 18 } else { 3 })
+        bytes[start + 2] = 0xf6
+        let malformed = false
+        for f in read(bytes,five)?.segments[0].frames[0].findings {
+            assert f.code != .ProfileViolation
+            if f.code == .MalformedValue { malformed = true }
+        }
+        assert malformed
+    }
+}
+
+test "PF-dist changes only its header and what the header determines in a canonical file" {
+    let w = Writer.new()
+    let _ = w.blob(b"body",.Some("text/plain"))
+    w.iri_graph(IriGraph { iris: ["urn:a"],quads: [Quad { subject: 0,predicate: 0,object: 0,graph: .None }] })?
+    let _ = w.commit()
+    let source = w.finish()
+    let plain = compact(source,ReadOptions {},CompactOptions {})?
+    let marked = compact(source,ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(a) = plain.result else { fail BadIndexFixture {} }
+    let .Written(b) = marked.result else { fail BadIndexFixture {} }
+    // The worked header of section 7, thirteen bytes.
+    assert b[..13] == b"\x87\x01\x02\x03\x01\x82\x02\x01\x82\x02\x01\x81\x01"
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let x = read(a,ReadOptions {})?
+    let y = read(b,ReadOptions { profiles: checks })?
+    let bare = read(b,ReadOptions {})?
+    assert y.segments.len() == 1 && y.segments[0].canonical_result.claimed
+    assert x.content_digest == y.content_digest && y.content_digest is .Present(_)
+    assert x.segments[0].frames.len() == y.segments[0].frames.len()
+    for i in 0..x.segments[0].frames.len() {
+        let f = x.segments[0].frames[i]
+        let g = y.segments[0].frames[i]
+        assert f.frame_type == g.frame_type && f.position == g.position
+        assert g.frame_type != .Some(17) && g.frame_type != .Some(18)
+        assert g.findings == bare.segments[0].frames[i].findings
+    }
+    // Without the profile the read is the same except for one information finding.
+    assert y.segments[0].findings.is_empty() && bare.segments[0].findings.len() == 1
+    let only = bare.segments[0].findings[0]
+    assert only == Finding { code: .ProfileNotChecked,subject: .Some(.Profile(1)),step: 21 }
+    assert bare.content_digest == y.content_digest && bare.end == y.end
+}
+
+test "PF-dist a verified file can name blobs that it does not hold" {
+    let w = Writer.new()
+    let _ = w.external(b"elsewhere",.None)
+    let _ = w.commit()
+    let product = compact(w.finish(),ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let report = read(bytes,ReadOptions { profiles: checks })?
+    let .Some(blobs) = report.blobs else { fail BadIndexFixture {} }
+    assert blobs.len() == 1 && blobs[0].state == .External
+    assert report.distribution() == .Verified && report.segments[0].authenticity == .Unauthenticated
+}
+
+test "PF-dist the worked finding has the printed 27 bytes" {
+    let out = std.bytes.Bytes.new()
+    violation(1,3,.Some(5),.Some(67108865)).encode(mut out)
+    assert out.len() == 27
+    assert out == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x01\x82\x02\x03\x82\x02\x05\x81\x01\x81\x01\x82\x02\x1a\x04\x00\x00\x01"
+}

@@ -611,6 +611,16 @@ signature results. The last readable evidence segment reports the
 file-wide count of unauthenticated folded suppressions. An invalid
 selection returns false and preserves the previous selection. A declared
 profile without a selection gives `profile_not_checked`.
+Use `profile_check_label(profile, n)` for the name of a check. Rollset
+checks have numbers only.
+
+Use `report.distribution()` before accepting a file as a distribution.
+It returns `Verified`, `Inconclusive` or `Refuted` under PF-dist section 6
+and changes nothing in the report. Select all five distribution checks
+and read the whole file. The absence of a violation is `Inconclusive` until
+every condition holds. The verdict covers neither the author nor the
+bytes of an external blob. `compact` with profile 1 fails with
+`NoDistribution` when a canonical frame exceeds 67108864 bytes.
 
 Call `report.encode(mut out)` to append a P7 `read_result` for a whole
 read. It records `second_only`, registry 3, the selected profile checks, the
@@ -1525,6 +1535,9 @@ difference in any scheduled field fails the check. Supply `--expanded` with the
 expanded corpus for this revision to include individual jobs. The checker
 replays each named current job and requires exact agreement on all fields.
 Without this option, those jobs contribute no evidence.
+With `--observer`, Blood also compares the label of every profile check with
+its document. With `--reader-pairs`, it compares the distribution verdict
+of the four current PF-dist descriptions.
 Review both the passage and the assertion before adding a binding.
 A witness means the test exercises behavior in that passage. It gives no
 assurance about other conditions on the same line. Changed text or an

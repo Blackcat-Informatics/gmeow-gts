@@ -82,6 +82,7 @@ priv fn plain_lines(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
 priv fn whole_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str, requested: Option<str> = .None,
 ) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let distribution = false
     let delegate = false
     for field in names { if field == "first_generation_result" { delegate = true } }
     let selector = if c.opt_field("read")? is .Some(params) { params.opt_str("readers")? } else { Option<str>.None }
@@ -134,6 +135,7 @@ priv fn whole_fields(
             if c.field("append_outcome")?.opt_field("code")? is .Some(_) { out.push_str(",\"code\":${outcome.code()}") }
             out.push_str("}")
         } else if name == "first_generation_result" { continue }
+        else if name == "distribution" { distribution = true }
         else if name == "read_result" { read = true }
         else if name == "read_stopped" { stop = true }
         else if name == "compaction_result" || name == "compaction_outcome" { compact = true }
@@ -222,6 +224,7 @@ priv fn whole_fields(
     for name in names {
         if (name == "output_sha256" || name == "output_read_result") && !compact { return false }
     }
+    if distribution && (!read || names.len() != 2 || !description.starts_with("PF-dist/")) { return false }
     if !read && !stop && !stream { return true }
     if read && stop { fail BadExpectation {} }
     let keys = gts.VerificationKeys {}
@@ -280,6 +283,14 @@ priv fn whole_fields(
     match result {
         .Ok(report) => {
             if !registered_report(report) { return false }
+            if distribution {
+                let verdict = match report.distribution() {
+                    .Verified => "verified"
+                    .Inconclusive => "inconclusive"
+                    .Refuted => "refuted"
+                }
+                out.push_str(",\"distribution\":\"$verdict\"")
+            }
             if fold && !fold_summary(mut out, description, report, input, c)? { return false }
             if capacity_case && !capacity_result(mut out,report,input,c,description)? { return false }
             if container && !container_projection(mut out,report,input,options,keys,description)? { return false }

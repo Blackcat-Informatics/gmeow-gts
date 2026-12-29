@@ -21,6 +21,8 @@ pub struct CompactOptions {
 pub enum CompactError {
     NoFold
     InvalidProfile
+    /// A canonical frame passes a PF-dist ceiling, so the fold has no distribution file.
+    NoDistribution
     UnsupportedFold
     Encoding
 }
@@ -164,7 +166,24 @@ priv fn write_compaction(
     let bytes = finish_fold(move w, file, g, dict, entries.len(), digest) catch {
         _ => { fail CompactError.Encoding }
     }
+    if profile == .Some(1) && !fits_distribution(bytes) { fail CompactError.NoDistribution }
     .Written(move bytes)
+}
+
+/// PF-dist-5 judges every frame of the canonical file by its envelope.
+priv fn fits_distribution(file: [u8]) -> bool {
+    let walk = gts.cbor.Walker.new()
+    let at: u64 = 0
+    while at < file.len() {
+        let .Complete { end } = walk.walk(file, at) else { return false }
+        let position = at
+        if loose_kind(file, mut position) == .Some(FRAME) {
+            let e = read_envelope(mut walk, file, at, end, REGISTRY_VERSION, 0)
+            if distribution_excess(e) != (Option<u64>.None, Option<u64>.None) { return false }
+        }
+        at = end
+    }
+    true
 }
 
 priv fn compact_input(p: PendingRead, request: CompactOptions) -> CompactionResult fails { CompactError } {
@@ -187,6 +206,7 @@ priv fn compact_input(p: PendingRead, request: CompactOptions) -> CompactionResu
 /// written in clear. The output carries no source signature or lineage.
 /// Invalid sealing input, an exhausted work budget, an invalid profile
 /// or an unavailable source fold fail before any output is returned.
+/// Profile 1 also fails when the canonical file exceeds a PF-dist ceiling.
 pub fn compact_with_sealing(
     d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, request: CompactOptions,
 ) -> Compaction fails { ReadStopped, SealingInputRefused, CompactError } {

@@ -198,3 +198,20 @@ pub fn Reason.label(r: Reason) -> str {
         .Canonical(.ContentDigest) => "content_digest"
     }
 }
+
+/// Return the label of one profile check, as its profile document names it.
+/// The rollset profile numbers its checks and gives them no labels.
+pub fn profile_check_label(profile: u64, check: u64) -> Option<str> {
+    let (prefix, names) = match profile {
+        1 => ("dist", "not_canonical not_alone decoded_size stored_size sealed_frame")
+        2 => ("evidence", "lineage commit_interval uncommitted_tail commit_unsigned commit_unauthenticated signature_algorithm suppress_unauthenticated no_commit")
+        3 => ("stream", "commit_interval parity_missing")
+        4 => ("bundle", "binding size bytes_unavailable not_a_file depth")
+        5 => ("files", "entry_path component duplicate_path missing_parent kind content_binding property_cardinality property_domain value hard_link record")
+        6 => ("container", "suppress_frame export_state export_chain export_properties observation_properties observation_duplicate kind_content graph_shared graph_orphan blank_shared dangling_auxiliary dangling_containment outside_root canonical_claim observation_late graph_late blob_late")
+        _ => { return .None }
+    }
+    let words = names.split(" ")
+    if check == 0 || check > words.len() { return .None }
+    .Some("${prefix}_${words[check - 1]}")
+}

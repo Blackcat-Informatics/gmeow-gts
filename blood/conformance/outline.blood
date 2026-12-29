@@ -188,6 +188,34 @@ priv fn profile_references(
     n + 1
 }
 
+/// Compare every row of a profile's check table with the engine's labels.
+/// Both must end at the same check.
+priv fn check_labels(text: str, part: str, code: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n: u64 = 0
+    let check: u64 = 0
+    let table = false
+    for line in text.lines() {
+        n += 1
+        if line == "| check | label |" {
+            if table { return n }
+            table = true
+            check = 1
+            continue
+        }
+        if check == 0 || line == "|---|---|" { continue }
+        if gts.profile_check_label(code, check) is .Some(name) {
+            if line != "| $check | `$name` |" { return n }
+            out.push_str("label $part $n\n")
+            check += 1
+        } else {
+            if line.starts_with("|") { return n }
+            check = 0
+        }
+    }
+    if check != 0 || table != (gts.profile_check_label(code, 1) is .Some(_)) { return n + 1 }
+    0
+}
+
 priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,std.Malformed } {
     let index = std.sys.Fs.read_text(std.path.join(root,"GTS-SPEC.md"))?
     let out = std.bytes.Bytes.new()
@@ -224,6 +252,15 @@ priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.S
             let bad = profile_references(d, part, registry, headings, mut out)
             if bad != 0 {
                 std.sys.Stdio.eprintln("$file line $bad has an unresolved profile title or dependency")
+                return 1
+            }
+            let code: u64 = 0
+            for candidate in 1..=7 {
+                if registry.contains("| $candidate | `${part[3..]}` | ") { code = candidate }
+            }
+            let row = check_labels(d, part, code, mut out)
+            if code == 0 || row != 0 {
+                std.sys.Stdio.eprintln("$file line $row names a different profile check")
                 return 1
             }
         } else {
@@ -286,6 +323,18 @@ test "profile dependencies resolve every section in the named part" {
     assert cited_sections("- `P1`: \"The header\", \"The generation\";", headings)
     assert !cited_sections("- `P1`: \"The header\", \"The finding table\";", headings)
     assert !cited_sections("- `P1`: \"The header;", headings)
+}
+
+test "profile check labels refuse a renamed, missing or additional row" {
+    let out = std.bytes.Bytes.new()
+    let base = "| check | label |\n|---|---|\n| 1 | `stream_commit_interval` |\n"
+    let last = "| 2 | `stream_parity_missing` |\n"
+    assert check_labels("$base$last\n", "PF-stream", 3, mut out) == 0
+    assert check_labels("$base\n", "PF-stream", 3, mut out) == 4
+    assert check_labels("$base$last| 3 | `stream_other` |\n", "PF-stream", 3, mut out) == 5
+    assert check_labels("$base| 2 | `stream_parity` |\n", "PF-stream", 3, mut out) == 4
+    assert check_labels("text\n", "PF-stream", 3, mut out) != 0
+    assert check_labels("text\n", "PF-rollset", 7, mut out) == 0
 }
 
 /// The requirement namespace belongs to a part. Insertions such as

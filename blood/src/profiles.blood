@@ -58,6 +58,21 @@ priv fn violation(profile: u64, check: u64, position: Option<u64>, count: Option
     }
 }
 
+/// The PF-dist §2 ceilings for decoded and stored lengths.
+const DISTRIBUTION_CEILING: u64 = 67108864
+
+/// The lengths above the PF-dist ceilings, from the envelope alone. The stored
+/// length is that of the payload, content or signatures, in that order.
+priv fn distribution_excess(e: Envelope) -> (Option<u64>, Option<u64>) {
+    let decoded: Option<u64> = .None
+    if e.decoded_length is .Some(n) && n > DISTRIBUTION_CEILING { decoded = .Some(n) }
+    let payload = if e.payload is .Some(span) { span.len() } else { 0u64 }
+    for size in [payload, element_length(e, 4), element_length(e, 10)] {
+        if size > DISTRIBUTION_CEILING { return (decoded, .Some(size)) }
+    }
+    (decoded, .None)
+}
+
 priv fn distribution_checks(mut s: Segment, count: u64, segments: u64) {
     let claim = s.report.canonical_result
     if !claim.claimed || claim.structure is .Failed(_) || claim.labelling is .Failed(_) {
@@ -69,17 +84,10 @@ priv fn distribution_checks(mut s: Segment, count: u64, segments: u64) {
         let e = s.states[i].envelope
         let .Some(kind) = e.frame_type else { continue }
         let pos = s.report.frames[i].position
-        if e.decoded_length is .Some(n) && n > 67108864 {
-            s.report.frames[i].findings.push(violation(1, 3, .Some(pos), .Some(n)))
-        }
-        if count >= 4 {
-            let payload = if e.payload is .Some(span) { span.len() } else { 0u64 }
-            for size in [payload, element_length(e, 4), element_length(e, 10)] {
-                if size > 67108864 {
-                    s.report.frames[i].findings.push(violation(1, 4, .Some(pos), .Some(size)))
-                    break
-                }
-            }
+        let (decoded, stored) = distribution_excess(e)
+        if decoded != .None { s.report.frames[i].findings.push(violation(1, 3, .Some(pos), decoded)) }
+        if count >= 4 && stored != .None {
+            s.report.frames[i].findings.push(violation(1, 4, .Some(pos), stored))
         }
         if count >= 5 && (kind == 17 || kind == 18) {
             s.report.frames[i].findings.push(violation(1, 5, .Some(pos), .None))
@@ -228,4 +236,78 @@ priv fn evidence_suppressions(mut segments: Vec<SegmentReport>, count: u64) {
             return
         }
     }
+}
+
+/// PF-dist §6 classifies one result without changing it or adding findings.
+/// Only Verified permits acceptance as a distribution.
+@derive(Copy, Eq, Show)
+pub enum Distribution {
+    Verified
+    Inconclusive
+    Refuted
+}
+
+priv fn distribution_findings(findings: [Finding]) -> Distribution {
+    let outcome = Distribution.Verified
+    for f in findings {
+        if f.code == .ProfileViolation && f.subject is .Some(.ProfileCheck { profile: 1, .. }) { return .Refuted }
+        if f.code == .ProfileNotChecked || f.code == .ExceedsCapacity { outcome = .Inconclusive }
+    }
+    outcome
+}
+
+priv fn distribution_result(
+    segments: [SegmentReport], findings: [Finding], checks: u64, digest: ContentDigest, complete: bool,
+) -> Distribution {
+    let verified = checks >= 5 && complete && segments.len() == 1 && digest is .Present(_)
+    let refuted = segments.is_empty()
+    for f in findings {
+        if f.code == .ReadFailed || f.code == .ExceedsCapacity && f.reason == .Some(.ItemCount) {
+            return .Inconclusive
+        }
+        if f.code == .TornTail || f.code == .UndelimitableInput { refuted = true }
+        if f.code == .ExceedsCapacity { verified = false }
+    }
+    if refuted { return .Refuted }
+    if segments[0].header_identifier is .Some(_) && segments[0].profile != .Some(1) { return .Refuted }
+    for s in segments {
+        let claim = s.canonical_result
+        if s.integrity == .Damaged || claim.structure is .Failed(_) || claim.labelling is .Failed(_) { return .Refuted }
+        if s.header_identifier is .None || s.profile != .Some(1) || !claim.claimed || claim.structure != .Verified
+            || claim.labelling != .Verified || s.content_digest != digest || s.offset != 0 || s.integrity != .Intact {
+            verified = false
+        }
+        match distribution_findings(s.findings) {
+            .Refuted => { return .Refuted }
+            .Inconclusive => { verified = false }
+            .Verified => ()
+        }
+        for frame in s.frames {
+            match distribution_findings(frame.findings) {
+                .Refuted => { return .Refuted }
+                .Inconclusive => { verified = false }
+                .Verified => ()
+            }
+        }
+    }
+    if verified { .Verified } else { .Inconclusive }
+}
+
+/// Judge this whole read independently of storage encoding and authenticity.
+pub fn Report.distribution(r: Report) -> Distribution {
+    distribution_result(r.segments,r.findings,r.profiles.distribution,r.content_digest,r.visible.complete())
+}
+
+/// A first-generation file cannot be a distribution.
+pub fn GenerationResult.distribution(r: GenerationResult) -> Distribution {
+    match r {
+        .First(_) => .Refuted
+        .Current(report) => report.distribution()
+    }
+}
+
+/// A forward point has no file digest and cannot establish verification.
+pub fn ForwardResult.distribution(r: ForwardResult) -> Distribution {
+    if r.delegated is .Some(_) { return .Refuted }
+    distribution_result(r.segments,r.findings,r.profiles.distribution,.Absent,r.visible.complete())
 }

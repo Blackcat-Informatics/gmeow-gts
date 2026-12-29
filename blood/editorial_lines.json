@@ -1,0 +1,58 @@
+[
+ [
+  "GTS-SPEC",
+  11,
+  11,
+  "66924582d78d67ab3419980a60803b153b2b7caf12609bdc34eb28edec50e0d8",
+  "Publication identity: the document version label."
+ ],
+ [
+  "GTS-SPEC",
+  13,
+  15,
+  "1896ceddf535eeddaf677ae53e9fbe780cda46266f7920a606554295c8e45bba",
+  "Publication status and navigation to the normative parts and the process."
+ ],
+ [
+  "GTS-SPEC",
+  17,
+  19,
+  "a6ccab652296d85c3dc0fe77e4045969d942728a8909507fd4f33f174edbb5c1",
+  "Publication history: names the earlier snapshot and the signed release."
+ ],
+ [
+  "GTS-SPEC",
+  37,
+  40,
+  "f79949f3942e95e1698fcc8dd8324fd289b2539ee5a23839f839ea66d0f61be1",
+  "Navigation to companion and guide documents; no contract."
+ ],
+ [
+  "GTS-SPEC",
+  147,
+  150,
+  "336420db56be25388dda7e0d564b569c1291ca32a0a2a78bd8de0051975e2424",
+  "Navigation table of guide and fixture documents; no contract."
+ ],
+ [
+  "GTS-SPEC",
+  152,
+  153,
+  "6fac5932feddddd1456fb51d93516faf3f409e22e97d30f0d6133d32bc58b37f",
+  "Describes where rationale and measurements are kept; no contract."
+ ],
+ [
+  "GTS-SPEC",
+  155,
+  157,
+  "b8c167bbb9f27e787ebb48bebc15bf496e7fc37104ede78e2a8be4fd341b8b7e",
+  "Describes how to report a discrepancy; a process, not a format or conformance rule."
+ ],
+ [
+  "GTS-SPEC",
+  159,
+  160,
+  "70728f37fa42f066bb365feec7ea9478a360d041b7cc3bc6b093ef1ae08204aa",
+  "Navigation to the corpus instructions; no contract."
+ ]
+]

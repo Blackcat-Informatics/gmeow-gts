@@ -377,6 +377,7 @@ priv fn job_row(
     if !projection && !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
         && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
     for name in names {
+        if parts.before.starts_with("PF-dist/") && access == "whole" && name == "distribution" { continue }
         if parts.before == "PF-rollset/rollset-holder.json" && name == "holder" { continue }
         if projection || paired || conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
         if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }

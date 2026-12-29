@@ -19,6 +19,9 @@ import check_crypto
 
 HERE = Path(__file__).resolve().parent
 
+# Evidence that exists only when the paired whole reads run.
+PAIRED_EVIDENCE = ("Blood paired reader claims", "Blood PF-dist consumer decisions")
+
 
 def tests():
     run = subprocess.run(
@@ -175,6 +178,30 @@ def reader_pairs(root, schedule):
             yield key
 
 
+def check_distributions(args, suite, jobs):
+    """Compare the PF-dist consumer decision beside each selected record."""
+    checks = {}
+    for name, verdict in (
+        ("decoded-size", "refuted"),
+        ("inconclusive-not-implemented-decoded-size", "inconclusive"),
+        ("inconclusive-total", "inconclusive"),
+        ("not-canonical", "refuted"),
+    ):
+        key = f"PF-dist/dist-{name}.json#0"
+        job, expected = jobs[key]
+        if job["fields"] != ["read_result"]:
+            raise SystemExit(f"Review distribution fields for {key}")
+        checks[key] = (
+            dict(job, readers="first_and_second", fields=["read_result", "distribution"]),
+            dict(expected, distribution=verdict),
+        )
+    rows = observe_jobs(args, (job for job, _ in checks.values()))
+    for key, different in suite.comparisons(checks, rows):
+        if different != []:
+            raise SystemExit(f"Distribution mismatch for {key} ({different})")
+    print(f"PF-dist consumer decisions {len(checks)}", file=sys.stderr)
+
+
 def check_reader_pairs(args, suite, schedule, root, exact_ids):
     """Check both readers without supplying an inferred corpus default."""
     jobs = {key: schedule[key] for key in reader_pairs(root, schedule)}
@@ -328,6 +355,7 @@ def corpus_tests(args, keys):
         raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
     if args.reader_pairs:
         check_reader_pairs(args, suite, schedule, root, ids)
+        check_distributions(args, suite, schedule)
     lines = observe_jobs(args, (job for job, _ in jobs.values()))
     check_printed_examples(args.checkout, lines)
     for key, different in suite.comparisons(jobs, lines):
@@ -338,14 +366,14 @@ def corpus_tests(args, keys):
         print(f"{key} matched read_result only, excludes {missing}", file=sys.stderr)
     passed = set(groups) | check_compaction(args, suite, schedule)
     if args.reader_pairs:
-        passed.add("Blood paired reader claims")
+        passed.update(PAIRED_EVIDENCE)
     return passed
 
 
 def outline_lines(observer, docs, sources):
     """Keep navigation checks separate from evidence about engine behavior."""
     if not observer:
-        return set(), {}
+        return set(), {}, set()
     run = subprocess.run(
         [observer.resolve(), docs, "--outline", *sources],
         text=True,
@@ -405,7 +433,20 @@ def outline_lines(observer, docs, sources):
     found = set()
     requirements = {}
     declared = set()
+    labels = set()
+    check = re.compile(r"\| \d+ \| `[a-z]+(?:_[a-z]+)+` \|")
+    expected_labels = {
+        (part, n)
+        for part, lines in sources.items()
+        if part.startswith("PF-")
+        for n, line in enumerate(lines, 1)
+        if check.fullmatch(line)
+    }
     for row in run.stdout.splitlines():
+        if row.startswith("label "):
+            _, part, number = row.split()
+            labels.add((part, int(number)))
+            continue
         if row.startswith("requirement "):
             _, part, number, label = row.split()
             key = part, int(number)
@@ -423,8 +464,11 @@ def outline_lines(observer, docs, sources):
         raise SystemExit(f"Missing Blood outline entries {sorted(expected - found)}")
     if requirements != expected_names or cited != declared:
         raise SystemExit(f"Unresolved requirement names {sorted(cited - declared)}")
+    if labels != expected_labels:
+        raise SystemExit(f"Unchecked labels {sorted(labels ^ expected_labels)}")
     print(f"Unique Blood requirement declarations {len(declared)}", file=sys.stderr)
-    return found, requirements
+    print(f"Blood profile check labels {len(labels)}", file=sys.stderr)
+    return found, requirements, labels
 
 
 def main():
@@ -458,17 +502,31 @@ def main():
         *(docs / "v2" / f"{p}.md" for p in roster["normative_parts"]),
     ]
     sources = {p.stem: p.read_text().splitlines() for p in paths}
-    structure, requirements = outline_lines(args.observer, docs, sources)
+    structure, requirements, labels = outline_lines(args.observer, docs, sources)
     passed = tests()
     if args.observer:
         with contextlib.redirect_stdout(sys.stderr):
             passed.update(check_crypto.check(args.checkout, args.observer))
     rows = json.loads((HERE / "line_witnesses.json").read_bytes())
+    editorial = {}
+    for part, start, end, digest, reason in json.loads(
+        (HERE / "editorial_lines.json").read_bytes()
+    ):
+        lines = sources[part]
+        if not 1 <= start <= end <= len(lines):
+            raise SystemExit(f"Invalid editorial row {part}:{start}-{end}")
+        excerpt = "\n".join(lines[start - 1 : end]).encode()
+        if hashlib.sha256(excerpt).hexdigest() != digest:
+            raise SystemExit(f"Review changed editorial text at {part} {start}-{end}")
+        for line in range(start, end + 1):
+            editorial[part, line] = reason
     keys = {row[-1] for row in rows if ".json#" in row[-1]}
     if args.expanded and keys:
         passed.update(corpus_tests(args, keys))
     conflicts = {}
     witnesses = defaultdict(list)
+    for key in labels:
+        witnesses[key].append("Blood profile check labels")
     for row in rows:
         part, start, end, digest, test = row
         lines = sources[part]
@@ -484,7 +542,7 @@ def main():
             or test.startswith(("Local P7 compaction stop ", "Local P9 recompaction"))
         ):
             continue
-        if not args.reader_pairs and test == "Blood paired reader claims":
+        if not args.reader_pairs and test in PAIRED_EVIDENCE:
             continue
         if not args.observer and test.endswith(".json"):
             continue
@@ -508,6 +566,12 @@ def main():
                 if not evidence:
                     status = "structure"
                 evidence.append("Blood specification outline")
+            if (part, n) in editorial:
+                if evidence or (part, n) in conflicts or (part, n) in structure:
+                    raise SystemExit(f"Editorial line has other evidence at {part}:{n}")
+                if line.strip():
+                    status = "editorial"
+                    evidence.append(f"editorial: {editorial[part, n]}")
             if (part, n) in conflicts:
                 test = conflicts[part, n]
                 if evidence or not line.strip():

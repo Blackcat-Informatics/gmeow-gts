@@ -89,7 +89,7 @@ priv fn compacted_read(
     let request = compact_options(c)?
     let compacted = gts.compact_with_sealing(input, options, keys, sealing, request) catch {
         gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
-        gts.CompactError.NoFold | gts.CompactError.UnsupportedFold | gts.CompactError.InvalidProfile | gts.CompactError.Encoding => {
+        gts.CompactError.NoFold | gts.CompactError.UnsupportedFold | gts.CompactError.InvalidProfile | gts.CompactError.NoDistribution | gts.CompactError.Encoding => {
             verdict = .Some(.Different)
             return sealed_read(input, options, keys, sealing)?
         }
