@@ -520,3 +520,50 @@ test "P7 a held successor checks cancellation before verification even without a
         }
     }
 }
+
+priv fn test_hex(h: str) -> Vec<u8> { std.enc.hex_decode_vec(h) ?? [] }
+
+test "P6 only the bounds on the scalar, the key and the nonce refuse signatures that satisfy the equation" {
+    // Each tuple satisfies [S]B = R + [k]A and was computed apart from this engine. The first field is a
+    // small-order encoding. The message is one byte.
+    let rows: [(str, u8, u8, str)] = [
+        ("0100000000000000000000000000000000000000000000000000000000000000", 0, 2,
+            "da079227e42b41d4f5835b198b1f6367a35306e032e304246a53e4c81c035c0a"),
+        ("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", 0, 1,
+            "4a48d64c7866ef51b603c31f12c248c8b5f6d88e95c23deb12cbb79a75d6960c"),
+        ("0000000000000000000000000000000000000000000000000000000000000000", 10, 14,
+            "e9f11c2f254ec18b86eddb11d6d0b181e0344270c657a2edaf691f4d022a520a"),
+        ("0000000000000000000000000000000000000000000000000000000000000080", 6, 12,
+            "4dd757f1b1aa7b017abee98fdf11d0427238118b10c5484316b7f6f3e4774b0f"),
+        ("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", 13, 7,
+            "4fe8c3a1a8e264d195fb4d679673edbcfcf44b5f00b2419d47b3c90fd0c02f04"),
+        ("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85", 2, 5,
+            "207256958d2d32b799ea24feece2a3c7c5addcc794fec18635adb1fac9f55900"),
+        ("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", 28, 26,
+            "0171edc5df4d2737546c49cfb315c8ea2f16487aad8f8c9df5ce1e1d7b548105"),
+        ("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa", 2, 4,
+            "53bdb31dd8a5c72745b875fa6a6fda6a8695058d51c65f2d51ba4adcd8f89b03"),
+    ]
+    // B + T with T of order 8 is no small-order point. S is 1 and R is B for the small-order keys.
+    let mixed = test_hex("16b981d0b88cdf3ab9fa87190822fe4905b475efda3aec7c34abfa92c19320f4")
+    let base = test_hex("5866666666666666666666666666666666666666666666666666666666666666")
+    let one: Vec<u8> = Vec.filled(32, 0)
+    one[0] = 1
+    for row in rows {
+        let point = test_hex(row.0)
+        let sig = base.clone()
+        append(mut sig, one)
+        assert !ed_strict(point, [row.1], sig)
+        let nonce = point.clone()
+        append(mut nonce, test_hex(row.3))
+        assert !ed_strict(mixed, [row.2], nonce)
+    }
+    // The same mixed-order key verifies when its nonce is another point.
+    let valid = test_hex("edc876d6831fd2105d0b4389ca2e283166469289146e2ce06faefe98b22548dfd6417771f830f2f7e4bdd542a250442e2651c5af5a5395bd002261d336ccf506")
+    assert ed_strict(mixed, [18], valid) && !ed_strict(mixed, [19], valid)
+    // RFC 8032 section 7.1 test 1 with S and with S + L.
+    let key = test_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let r = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+    assert ed_strict(key, b"", test_hex("${r}5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+    assert !ed_strict(key, b"", test_hex("${r}4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b"))
+}

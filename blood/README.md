@@ -1053,8 +1053,19 @@ The recipient corpus observer checks the inline publication with a
 single visible quad and an empty named graph. It rebuilds the projected
 digest and six native families, compares the bootstrap and root references,
 and verifies the nested composite signature and derivation statement
-before returning a count. This local check covers neither remote range
-scheduling nor arbitrary paged layouts.
+before returning a count. It repeats the query over ranges and requires
+four for the cold read and three for the read with an admitted setup.
+This check does not cover arbitrary paged layouts.
+
+`gts.PrivateBootstrap.parse` checks the private bootstrap before any
+request. `gts.PrivateRead.cold` verifies the `keys` frame and the first
+sealed frame through a `RangeSource`. `delegated` then opens the root, the
+authority block and the manifest under the segment key and compares the
+root with the caller's `PrivateSelection`. The caller verifies the authority
+statement and the layout, and calls `wipe` on the blocks. Retain the result
+of `setup` to skip the setup ranges through `reuse`. It accepts only the same
+access, representation, key table and references, and it requires current
+authorization.
 
 ### Inspect a canonical claim
 

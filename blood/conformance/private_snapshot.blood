@@ -199,6 +199,46 @@ priv fn publication_count(
     count
 }
 
+/// Repeat a delegated query over ranges (P8-73). A cold read takes four
+/// ranges, the same query with the admitted setup takes three, and both
+/// open the blocks of the whole read.
+priv fn ranged_query(
+    data: [u8], blocks: [Vec<u8>], m: std.json.Cursor, state: gts.GraphState, principal: str, input: gts.SealingInput,
+) -> bool fails { BadExpectation, std.json.Bad, std.Malformed } {
+    let entry = m.field("segment_keys")?.field("R")?
+    let id = key_id(hex_field(entry, "id")?)?
+    let held: Option<[u8; 32]> = .None
+    for k in input.segment_keys { if k.key_id == id { held = .Some(k.segment_key) } }
+    let .Some(sk) = held else { return false }
+    let selection = gts.PrivateSelection {
+        history: key_id(hex_field(m, "history")?)?, state: state.name, variant: 1, quad_count: 1,
+        dataset_digest: key_id(hex_field(m, "dataset_digest")?)?,
+        capabilities: b"\x83\x01\x86\x00\x01\x02\x03\x04\x05\x80".to_vec(),
+    }
+    let encoded = hex_field(m, "bootstrap")?
+    let access = gts.PrivateAccess { principal: principal.clone(), policy_generation: 1, key_generation: 1 }
+    let limits = gts.SnapshotLimits {}
+    let result: Option<bool> = provide { gts.RangeSource.Bytes(data) } {
+        try {
+            let b = gts.PrivateBootstrap.parse(encoded, 64)?
+            // The caller's evidence of the opener is its own copy of the header.
+            let opener = gts.hash.Contexts.new().header_id(data[..11])
+            let cold = gts.PrivateRead.cold(b.clone(), data.len(), opener, limits)?
+            let setup = cold.setup(access)
+            let first = cold.delegated(sk, selection)?
+            defer first.wipe()
+            let warm = setup.reuse(move b, data.len(), access, true, limits)?
+            let second = warm.delegated(sk, selection)?
+            defer second.wipe()
+            let same = first.manifest == blocks[0] && first.authority == blocks[1] && first.root == blocks[2]
+                && second.manifest == blocks[0] && second.authority == blocks[1] && second.root == blocks[2]
+            same && cold.work.ranges.len() == 4 && warm.work.ranges.len() == 3
+                && cold.work.physical - warm.work.physical == cold.work.ranges[0].1
+        }
+    }
+    result == .Some(true)
+}
+
 priv fn private_query(
     mut out: std.bytes.Bytes, data: [u8], source: [u8], m: std.json.Cursor, cases: std.json.Cursor,
     principal: str, subject: str,
@@ -226,7 +266,8 @@ priv fn private_query(
         try {
             gts.visit_private_snapshot(data, pin, gts.Capacity {}, keys, { report, blocks =>
                 count = try { publication_count(data, report, blocks, m, state, subject)? }
-                count is .Some(_)
+                let ranged: Option<bool> = try { ranged_query(data, blocks, m, state, principal, keys)? }
+                count is .Some(_) && ranged == .Some(true)
             })?
         }
     }
