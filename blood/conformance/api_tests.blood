@@ -158,7 +158,7 @@ test "registry readings bind the primary bytes and derive severity and diagnosti
     let keys = gts.VerificationKeys {}
     let sealing = gts.SealingInput {}
     provide { NoEncoder } {
-        assert registry_fields(mut out, source, b"\xff\xff", name, opt, keys, sealing)?
+        assert registry_fields(mut out, source, b"\xff\xff", name, opt, keys, sealing, false)?
     }
     out.push_str("}")
     let row = std.json.Cursor.new(out)
@@ -181,7 +181,7 @@ test "registry readings bind the primary bytes and derive severity and diagnosti
         assert bytes.as_str()? == expected
     }
     let missing: Option<bool> = provide { NoEncoder } {
-        try { registry_fields(mut out, source, b"\x1d", name, opt, keys, sealing)? }
+        try { registry_fields(mut out, source, b"\x1d", name, opt, keys, sealing, false)? }
     }
     assert missing is .None
 }

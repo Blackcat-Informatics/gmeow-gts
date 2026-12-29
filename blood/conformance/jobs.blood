@@ -517,7 +517,7 @@ priv fn job_row(
     if signing { return signing_operation(mut out, root, m, job, parts.before, c, input)? }
     if long_item { return oversized_parity(mut out, c, input)? }
     if budget { return signed_budget(mut out, c, input)? }
-    if forward { return forward_fields(mut out, c, input, names)? }
+    if forward { return forward_fields(mut out, c, input, names, parts.before == "P7/forward-zero-labelling.json")? }
     if admission {
         if c.field("mode")?.as_str()? != access { fail BadExpectation {} }
         if access == "forward" { return admission_claims(mut out, input, names) }

@@ -89,7 +89,15 @@ priv fn whole_fields(
     let example_reader = description == "P7/read__minimal.json" || description == "P7/read__torn-tail.json"
         || description == "P7/read__damaged-and-healed.json" || description == "P7/canonical__construction.json"
         || description == "P7/canonical__check__verified.json" || description == "P7/canonical__check__no-encoder.json"
-    let both = selector == .Some("first_and_second") || (delegate || example_reader) && selector is .None
+    // The budget generator supplies the same declaration at every credit.
+    let dual_budget = description == "P7/read__budget__one-quad.json"
+        || description == "P7/read__budget__guaranteed-quads.json"
+        || description == "P7/read__budget__cancelled.json"
+        || description == "P7/read__budget__sealed-example.json"
+    // The edge generator selects both generations for the index and tie checks.
+    let dual_index = description == "P2/finding__canonical_violated__index.json"
+        || description == "P2/finding__canonical_violated__tie.json"
+    let both = selector == .Some("first_and_second") || (delegate || example_reader || dual_budget || dual_index) && selector is .None
     let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
     let copy_hash = false
     let copy_read = false
@@ -241,7 +249,7 @@ priv fn whole_fields(
     }
     if diagnostics {
         if signal is .Some(_) || names.len() != 2 { return false }
-        return registry_fields(mut out, c, input, description, options, keys, sealing)?
+        return registry_fields(mut out, c, input, description, options, keys, sealing,both)?
     }
     if compact {
         if signal is .Some(_) || !projection.is_empty() { return false }

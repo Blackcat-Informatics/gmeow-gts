@@ -88,7 +88,7 @@ priv fn registry_reading(
 /// Derive code, severity and finding bytes from the reports.
 priv fn registry_fields(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], description: str, options: gts.ReadOptions,
-    keys: gts.VerificationKeys, sealing: gts.SealingInput,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput,both: bool,
 ) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let target = ""
     if description.starts_with("P2/finding__") {
@@ -104,7 +104,14 @@ priv fn registry_fields(
     while readings.next_elem()? is .Some(reading) {
         if reading.field("reader_registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
         let bytes = hex_field(reading, "input_hex")?
-        let .Ok(report) = sealed_read(bytes, options, keys, sealing)? else { return false }
+        let report = if both {
+            let result = provide { gts.ReadSignal.Clear } { generation_read(bytes,options,keys,sealing)? }
+            let .Ok(.Current(current)) = result else { return false }
+            move current
+        } else {
+            let .Ok(current) = sealed_read(bytes,options,keys,sealing)? else { return false }
+            move current
+        }
         if bytes.view_of() == input && !matched {
             check_storage(mut report, input, c, "read")?
             if !report_field(mut out, "read_result", report) { return false }

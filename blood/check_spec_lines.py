@@ -25,8 +25,11 @@ def tests():
         ["blood", "test", "--release", "--json"],
         cwd=HERE,
         stdout=subprocess.PIPE,
-        check=True,
+        check=False,
     )
+    if run.returncode:
+        sys.stderr.buffer.write(run.stdout)
+        run.check_returncode()
     result = json.loads(run.stdout)
     choices = result["choices"]
     if not (

@@ -158,7 +158,7 @@ priv fn forward_lengths(mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity
 }
 
 priv fn forward_fields(
-    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str],
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], dual_budget: bool,
 ) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
     let selection = gts.ProfileChecks.new()
     if c.opt_field("read")? is .Some(params) {
@@ -199,7 +199,8 @@ priv fn forward_fields(
     let started: Option<gts.ForwardRead> = try { gts.ForwardRead.with_sealing(cap, keys, sealing.clone())? }
     let .Some(walk) = started else { return false }
     defer walk.wipe()
-    let dual = c.opt_field("read")? is .Some(params) && params.opt_str("readers")? == .Some("first_and_second")
+    let selector = if c.opt_field("read")? is .Some(params) { params.opt_str("readers")? } else { Option<str>.None }
+    let dual = selector == .Some("first_and_second") || selector is .None && dual_budget
     if dual && try { walk.include_first()? } is .Err(_) { return false }
     let history: Vec<gts.ArrivalRecord> = []
     if try { walk.select_profiles(reader.profiles)? } is .Err(_) { return false }
