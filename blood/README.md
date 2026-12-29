@@ -272,6 +272,54 @@ The writer sorts and deduplicates the records. To fit the P1 limits it
 drops measurements first, then byte targets, preserving the exact filler
 and tear records.
 
+### Write an evidence or stream segment
+
+`EvidenceWriter` writes a PF-evidence segment and `StreamWriter` a PF-stream
+segment. Pass a closure to `write` to add content through the borrowed
+`Writer`. A commit precedes any frame that would exceed 1024 or 200 open
+frames, and `finish` adds a closing commit where one is missing.
+
+```blood
+let seeds: [u8; 64] = [7; 64]
+let key = gts.SigningKey.from_seeds(mut seeds)
+defer key.wipe()
+let log = gts.EvidenceWriter.new(key)
+log.write({ w => let _ = w.blob(b"entry", .None) })
+let file = log.finish_deterministic(key, .Index)?
+let next = gts.EvidenceWriter.for_append(mut file, gts.ReadOptions {}, [], key)?
+let suffix = next.finish_deterministic(key, .Commit)?
+```
+
+`EvidenceWriter.finish(key, close)` signs every commit in the default hedged
+mode and needs a cryptographic `Random` service. `finish_deterministic`
+selects the deterministic mode. A key other than the one given at the start
+fails with `WrongKey`, and no failure releases bytes. Each commit reserves
+its signature when it is written, so a further signer can use `sign_last`
+inside `write`. `SegmentClose` selects a closing commit alone, a structural
+index, or an index with parity.
+
+`StreamWriter.finish(indexed)` always writes parity, including the short
+final span. `for_append` on both writers has the conditions, marks and
+refusals of `Writer.for_marked_append`. It names the previous segment in the
+lineage, and after a filler it records the torn item and the filler.
+
+### Write a bundle
+
+`BundleWriter.nested_file(name, file, media)` writes a blob, the
+`NestedFile` statement about the IRI `name` and its one binding. It returns
+the blob digest. It accepts bytes of this generation that end at an item
+boundary and does not judge their segments. `NotAFile`, `TooLarge` and
+`RepeatedName` refuse before the segment changes. Use `write` for other
+content and `finish(close)` to commit and close the segment.
+
+```blood
+let child = gts.Writer.new()
+let _ = child.commit()
+let outer = gts.BundleWriter.new()
+let _ = outer.nested_file("urn:child", child.finish(), .None)?
+let file = outer.finish(.Commit)?
+```
+
 ### Frame a byte stream
 
 Use `gts.ForwardWire.new(capacity)` to delimit items incrementally.

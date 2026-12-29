@@ -113,6 +113,7 @@ pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
 
 priv fn write_pack(mut w: Writer, p: Pack) -> [u8; 32] {
     let fields = pack_fields(p)
+    make_room(mut w, 1)
     for entry in p.locations {
         w.locations.push(PackLocation { digest: entry.digest, frame: w.peaks.count - 1, member: entry.member })
     }

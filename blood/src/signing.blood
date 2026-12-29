@@ -42,6 +42,8 @@ pub enum SignRefusal {
     MaskExhausted
     SelfVerification(SignatureStatus)
     SelfCheckStopped(ReadStopped)
+    /// The key is not the one that the segment reserved its signatures for.
+    WrongKey
 }
 
 /// The P6 value for algorithm 2 and its key identifier. The value is
@@ -153,12 +155,20 @@ priv fn insert_signature(mut w: Writer, sig: FrameSignature) fails { SignRefusal
     encoded.push_bytes(w.out.view_of()[at..])
     w.out.truncate(start)
     w.out.push_bytes(encoded)
+    // A reserved value in this list moves with its record and list head.
+    let i = w.unsigned.len()
+    if i > 0 && w.unsigned[i - 1].0 > start {
+        let record = 39 + SIGNATURE_KEY_BYTES
+        let moved = w.out.len() - old_end - record
+        if at < w.unsigned[i - 1].0 { moved += record }
+        w.unsigned[i - 1].0 += moved
+    }
     // A signature extends the item ending every full span that this
     // frame already crossed. It can cross additional spans itself.
-    let i = w.boundaries.len()
-    while i > 0 && w.boundaries[i - 1].0 == old_end {
-        i -= 1
-        w.boundaries[i] = (w.out.len(), w.last)
+    let j = w.boundaries.len()
+    while j > 0 && w.boundaries[j - 1].0 == old_end {
+        j -= 1
+        w.boundaries[j] = (w.out.len(), w.last)
     }
     record_boundaries(mut w)
 }

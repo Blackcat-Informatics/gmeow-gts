@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The one class of PF-bundle §2.
+const NESTED_FILE: str = "https://w3id.org/gts/pf/bundle#NestedFile"
+
+/// A nested file refused before any byte of the segment changes.
+@derive(Copy, Eq, Show)
+pub enum NestedRefusal {
+    /// The bytes are not a complete file of this generation.
+    NotAFile
+    /// The bytes pass the PF-bundle size of 4294967296.
+    TooLarge
+    /// The name already declares a nested file in this segment.
+    RepeatedName
+}
+
+/// One PF-bundle segment. Each nested file has one class statement, one
+/// binding and its bytes in this segment.
+pub struct BundleWriter {
+    priv w: Writer
+    priv names: Set<str>
+}
+
+/// Start the first segment of a file.
+pub fn BundleWriter.new() -> BundleWriter {
+    BundleWriter { w: start_segment(gts.hash.Contexts.new(), false, .None, .Some(4), false), names: Set.new() }
+}
+
+/// Add content through the borrowed writer. A class statement written
+/// here has no binding, so nested_file is the only way to declare a file.
+pub fn BundleWriter.write(mut b: BundleWriter, content: (mut Writer) -> () fails E) fails E {
+    content(mut b.w)?
+}
+
+/// Write a blob and declare it as the nested file of an IRI name. Return
+/// the blob digest. The bytes have to be a file of this generation that
+/// ends at an item boundary. Its segments and checks are not judged.
+pub fn BundleWriter.nested_file(
+    mut b: BundleWriter, name: str, file: [u8], media: Option<str>,
+) -> [u8; 32] fails { NestedRefusal, Refused } {
+    if file.len() > 4294967296 { fail .TooLarge }
+    if file.is_empty() || check_append(file, .None) != .Appended { fail .NotAFile }
+    if b.names.contains(name) { fail .RepeatedName }
+    let term = b.w.term_base
+    let graph = IriGraph {
+        iris: [name.clone(), RDF_TYPE, NESTED_FILE],
+        quads: [Quad { subject: 0, predicate: 1, object: 2, graph: .None }],
+    }
+    validate_graph(graph, term)?
+    let _ = b.names.insert(name.clone())
+    let digest = b.w.blob(file, media)
+    b.w.iri_graph(graph)?
+    let count = std.bytes.Bytes.new()
+    put_array(mut count, 1)
+    put_uint(mut count, 1)
+    let binding = std.bytes.Bytes.new()
+    put_array(mut binding, 1)
+    put_array(mut binding, 2)
+    put_array(mut binding, 2)
+    put_uint(mut binding, 1)
+    put_uint(mut binding, term)
+    put_array(mut binding, 2)
+    put_uint(mut binding, 1)
+    put_array(mut binding, 2)
+    put_uint(mut binding, 1)
+    put_bytes(mut binding, digest)
+    let _ = emit(mut b.w, 6, count, binding)
+    digest
+}
+
+/// Commit any open frames and close the segment.
+pub fn BundleWriter.finish(move b: BundleWriter, closing: SegmentClose) -> Vec<u8> fails { Refused } {
+    let w = move b.w
+    close_prefix(mut w)
+    close_writer(move w, closing)?
+}

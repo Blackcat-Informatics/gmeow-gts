@@ -24,6 +24,14 @@ pub struct Writer {
     /// Structural reconstruction needs only the successive commitments.
     priv reconstruct: bool = false
     priv expected: Vec<(u64, [u8; 32])> = []
+    /// The most ordinary frames between commits. Zero sets no limit.
+    priv cadence: u64 = 0
+    /// Ordinary frames written since the last commit.
+    priv open: u64 = 0
+    /// The key whose signature every commit of this segment reserves.
+    priv signer: Option<[u8; 32]> = .None
+    /// The offset of each reserved signature value and its commit.
+    priv unsigned: Vec<(u64, [u8; 32])> = []
     priv references: bool
     priv sources: Map<SourceKey, DirectUnit>
 }
@@ -86,8 +94,15 @@ priv fn target_for(w: Writer, key: SourceKey, bytes: [u8]) -> Option<u64> {
     .Some(source.ordinal)
 }
 
+/// Commit first when n more frames would pass the cadence. A caller that
+/// records the ordinal of a frame asks for its room before it does so.
+priv fn make_room(mut w: Writer, n: u64) {
+    if w.cadence > 0 && w.open > 0 && w.open + n > w.cadence { let _ = w.commit() }
+}
+
 /// Storage is outside the identity. Retain the full payload digest at every occurrence.
 priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) -> [u8; 32] {
+    if kind != COMMIT && !is_transparent(kind) { make_room(mut w, 1) }
     let can_refer = w.references && kind > 0 && kind <= PACK && kind != EXTERNAL && payload.len() > 0
     let digest = w.keys.payload_digest(payload)
     let key = SourceKey { kind, digest: digest_key(digest) }
@@ -126,8 +141,10 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
     }
     put_bytes(mut w.out, id)
     w.signature_start = if is_transparent(kind) { 0 } else { w.out.len() }
-    put_array(mut w.out, 0)
+    if kind == COMMIT && w.signer is .Some(key) { reserve_signature(mut w, key, id) }
+    else { put_array(mut w.out, 0) }
     if !is_transparent(kind) {
+        w.open = if kind == COMMIT { 0 } else { w.open + 1 }
         push_run(mut w.types, kind)
         push_leaf(mut w.peaks, id)
         w.last = id

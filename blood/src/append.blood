@@ -157,6 +157,14 @@ pub fn Writer.for_append(mut file: Vec<u8>, options: ReadOptions) -> Writer fail
 pub fn Writer.for_marked_append(
     mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark],
 ) -> Writer fails { AppendError, ReadStopped } {
+    append_segment(mut file, options, marks, .None)?
+}
+
+/// Both openers state the profile and name the previous segment. A resync
+/// item that follows a filler always retains its two required marks.
+priv fn append_segment(
+    mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark], profile: Option<u64>,
+) -> Writer fails { AppendError, ReadStopped } {
     let decision = check_append(file, options.failure)
     if decision == .RefusedGeneration { fail .RefusedGeneration }
     if decision == .RefusedRead || options.failure is .Some(_) { fail .RefusedRead }
@@ -175,14 +183,14 @@ pub fn Writer.for_marked_append(
         past = keys.unit_digest(file)
     }
     if previous is .Some(p) && p.ordinal == std.u64.MAX { fail .OrdinalOverflow }
-    if !need_restart { return header_writer(move keys, false, previous) }
+    if !need_restart { return start_segment(move keys, false, previous, profile, false) }
 
     let out = std.bytes.Bytes.with_capacity(pad + 192)
     for i in 0..pad { out.push_byte(0) }
     out.push_bytes(gts.hash.SCAN_PATTERN)
     put_uint(mut out, REGISTRY_VERSION)
     put_uint(mut out, 1)
-    encode_option(mut out, .None)
+    encode_option(mut out, profile)
     put_lineage(mut out, previous)
     put_uint(mut out, length + pad)
     put_array(mut out, 2)

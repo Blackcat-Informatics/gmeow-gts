@@ -95,6 +95,7 @@ pub fn Writer.ordinary_count(w: Writer) -> u64 { w.peaks.count - 1 }
 /// order. No refusal changes the writer. Indexes disclose source facts
 /// and permit tests of guessed values. No signature or commit is added.
 pub fn Writer.index_interval(mut w: Writer, plan: IndexPlan, capacity: Capacity) fails { IndexRefusal } {
+    make_room(mut w, plan.families.len() + 1)
     let frames = prepare_indexes(w.out.view_of()[w.padding..], plan, capacity, w.ordinary_count())?
     for frame in frames { let _ = emit(mut w, frame.kind, frame.header, frame.payload) }
 }

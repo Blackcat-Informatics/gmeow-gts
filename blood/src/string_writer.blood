@@ -107,6 +107,7 @@ pub fn Writer.searchable_blob(
     mut w: Writer, bytes: [u8], media: Option<str>, law: IndexLaw,
 ) -> UnitTarget fails { FilterRefusal } {
     let filter = make_filter(bytes)?
+    make_room(mut w, 1)
     let position = w.peaks.count - 1
     let digest = w.blob(bytes, media)
     let target = UnitTarget { position, digest, length: bytes.len() }
@@ -121,11 +122,14 @@ pub fn Writer.searchable_pack(
     mut w: Writer, move p: Pack, law: IndexLaw,
 ) -> Vec<UnitTarget> fails { FilterRefusal } {
     if p.count == 0 { fail .EmptyPack }
-    let position = w.peaks.count - 1
-    let targets: Vec<UnitTarget> = []
     let filters: Vec<UnitFilter> = []
     for unit in p.locations {
         filters.push(make_filter(p.bodies.view_of()[unit.start..unit.start + unit.length])?)
+    }
+    make_room(mut w, 1)
+    let position = w.peaks.count - 1
+    let targets: Vec<UnitTarget> = []
+    for unit in p.locations {
         targets.push(UnitTarget {
             position, member: .Some(unit.member), digest: unit.digest, length: unit.length,
         })

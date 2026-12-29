@@ -62,7 +62,7 @@ priv fn nested_terms(fold: FoldContent) -> Vec<u64> {
         if q.graph != .None { continue }
         let .Iri(p) = fold.terms[q.predicate] else { continue }
         let .Iri(o) = fold.terms[q.object] else { continue }
-        if p == "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" && o == "https://w3id.org/gts/pf/bundle#NestedFile"
+        if p == RDF_TYPE && o == NESTED_FILE
             && (fold.terms[q.subject] is .Iri(_) || fold.terms[q.subject] is .Blank { .. }) {
             terms.push(q.subject)
         }
