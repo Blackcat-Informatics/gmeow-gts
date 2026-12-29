@@ -1,0 +1,278 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The smallest adjacency mask over all six permutations identifies
+/// an isomorphism class independently of L1's choice of positions.
+priv fn graph_class(mask: u64) -> (u64,u64) {
+    let symmetries: u64 = 0
+    let least = mask
+    for a in 0..3 {
+        for b in 0..3 {
+            if a == b { continue }
+            let perm = [a,b,3-a-b]
+            let renamed: u64 = 0
+            for i in 0..9 {
+                if mask & (1u64 << i) != 0 {
+                    renamed |= 1u64 << (3*perm[i/3]+perm[i%3])
+                }
+            }
+            if renamed == mask { symmetries += 1 }
+            if renamed < least { least = renamed }
+        }
+    }
+    (least,symmetries)
+}
+
+priv fn labelled_graph(mask: u64,reverse: bool,symmetries: u64) -> (str,[u64;3],u64) needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let rows = ["a <p> a","a <p> b","a <p> c","b <p> a","b <p> b","b <p> c","c <p> a","c <p> b","c <p> c"]
+    let labels = OwnLabels { capture: true }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    for j in 0..9 {
+        let i = if reverse { 8-j } else { j }
+        if mask & (1u64 << i) == 0 { continue }
+        let row = example_line(mut names,mut ids,rows[i])
+        include_line(mut cost,30)
+        partition_line(mut lines,mut free,move row)
+    }
+    assert fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+    let digest = canonical_line_digest(mut lines)
+    let .Some(stats) = labels.statistics else { fail BadExample {} }
+    assert stats.blank_nodes == names.len() && stats.lines == free.len()
+    assert stats.label_elements == 2*free.len() && stats.blank_bearing_bytes == 14*free.len()
+    if mask == 0 {
+        assert std.enc.hex_str(digest) == "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
+        assert stats.guaranteed && stats.components.is_empty() && stats.units == [0;4]
+        assert stats.top_components == 0 && stats.top_multiplicities.is_empty() && stats.group_order.is_empty()
+    }
+    // Permutations of unused names are absent from the input's group.
+    let order: u64 = if names.len() == 0 { 6 } else if names.len() == 1 { 2 } else { 1 }
+    for factor in stats.group_order {
+        assert factor.value >= 2 && factor.value <= 3 && factor.exponent == 1
+        order *= if factor.kind == .Sym && factor.value == 3 { 6 } else { factor.value }
+    }
+    assert order == symmetries
+    assert stats.blank_bearing_lines == free.len()
+    let edges: u64 = 0
+    for i in 0..9 {
+        if mask & (1u64 << i) != 0 { edges += if i/3 == i%3 { 1 } else { 2 } }
+    }
+    assert stats.incidences == edges
+    for component in stats.components {
+        assert component.forest == (component.incidences+1 == component.blank_nodes+component.lines)
+        if component.forest { assert component.calls[2] == 0 }
+    }
+    let positions: Set<u64> = Set.new()
+    for id in 0..names.len() {
+        let .Some(pos) = labels.positions.get_cloned(id) else { fail BadExample {} }
+        assert pos < names.len() && positions.insert(pos)
+    }
+    let expected: u64 = 0
+    for row in free {
+        let .Some(a) = labels.positions.get_cloned(row.nodes[0]) else { fail BadExample {} }
+        let .Some(b) = labels.positions.get_cloned(row.nodes[1]) else { fail BadExample {} }
+        expected |= 1u64 << (3*a+b)
+    }
+    let bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for i in 0..9 {
+        if expected & (1u64 << i) == 0 { continue }
+        let line = std.bytes.Bytes.new()
+        line.push_bytes(b"\x40\x05")
+        line.push_u64_be(i/3)
+        line.push_bytes(b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x05")
+        line.push_u64_be(i%3)
+        line.push_byte(0x20)
+        assert lines[at].view_of() == line.view_of()
+        bytes.push_bytes(line)
+        at += 1
+    }
+    assert at == lines.len() && at == free.len()
+    let assignment: [u64;3] = [3;3]
+    let alphabet = ["a","b","c"]
+    for i in 0..3 {
+        if ids.get_cloned(alphabet[i]) is .Some(id) { assignment[i] = labels.positions.get_cloned(id) ?? 3 }
+    }
+    (std.enc.hex_str(bytes),assignment,expected)
+}
+
+test "L1 all three-node directed graphs agree with exhaustive isomorphism in both row orders" {
+    let classes: Map<u64,str> = Map.new()
+    let results: Set<str> = Set.new()
+    for mask in 0..512 {
+        let (key,symmetries) = graph_class(mask)
+        let (result,assignment,canonical) = provide { ReadSignal.Clear } { labelled_graph(mask,false,symmetries)? }
+        let reversed = provide { ReadSignal.Clear } { labelled_graph(mask,true,symmetries)? }
+        assert result == reversed.0 && assignment == reversed.1
+        let fixed = provide { ReadSignal.Clear } { labelled_graph(canonical,true,symmetries)? }
+        assert fixed.0 == result && fixed.2 == canonical
+        for i in 0..3 { assert fixed.1[i] == 3 || fixed.1[i] == i }
+        if classes.get_cloned(key) is .Some(known) { assert result == known }
+        else {
+            assert results.insert(result.clone())
+            classes.insert(key,move result)
+        }
+    }
+    assert classes.len() == 104
+}
+
+priv fn run_graph(rows: [str],limit: u64) -> (OwnLabels,Map<str,u64>)
+    needs { ReadSignal } fails { ReadStopped } {
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    for row in rows {
+        let line = example_line(mut names,mut ids,row)
+        include_line(mut cost,line.bytes.len()+8*line.nodes.len())
+        partition_line(mut lines,mut free,move line)
+    }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let labels = OwnLabels { capture: true }
+    labels.limits.labelling_units = limit
+    assert fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+    (move labels,move ids)
+}
+
+priv fn guarantee_graph(rows: [str],order: u64,failure: Option<(u64,u64)>) -> LabellingStatistics
+    needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let (labels,ids) = run_graph(rows,if failure is .None { 0 } else { std.u64.MAX })?
+    let .Some(stats) = labels.statistics else { fail BadExample {} }
+    assert stats.top_components == 1 && stats.guaranteed == (failure is .None)
+    if failure is .Some(pair) {
+        assert stats.broken_by.len() == 1
+        let f = stats.broken_by[0]
+        assert f.path_position == pair.0 && f.tied_cell == pair.1
+        assert f.component_nodes == ids.len() && f.component_lines == rows.len()
+    } else {
+        assert stats.broken_by.is_empty() && stats.limited_units <= stats.allowance
+    }
+    let actual: u64 = 1
+    for factor in stats.group_order {
+        for i in 0..factor.exponent {
+            if factor.kind == .Sym {
+                for n in 1..factor.value+1 { actual *= n }
+            } else { actual *= factor.value }
+        }
+    }
+    assert actual == order
+    move stats
+}
+
+test "L1 equally refined bipartite graphs and hubs differ on the twin guarantee" {
+    provide { ReadSignal.Clear } {
+        let twins = guarantee_graph(["a <p> x","a <p> y","a <p> z","b <p> x","b <p> y","b <p> z",
+            "c <p> x","c <p> y","c <p> z"],36,.None)?
+        let rotation = guarantee_graph(["a <p> x","b <p> y","c <p> z","x <p> b","y <p> c","z <p> a",
+            "a <p> b","b <p> c","c <p> a"],3,.Some((0,3)))?
+        for c in [twins.components[0].largest_cell,rotation.components[0].largest_cell] { assert c == .Some(3) }
+        assert twins.singled_out == 0 && rotation.singled_out == 0
+        assert twins.unsettled == 6 && rotation.unsettled == 6
+        assert twins.label_elements == 18 && rotation.label_elements == 18
+        assert !twins.components[0].forest && !rotation.components[0].forest
+        let hub = guarantee_graph(["h <p> a","h <p> b","h <p> c"],6,.None)?
+        let triangle = guarantee_graph(["h <p> a","h <p> b","h <p> c","a <q> b","b <q> c","c <q> a"],3,.Some((1,3)))?
+        assert hub.singled_out == 1 && triangle.singled_out == 1
+        assert hub.unsettled == 3 && triangle.unsettled == 3
+        let _ = guarantee_graph(["a <p> b","b <p> a"],2,.None)?
+        let _ = guarantee_graph(["a <p> b","b <p> c","c <p> d","d <p> a"],4,.Some((0,4)))?
+        let cube: Vec<str> = []
+        for i in 0..8 {
+            for bit in [1u64,2,4] {
+                let j = i ^ bit
+                cube.push("v$i <p> v$j")
+            }
+        }
+        let regular = guarantee_graph(cube,48,.Some((0,8)))?
+        assert regular.components[0].target_sizes.len() == 2
+        assert regular.components[0].target_sizes[0] == 8 && regular.components[0].target_sizes[1] == 3
+        let _ = guarantee_graph(["a <p> x","a <p> y","b <p> x","b <p> y",
+            "x <p> a","x <p> b","y <p> a","y <p> b"],8,.Some((0,4)))?
+    }
+}
+
+test "L1 seed five changes the COMPL walk and limit outcome while preserving canonical lines" {
+    // PERM(8) from S(5) under L1 section 13.1.
+    let permutation = [7u64,2,6,4,0,1,5,3]
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let cost = LineCost {}
+    for i in 0..8 {
+        for j in 0..8 {
+            if i == j || i < 3 && j < 3 { continue }
+            if i >= 3 && j >= 3 && ((i+1)%5 == j%5 || (j+1)%5 == i%5) { continue }
+            let line = example_line(mut names,mut ids,"n$i <p> n$j")
+            include_line(mut cost,30)
+            free.push(move line)
+        }
+    }
+    assert free.len() == 40
+    let first: Vec<std.bytes.Bytes> = []
+    for run in 0..3 {
+        if run == 1 {
+            for i in 0..8 {
+                let .Some(id) = ids.get_cloned("n$i") else { fail BadExample {} }
+                let source = std.bytes.Bytes.new()
+                source.push_u64_be(permutation[i])
+                names[id].source = source.into_vec()
+            }
+        }
+        let lines: Vec<std.bytes.Bytes> = []
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let labels = OwnLabels { capture: true }
+        labels.limits.labelling_units = if run == 1 { 4539 } else { 3506 }
+        let ok = provide { ReadSignal.Clear } {
+            fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+        }
+        if run == 2 {
+            assert !ok && lines.is_empty() && labels.positions.is_empty() && labels.statistics is .None
+            assert labels.refusal is .Some(r) && r.units > 3506 && !r.broken_by.is_empty()
+        } else {
+            assert ok && labels.statistics is .Some(s) && s.allowance == 2608 && s.limited_units == labels.limits.labelling_units
+            let _ = canonical_line_digest(mut lines)
+            assert lines.len() == 40
+            if run == 0 { first = move lines }
+            else { for i in 0..40 { assert first[i].view_of() == lines[i].view_of() } }
+        }
+    }
+}
+
+/// An unconstrained component offset still requires the exact local order.
+priv fn check_local_order(rows: [str],order: [str]) needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let (labels,ids) = run_graph(rows,std.u64.MAX)?
+    let offset: u64 = 0
+    for i in 0..order.len() {
+        let .Some(id) = ids.get_cloned(order[i]) else { fail BadExample {} }
+        let .Some(pos) = labels.positions.get_cloned(id) else { fail BadExample {} }
+        if i == 0 { offset = pos }
+        assert pos == offset+i
+    }
+}
+
+test "L1 shortcut counterexamples preserve source ties, certificate precedence and component-local refinement" {
+    provide { ReadSignal.Clear } {
+        check_local_order(["c <p> b","b <p> c","a <p> b","b <p> a","a <p> c","c <p> a"],["a","b","c"])?
+        let fifteen: Vec<str> = ["c0 <p> c1","c1 <p> c2","c2 <p> c0"]
+        for x in ["a1","a2"] {
+            for y in ["c0","c1","c2"] {
+                fifteen.push("$x <p> $y")
+                fifteen.push("$y <p> $x")
+            }
+        }
+        check_local_order(fifteen,["a1","a2","c0","c2","c1"])?
+        let shared: Vec<str> = ["y0 <p> y3","y1 <p> y0","y1 <p> y2","y2 <p> y0","y3 <p> y0"]
+        let order = ["y1","y2","y3","y0"]
+        check_local_order(shared,order)?
+        shared.push("x0 <p> x1")
+        shared.push("x0 <p> x2")
+        check_local_order(shared,order)?
+    }
+}

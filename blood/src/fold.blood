@@ -47,26 +47,26 @@ pub fn Fold.encode(value: Fold, mut out: std.bytes.Bytes) {
 
 /// Apply P8-64 after the segment-wide checks. A refused rebuild or bad unit
 /// does not make a declaration opaque. Only R7 determines payload damage.
-priv fn fold_state(f: FrameReport, state: FrameState, stopped: bool, mut stop: bool) -> Fold {
+priv fn fold_state(f: FrameReport, ordinary: bool, foreign_parity: bool, admitted: bool, opened: bool, stopped: bool, mut stop: bool) -> Fold {
     let t = f.frame_type ?? 0
-    if t == PARITY && !state.foreign_parity { return .NotContent }
+    if t == PARITY && !foreign_parity { return .NotContent }
     let malformed = false
-    let unknown = state.foreign_parity
+    let unknown = foreign_parity
     let capacity = false
     for finding in f.findings {
-        if finding.code == .MalformedValue && !(t == KEYS && state.admitted) { malformed = true }
+        if finding.code == .MalformedValue && !(t == KEYS && admitted) { malformed = true }
         if finding.code == .UnsupportedCritical { stop = true }
         if finding.reason == .Some(.UnknownFrameType) { unknown = true }
         if finding.reason == .Some(.TotalFormed) || finding.reason == .Some(.FailedOpenings) { capacity = true }
     }
     if malformed { return .Opaque(.Malformed) }
-    if state.ordinary && f.link == .Broken { return .Opaque(.ChainBreak) }
+    if ordinary && f.link == .Broken { return .Opaque(.ChainBreak) }
     if stopped { return .Opaque(.Stopped) }
     if f.payload == .Damaged { return .Opaque(.Damaged) }
     if stop { return .Opaque(.UnsupportedCritical) }
     if f.payload == .Unchecked(.UnknownCodec) { return .Opaque(.UnknownCodec) }
     if capacity || f.payload == .Unchecked(.ExceedsCapacity) { return .Opaque(.ExceedsCapacity) }
-    if t == SEALED && state.inner == .None { return .Opaque(.MissingKey) }
+    if t == SEALED && !opened { return .Opaque(.MissingKey) }
     if unknown { return .Opaque(.UnknownFrameType) }
     if t == COMMIT || t == INDEX || t >= 19 && t <= LAST_FRAME_TYPE { return .NotContent }
     .Folded
@@ -76,7 +76,9 @@ priv fn fold_frames(mut s: Segment) {
     let stopped = false
     for i in 0..s.states.len() {
         let stop = false
-        let fold = fold_state(s.report.frames[i], s.states[i], stopped, mut stop)
+        let state = s.states[i]
+        let fold = fold_state(s.report.frames[i],state.ordinary,state.foreign_parity,state.admitted,
+            state.inner is .Some(_),stopped,mut stop)
         s.report.frames[i].fold = fold
         if fold != .Folded { s.states[i].members.clear() }
         if stop { stopped = true }

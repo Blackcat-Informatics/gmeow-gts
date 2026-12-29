@@ -305,6 +305,7 @@ priv fn apply_forward_fold(mut r: ForwardRead, mut f: FrameReport, mut batch: Fr
                 forward_filter(mut r, mut f, move claim)
                 return
             }
+            if kind == EXECUTABLE { return }
             if kind > PACK { fail .Content }
             if check.facts is .Some(facts) { keep_forward_facts(mut r, check.base, move facts) }
             if !check.members.is_empty() {
@@ -402,12 +403,12 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
         refresh_tail(mut r)
         return
     }
-    if link.transparent
+    if link.transparent && kind != STATE_PAGE
         || e.signatures != 0 && !item.kept_whole() && item.spill.order is .None
-        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != SUMMARY && kind != SOURCE_INDEX && kind != CERTIFICATION && kind != SNAPSHOT { fail .Frame }
+        || link.fault is .None && type_rule(e) is .Some(_) || kind == 0 || kind > INDEX && kind != STRUCTURAL_INDEX && kind != KEYS && kind != SEALED && kind != STRING_INDEX && kind != SUMMARY && kind != SOURCE_INDEX && kind != CERTIFICATION && kind != STATE_PAGE && kind != EXECUTABLE && kind != SNAPSHOT { fail .Frame }
     let f = FrameReport {
         position: p.position, offset: item.offset, length: item.end - item.offset, frame_type: e.frame_type,
-        transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,
+        transparent: link.transparent, effective_identifier: link.effective, link: link.link, payload: p.state,
         stored: p.stored, charged_through_item: r.credit.charged(), findings: [],
     }
     if link.fault is .Some(reason) {
@@ -434,6 +435,21 @@ priv fn forward_frame(mut r: ForwardRead, item: WireItem, mut step: FrameStep) f
     if p.finding is .Some(issue) {
         if issue.reason == .Some(.NestingDepth) || issue.code == .MalformedValue { fail .Frame }
         f.findings.push(issue)
+    }
+    if kind == STATE_PAGE && link.transparent {
+        let admitted = link.fault == .None && link.link == .Linked && p.state == .Verified && !r.frames.order.stopped
+        if admitted {
+            if e.at[5] > item.prefix.len() { fail .Frame }
+            let page = try { check_page_header(item.prefix[e.at[4]..e.at[5]],r.frames.links.registry,e.decoded_length ?? 0)? }
+            if page is .Err(v) { content_finding(mut f,content_fault(STATE_PAGE,v.reason)) }
+        }
+        let stop = false
+        f.fold = fold_state(f,false,false,admitted,false,r.frames.order.stopped,mut stop)
+        if f.fold is .Opaque(_) { r.result.left_out += 1 }
+        sort_findings(mut f.findings)
+        r.result.segments[segment].frames.push(move f)
+        refresh_tail(mut r)
+        return
     }
     if kind == INDEX || kind == STRUCTURAL_INDEX { r.index = .Some(item.offset) }
     if kind == COMMIT && link.fault is .None {

@@ -14,7 +14,7 @@ pub fn AssetPin.of(bytes: [u8]) -> AssetPin {
     AssetPin { digest: gts.hash.Contexts.new().unit_digest(bytes), length: bytes.len() }
 }
 
-priv fn AssetPin.encode(p: AssetPin,mut out: std.bytes.Bytes) {
+pub fn AssetPin.encode(p: AssetPin,mut out: std.bytes.Bytes) {
     put_array(mut out,2)
     put_array(mut out,2)
     put_uint(mut out,1)

@@ -197,7 +197,7 @@ priv fn deliver_content(
     }
     if f.order.stopped { return }
     let result = try {
-        let c = inspect_content(header, t, foreign, f.order.scope.base)?
+        let c = inspect_content(header, t, open_header(t,f.links.registry), f.order.scope.base)?
         typed_payload(mut c, header, bytes, t, foreign, mut f.formed, mut f.order.terms.spellings, true)?
         move c
     }

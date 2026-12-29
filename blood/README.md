@@ -604,9 +604,19 @@ unchanged. The encoded findings can still reveal sealed content.
 
 ### Inspect working pages and edit numeric images
 
-A whole read checks a linked, verified state page under P12-4. It checks
+Whole and forward reads check linked, verified state pages under P12-4. They check
 the revision, release and definition pin, bank, coordinate and slot length.
-It leaves the slot opaque and excludes the page from the ordinary chain.
+They leave the slot opaque and exclude the page from the ordinary chain.
+A transparent page produces no forward arrival. An executable with an
+effective identifier produces only its frame arrival. Both readers check
+the revision before checking the descriptor.
+
+Use `inspect_executable` on the decoded descriptor payload. Pass `false`
+for registry 3. The result gives the operation, asset names and pins,
+entry point, runtime, ABI, imports, effects and limits. The check accepts
+unfamiliar runtime and import names. It checks parameter widths, list
+sizes, set order and disjoint grants without resolving assets or running
+guest code.
 
 Use `read_state_number` and `edit_state_number` for a logical image
 whose resolved layout contains only numeric and enum fields. Supply the
