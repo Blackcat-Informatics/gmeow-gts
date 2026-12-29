@@ -1,0 +1,27 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// Stored components are lower-case hexadecimal. 646f6373 is "docs" and
+/// 612e747874 is "a.txt".
+priv fn entry(path: [str], kind: str, verified: bool) -> gts.ExtractionEntry {
+    gts.ExtractionEntry { stored: path.to_vec(), kind: kind.clone(), verified, metadata: [false; 5] }
+}
+
+test "extract a directory with one regular file schedules creation before metadata" {
+    let entries: Vec<gts.ExtractionEntry> = [
+        entry(["646f6373"], "directory", true), entry(["646f6373", "612e747874"], "regular", true),
+    ]
+    let r = plan(mut entries, gts.ExtractionPolicy {})
+    assert r is .Ok(steps) && steps.len() == 4
+    assert r is .Ok(order) && order[0].entry == 0 && !order[0].metadata && order[1].entry == 1
+        && order[2].entry == 1 && order[2].metadata && order[3].entry == 0 && order[3].metadata
+}
+
+test "extract refuses a missing parent and an unverified file" {
+    let entries: Vec<gts.ExtractionEntry> = [entry(["646f6373", "612e747874"], "regular", false)]
+    let r = plan(mut entries, gts.ExtractionPolicy {})
+    assert r is .Err(list) && list.len() == 2
+    assert r is .Err(codes) && codes[0].code == "content_not_verified" && codes[1].code == "missing_parent"
+}

@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// Plan the extraction of a tree without touching the host. Entries
+/// carry the stored path, kind and verification of each member. The
+/// result lists every refusal, sorted by entry, and the construction
+/// order when there are none.
+pub fn plan(mut entries: Vec<gts.ExtractionEntry>, policy: gts.ExtractionPolicy) -> Result<Vec<gts.ConstructionStep>, Vec<gts.ExtractionRefusal>> {
+    let keys: Map<str, Vec<str>> = Map.new()
+    for name in gts.names_needing_keys(entries.view_of(), policy) {
+        keys.insert(name.clone(), gts.ascii_keys(name) ?? [])
+    }
+    let refusals = gts.plan_extraction(mut entries, policy, keys)
+    if !refusals.is_empty() { return .Err(refusals) }
+    .Ok(gts.construction_order(entries.view_of()))
+}
