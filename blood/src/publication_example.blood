@@ -196,3 +196,19 @@ test "P12 private page opening checks commitment, authentication, extent and zer
     let rejected = try { open_page(altered,ad,secret,72)? }
     assert rejected is .Err(.Invalid)
 }
+
+/// The layout and initial image of the clear epoch-zero example.
+pub fn crate_layout(request: [u8]) -> ClearLayout fails { ImageError } {
+    if request.len() != 195 || request[73] != 180 { fail .Invalid }
+    let image = [0u8;132]
+    image[30] = 44
+    ClearLayout {
+        release: stored_id(request,gts.cbor.Span { from: 3,to: 35 }),
+        definition: stored_id(request,gts.cbor.Span { from: 40,to: 72 }),
+        definition_bytes: 180, initial: gts.hash.Contexts.new().unit_digest(image),
+        pages: [64,68],fields: [
+            StateNumber { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
+            StateNumber { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
+        ],
+    }
+}

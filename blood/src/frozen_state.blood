@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Exact P4 digest and length of an admitted state asset.
+@derive(Copy,Eq)
+pub struct AssetPin {
+    pub digest: [u8;32]
+    pub length: u64
+}
+
+pub fn AssetPin.of(bytes: [u8]) -> AssetPin {
+    AssetPin { digest: gts.hash.Contexts.new().unit_digest(bytes), length: bytes.len() }
+}
+
+priv fn AssetPin.encode(p: AssetPin,mut out: std.bytes.Bytes) {
+    put_array(mut out,2)
+    put_array(mut out,2)
+    put_uint(mut out,1)
+    put_bytes(mut out,p.digest)
+    put_uint(mut out,p.length)
+}
+
+/// Immutable fields independently resolved from the release.
+pub struct FrozenSource {
+    pub release: [u8;32]
+    pub definition: AssetPin
+    pub instance: [u8;32]
+    pub epoch: u64
+    pub schema: AssetPin
+    pub layout: AssetPin
+}
+
+/// Encode a P12 manifest without a graph state or projection. Supply
+/// a verified logical image, excluding slot headers and protection.
+pub fn FrozenSource.manifest(s: FrozenSource,generation: u64,image: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out,12)
+    source_text(mut out,"gts2 frozen state")
+    put_uint(mut out,1)
+    put_bytes(mut out,s.release)
+    s.definition.encode(mut out)
+    put_bytes(mut out,s.instance)
+    put_uint(mut out,s.epoch)
+    s.schema.encode(mut out)
+    s.layout.encode(mut out)
+    put_uint(mut out,generation)
+    AssetPin.of(image).encode(mut out)
+    encode_option(mut out,.None)
+    encode_option(mut out,.None)
+    out
+}
+
+@derive(Copy,Eq,Show)
+pub enum Freshness {
+    Current
+    Stale
+    Invalid
+    Unknown
+}
+
+/// An observation or independently trusted checkpoint.
+pub struct StateHead {
+    pub instance: [u8;32]
+    pub epoch: u64
+    pub generation: u64
+    pub manifest: AssetPin
+}
+
+pub fn StateHead.freshness(h: StateHead,witness: Option<StateHead>) -> Freshness {
+    let .Some(w) = witness else { return .Unknown }
+    if h.instance != w.instance { return .Invalid }
+    if h.epoch < w.epoch { return .Stale }
+    if h.epoch > w.epoch { return .Unknown }
+    if h.generation < w.generation { return .Stale }
+    if h.generation > w.generation { return .Unknown }
+    if h.manifest == w.manifest { .Current } else { .Invalid }
+}
+
+test "P12 freshness compares instance then epoch and generation before requiring the exact pin" {
+    let h = StateHead { instance: [1;32],epoch: 1,generation: 4,manifest: AssetPin.of(b"manifest") }
+    let w = h.clone()
+    assert h.freshness(.None) == .Unknown
+    assert h.freshness(.Some(w.clone())) == .Current
+    w.manifest.length += 1
+    assert h.freshness(.Some(w.clone())) == .Invalid
+    w.generation = 5
+    assert h.freshness(.Some(w.clone())) == .Stale
+    w.epoch = 0
+    assert h.freshness(.Some(w.clone())) == .Unknown
+    w.epoch = 2
+    w.generation = 0
+    assert h.freshness(.Some(w.clone())) == .Stale
+    w.instance[0] = 2
+    assert h.freshness(.Some(w.clone())) == .Invalid
+}
+
+@derive(Copy,Eq)
+pub enum ObservationExample {
+    Signed
+    ChangedPurpose
+    Legacy
+    UnsignedImage
+    Conflicting
+}
+
+/// Rebuild a published observation example using the supplied original
+/// opener and public fixture seeds. The changed-purpose case leaves
+/// the signature list empty for the caller to supply. Never use these keys for real records.
+pub fn observation_example(opener: [u8],manifest: [u8],policy: AssetPin,example: ObservationExample)
+    -> Vec<u8> fails { SignRefusal } {
+    let keys = gts.hash.Contexts.new()
+    let last = keys.header_id(opener)
+    let w = Writer { keys,opener_id: last,last,peaks: new_peaks(last),padding: 0,
+        out: std.bytes.Bytes.new(),references: false,sources: Map.new() }
+    w.out.push_bytes(opener)
+    let _ = w.blob(manifest,.None)
+    if example != .UnsignedImage {
+        let count: u64 = if example == .Conflicting { 2 } else { 1 }
+        for i in 0..count {
+            let seed = [0x53u8;64]
+            for j in 32..64 { seed[j] = 0x54 }
+            if i == 1 { seed = [0x55u8;64] }
+            let key = SigningKey.from_seeds(mut seed)
+            defer key.wipe()
+            let held = key.held_key()
+            let statement = std.bytes.Bytes.new()
+            let legacy = example == .Legacy
+            put_array(mut statement,if legacy { 14 } else { 16 })
+            source_text(mut statement,"gts2 validation")
+            put_uint(mut statement,if legacy { 1 } else { 2 })
+            AssetPin.of(manifest).encode(mut statement)
+            statement.push_bytes(b"\x81\x83\x02\x07\x01\x81\x01")
+            if !legacy {
+                source_text(mut statement,if example == .ChangedPurpose { "release cargo" } else { "accept cargo" })
+                put_bytes(mut statement,[0x43u8;32])
+            }
+            policy.encode(mut statement)
+            source_text(mut statement,"1")
+            source_text(mut statement,if i == 0 { "pass" } else { "fail" })
+            put_bytes(mut statement,held.key_id)
+            source_text(mut statement,"validator")
+            statement.push_bytes(b"\x83\x04\x00\x00\x80\x81\x01\x81\x01")
+            let _ = w.blob(statement,.None)
+            if example != .ChangedPurpose { w.sign_last_deterministic(key)? }
+        }
+    }
+    let _ = w.commit()
+    w.finish()
+}

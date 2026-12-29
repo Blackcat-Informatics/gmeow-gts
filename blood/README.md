@@ -628,6 +628,25 @@ directory, the decision and the mutable byte counts. The private example
 uses fixed public keys and salts and opens each protected slot to check
 the plaintext. Never use those inputs to protect application data.
 
+For a stable snapshot of a clear numeric segment, supply the independently
+admitted release, definition, initial digest, page lengths and fields in
+`ClearLayout`. Use `initialize_clear` to encode both banks or `recover_clear`
+to check a revision 1 or 2 segment. Recovery verifies both decisions,
+then checks the selected pages and the complete image. A damaged selected
+page fails recovery even when the older decision verifies.
+
+Use `prepare_clear` with an authorized update to construct a separate
+revision 2 candidate. It reports mutable bytes and verifies the selection
+by reading the candidate again. The host manages the immutable prefix,
+request digest, authorization, locks, durability barriers, ordered writes
+and recovery after an uncertain outcome. The in-memory candidate alone
+cannot acknowledge a commit.
+
+`FrozenSource.manifest` encodes a frozen image without a graph or projection.
+Use `StateHead.freshness` with an independently admitted head. The observer
+rebuilds the signed crate example with public test material and checks
+the image, scope, direct signature, grant and freshness separately.
+
 ### Check a wire position
 
 Use `gts.cbor.Walker.new().reaches(bytes, hint)` to test an offset

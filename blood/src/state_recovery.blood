@@ -1,0 +1,464 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Independently admitted immutable fields of a clear numeric working segment.
+pub struct ClearLayout {
+    pub release: [u8;32]
+    pub definition: [u8;32]
+    pub definition_bytes: u64
+    pub initial: [u8;32]
+    pub pages: Vec<u64>
+    pub fields: Vec<StateNumber>
+}
+
+pub struct RecoveredImage {
+    pub revision: u64
+    pub decision: u64
+    pub generation: u64
+    pub banks: Vec<u64> = []
+    pub generations: Vec<u64> = []
+    pub image: Vec<u8> = []
+    pub invocation: [u8;32]
+    pub request: [u8;32]
+}
+
+@derive(Copy,Eq,Show)
+pub enum RecoveryError {
+    Incomplete
+    Invalid
+    Capacity
+    Unsupported
+    Overflow
+    Stale
+    Conflict
+}
+
+@derive(Copy)
+priv struct ClearSlot {
+    start: u64
+    digest: u64
+    payload: u64
+    length: u64
+    id: u64
+}
+
+priv struct ClearFile {
+    keys: gts.hash.Contexts
+    opener: [u8;32]
+    revision: u64 = 0
+    slots: Vec<ClearSlot> = []
+}
+
+priv fn ClearLayout.content(l: ClearLayout, revision: u64, bank: u64, coord: u64, size: u64) -> std.bytes.Bytes {
+    let c = std.bytes.Bytes.new()
+    put_array(mut c,6)
+    put_uint(mut c,revision)
+    put_bytes(mut c,l.release)
+    put_array(mut c,2)
+    put_array(mut c,2)
+    put_uint(mut c,1)
+    put_bytes(mut c,l.definition)
+    put_uint(mut c,l.definition_bytes)
+    put_uint(mut c,bank)
+    put_uint(mut c,coord)
+    put_uint(mut c,size)
+    c
+}
+
+priv fn ClearLayout.validate_image(l: ClearLayout, image: [u8]) fails { RecoveryError } {
+    if l.fields.is_empty() { fail .Invalid }
+    let _ = checked_element(image,l.pages,l.fields,l.fields[0].id,0) catch {
+        ImageError.Capacity => { fail .Capacity }
+        ImageError.Overflow => { fail .Overflow }
+        ImageError.Invalid => { fail .Invalid }
+    }
+}
+
+/// Derive all extents from the admitted layout. No untrusted slot length
+/// can move a boundary, including when its payload has been torn.
+priv fn clear_file(d: [u8], l: ClearLayout) -> ClearFile fails { RecoveryError } {
+    let n = l.pages.len()
+    if n == 0 || l.fields.is_empty() { fail .Invalid }
+    if n > 4096 || l.fields.len() > 4096 || l.definition_bytes > 1048576 { fail .Capacity }
+    for size in l.pages {
+        if size == 0 { fail .Invalid }
+        if size > 65536 { fail .Capacity }
+    }
+    let w = Writer.new()
+    let file = ClearFile { keys: gts.hash.Contexts.new(), opener: w.opener_id }
+    let pos = w.out.len()
+    if d.len() < pos { fail .Incomplete }
+    if d[..pos] != w.out.view_of() { fail .Invalid }
+    let _ = w.commit()
+    let terminal = w.out.view_of()[pos..]
+    for bank in 0..2 {
+        for i in 0..=n {
+            if d.len()-pos < 7 { fail .Incomplete }
+            if d[pos..pos+6] != b"\x8b\x02\x17\xf4\xf5\x86" { fail .Invalid }
+            let rev = d[pos+6].to_u64()
+            if rev == 0 { fail .Invalid }
+            if rev > 2 { fail .Unsupported }
+            if file.revision == 0 { file.revision = rev }
+            if rev != file.revision { fail .Invalid }
+            let length = if i < n { 8+l.pages[i] } else if rev == 1 { 136 } else { 136+(n+7)/8 }
+            let header = l.content(rev,bank,i,length)
+            put_uint(mut header,length)
+            header.push_bytes(b"\x58\x20")
+            let digest = pos+5+header.len()
+            let storage = std.bytes.Bytes.new()
+            storage.push_bytes(b"\x81\x01")
+            put(mut storage,gts.cbor.BYTES,length)
+            let payload = digest+32+storage.len()
+            let id = payload+length+2
+            if id+33 > d.len() { fail .Incomplete }
+            if d[pos+5..digest] != header.view_of() || d[digest+32..payload] != storage.view_of()
+                || d[id-2..id] != b"\x58\x20" || d[id+32] != 0x80 { fail .Invalid }
+            file.slots.push(ClearSlot { start: pos+2,digest,payload,length,id })
+            pos = id+33
+        }
+    }
+    if d.len()-pos < terminal.len() { fail .Incomplete }
+    if d[pos..] != terminal { fail .Invalid }
+    file
+}
+
+priv fn ClearFile.intact(f: ClearFile,d: [u8],s: ClearSlot) -> bool {
+    f.keys.payload_digest(d[s.payload..s.payload+s.length]) == d[s.digest..s.digest+32]
+        && f.keys.frame_id(f.opener,d[s.start..s.digest+32]) == d[s.id..s.id+32]
+}
+
+priv fn page_bank(revision: u64, bank: u64, decision: [u8], i: u64) -> u64 {
+    if revision == 1 { return bank }
+    if state_bit(decision[136..],i) { 1 } else { 0 }
+}
+
+priv fn ClearFile.choose(f: ClearFile,d: [u8],l: ClearLayout) -> u64 fails { RecoveryError } {
+    let n = l.pages.len()
+    let winner: Option<u64> = .None
+    for bank in 0..2 {
+        let index = bank*(n+1)+n
+        let slot = f.slots[index]
+        if !f.intact(d,slot) { continue }
+        let body = d[slot.payload..slot.payload+slot.length]
+        let generation = std.bytes.load_u64_le(body,0)
+        if f.revision == 2 {
+            for bit in n..(body.len()-136)*8 {
+                if state_bit(body[136..],bit) { fail .Invalid }
+            }
+        }
+        if generation == 0 {
+            if body[8..40] != l.initial { fail .Invalid }
+            for b in body[40..104] { if b != 0 { fail .Invalid } }
+            for b in body[136..] { if b != 0 { fail .Invalid } }
+        } else if body[40..72] == [0u8;32] { fail .Invalid }
+        if winner is .Some(previous) {
+            let base = f.slots[previous].payload
+            let other = std.bytes.load_u64_le(d,base)
+            if generation == other {
+                if generation != 0 || f.revision == 2 && body != d[base..base+slot.length] { fail .Invalid }
+                continue
+            }
+            if generation > other {
+                if generation-other != 1 { fail .Invalid }
+            } else {
+                if other-generation != 1 { fail .Invalid }
+                continue
+            }
+        }
+        winner = .Some(index)
+    }
+    let .Some(chosen) = winner else { fail .Invalid }
+    chosen
+}
+
+priv fn ClearFile.recover(f: ClearFile,d: [u8],l: ClearLayout) -> RecoveredImage fails { RecoveryError } {
+    let n = l.pages.len()
+    let index = f.choose(d,l)?
+    let slot = f.slots[index]
+    let body = d[slot.payload..slot.payload+slot.length]
+    let generation = std.bytes.load_u64_le(body,0)
+    let decision = index/(n+1)
+    let result = RecoveredImage { revision: f.revision,decision,generation,
+        invocation: stored_id(body,gts.cbor.Span { from: 40,to: 72 }),
+        request: stored_id(body,gts.cbor.Span { from: 72,to: 104 }) }
+    let directory = std.bytes.Bytes.new()
+    directory.push_bytes(body[136..])
+    for i in 0..n {
+        let bank = page_bank(f.revision,decision,body,i)
+        let s = f.slots[bank*(n+1)+i]
+        if !f.intact(d,s) { fail .Invalid }
+        let written = std.bytes.load_u64_le(d,s.payload)
+        if written > generation || f.revision == 1 && written != generation { fail .Invalid }
+        result.banks.push(bank)
+        result.generations.push(written)
+        directory.push_bytes(d[s.id..s.id+32])
+        for b in d[s.payload+8..s.payload+s.length] { result.image.push(b) }
+    }
+    if f.keys.unit_digest(directory) != body[104..136] || f.keys.unit_digest(result.image) != body[8..40] { fail .Invalid }
+    l.validate_image(result.image)?
+    result
+}
+
+/// Select a clear numeric image from a stable snapshot of the dedicated
+/// segment. The caller supplies the admitted layout and excludes concurrent
+/// writes. This returns a local selection without a freshness guarantee.
+pub fn recover_clear(d: [u8], layout: ClearLayout) -> RecoveredImage fails { RecoveryError } {
+    let f = clear_file(d,layout)?
+    f.recover(d,layout)?
+}
+
+pub struct ClearUpdate {
+    pub expected: u64
+    pub invocation: [u8;32]
+    pub request: [u8;32]
+    pub image: Vec<u8>
+}
+
+pub struct ClearCandidate {
+    pub segment: Vec<u8>
+    pub written: u64
+    pub selected: RecoveredImage
+}
+
+priv fn slot_copy(mut d: Vec<u8>, at: u64, data: [u8]) {
+    for i in 0..data.len() { d[at+i] = data[i] }
+}
+
+priv fn ClearFile.refresh(f: ClearFile,mut d: Vec<u8>,s: ClearSlot) {
+    let digest = f.keys.payload_digest(d[s.payload..s.payload+s.length])
+    slot_copy(mut d,s.digest,digest)
+    let id = f.keys.frame_id(f.opener,d[s.start..s.digest+32])
+    slot_copy(mut d,s.id,id)
+}
+
+/// Prepare a separate revision 2 segment from an authorized, already
+/// resolved request. Supply its exact digest and proposed logical image.
+/// An identical retry returns the recovered selection and zero writes.
+/// The caller owns locking, barriers, durable writes and acknowledgement.
+pub fn prepare_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearCandidate fails { RecoveryError } {
+    let f = clear_file(d,l)?
+    if f.revision != 2 { fail .Unsupported }
+    let current = f.recover(d,l)?
+    if u.invocation == [0u8;32] { fail .Invalid }
+    let bytes: Vec<u8> = []
+    for b in d { bytes.push(b) }
+    if u.invocation == current.invocation {
+        if u.request != current.request || current.generation == 0 || current.generation-1 != u.expected { fail .Conflict }
+        return ClearCandidate { segment: move bytes,written: 0,selected: move current }
+    }
+    if u.expected != current.generation { fail .Stale }
+    if current.generation == std.u64.MAX { fail .Overflow }
+    let generation = current.generation+1
+    l.validate_image(u.image)?
+    let n = l.pages.len()
+    let selector: Vec<u8> = []
+    for i in 0..((n+7)/8) { selector.push(0) }
+    let ids = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let written: u64 = 0
+    for i in 0..n {
+        let end = at+l.pages[i]
+        let changed = u.image[at..end] != current.image[at..end]
+        let bank = if changed { 1-current.banks[i] } else { current.banks[i] }
+        let slot = f.slots[bank*(n+1)+i]
+        if changed {
+            let payload = std.bytes.Bytes.new()
+            payload.push_u64_le(generation)
+            payload.push_bytes(u.image[at..end])
+            slot_copy(mut bytes,slot.payload,payload)
+            f.refresh(mut bytes,slot)
+            written += slot.length+64
+        }
+        set_state_bit(mut selector,i,bank == 1)
+        ids.push_bytes(bytes[slot.id..slot.id+32])
+        at = end
+    }
+    let directory = std.bytes.Bytes.new()
+    directory.push_bytes(selector)
+    directory.push_bytes(ids)
+    let body = std.bytes.Bytes.new()
+    body.push_u64_le(generation)
+    body.push_bytes(f.keys.unit_digest(u.image))
+    body.push_bytes(u.invocation)
+    body.push_bytes(u.request)
+    body.push_bytes(f.keys.unit_digest(directory))
+    body.push_bytes(selector)
+    let next = f.slots[(1-current.decision)*(n+1)+n]
+    slot_copy(mut bytes,next.payload,body)
+    f.refresh(mut bytes,next)
+    written += next.length+64
+    let selected = recover_clear(bytes,l)?
+    if selected.generation != generation || selected.image != u.image || selected.invocation != u.invocation
+        || selected.request != u.request { fail .Invalid }
+    ClearCandidate { segment: move bytes,written,selected: move selected }
+}
+
+priv fn initial_clear(l: ClearLayout, image: [u8],revision: u64) -> Vec<u8> {
+    let w = Writer.new()
+    let zero = std.bytes.Bytes.new()
+    for i in 0..((l.pages.len()+7)/8) { zero.push_byte(0) }
+    let initial = std.bytes.Bytes.new()
+    for bank in 0..2 {
+        let ids = std.bytes.Bytes.new()
+        let at: u64 = 0
+        for i in 0..l.pages.len() {
+            let payload = std.bytes.Bytes.new()
+            payload.push_u64_le(0)
+            payload.push_bytes(image[at..at+l.pages[i]])
+            let content = l.content(revision,bank,i,payload.len())
+            let id = emit(mut w,STATE_PAGE,content,payload)
+            ids.push_bytes(id)
+            if bank == 0 { initial.push_bytes(id) }
+            at += l.pages[i]
+        }
+        let decision = std.bytes.Bytes.new()
+        decision.push_u64_le(0)
+        decision.push_bytes(w.keys.unit_digest(image))
+        decision.push_bytes([0u8;64])
+        if revision == 1 { decision.push_bytes(w.keys.unit_digest(ids)) }
+        else {
+            let directory = std.bytes.Bytes.new()
+            directory.push_bytes(zero)
+            directory.push_bytes(initial)
+            decision.push_bytes(w.keys.unit_digest(directory))
+            decision.push_bytes(zero)
+        }
+        let _ = emit(mut w,STATE_PAGE,l.content(revision,bank,l.pages.len(),decision.len()),decision)
+    }
+    let _ = w.commit()
+    w.finish()
+}
+
+/// Apply the named P12 publication fault to an authenticated corpus
+/// segment. Return the changed bytes for an independent recovery walk.
+pub fn crate_fault(example: str,original: [u8],updated: [u8],l: ClearLayout) -> Vec<u8> fails { RecoveryError } {
+    let f = clear_file(original,l)?
+    if l.pages.len() != 2 || f.revision != 2 { fail .Invalid }
+    let state = f.recover(original,l)?
+    let d: Vec<u8> = []
+    for b in original { d.push(b) }
+    let last = f.slots[5]
+    match example {
+        "before-decision" => {
+            if updated.len() != d.len() { fail .Invalid }
+            let s = f.slots[3]
+            slot_copy(mut d,s.digest,updated[s.digest..s.id+32])
+        }
+        "directory" => {
+            d[last.payload+136] ^= 1
+            f.refresh(mut d,last)
+        }
+        "padding-bit" => {
+            d[last.payload+136] |= 128
+            let dir = std.bytes.Bytes.new()
+            dir.push_byte(d[last.payload+136])
+            for i in 0..2 {
+                let s = f.slots[3*state.banks[i]+i]
+                dir.push_bytes(d[s.id..s.id+32])
+            }
+            slot_copy(mut d,last.payload+104,f.keys.unit_digest(dir))
+            f.refresh(mut d,last)
+        }
+        "selected-older-page" => { d[f.slots[1].payload+8] ^= 1 }
+        "legacy" => { return initial_clear(l,state.image,1) }
+        "mixed" => {
+            let first = f.slots[0]
+            d[first.start+4] = 1
+            f.refresh(mut d,first)
+        }
+        _ => { fail .Invalid }
+    }
+    d
+}
+
+/// Encode the initial clear banks for an admitted numeric image.
+/// The returned segment still requires durable publication by the host.
+pub fn initialize_clear(l: ClearLayout,image: [u8]) -> Vec<u8> fails { RecoveryError } {
+    if l.fields.is_empty() || l.pages.is_empty() { fail .Invalid }
+    if l.definition_bytes > 1048576 { fail .Capacity }
+    l.validate_image(image)?
+    if gts.hash.Contexts.new().unit_digest(image) != l.initial { fail .Invalid }
+    let d = initial_clear(l,image,2)
+    let recovered = recover_clear(d,l)?
+    if recovered.decision != 0 || recovered.image.view_of() != image { fail .Invalid }
+    d
+}
+
+test "P12 restart at every changed byte selects only a complete decision" {
+    let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 37,
+        initial: AssetPin.of(b"\x00\x00").digest,pages: [1,1],
+        fields: [StateNumber { id: 1,count: 2,first: 0,width: 8,stride: 8,maximum: 255 }] }
+    let d = initialize_clear(l,b"\x00\x00")?
+    let f = clear_file(d,l)?
+    let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: [1,2] }
+    let candidate = prepare_clear(d,l,u)?
+    let interrupted = d.clone()
+    for i in 3..6 {
+        let slot = f.slots[i]
+        for pair in [(slot.payload,slot.length),(slot.digest,32),(slot.id,32)] {
+            for j in pair.0..pair.0+pair.1 {
+                if interrupted[j] == candidate.segment[j] { continue }
+                interrupted[j] = candidate.segment[j]
+                let result = recover_clear(interrupted,l)?
+                if interrupted == candidate.segment {
+                    assert result.generation == 1 && result.image == u.image
+                } else {
+                    assert result.generation == 0 && result.image.view_of() == b"\x00\x00"
+                }
+            }
+        }
+    }
+    assert interrupted == candidate.segment
+    let retry = prepare_clear(interrupted,l,u)?
+    assert retry.written == 0 && retry.segment == interrupted
+    u.request[0] ^= 1
+    let conflict = try { prepare_clear(interrupted,l,u)? }
+    assert conflict is .Err(.Conflict)
+    u.invocation[0] ^= 1
+    let stale = try { prepare_clear(interrupted,l,u)? }
+    assert stale is .Err(.Stale)
+    u.expected = 1
+    u.image[0] = 3
+    let next = prepare_clear(interrupted,l,u)?
+    let inactive = f.slots[0]
+    slot_copy(mut interrupted,inactive.digest,next.segment[inactive.digest..inactive.id+32])
+    let valid = recover_clear(interrupted,l)?
+    assert valid.generation == 1 && valid.image == candidate.selected.image
+    interrupted[f.slots[5].digest] ^= 1
+    let damaged = try { recover_clear(interrupted,l)? }
+    assert damaged is .Err(.Invalid)
+}
+
+test "P12 recovery rejects missing and displaced slots, bad terminal commits and nonconsecutive decisions" {
+    let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 37,
+        initial: AssetPin.of(b"\x00").digest,pages: [1],
+        fields: [StateNumber { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
+    let d = initialize_clear(l,b"\x00")?
+    let f = clear_file(d,l)?
+    let short = try { recover_clear(d[..f.slots[2].start-2],l)? }
+    assert short is .Err(.Incomplete)
+    let invalid = d.clone()
+    invalid[invalid.len()-2] ^= 1
+    let commit = try { recover_clear(invalid,l)? }
+    assert commit is .Err(.Invalid)
+    let first = f.slots[0]
+    let copy = f.slots[2]
+    slot_copy(mut invalid,0,d)
+    slot_copy(mut invalid,copy.start,d[first.start..first.id+32])
+    let duplicate = try { recover_clear(invalid,l)? }
+    assert duplicate is .Err(.Invalid)
+    let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: [1] }
+    let candidate = prepare_clear(d,l,u)?
+    let bytes = candidate.segment.clone()
+    let last = f.slots[3]
+    bytes[last.payload] = 2
+    f.refresh(mut bytes,last)
+    let gap = try { recover_clear(bytes,l)? }
+    assert gap is .Err(.Invalid)
+    bytes[last.id] ^= 1
+    bytes[f.slots[1].digest] ^= 1
+    let both = try { recover_clear(bytes,l)? }
+    assert both is .Err(.Invalid)
+}
