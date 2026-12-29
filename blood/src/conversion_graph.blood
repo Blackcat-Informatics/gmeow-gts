@@ -1,0 +1,145 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv const VOCAB: str = "https://w3id.org/gts/conversion#"
+priv const RDF_TYPE: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+priv const XSD_STRING: str = "http://www.w3.org/2001/XMLSchema#string"
+
+priv struct SourceGraph {
+    file: Dataset = Dataset {}
+    terms: Vec<u64> = []
+    scope: u64 = 0
+    segments: u64 = 0
+    signatures: u64 = 0
+}
+
+priv fn mapped_iri(mut file: Dataset, text: str) -> u64 {
+    intern_symbol(mut file, Symbol { text: text.clone() })
+}
+
+priv fn mapped_literal(mut file: Dataset, text: str, qualifier: u64, form: u64) -> u64 {
+    let lexical = intern_text(mut file, text.clone())
+    intern_symbol(mut file, Symbol { literal: .Some(Literal { lexical, qualifier, form }) })
+}
+
+priv fn mapped_blank(mut file: Dataset, scope: u64, label: [u8]) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    put_array(mut bytes, 2)
+    put_uint(mut bytes, scope)
+    put_bytes(mut bytes, label)
+    intern_symbol(mut file, Symbol { source: bytes.into_vec() })
+}
+
+priv fn statement(mut file: Dataset, graph: u64, subject: u64, property: str, object: u64) {
+    let predicate = mapped_iri(mut file, property)
+    add_row(mut file.graph, Quad { subject, predicate, object, graph: .Some(graph) }, 0)
+}
+
+priv fn known_keys(map: LegacyMap, keys: [str]) fails { OutsideSourceView } {
+    for key in map.fields.keys_view() {
+        let found = for allowed in keys { if key == allowed { break true } } else { false }
+        if !found { fail OutsideSourceView {} }
+    }
+}
+
+priv fn mapped_header(mut source: SourceGraph, d: [u8], m: LegacyMap) fails { OutsideSourceView } {
+    known_keys(m, ["gts", "v", "id", "cat", "prof", "dct", "layout"])?
+    if source_string(d, legacy_field(m, "gts")) != .Some("GTS1") { fail OutsideSourceView {} }
+    let profile = source_string(d, legacy_field(m, "prof")) ?? "generic"
+    let dataset = mapped_blank(mut source.file, 0, b"D")
+    if source.segments == 0 {
+        let class = mapped_iri(mut source.file, "${VOCAB}Dataset")
+        statement(mut source.file, dataset, dataset, RDF_TYPE, class)
+    }
+    let segment = mapped_blank(mut source.file, 0, std.bytes.of_str("S${source.segments}"))
+    let class = mapped_iri(mut source.file, "${VOCAB}Segment")
+    statement(mut source.file, dataset, dataset, "${VOCAB}segment", segment)
+    statement(mut source.file, dataset, segment, RDF_TYPE, class)
+    let ordinal = intern_value(mut source.file, .Int { negative: false, argument: source.segments })
+    source.file.graph.values.insert(ordinal, 3)
+    statement(mut source.file, dataset, segment, "${VOCAB}ordinal", ordinal)
+    let string = mapped_iri(mut source.file, XSD_STRING)
+    let value = mapped_literal(mut source.file, profile, string, 1)
+    statement(mut source.file, dataset, segment, "${VOCAB}profile", value)
+    if source_string(d, legacy_field(m, "layout")) is .Some(layout) {
+        let tag = mapped_literal(mut source.file, layout, string, 1)
+        statement(mut source.file, dataset, segment, "${VOCAB}layout", tag)
+    }
+    source.terms.clear()
+    source.segments += 1
+}
+
+priv fn mapped_id(d: [u8], s: gts.cbor.Span, ids: [u64]) -> u64 fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = s.from
+    let id = gts.cbor.read_uint(d, mut at)?
+    if id >= ids.len() { fail OutsideSourceView {} }
+    ids[id]
+}
+
+priv fn conversion_term(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8], m: LegacyMap) -> u64
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = legacy_field(m, "k").from
+    let kind = gts.cbor.read_uint(d, mut at)?
+    let v = legacy_field(m, "v")
+    if kind == 0 {
+        known_keys(m, ["k", "v"])?
+        let .Some(text) = source_string(d, v) else { fail OutsideSourceView {} }
+        return mapped_iri(mut source.file, text)
+    }
+    if kind == 1 {
+        known_keys(m, ["k", "v", "l", "dir", "dt"])?
+        let .Some(text) = source_string(d, v) else { fail OutsideSourceView {} }
+        if source_string(d, legacy_field(m, "l")) is .Some(lang) {
+            let qualifier = intern_text(mut source.file, lang)
+            let dir = source_string(d, legacy_field(m, "dir")) ?? ""
+            let form: u64 = if dir == "ltr" { 3 } else if dir == "rtl" { 4 } else { 2 }
+            return mapped_literal(mut source.file, text, qualifier, form)
+        }
+        let datatype = if m.fields.get_cloned("dt") is .Some(dt) { mapped_id(d, dt, source.terms)? }
+            else { mapped_iri(mut source.file, XSD_STRING) }
+        return mapped_literal(mut source.file, text, datatype, 1)
+    }
+    if kind == 2 {
+        known_keys(m, ["k", "v"])?
+        if v.to > v.from {
+            let .Whole(h) = gts.cbor.read_head(d, v.from) else { fail OutsideSourceView {} }
+            if h.info == 31 { fail OutsideSourceView {} }
+            if h.arg != 0 { return mapped_blank(mut source.file, source.scope * 2, d[v.from + h.size..v.to]) }
+        }
+        return mapped_blank(mut source.file, source.scope * 2 + 1, std.bytes.of_str("${source.terms.len()}"))
+    }
+    known_keys(m, ["k", "tt"])?
+    let tt = source_array(mut w, d, legacy_field(m, "tt"))?
+    if tt.len() != 3 { fail OutsideSourceView {} }
+    let triple = Triple {
+        subject: mapped_id(d, tt[0], source.terms)?, predicate: mapped_id(d, tt[1], source.terms)?, object: mapped_id(d, tt[2], source.terms)?,
+    }
+    intern_symbol(mut source.file, Symbol { triple: .Some(triple) })
+}
+
+priv fn mapped_rows(mut w: gts.cbor.Walker, mut source: SourceGraph, d: [u8], s: gts.cbor.Span, kind: str)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    for row in source_array(mut w, d, s)? {
+        if kind == "terms" {
+            let m = legacy_map(mut w, d, row.from, row.to)?
+            let id = conversion_term(mut w, mut source, d, m)?
+            source.terms.push(id)
+            continue
+        }
+        let ids: Vec<u64> = []
+        for part in source_array(mut w, d, row)? { ids.push(mapped_id(d, part, source.terms)?) }
+        let n: u64 = if kind == "reifies" { 4 } else { 3 }
+        if ids.len() != n && ids.len() != n + 1 { fail OutsideSourceView {} }
+        let graph: Option<u64> = if ids.len() == n { Option<u64>.None } else { .Some(ids[n]) }
+        if kind == "reifies" {
+            let triple = Triple { subject: ids[1], predicate: ids[2], object: ids[3] }
+            let id = intern_symbol(mut source.file, Symbol { triple: .Some(triple) })
+            source.file.graph.reifiers.insert(ReifierBinding { reifier: ids[0], triple: id, graph })
+        } else {
+            let q = Quad { subject: ids[0], predicate: ids[1], object: ids[2], graph }
+            add_row(mut source.file.graph, q, if kind == "annot" { 1 } else { 0 })
+        }
+    }
+}

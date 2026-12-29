@@ -118,28 +118,41 @@ priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: boo
                     legacy_rows(mut w, d, span, key == "terms", mut local, mut rules)?
                 }
             }
-            if sub.fields.get_cloned("meta") is .Some(meta) { legacy_metadata(mut w, d, meta, mut rules)? }
-            for term in local { terms.push(term) }
-        }
-    } else if kind == "reifies" || kind == "annot" {
-        if source_major(d, value) != 4 { return 8 }
-        for row in source_array(mut w, d, value)? {
-            if source_major(d, row) != 4 {
-                reject_source(mut rules, 13)
-                continue
-            }
-            let ids = source_array(mut w, d, row)?
-            let count: u64 = if kind == "reifies" { 4 } else { 3 }
-            if ids.len() != count && ids.len() != count + 1 { reject_source(mut rules, 13) }
-            for i in 0..ids.len() {
-                if source_id(d, ids[i], terms, 13, mut rules)? is .Some(id) {
-                    let k = terms[id].kind
-                    if i == count - 2 && k != 0 { reject_source(mut rules, 10) }
-                    if i != count - 1 && i != count - 2 && k != 0 && k != 2 { reject_source(mut rules, 10) }
+            for name in ["reifies", "annot"] {
+                if sub.fields.get_cloned(name) is .Some(span) {
+                    legacy_extra_rows(mut w, d, span, name, local, mut rules)?
                 }
             }
+            if sub.fields.get_cloned("meta") is .Some(meta) { legacy_metadata(mut w, d, meta, mut rules)? }
+            for term in move local { terms.push(move term) }
         }
+    } else if kind == "reifies" || kind == "annot" {
+        legacy_extra_rows(mut w, d, value, kind, terms, mut rules)?
     } else if kind == "index" { fail OutsideSourceView {} }
     else { reject_source(mut rules, 12) }
     rules.first
+}
+
+priv fn legacy_extra_rows(mut w: gts.cbor.Walker, d: [u8], value: gts.cbor.Span, kind: str, terms: [LegacyTerm], mut rules: SourceRules)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    if source_major(d, value) != 4 {
+        reject_source(mut rules, 8)
+        return
+    }
+    for row in source_array(mut w, d, value)? {
+        if source_major(d, row) != 4 {
+            reject_source(mut rules, 13)
+            continue
+        }
+        let ids = source_array(mut w, d, row)?
+        let count: u64 = if kind == "reifies" { 4 } else { 3 }
+        if ids.len() != count && ids.len() != count + 1 { reject_source(mut rules, 13) }
+        for i in 0..ids.len() {
+            if source_id(d, ids[i], terms, 13, mut rules)? is .Some(id) {
+                let k = terms[id].kind
+                if i == count - 2 && k != 0 { reject_source(mut rules, 10) }
+                if i != count - 1 && i != count - 2 && k != 0 && k != 2 { reject_source(mut rules, 10) }
+            }
+        }
+    }
 }

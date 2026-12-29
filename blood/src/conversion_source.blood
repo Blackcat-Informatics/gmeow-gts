@@ -68,7 +68,6 @@ priv fn legacy_id(d: [u8], map: LegacyMap, key: str) -> [u8; 32] fails { Outside
 }
 
 priv fn direct_size(d: [u8], map: LegacyMap) -> u64 fails { OutsideSourceView, gts.cbor.Violation } {
-    if map.fields.contains("x") { fail OutsideSourceView {} }
     let .Some(value) = map.fields.get_cloned("d") else { return 0 }
     let .Whole(h) = gts.cbor.read_head(d, value.from) else { fail OutsideSourceView {} }
     if h.major != 2 { return value.to - value.from }
@@ -88,6 +87,7 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
     let w = gts.cbor.Walker.new()
     let items = capacity.items_per_read
     let decoded = capacity.decoded_bytes_per_read
+    let catalog = SourceCatalog {}
     let terms: Vec<LegacyTerm> = []
     let prior: Option<[u8; 32]> = .None
     if d.is_empty() { return .Some(SourceStop { reason: "source_damaged", offset: 0 }) }
@@ -105,22 +105,41 @@ pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> f
         if h.major != 5 && h.major != 6 { return .Some(damaged) }
         let map = legacy_map(mut w, d, at, end)?
         let header = map.fields.contains("gts") && !map.fields.contains("t")
+        let payload = SourcePayload.Direct(0)
         if header {
             let .Some(v) = map.fields.get_cloned("v") else { return .Some(damaged) }
             if d[v.from..v.to] != b"\x01" { return .Some(damaged) }
         } else {
             let .Some(previous) = prior else { return .Some(damaged) }
-            let size = direct_size(d, map)?
+            payload = source_payload(mut w, d, map, catalog, capacity.decoded_bytes_per_frame)?
+            let size = match payload {
+                .Limit => { return .Some(limit) }
+                .Direct(n) => n
+                .Unavailable => 0
+                .Decoded(bytes) => bytes.len()
+            }
             if size > capacity.decoded_bytes_per_frame || size > decoded { return .Some(limit) }
             decoded -= size
             if legacy_id(d, map, "prev")? != previous { return .Some(damaged) }
         }
         let id = legacy_id(d, map, "id")?
         if legacy_digest(d, map, header, true)? != id && legacy_digest(d, map, header, false)? != id { return .Some(damaged) }
+        if header { catalog = source_catalog(mut w, d, map)? }
+        if payload is .Unavailable { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
         if header && source_string(d, legacy_field(map, "layout")) == .Some("streamable") && lacks_footer(mut w, d, end)? {
             return .Some(damaged)
         }
-        let rule = legacy_fields(mut w, d, map, header, mut terms)?
+        let rule = if payload is .Decoded(bytes) {
+            let kind = source_string(d, legacy_field(map, "t")) ?? ""
+            if kind != "quads" && kind != "terms" { fail OutsideSourceView {} }
+            let .Complete { end: length } = w.walk(bytes, 0) else {
+                return .Some(SourceStop { reason: "source_not_decodable", offset: at })
+            }
+            if length != bytes.len() { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
+            let rules = SourceRules {}
+            legacy_rows(mut w, bytes, gts.cbor.Span { from: 0, to: length }, kind == "terms", mut terms, mut rules)?
+            rules.first
+        } else { legacy_fields(mut w, d, map, header, mut terms)? }
         if rule < 15 { return .Some(SourceStop { reason: source_reason(rule), offset: at }) }
         prior = .Some(id)
         at = end

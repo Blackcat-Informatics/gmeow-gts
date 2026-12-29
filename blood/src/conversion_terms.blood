@@ -20,10 +20,9 @@ priv fn source_reason(rule: u64) -> str {
     "unrepresentable_frame"
 }
 
-@derive(Copy)
 priv struct LegacyTerm {
     kind: u64 = 4
-    iri: Option<gts.cbor.Span> = .None
+    iri: Option<str> = .None
 }
 
 priv fn legacy_field(m: LegacyMap, key: str) -> gts.cbor.Span {
@@ -104,7 +103,7 @@ priv fn source_term(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, terms: [L
     let kind = gts.cbor.read_uint(d, mut at)?
     let v = legacy_field(m, "v")
     if kind <= 1 && source_string(d, v) is .None { reject_source(mut rules, 9) }
-    if kind == 0 { return LegacyTerm { kind, iri: .Some(v) } }
+    if kind == 0 { return LegacyTerm { kind, iri: source_string(d, v) } }
     if kind == 1 {
         let lang = m.fields.contains("l")
         let dir = m.fields.contains("dir")
@@ -117,7 +116,7 @@ priv fn source_term(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, terms: [L
             if terms[id].iri is .Some(iri) {
                 if lang {
                     let name = if dir { "dirLangString" } else { "langString" }
-                    if source_string(d, iri) != .Some("http://www.w3.org/1999/02/22-rdf-syntax-ns#$name") { reject_source(mut rules, 9) }
+                    if iri != "http://www.w3.org/1999/02/22-rdf-syntax-ns#$name" { reject_source(mut rules, 9) }
                 }
             } else { reject_source(mut rules, 9) }
         }

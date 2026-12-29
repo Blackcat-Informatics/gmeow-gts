@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P9 graph conversion returns no file until the independent read agrees.
+pub enum GraphConversion {
+    Converted { file: Vec<u8>, proof: Vec<u8> }
+    Stopped(SourceStop)
+    Budget(u64)
+}
+
+priv fn converted_graph(d: [u8], cap: Capacity) -> SourceGraph fails { OutsideSourceView, gts.cbor.Violation } {
+    let w = gts.cbor.Walker.new()
+    let source = SourceGraph {}
+    let catalog = SourceCatalog {}
+    let at: u64 = 0
+    while at < d.len() {
+        let .Complete { end } = w.walk(d, at) else { fail OutsideSourceView {} }
+        let scope = at + 1
+        let m = legacy_map(mut w, d, at, end)?
+        at = end
+        if m.fields.contains("gts") && !m.fields.contains("t") {
+            catalog = source_catalog(mut w, d, m)?
+            if catalog.extensions { fail OutsideSourceView {} }
+            source.scope = scope
+            mapped_header(mut source, d, m)?
+            continue
+        }
+        known_keys(m, ["t", "d", "id", "prev", "sig", "x"])?
+        if m.fields.contains("sig") { source.signatures += 1 }
+        let kind = source_string(d, legacy_field(m, "t")) ?? ""
+        if kind == "snapshot" {
+            if m.fields.contains("x") { fail OutsideSourceView {} }
+            let s = legacy_field(m, "d")
+            let snapshot = legacy_map(mut w, d, s.from, s.to)?
+            known_keys(snapshot, ["terms", "quads", "reifies", "annot"])?
+            let outer = std.mem.replace(mut source.terms, [])
+            let segment_scope = source.scope
+            source.scope = scope
+            for name in ["terms", "quads", "reifies", "annot"] {
+                if snapshot.fields.get_cloned(name) is .Some(rows) {
+                    mapped_rows(mut w, mut source, d, rows, name)?
+                }
+            }
+            for id in source.terms { outer.push(id) }
+            source.terms = move outer
+            source.scope = segment_scope
+            continue
+        }
+        if kind != "terms" && kind != "quads" && kind != "reifies" && kind != "annot" { fail OutsideSourceView {} }
+        match source_payload(mut w, d, m, catalog, cap.decoded_bytes_per_frame)? {
+            .Direct(_) => mapped_rows(mut w, mut source, d, legacy_field(m, "d"), kind)?
+            .Decoded(bytes) => mapped_rows(mut w, mut source, bytes, gts.cbor.Span { from: 0, to: bytes.len() }, kind)?
+            _ => { fail OutsideSourceView {} }
+        }
+    }
+    source.file.graph.uses = term_uses(source.file.names.keys_view(), source.file.graph)
+    source
+}
+
+priv fn mapped_label(file: Dataset, cap: Capacity, mut labels: OwnLabels, mut credit: LabellingCredit) -> ContentDigest fails { ReadStopped } {
+    let budget = Budget { limit: cap.labelled_bytes_per_read }
+    let findings: Vec<Finding> = []
+    provide { ReadSignal.Clear } {
+        label_set([], file, file.graph, mut budget, 15, mut findings, mut credit, mut labels)?
+    }
+}
+
+priv fn conversion_limit() -> GraphConversion {
+    .Stopped(SourceStop { reason: "source_exceeds_capacity", offset: 0 })
+}
+
+priv fn source_hash(d: [u8]) -> [u8; 32] {
+    let hash = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 source bytes"))
+    hash.update(d)
+    hash.finish()
+}
+
+priv fn failed_conversion_read(findings: [Finding]) -> bool {
+    for finding in findings {
+        if finding.code.severity() is .Error | .Fatal { return true }
+    }
+    false
+}
+
+/// Convert deterministic S1 graph frames with no metadata or extensions.
+/// Other source shapes give OutsideSourceView. Malformed typed fields
+/// outside the supported checks give a CBOR violation. The two passes
+/// borrow one immutable byte slice, so their boundaries cannot change.
+/// A held reference encoder must succeed or conversion fails with EncoderFailed.
+pub fn convert_graph(d: [u8], cap: Capacity) -> GraphConversion needs { ReferenceEncoder } fails { OutsideSourceView, gts.cbor.Violation, EncoderFailed } {
+    let original = source_hash(d)
+    if source_envelope_stop(d, cap)? is .Some(stop) { return .Stopped(stop) }
+    let source = converted_graph(d, cap)?
+    if source_hash(d) != original { return .Stopped(SourceStop { reason: "source_not_deterministic", offset: 0 }) }
+    let file = move source.file
+    let size = line_count(file.graph) + file.graph.values.len() + file.graph.uses.nested.len()
+    if size > cap.labelled_lines { return conversion_limit() }
+    let credit = LabellingCredit { remaining: cap.labelling_units }
+    let initial = OwnLabels {}
+    let .Ok(first) = try { mapped_label(file, cap, mut initial, mut credit)? } else { return .Budget(7) }
+    let .Present(digest) = first else { return conversion_limit() }
+    let labels = OwnLabels { capture: true }
+    let .Ok(second) = try { mapped_label(file, cap, mut labels, mut credit)? } else { return .Budget(8) }
+    if second != first { fail OutsideSourceView {} }
+    let writer = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
+    let dict = canonical_dictionary(writer.keys, file, file.graph, labels)
+    canonical_values(mut writer, file, dict)
+    let bytes = finish_fold(move writer, file, file.graph, dict, 0, digest) catch { _ => { fail OutsideSourceView {} } }
+    if ReferenceEncoder.held() {
+        let stored = CompactionResult.Written(move bytes).reference_storage()?
+        let .Written(encoded) = move stored else { fail EncoderFailed {} }
+        bytes = move encoded
+    }
+    let options = ReadOptions { capacity: cap.clone() }
+    options.capacity.labelling_units = credit.remaining
+    let .Ok(report) = try { read(bytes, options)? } else { return .Budget(7) }
+    let mismatch = GraphConversion.Stopped(SourceStop { reason: "content_mismatch", offset: 0 })
+    for f in report.findings {
+        if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return conversion_limit() }
+    }
+    if report.segments.len() != 1 { return mismatch }
+    let s = report.segments[0]
+    for f in s.findings {
+        if f.code == .ExceedsCapacity || f.code == .LabellingRefused { return conversion_limit() }
+    }
+    let errors = failed_conversion_read(report.findings) || failed_conversion_read(s.findings)
+    for frame in s.frames {
+        if failed_conversion_read(frame.findings) { errors = true }
+        for rebuild in frame.rebuilds {
+            if rebuild.state == .Refused { return conversion_limit() }
+        }
+        for f in frame.findings {
+            if f.code == .ExceedsCapacity { return conversion_limit() }
+        }
+    }
+    if errors || !claimed(s) || s.profile != .None || s.integrity != .Intact || s.canonical_result.structure != .Verified || s.canonical_result.labelling != .Verified
+        || !report.visible.complete() || report.left_out != 0 || s.content_digest != first || report.content_digest != first {
+        return mismatch
+    }
+    let proof = std.bytes.Bytes.new()
+    put_array(mut proof, 4)
+    put_bytes(mut proof, original)
+    put_bytes(mut proof, digest)
+    put_uint(mut proof, source.segments)
+    put_uint(mut proof, source.signatures)
+    .Converted { file: move bytes, proof: proof.into_vec() }
+}

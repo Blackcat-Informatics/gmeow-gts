@@ -7,12 +7,14 @@ priv fn envelope_example(name: str) -> bool {
     name.starts_with("P9/convert__")
 }
 
-priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor, hash: bool) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
     let .Some(summary) = c.opt_field("result")? else { return false }
     let .Some(rows) = summary.opt_field("conversions")? else { return false }
     let multiple = c.opt_field("capacities_read")? is .Some(_)
     let list = if multiple { c.field("capacities_read")? } else { c.field("result")? }
     let count: u64 = 0
+    let sha: Option<str> = .None
+    let details = std.bytes.Bytes.new()
     out.push_str(",\"result\":{\"conversions\":[")
     while rows.next_elem()? is .Some(row) {
         let .Some(original) = row.opt_field("source")? else { return false }
@@ -26,13 +28,55 @@ priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Curs
             if count == 0 && current != capacity { fail BadExpectation {} }
             capacity = move current
         }
-        let result: Option<Option<gts.SourceStop>> = try { gts.source_envelope_stop(source, capacity)? }
-        let .Some(.Some(stop)) = result else { return false }
+        let result: Option<gts.GraphConversion> = try {
+            gts.convert_graph(source, capacity) catch {
+                gts.EncoderFailed {} => { fail BadExpectation {} }
+                _ => ?
+            }
+        }
+        let .Some(answer) = result else { return false }
         if count > 0 { out.push_str(",") }
         count += 1
-        out.push_str("{\"source\":{\"hex\":\"${std.enc.hex_str(source)}\"},\"stopped\":{\"reason\":\"${stop.reason}\",\"offset\":${stop.offset}}}")
+        out.push_str("{\"source\":{\"hex\":\"${std.enc.hex_str(source)}\"}")
+        match answer {
+            .Stopped(stop) => out.push_str(",\"stopped\":{\"reason\":\"${stop.reason}\",\"offset\":${stop.offset}}}")
+            .Converted { file, proof } => {
+                if hash { sha = .Some(std.enc.hex_str(std.crypto.sha256(file))) }
+                let size = summary.opt_field("size")? is .Some(_)
+                let extent = summary.opt_field("index_decoded_length")? is .Some(_)
+                if size || extent {
+                    let .Ok(report) = try { gts.read(file, gts.ReadOptions {})? } else { return false }
+                    if report.segments.len() != 1 { return false }
+                    let segment = report.segments[0]
+                    if size {
+                        let .Some(n) = segment.fold_size else { return false }
+                        details.push_str(",\"size\":$n")
+                    }
+                    if extent {
+                        let index: u64 = 0
+                        let largest: u64 = 0
+                        for f in segment.frames {
+                            let spans = record(file, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
+                            let length = number(file, spans[5])?
+                            if f.frame_type == .Some(15) { index = length }
+                            else { largest = std.num.max(largest, length) }
+                        }
+                        details.push_str(",\"index_decoded_length\":$index,\"largest_other\":$largest")
+                    }
+                }
+                out.push_str(",\"result\":{\"hex\":\"${std.enc.hex_str(file)}\"},\"proof\":\"${std.enc.hex_str(proof)}\"}")
+            }
+            .Budget(stage) => out.push_str(",\"read_stopped\":\"8301000$stage\"}")
+        }
     }
     if multiple && list.next_elem()? is .Some(_) { fail BadExpectation {} }
-    out.push_str("]}")
+    out.push_str("]")
+    out.push_bytes(details)
+    out.push_str("}")
+    if hash {
+        let .Some(value) = sha else { return false }
+        if count != 1 { return false }
+        out.push_str(",\"result_sha256\":\"$value\"")
+    }
     count > 0
 }

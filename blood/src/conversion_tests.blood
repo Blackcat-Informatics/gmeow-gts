@@ -34,3 +34,25 @@ test "P9 exact narrowing keeps subnormals and skips embedded bytes" {
     source_form(mut short, wide, false)?
     assert short.view_of() == input.view_of()
 }
+
+test "P9 reverse gzip and zstd by local id and stop on the first oversized intermediate" {
+    let plain = b"\x81\x83\x00\x01\x02"
+    let inner = std.compress.gzip.compress(plain)
+    let outer = std.compress.zstd.compress(inner)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(b"\xa2\x61d")
+    put_bytes(mut bytes, outer)
+    bytes.push_bytes(b"\x61x\x82\x09\x03")
+    let w = gts.cbor.Walker.new()
+    let m = legacy_map(mut w, bytes, 0, bytes.len())?
+    let catalog = SourceCatalog {}
+    catalog.codecs.insert(9, LegacyCodec { name: "gzip" })
+    catalog.codecs.insert(3, LegacyCodec { name: "zstd" })
+    let fit = source_payload(mut w, bytes, m, catalog, inner.len())?
+    assert fit is .Decoded(payload) && payload.view_of() == plain
+    let short = source_payload(mut w, bytes, m, catalog, inner.len() - 1)?
+    assert short is .Limit
+    let _ = catalog.codecs.remove(9)
+    assert source_payload(mut w, bytes, m, catalog, inner.len() - 1)? is .Limit
+    assert source_payload(mut w, bytes, m, catalog, inner.len())? is .Unavailable
+}
