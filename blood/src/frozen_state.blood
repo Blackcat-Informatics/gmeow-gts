@@ -149,3 +149,52 @@ pub fn observation_example(opener: [u8],manifest: [u8],policy: AssetPin,example:
     let _ = w.commit()
     w.finish()
 }
+
+/// Encode the expected revision 1 receipt for comparison with a signed
+/// blob. Supply the independently verified selection and its exact P1
+/// decision identifier. This operation grants no publication authority.
+pub fn FrozenSource.receipt(s: FrozenSource,state: RecoveredImage,decision: [u8;32],
+    purpose: str,audience: [u8;32],signer: [u8;32]) -> std.bytes.Bytes fails { RecoveryError } {
+    if state.revision != 2 || state.generation == 0 || state.invocation == [0u8;32] { fail .Invalid }
+    if purpose.len() > 1024 { fail .Capacity }
+    let manifest = s.manifest(state.generation,state.image)
+    let out = std.bytes.Bytes.new()
+    put_array(mut out,15)
+    source_text(mut out,"gts2 decision receipt")
+    put_uint(mut out,1)
+    put_bytes(mut out,s.release)
+    s.definition.encode(mut out)
+    put_bytes(mut out,s.instance)
+    put_uint(mut out,s.epoch)
+    put_uint(mut out,state.generation)
+    put_bytes(mut out,state.invocation)
+    put_bytes(mut out,state.request)
+    put_bytes(mut out,decision)
+    AssetPin.of(state.image).encode(mut out)
+    AssetPin.of(manifest).encode(mut out)
+    source_text(mut out,purpose)
+    put_bytes(mut out,audience)
+    put_bytes(mut out,signer)
+    if out.len() > 1024 { fail .Capacity }
+    out
+}
+
+@derive(Copy,Eq,Show)
+pub enum ReceiptMatch { Verified, Mismatch, Conflict }
+
+/// Compare the original authorized request to a verified receipt's
+/// selection. The digest covers every field, including the audience.
+pub fn receipt_match(state: RecoveredImage,expected: u64,invocation: [u8;32],request: [u8;32]) -> ReceiptMatch {
+    if invocation != state.invocation { return .Mismatch }
+    if state.request != request { return .Conflict }
+    if state.generation == 0 || expected != state.generation-1 { return .Mismatch }
+    .Verified
+}
+
+/// Require a second witness at the same coordinates for transaction
+/// currency. A decision witness cannot improve manifest freshness.
+pub fn transaction_freshness(manifest: Freshness,decision: [u8;32],other: Option<[u8;32]>) -> Freshness {
+    if manifest != .Current { return manifest }
+    let .Some(id) = other else { return .Unknown }
+    if id == decision { .Current } else { .Invalid }
+}

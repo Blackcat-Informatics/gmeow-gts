@@ -1,0 +1,214 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn receipt_pin_json(mut out: std.bytes.Bytes,label: str,p: gts.AssetPin) {
+    out.push_str(",\"$label\":[[1,\"${std.enc.hex_str(p.digest)}\"],${p.length}]")
+}
+
+priv fn proof_release(prefix: [u8],request: [u8]) -> (gts.ClearLayout,gts.FrozenSource) fails { BadExpectation,std.Malformed } {
+    let r = record(request,gts.cbor.Span { from: 0,to: request.len() },7)?
+    let release = octets(request,r[0])?
+    let commit = key_id(request[release.from..release.to])?
+    let pin = asset_pin(request,r[1])?
+    let selection = gts.graph_state(prefix,gts.ReadOptions {},commit) catch { _ => { fail BadExpectation {} } }
+    let .Found(state) = selection else { fail BadExpectation {} }
+    let schema = release_asset(state,"urn:proof:schema")?
+    let layout = release_asset(state,"urn:proof:layout")?
+    let image = release_asset(state,"urn:proof:initial")?
+    let d = release_asset(state,"urn:proof:definition")?
+    if schema != std.enc.hex_decode_vec("8188016662696e617279636f6e656562797465731841810181018101")?
+        || layout != std.enc.hex_decode_vec("818501001902001902008101")?
+        || image != [0u8;4160] || gts.AssetPin.of(d) != pin { fail BadExpectation {} }
+    let fields = record(d,gts.cbor.Span { from: 0,to: d.len() },10)?
+    let instance = octets(d,fields[2])?
+    if observation_text(d,fields[0])? != "gts2 state" || number(d,fields[1])? != 1
+        || d[instance.from..instance.to] != [0x51u8;32] || number(d,fields[3])? != 0
+        || asset_pin(d,fields[4])? != gts.AssetPin.of(schema) || asset_pin(d,fields[5])? != gts.AssetPin.of(layout)
+        || asset_pin(d,fields[6])? != gts.AssetPin.of(image) || d[fields[8].from..] != b"\x82\x65clear\x81\x01\x81\x01" { fail BadExpectation {} }
+    for extent in record(d,fields[7],65)? { if number(d,extent)? != 64 { fail BadExpectation {} } }
+    let source = gts.FrozenSource { release: commit,definition: pin,instance: [0x51;32],epoch: 0,
+        schema: gts.AssetPin.of(schema),layout: gts.AssetPin.of(layout) }
+    let l = gts.ClearLayout { release: commit,definition: pin.digest,definition_bytes: pin.length,
+        initial: gts.AssetPin.of(image).digest,pages: Vec.filled(65,64),fields: [],binary_page_bytes: 64 }
+    (move l,move source)
+}
+
+priv fn proof_update(request: [u8],l: gts.ClearLayout) -> gts.ClearUpdate fails { BadExpectation } {
+    let r = record(request,gts.cbor.Span { from: 0,to: request.len() },7)?
+    let release = octets(request,r[0])?
+    let pin = asset_pin(request,r[1])?
+    let invocation = octets(request,r[3])?
+    let actor = octets(request,r[4])?
+    let audience = octets(request,r[5])?
+    let pair = record(request,r[6],2)?
+    if request[release.from..release.to] != l.release || pin.digest != l.definition || pin.length != l.definition_bytes
+        || number(request,r[2])? != 0 || request[actor.from..actor.to] != [0x42u8;32]
+        || request[audience.from..audience.to] != [0x43u8;32] || observation_text(request,pair[0])? != "changes" { fail BadExpectation {} }
+    let changes = record(request,pair[1],1)?
+    let change = record(request,changes[0],3)?
+    let present = record(request,change[2],2)?
+    let bytes = octets(request,present[1])?
+    if number(request,change[0])? != 1 || number(request,change[1])? != 31 || number(request,present[0])? != 2
+        || bytes.to-bytes.from != 64 { fail BadExpectation {} }
+    let image: Vec<u8> = Vec.filled(4160,0)
+    for i in 0..64 { image[31*64+i] = request[bytes.from+i] }
+    gts.ClearUpdate { expected: 0,invocation: key_id(request[invocation.from..invocation.to])?,
+        request: gts.AssetPin.of(request).digest,image: move image }
+}
+
+priv fn verify_carrier(carrier: [u8],public: [u8],source: gts.FrozenSource,state: gts.RecoveredImage,decision: [u8;32])
+    -> gts.AssetPin fails { BadExpectation } {
+    let signer = gts.verification_key_id(2,public)
+    let keys = gts.VerificationKeys { trusted_keys: [signer],held_keys: [
+        gts.HeldKey { key_id: signer,algorithm: 2,public_key: public.to_vec() },
+    ] }
+    let report = gts.read_with_keys(carrier,gts.ReadOptions {},keys) catch { _ => { fail BadExpectation {} } }
+    if report.end != .AtValidCommit || report.segments.len() != 1 { fail BadExpectation {} }
+    let s = report.segments[0]
+    if s.committed_frames != 2 || s.frames.len() != 2 { fail BadExpectation {} }
+    let frame = s.frames[0]
+    if frame.frame_type != .Some(9) || frame.link != .Linked || frame.payload != .Verified
+        || frame.verified.len() != 1 || frame.signatures.len() != 1 { fail BadExpectation {} }
+    let sig = frame.signatures[0]
+    if sig.status != .Valid || sig.algorithm != 2 || sig.key_id != signer { fail BadExpectation {} }
+    let expected = source.receipt(state,decision,"publish",[0x43;32],signer) catch { _ => { fail BadExpectation {} } }
+    let pin = gts.AssetPin.of(expected)
+    if frame.verified[0].bytes.view_of() != expected.view_of() || pin.digest != frame.verified[0].digest { fail BadExpectation {} }
+    pin
+}
+
+priv fn decision_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,control: bool,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let dir = "P12/working-state-evidence"
+    let data = checked_load(root,m,"$dir/cases.json")?
+    let table = std.json.Cursor.new(data.bytes).field("cases")?
+    let first = next_part(mut table)?
+    let others = std.json.Cursor.new(data.bytes).field("cases")?
+    let alt = evidence_row(mut others,1)?
+    let initial = checked_load(root,m,"$dir/initial.gts")?
+    let alternate = index == 20 || !control && index == 1
+    let name = if alternate { "alternate" } else { "first" }
+    let target = checked_load(root,m,"$dir/$name.gts")?
+    let hash = if control { target.hash.clone() } else { initial.hash.clone() }
+    if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let boundary = first.field("immutable_length")?.as_u64()?
+    if boundary >= initial.bytes.len() || target.bytes.len() != initial.bytes.len()
+        || target.bytes[..boundary] != initial.bytes[..boundary] { fail BadExpectation {} }
+    let a = std.enc.hex_decode_vec(first.field("request_hex")?.as_str()?)?
+    let b = std.enc.hex_decode_vec(alt.field("request_hex")?.as_str()?)?
+    let (l,source) = proof_release(initial.bytes[..boundary],a)?
+    let original = initial.bytes[boundary..]
+    let d = target.bytes[boundary..]
+    let update = if alternate { proof_update(b,l)? } else { proof_update(a,l)? }
+    let candidate = gts.prepare_clear(original,l,update) catch { _ => { fail BadExpectation {} } }
+    if candidate.segment.view_of() != d { fail BadExpectation {} }
+    let state = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+    let (directory,decision) = gts.clear_directory(d,l) catch { _ => { fail BadExpectation {} } }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if control && index == 20 {
+        let u = proof_update(a,l)?
+        let retry = provide { PublishedCrate(d,l,u.request,true,d.len()) } {
+            gts.retry_clear(l,u.expected,u.invocation,u.request)
+        }
+        if retry != .Indeterminate(.Unmatched) { fail BadExpectation {} }
+        out.push_str(",\"result\":{\"status\":\"indeterminate\",\"writes\":0,\"dispatches\":0,\"outputs\":0,\"effects\":0}")
+        return true
+    }
+    if control && index == 21 {
+        let u = proof_update(b,l)?
+        let stale = try { gts.prepare_clear(d,l,u)? }
+        if !(stale is .Err(.Stale)) { fail BadExpectation {} }
+        out.push_str(",\"result\":{\"status\":\"stale\",\"writes\":0}")
+        return true
+    }
+    let carrier = checked_load(root,m,"$dir/$name-receipt.gts")?
+    let public = checked_load(root,m,"P12/validator.bin")?
+    let receipt = verify_carrier(carrier.bytes,public.bytes,source,state,decision)?
+    let manifest = source.manifest(state.generation,state.image)
+    let image = gts.AssetPin.of(state.image)
+    if !control {
+        let file = std.bytes.Bytes.new()
+        file.push_bytes(initial.bytes[..boundary])
+        file.push_bytes(candidate.segment)
+        let changed: Vec<u64> = []
+        for i in 0..state.banks.len() { if state.banks[i] != 0 { changed.push(i) } }
+        receipt_pin_json(mut out,"receipt",receipt)
+        receipt_pin_json(mut out,"manifest",gts.AssetPin.of(manifest))
+        receipt_pin_json(mut out,"image",image)
+        out.push_str(",\"directory\":\"${std.enc.hex_str(gts.AssetPin.of(directory).digest)}\",\"decision_id\":\"${std.enc.hex_str(decision)}\"")
+        out.push_str(",\"request_digest\":\"${std.enc.hex_str(update.request)}\",\"output_sha256\":\"${std.enc.hex_str(std.crypto.sha256(file))}\"")
+        out.push_str(",\"result\":{\"generation\":${state.generation},\"selection\":\"${std.enc.hex_str(directory[..9])}\",\"changed_coordinates\":${std.json.encode(changed)},\"written\":${candidate.written}}")
+        return true
+    }
+    if index == 19 { a[a.len()-64] ^= 1 }
+    let supplied = if index == 18 { proof_update(b,l)? } else { proof_update(a,l)? }
+    let status = gts.receipt_match(state,supplied.expected,supplied.invocation,supplied.request)
+    out.push_str(",\"result\":{\"signature\":\"verified\"")
+    if status == .Conflict { out.push_str(",\"request\":\"conflict\"}")
+        return true }
+    if status == .Mismatch { out.push_str(",\"request\":\"mismatch\"}")
+        return true }
+    let alternate_file = checked_load(root,m,"$dir/alternate.gts")?
+    let other = alternate_file.bytes[boundary..]
+    let other_state = gts.recover_clear(other,l) catch { _ => { fail BadExpectation {} } }
+    let (_,other_decision) = gts.clear_directory(other,l) catch { _ => { fail BadExpectation {} } }
+    if state.image != other_state.image || other_decision == decision || other_state.generation != state.generation
+        || gts.AssetPin.of(source.manifest(other_state.generation,other_state.image)) != gts.AssetPin.of(manifest) { fail BadExpectation {} }
+    let witness = key_id(std.enc.hex_decode_vec(first.field("decision_id")?.as_str()?)?)?
+    let head = gts.transaction_freshness(.Current,decision,if index == 16 { .None }
+        else if index == 17 { .Some(other_decision) } else { .Some(witness) })
+    let word = match head {
+        .Current => "current"
+        .Unknown => "unknown"
+        .Invalid => "invalid"
+        .Stale => "stale"
+    }
+    out.push_str(",\"request\":\"verified\",\"image\":\"verified\",\"decision\":\"verified\",\"freshness\":\"$word\"}")
+    true
+}
+
+priv fn shipment_receipt(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let source = checked_load(root,m,"P12/clear-1.gts")?
+    if job.field("input_file")?.as_str()? != "P12/clear-1.gts" || job.field("input_sha256")?.as_str()? != source.hash { fail BadExpectation {} }
+    let pub_data = checked_load(root,m,"P12/publication.json")?
+    let list = std.json.Cursor.new(pub_data.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut list)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let d = source.bytes[1567..]
+    let state = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+    let (_,decision) = gts.clear_directory(d,l) catch { _ => { fail BadExpectation {} } }
+    let checks = checked_load(root,m,"P12/working-evidence.json")?
+    let rows = std.json.Cursor.new(checks.bytes).field("cases")?
+    let given = evidence_row(mut rows,index)?.field("given")?
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{")
+    if given.opt_field("decision_witness")? is .Some(value) {
+        let other = decision
+        other[0] ^= 1
+        let witness: Option<[u8;32]> = match value.as_str()? {
+            "absent" => Option<[u8;32]>.None
+            "contradictory" => .Some(other)
+            _ => { return false }
+        }
+        match gts.transaction_freshness(.Current,decision,witness) {
+            .Unknown => out.push_str("\"transaction_currency\":\"unknown\"}")
+            .Invalid => out.push_str("\"transaction_currency\":\"invalid\"}")
+            _ => { fail BadExpectation {} }
+        }
+        return true
+    }
+    if request.len() != 195 || state.request != gts.AssetPin.of(request).digest { fail BadExpectation {} }
+    match given.field("original_request")?.as_str()? {
+        "different_invocation" => request[77] ^= 1
+        "same_invocation_different_digest" => request[193] ^= 1
+        _ => { return false }
+    }
+    match gts.receipt_match(state,0,key_id(request[77..109])?,gts.AssetPin.of(request).digest) {
+        .Mismatch => out.push_str("\"request\":\"mismatch\"}")
+        .Conflict => out.push_str("\"request\":\"conflict\"}")
+        _ => { fail BadExpectation {} }
+    }
+    true
+}

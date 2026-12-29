@@ -3,7 +3,8 @@
 
 namespace gts
 
-/// Independently admitted immutable fields of a clear numeric working segment.
+/// Independently admitted page layout. Supply either numeric fields or
+/// one fixed binary element per page of the stated byte length.
 pub struct ClearLayout {
     pub release: [u8;32]
     pub definition: [u8;32]
@@ -11,6 +12,7 @@ pub struct ClearLayout {
     pub initial: [u8;32]
     pub pages: Vec<u64>
     pub fields: Vec<StateNumber>
+    pub binary_page_bytes: u64 = 0
 }
 
 pub struct RecoveredImage {
@@ -73,6 +75,12 @@ priv fn slot_content(l: ClearLayout, revision: u64, bank: u64, coord: u64, size:
 }
 
 priv fn validate_working_image(l: ClearLayout, image: [u8]) fails { RecoveryError } {
+    if l.binary_page_bytes != 0 {
+        if !l.fields.is_empty() || l.binary_page_bytes > 65536 || l.pages.len() > 4096 { fail .Invalid }
+        for size in l.pages { if size != l.binary_page_bytes { fail .Invalid } }
+        if image.len() != l.pages.len()*l.binary_page_bytes { fail .Invalid }
+        return
+    }
     if l.fields.is_empty() { fail .Invalid }
     let _ = checked_element(image,l.pages,l.fields,l.fields[0].id,0) catch {
         ImageError.Capacity => { fail .Capacity }
@@ -89,7 +97,7 @@ priv fn clear_file(d: [u8], l: ClearLayout) -> ClearFile fails { RecoveryError }
 
 priv fn working_file(d: [u8],l: ClearLayout,encrypted: bool) -> ClearFile fails { RecoveryError } {
     let n = l.pages.len()
-    if n == 0 || l.fields.is_empty() { fail .Invalid }
+    if n == 0 || l.fields.is_empty() != (l.binary_page_bytes != 0) { fail .Invalid }
     if n > 4096 || l.fields.len() > 4096 || l.definition_bytes > 1048576 { fail .Capacity }
     for size in l.pages {
         if size == 0 { fail .Invalid }
@@ -612,4 +620,20 @@ priv fn slot_geometry(l: ClearLayout,rev: u64,b: u64,j: u64,length: u64,pos: u64
     let payload = digest+32+storage.len()
     let id = payload+length+2
     (ClearSlot { start: pos+2,digest,payload,length,id },move header,move storage)
+}
+
+/// Return the selection bytes and exact identifiers of an independently
+/// verified revision 2 selection, for proof production under the same lock.
+pub fn clear_directory(d: [u8],l: ClearLayout) -> (Vec<u8>,[u8;32]) fails { RecoveryError } {
+    let f = clear_file(d,l)?
+    if f.revision != 2 { fail .Unsupported }
+    let state = f.recover(d,l)?
+    let n = l.pages.len()
+    let decision = f.slots[state.decision*(n+1)+n]
+    let directory = d[decision.payload+136..decision.payload+decision.length].to_vec()
+    for i in 0..n {
+        let page = f.slots[state.banks[i]*(n+1)+i]
+        for b in d[page.id..page.id+32] { directory.push(b) }
+    }
+    (move directory,stored_id(d,gts.cbor.Span { from: decision.id,to: decision.id+32 }))
 }
