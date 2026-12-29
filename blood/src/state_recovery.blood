@@ -258,17 +258,48 @@ pub fn prepare_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearCandidate fa
     let f = clear_file(d,l)?
     if f.revision != 2 { fail .Unsupported }
     let current = f.recover(d,l)?
+    validate_update(l,current,u)?
+    let (bytes,written) = encode_update(d,l,f,current,u,PageProtection.Clear())?
+    let selected = recover_clear(bytes,l)?
+    checked_update(move bytes,written,move selected,u)?
+}
+
+priv fn checked_update(move bytes: Vec<u8>,written: u64,move selected: RecoveredImage,u: ClearUpdate)
+    -> ClearCandidate fails { RecoveryError } {
+    if selected.generation != u.expected+1 || selected.image != u.image || selected.invocation != u.invocation
+        || selected.request != u.request { fail .Invalid }
+    ClearCandidate { segment: move bytes,written,selected: move selected }
+}
+
+priv fn validate_update(l: ClearLayout,current: RecoveredImage,u: ClearUpdate) fails { RecoveryError } {
     if u.invocation == [0u8;32] { fail .Invalid }
-    let bytes: Vec<u8> = []
-    for b in d { bytes.push(b) }
     if u.invocation == current.invocation {
         if u.request != current.request || current.generation == 0 || current.generation-1 != u.expected { fail .Conflict }
         fail .RetryRequired
     }
     if u.expected != current.generation { fail .Stale }
     if current.generation == std.u64.MAX { fail .Overflow }
-    let generation = current.generation+1
     validate_working_image(l,u.image)?
+}
+
+priv struct PageProtection {
+    key_id: [u8;32]
+    secret: [u8;32]
+    salts: Vec<[u8;32]>
+}
+
+priv fn PageProtection.Clear() -> PageProtection {
+    PageProtection { key_id: [0;32],secret: [0;32],salts: [] }
+}
+
+priv fn encode_update(d: [u8],l: ClearLayout,f: ClearFile,current: RecoveredImage,u: ClearUpdate,
+    protection: PageProtection) -> (Vec<u8>,u64) fails { RecoveryError } {
+    let generation = current.generation+1
+    if protection.salts.is_empty() && f.slots[l.pages.len()].length != 136+(l.pages.len()+7)/8 {
+        fail .Invalid
+    }
+    let bytes = d.to_vec()
+    let used: u64 = 0
     let n = l.pages.len()
     let selector: Vec<u8> = []
     for i in 0..((n+7)/8) { selector.push(0) }
@@ -284,7 +315,14 @@ pub fn prepare_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearCandidate fa
             let payload = std.bytes.Bytes.new()
             payload.push_u64_le(generation)
             payload.push_bytes(u.image[at..end])
-            slot_copy(mut bytes,slot.payload,payload)
+            defer payload.zeroize()
+            if !protection.salts.is_empty() {
+                let ad = page_ad(f.opener,slot_content(l,2,bank,i,slot.length),protection.key_id)
+                let sealed = seal_page(ad,protection.salts[used],protection.secret,payload)
+                if sealed.len() != slot.length { fail .Invalid }
+                slot_copy(mut bytes,slot.payload,sealed)
+                used += 1
+            } else { slot_copy(mut bytes,slot.payload,payload) }
             f.refresh(mut bytes,slot)
             written += slot.length+64
         }
@@ -303,13 +341,17 @@ pub fn prepare_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearCandidate fa
     body.push_bytes(f.keys.unit_digest(directory))
     body.push_bytes(selector)
     let next = f.slots[(1-current.decision)*(n+1)+n]
-    slot_copy(mut bytes,next.payload,body)
+    defer body.zeroize()
+    if !protection.salts.is_empty() {
+        if used+1 != protection.salts.len() { fail .Invalid }
+        let ad = page_ad(f.opener,slot_content(l,2,1-current.decision,n,next.length),protection.key_id)
+        let sealed = seal_page(ad,protection.salts[used],protection.secret,body)
+        if sealed.len() != next.length { fail .Invalid }
+        slot_copy(mut bytes,next.payload,sealed)
+    } else { slot_copy(mut bytes,next.payload,body) }
     f.refresh(mut bytes,next)
     written += next.length+64
-    let selected = recover_clear(bytes,l)?
-    if selected.generation != generation || selected.image != u.image || selected.invocation != u.invocation
-        || selected.request != u.request { fail .Invalid }
-    ClearCandidate { segment: move bytes,written,selected: move selected }
+    (move bytes,written)
 }
 
 priv fn initial_clear(l: ClearLayout, image: [u8],revision: u64) -> Vec<u8> {

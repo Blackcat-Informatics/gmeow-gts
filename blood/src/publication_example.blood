@@ -54,17 +54,20 @@ priv fn open_page(slot: [u8], ad: [u8], secret: [u8;32], size: u64) -> std.bytes
 
 /// The fixed secret and salts reproduce public test material only.
 priv fn example_protect(opener: [u8;32], content: [u8], salt_byte: u8, plaintext: [u8]) -> std.bytes.Bytes {
-    let ad = page_ad(opener,content,[0x20u8;32])
-    let salt = [salt_byte;32]
+    seal_page(page_ad(opener,content,[0x20u8;32]),[salt_byte;32],[0x30u8;32],plaintext)
+}
+
+priv fn seal_page(ad: [u8],salt: [u8;32],secret: [u8;32],plaintext: [u8]) -> std.bytes.Bytes {
     let material: [u8;76] = [0;76]
     let key: [u8;32] = [0;32]
-    page_keys(salt,[0x30u8;32],ad,mut material,mut key)
-    let block: [u8;256] = [0;256]
-    for i in 0..plaintext.len() { block[i] = plaintext[i] }
+    page_keys(salt,secret,ad,mut material,mut key)
+    let block = std.bytes.Bytes.new()
+    block.push_bytes(plaintext)
+    while block.len()%256 != 0 { block.push_byte(0) }
     let result = std.bytes.Bytes.new()
     result.push_bytes(salt)
     result.push_bytes(siv_seal(key,material[32..44],ad,block))
-    std.mem.volatile_zero(mut block)
+    block.zeroize()
     std.mem.volatile_zero(mut key)
     let tag = page_commitment(material,ad,result)
     std.mem.volatile_zero(mut material)

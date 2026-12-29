@@ -197,7 +197,7 @@ priv fn job_row(
         }
         out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
         if index == 1 || index >= 9 && index <= 19 || index >= 21 && index <= 27 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
-        if index == 28 || index >= 30 && index <= 33 {
+        if index >= 28 && index <= 34 {
             let examples = checked_load(root,m,"P12/publication.json")?
             let rows = std.json.Cursor.new(examples.bytes).field("cases")?
             let _ = next_part(mut rows)?

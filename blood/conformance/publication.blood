@@ -67,7 +67,9 @@ priv fn crate_update(l: gts.ClearLayout, s: gts.RecoveredImage, request: [u8], e
     let changes: Vec<(u64,u64)> = []
     let id = std.crypto.sha256(std.bytes.of_str(edit))
     let expected: u64 = 1
+    let field: u64 = if edit == "private-present-zero" { 1 } else { 2 }
     match edit {
+        "private-present-zero" => changes.push((7,0))
         "first" | "other" | "conflicting" => {
             expected = 0
             if edit == "conflicting" { id = std.crypto.sha256(b"first") }
@@ -95,11 +97,12 @@ priv fn crate_update(l: gts.ClearLayout, s: gts.RecoveredImage, request: [u8], e
     r.push_byte(0x80 + changes.len().to_u8())
     for pair in changes {
         let (index,value) = pair
-        r.push_bytes(b"\x83\x02")
+        r.push_byte(0x83)
+        r.push_byte(field.to_u8())
         r.push_byte(index.to_u8())
         r.push_bytes(b"\x82\x02\x42")
         r.push_u16_le(value.to_u16())
-        gts.edit_state_number(mut image,l.pages,l.fields,2,index,.Some(value)) catch { _ => { fail BadExpectation {} } }
+        gts.edit_state_number(mut image,l.pages,l.fields,field,index,.Some(value)) catch { _ => { fail BadExpectation {} } }
     }
     gts.ClearUpdate { expected,invocation: id,request: gts.hash.Contexts.new().unit_digest(r),image: move image }
 }

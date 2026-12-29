@@ -91,6 +91,9 @@ priv fn private_crate_job(mut out: std.bytes.Bytes,c: std.json.Cursor,base: std.
     let request = std.enc.hex_decode_vec(base.field("request_hex")?.as_str()?)?
     let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
     let (initial,next) = gts.publication_example(request,true) catch { _ => { fail BadExpectation {} } }
+    if label == "private-retry" || label == "private-present-zero" {
+        return private_second(mut out,l,request,initial.segment,next.segment,label)?
+    }
     let fault = label == "private-padding" || label == "private-tag"
     let stored = if fault {
         gts.private_crate_fault(request,label == "private-padding") catch { _ => { fail BadExpectation {} } }
@@ -184,4 +187,77 @@ test "P12 interrupted reservations survive holder restart and consume the exact 
     assert (writes.with { n => n.load(.Acquire) }) == 4294967296
     assert (attempts.with { n => n.load(.Acquire) }) == 1
     assert (failures.with { n => n.load(.Acquire) }) == 1024
+}
+
+priv layer ExampleSalts(move counter: Shared<Atomic<u64>>): gts.PageEntropy {
+    fn fresh() -> Option<[u8;32]> {
+        let n = counter.with { value => value.fetch_add(1,.Relaxed) }
+        if n > 255 { return .None }
+        .Some([n.to_u8();32])
+    }
+}
+
+priv fn private_second(mut out: std.bytes.Bytes,l: gts.ClearLayout,request: [u8],initial: [u8],next: [u8],label: str)
+    -> bool fails { BadExpectation } {
+    let interrupted = label == "private-retry"
+    let first = gts.read(next,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let d = next.to_vec()
+    if interrupted {
+        let decision = first.segments[0].frames[5]
+        for i in decision.offset..decision.offset+decision.length { d[i] = initial[i] }
+    }
+    let writes = Shared.new_atomic(8u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let salts = Shared.new_atomic(9u64)
+    defer salts.release_atomic()
+    let state = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { gts.recover_private(d,l,[0x20;32],.Some([0x30;32]))? }
+    }
+    let .Ok(before) = state else { fail BadExpectation {} }
+    let edit = if interrupted { "other" } else { label }
+    let update = crate_update(l,before,request,edit)?
+    if before.generation != update.expected || update.invocation == request[77..109] { fail BadExpectation {} }
+    // Exhaust entropy between the page and decision. No candidate
+    // escapes and a fresh operation must pay for both encryptions.
+    let short = Shared.new_atomic(255u64)
+    defer short.release_atomic()
+    let refused = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        provide { ExampleSalts(short.share()) } {
+            try { gts.prepare_private(d,l,update,[0x20;32],[0x30;32])? }
+        }
+    }
+    if !(refused is .Err(.Unavailable)) || (writes.with { n => n.load(.Acquire) }) != 10 { fail BadExpectation {} }
+    let outcome = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        provide { ExampleSalts(salts.share()) } {
+            try { gts.prepare_private(d,l,update,[0x20;32],[0x30;32])? }
+        }
+    }
+    let .Ok(candidate) = outcome else { fail BadExpectation {} }
+    if candidate.segment.len() != d.len() || candidate.written != 800
+        || (writes.with { n => n.load(.Acquire) }) != 12 || (salts.with { n => n.load(.Acquire) }) != 11
+        || (failures.with { n => n.load(.Acquire) }) != 0 { fail BadExpectation {} }
+    let current = candidate.selected
+    let sizes: Vec<u64> = []
+    for i in 0..2 {
+        let index = current.banks[i]*3+i
+        let frame = first.segments[0].frames[index]
+        let payload = private_payload(candidate.segment,frame)?
+        sizes.push(payload.to-payload.from)
+        if current.banks[i] != before.banks[i] {
+            if candidate.segment[payload.from..payload.from+32] != [9u8;32]
+                || d[payload.from..payload.from+32] == candidate.segment[payload.from..payload.from+32] { fail BadExpectation {} }
+        }
+    }
+    if interrupted {
+        if current.banks != [1u64,0] || current.image[30] != 46 { fail BadExpectation {} }
+        out.push_str("{\"generation\":${current.generation},\"salt\":\"fresh\",\"nonce_derivation\":\"new\"}")
+    } else {
+        if current.banks != [1u64,1] || current.image[..128] != before.image[..128] { fail BadExpectation {} }
+        out.push_str("{\"generation\":${current.generation},\"byte_128\":${current.image[128]},\"data_slot_lengths\":${std.json.encode(sizes)},\"file_length\":\"unchanged\"}")
+    }
+    true
 }
