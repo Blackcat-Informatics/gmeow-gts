@@ -185,6 +185,7 @@ test "P12 directory proofs enforce size before hashing and bind split identifier
     assert swapped is .Err(.Invalid)
 }
 
+@derive(Copy)
 pub struct ChangedNode {
     pub first: u64
     pub leaves: u64

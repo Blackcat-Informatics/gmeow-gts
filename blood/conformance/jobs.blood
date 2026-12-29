@@ -171,7 +171,7 @@ priv fn job_row(
         let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
         let page = parts.before == "P12/working-evidence.json"
         if page && index >= 6 && index <= 13 { return shipment_receipt(mut out,root,m,job,id,index)? }
-        if !page && index >= 15 && index <= 22 { return decision_job(mut out,root,m,job,id,true,index)? }
+        if !page && index >= 15 && index <= 26 { return decision_job(mut out,root,m,job,id,true,index)? }
         if page && index < 6 || !page && index >= 5 && index <= 14 {
             return pinned_job(mut out,root,m,job,id,if page { "page" } else { "control" },index)?
         }

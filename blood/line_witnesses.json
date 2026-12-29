@@ -4593,5 +4593,14 @@
   ["P12", 811, 815, "0e143ac1c5e93904d41b8b61c184c486a5cb463ad102ce522143b127f3f2ec58", "P12/working-state-evidence/cases.json#incremental/1"],
   ["P12", 894, 895, "394ff48346562753ceb2844352befe89cb449f348fb6e6714ff733c159e85876", "P12/working-evidence.json#12"],
   ["P12", 896, 897, "fe8a6ea2ff808be9bd119599f485abfcdd44ded0dc613bbf18271d56c0540fa5", "P12/working-evidence.json#13"],
-  ["P12", 896, 897, "fe8a6ea2ff808be9bd119599f485abfcdd44ded0dc613bbf18271d56c0540fa5", "P12/working-state-evidence/controls.json#22"]
+  ["P12", 896, 897, "fe8a6ea2ff808be9bd119599f485abfcdd44ded0dc613bbf18271d56c0540fa5", "P12/working-state-evidence/controls.json#22"],
+  ["P12", 899, 900, "6d805a6a3a2cbeb75d75ac15472b0d71fbe315b8af3fddefbcdbe8ead9d043f9", "P12/working-state-evidence/controls.json#23"],
+  ["P12", 904, 905, "beca97cd07fa8cdabd62c77b2cf442ed627630f9edc50e6edb82d1dcfc075336", "P12/working-state-evidence/controls.json#23"],
+  ["P12", 900, 903, "1d951715de2a44e8674b6e552e478b2bf1fb32d49bbd4a84ddea90dee805bb52", "P12/working-state-evidence/controls.json#24"],
+  ["P12", 925, 926, "73620d4b6d8afec8445a2612f6f76fdc14fd7e0441f045293a9797d948a19e8d", "P12/working-state-evidence/controls.json#25"],
+  ["P12", 944, 945, "4e723f0b2ac99fd0654aa23d3449377920147002e78364359b9f3c4b1941a13b", "P12/working-state-evidence/controls.json#26"],
+  ["P12", 788, 789, "a4929eed02ddb8959ffbf1decd0c79d4ef3a0c706eee392462b84719d503d0e2", "P12/working-evidence.json#6"],
+  ["P12", 825, 826, "38480c3b6c1985d6c5d1aa15ee86a0333ef8d553ebdae2dbf58ad1fde1215034", "P12/working-evidence.json#7"],
+  ["P12", 783, 786, "f4fd6ada2224eaa366989ce6b64d9f633e89863daa54ffee358aa40727e11356", "gts.P12 only continuous publication permits retaining verified nodes"],
+  ["P12", 825, 826, "38480c3b6c1985d6c5d1aa15ee86a0333ef8d553ebdae2dbf58ad1fde1215034", "gts.P12 only continuous publication permits retaining verified nodes"]
 ]

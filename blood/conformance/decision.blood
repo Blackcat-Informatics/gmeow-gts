@@ -99,6 +99,12 @@ priv fn decision_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: s
     let a = std.enc.hex_decode_vec(first.field("request_hex")?.as_str()?)?
     let b = std.enc.hex_decode_vec(alt.field("request_hex")?.as_str()?)?
     let (l,source) = proof_release(initial.bytes[..boundary],a)?
+    if control && index == 25 {
+        let attempted = try { gts.private_definition(2,"unknown",32)? }
+        if !(attempted is .Err(.Unsupported)) { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":{\"status\":\"unsupported\",\"opens\":0,\"writes\":0}")
+        return true
+    }
     let original = initial.bytes[boundary..]
     let d = target.bytes[boundary..]
     let update = if alternate { proof_update(b,l)? } else { proof_update(a,l)? }
@@ -122,18 +128,34 @@ priv fn decision_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: s
         out.push_str("]")
         return true
     }
-    if control && index == 22 {
+    if control && (index == 23 || index == 24) {
+        return grow_proof(mut out,l,source,state,index == 24)?
+    }
+    if control && (index == 22 || index == 26) {
         let fields = record(a,gts.cbor.Span { from: 0,to: a.len() },7)?
         let invocation = octets(a,fields[3])?
         let pos = fields[2].from
         let end = a.len()-1
         a[pos] = 1
         a[invocation.from] ^= 1
-        a[end] ^= 1
+        if index == 26 {
+            for i in end-63..=end { a[i] = 0 }
+        } else { a[end] ^= 1 }
         let image = state.image.clone()
-        image[32*64-1] ^= 1
+        if index == 26 {
+            for i in 31u64*64..32*64 { image[i] = 0 }
+        } else { image[32*64-1] ^= 1 }
         let second = gts.ClearUpdate { expected: 1,invocation: key_id(a[invocation.from..invocation.to])?,
             request: gts.AssetPin.of(a).digest,image: move image }
+        if index == 26 {
+            let cleared = gts.prepare_clear(d,l,second) catch { _ => { fail BadExpectation {} } }
+            let current = gts.recover_clear(cleared.segment,l) catch { _ => { fail BadExpectation {} } }
+            let previous = state.image[31*64..32*64]
+            let retained = gts.historical_page(cleared.segment,l,31,previous) catch { _ => { fail BadExpectation {} } }
+            if !retained || previous == [0u8;64] || current.generation != 2 || current.image != [0u8;4160] { fail BadExpectation {} }
+            out.push_str(",\"result\":{\"logical_bytes\":\"zero\",\"historical_copy\":\"readable\",\"erasure_proved\":false}")
+            return true
+        }
         check_revocation(d,l,second,false)?
         out.push_str(",\"result\":{\"status\":\"indeterminate\",\"effects\":0}")
         return true
@@ -215,6 +237,17 @@ priv fn shipment_receipt(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,jo
     let rows = std.json.Cursor.new(checks.bytes).field("cases")?
     let given = evidence_row(mut rows,index)?.field("given")?
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{")
+    if index == 6 || index == 7 {
+        let freeze = index == 7
+        if freeze && given.field("operation")?.as_str()? != "freeze"
+            || !freeze && given.field("storage_evidence")?.as_str()? != "mtime_only" { fail BadExpectation {} }
+        let proof = gts.Continuity { baseline: true,exclusive: true,integrity: freeze,grant: true,version: true }
+        if !proof.full_required(if freeze { .Freeze } else { .Publication }) { fail BadExpectation {} }
+        let fresh = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+        if fresh.generation != state.generation || fresh.image != state.image { fail BadExpectation {} }
+        out.push_str("\"full_checks\":true}")
+        return true
+    }
     if given.opt_field("fence")? is .Some(fence) {
         let timeout = match fence.as_str()? {
             "lease_timeout_only" => true
@@ -277,4 +310,51 @@ priv fn check_revocation(d: [u8],l: gts.ClearLayout,u: gts.ClearUpdate,timeout: 
     if !(again is .Err(.Unsupported)) || (calls.with { n => n.load(.Acquire) }) != (if timeout { 0 } else { 1 }) {
         fail BadExpectation {}
     }
+}
+
+priv fn grow_proof(mut out: std.bytes.Bytes,l: gts.ClearLayout,source: gts.FrozenSource,state: gts.RecoveredImage,missing: bool)
+    -> bool fails { BadExpectation,std.Malformed } {
+    let manifest = source.manifest(state.generation,state.image)
+    if missing {
+        let refused = try { gts.extend_binary(l,state.image,b"")? }
+        if !(refused is .Err(.Invalid)) { fail BadExpectation {} }
+        out.push_str(",\"result\":{\"status\":\"invalid\",\"switch\":false}")
+        return true
+    }
+    let image = gts.extend_binary(l,state.image,[0u8;64]) catch { _ => { fail BadExpectation {} } }
+    let pin = gts.AssetPin.of(image)
+    let migration = std.bytes.Bytes.new()
+    migration.push_byte(0x83)
+    source.definition.encode(mut migration)
+    gts.AssetPin.of(manifest).encode(mut migration)
+    pin.encode(mut migration)
+    let schema = std.enc.hex_decode_vec("8188016662696e617279636f6e656562797465731842810181018101")?
+    let definition = std.bytes.Bytes.new()
+    definition.push_bytes(b"\x8a\x6agts2 state\x01\x58\x20")
+    definition.push_bytes(source.instance)
+    let epoch = source.epoch+1
+    gts.cbor.push_head(mut definition,0,epoch)
+    gts.AssetPin.of(schema).encode(mut definition)
+    source.layout.encode(mut definition)
+    pin.encode(mut definition)
+    let n = l.pages.len()+1
+    gts.cbor.push_head(mut definition,4,n)
+    for i in 0..n { gts.cbor.push_head(mut definition,0,64) }
+    definition.push_bytes(b"\x82\x65clear\x81\x01\x82\x02")
+    gts.AssetPin.of(migration).encode(mut definition)
+    let def = gts.AssetPin.of(definition)
+    // The storage exercise supplies a distinct release identifier locally.
+    let next = gts.ClearLayout { release: [0x62;32],definition: def.digest,definition_bytes: def.length,
+        initial: pin.digest,pages: Vec.filled(n,64),fields: [],binary_page_bytes: 64 }
+    let segment = gts.initialize_clear(next,image) catch { _ => { fail BadExpectation {} } }
+    let verified = gts.recover_clear(segment,next) catch { _ => { fail BadExpectation {} } }
+    let target = gts.FrozenSource { release: next.release,instance: source.instance,epoch,definition: def,
+        schema: gts.AssetPin.of(schema),layout: source.layout }
+    let head = gts.StateHead { instance: target.instance,epoch,generation: verified.generation,
+        manifest: gts.AssetPin.of(target.manifest(verified.generation,verified.image)) }
+    if head.freshness(.None) != .Unknown || verified.image[..4160] != state.image.view_of() { fail BadExpectation {} }
+    out.push_str(",\"result\":{\"epoch\":${epoch},\"generation\":${verified.generation},\"pages\":${n},\"freshness\":\"unknown\"")
+    receipt_pin_json(mut out,"image",gts.AssetPin.of(verified.image))
+    out.push_str("}")
+    true
 }

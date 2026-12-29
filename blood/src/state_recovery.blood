@@ -488,7 +488,7 @@ pub fn crate_fault(example: str,original: [u8],updated: [u8],l: ClearLayout) -> 
 /// Encode the initial clear banks for an admitted numeric image.
 /// The returned segment still requires durable publication by the host.
 pub fn initialize_clear(l: ClearLayout,image: [u8]) -> Vec<u8> fails { RecoveryError } {
-    if l.fields.is_empty() || l.pages.is_empty() { fail .Invalid }
+    if l.pages.is_empty() { fail .Invalid }
     if l.definition_bytes > 1048576 { fail .Capacity }
     validate_working_image(l,image)?
     if gts.hash.Contexts.new().unit_digest(image) != l.initial { fail .Invalid }
@@ -636,4 +636,73 @@ pub fn clear_directory(d: [u8],l: ClearLayout) -> (Vec<u8>,[u8;32]) fails { Reco
         for b in d[page.id..page.id+32] { directory.push(b) }
     }
     (move directory,stored_id(d,gts.cbor.Span { from: decision.id,to: decision.id+32 }))
+}
+
+/// Append one binary element with the same units and width. The map
+/// preserves every existing element in order and requires a full default.
+pub fn extend_binary(l: ClearLayout,image: [u8],extra: [u8]) -> Vec<u8> fails { RecoveryError } {
+    if l.binary_page_bytes == 0 || extra.len() != l.binary_page_bytes || l.pages.is_empty() { fail .Invalid }
+    if l.pages.len() >= 4096 { fail .Capacity }
+    validate_working_image(l,image)?
+    let next = image.to_vec()
+    for b in extra { next.push(b) }
+    next
+}
+
+/// Compare a complete unselected clear page with a known historical
+/// value. A match demonstrates retention, never currency or erasure.
+pub fn historical_page(d: [u8],l: ClearLayout,i: u64,prior: [u8]) -> bool fails { RecoveryError } {
+    if i >= l.pages.len() { fail .Invalid }
+    let f = clear_file(d,l)?
+    let state = f.recover(d,l)?
+    let slot = f.slots[(1-state.banks[i])*(l.pages.len()+1)+i]
+    if !slot_intact(f,d,slot) { fail .Invalid }
+    std.bytes.load_u64_le(d,slot.payload) < state.generation && d[slot.payload+8..slot.payload+slot.length] == prior
+}
+
+/// Select protection before opening slots or reserving writes.
+pub fn private_definition(revision: u64,label: str,key_bytes: u64) -> bool fails { RecoveryError } {
+    if revision == 0 { fail .Invalid }
+    if revision != 1 { fail .Unsupported }
+    if label == "clear" && key_bytes == 0 { return false }
+    if label == "private" && key_bytes == 32 { return true }
+    fail .Invalid
+}
+
+/// A reusable proof requires a verified baseline, continuous exclusion,
+/// byte-level integrity, a matching grant and an admitted file version.
+@derive(Copy)
+pub struct Continuity {
+    pub baseline: bool
+    pub exclusive: bool
+    pub integrity: bool
+    pub grant: bool
+    pub version: bool
+}
+
+pub enum VerificationUse {
+    Publication
+    Freeze
+    Restart
+    Retry
+    Receipt
+    Handoff
+ }
+
+pub fn Continuity.full_required(c: Continuity,operation: VerificationUse) -> bool {
+    !(operation is .Publication) || !c.baseline || !c.exclusive || !c.integrity || !c.grant || !c.version
+}
+
+test "P12 only continuous publication permits retaining verified nodes" {
+    let c = Continuity { baseline: true,exclusive: true,integrity: true,grant: true,version: true }
+    assert !c.full_required(.Publication)
+    assert c.full_required(.Freeze) && c.full_required(.Restart) && c.full_required(.Retry)
+    assert c.full_required(.Receipt) && c.full_required(.Handoff)
+    for i in 0..5 {
+        let lost = Continuity { baseline: i != 0,exclusive: i != 1,integrity: i != 2,grant: i != 3,version: i != 4 }
+        assert lost.full_required(.Publication)
+    }
+    assert !private_definition(1,"clear",0)?
+    assert private_definition(1,"private",32)?
+    assert (try { private_definition(1,"private",0)? }) is .Err(.Invalid)
 }
