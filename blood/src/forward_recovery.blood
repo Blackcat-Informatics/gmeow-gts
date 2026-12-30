@@ -16,6 +16,7 @@ pub struct ForwardRecovery {
     priv tested: u64 = 0
 }
 
+/// Start the recovery state of one forward read with the limits of its capacity.
 pub fn ForwardRecovery.new(cap: Capacity) -> ForwardRecovery {
     ForwardRecovery {
         limit: add(cap.stored_bytes_per_frame, RESYNC_MAX),
@@ -43,6 +44,7 @@ pub fn ForwardRecovery.charge(mut r: ForwardRecovery, bytes: u64) -> bool {
     true
 }
 
+/// The decoded bytes debited so far.
 pub fn ForwardRecovery.charged(r: ForwardRecovery) -> u64 { r.total }
 
 /// One complete item that fails the framing test, or the suffix
@@ -78,6 +80,7 @@ pub struct ForwardDecision {
     pub replay: Vec<u8> = []
 }
 
+/// A misuse of the recovery scan, which never describes the file itself.
 @derive(Copy, Eq, Show)
 pub enum ScanError {
     InvalidRun

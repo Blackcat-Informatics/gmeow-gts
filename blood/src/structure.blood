@@ -169,7 +169,10 @@ priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])], value_packs: u
 }
 
 priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel {
-    if s.registry != REGISTRY_VERSION || s.lineage != .None { return difference(.Header, 0) }
+    // The historical check of P7 section 4.6 rebuilds a version 1 or 2 segment under the
+    // header constant 1, so a version 2 opener differs at the header.
+    let historical = s.registry == 1 || s.registry == 2
+    if foreign_registry(s.registry) || s.registry == 2 || s.lineage != .None { return difference(.Header, 0) }
     if s.report.items == 1 { return difference(.FrameSequence, 1) }
     for i in 0..s.states.len() {
         if counted_frame(s, i) { return broken_structure(s, i) }
@@ -178,7 +181,8 @@ priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel 
     }
     let .Some(file) = dataset else { return .Unavailable }
     if !s.graph.complete { return .Unavailable }
-    let w = start_segment(gts.hash.Contexts.new(), false, .None, s.report.profile, true)
+    let version = if historical { 1 } else { REGISTRY_VERSION }
+    let w = start_version(gts.hash.Contexts.new(), false, .None, s.report.profile, true, version)
     w.reconstruct = true
     let dict = canonical_dictionary(w.keys, file, s.graph, OwnLabels {})
     canonical_values(mut w, file, dict)

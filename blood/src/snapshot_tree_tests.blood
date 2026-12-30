@@ -50,14 +50,14 @@ test "P10 a withheld block spends its reservation but a refused read spends noth
     }
 }
 
-test "P10 catalog root level 64 is valid and level 65 fails before descent" {
+test "P10 catalog root level 63 is valid and level 64 fails before descent" {
     let body = std.bytes.Bytes.new()
-    body.push_bytes(b"\x82\x02\x83\x04\x18\x40\x81\x82\x43\x01\x01\x01\x84")
+    body.push_bytes(b"\x82\x02\x83\x04\x18\x3f\x81\x82\x43\x01\x01\x01\x84")
     put_bytes(mut body,[0u8; 32])
     for n in [100u64,90,10] { put_uint(mut body,n) }
     let d = body.into_vec()
     assert try { descriptor_page(d,100,150,d.len())? } is .Ok(_)
-    d[5] = 65
+    d[5] = 64
     assert try { descriptor_page(d,100,150,d.len())? } is .Err(.Level)
 }
 

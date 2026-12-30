@@ -91,7 +91,7 @@ priv fn WaitingFrame.key_used(w: WaitingFrame) -> bool { w.key is .Some(key) && 
 priv fn waiting_key(f: ForwardFrames, d: [u8], e: Envelope, p: ForwardPayload) -> Option<ForwardKey> {
     if f.order.stopped || e.frame_type != .Some(KEYS) || e.fault is .Some(_)
         || e.storage != .Plain || p.state != .Verified { return .None }
-    let foreign = f.links.registry != REGISTRY_VERSION
+    let foreign = foreign_registry(f.links.registry)
     let .Ok(c) = try { inspect_content(d[e.at[4]..e.at[5]], KEYS, foreign, .None)? } else { return .None }
     if c.count != 1 { return .None }
     let .Direct(source) = f.current else { return .None }
@@ -177,8 +177,8 @@ priv fn frame_arrivals(
     at_limit: bool, mut recovery: ForwardRecovery,
 ) -> FrameBatch needs { ReadSignal } fails { ReadStopped } {
     let batch = FrameBatch {}
-    if step.links.malformed_head || step.links.lost || step.links.frame is .Some(current)
-        && !current.pending && (current.fault is .Some(_) || current.link == .Broken) {
+    if step.links.unframed || step.links.lost || step.links.frame is .Some(current)
+        && !current.pending && (current.unframed || current.link == .Broken) {
         batch.scan = .Some(item.offset)
     }
     observe_layout(mut f.order, item, step, mut batch)
@@ -205,10 +205,10 @@ priv fn frame_arrivals(
     if link.link == .Broken && !link.pending && !link.transparent { f.order.scope.broken = f.order.scope.base }
     if e.frame_type == .Some(1) && element_length(e, 4) <= f.links.stored_limit {
         let w = gts.cbor.Walker.new()
-        let runs = reserve_header(mut w, d[e.at[4]..e.at[5]], f.links.registry != REGISTRY_VERSION, mut f.order.terms)
+        let runs = reserve_header(mut w, d[e.at[4]..e.at[5]], foreign_registry(f.links.registry), mut f.order.terms)
         for run in runs { f.order.dictionary.reserved.push(run) }
     }
-    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && f.links.registry != REGISTRY_VERSION
+    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && foreign_registry(f.links.registry)
         && e.critical == .Some(true) && e.transparent is .Some(_) { f.order.stopped = true }
     if p.state != .Verified {
         if e.frame_type == .Some(1) { f.order.declared.last = .None }

@@ -120,7 +120,7 @@ pub fn standalone_index(data: [u8],offset: u64,kind: u64) -> PagedIndex fails { 
         let .Some(law) = descriptor_law(kind,revision) else { fail .Unsupported }
         for child in page.children {
             if child.key != [1u8,kind.to_u8(),revision.to_u8()] { continue }
-            if child.coverage != law.0 || child.serves != law.1 { fail .Structure }
+            if !fits_law(kind, revision, law, child.coverage, child.serves) { fail .Structure }
             let index = PagedIndex { kind }
             page_contents(mut work,mut index,child.loc,0) catch {
                 gts.cbor.Violation { .. } => { fail .Structure }

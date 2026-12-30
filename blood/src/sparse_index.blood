@@ -28,6 +28,7 @@ priv fn sparse_index(mut r: Sparse, mut at: u64, end: u64) -> Vec<u8> needs { Ra
     if !head_is(tag, gts.cbor.UINT, FRAME) { fail .IndexItem }
     let kind = range_head(mut r, mut at, end, mut out, .IndexItem)?
     if !head_is(kind, gts.cbor.UINT, INDEX) && !head_is(kind, gts.cbor.UINT, STRUCTURAL_INDEX) { fail .IndexItem }
+    r.structural = head_is(kind, gts.cbor.UINT, STRUCTURAL_INDEX)
     let decoded: u64 = 0
     for field in 2..8 {
         let start = at
@@ -111,6 +112,8 @@ priv fn sparse_offsets(mut r: Sparse, d: [u8], walked: [u64]) fails { RangeReaso
     }
 }
 
+/// P7 3.9 step HEADER. The opener may declare any version up to the reader's. A segment below
+/// version 3 holds no structural index, which is a failure of the index and not of the header.
 priv fn sparse_opener(mut r: Sparse, q: u64) needs { RangeSource } fails { RangeReason } {
     if r.index == 0 { fail .Header }
     let h = r.offsets[0]
@@ -122,7 +125,11 @@ priv fn sparse_opener(mut r: Sparse, q: u64) needs { RangeSource } fails { Range
     let resync = d[1].to_u64() == RESYNC
     if !resync && d[1].to_u64() != HEADER { fail .Header }
     let j = judge_opener(mut r.walker, d, 0, end, resync)
-    if j.outcome != .Readable || j.fields.registry_version != REGISTRY_VERSION { fail .Header }
+    if j.outcome != .Readable || foreign_registry(j.fields.registry_version) { fail .Header }
+    r.registry = j.fields.registry_version
+    if r.structural && value_fault(frame_type_version(STRUCTURAL_INDEX), r.registry, REGISTRY_VERSION) is .Some(_) {
+        fail .IndexItem
+    }
     r.h0 = if resync { r.keys.resync_id(d[1..j.fields.body_end]) } else { r.keys.header_id(d) }
     r.result.scope = .Some(RangeScope { header_offset: h, index_offset: q })
 }

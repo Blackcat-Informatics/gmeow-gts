@@ -21,10 +21,10 @@ pub struct SummarySelection {
     pub signer: Option<[u8; 32]> = .None
 }
 
-/// Append the P7 summary_selection in deterministic field order.
+/// Append the result of P7 section 3.9a in field order, with the decision as text.
 pub fn SummarySelection.encode(s: SummarySelection, mut out: std.bytes.Bytes) {
     put_array(mut out, 6)
-    put_uint(mut out, match s.decision { .Unknown => 1, .Possible => 2, .Exclude => 3 })
+    source_text(mut out, match s.decision { .Unknown => "unknown", .Possible => "possible", .Exclude => "exclude" })
     put_uint(mut out, s.first)
     put_uint(mut out, s.count)
     encode_option(mut out, s.kind)

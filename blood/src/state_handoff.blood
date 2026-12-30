@@ -4,6 +4,8 @@
 namespace gts
 
 
+/// How a new head relates to an old one. A continuation keeps the instance, and a clone starts
+/// another.
 @derive(Copy,Eq,Show)
 pub enum Lineage {
     Continuation
@@ -37,6 +39,7 @@ pub fn check_record_map(head: StateHead,predecessor: AssetPin,authorized: bool,i
         || image[record.len()..] != candidate[32..] { fail .Invalid }
 }
 
+/// What the caller's view of an asset allows.
 @derive(Copy,Eq,Show)
 pub enum AssetAccess {
     Visible
@@ -55,6 +58,7 @@ pub fn verify_state_asset(access: AssetAccess,expected: AssetPin,bytes: [u8]) fa
     }
 }
 
+/// The head that may serve requests. `Fenced` means that neither may.
 @derive(Copy,Eq,Show)
 pub enum InstalledHead {
     Source
@@ -72,12 +76,15 @@ pub fn serving_head(source: StateHead,successor: StateHead,installed: AssetPin,w
     .Fenced
 }
 
+/// A budget of cryptographic operations. After a refusal `requested` states the total that
+/// would have been needed.
 pub struct StateCrypto {
     pub limit: u64
     pub used: u64 = 0
     pub requested: u64 = 0
 }
 
+/// Reserve `count` operations before any of them runs. A refusal uses none.
 pub fn StateCrypto.reserve(mut m: StateCrypto,count: u64) fails { RecoveryError } {
     if count > std.u64.MAX-m.used { fail .Overflow }
     m.requested = m.used+count
@@ -85,10 +92,12 @@ pub fn StateCrypto.reserve(mut m: StateCrypto,count: u64) fails { RecoveryError 
     m.used = m.requested
 }
 
+/// True when the barrier held and the two observed values are equal.
 pub fn freeze_allowed(barrier: bool,before: u64,after: u64) -> bool {
     barrier && before == after
 }
 
+/// Deny a write that starts inside the protected prefix.
 pub fn allow_mutation(start: u64,protected: u64) fails { RecoveryError } {
     if start < protected { fail .Denied }
 }

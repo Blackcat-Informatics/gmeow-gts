@@ -42,11 +42,14 @@ priv fn inner_storage(
 }
 
 priv fn read_inner(
-    mut w: gts.cbor.Walker, d: [u8], end: u64, foreign: bool,
+    mut w: gts.cbor.Walker, d: [u8], end: u64, registry: u64,
 ) -> Inner fails { gts.cbor.Violation } {
     let at: u64 = 0
     gts.cbor.read_record(d, mut at, 6)?
+    let foreign = foreign_registry(registry)
+    let tag_at = at
     let tag = enumeration(d, mut at, if foreign { std.u64.MAX } else { 11 }, false)?
+    if tag == 11 && value_fault(3, registry, REGISTRY_VERSION) is .Some(why) { refuse(tag_at, why)? }
     let from = at
     // A record cut at a refused head can end inside its content.
     let extent = w.walk(d, from)
@@ -70,8 +73,8 @@ priv fn read_inner(
 }
 
 /// The typed error of an inner record that stands before its refused head at `cut`.
-priv fn record_fault(mut w: gts.cbor.Walker, d: [u8], cut: u64, foreign: bool) -> Option<Reason> {
-    let _ = read_inner(mut w, d[..cut], cut, foreign) catch {
+priv fn record_fault(mut w: gts.cbor.Walker, d: [u8], cut: u64, registry: u64) -> Option<Reason> {
+    let _ = read_inner(mut w, d[..cut], cut, registry) catch {
         v => return if v.at < cut { .Some(v.reason) } else { .None }
     }
     .None
@@ -103,7 +106,7 @@ priv fn admit_inner(
     mut w: gts.cbor.Walker, mut s: Segment, i: u64, ordinal: u64, tag: u64, header: [u8], p: [u8], complete: bool,
     mut terms: SegmentTerms, mut formed: Budget,
 ) -> bool fails { gts.cbor.Violation } {
-    let foreign = s.registry != REGISTRY_VERSION
+    let foreign = foreign_registry(s.registry)
     if tag > 11 { refuse(0, .UnknownFrameType)? }
     s.states[i].inner = .Some(tag)
     if tag == 11 {
@@ -122,7 +125,7 @@ priv fn admit_inner(
         if !runs.is_empty() { s.facts.insert(i, FrameFacts { reserved: move runs }) }
     }
     let c = inspect_content(header, t, foreign, base)?
-    typed_payload(mut c, header, p, t, foreign, mut formed, mut terms.spellings, complete) catch {
+    typed_payload(mut c, header, p, t, s.registry, mut formed, mut terms.spellings, complete) catch {
         v => return undecided(v, p, complete)?
     }
     if !complete { return true }
@@ -186,7 +189,7 @@ priv fn open_inner(
     let end = match w.walk(d, 0) {
         .Complete { end } => end
         .TooDeep { at: cut } => {
-            if record_fault(mut w, d, cut, s.registry != REGISTRY_VERSION) is .Some(reason) {
+            if record_fault(mut w, d, cut, s.registry) is .Some(reason) {
                 malformed_at(mut s.report.frames[i], reason)
             } else { refuse_inner(mut s.report.frames[i], .NestingDepth, gts.cbor.NESTING_LIMIT + 1) }
             return
@@ -196,7 +199,7 @@ priv fn open_inner(
             return
         }
     }
-    let inner = read_inner(mut w, d, end, s.registry != REGISTRY_VERSION) catch {
+    let inner = read_inner(mut w, d, end, s.registry) catch {
         gts.cbor.Violation { at, reason } => {
             malformed_at(mut s.report.frames[i], reason)
             return
@@ -260,11 +263,11 @@ pub fn inner_record_issue(d: [u8],registry: u64) -> Option<Reason> {
     let end = match walker.walk(d,0) {
         .Complete { end } => end
         .TooDeep { at: cut } => {
-            return .Some(record_fault(mut walker,d,cut,registry != REGISTRY_VERSION) ?? .NestingDepth)
+            return .Some(record_fault(mut walker,d,cut,registry) ?? .NestingDepth)
         }
         _ => { return .Some(.WrongLength) }
     }
-    let _ = read_inner(mut walker,d,end,registry != REGISTRY_VERSION) catch {
+    let _ = read_inner(mut walker,d,end,registry) catch {
         gts.cbor.Violation { at,reason } => { return .Some(reason) }
     }
     .None

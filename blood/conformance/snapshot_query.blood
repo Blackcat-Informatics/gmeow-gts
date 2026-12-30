@@ -19,7 +19,7 @@ priv fn primitive_scans(c: std.json.Cursor, snapshots: std.json.Cursor)
     while fields.next_field()? is .Some(field) {
         let name = std.text.from_utf8_slice(field.key_raw)?
         let detail = c.field("scans")?.field(name)?
-        let snap = snapshots.field(detail.field("snapshot")?.as_str()?)?
+        let snap = snapshots.field(detail.field("binding")?.as_str()?)?
         let binding: Vec<str> = []
         for key in ["hash_algorithm","state","law","variant","audience","dataset_digest"] {
             binding.push(std.text.from_utf8_slice(snap.field(key)?.raw()?)?)
@@ -95,7 +95,13 @@ priv fn mappings(mut out: std.bytes.Bytes, rows: [gts.QueryWitness], proof: bool
         if proof { text.push_str(",\"proof\":${std.json.encode(row.proof)}}") }
         rendered.push(std.text.from_utf8_slice(text) catch { _ => { fail BadExpectation {} } })
     }
-    rdf_array(mut out,mut rendered)
+    // The solutions form a bag. Keep the order in which the engine derived them from the scans.
+    out.push_str("[")
+    for i in 0..rendered.len() {
+        if i != 0 { out.push_str(",") }
+        out.push_str(rendered[i])
+    }
+    out.push_str("]")
 }
 
 priv fn compound_query(mut out: std.bytes.Bytes, desc: std.json.Cursor, number: str)
@@ -104,7 +110,7 @@ priv fn compound_query(mut out: std.bytes.Bytes, desc: std.json.Cursor, number: 
     let cases = desc.field("cases")?
     for j in 0..i { let _ = next_part(mut cases)? }
     let c = next_part(mut cases)?
-    let scans = primitive_scans(c,desc.field("snapshots")?)?
+    let scans = primitive_scans(c,desc.field("bindings")?)?
     let q = c.field("query")?
     let ask = q.opt_field("ask")?
     let count = q.opt_field("count")?

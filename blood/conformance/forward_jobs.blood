@@ -41,18 +41,22 @@ priv fn point_findings(mut out: std.bytes.Bytes, list: [gts.Finding]) {
 /// Project the live typed result and hash its encoding at the
 /// requested input point. Listings come only from handovers.
 priv fn point_json(
-    mut out: std.bytes.Bytes, r: gts.ForwardResult, history: [gts.ArrivalRecord], at: u64, end: bool, detailed: bool,
+    mut out: std.bytes.Bytes, r: gts.ForwardResult, history: [gts.ArrivalRecord], at: u64, end: bool, detailed: bool, digest: bool,
 ) {
     let bytes = std.bytes.Bytes.new()
     r.encode(mut bytes)
     let sha = std.enc.hex_str(std.crypto.sha256(bytes))
     if !detailed {
-        out.push_str("{\"at\":$at,\"end\":$end,\"result_sha256\":\"$sha\",\"listing\":")
+        out.push_str("{\"at\":$at,\"end\":$end")
+        if digest { out.push_str(",\"result_sha256\":\"$sha\"") }
+        out.push_str(",\"listing\":")
         arrival_json(mut out, history)
         out.push_str("}")
         return
     }
-    out.push_str("{\"at\":$at,\"end\":$end,\"tag\":\"second_generation\",\"result_sha256\":\"$sha\",\"file_findings\":")
+    out.push_str("{\"at\":$at,\"end\":$end,\"tag\":\"second_generation\"")
+    if digest { out.push_str(",\"result_sha256\":\"$sha\"") }
+    out.push_str(",\"file_findings\":")
     point_findings(mut out, r.findings)
     out.push_str(",\"segments\":[")
     for i in 0..r.segments.len() {
@@ -207,6 +211,7 @@ priv fn forward_fields(
     if try { walk.select_profiles(reader.profiles)? } is .Err(_) { return false }
     let terminal = false
     let detailed = false
+    let digest = true
     let at: u64 = 0
     let failed = names.len() == 3 && names[2] == "failed_read_result"
     if failure_of(c)? is .Some(failure) {
@@ -224,6 +229,7 @@ priv fn forward_fields(
             let end = point.field("end")?.as_bool()?
             if terminal { return false }
             detailed = point.opt_field("segments")? is .Some(_)
+            digest = point.opt_field("result_sha256")? is .Some(_)
             if to < at || to > input.len() { fail BadExpectation {} }
             if !feed_forward(mut walk, input[..to], mut at, mut history, true) { return false }
             if !first { out.push_str(",") }
@@ -241,10 +247,10 @@ priv fn forward_fields(
                 let cursor: u64 = 0
                 if !feed_forward(mut prefix, input[..to], mut cursor, mut history, false) { return false }
                 let .Some(snapshot) = terminal_forward(std.mem.replace(mut prefix, gts.ForwardRead.new(cap))) else { return false }
-                point_json(mut out, snapshot, history, at, true, detailed)
+                point_json(mut out, snapshot, history, at, true, detailed, digest)
                 continue
             }
-            if try { walk.visit({ r => point_json(mut out, r, history, at, end, detailed) })? } is .Err(_) { return false }
+            if try { walk.visit({ r => point_json(mut out, r, history, at, end, detailed, digest) })? } is .Err(_) { return false }
         }
     }
     if !feed_forward(mut walk, input, mut at, mut history, false) { return false }
@@ -256,7 +262,7 @@ priv fn forward_fields(
         }
         out.push_str(",\"result\":{\"labelling_spent\":0}")
     }
-    if terminal { point_json(mut out, report, history, at, true, detailed) }
+    if terminal { point_json(mut out, report, history, at, true, detailed, digest) }
     if listing { out.push_str("]") }
     if names.len() > 2 && !failed && names[2] != "lengths" {
         let options = gts.ReadOptions { capacity: cap.clone(), profiles: reader.profiles }
@@ -398,10 +404,9 @@ priv fn paired_projection(
 priv fn oversized_parity(
     mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8],
 ) -> bool fails { std.json.Bad, BadExpectation } {
-    let cap = read_capacity(c.field("capacity")?)?
-    let params = c.field("read")?
-    if params.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION
-        || params.field("readers")?.as_u64()? != 1 { return false }
+    let cap = if c.opt_field("capacity")? is .Some(stated) { read_capacity(stated)? } else { gts.Capacity {} }
+    if c.opt_field("read")? is .Some(params) && (params.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION
+        || params.field("readers")?.as_u64()? != 1) { return false }
     let walk = gts.ForwardRead.new(cap)
     let at: u64 = 0
     let history: Vec<gts.ArrivalRecord> = []

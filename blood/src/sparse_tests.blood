@@ -316,3 +316,26 @@ test "P7 a sparse read judges the content, the signatures, the listed items and 
     let short = ask_graph(g, .None, false, Capacity { formed_bytes_per_read: 9 })?
     assert short.reason == .Some(.Capacity) && short.items.is_empty() && short.charged < exact.charged
 }
+
+test "P7 a sparse read judges the index against the version that the opener declares" {
+    for declared in 1u64..5 {
+        for kind in [INDEX, STRUCTURAL_INDEX] {
+            let w = start_version(gts.hash.Contexts.new(), false, .None, .None, false, declared)
+            let digest = w.blob(b"answer", .Some("text/plain"))
+            let fold: Option<FoldIndex> = if kind == INDEX {
+                .Some(FoldIndex { lines: 0, records: 0, blanks: 0, predicates: [], digest: [0; 32] })
+            } else { .None }
+            write_index(mut w, fold)
+            let a = ask_unit(finish_directory(move w, true, kind)?, digest, Capacity {})?
+            // A version above the reader's fails the header. Below version 3 no segment holds a
+            // structural index, so the index fails and the answer still has no scope.
+            let expected: Option<RangeReason> = if declared > 3 { .Some(.Header) }
+                else if declared < 3 && kind == STRUCTURAL_INDEX { .Some(.IndexItem) } else { .None }
+            assert a.reason == expected && a.scope.is_some() == (expected == .None)
+            assert a.items.len() == (if expected == .None { 1u64 } else { 0 })
+            if expected == .None {
+                assert a.items[0].value is .Unit(bytes) && bytes.view_of() == b"answer"
+            }
+        }
+    }
+}

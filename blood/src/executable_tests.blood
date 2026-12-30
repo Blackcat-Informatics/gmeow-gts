@@ -128,7 +128,9 @@ test "P12 whole and forward reads check executable revision before the first des
         } else {
             assert frame.fold == .Opaque(.Malformed)
             assert frame.findings[0].code == .MalformedValue
-            let reason = if revision == 1 { Reason.UnorderedOrRepeated } else { Reason.OutOfRange }
+            // Version 3 assigned the frame type, so its own fault comes first below that version.
+            let reason = if pair.0 < 3 { Reason.ForbiddenCombination }
+                else if revision == 1 { Reason.UnorderedOrRepeated } else { Reason.OutOfRange }
             assert frame.findings[0].reason == .Some(reason)
         }
         let a = std.bytes.Bytes.new()
@@ -142,7 +144,7 @@ test "P12 whole and forward reads check executable revision before the first des
 test "P12 external authority cannot widen an operation or infer write access" {
     let p = descriptor_sample(b"\x80",b"\x82\x83\x01\x00\x02\x83\x01\x02\x01",b"\x80")
     let e = inspect_executable(p,false)?
-    let fields = [StateNumber { id: 1,count: 4,first: 0,width: 2,stride: 2,maximum: 3 }]
+    let fields = [StateField { id: 1,count: 4,first: 0,width: 2,stride: 2,maximum: 3 }]
     let g = NumericGrant { id: 1,first: 1,count: 2,readable: true }
     admit_numeric(e,fields,g)?
     g.writable = true

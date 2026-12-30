@@ -59,7 +59,7 @@ priv fn transfer_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,c: std
     }
     if edit == "Request a status transfer spanning entries 257 and 258 with only 257 admitted" {
         let g = gts.NumericGrant { id: 1,first: 257,count: 1,readable: true }
-        let f = gts.StateNumber { id: 1,count: 1024,first: 0,width: 2,stride: 2,maximum: 3,codes: .Some([0,1,3]) }
+        let f = gts.StateField { id: 1,count: 1024,first: 0,width: 2,stride: 2,maximum: 3,codes: .Some([0,1,3]) }
         let d = [0u8;256]
         d[64] = 0xf3
         let r = try { gts.numeric_read(d,[256],[f],g,1,257,2)? }

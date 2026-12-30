@@ -21,6 +21,7 @@ pub enum CanonicalCheck {
     ContentDigest
 }
 
+/// The P2 code of the check.
 pub fn CanonicalCheck.code(check: CanonicalCheck) -> u64 {
     match check {
         .Header => 1
@@ -38,6 +39,7 @@ pub fn CanonicalCheck.code(check: CanonicalCheck) -> u64 {
     }
 }
 
+/// The first place where a file departs from its canonical form, and the check that found it.
 @derive(Copy, Eq, Show)
 pub struct Difference {
     pub check: CanonicalCheck
@@ -61,6 +63,8 @@ pub enum CanonicalLevel {
     Unavailable
 }
 
+/// The canonical claim of a segment and the result at each of the three levels of P7 section
+/// 4.6.
 @derive(Eq, Show)
 pub struct CanonicalResult {
     pub claimed: bool = false
@@ -69,10 +73,12 @@ pub struct CanonicalResult {
     pub storage: CanonicalLevel = .NotClaimed
 }
 
+/// True when no level was left undecided, for example by a limit.
 pub fn CanonicalResult.available(c: CanonicalResult) -> bool {
     c.structure != .Unavailable && c.labelling != .Unavailable && c.storage != .Unavailable
 }
 
+/// The earliest failure of any level. None when every level holds or a level is unavailable.
 pub fn CanonicalResult.first_difference(c: CanonicalResult) -> Option<Difference> {
     if !c.available() { return .None }
     if c.structure is .Failed(a) {

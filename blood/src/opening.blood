@@ -31,6 +31,7 @@ pub fn SealingInput.wipe(mut input: SealingInput) {
     input.recipient_keys.clear()
 }
 
+/// The P8 reasons for which a reader refuses its own key input.
 @derive(Copy, Eq, Show)
 pub enum SealingRefusalReason {
     DuplicateSegmentKey

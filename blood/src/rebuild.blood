@@ -3,6 +3,8 @@
 
 namespace gts
 
+/// The outcome of rebuilding a declared blob or value from its units. `NotRun` means that the
+/// access does not perform the check.
 @derive(Copy, Eq, Show)
 pub enum RebuildState {
     Verified
@@ -11,6 +13,7 @@ pub enum RebuildState {
     NotRun
 }
 
+/// One rebuild outcome. The member is absent for a declaration in its own frame.
 @derive(Copy, Eq, Show)
 pub struct Rebuild {
     pub member: Option<u64>
@@ -32,6 +35,7 @@ pub fn Rebuild.encode(r: Rebuild, mut out: std.bytes.Bytes) {
     }
 }
 
+/// The kind of a declaration that a read rebuilds.
 @derive(Copy, Eq, Show)
 pub enum Declaration {
     Blob

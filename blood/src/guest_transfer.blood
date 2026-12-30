@@ -3,6 +3,7 @@
 
 namespace gts
 
+/// Why a transfer between a guest and a page failed.
 @derive(Copy,Eq,Show)
 pub enum TransferError { Trap,Denied,Unsupported }
 
@@ -17,7 +18,7 @@ pub struct NumericGrant {
     pub writable: bool = false
 }
 
-priv fn check_grant(g: NumericGrant,fields: [StateNumber],id: u64,start: u64,count: u64,write: bool)
+priv fn check_grant(g: NumericGrant,fields: [StateField],id: u64,start: u64,count: u64,write: bool)
     -> u64 fails { TransferError } {
     if g.id > 0xffffffff || g.first > 0xffffffff || g.count == 0 || g.count-1 > 0xffffffff-g.first { fail .Unsupported }
     if count == 0 || count > 1024 || start > 0xffffffff || count-1 > 0xffffffff-start { fail .Trap }
@@ -26,13 +27,13 @@ priv fn check_grant(g: NumericGrant,fields: [StateNumber],id: u64,start: u64,cou
     for i in 0..fields.len() {
         let f = fields[i]
         if f.id != id { continue }
-        if g.first >= f.count || g.count > f.count-g.first { fail .Denied }
+        if f.kind != .Number || g.first >= f.count || g.count > f.count-g.first { fail .Denied }
         return i
     }
     fail .Denied
 }
 
-priv fn extend_number(f: StateNumber,value: u64) -> u64 {
+priv fn extend_number(f: StateField,value: u64) -> u64 {
     if !f.signed || f.width == 64 || value >> (f.width-1) == 0 { return value }
     value | (std.u64.MAX << f.width)
 }
@@ -50,7 +51,7 @@ priv fn append_integer(mut bytes: Vec<u8>,value: u64,size: u64) {
 
 /// Read a bounded numeric transfer from a validated staged image.
 /// The caller validates the transaction handle and meters this operation.
-pub fn numeric_read(image: [u8],pages: [u64],fields: [StateNumber],g: NumericGrant,id: u64,start: u64,count: u64)
+pub fn numeric_read(image: [u8],pages: [u64],fields: [StateField],g: NumericGrant,id: u64,start: u64,count: u64)
     -> Vec<u8> fails { TransferError } {
     let f = fields[check_grant(g,fields,id,start,count,false)?]
     let _ = checked_element(image,pages,fields,id,start) catch { _ => { fail TransferError.Trap } }
@@ -66,7 +67,7 @@ pub fn numeric_read(image: [u8],pages: [u64],fields: [StateNumber],g: NumericGra
 
 /// Validate every record before staging any part of a numeric transfer.
 /// Supply an admitted layout, metered work and a live transaction handle.
-pub fn numeric_write(mut image: Vec<u8>,pages: [u64],fields: [StateNumber],g: NumericGrant,
+pub fn numeric_write(mut image: Vec<u8>,pages: [u64],fields: [StateField],g: NumericGrant,
     id: u64,start: u64,count: u64,bytes: [u8]) fails { TransferError } {
     let f = fields[check_grant(g,fields,id,start,count,true)?]
     let _ = checked_element(image,pages,fields,id,start) catch { _ => { fail TransferError.Trap } }
@@ -111,7 +112,7 @@ pub fn lua_char(values: [i64]) -> Vec<u8> fails { TransferError } {
 }
 
 test "P12 numeric records require canonical extension and stage atomically" {
-    let fields = [StateNumber { id: 1,count: 2,first: 0,width: 3,stride: 3,
+    let fields = [StateField { id: 1,count: 2,first: 0,width: 3,stride: 3,
         signed: true,minimum: 5,maximum: 2,presence: .Some(6) }]
     let image: Vec<u8> = [0]
     let g = NumericGrant { id: 1,first: 0,count: 2,writable: true,readable: true }
@@ -126,7 +127,7 @@ test "P12 numeric records require canonical extension and stage atomically" {
 }
 
 test "P12 packed transfers enforce access direction and count bounds" {
-    let fields = [StateNumber { id: 1,count: 1025,first: 0,width: 1,stride: 1,maximum: 1 }]
+    let fields = [StateField { id: 1,count: 1025,first: 0,width: 1,stride: 1,maximum: 1 }]
     let image: Vec<u8> = []
     for i in 0..129 { image.push(0) }
     let g = NumericGrant { id: 1,first: 0,count: 1025,readable: true }
@@ -174,7 +175,7 @@ test "P12 Wasm validates unused capacity and Lua char preserves binary values" {
 
 /// Restrict an external numeric grant to access also declared by the program.
 /// Refuse a request for any range crossing a gap between declarations.
-pub fn admit_numeric(e: Executable,fields: [StateNumber],g: NumericGrant) fails { TransferError } {
+pub fn admit_numeric(e: Executable,fields: [StateField],g: NumericGrant) fails { TransferError } {
     validate_ranges(e.reads,fields)?
     validate_ranges(e.writes,fields)?
     if !g.readable && !g.writable { fail .Denied }
@@ -198,7 +199,7 @@ priv fn declared_range(ranges: [FieldRange],g: NumericGrant) fails { TransferErr
     fail .Denied
 }
 
-priv fn validate_ranges(ranges: [FieldRange],fields: [StateNumber]) fails { TransferError } {
+priv fn validate_ranges(ranges: [FieldRange],fields: [StateField]) fails { TransferError } {
     let index: u64 = 0
     for r in ranges {
         while index < fields.len() && fields[index].id < r.id { index += 1 }

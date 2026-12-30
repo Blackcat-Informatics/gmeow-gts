@@ -22,6 +22,7 @@ pub struct Pack {
     priv bodies: std.bytes.Bytes
 }
 
+/// An empty pack.
 pub fn Pack.new() -> Pack {
     Pack {
         keys: gts.hash.Contexts.new(), directory: std.bytes.Bytes.new(), bodies: std.bytes.Bytes.new(),

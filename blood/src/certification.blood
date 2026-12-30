@@ -77,7 +77,7 @@ priv fn check_carrier(s: Segment, i: u64, d: [u8]) fails { gts.cbor.Violation } 
         refuse(0, .ForbiddenCombination)?
     }
     let .Some(p) = e.payload else { fail gts.cbor.Violation { at: 0, reason: .WrongLength } }
-    certification_payload(d[p.from..p.to], offset, s.registry != REGISTRY_VERSION)?
+    certification_payload(d[p.from..p.to], offset, foreign_registry(s.registry))?
     if s.states.len() != 2 || s.lengths.len() != 3 { refuse(0, .ForbiddenCombination)? }
     let commit = s.states[1].envelope
     if commit.start != e.end || commit.frame_type != .Some(COMMIT) || commit.storage != .Plain

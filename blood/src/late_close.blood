@@ -1,0 +1,98 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The reasons for which `closing_suffix` appends no closing items.
+@derive(Copy, Eq, Show)
+pub enum CloseRefusal {
+    /// The file has no segment, stops short of its last byte or does not end at an item boundary.
+    IncompleteRead
+    /// The last segment does not declare the registry version that this engine writes.
+    OtherVersion
+    /// The segment already has a closing item or a closing index after its last frame.
+    AlreadyClosed
+    /// A dedicated closing form or sealed content prevents a clear index.
+    OtherClosingForm
+    /// The read leaves part of a claim unverified.
+    UnverifiedClaim
+}
+
+/// Prepare the closing items of the last segment of a file that another writer left open
+/// (P1-86a). Returns the index, the `offsets` item and the locator. The caller appends them in one
+/// write at the length of `d`, and only while the file still has that length.
+///
+/// The read uses access `whole`. It must verify each link, payload and content record of the
+/// segment and end at an item boundary. A segment with a labelled fold gets a full `index`. When
+/// the labelling is refused, the segment gets a `structural_index`, which makes no claim about the
+/// digest. No ordinary frame, commit or parity frame is added, so a segment whose last span has no
+/// parity keeps that state. Capacity and failures follow `read`. Hostile marks in `options` have
+/// no effect on the claims and are ignored.
+pub fn closing_suffix(d: [u8], options: ReadOptions) -> Vec<u8> fails { CloseRefusal, ReadStopped } {
+    let whole = ReadOptions { capacity: options.capacity.clone(), failure: options.failure }
+    let pending = provide { ReadSignal.Clear } {
+        let v = verifier(VerificationKeys {}, whole.capacity.cryptographic_units)?
+        let o = Openings {}
+        validated_input(d, whole, mut v, [], mut o, .None)?
+    }
+    if !pending.complete || pending.unavailable { fail .IncompleteRead }
+    if file_end(pending.state, pending.limit) is .Torn | .Undelimitable | .NotRead { fail .IncompleteRead }
+    let s = pending.state.segments[pending.state.segments.len() - 1]
+    if s.report.outcome != .Readable || s.registry != REGISTRY_VERSION { fail .OtherVersion }
+    if !s.closing.is_empty() { fail .AlreadyClosed }
+    if s.damaged_region { fail .UnverifiedClaim }
+
+    let w = Writer.new()
+    w.out.clear()
+    w.last = s.id
+    w.peaks = new_peaks(s.id)
+    let covered = Covered { head: s.id }
+    for i in 0..s.states.len() {
+        let frame = s.report.frames[i]
+        let kind = frame.frame_type ?? 0
+        if kind == KEYS || kind == SEALED || kind == SNAPSHOT || kind == CERTIFICATION || kind == STATE_PAGE {
+            fail .OtherClosingForm
+        }
+        if frame.link != .Linked || frame_integrity(frame) != .Intact || frame.fold is .Opaque(_) {
+            fail .UnverifiedClaim
+        }
+        if !s.states[i].ordinary { continue }
+        let .Some(id) = frame.effective_identifier else { fail .UnverifiedClaim }
+        if i + 1 == s.states.len() && (kind == INDEX || kind == STRUCTURAL_INDEX) { fail .AlreadyClosed }
+        if s.facts.get_view(i) is .Some(data) {
+            cover(mut covered, w.peaks.count - 1, kind, frame.fold, s.states[i].members, data)
+        } else {
+            cover(mut covered, w.peaks.count - 1, kind, frame.fold, s.states[i].members, FrameFacts {})
+        }
+        push_leaf(mut w.peaks, id)
+        w.last = id
+    }
+    w.types = move covered.types
+    w.directory = move covered.directory
+    w.locations = move covered.packs
+    let fold: Option<FoldIndex> = .None
+    if s.report.content_digest is .Present(digest) {
+        let predicates: Vec<(u64, u64)> = []
+        for id in s.graph.counts.keys_view() { predicates.push((id, s.graph.counts.get_cloned(id) ?? 0)) }
+        predicates.sort_by { a, b => a.0.cmp(b.0) }
+        fold = .Some(FoldIndex {
+            lines: line_count(s.graph), records: s.records + s.graph.records.len() + s.graph.values.len(),
+            blanks: s.graph.uses.blanks.len(), predicates: move predicates, digest,
+        })
+    }
+    write_index(mut w, fold)
+
+    let suffix = w.finish()
+    let indexed = suffix.len()
+    let tail = std.bytes.Bytes.new()
+    put_array(mut tail, 2)
+    put_uint(mut tail, OFFSETS)
+    put_array(mut tail, s.lengths.len() + 1)
+    for size in s.lengths { put_uint(mut tail, size) }
+    put_uint(mut tail, indexed)
+    let distance = indexed + tail.len()
+    tail.push_bytes(b"\x82\x03\x1b")
+    tail.push_u64_be(distance)
+    for b in tail.view_of() { suffix.push(b) }
+    suffix
+}

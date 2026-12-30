@@ -160,7 +160,7 @@ priv fn compare_changes(
     first
 }
 
-test "P7 forward access differs from whole access only by its table in clear and parity files" {
+test "P7 forward access differs from whole access only by its table in clear files" {
     let w = Writer.new()
     mixed_segment(mut w)?
     let file = w.finish_indexed(false)?
@@ -168,6 +168,9 @@ test "P7 forward access differs from whole access only by its table in clear and
     mixed_segment(mut next)?
     append(mut file, next.finish())
     assert compare_changes(file, VerificationKeys {}, 1)? == .None
+}
+
+test "P7 forward access differs from whole access only by its table in parity files" {
     assert compare_changes(protected_blob(4), VerificationKeys {}, 1)? == .None
 }
 
@@ -188,32 +191,38 @@ test "P7 forward access differs from whole access only by its table in sealed fi
     assert compare_changes(w.finish(), VerificationKeys {}, 1)? == .None
 }
 
-test "P7 forward access differs from whole access only by its table under a later registry" {
-    for registry in [2u8, 4] {
-        for critical in [0xf4u8, 0xf5] {
-            for transparent in [0xf4u8, 0xf5] {
-                let w = Writer.new()
-                let _ = w.blob(b"before", .None)
-                let at = w.out.len()
-                let c = std.bytes.Bytes.new()
-                c.push_bytes(b"\x81\x01")
-                let _ = emit(mut w, 77, c, b"new")
-                let _ = w.blob(b"after", .None)
-                suppress_term(mut w, b"\x82\x01\x00")
-                let _ = w.commit()
-                let frames = w.finish_indexed(false)?
-                frames[3] = registry
-                frames[at + 4] = critical
-                frames[at + 5] = transparent
-                // An unknown item kind and an unknown frame type stand together.
-                let file = frames[..at].to_vec()
-                append(mut file, b"\x82\x18\x4d\x01")
-                append(mut file, frames[at..])
-                relink(mut file)
-                assert compare_changes(file, VerificationKeys {}, 1)? == .None
-            }
+/// An unknown item kind and an unknown frame type under each combination of the frame's flags.
+priv fn compare_unknown(registry: u8) fails { ReadStopped, SealingInputRefused, Refused } {
+    for critical in [0xf4u8, 0xf5] {
+        for transparent in [0xf4u8, 0xf5] {
+            let w = Writer.new()
+            let _ = w.blob(b"before", .None)
+            let at = w.out.len()
+            let c = std.bytes.Bytes.new()
+            c.push_bytes(b"\x81\x01")
+            let _ = emit(mut w, 77, c, b"new")
+            let _ = w.blob(b"after", .None)
+            suppress_term(mut w, b"\x82\x01\x00")
+            let _ = w.commit()
+            let frames = w.finish_indexed(false)?
+            frames[3] = registry
+            frames[at + 4] = critical
+            frames[at + 5] = transparent
+            let file = frames[..at].to_vec()
+            append(mut file, b"\x82\x18\x4d\x01")
+            append(mut file, frames[at..])
+            relink(mut file)
+            assert compare_changes(file, VerificationKeys {}, 1)? == .None
         }
     }
+}
+
+test "P7 forward access differs from whole access only by its table under an earlier registry" {
+    compare_unknown(2)?
+}
+
+test "P7 forward access differs from whole access only by its table under a later registry" {
+    compare_unknown(4)?
 }
 
 test "P7 both accesses count hidden suppression and sealed frames under an opener without links" {
@@ -318,7 +327,7 @@ test "P7 a fault before a refused head decides every frame type alike under both
 
 test "P1 a parity geometry of a later registry gives no finding after the fold stops" {
     for option in [1u8, 3] {
-        for registry in [2u8, 4] {
+        for registry in [4u8, 5] {
             let w = Writer.new()
             let digest = w.keys.unit_digest(b"one")
             let c = std.bytes.Bytes.new()
@@ -474,11 +483,18 @@ test "P1 only an item whose structure fails loses framing and scans the item bef
     // The registry of the segment, the item, whether a linked frame follows, whether framing is lost.
     let cases: [(u8, Vec<u8>, bool, bool)] = [
         (3, move nothing, true, false),
-        // An unknown kind fails under registry 3 only. An assigned kind keeps its grammar under both.
-        (3, b"\x82\x07\x01".to_vec(), true, true),
+        // A kind outside version 1 fails under version 1 only, and its grammar is no term of the test.
+        (1, b"\x82\x07\x01".to_vec(), true, true),
+        (2, b"\x82\x07\x01".to_vec(), true, false),
+        (3, b"\x82\x07\x01".to_vec(), true, false),
         (4, b"\x82\x07\x01".to_vec(), true, false),
-        (3, b"\x82\x06\x01".to_vec(), true, true),
-        (4, b"\x82\x06\x01".to_vec(), true, true),
+        (1, locator.to_vec(), true, true),
+        (2, locator.to_vec(), true, false),
+        (3, b"\x82\x06\x01".to_vec(), true, false),
+        (4, b"\x82\x06\x01".to_vec(), true, false),
+        // A closing kind of version 1 keeps its grammar in every segment.
+        (3, b"\x82\x05\x01".to_vec(), true, true),
+        (4, b"\x82\x05\x01".to_vec(), true, true),
         // A well-formed closing item out of place passes, and its claim is not judged here.
         (3, locator.to_vec(), true, false),
         (4, locator.to_vec(), true, false),

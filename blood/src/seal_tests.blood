@@ -25,7 +25,67 @@ priv fn example_pack() -> Pack {
     p
 }
 
-test "P8 section 13.4 emits the complete sealed pack, member index and commit" {
+test "P8 section 13 example is rebuilt byte for byte and opens with its one finding" {
+    // The example segment declares registry version 2, which a reader reads and a writer no
+    // longer starts (P8-1). Its bytes come from the sealing primitives over the printed header.
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let w = Writer.new()
+    w.out.clear()
+    w.out.push_bytes(b"\x87\x01\x02\x02\x01\x81\x01\x81\x01\x81\x01")
+    let hashes = gts.hash.Contexts.new()
+    let h0 = hashes.header_id(w.out.view_of())
+    assert std.enc.hex_str(h0) == "3cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735"
+    w.opener_id = h0
+    w.last = h0
+    write_key(mut w, id, b"file-1", 0, b"")
+    assert std.enc.hex_str(w.last) == "9d0594814026d674acdd7e6d6b5129eeaadf2731760ce8a30eb6eca8735f94ef"
+    let unit = hashes.unit_digest(b"abc")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x82\x81\x83\x01\x81")
+    put_bytes(mut body, unit)
+    body.push_bytes(b"\x03\x43abc")
+    let inner = sealed_record(hashes, 9, b"\x82\x01\x03", body)?
+    assert inner.len() == 96
+    assert std.enc.hex_str(inner) == "8609820103182c58206866ca18c1bb3dede76969e9116f7feb78cd87e31d0758c71b8f6e30499a34568101582c82818301815820fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab034361626300000000000000"
+    let ad = seal_ad(h0, id, b"file-1", 0, 1)
+    assert ad.len() == 78
+    let commit: [u8; 32] = [0; 32]
+    let aead: [u8; 32] = [0; 32]
+    seal_keys(sk, mut aead, mut commit)
+    let sv = synthetic_value(commit, ad, inner)
+    assert std.enc.hex_str(sv) == "8d39c97fe3fff6d6cb75694d77b81f56e4d349e61fd9b29c6d2c16aaa070688d"
+    let start = w.out.len()
+    write_seal(mut w, sk, id, b"file-1", move inner)
+    assert w.out.len() - start == 229
+    assert std.enc.hex_str(w.out.view_of()[start..]) == "8b0212f5f483000158208d39c97fe3fff6d6cb75694d77b81f56e4d349e61fd9b29c6d2c16aaa070688d18705820d3aa94964f04ea99f62798c31cd26bc22273f5cef87739535c14b22babc81dd3810158704d8061d22b2b99f41f372d1b76b9ac35d78ed7a428de87ca60a3efd5294631492d6d8b77b6ffccaad9fb802cafd620537c482c99b53ca5178a7c1685f7f6d41ff09f38d67913b4c782b91320718c5d92d927069d6bee5b02e50569a0ebed3b4d6f9df0b7c28ecb19c1a99a1f6d2a754b582086ca2d5f6fbaf2a4735be3437568880f490e0752c8463386a8d12cbf2b9d923080"
+    assert std.enc.hex_str(w.last) == "86ca2d5f6fbaf2a4735be3437568880f490e0752c8463386a8d12cbf2b9d9230"
+    let entry = std.bytes.Bytes.new()
+    entry.push_bytes(b"\x81\x83")
+    put_bytes(mut entry, unit)
+    entry.push_bytes(b"\x01\x00")
+    let index = sealed_record(hashes, 10, b"\x82\x00\x01", entry)?
+    write_seal(mut w, sk, id, b"file-1", move index)
+    let file = w.finish()
+
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let opened = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    let s = opened.segments[0]
+    assert s.integrity == .Intact && s.frames[1].fold == .Folded
+    assert s.frames[1].findings.len() == 1
+    assert s.frames[1].findings[0].code == .UnreferencedUnit
+    assert s.frames[2].findings.is_empty()
+
+    let closed = read(file, ReadOptions {})?
+    assert closed.segments[0].frames[1].fold != .Folded
+    assert closed.visible.unopened_sealed == 2
+    let findings = closed.segments[0].frames[1].findings.clone()
+    assert findings.len() == 1 && findings[0].code == .SegmentKeyNotHeld
+    assert findings[0].count is .Some(n) && n == 2
+}
+
+test "P8 a sealed pack under registry 3 has the recorded bytes, member index and commit" {
     let sk: [u8; 32] = [0; 32]
     for i in 0..32 { sk[i] = i.to_u8() }
     let id: [u8; 32] = [17; 32]
@@ -441,7 +501,7 @@ test "P8 an opened frame is refused for depth in either root only where no typed
         // The inner record is a root of its own. An assigned type fixes the shape of its content.
         (3, 6, foreign_content.clone(), b"\x80".to_vec(), .None, .Some(.WrongType)),
         // A foreign type leaves the content open, so nothing decides before depth 1025.
-        (2, 99, foreign_content.clone(), b"\x80".to_vec(), .Some(.NestingDepth), .None),
+        (4, 99, foreign_content.clone(), b"\x80".to_vec(), .Some(.NestingDepth), .None),
     ]
     // Bit i is set when case i has another outcome.
     let wrong: u64 = 0
@@ -609,7 +669,7 @@ test "P8 a foreign registry leaves an unknown cipher, suite or sealed storage wi
     put_bytes(mut entry, id)
     entry.push_bytes(b"\x40\x40")
     // Cases: a known file, an unknown cipher, an unknown suite, an unknown storage tag and an unknown codec.
-    for registry in [2u8, 3] {
+    for registry in [4u8, 3] {
         for case in 0..5 {
             let w = Writer.new()
             w.out.set(3, registry)
@@ -642,7 +702,7 @@ test "P8 a foreign registry leaves an unknown cipher, suite or sealed storage wi
             // The opened pack holds one chunk that no recipe names, and no member index follows it (P8-45).
             let opened = seal.fold == .Folded && seal.findings.len() == 2 && seal.findings[0].code == .UnreferencedUnit
                 && seal.findings[1].code == .IndexClaimFailed && seal.findings[1].reason == .Some(.SealedMembers)
-            if registry == 2 {
+            if registry == 4 {
                 assert key.findings.is_empty() && key.fold == .Folded
                 if case == 1 {
                     assert seal.fold == .Opaque(.MissingKey) && seal.findings.len() == 1
@@ -721,7 +781,7 @@ test "P8 a frame to which several opaque reasons apply takes the first in the st
     for i in 0..cases.len() {
         let c = cases[i]
         let w = Writer.new()
-        w.out.set(3, 2)
+        w.out.set(3, 4)
         w.last = w.keys.header_id(w.out)
         w.opener_id = w.last
         w.peaks = new_peaks(w.last)
@@ -763,6 +823,35 @@ test "P7 the total decoded length counts a sealed frame for itself and again for
             let refused = false
             for f in frame.findings { if f.reason == .Some(.TotalDecoded) { refused = true } }
             assert refused != admitted
+        }
+    }
+}
+
+test "P8-33 an inner type of a later version stops the fold after its payload has verified" {
+    let sk: [u8; 32] = [5; 32]
+    let id: [u8; 32] = [6; 32]
+    for fault in [false, true] {
+        let w = start_version(gts.hash.Contexts.new(), false, .None, .None, false, 4)
+        write_key(mut w, id, b"", 0, b"")
+        let inner = sealed_record(w.keys, 12, b"\x80", b"\x01")?
+        // The digest of the inner payload stands after the type, the content and the length.
+        if fault { inner.set(6, inner.byte(6) ^ 1) }
+        write_seal(mut w, sk, id, b"", move inner)
+        let _ = w.blob(b"late", .None)
+        let _ = w.commit()
+        let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        let r = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, keys)?
+        let frames = r.segments[0].frames.clone()
+        assert r.visible.unopened_sealed == 1
+        assert frames[1].findings.len() == 1
+        if fault {
+            assert frames[1].findings[0].code == .DamagedFrame && frames[1].fold == .Opaque(.Damaged)
+            assert frames[2].fold == .Folded
+        } else {
+            let f = frames[1].findings[0]
+            assert f.code == .UnsupportedCritical && f.subject == .Some(.FrameType(SEALED))
+            assert frames[1].fold == .Opaque(.UnsupportedCritical) && frames[1].payload == .Verified
+            assert frames[2].fold == .Opaque(.Stopped) && frames[2].link == .Linked
         }
     }
 }

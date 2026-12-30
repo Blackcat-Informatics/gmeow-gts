@@ -173,22 +173,27 @@ pub fn check_leaf(cert: [u8],issuer: [u8],time: std.time.Timestamp,tsa: bool) fa
     verify_issued(cert,issuer)?
 }
 
+/// One entry of a revocation list. The certificate counts as revoked from the effective time
+/// on.
 pub struct RevokedLeaf {
     pub serial: Vec<u8>
     pub effective: std.time.Timestamp
 }
 
+/// The checked content of a complete revocation list signed by the issuer of its certificates.
 pub struct DirectList {
     pub issued: std.time.Timestamp
     pub expires: std.time.Timestamp
     pub revoked: Vec<RevokedLeaf> = []
 }
 
+/// True when the list covers `time` and was issued at most `age` seconds before it.
 pub fn DirectList.current(list: DirectList,time: std.time.Timestamp,age: i64) -> bool {
     time >= list.issued && time < list.expires && age >= 0 && age <= 9223372036
         && std.time.between(list.issued,time) <= std.time.seconds(age)
 }
 
+/// True when the list revokes the serial number of `cert` at or before `time`.
 pub fn DirectList.revokes(list: DirectList,cert: [u8],time: std.time.Timestamp) -> bool fails { InvalidEvidence } {
     let leaf = certificate(cert)?
     for entry in list.revoked {

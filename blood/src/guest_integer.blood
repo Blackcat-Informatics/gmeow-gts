@@ -8,6 +8,7 @@ namespace gts
 @derive(Copy,Eq)
 pub enum GuestWord { Wasm32, Wasm64, Lua }
 
+/// The integer operations that both guest languages share.
 @derive(Copy,Eq)
 pub enum IntegerOp { Add, Subtract, Negate, Multiply, Divide, Remainder, Left, Right }
 

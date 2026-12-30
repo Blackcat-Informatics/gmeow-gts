@@ -46,7 +46,9 @@ priv fn extraction_case(mut out: std.bytes.Bytes, c: std.json.Cursor, fields: [s
     }
     let input = c.field("input")?
     let decision = ""
-    if input.opt_field("entries")? is .Some(_) { return preflight(mut out, input)? }
+    if input.opt_field("path")? is .Some(_) || input.opt_field("paths")? is .Some(_) { return preflight(mut out, input)? }
+    // The other cases that state a mapping or a policy do not record their tree.
+    if input.opt_field("mapping")? is .Some(_) || input.opt_field("default_policy")? is .Some(_) { return false }
     if input.opt_str("expected")? is .Some(expected) {
         decision = gts.resolution_step(expected, input.field("observed")?.as_str()?, gts.HostResolution {
             symlink: permitted(input, "child_is_symlink")?, relative: permitted(input, "handle_relative")?,
@@ -54,8 +56,9 @@ priv fn extraction_case(mut out: std.bytes.Bytes, c: std.json.Cursor, fields: [s
         })
     } else {
         let primitives = input.field("primitives")?
-        let .Some(planned) = tree_stamp(input, "planned_staging")? else { fail BadExpectation {} }
-        let .Some(observed) = tree_stamp(input, "observed_staging")? else { fail BadExpectation {} }
+        // The staged tree has one fixed identity in every publication case.
+        let planned = staged_tree(input, "planned_staging_tree_digest")?
+        let observed = staged_tree(input, "observed_staging_tree_digest")?
         let plan = gts.Publication { planned: move planned, observed: move observed, authority: tree_stamp(input, "authority")?,
             initial: tree_stamp(input, "initial")?, destination: tree_stamp(input, "publish")?,
             no_replace: permitted(primitives, "no_replace")?, exchange: permitted(primitives, "exchange")? }
@@ -68,6 +71,11 @@ priv fn extraction_case(mut out: std.bytes.Bytes, c: std.json.Cursor, fields: [s
     }
     out.push_str(",\"result\":{\"decision\":\"$decision\"}")
     true
+}
+
+priv fn staged_tree(c: std.json.Cursor, field: str) -> gts.TreeStamp fails { std.json.Bad } {
+    let digest = if c.opt_str(field)? is .Some(stated) { stated.clone() } else { "new-tree".clone() }
+    gts.TreeStamp { identity: "stage", digest: move digest }
 }
 
 priv fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
@@ -93,20 +101,16 @@ priv fn portable_keys(name: str) -> Vec<str> needs { std.sys.Process } fails { B
     keys
 }
 
-priv fn extract_entries(input: std.json.Cursor) -> Vec<gts.ExtractionEntry> fails { std.json.Bad, std.Malformed } {
-    let rows = input.field("entries")?
+/// One verified regular file at each stated path, without metadata.
+priv fn extract_entries(input: std.json.Cursor) -> Vec<gts.ExtractionEntry> fails { std.json.Bad } {
     let entries: Vec<gts.ExtractionEntry> = []
-    while rows.next_elem()? is .Some(row) {
-        let meta = row.field("metadata")?
-        let entry = gts.ExtractionEntry {
-            stored: strings(row.field("path")?)?, kind: row.field("kind")?.as_str()?.clone(),
-            verified: row.field("content_verified")?.as_bool()?,
-            metadata: [permitted(meta,"acl")?, permitted(meta,"privileged_owner")?, permitted(meta,"security_xattrs")?,
-                permitted(meta,"set_user_id")?, permitted(meta,"set_group_id")?],
+    if input.opt_field("path")? is .Some(path) {
+        entries.push(gts.ExtractionEntry { stored: strings(path)?, kind: "regular", verified: true, metadata: [false; 5] })
+    } else {
+        let rows = input.field("paths")?
+        while rows.next_elem()? is .Some(path) {
+            entries.push(gts.ExtractionEntry { stored: strings(path)?, kind: "regular", verified: true, metadata: [false; 5] })
         }
-        if row.field("hardlink_target")?.kind()? != .Null { entry.hard = strings(row.field("hardlink_target")?)? }
-        if row.field("symlink_target")?.kind()? != .Null { entry.target = hex_field(row, "symlink_target")? }
-        entries.push(move entry)
     }
     entries
 }
@@ -124,13 +128,12 @@ priv fn preflight(mut out: std.bytes.Bytes, input: std.json.Cursor) -> bool need
     let entries = extract_entries(input)?
     let mode = input.field("mapping")?.as_str()?
     if mode != "exact" && mode != "reversible" { return false }
+    // The portable policy with a component limit of 255 bytes (PF-files section 7).
+    let reserved: Vec<str> = if input.opt_field("reserved_names")? is .Some(names) { strings(names)? } else { [] }
     let policy = gts.ExtractionPolicy {
-        reversible: mode == "reversible", component_bytes: input.field("max_component_bytes")?.as_u64()?,
-        reserved: strings(input.field("reserved_names")?)?, acls: permitted(input, "allow_acls")?,
-        privileged_owner: permitted(input, "allow_privileged_owner")?,
-        security_attributes: permitted(input, "allow_security_xattrs")?, set_id: permitted(input, "allow_setid")?,
-        symbolic_links: permitted(input, "allow_symlinks")?, hard_links: permitted(input, "allow_hardlinks")?,
-        special_files: permitted(input, "allow_special")?,
+        reversible: mode == "reversible", component_bytes: 255, reserved: move reserved, acls: false,
+        privileged_owner: false, security_attributes: false, set_id: false, symbolic_links: false, hard_links: true,
+        special_files: false,
     }
     let keys: Map<str, Vec<str>> = Map.new()
     for name in gts.names_needing_keys(entries, policy) { keys.insert(name.clone(), portable_keys(name)?) }

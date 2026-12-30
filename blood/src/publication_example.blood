@@ -75,6 +75,7 @@ priv fn seal_page(ad: [u8],salt: [u8;32],secret: [u8;32],plaintext: [u8]) -> std
     result
 }
 
+/// A published working-state example, with the bytes written and the bytes reserved for it.
 pub struct PublicationExample {
     pub segment: Vec<u8> = []
     pub written: u64 = 0
@@ -132,8 +133,8 @@ priv fn crate_segment(request: [u8], encrypted: bool, update: bool) -> Publicati
         let old = image.clone()
         if publish {
             let fields = [
-                StateNumber { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
-                StateNumber { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
+                StateField { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
+                StateField { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
             ]
             edit_state_number(mut image,[64,68],fields,2,7,.Some(std.bytes.load_u16_le(request,193).to_u64()))?
         }
@@ -210,8 +211,8 @@ pub fn crate_layout(request: [u8]) -> ClearLayout fails { ImageError } {
         definition: stored_id(request,gts.cbor.Span { from: 40,to: 72 }),
         definition_bytes: request[73].to_u64(), initial: gts.hash.Contexts.new().unit_digest(image),
         pages: [64,68],fields: [
-            StateNumber { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
-            StateNumber { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
+            StateField { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
+            StateField { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
         ],
     }
 }

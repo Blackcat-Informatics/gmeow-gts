@@ -97,6 +97,7 @@ pub fn directory_proof(d: [u8],n: u64,i: u64) -> Vec<u8> fails { RecoveryError }
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// The work spent on one page proof, in chunks and sibling digests read and bytes hashed.
 @derive(Copy,Eq,Show)
 pub struct DirectoryCost {
     pub chunks: u64
@@ -185,6 +186,7 @@ test "P12 directory proofs enforce size before hashing and bind split identifier
     assert swapped is .Err(.Invalid)
 }
 
+/// A subtree whose digest changed, given by its first leaf and its number of leaves.
 @derive(Copy)
 pub struct ChangedNode {
     pub first: u64

@@ -17,6 +17,7 @@ pub struct DescriptorOffer {
     pub trusted: bool
     pub withheld: bool = false
     pub candidates: bool = false
+    pub witness: bool = false
     pub exclusion: bool = false
     pub bound: Option<u64> = .None
 }
@@ -44,6 +45,14 @@ pub struct DescriptorDecision {
     pub upper: Option<u64> = .None
 }
 
+/// Whether a target states what its kind and revision fix (P10 4.7 and 8.7). At revision 1 the
+/// text fixes the coverage code of kinds 3 and 4 only. It fixes no code for kinds 1 and 2, and
+/// no served class for any of the four.
+priv fn fits_law(kind: u64, revision: u64, law: (u64, Vec<u64>), coverage: u64, serves: [u64]) -> bool {
+    if revision == 1 && kind <= 2 { return true }
+    coverage == law.0 && (revision == 1 && kind <= 4 || serves == law.1.view_of())
+}
+
 priv fn descriptor_law(kind: u64, revision: u64) -> Option<(u64,Vec<u64>)> {
     if revision != 1 && !(revision == 2 && kind >= 1 && kind <= 3) { return .None }
     match kind {
@@ -63,9 +72,10 @@ priv fn descriptor_issue(d: DescriptorOffer) -> Option<str> {
     if d.revision != 1 { return .Some("unsupported") }
     let .Some(law) = descriptor_law(d.kind,d.revision) else { return .Some("unsupported") }
     if d.requirement < 1 || d.requirement > 2 || d.coverage < 1 || d.coverage > 4 { return .Some("unsupported") }
-    if !d.valid_payload || d.coverage != law.0 || d.serves != law.1 { return .Some("payload") }
+    if !d.valid_payload || !fits_law(d.kind, d.revision, law, d.coverage, d.serves) { return .Some("payload") }
     if !d.same_binding { return .Some("binding") }
-    if !d.trusted && d.coverage != 3 { return .Some("unverified") }
+    // QS-15 marks an unverified exclusion, bound or witness. A candidate list claims none of them.
+    if !d.trusted && (d.coverage == 1 || d.coverage == 4 || d.witness) { return .Some("unverified") }
     .None
 }
 

@@ -98,3 +98,20 @@ pub fn check_wrap_example(
     emit(pk, r.id, info, shared, key, nonce, enc, wrapped, opened)
     true
 }
+
+/// Reproduce the complete segment of the P8 section 13 example under the registry version that
+/// its header records. The published example declares version 2. A writer never starts such a
+/// segment (P2-15), so the function returns only whether every byte agrees.
+pub fn check_sealed_example(input: [u8], segment_key: [u8; 32], key_id: [u8; 32]) -> bool {
+    if input.len() < 4 || input[3] == 0 || input[3].to_u64() > REGISTRY_VERSION { return false }
+    let p = Pack.new()
+    let w = Writer.new()
+    let prepared: Option<SealPlan> = try {
+        let _ = p.chunk(b"abc")?
+        let _ = w.pack(move p)?
+        w.prepare_sealed()?
+    }
+    let .Some(plan) = move prepared else { return false }
+    plan.opener = start_version(gts.hash.Contexts.new(), false, .None, .None, false, input[3].to_u64())
+    emit_plan(move plan, segment_key, key_id, b"file-1", 0, b"").view_of() == input
+}

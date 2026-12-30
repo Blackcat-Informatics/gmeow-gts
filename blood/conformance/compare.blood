@@ -484,12 +484,25 @@ priv fn regenerate(input: [u8], cut: u64, options: gts.ReadOptions) -> Vec<u8> f
     writer.finish()
 }
 
+/// The offset of the registry version in a resync item: the array head, the kind, the
+/// generation, a 16-byte marker with its head, and the version.
+const RESYNC_VERSION: u64 = 20
+
 priv fn check_filler(
     mut o: Outcome, input: [u8], start: u64, label: str, options: gts.ReadOptions,
 ) fails { BadExpectation } {
     let (cut, count, end) = filler_cut(input, start)?
     if label != "cut-$count" { fail BadExpectation {} }
     let suffix = regenerate(input, cut, options)?
+    // A new opener declares version 3 (P2-15). Some recorded items declare an earlier one.
+    // Put that one byte and its dependent identifier in place, so every other byte is compared.
+    let version = start - cut + RESYNC_VERSION
+    let last = suffix.len() - 32
+    if end - cut == suffix.len() && input[cut + version] < 3 && suffix[version] == 3 {
+        suffix[version] = input[cut + version]
+        let id = gts.hash.Contexts.new().resync_id(suffix.view_of()[start - cut + 1..last - 2])
+        for i in 0..32 { suffix[last + i] = id[i] }
+    }
     if suffix.view_of() != input[cut..end] {
         differ(mut o, "filler and restart", input[cut..end], suffix)
     }

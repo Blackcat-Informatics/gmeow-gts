@@ -11,10 +11,11 @@ pub struct ClearLayout {
     pub definition_bytes: u64
     pub initial: [u8;32]
     pub pages: Vec<u64>
-    pub fields: Vec<StateNumber>
+    pub fields: Vec<StateField>
     pub binary_page_bytes: u64 = 0
 }
 
+/// The state selected by the newest complete decision, with the request that produced it.
 pub struct RecoveredImage {
     pub revision: u64
     pub decision: u64
@@ -26,6 +27,7 @@ pub struct RecoveredImage {
     pub request: [u8;32]
 }
 
+/// Why a working state was not recovered or changed.
 @derive(Copy,Eq,Show)
 pub enum RecoveryError {
     Unavailable
@@ -231,6 +233,7 @@ pub fn recover_clear(d: [u8], layout: ClearLayout) -> RecoveredImage fails { Rec
     f.recover(d,layout)?
 }
 
+/// One requested change. `expected` is the generation that it replaces.
 pub struct ClearUpdate {
     pub expected: u64
     pub invocation: [u8;32]
@@ -238,6 +241,7 @@ pub struct ClearUpdate {
     pub image: Vec<u8>
 }
 
+/// An update prepared in memory. Nothing is stored until it is published.
 pub struct ClearCandidate {
     pub segment: Vec<u8>
     pub written: u64
@@ -525,7 +529,7 @@ pub fn initialize_clear(l: ClearLayout,image: [u8]) -> Vec<u8> fails { RecoveryE
 test "P12 restart at every changed byte selects only a complete decision" {
     let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 37,
         initial: AssetPin.of(b"\x00\x00").digest,pages: [1,1],
-        fields: [StateNumber { id: 1,count: 2,first: 0,width: 8,stride: 8,maximum: 255 }] }
+        fields: [StateField { id: 1,count: 2,first: 0,width: 8,stride: 8,maximum: 255 }] }
     let d = initialize_clear(l,b"\x00\x00")?
     let f = clear_file(d,l)?
     let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: [1,2] }
@@ -570,7 +574,7 @@ test "P12 restart at every changed byte selects only a complete decision" {
 test "P12 recovery rejects missing and displaced slots, bad terminal commits and nonconsecutive decisions" {
     let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 37,
         initial: AssetPin.of(b"\x00").digest,pages: [1],
-        fields: [StateNumber { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
+        fields: [StateField { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
     let d = initialize_clear(l,b"\x00")?
     let f = clear_file(d,l)?
     let short = try { recover_clear(d[..f.slots[2].start-2],l)? }
@@ -694,6 +698,7 @@ pub struct Continuity {
     pub version: bool
 }
 
+/// The operation that needs a verified state.
 @derive(Copy)
 pub enum VerificationUse {
     Publication
@@ -704,6 +709,8 @@ pub enum VerificationUse {
     Handoff
  }
 
+/// True when the operation must verify the complete state again. Only a publication with every
+/// property may reuse earlier results.
 pub fn Continuity.full_required(c: Continuity,operation: VerificationUse) -> bool {
     !(operation is .Publication) || !c.baseline || !c.exclusive || !c.integrity || !c.grant || !c.version
 }

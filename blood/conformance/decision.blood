@@ -21,6 +21,9 @@ priv fn proof_release(prefix: [u8],request: [u8]) -> (gts.ClearLayout,gts.Frozen
     if schema != std.enc.hex_decode_vec("8188016662696e617279636f6e656562797465731841810181018101")?
         || layout != std.enc.hex_decode_vec("818501001902001902008101")?
         || image != [0u8;4160] || gts.AssetPin.of(d) != pin { fail BadExpectation {} }
+    let resolved = gts.resolve_state(d,[schema.clone(),layout.clone(),image.clone()]) catch { _ => { fail BadExpectation {} } }
+    if resolved.fields.len() != 1 || resolved.fields[0].kind != .Bytes || resolved.fields[0].count != 65
+        || resolved.fields[0].width != 512 || resolved.definition.pages.len() != 65 { fail BadExpectation {} }
     let fields = record(d,gts.cbor.Span { from: 0,to: d.len() },10)?
     let instance = octets(d,fields[2])?
     if observation_text(d,fields[0])? != "gts2 state" || number(d,fields[1])? != 1

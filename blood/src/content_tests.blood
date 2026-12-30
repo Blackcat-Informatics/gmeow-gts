@@ -3,7 +3,7 @@
 
 namespace gts
 
-test "registry 3 alone is current and the actual header bytes govern every foreign link" {
+test "P2-56 only a version above 3 is foreign and the header bytes govern every link" {
     for version in [1u8, 2, 3, 4] {
         let d: Vec<u8> = []
         append(mut d, PLAIN)
@@ -16,7 +16,7 @@ test "registry 3 alone is current and the actual header bytes govern every forei
         assert segment.header_identifier == .Some(header)
         assert segment.frames[0].link == .Linked && segment.frames[0].payload == .Verified
         assert r.blobs is .Some(blobs) && blobs.len() == 1
-        if version == 3 {
+        if version <= 3 {
             assert segment.findings.is_empty()
         } else {
             assert segment.findings.len() == 1
@@ -28,7 +28,7 @@ test "registry 3 alone is current and the actual header bytes govern every forei
 test "closed grammar violations of unknown foreign items retain both findings" {
     let d: Vec<u8> = []
     append(mut d, PLAIN)
-    d[3] = 2
+    d[3] = 4
     append(mut d, b"\x82\x07\xa0")
     let r = read(d, ReadOptions {})?
     assert r.segments.len() == 1 && r.segments[0].items == 2

@@ -210,12 +210,15 @@ priv fn inner_admission(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fai
         if c.field("inner_storage_tag")?.as_u64()? != 3 { return false }
         d.push_bytes(b"\x81\x03")
     } else {
-        let storage = c.field("inner_storage")?
-        let tag = next_part(mut storage)?.as_u64()?
-        if tag == 1 { d.push_bytes(b"\x81\x01") }
-        else if tag == 2 && next_part(mut storage)?.as_u64()? == 1 { d.push_bytes(b"\x82\x02\x01") }
-        else { return false }
-        if storage.next_elem()? is .Some(_) { return false }
+        // A case that records no storage concerns the type alone.
+        if c.opt_field("inner_storage")? is .Some(stated) {
+            let storage = stated
+            let tag = next_part(mut storage)?.as_u64()?
+            if tag == 1 { d.push_bytes(b"\x81\x01") }
+            else if tag == 2 && next_part(mut storage)?.as_u64()? == 1 { d.push_bytes(b"\x82\x02\x01") }
+            else { return false }
+            if storage.next_elem()? is .Some(_) { return false }
+        } else { d.push_bytes(b"\x81\x01") }
     }
     d.push_bytes(b"\x43\x82\x02\x80")
     let padding = c.str_or("padding","valid")?
@@ -226,6 +229,6 @@ priv fn inner_admission(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fai
         out.push_str(",\"finding\":\"malformed_value\",\"opaque_reason\":\"malformed\",\"reason\":\"${reason.label()}\"")
     } else { out.push_str(",\"finding\":null,\"opaque_reason\":null,\"reason\":null") }
     if reference { out.push_str(",\"reference_lookups\":0") }
-    else { out.push_str(",\"decompressions\":0") }
+    else if c.opt_field("decompressions")? is .Some(_) { out.push_str(",\"decompressions\":0") }
     true
 }

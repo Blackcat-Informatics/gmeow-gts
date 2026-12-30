@@ -119,14 +119,14 @@ test "P11 missing commit and partial commit are torn but another complete frame 
     }
     for end in boundary..complete {
         let r = verify_archive(file[..end], p)
-        assert r.status == 6 && r.chain.is_empty() && r.offset == .None
+        assert r.status == .Torn && r.chain.is_empty() && r.offset == .None
     }
     let checked = verify_archive(file[..complete], p)
-    assert checked.status == 4 && checked.hashes == [2u64]
+    assert checked.status == .Invalid && checked.hashes == [EvidenceOutcome.Invalid]
     let invalid = verify_archive(file, p)
-    assert invalid.status == 4 && invalid.offset == .None
+    assert invalid.status == .Invalid && invalid.offset == .None
     p.items = 3
-    assert verify_archive(file, p).status == 7
+    assert verify_archive(file, p).status == .Refused
 }
 
 test "P11 unseen checkpoint outranks no carrier but never a torn item or refusal" {
@@ -140,19 +140,19 @@ test "P11 unseen checkpoint outranks no carrier but never a torn item or refusal
         scan: file.len(),
     }
     let empty = verify_archive(file,p)
-    assert empty.status == 3 && empty.relation == 1
+    assert empty.status == .Absent && empty.relation == .NotSupplied
     assert empty.chain.is_empty() && empty.offset == .None
     assert empty.hashes.is_empty() && empty.signers.is_empty()
     p.checkpoint = .Some(ArchiveHead {
         sequence: 1, offset: file.len(), length: 512, sha: [1u8;64], sha3: [2u8;64],
     })
     let unseen = verify_archive(file,p)
-    assert unseen.status == 8 && unseen.relation == 4
+    assert unseen.status == .CheckpointMismatch && unseen.relation == .Unseen
     assert unseen.chain.is_empty() && unseen.offset == .None
     let torn = verify_archive(file[..file.len()-1],p)
-    assert torn.status == 6 && torn.relation == 4
+    assert torn.status == .Torn && torn.relation == .Unseen
     p.scan -= 1
     let refused = verify_archive(file,p)
-    assert refused.status == 7 && refused.relation == 4
+    assert refused.status == .Refused && refused.relation == .Unseen
     assert refused.chain.is_empty() && refused.hashes.is_empty() && refused.signers.is_empty()
 }

@@ -80,7 +80,6 @@ priv fn registry_tables(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { s
     if !sequence(data.field("opaque_reason_precedence")?, order)? { return false }
     let names = core_contexts()
     names.push("recipient_key_id")
-    names.push("secure_acceptance")
     if width(contexts)? != names.len() { return false }
     let equal: u64 = 0
     for i in 0..names.len() {
@@ -158,10 +157,10 @@ priv fn registry_tables(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { s
         if !sequence(line, entry)? { return false }
     }
     if history.next_elem()? is .Some(_) { return false }
-    out.push_str(",\"result\":{\"data_bytes\":${input.len()},\"sealing_assignments\":")
-    let _ = assignments(data.field("sealing_assignments")?, sealing, mut out)?
-    out.push_str(",\"section_9b\":")
-    let added = assignments(data.field("section_9b")?, additions, mut out)?
+    out.push_str(",\"result\":{\"data_bytes\":${input.len()},\"version_2_additions\":")
+    let _ = assignments(data.field("version_2_additions")?, sealing, mut out)?
+    out.push_str(",\"version_3_additions\":")
+    let added = assignments(data.field("version_3_additions")?, additions, mut out)?
     let profiles = width(enums.field("profile")?)?
     let algorithm = enums.field("signature_algorithm")?.field("2")?.as_str()?
     out.push_str(",\"signature_algorithm\":{\"2\":\"$algorithm\"},\"signature_invalid_reasons\":")
@@ -169,7 +168,7 @@ priv fn registry_tables(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { s
     out.push_str(",\"differences\":${names.len() - equal},\"compared\":{\"enumeration_tables\":${tables.len() + 2},")
     out.push_str("\"hash_contexts\":${names.len()},\"hash_context_digests_equal\":$equal,\"severities\":$count,")
     out.push_str("\"reasons\":$n,\"allowed_lists\":$count,\"field_rows\":$count,\"opaque_precedence\":${order.len()},")
-    out.push_str("\"assignment_log_rows\":${log.len()},\"frame_types\":${width(columns)?},\"profiles\":$profiles,\"section_9b_assignments\":$added}}")
+    out.push_str("\"assignment_log_rows\":${log.len()},\"frame_types\":${width(columns)?},\"profiles\":$profiles,\"version_3_assignments\":$added}}")
     true
 }
 
@@ -337,13 +336,14 @@ priv fn registry_rules() -> Vec<(gts.FindingCode, str, Vec<u64>)> {
     ]
 }
 
+/// The assignment log of P2 section 9b, with each proposal named by its link text.
 priv fn registry_log() -> Vec<Vec<str>> {
     [
-        ["none: the values of sections 4 to 6 and 8 but the profile table", "3", "every enumeration of those sections but profile", "as listed", "assigned"],
+        ["none: the values of sections 4 to 6 and 8 but the profile table", "1", "every enumeration of those sections but profile", "as listed", "assigned"],
         ["none: the values of the profile table", "profile", "profile", "as listed", "assigned"],
-        ["none: the values that P8 lists and sealing_refusal_reason of section 9", "3", "as P8 and section 9 list", "as P8 and section 9 list", "assigned"],
+        ["none: the values that P8 lists and sealing_refusal_reason of section 9", "2", "as P8 and section 9 list", "as P8 and section 9 list", "assigned"],
         ["Queryable snapshots", "3", "frame_type", "19", "assigned"],
-        ["none: assigned with part P11", "3", "frame_type", "20", "assigned"],
+        ["Exact-byte certification", "3", "frame_type", "20", "assigned"],
         ["Structural closing index", "3", "frame_type", "21", "assigned"],
         ["Segment summary", "3", "frame_type", "22", "assigned"],
         ["Segment summary", "3", "summary_kind, summary_law", "1–2 each", "assigned"],
@@ -361,8 +361,7 @@ priv fn registry_log() -> Vec<Vec<str>> {
         ["Source indexes", "3", "frame_type", "26", "assigned"],
         ["Source indexes", "3", "source_index_family", "1–6", "assigned"],
         ["Source indexes", "3", "source_index_revision", "1", "assigned"],
-        ["Source indexes", "3", "reason", "105", "assigned"],
-        ["Final text corrections", "3", "hash_context", "17", "assigned"]
+        ["Source indexes", "3", "reason", "105", "assigned"]
     ]
 }
 
@@ -383,7 +382,6 @@ priv fn registry_sealing() -> Vec<(str, u64, str)> {
 
 priv fn registry_additions() -> Vec<(str, u64, str)> {
     [
-        ("hash_context", 17, "secure_acceptance"),
         ("frame_type", 19, "snapshot certification structural_index summary state_page executable string_index source_index"),
         ("source_index_family", 1, "binding statement suppression adjacency dictionary typed_value"),
         ("source_index_revision", 1, "postings"),

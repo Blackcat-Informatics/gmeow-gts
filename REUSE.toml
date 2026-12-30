@@ -13,6 +13,7 @@ path = [
   "blood/line_witnesses.json",
   "blood/editorial_lines.json",
   "blood/author_lines.json",
+  "blood/unresolved_jobs.json",
   "go/go.mod",
   "go/go.sum",
   "ts/package.json",

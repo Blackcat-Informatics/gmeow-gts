@@ -25,6 +25,7 @@ priv struct Tally {
     round_trip_errors: u64 = 0
     compact_exact: u64 = 0
     compact_heads: u64 = 0
+    compact_earlier: u64 = 0
     compact_errors: u64 = 0
     canonical_levels: u64 = 0
     canonical_errors: u64 = 0
@@ -606,7 +607,7 @@ priv fn run_case(
     defer sealing.wipe()
     sealing_input(c, mut sealing)?
     if name == "p8-seal-kat.json" && current {
-        let exact = seal_example(mut run.lines, input, sealing)?
+        let exact = seal_example(input, sealing)?
         record_sealing(mut run, name, c, exact)?
     }
     let compact: Option<CompactMatch> = .None
@@ -646,6 +647,7 @@ priv fn run_case(
         match result {
             .Exact => { tally.compact_exact += 1 }
             .SameHead => { tally.compact_heads += 1 }
+            .EarlierOpener => { tally.compact_earlier += 1 }
             .Different => {
                 tally.compact_errors += 1
                 note_difference(mut o, "compaction result differs")
@@ -853,8 +855,8 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
     if t.round_trips > 0 {
         out.push_str("$part $group canonical round trips: ${t.round_trips} compared, ${t.round_trip_errors} mismatched\n")
     }
-    if t.compact_exact + t.compact_heads + t.compact_errors > 0 {
-        out.push_str("$part $group compaction: ${t.compact_exact} exact, ${t.compact_heads} same head with different storage, ${t.compact_errors} mismatched\n")
+    if t.compact_exact + t.compact_heads + t.compact_earlier + t.compact_errors > 0 {
+        out.push_str("$part $group compaction: ${t.compact_exact} exact, ${t.compact_heads} same head with different storage, ${t.compact_earlier} equal in content to an output with an earlier opener, ${t.compact_errors} mismatched\n")
     }
     if t.canonical_levels > 0 {
         out.push_str("$part $group canonical levels: ${t.canonical_levels} compared, ${t.canonical_errors} mismatched\n")

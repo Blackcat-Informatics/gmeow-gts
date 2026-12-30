@@ -226,7 +226,7 @@ priv fn private_block(
     defer plain.zeroize()
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(plain, 0) else { fail .Structure }
-    let inner = read_inner(mut w, plain, end, false) catch { _ => { fail SnapshotFailure.Structure } }
+    let inner = read_inner(mut w, plain, end, REGISTRY_VERSION) catch { _ => { fail SnapshotFailure.Structure } }
     let body = plain.view_of()[inner.payload.from..inner.payload.to]
     let digest = gts.hash.Contexts.new().payload_digest(body)
     if inner.tag != 11 || inner.length != e.decoded || body.len() != e.decoded || digest != inner.digest

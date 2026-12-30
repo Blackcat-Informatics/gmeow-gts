@@ -11,6 +11,7 @@ pub enum Fold {
     Opaque(Opaque)
 }
 
+/// The P2 reasons for which a frame contributes nothing to the fold.
 @derive(Copy, Eq, Show)
 pub enum Opaque {
     Damaged
@@ -24,6 +25,7 @@ pub enum Opaque {
     MissingKey
 }
 
+/// Append the P7 `fold_state`.
 pub fn Fold.encode(value: Fold, mut out: std.bytes.Bytes) {
     match value {
         .Folded => out.push_bytes(b"\x81\x01")

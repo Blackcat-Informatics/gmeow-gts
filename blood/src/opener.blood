@@ -47,7 +47,7 @@ priv fn read_claims(d: [u8], mut at: u64, mut f: OpenerFields) fails { gts.cbor.
     if f.registry_version == 0 { refuse(start, .OutOfRange)? }
     start = at
     f.hash_algorithm = gts.cbor.read_uint(d, mut at)?
-    if f.hash_algorithm == 0 || f.hash_algorithm > 1 && f.registry_version == REGISTRY_VERSION {
+    if f.hash_algorithm == 0 || f.hash_algorithm > 1 && !foreign_registry(f.registry_version) {
         refuse(start, .UnregisteredValue)?
     }
     if gts.cbor.read_option(d, mut at)? {
@@ -84,7 +84,7 @@ priv fn read_header(d: [u8], from: u64, mut f: OpenerFields) fails { gts.cbor.Vi
         let start = at
         let form = gts.cbor.read_uint(d, mut at)?
         f.canonical = .Some(form)
-        if form == 0 || form > 1 && f.registry_version == REGISTRY_VERSION {
+        if form == 0 || form > 1 && !foreign_registry(f.registry_version) {
             refuse(start, .UnregisteredValue)?
         }
     }

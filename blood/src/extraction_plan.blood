@@ -70,9 +70,15 @@ pub fn names_needing_keys(entries: [ExtractionEntry], policy: ExtractionPolicy) 
     names
 }
 
+/// The first entry of a stored path. The entries stand in path order.
 priv fn stored_place(entries: [ExtractionEntry], path: [str]) -> Option<u64> {
-    for i in 0..entries.len() { if entries[i].stored.view_of() == path { return .Some(i) } }
-    .None
+    let low: u64 = 0
+    let high = entries.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if path_order(entries[middle].stored, path) == .Less { low = middle + 1 } else { high = middle }
+    }
+    if low < entries.len() && entries[low].stored.view_of() == path { .Some(low) } else { .None }
 }
 
 priv fn map_components(
@@ -82,7 +88,9 @@ priv fn map_components(
     let reserved: Vec<Vec<str>> = []
     for name in policy.reserved { if name_keys(name, others) is .Some(keys) { reserved.push(keys.clone()) } }
     if ascii_keys(".gts2-control") is .Some(keys) { reserved.push(keys.clone()) }
-    let prior: Vec<Vec<str>> = []
+    // Each key of each mapped name, by its kind and the mapped parent. No
+    // mapped name and no key of one contains a slash.
+    let seen: Set<str> = Set.new()
     for i in 0..entries.len() {
         let host: Vec<str> = []
         let last: Vec<str> = []
@@ -104,18 +112,14 @@ priv fn map_components(
             host.push(pair.0.clone())
         }
         if !last.is_empty() {
-            let depth = host.len() - 1
-            for j in 0..i {
-                if prior[j].is_empty() || entries[j].host.len() != host.len()
-                    || entries[j].host[0..depth] != host[0..depth] { continue }
-                for k in 0..7 {
-                    if prior[j][k] == last[k] {
-                        refusals.push(ExtractionRefusal { entry: i, code: "host_collision", detail: COLLISION_KEYS[k].clone() })
-                    }
+            let parent = ""
+            for name in host[0..host.len() - 1] { parent = "$parent/$name" }
+            for k in 0..7 {
+                if !seen.insert("$k$parent/${last[k]}") {
+                    refusals.push(ExtractionRefusal { entry: i, code: "host_collision", detail: COLLISION_KEYS[k].clone() })
                 }
             }
         }
-        prior.push(move last)
         entries[i].host = move host
     }
 }

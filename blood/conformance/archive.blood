@@ -93,7 +93,7 @@ priv fn archive_head_json(mut out: std.bytes.Bytes,h: gts.ArchiveHead) {
 }
 
 priv fn archive_positive(mut out: std.bytes.Bytes,r: gts.ArchiveResult,p: gts.ArchivePolicy) -> bool fails { BadExpectation } {
-    if r.status != 1 || r.chain.is_empty() { fail BadExpectation {} }
+    if r.status != .Certified || r.chain.is_empty() { fail BadExpectation {} }
     let last = r.chain[r.chain.len()-1]
     out.push_str(",\"seq\":${last.head.sequence},\"head\":")
     archive_head_json(mut out,last.head)
@@ -162,16 +162,15 @@ priv fn archive_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: st
     let r = gts.verify_archive(d,policy)
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
     if positive { return archive_positive(mut out,r,policy)? }
-    let statuses = ["","certified","uncertified_suffix","no_carrier","invalid","untrusted","torn","refused","checkpoint_unseen"]
     if generic {
         let read = gts.read(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
         if read.end != .AtValidCommit || read.segments.is_empty() { fail BadExpectation {} }
         let segment = read.segments[read.segments.len()-1]
         if segment.frames.len() != 2 || !segment.frames[0].findings.is_empty() { fail BadExpectation {} }
-        out.push_str(",\"finding\":null,\"explicit_status\":\"${statuses[r.status]}\"")
+        out.push_str(",\"finding\":null,\"explicit_status\":\"${r.status.label()}\"")
         return true
     }
-    out.push_str(",\"expect\":{\"status\":\"${statuses[r.status]}\",\"head\":")
+    out.push_str(",\"expect\":{\"status\":\"${r.status.label()}\",\"head\":")
     if r.chain.is_empty() { out.push_str("null") }
     else {
         let h = r.chain[r.chain.len()-1].head
@@ -186,12 +185,8 @@ priv fn archive_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: st
         }
         if !found { fail BadExpectation {} }
     }
-    if r.relation != 1 {
-        let relations = ["","not_supplied","exact","ancestor","unseen"]
-        out.push_str(",\"checkpoint_relation\":\"${relations[r.relation]}\"")
-    }
-    if index <= 12 || index == 25 || index == 29 || index >= 40 {
-        out.push_str(",\"certification_hex\":\"${std.enc.hex_str(r.encode())}\"")
+    if r.relation != .NotSupplied {
+        out.push_str(",\"checkpoint_relation\":\"${r.relation.label()}\"")
     }
     out.push_str("}")
     true

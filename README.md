@@ -43,6 +43,8 @@ identifies the first review snapshot. Cite the commit when reporting a finding a
 
 The released packages predate v2. The repository contains **six interoperable full engines** (Rust, Python, Go, TypeScript,
 Smalltalk/Pharo, Kotlin/JVM) for the earlier format. Their test results apply to that release line.
+The [Blood engine](blood/README.md) implements v2 from the text of the specification. Its checks bind lines of the text to
+the tests that exercise them, and list the lines and corpus records that have no such test. It is unreleased.
 Runtime support policy: Python >=3.13, Node.js >=22.16.0, and Go 1.27.5 (the Go module requires the Go 1.27 toolchain for `crypto/mldsa`).
 The [command availability matrix](docs/CLI-COMMANDS.md) lists the current engine commands.
 

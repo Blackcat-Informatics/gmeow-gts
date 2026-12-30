@@ -12,6 +12,7 @@ pub enum FactorKind {
     Sym
 }
 
+/// One factor of the order of an automorphism group.
 @derive(Copy, Eq, Show)
 pub struct GroupFactor {
     pub kind: FactorKind

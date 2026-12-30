@@ -39,7 +39,7 @@ priv fn validation_time(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job
         ],
     }
     let verified = gts.verify_archive(d,policy)
-    if verified.status != 1 || verified.chain.len() != 1 { fail BadExpectation {} }
+    if verified.status != .Certified || verified.chain.len() != 1 { fail BadExpectation {} }
     let head = verified.chain[0].head
     if head.offset != prefix.bytes.len() || head.sequence != 1 || head.length != suffix.bytes.len() { fail BadExpectation {} }
     let time = verified.chain[0].evaluated

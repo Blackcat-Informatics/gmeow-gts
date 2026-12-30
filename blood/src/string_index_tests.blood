@@ -67,9 +67,9 @@ test "P7 collection counts repeated encodings and scans overlaps across successi
     let exact = evidence.select_collection(scope, requests, b"aaa", out.len())
     assert exact is .Results(items) && items.len() == 3 && items[0] == items[2] && items[1].target == empty
     let short = evidence.select_collection(scope, requests, b"aaa", out.len() - 1)
-    out.clear()
-    short.encode(mut out)
-    assert out.view_of() == b"\x81\x02"
+    assert short is .Refused
+    // The decision is measured as ASCII text (P7 section 3.9d).
+    assert out.view_of()[..9] == b"\x84\x67unknown"
     let unit = StreamUnit { segment: 0, target: a }
     let gap = StreamUnit { segment: 0, target: empty }
     let matches = evidence.scan(scope, [unit.clone(), gap.clone(), unit.clone(), unit.clone(), unit.clone()], b"aaa")

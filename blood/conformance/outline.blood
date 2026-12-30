@@ -383,7 +383,8 @@ priv fn requirement_index(d: str, part: str, mut out: std.bytes.Bytes) -> u64 {
         }
         out.push_str("requirement $part $n $label\n")
     }
-    if names.is_empty() { return n + 1 }
+    // P11 and PF-rollset state their requirements without identifiers.
+    if names.is_empty() { return if part == "P11" || part == "PF-rollset" { 0 } else { n + 1 } }
     if part == "P8" {
         for i in 1..=names.len() {
             if !names.contains("P8-$i") { return n + 1 }
@@ -397,6 +398,7 @@ test "requirement names permit insertions and reject duplicates, other owners an
     assert requirement_index("**P5-3.**\n**P5-3a.**\n**P5-1.**","P5",mut out) == 0
     assert requirement_index("**P5-3.**\n**P5-3.**","P5",mut out) == 2
     assert requirement_index("**P4-3.**","P5",mut out) == 1
+    assert requirement_index("text","P5",mut out) == 2 && requirement_index("text","P11",mut out) == 0
     assert requirement_index("1. `P8-1` A\n**P8-3.** B","P8",mut out) != 0
     assert requirement_index("1. `P8-1` A\n**P8-2.** B","P8",mut out) == 0
 }

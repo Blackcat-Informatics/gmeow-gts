@@ -48,13 +48,13 @@ priv fn large_terms(mut out: std.bytes.Bytes, random: bool) -> Vec<u8> {
     payload.push_str("http://e/a")
     let recipe = if random {
         letters(mut payload, 11, 67108836 / 4)
-        "67108836 letters from MT19937 init_by_array([11]), four bytes per word in little-endian order, each byte b mapped to chr(65 + b % 26)"
+        "an IRI of 67108836 letters, so that the decoded length is 2^26: the generator MT19937 initialised by init_by_array with the key [11], each 32-bit output written as four bytes in little-endian order, and each byte b taken as the letter chr(65 + b % 26)"
     } else {
         for j in 0..67108836 { payload.push_byte(97) }
-        "67108836 copies of 'a'"
+        "an IRI of the byte 'a' repeated, 67108836 bytes of body, so that the decoded length is 2^26"
     }
     payload.push_byte(0x80)
-    let construction = "one canonical terms frame with restart_group 64 and one IRI, http://e/a followed by $recipe"
+    let construction = "the payload of one terms frame (order canonical, restart_group 64) of the one IRI http://e/a followed by $recipe"
     out.push_str("\"construction\":${std.json.encode(construction)},")
     payload.into_vec()
 }

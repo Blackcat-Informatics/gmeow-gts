@@ -18,6 +18,11 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- The Blood engine reads and writes v2 from the text of the specification. It covers whole, forward and range reads, sealing,
+  conversion, snapshots, certification, working states and the profiles. `blood/check_spec_lines.py` binds lines of the text
+  to passing tests, replays every current job of the corpus and keeps a reason for each job that it does not reproduce.
+- The Blood engine closes the open last segment of a finished file (`closing_suffix`), and it resolves P12 state definitions with
+  their schemas, layouts, dictionaries and migrations. State images hold byte strings and objects beside numbers.
 - The profile table of P2 gains the value `7`, `rollset`, defined by `PF-rollset`: a catalogue of rolled segment files with six
   checks over its own rows and a holder procedure for agreement with each member. No registry version and no frame changes.
 - P2 registry version `3` assigns the frame type `structural_index` (`21`), a non-critical closing index whose payload states the

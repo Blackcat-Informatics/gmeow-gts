@@ -12,6 +12,8 @@ pub struct ProofRoot {
     pub digest: [u8; 32]
 }
 
+/// Why no proof exists for the requested interval. `Diverged` means that the two histories
+/// differ.
 @derive(Copy, Eq, Show)
 pub enum ProofRefusal {
     InvalidInterval

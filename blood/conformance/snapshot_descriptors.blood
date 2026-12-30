@@ -29,8 +29,9 @@ priv fn read_offers(mut request: gts.DescriptorRequest, descriptors: std.json.Cu
         let verified = d.field("verified")?.as_bool()? || d.field("attested")?.as_bool()?
         request.offers.push(gts.DescriptorOffer { name: move name, kind: d.field("kind")?.as_u64()?,
             revision: d.field("revision")?.as_u64()?, requirement, coverage: d.field("coverage")?.as_u64()?,
-            serves: move serves, same_binding: same, trusted: verified && pin, withheld,
+            serves: move serves, same_binding: same && pin, trusted: verified, withheld,
             valid_payload: d.field("payload")?.as_str()? == "ok", candidates: !query_slots(d.field("candidates")?)?.is_empty(),
+            witness: !query_slots(d.field("witnesses")?)?.is_empty(),
             exclusion: d.field("covers_query")?.as_bool()?, bound })
     }
 }

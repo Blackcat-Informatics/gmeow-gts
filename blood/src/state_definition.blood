@@ -1,0 +1,262 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// One epoch of a state. The pins name assets of the release.
+pub struct StateDefinition {
+    pub instance: [u8;32]
+    pub epoch: u64
+    pub schema: AssetPin
+    pub layout: AssetPin
+    pub initial: AssetPin
+    pub pages: Vec<u64>
+    /// The identifier of the page key when protection is private.
+    pub private_key: Option<[u8;32]>
+    /// Present exactly when the epoch is not zero.
+    pub migration: Option<AssetPin>
+}
+
+/// A definition with the fields of its schema and layout.
+pub struct ResolvedState {
+    pub definition: StateDefinition
+    pub fields: Vec<StateField>
+    /// The label of each field, in the same order.
+    pub labels: Vec<str>
+    /// The unit label of each field. The text `one` marks a dimensionless value.
+    pub units: Vec<str>
+}
+
+/// A schema row before its layout is known.
+priv struct SchemaRow {
+    id: u64
+    label: str
+    unit: str
+    kind: StateKind
+    signed: bool = false
+    count: u64
+    minimum: Option<u64> = .None
+    maximum: Option<u64> = .None
+    dictionary: Option<AssetPin> = .None
+}
+
+priv const RECORD_CEILING: u64 = 1048576
+
+/// Read a count of rows before any row of it.
+priv fn row_count(d: [u8],mut at: u64) -> u64 fails { gts.cbor.Violation,RecoveryError } {
+    let n = gts.cbor.read_array(d,mut at)?
+    if n == 0 { fail RecoveryError.Invalid }
+    if n > 4096 { fail RecoveryError.Capacity }
+    n
+}
+
+/// Read the head of an option and say whether a value follows.
+priv fn some_follows(d: [u8],mut at: u64) -> bool fails { gts.cbor.Violation } {
+    let start = at
+    let n = gts.cbor.read_array(d,mut at)?
+    let tag = gts.cbor.read_enum(d,mut at,2)?
+    if tag == 0 || n != tag { refuse(start,.WrongLength)? }
+    tag == 2
+}
+
+priv fn some_pin(d: [u8],mut at: u64) -> Option<AssetPin> fails { gts.cbor.Violation } {
+    if some_follows(d,mut at)? { .Some(operation_pin(d,mut at,false)?) } else { .None }
+}
+
+/// A bound has eight bytes in little-endian order.
+priv fn some_bound(d: [u8],mut at: u64) -> Option<u64> fails { gts.cbor.Violation } {
+    if !some_follows(d,mut at)? { return .None }
+    let span = gts.cbor.read_fixed(d,mut at,8)?
+    .Some(std.bytes.load_u64_le(d,span.from))
+}
+
+priv fn schema_row(d: [u8],mut at: u64) -> SchemaRow fails { gts.cbor.Violation,RecoveryError } {
+    gts.cbor.read_record(d,mut at,8)?
+    let id = gts.cbor.read_uint(d,mut at)?
+    let label = operation_text(d,mut at,255)?
+    let unit = operation_text(d,mut at,255)?
+    let name = operation_text(d,mut at,255)?
+    let count = positive(d,mut at)?
+    let minimum = some_bound(d,mut at)?
+    let maximum = some_bound(d,mut at)?
+    let dictionary = some_pin(d,mut at)?
+    let kind = match name {
+        "uint" | "int" | "enum" => StateKind.Number
+        "bytes" => StateKind.Bytes
+        "object" => StateKind.Object
+        _ => { fail RecoveryError.Invalid }
+    }
+    let bounded = kind == .Number
+    if (minimum != .None) != bounded || (maximum != .None) != bounded
+        || (dictionary != .None) != (name == "enum") { fail RecoveryError.Invalid }
+    SchemaRow { id,label,unit,kind,signed: name == "int",count,minimum,maximum,dictionary }
+}
+
+/// The codes of an enum in increasing order, each with a label of its own.
+priv fn dictionary_codes(d: [u8]) -> Vec<u64> fails { gts.cbor.Violation,RecoveryError } {
+    if d.len() > RECORD_CEILING { fail RecoveryError.Capacity }
+    let at: u64 = 0
+    let n = gts.cbor.read_array(d,mut at)?
+    if n == 0 { fail RecoveryError.Invalid }
+    let codes: Vec<u64> = []
+    let labels: Set<str> = Set.new()
+    for i in 0..n {
+        gts.cbor.read_record(d,mut at,2)?
+        let code = gts.cbor.read_uint(d,mut at)?
+        if i > 0 && codes[i-1] >= code { fail RecoveryError.Invalid }
+        codes.push(code)
+        if !labels.insert(operation_text(d,mut at,255)?) { fail RecoveryError.Invalid }
+    }
+    exact_end(d,at)?
+    codes
+}
+
+/// The bits of a 64-bit bound at the width of the field. A bound that the
+/// field cannot represent is invalid.
+priv fn narrow_bound(value: u64,width: u64,signed: bool) -> u64 fails { RecoveryError } {
+    if width == 0 || width > 64 { fail .Invalid }
+    if width == 64 { return value }
+    let low = value & ((1u64 << width)-1)
+    let high = value >> width
+    let negative = signed && (low >> (width-1)) == 1
+    let expected = if negative { std.u64.MAX >> width } else { 0u64 }
+    if high != expected { fail .Invalid }
+    low
+}
+
+/// The bytes of the one asset that a pin names.
+priv fn pinned_asset(assets: [Vec<u8>],pins: [AssetPin],pin: AssetPin) -> u64 fails { RecoveryError } {
+    let found: Option<u64> = .None
+    for i in 0..pins.len() {
+        if pins[i] != pin { continue }
+        if found != .None { fail .Invalid }
+        found = .Some(i)
+    }
+    let .Some(i) = found else { fail .Incomplete }
+    i
+}
+
+priv fn definition_record(d: [u8]) -> StateDefinition fails { gts.cbor.Violation,RecoveryError } {
+    if d.len() > RECORD_CEILING { fail RecoveryError.Capacity }
+    let at: u64 = 0
+    gts.cbor.read_record(d,mut at,10)?
+    if operation_text(d,mut at,255)? != "gts2 state" { fail RecoveryError.Invalid }
+    let revision = gts.cbor.read_uint(d,mut at)?
+    if revision == 0 { fail RecoveryError.Invalid }
+    if revision != 1 { fail RecoveryError.Unsupported }
+    let instance = stored_id(d,gts.cbor.read_fixed(d,mut at,32)?)
+    let epoch = gts.cbor.read_uint(d,mut at)?
+    let schema = operation_pin(d,mut at,false)?
+    let layout = operation_pin(d,mut at,false)?
+    let initial = operation_pin(d,mut at,false)?
+    let pages: Vec<u64> = []
+    for i in 0..row_count(d,mut at)? {
+        let size = positive(d,mut at)?
+        if size > 65536 { fail RecoveryError.Capacity }
+        pages.push(size)
+    }
+    gts.cbor.read_record(d,mut at,2)?
+    let label = operation_text(d,mut at,255)?
+    let private_key: Option<[u8;32]> = .None
+    if some_follows(d,mut at)? { private_key = .Some(stored_id(d,gts.cbor.read_fixed(d,mut at,32)?)) }
+    let _ = private_definition(revision,label,if private_key == .None { 0 } else { 32 })?
+    let migration = some_pin(d,mut at)?
+    exact_end(d,at)?
+    if (epoch == 0) != (migration == .None) { fail RecoveryError.Invalid }
+    StateDefinition { instance,epoch,schema,layout,initial,pages,private_key,migration }
+}
+
+/// Decode a definition record. A malformed record gives Invalid, a revision
+/// other than 1 gives Unsupported and a passed ceiling gives Capacity.
+pub fn StateDefinition.decode(d: [u8]) -> StateDefinition fails { RecoveryError } {
+    definition_record(d) catch {
+        RecoveryError.Capacity => { fail .Capacity }
+        RecoveryError.Unsupported => { fail .Unsupported }
+        _ => { fail .Invalid }
+    }
+}
+
+priv fn resolved_fields(schema: [u8],layout: [u8],assets: [Vec<u8>],pins: [AssetPin],mut r: ResolvedState)
+    fails { gts.cbor.Violation,RecoveryError } {
+    if schema.len() > RECORD_CEILING || layout.len() > RECORD_CEILING { fail RecoveryError.Capacity }
+    let at: u64 = 0
+    let n = row_count(schema,mut at)?
+    let rows: Vec<SchemaRow> = []
+    for i in 0..n {
+        let row = schema_row(schema,mut at)?
+        if row.id == 0 || i > 0 && rows[i-1].id >= row.id { fail RecoveryError.Invalid }
+        rows.push(row)
+    }
+    exact_end(schema,at)?
+    let pos: u64 = 0
+    if row_count(layout,mut pos)? != n { fail RecoveryError.Invalid }
+    for row in rows {
+        gts.cbor.read_record(layout,mut pos,5)?
+        if gts.cbor.read_uint(layout,mut pos)? != row.id { fail RecoveryError.Invalid }
+        let first = gts.cbor.read_uint(layout,mut pos)?
+        let width = gts.cbor.read_uint(layout,mut pos)?
+        let stride = gts.cbor.read_uint(layout,mut pos)?
+        let presence: Option<u64> = .None
+        if some_follows(layout,mut pos)? { presence = .Some(gts.cbor.read_uint(layout,mut pos)?) }
+        let field = StateField { id: row.id,count: row.count,first,width,stride,presence,signed: row.signed,kind: row.kind }
+        if row.minimum is .Some(low) && row.maximum is .Some(high) {
+            field.minimum = narrow_bound(low,width,row.signed)?
+            field.maximum = narrow_bound(high,width,row.signed)?
+        }
+        if row.dictionary is .Some(pin) {
+            field.codes = .Some(dictionary_codes(assets[pinned_asset(assets,pins,pin)?])?)
+        }
+        r.fields.push(move field)
+        r.labels.push(row.label.clone())
+        r.units.push(row.unit.clone())
+    }
+    exact_end(layout,pos)?
+}
+
+/// Resolve a definition within the assets of its release. Decode the schema,
+/// the layout and each dictionary, then check the initial image with every
+/// object in it exactly as a frozen image. The assets hold each file once.
+/// The caller has already bound them to an admitted release.
+pub fn resolve_state(definition: [u8],assets: [Vec<u8>]) -> ResolvedState fails { RecoveryError } {
+    let r = ResolvedState { definition: StateDefinition.decode(definition)?,fields: [],labels: [],units: [] }
+    let pins: Vec<AssetPin> = []
+    for bytes in assets { pins.push(AssetPin.of(bytes)) }
+    let schema = pinned_asset(assets,pins,r.definition.schema)?
+    let layout = pinned_asset(assets,pins,r.definition.layout)?
+    let initial = pinned_asset(assets,pins,r.definition.initial)?
+    resolved_fields(assets[schema],assets[layout],assets,pins,mut r) catch {
+        RecoveryError.Capacity => { fail .Capacity }
+        RecoveryError.Incomplete => { fail .Incomplete }
+        _ => { fail .Invalid }
+    }
+    check_state_image(r,assets[initial])?
+    check_state_objects(assets[initial],r.fields,pins)?
+    r
+}
+
+/// Check the extent and every bit of an image against a resolved layout.
+/// Objects need check_state_objects with the assets that their release admits.
+pub fn check_state_image(r: ResolvedState,image: [u8]) fails { RecoveryError } {
+    let _ = checked_element(image,r.definition.pages,r.fields,r.fields[0].id,0) catch {
+        ImageError.Capacity => { fail .Capacity }
+        ImageError.Overflow => { fail .Overflow }
+        ImageError.Invalid => { fail .Invalid }
+    }
+}
+
+/// Check a migration record against the preceding epoch. Both pins of that
+/// epoch come from independent evidence. The preceding definition is decoded
+/// for its instance and epoch and its own migration is never followed.
+pub fn check_state_migration(next: StateDefinition,record: [u8],previous: [u8],previous_pin: AssetPin,manifest: AssetPin)
+    fails { RecoveryError } {
+    if record.len() > RECORD_CEILING { fail .Capacity }
+    if next.migration != .Some(AssetPin.of(record)) || AssetPin.of(previous) != previous_pin { fail .Invalid }
+    let expected = std.bytes.Bytes.new()
+    put_array(mut expected,3)
+    previous_pin.encode(mut expected)
+    manifest.encode(mut expected)
+    next.initial.encode(mut expected)
+    if record != expected.view_of() { fail .Invalid }
+    let old = StateDefinition.decode(previous)?
+    if old.instance != next.instance || old.epoch == std.u64.MAX || old.epoch+1 != next.epoch { fail .Invalid }
+}

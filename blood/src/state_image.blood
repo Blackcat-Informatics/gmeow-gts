@@ -3,9 +3,20 @@
 
 namespace gts
 
-/// Numeric part of a resolved P12 layout. Store signed values and bounds
-/// as width-bit two's complement. A present dictionary lists enum codes.
-pub struct StateNumber {
+/// What the bits of a field hold.
+@derive(Copy, Eq, Show)
+pub enum StateKind {
+    Number
+    /// A byte string of a fixed length, in address order.
+    Bytes
+    /// The unit digest of one release asset.
+    Object
+}
+
+/// One field of a resolved P12 layout, in schema order. Positions are bits.
+/// Store signed values and bounds as width-bit two's complement. A present
+/// dictionary lists enum codes. Bounds, sign and codes serve numbers alone.
+pub struct StateField {
     pub id: u64
     pub count: u64
     pub first: u64
@@ -14,10 +25,12 @@ pub struct StateNumber {
     pub presence: Option<u64> = .None
     pub signed: bool = false
     pub minimum: u64 = 0
-    pub maximum: u64
+    pub maximum: u64 = 0
     pub codes: Option<Vec<u64>> = .None
+    pub kind: StateKind = .Number
 }
 
+/// Why an image or its layout is unusable.
 @derive(Copy, Eq, Show)
 pub enum ImageError {
     Invalid
@@ -25,11 +38,11 @@ pub enum ImageError {
     Capacity
 }
 
-priv fn StateNumber.order_key(f: StateNumber, n: u64) -> u64 {
+priv fn StateField.order_key(f: StateField, n: u64) -> u64 {
     if f.signed { n ^ (1 << (f.width - 1)) } else { n }
 }
 
-priv fn admits_number(f: StateNumber, n: u64) -> bool {
+priv fn admits_number(f: StateField, n: u64) -> bool {
     if f.width < 64 && n >= (1 << f.width) { return false }
     let k = f.order_key(n)
     if k < f.order_key(f.minimum) || k > f.order_key(f.maximum) { return false }
@@ -51,16 +64,21 @@ priv fn reserve_bit(mut used: Vec<u8>, at: u64) fails { ImageError } {
     set_state_bit(mut used,at,true)
 }
 
-priv fn StateNumber.validate(f: StateNumber, ends: [u64], image: [u8], mut used: Vec<u8>) fails { ImageError } {
-    if f.count == 0 || f.width == 0 || f.width > 64 || f.stride < f.width { fail .Invalid }
+/// Check that every value and presence bit lies in the image, before any
+/// product or sum of the layout can wrap.
+priv fn StateField.check_extent(f: StateField, bits: u64) fails { ImageError } {
+    if f.count == 0 || f.width == 0 || f.stride < f.width { fail .Invalid }
     let last = f.count - 1
     if last > (std.u64.MAX - f.first) / f.stride { fail .Overflow }
     let start = f.first + last * f.stride
     if f.width - 1 > std.u64.MAX - start { fail .Overflow }
     if f.presence is .Some(p) && last > std.u64.MAX - p { fail .Overflow }
-    let bits = image.len() * 8
     if start + (f.width - 1) >= bits { fail .Invalid }
     if f.presence is .Some(p) && p + last >= bits { fail .Invalid }
+}
+
+priv fn StateField.check_number(f: StateField) fails { ImageError } {
+    if f.width > 64 { fail .Invalid }
     if f.width < 64 && (f.maximum >= (1 << f.width) || f.minimum >= (1 << f.width)) { fail .Invalid }
     if f.order_key(f.minimum) > f.order_key(f.maximum) { fail .Invalid }
     if f.codes is .Some(codes) {
@@ -69,6 +87,18 @@ priv fn StateNumber.validate(f: StateNumber, ends: [u64], image: [u8], mut used:
             if codes[i] < f.minimum || codes[i] > f.maximum || i > 0 && codes[i-1] >= codes[i] { fail .Invalid }
         }
     }
+}
+
+/// Byte strings and objects begin and end on byte boundaries.
+priv fn StateField.check_string(f: StateField) fails { ImageError } {
+    if f.first % 8 != 0 || f.width % 8 != 0 || f.count > 1 && f.stride % 8 != 0 { fail .Invalid }
+    if f.kind == .Object && f.width != 256 || f.width > 524288 { fail .Invalid }
+    if f.signed || f.minimum != 0 || f.maximum != 0 || f.codes != .None { fail .Invalid }
+}
+
+priv fn StateField.validate(f: StateField, ends: [u64], image: [u8], mut used: Vec<u8>) fails { ImageError } {
+    f.check_extent(image.len() * 8)?
+    if f.kind == .Number { f.check_number()? } else { f.check_string()? }
     let page: u64 = 0
     for i in 0..f.count {
         let at = f.first + i * f.stride
@@ -79,6 +109,13 @@ priv fn StateNumber.validate(f: StateNumber, ends: [u64], image: [u8], mut used:
             reserve_bit(mut used,p+i)?
             present = state_bit(image,p+i)
         }
+        if f.kind != .Number {
+            for j in at/8..(at+f.width)/8 {
+                if used[j] != 0 || !present && image[j] != 0 { fail .Invalid }
+                used[j] = 255
+            }
+            continue
+        }
         let n: u64 = 0
         for j in 0..f.width {
             reserve_bit(mut used,at+j)?
@@ -88,7 +125,7 @@ priv fn StateNumber.validate(f: StateNumber, ends: [u64], image: [u8], mut used:
     }
 }
 
-priv fn checked_element(image: [u8], pages: [u64], fields: [StateNumber],
+priv fn checked_element(image: [u8], pages: [u64], fields: [StateField],
     id: u64, index: u64) -> u64 fails { ImageError } {
     if pages.len() > 4096 || fields.len() > 4096 { fail .Capacity }
     let ends: Vec<u64> = []
@@ -121,13 +158,14 @@ priv fn checked_element(image: [u8], pages: [u64], fields: [StateNumber],
 }
 
 /// Read a validated numeric image, distinguishing an absent value from zero.
-pub fn read_state_number(image: [u8], pages: [u64], fields: [StateNumber],
+pub fn read_state_number(image: [u8], pages: [u64], fields: [StateField],
     id: u64, index: u64) -> Option<u64> fails { ImageError } {
     let f = fields[checked_element(image,pages,fields,id,index)?]
+    if f.kind != .Number { fail .Invalid }
     read_element(image,f,index)
 }
 
-priv fn read_element(image: [u8],f: StateNumber,index: u64) -> Option<u64> {
+priv fn read_element(image: [u8],f: StateField,index: u64) -> Option<u64> {
     if f.presence is .Some(p) && !state_bit(image,p+index) { return .None }
     let at = f.first + index * f.stride
     let n: u64 = 0
@@ -139,27 +177,80 @@ priv fn read_element(image: [u8],f: StateNumber,index: u64) -> Option<u64> {
 
 /// Validate a numeric image before editing a single element. An absent
 /// replacement clears a nullable element. On error the image is unchanged.
-pub fn edit_state_number(mut image: Vec<u8>, pages: [u64], fields: [StateNumber],
+pub fn edit_state_number(mut image: Vec<u8>, pages: [u64], fields: [StateField],
     id: u64, index: u64, replacement: Option<u64>) fails { ImageError } {
     let target = fields[checked_element(image,pages,fields,id,index)?]
+    if target.kind != .Number { fail .Invalid }
     if replacement is .Some(n) {
         if !admits_number(target,n) { fail .Invalid }
     } else if target.presence == .None { fail .Invalid }
     store_element(mut image,target,index,replacement)
 }
 
-priv fn store_element(mut image: Vec<u8>,target: StateNumber,index: u64,replacement: Option<u64>) {
+priv fn store_element(mut image: Vec<u8>,target: StateField,index: u64,replacement: Option<u64>) {
     let at = target.first + index * target.stride
     let value = replacement ?? 0
     for j in 0..target.width { set_state_bit(mut image,at+j,((value >> j) & 1) != 0) }
     if target.presence is .Some(p) { set_state_bit(mut image,p+index,replacement != .None) }
 }
 
+/// Read a byte string or the digest of an object from a validated image.
+pub fn read_state_bytes(image: [u8], pages: [u64], fields: [StateField],
+    id: u64, index: u64) -> Option<Vec<u8>> fails { ImageError } {
+    let f = fields[checked_element(image,pages,fields,id,index)?]
+    if f.kind == .Number { fail .Invalid }
+    if f.presence is .Some(p) && !state_bit(image,p+index) { return .None }
+    let at = (f.first + index * f.stride) / 8
+    .Some(image[at..at+f.width/8].to_vec())
+}
+
+/// Validate an image, then replace one byte string or object of exactly the
+/// declared length. An absent replacement clears a nullable element. On
+/// error the image is unchanged. The caller admits the asset of an object.
+pub fn edit_state_bytes(mut image: Vec<u8>, pages: [u64], fields: [StateField],
+    id: u64, index: u64, replacement: Option<[u8]>) fails { ImageError } {
+    let f = fields[checked_element(image,pages,fields,id,index)?]
+    if f.kind == .Number { fail .Invalid }
+    let at = (f.first + index * f.stride) / 8
+    let size = f.width / 8
+    if replacement is .Some(bytes) {
+        if bytes.len() != size { fail .Invalid }
+        for j in 0..size { image[at+j] = bytes[j] }
+    } else {
+        if f.presence == .None { fail .Invalid }
+        for j in 0..size { image[at+j] = 0 }
+    }
+    if f.presence is .Some(p) { set_state_bit(mut image,p+index,replacement != .None) }
+}
+
+/// Resolve every present object of a validated image. Each names exactly one
+/// of the assets that the release admits. An asset that is absent gives
+/// Incomplete, and one that the list repeats gives Invalid.
+pub fn check_state_objects(image: [u8], fields: [StateField], admitted: [AssetPin]) fails { RecoveryError } {
+    let counts: Map<DigestKey,u64> = Map.new()
+    for pin in admitted {
+        let key = digest_key(pin.digest)
+        counts.insert(key,(counts.get_cloned(key) ?? 0)+1)
+    }
+    for f in fields {
+        if f.kind != .Object { continue }
+        for i in 0..f.count {
+            if f.presence is .Some(p) && !state_bit(image,p+i) { continue }
+            let at = (f.first + i * f.stride) / 8
+            let digest: [u8;32] = [0;32]
+            for j in 0..32 { digest[j] = image[at+j] }
+            let found = counts.get_cloned(digest_key(digest)) ?? 0
+            if found == 0 { fail .Incomplete }
+            if found > 1 { fail .Invalid }
+        }
+    }
+}
+
 test "P12 signed limits and clearing a present value preserve neighbouring bits" {
     let image: Vec<u8> = [0x80]
-    let fields = [StateNumber { id: 1,count: 1,first: 0,width: 3,stride: 3,
+    let fields = [StateField { id: 1,count: 1,first: 0,width: 3,stride: 3,
         signed: true,minimum: 5,maximum: 2,presence: .Some(3) },
-        StateNumber { id: 2,count: 1,first: 7,width: 1,stride: 1,maximum: 1 }]
+        StateField { id: 2,count: 1,first: 7,width: 1,stride: 1,maximum: 1 }]
     for value in [5u64,2,0] {
         edit_state_number(mut image,[1],fields,1,0,.Some(value))?
         assert image[0] == 0x88 + value.to_u8()
@@ -175,7 +266,7 @@ test "P12 signed limits and clearing a present value preserve neighbouring bits"
 test "P12 rejects split values, aliased presence, dirty padding and absent data before mutation" {
     for i in 0..6 {
         let image: Vec<u8> = [0,0]
-        let f = StateNumber { id: 1,count: 1,first: 0,width: 2,stride: 2,maximum: 3,presence: .Some(8) }
+        let f = StateField { id: 1,count: 1,first: 0,width: 2,stride: 2,maximum: 3,presence: .Some(8) }
         let index: u64 = 0
         match i {
             0 => {
@@ -195,21 +286,21 @@ test "P12 rejects split values, aliased presence, dirty padding and absent data 
 }
 
 test "P12 a schema lists at least one field and at most 4096 by strictly increasing id" {
-    let fields: Vec<StateNumber> = []
-    for i in 0..4096 { fields.push(StateNumber { id: i+1,count: 1,first: i,width: 1,stride: 1,maximum: 1 }) }
+    let fields: Vec<StateField> = []
+    for i in 0..4096 { fields.push(StateField { id: i+1,count: 1,first: i,width: 1,stride: 1,maximum: 1 }) }
     let image: Vec<u8> = Vec.filled(512,255)
     assert read_state_number(image,[512],fields,4096,0)? == .Some(1)
     let more = fields.clone()
-    more.push(StateNumber { id: 4097,count: 1,first: 4096,width: 1,stride: 1,maximum: 1 })
+    more.push(StateField { id: 4097,count: 1,first: 4096,width: 1,stride: 1,maximum: 1 })
     let wide = image.clone()
     wide.push(1)
     assert try { read_state_number(wide,[513],more,1,0)? } is .Err(.Capacity)
-    let empty: [StateNumber;0] = []
+    let empty: [StateField;0] = []
     assert try { read_state_number([0],[1],empty,1,0)? } is .Err(.Invalid)
     for ids in [[0u64,1],[1,1],[2,1]] {
         let pair = [
-            StateNumber { id: ids[0],count: 1,first: 0,width: 4,stride: 4,maximum: 15 },
-            StateNumber { id: ids[1],count: 1,first: 4,width: 4,stride: 4,maximum: 15 },
+            StateField { id: ids[0],count: 1,first: 0,width: 4,stride: 4,maximum: 15 },
+            StateField { id: ids[1],count: 1,first: 4,width: 4,stride: 4,maximum: 15 },
         ]
         assert try { read_state_number([0],[1],pair,1,0)? } is .Err(.Invalid)
     }

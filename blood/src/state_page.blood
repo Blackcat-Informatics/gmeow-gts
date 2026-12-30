@@ -9,12 +9,12 @@ priv fn check_page_header(d: [u8], registry: u64, decoded: u64) fails { gts.cbor
     gts.cbor.read_record(d,mut at,6)?
     let revision = positive(d,mut at)?
     if revision > 2 {
-        if registry > REGISTRY_VERSION { refuse(1,.UnknownFrameType)? }
+        if foreign_registry(registry) { refuse(1,.UnknownFrameType)? }
         refuse(1,.OutOfRange)?
     }
     let _ = gts.cbor.read_fixed(d,mut at,32)?
     gts.cbor.read_record(d,mut at,2)?
-    qualified(d,mut at,registry != REGISTRY_VERSION)?
+    qualified(d,mut at,foreign_registry(registry))?
     let _ = gts.cbor.read_uint(d,mut at)?
     let bank = at
     if gts.cbor.read_uint(d,mut at)? > 1 { refuse(bank,.OutOfRange)? }

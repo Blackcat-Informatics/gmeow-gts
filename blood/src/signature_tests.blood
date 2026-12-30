@@ -6,29 +6,68 @@ namespace gts
 test "P6 classical verification accepts RFC 8032 section 7.1 test 1 only on its message" {
     let key = std.enc.hex_decode_vec("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a") ?? []
     let sig = std.enc.hex_decode_vec("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b") ?? []
-    assert ed_strict(key, b"", sig)
-    assert !ed_strict(key, b"x", sig)
+    assert ed_strict(key, b"", sig) == .Valid
+    assert ed_strict(key, b"x", sig) == .EquationFailed
     for i in 0..32 { sig[i + 32] = ED_ORDER[i] }
-    assert !ed_strict(key, b"", sig)
+    assert ed_strict(key, b"", sig) == .NonCanonicalScalar
+    // One below the order is a canonical scalar, so the equation decides.
+    sig[32] -= 1
+    assert ed_strict(key, b"", sig) == .EquationFailed
 }
 
-test "P6 rejects small-order points and noncanonical y coordinates" {
+test "P6 names the first failing strict check over the whole input" {
+    let key: [u8; 32] = [0; 32]
+    let sig: [u8; 64] = [0; 64]
+    // The scalar comes before the key, and the key before the nonce.
+    for i in 0..32 { sig[i + 32] = ED_ORDER[i] }
+    assert verify_ed25519_strict(key, b"", sig) == .NonCanonicalScalar
+    sig[32] -= 1
+    assert verify_ed25519_strict(key, b"", sig) == .SmallOrderKey
+    key[0] = 2
+    assert verify_ed25519_strict(key, b"", sig) == .SmallOrderNonce
+    // y = 2 is on no point of the curve, which the equation check reports once the nonce passes.
+    assert ed_decode(key) is .None
+    sig[0] = 2
+    assert verify_ed25519_strict(key, b"", sig) == .EquationFailed
+    // With x = 0 the sign bit makes no encoding, so the bytes are none of the eight.
+    for first in [1u8, 236] {
+        let alias: [u8; 32] = [if first == 1 { 0 } else { 255 }; 32]
+        alias[0] = first
+        alias[31] = if first == 1 { 128 } else { 255 }
+        assert verify_ed25519_strict(alias, b"", sig) == .EquationFailed
+    }
+    // y = p and y = p + 1 are aliases of small-order points and are no encodings.
+    for first in [237u8, 238] {
+        let alias: [u8; 32] = [255; 32]
+        alias[0] = first
+        alias[31] = 127
+        assert verify_ed25519_strict(alias, b"", sig) == .EquationFailed
+    }
+    assert StrictOutcome.NonCanonicalScalar.reason() == .Some("non_canonical_scalar")
+    assert StrictOutcome.SmallOrderKey.reason() == .Some("small_order_key")
+    assert StrictOutcome.SmallOrderNonce.reason() == .Some("small_order_nonce")
+    assert StrictOutcome.EquationFailed.reason() == .Some("equation_failed")
+    assert StrictOutcome.Valid.reason() == .None
+}
+
+test "P6 separates small-order encodings from noncanonical y coordinates" {
     let point: [u8; 32] = [0; 32]
     for first in 0..2 {
         point[0] = first.to_u8()
-        assert ed_decode(point) is .None
+        assert ed_small_order(point) && ed_decode(point) is .Some(_)
         point[31] = 128
-        assert ed_decode(point) is .None
+        // y = 0 has two points. y = 1 has x = 0 only, and its sign bit must be clear.
+        assert ed_small_order(point) == (first == 0) && ed_decode(point) is .Some(_) == (first == 0)
         point[31] = 0
     }
     for i in 1..31 { point[i] = 255 }
     point[31] = 127
     for first in 236..239 {
         point[0] = first.to_u8()
-        assert ed_decode(point) is .None
+        assert ed_small_order(point) == (first == 236) && ed_decode(point) is .Some(_) == (first == 236)
     }
     let weak = std.enc.hex_decode_vec("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05") ?? []
-    assert weak.len() == 32 && ed_decode(weak) is .None
+    assert weak.len() == 32 && ed_small_order(weak) && ed_decode(weak) is .Some(_)
 }
 
 test "ML-DSA hints distinguish the tie and the final negative interval" {
@@ -553,17 +592,17 @@ test "P6 only the bounds on the scalar, the key and the nonce refuse signatures 
         let point = test_hex(row.0)
         let sig = base.clone()
         append(mut sig, one)
-        assert !ed_strict(point, [row.1], sig)
+        assert ed_strict(point, [row.1], sig) == .SmallOrderKey
         let nonce = point.clone()
         append(mut nonce, test_hex(row.3))
-        assert !ed_strict(mixed, [row.2], nonce)
+        assert ed_strict(mixed, [row.2], nonce) == .SmallOrderNonce
     }
     // The same mixed-order key verifies when its nonce is another point.
     let valid = test_hex("edc876d6831fd2105d0b4389ca2e283166469289146e2ce06faefe98b22548dfd6417771f830f2f7e4bdd542a250442e2651c5af5a5395bd002261d336ccf506")
-    assert ed_strict(mixed, [18], valid) && !ed_strict(mixed, [19], valid)
+    assert ed_strict(mixed, [18], valid) == .Valid && ed_strict(mixed, [19], valid) == .EquationFailed
     // RFC 8032 section 7.1 test 1 with S and with S + L.
     let key = test_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
     let r = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
-    assert ed_strict(key, b"", test_hex("${r}5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
-    assert !ed_strict(key, b"", test_hex("${r}4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b"))
+    assert ed_strict(key, b"", test_hex("${r}5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")) == .Valid
+    assert ed_strict(key, b"", test_hex("${r}4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b")) == .NonCanonicalScalar
 }

@@ -90,3 +90,19 @@ test "P3 term node identifiers distinguish blank, literal and IRI sources" {
         }
     }
 }
+
+test "P3 section 12.8 lowers one nested term to a record of weight 94 and stores no position for it" {
+    let file = std.enc.hex_decode_vec("87010201018101810181018b0201f5f48400828201058204020210182b5820da4a8cb93f3becdf880d4a1400fbe01431eaf440290d3f17e1f7bc4e29e024d48101582b82828401850009090909850a010101014e687474703a2f2f652f6170627163840482020082030182040580582063881c06320feca6e18c83c1e350bc21d6b57b399cf163eab133ba1bc0edfd1d808b0202f5f48202010e58202be207107bdbb63fb4a76889f301fbe94ae4d5b9bef55664d4c00cf0f72e665181014e8481828101018182010181068100582061be679265a77731d0a7c26fd561644e1cacf3d4fe9cd142a2f3e082e303d953808b020ef4f4820258201a365009e1ed370549f3b57ba4a3f4b420afac7769d1c45df4df4fb2f886d23c0058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d449237925181014058205d79e89d99acaf3128ca1c6a87b849a22b04d7d6c3ea07ec3828523c35acf0ed80")?
+    let r = read(file, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.fold_size == .Some(2)
+    let .Present(digest) = s.content_digest else { assert false; return }
+    assert std.enc.hex_str(digest) == "58f87244a0384c2a186972fe7760d3c01813103e64c5c26eee6cf7d9a622f641"
+    // The line weighs 88 and the record 94, so 182 admits the fold and 181 refuses it.
+    for limit in [182u64, 181] {
+        let one = read(file, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 182 + limit } })?
+        assert (one.content_digest is .Present(_)) == (limit == 182)
+        let own = read(file, ReadOptions { capacity: Capacity { labelled_bytes_per_read: limit } })?
+        assert (own.segments[0].content_digest is .Present(_)) == (limit == 182)
+    }
+}

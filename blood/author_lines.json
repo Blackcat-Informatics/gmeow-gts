@@ -1,1017 +1,151 @@
 [
- [
-  "P1",
-  580,
-  582,
-  "ecc0477302d5f009939cf35c72bc4416f5c52474148029d783affb46e40bd50e",
-  "Choice of a writer that serves live readers."
- ],
- [
-  "P1",
-  719,
-  719,
-  "43392afeb05fd7484bb438a1e1c57c13bdd36c038ac23fde3e503ed5542c8bcc",
-  "Choice of a holder that joins files."
- ],
- [
-  "P1",
-  3206,
-  3208,
-  "94d211e6d92363d7b8082350ef57e7134c36ff5de36477a5bf47dded516880f7",
-  "Implementation that serves files over HTTP."
- ],
- [
-  "P2",
-  8,
-  14,
-  "5f341a5c37b45259ddc0b2cf52924ff8d2cb60b1b2bb1992d7611baf1817332a",
-  "Names whom the registry's requirements bind: its change controller and later revisions."
- ],
- [
-  "P2",
-  67,
-  69,
-  "37718ed2771fe16c160a7c568e834e579c5767520c91c512cb665f6dc6def017",
-  "Binds a revision of the registry: it preserves assigned codes, labels, meanings and shapes."
- ],
- [
-  "P2",
-  70,
-  71,
-  "a6e4b8d5c6ac9e4a748180a38e9475a294809c176319ddc75386e7ec43ac865a",
-  "Binds the author of an addition: the order in which new codes are allocated."
- ],
- [
-  "P2",
-  79,
-  80,
-  "84cdca520020ded0df0019dbd60d1e1904697dc5acdad72632d85e79aecd3e8b",
-  "Binds the claimant: a claim of a registry version admits no exception."
- ],
- [
-  "P2",
-  83,
-  83,
-  "d8a691ab798ddb5550eb69235bf7cb29be4b8abe1c37b4d52ef6ff989a25bf08",
-  "Binds the author of an algorithm addition: it needs an accepted proposal."
- ],
- [
-  "P2",
-  84,
-  85,
-  "650fd320931df0ca59bbdbbf8124f9d36ef59d2629a105fe6e888956dce252db",
-  "Maintainers who add an algorithm to the registry."
- ],
- [
-  "P2",
-  344,
-  346,
-  "8e6345d9bfed17bb056b532865e8089d33d33ae0dc55890335b33b2a72847633",
-  "Registry maintainers who define a variant."
- ],
- [
-  "P2",
-  427,
-  428,
-  "0d5816d8f3008250bd0afa32ebde6405ca4749870551d9b89eeaa9ac60734b2a",
-  "Binds the author of a profile assignment: the table grows by appending alone."
- ],
- [
-  "P2",
-  429,
-  429,
-  "5c4b8e3161901065ee71f1fa13858f59e81c3bfd7cc502f238ecab0fb4780acd",
-  "Author of a profile document."
- ],
- [
-  "P2",
-  1147,
-  1147,
-  "6c91f01b896dfffe182d978b9385bbf2f3b7179a3e53915564a558350eaeb998",
-  "Author of a revision that adds a code or a reason."
- ],
- [
-  "P2",
-  1165,
-  1165,
-  "ebb8530d9825f29d53511ae97b1c7a12c81cdf14b39e81047bd79bff6ab25701",
-  "Maintainers who add a reason."
- ],
- [
-  "P2",
-  1296,
-  1296,
-  "513327148ef7f6cf989b7db46d0744f027c2c0ebd19899ce24cdb72dc0a16ac6",
-  "Binds the author of an added reason: the code that it takes."
- ],
- [
-  "P2",
-  1432,
-  1432,
-  "6a1aa05623d5e970ad7cb21394228a7503a907ae1f4e814059f1622a0c82b2e1",
-  "Binds the registry author: two enumerations take no further value."
- ],
- [
-  "P2",
-  1476,
-  1476,
-  "78547cc87774cdc103ec1823b7dc882b8529a6bae43a1d9d24f4e6de0151cb8f",
-  "Binds the claimant: a missing member rules out the claim."
- ],
- [
-  "P2",
-  1485,
-  1487,
-  "ee56cb403634a8fce59c0a17a4c847b62e81cb44cde4aa111957ec83fa00cc83",
-  "Binds the maintainers of the registry: what registry 3 includes and who governs its log."
- ],
- [
-  "P2",
-  1494,
-  1497,
-  "73d2bd2aef65473c109e40ab79ab79518cd211a493b715d2d62a8021a8577b48",
-  "Binds the maintainers of the registry: the comparison with a final X-Wing text."
- ],
- [
-  "P2",
-  1499,
-  1501,
-  "ab3cbca7034bdcd7793ebfb995c2f227e699762bd744d4a12f96ee05863e07c5",
-  "Binds the maintainers of the registry: withdrawal of a suite after a defect."
- ],
- [
-  "P2",
-  1505,
-  1506,
-  "cfcb2b80060b5f8fcd2dd7c16726ce12ae2324d5702986d05cc0f49147808686",
-  "Binds the author of a profile or of a registry version: neither one changes the other."
- ],
- [
-  "P2",
-  1507,
-  1511,
-  "55b01c839603fe183e96a9c50909e23d6f66c9a84d7268540f7d10e4f011d4c7",
-  "Binds the author of a profile: what its document can define."
- ],
- [
-  "P2",
-  1538,
-  1544,
-  "d911ff587d3dfac24cf9cc232d40a9a8d8099a79ed2837d0bae4f85b8c403c4f",
-  "Binds the maintainers of the registry: who assigns a code."
- ],
- [
-  "P2",
-  1546,
-  1549,
-  "1c84806d21e73c72a498d5a991023213716f026d9745ad2f77e69a03b2e2ba42",
-  "Binds the maintainers of the registry: what the log records."
- ],
- [
-  "P2",
-  1578,
-  1580,
-  "7f9c1e9df08e32515f9f1d1e7a750ea939af1aff6d054f70b87b089e2d901160",
-  "Binds the maintainers of the registry: allocation in landing order."
- ],
- [
-  "P2",
-  1582,
-  1586,
-  "00cc1980931dd3ace64b9331543adcb44ab8a9ea86d01bb2ce84ac82da43cf09",
-  "Binds the maintainers of the registry: reopening and closing the registry."
- ],
- [
-  "P2",
-  1594,
-  1602,
-  "9e0a53ad7deeee239079dcc0725e703a89f3d582c6ef44856280651e1757494b",
-  "Binds the maintainers of the registry: no private range, and how an experiment proceeds."
- ],
- [
-  "P2",
-  1611,
-  1613,
-  "4eb651e6aaac768987ca988da8d51975a7f75d530c4e327e8146cbeced0a8ab2",
-  "Binds a later revision; no algorithm is retired in this one."
- ],
- [
-  "P2",
-  1615,
-  1615,
-  "fa9f384edbce838d8a82d198f71778d7dbe18cc0ef6df6c7e52ca3b4623f8bfe",
-  "Binds a later revision; no algorithm is retired in this one."
- ],
- [
-  "P2",
-  1618,
-  1619,
-  "610abbffa445766331d744dc03ad189370c7b39fe3277eebdd02e23846db87d5",
-  "Binds a later revision; no algorithm is retired in this one."
- ],
- [
-  "P2",
-  1621,
-  1622,
-  "4b61ab62d97d2abc56c212f72b47a391e7c79696e1df09e0b2890bc254c0e738",
-  "Binds the proposal process: who assigns a code."
- ],
- [
-  "P2",
-  1623,
-  1626,
-  "1cf572b16af6095f740a941b1dc5986d922979b9d867a44bf9931ff0743131db",
-  "Binds the author of a registry change: the tables and the log that the change updates."
- ],
- [
-  "P2",
-  1627,
-  1629,
-  "2ff09552c03e197f51297b74b7d66545487dba4204d39b3a1f2dd556e7aade5c",
-  "Binds the authors of competing changes: allocation order and collisions."
- ],
- [
-  "P2",
-  1630,
-  1634,
-  "d251be138fd7068db1b9d0cdb2ad1c7efc34fd5de7f80a04a9a1a3d9b6b9a6c2",
-  "Binds the author of a registry change and the claimant: assignment entries and publication."
- ],
- [
-  "P2",
-  1635,
-  1635,
-  "3259d23e2530b859bfc3e9ace4892bf1ff3c1bed8328e425201459e9279f917a",
-  "Binds the registry author: withdrawal of a value assigned in error."
- ],
- [
-  "P2",
-  1636,
-  1636,
-  "668dc06cb639614903f97fae616bc068944a685676f20ed3d613a83d259ee5eb",
-  "Maintainers who withdraw a value."
- ],
- [
-  "P2",
-  1637,
-  1638,
-  "8e91c2fe2cd10b9f50c459611bf8e0e3447ac7fff79c6fd61b70de01fc87ee55",
-  "Binds the maintainers of the registry: no private, experimental or reserved range."
- ],
- [
-  "P2",
-  1644,
-  1648,
-  "a2652f8b24bab9c5aaf3207a950e4e051948a5834a0c12fd8fe509c8cce7418f",
-  "Binds a later revision; no algorithm is retired in this one."
- ],
- [
-  "P3",
-  1990,
-  1991,
-  "c937c689ec7a56b0f52199e7bda81a7b2bfbb436125ee47b436896daffe2269b",
-  "Tool that describes a projection or a digest to its user."
- ],
- [
-  "P3",
-  1993,
-  1994,
-  "cbf2c01d9cc059e9800e3fe0bb2a918f3f19cc2adc1cd0f877a1b6b0d77a0a21",
-  "Tool that describes a projection or a digest to its user."
- ],
- [
-  "P5",
-  791,
-  791,
-  "0ed3b289c907b2b79dc7ed725e05f963b81861e6bbf40cd037766851ed9978d3",
-  "Writer of a public summary that decides what it discloses."
- ],
- [
-  "P5",
-  1168,
-  1168,
-  "817f7fd2c689aca6529fe90155d37fc8751ed4220da16b979b4892bb7289b760",
-  "Duty of whoever holds a certification of the earlier bytes."
- ],
- [
-  "P5",
-  1178,
-  1179,
-  "4ec7cc7bc896a8046631576856cd02507592babfbfa8c7070a415c94dd6f7e2e",
-  "Tool that rewrites stored bytes of a segment."
- ],
- [
-  "P6",
-  264,
-  266,
-  "d43b1402abb41c79371253fc649b468370dfffa992caf1b70dcf242081a70a5b",
-  "Holder that generates a signing key."
- ],
- [
-  "P6",
-  485,
-  489,
-  "4b850db0e31c2dd029a1b622ec6bf7dacc9263c0831e7cffeb4079d4156a1720",
-  "Writer whose platform source terminates the process instead of reporting a failure."
- ],
- [
-  "P7",
-  312,
-  312,
-  "a5718fbb807cff547a129dd41455a8dee77a3f6684c7c5cad187349d0b7f01db",
-  "Consumer that compares two content digests."
- ],
- [
-  "P7",
-  666,
-  670,
-  "325058c2e2293b8b10fa0312ac4d87f1cc8800d9c6e790379d7b5c621208c083",
-  "Duty of the caller that claims the minimum capacity and chooses the limits of a read."
- ],
- [
-  "P7",
-  678,
-  692,
-  "7ade9214d512cfad916b7b05df2eb9ea47428e96bac45f1e99925a7cfc3287d5",
-  "Rule for whoever compares two readers; the suite performs the comparison."
- ],
- [
-  "P7",
-  838,
-  839,
-  "77415e804ed47130f1452f675ba0838796e077c30cf34ee22ef3d9dd1f182a6d",
-  "Duty of a later revision that registers a suite."
- ],
- [
-  "P7",
-  1497,
-  1498,
-  "3f311eca407c04fe2e77816fbfb6a2668d61cb43e180e4e9911e76805eff6981",
-  "Host that gives a reader one version of a working file."
- ],
- [
-  "P7",
-  2155,
-  2158,
-  "f93141b4222cd4cf084b6edfc50a026107756f37d77e66b8791f4511ccb27a22",
-  "Duty of the holder that assembles an interval from unit answers."
- ],
- [
-  "P7",
-  2373,
-  2373,
-  "34070e8c908321af6c1392e045b630cd892b827ca57c5505f23b8d594c0d4502",
-  "Choice of the holder."
- ],
- [
-  "P7",
-  2497,
-  2498,
-  "4e983c286838b3bd76a276922a441f65f0ff972550f514cc4f995fa09fc05d7c",
-  "Caller that names the object and the target."
- ],
- [
-  "P7",
-  2597,
-  2604,
-  "34ac07b9ee7c259f8442a175c2e0500f5a084274eaaae07d18954d0c458b2ab7",
-  "Query engine that combines candidates over a fold."
- ],
- [
-  "P7",
-  2606,
-  2606,
-  "500a07c04baa54204b9f8e3d30b4933eb51d41da534bf06de7c0181455b19c8d",
-  "Query engine that combines candidates over a fold."
- ],
- [
-  "P7",
-  2609,
-  2610,
-  "f262b25cdcd1172cadccd961a530bf5477212ef72d2c376d1840158a15826f23",
-  "Query engine that combines candidates over a fold."
- ],
- [
-  "P7",
-  2616,
-  2616,
-  "1f35b1184716d8bcc0e2400522cf68290608ca28ee77c57d833dab3a96620421",
-  "Query engine that combines candidates over a fold."
- ],
- [
-  "P7",
-  2916,
-  2916,
-  "33bbd02dd2e783f788e217881633163a1fcc7b4a5f5adf87810259cdb4b1b42e",
-  "Duty of the caller that owns the source file."
- ],
- [
-  "P7",
-  3116,
-  3116,
-  "07a92dd3b0cfcd8072b342233803b717aac20dfe28b256a389983752824d3deb",
-  "Binds whoever publishes a claim: a claim is a record of its documentation."
- ],
- [
-  "P7",
-  3130,
-  3134,
-  "69f65b858fe7b0999a16b4788c1ee3cee45855a03918149d53a344edc3675a7d",
-  "Binds whoever publishes a claim: the revision and corpus it names."
- ],
- [
-  "P7",
-  3137,
-  3138,
-  "1446193d3b6fc33357c8865a6382c582f3c92bbc2810ab58818e9497c92426ce",
-  "Implementation that states what it supports."
- ],
- [
-  "P7",
-  3145,
-  3146,
-  "fb6b706bfe63b0f3c8a353365445e296b808c4ffa5e36aea078d48e75e0647ee",
-  "Implementation that states what it supports."
- ],
- [
-  "P7",
-  3148,
-  3148,
-  "751f926c1d1e854eda18b53649feb648f1df89e6ad83e009f2862f3d2417e232",
-  "Binds the claimant: no claim of a tier, a mode or a subset."
- ],
- [
-  "P7",
-  3149,
-  3152,
-  "529b80fef596fc85940330daa3d2e548727bc6cabe76081dbe1a886d04350d9d",
-  "Implementation that states what it supports."
- ],
- [
-  "P7",
-  3158,
-  3163,
-  "0d38c461fc95d63c012859d385aae6d63026cb3e3ab1e774bf16801dd608c150",
-  "Implementation that states what it supports."
- ],
- [
-  "P7",
-  3167,
-  3169,
-  "6d3d23e72c62ec689cef646a9309eabc2cbf964ce9f61644d657f7e4decaf077",
-  "Binds whoever publishes a claim: the evidence held for each field."
- ],
- [
-  "P7",
-  3174,
-  3178,
-  "94eeb544b61c393ab3ea4797b4872975391838dffc2a21e1b8900059cae42667",
-  "Binds whoever publishes a claim: the evidence held for each field."
- ],
- [
-  "P7",
-  3182,
-  3183,
-  "976c6350b3670bb60b259c39ff6e5ccd665f00a95c312a1093bb580e02424cfb",
-  "Binds whoever publishes a claim: the evidence held for a snapshot assertion."
- ],
- [
-  "P7",
-  3187,
-  3193,
-  "2e136f32d69896e7600de35e30ed50e6b407c98e9c0882f9aed123bc38a81e0e",
-  "Binds whoever publishes a claim: the evidence held for a snapshot assertion."
- ],
- [
-  "P7",
-  3204,
-  3206,
-  "48dadde09e4120f8e82b8dd44491b8c2e9de75133b0e9915206b0325311e3b24",
-  "Binds whoever publishes a claim: its inventory of query operations."
- ],
- [
-  "P7",
-  3208,
-  3213,
-  "c0df4ad2c705f86157154e8c4314a73148862a6413726638480bfd0894e18b73",
-  "Binds whoever publishes a claim: what a recorded outcome names."
- ],
- [
-  "P7",
-  3217,
-  3222,
-  "a4cba2645208b5bd54894dff8c60af0c1d4eaf38cc2c6224ae133f71dbd949e8",
-  "Binds whoever publishes a claim: working state operations are reported apart."
- ],
- [
-  "P7",
-  3223,
-  3228,
-  "81771f347f7f6cf99817b8eacd90fb3df48ce6391aa753afcb8828cb959caf5b",
-  "Binds whoever publishes a claim: the evidence operations are reported apart."
- ],
- [
-  "P7",
-  3276,
-  3277,
-  "f64c49875eb9ae4bc307eaad3eb674b0d6c5142c12f43602aca737f492e85b0f",
-  "Binds the author of a profile: what a profile leaves unchanged."
- ],
- [
-  "P7",
-  3279,
-  3282,
-  "3927a7e412c5a5bf08e8c5424c6cc0ed714a62a8ef6a5a4a89c3571f65af6b36",
-  "Binds the author of a profile: the kinds of rule that a check can state."
- ],
- [
-  "P7",
-  3565,
-  3565,
-  "e89428667f6f8b59a496fa5354c52cfc4c5cb4ed94ba87233bcd22e14ecdb1ec",
-  "Authority that supplies the expected checkpoint."
- ],
- [
-  "P8",
-  31,
-  32,
-  "b23507eb8271b24dbdb153f4282d59db98338363d52efb3b894568a0a2c58e0f",
-  "Duty of a holder toward its private maps and traces."
- ],
- [
-  "P8",
-  38,
-  41,
-  "4d1f54555ac017cb09594ac446ddfe0afeb69a723a99ab9dca6937653bf3a5c3",
-  "Duty of the maintainers when an algorithm is assigned or withdrawn."
- ],
- [
-  "P8",
-  346,
-  349,
-  "b3a719e4d69211692190137af78ed4340fe21a12a71df271818e6419c1b84b3f",
-  "Binds whoever makes the segment key: its source of entropy."
- ],
- [
-  "P8",
-  350,
-  350,
-  "d026d15243c325357e018a1969307c23a30aaf001473259c85685cc537f4d5b3",
-  "Binds whoever names the segment key: the identifier is independent of the key."
- ],
- [
-  "P8",
-  463,
-  463,
-  "15447bf2178a88ed0e59adfeb23d6ff2537265ac982d8a5d7f54b2235c9fc2a6",
-  "Caller that forms the sealing input."
- ],
- [
-  "P8",
-  628,
-  630,
-  "0452c279b7edb6609fc91423a2b5bf9c5889a262d6131af83242a7e448da7e59",
-  "Binds the holders of one segment key: the count that they share."
- ],
- [
-  "P8",
-  646,
-  648,
-  "d3715faadda295241d531fe3f9e8f17ff035e070001c6e750964946197b8d112",
-  "Binds the holder who seals several files under one key: a context for each."
- ],
- [
-  "P8",
-  766,
-  767,
-  "d577a89098f3f720416c2f86b4d23bece1af5d35c3081f23cdc9c4085a19b3de",
-  "Service that hands a bootstrap to a recipient."
- ],
- [
-  "P8",
-  884,
-  884,
-  "c0b37d41b99109080aed9ec0f96637966376261fdc620954a7dd4ceb437ed62a",
-  "Authority that distributes publication keys."
- ],
- [
-  "P8",
-  1284,
-  1293,
-  "7defac3f9ba1b8cacef359a3b9a508a0122ef9590990d9cfbdfccbcb25f25220",
-  "Service that serves a private snapshot."
- ],
- [
-  "P8",
-  1300,
-  1300,
-  "1301020d74ccce0e8e832780d6aa5325f9dd1e797be1133f35f3834b4f2fa76e",
-  "Service that serves a private snapshot."
- ],
- [
-  "P8",
-  1301,
-  1305,
-  "fff3f8055fdec3c9f365ebf9fff7c50d0de0ec3e561a7256c5ae3622a3193fba",
-  "Binds the client's operator: how to fetch when offsets and timing are private."
- ],
- [
-  "P10",
-  243,
-  246,
-  "b81937cb859bc0e68348621cf8d11aec09ab20c072a8a175485b664d698f0b14",
-  "Transport or host that serves the ranges."
- ],
- [
-  "P10",
-  287,
-  289,
-  "5c448590b44eea57b89fd6fbc551913b1133e2fa9b42d531aee7129e364acfa8",
-  "Producer or holder that supplies the mapping of ranges."
- ],
- [
-  "P10",
-  307,
-  311,
-  "6d0640140744f97d2563df22c480853fe0e0110cea3109fcb890028e6b020b3d",
-  "Caller that resolves an external object and pins its representation."
- ],
- [
-  "P10",
-  313,
-  313,
-  "3bdcdf671c4cba77cbd9c8da25ce6c7cc263ae6718a3a94b005b40da8414ff4f",
-  "Caller that resolves an external object and pins its representation."
- ],
- [
-  "P10",
-  965,
-  965,
-  "04150da59acc0bde650436da68cb65df3b6f6da8a62c98945d2139e88b08ddca",
-  "Author of a later revision of the capability list."
- ],
- [
-  "P11",
-  21,
-  24,
-  "9a75bcf484ff58a5d583cc5ab405a426220b3f302c8e4e06b52f2ebfe34ac4e7",
-  "Operator that freezes a working file before it is certified."
- ],
- [
-  "P11",
-  62,
-  62,
-  "b5fa38c73f40e1af795911adda00c3d8c9d50988436a4606b03fe06ce640ff7b",
-  "Caller that keeps the clock and the checkpoint."
- ],
- [
-  "P11",
-  148,
-  150,
-  "35960579a86ecb33f431bf43d62e4da1b31f13ba74ef09c01e04fd810ad0389d",
-  "Binds whoever deploys the policy: approval, validation and trust infrastructure."
- ],
- [
-  "P11",
-  189,
-  190,
-  "fbfef6a1711c6a73b65713bce1a851c2f7b4f088b220a4c49bd966bf52b7eb6f",
-  "Writer that releases a certified archive."
- ],
- [
-  "P11",
-  211,
-  211,
-  "1762afaea9e829dbc99afc6fbb0b6fb6a467559b70ebd201eeff1ebb37cfacae",
-  "Binds the archive's owner: which certificates to keep for offline checks."
- ],
- [
-  "P11",
-  237,
-  238,
-  "118f2f999044e71d9eb8b4ab5d307e33c89ec9d2d0eb6ee34f2adda5ffc62645",
-  "Binds the authors of a successor revision and the operator's renewal schedule."
- ],
- [
-  "P11",
-  251,
-  253,
-  "790a0a5ab0a41a936877dbd1afe7fa6a060c58f1841312d0aaa59bc654b64200",
-  "Binds the archive's operator: infrastructure choice and rehashing before retirement."
- ],
- [
-  "P11",
-  346,
-  348,
-  "5a7ca48ada13d81ab4d5295094aa5082b815f4a76d2a7b930602ebc5de991b48",
-  "Binds the caller that stores the checkpoint; the verifier returns a relation and keeps none."
- ],
- [
-  "P12",
-  31,
-  31,
-  "15ea90e01eb8cfd3c1b88e2a366ad1ab75dce6ab4bce57bbbcfb82481e0f3234",
-  "The publisher places a record about a commit after that commit. A digest of the commit covers the object, so no object can hold the reference that this line excludes."
- ],
- [
-  "P12",
-  41,
-  41,
-  "36d416b57c733e62f919babf1c92aee7195551d7366cd5b9283e435834ccc62a",
-  "Caller that authorizes the work of a write."
- ],
- [
-  "P12",
-  115,
-  117,
-  "e1bf6b777e3451dc6b830d11592a2233adc549c2b59a9a822c8d4fa18205c7ce",
-  "Host that owns the working file."
- ],
- [
-  "P12",
-  150,
-  150,
-  "16f98b501acc79804237c0d5807f962ca3174efb0a6f899aad4dbcf23b4f5f3a",
-  "Host that supplies the instance secret."
- ],
- [
-  "P12",
-  152,
-  152,
-  "d8f2c3499a805edbe19a3023bfdd10005182e851a51171e54c18ed15d9c4b5e3",
-  "Host that supplies the instance secret."
- ],
- [
-  "P12",
-  222,
-  224,
-  "ace59bb3aeab0cb2d3810c48f07eb02b0b4e51fc894b428c6dbd96800883cc56",
-  "Publisher that protects definitions and images."
- ],
- [
-  "P12",
-  229,
-  230,
-  "fb9d237d80633eb3cdb48a715e27c31a78512573f8f957ef5c27490925491f83",
-  "Publisher that protects definitions and images."
- ],
- [
-  "P12",
-  346,
-  348,
-  "14d205dd822a0ac772ba5c8114fe45ec608f032c55b66443d1c186b8d2725d98",
-  "Server that gives ranges of the file over HTTP."
- ],
- [
-  "P12",
-  406,
-  407,
-  "34700baa865f59c2ac49a015cce604e02488cb69185d625881ba3b2c6fb0143f",
-  "Host that issues the handle."
- ],
- [
-  "P12",
-  410,
-  411,
-  "1fc2332678f8803c39af0593ba6b48b4064f12079287d9dda43db93a816f9035",
-  "Host that grants powers and builds the runtime."
- ],
- [
-  "P12",
-  429,
-  432,
-  "260ba5e9c2f500a941b46dbe0e9afbe7bcdc98cb5a4a30536f9a59fb189afd46",
-  "Host that supplies observations and holds the intent list."
- ],
- [
-  "P12",
-  499,
-  499,
-  "5ea1f36e8ee0b72d3372199a63b1ac88857e4e3dd595893fd7fd0aa9e76b8f4e",
-  "Host that supplies and records the limits."
- ],
- [
-  "P12",
-  515,
-  520,
-  "e2a6aa966daf4c4ae83d6fd0dfe4126ae1cb183b5c056d90436c9e2f9c7a9761",
-  "Whoever replays an invocation and compares the results."
- ],
- [
-  "P12",
-  532,
-  534,
-  "813f51e6c87d973e901acf37d85668715142d2a34b8a172d52d1af8a5c90a10b",
-  "Binds the host's adapter that dispatches committed intents."
- ],
- [
-  "P12",
-  659,
-  661,
-  "b58e5ef1ab2731671e7cf2c1b507fd09ef54a45bff0f5ea7484a4fdaaefb5382",
-  "Binds the claimant: operations are reported apart, with their revisions and limits."
- ],
- [
-  "P12",
-  662,
-  665,
-  "90552b22e444f0e1a8040b94cec2b57c7ad4613e918d1813a274e63b4edcc344",
-  "Binds whoever publishes a claim: which operations it covers and what it names."
- ],
- [
-  "P12",
-  668,
-  672,
-  "25e4a7cc049b8cb77b6507bb7f38c2280e3bf91ba385b4411aba31d0a13659b0",
-  "Binds the claimant: independent results and measurements before a claim is published."
- ],
- [
-  "P12",
-  674,
-  678,
-  "26cd39c5795708a26034a884d11cc3491a7ab8f03652e4642d02cb10beb8ace9",
-  "Binds whoever publishes a claim: the evidence operations are reported apart."
- ],
- [
-  "P12",
-  791,
-  792,
-  "6761c7d47a1c87411d0e382b7151174184c582abf8ad594c5f3dbf0b8cbd29fd",
-  "Implementation that keeps verified state between publications."
- ],
- [
-  "P12",
-  794,
-  795,
-  "0205cf821ec0ff2409e5565af334dd1d7455a271c84ade4161b99a5d9c2ca67f",
-  "Implementation that keeps verified state between publications."
- ],
- [
-  "P12",
-  798,
-  798,
-  "749dbf8799e20887dfbc8d6b521eac9250b0012c7a69dd2d7f8398556629e4d2",
-  "Implementation that keeps verified state between publications."
- ],
- [
-  "P12",
-  816,
-  818,
-  "3dd8583381b23876ca3f0d8174c746a013404d237de2b75aedc6ba9533bf9031",
-  "Implementation that keeps verified state between publications."
- ],
- [
-  "P12",
-  892,
-  893,
-  "42fe9f68c02b95dca0b651af558671c293251f7f7146df4f5217c47c6ea29efc",
-  "Host that fences writers and readers."
- ],
- [
-  "P12",
-  907,
-  910,
-  "fe98faa477719596b52b0417a19f8a7989dbd903ff7d95c8658807542b15fbf8",
-  "Host that installs a replacement."
- ],
- [
-  "P12",
-  916,
-  919,
-  "29acb164337db43756eb2b40c830999a22f4d61ba9ffebb4312046a72d3b0625",
-  "Host that installs a replacement."
- ],
- [
-  "P12",
-  923,
-  924,
-  "2f49447f0315b25dadd1a8a18dc71859209182e06db669a7ec2d73f30093c82a",
-  "Author of a new definition revision."
- ],
- [
-  "P12",
-  928,
-  929,
-  "78d46d75015fefc17dcb0b8e328c02de95a45c04462e89eadff381e851027b79",
-  "Holder of the state who migrates it."
- ],
- [
-  "P12",
-  946,
-  949,
-  "ccd91b0a2e59bd7a6f12ec0bf371819f5b5f9a8314bb2429e90e69bb4e2002d5",
-  "Author of a state layout who plans for expiry."
- ],
- [
-  "P12",
-  991,
-  995,
-  "73f4197eb5d222ad02db1f77923691db3a4b5cc11b944f395d0f0891dc7a3219",
-  "Host that switches the working file and fences the source."
- ],
- [
-  "P12",
-  998,
-  998,
-  "d5016d7b2555e34936d2624db404a766ff1d79d44ee4679f09459962d92190ca",
-  "Host that switches the working file and fences the source."
- ],
- [
-  "P12",
-  1005,
-  1006,
-  "65cd9e5735c488d42ec0512e723b49ece72d3a411e36acb280082e2d3dd521f1",
-  "Host that switches the working file and fences the source."
- ],
- [
-  "PF-bundle",
-  66,
-  67,
-  "384cbc3e4516c27987043b62b36893a3e5a519f929c2c1141b219f13f0fd376f",
-  "Maintainers who revise the profile."
- ],
- [
-  "PF-bundle",
-  98,
-  98,
-  "77947e29988f6582ec6157e12264da1c96a4e43e0a9aa32ab80a10af1b23fa80",
-  "Maintainers who define another profile."
- ],
- [
-  "PF-bundle",
-  179,
-  181,
-  "160284f74748fb424d791c8c4d4ccd0c68bef8a2caefbda488ee3c7c7f31a750",
-  "Consumer that accepts a nested file."
- ],
- [
-  "PF-container",
-  88,
-  89,
-  "81845a0e3cbe4755d6043d039700325fd24b294cdd760e12b031c3ce7ae55971",
-  "Maintainers who revise the profile."
- ],
- [
-  "PF-dist",
-  62,
-  63,
-  "7cb471c1230c9090bad38bcbcadc5723af87aac007bb818372599501ed1e5725",
-  "Maintainers who revise the profile."
- ],
- [
-  "PF-dist",
-  74,
-  74,
-  "d4b9d15adf80a11bd4e280b0e558ae993c6533955cc3aef65907c03c0fe31d46",
-  "Maintainers who define another profile."
- ],
- [
-  "PF-evidence",
-  63,
-  64,
-  "81845a0e3cbe4755d6043d039700325fd24b294cdd760e12b031c3ce7ae55971",
-  "Maintainers who revise the profile."
- ],
- [
-  "PF-evidence",
-  73,
-  73,
-  "9ecc4417a6ba245bdf9bd6393452d523c5079350ad6c2cb6886737e4c3a0c77c",
-  "Maintainers who define another profile."
- ],
- [
-  "PF-files",
-  437,
-  439,
-  "635531329a366b286d0f3996876a779f99fd6c99ac6c1d76381d9e2f3fa72f75",
-  "Author of another version of the extraction contract."
- ],
- [
-  "PF-files",
-  474,
-  474,
-  "88557953e673c36eea46723740cf0b940bb0bcaad4314c7bfa00307e1027973f",
-  "Platform adapter of an extractor, which refuses a host without the operations."
- ],
- [
-  "PF-files",
-  540,
-  540,
-  "37a346d3319803f0581d878ae4b2eb186088a0b85a6699cc048f75bbf8b83392",
-  "Platform adapter of an extractor, which refuses a host without atomic exchange."
- ],
- [
-  "PF-stream",
-  55,
-  56,
-  "384cbc3e4516c27987043b62b36893a3e5a519f929c2c1141b219f13f0fd376f",
-  "Maintainers who revise the profile."
- ],
- [
-  "PF-stream",
-  71,
-  71,
-  "9f8586ee418eacbaa5ad7cc4c3f2d6dfee60a2ae506b17cf7377ff4a0e507688",
-  "Maintainers who define another profile."
- ]
+  ["P1", 575, 577, "ecc0477302d5f009939cf35c72bc4416f5c52474148029d783affb46e40bd50e", "Choice of a writer that serves live readers."],
+  ["P1", 714, 714, "43392afeb05fd7484bb438a1e1c57c13bdd36c038ac23fde3e503ed5542c8bcc", "Choice of a holder that joins files."],
+  ["P1", 3177, 3179, "94d211e6d92363d7b8082350ef57e7134c36ff5de36477a5bf47dded516880f7", "Implementation that serves files over HTTP."],
+  ["P2", 8, 14, "5f341a5c37b45259ddc0b2cf52924ff8d2cb60b1b2bb1992d7611baf1817332a", "Names whom the registry's requirements bind: its change controller and later revisions."],
+  ["P2", 72, 74, "37718ed2771fe16c160a7c568e834e579c5767520c91c512cb665f6dc6def017", "Binds a revision of the registry: it preserves assigned codes, labels, meanings and shapes."],
+  ["P2", 75, 76, "a6e4b8d5c6ac9e4a748180a38e9475a294809c176319ddc75386e7ec43ac865a", "Binds the author of an addition: the order in which new codes are allocated."],
+  ["P2", 85, 86, "84cdca520020ded0df0019dbd60d1e1904697dc5acdad72632d85e79aecd3e8b", "Binds the claimant: a claim of a registry version admits no exception."],
+  ["P2", 89, 89, "d8a691ab798ddb5550eb69235bf7cb29be4b8abe1c37b4d52ef6ff989a25bf08", "Binds the author of an algorithm addition: it needs an accepted proposal."],
+  ["P2", 90, 91, "650fd320931df0ca59bbdbbf8124f9d36ef59d2629a105fe6e888956dce252db", "Maintainers who add an algorithm to the registry."],
+  ["P2", 441, 442, "0d5816d8f3008250bd0afa32ebde6405ca4749870551d9b89eeaa9ac60734b2a", "Binds the author of a profile assignment: the table grows by appending alone."],
+  ["P2", 443, 443, "5c4b8e3161901065ee71f1fa13858f59e81c3bfd7cc502f238ecab0fb4780acd", "Author of a profile document."],
+  ["P2", 1162, 1162, "6c91f01b896dfffe182d978b9385bbf2f3b7179a3e53915564a558350eaeb998", "Author of a revision that adds a code or a reason."],
+  ["P2", 1180, 1180, "ebb8530d9825f29d53511ae97b1c7a12c81cdf14b39e81047bd79bff6ab25701", "Maintainers who add a reason."],
+  ["P2", 1311, 1311, "513327148ef7f6cf989b7db46d0744f027c2c0ebd19899ce24cdb72dc0a16ac6", "Binds the author of an added reason: the code that it takes."],
+  ["P2", 1485, 1485, "78547cc87774cdc103ec1823b7dc882b8529a6bae43a1d9d24f4e6de0151cb8f", "Binds the claimant: a missing member rules out the claim."],
+  ["P2", 1494, 1496, "ee56cb403634a8fce59c0a17a4c847b62e81cb44cde4aa111957ec83fa00cc83", "Binds the maintainers of the registry: what registry 3 includes and who governs its log."],
+  ["P2", 1503, 1506, "73d2bd2aef65473c109e40ab79ab79518cd211a493b715d2d62a8021a8577b48", "Binds the maintainers of the registry: the comparison with a final X-Wing text."],
+  ["P2", 1508, 1510, "ab3cbca7034bdcd7793ebfb995c2f227e699762bd744d4a12f96ee05863e07c5", "Binds the maintainers of the registry: withdrawal of a suite after a defect."],
+  ["P2", 1515, 1516, "cfcb2b80060b5f8fcd2dd7c16726ce12ae2324d5702986d05cc0f49147808686", "Binds the author of a profile or of a registry version: neither one changes the other."],
+  ["P2", 1517, 1521, "55b01c839603fe183e96a9c50909e23d6f66c9a84d7268540f7d10e4f011d4c7", "Binds the author of a profile: what its document can define."],
+  ["P2", 1548, 1554, "d911ff587d3dfac24cf9cc232d40a9a8d8099a79ed2837d0bae4f85b8c403c4f", "Binds the maintainers of the registry: who assigns a code."],
+  ["P2", 1587, 1589, "7f9c1e9df08e32515f9f1d1e7a750ea939af1aff6d054f70b87b089e2d901160", "Binds the maintainers of the registry: allocation in landing order."],
+  ["P2", 1591, 1595, "00cc1980931dd3ace64b9331543adcb44ab8a9ea86d01bb2ce84ac82da43cf09", "Binds the maintainers of the registry: reopening and closing the registry."],
+  ["P2", 1603, 1611, "9e0a53ad7deeee239079dcc0725e703a89f3d582c6ef44856280651e1757494b", "Binds the maintainers of the registry: no private range, and how an experiment proceeds."],
+  ["P2", 1620, 1622, "4eb651e6aaac768987ca988da8d51975a7f75d530c4e327e8146cbeced0a8ab2", "Binds a later revision; no algorithm is retired in this one."],
+  ["P2", 1624, 1624, "fa9f384edbce838d8a82d198f71778d7dbe18cc0ef6df6c7e52ca3b4623f8bfe", "Binds a later revision; no algorithm is retired in this one."],
+  ["P2", 1627, 1628, "610abbffa445766331d744dc03ad189370c7b39fe3277eebdd02e23846db87d5", "Binds a later revision; no algorithm is retired in this one."],
+  ["P2", 1630, 1631, "4b61ab62d97d2abc56c212f72b47a391e7c79696e1df09e0b2890bc254c0e738", "Binds the proposal process: who assigns a code."],
+  ["P2", 1632, 1635, "1cf572b16af6095f740a941b1dc5986d922979b9d867a44bf9931ff0743131db", "Binds the author of a registry change: the tables and the log that the change updates."],
+  ["P2", 1636, 1638, "2ff09552c03e197f51297b74b7d66545487dba4204d39b3a1f2dd556e7aade5c", "Binds the authors of competing changes: allocation order and collisions."],
+  ["P2", 1639, 1643, "d251be138fd7068db1b9d0cdb2ad1c7efc34fd5de7f80a04a9a1a3d9b6b9a6c2", "Binds the author of a registry change and the claimant: assignment entries and publication."],
+  ["P2", 1644, 1644, "3259d23e2530b859bfc3e9ace4892bf1ff3c1bed8328e425201459e9279f917a", "Binds the registry author: withdrawal of a value assigned in error."],
+  ["P2", 1645, 1645, "668dc06cb639614903f97fae616bc068944a685676f20ed3d613a83d259ee5eb", "Maintainers who withdraw a value."],
+  ["P2", 1646, 1647, "8e91c2fe2cd10b9f50c459611bf8e0e3447ac7fff79c6fd61b70de01fc87ee55", "Binds the maintainers of the registry: no private, experimental or reserved range."],
+  ["P2", 1653, 1657, "a2652f8b24bab9c5aaf3207a950e4e051948a5834a0c12fd8fe509c8cce7418f", "Binds a later revision; no algorithm is retired in this one."],
+  ["P3", 2007, 2008, "c937c689ec7a56b0f52199e7bda81a7b2bfbb436125ee47b436896daffe2269b", "Tool that describes a projection or a digest to its user."],
+  ["P3", 2010, 2011, "cbf2c01d9cc059e9800e3fe0bb2a918f3f19cc2adc1cd0f877a1b6b0d77a0a21", "Tool that describes a projection or a digest to its user."],
+  ["P5", 788, 788, "0ed3b289c907b2b79dc7ed725e05f963b81861e6bbf40cd037766851ed9978d3", "Writer of a public summary that decides what it discloses."],
+  ["P5", 1165, 1165, "817f7fd2c689aca6529fe90155d37fc8751ed4220da16b979b4892bb7289b760", "Duty of whoever holds a certification of the earlier bytes."],
+  ["P5", 1175, 1176, "4ec7cc7bc896a8046631576856cd02507592babfbfa8c7070a415c94dd6f7e2e", "Tool that rewrites stored bytes of a segment."],
+  ["P6", 262, 264, "d43b1402abb41c79371253fc649b468370dfffa992caf1b70dcf242081a70a5b", "Holder that generates a signing key."],
+  ["P6", 486, 490, "4b850db0e31c2dd029a1b622ec6bf7dacc9263c0831e7cffeb4079d4156a1720", "Writer whose platform source terminates the process instead of reporting a failure."],
+  ["P7", 308, 308, "a5718fbb807cff547a129dd41455a8dee77a3f6684c7c5cad187349d0b7f01db", "Consumer that compares two content digests."],
+  ["P7", 658, 662, "325058c2e2293b8b10fa0312ac4d87f1cc8800d9c6e790379d7b5c621208c083", "Duty of the caller that claims the minimum capacity and chooses the limits of a read."],
+  ["P7", 829, 830, "77415e804ed47130f1452f675ba0838796e077c30cf34ee22ef3d9dd1f182a6d", "Duty of a later revision that registers a suite."],
+  ["P7", 2121, 2124, "f93141b4222cd4cf084b6edfc50a026107756f37d77e66b8791f4511ccb27a22", "Duty of the holder that assembles an interval from unit answers."],
+  ["P7", 2343, 2343, "34070e8c908321af6c1392e045b630cd892b827ca57c5505f23b8d594c0d4502", "Choice of the holder."],
+  ["P7", 2446, 2447, "4e983c286838b3bd76a276922a441f65f0ff972550f514cc4f995fa09fc05d7c", "Caller that names the object and the target."],
+  ["P7", 2546, 2553, "34ac07b9ee7c259f8442a175c2e0500f5a084274eaaae07d18954d0c458b2ab7", "Query engine that combines candidates over a fold."],
+  ["P7", 2555, 2555, "500a07c04baa54204b9f8e3d30b4933eb51d41da534bf06de7c0181455b19c8d", "Query engine that combines candidates over a fold."],
+  ["P7", 2558, 2559, "f262b25cdcd1172cadccd961a530bf5477212ef72d2c376d1840158a15826f23", "Query engine that combines candidates over a fold."],
+  ["P7", 2565, 2565, "1f35b1184716d8bcc0e2400522cf68290608ca28ee77c57d833dab3a96620421", "Query engine that combines candidates over a fold."],
+  ["P7", 2866, 2866, "33bbd02dd2e783f788e217881633163a1fcc7b4a5f5adf87810259cdb4b1b42e", "Duty of the caller that owns the source file."],
+  ["P7", 3072, 3072, "07a92dd3b0cfcd8072b342233803b717aac20dfe28b256a389983752824d3deb", "Binds whoever publishes a claim: a claim is a record of its documentation."],
+  ["P7", 3086, 3090, "69f65b858fe7b0999a16b4788c1ee3cee45855a03918149d53a344edc3675a7d", "Binds whoever publishes a claim: the revision and corpus it names."],
+  ["P7", 3093, 3094, "1446193d3b6fc33357c8865a6382c582f3c92bbc2810ab58818e9497c92426ce", "Implementation that states what it supports."],
+  ["P7", 3101, 3102, "fb6b706bfe63b0f3c8a353365445e296b808c4ffa5e36aea078d48e75e0647ee", "Implementation that states what it supports."],
+  ["P7", 3104, 3104, "751f926c1d1e854eda18b53649feb648f1df89e6ad83e009f2862f3d2417e232", "Binds the claimant: no claim of a tier, a mode or a subset."],
+  ["P7", 3105, 3108, "529b80fef596fc85940330daa3d2e548727bc6cabe76081dbe1a886d04350d9d", "Implementation that states what it supports."],
+  ["P7", 3114, 3119, "0d38c461fc95d63c012859d385aae6d63026cb3e3ab1e774bf16801dd608c150", "Implementation that states what it supports."],
+  ["P7", 3123, 3125, "6d3d23e72c62ec689cef646a9309eabc2cbf964ce9f61644d657f7e4decaf077", "Binds whoever publishes a claim: the evidence held for each field."],
+  ["P7", 3130, 3134, "94eeb544b61c393ab3ea4797b4872975391838dffc2a21e1b8900059cae42667", "Binds whoever publishes a claim: the evidence held for each field."],
+  ["P7", 3138, 3139, "976c6350b3670bb60b259c39ff6e5ccd665f00a95c312a1093bb580e02424cfb", "Binds whoever publishes a claim: the evidence held for a snapshot assertion."],
+  ["P7", 3160, 3162, "48dadde09e4120f8e82b8dd44491b8c2e9de75133b0e9915206b0325311e3b24", "Binds whoever publishes a claim: its inventory of query operations."],
+  ["P7", 3164, 3169, "c0df4ad2c705f86157154e8c4314a73148862a6413726638480bfd0894e18b73", "Binds whoever publishes a claim: what a recorded outcome names."],
+  ["P7", 3173, 3178, "a4cba2645208b5bd54894dff8c60af0c1d4eaf38cc2c6224ae133f71dbd949e8", "Binds whoever publishes a claim: working state operations are reported apart."],
+  ["P7", 3179, 3184, "81771f347f7f6cf99817b8eacd90fb3df48ce6391aa753afcb8828cb959caf5b", "Binds whoever publishes a claim: the evidence operations are reported apart."],
+  ["P7", 3232, 3233, "f64c49875eb9ae4bc307eaad3eb674b0d6c5142c12f43602aca737f492e85b0f", "Binds the author of a profile: what a profile leaves unchanged."],
+  ["P7", 3235, 3238, "3927a7e412c5a5bf08e8c5424c6cc0ed714a62a8ef6a5a4a89c3571f65af6b36", "Binds the author of a profile: the kinds of rule that a check can state."],
+  ["P8", 36, 39, "4d1f54555ac017cb09594ac446ddfe0afeb69a723a99ab9dca6937653bf3a5c3", "Duty of the maintainers when an algorithm is assigned or withdrawn."],
+  ["P8", 372, 375, "b3a719e4d69211692190137af78ed4340fe21a12a71df271818e6419c1b84b3f", "Binds whoever makes the segment key: its source of entropy."],
+  ["P8", 376, 376, "d026d15243c325357e018a1969307c23a30aaf001473259c85685cc537f4d5b3", "Binds whoever names the segment key: the identifier is independent of the key."],
+  ["P8", 489, 489, "15447bf2178a88ed0e59adfeb23d6ff2537265ac982d8a5d7f54b2235c9fc2a6", "Caller that forms the sealing input."],
+  ["P8", 650, 652, "0452c279b7edb6609fc91423a2b5bf9c5889a262d6131af83242a7e448da7e59", "Binds the holders of one segment key: the count that they share."],
+  ["P8", 666, 668, "d3715faadda295241d531fe3f9e8f17ff035e070001c6e750964946197b8d112", "Binds the holder who seals several files under one key: a context for each."],
+  ["P8", 788, 789, "d577a89098f3f720416c2f86b4d23bece1af5d35c3081f23cdc9c4085a19b3de", "Service that hands a bootstrap to a recipient."],
+  ["P8", 905, 905, "c0b37d41b99109080aed9ec0f96637966376261fdc620954a7dd4ceb437ed62a", "Authority that distributes publication keys."],
+  ["P8", 1298, 1307, "7defac3f9ba1b8cacef359a3b9a508a0122ef9590990d9cfbdfccbcb25f25220", "Service that serves a private snapshot."],
+  ["P8", 1314, 1314, "1301020d74ccce0e8e832780d6aa5325f9dd1e797be1133f35f3834b4f2fa76e", "Service that serves a private snapshot."],
+  ["P8", 1315, 1319, "fff3f8055fdec3c9f365ebf9fff7c50d0de0ec3e561a7256c5ae3622a3193fba", "Binds the client's operator: how to fetch when offsets and timing are private."],
+  ["P10", 208, 211, "b81937cb859bc0e68348621cf8d11aec09ab20c072a8a175485b664d698f0b14", "Transport or host that serves the ranges."],
+  ["P10", 252, 254, "5c448590b44eea57b89fd6fbc551913b1133e2fa9b42d531aee7129e364acfa8", "Producer or holder that supplies the mapping of ranges."],
+  ["P10", 272, 276, "6d0640140744f97d2563df22c480853fe0e0110cea3109fcb890028e6b020b3d", "Caller that resolves an external object and pins its representation."],
+  ["P10", 278, 278, "3bdcdf671c4cba77cbd9c8da25ce6c7cc263ae6718a3a94b005b40da8414ff4f", "Caller that resolves an external object and pins its representation."],
+  ["P10", 907, 907, "04150da59acc0bde650436da68cb65df3b6f6da8a62c98945d2139e88b08ddca", "Author of a later revision of the capability list."],
+  ["P11", 13, 16, "9a75bcf484ff58a5d583cc5ab405a426220b3f302c8e4e06b52f2ebfe34ac4e7", "Operator that freezes a working file before it is certified."],
+  ["P11", 50, 50, "b5fa38c73f40e1af795911adda00c3d8c9d50988436a4606b03fe06ce640ff7b", "Caller that keeps the clock and the checkpoint."],
+  ["P11", 134, 136, "35960579a86ecb33f431bf43d62e4da1b31f13ba74ef09c01e04fd810ad0389d", "Binds whoever deploys the policy: approval, validation and trust infrastructure."],
+  ["P11", 195, 195, "1762afaea9e829dbc99afc6fbb0b6fb6a467559b70ebd201eeff1ebb37cfacae", "Binds the archive's owner: which certificates to keep for offline checks."],
+  ["P11", 221, 222, "118f2f999044e71d9eb8b4ab5d307e33c89ec9d2d0eb6ee34f2adda5ffc62645", "Binds the authors of a successor revision and the operator's renewal schedule."],
+  ["P11", 234, 236, "790a0a5ab0a41a936877dbd1afe7fa6a060c58f1841312d0aaa59bc654b64200", "Binds the archive's operator: infrastructure choice and rehashing before retirement."],
+  ["P12", 31, 31, "15ea90e01eb8cfd3c1b88e2a366ad1ab75dce6ab4bce57bbbcfb82481e0f3234", "The publisher places a record about a commit after that commit. A digest of the commit covers the object, so no object can hold the reference that this line excludes."],
+  ["P12", 41, 41, "36d416b57c733e62f919babf1c92aee7195551d7366cd5b9283e435834ccc62a", "Caller that authorizes the work of a write."],
+  ["P12", 115, 117, "e1bf6b777e3451dc6b830d11592a2233adc549c2b59a9a822c8d4fa18205c7ce", "Host that owns the working file."],
+  ["P12", 150, 150, "16f98b501acc79804237c0d5807f962ca3174efb0a6f899aad4dbcf23b4f5f3a", "Host that supplies the instance secret."],
+  ["P12", 152, 152, "d8f2c3499a805edbe19a3023bfdd10005182e851a51171e54c18ed15d9c4b5e3", "Host that supplies the instance secret."],
+  ["P12", 222, 224, "ace59bb3aeab0cb2d3810c48f07eb02b0b4e51fc894b428c6dbd96800883cc56", "Publisher that protects definitions and images."],
+  ["P12", 229, 230, "fb9d237d80633eb3cdb48a715e27c31a78512573f8f957ef5c27490925491f83", "Publisher that protects definitions and images."],
+  ["P12", 346, 348, "14d205dd822a0ac772ba5c8114fe45ec608f032c55b66443d1c186b8d2725d98", "Server that gives ranges of the file over HTTP."],
+  ["P12", 404, 405, "34700baa865f59c2ac49a015cce604e02488cb69185d625881ba3b2c6fb0143f", "Host that issues the handle."],
+  ["P12", 408, 409, "1fc2332678f8803c39af0593ba6b48b4064f12079287d9dda43db93a816f9035", "Host that grants powers and builds the runtime."],
+  ["P12", 427, 430, "260ba5e9c2f500a941b46dbe0e9afbe7bcdc98cb5a4a30536f9a59fb189afd46", "Host that supplies observations and holds the intent list."],
+  ["P12", 497, 497, "5ea1f36e8ee0b72d3372199a63b1ac88857e4e3dd595893fd7fd0aa9e76b8f4e", "Host that supplies and records the limits."],
+  ["P12", 513, 518, "e2a6aa966daf4c4ae83d6fd0dfe4126ae1cb183b5c056d90436c9e2f9c7a9761", "Whoever replays an invocation and compares the results."],
+  ["P12", 530, 532, "813f51e6c87d973e901acf37d85668715142d2a34b8a172d52d1af8a5c90a10b", "Binds the host's adapter that dispatches committed intents."],
+  ["P12", 657, 659, "b58e5ef1ab2731671e7cf2c1b507fd09ef54a45bff0f5ea7484a4fdaaefb5382", "Binds the claimant: operations are reported apart, with their revisions and limits."],
+  ["P12", 660, 663, "90552b22e444f0e1a8040b94cec2b57c7ad4613e918d1813a274e63b4edcc344", "Binds whoever publishes a claim: which operations it covers and what it names."],
+  ["P12", 666, 670, "25e4a7cc049b8cb77b6507bb7f38c2280e3bf91ba385b4411aba31d0a13659b0", "Binds the claimant: independent results and measurements before a claim is published."],
+  ["P12", 672, 676, "26cd39c5795708a26034a884d11cc3491a7ab8f03652e4642d02cb10beb8ace9", "Binds whoever publishes a claim: the evidence operations are reported apart."],
+  ["P12", 789, 790, "6761c7d47a1c87411d0e382b7151174184c582abf8ad594c5f3dbf0b8cbd29fd", "Implementation that keeps verified state between publications."],
+  ["P12", 792, 793, "0205cf821ec0ff2409e5565af334dd1d7455a271c84ade4161b99a5d9c2ca67f", "Implementation that keeps verified state between publications."],
+  ["P12", 796, 796, "749dbf8799e20887dfbc8d6b521eac9250b0012c7a69dd2d7f8398556629e4d2", "Implementation that keeps verified state between publications."],
+  ["P12", 814, 816, "3dd8583381b23876ca3f0d8174c746a013404d237de2b75aedc6ba9533bf9031", "Implementation that keeps verified state between publications."],
+  ["P12", 890, 891, "42fe9f68c02b95dca0b651af558671c293251f7f7146df4f5217c47c6ea29efc", "Host that fences writers and readers."],
+  ["P12", 905, 908, "fe98faa477719596b52b0417a19f8a7989dbd903ff7d95c8658807542b15fbf8", "Host that installs a replacement."],
+  ["P12", 914, 917, "29acb164337db43756eb2b40c830999a22f4d61ba9ffebb4312046a72d3b0625", "Host that installs a replacement."],
+  ["P12", 921, 922, "2f49447f0315b25dadd1a8a18dc71859209182e06db669a7ec2d73f30093c82a", "Author of a new definition revision."],
+  ["P12", 926, 927, "78d46d75015fefc17dcb0b8e328c02de95a45c04462e89eadff381e851027b79", "Holder of the state who migrates it."],
+  ["P12", 944, 947, "ccd91b0a2e59bd7a6f12ec0bf371819f5b5f9a8314bb2429e90e69bb4e2002d5", "Author of a state layout who plans for expiry."],
+  ["P12", 989, 993, "73f4197eb5d222ad02db1f77923691db3a4b5cc11b944f395d0f0891dc7a3219", "Host that switches the working file and fences the source."],
+  ["P12", 996, 996, "d5016d7b2555e34936d2624db404a766ff1d79d44ee4679f09459962d92190ca", "Host that switches the working file and fences the source."],
+  ["P12", 1003, 1004, "65cd9e5735c488d42ec0512e723b49ece72d3a411e36acb280082e2d3dd521f1", "Host that switches the working file and fences the source."],
+  ["PF-bundle", 66, 67, "384cbc3e4516c27987043b62b36893a3e5a519f929c2c1141b219f13f0fd376f", "Maintainers who revise the profile."],
+  ["PF-bundle", 98, 98, "77947e29988f6582ec6157e12264da1c96a4e43e0a9aa32ab80a10af1b23fa80", "Maintainers who define another profile."],
+  ["PF-bundle", 181, 183, "160284f74748fb424d791c8c4d4ccd0c68bef8a2caefbda488ee3c7c7f31a750", "Consumer that accepts a nested file."],
+  ["PF-container", 88, 89, "81845a0e3cbe4755d6043d039700325fd24b294cdd760e12b031c3ce7ae55971", "Maintainers who revise the profile."],
+  ["PF-dist", 62, 63, "7cb471c1230c9090bad38bcbcadc5723af87aac007bb818372599501ed1e5725", "Maintainers who revise the profile."],
+  ["PF-dist", 74, 74, "d4b9d15adf80a11bd4e280b0e558ae993c6533955cc3aef65907c03c0fe31d46", "Maintainers who define another profile."],
+  ["PF-evidence", 63, 64, "81845a0e3cbe4755d6043d039700325fd24b294cdd760e12b031c3ce7ae55971", "Maintainers who revise the profile."],
+  ["PF-evidence", 73, 73, "9ecc4417a6ba245bdf9bd6393452d523c5079350ad6c2cb6886737e4c3a0c77c", "Maintainers who define another profile."],
+  ["PF-files", 464, 464, "88557953e673c36eea46723740cf0b940bb0bcaad4314c7bfa00307e1027973f", "Platform adapter of an extractor, which refuses a host without the operations."],
+  ["PF-files", 528, 528, "37a346d3319803f0581d878ae4b2eb186088a0b85a6699cc048f75bbf8b83392", "Platform adapter of an extractor, which refuses a host without atomic exchange."],
+  ["PF-stream", 55, 56, "384cbc3e4516c27987043b62b36893a3e5a519f929c2c1141b219f13f0fd376f", "Maintainers who revise the profile."],
+  ["PF-stream", 71, 71, "9f8586ee418eacbaa5ad7cc4c3f2d6dfee60a2ae506b17cf7377ff4a0e507688", "Maintainers who define another profile."],
+  ["P2", 1443, 1443, "cd2b2163f54af303524278e199a358103b9cae1f50bb1bff1723bb767bf073d1", "Binds the registry author: two enumerations take no further value."],
+  ["P2", 1556, 1559, "e0fedd6bb73bd4879a41cdae23d9dd6443567bc530b8df39bd946df21c19fc15", "Binds the maintainers of the registry: what the log records."],
+  ["PF-files", 431, 433, "72b74e1519ff83ae50d420bd64cf415a1211e968b5a0242c8d86b05846538aba", "Author of another version of the extraction contract."],
+  ["P11", 173, 174, "157f2fbeb46a47f18c83be56abbfceb57f8dfae708f33229b705817336a7ab77", "Writer that releases a certified archive."],
+  ["P2", 358, 360, "58ea9a93df52d653c5cce77668d1bb3a2d3fa27925f0910f1946572d9d2a4241", "Registry maintainers who define a variant."],
+  ["P7", 670, 683, "4d948e7f5872ebc13b5aa737f9be90cb29e976b4908b928af0ec886ab5267f1d", "Rule for whoever compares two readers; the suite performs the comparison."],
+  ["P7", 1470, 1471, "ff93d0feab59fc37eca18bebc7747fbcc887ac8f7dd4864b6c693f2cba5651e0", "Host that gives a reader one version of a working file."],
+  ["P7", 3143, 3149, "d5c035ae3da9a2bea6c698a771de2b3effe66005e55b12508c3d8b4fa4acf853", "Binds whoever publishes a claim: the evidence held for a snapshot assertion."],
+  ["P7", 3518, 3518, "e44437b1cac5fe137a8b09dbf1116c515a489117617a41bf0392e1d2d0e69673", "Authority that supplies the expected checkpoint."],
+  ["P11", 250, 252, "df8f9b9db16d1896ebacd9d73465c6ae585ab0679dae07f8077292916815e83e", "Binds the caller that stores the checkpoint; the verifier returns a relation and keeps none."],
+  ["P8", 30, 31, "84c2191fcbba5cd5cde5dbbd59d33f924469e6407fe6d8f5057519db4f2f2c56", "Duty of a holder toward its private maps and traces."],
+  ["P1", 594, 595, "faffb8b53b86976b40e5ac5c5d98a87bf72e77466f3380f4fb4398623f037488", "States how a writer groups the findings that it chooses to record. This writer records the torn tail and its filler alone."],
+  ["P1", 1676, 1676, "b668ea1ffcb266471c9ff9f06aa4bede3623ab81f17dc856ec7486b708185670", "A writer restricts reuse to one audience by policy, which no bytes of the file state."],
+  ["P8", 717, 717, "936d6441e263dca694450d5ee127e0dd17c7e894baf549fc0e6cb53fc28cf5c6", "The writer judges the origin of its input before it compresses, which no bytes of the file state."],
+  ["P8", 1285, 1286, "2d48c72e9fc27bc2ef2b41a11bcb33eaa02c513d4c37a9ef53b641c19f347cae", "The writer judges the origin of its input before it compresses, which no bytes of the file state."]
 ]

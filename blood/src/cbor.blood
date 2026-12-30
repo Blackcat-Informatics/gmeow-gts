@@ -8,13 +8,21 @@ namespace gts.cbor
 /// The deepest an item can stand; an item of a root stands at depth 1.
 pub const NESTING_LIMIT: u64 = 1024
 
+/// Major type 0, an unsigned integer.
 pub const UINT: u8 = 0
+/// Major type 1, a negative integer. The GTS grammar has none.
 pub const NEGATIVE: u8 = 1
+/// Major type 2, a byte string.
 pub const BYTES: u8 = 2
+/// Major type 3, a UTF-8 text string.
 pub const TEXT: u8 = 3
+/// Major type 4, an array.
 pub const ARRAY: u8 = 4
+/// Major type 5, a map. The GTS grammar has none.
 pub const MAP: u8 = 5
+/// Major type 6, a tag. The GTS grammar has none.
 pub const TAG: u8 = 6
+/// Major type 7, which holds the simple values and the floating-point numbers.
 pub const SIMPLE: u8 = 7
 
 const INDEFINITE: u8 = 31
@@ -102,6 +110,7 @@ pub struct Walker {
     priv depth: u64
 }
 
+/// A walker at the start of a root, with no open enclosure.
 pub fn Walker.new() -> Walker { Walker { left: [0; 1024], kind: [0; 1024], depth: 0 } }
 
 priv fn open(mut w: Walker, kind: u8, left: u64) {
@@ -379,6 +388,7 @@ pub struct Span {
     pub to: u64
 }
 
+/// The number of bytes in the span.
 pub fn Span.len(s: Span) -> u64 { s.to - s.from }
 
 priv fn read_string(d: [u8], mut at: u64, major: u8) -> Span fails { Violation } {
@@ -438,6 +448,7 @@ pub struct Encoder {
     priv walker: Walker
 }
 
+/// An encoder for one deterministic root, with no value written.
 pub fn Encoder.new() -> Encoder { Encoder { out: std.bytes.Bytes.new(), walker: Walker.new() } }
 
 /// The number of bytes in the shortest head with argument n.
@@ -469,6 +480,7 @@ priv fn begin(e: Encoder) fails { EncodeError } {
     if e.walker.depth == NESTING_LIMIT { fail .TooDeep }
 }
 
+/// Write an unsigned integer in its shortest form.
 pub fn Encoder.uint(mut e: Encoder, n: u64) fails { EncodeError } {
     begin(e)?
     push_head(mut e.out, UINT, n)
@@ -482,12 +494,14 @@ pub fn Encoder.negative(mut e: Encoder, n: u64) fails { EncodeError } {
     close(mut e.walker)
 }
 
+/// Write a Boolean.
 pub fn Encoder.truth(mut e: Encoder, v: bool) fails { EncodeError } {
     begin(e)?
     e.out.push_byte(if v { 0xf5 } else { 0xf4 })
     close(mut e.walker)
 }
 
+/// Write a byte string of known length.
 pub fn Encoder.bytes(mut e: Encoder, v: [u8]) fails { EncodeError } {
     begin(e)?
     push_head(mut e.out, BYTES, v.len())
@@ -495,6 +509,7 @@ pub fn Encoder.bytes(mut e: Encoder, v: [u8]) fails { EncodeError } {
     close(mut e.walker)
 }
 
+/// Write a text string of known length.
 pub fn Encoder.text(mut e: Encoder, v: str) fails { EncodeError } {
     begin(e)?
     push_head(mut e.out, TEXT, v.len())

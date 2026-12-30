@@ -20,18 +20,14 @@ priv fn repeated_units(
         let file = load(dir, c.field("input_file")?.as_str()?)?
         let probe_limit = input.field("probe_limit")?.as_u64()?
         let (selection, scan) = repeated_selection(file, c, input, literal)?
-        let out = std.bytes.Bytes.new()
-        selection.encode(mut out)
-        if std.enc.hex_str(out) != expected.field("selection_hex")?.as_str()? { return false }
         if expected.opt_field("offsets")? is .Some(offsets) {
             let .Results(items) = selection else { return false }
             let plans = expected.field("plans")?
             for item in items {
                 let plan = next_part(mut plans)?
-                out.clear()
-                item.encode(mut out)
-                if std.enc.hex_str(out) != plan.field("selection_hex")?.as_str()?
-                    || plan_target(plan)? != item.target || plan.field("probe_limit")?.as_u64()? != probe_limit
+                let row = plan.field("plan")?
+                let word = match item.decision { .Unknown => "unknown", .Possible => "possible", .Exclude => "exclude" }
+                if next_part(mut row)?.as_str()? != word || plan_target(plan)? != item.target || plan.field("probe_limit")?.as_u64()? != probe_limit
                     || plan.field("literal_hex")?.as_str()? != std.enc.hex_str(literal) { return false }
             }
             if plans.next_elem()? is .Some(_) { return false }

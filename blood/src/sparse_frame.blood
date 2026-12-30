@@ -100,7 +100,7 @@ priv fn covered_head(
     }
     e.at[8] = out.len()
     let size = range_payload(mut r, mut at, end, mut out, .Payload)?
-    envelope_head(mut r.walker, out, mut e, REGISTRY_VERSION, scan)
+    envelope_head(mut r.walker, out, mut e, r.registry, REGISTRY_VERSION, scan)
     if e.fault is .Some(_) || type_rule(e) is .Some(_) { fail .Payload }
     if direct && e.storage is .Reference(_) { fail .Payload }
     if !scan { range_limits(r, size, e.decoded_length ?? 0)? }
@@ -115,7 +115,7 @@ priv fn local_envelope(
 ) -> Envelope fails { RangeReason } {
     let .Complete { end } = r.walker.walk(d, 0) else { fail .Payload }
     if end != d.len() { fail .Payload }
-    let e = read_envelope(mut r.walker, d, 0, end, REGISTRY_VERSION, 0)
+    let e = read_envelope(mut r.walker, d, 0, end, r.registry, 0)
     if e.fault is .Some(_) || type_rule(e) is .Some(_) { fail .Payload }
     let .Some(id) = e.identifier else { fail .Payload }
     if compute_id(r.keys, d, e, previous) != .Some(stored_id(d, id)) { fail .Identifier }
@@ -181,7 +181,7 @@ priv fn check_local_content(mut r: Sparse, mut frame: LocalFrame) fails { RangeR
     let .Ok(c) = try { inspect_content(frame.content, frame.kind, false, r.base)? } else { fail .Payload }
     if refused_head(mut r.walker, frame.decoded, frame.kind) < frame.decoded.len() { fail .Payload }
     let check = try {
-        typed_payload(mut c, frame.content, frame.decoded, frame.kind, false, mut r.formed, mut r.spellings, true)?
+        typed_payload(mut c, frame.content, frame.decoded, frame.kind, r.registry, mut r.formed, mut r.spellings, true)?
     }
     if check.is_err() { fail .Payload }
     if c.refused is .Some(_) { fail .Capacity }

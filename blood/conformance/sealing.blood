@@ -88,24 +88,10 @@ priv fn sealing_fields(mut out: std.bytes.Bytes, name: str, c: std.json.Cursor) 
 
 /// P8 §13 uses a single pack containing the chunk "abc". Rebuild the
 /// complete segment, including the encrypted index and final commit.
-priv fn seal_example(mut lines: std.bytes.Bytes, input: [u8], keys: gts.SealingInput) -> bool fails { BadExpectation } {
+priv fn seal_example(input: [u8], keys: gts.SealingInput) -> bool fails { BadExpectation } {
     if keys.segment_keys.len() != 1 || !keys.recipient_keys.is_empty() { fail BadExpectation {} }
     let k = keys.segment_keys[0]
-    let p = gts.Pack.new()
-    let _ = p.chunk(b"abc") catch { _ => { fail BadExpectation {} } }
-    let w = gts.Writer.new()
-    let _ = w.pack(move p) catch { _ => { fail BadExpectation {} } }
-    let result = try {
-        let plan = w.prepare_sealed()?
-        plan.finish(k.segment_key, k.key_id, b"file-1", 0)?
-    }
-    match result {
-        .Ok(bytes) => bytes.view_of() == input
-        .Err(reason) => {
-            lines.push_str("P8 seal example refused: $reason\n")
-            false
-        }
-    }
+    gts.check_sealed_example(input, k.segment_key, k.key_id)
 }
 
 priv fn record_sealing(mut run: Run, name: str, c: std.json.Cursor, matched: bool) fails { std.json.Bad } {

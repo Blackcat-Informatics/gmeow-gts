@@ -3,9 +3,12 @@
 
 namespace gts
 
+/// The metered resources of a guest run.
 @derive(Copy,Eq,Show)
 pub enum GuestResource { Instruction,Memory,Call,Output,Dirty,Compile,CompileMemory }
 
+/// Why a guest gave no result. `Trap` is a fault of the program, and `Capacity` names the
+/// resource that ran out.
 @derive(Copy,Eq,Show)
 pub enum GuestFailure { Unsupported,Invalid,Capacity(GuestResource),Trap,Denied,InvalidResult }
 
@@ -43,8 +46,10 @@ pub fn guest_meter(declared: [u64;5],grant: [u64;5],compile_work: u64,compile_me
     GuestMeter { limit,used: [0;7],dirty: Set.new() }
 }
 
+/// The amounts used, in the order of `GuestResource`.
 pub fn GuestMeter.charges(m: GuestMeter) -> [u64;7] { m.used }
 
+/// Use `n` units of a resource. The first refusal is final, and every later debit repeats it.
 pub fn GuestMeter.debit(mut m: GuestMeter,kind: GuestResource,n: u64) fails { GuestFailure } {
     if m.stopped is .Some(first) { fail .Capacity(first) }
     let i = resource_index(kind)
@@ -84,7 +89,7 @@ pub fn GuestMeter.initialize(mut m: GuestMeter,inputs: u64,observations: u64,ini
 
 /// Count distinct image bytes including the presence bitmap.
 /// Use only for a previously checked field range in the admitted layout.
-pub fn GuestMeter.touch(mut m: GuestMeter,f: StateNumber,start: u64,count: u64) fails { GuestFailure } {
+pub fn GuestMeter.touch(mut m: GuestMeter,f: StateField,start: u64,count: u64) fails { GuestFailure } {
     if count == 0 || count > 1024 || start >= f.count || count > f.count-start { fail .Trap }
     for i in start..start+count {
         let at = f.first+i*f.stride
@@ -120,7 +125,7 @@ test "P12 guest charges stop on the first refused debit and cannot wrap" {
 
 test "P12 dirty charges count shared packed bytes and presence once" {
     let m = guest_meter([0,24,0,0,3],[0,24,0,0,4],0,0,1,true)?
-    let f = StateNumber { id: 1,first: 0,count: 12,width: 2,stride: 2,maximum: 3,presence: .Some(24) }
+    let f = StateField { id: 1,first: 0,count: 12,width: 2,stride: 2,maximum: 3,presence: .Some(24) }
     m.touch(f,0,5)?
     m.touch(f,3,5)?
     assert m.charges()[4] == 3
@@ -144,6 +149,8 @@ pub enum NumericProgram {
     Lua(LuaEntry)
 }
 
+/// Compile the pinned code of an operation for its declared runtime. The caller states whether
+/// the runtime is available.
 pub fn numeric_program(mut meter: GuestMeter,e: Executable,code: [u8],available: bool)
     -> NumericProgram fails { GuestFailure } {
     if !available || e.abi != 1 { fail .Unsupported }
@@ -154,6 +161,7 @@ pub fn numeric_program(mut meter: GuestMeter,e: Executable,code: [u8],available:
     }
 }
 
+/// Run the compiled operation once on a copy of the image, within the grant and the meter.
 pub fn NumericProgram.invoke(program: NumericProgram,mut meter: GuestMeter,l: ClearLayout,g: NumericGrant,
     image: [u8],input: [u8]) -> GuestResult fails { GuestFailure } {
     match program {

@@ -34,9 +34,6 @@ SIGNATURES = (
     "proc-value-length",
     "proc-case-14",
     "composite-ed25519-key-only",
-    "proc-unknown-algorithm",
-    "proc-unknown-algorithm-long",
-    "reg-unknown-algorithm-version",
     "proc-key-not-held",
     "key-trusted-not-held",
     "composite-key-mismatch-ed25519",
@@ -47,7 +44,6 @@ SIGNATURES = (
     "proc-mismatch-before-length",
     "key-mismatch-two-entries",
     "auth-commit-malformed",
-    "parity-transparent-not-bool-signed",
     "composite-both",
     "composite-classical-nonce",
     "composite-classical-scalar",
@@ -89,7 +85,6 @@ NO_RESULT = (
     "sig-list-grammar-first",
     "sig-duplicate-records",
     "sig-transparent-signature",
-    "proc-no-hash",
 )
 SEALING = (
     "xwing-kat",

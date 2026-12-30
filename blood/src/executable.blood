@@ -3,6 +3,8 @@
 
 namespace gts
 
+/// A run of numeric fields that an operation may use. The identifier selects the declared
+/// field.
 @derive(Copy,Eq)
 pub struct FieldRange {
     pub id: u64
@@ -10,6 +12,7 @@ pub struct FieldRange {
     pub count: u64
 }
 
+/// One typed parameter of an operation, with its unit and its width.
 pub struct GuestParameter {
     pub label: str
     pub kind: str
@@ -168,6 +171,8 @@ pub struct InvocationContract {
     pub runtime: str
 }
 
+/// Why an invocation contract refused an operation. `Incomplete` means that an asset was
+/// unavailable.
 @derive(Copy,Eq,Show)
 pub enum ContractError { Incomplete,Mismatch }
 

@@ -80,7 +80,7 @@ priv fn forward_interval(
     mut r: ForwardRead, mut f: FrameReport, check: ForwardCheck, kind: u64,
 ) fails { gts.cbor.Violation } {
     let segment = r.result.segments.len() - 1
-    let foreign = r.frames.links.registry != REGISTRY_VERSION
+    let foreign = foreign_registry(r.frames.links.registry)
     let bytes = r.frames.direct[check.source].bytes
     if kind == SUMMARY {
         let summary = check_interval(check.header, r.ordinary, r.frames.order.terms.summary_end, bytes.len())?
