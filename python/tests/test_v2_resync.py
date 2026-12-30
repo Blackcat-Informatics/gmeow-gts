@@ -63,8 +63,7 @@ def test_resync_opener_matches_corpus(name: str) -> None:
     for case in entry["cases"]:
         data = (P1 / case["input_file"]).read_bytes()
         report = cbor2.loads(bytes.fromhex(case["read_result"]))
-        if report[1] != 1:
-            continue
+        reader_version = report[1]
         for segment in report[-1][1]:
             _, start, length, opener, identifier, registry, *_ = segment
             if opener[0] != 2:
@@ -77,11 +76,11 @@ def test_resync_opener_matches_corpus(name: str) -> None:
                     if finding[0] == 7 and finding[3] == [2, 0]
                 )
                 with pytest.raises(ResyncError) as error:
-                    decode_resync(data, start)
+                    decode_resync(data, start, reader_version=reader_version)
                 assert error.value.reason == reason
                 assert (error.value.stated_offset != start) == displaced
             else:
-                decoded = decode_resync(data, start)
+                decoded = decode_resync(data, start, reader_version=reader_version)
                 assert decoded.header.registry_version == registry[1]
                 assert decoded.displaced == displaced
                 assert decoded.marks_ignored_by(report[1]) == marks_ignored

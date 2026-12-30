@@ -319,11 +319,13 @@ def test_read_wire_recovers_and_settles_links_as_in_corpus(name: str) -> None:
         if capacity["access"] != "whole":
             continue
         data = (P1 / case["input_file"]).read_bytes()
+        report = cbor2.loads(bytes.fromhex(case["read_result"]))
         result = read_wire(
             data,
             items_per_read=capacity["items_per_read"],
             stored_bytes_per_frame=capacity["stored_bytes_per_frame"],
             decoded_bytes_per_frame=capacity["decoded_bytes_per_frame"],
+            registry_version=report[1],
             decoded_bytes_per_read=capacity["decoded_bytes_per_read"],
         )
         file_result = cbor2.loads(bytes.fromhex(case["read_result"]))[-1]
