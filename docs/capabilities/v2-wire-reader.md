@@ -11,6 +11,7 @@ bindings:
     - gmeow_gts::v2::reader::read_wire
     - gmeow_gts::v2::reader::Dispatch
     - gmeow_gts::v2::reader::FlagFields
+    - gmeow_gts::v2::decode_header_for_reader
     - gmeow_gts::v2::writer::SegmentWriter::append_structural_index
   tests:
     - gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage
