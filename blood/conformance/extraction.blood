@@ -74,7 +74,7 @@ priv fn extraction_case(mut out: std.bytes.Bytes, c: std.json.Cursor, fields: [s
 }
 
 priv fn staged_tree(c: std.json.Cursor, field: str) -> gts.TreeStamp fails { std.json.Bad } {
-    let digest = if c.opt_str(field)? is .Some(stated) { stated.clone() } else { "new-tree".clone() }
+    let digest = if c.opt_str(field)? is .Some(stated) { stated.clone() } else { "new-tree" }
     gts.TreeStamp { identity: "stage", digest: move digest }
 }
 

@@ -1904,8 +1904,8 @@ observations were produced. Run the comparison to check their values.
 The P4 replay checks the gear table, cut boundaries, restarts, end cases,
 one-byte step and golden stream. The `--chunking` option runs just these
 checks. Both compare the supplied golden stream with its BLAKE3
-definition and check the cuts after a one-byte insertion and in the
-lowercase hexadecimal text derived from the stream.
+definition. The golden case states no input for its `stream_insert` and
+`text` lists, so neither check compares them.
 
 The P4 replay also checks unit and payload digests for `abc`, the empty
 input and the supplied 1 MiB stream. It reproduces every byte of the
