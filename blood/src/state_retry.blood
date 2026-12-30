@@ -12,9 +12,12 @@ pub service RetryStorage {
     fn reread() -> Option<Vec<u8>>
 }
 
+/// The step that left a retry without an answer.
 @derive(Copy,Eq,Show)
 pub enum RetryDiagnostic { Authority,Barrier,Read,Recovery(RecoveryError),Unmatched }
 
+/// The outcome of an uncertain publication. `Committed` holds the generation that the request
+/// produced.
 @derive(Copy,Eq,Show)
 pub enum RetryResult { Committed(u64),Conflict,Indeterminate(RetryDiagnostic) }
 
@@ -42,6 +45,7 @@ pub fn retry_clear(l: ClearLayout,expected: u64,invocation: [u8;32],request: [u8
     .Committed(state.generation)
 }
 
+/// A new candidate, or the outcome of a request that was already submitted.
 pub enum ClearSubmission { Prepared(ClearCandidate),Retry(RetryResult) }
 
 /// Submit an ordinary authorized update under the exclusive lock.
@@ -73,7 +77,7 @@ priv layer Restart(bytes: [u8],grant: bool,flush: bool,readable: bool): RetrySto
 test "P12 recovery only requires a barrier and a matching decision after restart" {
     let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 37,
         initial: AssetPin.of(b"\x00").digest,pages: [1],
-        fields: [StateNumber { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
+        fields: [StateField { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
     let d = initialize_clear(l,b"\x00")?
     let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: [1] }
     let next = prepare_clear(d,l,u)?

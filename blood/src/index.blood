@@ -12,6 +12,7 @@ priv struct GraphRun {
     count: u64
 }
 
+/// A run of consecutive rows of one graph in one frame. An absent graph is the default graph.
 @derive(Copy, Eq)
 pub struct GraphRange {
     pub graph: Option<u64>
@@ -21,6 +22,7 @@ pub struct GraphRange {
     pub count: u64
 }
 
+/// The place of a unit, given by its frame and its number in the pack directory.
 @derive(Copy, Eq)
 pub struct PackLocation {
     pub digest: [u8; 32]
@@ -53,9 +55,19 @@ priv fn graph_order(a: Option<u64>, b: Option<u64>) -> Ordering {
     x.cmp(y)
 }
 
+/// Reads a frame type that an index names. The version of the segment decides whether it holds
+/// the value (P2-57).
+priv fn indexed_type(p: [u8], mut at: u64, registry: u64) -> u64 fails { gts.cbor.Violation } {
+    let start = at
+    let kind = enumeration(p, mut at, LAST_FRAME_TYPE, foreign_registry(registry))?
+    if value_fault(frame_type_version(kind), registry, REGISTRY_VERSION) is .Some(why) { refuse(start, why)? }
+    kind
+}
+
 /// Read in field order. Do not compare a claim before the entire
 /// payload passes the grammar, including fields that cannot be checked.
-priv fn index_payload(header: [u8], p: [u8], structural: bool, foreign: bool) -> Claims fails { gts.cbor.Violation } {
+priv fn index_payload(header: [u8], p: [u8], structural: bool, registry: u64) -> Claims fails { gts.cbor.Violation } {
+    let foreign = foreign_registry(registry)
     let at: u64 = 0
     gts.cbor.read_record(header, mut at, 2)?
     let count = gts.cbor.read_uint(header, mut at)?
@@ -65,7 +77,7 @@ priv fn index_payload(header: [u8], p: [u8], structural: bool, foreign: bool) ->
     gts.cbor.read_record(p, mut at, if structural { 4 } else { 6 })?
     for i in 0..gts.cbor.read_array(p, mut at)? {
         gts.cbor.read_record(p, mut at, 2)?
-        let kind = enumeration(p, mut at, LAST_FRAME_TYPE, foreign)?
+        let kind = indexed_type(p, mut at, registry)?
         c.types.push((kind, gts.cbor.read_uint(p, mut at)?))
     }
     let previous: Option<u64> = .None
@@ -79,7 +91,7 @@ priv fn index_payload(header: [u8], p: [u8], structural: bool, foreign: bool) ->
         previous = graph
         for j in 0..n {
             gts.cbor.read_record(p, mut at, 4)?
-            let kind = enumeration(p, mut at, LAST_FRAME_TYPE, foreign)?
+            let kind = indexed_type(p, mut at, registry)?
             let frame = gts.cbor.read_uint(p, mut at)?
             let row = gts.cbor.read_uint(p, mut at)?
             let count = gts.cbor.read_uint(p, mut at)?

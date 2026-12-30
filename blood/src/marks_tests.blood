@@ -313,3 +313,80 @@ test "P7 refusing a marked quad preserves the smaller digest and counts the opaq
         assert frame.findings[0].code == .ExceedsCapacity && frame.findings[0].reason == .Some(.TotalDecoded)
     }
 }
+
+test "P1 the largest honest record of a writer fits the limits of 4096 bytes and 64 marks" {
+    let target = std.bytes.Bytes.new()
+    target.push_bytes(b"\x83\x02\x1b\x00\x00\x00\x01\x00\x00\x00\x00\x1b\x00\x00\x00\x01\x00\x00\x00\x00")
+    let marks: Vec<std.bytes.Bytes> = []
+    let widest: u64 = 0
+    // One defect mark for each finding code of registry 3, with every number at full width.
+    for code in 1..LAST_FINDING_CODE + 1 {
+        let m = std.bytes.Bytes.new()
+        m.push_bytes(b"\x85\x02")
+        m.push_bytes(target)
+        put_uint(mut m, code)
+        m.push_bytes(b"\x82\x02\x18\x64\x1b\x00\x00\x00\x01\x00\x00\x00\x00")
+        widest = std.num.max(widest, m.len())
+        marks.push(move m)
+    }
+    assert marks.len() == 53 && widest == 37
+    // The mark of the torn tail stands apart from the group of its code.
+    let torn = std.bytes.Bytes.new()
+    torn.push_bytes(b"\x85\x02")
+    torn.push_bytes(target)
+    put_uint(mut torn, FindingCode.TornTail.code())
+    torn.push_bytes(b"\x81\x01\x01")
+    let filler = std.bytes.Bytes.new()
+    filler.push_bytes(b"\x82\x03")
+    filler.push_bytes(target)
+    assert torn.len() <= 37 && filler.len() == 22
+    marks.push(move torn)
+    marks.push(move filler)
+    for strain in 1..10 {
+        let m = std.bytes.Bytes.new()
+        m.push_bytes(b"\x84\x01")
+        m.push_bytes(target)
+        put_uint(mut m, strain)
+        put_array(mut m, 9)
+        for field in 1..10 {
+            put_array(mut m, 2)
+            put_uint(mut m, field)
+            m.push_bytes(b"\x1b\x00\x00\x00\x01\x00\x00\x00\x00")
+        }
+        assert m.len() == 123
+        marks.push(move m)
+    }
+    marks.sort_by { a, b => byte_order(a, b) }
+    assert marks.len() == RESYNC_MARKS_MAX
+
+    let zero: [u8; 32] = [0; 32]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(gts.hash.SCAN_PATTERN)
+    out.push_bytes(b"\x03\x01\x82\x02\x01\x82\x02\x82\x58\x20")
+    out.push_bytes(zero)
+    out.push_bytes(b"\x1b\x00\x00\x00\x01\x00\x00\x00\x00\x1b\x00\x00\x00\x02\x00\x00\x00\x00\x82\x02\x58\x20")
+    out.push_bytes(zero)
+    out.push_bytes(b"\x98\x40")
+    let fixed = out.len() + 34
+    assert fixed == 152 && fixed + 53 * 37 + 37 + 22 == 2172 && RESYNC_MAX - 2172 == 1924 && 9u64 * 123 < 1924
+    for m in marks { out.push_bytes(m) }
+    let id = gts.hash.Contexts.new().resync_id(out.view_of()[1..])
+    put_bytes(mut out, id)
+    assert out.len() <= 2172 + 9 * 123 && out.len() < RESYNC_MAX
+    let w = gts.cbor.Walker.new()
+    let j = judge_opener(mut w, out, 0, out.len(), true)
+    assert j.outcome == .Readable && j.fields.marks_ignored == 0
+
+    // One mark more exceeds the count although the bytes still fit.
+    let more = std.bytes.Bytes.new()
+    let head = fixed - 36
+    more.push_bytes(out.view_of()[..head])
+    more.push_bytes(b"\x98\x41")
+    more.push_bytes(out.view_of()[head + 2..out.len() - 34])
+    more.push_bytes(b"\x85\x03")
+    more.push_bytes(target)
+    let last = gts.hash.Contexts.new().resync_id(more.view_of()[1..])
+    put_bytes(mut more, last)
+    let over = judge_opener(mut w, more, 0, more.len(), true)
+    assert over.outcome == .Unreadable
+}

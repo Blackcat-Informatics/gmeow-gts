@@ -306,7 +306,7 @@ pub fn invoke_lua(mut meter: GuestMeter,program: LuaEntry,l: ClearLayout,g: Nume
 test "P12 Lua refuses implicit conversions and checks byte indexes and handles" {
     let limits = [100u64,65536,8,2,2]
     let l = ClearLayout { release: [0;32],definition: [0;32],definition_bytes: 1,initial: [0;32],pages: [1],
-        fields: [StateNumber { id: 1,count: 1,first: 0,stride: 8,width: 8,maximum: 255 }] }
+        fields: [StateField { id: 1,count: 1,first: 0,stride: 8,width: 8,maximum: 255 }] }
     let g = NumericGrant { id: 1,first: 0,count: 1,readable: true }
     for arg in ["byte(x,0)","byte(x,3)","byte(x,1)","byte(2,1)","byte(x,2)"] {
         let source = "return {f=function(h) local x=gts.input(h,0) gts.output(h,0,char(0,$arg)) return 0 end}"

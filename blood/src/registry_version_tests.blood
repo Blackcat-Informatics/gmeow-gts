@@ -1,0 +1,198 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Appends one frame with a correct identifier, so only the value under test can fail it.
+priv fn bare_frame(mut w: Writer, kind: u64, critical: bool, transparent: bool, content: [u8], storage: [u8], length: u64) {
+    put_array(mut w.out, 11)
+    put_uint(mut w.out, FRAME)
+    let start = w.out.len()
+    put_uint(mut w.out, kind)
+    put_bool(mut w.out, critical)
+    put_bool(mut w.out, transparent)
+    w.out.push_bytes(content)
+    put_uint(mut w.out, length)
+    put_bytes(mut w.out, w.keys.payload_digest(b""))
+    let id = w.keys.frame_id(w.last, w.out.view_of()[start..])
+    w.out.push_bytes(storage)
+    put_bytes(mut w.out, b"")
+    put_bytes(mut w.out, id)
+    put_array(mut w.out, 0)
+    push_leaf(mut w.peaks, id)
+    w.last = id
+}
+
+/// A segment of one frame under any registry version.
+priv fn versioned(declared: u64, kind: u64, critical: bool, transparent: bool, content: [u8], storage: [u8]) -> Vec<u8> {
+    let w = start_version(gts.hash.Contexts.new(), false, .None, .None, false, declared)
+    bare_frame(mut w, kind, critical, transparent, content, storage, 0)
+    w.out.view_of().to_vec()
+}
+
+priv fn malformed(s: SegmentReport, reason: Reason) -> bool {
+    for f in s.frames[0].findings { if f.code == .MalformedValue && f.reason == .Some(reason) { return true } }
+    false
+}
+
+priv fn foreign_segment(s: SegmentReport) -> bool {
+    for f in s.findings { if f.code == .UnsupportedRegistryVersion { return true } }
+    false
+}
+
+test "P2-56 and P2-57 only a version above the reader's is foreign" {
+    for declared in [1u64, 2, 3, 4, 23, 24, std.u64.MAX] {
+        let w = start_version(gts.hash.Contexts.new(), false, .None, .None, false, declared)
+        let s = read(w.out, ReadOptions {})?.segments[0].clone()
+        assert s.outcome == .Readable && s.registry_version == .Some(declared)
+        assert foreign_segment(s) == (declared > 3)
+    }
+}
+
+test "P2-57 a frame type is judged against the version that the segment declares" {
+    // The kind, the version that assigned it, and its flags.
+    for row in [(17u64, 2u64, false, false), (18, 2, true, false), (19, 3, false, false), (26, 3, false, false)] {
+        for declared in 1u64..5 {
+            let file = versioned(declared, row.0, row.2, row.3, b"\x80", b"\x81\x01")
+            let s = read(file, ReadOptions {})?.segments[0].clone()
+            assert malformed(s, .ForbiddenCombination) == (declared < row.1)
+            assert !malformed(s, .UnregisteredValue)
+        }
+    }
+    // The first unassigned type is unregistered up to version 3 and unknown above it.
+    for declared in 1u64..5 {
+        let s = read(versioned(declared, 27, false, false, b"\x80", b"\x81\x01"), ReadOptions {})?.segments[0].clone()
+        assert malformed(s, .UnregisteredValue) == (declared <= 3)
+        assert !malformed(s, .ForbiddenCombination)
+    }
+}
+
+test "P2-57 a storage reference is forbidden below version 3 and tag 4 is in no version" {
+    for declared in 1u64..5 {
+        // Type 27 is in no version, so its own fault precedes. The storage field is judged apart.
+        for row in [(b"\x82\x03\x00".to_vec(), 3u64), (b"\x81\x04".to_vec(), 4)] {
+            let file = versioned(declared, 27, false, false, b"\x80", row.0)
+            let e = Envelope { start: PLAIN.len(), end: file.len(), at: [0; 12] }
+            let walker = gts.cbor.Walker.new()
+            let read = read_envelope(mut walker, file, PLAIN.len(), file.len(), declared, 0)
+            e.at = read.at
+            let reason: Option<Reason> = .None
+            if try { read_storage(file, mut e, declared, REGISTRY_VERSION, false)? } is .Err(v) { reason = .Some(v.reason) }
+            if row.1 == 3 {
+                assert reason == (if declared < 3 { Option<Reason>.Some(.ForbiddenCombination) } else { .None })
+                assert (e.storage is .Reference(0)) == (declared >= 3)
+            } else {
+                assert reason == (if declared <= 3 { Option<Reason>.Some(.UnregisteredValue) } else { .None })
+                assert (e.storage is .Unknown(4)) == (declared > 3)
+            }
+        }
+    }
+    assert value_fault(3, 1, 3) == .Some(.ForbiddenCombination)
+    assert value_fault(3, 2, 3) == .Some(.ForbiddenCombination)
+    assert value_fault(3, 3, 3) == .None && value_fault(3, 4, 3) == .None
+    assert value_fault(0, 3, 3) == .Some(.UnregisteredValue) && value_fault(0, 4, 3) == .None
+    assert value_fault(1, 1, 1) == .None && value_fault(2, 1, 1) == .Some(.UnregisteredValue)
+    assert value_fault(2, 2, 1) == .None
+}
+
+test "P1 framing is judged at version 1 whatever finding the reader makes" {
+    // Type 27 is malformed under versions 1 to 3. Only version 1 loses framing by it.
+    for declared in 1u64..5 {
+        let file = versioned(declared, 27, false, false, b"\x80", b"\x81\x01")
+        let walker = gts.cbor.Walker.new()
+        let e = read_envelope(mut walker, file, PLAIN.len(), file.len(), declared, 0)
+        assert (e.fault is .Some(_)) == (declared <= 3)
+        assert e.unframed == (declared == 1)
+    }
+    // Item kind 6 begins at version 3. Kind 7 has no version. Kind 0 fails in every segment.
+    for declared in 1u64..5 {
+        assert malformed_item_head(b"\x82\x06\x01", .Some(6), declared, REGISTRY_VERSION) == (declared < 3)
+        assert malformed_item_head(b"\x82\x07\x01", .Some(7), declared, REGISTRY_VERSION) == (declared <= 3)
+        assert malformed_item_head(b"\x82\x06\x01", .Some(6), declared, 1) == (declared == 1)
+        assert malformed_item_head(b"\x82\x07\x01", .Some(7), declared, 1) == (declared == 1)
+        assert malformed_item_head(b"\x82\x00\x01", .Some(0), declared, 1)
+    }
+}
+
+test "P7 the default capacity is exactly the minimum a conforming reader claims" {
+    let c = Capacity {}
+    assert c.stored_bytes_per_frame == 1 << 26 && c.decoded_bytes_per_frame == 1 << 26
+    assert c.labelled_lines == 1 << 26 && c.items_per_read == 1 << 26
+    assert c.decoded_bytes_per_read == 1 << 36
+    assert c.rebuilt_bytes_per_read == 1 << 37 && c.formed_bytes_per_read == 1 << 37
+    assert c.labelled_bytes_per_read == 1 << 37
+}
+
+priv fn later_version() -> Writer { start_version(gts.hash.Contexts.new(), false, .None, .None, false, 4) }
+
+priv fn only(f: FrameReport, code: FindingCode, subject: Subject) -> bool {
+    f.findings.len() == 1 && f.findings[0].code == code && f.findings[0].subject == .Some(subject)
+}
+
+test "P2-58 and P2-59 an unknown type of a later version is opaque and only a critical one stops the fold" {
+    let w = later_version()
+    bare_frame(mut w, 27, false, false, b"\x80", b"\x81\x01", 0)
+    let _ = w.blob(b"kept", .None)
+    bare_frame(mut w, 28, true, false, b"\x80", b"\x81\x01", 0)
+    let _ = w.blob(b"late", .None)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let s = r.segments[0]
+    assert s.integrity == .Intact && s.frames.len() == 5
+    for f in s.frames { assert f.link == .Linked && f.payload == .Verified }
+    assert s.frames[0].fold == .Opaque(.UnknownFrameType)
+    assert only(s.frames[0], .UnknownEnumerationValue, .FrameType(27))
+    assert s.frames[1].fold == .Folded && s.frames[1].findings.is_empty()
+    assert only(s.frames[2], .UnsupportedCritical, .FrameType(28)) && s.frames[2].fold == .Opaque(.UnsupportedCritical)
+    assert s.frames[3].fold == .Opaque(.Stopped) && s.frames[4].fold == .Opaque(.Stopped)
+    // A transparent unknown type keeps its link and leaves the chain of the next frame unmoved.
+    let t = later_version()
+    let before = t.last
+    bare_frame(mut t, 27, false, true, b"\x80", b"\x81\x01", 0)
+    t.last = before
+    t.peaks = new_peaks(before)
+    let _ = t.commit()
+    let u = read(t.finish(), ReadOptions {})?.segments[0].clone()
+    assert u.integrity == .Intact && u.frames[0].link == .Linked && u.frames[1].link == .Linked
+}
+
+test "P2-60 an unknown codec or storage tag of a later version leaves the payload unchecked and the link checked" {
+    for row in [(b"\x83\x02\x02\x50\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec(), 2u64), (b"\x81\x04".to_vec(), 4)] {
+        let w = later_version()
+        let content = std.bytes.Bytes.new()
+        put_array(mut content, 2)
+        put_bytes(mut content, w.keys.unit_digest(b""))
+        put_media(mut content, .None)
+        bare_frame(mut w, BLOB, true, false, content, row.0, 1)
+        let _ = w.commit()
+        let f = read(w.finish(), ReadOptions {})?.segments[0].frames[0].clone()
+        assert f.link == .Linked && f.payload == .Unchecked(.UnknownCodec) && f.fold == .Opaque(.UnknownCodec)
+        let named = false
+        for finding in f.findings {
+            assert finding.code is .UnknownEnumerationValue | .StoredCheckMismatch
+            if finding.code == .UnknownEnumerationValue {
+                named = finding.reason == .Some(.UnknownCodec) && finding.subject == .Some(.Codec(row.1))
+            }
+        }
+        assert named
+    }
+}
+
+test "P2-64 an item of a kind above the reader's is one opaque item and the frames around it stay linked" {
+    let w = later_version()
+    let _ = w.blob(b"abc", .None)
+    w.out.push_bytes(b"\x82\x07\x01")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let s = r.segments[0]
+    assert s.items == 4 && s.frames.len() == 2 && s.integrity == .Intact
+    assert s.frames[1].link == .Linked && s.frames[1].findings.is_empty()
+    let named: u64 = 0
+    for f in s.findings {
+        if f.code == .UnknownEnumerationValue {
+            assert f.reason == .Some(.UnknownItemKind) && f.subject == .Some(.ItemKind(7)) && f.position == .Some(2)
+            named += 1
+        }
+    }
+    assert named == 1
+}

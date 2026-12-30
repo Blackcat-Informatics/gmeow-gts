@@ -147,3 +147,32 @@ test "P8 section 13.7 derives the published context and wrapping key digest from
     std.crypto.aes_gcm_open(key,nonce,b"",wrapped,mut plain)?
     assert plain.view_of() == sk[..]
 }
+
+test "P8 section 13.7 wrap is reproduced under the header that the section prints" {
+    let shared: [u8;32] = [0;32]
+    let sk: [u8;32] = [0;32]
+    for i in 0..32 {
+        shared[i] = (64+i).to_u8()
+        sk[i] = i.to_u8()
+    }
+    let header = gts.hash.Contexts.new().header_id(b"\x87\x01\x02\x02\x01\x81\x01\x81\x01\x81\x01")
+    let info = wrap_info(header,[0x44;32],[0x11;32])
+    assert std.enc.hex_str(info) == "8458203cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735015820444444444444444444444444444444444444444444444444444444444444444458201111111111111111111111111111111111111111111111111111111111111111"
+    let context = std.bytes.Bytes.new()
+    context.push_byte(0)
+    context.push_bytes(wrap_extract(b"",b"psk_id_hash",b""))
+    context.push_bytes(wrap_extract(b"",b"info_hash",info))
+    assert std.enc.hex_str(context) == "00bcc3fca55d6d276085e2eab4b5565d370fca95069ee7bebb0a197b2556a5839f3961d4ca35ce689dea68807daf4d2fedc005a1cf50c9fde2a2ff07140a005642"
+    assert std.enc.hex_str(wrap_extract(shared,b"secret",b"")) == "6eb8c7e1fa146fa53261108b87ec3798ba4a0d415b7790ae69638c7f1761b1dc"
+    let key: [u8;32] = [0;32]
+    let nonce: [u8;12] = [0;12]
+    wrap_schedule(shared,info,mut key,mut nonce)
+    assert std.enc.hex_str(key) == "ad5d2d9f69e8c1daf65da2be6df6d4128842bca8d2ce92526aacec1cc176871d"
+    assert std.enc.hex_str(nonce) == "27718b5fd7d757fc6297c24d"
+    let wrapped = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key,nonce,b"",sk,mut wrapped)?
+    assert std.enc.hex_str(wrapped) == "97335a877a79bb2e60aba3707c1b860ef5da267450af06b5b488421cff5ea222653c255332600ff3034b69ab142523f2"
+    let opened = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(key,nonce,b"",wrapped,mut opened)?
+    assert opened.view_of() == sk[..]
+}

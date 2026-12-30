@@ -14,6 +14,7 @@ pub enum SourceDecision {
     Order
 }
 
+/// The rows to scan for one source test, and the signed index that supports the choice.
 @derive(Eq)
 pub struct SourceSelection {
     pub decision: SourceDecision = .Scan
@@ -24,10 +25,10 @@ pub struct SourceSelection {
     pub signer: Option<[u8; 32]> = .None
 }
 
-/// Append a deterministic P7 §3.9c source_selection.
+/// Append the result of P7 section 3.9c in field order, with the decision as text.
 pub fn SourceSelection.encode(s: SourceSelection, mut out: std.bytes.Bytes) {
     put_array(mut out, 6)
-    put_uint(mut out, match s.decision { .Scan => 4, .Restrict => 5, .Order => 6 })
+    source_text(mut out, match s.decision { .Scan => "scan", .Restrict => "restrict", .Order => "order" })
     put_uint(mut out, s.first)
     put_uint(mut out, s.count)
     put_array(mut out, s.locations.len())

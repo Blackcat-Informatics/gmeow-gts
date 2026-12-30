@@ -51,6 +51,7 @@ pub struct UnitRequest {
     pub probe_limit: u64
 }
 
+/// Whether a unit can hold a match. Only `Exclude` permits skipping it.
 @derive(Copy, Eq, Show)
 pub enum UnitDecision {
     Unknown
@@ -68,10 +69,11 @@ pub struct UnitSelection {
     pub signer: Option<[u8; 32]> = .None
 }
 
-/// Append one deterministic P7 unit_selection.
+/// Append the result `[decision, target, index_id, signer]` of P7 section 3.9b. The decision is
+/// ASCII text, which is how section 3.9d measures a response against the output limit.
 pub fn UnitSelection.encode(s: UnitSelection, mut out: std.bytes.Bytes) {
     put_array(mut out, 4)
-    put_uint(mut out, match s.decision { .Unknown => 1, .Possible => 2, .Exclude => 3 })
+    source_text(mut out, match s.decision { .Unknown => "unknown", .Possible => "possible", .Exclude => "exclude" })
     put_array(mut out, 4)
     put_target_fields(mut out, s.target)
     put_result_digest(mut out, s.index_id)
@@ -169,16 +171,6 @@ priv fn select_units(
 pub enum CollectionSelection {
     Results(Vec<UnitSelection>)
     Refused
-}
-
-/// Append the complete ordered result or the single refusal.
-pub fn CollectionSelection.encode(c: CollectionSelection, mut out: std.bytes.Bytes) {
-    if c is .Results(items) {
-        put_array(mut out, 2)
-        put_uint(mut out, 1)
-        put_array(mut out, items.len())
-        for item in items { item.encode(mut out) }
-    } else { out.push_bytes(b"\x81\x02") }
 }
 
 /// Keep repetitions in request order. Only the encoded individual

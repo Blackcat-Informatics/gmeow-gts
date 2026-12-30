@@ -289,3 +289,35 @@ test "P5 a parity candidate is refused at its first wrong element before the nex
         assert a.reason == b.reason && a.at == b.at && a.at <= end
     }
 }
+
+/// A blob frame whose whole item has the stated length.
+priv fn blob_item(mut w: Writer, length: u64) {
+    let start = w.out.len()
+    let probe = Writer.new()
+    let before = probe.out.len()
+    let guess = length - 200
+    let _ = probe.blob(Vec.filled(guess, 0x31u8), .None)
+    let fixed = probe.out.len() - before - guess
+    let _ = w.blob(Vec.filled(length - fixed, 0x31u8), .None)
+    assert w.out.len() - start == length
+}
+
+test "P5 section 6.10 places the parity frame of each span after the item that reaches its end" {
+    let w = Writer.new()
+    for length in [3000000u64, 2000000, 5000000, 300] { blob_item(mut w, length) }
+    assert w.out.len() == 10000311
+    let layout = shards_of(1611703)
+    assert layout.data == 394 && layout.parity == 28 && layout.parity * layout.size == 114688
+    assert 394 * layout.size - 1611703 == 2121 && layout.size - 2121 == 1975
+    // Seven stripes hold the 394 shards. The first two hold one shard more than the others.
+    let held: [u64; 7] = [0; 7]
+    for i in 0..layout.data { held[i % (layout.parity / 4)] += 1 }
+    assert held == [57u64, 57, 56, 56, 56, 56, 56]
+    let file = w.finish_with_parity()
+    let r = read(file, ReadOptions {})?
+    let s = r.segments[0]
+    let kinds: Vec<u64> = []
+    for f in s.frames { kinds.push(f.frame_type ?? 0) }
+    assert kinds.view_of() == [9u64, 9, PARITY, 9, PARITY, 9, PARITY]
+    for f in s.frames { assert f.findings.is_empty() || !f.transparent }
+}

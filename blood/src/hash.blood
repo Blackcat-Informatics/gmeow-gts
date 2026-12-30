@@ -21,6 +21,8 @@ pub struct Contexts {
     priv shard: [u32; 8]
 }
 
+/// Prepare the context keys that a reader uses, so that each hash avoids deriving its key
+/// again.
 pub fn Contexts.new() -> Contexts {
     Contexts {
         header: gts.blake3.context_key("gts2 header"),

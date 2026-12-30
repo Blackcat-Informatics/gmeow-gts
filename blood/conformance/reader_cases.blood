@@ -66,7 +66,9 @@ priv fn capacity_result(mut out: std.bytes.Bytes,r: gts.Report,input: [u8],c: st
         return false
     }
     let caps = c.field("capacities_read")?
-    let full = read_capacity(c.field("capacity")?)?
+    let widest = c.field("capacities_read")?
+    let .Some(first) = widest.next_elem()? else { return false }
+    let full = read_capacity(c.opt_field("capacity")? ?? first)?
     let items: u64 = 0
     for segment in r.segments { items += segment.items }
     let refused: Option<u64> = .None
@@ -89,10 +91,14 @@ priv fn capacity_result(mut out: std.bytes.Bytes,r: gts.Report,input: [u8],c: st
         if cap == full && stopped { return false }
         if tail is .Some(t) { terminal = .Some((cap.items_per_read,t.0,t.1,stopped)) }
     }
-    let .Some(t) = terminal else { return false }
     let .Some(b) = refused else { return false }
     let .Some(n) = count else { return false }
     out.push_str(",\"result\":{\"items\":$items,\"items_per_read_no_finding\":${full.items_per_read},\"items_per_read_item_count\":$b,\"count\":$n")
+    if c.field("result")?.opt_field("terminal_region")? is .None {
+        out.push_str("}")
+        return true
+    }
+    let .Some(t) = terminal else { return false }
     out.push_str(",\"terminal_region\":{\"limit\":${t.0},\"offset\":${t.1},\"length\":${t.2},\"item_count\":${t.3}}}")
     true
 }

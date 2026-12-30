@@ -247,3 +247,26 @@ test "L1 one blank keeps position zero when a ground record changes the whole di
     assert plain.lines[0].byte(1) == 5
     for i in 2..10 { assert both.lines[0].byte(i) == 0 }
 }
+
+test "L1 a record moves the positions of two blanks that the quads order the other way" {
+    let quads: Vec<L1Line> = []
+    for pair in [(0x61u8, 0x31u8), (0x62u8, 0x32u8)] {
+        quads.push(L1Line { kind: 0x40, terms: [[.Blank([pair.0])], [.Iri([0x70])], [.Iri([pair.1])]] })
+    }
+    let plain = label_lines(quads.clone(), std.u64.MAX, std.u64.MAX)?
+    assert plain.entries.len() == 2
+    let first = plain.entries[0].source.clone()
+    let last = plain.entries[1].source.clone()
+    let moved: u64 = 0
+    for name in [first.clone(), last.clone()] {
+        let input = quads.clone()
+        input.push(L1Line { kind: 0x44, payload: [0xff], terms: [[.Blank(name.clone())]] })
+        let both = label_lines(input.clone(), std.u64.MAX, std.u64.MAX)?
+        assert both.entries.len() == 2 && both.lines.len() == 3
+        assert both.digest != plain.digest
+        assert matches_relabelling(input, [both.entries[0].source.clone(), both.entries[1].source.clone()], both.lines, both.digest)
+        if both.entries[0].source == last && both.entries[1].source == first { moved += 1 }
+    }
+    // The record singles out one node. Exactly one of the two choices reverses the order.
+    assert moved == 1
+}

@@ -12,7 +12,7 @@
 
 Guide des exemples Python inclus dans le dépôt pour apprendre les flux de lecture, d'écriture et de vérification.
 
-Cette page est une première traduction de lecture pour le lot #364. Elle suit la terminologie de [`docs/i18n/GLOSSARY.md`](../../../GLOSSARY.md) et sera vérifiée dans le passage final #369 avant d'être marquée comme traduction soumise au contrôle de dérive.
+Cette page est une première traduction de lecture pour le premier lot. Elle suit la terminologie de [`docs/i18n/GLOSSARY.md`](../../../GLOSSARY.md) et sera vérifiée dans le passage final avant d'être marquée comme traduction soumise au contrôle de dérive.
 
 ## À conserver littéralement
 

@@ -175,7 +175,7 @@ priv fn healed_at_end(r: ForwardRead, run: ForwardRun, step: FrameStep) -> bool 
     chain.last = r.frames.links.last
     let judged = chain.step(witness, false) catch { _ => { fail ForwardUnavailable.Recovery } }
     if !(judged.prior is .Some(prior) && prior.link == .Healed) { return false }
-    if link.fault is .Some(_) { fail .Recovery }
+    if link.unframed { fail .Recovery }
     true
 }
 

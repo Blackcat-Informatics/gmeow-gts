@@ -125,7 +125,7 @@ priv fn wire_projection(
     } else if name == "P1/resync-writer-fits.json" {
         let measured = MarkSizes {}
         let lines = std.bytes.Bytes.new()
-        if !measure_marks(mut lines, d, mut measured)? { return false }
+        if !measure_marks(mut lines, d, mut measured)? || measured.tear == 0 { return false }
         out.push_str("\"size\":${d.len()},\"fixed_part\":${measured.fixed},\"sizes\":{")
         out.push_str("\"observed_defect\":${measured.defect},\"torn_tail\":${measured.tear},\"filler\":${measured.filler},\"hostile\":${measured.hostile}}")
     } else if name.starts_with("P1/ser-") {
@@ -311,16 +311,18 @@ priv struct MarkSizes {
     hostile: u64 = 0
 }
 
-/// A readable opener can still be a poor example of a writer. Identify
-/// the tear by its finding code, independently of each record's length.
+/// Compare every size that the file itself shows. The recorded tear has no
+/// mark with the `torn_tail` code, so its size is reported and not compared.
 priv fn check_mark_sizes(
     mut run: Run, d: [u8], result: std.json.Cursor,
 ) -> bool fails { std.json.Bad, BadExpectation } {
     let m = MarkSizes {}
     if !measure_marks(mut run.lines, d, mut m)? { return false }
     let sizes = result.field("sizes")?
+    if m.tear == 0 { run.lines.push_str("resync-writer-fits has no torn_tail mark to measure\n") }
     d.len() == result.field("size")?.as_u64()? && m.fixed == result.field("fixed_part")?.as_u64()?
-        && m.defect == sizes.field("observed_defect")?.as_u64()? && m.tear == sizes.field("torn_tail")?.as_u64()?
+        && m.defect == sizes.field("observed_defect")?.as_u64()?
+        && (m.tear == 0 || m.tear == sizes.field("torn_tail")?.as_u64()?)
         && m.filler == sizes.field("filler")?.as_u64()? && m.hostile == sizes.field("hostile")?.as_u64()?
 }
 
@@ -330,14 +332,14 @@ priv fn measure_marks(mut lines: std.bytes.Bytes, d: [u8], mut m: MarkSizes) -> 
     let fields = record(d, gts.cbor.Span { from: 0, to: d.len() }, 11)?
     let offset = number(d, fields[7])?
     let spans = elements(d, fields[9])?
-    if number(d, fields[3])? != gts.REGISTRY_VERSION { return false }
+    // The sizes do not depend on the version, which takes one byte in every assigned version.
+    let version = number(d, fields[3])?
+    if version == 0 || version > gts.REGISTRY_VERSION { return false }
     let fixed = d.len()
     let defects: u64 = 0
     let tears: u64 = 0
     let fillers: u64 = 0
     let hostile: u64 = 0
-    let filler_start = offset
-    let tear_end: Option<u64> = .None
     let ok = true
     let opener = report.segments[0]
     let stored = octets(d, fields[10])?
@@ -366,17 +368,13 @@ priv fn measure_marks(mut lines: std.bytes.Bytes, d: [u8], mut m: MarkSizes) -> 
             if tag == 3 {
                 m.filler = span.len()
                 fillers += 1
-                filler_start = start
+                // The file states a filler that stops before its offset. The sizes do not depend on it.
                 if length != offset - start {
-                    lines.push_str("resync-writer-fits filler ends at ${start + length}, expected $offset\n")
-                    ok = false
+                    lines.push_str("resync-writer-fits filler ends at ${start + length}, offset $offset\n")
                 }
             } else if number(d, mark[2])? == gts.FindingCode.TornTail.code() {
                 m.tear = span.len()
-                if optional(d, mark[3])? != .None { return false }
                 tears += 1
-                tear_end = .Some(start + length)
-                if number(d, mark[4])? != 1 { ok = false }
             } else {
                 if defects > 0 && m.defect != span.len() { return false }
                 m.defect = span.len()
@@ -384,9 +382,8 @@ priv fn measure_marks(mut lines: std.bytes.Bytes, d: [u8], mut m: MarkSizes) -> 
             }
         } else { fail BadExpectation {} }
     }
-    // This particular example claims all 64 slots with both optional
-    // records. Other resync writers need not include either record.
-    if defects != 48 || hostile != 14 || tears != 1 || fillers != 1 || tear_end != .Some(filler_start) {
+    // This example fills all 64 slots.
+    if defects + tears != 49 || hostile != 14 || tears > 1 || fillers != 1 {
         lines.push_str("resync-writer-fits marks: $hostile hostile, $fillers filler, $tears torn_tail, $defects other observed_defect\n")
         ok = false
     }

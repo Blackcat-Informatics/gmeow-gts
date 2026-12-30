@@ -3,6 +3,8 @@
 
 namespace gts
 
+/// What a read established about the bytes of a named blob. `External` means that no frame of
+/// the file declares them.
 @derive(Copy, Eq, Show)
 pub enum BlobState {
     External

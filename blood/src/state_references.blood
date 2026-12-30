@@ -136,7 +136,7 @@ test "P12 each record type has the ceiling of one mebibyte and an image has its 
     for length in [1048576u64,1048577] {
         let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: length,
             initial: AssetPin.of(b"\x00").digest,pages: [1],
-            fields: [StateNumber { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
+            fields: [StateField { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
         let result = try { initialize_clear(l,b"\x00")? }
         assert if length == 1048576 { result is .Ok(_) } else { result is .Err(.Capacity) }
     }

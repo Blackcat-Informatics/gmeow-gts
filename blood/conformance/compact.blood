@@ -7,6 +7,9 @@ namespace conformance
 priv enum CompactMatch {
     Exact
     SameHead
+    /// The recorded output has a version 1 or 2 opener. P2-15 requires version 3 in every new
+    /// output, so the head differs and the content digest decides.
+    EarlierOpener
     Different
 }
 
@@ -29,6 +32,11 @@ priv fn compaction_expected(
         return .Some(out.into_vec())
     }
     .None
+}
+
+/// Whether a segment declares an earlier registry version, which no new output repeats.
+priv fn earlier_opener(s: gts.SegmentReport) -> bool {
+    s.registry_version is .Some(v) && v > 0 && v < gts.REGISTRY_VERSION
 }
 
 /// The reference encoder and the plain writer can differ on storage.
@@ -55,8 +63,9 @@ priv fn check_compaction(
     let .Ok(reference) = try { gts.read(expected[wanted.from..wanted.to], gts.ReadOptions {})? } else { return .Different }
     if reference.segments.len() != 1 || reference.content_digest != actual.content_digest { return .Different }
     let b = reference.segments[0]
-    if b.canonical_result.structure != .Verified || b.canonical_result.labelling != .Verified
-        || b.header_identifier != a.header_identifier { return .Different }
+    if b.canonical_result.structure != .Verified || b.canonical_result.labelling != .Verified { return .Different }
+    if earlier_opener(b) && a.registry_version == .Some(gts.REGISTRY_VERSION) { return .EarlierOpener }
+    if b.header_identifier != a.header_identifier { return .Different }
     if same_chain(a, b) { .SameHead } else { .Different }
 }
 
@@ -115,5 +124,5 @@ priv fn round_trip(
     if after.segments.len() != 1 || after.content_digest != report.content_digest || after.left_out != 0 { return .Some(false) }
     let next = after.segments[0]
     if next.canonical_result.structure != .Verified || next.canonical_result.labelling != .Verified { return .Some(false) }
-    .Some(same_chain(s, next))
+    .Some(earlier_opener(s) || same_chain(s, next))
 }

@@ -83,6 +83,15 @@ priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Curs
             if count == 0 && current != capacity { fail BadExpectation {} }
             capacity = move current
         }
+        else if summary.opt_field("size")? is .Some(size) {
+            // The note places the first limit one below the size and the second at it.
+            capacity.labelled_lines = size.as_u64()? + count - 1
+        } else if summary.opt_field("T")? is .Some(rebuilt) {
+            capacity.rebuilt_bytes_per_read = rebuilt.as_u64()? + count - 1
+        } else if count == 1 && summary.opt_field("index_decoded_length")? is .Some(index) {
+            // The second converter cannot hold the index frame and holds every other frame.
+            capacity.decoded_bytes_per_frame = index.as_u64()? - 1
+        }
         let answer = gts.convert_graph(source, capacity) catch {
             gts.OutsideSourceView {} => { return false }
             gts.cbor.Violation { .. } => { return false }

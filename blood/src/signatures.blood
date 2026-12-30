@@ -23,6 +23,7 @@ pub enum SignatureStatus {
     PostQuantumFailed
 }
 
+/// The P2 reason that accompanies the status. A valid signature has none.
 pub fn SignatureStatus.reason(s: SignatureStatus) -> Option<Reason> {
     match s {
         .Valid => .None
@@ -35,6 +36,7 @@ pub fn SignatureStatus.reason(s: SignatureStatus) -> Option<Reason> {
     }
 }
 
+/// The P2 `signature_status` code, namely valid, invalid or unverified.
 pub fn SignatureStatus.code(s: SignatureStatus) -> u64 {
     match s {
         .Valid => 1
@@ -43,6 +45,7 @@ pub fn SignatureStatus.code(s: SignatureStatus) -> u64 {
     }
 }
 
+/// How many of the counted frames of a segment a trusted signature covers.
 @derive(Copy, Eq, Show)
 pub enum Authenticity {
     Authenticated
@@ -50,6 +53,7 @@ pub enum Authenticity {
     Unauthenticated
 }
 
+/// The P2 `authenticity_state` code.
 pub fn Authenticity.code(a: Authenticity) -> u64 {
     match a {
         .Authenticated => 1
@@ -127,7 +131,7 @@ priv fn verify_signature(
     let message = signature_message(id, header, frame)
     let input = composite_representative(message)
     let key = v.keys.held_keys[index].public_key
-    if !ed_strict(key[1952..], input, sig[3309..]) { return .ClassicalFailed }
+    if ed_strict(key[1952..], input, sig[3309..]) != .Valid { return .ClassicalFailed }
     if !ml_verify(key[..1952], input, sig[..3309], COMPOSITE_LABEL) { return .PostQuantumFailed }
     .Valid
 }

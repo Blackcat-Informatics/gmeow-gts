@@ -80,6 +80,16 @@ priv fn handoff_release(data: [u8],row: std.json.Cursor,keys: gts.VerificationKe
     let frozen = handoff_asset(state,pins,"frozen")?
     let migration = handoff_asset(state,pins,"migration")?
     let map = record(migration,gts.cbor.Span { from: 0,to: migration.len() },3)?
+    // The release resolves by its own records, with every object of the
+    // initial image among its assets, and follows the preceding epoch.
+    let assets: Vec<Vec<u8>> = [handoff_asset(state,pins,"schema")?,handoff_asset(state,pins,"layout")?,initial.clone()]
+    if candidate { assets.push(handoff_asset(state,pins,"record")?) }
+    let resolved = gts.resolve_state(d,assets) catch { _ => { fail BadExpectation {} } }
+    gts.check_state_migration(resolved.definition,migration,previous,gts.AssetPin.of(previous),gts.AssetPin.of(manifest)) catch {
+        _ => { fail BadExpectation {} }
+    }
+    if resolved.fields.len() != 2 || resolved.fields[0].kind != (if candidate { gts.StateKind.Object } else { gts.StateKind.Bytes })
+        || resolved.fields[1].kind != .Bytes || resolved.labels != ["record","draft"] { fail BadExpectation {} }
     let prior = row.field("predecessor")?
     if asset_pin(migration,map[0])? != gts.AssetPin.of(previous) || asset_pin(migration,map[1])? != gts.AssetPin.of(manifest)
         || asset_pin(migration,map[2])? != gts.AssetPin.of(initial) || handoff_pin(next_part(mut prior)?)? != gts.AssetPin.of(previous)

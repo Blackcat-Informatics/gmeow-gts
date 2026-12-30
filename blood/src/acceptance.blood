@@ -46,6 +46,8 @@ priv fn policy_checkpoint(p: SecurePolicy, digest: [u8; 32]) -> [u8; 32] {
     h.finish()
 }
 
+/// The verdict of P7 section 8. `Refused` means that the check could not run on this input, not
+/// that the file failed it.
 @derive(Copy, Eq, Show)
 pub enum SecureDecision {
     Accepted
@@ -53,6 +55,7 @@ pub enum SecureDecision {
     Refused
 }
 
+/// The outcome of one required property of the file.
 @derive(Copy, Eq, Show)
 pub enum SecureDimension {
     Meets
@@ -60,6 +63,7 @@ pub enum SecureDimension {
     NotEvaluated
 }
 
+/// How the file compares with the checkpoint that the caller expects.
 @derive(Copy, Eq, Show)
 pub enum CheckpointDimension {
     Matches
@@ -67,6 +71,7 @@ pub enum CheckpointDimension {
     NotEvaluated
 }
 
+/// The reasons that a secure acceptance can give, in the order of the P7 section 8 table.
 @derive(Copy, Eq, Show)
 pub enum SecureCode {
     SegmentRequired
@@ -91,6 +96,7 @@ pub enum SecureCode {
     ObservationNotBound
 }
 
+/// The number of the reason in the P7 section 8 table.
 pub fn SecureCode.code(c: SecureCode) -> u64 {
     match c {
         .SegmentRequired => 1
@@ -116,6 +122,7 @@ pub fn SecureCode.code(c: SecureCode) -> u64 {
     }
 }
 
+/// One reason with the segment and the signing key that it concerns, where it has them.
 @derive(Copy, Eq)
 pub struct SecureFinding {
     pub code: SecureCode

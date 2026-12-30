@@ -39,6 +39,7 @@ pub enum IndexClaim {
     PackMembers(Vec<PackLocation>)
 }
 
+/// One item that a forward read delivers, as listed in P7 section 3.8.
 pub enum ArrivalValue {
     Term(ArrivalTerm)
     Row(ContentLine)
@@ -180,7 +181,7 @@ priv fn deliver_refused(
 ) {
     if f.order.stopped && t != INDEX && t != STRUCTURAL_INDEX || t == CERTIFICATION { return }
     let bytes = f.direct[source].bytes
-    let foreign = f.links.registry != REGISTRY_VERSION
+    let foreign = foreign_registry(f.links.registry)
     let fault: Option<Finding> = .None
     if t == SUMMARY || t == SOURCE_INDEX {
         let body = false
@@ -222,7 +223,6 @@ priv fn deliver_content(
     mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, plain: bool, header: [u8], source: u64,
     basis: Option<IndexBasis>,
 ) {
-    let foreign = f.links.registry != REGISTRY_VERSION
     let bytes = f.direct[source].bytes
     if t == SUMMARY || t == SOURCE_INDEX {
         batch.content.push(ForwardCheck {
@@ -233,13 +233,13 @@ priv fn deliver_content(
     if t == INDEX || t == STRUCTURAL_INDEX {
         if f.order.prohibited {
             // P8-28 is a finding of the segment. It does not replace a violation of the index itself.
-            if try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } is .Err(v) {
+            if try { index_payload(header, bytes, t == STRUCTURAL_INDEX, f.links.registry)? } is .Err(v) {
                 batch.content.push(ForwardCheck { position: frame.position, fault: .Some(content_fault(t, v.reason)) })
             }
             return
         }
         let .Some(covered) = basis else { return }
-        match try { index_payload(header, bytes, t == STRUCTURAL_INDEX, foreign)? } {
+        match try { index_payload(header, bytes, t == STRUCTURAL_INDEX, f.links.registry)? } {
             .Ok(c) => {
                 batch.indexes.push(compare_index(covered, c, frame.position))
                 deliver_claims(mut batch, frame, move c, t == STRUCTURAL_INDEX)
@@ -259,7 +259,7 @@ priv fn deliver_content(
     }
     let result = try {
         let c = inspect_content(header, t, open_header(t,f.links.registry), f.order.scope.base)?
-        typed_payload(mut c, header, bytes, t, foreign, mut f.formed, mut f.order.terms.spellings, true)?
+        typed_payload(mut c, header, bytes, t, f.links.registry, mut f.formed, mut f.order.terms.spellings, true)?
         move c
     }
     match move result {

@@ -76,24 +76,19 @@ priv fn container_ids(c: FoldContent,v: [ValueLiteral],mut names: Map<Vec<u8>,u6
     ids
 }
 
-priv fn container_blob(state: ContainerState,ids: [u64],term: u64,name: [u8;32],blobs: [BlobEntry]) -> bool {
-    let bound = false
-    for b in state.content.bindings {
-        if b.target == .Some(.Blob(name)) && b.slots.len() == 1 && b.slots[0] is .Term(id) && ids[id] == term {
-            bound = true
-        }
-    }
-    if !bound { return false }
-    for old in state.blobs {
-        if old.digest != name || old.state == .Incomplete { continue }
-        for entry in blobs {
-            if entry.digest == name {
-                return old.length == entry.length && old.media_types == entry.media_types
-                    && (old.state == .External) == (entry.state == .External)
-            }
-        }
-    }
-    false
+/// The entries of a blob set by digest.
+priv fn entry_map(blobs: [BlobEntry]) -> Map<DigestKey,u64> {
+    let map: Map<DigestKey,u64> = Map.new()
+    for i in 0..blobs.len() { map.insert(digest_key(blobs[i].digest),i) }
+    map
+}
+
+/// A blob bound to an observation stands in its state when the state holds
+/// the binding and an entry that the file later leaves unchanged. An
+/// incomplete entry fails. An unchecked one is not judged by this condition.
+priv fn container_blob(old: BlobEntry,entry: BlobEntry) -> bool {
+    old.state != .Incomplete && old.length == entry.length && old.media_types == entry.media_types
+        && (old.state == .External) == (entry.state == .External)
 }
 
 priv fn container_history(mut segments: Vec<Segment>,c: FoldContent,v: [ValueLiteral],blobs: [BlobEntry],
@@ -101,6 +96,7 @@ priv fn container_history(mut segments: Vec<Segment>,c: FoldContent,v: [ValueLit
     let targets = referents(segments,[])
     let names: Map<Vec<u8>,u64> = Map.new()
     let whole = container_ids(c,v,mut names)
+    let current = entry_map(blobs)
     let late: Set<u64> = Set.new()
     let graphs: Set<u64> = Set.new()
     let binary: Set<u64> = Set.new()
@@ -111,8 +107,15 @@ priv fn container_history(mut segments: Vec<Segment>,c: FoldContent,v: [ValueLit
         let .Some(a) = targets.states.get_cloned(digest_key(name)) else { continue }
         let state = container_state(mut segments,a,keys)
         let ids = container_ids(state.content,state.values,mut names)
-        let prior: Vec<ContentLine> = []
-        for line in state.content.lines { prior.push(renumber_line(line,ids)) }
+        let prior: Set<ContentLine> = Set.new()
+        for line in state.content.lines { let _ = prior.insert(renumber_line(line,ids)) }
+        let earlier = entry_map(state.blobs)
+        let bound: Set<(u64,DigestKey)> = Set.new()
+        for b in state.content.bindings {
+            if b.slots.len() == 1 && b.slots[0] is .Term(id) && b.target is .Some(.Blob(digest)) {
+                let _ = bound.insert((ids[id],digest_key(digest)))
+            }
+        }
         let subjects: Set<u64> = Set.new()
         let added: Set<u64> = Set.new()
         let annotations: Set<u64> = Set.new()
@@ -136,7 +139,11 @@ priv fn container_history(mut segments: Vec<Segment>,c: FoldContent,v: [ValueLit
             if subjects.contains(i) { late.insert(i) }
             for p in nodes[i].fields { if p.0 == 14 && added.contains(p.1) { graphs.insert(i) } }
             for b in nodes[i].bindings {
-                if b is .Blob(digest) && !container_blob(state,ids,whole[i],digest,blobs) { binary.insert(i) }
+                let .Blob(digest) = b else { continue }
+                let key = digest_key(digest)
+                let kept = bound.contains((whole[i],key)) && earlier.get_cloned(key) is .Some(old)
+                    && current.get_cloned(key) is .Some(new) && container_blob(state.blobs[old],blobs[new])
+                if !kept { binary.insert(i) }
             }
         }
         }

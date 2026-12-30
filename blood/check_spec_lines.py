@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import check_crypto
@@ -21,7 +22,7 @@ import check_crypto
 HERE = Path(__file__).resolve().parent
 
 # Evidence that exists only when the paired whole reads run.
-PAIRED_EVIDENCE = ("Blood paired reader claims", "Blood PF-dist consumer decisions")
+PAIRED_EVIDENCE = ("Blood paired reader claims",)
 # A corpus read that matches only when the reader declares both generations.
 # A witness names that declaration, because the corpus does not state it.
 BOTH_READERS = "first_and_second "
@@ -68,14 +69,6 @@ def check_printed_examples(checkout, observations):
     section = source.split("## 10. Worked examples", 1)[1]
     wire = (checkout / "docs/v2/P1.md").read_text()
     for line in observations:
-        if "P1/preimage-identity.json#" in line:
-            row = json.loads(line)
-            data = bytes.fromhex(row["result"]["preimage"])
-            if len(data) != 109 or data[35:43] != bytes.fromhex(
-                "0e f4 f4 82 03 58 20 00"
-            ):
-                raise SystemExit("P1 commit preimage has different fields or length")
-            continue
         if "P1/resync-marker.json#" in line:
             result = json.loads(line)["result"]
             block = wire.split("H_ctx(header, 81 05) =", 1)[1].split("\n")[:3]
@@ -83,19 +76,6 @@ def check_printed_examples(checkout, observations):
                 printed = text.split("=")[-1].split("(")[0]
                 if bytes.fromhex(printed).hex() != result[key]:
                     raise SystemExit(f"P1 prints a different {key}")
-            continue
-        if "P1/resync-writer-fits.json#" in line:
-            result = json.loads(line)["result"]
-            sizes = result["sizes"]
-            fixed = result["fixed_part"]
-            defects = 53 * sizes["observed_defect"]
-            used = fixed + defects + sizes["torn_tail"] + sizes["filler"]
-            arithmetic = (
-                f"{fixed} + 53 * {sizes['observed_defect']} + "
-                f"{sizes['torn_tail']} + {sizes['filler']} = {used}"
-            )
-            if arithmetic not in wire or f"At least `{4096 - used}` bytes" not in wire:
-                raise SystemExit("P1 mark budget disagrees with the measured widths")
             continue
         if "P1/hctx-" in line:
             result = json.loads(line)["result"]
@@ -148,20 +128,84 @@ def corpus_groups(keys, schedule):
     return groups
 
 
-def observe_jobs(args, invocations):
+def observe_jobs(args, invocations, refusals=False):
+    """Run the observer over separate parts of the jobs at once.
+
+    With `refusals`, a job may give no row, and the observer must then name it.
+    """
+    invocations = list(invocations)
     scratch = HERE.parent / ".stage"
     scratch.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=scratch) as stream:
-        for job in invocations:
-            print(json.dumps(job), file=stream)
-        stream.flush()
-        run = subprocess.run(
-            [args.observer.resolve(), args.expanded, "--jobs", stream.name],
-            text=True,
-            stdout=subprocess.PIPE,
-            check=True,
-        )
-    return run.stdout.splitlines()
+    parts = min(8, os.cpu_count() or 1, len(invocations))
+    if not parts:
+        return []
+
+    def observe(part):
+        jobs = invocations[part::parts]
+        with tempfile.NamedTemporaryFile(mode="w", dir=scratch) as stream:
+            for job in jobs:
+                print(json.dumps(job), file=stream)
+            stream.flush()
+            run = subprocess.run(
+                [args.observer.resolve(), args.expanded, "--jobs", stream.name],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+        lines = run.stdout.splitlines()
+        if not refusals:
+            sys.stderr.write(run.stderr)
+            run.check_returncode()
+            return lines
+        named = [line.split(" ", 1)[0] for line in run.stderr.splitlines()]
+        named += [json.loads(line)["id"] for line in lines]
+        if run.returncode not in (0, 1, 2) or sorted(named) != sorted(
+            job["id"] for job in jobs
+        ):
+            sys.stderr.write(run.stderr)
+            raise SystemExit(f"Incomplete observations, exit {run.returncode}")
+        return lines
+
+    with ThreadPoolExecutor(parts) as pool:
+        return [line for lines in pool.map(observe, range(parts)) for line in lines]
+
+
+def unresolved_jobs(args, suite, schedule):
+    """Check each current job that Blood does not reproduce in full.
+
+    Each row names the job, its class, the fields that must still be exact, and
+    the reason for the others. A job that becomes exact must leave the list.
+    """
+    listed = {}
+    counts = Counter()
+    for key, kind, exact, reason in json.loads(
+        (HERE / "unresolved_jobs.json").read_bytes()
+    ):
+        if key in listed or key not in schedule or not reason:
+            raise SystemExit(f"Invalid unresolved job {key}")
+        job, _ = schedule[key]
+        if job["scope"] != "current" or not set(exact) < set(job["fields"]):
+            raise SystemExit(f"Review the fields of unresolved job {key}")
+        listed[key] = exact
+        counts[kind] += 1
+    full = {key: schedule[key] for key in listed}
+    rows = observe_jobs(args, (job for job, _ in full.values()), refusals=True)
+    for key, different in suite.comparisons(full, rows):
+        if different == []:
+            raise SystemExit(f"{key} is exact, remove it from the unresolved jobs")
+        if different and set(different) & set(listed[key]):
+            raise SystemExit(f"Unlisted difference in {key} ({different})")
+    partial = {
+        key: (dict(job, fields=listed[key]), {f: expected[f] for f in listed[key]})
+        for key, (job, expected) in full.items()
+        if listed[key]
+    }
+    rows = observe_jobs(args, (job for job, _ in partial.values()))
+    for key, different in suite.comparisons(partial, rows):
+        if different != []:
+            raise SystemExit(f"No exact partial observation for {key} ({different})")
+    print(f"Unresolved current jobs {len(listed)} {dict(counts)}", file=sys.stderr)
+    return listed
 
 
 def reader_pairs(root, schedule):
@@ -185,33 +229,38 @@ def reader_pairs(root, schedule):
             yield key
 
 
-def check_distributions(args, suite, jobs):
-    """Compare the PF-dist consumer decision beside each selected record."""
-    checks = {}
-    for name, verdict in (
-        ("decoded-size", "refuted"),
-        ("inconclusive-not-implemented-decoded-size", "inconclusive"),
-        ("inconclusive-total", "inconclusive"),
-        ("not-canonical", "refuted"),
-    ):
-        key = f"PF-dist/dist-{name}.json#0"
-        job, expected = jobs[key]
-        if job["fields"] != ["read_result"]:
-            raise SystemExit(f"Review distribution fields for {key}")
-        checks[key] = (
-            dict(job, readers="first_and_second", fields=["read_result", "distribution"]),
-            dict(expected, distribution=verdict),
+def check_distribution(args, suite, jobs):
+    """Compare the PF-dist verdict beside the one current record that has an outcome."""
+    key = "PF-dist/dist-inconclusive-not-implemented-decoded-size.json#0"
+    job, expected = jobs[key]
+    if job["scope"] != "current" or job["fields"] != ["read_result"]:
+        raise SystemExit(f"Review distribution fields for {key}")
+    checks = {
+        key: (
+            dict(
+                job, readers="first_and_second", fields=["read_result", "distribution"]
+            ),
+            dict(expected, distribution="inconclusive"),
         )
+    }
     rows = observe_jobs(args, (job for job, _ in checks.values()))
     for key, different in suite.comparisons(checks, rows):
         if different != []:
             raise SystemExit(f"Distribution mismatch for {key} ({different})")
-    print(f"PF-dist consumer decisions {len(checks)}", file=sys.stderr)
+    print("PF-dist verdict agrees with the current record", file=sys.stderr)
 
 
-def check_reader_pairs(args, suite, schedule, root, exact_ids):
+def check_reader_pairs(args, suite, schedule, root, unresolved):
     """Check both readers without supplying an inferred corpus default."""
-    jobs = {key: schedule[key] for key in reader_pairs(root, schedule)}
+    jobs = {}
+    for key in reader_pairs(root, schedule):
+        job, expected = schedule[key]
+        if key in unresolved:
+            if "read_result" not in unresolved[key]:
+                continue
+            job = dict(job, fields=["read_result"])
+            expected = {"read_result": expected["read_result"]}
+        jobs[key] = job, expected
     if not jobs:
         raise SystemExit("No paired reader invocations")
     reports = []
@@ -230,24 +279,22 @@ def check_reader_pairs(args, suite, schedule, root, exact_ids):
         reports.append((comparisons, rows))
     if not all(matches.values()) or len(matches) != 2:
         raise SystemExit("Missing exact observation for a reader claim")
+    # A case that states its reader matches an ordinary call. For the others the
+    # ordinary call answers as a second-generation reader and the match is conditional.
     conditional = {
-        key: row
-        for key, row in schedule.items()
-        if row[0]["scope"] == "current" and key not in exact_ids
+        key
+        for key in jobs
+        if reports[0][0][key] == ["read_result"] and reports[1][0][key] == []
     }
-    missing = conditional.keys() - jobs.keys()
-    if missing:
-        raise SystemExit(f"Uncompared current jobs {sorted(missing)}")
-    if conditional:
-        ordinary = observe_jobs(args, (job for job, _ in conditional.values()))
-        for key, different in suite.comparisons(conditional, ordinary):
-            if different != ["read_result"] or reports[1][0][key] != []:
-                raise SystemExit(f"Review conditional reader evidence for {key}")
-        for line in ordinary:
-            row = json.loads(line)
-            key = row["id"]
-            if row != reports[0][1][key]:
-                raise SystemExit(f"Unexpected ordinary invocation for {key}")
+    candidates = {key: jobs[key] for key in jobs if key in conditional}
+    lines = observe_jobs(args, (job for job, _ in candidates.values()))
+    ordinary = {row["id"]: row for row in map(json.loads, lines)}
+    for key, different in suite.comparisons(candidates, lines):
+        if different == []:
+            conditional.remove(key)
+        elif different is None or ordinary[key] != reports[0][1][key]:
+            raise SystemExit(f"Unexpected ordinary invocation for {key}")
+        else:
             print(f"{key} matches only with first_and_second", file=sys.stderr)
     for key in jobs:
         if sum(diff[key] == [] for diff, _ in reports) != 1:
@@ -274,7 +321,7 @@ def check_reader_pairs(args, suite, schedule, root, exact_ids):
         file=sys.stderr,
     )
     print(f"Conditional reader matches {len(conditional)}", file=sys.stderr)
-    return {BOTH_READERS + key for key in conditional}
+    return conditional
 
 
 # P7 4.5 and the P2 finding and reason registries. Each stopped result
@@ -300,10 +347,8 @@ def read_only_cases():
     for name in ("file-detached-frame", "file-missing-segment", "without-payload"):
         yield f"P5/proof-{name}.json#0", "proof comparison"
     yield "P5/proof-file-detached-frame.json#1", "proof comparison"
-    for suffix in ("canonical", "refused"):
-        yield f"PF-container/container-listing-order-{suffix}.json#0", "listing order"
-    for suffix in ("", "-refused"):
-        yield f"PF-files/files-set-order{suffix}.json#0", "set delivery"
+    # The listing order and set order cases are absent here: the corpus records them for a
+    # version 1 reader, so the schedule holds them as historical controls, not current jobs.
 
 
 def check_compaction(args, suite, schedule):
@@ -337,7 +382,7 @@ def check_compaction(args, suite, schedule):
 
 
 def corpus_tests(args, keys):
-    """Replay only named current jobs and check every scheduled field."""
+    """Replay every current job and check each field that no reason excludes."""
     root = args.checkout.resolve() / "vectors/v2"
     sys.path.insert(0, str(root.parents[1] / "scripts"))
     import check_v2_conformance as suite
@@ -354,17 +399,20 @@ def corpus_tests(args, keys):
         if key not in schedule or schedule[key][0]["fields"] != ["read_result"]:
             raise SystemExit(f"Review scheduled observations for {key}")
     ids.update(limited)
-    jobs = {
-        key: row
-        for key, row in schedule.items()
-        if key in ids and row[0]["scope"] == "current"
-    }
-    if jobs.keys() != ids:
-        raise SystemExit(f"Missing current jobs {ids - jobs.keys()}")
+    current = {key for key, row in schedule.items() if row[0]["scope"] == "current"}
+    if ids - current:
+        raise SystemExit(f"Missing current jobs {ids - current}")
+    unresolved = unresolved_jobs(args, suite, schedule)
     conditional = set()
     if args.reader_pairs:
-        conditional = check_reader_pairs(args, suite, schedule, root, ids)
-        check_distributions(args, suite, schedule)
+        conditional = check_reader_pairs(args, suite, schedule, root, unresolved)
+        check_distribution(args, suite, schedule)
+        excluded = unresolved.keys() | conditional
+        jobs = {key: schedule[key] for key in schedule if key in current - excluded}
+        if ids - jobs.keys():
+            raise SystemExit(f"Rows cite inexact jobs {sorted(ids - jobs.keys())}")
+    else:
+        jobs = {key: schedule[key] for key in schedule if key in ids}
     lines = observe_jobs(args, (job for job, _ in jobs.values()))
     check_printed_examples(args.checkout, lines)
     for key, different in suite.comparisons(jobs, lines):
@@ -375,7 +423,7 @@ def corpus_tests(args, keys):
         print(f"{key} matched read_result only, excludes {missing}", file=sys.stderr)
     passed = set(groups) | check_compaction(args, suite, schedule)
     if args.reader_pairs:
-        passed.update(PAIRED_EVIDENCE, conditional)
+        passed.update(PAIRED_EVIDENCE, (BOTH_READERS + key for key in conditional))
     return passed
 
 

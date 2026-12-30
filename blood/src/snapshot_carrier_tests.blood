@@ -1,0 +1,174 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct BadCarrier {}
+
+/// The certified position of every frame of a one-segment file.
+priv fn carrier_map(d: [u8]) -> Vec<SnapshotOccurrence> fails { BadCarrier } {
+    let r = read(d,ReadOptions {}) catch { _ => { fail BadCarrier {} } }
+    let .Some(previous) = r.segments[0].header_identifier else { fail BadCarrier {} }
+    let list: Vec<SnapshotOccurrence> = []
+    for i in 0..r.segments[0].frames.len() {
+        let f = r.segments[0].frames[i]
+        let .Some(identifier) = f.effective_identifier else { fail BadCarrier {} }
+        let w = gts.cbor.Walker.new()
+        let e = read_envelope(mut w,d,f.offset,f.offset+f.length,REGISTRY_VERSION,0)
+        let .Some(decoded) = e.decoded_length else { fail BadCarrier {} }
+        list.push(SnapshotOccurrence { offset: f.offset,length: f.length,decoded,previous,identifier,segment: 0,position: i,member: .None })
+        previous = identifier
+    }
+    move list
+}
+
+priv fn slice_of(mut c: SnapshotCarrier,mut work: SnapshotWork,d: [u8],offset: u64,length: u64) -> Result<Vec<u8>,SnapshotFailure> {
+    provide { RangeSource.Bytes(d) } { try { carrier_slice(mut c,mut work,offset,length)? } }
+}
+
+test "P10 QT-2 every byte and every mapped field of an inline or packed object is checked before a slice" {
+    let object = b"the bytes of one published object"
+    let digest = gts.hash.Contexts.new().unit_digest(object)
+    let w = Writer.new()
+    let _ = w.blob(object,.None)
+    let inline = w.finish()
+    let p = Pack.new()
+    let _ = p.blob(b"another member",.None)
+    let _ = p.blob(object,.None)
+    let v = Writer.new()
+    let _ = v.pack(move p)?
+    let packed = v.finish()
+    for pack in [false,true] {
+        let d = if pack { packed.clone() } else { inline.clone() }
+        let at = carrier_map(d)?[0].clone()
+        if pack { at.member = .Some(1) }
+        let work = SnapshotWork {}
+        let whole = SnapshotCarrier.new(at,digest,object.len())
+        let part = slice_of(mut whole,mut work,d,4,5)
+        assert part is .Ok(bytes) && bytes.view_of() == object[4..9]
+        // One admitted unit, whatever the length of the slice.
+        assert work.ranges == [(at.offset,at.length)] && work.physical == at.length && work.decoded == at.decoded
+        for i in at.offset..at.offset+at.length {
+            d[i] ^= 1
+            let fresh = SnapshotCarrier.new(at,digest,object.len())
+            let spent = SnapshotWork {}
+            assert slice_of(mut fresh,mut spent,d,4,5) is .Err(_)
+            d[i] ^= 1
+        }
+        for i in 0..6 {
+            let wrong = at.clone()
+            match i {
+                0 => wrong.offset += 1
+                1 => wrong.length -= 1
+                2 => wrong.decoded += 1
+                3 => wrong.previous[0] ^= 1
+                4 => wrong.identifier[31] ^= 1
+                _ => wrong.member = if pack { .Some(0) } else { .Some(1) }
+            }
+            let fresh = SnapshotCarrier.new(wrong,digest,object.len())
+            let spent = SnapshotWork {}
+            assert slice_of(mut fresh,mut spent,d,4,5) is .Err(_)
+        }
+        for wrong in [SnapshotCarrier.new(at,[0;32],object.len()),SnapshotCarrier.new(at,digest,object.len()+1)] {
+            let fresh = move wrong
+            let spent = SnapshotWork {}
+            assert slice_of(mut fresh,mut spent,d,4,5) == .Err(.Identity)
+        }
+        // The unit is refused for its size before it is fetched.
+        for limit in [SnapshotLimits { decoded_per_frame: at.decoded-1 },SnapshotLimits { encoded_per_frame: at.length-1 },
+            SnapshotLimits { decoded_bytes: at.decoded-1 },SnapshotLimits { physical_bytes: at.length-1 }] {
+            let fresh = SnapshotCarrier.new(at,digest,object.len())
+            let spent = SnapshotWork { limits: limit }
+            assert slice_of(mut fresh,mut spent,d,4,5) == .Err(.Capacity) && spent.ranges.is_empty() && spent.decoded == 0
+        }
+    }
+}
+
+test "P10 QT-2 a recipe reads only the units that the interval meets and never fills a gap" {
+    let object: Vec<u8> = []
+    for i in 0..48u64 { object.push((i+1).to_u8()) }
+    let w = Writer.new()
+    let digest = w.chunked_blob(object,16,.None)?
+    let d = w.finish()
+    let map = carrier_map(d)?
+    assert map.len() == 4
+    let keys = gts.hash.Contexts.new()
+    let recipe = map[3].clone()
+    // An interval, then the units it must fetch. An exact boundary leaves out the next unit.
+    let rows: Vec<(u64,u64,Vec<u64>)> = [(0,16,[0]),(16,16,[1]),(15,2,[0,1]),(16,17,[1,2]),(47,1,[2]),(0,48,[0,1,2])]
+    for (offset,length,units) in rows {
+        let c = SnapshotCarrier.new(recipe,digest,48)
+        for i in 0..3 { c.unit(keys.unit_digest(object[i*16..i*16+16]),map[i])? }
+        let work = SnapshotWork {}
+        let part = slice_of(mut c,mut work,d,offset,length)
+        assert part is .Ok(bytes) && bytes.view_of() == object[offset..offset+length]
+        let expected: Vec<(u64,u64)> = [(recipe.offset,recipe.length)]
+        for i in units { expected.push((map[i].offset,map[i].length)) }
+        assert work.ranges == expected
+    }
+    let c = SnapshotCarrier.new(recipe,digest,48)
+    let work = SnapshotWork {}
+    // No bytes certify nothing and cost nothing. An interval past the end is refused.
+    assert slice_of(mut c,mut work,d,48,0) == .Ok([]) && work.ranges.is_empty()
+    assert slice_of(mut c,mut work,d,48,1) == .Err(.Extent) && slice_of(mut c,mut work,d,1,std.u64.MAX) == .Err(.Extent)
+    c.unit(keys.unit_digest(object[..16]),map[0])?
+    assert slice_of(mut c,mut work,d,0,16) is .Ok(_)
+    assert slice_of(mut c,mut work,d,15,2) == .Err(.MissingUnit)
+    // A unit stands once, in the declaring segment and not after the recipe.
+    assert try { c.unit(keys.unit_digest(object[..16]),map[0])? } is .Err(.Structure)
+    let later = map[1].clone()
+    later.position = 9
+    assert try { c.unit(keys.unit_digest(object[16..32]),later)? } is .Err(.Structure)
+    let elsewhere = map[1].clone()
+    elsewhere.segment = 1
+    assert try { c.unit(keys.unit_digest(object[16..32]),elsewhere)? } is .Err(.Structure)
+    // The occurrence of another unit does not stand in for the named one.
+    c.unit(keys.unit_digest(object[16..32]),map[2])?
+    assert slice_of(mut c,mut work,d,16,1) == .Err(.Identity)
+}
+
+test "P10 QT-3 a cached unit serves only its own occurrence inside one query" {
+    let object: Vec<u8> = []
+    for i in 0..32u64 { object.push((i+1).to_u8()) }
+    let w = Writer.new()
+    let digest = w.chunked_blob(object,16,.None)?
+    let d = w.finish()
+    let map = carrier_map(d)?
+    let keys = gts.hash.Contexts.new()
+    let c = SnapshotCarrier.new(map[2],digest,32)
+    for i in 0..2 { c.unit(keys.unit_digest(object[i*16..i*16+16]),map[i])? }
+    let work = SnapshotWork {}
+    // The declaration and one unit. The second read of that unit needs no request.
+    for at in [0u64,8] { assert slice_of(mut c,mut work,d,at,8) == .Ok(object[at..at+8].to_vec()) }
+    assert work.ranges.len() == 2 && work.decoded == map[2].decoded+map[0].decoded
+    // Another occurrence replaces it, and a return to the first reads and charges it again.
+    assert slice_of(mut c,mut work,d,16,8) == .Ok(object[16..24].to_vec()) && work.ranges.len() == 3
+    assert slice_of(mut c,mut work,d,0,8) == .Ok(object[..8].to_vec()) && work.ranges.len() == 4
+    assert work.decoded == map[2].decoded+2*map[0].decoded+map[1].decoded
+    // A new query holds nothing that an earlier one verified.
+    d[map[0].offset+map[0].length-40] ^= 1
+    let fresh = SnapshotCarrier.new(map[2],digest,32)
+    for i in 0..2 { fresh.unit(keys.unit_digest(object[i*16..i*16+16]),map[i])? }
+    let spent = SnapshotWork {}
+    assert slice_of(mut c,mut work,d,0,8) is .Ok(_)
+    assert slice_of(mut fresh,mut spent,d,0,8) == .Err(.Identity) && spent.ranges.len() == 2
+}
+
+test "P10 QT-3 an external object needs a location and its complete pinned bytes" {
+    let object = b"bytes that stand outside the file"
+    let w = Writer.new()
+    let digest = w.external(object,.None)
+    let d = w.finish()
+    let at = carrier_map(d)?[0].clone()
+    let c = SnapshotCarrier.new(at,digest,object.len())
+    let work = SnapshotWork {}
+    assert slice_of(mut c,mut work,d,2,3) == .Err(.NoLocation)
+    let changed = object.to_vec()
+    changed[0] ^= 1
+    assert try { c.external_bytes(move changed)? } is .Err(.Identity)
+    assert try { c.external_bytes(object[1..].to_vec())? } is .Err(.Identity)
+    assert slice_of(mut c,mut work,d,2,3) == .Err(.NoLocation)
+    c.external_bytes(object.to_vec())?
+    assert slice_of(mut c,mut work,d,2,3) == .Ok(object[2..5].to_vec())
+    assert c.external == [(2u64,3u64)]
+}

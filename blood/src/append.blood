@@ -12,6 +12,7 @@ pub enum AppendOutcome {
     RefusedRead
 }
 
+/// The P2 `append_outcome` code.
 pub fn AppendOutcome.code(a: AppendOutcome) -> u64 {
     match a {
         .Appended => 1

@@ -3,21 +3,44 @@
 
 namespace gts
 
-priv fn evidence_time(d: [u8],mut at: u64,end: u64,general: bool) -> std.time.Timestamp fails { InvalidEvidence } {
+/// Where a DER time stands. Each place has its own permitted forms.
+@derive(Copy,Eq)
+priv enum TimeForm {
+    // Certificates, revocation lists and signingTime: UTCTime through 2049, then GeneralizedTime.
+    Calendar
+    // An invalidityDate: GeneralizedTime in whole seconds.
+    Whole
+    // The genTime of a token: GeneralizedTime, with a fraction that has no trailing zero.
+    Token
+}
+
+priv fn evidence_time(d: [u8],mut at: u64,end: u64,form: TimeForm) -> std.time.Timestamp fails { InvalidEvidence } {
+    let general = form != .Calendar || at < end && at < d.len() && d[at] == 24
     let time = der(d,mut at,end,if general { 24 } else { 23 })?
     let b = d[time.content..time.end]
-    if b.len() != (if general { 15 } else { 13 }) || b[b.len()-1] != 90 { fail InvalidEvidence {} }
+    let whole: u64 = if general { 14 } else { 12 }
+    if b.len() < whole+1 || b[b.len()-1] != 90 { fail InvalidEvidence {} }
+    if form == .Calendar && general && (b[0] < 50 || b[0] == 50 && b[1] == 48 && b[2] < 53) { fail InvalidEvidence {} }
     let iso = std.bytes.Bytes.new()
     if !general {
         if b[0] >= 53 { iso.push_str("19") } else { iso.push_str("20") }
     }
-    for i in 0..b.len()-1 {
+    for i in 0..whole {
         if b[i] < 48 || b[i] > 57 { fail InvalidEvidence {} }
-        let left = b.len()-i
-        if left == 11 || left == 9 { iso.push_byte(45) }
-        if left == 7 { iso.push_byte(84) }
-        if left == 5 || left == 3 { iso.push_byte(58) }
+        let left = whole-i
+        if left == 10 || left == 8 { iso.push_byte(45) }
+        if left == 6 { iso.push_byte(84) }
+        if left == 4 || left == 2 { iso.push_byte(58) }
         iso.push_byte(b[i])
+    }
+    if b.len() > whole+1 {
+        let last = b.len()-2
+        if form != .Token || b[whole] != 46 || last == whole || last-whole > 9 || b[last] == 48 { fail InvalidEvidence {} }
+        iso.push_byte(46)
+        for i in whole+1..=last {
+            if b[i] < 48 || b[i] > 57 { fail InvalidEvidence {} }
+            iso.push_byte(b[i])
+        }
     }
     iso.push_byte(90)
     let raw = std.text.from_utf8_slice(iso) catch { _ => { fail InvalidEvidence {} } }
@@ -27,8 +50,8 @@ priv fn evidence_time(d: [u8],mut at: u64,end: u64,general: bool) -> std.time.Ti
 priv fn check_window(d: [u8],leaf: LeafParts,t: std.time.Timestamp) fails { InvalidEvidence } {
     let end = leaf.validity.end
     let at = leaf.validity.content
-    let start = evidence_time(d,mut at,end,false)?
-    let finish = evidence_time(d,mut at,end,false)?
+    let start = evidence_time(d,mut at,end,.Calendar)?
+    let finish = evidence_time(d,mut at,end,.Calendar)?
     if at != end || t < start || t > finish { fail InvalidEvidence {} }
 }
 
@@ -66,18 +89,153 @@ priv fn check_purpose(d: [u8],leaf: LeafParts,issuer: bool,tsa: bool) fails { In
     if !basic || !usage || timestamp != tsa { fail InvalidEvidence {} }
 }
 
-/// Verify the RSA timestamp suite with SHA-256 and the supplied policy
-/// OID value. Return only the authenticated whole-second generation time.
-pub fn evidence_timestamp(d: [u8],tsa: [u8],issuer: [u8],policy: [u8],imprint: [u8;64])
-    -> std.time.Timestamp fails { InvalidEvidence } {
-    let leaf = certificate(tsa)?
-    verify_issued(tsa,issuer)?
-    check_purpose(tsa,leaf,false,true)?
+/// The authenticated content of a timestamp token, with the key type and the digest, by object
+/// identifier, that its signature relied on.
+pub struct TimestampEvidence {
+    pub time: std.time.Timestamp
+    pub key: str
+    pub digest: str
+}
+
+// One digest of the P11 timestamp table: its AlgorithmIdentifier and its messageDigest attribute.
+priv struct TokenDigest {
+    oid: str
+    identifier: Vec<u8>
+    attribute: Vec<u8>
+    size: u64
+    shake: bool = false
+}
+
+// Select the digest from the identifier at `at`. The key type decides which digests are permitted
+// and whether NULL parameters are present.
+priv fn token_digest(d: [u8],at: u64,end: u64,key: InfraSignature) -> TokenDigest fails { InvalidEvidence } {
+    let rsa = key.digest().is_some()
+    let pos = at
+    let row = der(d,mut pos,end,0x30)?
+    let head = b"\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02"
+    let start = row.content
+    der_fixed(d,mut start,row.end,head)?
+    if start == row.end { fail InvalidEvidence {} }
+    let code = d[start]
+    start += 1
+    if rsa { der_fixed(d,mut start,row.end,b"\x05\x00")? }
+    if start != row.end { fail InvalidEvidence {} }
+    let size: u64 = match code {
+        1 => 32
+        2 => 48
+        3 | 12 => 64
+        _ => { fail InvalidEvidence {} }
+    }
+    if rsa && code == 12 || !rsa && size != 64 || key == .Slh256s && code == 12 { fail InvalidEvidence {} }
+    let attribute = std.bytes.Bytes.new()
+    attribute.push_byte(0x30)
+    attribute.push_byte((size+15).to_u8())
+    attribute.push_bytes(b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04\x31")
+    attribute.push_byte((size+2).to_u8())
+    attribute.push_byte(4)
+    attribute.push_byte(size.to_u8())
+    TokenDigest { oid: "2.16.840.1.101.3.4.2.$code",identifier: d[row.start..row.end].to_vec(),
+        attribute: attribute.into_vec(),size,shake: code == 12 }
+}
+
+priv fn TokenDigest.of(t: TokenDigest,data: [u8]) -> Vec<u8> {
+    if t.shake {
+        let out = [0u8;64]
+        std.crypto.shake256_into(data,mut out)
+        return out[..].to_vec()
+    }
+    if t.size == 32 { return std.crypto.sha256(data)[..].to_vec() }
+    if t.size == 48 { return std.crypto.sha384(data)[..].to_vec() }
+    std.crypto.sha512(data)[..].to_vec()
+}
+
+// A nonnegative INTEGER in its shortest form.
+priv fn der_natural(d: [u8],mut at: u64,end: u64,tag: u8) -> Der fails { InvalidEvidence } {
+    let n = der(d,mut at,end,tag)?
+    let size = n.end-n.content
+    if size == 0 || d[n.content] >= 128 || size > 1 && d[n.content] == 0 && d[n.content+1] < 128 { fail InvalidEvidence {} }
+    n
+}
+
+// The optional fields of TSTInfo after genTime (RFC 3161 section 2.4.2). None of them moves the
+// generation time. A critical extension states a condition that this verifier does not know.
+priv fn token_options(d: [u8],mut pos: u64,end: u64,subject: [u8]) fails { InvalidEvidence } {
+    if pos < end && d[pos] == 0x30 {
+        let accuracy = der(d,mut pos,end,0x30)?
+        let at = accuracy.content
+        if at < accuracy.end && d[at] == 2 { let _ = der_natural(d,mut at,accuracy.end,2)? }
+        for tag in [0x80u8,0x81] {
+            if at < accuracy.end && d[at] == tag {
+                let part = der_natural(d,mut at,accuracy.end,tag)?
+                let value: u64 = 0
+                if part.end-part.content > 2 { fail InvalidEvidence {} }
+                for i in part.content..part.end { value = value*256+d[i].to_u64() }
+                if value == 0 || value > 999 { fail InvalidEvidence {} }
+            }
+        }
+        if at != accuracy.end { fail InvalidEvidence {} }
+    }
+    // DER omits the default FALSE.
+    if pos < end && d[pos] == 1 { der_fixed(d,mut pos,end,b"\x01\x01\xff")? }
+    if pos < end && d[pos] == 2 {
+        let nonce = der(d,mut pos,end,2)?
+        if nonce.content == nonce.end { fail InvalidEvidence {} }
+    }
+    if pos < end && d[pos] == 0xa0 {
+        let name = der(d,mut pos,end,0xa0)?
+        let directory = der_one(d,name,0xa4)?
+        if d[directory.content..directory.end] != subject { fail InvalidEvidence {} }
+    }
+    if pos < end && d[pos] == 0xa1 {
+        let list = der(d,mut pos,end,0xa1)?
+        let at = list.content
+        if at == list.end { fail InvalidEvidence {} }
+        while at < list.end {
+            let entry = der(d,mut at,list.end,0x30)?
+            let start = entry.content
+            let _ = der(d,mut start,entry.end,6)?
+            let _ = der(d,mut start,entry.end,4)?
+            if start != entry.end { fail InvalidEvidence {} }
+        }
+    }
+    if pos != end { fail InvalidEvidence {} }
+}
+
+/// The certificates that a token carries, in the order of their bytes. They are claims until
+/// `evidence_timestamp` checks them against a pinned leaf and issuer.
+pub fn timestamp_certificates(d: [u8]) -> Vec<Vec<u8>> fails { InvalidEvidence } {
     let cms = cms_data(d)?
     let at = cms.content
-    let sha = b"\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00"
-    der_fixed(d,mut at,cms.end,b"\x02\x01\x03\x31\x0f")?
-    der_fixed(d,mut at,cms.end,sha)?
+    der_fixed(d,mut at,cms.end,b"\x02\x01\x03")?
+    let _ = der(d,mut at,cms.end,0x31)?
+    let _ = der(d,mut at,cms.end,0x30)?
+    let certs = der(d,mut at,cms.end,0xa0)?
+    let pos = certs.content
+    let list: Vec<Vec<u8>> = []
+    while pos < certs.end {
+        let one = der(d,mut pos,certs.end,0x30)?
+        list.push(d[one.start..one.end].to_vec())
+    }
+    move list
+}
+
+/// Verify a timestamp token under a pinned leaf, its pinned issuer and the policy identifier.
+/// The key of the leaf selects a row of the P11 section 3 table: RSA with SHA-256, SHA-384 or
+/// SHA-512, ML-DSA-87 with SHA-512 or SHAKE256, or SLH-DSA-SHA2-256s with SHA-512. The caller
+/// checks validity dates, revocation, grants and its algorithm list separately.
+pub fn evidence_timestamp(d: [u8],tsa: [u8],issuer: [u8],policy: [u8],imprint: [u8;64])
+    -> TimestampEvidence fails { InvalidEvidence } {
+    let leaf = certificate(tsa)?
+    let _ = verify_issued(tsa,issuer)?
+    check_purpose(tsa,leaf,false,true)?
+    let rsa = tsa[leaf.algorithm.start..leaf.algorithm.end] == b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00"
+    let key = if rsa { InfraSignature.Rsa256 } else { infra_algorithm(tsa[leaf.algorithm.start..leaf.algorithm.end])? }
+    let cms = cms_data(d)?
+    let at = cms.content
+    der_fixed(d,mut at,cms.end,b"\x02\x01\x03")?
+    let digests = der(d,mut at,cms.end,0x31)?
+    let hash = token_digest(d,digests.content,digests.end,key)?
+    if d[digests.content..digests.end] != hash.identifier.view_of() { fail InvalidEvidence {} }
     let encapsulated = der(d,mut at,cms.end,0x30)?
     let pos = encapsulated.content
     let tst = b"\x06\x0b\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x01\x04"
@@ -92,15 +250,9 @@ pub fn evidence_timestamp(d: [u8],tsa: [u8],issuer: [u8],policy: [u8],imprint: [
     if d[oid.content..oid.end] != policy { fail InvalidEvidence {} }
     der_fixed(d,mut pos,info.end,b"\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40")?
     der_fixed(d,mut pos,info.end,imprint)?
-    let serial = der(d,mut pos,info.end,2)?
-    if serial.content == serial.end || d[serial.content] >= 128 { fail InvalidEvidence {} }
-    let time = evidence_time(d,mut pos,info.end,true)?
-    if pos < info.end {
-        let name = der(d,mut pos,info.end,0xa0)?
-        let directory = der_one(d,name,0xa4)?
-        if d[directory.content..directory.end] != tsa[leaf.subject.start..leaf.subject.end] { fail InvalidEvidence {} }
-    }
-    if pos != info.end { fail InvalidEvidence {} }
+    let _ = der_natural(d,mut pos,info.end,2)?
+    let time = evidence_time(d,mut pos,info.end,.Token)?
+    token_options(d,mut pos,info.end,tsa[leaf.subject.start..leaf.subject.end])?
     let certs = der(d,mut at,cms.end,0xa0)?
     pos = certs.content
     let first = der(d,mut pos,certs.end,0x30)?
@@ -116,27 +268,33 @@ pub fn evidence_timestamp(d: [u8],tsa: [u8],issuer: [u8],policy: [u8],imprint: [
     let signer = der_one(d,signers,0x30)?
     at = signer.content
     cms_identity(d,mut at,signer.end,tsa,leaf)?
-    der_fixed(d,mut at,signer.end,sha)?
+    der_fixed(d,mut at,signer.end,hash.identifier)?
     let attrs = der(d,mut at,signer.end,0xa0)?
     pos = attrs.content
     der_fixed(d,mut pos,attrs.end,b"\x30\x1a\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x03\x31\x0d")?
     der_fixed(d,mut pos,attrs.end,tst)?
-    if attrs.end-pos >= 2 && d[pos+1] == 28 {
-        der_fixed(d,mut pos,attrs.end,b"\x30\x1c\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x05\x31\x0f")?
-        let _ = evidence_time(d,mut pos,attrs.end,false)?
+    if attrs.end-pos >= 2 && (d[pos+1] == 28 || d[pos+1] == 30) {
+        let attr = der(d,mut pos,attrs.end,0x30)?
+        let inside = attr.content
+        der_fixed(d,mut inside,attr.end,b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x05")?
+        let value = der(d,mut inside,attr.end,0x31)?
+        let start = value.content
+        let _ = evidence_time(d,mut start,value.end,.Calendar)?
+        if start != value.end || inside != attr.end { fail InvalidEvidence {} }
     }
-    der_fixed(d,mut pos,attrs.end,b"\x30\x2f\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x04\x31\x22\x04\x20")?
-    der_fixed(d,mut pos,attrs.end,std.crypto.sha256(d[octets.content..octets.end]))?
+    der_fixed(d,mut pos,attrs.end,hash.attribute)?
+    der_fixed(d,mut pos,attrs.end,hash.of(d[octets.content..octets.end]))?
     der_fixed(d,mut pos,attrs.end,b"\x30\x64\x06\x0b\x2a\x86\x48\x86\xf7\x0d\x01\x09\x10\x02\x2f\x31\x55\x30\x53\x30\x51\x30\x4f\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x04\x40")?
     der_fixed(d,mut pos,attrs.end,std.crypto.sha512(tsa))?
     if pos != attrs.end { fail InvalidEvidence {} }
-    der_fixed(d,mut at,signer.end,b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01\x05\x00")?
+    der_fixed(d,mut at,signer.end,tsa[leaf.algorithm.start..leaf.algorithm.end])?
     let signature = der(d,mut at,signer.end,4)?
     if at != signer.end { fail InvalidEvidence {} }
     let input = d[attrs.start..attrs.end].to_vec()
     input[0] = 0x31
-    rsa_signature(tsa,leaf,input,d[signature.content..signature.end],32)?
-    time
+    let raw = d[signature.content..signature.end]
+    if rsa { rsa_signature(tsa,leaf,input,raw,hash.size)? } else { infra_signature(tsa,leaf,key,input,raw)? }
+    TimestampEvidence { time,key: key.key(),digest: hash.oid.clone() }
 }
 
 priv fn extension_id(d: [u8],extensions: Der,code: u8) -> [u8;20] fails { InvalidEvidence } {
@@ -161,8 +319,9 @@ priv fn extension_id(d: [u8],extensions: Der,code: u8) -> [u8;20] fails { Invali
     result
 }
 
-/// Verify one pinned leaf and its direct issuer at the claimed evidence time.
-pub fn check_leaf(cert: [u8],issuer: [u8],time: std.time.Timestamp,tsa: bool) fails { InvalidEvidence } {
+/// Verify one pinned leaf and its direct issuer at the claimed evidence time. Returns the
+/// algorithm of the issuer's signature.
+pub fn check_leaf(cert: [u8],issuer: [u8],time: std.time.Timestamp,tsa: bool) -> InfraSignature fails { InvalidEvidence } {
     let ca = certificate(issuer)?
     let leaf = certificate(cert)?
     check_window(issuer,ca,time)?
@@ -173,22 +332,28 @@ pub fn check_leaf(cert: [u8],issuer: [u8],time: std.time.Timestamp,tsa: bool) fa
     verify_issued(cert,issuer)?
 }
 
+/// One entry of a revocation list. The certificate counts as revoked from the effective time
+/// on.
 pub struct RevokedLeaf {
     pub serial: Vec<u8>
     pub effective: std.time.Timestamp
 }
 
+/// The checked content of a complete revocation list signed by the issuer of its certificates.
 pub struct DirectList {
     pub issued: std.time.Timestamp
     pub expires: std.time.Timestamp
+    pub algorithm: InfraSignature
     pub revoked: Vec<RevokedLeaf> = []
 }
 
+/// True when the list covers `time` and was issued at most `age` seconds before it.
 pub fn DirectList.current(list: DirectList,time: std.time.Timestamp,age: i64) -> bool {
     time >= list.issued && time < list.expires && age >= 0 && age <= 9223372036
         && std.time.between(list.issued,time) <= std.time.seconds(age)
 }
 
+/// True when the list revokes the serial number of `cert` at or before `time`.
 pub fn DirectList.revokes(list: DirectList,cert: [u8],time: std.time.Timestamp) -> bool fails { InvalidEvidence } {
     let leaf = certificate(cert)?
     for entry in list.revoked {
@@ -200,7 +365,7 @@ pub fn DirectList.revokes(list: DirectList,cert: [u8],time: std.time.Timestamp) 
 priv fn crl_entry(d: [u8],entry: Der) -> RevokedLeaf fails { InvalidEvidence } {
     let pos = entry.content
     let serial = der(d,mut pos,entry.end,2)?
-    let effective = evidence_time(d,mut pos,entry.end,false)?
+    let effective = evidence_time(d,mut pos,entry.end,.Calendar)?
     if pos < entry.end {
         let extensions = der(d,mut pos,entry.end,0x30)?
         let at = extensions.content
@@ -212,7 +377,7 @@ priv fn crl_entry(d: [u8],entry: Der) -> RevokedLeaf fails { InvalidEvidence } {
             if p != ext.end { fail InvalidEvidence {} }
             if d[code.content..code.end] == b"\x55\x1d\x18" {
                 let start = value.content
-                let invalid = evidence_time(d,mut start,value.end,true)?
+                let invalid = evidence_time(d,mut start,value.end,.Whole)?
                 if start != value.end { fail InvalidEvidence {} }
                 if invalid < effective { effective = invalid }
             } else if d[code.content..code.end] == b"\x55\x1d\x15" {
@@ -225,28 +390,48 @@ priv fn crl_entry(d: [u8],entry: Der) -> RevokedLeaf fails { InvalidEvidence } {
     RevokedLeaf { serial: d[serial.content..serial.end].to_vec(),effective }
 }
 
-/// Read a complete, direct RSA/SHA-512 list under a pinned issuer.
-/// Reject distribution scopes, delta lists and other extension semantics.
+/// Whether a revocation list names the issuer, by its subject and by its key identifier. The
+/// claim is not authenticated here.
+pub fn list_names(d: [u8],issuer: [u8]) -> bool fails { InvalidEvidence } {
+    let ca = certificate(issuer)?
+    let top = der_top(d)?
+    let at = top.content
+    let tbs = der(d,mut at,top.end,0x30)?
+    at = tbs.content
+    der_fixed(d,mut at,tbs.end,b"\x02\x01\x01")?
+    let _ = der(d,mut at,tbs.end,0x30)?
+    let name = der(d,mut at,tbs.end,0x30)?
+    if d[name.start..name.end] != issuer[ca.subject.start..ca.subject.end] { return false }
+    let _ = evidence_time(d,mut at,tbs.end,.Calendar)?
+    let _ = evidence_time(d,mut at,tbs.end,.Calendar)?
+    if at < tbs.end && d[at] == 0x30 { let _ = der(d,mut at,tbs.end,0x30)? }
+    let wrapper = der(d,mut at,tbs.end,0xa0)?
+    let extensions = der_one(d,wrapper,0x30)?
+    extension_id(d,extensions,35)? == extension_id(issuer,ca.extensions,14)?
+}
+
+/// Read a complete, direct list that a pinned issuer signed with an algorithm of the P11 section 3
+/// table. Reject distribution scopes, delta lists and other extension semantics.
 pub fn direct_list(d: [u8],issuer: [u8]) -> DirectList fails { InvalidEvidence } {
     let ca = certificate(issuer)?
     check_purpose(issuer,ca,true,false)?
     let top = der_top(d)?
     let at = top.content
     let tbs = der(d,mut at,top.end,0x30)?
-    let algorithm = b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d\x05\x00"
-    der_fixed(d,mut at,top.end,algorithm)?
+    let outer = der(d,mut at,top.end,0x30)?
+    let algorithm = infra_algorithm(d[outer.start..outer.end])?
     let sig = der(d,mut at,top.end,3)?
     if at != top.end || sig.content == sig.end || d[sig.content] != 0 { fail InvalidEvidence {} }
-    rsa_signature(issuer,ca,d[tbs.start..tbs.end],d[sig.content+1..sig.end],64)?
+    infra_signature(issuer,ca,algorithm,d[tbs.start..tbs.end],d[sig.content+1..sig.end])?
     at = tbs.content
     der_fixed(d,mut at,tbs.end,b"\x02\x01\x01")?
-    der_fixed(d,mut at,tbs.end,algorithm)?
+    der_fixed(d,mut at,tbs.end,d[outer.start..outer.end])?
     der_fixed(d,mut at,tbs.end,issuer[ca.subject.start..ca.subject.end])?
-    let issued = evidence_time(d,mut at,tbs.end,false)?
-    let expires = evidence_time(d,mut at,tbs.end,false)?
+    let issued = evidence_time(d,mut at,tbs.end,.Calendar)?
+    let expires = evidence_time(d,mut at,tbs.end,.Calendar)?
     check_window(issuer,ca,issued)?
     if expires <= issued { fail InvalidEvidence {} }
-    let result = DirectList { issued,expires }
+    let result = DirectList { issued,expires,algorithm }
     if at < tbs.end && d[at] == 0x30 {
         let revoked = der(d,mut at,tbs.end,0x30)?
         let pos = revoked.content

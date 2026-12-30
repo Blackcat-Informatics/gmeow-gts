@@ -3,6 +3,75 @@
 
 namespace gts
 
+/// The answer of P11 section 4 for one archive, purpose and policy.
+@derive(Copy, Eq, Show)
+pub enum ArchiveStatus {
+    /// The last verified carrier ends at the end of the file and satisfies any checkpoint.
+    Certified
+    /// The carriers verify, and further bytes follow the last one.
+    UncertifiedSuffix
+    /// No carrier of the requested archive, purpose and policy.
+    Absent
+    /// A carrier, signature, digest, link or time contradicts the text.
+    Invalid
+    /// The evidence is well formed, but the caller's grants, algorithms or revocation lists do not
+    /// admit it.
+    Untrusted
+    /// The file ends inside an appended carrier. An earlier head stays valid for its own extent.
+    Torn
+    /// A limit of the caller was reached, or the file could not be read whole.
+    Refused
+    /// The scan was clean, but the supplied checkpoint is not on the verified chain.
+    CheckpointMismatch
+    /// The caller's grants cannot be used. The file was not read.
+    InvalidPolicy
+}
+
+/// The name of a status, as the conformance corpus spells it.
+pub fn ArchiveStatus.label(s: ArchiveStatus) -> str {
+    match s {
+        .Certified => "certified"
+        .UncertifiedSuffix => "uncertified_suffix"
+        .Absent => "absent"
+        .Invalid => "invalid"
+        .Untrusted => "untrusted"
+        .Torn => "torn"
+        .Refused => "refused"
+        .CheckpointMismatch => "checkpoint_mismatch"
+        .InvalidPolicy => "invalid_policy"
+    }
+}
+
+/// Where the caller's checkpoint stands on the verified chain.
+@derive(Copy, Eq, Show)
+pub enum CheckpointRelation {
+    NotSupplied
+    Exact
+    Ancestor
+    Unseen
+}
+
+/// The name of a relation in P11 section 4.
+pub fn CheckpointRelation.label(r: CheckpointRelation) -> str {
+    match r {
+        .NotSupplied => "not_supplied"
+        .Exact => "exact"
+        .Ancestor => "ancestor"
+        .Unseen => "unseen"
+    }
+}
+
+/// The outcome of one required digest or signer. `NotReached` marks evidence that an earlier
+/// failure left unexamined, so a partial result is never read as an acceptance.
+@derive(Copy, Eq, Show)
+pub enum EvidenceOutcome {
+    Verified
+    Invalid
+    Untrusted
+    Refused
+    NotReached
+}
+
 /// Exact raw carrier identity retained outside the candidate file.
 @derive(Eq)
 pub struct ArchiveHead {
@@ -13,22 +82,36 @@ pub struct ArchiveHead {
     pub sha3: [u8;64]
 }
 
+/// One certificate that the caller admits for a role, with the pinned issuer that signed it. The
+/// roles are `1` for ML-DSA, `2` for SLH-DSA and `3` for the timestamp authority. The grant holds
+/// for the archive and the purpose of its policy, inside `sequences`, inside `times`, or inside
+/// both when both are given. Each interval includes its two ends. The times are compared with the
+/// generation time of the timestamp under policy 2 and with the caller's time under policy 1.
 pub struct ArchiveGrant {
     pub name: str
     pub role: u64
-    pub first: u64
-    pub last: u64
     pub leaf: Vec<u8>
+    pub issuer: Vec<u8>
+    pub sequences: Option<(u64,u64)> = .None
+    pub times: Option<(std.time.Timestamp,std.time.Timestamp)> = .None
 }
 
+priv fn ArchiveGrant.covers(g: ArchiveGrant,sequence: u64,time: std.time.Timestamp) -> bool {
+    if g.sequences is .Some(range) && (sequence < range.0 || sequence > range.1) { return false }
+    if g.times is .Some(range) && (time < range.0 || time > range.1) { return false }
+    true
+}
+
+/// What the caller requires of an archive and how much work it allows. `mode` is the signing
+/// policy of P11 section 2. `allowed` lists the infrastructure algorithms by object identifier,
+/// `external` holds the revocation lists for policy 1 and `max_age` is in seconds.
 pub struct ArchivePolicy {
     pub mode: u64
     pub archive: [u8;32]
     pub purpose: str
     pub now: std.time.Timestamp
-    pub issuer: Vec<u8>
     pub grants: Vec<ArchiveGrant>
-    pub external: Vec<u8>
+    pub external: Vec<Vec<u8>>
     pub timestamp_policy: Vec<u8>
     pub allowed: Vec<str>
     pub max_age: i64
@@ -41,6 +124,8 @@ pub struct ArchivePolicy {
     pub evidence: u64 = 1048576
 }
 
+/// A carrier that passed every check, with the evidence that established it. `evaluated` is the
+/// time of its timestamp under policy 2 and the caller's time under policy 1.
 pub struct AcceptedCarrier {
     pub head: ArchiveHead
     pub evaluated: std.time.Timestamp
@@ -48,97 +133,66 @@ pub struct AcceptedCarrier {
     pub prefix: Vec<[u8;64]>
     pub imprint: [u8;64]
     pub roles: Vec<u64>
+    pub algorithms: Vec<(str,str)>
 }
 
+/// The result of one verification. `chain` holds the verified carriers in file order and its last
+/// entry is the head. `offset` is the last carrier examined, and `hashes` and `signers` hold its
+/// outcomes. Only `Certified` accepts the whole file.
 pub struct ArchiveResult {
-    pub status: u64 = 3
+    pub status: ArchiveStatus = .Absent
     pub chain: Vec<AcceptedCarrier> = []
     pub offset: Option<u64> = .None
-    pub hashes: Vec<u64> = []
-    pub signers: Vec<u64> = []
-    pub relation: u64 = 1
+    pub hashes: Vec<EvidenceOutcome> = []
+    pub signers: Vec<EvidenceOutcome> = []
+    pub relation: CheckpointRelation = .NotSupplied
 }
 
-priv fn infrastructure(mode: u64) -> Vec<(str,str)> {
-    let rsa = "1.2.840.113549.1.1.1"
-    let sha = "2.16.840.1.101.3.4.2.3"
-    let combined = "1.2.840.113549.1.1.13"
-    let rows: Vec<(str,str)> = [("certificate_digest",sha.clone()),("certificate_signature",combined.clone()),
-        ("crl_digest",sha),("crl_signature",combined),("issuer_key",rsa.clone())]
-    if mode == 2 {
-        rows.push(("tsa_digest","2.16.840.1.101.3.4.2.1"))
-        rows.push(("tsa_key",rsa.clone()))
-        rows.push(("tsa_signature",rsa))
-    }
+/// The infrastructure algorithms that the accepted chain relied on, as pairs of purpose and object
+/// identifier in ascending order. Each pair appears once. The purposes are the keys, signatures
+/// and digests of the issuers, their certificates, their revocation lists and the timestamps. A
+/// pure signature has no digest of its own. The list is empty when no carrier was accepted.
+pub fn ArchiveResult.algorithms(r: ArchiveResult) -> Vec<(str,str)> {
+    let rows: Vec<(str,str)> = []
+    for link in r.chain { for row in link.algorithms { note_use(mut rows,row.0,row.1) } }
+    rows.sort_by { a,b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
     move rows
 }
 
-priv fn ArchiveHead.encode(h: ArchiveHead,mut out: std.bytes.Bytes) {
-    put_array(mut out,5)
-    put_uint(mut out,h.sequence)
-    put_uint(mut out,h.offset)
-    put_uint(mut out,h.length)
-    put_bytes(mut out,h.sha)
-    put_bytes(mut out,h.sha3)
+priv fn note_use(mut rows: Vec<(str,str)>,purpose: str,oid: str) {
+    for row in rows { if row.0 == purpose && row.1 == oid { return } }
+    rows.push((purpose.clone(),oid.clone()))
 }
 
-pub fn ArchiveResult.encode(r: ArchiveResult) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    put_array(mut out,11)
-    put_uint(mut out,r.status)
-    if r.chain.is_empty() {
-        for i in 0..3 { encode_option(mut out,.None) }
-    } else {
-        let h = r.chain[r.chain.len()-1].head
-        out.push_bytes(b"\x82\x02")
-        h.encode(mut out)
-        encode_option(mut out,.Some(h.offset))
-        encode_option(mut out,.Some(h.offset+h.length))
+// Record the issuer's signature on a certificate or a list, and answer whether the caller allows
+// its key, its signature and the digest that a combined identifier implies.
+priv fn ArchivePolicy.allows(p: ArchivePolicy,mut rows: Vec<(str,str)>,kind: str,s: InfraSignature) -> bool {
+    note_use(mut rows,"issuer_key",s.key())
+    note_use(mut rows,"${kind}_signature",s.oid())
+    let permitted = p.allowed.contains(s.key()) && p.allowed.contains(s.oid())
+    if s.digest() is .Some(digest) {
+        note_use(mut rows,"${kind}_digest",digest)
+        return permitted && p.allowed.contains(digest)
     }
-    put_uint(mut out,r.relation)
-    encode_option(mut out,r.offset)
-    put_array(mut out,r.hashes.len())
-    for code in r.hashes { put_uint(mut out,code) }
-    put_array(mut out,r.signers.len())
-    for code in r.signers { put_uint(mut out,code) }
-    if r.chain.is_empty() {
-        out.push_bytes(b"\x81\x01\x80\x80")
-    } else {
-        let last = r.chain[r.chain.len()-1]
-        if last.prefix.len() == 2 {
-            let bytes = std.bytes.of_str(std.time.format_rfc3339(last.evaluated))
-            out.push_bytes(b"\x82\x02\x51\x18\x0f")
-            for byte in bytes { if byte != 45 && byte != 58 && byte != 84 { out.push_byte(byte) } }
-        } else { encode_option(mut out,.None) }
-        put_array(mut out,last.authorities.len())
-        for digest in last.authorities { put_bytes(mut out,digest) }
-        let rows = infrastructure(last.prefix.len())
-        put_array(mut out,rows.len())
-        for pair in rows {
-            put_array(mut out,2)
-            source_text(mut out,pair.0)
-            source_text(mut out,pair.1)
-        }
-    }
-    std.bytes.Bytes.into_vec(move out)
+    permitted
 }
 
-priv fn ArchiveResult.finish(mut r: ArchiveResult,p: ArchivePolicy,length: u64,status: u64) {
+priv fn ArchiveResult.finish(mut r: ArchiveResult,p: ArchivePolicy,length: u64,stop: Option<ArchiveStatus>) {
     if p.checkpoint is .Some(checkpoint) {
-        r.relation = 4
+        r.relation = .Unseen
         for i in 0..r.chain.len() {
             if r.chain[i].head == checkpoint {
-                if i+1 == r.chain.len() { r.relation = 2 }
-                else if p.mode == 2 { r.relation = 3 }
+                if i+1 == r.chain.len() { r.relation = .Exact }
+                else if p.mode == 2 { r.relation = .Ancestor }
             }
         }
     }
-    if status != 0 { r.status = status }
-    else if r.relation == 4 { r.status = 8 }
-    else if r.chain.is_empty() { r.status = 3 }
+    if stop is .Some(status) { r.status = status }
+    else if r.relation == .Unseen { r.status = .CheckpointMismatch }
+    else if r.chain.is_empty() { r.status = .Absent }
     else {
         let h = r.chain[r.chain.len()-1].head
-        r.status = if h.offset+h.length == length { 1 } else { 2 }
+        r.status = if h.offset+h.length == length { .Certified } else { .UncertifiedSuffix }
     }
 }
 
@@ -158,12 +212,54 @@ priv fn ArchiveWalk.debit(mut w: ArchiveWalk,p: ArchivePolicy,n: u64) -> bool {
     true
 }
 
-priv fn granted(p: ArchivePolicy,sequence: u64,role: u64,digest: [u8]) -> Option<u64> {
+// The first grant for a signer that covers this sequence and time.
+priv fn granted(p: ArchivePolicy,sequence: u64,role: u64,digest: [u8],time: std.time.Timestamp) -> Option<u64> {
     for i in 0..p.grants.len() {
         let g = p.grants[i]
-        if g.role == role && g.first <= sequence && sequence <= g.last
-            && (role == 3 || std.crypto.sha512(g.leaf) == digest) { return .Some(i) }
+        if g.role == role && g.covers(sequence,time) && std.crypto.sha512(g.leaf) == digest { return .Some(i) }
     }
+    .None
+}
+
+// The revocation lists of one evaluation. `status` keeps the verified list of each issuer.
+priv struct StatusLists {
+    raw: Vec<Vec<u8>> = []
+    status: Vec<(Vec<u8>,DirectList)> = []
+}
+
+// Find and verify the one list that applies to the issuer. A missing or a second list leaves the
+// status of the issuer's certificates open.
+priv fn ArchiveWalk.issuer_status(mut w: ArchiveWalk,p: ArchivePolicy,mut lists: StatusLists,issuer: [u8],
+    mut rows: Vec<(str,str)>) -> Result<u64,ArchiveStatus> {
+    for i in 0..lists.status.len() { if lists.status[i].0.view_of() == issuer { return .Ok(i) } }
+    let found: Option<u64> = .None
+    for i in 0..lists.raw.len() {
+        let names = list_names(lists.raw[i],issuer) catch { InvalidEvidence {} => { return .Err(.Invalid) } }
+        if !names { continue }
+        if found is .Some(_) { return .Err(.Untrusted) }
+        found = .Some(i)
+    }
+    let .Some(at) = found else { return .Err(.Untrusted) }
+    if !w.debit(p,1) { return .Err(.Refused) }
+    let status = direct_list(lists.raw[at],issuer) catch { InvalidEvidence {} => { return .Err(.Invalid) } }
+    if !p.allows(mut rows,"crl",status.algorithm) { return .Err(.Untrusted) }
+    lists.status.push((issuer.to_vec(),move status))
+    .Ok(lists.status.len()-1)
+}
+
+// Judge one leaf at the evaluation time: its issuer, its dates, its use and its revocation.
+priv fn ArchiveWalk.judge(mut w: ArchiveWalk,p: ArchivePolicy,mut lists: StatusLists,g: ArchiveGrant,
+    time: std.time.Timestamp,mut rows: Vec<(str,str)>) -> Option<ArchiveStatus> {
+    let at = match w.issuer_status(p,mut lists,g.issuer,mut rows) {
+        .Ok(i) => i
+        .Err(status) => { return .Some(status) }
+    }
+    let list = lists.status[at].1
+    if !list.current(time,p.max_age) { return .Some(.Untrusted) }
+    let algorithm = check_leaf(g.leaf,g.issuer,time,g.role == 3) catch { InvalidEvidence {} => { return .Some(.Untrusted) } }
+    if !p.allows(mut rows,"certificate",algorithm) { return .Some(.Untrusted) }
+    let revoked = list.revokes(g.leaf,time) catch { InvalidEvidence {} => { return .Some(.Invalid) } }
+    if revoked { return .Some(.Untrusted) }
     .None
 }
 
@@ -185,7 +281,7 @@ priv fn archive_row(d: [u8],mut at: u64) -> gts.cbor.Span fails { gts.cbor.Viola
 // The generic walk already checks canonical P1, field order, list
 // cardinalities, links, payloads and the covering commit.
 priv fn ArchiveWalk.accept(mut w: ArchiveWalk,p: ArchivePolicy,file: [u8],segment: SegmentReport,d: [u8])
-    -> u64 fails { gts.cbor.Violation } {
+    -> Option<ArchiveStatus> fails { gts.cbor.Violation } {
     let offset = segment.offset
     certification_payload(d,offset,false)?
     let at: u64 = 1
@@ -206,27 +302,27 @@ priv fn ArchiveWalk.accept(mut w: ArchiveWalk,p: ArchivePolicy,file: [u8],segmen
     let token = if timed { gts.cbor.read_bytes(d,mut at)? } else { gts.cbor.Span { from: 0,to: 0 } }
     let list_start = at
     let lists = gts.cbor.read_array(d,mut at)?
-    if lists > p.lists-w.lists { return 7 }
+    if lists > p.lists-w.lists { return .Some(.Refused) }
     w.lists += lists
-    if mode != p.mode || s[archive.from..archive.to] != p.archive || s[purpose.from..purpose.to] != std.bytes.of_str(p.purpose) { return 0 }
-    if w.links >= p.links { return 7 }
+    if mode != p.mode || s[archive.from..archive.to] != p.archive || s[purpose.from..purpose.to] != std.bytes.of_str(p.purpose) { return .None }
+    if w.links >= p.links { return .Some(.Refused) }
     w.links += 1
     w.result.offset = .Some(offset)
-    w.result.hashes = Vec.filled(mode,5)
-    w.result.signers = Vec.filled(mode,5)
+    w.result.hashes = Vec.filled(mode,EvidenceOutcome.NotReached)
+    w.result.signers = Vec.filled(mode,EvidenceOutcome.NotReached)
     let previous = gts.cbor.read_option(s,mut pos)?
     let prior = w.result.chain.len()
     let continuous = true
     if previous {
-        if prior == 0 { return 4 }
+        if prior == 0 { return .Some(.Invalid) }
         let last = w.result.chain[prior-1].head
         continuous = archive_previous(s,mut pos,last)? && last.sequence != std.u64.MAX && sequence == last.sequence+1
     } else if mode == 2 && prior != 0 { continuous = false }
     let _ = gts.cbor.read_uint(s,mut pos)?
     let _ = gts.cbor.read_array(s,mut pos)?
     let prefix: Vec<[u8;64]> = []
-    if !w.debit(p,mode) { w.result.hashes[0] = 4
-            return 7 }
+    if !w.debit(p,mode) { w.result.hashes[0] = .Refused
+            return .Some(.Refused) }
     w.sha.update(file[w.hashed..offset])
     w.sha3.update(file[w.hashed..offset])
     w.hashed = offset
@@ -238,98 +334,132 @@ priv fn ArchiveWalk.accept(mut w: ArchiveWalk,p: ArchivePolicy,file: [u8],segmen
     }
     for i in 0..mode {
         let expected = archive_row(s,mut pos)?
-        if s[expected.from..expected.to] != prefix[i] { w.result.hashes[i] = 2
-            return 4 }
-        w.result.hashes[i] = 1
+        if s[expected.from..expected.to] != prefix[i] { w.result.hashes[i] = .Invalid
+            return .Some(.Invalid) }
+        w.result.hashes[i] = .Verified
     }
-    if !continuous { return 4 }
+    if !continuous { return .Some(.Invalid) }
     let _ = gts.cbor.read_array(s,mut pos)?
     let authority: Vec<[u8;64]> = []
     let roles: Vec<u64> = []
     let imprint = [0u8;64]
     let time = p.now
     let tsa: u64 = 0
+    let rows: Vec<(str,str)> = []
     if timed {
-        let .Some(grant) = granted(p,sequence,3,b"") else { return 5 }
-        tsa = grant
         let input = std.bytes.Bytes.new()
         input.push_byte(0x84)
         source_text(mut input,"gts2 certification time")
         input.push_bytes(d[1..end])
         input.push_bytes(d[list_start..])
-        if !w.debit(p,4) { return 7 }
         imprint = std.crypto.sha512(input)
-        time = evidence_timestamp(d[token.from..token.to],p.grants[tsa].leaf,p.issuer,p.timestamp_policy,imprint) catch { InvalidEvidence {} => { return 4 } }
-        if time > p.now { return 5 }
-        if prior > 0 && time < w.result.chain[prior-1].evaluated { return 4 }
+        let raw = d[token.from..token.to]
+        let carried = timestamp_certificates(raw) catch { InvalidEvidence {} => { return .Some(.Invalid) } }
+        let found = false
+        let broken = false
+        for i in 0..p.grants.len() {
+            let g = p.grants[i]
+            if found || g.role != 3 || !carried.contains(g.leaf) { continue }
+            if !w.debit(p,4) { return .Some(.Refused) }
+            let evidence = evidence_timestamp(raw,g.leaf,g.issuer,p.timestamp_policy,imprint) catch { InvalidEvidence {} => {
+                broken = true
+                continue
+            } }
+            time = evidence.time
+            if !g.covers(sequence,time) { continue }
+            found = true
+            tsa = i
+            note_use(mut rows,"tsa_key",evidence.key)
+            note_use(mut rows,"tsa_signature",evidence.key)
+            note_use(mut rows,"tsa_digest",evidence.digest)
+            if !p.allowed.contains(evidence.key) || !p.allowed.contains(evidence.digest) { return .Some(.Untrusted) }
+        }
+        // A token of an authority without a grant is well formed evidence that nothing admits.
+        if !found { return .Some(if broken { .Invalid } else { .Untrusted }) }
+        if time > p.now { return .Some(.Untrusted) }
+        if prior > 0 && time < w.result.chain[prior-1].evaluated { return .Some(.Invalid) }
     }
-    for pair in infrastructure(mode) { if !p.allowed.contains(pair.1) { return 5 } }
-    if lists > 1 { return 4 }
-    if timed && lists == 0 || !timed && p.external.is_empty() { return 5 }
-    if !timed {
-        if w.lists == p.lists { return 7 }
-        w.lists += 1
-    }
-    let crl = if timed {
-        let span = gts.cbor.read_bytes(d,mut at)?
-        d[span.from..span.to]
-    } else { p.external.view_of() }
-    if !w.debit(p,1) { return 7 }
-    let status = direct_list(crl,p.issuer) catch { InvalidEvidence {} => { return 4 } }
-    if !status.current(time,p.max_age) { return 5 }
+    let status = StatusLists {}
     if timed {
-        check_leaf(p.grants[tsa].leaf,p.issuer,time,true) catch { InvalidEvidence {} => { return 5 } }
-        if status.revokes(p.grants[tsa].leaf,time) catch { InvalidEvidence {} => { return 4 } } { return 5 }
+        for i in 0..lists {
+            let span = gts.cbor.read_bytes(d,mut at)?
+            status.raw.push(d[span.from..span.to].to_vec())
+        }
+    } else {
+        if p.external.len() > p.lists-w.lists { return .Some(.Refused) }
+        w.lists += p.external.len()
+        for list in p.external { status.raw.push(list.clone()) }
     }
+    if timed && w.judge(p,mut status,p.grants[tsa],time,mut rows) is .Some(stop) { return .Some(stop) }
     for i in 0..mode {
         let pin = archive_row(s,mut pos)?
-        let .Some(index) = granted(p,sequence,i+1,s[pin.from..pin.to]) else { w.result.signers[i] = 3
-            return 5 }
+        let .Some(index) = granted(p,sequence,i+1,s[pin.from..pin.to],time) else { w.result.signers[i] = .Untrusted
+            return .Some(.Untrusted) }
         let grant = p.grants[index]
-        if !w.debit(p,4) { w.result.signers[i] = 4
-            return 7 }
-        check_leaf(grant.leaf,p.issuer,time,false) catch { InvalidEvidence {} => { w.result.signers[i] = 3
-            return 5 } }
-        if status.revokes(grant.leaf,time) catch { InvalidEvidence {} => { return 4 } } { w.result.signers[i] = 3
-            return 5 }
+        if !w.debit(p,4) { w.result.signers[i] = .Refused
+            return .Some(.Refused) }
+        if w.judge(p,mut status,grant,time,mut rows) is .Some(stop) {
+            w.result.signers[i] = match stop {
+                .Invalid => .Invalid
+                .Refused => .Refused
+                _ => .Untrusted
+            }
+            return .Some(stop)
+        }
         let sig = cms[i]
-        verify_detached(d[sig.from..sig.to],s,grant.leaf,mode,i+1) catch { InvalidEvidence {} => { w.result.signers[i] = 2
-            return 4 } }
+        verify_detached(d[sig.from..sig.to],s,grant.leaf,mode,i+1) catch { InvalidEvidence {} => { w.result.signers[i] = .Invalid
+            return .Some(.Invalid) } }
         roles.push(index)
         authority.push(std.crypto.sha512(grant.leaf))
-        w.result.signers[i] = 1
+        w.result.signers[i] = .Verified
     }
     if timed {
         roles.push(tsa)
         authority.push(std.crypto.sha512(p.grants[tsa].leaf))
     }
     if previous {
-        if !w.debit(p,3) { return 7 }
+        if !w.debit(p,3) { return .Some(.Refused) }
         let prior_time = w.result.chain[prior-1].evaluated
-        let inconclusive = status.issued <= prior_time
+        let inconclusive = false
         let withdraw = false
-        for index in w.result.chain[prior-1].roles {
-            let cert = p.grants[index].leaf
-            let leaf = certificate(cert) catch { InvalidEvidence {} => { return 4 } }
-            if status.revokes(cert,prior_time) catch { InvalidEvidence {} => { return 4 } } { withdraw = true }
-            check_window(cert,leaf,status.issued) catch { InvalidEvidence {} => { inconclusive = true } }
+        for index in w.result.chain[prior-1].roles.clone() {
+            let g = p.grants[index]
+            let place = match w.issuer_status(p,mut status,g.issuer,mut rows) {
+                .Ok(i) => i
+                .Err(.Untrusted) => {
+                    inconclusive = true
+                    continue
+                }
+                .Err(stop) => { return .Some(stop) }
+            }
+            let list = status.status[place].1
+            let leaf = certificate(g.leaf) catch { InvalidEvidence {} => { return .Some(.Invalid) } }
+            if list.revokes(g.leaf,prior_time) catch { InvalidEvidence {} => { return .Some(.Invalid) } } { withdraw = true }
+            if list.issued <= prior_time || !list.current(time,p.max_age) { inconclusive = true }
+            check_window(g.leaf,leaf,list.issued) catch { InvalidEvidence {} => { inconclusive = true } }
         }
         if withdraw { w.result.chain.clear()
-            return 5 }
-        if inconclusive { return 5 }
+            return .Some(.Untrusted) }
+        if inconclusive { return .Some(.Untrusted) }
     }
-    if !w.debit(p,2) { return 7 }
+    if !w.debit(p,2) { return .Some(.Refused) }
     let bytes = file[offset..offset+segment.length]
     let head = ArchiveHead { sequence,offset,length: segment.length,sha: std.crypto.sha512(bytes),sha3: std.crypto.sha3_512(bytes) }
     w.result.chain.push(AcceptedCarrier { head: move head,evaluated: time,authorities: move authority,
-        prefix: move prefix,imprint,roles: move roles })
-    0
+        prefix: move prefix,imprint,roles: move roles,algorithms: move rows })
+    .None
 }
 
-priv fn valid_grants(p: ArchivePolicy) -> bool {
+/// Whether the grants can be used. Each needs a readable certificate and issuer, a known role and
+/// at least one interval, no interval may be empty, and no public key may hold two roles. `verify_archive` answers
+/// `InvalidPolicy` for a policy that fails this, before it reads the archive.
+pub fn ArchivePolicy.valid(p: ArchivePolicy) -> bool {
     for i in 0..p.grants.len() {
         let g = p.grants[i]
-        if g.first == 0 || g.first > g.last || g.role == 0 || g.role > 3 { return false }
+        if g.role == 0 || g.role > 3 || g.sequences == .None && g.times == .None { return false }
+        if g.sequences is .Some(range) && (range.0 == 0 || range.0 > range.1) { return false }
+        if g.times is .Some(range) && range.0 > range.1 { return false }
+        let _ = certificate(g.issuer) catch { InvalidEvidence {} => { return false } }
         let a = certificate(g.leaf) catch { InvalidEvidence {} => { return false } }
         for j in 0..i {
             let other = p.grants[j]
@@ -343,44 +473,46 @@ priv fn valid_grants(p: ArchivePolicy) -> bool {
     true
 }
 
-priv fn ArchiveWalk.scan(mut w: ArchiveWalk,p: ArchivePolicy,d: [u8]) -> u64 {
-    if !valid_grants(p) { return 4 }
-    if d.len() > p.scan || p.items == 0 { return 7 }
-    let .Ok(report) = try { read(d,ReadOptions { capacity: Capacity { items_per_read: p.items } })? } else { return 7 }
-    if report.end == .NotRead { return 7 }
+priv fn ArchiveWalk.scan(mut w: ArchiveWalk,p: ArchivePolicy,d: [u8]) -> Option<ArchiveStatus> {
+    if !p.valid() { return .Some(.InvalidPolicy) }
+    if d.len() > p.scan || p.items == 0 { return .Some(.Refused) }
+    let .Ok(report) = try { read(d,ReadOptions { capacity: Capacity { items_per_read: p.items } })? } else { return .Some(.Refused) }
+    if report.end == .NotRead { return .Some(.Refused) }
     for segment in report.segments {
-        if segment.header_identifier == .None { return 4 }
+        if segment.header_identifier == .None { return .Some(.Invalid) }
         let has_carrier = false
         for f in segment.frames { if f.frame_type == .Some(CERTIFICATION) { has_carrier = true } }
         if !has_carrier { continue }
         if segment.frames.len() == 1 && segment.offset == report.segments[report.segments.len()-1].offset
             && (segment.offset+segment.length == d.len() || report.end == .Torn)
-            && segment.frames[0].frame_type == .Some(CERTIFICATION) { return 6 }
+            && segment.frames[0].frame_type == .Some(CERTIFICATION) { return .Some(.Torn) }
         if segment.frames.len() != 2 || segment.committed_frames != 2 || segment.frames[0].frame_type != .Some(CERTIFICATION)
-            || segment.frames[1].frame_type != .Some(COMMIT) { return 4 }
+            || segment.frames[1].frame_type != .Some(COMMIT) { return .Some(.Invalid) }
         for frame in segment.frames {
-            if frame.link != .Linked || frame.payload != .Verified || !frame.findings.is_empty() { return 4 }
+            if frame.link != .Linked || frame.payload != .Verified || !frame.findings.is_empty() { return .Some(.Invalid) }
         }
-        for finding in segment.findings { if finding.code != .LineageBegins { return 4 } }
+        for finding in segment.findings { if finding.code != .LineageBegins { return .Some(.Invalid) } }
         let frame = segment.frames[0]
         let walker = gts.cbor.Walker.new()
         let envelope = read_envelope(mut walker,d,frame.offset,frame.offset+frame.length,REGISTRY_VERSION,1048576)
-        let .Some(payload) = envelope.payload else { return 4 }
-        if payload.len() > p.evidence { return 7 }
-        let .Ok(status) = try { w.accept(p,d,segment,d[payload.from..payload.to])? } else { return 4 }
-        if status != 0 { return status }
+        let .Some(payload) = envelope.payload else { return .Some(.Invalid) }
+        if payload.len() > p.evidence { return .Some(.Refused) }
+        let .Ok(stop) = try { w.accept(p,d,segment,d[payload.from..payload.to])? } else { return .Some(.Invalid) }
+        if stop is .Some(status) { return .Some(status) }
     }
     for finding in report.findings {
-        if finding.code == .ExceedsCapacity { return 7 }
+        if finding.code == .ExceedsCapacity { return .Some(.Refused) }
     }
-    if report.end == .Torn { return 6 }
-    if report.end == .Undelimitable || report.segments.is_empty() { return 4 }
-    0
+    if report.end == .Torn { return .Some(.Torn) }
+    if report.end == .Undelimitable || report.segments.is_empty() { return .Some(.Invalid) }
+    .None
 }
 
-/// Verify P11 carriers under sequence grants, one direct RSA issuer,
-/// whole-second SHA-256 timestamps and one full CRL per evaluation.
-/// The caller independently admits the certificate bytes and checkpoint.
+/// Verify the P11 carriers of one archive, purpose and policy against the caller's grants. Every
+/// certificate, list and timestamp may use any algorithm of the P11 section 3 table that the
+/// caller allows, and every leaf may have an issuer of its own. An evaluation needs exactly one
+/// complete list from each issuer whose certificates it relies on. The caller independently
+/// admits the certificate bytes and the checkpoint.
 pub fn verify_archive(d: [u8],p: ArchivePolicy) -> ArchiveResult {
     let walk = ArchiveWalk {}
     let status = walk.scan(p,d)

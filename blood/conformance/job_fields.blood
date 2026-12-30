@@ -321,7 +321,16 @@ priv fn whole_fields(
             if examples && !registry_example(mut out, description, report) { return false }
             if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
             if recovery && !recovery_projection(mut out, description, input, report)? { return false }
-            if delivery && !delivery_fields(mut out, report) { return false }
+            if delivery {
+                // The first capacity listed is the reading whose delivery and findings the case records.
+                if c.opt_field("capacities_read")? is .Some(rows) {
+                    let list = rows
+                    let .Some(widest) = list.next_elem()? else { return false }
+                    let capacity = read_capacity(widest)?
+                    let .Ok(wide) = try { gts.read(input, gts.ReadOptions { capacity })? } else { return false }
+                    if !delivery_fields(mut out, wide) { return false }
+                } else if !delivery_fields(mut out, report) { return false }
+            }
             if plain && !plain_lines(mut out, report) { return false }
             if rdf && !rdf_fields(mut out, report)? { return false }
             if blobs && !blob_projection(mut out, report) { return false }

@@ -11,6 +11,8 @@ pub struct CatalogCertificate {
     priv catalog: [u8; 32]
 }
 
+/// Why a catalog lookup gave no descriptor. `Absent` is a proven absence, and `Withheld` means
+/// that bytes could not be fetched.
 @derive(Copy, Eq, Show)
 pub enum CatalogFailure {
     Key
@@ -158,6 +160,6 @@ pub fn SnapshotManifest.descriptor(m: SnapshotManifest,mut work: SnapshotWork,ke
     if entries.is_empty() { fail .Absent }
     let entry = entries[0]
     let .Some(law) = descriptor_law(key[1].to_u64(),key[2].to_u64()) else { fail .Unsupported }
-    if entry.coverage != law.0 || entry.serves != law.1 { fail .Structure }
+    if !fits_law(key[1].to_u64(), key[2].to_u64(), law, entry.coverage, entry.serves) { fail .Structure }
     (entry.loc.pin,descriptor_fetch(mut work,entry.loc,false)?)
 }

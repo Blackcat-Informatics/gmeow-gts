@@ -584,7 +584,7 @@ fn turtle_parser_expands_rdf12_reifying_triples_and_annotations() {
 
 #[test]
 fn native_codecs_roundtrip_long_private_use_language_subtags() {
-    // The driver behind gmeow-gts #358: GMEOW relies on long BCP-47 private-use
+    // GMEOW relies on long BCP-47 private-use
     // subtags like `x-gmeow-norwegiannynorsk` (>8 chars) which oxttl rejected without
     // `.lenient()`. The hand-rolled native parser/serializer do no BCP-47 length
     // validation, so the tag survives Turtle and N-Triples round-trips with no oxttl.

@@ -324,7 +324,7 @@ test "visibility counts typed envelopes even when their opener prevents a frame 
             }
             let r = read(d, ReadOptions {})?
             let s = r.segments[0]
-            let unknown = registry != 0 && registry != 3 && hash != 0
+            let unknown = registry > 3 && hash != 0
             assert s.outcome == (if unknown { Outcome.LinksUnavailable } else { Outcome.Unreadable })
             assert s.integrity == (if unknown { Integrity.NotChecked } else { Integrity.Damaged })
             assert s.frames.is_empty() && s.items == 11 && s.findings.len() == 1
@@ -386,7 +386,7 @@ priv fn add_signature(mut d: Vec<u8>, algorithm: u8, key: u8) {
 test "P6 a foreign algorithm precedes a missing key in findings but follows it in the list" {
     let d: Vec<u8> = []
     append(mut d, PLAIN)
-    d[3] = 2
+    d[3] = 4
     let start = gts.hash.Contexts.new().header_id(d)
     let id = push_blob(mut d, start, 8)
     append(mut d, b"\x81\x07")
@@ -609,7 +609,7 @@ test "P1 plain payload checks distinguish decoded length and digest from a forei
     let payload = b"\x05\x06"
     for mode in 0..5 {
         let header = PLAIN
-        if mode >= 3 { header[3] = 2 }
+        if mode >= 3 { header[3] = 4 }
         let identity = std.bytes.Bytes.new()
         identity.push_bytes(b"\x09\xf5\xf4\x82")
         put_bytes(mut identity,k.unit_digest(payload))

@@ -150,6 +150,72 @@ pub fn verify_detached(d: [u8],statement: [u8],cert: [u8],policy: u64,role: u64)
     if !valid { fail InvalidEvidence {} }
 }
 
+/// A signature algorithm that P11 section 3 admits for certificates and revocation lists.
+@derive(Copy,Eq,Show)
+pub enum InfraSignature {
+    Rsa256
+    Rsa384
+    Rsa512
+    Ml87
+    Slh256s
+}
+
+/// The object identifier of the signature algorithm.
+pub fn InfraSignature.oid(s: InfraSignature) -> str {
+    match s {
+        .Rsa256 => "1.2.840.113549.1.1.11"
+        .Rsa384 => "1.2.840.113549.1.1.12"
+        .Rsa512 => "1.2.840.113549.1.1.13"
+        .Ml87 => "2.16.840.1.101.3.4.3.19"
+        .Slh256s => "2.16.840.1.101.3.4.3.24"
+    }
+}
+
+/// The object identifier of the public key that verifies the signature.
+pub fn InfraSignature.key(s: InfraSignature) -> str {
+    match s {
+        .Ml87 | .Slh256s => s.oid()
+        _ => "1.2.840.113549.1.1.1"
+    }
+}
+
+/// The digest that a combined RSA identifier implies. A pure signature has none.
+pub fn InfraSignature.digest(s: InfraSignature) -> Option<str> {
+    match s {
+        .Rsa256 => .Some("2.16.840.1.101.3.4.2.1")
+        .Rsa384 => .Some("2.16.840.1.101.3.4.2.2")
+        .Rsa512 => .Some("2.16.840.1.101.3.4.2.3")
+        _ => .None
+    }
+}
+
+// Read one complete AlgorithmIdentifier. RSA has NULL parameters and a pure signature has none.
+priv fn infra_algorithm(d: [u8]) -> InfraSignature fails { InvalidEvidence } {
+    if d == b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b\x05\x00" { return .Rsa256 }
+    if d == b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0c\x05\x00" { return .Rsa384 }
+    if d == b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d\x05\x00" { return .Rsa512 }
+    if d == b"\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x13" { return .Ml87 }
+    if d == b"\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x18" { return .Slh256s }
+    fail InvalidEvidence {}
+}
+
+// Verify data under the key of a pinned certificate. The key type must be the one of the
+// algorithm, with its exact parameters.
+priv fn infra_signature(cert: [u8],leaf: LeafParts,algorithm: InfraSignature,data: [u8],signature: [u8])
+    fails { InvalidEvidence } {
+    let size: u64 = match algorithm {
+        .Rsa256 => 32
+        .Rsa384 => 48
+        .Rsa512 => 64
+        _ => 0
+    }
+    if size > 0 { return rsa_signature(cert,leaf,data,signature,size)? }
+    if infra_algorithm(cert[leaf.algorithm.start..leaf.algorithm.end])? != algorithm { fail InvalidEvidence {} }
+    let key = cert[leaf.public_key.content+1..leaf.public_key.end]
+    let valid = if algorithm == .Ml87 { verify_ml87(key,data,signature) } else { verify_slh256s(key,data,signature) }
+    if !valid { fail InvalidEvidence {} }
+}
+
 // RSASSA-PKCS1-v1_5 for the public infrastructure keys. All operands
 // are public. Accept only a canonical RSA key with exponent 65537.
 priv fn rsa_signature(cert: [u8],leaf: LeafParts,data: [u8],signature: [u8],size: u64) fails { InvalidEvidence } {
@@ -191,10 +257,12 @@ priv fn rsa_signature(cert: [u8],leaf: LeafParts,data: [u8],signature: [u8],size
     if expected.len() != width || !actual.sub(block).is_zero() { fail InvalidEvidence {} }
 }
 
-priv fn verify_issued(cert: [u8],issuer: [u8]) fails { InvalidEvidence } {
+// Check that the pinned issuer named by the certificate signed it.
+priv fn verify_issued(cert: [u8],issuer: [u8]) -> InfraSignature fails { InvalidEvidence } {
     let leaf = certificate(cert)?
     let ca = certificate(issuer)?
-    if cert[leaf.issuer.start..leaf.issuer.end] != issuer[ca.subject.start..ca.subject.end]
-        || cert[leaf.signing.start..leaf.signing.end] != b"\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d\x05\x00" { fail InvalidEvidence {} }
-    rsa_signature(issuer,ca,cert[leaf.tbs.start..leaf.tbs.end],cert[leaf.signature.content+1..leaf.signature.end],64)?
+    if cert[leaf.issuer.start..leaf.issuer.end] != issuer[ca.subject.start..ca.subject.end] { fail InvalidEvidence {} }
+    let algorithm = infra_algorithm(cert[leaf.signing.start..leaf.signing.end])?
+    infra_signature(issuer,ca,algorithm,cert[leaf.tbs.start..leaf.tbs.end],cert[leaf.signature.content+1..leaf.signature.end])?
+    algorithm
 }

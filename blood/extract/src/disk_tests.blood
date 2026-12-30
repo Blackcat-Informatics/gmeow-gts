@@ -301,35 +301,67 @@ priv fn json_texts(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
     list
 }
 
-priv fn json_flag(c: std.json.Cursor, name: str) -> bool fails { std.json.Bad } {
-    c.opt_field(name)? is .Some(b) && b.as_bool()?
-}
-
 priv fn raw_path(stored: [str]) -> Vec<Vec<u8>> fails { std.Malformed } {
     let path: Vec<Vec<u8>> = []
     for name in stored { path.push(std.enc.hex_decode_vec(name)?) }
     path
 }
 
-/// One entry of a corpus case, or nothing when its content is not verified.
-/// The extractor takes only bytes of verified blobs.
-priv fn case_entry(c: std.json.Cursor) -> Option<gts.TreeEntry> fails { std.json.Bad, std.Malformed } {
-    if !json_flag(c, "content_verified")? { return .None }
-    let stated = c.field("kind")?.as_str()?
-    let kind: gts.EntryKind = if stated == "directory" { .Directory }
-        else if stated == "hardlink" { .HardLink(raw_path(json_texts(c.field("hardlink_target")?)?)?) }
-        else if stated == "symlink" { .SymbolicLink(std.enc.hex_decode_vec(c.field("symlink_target")?.as_str()?)?) }
-        else if stated == "fifo" { .Fifo } else if stated == "socket" { .Socket }
-        else if stated == "regular" { file("content") } else { .CharacterDevice { major: 1, minor: 3 } }
+/// One entry whose names are given as octets, since a stored name need not be UTF-8.
+priv fn raw_node(path: [[u8]], kind: gts.EntryKind) -> gts.TreeEntry {
     let e = node([], kind)
-    e.path = raw_path(json_texts(c.field("path")?)?)?
-    let meta = c.field("metadata")?
-    if json_flag(meta, "acl")? { e.attributes.push((b"system.posix_acl_access".to_vec(), [])) }
-    if json_flag(meta, "security_xattrs")? { e.attributes.push((b"security.capability".to_vec(), [])) }
-    if json_flag(meta, "privileged_owner")? { e.owner_id = .Some(0) }
-    if json_flag(meta, "set_user_id")? { e.permissions.push(.SetUserId) }
-    if json_flag(meta, "set_group_id")? { e.permissions.push(.SetGroupId) }
-    .Some(e)
+    e.path = []
+    for name in path { e.path.push(name.to_vec()) }
+    e
+}
+
+priv fn raw_files(names: [[u8]]) -> Vec<gts.TreeEntry> {
+    let tree: Vec<gts.TreeEntry> = []
+    for name in names { tree.push(raw_node([name], file("content"))) }
+    tree
+}
+
+/// The tree of a corpus case. The corpus names each case and records its result. It states the
+/// paths of only some trees, so each tree is built here from the case that the label describes.
+priv fn case_tree(label: str) -> Option<Vec<gts.TreeEntry>> {
+    let docs = node(["docs"], .Directory)
+    let a = node(["docs", "a"], file("content"))
+    if label == "traversal-bytes-are-one-name" { return .Some(raw_files([b"../x"])) }
+    if label == "nul-is-not-truncated" { return .Some(raw_files([b"a\x00b"])) }
+    if label == "casefold-collision" { return .Some(raw_files([b"Readme", b"readme"])) }
+    if label == "normalization-collision" { return .Some(raw_files([b"\xc3\xa9", b"e\xcc\x81"])) }
+    if label == "portable-reserved-name" { return .Some(raw_files([b"CON.txt"])) }
+    if label == "adapter-control-name-exact" { return .Some(raw_files([b".gts2-control"])) }
+    if label == "adapter-control-name-reversible" { return .Some(raw_files([b"control"])) }
+    if label == "reversible-mapping-round-trip" {
+        return .Some(raw_files([b"a/b", b"a\x00b", b"\xffA", b"gts2~612F62", b"Readme", b"readme"]))
+    }
+    if label == "safe-operation-order" || label == "symlink-intermediate-before-parent" {
+        let tree: Vec<gts.TreeEntry> = [docs, a, node(["docs", "b"], .HardLink([b"docs".to_vec(), b"a".to_vec()])),
+            node(["docs", "c"], .SymbolicLink(b"a".to_vec()))]
+        // The target passes through the link c before it reaches a.
+        if label != "safe-operation-order" { tree.push(node(["docs", "d"], .SymbolicLink(b"c/../a".to_vec()))) }
+        return .Some(tree)
+    }
+    if label == "symbolic-link-escape" {
+        return .Some([docs, node(["docs", "link"], .SymbolicLink(b"../../outside".to_vec()))])
+    }
+    if label == "symbolic-link-chain" {
+        return .Some([docs, a, node(["docs", "l1"], .SymbolicLink(b"a".to_vec())), node(["docs", "l2"], .SymbolicLink(b"l1".to_vec()))])
+    }
+    if label == "hard-link-to-symbolic-link" {
+        return .Some([docs, a, node(["docs", "link"], .SymbolicLink(b"a".to_vec())),
+            node(["docs", "hard"], .HardLink([b"docs".to_vec(), b"link".to_vec()]))])
+    }
+    if label == "authority-bearing-metadata-defaults" {
+        let e = node(["privileged"], file("content"))
+        e.attributes.push((b"system.posix_acl_access".to_vec(), []))
+        e.attributes.push((b"security.capability".to_vec(), []))
+        e.owner_id = .Some(0)
+        e.permissions.push(.SetUserId)
+        return .Some([e, node(["device"], .CharacterDevice { major: 1, minor: 3 })])
+    }
+    .None
 }
 
 /// The Unicode keys of the letter e with an acute accent in both forms. The
@@ -354,18 +386,26 @@ test "extract disk gives the corpus results for every tree case" {
         let published: u64 = 0
         let refused: u64 = 0
         while cases.next_elem()? is .Some(row) {
-            let .Some(input) = row.opt_field("input")? else { continue }
-            let .Some(rows) = input.opt_field("entries")? else { continue }
-            let tree: Vec<gts.TreeEntry> = []
-            let verified = true
-            while rows.next_elem()? is .Some(item) {
-                if case_entry(item)? is .Some(e) { tree.push(e.clone()) } else { verified = false }
+            let .Some(tree) = case_tree(row.field("label")?.as_str()?) else { continue }
+            let input = row.field("input")?
+            // Where the corpus states the paths, the tree has exactly those.
+            if input.opt_field("path")? is .Some(one) {
+                assert tree.len() == 1 && tree[0].path == raw_path(json_texts(one)?)?
             }
-            // The extractor cannot receive such a tree. The reader of the tree refuses it.
-            assert verified
+            if input.opt_field("paths")? is .Some(stated) {
+                let list = stated
+                let n: u64 = 0
+                while list.next_elem()? is .Some(one) {
+                    assert tree[n].path == raw_path(json_texts(one)?)?
+                    n += 1
+                }
+                assert n == tree.len()
+            }
+            let mapping: Option<str> = if input.opt_field("mapping")? is .Some(m) { .Some(m.as_str()?.clone()) } else { .None }
             let policy = gts.ExtractionPolicy {
-                reversible: input.field("mapping")?.as_str()? == "reversible", reserved: json_texts(input.field("reserved_names")?)?,
-                hard_links: json_flag(input, "allow_hardlinks")?, symbolic_links: json_flag(input, "allow_symlinks")?,
+                reversible: mapping == .Some("reversible"), hard_links: true,
+                reserved: if input.opt_field("reserved_names")? is .Some(names) { json_texts(names)? } else { [] },
+                symbolic_links: if input.opt_field("symlinks")? is .Some(b) { b.as_bool()? } else { false },
             }
             let expected = row.field("result")?
             let t = std.r#test.TempDir.new()?
@@ -382,8 +422,8 @@ test "extract disk gives the corpus results for every tree case" {
             let .Ok(p) = move r else { assert false; return }
             let pair = extract(move p, t.path(), "out", .None)?
             let .Published(done) = pair.0 else { assert false; return }
-            let mapping = expected.field("mapping")?
-            while mapping.next_elem()? is .Some(m) {
+            let mapped = expected.field("mapping")?
+            while mapped.next_elem()? is .Some(m) {
                 let path = (json_texts(m.field("stored")?)?, json_texts(m.field("host")?)?)
                 let known = false
                 for q in done.paths { if q.0 == path.0 && q.1 == path.1 { known = true } }
@@ -393,7 +433,22 @@ test "extract disk gives the corpus results for every tree case" {
             (move pair.1).close()
             published += 1
         }
-        assert published == 2 && refused == 14
+        assert published == 2 && refused == 11
+    }
+}
+
+test "extract plan refuses a link through a link and a name above the portable bound" {
+    provide { Posix } {
+        let links = gts.ExtractionPolicy { symbolic_links: true, hard_links: true }
+        let .Some(through) = case_tree("symlink-intermediate-before-parent") else { assert false; return }
+        assert codes(plan(move through, links, current_principal(TIME), Map.new())) == ["symlink_target_not_plain"]
+        // A host name has at most 255 bytes, and the reversible form of n bytes has 5 + 2n.
+        for row in [(false, 255u64, false), (false, 256, true), (true, 125, false), (true, 126, true)] {
+            let name: Vec<u8> = Vec.filled(row.1, 0x61)
+            let found = codes(plan(raw_files([name]), gts.ExtractionPolicy { reversible: row.0 }, current_principal(TIME), Map.new()))
+            let wanted: Vec<str> = if row.2 { ["component_too_long"] } else { [] }
+            assert found == wanted
+        }
     }
 }
 

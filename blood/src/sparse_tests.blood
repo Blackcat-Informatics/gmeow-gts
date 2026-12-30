@@ -316,3 +316,62 @@ test "P7 a sparse read judges the content, the signatures, the listed items and 
     let short = ask_graph(g, .None, false, Capacity { formed_bytes_per_read: 9 })?
     assert short.reason == .Some(.Capacity) && short.items.is_empty() && short.charged < exact.charged
 }
+
+test "P7 a sparse read judges the index against the version that the opener declares" {
+    for declared in 1u64..5 {
+        for kind in [INDEX, STRUCTURAL_INDEX] {
+            let w = start_version(gts.hash.Contexts.new(), false, .None, .None, false, declared)
+            let digest = w.blob(b"answer", .Some("text/plain"))
+            let fold: Option<FoldIndex> = if kind == INDEX {
+                .Some(FoldIndex { lines: 0, records: 0, blanks: 0, predicates: [], digest: [0; 32] })
+            } else { .None }
+            write_index(mut w, fold)
+            let a = ask_unit(finish_directory(move w, true, kind)?, digest, Capacity {})?
+            // A version above the reader's fails the header. Below version 3 no segment holds a
+            // structural index, so the index fails and the answer still has no scope.
+            let expected: Option<RangeReason> = if declared > 3 { .Some(.Header) }
+                else if declared < 3 && kind == STRUCTURAL_INDEX { .Some(.IndexItem) } else { .None }
+            assert a.reason == expected && a.scope.is_some() == (expected == .None)
+            assert a.items.len() == (if expected == .None { 1u64 } else { 0 })
+            if expected == .None {
+                assert a.items[0].value is .Unit(bytes) && bytes.view_of() == b"answer"
+            }
+        }
+    }
+}
+
+test "P7 a range read refuses an index whose item kind is not the kind of a frame" {
+    let w = Writer.new()
+    let digest = w.blob(b"answer", .None)
+    let d = w.finish_indexed(false)?
+    assert ask_unit(d, digest, Capacity {})?.items.len() == 1
+    let r = read(d, ReadOptions {})?
+    let changed: u64 = 0
+    for f in r.segments[0].frames {
+        if f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX) { continue }
+        // The identifier of the frame covers neither of its first two octets.
+        assert d[f.offset + 1] == 2
+        d[f.offset + 1] = 3
+        changed += 1
+    }
+    assert changed == 1
+    let a = ask_unit(d, digest, Capacity {})?
+    assert a.items.is_empty() && a.reason is .Some(_)
+}
+
+test "P7 a changed byte never makes a range read deliver another value" {
+    let w = Writer.new()
+    let digest = w.blob(b"answer", .None)
+    let d = w.finish_indexed(false)?
+    let refused: u64 = 0
+    for i in 0..d.len() {
+        d[i] ^= 1
+        let a = ask_unit(d, digest, Capacity {})?
+        // Damage outside the ranges that the query reads stays unseen. A delivered value is exact.
+        if a.items.is_empty() { refused += 1 } else {
+            assert a.items.len() == 1 && a.items[0].value is .Unit(bytes) && bytes == b"answer"
+        }
+        d[i] ^= 1
+    }
+    assert refused > 0 && ask_unit(d, digest, Capacity {})?.items.len() == 1
+}

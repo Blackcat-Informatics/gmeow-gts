@@ -57,3 +57,63 @@ test "extract plan refuses links, special files, set-id modes and other owners b
         assert list.contains(code)
     }
 }
+
+/// A tree with one link, planned with links enabled.
+priv fn link_codes(target: [u8]) -> Vec<str> {
+    let list: Vec<gts.TreeEntry> = [node(["docs"], .Directory), node(["docs", "a.txt"], file("a")), node(["docs", "sub"], .Directory),
+        node(["other"], .Directory), node(["docs", "sub", "link"], .SymbolicLink(target.to_vec()))]
+    codes(plan(list, gts.ExtractionPolicy { symbolic_links: true }, owner(), Map.new()))
+}
+
+test "extract plan admits only a relative link to a planned entry outside its own ancestors" {
+    for good in ["../a.txt", "./../a.txt", "../../other", "../../docs/a.txt", "..//a.txt", "../../docs/../other"] {
+        assert link_codes(std.bytes.of_str(good)).is_empty()
+    }
+    let bad: Vec<(Vec<u8>, str)> = [
+        (Vec.new(), "symlink_target_invalid"), (b"\xff".to_vec(), "symlink_target_invalid"),
+        (b"../a.txt\x00".to_vec(), "symlink_target_invalid"), (b"..\\a.txt".to_vec(), "symlink_target_invalid"),
+        (b"\\\\host\\share".to_vec(), "symlink_target_invalid"), (b"/etc/passwd".to_vec(), "symlink_escape"),
+        (b"C:a.txt".to_vec(), "symlink_escape"), (b"../../../x".to_vec(), "symlink_escape"),
+        // The root and each ancestor of the link, and the link itself.
+        (b"../..".to_vec(), "symlink_loop"), (b"..".to_vec(), "symlink_loop"), (b".".to_vec(), "symlink_loop"),
+        (b"link".to_vec(), "symlink_target_not_plain"),
+        // An absent entry, a step through a file and the name in another case.
+        (b"../b.txt".to_vec(), "symlink_target_not_plain"), (b"../a.txt/x".to_vec(), "symlink_target_not_plain"),
+        (b"../A.txt".to_vec(), "symlink_target_not_plain"),
+    ]
+    for (target, code) in bad { assert link_codes(target) == [code.clone()] }
+    let mapped = plan([node(["a"], file("a")), node(["b"], .SymbolicLink(b"a".to_vec()))],
+        gts.ExtractionPolicy { symbolic_links: true, reversible: true }, owner(), Map.new())
+    assert codes(mapped) == ["symlink_mapping_undefined"]
+}
+
+test "extract plan compares siblings alone and names each equal key once" {
+    let apart = plan([node(["x"], .Directory), node(["X.d"], .Directory), node(["x", "Same"], file("a")),
+        node(["X.d", "same"], file("b"))], gts.ExtractionPolicy {}, owner(), Map.new())
+    assert codes(apart).is_empty()
+    let three = plan([node(["Same"], file("a")), node(["same"], file("b")), node(["sAME"], file("c"))],
+        gts.ExtractionPolicy {}, owner(), Map.new())
+    // Four of the seven keys fold the case. Two later names meet an earlier one.
+    let list = codes(three)
+    assert list.len() == 8
+    for code in list { assert code == "host_collision" }
+}
+
+test "extract plan grants each authority by itself" {
+    let set_id = node(["d"], file("d"))
+    set_id.permissions.push(.SetUserId)
+    let foreign = node(["e"], file("e"))
+    foreign.owner_id = .Some(0)
+    let label = node(["f"], file("f"))
+    label.attributes = [(b"security.capability".to_vec(), [1])]
+    let list: Vec<gts.TreeEntry> = [move set_id, move foreign, move label, node(["g"], .Fifo)]
+    let all = ["privileged_owner_refused", "security_xattr_refused", "setid_refused", "special_refused"]
+    let policies = [gts.ExtractionPolicy { privileged_owner: true }, gts.ExtractionPolicy { security_attributes: true },
+        gts.ExtractionPolicy { set_id: true }, gts.ExtractionPolicy { special_files: true }]
+    let found = codes(plan(list.clone(), gts.ExtractionPolicy {}, owner(), Map.new()))
+    for code in all { assert found.contains(code) }
+    for i in 0..4 {
+        let rest = codes(plan(list.clone(), policies[i].clone(), owner(), Map.new()))
+        for k in 0..4 { assert rest.contains(all[k]) == (k != i) }
+    }
+}

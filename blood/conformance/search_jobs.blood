@@ -23,12 +23,9 @@ priv fn comparison_name(value: gts.IndexComparison) -> str {
 
 priv fn write_plan(mut out: std.bytes.Bytes, item: gts.UnitSelection, literal: [u8], limit: u64) {
     let t = item.target
-    let encoded = std.bytes.Bytes.new()
-    item.encode(mut encoded)
     out.push_str("{\"literal_hex\":\"${std.enc.hex_str(literal)}\",\"probe_limit\":$limit,\"target_body_bytes\":0")
     out.push_str(",\"plan\":[\"${decision_name(item.decision)}\",[${t.position},${maybe_index(t.member)},")
     out.push_str("[1,\"${std.enc.hex_str(t.digest)}\"],${t.length}],${maybe_hash(item.index_id)},${maybe_hash(item.signer)}]")
-    emit_hex(mut out, "selection_hex", encoded)
     out.push_str("}")
 }
 
@@ -50,11 +47,10 @@ priv fn summary_projection(mut out: std.bytes.Bytes, c: std.json.Cursor, move o:
 } {
     if c.opt_field("selection")? is .Some(request) {
         let item = o.select_summary(o.digest(), 0, 3, summary_test(request)?)
-        let bytes = std.bytes.Bytes.new()
-        item.encode(mut bytes)
-        out.push_str(",\"result\":{\"plan\":[\"${decision_name(item.decision)}\",${item.first},${item.count},")
-        out.push_str("${maybe_index(item.kind)},${maybe_hash(item.summary_id)},${maybe_hash(item.signer)}]")
-        emit_hex(mut out, "selection_hex", bytes)
+        // The plan states whether the summary excludes the segment and has no unknown result.
+        let .Some(kind) = item.kind else { return false }
+        out.push_str(",\"result\":{\"plan\":[${item.decision is .Exclude},${item.first},${item.count},$kind,")
+        out.push_str("${maybe_hash(item.summary_id)},${maybe_hash(item.signer)}]")
         out.push_str("}")
         return true
     }
@@ -244,7 +240,7 @@ priv fn search_fields(
 ) -> bool needs { std.sys.Fs } fails {
     std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
 } {
-    if name == "P5/collection-search.json" { return collection_fields(mut out, root, m, c.field("input")?)? }
+    if name == "P5/collection-search.json" { return collection_fields(mut out, root, m, c, c.field("input")?)? }
     if access == "operation" { return key_projection(mut out, c)? }
     let capacity = reference_capacity(c, access, c.opt_field("capacities_read")? is .Some(_))?
     if capacity != read_capacity(c.field("capacity")?)? { fail BadExpectation {} }
@@ -284,7 +280,7 @@ priv fn search_fields(
 }
 
 priv fn collection_fields(
-    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, input: std.json.Cursor,
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, recorded: std.json.Cursor, input: std.json.Cursor,
 ) -> bool needs { std.sys.Fs } fails {
     std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
 } {
@@ -298,19 +294,20 @@ priv fn collection_fields(
             if c.field("label")?.as_str()? != label { continue }
             let file = checked_load(root, m, resolve_input(m, name, c.field("input_file")?.as_str()?)?)?
             let (selection, scan) = repeated_selection(file.bytes, c, input, literal)?
-            let encoded = std.bytes.Bytes.new()
-            selection.encode(mut encoded)
-            out.push_str("\"selection_hex\":\"${std.enc.hex_str(encoded)}\"")
+            let expected = recorded.field("result")?
             if selection is .Results(items) {
                 if !scan.complete { return false }
                 let limit = input.field("probe_limit")?.as_u64()?
-                out.push_str(",\"offsets\":${std.json.encode(scan.offsets)},\"plans\":[")
+                out.push_str("\"offsets\":${std.json.encode(scan.offsets)},\"plans\":[")
                 for i in 0..items.len() {
                     if i > 0 { out.push_str(",") }
                     write_plan(mut out, items[i], literal, limit)
                 }
                 out.push_str("]")
-            } else { out.push_str(",\"returned_plans\":0") }
+            } else {
+                if expected.opt_field("outcome")? is .Some(_) { out.push_str("\"outcome\":\"limit\",") }
+                out.push_str("\"returned_plans\":0")
+            }
             out.push_str("}")
             return true
         }
@@ -333,8 +330,6 @@ priv fn collection_fields(
 
 priv fn source_selection(mut out: std.bytes.Bytes, item: gts.SourceSelection) {
     let decision = match item.decision { .Scan => "scan", .Restrict => "restrict", .Order => "order" }
-    let encoded = std.bytes.Bytes.new()
-    item.encode(mut encoded)
     out.push_str("\"plan\":[\"$decision\",${item.first},${item.count},[")
     for i in 0..item.locations.len() {
         let loc = item.locations[i]
@@ -342,7 +337,6 @@ priv fn source_selection(mut out: std.bytes.Bytes, item: gts.SourceSelection) {
         out.push_str("[${loc.position},${loc.ordinal}]")
     }
     out.push_str("],${maybe_hash(item.index_id)},${maybe_hash(item.signer)}]")
-    emit_hex(mut out, "selection_hex", encoded)
 }
 
 priv fn source_index_projection(
@@ -372,7 +366,9 @@ priv fn source_index_projection(
         }
         out.push_str("],\"source_body_bytes_at_selection\":0,")
     } else if c.opt_field("test")? is .Some(_) {
-        source_selection(mut out, evidence.select_source(binding, source_request(c, fields)?))
+        source_selection(
+            mut out, evidence.select_source(binding, source_request(c, fields)?),
+        )
         if fields.opt_field("verified_items")? is .Some(_) { out.push_str(",") }
     }
     let counts = (0u64, 0u64, 0u64)

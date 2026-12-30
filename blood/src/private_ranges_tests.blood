@@ -323,3 +323,23 @@ test "P8 a located block must match its place, predecessor, ordinal, length, pin
         }
     }
 }
+
+test "P8 every byte of a private frame is checked before its block is used" {
+    let p = publication(0)?
+    let accepted: Vec<u64> = []
+    for e in p.refs {
+        for i in e.place..e.place + e.encoded {
+            p.file[i] ^= 1
+            provide { RangeSource.Bytes(p.file) } {
+                let result = try {
+                    let r = PrivateRead.cold(p.boot.clone(), p.file.len(), p.boot.opener, SnapshotLimits {})?
+                    let blocks = r.delegated([3; 32], p.selection)?
+                    blocks.wipe()
+                }
+                if result is .Ok(_) { accepted.push(i) }
+            }
+            p.file[i] ^= 1
+        }
+    }
+    assert accepted.is_empty()
+}

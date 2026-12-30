@@ -63,11 +63,20 @@ priv fn header_writer(move keys: gts.hash.Contexts, references: bool, predecesso
 priv fn start_segment(
     move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>, profile: Option<u64>, canonical: bool,
 ) -> Writer {
+    start_version(move keys, references, predecessor, profile, canonical, REGISTRY_VERSION)
+}
+
+/// Every written segment declares `REGISTRY_VERSION` (P2-15). Only the historical canonical
+/// check passes another version, and it discards the bytes (P7 section 4.6).
+priv fn start_version(
+    move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>, profile: Option<u64>, canonical: bool,
+    registry: u64,
+) -> Writer {
     let out = std.bytes.Bytes.new()
     put_array(mut out, 7)
     put_uint(mut out, HEADER)
     put_uint(mut out, 2)
-    put_uint(mut out, REGISTRY_VERSION)
+    put_uint(mut out, registry)
     put_uint(mut out, 1)
     encode_option(mut out, profile)
     encode_option(mut out, if canonical { .Some(1) } else { .None })

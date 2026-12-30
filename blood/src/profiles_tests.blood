@@ -313,7 +313,8 @@ test "PF-dist each condition of a verified file changes the verdict on its own" 
     assert r.segments[0].authenticity == .Unauthenticated && r.distribution() == .Verified
 }
 
-test "PF-dist ceilings admit an element of two to the 26 and refuse one byte more without decoding it" {
+/// An external element of two to the 26 bytes, or of one byte more when `over` is 1.
+priv fn check_ceiling(over: u64) fails { ReadStopped, CompactError, BadIndexFixture } {
     let checks = ProfileChecks.new()
     assert checks.select(1,5)
     let options = ReadOptions {
@@ -321,36 +322,38 @@ test "PF-dist ceilings admit an element of two to the 26 and refuse one byte mor
         capacity: Capacity { stored_bytes_per_frame: 134217728,decoded_bytes_per_frame: 134217728 },
     }
     // The external content holds 45 bytes beside its media type.
-    for over in 0..2 {
-        let media = std.text.repeat("m",67108864 - 45 + over)
-        let w = Writer.new()
-        let _ = w.external(b"",.Some(media.clone()))
-        let _ = w.commit()
-        let source = w.finish()
-        let plain = compact(source,options,CompactOptions {})?
-        let .Written(canonical) = plain.result else { fail BadIndexFixture {} }
-        let large = read(canonical,options)?
-        assert large.segments[0].canonical_result.structure == .Verified
-        assert large.segments[0].canonical_result.labelling == .Verified
-        let refused = false
-        let _ = compact(source,options,CompactOptions { profile: .Some(1) }) catch {
-            CompactError.NoDistribution => {
-                refused = true
-                plain
-            }
-            e => { fail e }
+    let media = std.text.repeat("m",67108864 - 45 + over)
+    let w = Writer.new()
+    let _ = w.external(b"",.Some(media.clone()))
+    let _ = w.commit()
+    let source = w.finish()
+    let plain = compact(source,options,CompactOptions {})?
+    let .Written(canonical) = plain.result else { fail BadIndexFixture {} }
+    let large = read(canonical,options)?
+    assert large.segments[0].canonical_result.structure == .Verified
+    assert large.segments[0].canonical_result.labelling == .Verified
+    let refused = false
+    let _ = compact(source,options,CompactOptions { profile: .Some(1) }) catch {
+        CompactError.NoDistribution => {
+            refused = true
+            plain
         }
-        assert refused == (over == 1)
-        let direct = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
-        let _ = direct.external(b"",.Some(media))
-        let findings = read(direct.finish(),options)?.segments[0].frames[0].findings
-        let expected = violation(1,4,.Some(1),.Some(67108865))
-        assert findings.contains(expected) == (over == 1)
-        let seen: u64 = 0
-        for f in findings { if f.code == .ProfileViolation { assert f == expected; seen += 1 } }
-        assert seen == over
+        e => { fail e }
     }
+    assert refused == (over == 1)
+    let direct = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+    let _ = direct.external(b"",.Some(media))
+    let findings = read(direct.finish(),options)?.segments[0].frames[0].findings
+    let expected = violation(1,4,.Some(1),.Some(67108865))
+    assert findings.contains(expected) == (over == 1)
+    let seen: u64 = 0
+    for f in findings { if f.code == .ProfileViolation { assert f == expected; seen += 1 } }
+    assert seen == over
 }
+
+test "PF-dist ceilings admit an element of two to the 26" { check_ceiling(0)? }
+
+test "PF-dist ceilings refuse one byte above two to the 26 without decoding it" { check_ceiling(1)? }
 
 test "PF-dist reports a frame over both ceilings beside each capacity finding" {
     let checks = ProfileChecks.new()
@@ -547,4 +550,14 @@ test "P1 a check over the whole file joins a resumed segment to the segments bef
         // The later segment reports the frame of the earlier one.
         assert counts.view_of() == [1, 0]
     }
+}
+
+test "PF-dist the printed version 1 header of thirteen bytes is readable history" {
+    let header = b"\x87\x01\x02\x01\x01\x82\x02\x01\x82\x02\x01\x81\x01"
+    assert header.len() == 13
+    let segment = read(header.to_vec(), ReadOptions {})?.segments[0]
+    assert segment.outcome == .Readable
+    assert segment.registry_version == .Some(1)
+    assert segment.profile == .Some(1)
+    assert segment.canonical == .Some(1)
 }

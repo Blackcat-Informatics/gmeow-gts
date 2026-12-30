@@ -190,8 +190,7 @@ priv fn span_geometry(mut out: std.bytes.Bytes, input: [u8]) -> bool {
             if span.0 != 1 || span.1 != 0 || span.2 != at { return false }
             let .Some(s) = gts.parity_shards(at) else { return false }
             out.push_str(",\"result\":{\"z\":${s.shard_size()},\"N\":${s.data_count()},\"D\":${s.parity_count() / 4},")
-            out.push_str("\"payload_length\":${s.payload_length()},\"data_digest_bytes\":${16 * s.data_count()},")
-            out.push_str("\"parity_digest_bytes\":${16 * s.parity_count()},\"digest_table_bytes\":${16 * (s.data_count() + s.parity_count())},")
+            out.push_str("\"payload_length\":${s.payload_length()},\"digest_table_bytes\":${16 * s.data_count()},")
             out.push_str("\"parity_bytes\":${s.parity_count() * s.shard_size()},\"span\":[0,$at]}")
             return true
         }

@@ -17,6 +17,7 @@ pub struct IndexPlan {
     pub families: Vec<u64> = []
 }
 
+/// Why a writer produced no index over the requested interval.
 @derive(Copy, Eq, Show)
 pub enum IndexRefusal {
     Empty

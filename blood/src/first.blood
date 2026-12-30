@@ -91,6 +91,8 @@ priv fn observe_source_layout(mut layout: FirstLayout,mut w: gts.cbor.Walker,d: 
     }
 }
 
+/// The view of a first-generation file that the conversion of P9 needs. Each item holds its
+/// offset, its end and its frame type.
 pub struct FirstResult {
     pub metadata: Map<str, Vec<u8>> = Map.new()
     pub blob_metadata: Map<str, Map<str, Vec<u8>>> = Map.new()
@@ -436,6 +438,8 @@ priv fn wrap_first(r: FirstResult,options: ReadOptions,keys: VerificationKeys,ac
     std.bytes.Bytes.into_vec(move out)
 }
 
+/// The result of a reader that accepts both generations. The first item of the file selects the
+/// variant.
 pub enum GenerationResult {
     First(FirstResult)
     Current(Report)

@@ -336,3 +336,39 @@ test "P7 a missing, repeated or unusable index leaves the labelling to the label
         assert s.canonical_result.structure is .Failed(_)
     }
 }
+
+test "P7 consequence findings leave a canonical claim standing and only the head levels reach PF-dist" {
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:a")], [])?
+    write_blob_bindings(mut w, [(0, [7u8; 32])])
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_bytes(b"\x82\x02\x82")
+    put_bytes(mut leaf, [5u8; 32])
+    leaf.push_bytes(b"\x41u")
+    suppress_term(mut w, leaf)
+    let _ = w.commit()
+    let .Written(copy) = compact(w.finish(), ReadOptions {}, CompactOptions { profile: .Some(1) })?.result else {
+        fail BadIndexFixture {}
+    }
+    let checks = ProfileChecks.new()
+    let _ = checks.select(1, 5)
+    let r = read(copy, ReadOptions { profiles: checks })?
+    let blob = false
+    let unmatched = false
+    for f in r.segments[0].findings {
+        assert f.code != .CanonicalViolated && f.code != .ProfileViolation
+        if f.code == .MissingDependency && f.reason == .Some(.Blob) { blob = true }
+        if f.code == .SuppressionUnmatched { unmatched = true }
+    }
+    for frame in r.segments[0].frames {
+        for f in frame.findings {
+            if f.code == .MissingDependency && f.reason == .Some(.Blob) { blob = true }
+            if f.code == .SuppressionUnmatched { unmatched = true }
+        }
+    }
+    assert blob && unmatched
+    let levels = r.segments[0].canonical_result
+    assert levels.claimed && levels.structure == .Verified && levels.labelling == .Verified
+    // This reader holds no reference encoder, so the storage level is open.
+    assert levels.storage == .EncoderNotHeld
+}

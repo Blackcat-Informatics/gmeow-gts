@@ -48,6 +48,7 @@ pub enum ReadStopped {
     ConverterCompaction
 }
 
+/// Append the P7 `read_stopped` record.
 pub fn ReadStopped.encode(stop: ReadStopped, mut out: std.bytes.Bytes) {
     let tag: u64 = match stop {
         .Cancelled => {

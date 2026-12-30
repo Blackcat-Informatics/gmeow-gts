@@ -28,6 +28,8 @@ priv struct DescriptorChild {
     loc: LocatedBlock
 }
 
+/// A checked page of the P10 descriptor catalog. An unsupported page is well formed and uses
+/// values that this reader does not implement.
 pub struct DescriptorPage {
     pub level: u64
     pub supported: bool = true
@@ -87,7 +89,8 @@ pub fn descriptor_page(d: [u8], offset: u64, encoded: u64, decoded: u64) -> Desc
     if d.len() < 4 || d[..4] != b"\x82\x02\x83\x04" { fail .Target }
     let at: u64 = 4
     let level = gts.cbor.read_uint(d,mut at) catch { _ => { fail .Level } }
-    if level > 64 { fail .Level }
+    // QS-12 keeps the root level below 64, so the levels 0 to 63 give the greatest height of 64.
+    if level >= 64 { fail .Level }
     let n = gts.cbor.read_array(d,mut at) catch { _ => { fail .Children } }
     if n == 0 || n > 16 { fail .Children }
     let page = DescriptorPage { level }

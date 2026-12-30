@@ -3,17 +3,18 @@
 
 namespace gts
 
-/// The byte, item, line and work limits that a caller sets on a read.
+/// The byte, item, line and work limits that a caller sets on a read. The defaults claim the minimum
+/// capacity of P7 section 2, and the two work credits, which have no minimum, are unlimited.
 @derive(Eq, Show)
 pub struct Capacity {
     pub stored_bytes_per_frame: u64 = 67108864
     pub decoded_bytes_per_frame: u64 = 67108864
     pub labelling_units: u64 = std.u64.MAX
     pub cryptographic_units: u64 = std.u64.MAX
-    pub decoded_bytes_per_read: u64 = 4294967296
-    pub items_per_read: u64 = 16777216
-    pub rebuilt_bytes_per_read: u64 = 4294967296
-    pub formed_bytes_per_read: u64 = 4294967296
+    pub decoded_bytes_per_read: u64 = 68719476736
+    pub items_per_read: u64 = 67108864
+    pub rebuilt_bytes_per_read: u64 = 137438953472
+    pub formed_bytes_per_read: u64 = 137438953472
     pub labelled_lines: u64 = 67108864
     pub labelled_bytes_per_read: u64 = 137438953472
 }
@@ -25,6 +26,7 @@ pub struct ReadFailure {
     pub length: u64
 }
 
+/// The inputs of a read other than its bytes and its keys.
 @derive(Eq, Show)
 pub struct ReadOptions {
     pub profiles: ProfileChecks = ProfileChecks {}
@@ -537,8 +539,7 @@ priv fn stored_check(keys: gts.hash.Contexts, d: [u8], e: Envelope, streamed: Op
 
 /// Whether the item at `at` is a frame that witnesses the identifier `id` of the frame before it.
 priv fn is_witness(r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, id: [u8; 32], registry: u64) -> bool {
-    if r.count >= r.capacity.items_per_read || at + 2 > d.len() { return false }
-    if d[at] != 0x8b || d[at + 1] != 2 { return false }
+    if r.count >= r.capacity.items_per_read || !begins_frame(d, at, d.len()) { return false }
     let .Complete { end } = w.walk(d, at) else { return false }
     let e = read_envelope(mut w, d, at, end, registry, 0)
     let .Some(stored) = e.identifier else { return false }
@@ -617,7 +618,7 @@ priv fn judge_frame(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segmen
         }
         if e.frame_type is .Some(t) && (t == INDEX || t == STRUCTURAL_INDEX) { s.chain.index = .Some(at) }
     }
-    let fails = e.fault is .Some(_) || link == .Broken
+    let fails = e.unframed || link == .Broken
     if ordinary && effective is .Some(_) { s.ordinals.push(s.states.len()) }
     s.states.push(FrameState {
         envelope: e, pending: move pending, ordinary, detached, has_id: effective is .Some(_), admitted, foreign_parity,
@@ -635,7 +636,7 @@ priv fn judge_fields(
     if fault is .Some(reason) {
         findings.push(Finding { code: .MalformedValue, reason: .Some(reason), step: STEP_ITEM })
     }
-    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && registry != REGISTRY_VERSION {
+    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && foreign_registry(registry) {
         if e.critical is .Some(critical) && e.transparent is .Some(_) {
             if critical {
                 findings.push(Finding {
@@ -669,7 +670,7 @@ priv fn judge_parity(
     let at = e.at[4]
     let content: Option<ParityContent> = .None
     if e.shaped && e.content_available && try { read_parity_content(d, mut at)? } is .Ok(c) { content = .Some(c) }
-    if sound && link != .Broken && registry != REGISTRY_VERSION && content is .Some(c) && c.geometry > 1 {
+    if sound && link != .Broken && foreign_registry(registry) && content is .Some(c) && c.geometry > 1 {
         if check.state == .Verified {
             if !stopped {
                 findings.push(Finding {
@@ -765,7 +766,8 @@ priv fn judge_closing(d: [u8], mut s: Segment, kind: u64, at: u64, end: u64) -> 
     let c = closing_item(d, s.lengths, kind, at, at, end - at, s.chain.index, s.report.offset)
     s.closing.push(c)
     s.lengths.push(end - at)
-    c.fault is .Some(_)
+    // A version 1 reader does not hold item kind 6, so its grammar is no term of the framing test.
+    c.fault is .Some(_) && kind != SNAPSHOT_LOCATOR
 }
 
 priv fn closing_finding(c: Closing, misplaced: bool) -> Option<Finding> {
@@ -810,6 +812,8 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
     let p = at
     let kind = loose_kind(d, mut p)
     let reason: Option<Reason> = .None
+    // The framing test judges a kind at registry version 1, whatever the finding states.
+    let unframed = true
     let p2 = at
     let strict = try {
         let n = gts.cbor.read_array(d, mut p2)?
@@ -830,8 +834,10 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
                 // P7 R3 still counts a typed envelope. A long type head is no value (P1 §2.6).
                 if try { gts.cbor.read_uint(d, mut p2)? } is .Ok(t) { r.excluded.frame(.Some(t)) }
             }
+        } else if readable && value_fault(item_kind_version(k), s.registry, REGISTRY_VERSION) is .Some(why) {
+            reason = .Some(why)
+            unframed = value_fault(item_kind_version(k), s.registry, 1) is .Some(_)
         } else if readable && k > SNAPSHOT_LOCATOR {
-            if s.registry != REGISTRY_VERSION {
                 s.report.findings.push(Finding {
                     code: .UnknownEnumerationValue, reason: .Some(.UnknownItemKind), subject: .Some(.ItemKind(k)),
                     position: .Some(s.lengths.len()), step: STEP_ITEM,
@@ -843,9 +849,6 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
                         offset: .Some(at), length: .Some(end - at), step: STEP_ITEM,
                     })
                 }
-            } else {
-                reason = .Some(.UnregisteredValue)
-            }
         } else if readable {
             return judge_closing(d, mut s, k, at, end)
         }
@@ -860,7 +863,7 @@ priv fn judge_item(mut r: State, mut w: gts.cbor.Walker, d: [u8], mut s: Segment
     }
     r.excluded.count += 1
     s.lengths.push(end - at)
-    reason is .Some(_)
+    reason is .Some(_) && unframed
 }
 
 /// The result of the check of `past` for a resync item at `at`.
@@ -917,7 +920,7 @@ priv fn open_segment(mut r: State, d: [u8], at: u64, end: u64, j: OpenerJudgemen
         s.report.hash_algorithm = .Some(f.hash_algorithm)
         s.report.profile = f.profile
         s.report.canonical = f.canonical
-        if f.registry_version != REGISTRY_VERSION {
+        if foreign_registry(f.registry_version) {
             s.report.findings.push(Finding { code: .UnsupportedRegistryVersion, step: STEP_OPENER })
         }
         if readable {

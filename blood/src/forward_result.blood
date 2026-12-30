@@ -203,7 +203,7 @@ priv fn forward_header(mut r: ForwardRead, item: WireItem, previous: [u8; 32], s
             scanned, displaced, past, marks_ignored: f.marks_ignored,
         }
     }
-    if f.registry_version != REGISTRY_VERSION {
+    if foreign_registry(f.registry_version) {
         s.findings.push(Finding { code: .UnsupportedRegistryVersion, step: STEP_OPENER })
     }
     if readable && f.profile is .Some(profile) && (profile != 3 || r.result.profiles.stream == 0) {
@@ -874,7 +874,7 @@ priv fn publish_boundary(
             let reason: Reason = if kind is .None { Reason.WrongType }
                 else if strict is .Err(_) { .NotDeterministic }
                 else if kind == .Some(FRAME) { .WrongLength }
-                else { .UnregisteredValue }
+                else { value_fault(item_kind_version(kind ?? 0), r.frames.links.registry, REGISTRY_VERSION) ?? .UnregisteredValue }
             let index = r.result.segments.len() - 1
             r.result.segments[index].findings.push(Finding {
                 code: .MalformedValue, reason: .Some(reason), position: .Some(r.lengths.len()),

@@ -352,7 +352,7 @@ priv fn job_row(
     let admission = parts.before == "P7/admission.json" && (access == "forward" || access == "whole")
     let budget = access == "forward" && (parts.before == "P7/stream-budget-fragmentation.json"
         || parts.before == "P7/stream-pending-signature-budget.json")
-    let long_item = access == "forward" && parts.before == "P7/stream-parity-long-item.json"
+    let long_item = (access == "forward" || access == "operation") && parts.before == "P7/stream-parity-long-item.json"
         && names.len() == 2 && names.contains("forward_end_result_sha256") && names.contains("whole_parity_findings")
     let forward = long_item || budget || access == "forward" && names[0] == "read_result"
         && (names.len() == 1 || parts.before == "P7/forward-zero-labelling.json" && names.len() == 2 && names[1] == "result"

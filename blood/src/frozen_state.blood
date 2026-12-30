@@ -10,10 +10,12 @@ pub struct AssetPin {
     pub length: u64
 }
 
+/// Pin the given bytes by their unit digest and length.
 pub fn AssetPin.of(bytes: [u8]) -> AssetPin {
     AssetPin { digest: gts.hash.Contexts.new().unit_digest(bytes), length: bytes.len() }
 }
 
+/// Append the pin as a qualified name and a length.
 pub fn AssetPin.encode(p: AssetPin,mut out: std.bytes.Bytes) {
     put_array(mut out,2)
     put_array(mut out,2)
@@ -52,6 +54,8 @@ pub fn FrozenSource.manifest(s: FrozenSource,generation: u64,image: [u8]) -> std
     out
 }
 
+/// How a manifest compares with independent evidence of the latest one. `Unknown` means that
+/// the evidence cannot decide.
 @derive(Copy,Eq,Show)
 pub enum Freshness {
     Current
@@ -68,6 +72,7 @@ pub struct StateHead {
     pub manifest: AssetPin
 }
 
+/// Compare this head with an independent witness. Without a witness the result is `Unknown`.
 pub fn StateHead.freshness(h: StateHead,witness: Option<StateHead>) -> Freshness {
     let .Some(w) = witness else { return .Unknown }
     if h.instance != w.instance { return .Invalid }
@@ -96,6 +101,7 @@ test "P12 freshness compares instance then epoch and generation before requiring
     assert h.freshness(.Some(w.clone())) == .Invalid
 }
 
+/// The published observation examples of P12.
 @derive(Copy,Eq)
 pub enum ObservationExample {
     Signed
@@ -179,6 +185,8 @@ pub fn FrozenSource.receipt(s: FrozenSource,state: RecoveredImage,decision: [u8;
     out
 }
 
+/// How a receipt compares with the request. `Conflict` means that one invocation has two
+/// different requests.
 @derive(Copy,Eq,Show)
 pub enum ReceiptMatch { Verified, Mismatch, Conflict }
 

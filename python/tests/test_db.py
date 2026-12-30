@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""`gts → {sqlite,duckdb,parquet}` relational export (#13)."""
+"""`gts → {sqlite,duckdb,parquet}` relational export."""
 
 from __future__ import annotations
 

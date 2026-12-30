@@ -152,11 +152,16 @@ priv fn replay_decision(
 
 /// Stop at each supplied input point. Do not read the next item
 /// to settle a pending link. A repeated point consumes no bytes.
+/// A case that names no registry 3 reader is reported and is not an error.
 priv fn link_points(
     mut run: Run, c: std.json.Cursor, input: [u8], cap: gts.Capacity, name: str, compare_links: bool,
 ) fails { std.json.Bad, BadExpectation } {
     let .Some(list) = c.opt_field("stream_points")? else { return }
     let points = list
+    let current = if c.opt_field("read")? is .Some(read) && read.opt_field("registry_version")? is .Some(version) {
+        version.as_u64()? == 3
+    } else { false }
+    let group = if current { "current" } else { "historical" }
     let wire = gts.ForwardWire.new(cap)
     let keys = gts.SealingInput {}
     sealing_input(c, mut keys) catch {
@@ -242,8 +247,8 @@ priv fn link_points(
             run.link_points += 1
             if !history.matches(segments, mut checked)? {
                 let label = c.str_or("label", "")?
-                run.lines.push_str("stream links differ $name [$label] at $target after $checked frames\n")
-                run.link_errors += 1
+                run.lines.push_str("$group stream links differ $name [$label] at $target after $checked frames\n")
+                if current { run.link_errors += 1 }
             }
             run.point_links += checked
         }
@@ -252,8 +257,8 @@ priv fn link_points(
             run.arrival_points += 1
             if !arrival_listing(history, listing, mut count)? {
                 let label = c.str_or("label", "")?
-                run.lines.push_str("arrivals differ $name [$label] at $target after $count arrivals\n")
-                run.arrival_errors += 1
+                run.lines.push_str("$group arrivals differ $name [$label] at $target after $count arrivals\n")
+                if current { run.arrival_errors += 1 }
             }
             run.arrival_items += count
         }

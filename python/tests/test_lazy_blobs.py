@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Tests for deferred blob decompression in the GTS Python reader (#529)."""
+"""Tests for deferred blob decompression in the GTS Python reader."""
 
 from __future__ import annotations
 

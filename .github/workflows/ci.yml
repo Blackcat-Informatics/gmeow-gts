@@ -356,9 +356,13 @@ jobs:
         working-directory: blood
         run: blood check
 
+      # An optimized build keeps the overflow and bounds traps. Each case has 30 seconds, and the
+      # cases over 64 MiB payloads need longer than that without optimization.
       - name: Test
         working-directory: blood
-        run: blood test
+        env:
+          GTS_EXTRACTION_CASES: ${{ github.workspace }}/vectors/v2/PF-files/safe-extraction.json
+        run: blood test --release
 
       - name: Lint
         working-directory: blood

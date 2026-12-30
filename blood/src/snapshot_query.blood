@@ -30,6 +30,8 @@ pub struct QueryEvidence {
     priv binding: Option<str> = .None
 }
 
+/// The rows of one scan with the names that prove them. An incomplete bag keeps the undecided
+/// rows and what would decide them.
 pub struct QueryBag {
     priv binding: str
     pub complete: bool = true

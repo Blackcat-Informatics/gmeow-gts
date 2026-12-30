@@ -5,6 +5,7 @@ namespace gts
 
 
 
+/// The base direction of a language-tagged literal.
 @derive(Copy, Eq, Show)
 pub enum Direction {
     LeftToRight
@@ -23,7 +24,8 @@ pub enum ContentTerm {
     Triple { subject: u64, predicate: u64, object: u64 }
 }
 
-@derive(Copy, Eq, Show)
+/// One row of a fold. Every number indexes the dictionary that accompanies the row.
+@derive(Copy, Eq, Hash, Show)
 pub enum ContentLine {
     Quad(Quad)
     Reifier { reifier: u64, triple: u64, graph: Option<u64> }
@@ -31,6 +33,7 @@ pub enum ContentLine {
     EmptyGraph(u64)
 }
 
+/// The kinds of record that stand beside the graph rows, namely bindings and suppressions.
 @derive(Copy, Eq, Show)
 pub enum RecordKind {
     Binding
@@ -44,6 +47,7 @@ pub enum RecordKind {
     SuppressBinding
 }
 
+/// The object of a binding, named by the digest of its kind.
 @derive(Copy, Eq, Show)
 pub enum RecordTarget {
     Blob([u8; 32])

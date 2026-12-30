@@ -31,7 +31,7 @@ priv fn checked_frame(
     mut r: State, mut w: gts.cbor.Walker, mut history: History, s: Segment,
     d: [u8], start: u64, end: u64,
 ) -> bool {
-    if end - start < 2 || d[start] != 0x8b || d[start + 1] != FRAME.to_u8() { return false }
+    if !begins_frame(d, start, end) { return false }
     let e = read_envelope(mut w, d, start, end, s.registry, r.capacity.stored_bytes_per_frame)
     // P1-34 distinguishes the two-byte envelope test from field rules.
     // An unrelated fault such as a malformed signature does not decide the link.

@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Evidence that OpenSSL signed and that the Python reference engine framed. `make_evidence.py`
+/// beside the files makes it and states what each file holds.
+priv fn p11_file(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read("evidence/p11/$name")?
+}
+
+priv fn p11_grant(name: str,role: u64,leaf: str,issuer: str,first: u64,last: u64) -> ArchiveGrant
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    ArchiveGrant { name: name.clone(),role,leaf: p11_file("$leaf.der")?,issuer: p11_file("$issuer.der")?,sequences: .Some((first,last)) }
+}
+
+/// Every infrastructure algorithm that the two links use.
+priv fn p11_algorithms() -> Vec<str> {
+    ["1.2.840.113549.1.1.1","1.2.840.113549.1.1.11","1.2.840.113549.1.1.12","2.16.840.1.101.3.4.2.1",
+        "2.16.840.1.101.3.4.2.12","2.16.840.1.101.3.4.2.2","2.16.840.1.101.3.4.3.19","2.16.840.1.101.3.4.3.24"]
+}
+
+priv const P11_POLICY: [u8;9] = [0x2b,6,1,4,1,0x81,0xfd,0x59,1]
+
+priv fn p11_policy() -> ArchivePolicy needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    ArchivePolicy {
+        mode: 2,archive: [0x5a;32],purpose: "blood evidence",now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
+        external: [],timestamp_policy: P11_POLICY[..].to_vec(),allowed: p11_algorithms(),max_age: 86400,
+        grants: [
+            p11_grant("ml-1",1,"ml-1","ca-ml",1,1)?,p11_grant("slh-1",2,"slh-1","ca-sha384",1,2)?,
+            p11_grant("tsa-ml-slh",3,"tsa-ml-slh","ca-slh",1,1)?,p11_grant("ml-2",1,"ml-2","ca-sha256",2,2)?,
+            p11_grant("tsa-rsa",3,"tsa-rsa","ca-sha256",2,2)?,
+        ],
+    }
+}
+
+/// Frame one carrier from its parts and append it to the file.
+priv fn p11_carrier(mut file: std.bytes.Bytes,link: u64,token: str,lists: [str])
+    needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    let p = std.bytes.Bytes.new()
+    put_array(mut p,4)
+    put_bytes(mut p,p11_file("statement-$link.bin")?)
+    put_array(mut p,2)
+    put_bytes(mut p,p11_file("ml-$link.cms")?)
+    put_bytes(mut p,p11_file("slh-$link.cms")?)
+    p.push_bytes(b"\x82\x02")
+    put_bytes(mut p,p11_file("token-$token.tst")?)
+    put_array(mut p,lists.len())
+    for name in lists { put_bytes(mut p,p11_file("$name.crl")?) }
+    let w = Writer.new()
+    let content = std.bytes.Bytes.new()
+    content.push_byte(0x80)
+    let _ = emit(mut w,CERTIFICATION,content,p)
+    let _ = w.commit()
+    file.push_bytes(w.finish())
+}
+
+priv fn p11_first() -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError,std.Malformed } {
+    let file = std.bytes.Bytes.new()
+    file.push_bytes(p11_file("source.gts")?)
+    p11_carrier(mut file,1,"1",["ml-1","sha384-1","slh-1"])?
+    file
+}
+
+test "P11 every certificate, list and timestamp algorithm verifies across issuers and is reported" {
+    provide { std.sys.SystemFs } {
+        let file = p11_first()?
+        let p = p11_policy()?
+        let one = verify_archive(file,p)
+        assert one.status == .Certified && one.chain.len() == 1
+        assert one.hashes == [EvidenceOutcome.Verified,.Verified] && one.signers == [EvidenceOutcome.Verified,.Verified]
+        assert std.time.format_rfc3339(one.chain[0].evaluated) == "2026-06-01T12:00:00Z"
+        let expected: Vec<(str,str)> = [
+            ("certificate_digest","2.16.840.1.101.3.4.2.2"),("certificate_signature","1.2.840.113549.1.1.12"),
+            ("certificate_signature","2.16.840.1.101.3.4.3.19"),("certificate_signature","2.16.840.1.101.3.4.3.24"),
+            ("crl_digest","2.16.840.1.101.3.4.2.2"),("crl_signature","1.2.840.113549.1.1.12"),
+            ("crl_signature","2.16.840.1.101.3.4.3.19"),("crl_signature","2.16.840.1.101.3.4.3.24"),
+            ("issuer_key","1.2.840.113549.1.1.1"),("issuer_key","2.16.840.1.101.3.4.3.19"),
+            ("issuer_key","2.16.840.1.101.3.4.3.24"),("tsa_digest","2.16.840.1.101.3.4.2.12"),
+            ("tsa_key","2.16.840.1.101.3.4.3.19"),("tsa_signature","2.16.840.1.101.3.4.3.19"),
+        ]
+        assert one.algorithms() == expected
+        p11_carrier(mut file,2,"2",["sha256-2","sha384-2","ml-2","slh-2"])?
+        let two = verify_archive(file,p)
+        // The list revokes the first signer nine days after the first timestamp.
+        assert two.status == .Certified && two.chain.len() == 2
+        assert std.time.format_rfc3339(two.chain[1].evaluated) == "2026-06-20T12:00:00.25Z"
+        let used = two.algorithms()
+        for row in expected { assert used.contains(row) }
+        for row in [("certificate_signature","1.2.840.113549.1.1.11"),("crl_signature","1.2.840.113549.1.1.11"),
+            ("certificate_digest","2.16.840.1.101.3.4.2.1"),("crl_digest","2.16.840.1.101.3.4.2.1"),
+            ("tsa_digest","2.16.840.1.101.3.4.2.2"),("tsa_key","1.2.840.113549.1.1.1"),("tsa_signature","1.2.840.113549.1.1.1")] {
+            assert used.contains((row.0.clone(),row.1.clone()))
+        }
+        assert used.len() == expected.len()+7
+    }
+}
+
+test "P11 the caller must allow each algorithm that the evidence uses" {
+    provide { std.sys.SystemFs } {
+        let file = p11_first()?
+        let p = p11_policy()?
+        for i in 0..p11_algorithms().len() {
+            let oid = p.allowed.remove(i)?
+            let r = verify_archive(file,p)
+            // Only the second link uses RSA with SHA-256.
+            let unused = oid == "1.2.840.113549.1.1.11" || oid == "2.16.840.1.101.3.4.2.1"
+            assert r.status == (if unused { ArchiveStatus.Certified } else { .Untrusted })
+            assert r.chain.is_empty() != unused
+            p.allowed.insert(i,oid)?
+        }
+    }
+}
+
+test "P11 a grant bounds the generation time, the sequence or both, and binds its issuer" {
+    provide { std.sys.SystemFs } {
+        let file = p11_first()?
+        let at = std.time.parse_rfc3339("2026-06-01T12:00:00Z")?
+        let before = std.time.parse_rfc3339("2026-06-01T11:59:59Z")?
+        let after = std.time.parse_rfc3339("2026-06-01T12:00:01Z")?
+        for i in 0..3 {
+            let p = p11_policy()?
+            p.grants[i].times = .Some((at,at))
+            assert verify_archive(file,p).status == .Certified
+            // Both intervals are required when both are present.
+            p.grants[i].sequences = .Some((2,2))
+            assert verify_archive(file,p).status == .Untrusted
+            p.grants[i].sequences = .None
+            assert verify_archive(file,p).status == .Certified
+            for range in [(before,before),(after,after)] {
+                p.grants[i].times = .Some(range)
+                assert verify_archive(file,p).status == .Untrusted
+                p.grants[i].sequences = .Some((1,1))
+                assert verify_archive(file,p).status == .Untrusted
+                p.grants[i].sequences = .None
+            }
+            // An unbounded grant, an empty interval and an unreadable issuer are no grants.
+            p.grants[i].times = .None
+            assert verify_archive(file,p).status == .InvalidPolicy
+            p.grants[i].times = .Some((after,at))
+            assert verify_archive(file,p).status == .InvalidPolicy
+            p.grants[i].times = .Some((at,at))
+            p.grants[i].issuer.truncate(100)
+            assert verify_archive(file,p).status == .InvalidPolicy
+            // Another issuer never signed this leaf.
+            p.grants[i].issuer = p11_file("ca-sha256.der")?
+            let other = verify_archive(file,p)
+            assert other.status == (if i == 2 { ArchiveStatus.Invalid } else { .Untrusted }) && other.chain.is_empty()
+        }
+    }
+}
+
+test "P11 a renewal needs one list from each issuer of both links and an early revocation withdraws the head" {
+    provide { std.sys.SystemFs } {
+        let first = p11_first()?
+        let p = p11_policy()?
+        let head = verify_archive(first,p).chain[0].head.sha
+        // The list of the first signer's former issuer is absent: the earlier head stands.
+        let missing = first.clone()
+        p11_carrier(mut missing,2,"2-missing",["sha256-2","sha384-2","slh-2"])?
+        let a = verify_archive(missing,p)
+        assert a.status == .Untrusted && a.chain.len() == 1 && a.chain[0].head.sha == head
+        // An invalidity date before the first timestamp contradicts the first link.
+        let early = first.clone()
+        p11_carrier(mut early,2,"2-early",["sha256-2","sha384-2","ml-2-early","slh-2"])?
+        let b = verify_archive(early,p)
+        assert b.status == .Untrusted && b.chain.is_empty() && b.algorithms().is_empty()
+        // Two lists of one issuer leave its certificates without an unambiguous status.
+        let twice = first.clone()
+        p11_carrier(mut twice,2,"2-twice",["sha256-2","sha256-2-other","sha384-2","ml-2","slh-2"])?
+        let c = verify_archive(twice,p)
+        assert c.status == .Untrusted && c.chain.len() == 1 && c.chain[0].head.sha == head
+        // The token covers the lists, so removing one afterwards breaks its imprint.
+        let cut = first.clone()
+        p11_carrier(mut cut,2,"2",["sha256-2","sha384-2","slh-2"])?
+        assert verify_archive(cut,p).status == .Invalid
+    }
+}
+
+test "P11 a timestamp binds its digest, attributes, certificates and fields to the exact table row" {
+    provide { std.sys.SystemFs } {
+        let issuer = p11_file("ca-sha256.der")?
+        let raw = p11_file("tokens.json")?
+        let doc = std.json.Cursor.new(raw)
+        let imprint = [0u8;64]
+        let hex = std.enc.hex_decode_vec(doc.field("imprint")?.as_str()?)?
+        for i in 0..64 { imprint[i] = hex[i] }
+        for row in [("rsa-sha256","tsa-rsa","1"),("rsa-sha512","tsa-rsa","3"),("ml-sha512","tsa-ml","3"),("slh-sha512","tsa-slh","3")] {
+            let token = p11_file("token-${row.0}.tst")?
+            let leaf = p11_file("${row.1}.der")?
+            let evidence = evidence_timestamp(token,leaf,issuer,P11_POLICY,imprint)?
+            assert evidence.digest == "2.16.840.1.101.3.4.2.${row.2}"
+            assert std.time.format_rfc3339(evidence.time) == "2026-06-01T12:00:00Z"
+            let another = imprint
+            another[63] ^= 1
+            assert try { evidence_timestamp(token,leaf,issuer,P11_POLICY,another)? } is .Err(_)
+            token[token.len()-1] ^= 1
+            assert try { evidence_timestamp(token,leaf,issuer,P11_POLICY,imprint)? } is .Err(_)
+        }
+        let wrong: Vec<str> = []
+        let accepted: u64 = 0
+        let refused: u64 = 0
+        let rows = doc.field("tokens")?
+        while rows.next_elem()? is .Some(row) {
+            let leaf = p11_file("${row.opt_str("leaf")? ?? "tsa-rsa"}.der")?
+            let token = std.enc.hex_decode_vec(row.field("tst")?.as_str()?)?
+            let valid = (try { evidence_timestamp(token,leaf,issuer,P11_POLICY,imprint)? }).is_ok()
+            if valid != row.field("accepted")?.as_bool()? { wrong.push(row.field("name")?.as_str()?.clone()) }
+            if valid { accepted += 1 } else { refused += 1 }
+        }
+        assert wrong.is_empty()
+        assert accepted == 3 && refused == 35
+    }
+}
+
+test "P11 a certificate date is UTCTime through 2049 and GeneralizedTime from 2050" {
+    let at: u64 = 0
+    let last = evidence_time(b"\x17\x0d491231235959Z",mut at,15,.Calendar)?
+    assert std.time.format_rfc3339(last) == "2049-12-31T23:59:59Z" && at == 15
+    at = 0
+    let next = evidence_time(b"\x18\x0f20500101000000Z",mut at,17,.Calendar)?
+    assert std.time.format_rfc3339(next) == "2050-01-01T00:00:00Z"
+    at = 0
+    assert std.time.format_rfc3339(evidence_time(b"\x17\x0d500101000000Z",mut at,15,.Calendar)?) == "1950-01-01T00:00:00Z"
+    for raw in [b"\x18\x0f20491231235959Z"[..],b"\x18\x1120500101000000.5Z",b"\x17\x0b4912312359Z",b"\x17\x0d490231235959Z"] {
+        at = 0
+        assert try { evidence_time(raw,mut at,raw.len(),.Calendar)? } is .Err(_)
+    }
+    // SLH-DSA has one permitted digest. SHAKE256 belongs to ML-DSA alone.
+    let shake = b"\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x0c"
+    assert token_digest(shake,0,13,.Ml87)?.shake
+    for key in [InfraSignature.Slh256s,.Rsa256] { assert try { token_digest(shake,0,13,key)? } is .Err(_) }
+}

@@ -10,6 +10,7 @@ pub service PageRanges {
     fn fetch(offset: u64,length: u64,validator: [u8;32]) -> Option<Vec<u8>>
 }
 
+/// What a caller may learn from one page lookup, and the limits on its proof and its hashing.
 pub struct PageGrant {
     pub decision: Option<[u8;32]>
     pub generation: u64
@@ -21,6 +22,7 @@ pub struct PageGrant {
     pub hash_limit: u64
 }
 
+/// A page whose bytes match the selected decision, with the cost of its proof.
 pub struct VerifiedPage {
     pub decision: [u8;32]
     pub coordinate: u64

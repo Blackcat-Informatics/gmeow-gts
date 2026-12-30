@@ -22,13 +22,13 @@ priv fn publication_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job
         || initial.reserved != next.reserved { fail BadExpectation {} }
     let boundary = source.bytes.len()-initial.segment.len()
     if source.bytes[boundary..] != initial.segment.view_of() { fail BadExpectation {} }
-    // The pinned immutable releases have foreign openers. P2-56
-    // requires the registry finding and verification of every link.
+    // The pinned immutable releases declare version 1, which this reader judges as version 1
+    // (P2-56). They give no finding, and every link and payload is verified.
     let prefix = gts.read(source.bytes[..boundary],gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
     if prefix.segments.len() != 1 || prefix.end != .AtValidCommit || !prefix.findings.is_empty() { fail BadExpectation {} }
     let origin = prefix.segments[0]
-    if origin.registry_version != .Some(1) || origin.findings.len() != 1
-        || origin.findings[0].code != .UnsupportedRegistryVersion || origin.committed_frames != origin.frames.len() { fail BadExpectation {} }
+    if origin.registry_version != .Some(1) || !origin.findings.is_empty()
+        || origin.committed_frames != origin.frames.len() { fail BadExpectation {} }
     for f in origin.frames {
         if f.link != .Linked || f.payload != .Verified || !f.findings.is_empty() { fail BadExpectation {} }
     }

@@ -1,0 +1,330 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The records of one release. A test edits one part and seals the rest.
+priv struct StateParts {
+    schema: Vec<u8>
+    layout: Vec<u8>
+    dictionary: Vec<u8>
+    image: Vec<u8>
+    page: u64
+    epoch: u64 = 0
+    migration: Option<AssetPin> = .None
+    extra: Vec<Vec<u8>> = []
+    revision: u64 = 1
+}
+
+priv fn put_label(mut out: std.bytes.Bytes,text: str) { source_text(mut out,text) }
+
+priv fn put_bound(mut out: std.bytes.Bytes,value: Option<u64>) {
+    let .Some(n) = value else { out.push_bytes(b"\x81\x01"); return }
+    out.push_bytes(b"\x82\x02")
+    let bytes: Vec<u8> = []
+    append_integer(mut bytes,n,8)
+    put_bytes(mut out,bytes)
+}
+
+priv fn put_pin(mut out: std.bytes.Bytes,pin: Option<AssetPin>) {
+    let .Some(p) = pin else { out.push_bytes(b"\x81\x01"); return }
+    out.push_bytes(b"\x82\x02")
+    p.encode(mut out)
+}
+
+priv fn put_field(mut out: std.bytes.Bytes,id: u64,kind: str,count: u64,low: Option<u64>,high: Option<u64>,pin: Option<AssetPin>) {
+    put_array(mut out,8)
+    put_uint(mut out,id)
+    put_label(mut out,"field $id")
+    put_label(mut out,"one")
+    put_label(mut out,kind)
+    put_uint(mut out,count)
+    put_bound(mut out,low)
+    put_bound(mut out,high)
+    put_pin(mut out,pin)
+}
+
+priv fn put_place(mut out: std.bytes.Bytes,id: u64,first: u64,width: u64,stride: u64,presence: Option<u64>) {
+    put_array(mut out,5)
+    for n in [id,first,width,stride] { put_uint(mut out,n) }
+    encode_option(mut out,presence)
+}
+
+/// Codes 0, 1 and 3 with a label for each.
+priv fn state_codes() -> Vec<u8> { b"\x83\x82\x00\x61a\x82\x01\x61b\x82\x03\x61c".to_vec() }
+
+/// An enum in bits 0 and 1, a nullable signed number in bits 2 to 9, two
+/// nullable objects from byte 4 and one byte string of three from byte 68.
+/// Presence stands in bits 16 to 18. Object 0 names the bytes `asset`.
+priv fn state_parts() -> StateParts {
+    let codes = state_codes()
+    let schema = std.bytes.Bytes.new()
+    put_array(mut schema,4)
+    put_field(mut schema,1,"enum",1,.Some(0),.Some(3),.Some(AssetPin.of(codes)))
+    put_field(mut schema,2,"int",1,.Some(std.u64.MAX-99),.Some(100),.None)
+    put_field(mut schema,5,"object",2,.None,.None,.None)
+    put_field(mut schema,9,"bytes",1,.None,.None,.None)
+    let layout = std.bytes.Bytes.new()
+    put_array(mut layout,4)
+    put_place(mut layout,1,0,2,2,.None)
+    put_place(mut layout,2,2,8,8,.Some(16))
+    put_place(mut layout,5,32,256,256,.Some(17))
+    put_place(mut layout,9,544,24,24,.None)
+    let image: Vec<u8> = Vec.filled(71,0)
+    image[0] = 3
+    image[2] = 2
+    let digest = AssetPin.of(b"asset").digest
+    for i in 0..32 { image[4+i] = digest[i] }
+    image[68] = 7
+    StateParts { schema: schema.into_vec(),layout: layout.into_vec(),dictionary: move codes,image: move image,page: 71,
+        extra: [b"asset".to_vec()] }
+}
+
+priv fn state_record(p: StateParts) -> Vec<u8> {
+    let d = std.bytes.Bytes.new()
+    put_array(mut d,10)
+    put_label(mut d,"gts2 state")
+    put_uint(mut d,p.revision)
+    put_bytes(mut d,[0x51u8;32])
+    put_uint(mut d,p.epoch)
+    AssetPin.of(p.schema).encode(mut d)
+    AssetPin.of(p.layout).encode(mut d)
+    AssetPin.of(p.image).encode(mut d)
+    let count = p.image.len()/p.page
+    put_array(mut d,count)
+    for _ in 0..count { put_uint(mut d,p.page) }
+    d.push_bytes(b"\x82\x65clear\x81\x01")
+    put_pin(mut d,p.migration)
+    d.into_vec()
+}
+
+priv fn resolve_parts(p: StateParts) -> Result<ResolvedState,RecoveryError> {
+    let assets = p.extra.clone()
+    assets.push(p.schema.clone())
+    assets.push(p.layout.clone())
+    assets.push(p.dictionary.clone())
+    assets.push(p.image.clone())
+    try { resolve_state(state_record(p),assets)? }
+}
+
+test "P12 a definition resolves the printed records of a release of byte strings" {
+    let p = state_parts()
+    p.schema = b"\x81\x88\x01\x66binary\x63one\x65bytes\x18\x41\x81\x01\x81\x01\x81\x01".to_vec()
+    p.layout = b"\x81\x85\x01\x00\x19\x02\x00\x19\x02\x00\x81\x01".to_vec()
+    p.image = Vec.filled(4160,0)
+    p.page = 64
+    p.extra.clear()
+    let .Ok(r) = resolve_parts(p) else { assert false; return }
+    assert r.definition.instance == [0x51u8;32] && r.definition.epoch == 0 && r.definition.pages.len() == 65
+    assert r.definition.private_key == .None && r.definition.migration == .None
+    assert r.fields.len() == 1 && r.labels == ["binary"] && r.units == ["one"]
+    let f = r.fields[0]
+    assert f.kind == .Bytes && f.count == 65 && f.width == 512 && f.stride == 512 && f.presence == .None
+}
+
+test "P12 numbers, enums, objects and byte strings share one checked image" {
+    let p = state_parts()
+    let .Ok(r) = resolve_parts(p) else { assert false; return }
+    let pages = r.definition.pages.clone()
+    let image = p.image.clone()
+    assert read_state_number(image,pages,r.fields,1,0)? == .Some(3)
+    assert read_state_number(image,pages,r.fields,2,0)? == .None
+    assert read_state_bytes(image,pages,r.fields,5,0)? == .Some(AssetPin.of(b"asset").digest.to_vec())
+    assert read_state_bytes(image,pages,r.fields,5,1)? == .None
+    assert read_state_bytes(image,pages,r.fields,9,0)? == .Some([7,0,0])
+    // Minus one hundred is the lowest admitted value, in two's complement.
+    edit_state_number(mut image,pages,r.fields,2,0,.Some(156))?
+    assert try { edit_state_number(mut image,pages,r.fields,2,0,.Some(155))? } is .Err(.Invalid)
+    assert try { edit_state_number(mut image,pages,r.fields,1,0,.Some(2))? } is .Err(.Invalid)
+    // A write changes the value and its own presence bit alone.
+    let before = image.clone()
+    edit_state_bytes(mut image,pages,r.fields,5,1,.Some([8u8;32]))?
+    for i in 0..image.len() { assert image[i] == before[i] || i == 2 || i >= 36 && i < 68 }
+    assert image[2] == before[2]+4
+    edit_state_bytes(mut image,pages,r.fields,5,1,.None)?
+    assert image == before
+    edit_state_bytes(mut image,pages,r.fields,9,0,.Some([1,2,3]))?
+    assert image[68..] == [1u8,2,3]
+    // The wrong length, a value that is never absent, and the wrong kind.
+    let last = image.clone()
+    assert try { edit_state_bytes(mut image,pages,r.fields,9,0,.Some([1,2]))? } is .Err(.Invalid)
+    assert try { edit_state_bytes(mut image,pages,r.fields,9,0,.None)? } is .Err(.Invalid)
+    assert try { edit_state_bytes(mut image,pages,r.fields,1,0,.Some([1]))? } is .Err(.Invalid)
+    assert try { edit_state_number(mut image,pages,r.fields,9,0,.Some(1))? } is .Err(.Invalid)
+    assert try { read_state_number(image,pages,r.fields,5,0)? } is .Err(.Invalid)
+    assert try { read_state_bytes(image,pages,r.fields,5,2)? } is .Err(.Invalid)
+    assert image == last
+}
+
+test "P12 an object names exactly one asset of its release" {
+    let p = state_parts()
+    let .Ok(r) = resolve_parts(p) else { assert false; return }
+    let pin = AssetPin.of(b"asset")
+    check_state_objects(p.image,r.fields,[pin])?
+    assert try { check_state_objects(p.image,r.fields,[AssetPin.of(b"other")])? } is .Err(.Incomplete)
+    assert try { check_state_objects(p.image,r.fields,[pin,pin])? } is .Err(.Invalid)
+    p.extra.clear()
+    assert resolve_parts(p) is .Err(.Incomplete)
+    p.extra = [b"asset".to_vec(),b"asset".to_vec()]
+    assert resolve_parts(p) is .Err(.Invalid)
+}
+
+test "P12 dirty bits, overlap and unaligned strings refuse the initial image" {
+    for i in 0..10 {
+        let p = state_parts()
+        let layout = std.bytes.Bytes.new()
+        put_array(mut layout,4)
+        put_place(mut layout,1,0,2,2,.None)
+        put_place(mut layout,2,2,8,8,.Some(16))
+        // The object of byte 4 moved by a bit, into the number, with another
+        // width, and over the presence map. Then the string past the page.
+        let object: [u64;4] = [32,256,256,17]
+        if i == 4 { object[0] = 33 }
+        if i == 5 { object[0] = 0 }
+        if i == 6 { object[1] = 248 }
+        if i == 7 { object[3] = 40 }
+        put_place(mut layout,5,object[0],object[1],object[2],.Some(object[3]))
+        put_place(mut layout,9,if i == 8 { 552 } else { 544 },24,if i == 9 { 16 } else { 24 },.None)
+        if i > 3 { p.layout = layout.into_vec() }
+        // An unused bit, an absent value, an absent object and a bad code.
+        if i == 0 { p.image[2] = 0x82 }
+        if i == 1 { p.image[1] = 1 }
+        if i == 2 { p.image[40] = 1 }
+        if i == 3 { p.image[0] = 2 }
+        assert resolve_parts(p) is .Err(.Invalid)
+    }
+    // A string never crosses a page.
+    let p = state_parts()
+    p.image.push(0)
+    p.page = 24
+    assert resolve_parts(p) is .Err(.Invalid)
+}
+
+test "P12 a schema row fixes bounds, dictionary and type together" {
+    let dictionary = AssetPin.of(state_codes())
+    let rows: Vec<(str,Option<u64>,Option<u64>,Option<AssetPin>,bool)> = [
+        ("uint",.Some(0),.Some(3),.None,true), ("enum",.Some(0),.Some(3),.Some(dictionary),true),
+        ("int",.Some(std.u64.MAX),.Some(1),.None,true),
+        // A bound that is absent, reversed or too wide for two bits.
+        ("uint",.None,.Some(3),.None,false), ("uint",.Some(0),.None,.None,false), ("uint",.Some(3),.Some(1),.None,false),
+        ("uint",.Some(0),.Some(4),.None,false), ("int",.Some(0),.Some(2),.None,false), ("int",.Some(1),.Some(std.u64.MAX),.None,false),
+        // A dictionary of a number, an enum without one or with a code
+        // outside its bounds, an unknown type and a bounded string.
+        ("uint",.Some(0),.Some(3),.Some(dictionary),false), ("enum",.Some(0),.Some(3),.None,false),
+        ("enum",.Some(0),.Some(2),.Some(dictionary),false), ("float",.Some(0),.Some(3),.None,false),
+        ("bytes",.Some(0),.Some(3),.None,false), ("object",.None,.None,.Some(dictionary),false),
+    ]
+    for (kind,low,high,pin,good) in rows {
+        let p = state_parts()
+        let schema = std.bytes.Bytes.new()
+        put_array(mut schema,1)
+        put_field(mut schema,1,kind,1,low,high,pin)
+        p.schema = schema.into_vec()
+        p.layout = b"\x81\x85\x01\x00\x02\x02\x81\x01".to_vec()
+        p.image = [0]
+        p.page = 1
+        assert (resolve_parts(p) is .Ok(_)) == good
+    }
+}
+
+test "P12 a dictionary lists increasing codes with labels of their own" {
+    for (bytes,good) in [
+        (b"\x81\x82\x03\x61c".to_vec(),true), (b"\x80".to_vec(),false), (b"\x82\x82\x03\x61a\x82\x03\x61b".to_vec(),false),
+        (b"\x82\x82\x03\x61a\x82\x01\x61b".to_vec(),false), (b"\x82\x82\x01\x61a\x82\x03\x61a".to_vec(),false),
+        (b"\x81\x82\x03\x60".to_vec(),false), (b"\x81\x82\x03\x61c\x00".to_vec(),false), (b"\x81\x82\x18\x03\x61c".to_vec(),false),
+    ] {
+        let p = state_parts()
+        let schema = std.bytes.Bytes.new()
+        put_array(mut schema,1)
+        put_field(mut schema,1,"enum",1,.Some(0),.Some(3),.Some(AssetPin.of(bytes)))
+        p.schema = schema.into_vec()
+        p.layout = b"\x81\x85\x01\x00\x02\x02\x81\x01".to_vec()
+        p.dictionary = bytes.clone()
+        p.image = [3]
+        p.page = 1
+        assert (resolve_parts(p) is .Ok(_)) == good
+    }
+}
+
+test "P12 a definition fixes its revision, protection, epoch and record bounds" {
+    let p = state_parts()
+    let good = state_record(p)
+    assert StateDefinition.decode(good)?.pages.view_of() == [71]
+    for (revision,error) in [(0u64,RecoveryError.Invalid),(2,.Unsupported)] {
+        p.revision = revision
+        assert try { StateDefinition.decode(state_record(p))? } is .Err(e) && e == error
+    }
+    p.revision = 1
+    // Only a later epoch has a migration, and it always has one.
+    p.epoch = 1
+    assert try { StateDefinition.decode(state_record(p))? } is .Err(.Invalid)
+    p.migration = .Some(AssetPin.of(b"m"))
+    assert StateDefinition.decode(state_record(p))?.migration == p.migration
+    p.epoch = 0
+    assert try { StateDefinition.decode(state_record(p))? } is .Err(.Invalid)
+    let tail = good.clone()
+    tail.push(0)
+    assert try { StateDefinition.decode(tail)? } is .Err(.Invalid)
+    assert try { StateDefinition.decode(good[..good.len()-1])? } is .Err(.Invalid)
+    let long: Vec<u8> = Vec.filled(1048577,0)
+    assert try { StateDefinition.decode(long)? } is .Err(.Capacity)
+    // Clear protection names no key and private protection names one.
+    let at = good.len()-11
+    assert good[at..] == b"\x82\x65clear\x81\x01\x81\x01"
+    let open = good[..at].to_vec()
+    open.push_bytes(b"\x82\x67private\x81\x01\x81\x01")
+    assert try { StateDefinition.decode(open)? } is .Err(.Invalid)
+    let sealed = std.bytes.Bytes.new()
+    sealed.push_bytes(good[..at])
+    sealed.push_bytes(b"\x82\x67private\x82\x02")
+    put_bytes(mut sealed,[9u8;32])
+    sealed.push_bytes(b"\x81\x01")
+    assert StateDefinition.decode(sealed)?.private_key == .Some([9u8;32])
+    // A field count above the ceiling is refused before any row is read.
+    let wide = state_parts()
+    wide.schema = b"\x99\x10\x01".to_vec()
+    assert resolve_parts(wide) is .Err(.Capacity)
+    wide.schema = b"\x99\x10\x00".to_vec()
+    assert resolve_parts(wide) is .Err(.Invalid)
+}
+
+test "P12 a layout lists the ids of its schema in the same order" {
+    for ids in [[1u64,2],[2,1],[1,3]] {
+        let p = state_parts()
+        let schema = std.bytes.Bytes.new()
+        put_array(mut schema,2)
+        for id in [1u64,2] { put_field(mut schema,id,"bytes",1,.None,.None,.None) }
+        p.schema = schema.into_vec()
+        let layout = std.bytes.Bytes.new()
+        put_array(mut layout,2)
+        for i in 0..2 { put_place(mut layout,ids[i],8*i,8,8,.None) }
+        p.layout = layout.into_vec()
+        p.image = [1,2]
+        p.page = 2
+        assert (resolve_parts(p) is .Ok(_)) == (ids == [1u64,2])
+    }
+}
+
+test "P12 a migration binds the epoch before it and the new image" {
+    let old = state_parts()
+    let previous = state_record(old)
+    let manifest = AssetPin.of(b"manifest")
+    let next = state_parts()
+    next.epoch = 1
+    let record = std.bytes.Bytes.new()
+    put_array(mut record,3)
+    AssetPin.of(previous).encode(mut record)
+    manifest.encode(mut record)
+    AssetPin.of(next.image).encode(mut record)
+    next.migration = .Some(AssetPin.of(record))
+    let d = StateDefinition.decode(state_record(next))?
+    let pin = AssetPin.of(previous)
+    check_state_migration(d,record,previous,pin,manifest)?
+    assert try { check_state_migration(d,record,previous,pin,AssetPin.of(b"x"))? } is .Err(.Invalid)
+    assert try { check_state_migration(d,record,previous,manifest,manifest)? } is .Err(.Invalid)
+    d.instance = [1;32]
+    assert try { check_state_migration(d,record,previous,pin,manifest)? } is .Err(.Invalid)
+    d.instance = [0x51;32]
+    d.epoch = 2
+    assert try { check_state_migration(d,record,previous,pin,manifest)? } is .Err(.Invalid)
+}

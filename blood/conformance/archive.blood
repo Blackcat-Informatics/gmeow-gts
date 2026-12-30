@@ -31,7 +31,7 @@ priv fn archive_policy(root: str,m: CorpusManifest,doc: std.json.Cursor,c: std.j
     let now = std.time.parse_rfc3339(clock)?
     if doc.field("timestamp_policy")?.as_str()? != "1.3.6.1.4.1.32473.1" { fail BadExpectation {} }
     let policy = gts.ArchivePolicy { mode,archive: proof_digest(doc.field("archive")?)?,purpose: doc.field("purpose")?.as_str()?.clone(),
-        issuer: move ca.bytes,now,grants: [],external: [],allowed: [],max_age: doc.field("max_crl_age_seconds")?.as_i64()?,
+        now,grants: [],external: [],allowed: [],max_age: doc.field("max_crl_age_seconds")?.as_i64()?,
         timestamp_policy: b"\x2b\x06\x01\x04\x01\x81\xfd\x59\x01".to_vec() }
     let omit = c.opt_str("omit_infrastructure_oid")? ?? ""
     let oids = doc.field("infrastructure_algorithms")?
@@ -55,7 +55,7 @@ priv fn archive_policy(root: str,m: CorpusManifest,doc: std.json.Cursor,c: std.j
         let list = c.opt_field("aligned_crls")? ?? doc.field("aligned_crls")?
         if list.next_elem()? is .Some(file) {
             let crl = checked_load(root,m,"P11/${file.as_str()?}")?
-            policy.external = move crl.bytes
+            policy.external.push(move crl.bytes)
         }
     }
     let omitted = c.opt_str("omit_grant")? ?? ""
@@ -83,7 +83,8 @@ priv fn archive_policy(root: str,m: CorpusManifest,doc: std.json.Cursor,c: std.j
                 last = next_part(mut replace)?.as_u64()?
             }
         }
-        policy.grants.push(gts.ArchiveGrant { name: name.clone(),role,first,last,leaf: move file.bytes })
+        policy.grants.push(gts.ArchiveGrant { name: name.clone(),role,sequences: .Some((first,last)),leaf: move file.bytes,
+            issuer: ca.bytes.clone() })
     }
     move policy
 }
@@ -92,14 +93,20 @@ priv fn archive_head_json(mut out: std.bytes.Bytes,h: gts.ArchiveHead) {
     out.push_str("[${h.offset},${h.length},\"${std.enc.hex_str(h.sha)}\",\"${std.enc.hex_str(h.sha3)}\"]")
 }
 
-priv fn archive_positive(mut out: std.bytes.Bytes,r: gts.ArchiveResult,p: gts.ArchivePolicy) -> bool fails { BadExpectation } {
-    if r.status != 1 || r.chain.is_empty() { fail BadExpectation {} }
+priv fn archive_positive(mut out: std.bytes.Bytes,r: gts.ArchiveResult,p: gts.ArchivePolicy,doc: std.json.Cursor)
+    -> bool fails { BadExpectation,std.json.Bad } {
+    if r.status != .Certified || r.chain.is_empty() { fail BadExpectation {} }
     let last = r.chain[r.chain.len()-1]
     out.push_str(",\"seq\":${last.head.sequence},\"head\":")
     archive_head_json(mut out,last.head)
     out.push_str(",\"parent\":")
     if r.chain.len() == 1 { out.push_str("null") }
     else { archive_head_json(mut out,r.chain[r.chain.len()-2].head) }
+    // The published usage of the suite is one object identifier for each purpose.
+    let usage = doc.field("infrastructure_usage")?.field(if p.mode == 1 { "aligned" } else { "archival" })?
+    let used = r.algorithms()
+    if used.len() != (if p.mode == 1 { 5 } else { 8 }) { fail BadExpectation {} }
+    for row in used { if usage.field(row.0)?.as_str()? != row.1 { fail BadExpectation {} } }
     let hashes: Vec<str> = []
     let names: Vec<str> = []
     let pins: Vec<str> = []
@@ -161,17 +168,16 @@ priv fn archive_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: st
     if !positive && digest != c.field("sha256")?.as_str()? || hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
     let r = gts.verify_archive(d,policy)
     out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
-    if positive { return archive_positive(mut out,r,policy)? }
-    let statuses = ["","certified","uncertified_suffix","no_carrier","invalid","untrusted","torn","refused","checkpoint_unseen"]
+    if positive { return archive_positive(mut out,r,policy,doc)? }
     if generic {
         let read = gts.read(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
         if read.end != .AtValidCommit || read.segments.is_empty() { fail BadExpectation {} }
         let segment = read.segments[read.segments.len()-1]
         if segment.frames.len() != 2 || !segment.frames[0].findings.is_empty() { fail BadExpectation {} }
-        out.push_str(",\"finding\":null,\"explicit_status\":\"${statuses[r.status]}\"")
+        out.push_str(",\"finding\":null,\"explicit_status\":\"${r.status.label()}\"")
         return true
     }
-    out.push_str(",\"expect\":{\"status\":\"${statuses[r.status]}\",\"head\":")
+    out.push_str(",\"expect\":{\"status\":\"${r.status.label()}\",\"head\":")
     if r.chain.is_empty() { out.push_str("null") }
     else {
         let h = r.chain[r.chain.len()-1].head
@@ -186,12 +192,8 @@ priv fn archive_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: st
         }
         if !found { fail BadExpectation {} }
     }
-    if r.relation != 1 {
-        let relations = ["","not_supplied","exact","ancestor","unseen"]
-        out.push_str(",\"checkpoint_relation\":\"${relations[r.relation]}\"")
-    }
-    if index <= 12 || index == 25 || index == 29 || index >= 40 {
-        out.push_str(",\"certification_hex\":\"${std.enc.hex_str(r.encode())}\"")
+    if r.relation != .NotSupplied {
+        out.push_str(",\"checkpoint_relation\":\"${r.relation.label()}\"")
     }
     out.push_str("}")
     true

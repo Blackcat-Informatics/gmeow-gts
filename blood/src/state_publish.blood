@@ -13,6 +13,8 @@ pub service ClearStorage {
     fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>>
 }
 
+/// The outcome of a publication. After `Indeterminate` the caller must resolve the request with
+/// `retry_clear`.
 pub enum ClearPublication {
     Committed(RecoveredImage)
     Indeterminate
@@ -87,7 +89,7 @@ priv layer PageReadback(failure: u64,move writes: Shared<Atomic<u64>>): ClearSto
 test "P12 page verification gates decision writes and a no-op still publishes" {
     let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 1,
         initial: AssetPin.of([0u8,0]).digest,pages: [1,1],
-        fields: [StateNumber { id: 1,count: 2,first: 0,width: 8,stride: 8,maximum: 255 }] }
+        fields: [StateField { id: 1,count: 2,first: 0,width: 8,stride: 8,maximum: 255 }] }
     let initial = initialize_clear(l,[0,0])?
     for i in 0..6 {
         let writes = Shared.new_atomic(0u64)

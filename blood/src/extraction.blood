@@ -52,15 +52,17 @@ pub fn path_order(a: [str], b: [str]) -> std.Ordering {
     a.len().cmp(b.len())
 }
 
+/// The kind at an exact host path, which has the stored path of its bytes.
 priv fn host_kind(entries: [ExtractionEntry], path: [str]) -> str {
-    for entry in entries {
-        if entry.host.view_of() == path { return entry.kind.clone() }
-    }
+    let stored: Vec<str> = []
+    for name in path { stored.push(std.enc.hex_str(std.bytes.of_str(name))) }
+    if stored_place(entries, stored) is .Some(i) && entries[i].host.view_of() == path { return entries[i].kind.clone() }
     ""
 }
 
 /// Return an empty reason only for a confined exact-mode link.
-/// Check the current directory before consuming even a parent step.
+/// Check the current directory before consuming even a parent step. The
+/// entries stand in the order of their stored paths, with every name mapped.
 pub fn symbolic_target(entries: [ExtractionEntry], link: ExtractionEntry, reversible: bool) -> str {
     if reversible { return "symlink_mapping_undefined" }
     if link.host.is_empty() || link.target.is_empty() || link.target.contains(0) || link.target.contains(92) {

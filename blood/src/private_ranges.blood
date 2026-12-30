@@ -134,7 +134,7 @@ priv fn admit_private(work: SnapshotWork, size: u64, start: u64, e: PrivateExten
 priv fn private_frame(d: [u8], e: PrivateExtent, kind: u64) -> Envelope fails { SnapshotFailure } {
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(d, 0) else { fail .Identity }
-    if end != d.len() || end < 2 || d[..2] != b"\x8b\x02" { fail .Identity }
+    if end != d.len() || !begins_frame(d, 0, end) { fail .Identity }
     let f = read_envelope(mut w, d, 0, end, REGISTRY_VERSION, std.u64.MAX)
     if f.frame_type != .Some(kind) || f.fault != .None || !f.shaped || f.storage != .Plain { fail .Identity }
     let hashes = gts.hash.Contexts.new()
@@ -226,7 +226,7 @@ priv fn private_block(
     defer plain.zeroize()
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(plain, 0) else { fail .Structure }
-    let inner = read_inner(mut w, plain, end, false) catch { _ => { fail SnapshotFailure.Structure } }
+    let inner = read_inner(mut w, plain, end, REGISTRY_VERSION) catch { _ => { fail SnapshotFailure.Structure } }
     let body = plain.view_of()[inner.payload.from..inner.payload.to]
     let digest = gts.hash.Contexts.new().payload_digest(body)
     if inner.tag != 11 || inner.length != e.decoded || body.len() != e.decoded || digest != inner.digest

@@ -27,9 +27,10 @@ priv fn recipient_source(
     }
 }
 
+/// The suite names the column of visible empty graphs `suppressed`.
 priv fn source_projection(mut out: std.bytes.Bytes, selected: gts.StateSelection) -> bool {
     if selected is .Unavailable {
-        out.push_str(",\"visible\":null,\"empty_graphs\":null")
+        out.push_str(",\"visible\":null,\"suppressed\":null")
         return true
     }
     let .Found(state) = selected else { return false }
@@ -57,7 +58,7 @@ priv fn source_projection(mut out: std.bytes.Bytes, selected: gts.StateSelection
     }
     visible.sort()
     empty.sort()
-    out.push_str(",\"visible\":${std.json.encode(visible)},\"empty_graphs\":${std.json.encode(empty)}")
+    out.push_str(",\"visible\":${std.json.encode(visible)},\"suppressed\":${std.json.encode(empty)}")
     true
 }
 

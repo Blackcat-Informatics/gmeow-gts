@@ -243,7 +243,7 @@ test "P2 a lineage is compared only with a readable segment before it that state
     let present = start_segment(gts.hash.Contexts.new(), false, .Some(Predecessor { head: [7; 32], ordinal: 4 }), .None, false).finish()
     assert lineage_reasons(present, 0)? == [Option.Some(Reason.Ordinal)]
     let detached = present.clone()
-    detached[3] = 2
+    detached[3] = 4
     detached[4] = 23
     assert read(detached, ReadOptions {})?.segments[0].outcome == .LinksUnavailable
     assert lineage_reasons(detached, 0)?.is_empty()

@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn located_descriptor() -> DescriptorAssertion {
+    DescriptorAssertion { binding: SnapshotBinding { source: [1;32],variant: 1,audience: 1,dataset: [2;32],manifest: [3;32] },
+        kind: 1,revision: 1,payload: [4;32],coverage: 1 }
+}
+
+priv fn label_offer(trusted: bool,exclusion: bool) -> DescriptorOffer {
+    DescriptorOffer { name: "label",kind: 1,revision: 1,requirement: 2,coverage: 1,serves: [2],same_binding: true,
+        valid_payload: true,trusted,candidates: !exclusion,exclusion }
+}
+
+test "P10 QS-13 an assertion prunes only when it names the exact binding, manifest, law and payload" {
+    let located = located_descriptor()
+    assert located_descriptor().attests(located)
+    let other: Vec<DescriptorAssertion> = []
+    for i in 0..9 {
+        let claim = located_descriptor()
+        match i {
+            0 => claim.binding.source[31] ^= 1
+            1 => claim.binding.variant = 2
+            2 => claim.binding.audience = 2
+            3 => claim.binding.dataset[0] ^= 1
+            4 => claim.binding.manifest[0] ^= 1
+            5 => claim.kind = 2
+            6 => claim.revision = 2
+            7 => claim.payload[0] ^= 1
+            _ => claim.coverage = 3
+        }
+        other.push(claim)
+    }
+    let request = DescriptorRequest { invocation: "accelerator",class: 2,complete: true,rows: ["r1","r2"] }
+    request.offers.push(label_offer(true,false))
+    let used = decide_descriptors(request)?
+    assert used.outcome == "exact" && used.findings.is_empty() && used.used == ["label"]
+    for claim in other {
+        assert !claim.attests(located)
+        // Without an attestation the core rows stand and the descriptor contributes nothing.
+        request.offers[0].trusted = claim.attests(located)
+        let plain = decide_descriptors(request)?
+        assert plain.outcome == "exact" && plain.findings == ["unverified"] && plain.used.is_empty()
+        assert plain.rows == .Some(["r1","r2"])
+    }
+    // An exclusion that nothing attests proves no absence on an incomplete core.
+    let open = DescriptorRequest { invocation: "required",class: 2,complete: false,rows: [] }
+    open.offers.push(label_offer(false,true))
+    let doubt = decide_descriptors(open)?
+    assert doubt.outcome == "incomplete" && doubt.findings == ["unverified"]
+    open.offers[0].trusted = true
+    assert decide_descriptors(open)?.outcome == "absent"
+    // A descriptor of another binding is rejected, not treated as a candidate.
+    request.offers[0] = label_offer(true,false)
+    request.offers[0].same_binding = false
+    let foreign = decide_descriptors(request)?
+    assert foreign.findings == ["binding"] && foreign.used.is_empty() && foreign.rows == .Some(["r1","r2"])
+}

@@ -14,6 +14,8 @@ pub struct ForwardLink {
     pub effective: Option<[u8; 32]>
     pub pending: bool
     pub fault: Option<Reason>
+    /// Whether a field rule fails the framing test, judged at registry version 1.
+    priv unframed: bool = false
     pub transparent: bool
     /// Charge due before a candidate test, absent on a per-frame refusal.
     pub debit: Option<u64>
@@ -30,6 +32,8 @@ pub struct LinkStep {
     priv envelope: Option<Envelope> = .None
     priv opener: bool = false
     priv canonical: bool = false
+    /// Whether the kind alone fails the framing test, judged at registry version 1.
+    priv unframed: bool = false
     priv lost: bool = false
     priv opaque: bool = false
 }
@@ -51,6 +55,8 @@ pub fn ForwardLinks.new(offset: u64, cap: Capacity) -> ForwardLinks {
     ForwardLinks { next: offset, stored_limit: cap.stored_bytes_per_frame, decoded_limit: cap.decoded_bytes_per_frame }
 }
 
+/// A misuse of the forward link walk. The items were out of order, incomplete, or longer than
+/// the prefix that was kept.
 @derive(Copy, Eq, Show)
 pub enum LinkError {
     OutOfOrder
@@ -103,13 +109,14 @@ priv fn link_item(
         return step
     }
     let .Some(e) = envelope else {
-        step.malformed_head = malformed_item_head(d, kind, c.registry)
+        step.malformed_head = malformed_item_head(d, kind, c.registry, REGISTRY_VERSION)
+        step.unframed = malformed_item_head(d, kind, c.registry, 1)
         step.opaque = step.malformed_head || kind != .Some(OFFSETS) && kind != .Some(LOCATOR)
             && kind != .Some(SNAPSHOT_LOCATOR)
         if c.registry != 0 && !step.malformed_head {
             if kind == .Some(OFFSETS) {
                 step.lost = try { read_offsets(d, 0, [])? } is .Err(_)
-            } else if kind == .Some(LOCATOR) || kind == .Some(SNAPSHOT_LOCATOR) {
+            } else if kind == .Some(LOCATOR) {
                 step.lost = try { read_distance(d, 0)? } is .Err(_)
             }
         }
@@ -131,7 +138,7 @@ priv fn link_item(
     let link = ForwardLink {
         offset: item.offset, link: if linked { .Linked } else { .Broken }, computed, effective,
         pending: !linked && !transparent && !at_limit && computed is .Some(_) && stored is .Some(_),
-        fault: e.fault, transparent,
+        fault: e.fault, unframed: e.unframed, transparent,
         debit: if payload_admission(e, c.stored_limit, c.decoded_limit) is .Ok(a) { .Some(a.length) } else { .None },
     }
     if !transparent && effective is .Some(id) { c.last = id }
@@ -142,10 +149,10 @@ priv fn link_item(
 }
 
 /// P1 framing test 1 does not need the remainder of the item.
-priv fn malformed_item_head(d: [u8], kind: Option<u64>, registry: u64) -> bool {
+priv fn malformed_item_head(d: [u8], kind: Option<u64>, registry: u64, reader: u64) -> bool {
     let .Some(k) = kind else { return true }
     let p: u64 = 0
     let .Ok(n) = try { gts.cbor.read_array(d, mut p)? } else { return true }
     if try { gts.cbor.read_uint(d, mut p)? } is .Err(_) { return true }
-    k == 0 || k == FRAME && n != 11 || k > SNAPSHOT_LOCATOR && registry == REGISTRY_VERSION
+    k == 0 || k == FRAME && n != 11 || value_fault(item_kind_version(k), registry, reader) is .Some(_)
 }

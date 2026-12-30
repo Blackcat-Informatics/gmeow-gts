@@ -17,6 +17,7 @@ pub struct SummaryTerm {
 /// separate from this local digest.
 pub fn SummaryTerm.key(t: SummaryTerm) -> [u8; 32] { t.digest }
 
+/// The membership key of an IRI.
 pub fn SummaryTerm.iri(iri: str) -> SummaryTerm {
     let bytes = std.bytes.Bytes.new()
     bytes.push_bytes(b"\x82\x01")
@@ -24,6 +25,7 @@ pub fn SummaryTerm.iri(iri: str) -> SummaryTerm {
     SummaryTerm { kind: 1, digest: std.crypto.sha256(bytes) }
 }
 
+/// The membership key of a blank node, which is local to its segment.
 pub fn SummaryTerm.blank(segment: u64, label: [u8]) -> SummaryTerm {
     SummaryTerm { kind: 3, segment: .Some(segment), digest: std.crypto.sha256(blank_symbol(0, label).source) }
 }

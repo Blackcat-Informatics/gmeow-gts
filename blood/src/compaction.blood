@@ -5,18 +5,21 @@ namespace gts
 
 
 
+/// The content to compact, the whole file or the segment with the given ordinal.
 @derive(Copy, Eq, Show)
 pub enum CompactScope {
     File
     Segment(u64)
 }
 
+/// The scope of a compaction and the profile that its output declares.
 @derive(Copy, Eq, Show)
 pub struct CompactOptions {
     pub scope: CompactScope = .File
     pub profile: Option<u64> = .None
 }
 
+/// Why a compaction has no output and no recorded stop.
 @derive(Copy, Eq, Show)
 pub enum CompactError {
     NoFold
@@ -34,6 +37,7 @@ pub enum CompactionResult {
     Stopped { code: FindingCode, reason: Option<Reason> }
 }
 
+/// Append the P7 `compaction_result`.
 pub fn CompactionResult.encode(result: CompactionResult, mut out: std.bytes.Bytes) {
     match result {
         .Written(bytes) => {

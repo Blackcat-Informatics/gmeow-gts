@@ -25,9 +25,11 @@ pub struct L1Line {
     pub count: u64 = 0
 }
 
+/// The rule of L1 section 3 that an input line breaks.
 @derive(Copy, Eq)
 pub enum L1InputReason { Slot, Count, Repeated, Kind }
 
+/// Why a labelling has no result, for an invalid line, an invalid graph or an exhausted limit.
 pub enum L1Refusal {
     Input(L1InputReason)
     Graph { variant: u8, source: Option<Vec<u8>> }
@@ -43,6 +45,7 @@ pub struct L1Entry {
     pub copy: u64
 }
 
+/// The canonical labels, the canonical lines in order, their digest and the counts of the run.
 pub struct L1Result {
     pub entries: Vec<L1Entry>
     pub lines: Vec<std.bytes.Bytes>

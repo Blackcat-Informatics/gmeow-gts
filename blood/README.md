@@ -261,6 +261,16 @@ padding. It records the original tear and the filler in separate marks. The
 filler belongs to the preceding bytes and contributes nothing to the new parity
 stream. A terminal wire depth refusal can still prevent discovery of a restart.
 
+### Close a finished file later
+
+A writer can leave its last segment open. `gts.closing_suffix(bytes, options)`
+returns the closing index and the locator that close it. Append the result
+at the original length. The call reads the whole file and writes only claims
+that this read verified. It returns a full index, or a structural index when
+labelling is refused. It adds no commit and no parity. `CloseRefusal` names
+the reason when the file has an incomplete read, another registry version or
+a closing form already.
+
 Use `Writer.for_marked_append(mut file, options, marks)` to add hostile
 marks. A nonempty list starts a resync item even at byte zero. Each
 `HostileMark` names the upcoming scope or a nonempty byte range within
@@ -703,8 +713,9 @@ also gives its directory index. A term by reference carries its
 digest and length. No value is rebuilt. Suppression gives each row a
 visibility when the query requests it.
 
-The reader checks the locator, index and offsets, requires a registry 3
-opener and verifies each fetched frame against its local predecessor.
+The reader checks the locator, index and offsets, requires an opener with a
+registry version from 1 to 3 and verifies each fetched frame against its local
+predecessor. A structural index needs version 3.
 It checks direct dependencies of stored references once and follows
 no second hop. A present `answer.reason` means unknown. The reader
 withholds all items and terms on failure. After the opener passes,
@@ -724,8 +735,10 @@ establish authenticity, a complete graph fold or full conformance.
 
 `ReadOptions` sets per-frame stored and decoded limits, read-wide item, decoded, formed,
 rebuilt and labelled byte limits, a line limit for each fold and an optional input failure. Each read covers the whole supplied input.
-The reader uses registry 3. A different positive registry declaration gives
-`UnsupportedRegistryVersion` and the reader applies the foreign declaration rules.
+The reader implements registry version 3 and reads segments of versions 1 and 2 with the values
+that those versions assign. A value from a later version than its segment declares is malformed.
+A segment that declares a version above 3 gives `UnsupportedRegistryVersion`, and P1 section 3.3
+decides what happens to its unknown values. The writer declares version 3 only.
 
 By default the reader ignores advisory marks. Set `ReadOptions.marks`
 to `.Some(MarkLimits { ... })` to apply the eight P7 limits to applicable
@@ -841,15 +854,39 @@ compilation work and compiler storage. Each dirty byte costs eight bytes of stor
 its offset. Use `refusal` for the first refused resource and requested total. These logical charges do not
 measure physical process memory.
 
-Use `read_state_number` and `edit_state_number` for a logical image
-whose resolved layout contains only numeric and enum fields. Supply the
-page lengths and the complete list of `StateNumber` fields in ID order.
+Use `resolve_state(definition, assets)` to decode a P12 state definition
+with the schema, layout and dictionaries that it pins. The assets are the
+files of the release, each once. It checks every record, resolves the
+fields in ID order and validates the initial image. Each object in that
+image must name exactly one of the assets. A pin or an object without an
+asset gives `Incomplete`. The caller binds the assets to an admitted
+release first.
+
+```blood
+let state = gts.resolve_state(definition, assets)?
+let pages = state.definition.pages
+let digest = gts.read_state_bytes(image, pages, state.fields, 5, 0)?
+gts.edit_state_number(mut image, pages, state.fields, 2, 0, .Some(46))?
+gts.check_state_objects(image, state.fields, pins)?
+```
+
+`StateDefinition.decode` reads a definition alone. For an epoch after
+zero, call `check_state_migration` with the migration record, the
+preceding definition and the pins of that epoch from independent
+evidence. It never follows an earlier migration.
+
+Each `StateField` has a `StateKind`. Use `read_state_number` and
+`edit_state_number` for numbers and enums. Use `read_state_bytes` and
+`edit_state_bytes` for byte strings and for the digests of objects.
+Supply the page lengths and the complete list of fields in ID order.
 Use the low bits of a two's complement value at the field width for
 signed values and bounds. Supply the sorted codes of an admitted enum
 dictionary. An absent value clears its bits and its presence bit.
-Both calls validate the whole image. A refused edit leaves it unchanged.
+Every call validates the whole image. A refused edit leaves it unchanged.
+An edit of an object does not resolve it. Call `check_state_objects` with
+the pins that the release admits before you publish the image. A guest can
+transfer numeric fields only.
 
-The caller resolves the definition and verifies the dictionary pins.
 An edit changes the supplied image in memory. It does not publish a
 generation or establish the currency of a working file.
 
@@ -1047,6 +1084,50 @@ a single native layout without descriptors. Core scans can read
 a manifest with a descriptor catalog without fetching that catalog.
 They establish neither authority nor freshness. The caller must
 supply a trusted binding and keep the representation fixed.
+
+Descriptors can speed a query without changing its result. Build one
+`DescriptorAssertion` from what the catalog located and one from the
+claim, and call `attests`. The claim must name the same source state,
+variant, audience, dataset, manifest, kind, revision, coverage and payload.
+Pass the answer as `trusted` in the `DescriptorOffer`. `decide_descriptors`
+then uses the descriptor to prune, or keeps the core rows and reports
+`unverified`.
+
+### Verify a certified archive
+
+`gts.verify_archive` checks the P11 carriers of one archive and purpose.
+Every trusted input comes from the caller in an `ArchivePolicy`, and none
+comes from the file.
+
+- `grants` lists the admitted certificates. An `ArchiveGrant` holds the exact
+  leaf, its direct issuer and a role: `1` for ML-DSA, `2` for SLH-DSA and `3`
+  for the timestamp authority. Give `sequences`, `times` or both. A grant
+  without an interval makes the policy invalid.
+- `allowed` lists object identifiers. It must name every issuer key,
+  certificate signature, list signature, timestamp key and digest in use.
+- `external` holds the revocation lists for policy 1. Policy 2 carries its own.
+- `now`, `max_age`, `timestamp_policy` and the work limits complete the policy.
+  Set `checkpoint` to the last head that you accepted.
+
+Leaves can have different issuers. Each issuer needs exactly one list that
+is current at the evaluation time. A second list from the same issuer makes
+its status ambiguous, and the result is `Untrusted`.
+
+| Key | Certificates and revocation lists | Timestamps |
+|---|---|---|
+| RSA | `RSASSA-PKCS1-v1_5` with SHA-256, SHA-384 or SHA-512 | The same three digests |
+| ML-DSA-87 | Pure signature | SHA-512 or `SHAKE256` |
+| SLH-DSA-SHA2-256s | Pure signature | SHA-512 |
+
+Accept the file only for `Certified`. For every other status, `chain` still
+holds the carriers that passed, unless a later revocation withdrew them.
+`hashes` and `signers` give the outcome of each digest and signer of the last
+carrier that was read. `algorithms` reports each algorithm that the accepted
+chain relied on, by purpose.
+
+RSA keys need 2048 to 8192 bits and the exponent 65537. A timestamp can carry
+fractions of a second, an accuracy, an ordering flag, a nonce, the name of the
+authority and extensions that are not critical.
 
 ### Check local recipient visibility
 
@@ -1386,6 +1467,10 @@ including signatures. A co-signature change requires a new checkpoint.
 | P7 | Sparse graph and unit queries, whole-input report and ordered content, hostile mark limits, exact-byte binding, whole-observation checkpoint policy, canonical checks and compaction, visibility, omitted items and file end |
 | P8 | Direct keys, X-Wing recipient wrapping and unwrapping, single-key segment writing, inner frames, encrypted member indexes and seal scope |
 | P9 | Conversion of deterministic first-generation graph sources, metadata, blob declarations, suppression, index checks and sidecar proof verification |
+| P10 | Paged snapshot writing and reading, catalogs, descriptors, query evidence, release history and range admission |
+| P11 | Certification carriers, both policies, trusted time, revocation and archival renewal |
+| P12 | State definitions with numeric, byte string and object fields, working state pages, recovery, publication, retry, handoff, executable descriptors and metered numeric guests |
+| Profiles | Bundle, container, dist, files and stream checks, their writers, and safe extraction in a separate package |
 
 The reader checks the size of each segment fold and the file fold before
 labelling. It counts rows, entries, blob declarations, typed values and nested
@@ -1675,6 +1760,16 @@ blood build conformance.main -o ../.stage/blood-observe
 ../.stage/blood-observe ../vectors/v2 P1 P2 P3 P4 P5 P6 P7 P8
 ```
 
+### Evidence made outside Blood
+
+`evidence/p11` holds certificates, revocation lists, statement signatures and
+timestamps for the P11 algorithms that the corpus does not use. OpenSSL made
+the signatures and the Python reference engine framed the carriers. Some tokens
+in `tokens.json` are signed correctly and break one rule each, so a refusal
+shows that the rule is checked. `make_evidence.py` makes the whole set again
+with new keys. The tests read these files, so run them from the `blood`
+directory. The engine package itself declares no capability to read files.
+
 ### Check specification lines and shared cryptographic examples
 
 Run these commands from the repository root. `SPEC_ROOT` names the checkout
@@ -1699,15 +1794,24 @@ no evidence of implementation behavior. Rows checked only for document structure
 have status `structure`. The `witnessed` count excludes these rows.
 Each entry in `line_witnesses.json` binds a part, inclusive line range,
 SHA-256 of the joined lines without a final newline and a test name,
-shared description or corpus job identifier. A suffix such as `#0..9`
+shared description or corpus job identifier. A range such as `0..9` after the job sign
 requires all ten jobs from the same description. A missing job or a
 difference in any scheduled field fails the check. Supply `--expanded` with the
-expanded corpus for this revision to include individual jobs. The checker
-replays each named current job and requires exact agreement on all fields.
+expanded corpus for this revision to include individual jobs. With
+`--reader-pairs` the checker then replays every current job of the corpus, cited
+or not. Each job must agree on all scheduled fields or have an entry in
+`unresolved_jobs.json`. An entry names the job, its class, the fields that must
+still agree and the reason for the others. The classes separate a missing input,
+a record made with an earlier registry version, a record that disagrees with the
+text, a summary that omits part of an exact full result, an input that differs from
+its recorded result, a case that the text leaves open, and a record that differs in
+display order only. The check fails on a
+difference outside the entry. It also fails when a listed job agrees in full, so
+the list cannot outlive its reasons. No row can cite a listed job.
 Without this option, those jobs contribute no evidence.
 With `--observer`, Blood also compares the label of every profile check with
-its document. With `--reader-pairs`, it compares the distribution verdict
-of the four current PF-dist descriptions.
+its document. With `--reader-pairs`, it also compares the distribution verdict
+of the current PF-dist record that has one.
 Review both the passage and the assertion before adding a binding.
 A witness means the test exercises behavior in that passage. It gives no
 assurance about other conditions on the same line. Changed text or an
@@ -1726,11 +1830,9 @@ Exactly one invocation must match every scheduled field. The two records
 must agree after the generation claim, including any second copy of the
 record. The comparison reports matches by selector separately. It assigns
 no default. The paired checks witness the claim tags and equality of
-the rest of the record for second-generation inputs. With this option every current
-job outside the exact comparisons must be a paired read. For each such
-job the checker also compares the ordinary invocation with `second_only`
-and requires the only difference from the scheduled result to be the
-reader claim. It lists these conditional matches separately.
+the rest of the record for second-generation inputs. A job that differs from
+an ordinary call in the reader claim alone is a conditional match. The checker
+lists these matches separately, and a row that cites one names the claim.
 
 P7-2 and P9-1 require the reader's own claim. The ordinary Blood reader
 claims `second_only` because it implements only part of S1. P7-10 requires
@@ -1858,8 +1960,8 @@ observations were produced. Run the comparison to check their values.
 The P4 replay checks the gear table, cut boundaries, restarts, end cases,
 one-byte step and golden stream. The `--chunking` option runs just these
 checks. Both compare the supplied golden stream with its BLAKE3
-definition and check the cuts after a one-byte insertion and in the
-lowercase hexadecimal text derived from the stream.
+definition. The golden case states no input for its `stream_insert` and
+`text` lists, so neither check compares them.
 
 The P4 replay also checks unit and payload digests for `abc`, the empty
 input and the supplied 1 MiB stream. It reproduces every byte of the
@@ -1869,6 +1971,10 @@ To replay one description, give its path relative to the expanded corpus directo
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
 The observer accepts inline read results and separate binary result files.
 A selection without current reads or standalone operation checks exits with status 2.
+A part or description with a difference from a current record exits with status 1. P1, P2 and
+P5 do so for the differences that `unresolved_jobs.json` explains. Differences from historical
+records are printed and do not change the status. P8 reads four sealed files with about a
+million members each and takes several minutes.
 
 For P1 the observer compares integer and length heads, the first
 serialization error, hash contexts, frame and storage preimages,
@@ -1897,13 +2003,8 @@ File proofs use whole observations of both files. The observer reproduces
 the bytes of successful file proofs and checks the named finding when
 a case supplies only its code and reason.
 
-For P5 source indexes the observer compares admitted claims, findings,
-commit identifiers, the supplied fold counts and encoded selections.
-It resolves the fixture's term digests to query terms before selection.
-For P5 segment summaries the observer compares the individual claims,
-findings, delivered terms and encoded selections under whole access.
-For the P5 substring corpus the observer compares key lists, whole-read
-claims and findings, encoded unit selections and exact scan offsets.
+The part replay skips the P5 source indexes, segment summaries and
+substring indexes. The `--jobs` replay compares their complete results.
 For ordered collections it checks repeated selections, the exact output
 limit and refusal one byte below that limit. It compares offsets across
 unit boundaries, preserves independent streams and checks incomplete
