@@ -76,6 +76,8 @@ Package release numbers below identify the software being released.
 
 ### Fixed
 
+- The Rust, Python, Go and TypeScript v2 readers count a damaged region that stands before the first accepted resync item in
+  `left_out` (P1-102, P7-79). They gave `0` for a file whose only loss was such a region, which reads as a file that lost nothing.
 - Frame signatures now honour the signing algorithm declared in the COSE
   protected header (§9.2: readers MUST honour the declared algorithm). Rust,
   Python, Go, TypeScript (including the browser WebCrypto path), Kotlin and

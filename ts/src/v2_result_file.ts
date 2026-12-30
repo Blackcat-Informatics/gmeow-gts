@@ -81,12 +81,9 @@ export function leftOut(
     opaqueFrames: readonly number[],
 ): bigint {
     let count = 0n;
-    if (
-        wire.prefixFailure?.reason === "torn_tail" &&
-        wire.segments.length > 0
-    ) {
-        count++;
-    }
+    // The bytes before the first accepted resync item count once, as a torn tail or as a
+    // damaged region that no segment holds (P1-102, P7-79).
+    if (wire.prefixFailure !== undefined && wire.segments.length > 0) count++;
     wire.segments.forEach((segment, ordinal) => {
         if (openerOutcome(segment) !== "readable") {
             count += BigInt(segment.items.length - 1);

@@ -55,6 +55,7 @@ bindings:
     - gmeow_gts::test_crate::v2_registry_versions::a_frame_value_is_unknown_only_above_the_version_of_the_reader
     - gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader
     - gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing
+    - gmeow_gts::test_crate::v2_registry_versions::the_bytes_before_a_first_resync_item_are_left_out_once
   examples:
     - gmeow_gts::v2::reader::read_wire
 depends: []
@@ -76,6 +77,9 @@ A caller that holds the bytes of a file needs to know which format generation wr
 
 **Framing test.** The framing test judges every item as a reader of registry version 1 does. The content of a frame type that version 1 does not hold is not judged. An opener that only a later reader finds unreadable begins its segment and starts no scan. The items of that segment are delimited and counted. When its hash algorithm is one of version 1, the links, the field rules and the grammar of the closing items still decide where framing is lost in it. The segment reports none of these judgements.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing -->
+
+**Bytes before the first segment.** When a file continues at an accepted resync item, the bytes before that item belong to no segment. The reader reports them as a torn tail or as undelimitable input. The read result counts them once in `left_out` in either case.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::the_bytes_before_a_first_resync_item_are_left_out_once -->
 
 **Stored reference.** A frame stored as a reference takes the payload of an earlier ordinary frame of its segment: the target has the same frame type, carries its own payload and is linked or healed. A target that is missing, of another type, itself a reference or unlinked leaves the payload of the referring frame damaged, and a target payload that is unchecked leaves it unchecked for the same reason.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment -->
@@ -174,6 +178,7 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_registry_versions::a_frame_value_is_unknown_only_above_the_version_of_the_reader` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::a_header_value_is_unknown_only_above_the_version_of_the_reader` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::the_bytes_before_a_first_resync_item_are_left_out_once` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_directory_claim_over_a_damaged_covered_frame_is_unverified` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_checked_by_the_claims_of_an_index` | test | [Constraints](#constraints) |

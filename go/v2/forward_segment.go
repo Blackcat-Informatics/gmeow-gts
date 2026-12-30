@@ -150,7 +150,9 @@ func (r *forwardResults) receive(batch forwardBatch) {
 			}
 		case event.note != nil:
 			if event.fileNote || len(r.result.File.Segments) == 0 {
-				if event.note.Code == FindingTornTail {
+				// Before the first segment no item stands for a damaged region (P1-102, P7-79).
+				if event.note.Code == FindingTornTail ||
+					event.note.Code == FindingUndelimitableInput && len(r.result.File.Segments) == 0 {
 					r.result.File.LeftOut++
 				}
 				r.result.File.Findings = mergeFindings([]stepFinding{*event.note}, r.result.File.Findings)

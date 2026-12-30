@@ -157,7 +157,12 @@ impl Boundaries {
         }
         framing.sort();
         framing.dedup();
-        file.left_out = count(torn.len())?;
+        // The bytes before an accepted resync item that no segment holds are a damaged region of
+        // the file when they are not a torn tail, and count once (P1-102, P7-79).
+        let damaged_prefix = read
+            .prefix_failure
+            .is_some_and(|prefix| prefix.reason == FramingReason::UndelimitableInput);
+        file.left_out = count(torn.len())?.saturating_add(u64::from(damaged_prefix));
         file.findings.extend(framing);
         if let Some(refusal) = read.resync_refusal {
             file.findings.push(refused(refusal)?);
