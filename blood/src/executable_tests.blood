@@ -160,3 +160,34 @@ test "P12 external authority cannot widen an operation or infer write access" {
     let beyond = try { admit_numeric(e,fields,g)? }
     assert beyond is .Err(.Denied)
 }
+
+test "P3 a frame referent resolves to an executable frame that neither names nor changes a state" {
+    for opaque in [false, true] {
+        let w = Writer.new()
+        write_iris(mut w, ["urn:asset"])
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x81\x01")
+        let descriptor = if opaque { descriptor_sample(b"\x82\x61x\x61x", b"\x80", b"\x80") }
+            else { descriptor_sample(b"\x80", b"\x80", b"\x80") }
+        let id = emit(mut w, EXECUTABLE, c, descriptor)
+        let binding = std.bytes.Bytes.new()
+        binding.push_bytes(b"\x81\x01")
+        let payload = std.bytes.Bytes.new()
+        payload.push_bytes(b"\x81\x82\x82\x01\x00\x82\x02")
+        put_bytes(mut payload, id)
+        let _ = emit(mut w, 6, binding, payload)
+        let name = w.commit()
+        let d = w.finish()
+        let r = read(d, ReadOptions {})?
+        let f = r.segments[0].frames[1]
+        assert f.fold == (if opaque { Fold.Opaque(.Malformed) } else { Fold.NotContent })
+        assert r.segments[0].frames[2].findings.is_empty()
+        assert graph_state(d, ReadOptions {}, id)? is .Missing
+        let selected = graph_state(d, ReadOptions {}, name)?
+        if opaque { assert selected is .Unavailable }
+        else {
+            let .Found(state) = selected else { fail BadIndexFixture {} }
+            assert state.content.bindings.len() == 1 && state.content.lines.is_empty()
+        }
+    }
+}

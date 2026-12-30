@@ -892,6 +892,14 @@ flush pending writes and reread the segment from storage in that order.
 The result gives the committed generation, a conflict or an indeterminate
 outcome with its diagnostic. A retry has no write or guest interface.
 
+Before trusting a release, list each asset of the admitted view with its
+pins in `StateAsset` and call `check_state_references` from the root
+asset. It returns the number of references followed. A cycle fails with
+`Invalid` and an absent asset with `Incomplete`. A path of more than 32
+references, a record with more than 1024 references, more than 1024
+observations or a record type over 1 MiB fails with `Capacity`. A page
+layout over 4096 pages or 65536 bytes per page also fails with `Capacity`.
+
 `FrozenSource.manifest` encodes a frozen image without a graph or projection.
 Use `StateHead.freshness` with an independently admitted head. The observer
 rebuilds the signed crate example with public test material and checks

@@ -197,3 +197,95 @@ test "P5 invalid erasure systems leave the supplied parity rows untouched" {
     assert !field.solve([0, 1, 2], [0, 1, 2], mut rhs)
     assert rhs == original
 }
+
+/// Bytes without a period, so that a shifted span differs in every shard.
+priv fn mixed_bytes(size: u64, seed: u64) -> Vec<u8> {
+    let data: Vec<u8> = []
+    let x = seed
+    for i in 0..size {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        data.push((x & 255).to_u8())
+    }
+    data
+}
+
+test "P5 a parity frame that fails the envelope test is an item that shifts every later span" {
+    let w = Writer.new()
+    let _ = w.blob(mixed_bytes(SPAN_MAX + 8192, 7), .None)
+    let _ = w.blob(mixed_bytes(SPAN_MAX, 9), .None)
+    let _ = w.commit()
+    let original = w.finish_with_parity()
+    let sound = read_sound(original, ReadOptions {})?.segments[0].frames
+    assert sound.len() == 6
+    for i in [1u64, 3, 5] { assert sound[i].frame_type == .Some(PARITY) && sound[i].findings.is_empty() }
+    // No item kind has the code nine, so the item is no frame.
+    let d = original.clone()
+    d[sound[1].offset + 1] = 9
+    let r = read(d, ReadOptions {})?
+    let frames = r.segments[0].frames
+    assert frames.len() == 5 && r.segments[0].items == 7 && r.repaired_copy == .None
+    assert frames[0].findings.is_empty() && frames[1].findings.is_empty() && frames[1].fold == .Folded
+    // The second span starts in the first blob and keeps its bytes up to
+    // the opaque item. That item explains the shards that it overlaps.
+    let start = sound[1].offset - SPAN_MAX
+    let first = start / 4096
+    let last = (start + sound[1].length - 1) / 4096
+    let second = frames[2].findings
+    assert second.len() == 3 && second[2].code == .RepairFailed
+    assert second[0].code == .ParityMismatch && second[0].count == .Some(1024 - first)
+    assert second[1].code == .ParityUnexplained && second[1].count == .Some(1023 - last)
+    // The third is a short span. Its end is no longer the end of the items.
+    assert frames[4].findings.len() == 1 && frames[4].findings[0].code == .ParityStale
+}
+
+test "P5 a damaged region is one item of its length for the offsets of the segment" {
+    for split in [false, true] {
+        let w = Writer.new()
+        if split { let _ = w.blob(b"first", .None) }
+        let _ = w.blob(mixed_bytes(SPAN_MAX, 5), .None)
+        let _ = w.commit()
+        let d = w.finish_indexed(true)?
+        let sound = read_sound(d, ReadOptions {})?.segments[0]
+        assert sound.findings.is_empty()
+        // Framing is lost at the first frame and resumes at the parity frame.
+        d[sound.frames[0].offset] = 0xff
+        let s = read(d, ReadOptions {})?.segments[0]
+        assert s.frames[0].frame_type == .Some(PARITY)
+        assert s.items == sound.items - (if split { 1 } else { 0 })
+        let count: u64 = 0
+        for f in s.findings { if f.reason == .Some(.IndexOffsets) { count += 1 } }
+        assert count == (if split { 1 } else { 0 })
+    }
+}
+
+test "P5 a parity candidate is refused at its first wrong element before the next one is read" {
+    let k = gts.hash.Contexts.new()
+    let d = protected_blob(3500)
+    let r = read_sound(d, ReadOptions {})?
+    let f = r.segments[0].frames[2]
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker, d, f.offset, d.len(), REGISTRY_VERSION, 0)
+    assert try { read_parity_candidate(k, d, f.offset, [])? } is .Ok(c) && c.end == d.len()
+    // The offset of one head and the byte that spoils it. The input
+    // then ends directly behind that head.
+    let cases = [
+        (f.offset, 0x8au8), (f.offset + 1, 0x03), (f.offset + 2, 0x0f), (f.offset + 3, 0xf5), (f.offset + 4, 0xf4),
+        (e.at[4], 0x84), (e.at[4] + 1, 0x02), (e.at[5], 0x38), (e.at[6], 0x41),
+        (e.at[7], 0x82), (e.at[7] + 1, 0x02), (e.at[8], 0x58), (e.at[9], 0x41), (e.at[10], 0x81),
+    ]
+    for (at, value) in cases {
+        let bad = d.clone()
+        bad[at] = value
+        let full = try { read_parity_candidate(k, bad, f.offset, [])? }
+        let .Err(a) = full else { fail BadIndexFixture {} }
+        let size: u64 = match bad[at] & 31 { 24 => 2, 25 => 3, 26 => 5, _ => 1 }
+        // The first five bytes are compared as one and the content
+        // record is one element.
+        let end = if at < f.offset + 5 { f.offset + 5 } else if at < e.at[5] { e.at[5] } else { at + size }
+        let cut = try { read_parity_candidate(k, bad[..end], f.offset, [])? }
+        let .Err(b) = cut else { fail BadIndexFixture {} }
+        assert a.reason == b.reason && a.at == b.at && a.at <= end
+    }
+}

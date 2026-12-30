@@ -451,3 +451,53 @@ test "P1 a failed request discards pending resync and records the actual offset 
         assert failed.segments[0].length == boundary
     }
 }
+
+/// A blob under parity, a byte that begins no item, the parity frame with
+/// a changed payload and a second segment behind a resync item.
+priv fn charged_candidate() -> (Vec<u8>, u64) fails { ReadStopped } {
+    let sound = protected_blob(200000)
+    let f = read(sound, ReadOptions {})?.segments[0].frames[2]
+    let d = sound.slice(0, f.offset)
+    d.push(0xff)
+    append(mut d, sound[f.offset..])
+    d[d.len() - 36] ^= 1
+    let opener = resync_item(d.len())
+    let w = Writer.new()
+    w.last = w.keys.resync_id(opener.view_of()[1..opener.len() - 34])
+    w.opener_id = w.last
+    w.peaks = new_peaks(w.last)
+    w.out = move opener
+    let _ = w.blob(b"tail", .None)
+    let _ = w.commit()
+    append(mut d, w.finish())
+    (d, parity_payload_length(f.offset - PLAIN.len()) ?? 0)
+}
+
+test "P7 only whole access charges a parity candidate and only forward access then tests the resync candidate" {
+    let (d, size) = charged_candidate()?
+    assert size > 4096 + 4
+    // The candidate, the resync test and the last blob after the first blob.
+    for limit in [200000 + size + 4096 + 4, 200000 + size + 4096 + 3, 200000 + size - 1] {
+        let cap = Capacity { decoded_bytes_per_read: limit }
+        let live = forward_report(d, cap)?
+        assert live.segments.len() == 2
+        assert live.segments[1].frames[0].payload == .Verified
+        assert finding_count(live.segments[0].findings, .ExceedsCapacity) == 0
+        let whole = read(d, ReadOptions { capacity: cap })?
+        let refused = finding_count(whole.segments[0].findings, .ExceedsCapacity)
+        if limit < 200000 + size {
+            assert whole.segments.len() == 1 && refused == 1
+            for x in whole.segments[0].findings {
+                if x.code == .ExceedsCapacity { assert x.reason == .Some(.TotalDecoded) && x.count == .Some(200000 + size) }
+            }
+        } else {
+            assert whole.segments.len() == 2 && refused == 0
+            let blob = whole.segments[1].frames[0]
+            if limit == 200000 + size + 4096 + 4 { assert blob.payload == .Verified }
+            else {
+                assert blob.payload == .Unchecked(.ExceedsCapacity)
+                assert finding_count(blob.findings, .ExceedsCapacity) == 1
+            }
+        }
+    }
+}

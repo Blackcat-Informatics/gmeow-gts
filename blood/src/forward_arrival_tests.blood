@@ -271,3 +271,66 @@ test "P5 a healed index checks the prefix before its leaf and a witness uses the
         assert check.position == 2 + i && check.head_matches && check.root_matches
     }
 }
+
+test "P7 a structural index delivers its three claims by their codes" {
+    let w = Writer.new()
+    let p = Pack.new()
+    let digest = p.blob(b"member", .None)
+    let _ = w.pack(move p)?
+    write_index(mut w, .None)
+    let d = w.finish()
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
+    let claims = checked_step(mut wire, mut frames, mut credit, d, mut at)?.arrivals.items
+    assert claims.len() == 4 && claims[0].record.kind == 8
+    let codes = [2u64, 3, 7]
+    for i in 0..3 {
+        let r = claims[i + 1].record
+        assert r.kind == 7 && r.index == codes[i] && r.status == 6 && r.open.is_empty()
+    }
+    assert claims[3].value is .Claim(.PackMembers(rows)) && rows.len() == 1 && rows[0].digest == digest
+}
+
+test "P7 a frame refused for depth in its payload keeps its result and gives no arrival" {
+    let typed: Vec<u8> = b"\x82\xa0".to_vec()
+    append(mut typed, Vec.filled(1030, 0x81u8))
+    // A broken link, a wrong flag, and a critical frame of unknown type before it.
+    for case in 0..3 {
+        let w = Writer.new()
+        if case == 2 { let c = std.bytes.Bytes.new(); c.push_byte(0x80); let _ = emit(mut w, 99, c, b"") }
+        else { let _ = w.blob(b"before", .None) }
+        if case == 0 { w.last = [9; 32] }
+        let content = std.bytes.Bytes.new()
+        content.push_bytes(b"\x81\x01")
+        let at = w.out.len()
+        let _ = emit(mut w, 6, content, typed)
+        if case == 1 { w.out.set(at + 3, 0xf4) }
+        let _ = w.commit()
+        let d = w.finish()
+        if case == 2 { d[3] = 4; d[13 + 2] = 0xf5 }
+        if case > 0 { relink(mut d) }
+        let live = ForwardRead.new(Capacity {})
+        let next: u64 = 0
+        let first: u64 = 0
+        let refused: u64 = 0
+        while next < d.len() {
+            if live.next(d, mut next)? is .Some(batch) {
+                for item in batch.items {
+                    if item.record.position == 1 { first += 1 }
+                    if item.record.position == 2 { refused += 1 }
+                }
+            }
+        }
+        let r = live.finish()?
+        assert r.segments[0].frames.len() == 3
+        let f = r.segments[0].frames[1]
+        assert f.payload == .Unchecked(.ExceedsCapacity)
+        let depth: u64 = 0
+        for x in f.findings { if x.reason == .Some(.NestingDepth) { depth += 1 } }
+        assert depth == 1 && first > 0 && refused == 0
+    }
+}

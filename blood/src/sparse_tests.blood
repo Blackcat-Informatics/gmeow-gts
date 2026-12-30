@@ -219,3 +219,100 @@ test "P7 sparse cancellation at a no-range query keeps the prior answer and clos
         assert answer.items[0].value is .Unit(bytes) && bytes.view_of() == b"first"
     }
 }
+
+/// Store the last frame of the writer as a codec 1 payload. The check
+/// is that of the stored bytes unless one bit of it is changed.
+priv fn compress_last(mut w: Writer, start: u64, change: u8) fails { BadIndexFixture } {
+    let walker = gts.cbor.Walker.new()
+    let d = w.out.view_of().to_vec()
+    let e = read_envelope(mut walker, d, start, d.len(), REGISTRY_VERSION, 0)
+    let .Some(p) = e.payload else { fail BadIndexFixture {} }
+    // One raw block holds the 64 bytes behind the head of the codec.
+    if p.to - p.from != 64 { fail BadIndexFixture {} }
+    let body: Vec<u8> = [0x28, 0xb5, 0x2f, 0xfd, 0x20, 0x40, 0x01, 0x02, 0x00]
+    append(mut body, d[p.from..p.to])
+    let check = w.keys.stored_hash(1, body)
+    check[0] ^= change
+    w.out.truncate(e.at[7])
+    w.out.push_bytes(b"\x83\x02\x01")
+    put_bytes(mut w.out, check[..16])
+    put_bytes(mut w.out, body)
+    w.out.push_bytes(d[e.at[9]..])
+}
+
+test "P7 a sparse read passes a stored check mismatch beside a verified payload and judges no signature" {
+    let seeds: [u8; 64] = [7; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()] }
+    let unit: Vec<u8> = Vec.filled(64, 97)
+    for change in [0u8, 1] {
+        let w = Writer.new()
+        let digest = w.blob(unit, .None)
+        compress_last(mut w, PLAIN.len(), change)?
+        w.signature_start = w.out.len() - 1
+        w.sign_last_deterministic(key)?
+        let end = w.out.len()
+        let d = w.finish_indexed(false)?
+        d[end - 1] ^= 1
+        let whole = observe_with_keys(d, Capacity {}, keys)?.into_report()
+        let frame = whole.segments[0].frames[0]
+        assert frame.payload == .Verified && frame.fold == .Folded
+        assert finding_count(frame.findings, .StoredCheckMismatch) == change.to_u64()
+        assert frame.signatures.len() == 1 && frame.signatures[0].status == .ClassicalFailed
+        let a = ask_unit(d, digest, Capacity { cryptographic_units: 0 })?
+        assert a.reason == .None && a.items.len() == 1
+        assert a.items[0].value is .Unit(bytes) && bytes == unit
+    }
+}
+
+test "P7 a sparse read judges the content, the signatures, the listed items and the formed terms by capacity" {
+    let seeds: [u8; 64] = [7; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    let label = std.bytes.Bytes.new()
+    for _ in 0..600 { label.push_byte(97) }
+    let media = std.text.from_utf8_slice(label.view_of())?
+    let digest = w.blob(b"answer", .Some(media.clone()))
+    let cut = w.out.len()
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker, w.out, PLAIN.len(), cut, REGISTRY_VERSION, 0)
+    let content = e.at[5] - e.at[4]
+    let tail = e.at[9]
+    let plain = w.finish_indexed(false)?
+    assert ask_unit(plain, digest, Capacity { stored_bytes_per_frame: content })?.reason == .None
+    let large = ask_unit(plain, digest, Capacity { stored_bytes_per_frame: content - 1 })?
+    assert large.reason == .Some(.Capacity) && large.items.is_empty()
+    for span in large.ranges { assert span.to <= PLAIN.len() + content + 100 || span.from >= cut }
+
+    // The list holds one record of 39 bytes and a value of 3373 bytes.
+    let signed = Writer.new()
+    let _ = signed.blob(b"answer", .Some(media))
+    signed.sign_last_deterministic(key)?
+    let end = signed.out.len()
+    let list = end - tail - 34
+    assert list == 1 + 39 + 3373
+    let d = signed.finish_indexed(false)?
+    assert ask_unit(d, digest, Capacity { stored_bytes_per_frame: list })?.reason == .None
+    let long = ask_unit(d, digest, Capacity { stored_bytes_per_frame: list - 1 })?
+    assert long.reason == .Some(.Capacity) && long.items.is_empty()
+
+    // The list names the opener, the blob and the index. The offsets
+    // item is the fourth and the locator is never counted.
+    assert ask_unit(d, digest, Capacity { items_per_read: 4 })?.reason == .None
+    let many = ask_unit(d, digest, Capacity { items_per_read: 3 })?
+    assert many.reason == .Some(.Capacity) && many.scope == .None && many.items.is_empty()
+
+    let graph = Writer.new()
+    write_iris(mut graph, ["urn:s", "urn:p"])
+    write_iris(mut graph, ["urn:ob", "urn:object"])
+    let row = Quad { subject: 0, predicate: 1, object: 3, graph: .None }
+    write_statements(mut graph, 0, IriGraph { quads: [row] }, false, 0, 1)
+    let g = graph.finish_indexed(false)?
+    // The two dictionary frames copy prefixes of four and six bytes.
+    let exact = ask_graph(g, .None, false, Capacity { formed_bytes_per_read: 10 })?
+    assert exact.reason == .None && exact.items.len() == 1
+    let short = ask_graph(g, .None, false, Capacity { formed_bytes_per_read: 9 })?
+    assert short.reason == .Some(.Capacity) && short.items.is_empty() && short.charged < exact.charged
+}

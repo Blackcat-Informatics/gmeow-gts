@@ -101,6 +101,18 @@ priv fn handoff_release(data: [u8],row: std.json.Cursor,keys: gts.VerificationKe
         || number(d,pages[0])? != initial.len() || observation_text(d,protection[0])? != "private"
         || number(d,option[0])? != 2 || d[identifier.from..identifier.to] != key
         || number(d,link[0])? != 2 || asset_pin(d,link[1])? != gts.AssetPin.of(migration) { fail BadExpectation {} }
+    let first = gts.AssetPin.of(initial)
+    let map_pin = gts.AssetPin.of(migration)
+    let prior_pins = [gts.AssetPin.of(previous),gts.AssetPin.of(manifest)]
+    require_references([
+        gts.StateAsset { kind: .Definition,pin: definition,references: [schema,layout,first,map_pin] },
+        gts.StateAsset { kind: .Schema,pin: schema }, gts.StateAsset { kind: .Layout,pin: layout },
+        gts.StateAsset { kind: .Data,pin: first },
+        gts.StateAsset { kind: .Migration,pin: map_pin,references: [prior_pins[0],prior_pins[1],first] },
+        // The preceding records are compared with their admitted pins and
+        // never followed through an earlier migration.
+        gts.StateAsset { kind: .Definition,pin: prior_pins[0] }, gts.StateAsset { kind: .Manifest,pin: prior_pins[1] },
+    ],definition,7)?
     let source = gts.FrozenSource { release: commit,definition,instance: [0x41;32],epoch,schema,layout }
     let l = gts.ClearLayout { release: commit,definition: definition.digest,definition_bytes: definition.length,
         initial: gts.AssetPin.of(initial).digest,pages: [initial.len()],fields: [],binary_page_bytes: initial.len() }

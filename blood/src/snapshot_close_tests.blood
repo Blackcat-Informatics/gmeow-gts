@@ -44,3 +44,21 @@ test "P10 a cold publication pin needs a valid variant, extent and commit" {
     assert snapshot_pin(sample_close(1, 268), 212, .None) == .None
     assert snapshot_pin(sample_close(1, 99), 212, .None) == .None
 }
+
+test "P3 a clear snapshot is not content and leaves the state of its commit available and empty" {
+    let (d, first, pin) = publish_empty_history(2)?
+    let r = read(d, ReadOptions {})?
+    let count: u64 = 0
+    for s in r.segments {
+        for f in s.frames {
+            if f.frame_type == .Some(SNAPSHOT) {
+                assert f.fold == .NotContent
+                count += 1
+            }
+        }
+    }
+    assert count > 3
+    assert r.content is .Some(c) && c.terms.is_empty() && c.lines.is_empty() && c.bindings.is_empty()
+    let .Found(state) = graph_state(d, ReadOptions {}, pin)? else { fail BadIndexFixture {} }
+    assert state.content.lines.is_empty() && state.blobs.is_empty() && state.values.is_empty()
+}

@@ -708,6 +708,13 @@
  ],
  [
   "P12",
+  31,
+  31,
+  "15ea90e01eb8cfd3c1b88e2a366ad1ab75dce6ab4bce57bbbcfb82481e0f3234",
+  "The publisher places a record about a commit after that commit. A digest of the commit covers the object, so no object can hold the reference that this line excludes."
+ ],
+ [
+  "P12",
   41,
   41,
   "36d416b57c733e62f919babf1c92aee7195551d7366cd5b9283e435834ccc62a",

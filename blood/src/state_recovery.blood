@@ -76,7 +76,8 @@ priv fn slot_content(l: ClearLayout, revision: u64, bank: u64, coord: u64, size:
 
 priv fn validate_working_image(l: ClearLayout, image: [u8]) fails { RecoveryError } {
     if l.binary_page_bytes != 0 {
-        if !l.fields.is_empty() || l.binary_page_bytes > 65536 || l.pages.len() > 4096 { fail .Invalid }
+        if l.binary_page_bytes > 65536 || l.pages.len() > 4096 { fail .Capacity }
+        if !l.fields.is_empty() { fail .Invalid }
         for size in l.pages { if size != l.binary_page_bytes { fail .Invalid } }
         if image.len() != l.pages.len()*l.binary_page_bytes { fail .Invalid }
         return
@@ -719,4 +720,46 @@ test "P12 only continuous publication permits retaining verified nodes" {
     assert !private_definition(1,"clear",0)?
     assert private_definition(1,"private",32)?
     assert (try { private_definition(1,"private",0)? }) is .Err(.Invalid)
+}
+
+test "P12 a working image has at most 4096 pages of 65536 bytes" {
+    let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 1,initial: [0;32],
+        pages: Vec.filled(4096,1u64),fields: [],binary_page_bytes: 1 }
+    let image: Vec<u8> = Vec.filled(4096,7)
+    l.initial = AssetPin.of(image).digest
+    let d = initialize_clear(l,image)?
+    assert recover_clear(d,l)?.image == image
+    l.pages.push(1)
+    image.push(7)
+    l.initial = AssetPin.of(image).digest
+    assert try { initialize_clear(l,image)? } is .Err(.Capacity)
+    assert try { recover_clear(d,l)? } is .Err(.Capacity)
+    for size in [65536u64,65537] {
+        let page: Vec<u8> = Vec.filled(size,9)
+        let one = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 1,
+            initial: AssetPin.of(page).digest,pages: [size],fields: [],binary_page_bytes: size }
+        let result = try { initialize_clear(one,page)? }
+        assert if size == 65536 { result is .Ok(_) } else { result is .Err(.Capacity) }
+    }
+}
+
+test "P12 a read charges each state page and decision to the decoded total" {
+    let image: Vec<u8> = Vec.filled(300,1)
+    let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 1,initial: AssetPin.of(image).digest,
+        pages: [100,100,100],fields: [],binary_page_bytes: 100 }
+    let d = initialize_clear(l,image)?
+    // Each bank holds three pages of 8+100 bytes and one decision of
+    // 136 bytes with one selection byte.
+    let total: u64 = 2*(3*108+137)
+    for limit in [total,total-1] {
+        let r = read(d,ReadOptions { capacity: Capacity { decoded_bytes_per_read: limit } })?
+        let frames = r.segments[0].frames
+        assert frames.len() == 9 && frames[6].payload == .Verified
+        let last = frames[7]
+        if limit == total { assert last.payload == .Verified }
+        else {
+            assert last.payload == .Unchecked(.ExceedsCapacity)
+            assert last.findings[0].reason == .Some(.TotalDecoded) && last.findings[0].count == .Some(total)
+        }
+    }
 }

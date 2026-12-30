@@ -313,3 +313,26 @@ test "P7 a declaration of another segment is no structure difference" {
     }
     assert r.segments.len() == 2 && conflicts == 1
 }
+
+test "P7 a missing, repeated or unusable index leaves the labelling to the labels alone" {
+    let missing = read(claimed_shape(10), ReadOptions {})?.segments[0].canonical_result
+    assert missing.labelling == .Verified
+    assert missing.structure == .Failed(Difference { check: .FrameSequence, position: 5 })
+    let lines: Vec<std.bytes.Bytes> = []
+    let digest = canonical_line_digest(mut lines)
+    // Two sound indexes, and one damaged index whose digest is wrong too.
+    for case in 0..2 {
+        let w = claimed_writer()
+        let _ = w.commit()
+        let start = w.out.len()
+        write_index(mut w, .Some(graph_index(IriGraph {}, 0, if case == 0 { digest } else { [0; 32] })))
+        if case == 0 { write_index(mut w, .Some(graph_index(IriGraph {}, 0, digest))) }
+        let d = w.finish()
+        if case == 1 { d[d.len() - 36] ^= 1 }
+        let s = read(d, ReadOptions {})?.segments[0]
+        assert s.frames[1].offset == start && s.frames[1].frame_type == .Some(INDEX)
+        assert s.frames[1].payload == (if case == 0 { Payload.Verified } else { Payload.Damaged })
+        assert s.canonical_result.labelling == .Verified
+        assert s.canonical_result.structure is .Failed(_)
+    }
+}

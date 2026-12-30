@@ -67,8 +67,19 @@ priv fn shipment_release(data: [u8],l: gts.ClearLayout,encrypted: bool) -> (gts.
     let bytes = octets(d,fields[2])?
     let instance = key_id(d[bytes.from..bytes.to])?
     if instance != (if encrypted { [0x12u8;32] } else { [0x11u8;32] }) { fail BadExpectation {} }
+    let initial = gts.AssetPin.of(image)
+    require_references([
+        gts.StateAsset { kind: .Definition,pin: definition,references: [schema,layout,initial] },
+        gts.StateAsset { kind: .Schema,pin: schema }, gts.StateAsset { kind: .Layout,pin: layout },
+        gts.StateAsset { kind: .Data,pin: initial },
+    ],definition,3)?
     let source = gts.FrozenSource { release: l.release,definition,instance,epoch: 0,schema,layout }
     (move source,policy,move image)
+}
+
+priv fn require_references(assets: [gts.StateAsset],root: gts.AssetPin,count: u64) fails { BadExpectation } {
+    let followed = gts.check_state_references(assets,root,0) catch { _ => { fail BadExpectation {} } }
+    if followed != count { fail BadExpectation {} }
 }
 
 priv fn observation_text(d: [u8],s: gts.cbor.Span) -> str fails { BadExpectation } {

@@ -103,3 +103,30 @@ test "P7 compaction writes opened content in clear and reports what a keyless re
     assert report.content_digest == c.source.content_digest
     assert report.segments[0].frames[0].verified[0].bytes == b"body"
 }
+
+test "P7 compaction omits both discovery indexes and gives the bytes of the file without them" {
+    let results: Vec<Vec<u8>> = []
+    for indexed in [false, true] {
+        let w = Writer.new()
+        let row = Quad { subject: 0, predicate: 1, object: 0, graph: .None }
+        let _ = w.value_quads(["urn:s", "urn:p"], [.Uint(7)], [row])?
+        let n = w.ordinary_count()
+        if indexed {
+            let _ = w.searchable_blob(b"a searchable body", .None, .Candidate)?
+            w.index_interval(IndexPlan { first: 0, count: n, families: [1] }, Capacity {})?
+        } else { let _ = w.blob(b"a searchable body", .None) }
+        let _ = w.commit()
+        let c = compact(w.finish(), ReadOptions {}, CompactOptions {})?
+        let s = c.source.segments[0]
+        assert s.unit_indexes.len() == (if indexed { 1 } else { 0 })
+        assert s.source_indexes.len() == (if indexed { 1 } else { 0 })
+        let .Written(bytes) = c.result else { fail BadIndexFixture {} }
+        let output = read_sound(bytes, ReadOptions {})?
+        assert output.content_digest == c.source.content_digest
+        for frame in output.segments[0].frames {
+            assert frame.frame_type != .Some(STRING_INDEX) && frame.frame_type != .Some(SOURCE_INDEX)
+        }
+        results.push(bytes)
+    }
+    assert results[0] == results[1]
+}

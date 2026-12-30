@@ -193,3 +193,24 @@ test "P12 rejects split values, aliased presence, dirty padding and absent data 
         assert result is .Err(.Invalid) && image == before
     }
 }
+
+test "P12 a schema lists at least one field and at most 4096 by strictly increasing id" {
+    let fields: Vec<StateNumber> = []
+    for i in 0..4096 { fields.push(StateNumber { id: i+1,count: 1,first: i,width: 1,stride: 1,maximum: 1 }) }
+    let image: Vec<u8> = Vec.filled(512,255)
+    assert read_state_number(image,[512],fields,4096,0)? == .Some(1)
+    let more = fields.clone()
+    more.push(StateNumber { id: 4097,count: 1,first: 4096,width: 1,stride: 1,maximum: 1 })
+    let wide = image.clone()
+    wide.push(1)
+    assert try { read_state_number(wide,[513],more,1,0)? } is .Err(.Capacity)
+    let empty: [StateNumber;0] = []
+    assert try { read_state_number([0],[1],empty,1,0)? } is .Err(.Invalid)
+    for ids in [[0u64,1],[1,1],[2,1]] {
+        let pair = [
+            StateNumber { id: ids[0],count: 1,first: 0,width: 4,stride: 4,maximum: 15 },
+            StateNumber { id: ids[1],count: 1,first: 4,width: 4,stride: 4,maximum: 15 },
+        ]
+        assert try { read_state_number([0],[1],pair,1,0)? } is .Err(.Invalid)
+    }
+}

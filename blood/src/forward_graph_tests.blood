@@ -110,3 +110,38 @@ test "P7 a refused terms frame reserves ids and a forward reference still drops 
     assert items[2].value is .Row(.Quad(value)) && value == dropped
     assert items[3].record.status == 2
 }
+
+test "P7 a held or dropped binding or suppression entry arrives settled" {
+    let w = Writer.new()
+    write_iris(mut w, ["same-a", "same-b"])
+    let target = w.last
+    // Id 0 is unreadable when its frame is refused. Id 7 is not defined.
+    for id in [0u8, 7] {
+        let count = std.bytes.Bytes.new()
+        count.push_bytes(b"\x81\x01")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x81\x82\x82\x01")
+        p.push_byte(id)
+        p.push_bytes(b"\x82\x02")
+        put_bytes(mut p, target)
+        let _ = emit(mut w, 6, count, p)
+        suppress_term(mut w, if id == 0 { b"\x82\x01\x00" } else { b"\x82\x01\x07" })
+    }
+    let d = w.finish()
+    for formed in [0u64, 5] {
+        let cap = Capacity { formed_bytes_per_read: formed }
+        let frames = ForwardFrames.new(0, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
+        for i in 0..4 {
+            let items = checked_step(mut wire, mut frames, mut credit, d, mut at)?.arrivals.items
+            assert items.len() == 2 && items[0].record.kind == 8
+            let r = items[1].record
+            if i >= 2 { assert r.status == 3 && r.open.is_empty() }
+            else if formed == 0 { assert r.status == 2 && r.open.is_empty() }
+            else { assert r.status == 1 && r.open.is_empty() == (i == 1) }
+        }
+    }
+}

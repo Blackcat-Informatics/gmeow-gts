@@ -63,3 +63,23 @@ test "P7 forward acceptance requires finality, bound bytes and a matching checkp
     bytes[0] ^= 1
     assert final.accept(bytes, policy, checkpoint).findings[0].code == .ObservationNotBound
 }
+
+test "P7 a whole observation counts every byte of its input and binds no longer or shorter candidate" {
+    let policy = SecurePolicy { required_key_ids: [[1; 32]] }
+    let checkpoint: [u8; 32] = [2; 32]
+    let w = Writer.new()
+    let _ = w.blob(b"proof", .None)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let cut = bytes.len()
+    bytes.push(0xff)
+    for n in [0u64, PLAIN.len(), cut, bytes.len()] {
+        let o = observe(bytes[..n], Capacity {})?
+        assert o.length() == n
+        // The last byte begins no item, so the segment ends before it.
+        let bound = try { o.check_binding(bytes[..n])? }
+        assert if n <= cut { bound is .Ok(_) } else { bound is .Err(.InputNotComplete) }
+        if n > 0 { assert o.accept(bytes[..n - 1], policy, checkpoint).findings[0].code == .InputNotComplete }
+        if n < bytes.len() { assert o.accept(bytes[..n + 1], policy, checkpoint).findings[0].code == .InputNotComplete }
+    }
+}

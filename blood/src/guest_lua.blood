@@ -338,3 +338,20 @@ test "P12 Lua rejects unsupported expressions before dispatch" {
         assert r is .Err(.Unsupported) && meter.charges()[0] == 0 && meter.charges()[2] == 0
     }
 }
+
+test "P12 Lua accepts 1024 nested expression levels and refuses the next" {
+    for depth in [1024u64,1025] {
+        // The first argument list opens level one inside the outermost call.
+        let text = std.bytes.Bytes.new()
+        text.push_str("return {f=function(h) return ")
+        for i in 1..depth { text.push_str("byte(1,") }
+        text.push_str("1")
+        for i in 1..depth { text.push_str(")") }
+        text.push_str(" end}")
+        let d = text.view_of()
+        let meter = guest_meter([1;5],[1;5],1000000,10000000,1,true)?
+        let r = try { compile_lua(mut meter,d,AssetPin.of(d),"f",[])? }
+        assert if depth == 1024 { r is .Ok(_) } else { r is .Err(.Unsupported) }
+        assert meter.charges()[0] == 0
+    }
+}
