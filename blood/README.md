@@ -1803,7 +1803,9 @@ or not. Each job must agree on all scheduled fields or have an entry in
 `unresolved_jobs.json`. An entry names the job, its class, the fields that must
 still agree and the reason for the others. The classes separate a missing input,
 a record made with an earlier registry version, a record that disagrees with the
-text, and a record that differs in display order only. The check fails on a
+text, a summary that omits part of an exact full result, an input that differs from
+its recorded result, a case that the text leaves open, and a record that differs in
+display order only. The check fails on a
 difference outside the entry. It also fails when a listed job agrees in full, so
 the list cannot outlive its reasons. No row can cite a listed job.
 Without this option, those jobs contribute no evidence.
