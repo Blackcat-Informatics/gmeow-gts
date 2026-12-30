@@ -53,10 +53,12 @@ class ComparisonTests(unittest.TestCase):
                     for code in range(int(bounds[0]), int(bounds[-1]) + 1):
                         assigned.append((name, str(code)))
         self.assertEqual(rows, tables["assignment_log"])
-        self.assertEqual(
-            sorted({int(row[1]) for row in rows if row[1].isdecimal()}),
-            roster["closed_registries"],
-        )
+        # Log rows identify origins. Only the complete implementation registry is closed.
+        self.assertEqual(roster["closed_registries"], [tables["registry_version"]])
+        for _, version, *_ in rows:
+            if version != "profile":
+                self.assertGreaterEqual(int(version), 1)
+                self.assertLessEqual(int(version), tables["registry_version"])
         additions = part.split("## 9b.", 1)[1].split("The `summary` entry", 1)[0]
         entries = re.findall(
             r"^\| `(\w+)` \| (\d+) \| `(\w+)` \|", additions, re.MULTILINE

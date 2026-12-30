@@ -6,8 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # GTS v2 standards review
 
 [P2 §3](../docs/v2/P2.md#3-registry-versions) fixes every new opener and the
-implementation claim at registry 3. Historical segment headers retain their original
-interpretation. First-generation signature verification follows the
+implementation claim at registry 3. Each claim names the published specification revision and its corpus.
+First-generation signature verification follows the
 [COSE protected header grammar](../archive/v1/docs/GTS-SPEC.md#92-signatures-optional-algorithm-agile)
 and registered parameter types. P9 carries no COSE signature into generation 2.
 
@@ -19,8 +19,8 @@ The [GTS v2 specification](../docs/GTS-SPEC.md) is the project's normative text.
 and [P7](../docs/v2/P7.md) defines reader results and conformance claims. [P3](../docs/v2/P3.md)
 defines the RDF dataset projection. [P10](../docs/v2/P10.md) defines native publication, bounded range access
 and the evidence for answers about a selected state. P2 §§9–9b close registry version 3.
-A P7 claim of version 3 includes every earlier assignment. The X-Wing specification remains
-an Internet-Draft, so the version 2 record retains revision 11 without a final-standard comparison.
+Each accepted change updates the tables and log together. Publication of the revision containing a new
+entry makes it effective. A P7 claim covers every assignment in the identified revision.
 [P8](../docs/v2/P8.md) §6.8 to §6.10 and §10.3 define, under registry version 3, the sealed snapshot inner type: a private
 publication answers range queries for one audience with disclosure authority, authenticated setup and cache confinement stated
 by the part. They add no cipher, key derivation or wrap suite.
@@ -102,10 +102,10 @@ verification procedure; a writer never falls back to deterministic signing after
 randomness is an approved platform CSPRNG that terminates the process on failure may end at that failure, and the process-fatal
 outcome is not reported to the caller; the file then keeps its last completely emitted frame (P6-30).
 
-[P2](../docs/v2/P2.md) and [P8](../docs/v2/P8.md) label registry version `2` as an intentional forward-looking suite. Its
-X-Wing meaning is pinned to the exact pre-standard revision `draft-connolly-cfrg-xwing-kem-11`; the stable GTS assignment does
-not claim completion of the external standards process. A final X-Wing publication triggers an exact operation-and-parameter
-comparison. Equivalence can be recorded without changing existing files; any difference belongs in a new registry version.
+[P2](../docs/v2/P2.md) and [P8](../docs/v2/P8.md) pin the exact pre-standard X-Wing revision
+`draft-connolly-cfrg-xwing-kem-11`. A final X-Wing publication triggers an exact comparison of operations,
+parameters and security-relevant semantics. Any difference requires a distinct assignment in registry 3.
+A withdrawal stops new writes without changing the interpretation of existing files.
 
 [PF-rollset](../docs/v2/PF-rollset.md) defines the profile value `7` of the profile table of [P2](../docs/v2/P2.md): a catalogue of rolled segment files. A catalogue lists its member files in order, with the identity each member binds. Its six checks range over the catalogue's own rows; no check opens another file, and agreement with a member is a holder procedure that no reader runs.
 

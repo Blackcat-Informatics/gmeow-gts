@@ -14,11 +14,14 @@ and the six [source index families](GIP-source-index.md).
 Complete the substring review and [filter comparison](GIP-query-acceleration.md#filter-comparison-before-publication)
 before publication. Review all source postings, covered intervals and
 reader plans. P10-local descriptors have a separate capability claim. Preserve all earlier codes, labels and meanings.
-Version 3 permits no other allocation, withdrawal or retirement. A change to the closed
-set requires a new registry version under P2 §9. Apply [P7 §5](../v2/P7.md#5-conformance) in full to version 3.
-Snapshot evidence and working state operations remain separate claims. Continuing
-to collect additions in the same version would leave no stable target for these
-readers. A partial registry claim would prevent comparison across implementations.
+Apply [P7 §5](../v2/P7.md#5-conformance) in full to registry 3. Snapshot evidence and working state
+operations remain separate claims. Each publication fixes the complete set of assignments for that revision.
+
+Only an accepted proposal can reopen registry 3. Close it in the same change. Allocate codes in landing
+order, resolve any collision in the later change and update the tables, references, log and affected cases
+together. Preserve existing assignments and log entries. Each addition, withdrawal or retirement becomes
+binding on publication of the first specification revision containing its log entry. Identify the revision
+and corpus with the claim so that independent implementations compare the same contract.
 
 ## Implementation target and output
 
