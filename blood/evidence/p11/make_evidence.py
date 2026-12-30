@@ -299,7 +299,6 @@ def main():
     # Each of these tokens carries a valid signature over its own bytes and breaks one rule.
     leaf = stamp["rsa"]
     signing = "2a864886f70d010905"
-    ess = "2a864886f70d010910022f"
     moment = der(0x17, b"260601120000Z")
     refused = {
         "version-one": {"version": 1},
