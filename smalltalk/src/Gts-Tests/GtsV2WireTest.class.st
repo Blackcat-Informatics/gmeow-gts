@@ -254,15 +254,18 @@ GtsV2WireTest >> testTypedOpenersMatchP1Records [
 
 { #category : #private }
 GtsV2WireTest >> assertTypedOpenerOf: entry [
-	| fileName input capacity budget report file |
+	| fileName input capacity budget result report file |
 	fileName := entry at: 'input_file'.
 	input := ('/workspace/vectors/v2/P1/', fileName) asFileReference
 		binaryReadStreamDo: [ :stream | stream upToEnd ].
 	capacity := entry at: 'capacity'.
 	budget := (GtsV2PayloadBudget withReadLimit: (capacity at: 'decoded_bytes_per_read'))
 		itemLimit: (capacity at: 'items_per_read').
+	"The result states the registry version of the reader that it records (P7)."
+	result := GtsCborReader decode: (GtsHex decode: (entry at: 'read_result')).
+	budget registryVersion: result second.
 	report := (GtsV2Wire inspect: input budget: budget) typedWireFindings.
-	file := (GtsCborReader decode: (GtsHex decode: (entry at: 'read_result'))) seventh.
+	file := result seventh.
 	file second do: [ :segment |
 		| actual expected ordinal |
 		ordinal := segment first.

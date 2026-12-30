@@ -470,7 +470,8 @@ pub fn decode_header(data: &[u8], offset: usize) -> Result<DecodedHeader<'_>, He
 ///
 /// A header of a version above `reader_version` with an unknown hash algorithm retains its
 /// fields and has no identifier. At or below it the unknown algorithm is
-/// [`MalformedReason::UnregisteredValue`] (P2-57).
+/// [`MalformedReason::UnregisteredValue`] (P2-57). An unknown `canonical` code follows the same
+/// rule: it is kept above `reader_version` and is unregistered at or below it.
 ///
 /// # Errors
 ///

@@ -191,7 +191,10 @@ func TestDispatchUsesFirstTypedGeneration(t *testing.T) {
 		})
 	}
 
-	got := v2.ReadWire(vector(t, "header-long-form-first-item"), v2.DefaultReadCapacity())
+	// The record states registry version 3 for its reader (P7 1.1); the read takes that version.
+	capacity := v2.DefaultReadCapacity()
+	capacity.RegistryVersion = 3
+	got := v2.ReadWire(vector(t, "header-long-form-first-item"), capacity)
 	if segment := got.Segments[0]; segment.Items[0].Reason != v2.NotDeterministic || segment.Head != nil {
 		t.Fatalf("long-form header was handled as %+v", segment)
 	}
