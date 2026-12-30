@@ -76,18 +76,3 @@ priv fn source_request(c: std.json.Cursor, result: std.json.Cursor) -> gts.Sourc
     }
     move request
 }
-
-priv fn source_plan(
-    mut run: Run, label: str, c: std.json.Cursor, result: std.json.Cursor, evidence: gts.UnitEvidence, scope: gts.SelectionScope,
-) -> bool fails { std.json.Bad, BadExpectation } {
-    let request = source_request(c, result)?
-    let actual = evidence.select_source(scope, request)
-    let out = std.bytes.Bytes.new()
-    actual.encode(mut out)
-    run.source_tests += 1
-    if std.enc.hex_str(out) != result.field("selection_hex")?.as_str()? {
-        run.lines.push_str("mismatch source selection [$label] item ${request.position} actual ${std.enc.hex_str(out)}\n")
-        return false
-    }
-    true
-}

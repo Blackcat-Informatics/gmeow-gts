@@ -1915,6 +1915,10 @@ To replay one description, give its path relative to the expanded corpus directo
 For example, run `../.stage/blood-observe ../vectors/v2 P1/file-first-undelimitable.json`.
 The observer accepts inline read results and separate binary result files.
 A selection without current reads or standalone operation checks exits with status 2.
+A part or description with a difference from a current record exits with status 1. P1, P2 and
+P5 do so for the differences that `unresolved_jobs.json` explains. Differences from historical
+records are printed and do not change the status. P8 reads four sealed files with about a
+million members each and takes several minutes.
 
 For P1 the observer compares integer and length heads, the first
 serialization error, hash contexts, frame and storage preimages,
@@ -1943,13 +1947,8 @@ File proofs use whole observations of both files. The observer reproduces
 the bytes of successful file proofs and checks the named finding when
 a case supplies only its code and reason.
 
-For P5 source indexes the observer compares admitted claims, findings,
-commit identifiers, the supplied fold counts and encoded selections.
-It resolves the fixture's term digests to query terms before selection.
-For P5 segment summaries the observer compares the individual claims,
-findings, delivered terms and encoded selections under whole access.
-For the P5 substring corpus the observer compares key lists, whole-read
-claims and findings, encoded unit selections and exact scan offsets.
+The part replay skips the P5 source indexes, segment summaries and
+substring indexes. The `--jobs` replay compares their complete results.
 For ordered collections it checks repeated selections, the exact output
 limit and refusal one byte below that limit. It compares offsets across
 unit boundaries, preserves independent streams and checks incomplete

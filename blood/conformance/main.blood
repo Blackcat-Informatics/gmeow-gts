@@ -92,16 +92,6 @@ priv struct Run {
     proofs: u64 = 0
     produced: u64 = 0
     proof_errors: u64 = 0
-    source_cases: u64 = 0
-    source_tests: u64 = 0
-    source_errors: u64 = 0
-    summary_cases: u64 = 0
-    summary_tests: u64 = 0
-    summary_errors: u64 = 0
-    substring_cases: u64 = 0
-    substring_errors: u64 = 0
-    selections: u64 = 0
-    scans: u64 = 0
     cancellations: u64 = 0
     cancellation_errors: u64 = 0
     crypto_stops: u64 = 0
@@ -805,9 +795,9 @@ priv fn run_file(
         if name == "gf-tables.json" || name == "gf-toy.json" || name == "parity-matrix.json" || name == "parity-span-full.json" {
             parity_case(mut run, name, c)?
         } else if name == "collection-search.json" { collection_case(mut run, dir, c)? }
-        else if name == "source-index.json" { source_case(mut run, dir, c)? }
-        else if name == "segment-summary.json" { summary_case(mut run, dir, c)? }
-        else if name == "string-index.json" { substring_case(mut run, dir, c)? }
+        else if name == "source-index.json" || name == "segment-summary.json" || name == "string-index.json" {
+            skip(mut run, "the job replay compares the complete result")
+        }
         else { run_case(mut run, dir, name, c, companion)? }
     }
 }
@@ -893,15 +883,15 @@ priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
 
 priv fn Run.has_errors(r: Run) -> bool {
     r.current.mismatched > 0 || r.wire_errors > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
-        || r.source_errors > 0 || r.summary_errors > 0 || r.substring_errors > 0 || r.append_errors > 0
+        || r.append_errors > 0
         || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
         || r.wire_failures > 0 || r.wire_payload_errors > 0 || r.prefix_errors > 0
         || r.link_errors > 0 || r.arrival_errors > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
 }
 
 priv fn Run.has_checks(r: Run) -> bool {
-    r.current.matched + r.current.mismatched + r.wire + r.wire_files + r.recoveries + r.sparse_cases + r.chunk_cases + r.substring_cases + r.geometry + r.collections
-        + r.proofs + r.produced + r.source_cases + r.summary_cases + r.appends + r.crypto_stops
+    r.current.matched + r.current.mismatched + r.wire + r.wire_files + r.recoveries + r.sparse_cases + r.chunk_cases + r.geometry + r.collections
+        + r.proofs + r.produced + r.appends + r.crypto_stops
         + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals + r.sealing_cases + r.signing_cases > 0
 }
 
@@ -981,15 +971,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         }
         if run.proofs + run.produced > 0 {
             run.lines.push_str("$part proofs: ${run.proofs} findings, ${run.produced} encodings and roots, ${run.proof_errors} mismatched\n")
-        }
-        if run.source_cases > 0 {
-            run.lines.push_str("$part source indexes: ${run.source_cases} cases, ${run.source_tests} selections, ${run.source_errors} mismatched\n")
-        }
-        if run.summary_cases > 0 {
-            run.lines.push_str("$part summaries: ${run.summary_cases} cases, ${run.summary_tests} selections, ${run.summary_errors} mismatched\n")
-        }
-        if run.substring_cases > 0 {
-            run.lines.push_str("$part substring indexes: ${run.substring_cases} cases, ${run.selections} selections, ${run.scans} scans, ${run.substring_errors} mismatched\n")
         }
         if run.signing_cases > 0 {
             run.lines.push_str("$part signing: ${run.signing_cases} compared, ${run.signing_errors} mismatched\n")
