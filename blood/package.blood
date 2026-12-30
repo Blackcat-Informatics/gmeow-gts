@@ -3,4 +3,5 @@
 Package {
     name: "gts"
     caps: []
+    test_caps: [.Fs]
 }

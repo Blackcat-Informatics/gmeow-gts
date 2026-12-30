@@ -606,3 +606,55 @@ test "P6 only the bounds on the scalar, the key and the nonce refuse signatures 
     assert ed_strict(key, b"", test_hex("${r}5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")) == .Valid
     assert ed_strict(key, b"", test_hex("${r}4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b")) == .NonCanonicalScalar
 }
+
+test "P6-54 a co-signer walks to the end of a file that its read capacity refuses" {
+    let w = Writer.new()
+    let bodies: [[u8]] = [b"first body", b"second body", b"third body"]
+    for body in bodies { let _ = w.blob(body, .None) }
+    let _ = w.commit()
+    let file = w.finish()
+    // The items end within the file, and the decoded bytes run out before its last payload.
+    let few = read(file, ReadOptions { capacity: Capacity { items_per_read: 2 } })?
+    assert few.findings.len() == 1 && few.findings[0].code == .ExceedsCapacity
+    assert few.findings[0].reason == .Some(.ItemCount) && few.findings[0].count == .Some(3)
+    let small = read(file, ReadOptions { capacity: Capacity { decoded_bytes_per_read: 12 } })?
+    assert small.segments[0].frames[2].fold != .Folded
+    let seeds: [u8; 64] = [54; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let suffix = Writer.for_cosign(file)?
+    suffix.sign_last_deterministic(key)?
+    let whole = file.clone()
+    append(mut whole, suffix.finish())
+    let held = key.held_key()
+    let report = read_with_keys(whole, ReadOptions {}, VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] })?
+    assert report.findings.is_empty() && report.end == .AtAuthenticatedCommit
+    let s = report.segments[0]
+    assert s.integrity == .Intact && s.frames.len() == 5
+    assert s.frames[4].signatures.len() == 1 && s.frames[4].signatures[0].status == .Valid
+    assert s.frames[4].signatures[0].coverage_end == 5
+}
+
+test "P6-52 three signatures give one list in each order of arrival" {
+    let w = Writer.new()
+    let header = w.opener_id
+    let frame = w.commit()
+    let file = w.finish()
+    let orders: [[u64; 3]] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+    let first: Option<Vec<u8>> = .None
+    for order in orders {
+        let signed = file.clone()
+        for n in order {
+            let seeds: [u8; 64] = [60 + n.to_u8(); 64]
+            let key = SigningKey.from_seeds(mut seeds)
+            defer key.wipe()
+            signed = add_detached_signature(signed, key.held_key(), key.sign_deterministic(header, frame)?)?
+        }
+        let report = read(signed, ReadOptions {})?
+        assert report.segments[0].frames[0].effective_identifier == .Some(frame)
+        let list = report.segments[0].frames[0].signatures
+        assert list.len() == 3
+        assert byte_order(list[0].key_id, list[1].key_id) == .Less && byte_order(list[1].key_id, list[2].key_id) == .Less
+        if first is .Some(bytes) { assert bytes == signed } else { first = .Some(move signed) }
+    }
+}

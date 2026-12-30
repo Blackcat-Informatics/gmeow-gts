@@ -129,6 +129,12 @@ priv fn discovery_result(mut out: std.bytes.Bytes, layout: gts.SnapshotManifest,
     true
 }
 
+priv fn descriptor_binding(b: std.json.Cursor,manifest: [u8;32]) -> gts.SnapshotBinding
+    fails { std.json.Bad,std.Malformed,BadExpectation } {
+    gts.SnapshotBinding { source: proof_digest(b.field("source")?)?,variant: b.field("variant")?.as_u64()?,
+        audience: b.field("audience")?.as_u64()?,dataset: proof_digest(b.field("dataset")?)?,manifest }
+}
+
 priv fn descriptor_authority(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, name: str, doc: std.json.Cursor,
     c: std.json.Cursor, layout: gts.SnapshotManifest, mut work: gts.SnapshotWork)
     -> bool needs { std.sys.Fs, gts.RangeSource } fails {
@@ -154,13 +160,17 @@ priv fn descriptor_authority(mut out: std.bytes.Bytes, root: str, m: CorpusManif
     let prior = provide { gts.RangeSource.Bytes(data.bytes) } {
         descriptor_manifest(doc,other,data.bytes.len(),mut earlier)?
     }
-    let identity = if auth.opt_field("payload")? is .Some(p) { proof_digest(p)? == pin } else { true }
-    let kind = if auth.opt_field("kind")? is .Some(k) { k.as_u64()? == 1 && auth.field("revision")?.as_u64()? == 1 } else { true }
-    let same = same_scope(binding,auth.field("binding")?)?
-    let trusted = same && kind && identity && prior.pin == layout.pin
+    // The case states only the fields of the claim that differ from the located descriptor.
+    let located = gts.DescriptorAssertion { binding: descriptor_binding(binding,layout.pin)?,kind: 1,revision: 1,payload: pin,coverage: 1 }
+    let claim = gts.DescriptorAssertion { binding: descriptor_binding(auth.field("binding")?,prior.pin)?,kind: 1,revision: 1,payload: pin,coverage: 1 }
+    if auth.opt_field("payload")? is .Some(p) { claim.payload = proof_digest(p)? }
+    if auth.opt_field("kind")? is .Some(k) {
+        claim.kind = k.as_u64()?
+        claim.revision = auth.field("revision")?.as_u64()?
+    }
     let request = gts.DescriptorRequest { invocation: "accelerator", class: 2, complete: true, rows: ["r1","r2"] }
     request.offers.push(gts.DescriptorOffer { name: "D1",kind: 1,revision: 1,serves: [2],coverage: 1,requirement: 2,
-        same_binding: same,trusted,valid_payload: true,candidates: true })
+        same_binding: true,trusted: claim.attests(located),valid_payload: true,candidates: true })
     let .Ok(a) = try { gts.decide_descriptors(request)? } else { return false }
     out.push_str(",\"outcome\":\"${a.outcome}\",\"findings\":${std.json.encode(a.findings)},\"used\":${std.json.encode(a.used)}")
     true

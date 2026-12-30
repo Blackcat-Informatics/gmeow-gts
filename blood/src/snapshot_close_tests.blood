@@ -62,3 +62,25 @@ test "P3 a clear snapshot is not content and leaves the state of its commit avai
     let .Found(state) = graph_state(d, ReadOptions {}, pin)? else { fail BadIndexFixture {} }
     assert state.content.lines.is_empty() && state.blobs.is_empty() && state.values.is_empty()
 }
+
+test "P10 every byte of a manifest block is checked before its records are used" {
+    let (d, _, pin) = publish_empty_history(1)?
+    let work = SnapshotWork {}
+    let manifest = provide { RangeSource.Bytes(d) } { discover_close(mut work, d.len(), false, .Some(pin))?.default_manifest(mut work)? }
+    let (start, size) = work.ranges[work.ranges.len() - 1]
+    assert size > 100 && d[start..start + 2] == b"\x8b\x02"
+    for i in start..start + size {
+        d[i] ^= 1
+        let probe = SnapshotWork {}
+        let changed = provide { RangeSource.Bytes(d) } { try {
+            let close = discover_close(mut probe, d.len(), false, .Some(pin))?
+            close.default_manifest(mut probe)?
+        } }
+        // The payload digest pins the block. The stored identifier needs the predecessor, which a
+        // range reader does not have, so its 32 bytes before the empty signature list prove nothing.
+        let named = i >= start + size - 33 && i < start + size - 1
+        assert (changed is .Ok(_)) == named
+        d[i] ^= 1
+    }
+    assert manifest.pin != pin
+}

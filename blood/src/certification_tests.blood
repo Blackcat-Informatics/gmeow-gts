@@ -115,7 +115,7 @@ test "P11 missing commit and partial commit are torn but another complete frame 
     let p = ArchivePolicy {
         mode: 1, archive: [0u8; 32], purpose: "archive",
         now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
-        issuer: [], grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+        grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
     }
     for end in boundary..complete {
         let r = verify_archive(file[..end], p)
@@ -136,7 +136,7 @@ test "P11 unseen checkpoint outranks no carrier but never a torn item or refusal
     let p = ArchivePolicy {
         mode: 1, archive: [0u8; 32], purpose: "archive",
         now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
-        issuer: [], grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+        grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
         scan: file.len(),
     }
     let empty = verify_archive(file,p)

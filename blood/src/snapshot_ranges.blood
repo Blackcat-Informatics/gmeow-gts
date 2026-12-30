@@ -116,7 +116,7 @@ priv fn snapshot_block(mut work: SnapshotWork, loc: LocatedBlock) -> Vec<u8> nee
     }
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(data, 0) else { fail .Identity }
-    if end != loc.length { fail .Identity }
+    if end != loc.length || !begins_frame(data, 0, end) { fail .Identity }
     let frame = read_envelope(mut w, data, 0, end, REGISTRY_VERSION, 0)
     if frame.frame_type != .Some(SNAPSHOT) || data[frame.at[4]..frame.at[5]] != b"\x80" || frame.fault != .None || frame.decoded_length != .Some(loc.decoded) { fail .Identity }
     let .Some(p) = frame.payload else { fail .Identity }

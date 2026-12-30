@@ -1085,6 +1085,50 @@ a manifest with a descriptor catalog without fetching that catalog.
 They establish neither authority nor freshness. The caller must
 supply a trusted binding and keep the representation fixed.
 
+Descriptors can speed a query without changing its result. Build one
+`DescriptorAssertion` from what the catalog located and one from the
+claim, and call `attests`. The claim must name the same source state,
+variant, audience, dataset, manifest, kind, revision, coverage and payload.
+Pass the answer as `trusted` in the `DescriptorOffer`. `decide_descriptors`
+then uses the descriptor to prune, or keeps the core rows and reports
+`unverified`.
+
+### Verify a certified archive
+
+`gts.verify_archive` checks the P11 carriers of one archive and purpose.
+Every trusted input comes from the caller in an `ArchivePolicy`, and none
+comes from the file.
+
+- `grants` lists the admitted certificates. An `ArchiveGrant` holds the exact
+  leaf, its direct issuer and a role: `1` for ML-DSA, `2` for SLH-DSA and `3`
+  for the timestamp authority. Give `sequences`, `times` or both. A grant
+  without an interval makes the policy invalid.
+- `allowed` lists object identifiers. It must name every issuer key,
+  certificate signature, list signature, timestamp key and digest in use.
+- `external` holds the revocation lists for policy 1. Policy 2 carries its own.
+- `now`, `max_age`, `timestamp_policy` and the work limits complete the policy.
+  Set `checkpoint` to the last head that you accepted.
+
+Leaves can have different issuers. Each issuer needs exactly one list that
+is current at the evaluation time. A second list from the same issuer makes
+its status ambiguous, and the result is `Untrusted`.
+
+| Key | Certificates and revocation lists | Timestamps |
+|---|---|---|
+| RSA | `RSASSA-PKCS1-v1_5` with SHA-256, SHA-384 or SHA-512 | The same three digests |
+| ML-DSA-87 | Pure signature | SHA-512 or `SHAKE256` |
+| SLH-DSA-SHA2-256s | Pure signature | SHA-512 |
+
+Accept the file only for `Certified`. For every other status, `chain` still
+holds the carriers that passed, unless a later revocation withdrew them.
+`hashes` and `signers` give the outcome of each digest and signer of the last
+carrier that was read. `algorithms` reports each algorithm that the accepted
+chain relied on, by purpose.
+
+RSA keys need 2048 to 8192 bits and the exponent 65537. A timestamp can carry
+fractions of a second, an accuracy, an ordering flag, a nonce, the name of the
+authority and extensions that are not critical.
+
 ### Check local recipient visibility
 
 `gts.recipient_visibility` takes an authorized source selection, its
@@ -1715,6 +1759,16 @@ blood build conformance.main -o ../.stage/blood-observe
 ../.stage/blood-observe ../vectors/v2 --chunking
 ../.stage/blood-observe ../vectors/v2 P1 P2 P3 P4 P5 P6 P7 P8
 ```
+
+### Evidence made outside Blood
+
+`evidence/p11` holds certificates, revocation lists, statement signatures and
+timestamps for the P11 algorithms that the corpus does not use. OpenSSL made
+the signatures and the Python reference engine framed the carriers. Some tokens
+in `tokens.json` are signed correctly and break one rule each, so a refusal
+shows that the rule is checked. `make_evidence.py` makes the whole set again
+with new keys. The tests read these files, so run them from the `blood`
+directory. The engine package itself declares no capability to read files.
 
 ### Check specification lines and shared cryptographic examples
 

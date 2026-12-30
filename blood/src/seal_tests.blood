@@ -855,3 +855,50 @@ test "P8-33 an inner type of a later version stops the fold after its payload ha
         }
     }
 }
+
+priv struct MissingTestFrame {}
+
+test "P3 7.2 and P8 a commit over sealed frames names its state only to a reader that opens them" {
+    let id: [u8; 32] = [5; 32]
+    let sk: [u8; 32] = [6; 32]
+    let seed: [u8; 32] = [8; 32]
+    let recipient = RecipientKey { recipient_key_id: recipient_key_id(recipient_public_key(seed)), seed }
+    let recipients: Vec<WrapRecipient> = [WrapRecipient.new(recipient_public_key(seed))?]
+    let w = Writer.new()
+    let _ = w.blob(b"seventeen octets.", .None)
+    let bytes = provide { std.sys.Random.Fixed } {
+        w.prepare_sealed()?.finish_for_recipients(sk, id, b"state", 0, recipients)?
+    }
+    // The commit is the last frame of the finished file.
+    let closed = read(bytes, ReadOptions {})?.segments[0]
+    assert closed.integrity == .Intact
+    let .Some(state) = closed.frames[closed.frames.len() - 1].effective_identifier else { fail MissingTestFrame {} }
+    assert graph_state(bytes, ReadOptions {}, state)? is .Unavailable
+    let direct = SegmentKey { key_id: id, segment_key: sk }
+    let other = SegmentKey { key_id: id, segment_key: [7; 32] }
+    // A held key, a key from a recipient entry, a wrong key alone, and two sources that differ.
+    let inputs: Vec<(SealingInput, Option<FindingCode>)> = [
+        (SealingInput { segment_keys: [direct] }, .None),
+        (SealingInput { recipient_keys: [recipient.clone()] }, .None),
+        (SealingInput { segment_keys: [other.clone()] }, .Some(.SealFailed)),
+        (SealingInput { segment_keys: [other], recipient_keys: [recipient] }, .Some(.KeyConflict)),
+    ]
+    for (input, failure) in inputs {
+        let selected = graph_state_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input, state)?
+        let s = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input)?.segments[0]
+        // A refused opening damages the payload. A conflict opens nothing.
+        assert s.integrity == (if failure == .Some(.SealFailed) { Integrity.Damaged } else { .Intact })
+        let .Some(code) = failure else {
+            let .Found(found) = selected else { fail MissingTestFrame {} }
+            assert found.name == state && found.blobs.len() == 1 && found.blobs[0].length == 17
+            continue
+        }
+        assert selected is .Unavailable
+        let seen = false
+        for frame in s.frames {
+            assert frame.frame_type == .Some(KEYS) || frame.fold != .Folded
+            for f in frame.findings { if f.code == code { seen = true } }
+        }
+        assert seen
+    }
+}

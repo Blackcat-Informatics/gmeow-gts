@@ -3,8 +3,36 @@
 
 namespace gts
 
-/// A descriptor presented to the query planner after discovery.
-/// Authority is scoped to the selected binding, manifest and payload.
+/// The binding of a layout (P10 4.7). Two source states that share a manifest are two bindings.
+@derive(Eq)
+pub struct SnapshotBinding {
+    pub source: [u8;32]
+    pub variant: u64
+    pub audience: u64
+    pub dataset: [u8;32]
+    pub manifest: [u8;32]
+}
+
+/// A detached claim about one descriptor: a release card, a scoped attestation or a delegated
+/// certification. The caller has already verified who made it and that the maker may do so.
+@derive(Eq)
+pub struct DescriptorAssertion {
+    pub binding: SnapshotBinding
+    pub kind: u64
+    pub revision: u64
+    pub payload: [u8;32]
+    pub coverage: u64
+}
+
+/// Whether the claim attests this descriptor (QS-13). `located` states the selected binding with
+/// the manifest pin that the traversal authenticated, and the kind, revision, coverage and payload
+/// digest that the catalog located. A claim that differs in any of them is no attestation. The
+/// descriptor then stays usable for candidates only, and the core result stands.
+pub fn DescriptorAssertion.attests(a: DescriptorAssertion,located: DescriptorAssertion) -> bool { a == located }
+
+/// A descriptor presented to the query planner after discovery. `same_binding` says that the
+/// descriptor inherits the selected binding. `trusted` says that the reader verified its coverage
+/// itself or holds an assertion that attests it.
 pub struct DescriptorOffer {
     pub name: str
     pub kind: u64

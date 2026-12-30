@@ -23,6 +23,8 @@ Package release numbers below identify the software being released.
   to passing tests, replays every current job of the corpus and keeps a reason for each job that it does not reproduce.
 - The Blood engine closes the open last segment of a finished file (`closing_suffix`), and it resolves P12 state definitions with
   their schemas, layouts, dictionaries and migrations. State images hold byte strings and objects beside numbers.
+- The Blood engine verifies P11 evidence with every infrastructure algorithm of P11 section 3: RSA with SHA-256, SHA-384 or
+  SHA-512, ML-DSA-87 and SLH-DSA-SHA2-256s. Each grant names its own issuer and a sequence interval, a time interval or both.
 - The profile table of P2 gains the value `7`, `rollset`, defined by `PF-rollset`: a catalogue of rolled segment files with six
   checks over its own rows and a holder procedure for agreement with each member. No registry version and no frame changes.
 - P2 registry version `3` assigns the frame type `structural_index` (`21`), a non-critical closing index whose payload states the

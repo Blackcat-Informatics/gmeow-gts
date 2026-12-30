@@ -539,8 +539,7 @@ priv fn stored_check(keys: gts.hash.Contexts, d: [u8], e: Envelope, streamed: Op
 
 /// Whether the item at `at` is a frame that witnesses the identifier `id` of the frame before it.
 priv fn is_witness(r: State, mut w: gts.cbor.Walker, d: [u8], at: u64, id: [u8; 32], registry: u64) -> bool {
-    if r.count >= r.capacity.items_per_read || at + 2 > d.len() { return false }
-    if d[at] != 0x8b || d[at + 1] != 2 { return false }
+    if r.count >= r.capacity.items_per_read || !begins_frame(d, at, d.len()) { return false }
     let .Complete { end } = w.walk(d, at) else { return false }
     let e = read_envelope(mut w, d, at, end, registry, 0)
     let .Some(stored) = e.identifier else { return false }

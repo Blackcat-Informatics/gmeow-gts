@@ -147,5 +147,8 @@
   ["P1", 594, 595, "faffb8b53b86976b40e5ac5c5d98a87bf72e77466f3380f4fb4398623f037488", "States how a writer groups the findings that it chooses to record. This writer records the torn tail and its filler alone."],
   ["P1", 1676, 1676, "b668ea1ffcb266471c9ff9f06aa4bede3623ab81f17dc856ec7486b708185670", "A writer restricts reuse to one audience by policy, which no bytes of the file state."],
   ["P8", 717, 717, "936d6441e263dca694450d5ee127e0dd17c7e894baf549fc0e6cb53fc28cf5c6", "The writer judges the origin of its input before it compresses, which no bytes of the file state."],
-  ["P8", 1285, 1286, "2d48c72e9fc27bc2ef2b41a11bcb33eaa02c513d4c37a9ef53b641c19f347cae", "The writer judges the origin of its input before it compresses, which no bytes of the file state."]
+  ["P8", 1285, 1286, "2d48c72e9fc27bc2ef2b41a11bcb33eaa02c513d4c37a9ef53b641c19f347cae", "The writer judges the origin of its input before it compresses, which no bytes of the file state."],
+  ["P12", 954, 956, "f7d993d2b85b06abe218ae3da100cc196583f286b9122fc55fd976074b7785a0", "Verifier that runs the checks below in their order and reports each apart."],
+  ["P12", 960, 963, "02310563e819b197a4faf960c2d62b2613221060b93ca4f12474a94dfc313a25", "Verifier that admits both releases by independent evidence and ordinary P1 to P6 reads."],
+  ["P12", 980, 980, "d6d007d83b7b9bd783d3e58821a0bd5ae03546b2da4801fc36c6a84249206f32", "Verifier that retains the signed originals of external identities."]
 ]

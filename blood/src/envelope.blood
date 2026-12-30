@@ -277,6 +277,12 @@ priv fn digest_field(
     gts.cbor.Span { from: at, to: at }
 }
 
+/// Whether an item begins with the octets of a frame: an array of 11 whose first element is the
+/// frame kind. The identifier covers neither octet, so a matching identifier does not prove them.
+priv fn begins_frame(d: [u8], start: u64, end: u64) -> bool {
+    end <= d.len() && end >= start + 2 && d[start] == 0x8b && d[start + 1] == FRAME.to_u8()
+}
+
 /// Reads the complete item `d[start..end]`, which begins with the octets of a frame, and applies
 /// the field rules of the envelope in the order of its elements. `registry` is the registry version
 /// of the segment.

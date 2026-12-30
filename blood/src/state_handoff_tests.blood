@@ -1,0 +1,211 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Count encryptions and pending opens of one epoch secret.
+priv layer HandoffUsage(move writes: Shared<Atomic<u64>>,move pending: Shared<Atomic<u64>>,move opens: Shared<Atomic<u64>>): SecretUsage {
+    fn reserve_encryptions(count: u64) -> bool {
+        let _ = writes.with { n => n.fetch_add(count,.Relaxed) }
+        true
+    }
+    fn reserve_open() -> bool {
+        let _ = pending.with { n => n.fetch_add(1,.Relaxed) }
+        let _ = opens.with { n => n.fetch_add(1,.Relaxed) }
+        true
+    }
+    fn verified() { let _ = pending.with { n => n.fetch_sub(1,.Relaxed) } }
+}
+
+priv layer HandoffSalts(move counter: Shared<Atomic<u64>>): PageEntropy {
+    fn fresh() -> Option<[u8;32]> {
+        let n = counter.with { value => value.fetch_add(1,.Relaxed) }
+        .Some([n.to_u8();32])
+    }
+}
+
+priv fn handoff_layout(image: [u8]) -> ClearLayout {
+    ClearLayout { release: [0x71;32],definition: [0x72;32],definition_bytes: 64,initial: AssetPin.of(image).digest,
+        pages: [image.len()],fields: [],binary_page_bytes: image.len() }
+}
+
+priv fn handoff_head(instance: u8,epoch: u64,generation: u64,manifest: [u8]) -> StateHead {
+    StateHead { instance: [instance;32],epoch,generation,manifest: AssetPin.of(manifest) }
+}
+
+test "P12-22 a continuation keeps the instance and takes the next epoch and a clone starts both at zero" {
+    let old = handoff_head(0x41,7,14,b"old")
+    assert lineage(old,handoff_head(0x41,8,0,b"new"),true)? == .Continuation
+    assert lineage(old,handoff_head(0x42,0,0,b"new"),false)? == .Clone
+    // An unchanged or skipped epoch, a later generation, a missing migration and another instance.
+    let refused: Vec<(StateHead,bool)> = [
+        (handoff_head(0x41,7,0,b"new"),true), (handoff_head(0x41,9,0,b"new"),true), (handoff_head(0x41,6,0,b"new"),true),
+        (handoff_head(0x41,8,1,b"new"),true), (handoff_head(0x41,8,0,b"new"),false), (handoff_head(0x42,8,0,b"new"),true),
+        (handoff_head(0x42,0,0,b"new"),true), (handoff_head(0x42,1,0,b"new"),false), (handoff_head(0x42,0,1,b"new"),false),
+    ]
+    for (next,migrates) in refused { assert try { lineage(old,next,migrates)? } is .Err(.Invalid) }
+    let last = handoff_head(0x41,std.u64.MAX,0,b"old")
+    assert try { lineage(last,handoff_head(0x41,0,0,b"new"),true)? } is .Err(.Invalid)
+}
+
+test "P12-22 the authorized mapping compares every byte of the new image and the exact frozen manifest" {
+    let record: [u8] = b"an immutable record of the source"
+    let image = record.to_vec()
+    image.push_bytes(b"draft")
+    let source = FrozenSource { release: [0x71;32],definition: AssetPin.of(b"definition"),instance: [0x41;32],epoch: 7,
+        schema: AssetPin.of(b"schema"),layout: AssetPin.of(b"layout") }
+    let frozen = source.manifest(14,image)
+    let head = handoff_head(0x41,7,14,frozen)
+    let pin = AssetPin.of(frozen)
+    let mapped = AssetPin.of(record).digest[..].to_vec()
+    mapped.push_bytes(b"draft")
+    check_record_map(head,pin,true,image,record,mapped)?
+    assert try { check_record_map(head,pin,false,image,record,mapped)? } is .Err(.Invalid)
+    for i in 0..mapped.len() {
+        let changed = mapped.clone()
+        changed[i] ^= 1
+        assert try { check_record_map(head,pin,true,image,record,changed)? } is .Err(.Invalid)
+    }
+    let longer = mapped.clone()
+    longer.push(0)
+    assert try { check_record_map(head,pin,true,image,record,longer)? } is .Err(.Invalid)
+    // The manifest of another generation or image of the same source is another predecessor.
+    let other = image.clone()
+    other[0] ^= 1
+    for bytes in [source.manifest(13,image),source.manifest(14,other)] {
+        assert try { check_record_map(head,AssetPin.of(bytes),true,image,record,mapped)? } is .Err(.Invalid)
+    }
+    assert try { check_record_map(head,pin,true,image,b"another record",mapped)? } is .Err(.Invalid)
+}
+
+test "P12-22 a private successor needs both initial banks while recovery reads only the selected one" {
+    let writes = Shared.new_atomic(0u64)
+    defer writes.release_atomic()
+    let pending = Shared.new_atomic(0u64)
+    defer pending.release_atomic()
+    let opens = Shared.new_atomic(0u64)
+    defer opens.release_atomic()
+    let salts = Shared.new_atomic(1u64)
+    defer salts.release_atomic()
+    let image = b"the initial image of the next epoch".to_vec()
+    let l = handoff_layout(image)
+    let key: [u8;32] = [3;32]
+    let secret: [u8;32] = [4;32]
+    provide { HandoffUsage(writes.share(),pending.share(),opens.share()),HandoffSalts(salts.share()) } {
+        let d = initialize_private(l,image,key,secret)?
+        // Two pages and two decisions are encrypted once and opened once.
+        assert writes.with { n => n.load(.Acquire) } == 4 && opens.with { n => n.load(.Acquire) } == 4
+        assert pending.with { n => n.load(.Acquire) } == 0
+        verify_private_initial(d,l,image,key,secret)?
+        let f = working_file(d,l,true)?
+        assert f.slots.len() == 4
+        for i in 0..4 {
+            let bytes = d.clone()
+            bytes[f.slots[i].payload+f.slots[i].length-1] ^= 1
+            assert try { verify_private_initial(bytes,l,image,key,secret)? } is .Err(.Invalid)
+            // Slots 2 and 3 are the page and the decision of the unselected bank.
+            if i >= 2 { assert recover_private(bytes,l,key,.Some(secret))?.image == image }
+        }
+        let other = image.clone()
+        other[0] ^= 1
+        assert try { verify_private_initial(d,l,other,key,secret)? } is .Err(.Invalid)
+        assert try { verify_private_initial(d,l,image,key,[5;32])? } is .Err(.Invalid)
+        // A published generation is no longer an initial segment.
+        let update = ClearUpdate { expected: 0,invocation: [1;32],request: [2;32],image: other.clone() }
+        let next = prepare_private(d,l,update,key,secret)?
+        assert next.selected.generation == 1 && next.selected.image == other
+        assert try { verify_private_initial(next.segment,l,image,key,secret)? } is .Err(.Invalid)
+    }
+}
+
+test "P12-22 a freeze exports only a durable selection that a repeated read confirms" {
+    let image = b"the working image of the source".to_vec()
+    let l = handoff_layout(image)
+    let d = initialize_clear(l,image)?
+    let first = recover_clear(d,l)?
+    let again = recover_clear(d,l)?
+    assert freeze_allowed(true,first.generation,again.generation)
+    assert !freeze_allowed(false,first.generation,again.generation)
+    assert !freeze_allowed(true,first.generation,first.generation+1)
+}
+
+test "P12 no unverified head serves while a replacement or a reservation is open" {
+    let source = handoff_head(0x41,7,14,b"old")
+    let next = handoff_head(0x41,8,0,b"new")
+    let old = source.manifest
+    let new = next.manifest
+    assert serving_head(source,next,old,.Some(source.clone()),false) == .Source
+    assert serving_head(source,next,new,.Some(next.clone()),false) == .Successor
+    // The candidate is installed and the witness has not advanced, or the reverse.
+    assert serving_head(source,next,new,.Some(source.clone()),false) == .Fenced
+    assert serving_head(source,next,old,.Some(next.clone()),false) == .Fenced
+    assert serving_head(source,next,old,.None,false) == .Fenced && serving_head(source,next,new,.None,false) == .Fenced
+    assert serving_head(source,next,AssetPin.of(b"other"),.Some(source.clone()),false) == .Fenced
+    for (installed,witness) in [(old,source.clone()),(new,next.clone())] {
+        assert serving_head(source,next,installed,.Some(witness.clone()),true) == .Fenced
+    }
+}
+
+test "P12 a new epoch changes both its key identifier and its secret" {
+    check_rotation([1;32],[2;32],[3;32],[4;32])?
+    assert try { check_rotation([1;32],[1;32],[3;32],[4;32])? } is .Err(.Invalid)
+    assert try { check_rotation([1;32],[2;32],[3;32],[3;32])? } is .Err(.Invalid)
+}
+
+test "P12 a refused reservation uses nothing and an unavailable asset is never compared" {
+    let m = StateCrypto { limit: 7 }
+    m.reserve(6)?
+    assert try { m.reserve(2)? } is .Err(.Capacity)
+    assert m.used == 6 && m.requested == 8
+    m.reserve(1)?
+    assert m.used == 7 && try { m.reserve(std.u64.MAX)? } is .Err(.Overflow)
+    assert m.used == 7
+    let pin = AssetPin.of(b"record")
+    verify_state_asset(.Visible,pin,b"record")?
+    assert try { verify_state_asset(.Visible,pin,b"recore")? } is .Err(.Invalid)
+    assert try { verify_state_asset(.Hidden,pin,b"record")? } is .Err(.Opaque)
+    assert try { verify_state_asset(.Missing,pin,b"record")? } is .Err(.Incomplete)
+    assert try { verify_state_asset(.FetchFailed,pin,b"record")? } is .Err(.Unavailable)
+    allow_mutation(64,64)?
+    assert try { allow_mutation(63,64)? } is .Err(.Denied)
+}
+
+test "P12-22 a receipt keeps its source coordinates and a rebound one names another publication" {
+    let before = b"the bytes before the decision".to_vec()
+    let l = handoff_layout(before)
+    let image = before.clone()
+    image[0] ^= 1
+    let update = ClearUpdate { expected: 0,invocation: [1;32],request: [2;32],image: image.clone() }
+    let d = prepare_clear(initialize_clear(l,before)?,l,update)?.segment
+    let state = recover_clear(d,l)?
+    let (_,decision) = clear_directory(d,l)?
+    let source = FrozenSource { release: [0x71;32],definition: AssetPin.of(b"definition"),instance: [0x41;32],epoch: 7,
+        schema: AssetPin.of(b"schema"),layout: AssetPin.of(b"layout") }
+    let receipt = source.receipt(state,decision,"publish",[3;32],[4;32])?
+    assert receipt_match(state,0,[1;32],[2;32]) == .Verified
+    // The image is the same. Every other coordinate of the successor changes the statement.
+    for i in 0..5 {
+        let next = FrozenSource { release: source.release,definition: AssetPin.of(b"definition"),instance: source.instance,epoch: 7,
+            schema: AssetPin.of(b"schema"),layout: AssetPin.of(b"layout") }
+        match i {
+            0 => next.epoch = 8
+            1 => next.instance = [0x42;32]
+            2 => next.release = [0x73;32]
+            3 => next.definition = AssetPin.of(b"another definition")
+            _ => next.schema = AssetPin.of(b"another schema")
+        }
+        let rebound = next.receipt(state,decision,"publish",[3;32],[4;32])?
+        assert rebound.view_of() != receipt.view_of() && AssetPin.of(rebound) != AssetPin.of(receipt)
+    }
+    for (id,purpose,audience,signer) in [([9u8;32],"publish",[3u8;32],[4u8;32]),(decision,"review",[3;32],[4;32]),
+        (decision,"publish",[5;32],[4;32]),(decision,"publish",[3;32],[5;32])] {
+        assert source.receipt(state,id,purpose,audience,signer)?.view_of() != receipt.view_of()
+    }
+    // Generation zero has no decision that a receipt could attest.
+    let first = recover_clear(initialize_clear(l,before)?,l)?
+    assert try { source.receipt(first,decision,"publish",[3;32],[4;32])? } is .Err(.Invalid)
+    let long = std.bytes.Bytes.new()
+    for i in 0..1024u64 { long.push_byte(97) }
+    let purpose = long.to_str()?
+    assert try { source.receipt(state,decision,purpose,[3;32],[4;32])? } is .Err(.Capacity)
+}

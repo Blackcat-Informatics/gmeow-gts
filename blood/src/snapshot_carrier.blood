@@ -56,7 +56,7 @@ pub fn SnapshotCarrier.external_bytes(mut c: SnapshotCarrier, move bytes: Vec<u8
 priv fn carrier_members(d: [u8], loc: SnapshotOccurrence) -> Vec<Member> fails { SnapshotFailure, gts.cbor.Violation } {
     let w = gts.cbor.Walker.new()
     let .Complete { end } = w.walk(d, 0) else { fail .Identity }
-    if end != loc.length { fail .Identity }
+    if end != loc.length || !begins_frame(d, 0, end) { fail .Identity }
     let e = read_envelope(mut w, d, 0, end, REGISTRY_VERSION, 0)
     let .Some(kind) = e.frame_type else { fail .Structure }
     if kind < CHUNK || kind > PACK || kind == VALUE || e.fault != .None || type_rule(e) is .Some(_) { fail .Structure }
