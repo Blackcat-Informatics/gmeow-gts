@@ -5,7 +5,7 @@
 
 Measured state of each engine against all 5034 jobs of the v2 suite plan, one row per engine and suite part. The generator writes every row from the observations of the engines; no row is written by hand. A job is matched when the engine's observation equals the vector's expectation in every compared field. Unmatched jobs are the mismatched jobs plus the jobs with no observation. A job with no observation counts as unmatched with the cause `not run`: the engine has no observer for it, or the observer cannot compute its fields. An engine with no observations at all has every job `not run`. This table records measured state and does not state that the suite is accepted. Worked fixtures appear only in the CSV report. The `rust` row measures the core through the C ABI, not the Rust crate's own public API, which has no whole-corpus run.
 
-Suite revision `d7912912252a172428ab0ca2cc6b3807602ca5660b17730b39a011b648b2b6ec`. Fixture pin `f02f10a110b8ef09cdfdc41eafa754fb28a62e07b896dd33f3d92a5c9f225519`.
+Suite revision `69f79ebf549811809264768272f4689260a785bd7cfba571a32832b45499e443`. Fixture pin `2ae4356b978f0e7a62c325e158b47d6ba60f5b8d7e5ad906e9cbbb28e6f648c6`.
 
 | Engine | Suite | Jobs | Matched | Unmatched | Unmatched by cause |
 | --- | --- | ---: | ---: | ---: | --- |

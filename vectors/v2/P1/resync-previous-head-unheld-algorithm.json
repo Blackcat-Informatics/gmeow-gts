@@ -2,7 +2,7 @@
  "name": "resync-previous-head-unheld-algorithm",
  "section": "P1",
  "status": "built and matches",
- "note": "`H T Q R`: `R` a resync item at its true offset, reached by framing, of `registry_version` 2 and `hash_algorithm` 99, which the reader does not hold, whose `lineage` is `present` with a `previous_head` of 8 bytes and an `ordinal` of 0: `lineage` is judged as the header's row, so for this reader `previous_head` is `bytes` of any length and no `wrong_length` is made; the first violation in the order of the bytes is the `hash_algorithm` 99 (element 3, before `lineage`): `malformed_value` `unregistered_value` (P2-57, P1-9), and the item is `unreadable` (P1 2.4a THE RULES OF THE FIELDS, P1-23)",
+ "note": "`H T Q R`: `R` a resync item at its true offset, reached by framing, of `registry_version` 2 and `hash_algorithm` 99, which the reader does not hold, whose `lineage` is `present` with a `previous_head` of 8 bytes and an `ordinal` of 0: `lineage` is judged as the header's row, so for this reader `previous_head` is `bytes` of any length and no `wrong_length` is made; the first violation in the order of the bytes is the `hash_algorithm` 99 (element 4, before `lineage`): `malformed_value` `unregistered_value` (P2-57, P1-9), and the item is `unreadable` (P1 2.4a THE RULES OF THE FIELDS, P1-23)",
  "cases": [
   {
    "label": "",
