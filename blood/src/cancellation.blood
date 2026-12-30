@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A caller's cancellation signal for one read. Check the signal
+/// The stage identifies a debit or tagged boundary. Entry marks the start
+/// of the key schedule for an outer or nested read. Observe the signal
+/// without blocking. A true value ends the read immediately.
+pub service ReadSignal {
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool
+}
+
+/// Observe a caller-owned flag. Set it with a release store from the
+/// controlling task. Leave it set until the read returns.
+pub layer ReadSignal.Flag(move flag: Shared<Atomic<bool>>): ReadSignal {
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool { flag.with { value => value.load(.Acquire) } }
+}
+
+/// A read with no cancellation signal.
+pub layer ReadSignal.Clear: ReadSignal {
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool { false }
+}
+
+priv fn check_signal() needs { ReadSignal } fails { ReadStopped } {
+    if ReadSignal.cancelled(.None,false) { fail .Cancelled }
+}

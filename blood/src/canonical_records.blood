@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+priv fn write_reifiers(mut w: Writer, rows: [ReifierBinding]) {
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 2)
+    put_uint(mut c, 1)
+    put_uint(mut c, rows.len())
+    let graphs: Vec<GraphRun> = []
+    let reifiers = std.bytes.Bytes.new()
+    let triples = std.bytes.Bytes.new()
+    let subject: u64 = 0
+    let object: u64 = 0
+    for r in rows {
+        push_graph(mut graphs, r.graph)
+        put_delta(mut reifiers, r.reifier, mut subject)
+        put_delta(mut triples, r.triple, mut object)
+    }
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 3)
+    put_graph_runs(mut p, graphs)
+    put_array(mut p, rows.len())
+    p.push_bytes(reifiers)
+    put_array(mut p, rows.len())
+    p.push_bytes(triples)
+    cover_rows(mut w.directory, w.peaks.count - 1, 3, graphs)
+    let _ = emit(mut w, 3, c, p)
+}
+
+priv fn sorted_reifiers(g: GraphFold, ids: [u64]) -> Vec<ReifierBinding> {
+    let rows: Vec<ReifierBinding> = []
+    for r in g.reifiers.items_view() {
+        let graph: Option<u64> = .None
+        if r.graph is .Some(id) { graph = .Some(ids[id]) }
+        rows.push(ReifierBinding { graph, reifier: ids[r.reifier], triple: ids[r.triple] })
+    }
+    rows.sort_by { a, b => {
+        if a.graph != b.graph { graph_order(a.graph, b.graph) }
+        else if a.reifier != b.reifier { a.reifier.cmp(b.reifier) }
+        else { a.triple.cmp(b.triple) }
+    } }
+    rows
+}
+
+/// Fold records keep unnamed pairs and triples in preorder. A triple
+/// introduces three children within one slot of the enclosing statement.
+priv fn encoded_record(record: FoldRecord, ids: [u64]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let kind = record.suppression
+    let required = statement_slots(kind)
+    put_array(mut out, 2)
+    if kind != 0 { put_uint(mut out, kind) }
+    if required != 0 { put_array(mut out, required + 1) }
+    if kind == 8 { put_array(mut out, 2) }
+    let roots: u64 = 0
+    let pending: u64 = 0
+    for slot in record.slots {
+        if pending == 0 {
+            if required != 0 && roots == required { out.push_bytes(b"\x82\x02") }
+            roots += 1
+        } else { pending -= 1 }
+        match slot {
+            .Term(id) => {
+                out.push_bytes(b"\x82\x01")
+                put_uint(mut out, ids[id])
+            }
+            .Blank { frame, label } => {
+                out.push_bytes(b"\x82\x02\x82")
+                put_bytes(mut out, frame)
+                put_bytes(mut out, label)
+            }
+            .Triple => {
+                out.push_bytes(b"\x82\x03\x83")
+                pending += 3
+            }
+        }
+    }
+    if required != 0 && roots == required { encode_option(mut out, .None) }
+    out.push_bytes(record.target)
+    out
+}
+
+priv fn ordered_records(g: GraphFold, ids: [u64], suppress: bool) -> Vec<(std.bytes.Bytes, u64)> {
+    let entries: Vec<(std.bytes.Bytes, u64)> = []
+    for i in 0..g.records.len() {
+        let record = g.records.keys_view()[i]
+        if suppress == (record.suppression != 0) { entries.push((encoded_record(record, ids), i)) }
+    }
+    entries.sort_by { a, b => byte_order(a.0, b.0) }
+    entries
+}
+
+priv fn canonical_records(mut w: Writer, g: GraphFold, ids: [u64]) {
+    for kind in [6u64, SUPPRESS] {
+        let entries = ordered_records(g, ids, kind == SUPPRESS)
+        let start: u64 = 0
+        while start < entries.len() {
+            let end = std.num.min(start + ROW_BUDGET, entries.len())
+            let c = std.bytes.Bytes.new()
+            put_array(mut c, 1)
+            put_uint(mut c, end - start)
+            let p = std.bytes.Bytes.new()
+            put_array(mut p, end - start)
+            for i in start..end { p.push_bytes(entries[i].0) }
+            let _ = emit(mut w, kind, c, p)
+            start = end
+        }
+    }
+}

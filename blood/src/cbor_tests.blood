@@ -1,0 +1,224 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts.cbor
+
+priv fn hex(s: str) -> Vec<u8> {
+    let read: Option<Vec<u8>> = try { std.enc.hex_decode_vec(s)? }
+    let .Some(d) = read else { return [] }
+    d
+}
+
+priv fn walk(s: str) -> Extent {
+    let w = Walker.new()
+    w.walk(hex(s), 0)
+}
+
+priv fn fault(s: str) -> Option<gts.Reason> {
+    let d = hex(s)
+    match try { check_closed(d, 0, d.len())? } {
+        .Ok(_) => .None
+        .Err(v) => .Some(v.reason)
+    }
+}
+
+priv fn option_fault(s: str) -> Option<gts.Reason> {
+    let at: u64 = 0
+    match try { read_option(hex(s), mut at)? } {
+        .Ok(_) => .None
+        .Err(v) => .Some(v.reason)
+    }
+}
+
+test "each width of a head has one shortest form" {
+    let table: Vec<(u64, str)> = [
+        (0, "00"), (23, "17"), (24, "1818"), (255, "18ff"), (256, "190100"), (65535, "19ffff"),
+        (65536, "1a00010000"), (4294967295, "1affffffff"), (4294967296, "1b0000000100000000"),
+        (18446744073709551615, "1bffffffffffffffff"),
+    ]
+    for row in table {
+        let out = std.bytes.Bytes.new()
+        push_head(mut out, UINT, row.0)
+        let d = hex(row.1)
+        assert out.view_of() == d.view_of()
+        let at: u64 = 0
+        assert read_uint(d, mut at)? == row.0
+        assert at == d.len()
+    }
+    for s in ["1800", "1817", "1900ff", "1a0000ffff", "1b00000000ffffffff", "5800", "9800", "9fff", "5fff", "7f6161ff"] {
+        assert fault(s) == .Some(.NotDeterministic)
+    }
+}
+
+test "the walk tells complete, torn and undelimitable input apart" {
+    assert walk("bf0001ff") == .Complete { end: 4 }
+    assert walk("9f02ff") == .Complete { end: 3 }
+    assert walk("c100") == .Complete { end: 2 }
+    assert walk("5f42aabb41ccff") == .Complete { end: 7 }
+    assert walk("f820") == .Complete { end: 2 }
+    for s in ["", "82", "8201", "19", "1901", "58", "4501", "5f", "5f42aa", "bf", "bf00", "f8", "c1", "9b7fffffffffffffff", "bbffffffffffffffff00"] {
+        assert walk(s) == .Torn
+    }
+    for s in ["1c", "3d", "5e", "fc", "1f", "3f", "df", "ff", "82ff", "82011c", "5f00", "5f6161ff", "5f5fffff", "f81f", "bf00ff"] {
+        assert walk(s) == .Undelimitable
+    }
+}
+
+test "depth 1024 is walked and the first byte of depth 1025 is refused" {
+    let w = Walker.new()
+    for head in [0x81u8, 0xc1, 0x9f] {
+        let d: Vec<u8> = Vec.filled(1023, head)
+        d.push(0xa0)
+        if head != 0x9f { assert w.walk(d, 0) == .Complete { end: 1024 } }
+        d[1023] = head
+        assert w.walk(d, 0) == .Torn
+        d.push(0x1c)
+        assert w.walk(d, 0) == .TooDeep { at: 1024 }
+        d[1024] = 0xff
+        if head != 0x9f { assert w.walk(d, 0) == .Undelimitable }
+    }
+    let closed: Vec<u8> = Vec.filled(1024, 0x9f)
+    for i in 0..1024 { closed.push(0xff) }
+    assert w.walk(closed, 0) == .Complete { end: 2048 }
+}
+
+test "P1-108 completes only the interrupted child and its remaining siblings" {
+    let w = Walker.new()
+    let cases: Vec<(str, u64)> = [
+        ("82a201c14201", 4), ("82a201c142010201", 2), ("83011901", 2),
+        ("5a0001", 0), ("590f", 3841), ("591000", 4096), ("591001", 0),
+        ("82590fff", 4096), ("82591000", 0), ("b90800", 4096), ("b90801", 0),
+        ("fb00", 7), ("f8", 0), ("9f8100", 0), ("bf00", 0), ("5f42aa", 0),
+        ("7bffffffffffffffff00", 0), ("bbffffffffffffffff00", 0), ("9bffffffffffffff", 0),
+    ]
+    for row in cases {
+        let d = hex(row.0)
+        assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, row.1)
+        if row.1 == 0 { continue }
+        for i in 1..row.1 { d.push(0) }
+        assert w.walk(d, 0) == .Torn
+        d.push(0)
+        assert w.walk(d, 0) == .Complete { end: d.len() }
+    }
+}
+
+test "completion may finish a head at depth 1024 but may not open a child there" {
+    let w = Walker.new()
+    let d: Vec<u8> = Vec.filled(1023, 0x81)
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 1u64)
+    d.push(0x81)
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 0u64)
+    d[1023] = 0x98
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 1u64)
+    d[1023] = 0xd8
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 0u64)
+    d[1023] = 0x99
+    d.push(1)
+    assert w.walk_for_append(d, 0, 4096) == (Extent.Torn, 0u64)
+}
+
+test "the closed grammar refuses every other item with its reason" {
+    for s in ["a0", "bfff", "c100", "f6", "f7", "f90000", "e0", "f820", "61ff", "8301a000", "63eda080"] {
+        assert fault(s) == .Some(.WrongType)
+    }
+    for s in ["f4", "f5", "8301820220f5", "6161", "80", "40"] {
+        assert fault(s) == .None
+    }
+}
+
+test "an option is decided by its tag before its length" {
+    let at: u64 = 0
+    assert !read_option(hex("8101"), mut at)?
+    at = 0
+    assert read_option(hex("820205"), mut at)?
+    assert at == 2
+    assert option_fault("80") == .Some(.WrongLength)
+    assert option_fault("8102") == .Some(.WrongLength)
+    assert option_fault("8100") == .Some(.UnregisteredValue)
+    assert option_fault("8103") == .Some(.UnregisteredValue)
+}
+
+test "the encoder refuses depth 1025 and an unfinished array" {
+    let e = Encoder.new()
+    for i in 0..1024 { e.array(1)? }
+    assert (try { e.uint(0)? }) is .Err(.TooDeep)
+    assert (try { e.finish()? }) is .Err(.Unfinished)
+    let f = Encoder.new()
+    f.array(3)?
+    f.negative(24)?
+    f.text("ab")?
+    f.truth(true)?
+    assert f.finish()?.view_of() == hex("833818626162f5").view_of()
+}
+
+test "P5 a failed repair walk stops at the head that decides the failure" {
+    let w = Walker.new()
+    assert w.walk_examined(hex("5ff800"), 0) == (Extent.Undelimitable, 2u64)
+    assert w.walk_examined(hex("81f800"), 0) == (Extent.Undelimitable, 3u64)
+    assert w.walk_examined(hex("5f414058400102"), 0) == (Extent.Torn, 5u64)
+    assert w.walk_examined(hex("815a01"), 0) == (Extent.Torn, 3u64)
+}
+
+test "P1 a local array ending on a known boundary does not establish its own start" {
+    let d = b"\x42\x81\x00\x01\x82\x01"
+    let w = Walker.new()
+    assert w.walk(d, 1) == .Complete { end: 3 }
+    assert w.reaches(d, 0) && !w.reaches(d, 1) && w.reaches(d, 3)
+    assert w.reaches(d, 4) && !w.reaches(d, d.len())
+}
+
+test "P1 signed endpoints and shortest negative heads preserve the full argument" {
+    for (n, encoded) in [(0u64,"20"),(23,"37"),(24,"3818"),(255,"38ff"),(256,"390100"),
+                         (std.u64.MAX,"3bffffffffffffffff")] {
+        let e = Encoder.new()
+        e.negative(n)?
+        let d = e.finish()?
+        assert d.view_of() == hex(encoded).view_of()
+        let at: u64 = 0
+        let h = read_integer(d,mut at)?
+        assert h.major == NEGATIVE && h.arg == n && at == d.len()
+        at = 0
+        assert try { read_uint(d,mut at)? } is .Err(_)
+    }
+    for s in ["3817","3900ff","3a0000ffff","3b00000000ffffffff"] {
+        let at: u64 = 0
+        let .Err(v) = try { read_integer(hex(s),mut at)? } else {
+            assert false
+            return
+        }
+        assert v.reason == .NotDeterministic && v.at == 0
+    }
+}
+
+test "P1 present empty values and an all-zero digest remain distinct from absent" {
+    let e = Encoder.new()
+    e.array(6)?
+    e.array(1)?
+    e.uint(1)?
+    e.array(2)?
+    e.uint(2)?
+    e.uint(0)?
+    e.array(2)?
+    e.uint(2)?
+    e.bytes(b"")?
+    e.array(2)?
+    e.uint(2)?
+    e.text("")?
+    e.array(2)?
+    e.uint(2)?
+    e.array(0)?
+    e.array(2)?
+    e.uint(2)?
+    e.bytes([0u8;32])?
+    let data = e.finish()?
+    assert data.view_of() == hex("868101820200820240820260820280820258200000000000000000000000000000000000000000000000000000000000000000").view_of()
+    let at: u64 = 0
+    read_record(data,mut at,6)?
+    assert !read_option(data,mut at)?
+    assert read_option(data,mut at)? && read_uint(data,mut at)? == 0
+    assert read_option(data,mut at)? && read_bytes(data,mut at)?.len() == 0
+    assert read_option(data,mut at)? && read_text(data,mut at)?.len() == 0
+    assert read_option(data,mut at)? && read_array(data,mut at)? == 0
+    assert read_option(data,mut at)? && read_fixed(data,mut at,32)?.len() == 32
+    assert at == data.len()
+}

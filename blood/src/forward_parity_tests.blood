@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn forward_report(bytes: [u8], cap: Capacity) -> ForwardResult fails {
+    ForwardUnavailable, WireStop, LinkError, ReadStopped,
+} {
+    let live = ForwardRead.new(cap)
+    let at: u64 = 0
+    while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+    live.finish()?
+}
+
+test "P7 parity verifies a short span and keeps damaged parity bytes without repair" {
+    let bytes = protected_blob(4)
+    let ok = forward_report(bytes, Capacity {})?
+    assert ok.segments[0].frames[2].findings.is_empty()
+    assert ok.segments[0].findings.is_empty() && ok.segments[0].anchored_frames == 2
+    bytes[bytes.len() - 36] ^= 1
+    let damaged = forward_report(bytes, Capacity {})?
+    let s = damaged.segments[0]
+    assert s.integrity == .Intact && s.findings.is_empty() && damaged.end == .AtValidCommit
+    let f = s.frames[2]
+    assert f.transparent && f.fold == .NotContent && f.payload == .Damaged
+    assert f.findings.len() == 2 && f.findings[0].code == .ParityDamaged
+    assert f.findings[1].code == .ParityMismatch && f.findings[1].reason == .Some(.ParityShard)
+    let limited = forward_report(bytes, Capacity { decoded_bytes_per_frame: 16 })?
+    assert limited.segments[0].frames[2].findings[0].code == .ExceedsCapacity
+    assert limited.segments[0].findings[0].code == .UnprotectedTail
+    assert limited.segments[0].findings[0].length == .Some(f.offset - PLAIN.len())
+}
+
+test "P7 parity compares accumulated digests and explains a damaged data shard" {
+    let bytes = protected_blob(262144)
+    bytes[8192] ^= 1
+    let result = forward_report(bytes, Capacity {})?
+    let s = result.segments[0]
+    assert s.frames[0].payload == .Damaged && s.integrity == .Damaged
+    assert s.findings.is_empty()
+    let f = s.frames[2]
+    assert f.findings.len() == 1 && f.findings[0].code == .ParityMismatch
+    assert f.findings[0].reason == .Some(.DataShard) && f.findings[0].count == .Some(1)
+}
+
+test "P7 one item crosses two full spans and leaves an open span for its commit" {
+    let bytes = protected_blob(2 * SPAN_MAX)
+    let result = forward_report(bytes, Capacity {})?
+    let s = result.segments[0]
+    assert s.frames.len() == 5 && s.findings.is_empty() && s.committed_frames == 2
+    for frame in s.frames { assert frame.findings.is_empty() }
+}
+
+/// The bytes that a live reader holds outside its keyed stores and range stack.
+priv fn resident_bytes(r: ForwardRead) -> u64 {
+    let p = r.protection
+    let n = r.wire.prefix.len() + r.frames.scratch.len() + r.snapshot_suffix.len()
+    n += p.pending.len() + 32 * p.hashes.len() + 16 * p.failing.len() + 40 * p.reaching.len()
+    if r.previous is .Some(item) { n += item.prefix.len() }
+    n + 8 * (r.closing.len() + r.checks.len() + r.deferred.len() + r.projection.len() + r.pending_signers.len())
+}
+
+test "P7 the resident state of a forward reader does not grow with the number of frames" {
+    let most: [u64; 2] = [0; 2]
+    for round in 0..2 {
+        let frames: u64 = if round == 0 { 100 } else { 1500 }
+        let w = Writer.new()
+        let body: [u8; 700] = [0; 700]
+        for i in 0..frames {
+            body[0] = (i % 251).to_u8()
+            body[1] = (i / 251).to_u8()
+            let _ = w.blob(body, .None)
+        }
+        let _ = w.commit()
+        let bytes = w.finish()
+        let live = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < bytes.len() {
+            let _ = live.next(bytes, mut at)?
+            most[round] = std.num.max(most[round], resident_bytes(live))
+            let n = live.frames.range.peaks.count
+            let stack: u64 = 0
+            while n >> stack != 0 { stack += 1 }
+            // The range stack has at most floor(log2(n)) + 1 entries.
+            assert live.frames.range.peaks.hashes.len() <= stack
+            assert live.protection.pending.len() < 262144 && live.protection.hashes.len() <= 1024
+            assert live.protection.failing.is_empty() && live.protection.reaching.is_empty()
+            assert live.lengths.len() == live.result.segments[0].items
+        }
+        assert live.finish()?.segments[0].frames.len() == frames + 1
+    }
+    // The open span keeps its bytes below 256 KiB and one digest for each shard after that.
+    assert most[0] < 262144 && most[1] < 262144 + 32 * 1024
+}
+
+test "P7 an opener empties the state of the previous segment and keeps the state of the read" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["urn:p", "urn:s"], quads: [Quad { subject: 1, predicate: 0, object: 1, graph: .None }] })?
+    let _ = w.blob(b"held", .None)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+    assert live.lengths.len() == 5 && live.frames.direct.len() == 4 && live.protection.count == 5
+    assert !live.frames.order.dictionary.terms.is_empty()
+    let charged = live.credit.charged()
+    assert charged > 0
+    append(mut bytes, Writer.new().finish())
+    let _ = live.next(bytes, mut at)?
+    assert live.lengths.len() == 1 && live.frames.direct.is_empty() && live.protection.count == 1
+    assert live.protection.spans.is_empty() && live.protection.hashes.is_empty()
+    assert live.frames.order.dictionary.terms.is_empty()
+    assert live.frames.order.keys.is_empty() && live.frames.order.assigned.is_empty() && live.frames.order.used.is_empty()
+    assert live.frames.range.peaks.count == 1 && live.index is .None && live.closing.is_empty()
+    assert live.credit.charged() == charged
+}
+
+test "P5 the failing ranges of a forward reader agree with the items of the open span" {
+    let keys = gts.hash.Contexts.new()
+    let bytes: Vec<u8> = Vec.filled(70000, 7)
+    let seed: u64 = 9
+    for shape in 0..3 {
+        let p = ForwardProtection {}
+        let items: Vec<(u64, u64, bool)> = []
+        let start: u64 = 0
+        for i in 0..260 {
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            let size = if shape == 0 { 20 + seed % 400 } else if shape == 1 { 1 + seed % 9000 } else { 30000 + seed % 40000 }
+            let passes = i > 0 && seed / 65536 % 3 != 0
+            let item = WireItem { offset: start + 5, end: start + 5 + size, prefix: bytes[..size].to_vec() }
+            protect_item(mut p, keys, item, i, passes)
+            items.push((start, start + size, passes))
+            start += size
+            let first = items[i].0 - items[i].0 % SPAN_MAX
+            let length = start - first
+            // Below 256 KiB the shard size is open, so every range has to be exact.
+            let shard: u64 = if length < 262144 { 1 + seed % 97 } else { 4096 }
+            for probe in 0..12 {
+                let from = first + (seed / 7 + probe * 7919) % ((length + shard - 1) / shard) * shard
+                let to = std.num.min(from + shard, start)
+                let fails = false
+                for (a, b, good) in items { if a < to && from < b && !good { fails = true } }
+                assert range_fails(p, from, to) == fails
+            }
+            assert p.failing.len() <= if length < 262144 { i } else { 1024 }
+        }
+        assert p.count == 260 && p.last.end == start
+    }
+}

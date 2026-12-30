@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Bind this service to one admitted epoch secret across all its holders.
+/// Atomically persist each successful debit outside rollbackable storage.
+/// Refuse unknown balances and never exceed 2^32 encryptions or 1024
+/// failed or pending opens. Only a verified open releases its debit.
+pub service SecretUsage {
+    fn reserve_encryptions(count: u64) -> bool
+    fn reserve_open() -> bool
+    fn verified()
+}
+
+/// Reserve all changed pages and one decision before encryption. A
+/// successful debit survives interruptions and abandoned transactions.
+pub fn reserve_private(changed: u64) needs { SecretUsage } fails { RecoveryError } {
+    if changed > 4096 || !SecretUsage.reserve_encryptions(changed+1) { fail .Capacity }
+}
+
+priv fn open_private_slot(f: ClearFile,d: [u8],l: ClearLayout,bank: u64,i: u64,
+    key_id: [u8;32],secret: [u8;32]) -> Option<std.bytes.Bytes> needs { SecretUsage } fails { RecoveryError } {
+    let n = l.pages.len()
+    let slot = f.slots[bank*(n+1)+i]
+    if !slot_intact(f,d,slot) { return .None }
+    authenticate_slot(f,d,l,bank,i,slot,key_id,secret)?
+}
+
+priv fn authenticate_slot(f: ClearFile,d: [u8],l: ClearLayout,bank: u64,i: u64,slot: ClearSlot,
+    key_id: [u8;32],secret: [u8;32]) -> Option<std.bytes.Bytes> needs { SecretUsage } fails { RecoveryError } {
+    let n = l.pages.len()
+    let size = if i < n { 8+l.pages[i] } else if f.revision == 1 { 136 } else { 136+(n+7)/8 }
+    let ad = page_ad(f.opener,slot_content(l,f.revision,bank,i,slot.length),key_id)
+    if !SecretUsage.reserve_open() { fail .Capacity }
+    let body = open_page(d[slot.payload..slot.payload+slot.length],ad,secret,size) catch {
+        ImageError.Invalid => { return .None }
+        ImageError.Capacity => { fail .Capacity }
+        ImageError.Overflow => { fail .Overflow }
+    }
+    SecretUsage.verified()
+    .Some(move body)
+}
+
+/// Authenticate both decisions and only the selected pages under the
+/// read lock. Bind the key identifier and counter service to the same
+/// admitted secret. Missing key material gives opaque. A damaged winner
+/// never permits fallback to the older directory.
+pub fn recover_private(d: [u8],l: ClearLayout,key_id: [u8;32],secret: Option<[u8;32]>)
+    -> RecoveredImage needs { SecretUsage } fails { RecoveryError } {
+    let f = working_file(d,l,true)?
+    let .Some(key) = secret else { fail .Opaque }
+    defer std.mem.volatile_zero(mut key)
+    let n = l.pages.len()
+    let selected = std.bytes.Bytes.new()
+    defer selected.zeroize()
+    let decision: u64 = 0
+    for bank in 0..2 {
+        let .Some(candidate) = open_private_slot(f,d,l,bank,n,key_id,key)? else { continue }
+        defer candidate.zeroize()
+        if prefer_decision(l,f.revision,candidate,selected)? {
+            selected.zeroize()
+            selected.clear()
+            selected.push_bytes(candidate)
+            decision = bank
+        }
+    }
+    if selected.len() == 0 { fail .Invalid }
+    let body = selected.view_of()
+    let generation = std.bytes.load_u64_le(body,0)
+    let result = RecoveredImage { revision: f.revision,decision,generation,
+        invocation: stored_id(body,gts.cbor.Span { from: 40,to: 72 }),
+        request: stored_id(body,gts.cbor.Span { from: 72,to: 104 }) }
+    let directory = std.bytes.Bytes.new()
+    directory.push_bytes(body[136..])
+    let image = std.bytes.Bytes.new()
+    defer image.zeroize()
+    for i in 0..n {
+        let bank = page_bank(f.revision,decision,body,i)
+        let s = f.slots[bank*(n+1)+i]
+        let .Some(page) = open_private_slot(f,d,l,bank,i,key_id,key)? else { fail .Invalid }
+        defer page.zeroize()
+        let written = std.bytes.load_u64_le(page,0)
+        if written > generation || f.revision == 1 && written != generation { fail .Invalid }
+        result.banks.push(bank)
+        result.generations.push(written)
+        directory.push_bytes(d[s.id..s.id+32])
+        image.push_bytes(page.view_of()[8..])
+    }
+    if f.keys.unit_digest(directory) != body[104..136] || f.keys.unit_digest(image) != body[8..40] { fail .Invalid }
+    validate_working_image(l,image)?
+    result.image = image.view_of().to_vec()
+    result
+}
+
+/// Supply an independent cryptographically random salt on every call.
+/// Report source failure as None. Fixed salts are for public vectors only.
+pub service PageEntropy {
+    fn fresh() -> Option<[u8;32]>
+}
+
+/// Prepare an encrypted revision 2 publication from a locked, durable
+/// snapshot and an authorized request. Bind SecretUsage to this key.
+/// The caller owns persistence, barriers and acknowledgement. Discard
+/// the candidate on any failure and never refund the encryption debit.
+pub fn prepare_private(d: [u8],l: ClearLayout,u: ClearUpdate,key_id: [u8;32],secret: [u8;32])
+    -> ClearCandidate needs { SecretUsage,PageEntropy } fails { RecoveryError } {
+    let f = working_file(d,l,true)?
+    if f.revision != 2 { fail .Unsupported }
+    let current = recover_private(d,l,key_id,.Some(secret))?
+    defer std.mem.volatile_zero(mut current.image)
+    validate_update(l,current,u)?
+    let at: u64 = 0
+    let changed: u64 = 0
+    for length in l.pages {
+        if u.image[at..at+length] != current.image[at..at+length] { changed += 1 }
+        at += length
+    }
+    reserve_private(changed)?
+    let salts: Vec<[u8;32]> = []
+    for i in 0..=changed {
+        let .Some(salt) = PageEntropy.fresh() else { fail .Unavailable }
+        if salts.contains(salt) { fail .Unavailable }
+        salts.push(salt)
+    }
+    let protection = PageProtection { key_id,secret,salts: move salts }
+    defer std.mem.volatile_zero(mut protection.secret)
+    let (bytes,written) = encode_update(d,l,f,current,u,protection)?
+    let selected = recover_private(bytes,l,key_id,.Some(secret))?
+    checked_update(move bytes,written,move selected,u)?
+}
+
+/// Initialize both banks of a fresh admitted epoch. Bind the ledger
+/// to the new secret and supply a new salt for every physical slot.
+pub fn initialize_private(l: ClearLayout,image: [u8],key_id: [u8;32],secret: [u8;32])
+    -> Vec<u8> needs { SecretUsage,PageEntropy } fails { RecoveryError } {
+    let n = l.pages.len()
+    if n == 0 { fail .Invalid }
+    if n > 4096 || l.definition_bytes > 1048576 { fail .Capacity }
+    validate_working_image(l,image)?
+    if AssetPin.of(image).digest != l.initial { fail .Invalid }
+    let slots = 2*(n+1)
+    if !SecretUsage.reserve_encryptions(slots) { fail .Capacity }
+    let salts: Vec<[u8;32]> = []
+    for i in 0..slots {
+        let .Some(salt) = PageEntropy.fresh() else { fail .Unavailable }
+        if salts.contains(salt) { fail .Unavailable }
+        salts.push(salt)
+    }
+    let p = PageProtection { key_id,secret,salts: move salts }
+    defer std.mem.volatile_zero(mut p.secret)
+    let d = initial_segment(l,image,2,p)
+    verify_private_initial(d,l,image,key_id,secret)?
+    d
+}
+
+/// Verify a private initial segment with exactly one open per physical
+/// slot. Both banks must agree with the admitted image and both decisions
+/// must name the same all-zero selection over bank zero.
+pub fn verify_private_initial(d: [u8],l: ClearLayout,image: [u8],key_id: [u8;32],secret: [u8;32])
+    needs { SecretUsage } fails { RecoveryError } {
+    let f = working_file(d,l,true)?
+    if f.revision != 2 { fail .Unsupported }
+    validate_working_image(l,image)?
+    if AssetPin.of(image).digest != l.initial { fail .Invalid }
+    let n = l.pages.len()
+    let directory = std.bytes.Bytes.new()
+    for i in 0..(n+7)/8 { directory.push_byte(0) }
+    for i in 0..n {
+        let page = f.slots[i]
+        directory.push_bytes(d[page.id..page.id+32])
+    }
+    let digest = AssetPin.of(directory).digest
+    for bank in 0..2 {
+        let at: u64 = 0
+        for i in 0..=n {
+            let .Some(body) = open_private_slot(f,d,l,bank,i,key_id,secret)? else { fail .Invalid }
+            defer body.zeroize()
+            let b = body.view_of()
+            if std.bytes.load_u64_le(b,0) != 0 { fail .Invalid }
+            if i < n {
+                if b[8..] != image[at..at+l.pages[i]] { fail .Invalid }
+                at += l.pages[i]
+            } else if b[8..40] != l.initial || b[40..104] != [0u8;64] || b[104..136] != digest
+                || b[136..] != directory.view_of()[..(n+7)/8] { fail .Invalid }
+        }
+    }
+}

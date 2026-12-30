@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn skip_descriptor(d: [u8], mode: str) -> bool fails { gts.cbor.Violation } {
+    let cursor: u64 = 0
+    gts.cbor.read_record(d,mut cursor,11)?
+    let w = gts.cbor.Walker.new()
+    for i in 0..8 {
+        let .Complete { end } = w.walk(d,cursor) else { return false }
+        cursor = end
+    }
+    let span = gts.cbor.read_bytes(d,mut cursor)?
+    let p = d[span.from..span.to]
+    if p.len() < 5 || p[..2] != b"\x82\x02" { return false }
+    if mode == "catalog" { return p[3] == 4 }
+    if mode == "payload" { return p[3] == 1 }
+    if mode == "page" || mode == "leaf of the key" { return p[3] == 4 && p[4] == 0 }
+    false
+}
+
+priv layer DescriptorSource(bytes: [u8], mode: str): gts.RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> {
+        if offset > bytes.len() || length > bytes.len()-offset { return .None }
+        let d = bytes[offset..offset+length]
+        if mode != "" && try { skip_descriptor(d,mode)? } is .Ok(true) { return .None }
+        .Some(d.to_vec())
+    }
+}
+
+priv fn descriptor_manifest(doc: std.json.Cursor, file: str, total: u64, mut work: gts.SnapshotWork)
+    -> gts.SnapshotManifest needs { gts.RangeSource } fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let variants = doc.field("variants")?
+    while variants.next_elem()? is .Some(v) {
+        if v.field("segment")?.as_str()? != file { continue }
+        let pin = proof_digest(v.field("manifest_digest")?)?
+        let offset = v.field("manifest_offset")?.as_u64()?
+        let length = v.field("manifest_length")?.as_u64()?
+        let decoded = v.field("manifest_decoded")?.as_u64()?
+        return gts.pinned_manifest(mut work,total,pin,offset,length,decoded) catch { _ => { fail BadExpectation {} } }
+    }
+    fail BadExpectation {}
+}
+
+priv fn lookup_code(c: std.json.Cursor) -> Vec<u8> fails { std.json.Bad, BadExpectation } {
+    let key: Vec<u8> = []
+    let parts = c.field("key")?
+    while parts.next_elem()? is .Some(n) {
+        let value = n.as_u64()?
+        if value > 255 { fail BadExpectation {} }
+        key.push(value.to_u8())
+    }
+    key
+}
+
+priv fn failure_name(f: gts.CatalogFailure) -> str {
+    match f {
+        .Key => "catalog key"
+        .Fence => "catalog fence"
+        .Mask => "catalog mask"
+        .Projection => "catalog projection"
+        .Identity => "catalog identity"
+        .Withheld => "withheld"
+        .Capacity => "certification"
+        _ => "structure"
+    }
+}
+
+priv fn prior_catalog(doc: std.json.Cursor, file: str, d: [u8]) -> gts.CatalogCertificate
+    fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let work = gts.SnapshotWork {}
+    provide { gts.RangeSource.Bytes(d) } {
+        let layout = descriptor_manifest(doc,file,d.len(),mut work)?
+        layout.certify_catalog(mut work) catch { _ => { fail BadExpectation {} } }
+    }
+}
+
+priv fn discovery_result(mut out: std.bytes.Bytes, layout: gts.SnapshotManifest, c: std.json.Cursor, fields: Vec<str>,
+    mut work: gts.SnapshotWork, certificate: Option<gts.CatalogCertificate>) -> bool needs { gts.RangeSource }
+    fails { std.json.Bad, BadExpectation } {
+    let served = if c.opt_field("served")? is .Some(s) { s.as_u64()? } else { 0 }
+    if fields.contains("served") { out.push_str(",\"served\":$served") }
+    let outcome = "exact"
+    let matches: u64 = 0
+    let attempt = try {
+        if served == 0 {
+            let _ = layout.certify_catalog(mut work)?
+            0u64
+        } else { layout.required_descriptors(mut work,served,certificate)? }
+    }
+    match attempt {
+        .Ok(count) => {
+            matches = count
+            if count == 0 && served > 0 { outcome = "absent" }
+        }
+        .Err(f) => {
+            outcome = if f == .Withheld || f == .Capacity { "incomplete" } else { "failed" }
+            let reason = failure_name(f)
+            if fields.contains("failure") { out.push_str(",\"failure\":\"$reason\"") }
+            if fields.contains("finding") { out.push_str(",\"finding\":\"$reason\"") }
+            if fields.contains("withheld_attempts") && f == .Withheld { out.push_str(",\"withheld_attempts\":${work.withheld}") }
+            if fields.contains("accelerator") {
+                if f != .Withheld { return false }
+                let separate = gts.SnapshotWork {}
+                let key = lookup_code(c)?
+                if !(try { layout.descriptor(mut separate,key)? } is .Err(.Withheld)) { return false }
+                let request = gts.DescriptorRequest { invocation: "accelerator", class: 2, complete: true, rows: ["r1","r2"] }
+                request.offers.push(gts.DescriptorOffer { name: "label",kind: 1,revision: 1,serves: [2],coverage: 1,
+                    requirement: 2,same_binding: true,trusted: false,valid_payload: false,withheld: true })
+                let .Ok(a) = try { gts.decide_descriptors(request)? } else { return false }
+                request.invocation = "required"
+                request.class = served
+                request.discovery = reason.clone()
+                let .Ok(r) = try { gts.decide_descriptors(request)? } else { return false }
+                out.push_str(",\"accelerator\":{\"outcome\":\"${a.outcome}\",\"findings\":${std.json.encode(a.findings)},\"rows\":${std.json.encode(a.rows)}}")
+                out.push_str(",\"required\":{\"outcome\":\"${r.outcome}\",\"findings\":${std.json.encode(r.findings)}}")
+            }
+        }
+    }
+    out.push_str(",\"outcome\":\"$outcome\"")
+    if fields.contains("requests") { out.push_str(",\"requests\":${work.ranges.len()}") }
+    if fields.contains("matches") { out.push_str(",\"matches\":$matches") }
+    if fields.contains("prefix_scan_rows") {
+        let probe = gts.SnapshotWork {}
+        let .Ok(n) = try { layout.catalog_prefix(mut probe,served)? } else { return false }
+        out.push_str(",\"prefix_scan_rows\":$n")
+    }
+    true
+}
+
+priv fn descriptor_authority(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, name: str, doc: std.json.Cursor,
+    c: std.json.Cursor, layout: gts.SnapshotManifest, mut work: gts.SnapshotWork)
+    -> bool needs { std.sys.Fs, gts.RangeSource } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let auth = c.field("authority")?
+    let binding = c.field("binding")?
+    let source = checked_load(root,m,resolve_input(m,name,doc.field("source")?.as_str()?)?)?
+    let state = proof_digest(binding.field("source")?)?
+    let .Ok(.Found(selected)) = try { gts.graph_state(source.bytes,gts.ReadOptions {},state)? } else { return false }
+    let .Ok(projected) = try { gts.snapshot_projection(selected,.Visible,gts.Capacity {})? } else { return false }
+    if layout.dataset != proof_digest(binding.field("dataset")?)? { return false }
+    let .Ok(true) = try { layout.certify_families(mut work,projected)? } else { return false }
+    let table = checked_load(root,m,"P10/snapshot-descriptors/ucd-17.0.0.json")?
+    let .Ok(u) = try { gts.DescriptorUnicode.load(table.bytes)? } else { return false }
+    let .Ok((pin,labels)) = try { layout.descriptor(mut work,[1,1,1])? } else { return false }
+    let .Ok(true) = try { projected.matches_index(u,1,labels)? } else { return false }
+    let .Ok((_,postings)) = try { layout.descriptor(mut work,[1,2,1])? } else { return false }
+    let .Ok(true) = try { projected.matches_index(u,2,postings)? } else { return false }
+    let other = auth.field("segment")?.as_str()?.clone()
+    let data = checked_load(root,m,resolve_input(m,name,other)?)?
+    let earlier = gts.SnapshotWork {}
+    let prior = provide { gts.RangeSource.Bytes(data.bytes) } {
+        descriptor_manifest(doc,other,data.bytes.len(),mut earlier)?
+    }
+    let identity = if auth.opt_field("payload")? is .Some(p) { proof_digest(p)? == pin } else { true }
+    let kind = if auth.opt_field("kind")? is .Some(k) { k.as_u64()? == 1 && auth.field("revision")?.as_u64()? == 1 } else { true }
+    let same = same_scope(binding,auth.field("binding")?)?
+    let trusted = same && kind && identity && prior.pin == layout.pin
+    let request = gts.DescriptorRequest { invocation: "accelerator", class: 2, complete: true, rows: ["r1","r2"] }
+    request.offers.push(gts.DescriptorOffer { name: "D1",kind: 1,revision: 1,serves: [2],coverage: 1,requirement: 2,
+        same_binding: same,trusted,valid_payload: true,candidates: true })
+    let .Ok(a) = try { gts.decide_descriptors(request)? } else { return false }
+    out.push_str(",\"outcome\":\"${a.outcome}\",\"findings\":${std.json.encode(a.findings)},\"used\":${std.json.encode(a.used)}")
+    true
+}
+
+priv fn physical_descriptors(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, name: str, doc: std.json.Cursor,
+    c: std.json.Cursor, fields: Vec<str>) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let file = c.field("segment")?.as_str()?.clone()
+    let source = checked_load(root,m,resolve_input(m,name,file)?)?
+    let mode = if c.opt_field("withheld")? is .Some(w) { w.as_str()?.clone() } else { "" }
+    let operation = c.field("name")?.as_str()?.clone()
+    let certificate: Option<gts.CatalogCertificate> = .None
+    if operation.ends_with("-with-certificate") || operation == "fence-valid-neighbour" {
+        certificate = .Some(prior_catalog(doc,file,source.bytes)?)
+    }
+    if c.opt_field("certificate_segment")? is .Some(cert) {
+        let other = cert.as_str()?.clone()
+        let previous = checked_load(root,m,resolve_input(m,name,other)?)?
+        certificate = .Some(prior_catalog(doc,other,previous.bytes)?)
+        let control = c.field("honest_segment")?.as_str()?.clone()
+        let bytes = checked_load(root,m,resolve_input(m,name,control)?)?
+        let measured = gts.SnapshotWork {}
+        let class = c.field("honest_served")?.as_u64()?
+        provide { gts.RangeSource.Bytes(bytes.bytes) } {
+            let layout = descriptor_manifest(doc,control,bytes.bytes.len(),mut measured)?
+            let .Ok(0) = try { layout.required_descriptors(mut measured,class,certificate)? } else { return false }
+        }
+        out.push_str(",\"honest_served\":$class,\"honest_requests\":${measured.ranges.len()}")
+    }
+    if operation == "catalog-agrees" {
+        let other = "segment-single-leaf.bin"
+        let control = checked_load(root,m,resolve_input(m,name,other)?)?
+        let _ = prior_catalog(doc,other,control.bytes)?
+    }
+    let work = gts.SnapshotWork {}
+    if c.opt_field("request_limit")? is .Some(limit) { work.limits.requests = limit.as_u64()? }
+    provide { DescriptorSource(source.bytes,mode) } {
+        let layout = descriptor_manifest(doc,file,source.bytes.len(),mut work)?
+        if c.opt_field("authority")? is .Some(_) { return descriptor_authority(mut out,root,m,name,doc,c,layout,mut work)? }
+        if c.opt_field("family")? is .Some(family) {
+            if family.as_u64()? != 1 { return false }
+            let .Ok((0,_)) = try { layout.graph_count(mut work,2)? } else { return false }
+            out.push_str(",\"outcome\":\"exact\",\"requests\":${work.ranges.len()}")
+            return true
+        }
+        if c.opt_field("key")? is .Some(_) && !fields.contains("served") {
+            let key = lookup_code(c)?
+            let outcome = match try { layout.descriptor(mut work,key)? } {
+                .Ok(_) => "exact"
+                .Err(.Absent) => "absent"
+                .Err(.Withheld) => "incomplete"
+                _ => { return false }
+            }
+            out.push_str(",\"outcome\":\"$outcome\",\"requests\":${work.ranges.len()}")
+            if fields.contains("withheld_attempts") && outcome == "incomplete" { out.push_str(",\"withheld_attempts\":${work.withheld}") }
+            return true
+        }
+        discovery_result(mut out,layout,c,fields,mut work,certificate)?
+    }
+}

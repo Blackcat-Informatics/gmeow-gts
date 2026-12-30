@@ -1,0 +1,133 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P5 verified filters bind a referenced pack to its own directory and bytes" {
+    let w = Writer.with_references()
+    let body = b"0123456789abcdef\x00\xff"
+    let first = w.searchable_blob(body, .None, .Candidate)?
+    let targets: Vec<UnitTarget> = []
+    for i in 0..2 {
+        let p = Pack.new()
+        let _ = p.value(b"unit")?
+        let _ = p.blob(body, .None)
+        let _ = p.chunk(b"z")?
+        targets = w.searchable_pack(move p, .ExclusionAttested)?
+    }
+    assert targets.len() == 3 && targets[1].member == .Some(2) && targets[1].position == 6
+    let _ = w.commit()
+    let bytes = w.finish()
+    let scope = selection_scope(bytes, [7; 32])
+    let evidence = observe(bytes, Capacity {})?.unit_evidence([7; 32])
+    let request = UnitRequest { segment: 0, target: targets[1], probe_limit: 19 }
+    let full = evidence.select(scope, request, body)
+    let forward = observe_forward_units(bytes, Capacity {}, VerificationKeys {}, scope.audience)?
+    assert forward.select(scope, request, body) == full
+    let scan = forward.scan(scope, [StreamUnit { segment: 0, target: request.target }], body)
+    assert scan.complete && scan.offsets == [0]
+    assert full.decision == .Possible && full.index_id is .Some(_) && full.signer is .None
+    assert evidence.select(scope, request, b"\x66\x00\xff").decision == .Possible
+    let unsigned = evidence.select(scope, request, b"xyz")
+    assert unsigned.decision == .Unknown && unsigned.index_id == full.index_id
+    request.probe_limit = 18
+    assert evidence.select(scope, request, body).index_id is .None
+    request.target = first
+    request.probe_limit = 19
+    assert evidence.select(scope, request, body).index_id != full.index_id
+    scope.audience[0] ^= 1
+    assert forward.select(scope, request, body).index_id is .None
+    assert evidence.select(scope, request, body).index_id is .None
+    scope.audience[0] ^= 1
+    request.target.length += 1
+    assert evidence.select(scope, request, body).index_id is .None
+    let report = evidence.into_observation().into_report()
+    let indexes = report.segments[0].unit_indexes
+    assert indexes.len() == 7
+    for claim in indexes { assert claim.comparison == .Verified }
+    let compacted = compact(bytes, ReadOptions {}, CompactOptions {})?
+    let .Written(file) = compacted.result else { fail BadIndexFixture {} }
+    let output = read(file, ReadOptions {})?
+    assert output.segments[0].unit_indexes.is_empty() && report.content_digest == output.content_digest
+}
+
+test "P7 collection counts repeated encodings and scans overlaps across successive units" {
+    let w = Writer.new()
+    let a = w.searchable_blob(b"a", .None, .Candidate)?
+    let empty = w.searchable_blob(b"", .None, .Candidate)?
+    let _ = w.commit()
+    let bytes = w.finish()
+    let scope = selection_scope(bytes, [0; 32])
+    let evidence = observe(bytes, Capacity {})?.unit_evidence([0; 32])
+    let r = UnitRequest { segment: 0, target: a, probe_limit: 1 }
+    let requests = [r.clone(), UnitRequest { segment: 0, target: empty, probe_limit: 0 }, r]
+    let out = std.bytes.Bytes.new()
+    for request in requests { evidence.select(scope, request, b"aaa").encode(mut out) }
+    let exact = evidence.select_collection(scope, requests, b"aaa", out.len())
+    assert exact is .Results(items) && items.len() == 3 && items[0] == items[2] && items[1].target == empty
+    let short = evidence.select_collection(scope, requests, b"aaa", out.len() - 1)
+    out.clear()
+    short.encode(mut out)
+    assert out.view_of() == b"\x81\x02"
+    let unit = StreamUnit { segment: 0, target: a }
+    let gap = StreamUnit { segment: 0, target: empty }
+    let matches = evidence.scan(scope, [unit.clone(), gap.clone(), unit.clone(), unit.clone(), unit.clone()], b"aaa")
+    assert matches.complete && matches.offsets == [0, 1]
+    gap.target = a
+    gap.target.position = 4
+    let partial = evidence.scan(scope, [unit.clone(), gap.clone(), unit.clone(), unit.clone(), unit.clone()], b"aaa")
+    assert !partial.complete && partial.offsets == [2]
+}
+
+test "P5 a damaged occurrence cannot borrow verification from another unit of the same name" {
+    let w = Writer.new()
+    test_unit(mut w, b"abc", b"bad")
+    test_unit(mut w, b"abc", b"abc")
+    let target = UnitTarget { position: 0, digest: w.keys.unit_digest(b"abc"), length: 3 }
+    write_filter(mut w, target, make_filter(b"abc")?, .ExclusionAttested)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let scope = selection_scope(bytes, [0; 32])
+    let evidence = observe(bytes, Capacity {})?.unit_evidence([0; 32])
+    let request = UnitRequest { segment: 0, target, probe_limit: 1 }
+    assert evidence.select(scope, request, b"abc").index_id is .None
+    let report = evidence.into_observation().into_report()
+    assert report.segments[0].unit_indexes[0].comparison == .Unverified
+    assert report.segments[0].frames[2].findings.is_empty()
+}
+
+test "P7 forward filters deliver only a frame and reset target order at each opener" {
+    let data = std.bytes.Bytes.new()
+    for body in [b"alpha", b"bravo"] {
+        let w = Writer.new()
+        let _ = w.searchable_blob(body, .None, .Candidate)?
+        let _ = w.commit()
+        data.push_bytes(w.finish())
+    }
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < data.len() {
+        let end = at + 1
+        if walk.next(data.view_of()[..end], mut at)? is .Some(batch) {
+            for item in batch.items {
+                if item.record.position != 2 { continue }
+                assert item.value is .Frame(_) && item.record.segment == count
+                count += 1
+            }
+        }
+        walk.visit({ result =>
+            let seen: u64 = 0
+            for segment in result.segments {
+                if segment.unit_indexes.is_empty() { continue }
+                assert segment.unit_indexes.len() == 1 && segment.unit_indexes[0].comparison == .Verified
+                assert segment.unit_indexes[0].target.position == 0
+                seen += 1
+            }
+            assert seen == count
+        })?
+    }
+    let result = walk.finish()?
+    assert count == 2 && result.segments.len() == 2
+}

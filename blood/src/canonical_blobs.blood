@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// A present declaration supplies its bytes. An external declaration
+/// supplies the BLAKE3 unit digest and the length of the absent bytes.
+pub enum BlobSource {
+    Present { bytes: Vec<u8>, media: Option<str> }
+    External { digest: [u8; 32], length: u64, media: Option<str> }
+}
+
+priv struct SourceSet {
+    entries: Vec<BlobEntry> = []
+    present: Map<DigestKey, u64> = Map.new()
+}
+
+priv fn source_set(keys: gts.hash.Contexts, sources: [BlobSource]) -> SourceSet fails { Refused } {
+    let set = SourceSet {}
+    let by_name: Map<DigestKey, u64> = Map.new()
+    for i in 0..sources.len() {
+        let (digest, length, label, state) = match sources[i] {
+            .Present { bytes, media } => (keys.unit_digest(bytes), bytes.len(), media.clone(), BlobState.Complete)
+            .External { digest, length, media } => (digest, length, media.clone(), BlobState.External)
+        }
+        let key = digest_key(digest)
+        if state == .Complete { set.present.insert(key, i) }
+        let index = by_name.get_cloned(key) ?? set.entries.len()
+        if index == set.entries.len() {
+            by_name.insert(key, index)
+            set.entries.push(BlobEntry { digest, length, media_types: [], state })
+        } else if length != set.entries[index].length {
+            fail Refused { finding: Finding { code: .ConflictingDeclaration } }
+        }
+        if state == .Complete { set.entries[index].state = state }
+        if label is .Some(text) { set.entries[index].media_types.push(text.clone()) }
+    }
+    for entry in mut set.entries { order_media(mut entry.media_types) }
+    sort_blobs(mut set.entries)
+    set
+}
+
+const PACK_BUDGET: u64 = 16777216
+
+/// P4 §7 keeps one emission set per region, even across pack cuts.
+priv struct Region {
+    pack: Pack = Pack.new()
+    emitted: Set<DigestKey> = Set.new()
+    blobs: Map<DigestKey, Option<str>> = Map.new()
+}
+
+priv fn least_media(entry: BlobEntry) -> Option<str> {
+    if entry.media_types.is_empty() { return .None }
+    .Some(entry.media_types[0].clone())
+}
+
+priv fn blob_region(entries: [BlobEntry]) -> Region {
+    let packs = Region {}
+    // A digest matching a unit necessarily names a one-unit blob.
+    // Register it before any recipe can cause that unit's emission.
+    for entry in entries {
+        if entry.state == .Complete { packs.blobs.insert(digest_key(entry.digest), least_media(entry)) }
+    }
+    packs
+}
+
+priv fn close_pack(mut w: Writer, mut packs: Region) {
+    if packs.pack.count == 0 { return }
+    let _ = write_pack(mut w, packs.pack)
+    packs.pack = Pack.new()
+}
+
+priv fn region_member(
+    mut w: Writer, mut packs: Region, kind: u64, digest: [u8; 32], content: std.bytes.Bytes, body: [u8],
+) {
+    if packs.pack.count > 0 && packs.pack.bodies.len() + body.len() > PACK_BUDGET {
+        close_pack(mut w, mut packs)
+    }
+    pack_member(mut packs.pack, kind, digest, content, body)
+}
+
+priv fn region_unit(mut w: Writer, mut packs: Region, digest: [u8; 32], unit: [u8]) {
+    let key = digest_key(digest)
+    if !packs.emitted.insert(key) { return }
+    let content = std.bytes.Bytes.new()
+    if packs.blobs.get_view(key) is .Some(media) {
+        put_array(mut content, 2)
+        put_bytes(mut content, digest)
+        put_media(mut content, media)
+        region_member(mut w, mut packs, BLOB, digest, content, unit)
+    } else {
+        put_array(mut content, 1)
+        put_bytes(mut content, digest)
+        region_member(mut w, mut packs, CHUNK, digest, content, unit)
+    }
+}
+
+/// Each entry is written, including repeated references to the same unit.
+priv fn region_body(
+    mut w: Writer, mut packs: Region, kind: u64, digest: [u8; 32], media: Option<str>, bytes: [u8],
+) {
+    let lengths = chunk_lengths(bytes)
+    if kind == RECIPE && lengths.len() < 2 {
+        region_unit(mut w, mut packs, digest, bytes)
+        return
+    }
+    let body = std.bytes.Bytes.new()
+    put_array(mut body, lengths.len())
+    let start: u64 = 0
+    for length in lengths {
+        let unit = bytes[start..start + length]
+        let name = w.keys.unit_digest(unit)
+        region_unit(mut w, mut packs, name, unit)
+        put_array(mut body, 2)
+        put_bytes(mut body, name)
+        put_uint(mut body, length)
+        start += length
+    }
+    let content = describe_entries(kind, digest, bytes.len(), lengths.len(), media)
+    region_member(mut w, mut packs, kind, digest, content, body)
+}
+
+priv fn close_blobs(mut w: Writer, mut packs: Region, entries: [BlobEntry]) {
+    close_pack(mut w, mut packs)
+    for entry in entries {
+        if entry.state == .External && entry.media_types.is_empty() {
+            write_external(mut w, entry.digest, entry.length, .None)
+        }
+        let start: u64 = if entry.state == .External { 0 } else { 1 }
+        for i in start..entry.media_types.len() {
+            write_external(mut w, entry.digest, entry.length, .Some(entry.media_types[i].clone()))
+        }
+    }
+}
+
+priv fn write_sources(mut w: Writer, set: SourceSet, sources: [BlobSource]) {
+    let packs = blob_region(set.entries)
+    for entry in set.entries {
+        if entry.state == .External { continue }
+        if set.present.get_cloned(digest_key(entry.digest)) is .Some(i)
+            && sources[i] is .Present { bytes, .. } {
+            region_body(mut w, mut packs, RECIPE, entry.digest, least_media(entry), bytes)
+        } else { assert false }
+    }
+    close_blobs(mut w, mut packs, set.entries)
+}
+
+/// Rebuild from verified declarations in this segment only. A unit
+/// from another segment must never complete a missing present blob.
+priv fn reconstruct_blobs(mut w: Writer, s: Segment) -> bool {
+    let entries: Vec<BlobEntry> = []
+    let by_name: Map<DigestKey, u64> = Map.new()
+    collect_declarations(s, mut by_name, mut entries)
+    if entries.is_empty() { return true }
+    for entry in mut entries { order_media(mut entry.media_types) }
+    sort_blobs(mut entries)
+    let verified: Map<DigestKey, (u64, u64)> = Map.new()
+    for i in 0..s.report.frames.len() {
+        let frame = s.report.frames[i]
+        for j in 0..frame.verified.len() {
+            let item = frame.verified[j]
+            if item.kind == .Blob { verified.insert(digest_key(item.digest), (i, j)) }
+        }
+    }
+    let packs = blob_region(entries)
+    for entry in entries {
+        if entry.state == .External { continue }
+        let .Some((i, j)) = verified.get_cloned(digest_key(entry.digest)) else { return false }
+        let bytes = s.report.frames[i].verified[j].bytes
+        if bytes.len() != entry.length { return false }
+        region_body(mut w, mut packs, RECIPE, entry.digest, least_media(entry), bytes)
+    }
+    close_blobs(mut w, mut packs, entries)
+    true
+}

@@ -1,0 +1,402 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+// Count unescaped column delimiters, including the two outside pipes.
+// A backslash inside a code span can protect an alternative in a cell.
+priv fn table_width(line: str,separator: bool) -> u64 {
+    if !line.ends_with("|") { return 0 }
+    let bytes = std.bytes.of_str(line)
+    let escaped = false
+    let count: u64 = 0
+    for b in bytes.view_of() {
+        if b == 124 && !escaped { count += 1 }
+        escaped = b == 92 && !escaped
+    }
+    if count < 3 { return 0 }
+    if separator {
+        let cells = line.split("|")
+        for i in 1..cells.len()-1 {
+            let cell = cells[i].trim()
+            if cell != "---" && cell != "---:" && cell != ":---" && cell != ":---:" { return 0 }
+        }
+    }
+    count-1
+}
+
+// Numbered sections may have lettered insertions before the next integer.
+// Sections beneath an unnumbered heading cannot inherit an earlier number.
+priv fn outline(text: str,part: str,index: str,mut out: std.bytes.Bytes) -> u64 {
+    let seen: Set<str> = Set.new()
+    let parent: Vec<str> = ["","","","",""]
+    let next = [1u64;5]
+    let letters = [0u64;5]
+    let depth: u64 = 0
+    let n: u64 = 0
+    let fenced = false
+    let opening: u64 = 0
+    let example: u64 = 0
+    let examples = ["1","2","3","4","5","5b","6","6/2","6/3","7","8","9","10","11","12"]
+    let columns: u64 = 0
+    let table: u64 = 0
+    let first_section = true
+    for line in text.lines() {
+        n += 1
+        if !fenced && line.starts_with("|") {
+            let count = table_width(line,table == 1)
+            if count == 0 || table != 0 && count != columns { return n }
+            columns = count
+            if table < 2 { out.push_str("$part $n\n") }
+            table += 1
+            continue
+        }
+        if table != 0 && table < 3 { return n }
+        table = 0
+        if line.starts_with("```") {
+            if fenced {
+                if line != "```" || n == opening+1 { return n }
+            } else {
+                opening = n
+                if line != "```text" {
+                    if part != "L1" || example >= examples.len() || line != "```example-${examples[example]}" { return n }
+                    example += 1
+                }
+            }
+            out.push_str("$part $n\n")
+            fenced = !fenced
+            continue
+        }
+        if fenced || !line.starts_with("#") { continue }
+        let fields = line.split(" ")
+        if line.trim() != line || fields.len() < 2 || fields[1] == "" || !seen.insert(line.clone()) { return n }
+        let level: u64 = match fields[0] {
+            "#" => 1
+            "##" => 2
+            "###" => 3
+            "####" => 4
+            _ => { return n }
+        }
+        if level > depth+1 || level == 1 && depth != 0 { return n }
+        depth = level
+        for k in level+1..5 {
+            next[k] = 1
+            letters[k] = 0
+        }
+        parent[level] = ""
+        if level == 1 {
+            if part == "GTS-SPEC" {
+                if line != "# GTS v2 specification" { return n }
+            } else if part == "L1" {
+                if line != "# Canonical labelling of blank nodes: version 1" { return n }
+            } else if part.starts_with("PF-") {
+                if !line.starts_with("# Profile $part: ") { return n }
+            } else {
+                let separator = if line.starts_with("# Part $part. ") { ". " } else { ": " }
+                let .Ok(title) = try { line.split_once(separator)? } else { return n }
+                if title.before != "# Part $part" || title.after == "" { return n }
+                let expected = "| [$part](v2/$part.md) | ${title.after} |"
+                let found = false
+                for row in index.lines() { if row == expected { found = true } }
+                if !found { return n }
+            }
+        } else if part != "GTS-SPEC" {
+            let token = fields[1]
+            let bytes = std.bytes.of_str(token)
+            if bytes[0] >= 48 && bytes[0] <= 57 {
+                if fields.len() < 3 || level == 2 && !token.ends_with(".") { return n }
+                let parts = token.split(".")
+                let components = if level == 2 { 2u64 } else { level-1 }
+                if parts.len() != components { return n }
+                let name = if level == 2 { parts[0] } else { token }
+                if level > 2 && (parent[level-1] == "" || !name.starts_with("${parent[level-1]}.")) { return n }
+                let number = parts[level-2]
+                if level == 2 && first_section && number == "0" {
+                    next[2] = 0
+                }
+                if level == 2 { first_section = false }
+                if number == "${next[level]}" {
+                    next[level] += 1
+                    letters[level] = 0
+                } else {
+                    let suffixes = ["a","b","c","d"]
+                    if next[level] == 1 || letters[level] >= suffixes.len() { return n }
+                    let prior = next[level]-1
+                    if number != "$prior${suffixes[letters[level]]}" { return n }
+                    letters[level] += 1
+                }
+                parent[level] = name.clone()
+            } else if level == 2 { return n }
+        }
+        out.push_str("$part $n\n")
+    }
+    if table != 0 && table < 3 || part == "L1" && example != examples.len() { return n+1 }
+    if depth < 2 || fenced { return n+1 }
+    0
+}
+
+/// Resolve each quoted heading against the part that the citation
+/// names. A matching heading in a different part cannot satisfy it.
+priv fn cited_sections(row: str, headings: Set<str>) -> bool {
+    let tokens = row.split("`")
+    if tokens.len() < 3 || tokens[0] != "- " { return false }
+    let names = row.split("\"")
+    if names.len() < 3 || names.len() % 2 != 1 { return false }
+    let i: u64 = 1
+    while i < names.len() {
+        if !headings.contains("${tokens[1]} ${names[i]}") { return false }
+        i += 2
+    }
+    true
+}
+
+priv fn profile_references(
+    text: str, part: str, registry: str, headings: Set<str>, mut out: std.bytes.Bytes,
+) -> u64 {
+    let n: u64 = 0
+    let start: u64 = 0
+    let title = ""
+    let row = ""
+    for line in text.lines() {
+        n += 1
+        if line.starts_with("# Profile ") { title = line[2..].clone() }
+        if n == 6 {
+            if title == "" || !registry.contains("| `${part[3..]}` | $title |")
+                || line != "Title of this document, as the profile table of `P2` names it: `$title`." { return n }
+            out.push_str("$part $n\n")
+        }
+        if line == "It depends on these parts, cited by part and section title:" {
+            start = n
+            continue
+        }
+        if start == 0 { continue }
+        if line.starts_with("  ") {
+            row = "$row ${line.trim()}"
+            continue
+        }
+        if row != "" {
+            if !cited_sections(row, headings) { return n - 1 }
+            if line == "" {
+                out.push_str("$part $start\n")
+                for j in start + 2..n { out.push_str("$part $j\n") }
+                return 0
+            }
+        }
+        if line.starts_with("- ") { row = line.clone() }
+        else if n != start + 1 || line != "" { return n }
+    }
+    n + 1
+}
+
+/// Compare every row of a profile's check table with the engine's labels.
+/// Both must end at the same check.
+priv fn check_labels(text: str, part: str, code: u64, mut out: std.bytes.Bytes) -> u64 {
+    let n: u64 = 0
+    let check: u64 = 0
+    let table = false
+    for line in text.lines() {
+        n += 1
+        if line == "| check | label |" {
+            if table { return n }
+            table = true
+            check = 1
+            continue
+        }
+        if check == 0 || line == "|---|---|" { continue }
+        if gts.profile_check_label(code, check) is .Some(name) {
+            if line != "| $check | `$name` |" { return n }
+            out.push_str("label $part $n\n")
+            check += 1
+        } else {
+            if line.starts_with("|") { return n }
+            check = 0
+        }
+    }
+    if check != 0 || table != (gts.profile_check_label(code, 1) is .Some(_)) { return n + 1 }
+    0
+}
+
+priv fn check_outline(root: str,parts: [str]) -> u8 needs { std.sys.Fs,std.sys.Stdio } fails { std.sys.IoError,std.Malformed } {
+    let index = std.sys.Fs.read_text(std.path.join(root,"GTS-SPEC.md"))?
+    let out = std.bytes.Bytes.new()
+    let registry = std.sys.Fs.read_text(std.path.join(root,"v2/P2.md"))?
+    let headings: Set<str> = Set.new()
+    let terms = index.split("\n")
+    if terms.len() < 3 || !terms[0].starts_with("<!-- SPDX-FileCopyrightText: ") || !terms[0].ends_with(" -->")
+        || terms[1] != "<!-- SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0 -->" { return 1 }
+    for part in parts {
+        let file = if part == "GTS-SPEC" { "GTS-SPEC.md" } else { "v2/$part.md" }
+        if part != "GTS-SPEC" {
+            let count: u64 = 0
+            let position: u64 = 0
+            for row in index.lines() {
+                position += 1
+                if row.starts_with("| [$part](") {
+                    if !row.starts_with("| [$part]($file) | ") { return 1 }
+                    out.push_str("GTS-SPEC $position\n")
+                    count += 1
+                }
+            }
+            if count != 1 {
+                std.sys.Stdio.eprintln("expected one normative link for $part")
+                return 1
+            }
+        }
+        let d = std.sys.Fs.read_text(std.path.join(root,file))?
+        if !d.starts_with("${terms[0]}\n${terms[1]}\n") {
+            std.sys.Stdio.eprintln("$file publication license differs from the specification entry point")
+            return 1
+        }
+        out.push_str("$part 1\n$part 2\n")
+        if part.starts_with("PF-") {
+            let bad = profile_references(d, part, registry, headings, mut out)
+            if bad != 0 {
+                std.sys.Stdio.eprintln("$file line $bad has an unresolved profile title or dependency")
+                return 1
+            }
+            let code: u64 = 0
+            for candidate in 1..=7 {
+                if registry.contains("| $candidate | `${part[3..]}` | ") { code = candidate }
+            }
+            let row = check_labels(d, part, code, mut out)
+            if code == 0 || row != 0 {
+                std.sys.Stdio.eprintln("$file line $row names a different profile check")
+                return 1
+            }
+        } else {
+            for heading in d.lines() {
+                if !heading.starts_with("##") { continue }
+                let .Ok(level) = try { heading.split_once(" ")? } else { return 1 }
+                let .Ok(number) = try { level.after.split_once(" ")? } else { continue }
+                let _ = headings.insert("$part ${number.after}")
+            }
+        }
+        if part != "GTS-SPEC" {
+            let bad = requirement_index(d,part,mut out)
+            if bad != 0 {
+                std.sys.Stdio.eprintln("$file line $bad has an inconsistent requirement identifier")
+                return 1
+            }
+        }
+        let line = outline(d,part,index,mut out)
+        if line != 0 {
+            std.sys.Stdio.eprintln("$file line $line has an inconsistent heading, table or code fence")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+test "publication headings preserve numbered parents and the normative title" {
+    let out = std.bytes.Bytes.new()
+    let index = "| [P1](v2/P1.md) | Model and wire |"
+    let base = "# Part P1: Model and wire\n## 0. Scope\n## 1. Model\n"
+    assert outline(base,"P1",index,mut out) == 0
+    assert outline(base,"P1","| [P1](v2/P1.md) | Registry |",mut out) == 1
+    for bad in ["### 2.1 First","### 1.2 Gap","## 1. Duplicate","#### 1.1.1 Missing","## 0. Again"] {
+        assert outline("$base$bad","P1",index,mut out) == 4
+    }
+    let insertion = "### 1.1 First\n### 1.1a Insertion\n### 1.2 Second\n"
+    assert outline("$base$insertion","P1",index,mut out) == 0
+}
+
+test "publication tables keep escaped alternatives and examples keep their boundaries" {
+    let out = std.bytes.Bytes.new()
+    let base = "# GTS v2 specification\n## Scope\n"
+    let table = "| Kind | Value |\n|---|---:|\n"
+    assert outline("${base}${table}| field | a\\|b |\n","GTS-SPEC","",mut out) == 0
+    for bad in ["| field | a|b |","| field |"] {
+        assert outline("${base}${table}$bad","GTS-SPEC","",mut out) != 0
+    }
+    for block in ["```text\n```","```text\nx\n```text","```text\nx","```example-1\nx\n```"] {
+        assert outline("$base$block","GTS-SPEC","",mut out) != 0
+    }
+    assert outline("${base}```text\n| data\n```","GTS-SPEC","",mut out) == 0
+}
+
+test "profile dependencies resolve every section in the named part" {
+    let headings: Set<str> = Set.new()
+    let _ = headings.insert("P1 The header")
+    let _ = headings.insert("P1 The generation")
+    let _ = headings.insert("P2 The finding table")
+    assert cited_sections("- `P1`: \"The header\", \"The generation\";", headings)
+    assert !cited_sections("- `P1`: \"The header\", \"The finding table\";", headings)
+    assert !cited_sections("- `P1`: \"The header;", headings)
+}
+
+test "profile check labels refuse a renamed, missing or additional row" {
+    let out = std.bytes.Bytes.new()
+    let base = "| check | label |\n|---|---|\n| 1 | `stream_commit_interval` |\n"
+    let last = "| 2 | `stream_parity_missing` |\n"
+    assert check_labels("$base$last\n", "PF-stream", 3, mut out) == 0
+    assert check_labels("$base\n", "PF-stream", 3, mut out) == 4
+    assert check_labels("$base$last| 3 | `stream_other` |\n", "PF-stream", 3, mut out) == 5
+    assert check_labels("$base| 2 | `stream_parity` |\n", "PF-stream", 3, mut out) == 4
+    assert check_labels("text\n", "PF-stream", 3, mut out) != 0
+    assert check_labels("text\n", "PF-rollset", 7, mut out) == 0
+}
+
+/// The requirement namespace belongs to a part. Insertions such as
+/// P5-23a and P5-23b name distinct rules. Only P8 requires dense numbering.
+priv fn requirement_index(d: str, part: str, mut out: std.bytes.Bytes) -> u64 {
+    let names: Set<str> = Set.new()
+    let n: u64 = 0
+    let fenced = false
+    for line in d.lines() {
+        n += 1
+        if line.starts_with("```") { fenced = !fenced }
+        if fenced { continue }
+        let label = ""
+        if line.contains(".**") {
+            let fields = line.split("**")
+            if fields.len() >= 3 && fields[1].ends_with(".") && fields[1].contains("-") && !fields[1].contains(" ") {
+                label = fields[1][..fields[1].len()-1].clone()
+            }
+        } else if part == "P2" || part == "P8" {
+            if try { line.split_once(". `")? } is .Ok(fields) && fields.after.starts_with("$part-") {
+                let ordinal: Option<u64> = try { std.num.parse_u64(fields.before)? }
+                if ordinal is .None { continue }
+                let .Ok(tag) = try { fields.after.split_once("`")? } else { return n }
+                label = tag.before.clone()
+            }
+        }
+        if label == "" { continue }
+        let width = if part == "P10" {
+            let .Ok(prefix) = try { label.split_once("-")? } else { return n }
+            match prefix.before {
+                "QS" | "QD" | "QE" | "QSA" | "QT" => ()
+                _ => { return n }
+            }
+            prefix.before.len()
+        } else {
+            if !label.starts_with("$part-") { return n }
+            part.len()
+        }
+        if !names.insert(label.clone()) { return n }
+        let digits = std.bytes.of_str(label[width+1..])
+        if digits.is_empty() || digits.byte(0) == 48 { return n }
+        for i in 0..digits.len() {
+            let b = digits.byte(i)
+            if b >= 48 && b <= 57 { continue }
+            if i == 0 || i + 1 != digits.len() || b < 97 || b > 122 { return n }
+        }
+        out.push_str("requirement $part $n $label\n")
+    }
+    if names.is_empty() { return n + 1 }
+    if part == "P8" {
+        for i in 1..=names.len() {
+            if !names.contains("P8-$i") { return n + 1 }
+        }
+    }
+    0
+}
+
+test "requirement names permit insertions and reject duplicates, other owners and gaps in P8" {
+    let out = std.bytes.Bytes.new()
+    assert requirement_index("**P5-3.**\n**P5-3a.**\n**P5-1.**","P5",mut out) == 0
+    assert requirement_index("**P5-3.**\n**P5-3.**","P5",mut out) == 2
+    assert requirement_index("**P4-3.**","P5",mut out) == 1
+    assert requirement_index("1. `P8-1` A\n**P8-3.** B","P8",mut out) != 0
+    assert requirement_index("1. `P8-1` A\n**P8-2.** B","P8",mut out) == 0
+}

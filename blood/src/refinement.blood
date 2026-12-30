@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// L1 §4.1 labels contain every free position in increasing order.
+/// A record can repeat a blank across arbitrarily many terms.
+priv struct Incidence {
+    vertex: u64
+    label: Vec<u64>
+}
+
+priv fn connect_line(mut edges: Vec<Vec<Incidence>>, line: u64, ids: [u64]) {
+    let index: Map<u64,u64> = Map.new()
+    let links: Vec<Incidence> = []
+    for i in 0..ids.len() {
+        let node = ids[i]
+        if index.get_cloned(node) is .Some(slot) {
+            links[slot].label.push(i)
+        } else {
+            index.insert(node,links.len())
+            links.push(Incidence { vertex: node,label: [i] })
+        }
+    }
+    for link in links {
+        edges[link.vertex].push(Incidence { vertex: line,label: link.label.clone() })
+    }
+    edges[line] = move links
+}
+
+priv fn split_key_order(a: [Vec<u64>], b: [Vec<u64>]) -> Ordering {
+    for i in 0..std.num.min(a.len(),b.len()) {
+        let order = key_order(a[i],b[i])
+        if order != .Equal { return order }
+    }
+    a.len().cmp(b.len())
+}
+
+/// L1 §5.1 stores nodes before lines. Adding the node count to every
+/// line colour makes the numeric order the queue's (side, colour) order.
+priv struct Partition {
+    order: Vec<u64> = []
+    position: Vec<u64> = []
+    colour: Vec<u64> = []
+    size: Vec<u64> = []
+    queue: std.BinaryHeap<u64> = std.BinaryHeap.new()
+    pending: Vec<bool> = []
+}
+
+priv fn enqueue(mut p: Partition, colour: u64) {
+    if p.pending[colour] { return }
+    p.pending[colour] = true
+    p.queue.push(std.u64.MAX - colour)
+}
+
+priv fn start_cell(mut p: Partition, count: u64, queued: bool) {
+    let c = p.order.len()
+    for i in c..c + count {
+        p.order.push(i)
+        p.position.push(i)
+        p.colour.push(c)
+        p.size.push(0)
+        p.pending.push(false)
+    }
+    p.size[c] = count
+    if queued { enqueue(mut p, c) }
+}
+
+priv fn key_order(a: [u64], b: [u64]) -> Ordering {
+    for i in 0..std.num.min(a.len(), b.len()) {
+        if a[i] != b[i] { return a[i].cmp(b[i]) }
+    }
+    a.len().cmp(b.len())
+}
+
+/// Only vertices with a nonempty key need to move. The untouched
+/// vertices stay in the first fragment, whose key is the empty list.
+priv fn split_cell(mut p: Partition, touched: [u64], keys: [Vec<Vec<u64>>]) {
+    let c = p.colour[touched[0]]
+    let end = c + p.size[c]
+    let first = end - touched.len()
+    let largest = c
+    let queued = p.pending[c]
+    p.size[c] = first - c
+    let start: u64 = 0
+    while start < touched.len() {
+        let next = start + 1
+        while next < touched.len() && keys[touched[start]] == keys[touched[next]] { next += 1 }
+        let fragment = first + start
+        p.size[fragment] = next - start
+        if p.size[fragment] > p.size[largest] { largest = fragment }
+        for i in start..next {
+            let v = touched[i]
+            let dest = first + i
+            let old = p.position[v]
+            let other = p.order[dest]
+            p.order[old] = other
+            p.position[other] = old
+            p.order[dest] = v
+            p.position[v] = dest
+            p.colour[v] = fragment
+        }
+        start = next
+    }
+    if c + p.size[c] == end { return }
+    let f = c
+    while f < end {
+        if queued || f != largest { enqueue(mut p, f) }
+        f += p.size[f]
+    }
+}
+
+/// L1 §5.5. Freeze the splitter before visiting the other side. Sort
+/// just the incident vertices of cells that can still split.
+priv fn refine(
+    mut p: Partition, edges: [Vec<Incidence>], occurrences: [u64], mut credit: LabellingCredit,
+    cells: Cells, visit: (Cells, Partition, Option<u64>) -> (),
+) -> u64 needs { ReadSignal } fails { ReadStopped } {
+    let units: u64 = 0
+    let keys: Vec<Vec<Vec<u64>>> = []
+    for i in 0..edges.len() { keys.push([]) }
+    let touched: Vec<u64> = []
+    let lengths: Vec<u64> = Vec.filled(edges.len(), 0)
+    let sizes: Vec<u64> = Vec.filled(edges.len(), 0)
+    visit(cells, p, .None)
+    while p.queue.pop() is .Some(item) {
+        let c = std.u64.MAX - item
+        let popped: u64 = 0
+        for i in c..c + p.size[c] { popped += occurrences[p.order[i]] }
+        debit(mut credit, popped)?
+        units += popped
+        p.pending[c] = false
+        touched.clear()
+        for i in c..c + p.size[c] {
+            for edge in edges[p.order[i]] {
+                let v = edge.vertex
+                if p.size[p.colour[v]] == 1 { continue }
+                if lengths[v] == 0 { touched.push(v) }
+                lengths[v] += 1
+                sizes[v] += edge.label.len()
+            }
+        }
+        // L1 §8.6 item 4. Account for every nonempty key, even
+        // when the split will leave the cell unchanged.
+        touched.sort_by { a, b => p.colour[a].cmp(p.colour[b]) }
+        let start: u64 = 0
+        while start < touched.len() {
+            let next = start + 1
+            while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
+            let bucket: u64 = if next - start < p.size[p.colour[touched[start]]] { 1 } else { 0 }
+            // Aggregate the label sorts without spending a partial debit
+            // if the sum exceeds the credit. Allocation and key sorting
+            // each have their own cancellation point.
+            let sort = LabellingCredit { remaining: credit.remaining, stage: credit.stage }
+            let observed = false
+            let scan = 2 * bucket
+            for j in start..next {
+                let v = touched[j]
+                let t = lengths[v]
+                if t > 1 && !observed {
+                    if ReadSignal.cancelled(.Some(credit.stage),false) { fail .Cancelled }
+                    observed = true
+                }
+                charge_product(mut sort, rounds(t), 2 * t + sizes[v])?
+                scan += 2 + t + sizes[v]
+            }
+            credit.remaining = sort.remaining
+            debit(mut credit,scan)?
+            debit_product(mut credit,rounds(next - start + bucket),scan)?
+            start = next
+        }
+        for i in c..c + p.size[c] {
+            for edge in edges[p.order[i]] {
+                let v = edge.vertex
+                if lengths[v] != 0 { keys[v].push(edge.label.clone()) }
+            }
+        }
+        for v in touched { keys[v].sort_by { a,b => key_order(a,b) } }
+        start = 0
+        while start < touched.len() {
+            let next = start + 1
+            while next < touched.len() && p.colour[touched[start]] == p.colour[touched[next]] { next += 1 }
+            let group = touched.slice(start, next)
+            group.sort_by { a, b => split_key_order(keys[a], keys[b]) }
+            split_cell(mut p, group, keys)
+            start = next
+        }
+        for v in touched {
+            keys[v].clear()
+            lengths[v] = 0
+            sizes[v] = 0
+        }
+        visit(cells, p, .Some(c))
+    }
+    units
+}
+
+/// Cell colours may have gaps after a restriction. The order and
+/// equality of colours are all that the next refinement inherits.
+@derive(Copy)
+priv struct Vertex {
+    id: u64
+    colour: u64
+}
+
+priv struct Cells {
+    refine_units: u64 = 0
+    nodes: Vec<Vertex> = []
+    lines: Vec<Vertex> = []
+}
+
+priv fn add_cells(mut p: Partition, side: [Vertex], start: u64, fresh: bool) {
+    let i = start
+    while i < side.len() {
+        let j = i + 1
+        while j < side.len() && side[j].colour == side[i].colour { j += 1 }
+        start_cell(mut p, j - i, fresh)
+        i = j
+    }
+}
+
+/// Individualisation splits just the first node cell and enqueues
+/// the smaller fragment. On a tie the second fragment enters the queue.
+/// Rebuild incidences from the free occurrences of this call alone.
+priv fn refine_cells(
+    lines: [MaskedLine], mut cells: Cells, choice: Option<u64>, mut credit: LabellingCredit,
+) needs { ReadSignal } fails { ReadStopped } {
+    walk_cells(lines, mut cells, choice, mut credit, { _, _, _ => () })?
+}
+
+priv fn walk_cells(
+    lines: [MaskedLine], mut cells: Cells, choice: Option<u64>, mut credit: LabellingCredit,
+    visit: (Cells, Partition, Option<u64>) -> (),
+) needs { ReadSignal } fails { ReadStopped } {
+    let p = Partition {}
+    let n = cells.nodes.len()
+    if choice is .Some(id) {
+        let count: u64 = 0
+        for i in 0..n {
+            if cells.nodes[i].colour != cells.nodes[0].colour { break }
+            if cells.nodes[i].id == id { cells.nodes.swap(0, i) }
+            count += 1
+        }
+        start_cell(mut p, 1, count > 2)
+        start_cell(mut p, count - 1, count == 2)
+        add_cells(mut p, cells.nodes, count, false)
+    } else {
+        add_cells(mut p, cells.nodes, 0, true)
+    }
+    add_cells(mut p, cells.lines, 0, choice == .None)
+    let nodes: Map<u64, u64> = Map.new()
+    for i in 0..n { nodes.insert(cells.nodes[i].id, i) }
+    let occurrences: Vec<u64> = Vec.filled(p.order.len(), 0)
+    let edges: Vec<Vec<Incidence>> = []
+    for i in 0..p.order.len() { edges.push([]) }
+    for i in 0..cells.lines.len() {
+        let ids: Vec<u64> = []
+        for id in lines[cells.lines[i].id].nodes {
+            if nodes.get_cloned(id) is .Some(local) {
+                ids.push(local)
+                occurrences[local] += 1
+                occurrences[n + i] += 1
+            }
+        }
+        connect_line(mut edges, n + i, ids)
+    }
+    let units = refine(mut p, edges, occurrences, mut credit, cells, visit)?
+    let ordered = Cells { refine_units: units }
+    for i in 0..n {
+        let v = p.order[i]
+        ordered.nodes.push(Vertex { id: cells.nodes[v].id, colour: p.colour[v] })
+    }
+    for i in n..p.order.len() {
+        let v = p.order[i]
+        ordered.lines.push(Vertex { id: cells.lines[v - n].id, colour: p.colour[v] })
+    }
+    cells = move ordered
+}
+
+/// Only a top component starts from one node cell and the complete
+/// masked-line encodings. Nested calls inherit a stable pair.
+priv fn fresh(lines: [MaskedLine], mut selected: Vec<u64>, mut credit: LabellingCredit) -> Cells needs { ReadSignal } fails { ReadStopped } {
+    let cells = initial_cells(lines, mut selected)
+    refine_cells(lines, mut cells, .None, mut credit)?
+    cells
+}
+
+priv fn initial_cells(lines: [MaskedLine], mut selected: Vec<u64>) -> Cells {
+    selected.sort_by { a, b => byte_order(lines[a].bytes, lines[b].bytes) }
+    let seen: Set<u64> = Set.new()
+    let cells = Cells {}
+    let colour: u64 = 0
+    for i in 0..selected.len() {
+        let id = selected[i]
+        if i > 0 && lines[id].bytes.view_of() != lines[selected[i - 1]].bytes.view_of() { colour = i }
+        cells.lines.push(Vertex { id, colour })
+        for node in lines[id].nodes {
+            if seen.insert(node) { cells.nodes.push(Vertex { id: node, colour: 0 }) }
+        }
+    }
+    cells
+}

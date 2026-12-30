@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The blank-node permutation also acts on every nested triple.
+priv fn mapped_term(file: Dataset, map: Map<u64, u64>, id: u64) -> Option<u64> {
+    if map.get_cloned(id) is .Some(other) { return .Some(other) }
+    let .Some(t) = file.names.keys_view()[id].triple else { return .Some(id) }
+    let image = Triple {
+        subject: map.get_cloned(t.subject) ?? t.subject, predicate: t.predicate, object: map.get_cloned(t.object) ?? t.object,
+    }
+    file.names.get_cloned(Symbol { triple: .Some(image) })
+}
+
+priv fn mapped_graph(map: Map<u64, u64>, graph: Option<u64>) -> Option<u64> {
+    if graph is .Some(id) { return .Some(map.get_cloned(id) ?? id) }
+    .None
+}
+
+priv fn mapped_row(file: Dataset, map: Map<u64, u64>, q: Quad) -> Option<Quad> {
+    let .Some(object) = mapped_term(file, map, q.object) else { return .None }
+    .Some(Quad {
+        subject: map.get_cloned(q.subject) ?? q.subject, predicate: q.predicate, object, graph: mapped_graph(map, q.graph),
+    })
+}
+
+/// Test membership of every image in the original fold. The map is
+/// injective, so inclusion of the finite sets also proves equality.
+priv fn preserves_fold(file: Dataset, g: GraphFold, mut map: Map<u64, u64>) -> bool {
+    let nested: Vec<u64> = []
+    for id in g.uses.nested.items_view() { nested.push(id) }
+    nested.sort()
+    for id in nested {
+        let .Some(other) = mapped_term(file, map, id) else { return false }
+        if !g.uses.nested.contains(other) { return false }
+        map.insert(id, other)
+    }
+    for q in g.quads.keys_view() {
+        let .Some(image) = mapped_row(file, map, q) else { return false }
+        if !g.quads.contains(image) { return false }
+    }
+    for q in g.annotations.keys_view() {
+        let .Some(image) = mapped_row(file, map, q) else { return false }
+        if g.annotations.get_cloned(image) != g.annotations.get_cloned(q) { return false }
+    }
+    for r in g.reifiers.items_view() {
+        let .Some(triple) = mapped_term(file, map, r.triple) else { return false }
+        if !g.reifiers.contains(ReifierBinding {
+            reifier: map.get_cloned(r.reifier) ?? r.reifier, triple, graph: mapped_graph(map, r.graph),
+        }) { return false }
+    }
+    for id in g.empty.keys_view() { if !g.empty.contains(map.get_cloned(id) ?? id) { return false } }
+    for record in g.records.keys_view() {
+        let image = record.clone()
+        for i in 0..record.slots.len() {
+            if record.slots[i] is .Term(id) {
+                let .Some(other) = mapped_term(file, map, id) else { return false }
+                image.slots[i] = .Term(other)
+            }
+        }
+        if !g.records.contains(image) { return false }
+    }
+    true
+}
+
+priv fn label_difference(file: Dataset, s: Segment) -> Option<u64> {
+    let map: Map<u64, u64> = Map.new()
+    let complete = true
+    for id in s.graph.uses.blanks.items_view() {
+        let position = s.labels.positions.get_cloned(id) ?? std.u64.MAX
+        assert position != std.u64.MAX
+        let bytes = std.bytes.Bytes.new()
+        put_uint(mut bytes, position)
+        if file.names.get_cloned(blank_symbol(s.report.ordinal, bytes)) is .Some(other)
+            && s.graph.uses.blanks.contains(other) {
+            map.insert(id, other)
+        } else { complete = false }
+    }
+    if complete && preserves_fold(file, s.graph, mut map) { return .None }
+    for i in 0..s.states.len() {
+        let .Some(facts) = s.facts.get_view(i) else { continue }
+        for t in facts.terms {
+            if t.kind != 3 { continue }
+            if file.names.get_cloned(blank_symbol(s.report.ordinal, t.raw)) is .Some(id)
+                && s.graph.uses.blanks.contains(id) && map.get_cloned(id) != .Some(id) {
+                return .Some(s.report.frames[i].position)
+            }
+        }
+    }
+    assert false
+    .None
+}
+
+priv fn check_labels(file: Dataset, s: Segment, index: Option<u64>, digest: [u8; 32]) -> CanonicalLevel {
+    let result = CanonicalLevel.Verified
+    if index is .Some(i) && s.facts.get_view(i) is .Some(facts) && facts.claims is .Some(c) && c.digest != .Some(digest) {
+        result = .Failed(Difference { check: .ContentDigest, position: s.report.frames[i].position })
+    }
+    if !s.graph.uses.blanks.is_empty() && label_difference(file, s) is .Some(position) {
+        if result is .Failed(other) && other.position < position { return result }
+        return .Failed(Difference { check: .Labelling, position })
+    }
+    result
+}

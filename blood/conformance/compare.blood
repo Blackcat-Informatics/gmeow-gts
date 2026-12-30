@@ -1,0 +1,556 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// Compares the wire result of a read with the read result that a vector stores.
+namespace conformance
+
+/// A stored result that this program cannot walk.
+@derive(Copy)
+pub struct BadExpectation {}
+
+/// The bytes of the elements of the array at `at` of a stored result.
+priv fn elements(d: [u8], at: gts.cbor.Span) -> Vec<gts.cbor.Span> fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let p = at.from
+    let list: Vec<gts.cbor.Span> = []
+    let n = gts.cbor.read_array(d, mut p) catch { _ => { fail BadExpectation {} } }
+    for i in 0..n {
+        let .Complete { end } = w.walk(d, p) else { fail BadExpectation {} }
+        list.push(gts.cbor.Span { from: p, to: end })
+        p = end
+    }
+    if p != at.to { fail BadExpectation {} }
+    list
+}
+
+priv fn record(d: [u8], at: gts.cbor.Span, size: u64) -> Vec<gts.cbor.Span> fails { BadExpectation } {
+    let e = elements(d, at)?
+    if e.len() != size { fail BadExpectation {} }
+    e
+}
+
+priv fn number(d: [u8], at: gts.cbor.Span) -> u64 fails { BadExpectation } {
+    let p = at.from
+    gts.cbor.read_uint(d, mut p) catch { _ => { fail BadExpectation {} } }
+}
+
+/// The value of an option of a uint.
+priv fn optional(d: [u8], at: gts.cbor.Span) -> Option<u64> fails { BadExpectation } {
+    let e = elements(d, at)?
+    if e.len() == 1 && number(d, e[0])? == 1 { return .None }
+    if e.len() != 2 || number(d, e[0])? != 2 { fail BadExpectation {} }
+    .Some(number(d, e[1])?)
+}
+
+/// The complete record is comparable only for the same reader and access.
+@derive(Copy, Eq, Show)
+pub enum RecordMatch {
+    DifferentParameters
+    Unavailable(gts.ResultUnavailable)
+    Exact
+    Different(u64)
+}
+
+/// What the comparison of one case found.
+pub struct Outcome {
+    pub result: RecordMatch = .DifferentParameters
+    /// The first field that differs, with both values.
+    pub difference: Option<str> = .None
+    pub extra_registry: u64 = 0
+    pub other_difference: Option<str> = .None
+    /// The expected findings that belong to a layer that the engine does not implement.
+    pub beyond: u64 = 0
+    pub canonical_levels: u64 = 0
+    pub canonical_errors: u64 = 0
+    pub other_encoder: bool = false
+    pub signature_checks: u64 = 0
+    pub signature_errors: u64 = 0
+    pub authenticity_checks: u64 = 0
+    pub authenticity_errors: u64 = 0
+    pub compared_digests: u64 = 0
+    pub digest_errors: u64 = 0
+    pub unsupported_digests: u64 = 0
+    pub repair_checks: u64 = 0
+    pub repair_errors: u64 = 0
+    pub accepted: bool = false
+    pub resolution_checks: u64 = 0
+    pub resolution_errors: u64 = 0
+    pub index_checks: u64 = 0
+    pub index_errors: u64 = 0
+}
+
+priv fn note_difference(mut o: Outcome, message: str) {
+    if o.difference == .None { o.difference = .Some(message.clone()) }
+    if o.other_difference == .None { o.other_difference = .Some(message.clone()) }
+}
+
+priv fn differ(mut o: Outcome, field: str, expected: [u8], actual: [u8]) {
+    if o.other_difference is .Some(_) { return }
+    let e = std.enc.hex_str(expected)
+    let a = std.enc.hex_str(actual)
+    note_difference(mut o, "$field expected $e actual $a")
+}
+
+/// Every unexpected registry finding fails the case. Align the
+/// remaining findings so that independent differences stay visible.
+priv fn extra_registry(mut o: Outcome, field: str, actual: [u8]) {
+    o.extra_registry += 1
+    if o.difference == .None { o.difference = .Some("$field extra expected  actual ${std.enc.hex_str(actual)}") }
+}
+
+/// Compares one field in its encoding.
+priv fn same(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: std.bytes.Bytes) {
+    if d[at.from..at.to] != actual.view_of() { differ(mut o, field, d[at.from..at.to], actual) }
+}
+
+priv fn same_number(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: u64) {
+    let b = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut b, gts.cbor.UINT, actual)
+    same(mut o, field, d, at, b)
+}
+
+priv fn same_option(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: Option<u64>) {
+    let b = std.bytes.Bytes.new()
+    gts.encode_option(mut b, actual)
+    same(mut o, field, d, at, b)
+}
+
+priv fn same_digest(mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, digest: gts.ContentDigest) {
+    let b = std.bytes.Bytes.new()
+    match digest {
+        .Unsupported => {
+            o.unsupported_digests += 1
+            return
+        }
+        .Absent => b.push_bytes(b"\x81\x01")
+        .Present(value) => {
+            b.push_bytes(b"\x82\x02\x58\x20")
+            b.push_bytes(value)
+        }
+    }
+    o.compared_digests += 1
+    if d[at.from..at.to] != b.view_of() {
+        o.digest_errors += 1
+        differ(mut o, field, d[at.from..at.to], b)
+    }
+}
+
+/// The list of a result that holds a finding.
+@derive(Copy, Eq)
+priv enum Place {
+    File
+    Segment
+    Frame
+}
+
+/// Whether this reader compares the finding at the given location.
+priv fn is_claimed(place: Place, code: u64, reason: u64) -> bool {
+    match place {
+        .File => code <= 3 || code >= 8 && code <= 10 || code == 20 && (reason == 86 || reason == 87 || reason == 100)
+        .Segment => code == 4 || code == 5 || code == 7 || code == 36 || code == 42 || code == 43 || code == 48
+            || code == 18 && (reason == 19 || reason == 23 || reason == 99) || code == 20 && reason == 86
+        .Frame => code >= 5 && code <= 7 || code == 11 || code == 12 || code >= 14 && code <= 17 || code >= 30 && code <= 35
+            || code == 13 && (reason >= 12 && reason <= 16 || reason == 103)
+            || code == 18 && (reason == 17 || reason == 18 || reason >= 20 && reason <= 22 || reason == 95)
+            || code == 19 && (reason == 24 || reason >= 26 && reason <= 29 || reason == 88)
+            || code >= 21 && code <= 25 || code == 28 || code == 29 || code == 40 || code == 41
+            || code == 44 || code == 45 || code >= 49 && code <= 53
+            || code == 20 && (reason == 30 || reason == 31 || reason == 86 || reason == 89 || reason == 90 || reason == 96 || reason == 100)
+    }
+}
+
+priv fn is_among(list: [u64], n: u64) -> bool {
+    for x in list {
+        if x == n { return true }
+    }
+    false
+}
+
+/// Compares a list of findings in order. An expected finding of a layer that the engine does not
+/// implement is counted and left out; a finding that the engine reports is always compared.
+priv fn same_findings(
+    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, actual: [gts.Finding], place: Place, profiles: [u64],
+    labelled: bool, canonical: bool,
+) fails { BadExpectation } {
+    let mine: Vec<std.bytes.Bytes> = []
+    let registry: Option<u64> = .None
+    let resolution = std.bytes.Bytes.new()
+    let expected_resolution = std.bytes.Bytes.new()
+    let indexes = std.bytes.Bytes.new()
+    let expected_index = std.bytes.Bytes.new()
+    let repairs = std.bytes.Bytes.new()
+    let expected = std.bytes.Bytes.new()
+    for f in actual {
+        // A profile that the stored reader implements is one that this engine does not check.
+        if f.code == .ProfileNotChecked && f.subject is .Some(.Profile(p)) && is_among(profiles, p) { continue }
+        let b = std.bytes.Bytes.new()
+        f.encode(mut b)
+        if place == .Frame && f.step == 17 { resolution.push_bytes(b) }
+        if place == .Frame && f.code == .IndexClaimFailed { indexes.push_bytes(b) }
+        if f.code is .Repaired | .RepairFailed { repairs.push_bytes(b) }
+        if place == .Segment && f.code == .UnsupportedRegistryVersion { registry = .Some(mine.len()) }
+        mine.push(move b)
+    }
+    let next: u64 = 0
+    for e in elements(d, at)? {
+        let fields = record(d, e, 7)?
+        let code = number(d, fields[0])?
+        let reason = optional(d, fields[1])? ?? 0
+        if !is_claimed(place, code, reason) && !(canonical && code == 27) && !(code == 26 && (labelled || reason == 85)) {
+            o.beyond += 1
+            continue
+        }
+        if place == .Frame && (code == 28 || code == 29 || code == 19 && (reason >= 27 && reason <= 29 || reason == 88)) {
+            expected_resolution.push_bytes(d[e.from..e.to])
+        }
+        if place == .Frame && code == 18 { expected_index.push_bytes(d[e.from..e.to]) }
+        if place == .Frame && (code == 34 || code == 35) {
+            expected.push_bytes(d[e.from..e.to])
+            if code == 35 { o.accepted = true }
+        }
+        if registry == .Some(next) && code != 4 {
+            extra_registry(mut o, field, mine[next])
+            next += 1
+        }
+        if next >= mine.len() {
+            differ(mut o, "$field missing", d[e.from..e.to], b"")
+            continue
+        }
+        same(mut o, field, d, e, mine[next])
+        next += 1
+    }
+    if registry == .Some(next) {
+        extra_registry(mut o, field, mine[next])
+        next += 1
+    }
+    if next < mine.len() { differ(mut o, "$field extra", b"", mine[next]) }
+    // Report the outcome independently when a different field already differs.
+    if !expected_resolution.is_empty() || !resolution.is_empty() {
+        o.resolution_checks += 1
+        if expected_resolution.view_of() != resolution.view_of() { o.resolution_errors += 1 }
+    }
+    if !expected_index.is_empty() || !indexes.is_empty() {
+        o.index_checks += 1
+        if expected_index.view_of() != indexes.view_of() { o.index_errors += 1 }
+    }
+    if !expected.is_empty() || !repairs.is_empty() {
+        o.repair_checks += 1
+        if expected.view_of() != repairs.view_of() { o.repair_errors += 1 }
+    }
+}
+
+priv fn same_frame(
+    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, f: gts.FrameReport, canonical: bool,
+) fails { BadExpectation } {
+    let e = record(d, at, 11)?
+    same_number(mut o, "$field position", d, e[0], f.position)
+    same_number(mut o, "$field offset", d, e[1], f.offset)
+    same_number(mut o, "$field length", d, e[2], f.length)
+    same_option(mut o, "$field frame_type", d, e[3], f.frame_type)
+    same_number(mut o, "$field link", d, e[4], f.link.code())
+    let payload = std.bytes.Bytes.new()
+    f.payload.encode(mut payload)
+    same(mut o, "$field payload", d, e[5], payload)
+    same_option(mut o, "$field stored", d, e[6], match f.stored { .Some(s) => Option.Some(s.code()), .None => .None })
+    let signatures = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut signatures, gts.cbor.ARRAY, f.signatures.len())
+    for signature in f.signatures { signature.encode(mut signatures) }
+    let expected = d[e[7].from..e[7].to]
+    if !f.signatures.is_empty() || expected != b"\x80" {
+        o.signature_checks += 1
+        if expected != signatures.view_of() { o.signature_errors += 1 }
+    }
+    same(mut o, "$field signatures", d, e[7], signatures)
+    let fold = std.bytes.Bytes.new()
+    f.fold.encode(mut fold)
+    same(mut o, "$field fold", d, e[8], fold)
+    let results = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut results, gts.cbor.ARRAY, f.rebuilds.len())
+    for r in f.rebuilds { r.encode(mut results) }
+    same(mut o, "$field rebuilds", d, e[9], results)
+    same_findings(mut o, "$field findings", d, e[10], f.findings, .Frame, [], false, canonical)?
+}
+
+/// Check supported levels independently. A verified or differing
+/// storage comparison requires the reference encoder in the reader.
+priv fn same_canonical(
+    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, result: gts.CanonicalResult,
+) fails { BadExpectation } {
+    let e = record(d, at, 5)?
+    let claim = d[e[0].from..e[0].to]
+    if claim != b"\xf4" && claim != b"\xf5" { fail BadExpectation {} }
+    if (claim == b"\xf5") != result.claimed { note_difference(mut o, "$field canonical claim") }
+    if !result.claimed { return }
+    let levels = [result.structure, result.labelling, result.storage]
+    for i in 0..3 {
+        let span = e[i + 1]
+        let expected = d[span.from..span.to]
+        if i == 2 && (expected == b"\x81\x01" || expected == b"\x81\x03") {
+            o.other_encoder = true
+            if levels[i] == .EncoderNotHeld { continue }
+        }
+        let actual = match levels[i] {
+            .Unavailable => continue
+            .NotClaimed => "820205"
+            .Access => "820206"
+            .ReadFailed => "820207"
+            .ExceedsCapacity => "820202"
+            .LabellingRefused => "820203"
+            .EncoderNotHeld => "820204"
+            .Verified => "8101"
+            .Differs | .Failed(_) => "8103"
+        }
+        o.canonical_levels += 1
+        let wanted = std.enc.hex_str(expected)
+        if wanted != actual {
+            o.canonical_errors += 1
+            note_difference(mut o, "$field canonical level $i expected $wanted actual $actual")
+        }
+    }
+    if !result.available() { return }
+    let first = std.bytes.Bytes.new()
+    if result.first_difference() is .Some(diff) {
+        first.push_bytes(b"\x82\x02\x82")
+        gts.cbor.push_head(mut first, gts.cbor.UINT, diff.check.code())
+        gts.cbor.push_head(mut first, gts.cbor.UINT, diff.position)
+    } else { first.push_bytes(b"\x81\x01") }
+    same(mut o, "$field first canonical difference", d, e[4], first)
+}
+
+priv fn same_segment(
+    mut o: Outcome, field: str, d: [u8], at: gts.cbor.Span, s: gts.SegmentReport, profiles: [u64],
+) fails { BadExpectation } {
+    let e = record(d, at, 18)?
+    same_number(mut o, "$field ordinal", d, e[0], s.ordinal)
+    same_number(mut o, "$field offset", d, e[1], s.offset)
+    same_number(mut o, "$field length", d, e[2], s.length)
+    let opener = std.bytes.Bytes.new()
+    s.opener.encode(mut opener)
+    same(mut o, "$field opener", d, e[3], opener)
+    let id = std.bytes.Bytes.new()
+    if s.header_identifier is .Some(h) {
+        id.push_bytes(b"\x82\x02\x58\x20")
+        id.push_bytes(h)
+    } else {
+        id.push_bytes(b"\x81\x01")
+    }
+    same(mut o, "$field header_identifier", d, e[4], id)
+    same_option(mut o, "$field registry_version", d, e[5], s.registry_version)
+    same_option(mut o, "$field hash_algorithm", d, e[6], s.hash_algorithm)
+    same_option(mut o, "$field profile", d, e[7], s.profile)
+    same_number(mut o, "$field integrity", d, e[8], s.integrity.code())
+    o.authenticity_checks += 1
+    if number(d, e[9])? != s.authenticity.code() || number(d, e[12])? != s.authenticated_frames {
+        o.authenticity_errors += 1
+    }
+    same_number(mut o, "$field authenticity", d, e[9], s.authenticity.code())
+    same_number(mut o, "$field authenticated_frames", d, e[12], s.authenticated_frames)
+    same_number(mut o, "$field anchored_frames", d, e[10], s.anchored_frames)
+    same_number(mut o, "$field committed_frames", d, e[11], s.committed_frames)
+    let transparent = std.bytes.Bytes.new()
+    let positions: Vec<u64> = []
+    for f in s.frames {
+        if f.transparent { positions.push(f.position) }
+    }
+    gts.cbor.push_head(mut transparent, gts.cbor.ARRAY, positions.len())
+    for p in positions { gts.cbor.push_head(mut transparent, gts.cbor.UINT, p) }
+    same(mut o, "$field transparent_frames", d, e[13], transparent)
+    let frames = elements(d, e[16])?
+    if frames.len() != s.frames.len() {
+        let expected = frames.len()
+        let actual = s.frames.len()
+        note_difference(mut o, "$field frames expected $expected actual $actual")
+        return
+    }
+    for i in 0..frames.len() { same_frame(mut o, "$field frame $i", d, frames[i], s.frames[i], s.canonical_result.available())? }
+    same_canonical(mut o, field, d, e[14], s.canonical_result)?
+    same_findings(mut o, "$field findings", d, e[17], s.findings, .Segment, profiles,
+        s.content_digest != .Unsupported, s.canonical_result.available())?
+    same_digest(mut o, "$field content_digest", d, e[15], s.content_digest)
+}
+
+/// The recorded read parameters are present even when a case omits their JSON rendering.
+pub struct Reader {
+    pub profiles: gts.ProfileChecks
+    pub registry: u64
+    pub marks: Option<gts.MarkLimits>
+    pub capacity: gts.Capacity
+    pub access: u64
+    pub keys: gts.VerificationKeys
+}
+
+priv fn key_id(bytes: [u8]) -> [u8; 32] fails { BadExpectation } {
+    if bytes.len() != 32 { fail BadExpectation {} }
+    let id: [u8; 32] = [0; 32]
+    for i in 0..32 { id[i] = bytes[i] }
+    id
+}
+
+priv fn octets(d: [u8], field: gts.cbor.Span) -> gts.cbor.Span fails { BadExpectation } {
+    let p = field.from
+    let bytes = gts.cbor.read_bytes(d, mut p) catch { _ => { fail BadExpectation {} } }
+    if p != field.to { fail BadExpectation {} }
+    bytes
+}
+
+/// Use the stored caller inputs when a fixture has no separate invocation.
+priv fn stored_keys(d: [u8], field: gts.cbor.Span) -> gts.VerificationKeys fails { BadExpectation } {
+    let keys = gts.VerificationKeys {}
+    let inputs = record(d, field, 2)?
+    for item in elements(d, inputs[0])? {
+        let at = octets(d, item)?
+        keys.trusted_keys.push(key_id(d[at.from..at.to])?)
+    }
+    for item in elements(d, inputs[1])? {
+        let entry = record(d, item, 3)?
+        let id = octets(d, entry[0])?
+        let value = octets(d, entry[2])?
+        let public: Vec<u8> = []
+        for b in d[value.from..value.to] { public.push(b) }
+        keys.held_keys.push(gts.HeldKey {
+            key_id: key_id(d[id.from..id.to])?, algorithm: number(d, entry[1])?, public_key: move public,
+        })
+    }
+    keys
+}
+
+pub fn reader_of(d: [u8]) -> Reader fails { BadExpectation } {
+    let e = record(d, gts.cbor.Span { from: 0, to: d.len() }, 7)?
+    let fields = record(d, e[3], 11)?
+    let n: [u64; 11] = [0; 11]
+    for i in 0..11 { n[i] = number(d, fields[i])? }
+    let marks = elements(d, e[4])?
+    if marks.is_empty() || marks.len() > 2 || number(d, marks[0])? != marks.len() { fail BadExpectation {} }
+    let limits: Option<gts.MarkLimits> = .None
+    if marks.len() == 2 {
+        let m = record(d, marks[1], 8)?
+        limits = .Some(gts.MarkLimits {
+            stored_bytes_per_frame: number(d, m[0])?, decoded_bytes_per_frame: number(d, m[1])?,
+            labelling_units: number(d, m[2])?, labelled_lines: number(d, m[3])?,
+            decoded_bytes_per_read: number(d, m[4])?, rebuilt_bytes_per_read: number(d, m[5])?,
+            formed_bytes_per_read: number(d, m[6])?, labelled_bytes_per_read: number(d, m[7])?,
+        })
+    }
+    let profiles = gts.ProfileChecks.new()
+    for entry in elements(d, e[2])? {
+        let pair = record(d, entry, 2)?
+        let _ = profiles.select(number(d, pair[0])?, number(d, pair[1])?)
+    }
+    Reader {
+        profiles, keys: stored_keys(d, e[5])?, registry: number(d, e[1])?, marks: limits, access: n[10],
+        capacity: gts.Capacity {
+            stored_bytes_per_frame: n[0], decoded_bytes_per_frame: n[1],
+            labelling_units: n[2], cryptographic_units: n[3], decoded_bytes_per_read: n[5], items_per_read: n[6], rebuilt_bytes_per_read: n[7],
+            formed_bytes_per_read: n[8], labelled_lines: n[4], labelled_bytes_per_read: n[9],
+        },
+    }
+}
+
+/// Replay the original tear of each P1 filler table entry. The two marks
+/// name the filler and the preceding torn item. Their common boundary is
+/// the end of the writer's input, before either filler or restart exists.
+priv fn filler_cut(input: [u8], start: u64) -> (u64, u64, u64) fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(input, start) else { fail BadExpectation {} }
+    let opener = record(input, gts.cbor.Span { from: start, to: end }, 11)?
+    if number(input, opener[0])? != 5 || number(input, opener[7])? != start { fail BadExpectation {} }
+    let marks = record(input, opener[9], 2)?
+    let fill = record(input, marks[0], 2)?
+    let tear = record(input, marks[1], 5)?
+    if number(input, fill[0])? != 3 || number(input, tear[0])? != 2 || number(input, tear[2])? != 9 {
+        fail BadExpectation {}
+    }
+    let after = record(input, fill[1], 3)?
+    let before = record(input, tear[1], 3)?
+    if number(input, after[0])? != 2 || number(input, before[0])? != 2 { fail BadExpectation {} }
+    let cut = number(input, after[1])?
+    let item = number(input, before[1])?
+    let count = number(input, before[2])?
+    if cut >= start || item >= cut || count != cut - item
+        || number(input, after[2])? != start - cut {
+        fail BadExpectation {}
+    }
+    for b in input[cut..start] {
+        if b != 0 { fail BadExpectation {} }
+    }
+    (cut, count, end)
+}
+
+priv fn regenerate(input: [u8], cut: u64, options: gts.ReadOptions) -> Vec<u8> fails { BadExpectation } {
+    let prefix: Vec<u8> = []
+    for b in input[..cut] { prefix.push(b) }
+    let writer = gts.Writer.for_append(mut prefix, options) catch { _ => { fail BadExpectation {} } }
+    if prefix.view_of() != input[..cut] { fail BadExpectation {} }
+    writer.finish()
+}
+
+priv fn check_filler(
+    mut o: Outcome, input: [u8], start: u64, label: str, options: gts.ReadOptions,
+) fails { BadExpectation } {
+    let (cut, count, end) = filler_cut(input, start)?
+    if label != "cut-$count" { fail BadExpectation {} }
+    let suffix = regenerate(input, cut, options)?
+    if suffix.view_of() != input[cut..end] {
+        differ(mut o, "filler and restart", input[cut..end], suffix)
+    }
+}
+
+/// Compare the entire encoding independently of the selected field checks.
+/// Keep the offset bounded even for results with many thousands of frames.
+priv fn compare_record(
+    d: [u8], e: [gts.cbor.Span], report: gts.Report, profiles: [u64],
+) -> RecordMatch fails { BadExpectation } {
+    if number(d, e[0])? != 1 || number(d, e[1])? != gts.REGISTRY_VERSION || !profiles.is_empty() {
+        return .DifferentParameters
+    }
+    let capacity = record(d, e[3], 11)?
+    if number(d, capacity[10])? != 1 { return .DifferentParameters }
+    let encoded = std.bytes.Bytes.new()
+    report.encode(mut encoded) catch { reason => { return .Unavailable(reason) } }
+    let actual = encoded.view_of()
+    if d == actual { return .Exact }
+    let at: u64 = 0
+    while at < d.len() && at < actual.len() && d[at] == actual[at] { at += 1 }
+    .Different(at)
+}
+
+/// Compares `report` with the stored result `d`, field by field.
+pub fn compare(d: [u8], report: gts.Report) -> Outcome fails { BadExpectation } {
+    let o = Outcome {}
+    let e = record(d, gts.cbor.Span { from: 0, to: d.len() }, 7)?
+    let keys = std.bytes.Bytes.new()
+    report.verification_keys.encode(mut keys)
+    same(mut o, "verification keys", d, e[5], keys)
+    let marks = std.bytes.Bytes.new()
+    if report.marks is .Some(limits) {
+        marks.push_bytes(b"\x82\x02")
+        limits.encode(mut marks)
+    } else { marks.push_bytes(b"\x81\x01") }
+    same(mut o, "marks", d, e[4], marks)
+    let profiles: Vec<u64> = []
+    for p in elements(d, e[2])? { profiles.push(number(d, record(d, p, 2)?[0])?) }
+    let file = record(d, e[6], 7)?
+    if number(d, file[0])? != 2 { fail BadExpectation {} }
+    let segments = elements(d, file[1])?
+    if segments.len() != report.segments.len() {
+        let expected = segments.len()
+        let actual = report.segments.len()
+        o.result = compare_record(d, e, report, profiles)?
+        note_difference(mut o, "segments expected $expected actual $actual")
+        return o
+    }
+    for i in 0..segments.len() { same_segment(mut o, "segment $i", d, segments[i], report.segments[i], profiles)? }
+    o.result = compare_record(d, e, report, profiles)?
+    if o.other_encoder && o.result is .Different(_) { o.result = .DifferentParameters }
+    same_findings(mut o, "file findings", d, file[2], report.findings, .File, profiles, report.content_digest != .Unsupported, false)?
+    same_digest(mut o, "file content_digest", d, file[3], report.content_digest)
+    let visible = std.bytes.Bytes.new()
+    report.visible.encode(mut visible)
+    same(mut o, "file visibility", d, file[4], visible)
+    same_number(mut o, "file end", d, file[5], report.end.code())
+    same_number(mut o, "file left_out", d, file[6], report.left_out)
+    if o.result is .Different(offset) && o.difference == .None {
+        note_difference(mut o, "read_result byte $offset")
+    }
+    o
+}

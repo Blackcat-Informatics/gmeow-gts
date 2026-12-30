@@ -1,0 +1,569 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P6 classical verification accepts RFC 8032 section 7.1 test 1 only on its message" {
+    let key = std.enc.hex_decode_vec("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a") ?? []
+    let sig = std.enc.hex_decode_vec("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b") ?? []
+    assert ed_strict(key, b"", sig)
+    assert !ed_strict(key, b"x", sig)
+    for i in 0..32 { sig[i + 32] = ED_ORDER[i] }
+    assert !ed_strict(key, b"", sig)
+}
+
+test "P6 rejects small-order points and noncanonical y coordinates" {
+    let point: [u8; 32] = [0; 32]
+    for first in 0..2 {
+        point[0] = first.to_u8()
+        assert ed_decode(point) is .None
+        point[31] = 128
+        assert ed_decode(point) is .None
+        point[31] = 0
+    }
+    for i in 1..31 { point[i] = 255 }
+    point[31] = 127
+    for first in 236..239 {
+        point[0] = first.to_u8()
+        assert ed_decode(point) is .None
+    }
+    let weak = std.enc.hex_decode_vec("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05") ?? []
+    assert weak.len() == 32 && ed_decode(weak) is .None
+}
+
+test "ML-DSA hints distinguish the tie and the final negative interval" {
+    assert ml_use_hint(ML_GAMMA2, false) == 0
+    assert ml_use_hint(ML_GAMMA2, true) == 1
+    assert ml_use_hint(ML_GAMMA2 + 1, true) == 0
+    assert ml_use_hint(ML_Q - 1, true) == 15
+    assert ml_use_hint(ML_Q - 1 - ML_GAMMA2, false) == 15
+    assert ml_use_hint(ML_Q - ML_GAMMA2, false) == 0
+}
+
+priv fn public_key_input(repeat: u64) -> VerificationKeys {
+    let public: Vec<u8> = []
+    for _ in 0..1984 { public.push(0) }
+    let id = verification_key_id(2, public)
+    let keys = VerificationKeys {}
+    for _ in 0..repeat {
+        keys.held_keys.push(HeldKey { key_id: id, algorithm: 2, public_key: public.clone() })
+    }
+    keys
+}
+
+test "P7 charges raw key repetitions before deduplication and hashes each canonical key once" {
+    let keys = public_key_input(2)
+    let cap = Capacity { cryptographic_units: 1327 }
+    let short = try { read_with_keys(b"", ReadOptions { capacity: cap.clone() }, keys)? }
+    assert short is .Err(.KeyInputValidation)
+    cap.cryptographic_units += 1
+    let exact = read_with_keys(b"", ReadOptions { capacity: cap.clone() }, keys)?
+    assert exact.verification_keys.held_keys.len() == 1
+    assert exact.findings[0].code == .EmptyInput
+}
+
+test "P6 checks key consistency before length and debits only an eligible signature" {
+    let keys = public_key_input(1)
+    let id = keys.held_keys[0].key_id
+    let s = sample(1)
+    s.bytes[s.bytes.len() - 1] = 0x81
+    append(mut s.bytes, b"\x83\x02\x58\x20")
+    append(mut s.bytes, id)
+    s.bytes.push(0x40)
+    let cap = Capacity { cryptographic_units: 566 }
+    let short = read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)?
+    assert short.segments[0].frames[0].signatures[0].status == .ValueLength
+    keys.held_keys[0].public_key[0] = 1
+    let bad = read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)?
+    assert bad.segments[0].frames[0].signatures[0].status == .KeyMismatch
+    keys.held_keys[0].public_key[0] = 0
+    s.bytes[s.bytes.len() - 1] = 0x59
+    append(mut s.bytes, b"\x0d\x2d")
+    for _ in 0..3373 { s.bytes.push(0) }
+    cap.cryptographic_units = 633
+    let refused = try { read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)? }
+    assert refused is .Err(.SignatureVerification)
+    cap.cryptographic_units += 1
+    let checked = read_with_keys(s.bytes, ReadOptions { capacity: cap.clone() }, keys)?
+    let f = checked.segments[0].frames[0]
+    assert f.signatures[0].status == .ClassicalFailed
+    assert f.signatures[0].coverage_end == 0 && !f.authenticated
+    assert checked.segments[0].authenticity == .Unauthenticated
+}
+
+test "P6 permits mixed-order public points at the decoding step" {
+    // B + (0, -1) has affine coordinates (-Bx, -By).
+    let encoded = std.enc.hex_decode_vec("9599999999999999999999999999999999999999999999999999999999999999") ?? []
+    assert encoded.len() == 32
+    assert ed_decode(encoded) is .Some(p) && p.x == ed_sub(ED_ZERO, ED_BX) && p.y == ed_sub(ED_ZERO, ED_BY)
+}
+
+test "P6 deterministic composite reproduces the public example and clears imported seeds" {
+    let h: [u8; 32] = [0; 32]
+    let f: [u8; 32] = [0; 32]
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        h[i] = i.to_u8()
+        f[i] = (32 + i).to_u8()
+    }
+    for i in 0..64 { seeds[i] = (64 + i).to_u8() }
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    assert seeds == [0u8; 64]
+    let held = key.held_key()
+    assert std.enc.hex_str(held.key_id) == "84df8ff51c012ca6b492adcb07f47a642690fddb128749db3a8de31b76ac3301"
+    let sig = key.sign_deterministic(h, f)?
+    assert sig.key_id == held.key_id
+    assert std.enc.hex_str(std.crypto.sha256(sig.value)) == "97afda4ae2910164ffd601f787b9470f8a48d3d458ff28cc1e150623664db962"
+}
+
+priv layer FailedDraw: std.sys.Random {
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        fail std.os.Errno { code: 5 }
+    }
+}
+
+test "P6 default signing propagates entropy failure and leaves the frame untouched" {
+    let seeds: [u8; 64] = [1; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    assert try { w.sign_last_deterministic(key)? } is .Err(.NoFrame)
+    let _ = w.commit()
+    let before = std.crypto.sha256(w.out)
+    let seen = false
+    provide { FailedDraw } {
+        w.sign_last(key) catch {
+            std.os.Errno { code } => { seen = code == 5 }
+            _ => ?
+        }
+    }
+    assert seen && std.crypto.sha256(w.out) == before
+}
+
+test "P6 co-sign in key order without changing the identifier or breaking P5 spans" {
+    let a = provide { std.sys.Random.Fixed } { SigningKey.generate()? }
+    defer a.wipe()
+    let seeds: [u8; 64] = [2; 64]
+    let b = SigningKey.from_seeds(mut seeds)
+    defer b.wipe()
+    let ak = a.held_key()
+    let bk = b.held_key()
+    let first = byte_order(ak.key_id, bk.key_id) == .Less
+    let keys = VerificationKeys { trusted_keys: [ak.key_id, bk.key_id], held_keys: [ak, bk] }
+    let w = Writer.new()
+    let data: Vec<u8> = Vec.filled(SPAN_MAX - 512, 71)
+    let _ = w.blob(data, .None)
+    let id = w.last
+    provide { std.sys.Random.Fixed } {
+        if first { w.sign_last(b)? } else { w.sign_last(a)? }
+    }
+    if first { w.sign_last_deterministic(a)? } else { w.sign_last_deterministic(b)? }
+    let size = w.out.len()
+    assert try { w.sign_last_deterministic(a)? } is .Err(.DuplicateSigner)
+    assert w.out.len() == size
+    let _ = w.commit()
+    w.sign_last_deterministic(a)?
+    let bytes = w.finish_with_parity()
+    let report = read_with_keys(bytes, ReadOptions {}, keys)?
+    assert report.end == .AtAuthenticatedCommit
+    let s = report.segments[0]
+    assert s.integrity == .Intact && s.authenticity == .Authenticated
+    assert s.findings.is_empty() && s.frames.len() == 4
+    let f = s.frames[0]
+    assert f.effective_identifier == .Some(id) && f.signatures.len() == 2
+    assert byte_order(f.signatures[0].key_id, f.signatures[1].key_id) == .Less
+    assert f.signatures[0].status == .Valid && f.signatures[1].status == .Valid
+    for frame in s.frames { assert frame.findings.is_empty() }
+}
+
+test "P6 detached commit refuses a torn tail, a foreign opener and a signature for another position" {
+    let w = Writer.new()
+    let first = w.commit()
+    let file = w.finish()
+    assert try { Writer.for_cosign(file.view_of()[..file.len() - 1])? } is .Err(.NoFrame)
+    let suffix = Writer.for_cosign(file)?
+    let seeds: [u8; 64] = [42; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let wrong = key.sign_deterministic(suffix.opener_id, first)?
+    let before = std.crypto.sha256(suffix.out)
+    assert try { suffix.attach_last(key.held_key(), wrong)? } is .Err(.SelfVerification(_))
+    assert std.crypto.sha256(suffix.out) == before
+    let valid = key.sign_deterministic(suffix.opener_id, suffix.last)?
+    suffix.attach_last(key.held_key(), valid)?
+    append(mut file, suffix.finish())
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let report = read_with_keys(file, ReadOptions {}, keys)?
+    assert report.end == .AtAuthenticatedCommit
+    assert report.segments[0].frames[1].signatures[0].coverage_end == 2
+    file[3] = 2
+    assert try { Writer.for_cosign(file)? } is .Err(.NoFrame)
+}
+
+priv layer ReadSignal.AtCryptoDebit(target: ReadStopped, prior: u64): ReadSignal {
+    let seen: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>, entry: bool) -> bool {
+        !entry && stage == .Some(target) && seen.fetch_add(1, .Relaxed) == prior
+    }
+}
+
+test "P7 sealed credit example spends 840 and stops at the second signature with 839" {
+    let seeds: [u8;64] = [12;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()] }
+    let encoded = std.bytes.Bytes.new()
+    keys.encode(mut encoded)
+    assert encoded.len() == 2023 + 3
+    let seed: [u8;32] = [7;32]
+    let pk = recipient_public_key(seed)
+    let recipient = recipient_key_id(pk)
+    let input = SealingInput { recipient_keys: [RecipientKey { recipient_key_id: recipient,seed }] }
+    defer input.wipe()
+    let entry = std.bytes.Bytes.new()
+    entry.push_bytes(b"\x83\x01")
+    put_bytes(mut entry,recipient)
+    put_bytes(mut entry,seed)
+    assert entry.len() == 70
+    let w = Writer.new()
+    let id: [u8;32] = [9;32]
+    let sk: [u8;32] = [3;32]
+    let entries = std.bytes.Bytes.new()
+    recipient_entry(mut entries,WrapRecipient.new(pk)?,w.opener_id,id,sk,[6;64])?
+    write_key(mut w,id,b"file",1,entries)
+    let source = Writer.new()
+    let _ = source.external(b"hello world!",.Some("text/plain"))
+    let plan = source.prepare_sealed()?
+    defer wipe_plan(mut plan)
+    assert plan.count() == 1 && plan.frames[0].data.len() == 96
+    write_seal(mut w,sk,id,b"file",plan.frames[0].data.clone())
+    let opened = w.out.len()
+    let _ = w.blob(b"first",.None)
+    w.sign_last_deterministic(key)?
+    let first = w.out.len()
+    let _ = w.blob(b"second",.None)
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 840 } }
+    for pair in [(opened,704u64),(first,772),(bytes.len(),840)] {
+        let work = measure_read(bytes[..pair.0],options,keys,input)?
+        assert work.key_input == 644 && work.cryptographic == pair.1
+    }
+    let report = read_with_sealing(bytes,options,keys,input)?
+    assert report.segments[0].frames[1].fold == .Folded
+    for i in 2..4 { assert report.segments[0].frames[i].signatures[0].status == .Valid }
+    let baseline = std.bytes.Bytes.new()
+    for chunk in [bytes.len(),127,1] {
+        for units in [839u64,840] {
+            let live = ForwardRead.with_sealing(Capacity { cryptographic_units: units,labelling_units: 0 },keys,input.clone())?
+            let at: u64 = 0
+            let stopped = false
+            while at < bytes.len() {
+                let end = std.num.min(at+chunk,bytes.len())
+                let _ = live.next(bytes[..end],mut at) catch {
+                    ReadStopped.SignatureVerification => { stopped = true
+                        break }
+                    _ => ?
+                }
+                if at == opened { assert live.result.verifier.remaining == units - 704 }
+                if at == first { assert live.result.verifier.remaining == units - 772 }
+            }
+            assert at == bytes.len() && stopped == (units == 839)
+            if stopped {
+                assert live.failed && live.result.verifier.remaining == 67
+                continue
+            }
+            let result = live.finish()?
+            assert result.verifier.remaining == 0
+            let record = std.bytes.Bytes.new()
+            result.encode(mut record)
+            if baseline.is_empty() { baseline.push_bytes(record) }
+            assert baseline.view_of() == record.view_of()
+        }
+    }
+    for width in [bytes.len(),1] {
+        for (stage,prior,limit,spent,point) in [
+            (ReadStopped.RecipientUnwrap,0u64,681u64,644u64,opened),
+            (.FrameOpening,0,703,682,opened),
+            (.SignatureVerification,0,771,704,first),
+            (.SignatureVerification,1,839,772,bytes.len()),
+        ] {
+            provide { ReadSignal.AtCryptoDebit(stage,prior) } {
+                let live = ForwardRead.start_cancellable(Capacity { cryptographic_units: limit },keys,input.clone())?
+                defer live.wipe()
+                let at: u64 = 0
+                let previous: u64 = 0
+                let cancelled = false
+                while at < bytes.len() {
+                    let end = std.num.min(at + width,bytes.len())
+                    let batch = live.next_cancellable(bytes[..end],mut at) catch {
+                        ReadStopped.Cancelled => {
+                            cancelled = true
+                            break
+                        }
+                        _ => ?
+                    }
+                    if batch is .Some(_) { previous = at }
+                }
+                assert cancelled && at == point && previous < point && live.failed
+                live.verification_work({ cost, _ => assert cost == spent })
+                assert live.frames.sealing.input.recipient_keys.is_empty()
+                assert live.frames.sealing.openings.expanded.is_empty()
+                assert live.frames.sealing.openings.buckets.is_empty()
+                assert try { live.visit({ _ => assert false })? } is .Err(.Terminated)
+            }
+        }
+    }
+    for pair in [(643u64,ReadStopped.KeyInputValidation),(681,.RecipientUnwrap),(703,.FrameOpening),(771,.SignatureVerification),(839,.SignatureVerification)] {
+        options.capacity.cryptographic_units = pair.0
+        let _ = read_with_sealing(bytes,options,keys,input) catch {
+            ReadStopped.KeyInputValidation => { assert pair.1 == .KeyInputValidation
+                continue }
+            ReadStopped.RecipientUnwrap => { assert pair.1 == .RecipientUnwrap
+                continue }
+            ReadStopped.FrameOpening => { assert pair.1 == .FrameOpening
+                continue }
+            ReadStopped.SignatureVerification => { assert pair.1 == .SignatureVerification
+                continue }
+            _ => ?
+        }
+        assert false
+    }
+    provide { ReadSignal.Clear } {
+        let v = start_verifier(keys,576,true)?
+        assert v.debits == [.Scan(254),.Identifier(312)] && v.remaining == 10
+        let openings = Openings {}
+        defer wipe_openings(mut openings)
+        let short = false
+        validate_sealing(mut v,input,mut openings) catch {
+            ReadStopped.KeyInputValidation => { short = true }
+            _ => ?
+        }
+        assert short && v.remaining == 0
+    }
+}
+
+test "P7 duplicate composite key spends 1328 before a single verification" {
+    let seeds: [u8;64] = [12;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let single = VerificationKeys { held_keys: [key.held_key()] }
+    let duplicate = VerificationKeys { held_keys: [key.held_key(),key.held_key()] }
+    let w = Writer.new()
+    let _ = w.blob(b"one",.None)
+    w.sign_last_deterministic(key)?
+    let file = w.finish()
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 1328 } }
+    let one = read_with_keys(file,options,single)?
+    assert one.segments[0].frames[0].signatures[0].status == .Valid
+    assert try { read_with_keys(file,options,duplicate)? } is .Err(.SignatureVerification)
+    provide { ReadSignal.Clear } {
+        let v = start_verifier(duplicate,1328,true)?
+        assert v.debits == [.Scan(254),.Scan(254),.Order(508),.Identifier(312)]
+        assert v.keys.held_keys == one.verification_keys.held_keys && v.remaining == 0
+    }
+}
+
+test "P7 whole and forward charge raw lists and refuse the first invalid opening key before input" {
+    let keys = public_key_input(1)
+    keys.trusted_keys.push([1;32])
+    let seed: [u8;32] = [7;32]
+    let id = recipient_key_id(recipient_public_key(seed))
+    let valid = RecipientKey { recipient_key_id: id,seed }
+    let wrong = RecipientKey { recipient_key_id: id,seed: [8;32] }
+    let unknown = RecipientKey { suite: std.u64.MAX,recipient_key_id: id,seed }
+    let segment = SegmentKey { key_id: [3;32],segment_key: [4;32] }
+    // Trusted and held cost 6 + 566. Three entries cost three
+    // scans with two rounds. The wide suite adds one per round.
+    for mode in 0..6 {
+        let input = SealingInput {}
+        defer input.wipe()
+        let reason = SealingRefusalReason.DuplicateSegmentKey
+        let index: u64 = 1
+        let cost: u64 = 572 + 40
+        if mode < 2 {
+            input.segment_keys = [segment.clone(),segment.clone()]
+            if mode == 1 { input.segment_keys[1].segment_key[0] = 8 }
+            input.recipient_keys = [wrong.clone()]
+        } else {
+            reason = .DuplicateRecipientKey
+            input.recipient_keys = [valid.clone(),valid.clone(),wrong.clone()]
+            cost = 572 + 90 + 68
+            if mode == 3 { input.recipient_keys[1] = wrong.clone() }
+            if mode == 4 {
+                input.recipient_keys[0] = wrong.clone()
+                reason = .RecipientKeyMismatch
+                index = 0
+            }
+            if mode == 5 {
+                input.recipient_keys[1] = unknown.clone()
+                reason = .RecipientKeyMismatch
+                cost += 3 + 68
+            }
+        }
+        for units in [0u64,5,259,571,572,cost-1,cost,cost+1000] {
+            let capacity = Capacity { cryptographic_units: units }
+            for path in 0..3 {
+                let refusal = ({
+                    if path == 0 {
+                        let live = ForwardRead.with_sealing(capacity,keys,input.clone())?
+                        live.wipe()
+                    } else {
+                        let _ = read_with_sealing(b"\xff"[..path-1],ReadOptions { capacity: capacity.clone() },keys,input)?
+                    }
+                    false
+                } catch {
+                    ReadStopped.KeyInputValidation => units < cost
+                    SealingInputRefused { reason: why,index: at } => units >= cost && why == reason && at == index
+                    _ => ?
+                })
+                assert refusal
+            }
+        }
+    }
+}
+
+test "P7 canonical verifier sets preserve the read and file charges across raw order and repetitions" {
+    let seeds: [u8;64] = [14;64]
+    let signer = SigningKey.from_seeds(mut seeds)
+    defer signer.wipe()
+    let held = signer.held_key()
+    let other = public_key_input(1).held_keys[0].clone()
+    let w = Writer.new()
+    let _ = w.blob(b"item",.None)
+    let _ = w.commit()
+    w.sign_last_deterministic(signer)?
+    let bytes = w.finish()
+    let baseline = std.bytes.Bytes.new()
+    for mode in 0..5 {
+        let keys = VerificationKeys { trusted_keys: [held.key_id,other.key_id],held_keys: [held.clone(),other.clone()] }
+        if mode == 2 || mode == 3 {
+            keys.trusted_keys.push(other.key_id)
+            keys.held_keys.push(held.clone())
+        }
+        if mode == 1 || mode == 3 {
+            keys.trusted_keys.swap(0,1)
+            keys.held_keys.swap(0,1)
+        }
+        if mode == 4 { keys.trusted_keys[0] = [0;32] }
+        // Two entries pay one sorting round, three pay two.
+        // Only the two distinct held keys pay for identifiers.
+        let raw: u64 = if mode == 2 || mode == 3 { 2964 } else { 1664 }
+        let capacity = Capacity { cryptographic_units: raw + 68 }
+        // Read results include capacity. Compare bytes at one common limit.
+        let options = ReadOptions { capacity: Capacity { cryptographic_units: 3032 } }
+        let work = measure_read(bytes,options,keys,SealingInput {})?
+        assert work.key_input == raw && work.cryptographic == raw + 68
+        let report = read_with_keys(bytes,options,keys)?
+        let canonical = report.verification_keys
+        assert canonical.held_keys.len() == 2 && canonical.trusted_keys.len() == 2
+        assert byte_order(canonical.trusted_keys[0],canonical.trusted_keys[1]) == .Less
+        assert byte_order(canonical.held_keys[0].key_id,canonical.held_keys[1].key_id) == .Less
+        let signature = report.segments[0].frames[1].signatures[0]
+        assert signature.status == .Valid && signature.authenticated == (mode != 4)
+        let encoded = std.bytes.Bytes.new()
+        report.encode(mut encoded)?
+        if mode == 0 { baseline.push_bytes(encoded) }
+        assert (encoded.view_of() == baseline.view_of()) == (mode != 4)
+        let live = ForwardRead.traced(capacity,keys)?
+        let at: u64 = 0
+        while at < bytes.len() { let _ = live.next(bytes,mut at)? }
+        live.verification_work({ spent,trace =>
+            assert spent == raw + 68 && trace[trace.len()-1] == .Signature(68)
+            assert trace.len() == (if mode == 2 || mode == 3 { 11 } else { 9 })
+        })
+        let result = live.finish()?
+        assert result.segments[0].frames[1].signatures[0].status == .Valid
+        capacity.cryptographic_units -= 1
+        assert try { read_with_keys(bytes,ReadOptions { capacity: move capacity },keys)? } is .Err(.SignatureVerification)
+    }
+}
+
+test "P7 a held successor checks cancellation before verification even without an accepted opener" {
+    let seeds: [u8;64] = [7;64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()] }
+    let w = Writer.new()
+    // The final byte is a possible scan marker until the successor starts.
+    w.out.push_bytes(b"\x41\x8b")
+    let held = w.out.len()
+    let _ = w.blob(b"proof",.None)
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    assert bytes.len() - held < RESYNC_MAX
+    for cancelled in [false,true] {
+        let live = ForwardRead.traced(Capacity { cryptographic_units: 634 },keys)?
+        let at: u64 = 0
+        while at < held { let _ = live.next(bytes, mut at)? }
+        assert at == held
+        if cancelled {
+            provide { ReadSignal.AtCryptoDebit(.SignatureVerification,0) } {
+                assert ({
+                    let _ = live.next_cancellable(bytes,mut at)?
+                    false
+                } catch {
+                    ReadStopped.Cancelled => true
+                    _ => ?
+                })
+            }
+            assert at == bytes.len() && live.failed
+            live.verification_work({ spent, _ => assert spent == 566 })
+        } else {
+            assert live.next(bytes,mut at)? is .None
+            live.verification_work({ spent, _ => assert spent == 634 })
+            live.visit({ result => assert result.segments[0].frames[0].signatures[0].status == .Valid })?
+            let report = live.finish()?
+            assert report.verifier.remaining == 0 && report.segments[0].frames[0].signatures[0].status == .Valid
+        }
+    }
+}
+
+priv fn test_hex(h: str) -> Vec<u8> { std.enc.hex_decode_vec(h) ?? [] }
+
+test "P6 only the bounds on the scalar, the key and the nonce refuse signatures that satisfy the equation" {
+    // Each tuple satisfies [S]B = R + [k]A and was computed apart from this engine. The first field is a
+    // small-order encoding. The message is one byte.
+    let rows: [(str, u8, u8, str)] = [
+        ("0100000000000000000000000000000000000000000000000000000000000000", 0, 2,
+            "da079227e42b41d4f5835b198b1f6367a35306e032e304246a53e4c81c035c0a"),
+        ("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f", 0, 1,
+            "4a48d64c7866ef51b603c31f12c248c8b5f6d88e95c23deb12cbb79a75d6960c"),
+        ("0000000000000000000000000000000000000000000000000000000000000000", 10, 14,
+            "e9f11c2f254ec18b86eddb11d6d0b181e0344270c657a2edaf691f4d022a520a"),
+        ("0000000000000000000000000000000000000000000000000000000000000080", 6, 12,
+            "4dd757f1b1aa7b017abee98fdf11d0427238118b10c5484316b7f6f3e4774b0f"),
+        ("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05", 13, 7,
+            "4fe8c3a1a8e264d195fb4d679673edbcfcf44b5f00b2419d47b3c90fd0c02f04"),
+        ("26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85", 2, 5,
+            "207256958d2d32b799ea24feece2a3c7c5addcc794fec18635adb1fac9f55900"),
+        ("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a", 28, 26,
+            "0171edc5df4d2737546c49cfb315c8ea2f16487aad8f8c9df5ce1e1d7b548105"),
+        ("c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa", 2, 4,
+            "53bdb31dd8a5c72745b875fa6a6fda6a8695058d51c65f2d51ba4adcd8f89b03"),
+    ]
+    // B + T with T of order 8 is no small-order point. S is 1 and R is B for the small-order keys.
+    let mixed = test_hex("16b981d0b88cdf3ab9fa87190822fe4905b475efda3aec7c34abfa92c19320f4")
+    let base = test_hex("5866666666666666666666666666666666666666666666666666666666666666")
+    let one: Vec<u8> = Vec.filled(32, 0)
+    one[0] = 1
+    for row in rows {
+        let point = test_hex(row.0)
+        let sig = base.clone()
+        append(mut sig, one)
+        assert !ed_strict(point, [row.1], sig)
+        let nonce = point.clone()
+        append(mut nonce, test_hex(row.3))
+        assert !ed_strict(mixed, [row.2], nonce)
+    }
+    // The same mixed-order key verifies when its nonce is another point.
+    let valid = test_hex("edc876d6831fd2105d0b4389ca2e283166469289146e2ce06faefe98b22548dfd6417771f830f2f7e4bdd542a250442e2651c5af5a5395bd002261d336ccf506")
+    assert ed_strict(mixed, [18], valid) && !ed_strict(mixed, [19], valid)
+    // RFC 8032 section 7.1 test 1 with S and with S + L.
+    let key = test_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a")
+    let r = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+    assert ed_strict(key, b"", test_hex("${r}5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
+    assert !ed_strict(key, b"", test_hex("${r}4c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b"))
+}

@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 a key waits for its sealed neighbour and missing uses share one finding" {
+    let id: [u8; 32] = [17; 32]
+    let sk: [u8; 32] = [7; 32]
+    let bytes = example_pack().finish_sealed(sk, id, b"units", 0)?
+    for mode in 0..3 {
+        let input = SealingInput {}
+        let supplied = sk
+        if mode == 2 { supplied[0] ^= 1 }
+        if mode > 0 { input.segment_keys.push(SegmentKey { key_id: id, segment_key: supplied }) }
+        let live = ForwardRead.with_sealing(Capacity { cryptographic_units: 53 }, VerificationKeys {}, move input)?
+        let at: u64 = 0
+        let _ = live.next(bytes, mut at)?
+        let _ = live.next(bytes, mut at)?
+        live.visit({ r =>
+            assert r.segments[0].frames[0].fold == .Opaque(.Malformed) && r.left_out == 1
+        })?
+        while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+        let result = live.finish()?
+        let s = result.segments[0]
+        assert s.frames[0].fold == .Folded && s.frames[0].findings.is_empty()
+        assert result.end == .AtValidCommit
+        if mode == 0 {
+            assert s.frames[1].findings[0].code == .SegmentKeyNotHeld
+            assert s.frames[1].findings[0].count == .Some(2) && s.frames[2].findings.is_empty()
+            assert result.visible.unopened_sealed == 2 && result.left_out == 2
+        } else if mode == 1 {
+            assert result.visible.complete() && result.left_out == 0 && s.integrity == .Intact
+            assert result.verifier.remaining == 0
+        } else {
+            assert s.frames[1].fold == .Opaque(.Damaged) && s.frames[1].findings[0].code == .SealFailed
+            assert result.visible.unopened_sealed == 2 && s.integrity == .Damaged
+        }
+    }
+}
+
+test "P8 a later key resolution updates the first sealed use even with a bad ordinal" {
+    let w = Writer.new()
+    clear_keys(mut w)
+    ciphertext(mut w, 5)
+    ciphertext(mut w, 2)
+    let _ = w.commit()
+    let result = forward_report(w.finish(), Capacity {})?
+    let frames = result.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.WrongLength) && frames[0].fold == .Folded
+    assert frames[1].fold == .Opaque(.Malformed) && frames[1].findings[0].reason == .Some(.SealedOrdinal)
+    assert frames[1].findings[1].code == .SegmentKeyNotHeld && frames[1].findings[1].count == .Some(2)
+    assert frames[2].fold == .Opaque(.MissingKey) && frames[2].findings.is_empty()
+}
+
+test "P7 pending keys settle at the count boundary or opener and terminal stops keep the listing" {
+    for mode in 0..6 {
+        let w = Writer.new()
+        write_key(mut w, [23;32], b"scope", 0, b"")
+        let id = w.last
+        let bytes = w.finish()
+        let boundary = bytes.len()
+        let cap = Capacity {}
+        if mode == 0 { cap.items_per_read = 2 }
+        let live = ForwardRead.new(cap)
+        let at: u64 = 0
+        let _ = live.next(bytes, mut at)?
+        let .Some(key) = live.next(bytes, mut at)? else { fail LinkError.Incomplete }
+        assert at == boundary
+        if mode == 0 {
+            assert key.items.len() == 1 && is_identifier(key.items[0], 0, 1, id)
+        } else { assert key.items.is_empty() }
+        if mode == 0 || mode == 1 {
+            append(mut bytes, Writer.new().finish())
+            let step = live.next(bytes, mut at)?
+            if mode == 1 {
+                assert step is .Some(b) && b.items.len() == 1 && is_identifier(b.items[0], 0, 1, id)
+            } else { assert step is .None }
+        } else if mode == 2 {
+            append(mut bytes, b"\x1c")
+            assert live.next(bytes, mut at)? is .None
+        } else if mode == 3 {
+            let deep: Vec<u8> = Vec.filled(1026, 0x81)
+            append(mut bytes, deep)
+            assert live.next(bytes, mut at)? is .None
+            assert at == boundary + 1025
+        } else {
+            bytes.push(0x81)
+            assert live.next(bytes, mut at)? is .None
+            live.visit({ view => assert view.findings.is_empty() && view.end == .NoCommit })?
+        }
+        let result = if mode == 4 { live.fail_read(7)? } else { live.finish()? }
+        compare_boundary(bytes, cap, mode == 4, result)?
+        let f = result.segments[0].frames[0]
+        assert f.link == .Linked && f.payload == .Verified && f.fold == .Opaque(.Malformed)
+        assert f.findings[0].code == .MalformedValue
+        if mode == 0 { assert result.findings[0].reason == .Some(.ItemCount) }
+        if mode == 1 { assert result.segments.len() == 2 }
+        if mode == 2 { assert result.end == .Undelimitable }
+        if mode == 3 { assert result.findings[0].reason == .Some(.NestingDepth) }
+        if mode == 4 { assert result.end == .NotRead && result.findings[0].code == .ReadFailed }
+        if mode == 5 { assert result.end == .Torn && result.findings[0].code == .TornTail }
+    }
+}

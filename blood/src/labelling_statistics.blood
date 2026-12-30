@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// L1 §7.7. Attain contributes value raised to the exponent.
+/// Sym contributes the factorial of value raised to the exponent.
+@derive(Copy, Eq, Show)
+pub enum FactorKind {
+    Attain
+    Sym
+}
+
+@derive(Copy, Eq, Show)
+pub struct GroupFactor {
+    pub kind: FactorKind
+    pub value: u64
+    pub exponent: u64
+}
+
+/// A first failure in the search-free pass. Multiple components
+/// can give equal records, even in the same input.
+@derive(Copy, Eq, Show)
+pub struct FirstFailure {
+    pub path_position: u64
+    pub tied_cell: u64
+    pub component_nodes: u64
+    pub component_lines: u64
+}
+
+/// Source identifiers distinguish failures with equal structural fields.
+pub struct FailureDiagnostic {
+    pub failure: FirstFailure
+    pub component_source: Vec<u8>
+    pub cell_source: Vec<u8>
+}
+
+/// L1 §7.7 statistics for a top component. Calls and chosen children
+/// follow rule order. The four units count START, REFINE, FIX and ENTRIES.
+pub struct ComponentStatistics {
+    pub blank_nodes: u64
+    pub lines: u64
+    pub label_elements: u64 = 0
+    pub incidences: u64 = 0
+    pub line_bytes: u64 = 0
+    pub singled_out: u64 = 0
+    pub unsettled: u64 = 0
+    pub largest_cell: Option<u64> = .None
+    pub forest: bool = false
+    pub calls: [u64; 3] = [0; 3]
+    pub chosen_children: [u64; 2] = [0; 2]
+    pub target_sizes: Vec<u64> = []
+    pub attaining: Vec<u64> = []
+    pub nestings: Vec<Vec<u64>> = []
+    pub nesting_depth: u64 = 0
+    pub branching_depth: u64 = 0
+    pub units: [u64; 4] = [0; 4]
+    pub allowance: u64 = 0
+    pub group_order: Vec<GroupFactor> = []
+}
+
+/// L1 limited walk charges across all branches, including discarded ones.
+@derive(Copy, Eq, Show)
+pub struct WalkCharges {
+    pub start: u64 = 0
+    pub refine: u64 = 0
+    pub fix_sum: u64 = 0
+    pub split: u64 = 0
+    pub twin: u64 = 0
+}
+
+/// One successful labelling of a lowered set. Components follow L1
+/// identity order. The size histogram gives (floor(log2(nodes)), count).
+/// The statistics have no wire encoding. Units describe the result path
+/// and exclude the cost of discarded branches and comparison work.
+pub struct LabellingStatistics {
+    /// Labelled-set size and weight charged for this fold, before the L1 walk.
+    pub lines: u64 = 0
+    pub weight: u64 = 0
+    /// L1 §8.3 units of the completed walk, excluding the search-free pass.
+    pub charges: WalkCharges = WalkCharges {}
+    pub limited_units: u64 = 0
+    pub components: Vec<ComponentStatistics> = []
+    pub top_components: u64 = 0
+    pub size_histogram: Vec<(u64, u64)> = []
+    pub single_node_components: u64 = 0
+    pub blank_nodes: u64 = 0
+    pub label_elements: u64 = 0
+    pub incidences: u64 = 0
+    pub singled_out: u64 = 0
+    pub unsettled: u64 = 0
+    pub blank_bearing_lines: u64 = 0
+    pub blank_bearing_bytes: u64 = 0
+    pub calls: [u64; 3] = [0; 3]
+    pub chosen_children: [u64; 2] = [0; 2]
+    pub units: [u64; 4] = [0; 4]
+    pub allowance: u64 = 0
+    pub top_multiplicities: Vec<u64> = []
+    pub group_order: Vec<GroupFactor> = []
+    pub broken_by: Vec<FirstFailure> = []
+    pub guaranteed: bool = true
+    pub diagnostic: Vec<FailureDiagnostic> = []
+}
+
+priv fn factor(mut factors: Vec<GroupFactor>, kind: FactorKind, value: u64) {
+    if value > 1 { factors.push(GroupFactor { kind, value, exponent: 1 }) }
+}
+
+/// Each member of an equal class contributes its own factors. Adding
+/// equal exponents is equivalent to multiplying one member's exponents
+/// by the multiplicity. The class itself contributes one factorial.
+priv fn combine_factors(mut factors: Vec<GroupFactor>) {
+    factors.sort_by { a, b => {
+        if a.kind == b.kind { a.value.cmp(b.value) }
+        else if a.kind == .Attain { .Less } else { .Greater }
+    } }
+    let n: u64 = 0
+    for i in 0..factors.len() {
+        let item = factors[i]
+        if n > 0 && factors[n - 1].kind == item.kind && factors[n - 1].value == item.value {
+            factors[n - 1].exponent += item.exponent
+        } else {
+            factors[n] = item
+            n += 1
+        }
+    }
+    factors.truncate(n)
+}
+
+priv fn bit_length(value: u64) -> u64 {
+    let n = value
+    let count: u64 = 0
+    while n != 0 {
+        n >>= 1
+        count += 1
+    }
+    count
+}
+
+priv fn allowance_product(a: u64, b: u64) -> u64 {
+    if a != 0 && b > std.u64.MAX / a { std.u64.MAX } else { a * b }
+}
+
+/// Count the vertices and edges before any individualisation. The
+/// allowance alone saturates. Each free leaf contributes to O, while
+/// several occurrences of one node on a line give one incidence in M.
+priv fn component_statistics(lines: [MaskedLine], cells: Cells) -> ComponentStatistics {
+    let stats = ComponentStatistics { blank_nodes: cells.nodes.len(), lines: cells.lines.len() }
+    let i: u64 = 0
+    while i < cells.nodes.len() {
+        let end = i + 1
+        while end < cells.nodes.len() && cells.nodes[end].colour == cells.nodes[i].colour { end += 1 }
+        if end == i + 1 { stats.singled_out += 1 }
+        else { stats.largest_cell = .Some(std.num.max(stats.largest_cell ?? 0, end - i)) }
+        i = end
+    }
+    stats.unsettled = stats.blank_nodes - stats.singled_out
+    let w: u64 = 0
+    for v in cells.lines {
+        let line = lines[v.id]
+        let cost = start_cost(line)
+        stats.units[0] += cost
+        stats.line_bytes += line.bytes.len()
+        stats.label_elements += line.nodes.len()
+        let seen: Set<u64> = Set.new()
+        for id in line.nodes {
+            if seen.insert(id) {
+                stats.incidences += 1
+                w = add(w, cost)
+            }
+        }
+    }
+    let vertices = stats.blank_nodes + stats.lines
+    let bits = bit_length(vertices)
+    stats.forest = stats.incidences == vertices - 1
+    // Every vertex and incidence is removed once along the result
+    // path. Add the split charges when the chosen certificate is known.
+    stats.units[1] = cells.refine_units
+    stats.units[2] = vertices + stats.incidences
+    stats.units[3] = stats.units[0] + stats.label_elements
+    let a = add(stats.units[0], stats.units[3])
+    a = add(a, allowance_product(2 * bits, stats.label_elements))
+    a = add(a, stats.incidences)
+    a = add(a, allowance_product(vertices, bits))
+    stats.allowance = add(a, allowance_product(4, w))
+    stats
+}
+
+/// The flat certificate holds one level per result-path call.
+/// A branching level also describes its chosen child.
+priv fn result_path(mut stats: ComponentStatistics, move levels: Vec<Level>) {
+    let parents: Vec<(u64, u64)> = []
+    for level in move levels {
+        let branches: u64 = 0
+        while (try parents.pop()).ok() is .Some(parent) {
+            let (left, above) = parent
+            if left == 0 { continue }
+            branches = above
+            parents.push((left - 1, above))
+            break
+        }
+        let depth = parents.len()
+        let rule: u64 = if level.children == 0 { 0 } else { 1 }
+        if level.target == 0 {
+            stats.calls[rule] += 1
+        } else {
+            stats.calls[2] += 1
+            stats.chosen_children[rule] += 1
+            stats.target_sizes.push(level.target)
+            stats.attaining.push(level.attaining)
+            factor(mut stats.group_order, .Attain, level.attaining)
+            branches += 1
+        }
+        stats.nesting_depth = std.num.max(stats.nesting_depth, depth)
+        stats.branching_depth = std.num.max(stats.branching_depth, branches)
+        stats.units[1] += level.refine_units
+        stats.units[2] += level.split_units
+        if level.children != 0 {
+            parents.push((level.children, branches))
+            for size in level.classes { factor(mut stats.group_order, .Sym, size) }
+            stats.nestings.push(move level.classes)
+        }
+    }
+    combine_factors(mut stats.group_order)
+}
+
+@derive(Copy)
+priv struct FailureSite {
+    path_position: u64
+    tied_cell: u64
+    first: u64
+}
+
+priv fn label_source(names: [Symbol], nodes: TermNodes, id: u64) -> Vec<u8> {
+    if nodes.sources.get_view(id) is .Some(source) { return source.to_owned() }
+    names[id].source.clone()
+}
+
+priv fn diagnostic_order(a: FailureDiagnostic, b: FailureDiagnostic) -> Ordering {
+    let x = a.failure
+    let y = b.failure
+    if x.path_position != y.path_position { return x.path_position.cmp(y.path_position) }
+    if x.tied_cell != y.tied_cell { return x.tied_cell.cmp(y.tied_cell) }
+    if x.component_nodes != y.component_nodes { return x.component_nodes.cmp(y.component_nodes) }
+    if x.component_lines != y.component_lines { return x.component_lines.cmp(y.component_lines) }
+    let order = byte_order(a.component_source, b.component_source)
+    if order != .Equal { return order }
+    byte_order(a.cell_source, b.cell_source)
+}
+
+priv fn summarize(mut stats: LabellingStatistics) {
+    let histogram: [u64; 64] = [0; 64]
+    let largest: u64 = 0
+    stats.top_components = stats.components.len()
+    for c in stats.components {
+        histogram[bit_length(c.blank_nodes) - 1] += 1
+        largest = std.num.max(largest, c.blank_nodes + c.lines)
+        stats.blank_nodes += c.blank_nodes
+        stats.label_elements += c.label_elements
+        stats.incidences += c.incidences
+        stats.singled_out += c.singled_out
+        stats.unsettled += c.unsettled
+        stats.blank_bearing_lines += c.lines
+        stats.blank_bearing_bytes += c.line_bytes
+        for i in 0..3 { stats.calls[i] += c.calls[i] }
+        for i in 0..2 { stats.chosen_children[i] += c.chosen_children[i] }
+        for i in 0..4 { stats.units[i] += c.units[i] }
+        stats.allowance = add(stats.allowance, c.allowance)
+        for f in c.group_order { stats.group_order.push(f) }
+    }
+    stats.single_node_components = histogram[0]
+    for i in 0..64 {
+        if histogram[i] != 0 { stats.size_histogram.push((i, histogram[i])) }
+    }
+    let split = stats.blank_nodes + stats.blank_bearing_lines - largest
+    stats.units[2] += split
+    stats.allowance = add(stats.allowance, split)
+    for count in stats.top_multiplicities { factor(mut stats.group_order, .Sym, count) }
+    combine_factors(mut stats.group_order)
+    summarize_failures(mut stats)
+}
+
+priv fn summarize_failures(mut stats: LabellingStatistics) {
+    stats.diagnostic.sort_by { a, b => diagnostic_order(a, b) }
+    for d in stats.diagnostic { stats.broken_by.push(d.failure) }
+    stats.guaranteed = stats.broken_by.is_empty()
+}

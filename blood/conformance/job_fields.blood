@@ -1,0 +1,384 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn iri_json(mut out: std.bytes.Bytes, answer: gts.RangeAnswer, id: u64) -> bool {
+    let .Direct(.Iri(name)) = answer.terms[id] else { return false }
+    out.push_str("{\"iri\":${std.json.encode(name)}}")
+    true
+}
+
+priv fn sparse_fields(mut out: std.bytes.Bytes, a: gts.RangeAnswer, names: [str]) -> bool {
+    for name in names {
+        out.push_str(",\"$name\":")
+        if name == "answer" {
+            let bytes = std.bytes.Bytes.new()
+            a.encode(mut bytes)
+            out.push_str("\"${std.enc.hex_str(bytes)}\"")
+        } else if name == "charged" {
+            out.push_u64(a.charged)
+        } else if name == "ranges" {
+            out.push_str("[")
+            for i in 0..a.ranges.len() {
+                if i != 0 { out.push_str(",") }
+                let span = a.ranges[i]
+                out.push_str("[${span.from},${span.len()}]")
+            }
+            out.push_str("]")
+        } else {
+            out.push_str("[")
+            for i in 0..a.items.len() {
+                if i != 0 { out.push_str(",") }
+                if name == "values" {
+                    let .Unit(bytes) = a.items[i].value else { return false }
+                    let sha = std.enc.hex_str(std.crypto.sha256(bytes))
+                    out.push_str("{\"length\":${bytes.len()},\"sha256\":\"$sha\"}")
+                } else {
+                    let .Row(.Quad(q)) = a.items[i].value else { return false }
+                    out.push_str("{\"subject\":")
+                    if !iri_json(mut out, a, q.subject) { return false }
+                    out.push_str(",\"predicate\":")
+                    if !iri_json(mut out, a, q.predicate) { return false }
+                    out.push_str(",\"object\":")
+                    if !iri_json(mut out, a, q.object) { return false }
+                    out.push_str(",\"graph\":")
+                    if q.graph is .Some(id) {
+                        if !iri_json(mut out, a, id) { return false }
+                    } else { out.push_str("null") }
+                    out.push_str("}")
+                }
+            }
+            out.push_str("]")
+        }
+    }
+    true
+}
+
+priv fn plain_lines(mut out: std.bytes.Bytes, report: gts.Report) -> bool {
+    let .Some(content) = report.content else { return false }
+    out.push_str(",\"lines_plain\":[")
+    for i in 0..content.lines.len() {
+        let .Quad(q) = content.lines[i] else { return false }
+        if i > 0 { out.push_str(",") }
+        out.push_str("{")
+        let fields = ["subject", "predicate", "object", "graph"]
+        let terms: Vec<Option<u64>> = [.Some(q.subject), .Some(q.predicate), .Some(q.object), q.graph]
+        for j in 0..fields.len() {
+            if j > 0 { out.push_str(",") }
+            out.push_str("\"${fields[j]}\":")
+            if terms[j] is .Some(id) {
+                let .Iri(text) = content.terms[id] else { return false }
+                out.push_str("{\"iri\":${std.json.encode(text)}}")
+            } else { out.push_str("null") }
+        }
+        out.push_str("}")
+    }
+    out.push_str("]")
+    true
+}
+
+priv fn whole_fields(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], names: [str], description: str, requested: Option<str> = .None,
+) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let distribution = false
+    let delegate = false
+    for field in names { if field == "first_generation_result" { delegate = true } }
+    let selector = if c.opt_field("read")? is .Some(params) { params.opt_str("readers")? } else { Option<str>.None }
+    if requested is .Some(choice) {
+        if selector is .Some(_) || (choice != "second_only" && choice != "first_and_second") { fail BadExpectation {} }
+        selector = .Some(choice.clone())
+    }
+    // P7 section 7 supplies the reader for the worked examples.
+    let example_reader = description == "P7/read__minimal.json" || description == "P7/read__torn-tail.json"
+        || description == "P7/read__damaged-and-healed.json" || description == "P7/canonical__construction.json"
+        || description == "P7/canonical__check__verified.json" || description == "P7/canonical__check__no-encoder.json"
+    // The budget generator supplies the same declaration at every credit.
+    let dual_budget = description == "P7/read__budget__one-quad.json"
+        || description == "P7/read__budget__guaranteed-quads.json"
+        || description == "P7/read__budget__cancelled.json"
+        || description == "P7/read__budget__sealed-example.json"
+    // The edge generator selects both generations for the index and tie checks.
+    let dual_index = description == "P2/finding__canonical_violated__index.json"
+        || description == "P2/finding__canonical_violated__tie.json"
+    let both = selector == .Some("first_and_second") || (delegate || example_reader || dual_budget || dual_index) && selector is .None
+    let compact_hex = description == "P7/canonical__compaction__missing-unit.json"
+    let copy_hash = false
+    let copy_read = false
+    let compact = compact_hex
+    let units = false
+    let kinds = false
+    let stream = false
+    let examples = false
+    let signatures = false
+    let diagnostics = false
+    let recovery = false
+    let files = false
+    let capacity_case = false
+    let bundle = false
+    let container = false
+    let fold = false
+    let fragments = false
+    let plain = false
+    let blobs = false
+    let rdf = false
+    let delivery = false
+    let budget = false
+    let stop = false
+    let read = false
+    let projection: Vec<str> = []
+    for name in names {
+        if name == "append_outcome" {
+            let outcome = gts.check_append(input, failure_of(c)?)
+            out.push_str(",\"append_outcome\":{\"outcome\":\"${append_word(outcome)}\"")
+            if c.field("append_outcome")?.opt_field("code")? is .Some(_) { out.push_str(",\"code\":${outcome.code()}") }
+            out.push_str("}")
+        } else if name == "first_generation_result" { continue }
+        else if name == "distribution" { distribution = true }
+        else if name == "read_result" { read = true }
+        else if name == "read_stopped" { stop = true }
+        else if name == "compaction_result" || name == "compaction_outcome" { compact = true }
+        else if name == "forward_end_result_sha256" { fragments = true }
+        else if name == "lines_plain" { plain = true }
+        else if name == "repaired_copy_sha256" || name == "repaired_copy_read_result" {
+            if name == "repaired_copy_sha256" { copy_hash = true } else { copy_read = true }
+        }
+        else if name == "output_sha256" || name == "output_read_result" { continue }
+        else if name == "projection" && description.starts_with("P3/project__") { rdf = true }
+        else if name == "projection" { blobs = true }
+        else if name == "result" {
+            if description.starts_with("P3/") && fold_description(description) {
+                fold = true
+                continue
+            }
+            if description.starts_with("P7/read__value-length__") || description == "P7/read__capacity__count-saturates.json"
+                || description == "P7/read__capacity__items-damaged-region.json" {
+                capacity_case = true
+                continue
+            }
+            if description.starts_with("PF-container/") {
+                container = true
+                continue
+            }
+            if description.starts_with("PF-bundle/") {
+                bundle = true
+                continue
+            }
+            if description.starts_with("PF-files/") {
+                files = true
+                continue
+            }
+            if description == "P5/parity-append-open-span.json" || description == "P5/recover-chain-witness.json"
+                || description == "P5/recover-check-charge.json" || description == "P5/recover-rounds-straddle.json"
+                || description == "P5/recover-foreign.json" || description == "P5/recover-scan-witness.json" {
+                recovery = true
+                continue
+            }
+            if description.starts_with("P7/read__content-order") {
+                delivery = true
+                continue
+            }
+            if description.starts_with("P7/read__budget__") {
+                budget = true
+                continue
+            }
+            if description.starts_with("P4/") {
+                units = true
+                continue
+            }
+            if description == "P2/registry__term_kind__values.json"
+                || description == "P2/registry__literal_form__values.json"
+                || description == "P2/registry__value_kind__values.json" {
+                kinds = true
+                continue
+            }
+            if description.starts_with("PF-stream/") { stream = true
+                continue
+            }
+            if compact_hex { continue }
+            if description == "P7/canonical__construction.json" {
+                out.push_str(",\"result\":{\"bytes\":${input.len()}}")
+                continue
+            }
+            if description.starts_with("P2/registry__example__") {
+                examples = true
+                continue
+            }
+            if description.starts_with("P6/") && !description.starts_with("P6/sig-grammar-") {
+                signatures = true
+                continue
+            }
+            if description.starts_with("P2/") && c.field("result")?.kind()? == .Object
+                && c.field("result")?.opt_field("readings")? is .Some(_) {
+                diagnostics = true
+                continue
+            }
+            projection = read_projection(c)?
+            if projection.is_empty() { return false }
+        }
+        else { return false }
+    }
+    if (fragments || plain || examples || signatures) && (!read || names.len() != 2) { return false }
+    if !read && (copy_hash || copy_read || !projection.is_empty() || compact || blobs || diagnostics) { return false }
+    for name in names {
+        if (name == "output_sha256" || name == "output_read_result") && !compact { return false }
+    }
+    if distribution && (!read || names.len() != 2 || !description.starts_with("PF-dist/")) { return false }
+    if !read && !stop && !stream { return true }
+    if read && stop { fail BadExpectation {} }
+    let keys = gts.VerificationKeys {}
+    let options = gts.ReadOptions { failure: failure_of(c)? }
+    if read {
+        // Recover only the invocation parameters. Report.encode writes
+        // the engine's own reader claim, registry and verifier inputs.
+        let reader = reader_of(hex_field(c, "read_result")?)?
+        if reader.access != 1 || reader.registry != gts.REGISTRY_VERSION { return false }
+        options.profiles = reader.profiles
+        options.capacity = reader.capacity.clone()
+        options.marks = reader.marks
+        keys = reader.keys.clone()
+    }
+    if c.opt_field("capacity")? is .Some(cap) {
+        let limits = read_capacity(cap)?
+        if read && limits != options.capacity { fail BadExpectation {} }
+        options.capacity = move limits
+    } else if stop { return false }
+    if stream && !read && !options.profiles.select(3, 2) { fail BadExpectation {} }
+    if offered_keys(c)? is .Some(offered) { keys = move offered }
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let signal = if c.opt_field("read")? is .Some(r) { r.opt_str("signal")? } else { Option<str>.None }
+    if signal is .Some(value) && value != "observed at the first debit" { return false }
+    if budget {
+        if signal is .Some(_) || !budget_fields(mut out, description, input, options.clone(), keys, sealing)? { return false }
+    }
+    if diagnostics {
+        if signal is .Some(_) || names.len() != 2 { return false }
+        return registry_fields(mut out, c, input, description, options, keys, sealing,both)?
+    }
+    if compact {
+        if signal is .Some(_) || !projection.is_empty() { return false }
+        return compact_fields(mut out, c, input, names, options, keys, sealing, compact_hex, both)?
+    }
+    if fragments && !signature_fragments(mut out, c, input, options.capacity, keys)? { return false }
+    let flag = Shared.new_atomic(signal is .Some(_))
+    let result = provide { gts.ReadSignal.Flag(move flag) } {
+        if both {
+            let result = generation_read(input,options,keys,sealing)?
+            match result {
+                .Err(reason) => Result<gts.Report,gts.ReadStopped>.Err(reason)
+                .Ok(.First(first)) => {
+                    if !delegate || names.len() != 2 { return false }
+                    let wrapped = first.whole(options,keys)
+                    out.push_str(",\"first_generation_result\":\"${std.enc.hex_str(first.encode())}\",\"read_result\":\"${std.enc.hex_str(wrapped)}\"")
+                    return true
+                }
+                .Ok(.Current(report)) => Result<gts.Report,gts.ReadStopped>.Ok(move report)
+            }
+        } else { read_signalled(input, options, keys, sealing)? }
+    }
+    let encoded = std.bytes.Bytes.new()
+    match result {
+        .Ok(report) => {
+            if !registered_report(report) { return false }
+            if distribution {
+                let verdict = match report.distribution() {
+                    .Verified => "verified"
+                    .Inconclusive => "inconclusive"
+                    .Refuted => "refuted"
+                }
+                out.push_str(",\"distribution\":\"$verdict\"")
+            }
+            if fold && !fold_summary(mut out, description, report, input, c)? { return false }
+            if capacity_case && !capacity_result(mut out,report,input,c,description)? { return false }
+            if container && !container_projection(mut out,report,input,options,keys,description)? { return false }
+            if bundle && !bundle_projection(mut out,report) { return false }
+            if files && !files_projection(mut out, report) { return false }
+            if stream && !stream_projection(mut out, report, read) { return false }
+            if !read { return stream }
+            // The second P7 section 7.4 invocation lacks the reference encoder.
+            if description != "P7/canonical__check__no-encoder.json" || c.opt_field("read")? is .Some(_) {
+                check_storage(mut report, input, c, "read")?
+            }
+            if copy_hash || copy_read {
+                let .Some(copy) = report.repaired_copy else { return false }
+                if copy_hash {
+                    let hash = std.enc.hex_str(std.crypto.sha256(copy))
+                    out.push_str(",\"repaired_copy_sha256\":\"$hash\"")
+                }
+                if copy_read {
+                    let .Ok(fresh) = sealed_read(copy, options, keys, sealing)? else { return false }
+                    check_storage(mut fresh, copy, c, "read")?
+                    let bytes = std.bytes.Bytes.new()
+                    if try { fresh.encode(mut bytes)? } is .Err(_) { return false }
+                    out.push_str(",\"repaired_copy_read_result\":\"${std.enc.hex_str(bytes)}\"")
+                }
+            }
+            if units && !blob_job(mut out, description, input, report)? { return false }
+            if kinds && !registry_kinds(mut out, description, report, input)? { return false }
+            if examples && !registry_example(mut out, description, report) { return false }
+            if signatures && !signature_fields(mut out, c, report, description, input, options, keys, sealing)? { return false }
+            if recovery && !recovery_projection(mut out, description, input, report)? { return false }
+            if delivery && !delivery_fields(mut out, report) { return false }
+            if plain && !plain_lines(mut out, report) { return false }
+            if rdf && !rdf_fields(mut out, report)? { return false }
+            if blobs && !blob_projection(mut out, report) { return false }
+            if try { report.encode(mut encoded)? } is .Err(_) { return false }
+            if !projection.is_empty() {
+                let hex = std.enc.hex_str(encoded)
+                if !project_read(mut out, projection, c, report, input, hex, options)? { return false }
+            }
+        }
+        .Err(stopped) => {
+            if !stop { return false }
+            stopped.encode(mut encoded)
+        }
+    }
+    let hex = std.enc.hex_str(encoded)
+    let key = if stop { "read_stopped" } else { "read_result" }
+    out.push_str(",\"$key\":\"$hex\"")
+    true
+}
+
+priv fn check_storage(
+    mut report: gts.Report, input: [u8], c: std.json.Cursor, field: str,
+) needs { gts.ReferenceEncoder } fails { std.json.Bad, BadExpectation } {
+    if c.opt_field(field)? is .Some(params) && params.opt_field("holds_reference_encoder")? is .Some(flag)
+        && !flag.as_bool()? { return }
+    report.check_storage(input) catch { _ => { fail BadExpectation {} } }
+}
+
+/// Measure the complete schedule independently of the invocation
+/// whose exact stop or result is emitted by whole_fields.
+priv fn budget_fields(
+    mut out: std.bytes.Bytes, name: str, input: [u8], move options: gts.ReadOptions,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> bool fails { BadExpectation } {
+    options.capacity.labelling_units = std.u64.MAX
+    options.capacity.cryptographic_units = std.u64.MAX
+    let work = gts.measure_read(input, options, keys, sealing) catch { _ => { fail BadExpectation {} } }
+    out.push_str(",\"result\":{")
+    if name == "P7/read__budget__one-quad.json" {
+        out.push_str("\"debits_by_stage\":{\"labelling_stage_3\":${work.own},\"labelling_stage_4\":${work.file}}")
+    } else if name == "P7/read__budget__guaranteed-quads.json" {
+        out.push_str("\"labelling_total\":${work.labelling}")
+    } else {
+        if name != "P7/read__budget__signatures-repeated.json" {
+            out.push_str("\"cryptographic_key_input\":${work.key_input},")
+        }
+        out.push_str("\"cryptographic_total\":${work.cryptographic}")
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn generation_read(input: [u8],options: gts.ReadOptions,keys: gts.VerificationKeys,sealing: gts.SealingInput)
+    -> Result<gts.GenerationResult,gts.ReadStopped> needs { gts.ReadSignal } fails { BadExpectation } {
+    let result = gts.read_generations(input,options,keys,sealing) catch {
+        gts.SealingInputRefused { .. } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move result)
+}

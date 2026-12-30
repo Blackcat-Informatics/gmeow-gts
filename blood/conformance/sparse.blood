@@ -1,0 +1,110 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv layer CorpusRanges(d: [u8], failure: Option<gts.ReadFailure>): gts.RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> {
+        if failure is .Some(f) && f.offset == offset && f.length == length { return .None }
+        if offset > d.len() || length > d.len() - offset { return .None }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(d[offset..offset + length])
+        .Some(out.into_vec())
+    }
+}
+
+priv fn same_trace(list: std.json.Cursor, ranges: [gts.cbor.Span]) -> bool fails { std.json.Bad, BadExpectation } {
+    let pairs = list
+    for span in ranges {
+        let .Some(pair) = pairs.next_elem()? else { return false }
+        if next_part(mut pair)?.as_u64()? != span.from || next_part(mut pair)?.as_u64()? != span.len() { return false }
+        if pair.next_elem()? is .Some(_) { fail BadExpectation {} }
+    }
+    pairs.next_elem()? is .None
+}
+
+priv fn same_units(list: std.json.Cursor, items: [gts.RangeItem]) -> bool fails { std.json.Bad } {
+    let values = list
+    for item in items {
+        let .Some(v) = values.next_elem()? else { return false }
+        let .Unit(bytes) = item.value else { return false }
+        if bytes.len() != v.field("length")?.as_u64()? { return false }
+        if std.enc.hex_str(std.crypto.sha256(bytes)) != v.field("sha256")?.as_str()? { return false }
+    }
+    values.next_elem()? is .None
+}
+
+priv fn same_iri(a: gts.RangeAnswer, id: u64, term: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let .Direct(.Iri(text)) = a.terms[id] else { return false }
+    text == term.field("iri")?.as_str()?
+}
+
+priv fn same_sparse_rows(a: gts.RangeAnswer, list: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let rows = list
+    for item in a.items {
+        let .Some(expected) = rows.next_elem()? else { return false }
+        let .Row(.Quad(q)) = item.value else { return false }
+        if !same_iri(a, q.subject, expected.field("subject")?)?
+            || !same_iri(a, q.predicate, expected.field("predicate")?)?
+            || !same_iri(a, q.object, expected.field("object")?)? { return false }
+        let graph = expected.field("graph")?
+        if q.graph is .Some(name) {
+            if !same_iri(a, name, graph)? { return false }
+        } else if graph.kind()? != .Null { return false }
+    }
+    rows.next_elem()? is .None
+}
+
+priv fn invoke_range(c: std.json.Cursor, d: [u8]) -> gts.RangeAnswer fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let q = c.field("query")?
+    let target = q.field("target")?
+    let tag = next_part(mut target)?.as_str()?.clone()
+    let value = next_part(mut target)?
+    let selector: gts.RangeTarget = if tag == "unit" {
+        .Unit(std.enc.hex_decode_vec(value.as_str()?)?)
+    } else if tag == "graph" {
+        .Graph(if value.kind()? == .Null { .None } else { .Some(value.as_str()?.clone()) })
+    } else { fail BadExpectation {} }
+    if target.next_elem()? is .Some(_) { fail BadExpectation {} }
+    let query = gts.RangeQuery {
+        segment_end: q.field("segment_end")?.as_u64()?,
+        target: move selector,
+        suppression: q.field("suppression")?.as_bool()?,
+    }
+    let cap = read_capacity(c.field("capacity")?)?
+    let failure = failure_of(c)?
+    let result = provide { CorpusRanges(d, failure) } {
+        provide { gts.ReadSignal.Clear } { try { gts.read_by_range(d.len(), move query, move cap)? } }
+    }
+    let .Ok(a) = result else { fail BadExpectation {} }
+    a
+}
+
+priv fn sparse_case(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor,
+) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+    if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION {
+        skip(mut run, "the sparse query specifies a historical reader")
+        return
+    }
+    let d = load(dir, c.field("input_file")?.as_str()?)?
+    let a = invoke_range(c, d)?
+    run.sparse_cases += 1
+    let out = std.bytes.Bytes.new()
+    a.encode(mut out)
+    let answer = out.view_of() == hex_field(c, "answer")?.view_of()
+    let trace = same_trace(c.field("ranges")?, a.ranges)?
+    let charged = c.field("charged")?.as_u64()?
+    let values = true
+    if c.opt_field("values")? is .Some(list) { values = same_units(list, a.items)? }
+    if c.opt_field("items_plain")? is .Some(list) { values = same_sparse_rows(a, list)? && values }
+    if !answer || !trace || a.charged != charged || !values {
+        let label = c.str_or("label", "")?
+        let reason = if a.reason is .Some(why) { why.code() } else { 0 }
+        run.lines.push_str("sparse mismatch $name [$label] reason $reason, answer $answer, ranges $trace, charged ${a.charged} expected $charged, values $values\n")
+        run.sparse_errors += 1
+    }
+}

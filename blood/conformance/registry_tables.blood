@@ -1,0 +1,580 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Check both membership and cardinality. Every required key is
+/// looked up separately, so duplicate and additional rows fail.
+priv fn width(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let fields = c
+    let n: u64 = 0
+    while fields.next_field()? is .Some(_) { n += 1 }
+    n
+}
+
+priv fn spellings(c: std.json.Cursor, start: u64, names: str) -> u64 fails { std.json.Bad, BadExpectation } {
+    let code = start
+    for name in names.split(" ") {
+        if c.field("$code")?.as_str()? != name { fail BadExpectation {} }
+        code += 1
+    }
+    if width(c)? != code - start { fail BadExpectation {} }
+    code - start
+}
+
+priv fn assignments(
+    c: std.json.Cursor, rows: [(str, u64, str)], mut out: std.bytes.Bytes,
+) -> u64 fails { std.json.Bad, BadExpectation } {
+    if width(c)? != rows.len() { fail BadExpectation {} }
+    let count: u64 = 0
+    out.push_str("{")
+    for row in rows {
+        let key = row.0
+        let size = spellings(c.field(key)?, row.1, row.2)?
+        if count > 0 { out.push_str(",") }
+        out.push_str("\"$key\":$size")
+        count += size
+    }
+    out.push_str("}")
+    count
+}
+
+priv fn sequence(c: std.json.Cursor, words: [str]) -> bool fails { std.json.Bad } {
+    let list = c
+    for word in words {
+        let .Some(entry) = list.next_elem()? else { return false }
+        if entry.as_str()? != word { return false }
+    }
+    list.next_elem()? is .None
+}
+
+priv fn registry_flags(columns: std.json.Cursor, frames: std.json.Cursor) -> bool fails { std.json.Bad } {
+    for i in 1..=width(frames)? {
+        let row = columns.field("$i")?
+        let .Some(flags) = gts.frame_flags(i) else { return false }
+        if width(row)? != 3 || row.field("label")?.as_str()? != frames.field("$i")?.as_str()?
+            || row.field("critical")?.as_bool()? != flags.0 || row.field("transparent")?.as_bool()? != flags.1 { return false }
+    }
+    true
+}
+
+priv fn registry_tables(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { std.json.Bad, BadExpectation } {
+    let data = std.json.Cursor.new(input)
+    if width(data)? != 15 || data.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
+    let enums = data.field("enumerations")?
+    let reasons = data.field("reasons")?
+    let columns = data.field("frame_type_columns")?
+    let findings = data.field("finding_severity")?
+    let fields = data.field("fields_present")?
+    let allowed = data.field("reasons_allowed")?
+    let contexts = data.field("hash_contexts")?
+    let conditions = data.field("conditional_fields")?
+    let lengths = data.field("hash_algorithm_digest_length")?
+    if width(lengths)? != 1 || lengths.field("1")?.as_u64()? != 32 || width(conditions)? != 2 { return false }
+    let cap = conditions.field("exceeds_capacity")?
+    let profile = conditions.field("profile_violation")?
+    if width(cap)? != 1 || cap.field("p")?.as_str()? != "P2-82"
+        || width(profile)? != 1 || profile.field("polc")?.as_str()? != "P2-48" { return false }
+    let order: Vec<str> = ["malformed", "chain_break", "stopped", "damaged", "unsupported_critical",
+        "unknown_codec", "exceeds_capacity", "missing_key", "unknown_frame_type"]
+    if !sequence(data.field("opaque_reason_precedence")?, order)? { return false }
+    let names = core_contexts()
+    names.push("recipient_key_id")
+    names.push("secure_acceptance")
+    if width(contexts)? != names.len() { return false }
+    let equal: u64 = 0
+    for i in 0..names.len() {
+        let row = contexts.field("${i + 1}")?
+        let spelling = "gts2 ${names[i].replace("_", " ")}"
+        if width(row)? != 3 || row.field("label")?.as_str()? != names[i]
+            || row.field("spelling")?.as_str()? != spelling { return false }
+        let block = hash_block(spelling, b"abc")
+        if row.field("digest_of_616263")?.as_str()? == std.enc.hex_str(block[..32]) { equal += 1 }
+    }
+    let tables = registry_enums()
+    let values = registry_values()
+    let rules = registry_rules()
+    let log = registry_log()
+    let sealing = registry_sealing()
+    let additions = registry_additions()
+    if width(enums)? != tables.len() + 2 { return false }
+    for table in tables {
+        let _ = spellings(enums.field(table.0)?, table.1, table.2)?
+    }
+    let frames = enums.field("frame_type")?
+    if width(columns)? != width(frames)? { return false }
+    if !registry_flags(columns, frames)? { return false }
+    let flags = data.field("suppression_kind_reason_code")?
+    let suppression: Vec<gts.Reason> = [.Term, .Quad, .Reifier, .Graph, .Blob, .ReifierBinding, .Annotation, .Binding]
+    if width(flags)? != suppression.len() { return false }
+    for i in 0..suppression.len() {
+        if flags.field("${i + 1}")?.as_u64()? != suppression[i].code() { return false }
+    }
+    let reason_enum = enums.field("reason")?
+    let internal: Vec<str> = ["non_canonical_scalar", "small_order_key", "small_order_nonce", "equation_failed"]
+    let n = values.len() + internal.len()
+    if width(reasons)? != n || width(reason_enum)? != n { return false }
+    let seen: Set<u64> = Set.new()
+    for reason in values {
+        let code = reason.code()
+        if !seen.insert(code) || code == 0 || code > n || code >= 59 && code <= 62 { return false }
+        if reasons.field("$code")?.as_str()? != reason.label() || reason_enum.field("$code")?.as_str()? != reason.label() { return false }
+    }
+    for i in 0..internal.len() {
+        let code = i + 59
+        if reasons.field("$code")?.as_str()? != internal[i] || reason_enum.field("$code")?.as_str()? != internal[i] { return false }
+    }
+    let finding_enum = enums.field("finding_code")?
+    let count = rules.len()
+    if width(findings)? != count || width(fields)? != count || width(finding_enum)? != count { return false }
+    let lists: u64 = 0
+    for i in 0..count {
+        let rule = rules[i]
+        let code = rule.0.code()
+        let label = rule.0.label()
+        let severity = match rule.0.severity() {
+            .Fatal => "fatal", .Error => "error", .Warning => "warning", .Information => "information",
+        }
+        let row = findings.field("$code")?
+        if code != i + 1 || width(row)? != 2 || row.field("label")?.as_str()? != label
+            || row.field("severity")?.as_str()? != severity || fields.field(label)?.as_str()? != rule.1
+            || finding_enum.field("$code")?.as_str()? != label { return false }
+        if rule.2.is_empty() { continue }
+        let list = allowed.field(label)?
+        let permitted: Set<str> = Set.new()
+        for number in rule.2 { permitted.insert(reasons.field("$number")?.as_str()?.clone()) }
+        let found: Set<str> = Set.new()
+        while list.next_elem()? is .Some(entry) {
+            let value = entry.as_str()?
+            if !permitted.contains(value) || !found.insert(value.clone()) { return false }
+        }
+        if found.len() != rule.2.len() { return false }
+        lists += 1
+    }
+    if width(allowed)? != lists { return false }
+    let history = data.field("assignment_log")?
+    for entry in log {
+        let .Some(line) = history.next_elem()? else { return false }
+        if !sequence(line, entry)? { return false }
+    }
+    if history.next_elem()? is .Some(_) { return false }
+    out.push_str(",\"result\":{\"data_bytes\":${input.len()},\"sealing_assignments\":")
+    let _ = assignments(data.field("sealing_assignments")?, sealing, mut out)?
+    out.push_str(",\"section_9b\":")
+    let added = assignments(data.field("section_9b")?, additions, mut out)?
+    let profiles = width(enums.field("profile")?)?
+    let algorithm = enums.field("signature_algorithm")?.field("2")?.as_str()?
+    out.push_str(",\"signature_algorithm\":{\"2\":\"$algorithm\"},\"signature_invalid_reasons\":")
+    out.push_str(std.json.encode(rules[gts.FindingCode.SignatureInvalid.code() - 1].2))
+    out.push_str(",\"differences\":${names.len() - equal},\"compared\":{\"enumeration_tables\":${tables.len() + 2},")
+    out.push_str("\"hash_contexts\":${names.len()},\"hash_context_digests_equal\":$equal,\"severities\":$count,")
+    out.push_str("\"reasons\":$n,\"allowed_lists\":$count,\"field_rows\":$count,\"opaque_precedence\":${order.len()},")
+    out.push_str("\"assignment_log_rows\":${log.len()},\"frame_types\":${width(columns)?},\"profiles\":$profiles,\"section_9b_assignments\":$added}}")
+    true
+}
+
+priv fn registry_enums() -> Vec<(str, u64, str)> {
+    [
+        ("item_kind", 1, "header frame locator offsets resync snapshot_locator"),
+        ("option_tag", 1, "absent present"),
+        ("storage_kind", 1, "stored_plain stored_compressed stored_reference"),
+        ("codec", 1, "zstd"),
+        ("hash_algorithm", 1, "blake3_256"),
+        ("signature_algorithm", 2, "mldsa65_ed25519"),
+        ("frame_type", 1, "terms quads reifier_bindings annotations empty_graphs bindings suppress chunk blob recipe value external pack commit index parity keys sealed snapshot certification structural_index summary state_page executable string_index source_index"),
+        ("term_order", 1, "canonical arrival"),
+        ("row_order", 1, "canonical unordered"),
+        ("term_kind", 1, "iri literal blank triple literal_ref literal_value literal_value_ref"),
+        ("literal_form", 1, "typed language language_ltr language_rtl"),
+        ("direction", 1, "ltr rtl"),
+        ("value_kind", 1, "bool uint int time octets"),
+        ("graph_name_kind", 1, "default_graph named"),
+        ("line_kind", 1, "quad reifier_binding annotation empty_graph"),
+        ("referent_kind", 1, "blob frame state"),
+        ("member_kind", 1, "chunk blob recipe value"),
+        ("blob_presence", 1, "present external"),
+        ("leaf_kind", 1, "term blank triple"),
+        ("suppression_kind", 1, "term quad reifier graph blob reifier_binding annotation binding"),
+        ("record_kind", 1, "binding suppression blob_declaration value nested_term"),
+        ("slot_kind", 1, "term unnamed triple"),
+        ("labelling", 1, "L1"),
+        ("canonical_form", 1, "canonical_form_v1"),
+        ("parity_geometry", 1, "geometry_1"),
+        ("severity", 1, "information warning error fatal"),
+        ("profile", 1, "dist evidence stream bundle files container rollset"),
+        ("reader_advisory_mark", 1, "hostile observed_defect filler"),
+        ("mark_target_kind", 1, "scope bytes"),
+        ("capacity_field", 1, "stored_bytes_per_frame decoded_bytes_per_frame labelling_units labelled_lines decoded_bytes_per_read items_per_read rebuilt_bytes_per_read formed_bytes_per_read labelled_bytes_per_read"),
+        ("readers_claim", 1, "second_only first_and_second"),
+        ("file_result", 1, "first_generation second_generation"),
+        ("link_state", 1, "linked healed broken"),
+        ("payload_state", 1, "verified damaged unchecked"),
+        ("stored_state", 1, "matches mismatch"),
+        ("fold_state", 1, "folded not_content opaque"),
+        ("rebuild_state", 1, "verified incomplete refused not_run"),
+        ("integrity_state", 1, "intact intact_unchecked damaged not_checked"),
+        ("authenticity_state", 1, "authenticated partly_authenticated unauthenticated"),
+        ("signature_status", 1, "valid invalid unverified"),
+        ("check_state", 1, "verified unchecked failed"),
+        ("storage_check_state", 1, "verified unchecked differs"),
+        ("unchecked_reason", 1, "unknown_codec exceeds_capacity labelling_refused encoder_not_held not_claimed access read_failed"),
+        ("opaque_reason", 1, "damaged malformed unknown_frame_type unsupported_critical stopped chain_break exceeds_capacity unknown_codec missing_key"),
+        ("canonical_check", 1, "header frame_sequence terms rows value_region blob_region bindings suppression commit index labelling content_digest"),
+        ("visibility", 1, "complete incomplete"),
+        ("subject_kind", 1, "codec frame_type signature_algorithm profile item_kind"),
+        ("access", 1, "whole forward sparse"),
+        ("budget_resource", 0, "labelling cryptographic"),
+        ("read_stopped", 1, "budget cancelled"),
+        ("arrival_kind", 1, "term row binding entry declaration unit index_claim frame"),
+        ("arrival_status", 1, "folded held dropped unreadable by_reference unverified"),
+        ("open_kind", 1, "name referent hiding count empty_graph blob_entry"),
+        ("finality", 1, "settled open"),
+        ("append_outcome", 1, "appended appended_resync refused_generation refused_read"),
+        ("opener_kind", 1, "header resync"),
+        ("resync_reach", 1, "walked scanned"),
+        ("past_state", 1, "absent matches differs not_checked"),
+        ("file_end", 1, "at_authenticated_commit at_valid_commit after_commit no_commit torn undelimitable not_read"),
+        ("index_claim", 1, "head type_runs graph_directory statistics range_root content_digest pack_members"),
+        ("query_target", 1, "graph unit"),
+        ("answer_outcome", 1, "answered unknown"),
+        ("range_reason", 1, "locator index_item offsets header identifier payload index_claims sealed frame_type contradiction capacity query value placement read"),
+        ("item_visibility", 1, "visible hidden"),
+        ("compaction_outcome", 1, "written stopped"),
+        ("sealing_cipher", 1, "aes256_gcm_siv"),
+        ("seal_key_purpose", 1, "aead commit"),
+        ("key_wrap_suite", 1, "hpke_base_xwing"),
+        ("sealed_inner_type", 1, "terms quads reifier_bindings annotations empty_graphs bindings suppress external pack sealed_members snapshot"),
+        ("source_index_family", 1, "binding statement suppression adjacency dictionary typed_value"),
+        ("source_index_revision", 1, "postings"),
+        ("string_index_scheme", 1, "binary_fuse16_w11"),
+        ("summary_kind", 1, "value_range membership"),
+        ("summary_law", 1, "candidate exclusion_attested"),
+        ("sealing_refusal_reason", 1, "duplicate_segment_key duplicate_recipient_key recipient_key_mismatch")
+    ]
+}
+
+priv fn registry_values() -> Vec<gts.Reason> {
+    [
+        .UnknownCodec, .UnknownFrameType, .NotDeterministic, .WrongType, .WrongLength,
+        .OutOfRange, .UnregisteredValue, .UnorderedOrRepeated, .InconsistentCounts, .ForbiddenCombination,
+        .CodecConstraint, .PayloadDigest, .DecodedLength, .BlobLength, .BlobDigest,
+        .DecodeFailed, .IndexHead, .IndexRoot, .IndexOffsets, .IndexDigest,
+        .IndexMembers, .IndexDirectory, .IndexLocator, .Chunk, .Term,
+        .Value, .Blob, .Frame, .GraphState, .DecodedSize,
+        .StoredSize, .RefusalWidth, .RefusalLimit, .Quad, .Reifier,
+        .Graph, .ReifierBinding, .Annotation, .Binding, .DataShard,
+        .ParityShard, .TooManyErasures, .VerifyFailed, .Count, .Length,
+        .Order, .Inclusion, .ConsistencyOldRoot, .ConsistencyNewRoot, .ConsistencyDiverged,
+        .Range, .Consistency, .UnknownSignatureAlgorithm, .KeyNotHeld, .Head,
+        .Ordinal, .KeyMismatch, .ValueLength, .CompositeClassicalFailed, .CompositePostQuantumFailed,
+        .Canonical(.Header), .Canonical(.FrameSequence), .Canonical(.Terms), .Canonical(.Rows), .Canonical(.ValueRegion),
+        .Canonical(.BlobRegion), .Canonical(.Bindings), .Canonical(.Suppression), .Canonical(.Commit), .Canonical(.Index),
+        .Canonical(.Labelling), .Canonical(.ContentDigest), .SourceDamaged, .SourceNotDecodable, .UnrepresentableTerm,
+        .UnrepresentableFrame, .SourceNotDeterministic, .SourceExceedsCapacity, .ContentMismatch, .UnknownItemKind,
+        .RefusalSize, .TotalDecoded, .ItemCount, .StateUnavailable, .TotalRebuilt,
+        .TotalFormed, .RefusalWeight, .RefusalTermNode, .Padding, .SealedOrdinal,
+        .SealedMembers, .FailedOpenings, .Aead, .Commitment, .SnapshotLocator,
+        .NestingDepth, .SummaryRange, .SummaryMembership, .ReferenceTarget, .StringIndex,
+        .SourceIndex
+    ]
+}
+
+priv fn registry_rules() -> Vec<(gts.FindingCode, str, Vec<u64>)> {
+    [
+        (.EmptyInput, "", []),
+        (.NotThisFormat, "ol", []),
+        (.UnsupportedGeneration, "ol", []),
+        (.UnsupportedRegistryVersion, "", []),
+        (.UnknownEnumerationValue, "rsp", [1, 2, 84]),
+        (.UnsupportedCritical, "sp", []),
+        (.MalformedValue, "rpol", [3, 4, 5, 6, 7, 8, 9, 10, 11, 93, 94]),
+        (.UndelimitableInput, "ol", []),
+        (.TornTail, "ol", []),
+        (.ReadFailed, "ol", []),
+        (.ChainBreak, "pol", []),
+        (.HealedLink, "pol", []),
+        (.DamagedFrame, "rpol", [12, 13, 14, 15, 16, 103]),
+        (.StoredCheckMismatch, "pol", []),
+        (.CommitCountMismatch, "pc", []),
+        (.CommitRootMismatch, "p", []),
+        (.UncommittedTail, "pc", []),
+        (.IndexClaimFailed, "rp", [17, 18, 19, 20, 21, 22, 23, 95, 99, 101, 102, 104, 105]),
+        (.MissingDependency, "rp", [24, 26, 27, 28, 29, 88]),
+        (.ExceedsCapacity, "rolc", [30, 31, 86, 87, 89, 90, 96, 100]),
+        (.DeclaredOrderViolated, "p", []),
+        (.ForwardReference, "p", []),
+        (.PositionConstraint, "p", []),
+        (.IllFormedTerm, "p", []),
+        (.OpaqueTerm, "p", []),
+        (.LabellingRefused, "r", [32, 33, 85, 91, 92]),
+        (.CanonicalViolated, "rp", [65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76]),
+        (.SuppressionUnmatched, "rp", [25, 27, 34, 35, 36, 37, 38, 39]),
+        (.BindingUnanchored, "p", []),
+        (.ParityDamaged, "p", []),
+        (.ParityMismatch, "rpc", [40, 41]),
+        (.ParityUnexplained, "pc", []),
+        (.ParityStale, "p", []),
+        (.RepairFailed, "rp", [42, 43]),
+        (.Repaired, "pc", []),
+        (.UnprotectedTail, "ol", []),
+        (.ProofMalformed, "r", [44, 45, 46]),
+        (.ProofFailed, "r", [47, 48, 49, 50, 51]),
+        (.ProofHolds, "r", [47, 51, 52]),
+        (.SignatureInvalid, "rsp", [57, 58, 63, 64]),
+        (.SignatureUnverified, "rsp", [53, 54]),
+        (.LineageBegins, "", []),
+        (.LineageMismatch, "r", [55, 56]),
+        (.UnreferencedUnit, "p", []),
+        (.ConflictingDeclaration, "p", []),
+        (.ProfileViolation, "s", []),
+        (.ConversionStopped, "ro", [77, 78, 79, 80, 81, 82, 83]),
+        (.ProfileNotChecked, "s", []),
+        (.SegmentKeyNotHeld, "pc", []),
+        (.UnwrapFailed, "p", []),
+        (.KeyConflict, "p", []),
+        (.SealFailed, "rpol", [97, 98]),
+        (.SealScopeViolated, "p", [])
+    ]
+}
+
+priv fn registry_log() -> Vec<Vec<str>> {
+    [
+        ["none: the values of sections 4 to 6 and 8 but the profile table", "3", "every enumeration of those sections but profile", "as listed", "assigned"],
+        ["none: the values of the profile table", "profile", "profile", "as listed", "assigned"],
+        ["none: the values that P8 lists and sealing_refusal_reason of section 9", "3", "as P8 and section 9 list", "as P8 and section 9 list", "assigned"],
+        ["Queryable snapshots", "3", "frame_type", "19", "assigned"],
+        ["none: assigned with part P11", "3", "frame_type", "20", "assigned"],
+        ["Structural closing index", "3", "frame_type", "21", "assigned"],
+        ["Segment summary", "3", "frame_type", "22", "assigned"],
+        ["Segment summary", "3", "summary_kind, summary_law", "1–2 each", "assigned"],
+        ["Segment summary", "3", "reason", "101–102", "assigned"],
+        ["Working state", "3", "frame_type", "23–24", "assigned"],
+        ["Payload references", "3", "storage_kind", "3", "assigned"],
+        ["Payload references", "3", "reason", "103", "assigned"],
+        ["Queryable snapshots", "3", "item_kind", "6", "assigned"],
+        ["Queryable snapshots", "3", "reason", "99", "assigned"],
+        ["Bounded nesting capacity", "3", "reason", "100", "assigned"],
+        ["Recipient-confined snapshots", "3", "sealed_inner_type", "11", "assigned"],
+        ["Unit substring indexes", "3", "frame_type", "25", "assigned"],
+        ["Unit substring indexes", "3", "string_index_scheme", "1", "assigned"],
+        ["Unit substring indexes", "3", "reason", "104", "assigned"],
+        ["Source indexes", "3", "frame_type", "26", "assigned"],
+        ["Source indexes", "3", "source_index_family", "1–6", "assigned"],
+        ["Source indexes", "3", "source_index_revision", "1", "assigned"],
+        ["Source indexes", "3", "reason", "105", "assigned"],
+        ["Final text corrections", "3", "hash_context", "17", "assigned"]
+    ]
+}
+
+priv fn registry_sealing() -> Vec<(str, u64, str)> {
+    [
+        ("frame_type", 17, "keys sealed"),
+        ("sealing_cipher", 1, "aes256_gcm_siv"),
+        ("seal_key_purpose", 1, "aead commit"),
+        ("key_wrap_suite", 1, "hpke_base_xwing"),
+        ("sealed_inner_type", 1, "terms quads reifier_bindings annotations empty_graphs bindings suppress external pack sealed_members"),
+        ("finding_code", 49, "segment_key_not_held unwrap_failed key_conflict seal_failed seal_scope_violated"),
+        ("reason", 93, "padding sealed_ordinal sealed_members failed_openings aead commitment"),
+        ("opaque_reason", 9, "missing_key"),
+        ("sealing_refusal_reason", 1, "duplicate_segment_key duplicate_recipient_key recipient_key_mismatch"),
+        ("hash_context", 16, "recipient_key_id")
+    ]
+}
+
+priv fn registry_additions() -> Vec<(str, u64, str)> {
+    [
+        ("hash_context", 17, "secure_acceptance"),
+        ("frame_type", 19, "snapshot certification structural_index summary state_page executable string_index source_index"),
+        ("source_index_family", 1, "binding statement suppression adjacency dictionary typed_value"),
+        ("source_index_revision", 1, "postings"),
+        ("string_index_scheme", 1, "binary_fuse16_w11"),
+        ("summary_kind", 1, "value_range membership"),
+        ("summary_law", 1, "candidate exclusion_attested"),
+        ("storage_kind", 3, "stored_reference"),
+        ("item_kind", 6, "snapshot_locator"),
+        ("reason", 99, "snapshot_locator nesting_depth summary_range summary_membership reference_target string_index source_index"),
+        ("sealed_inner_type", 11, "snapshot")
+    ]
+}
+
+/// P2 §5.2 covers the core 48 codes. Each field in a seven-element
+/// finding follows the ordering of the registry presence mask.
+priv fn finding_columns(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, input: [u8]) -> bool needs {
+    std.sys.Fs,
+} fails { std.sys.IoError, std.compress.zstd.Error, BadExpectation } {
+    let profiles = gts.ProfileChecks.new()
+    if !profiles.select(1, 5) { return false }
+    let .Ok(report) = try { gts.read(input, gts.ReadOptions { profiles })? } else { return false }
+    if report.segments.len() != 1 { return false }
+    let profile = false
+    for f in report.segments[0].findings {
+        if f.code == .ProfileViolation && f.subject == .Some(.ProfileCheck { profile: 1, check: 1 })
+            && f.position == .None && f.offset == .None && f.length == .None && f.count == .None { profile = true }
+    }
+    if !profile { return false }
+    let source = checked_load(root, m, "P2/finding__exceeds_capacity__decoded_size.bin")?
+    let limits = gts.Capacity { decoded_bytes_per_frame: 10 }
+    let .Ok(limited) = try { gts.read(source.bytes, gts.ReadOptions { capacity: limits })? } else { return false }
+    let positioned = false
+    for s in limited.segments {
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code == .ExceedsCapacity && f.reason == .Some(.DecodedSize)
+                    && f.position == .Some(frame.position) { positioned = true }
+            }
+        }
+    }
+    if !positioned { return false }
+    let covered: Set<str> = Set.new()
+    covered.insert(gts.FindingCode.ProfileViolation.label().clone())
+    for path in m.files.keys_view() {
+        if !path.starts_with("P2/finding__") || !path.ends_with(".bin") { continue }
+        let stem = path.split(".bin")[0].clone()
+        let parts = stem.split("__")
+        if parts.len() >= 2 { covered.insert(parts[1].clone()) }
+    }
+    let rules = registry_rules()
+    let letters = ["r", "s", "p", "o", "l", "c"]
+    let labels = ["reason", "subject", "position", "offset", "length", "count"]
+    let count: u64 = 0
+    for i in 0..48 {
+        if !covered.contains(rules[i].0.label()) { return false }
+        count += 1
+    }
+    out.push_str(",\"result\":{\"codes_with_an_input\":$count,\"codes_without\":{},\"fields_present_by_code\":{")
+    for i in 0..48 {
+        if i > 0 { out.push_str(",") }
+        let rule = rules[i]
+        if rule.0.code() != i + 1 { return false }
+        let fields: Vec<str> = []
+        for j in 0..letters.len() {
+            if rule.1.contains(letters[j]) || rule.0 == .ExceedsCapacity && j == 2 && positioned {
+                fields.push(labels[j].clone())
+            }
+        }
+        out.push_str("\"${rule.0.label()}\":${std.json.encode(fields)}")
+    }
+    out.push_str("}}")
+    true
+}
+
+/// Apply both flag settings to each type in P2 §4.2. Rehash the
+/// varied preimage so the reader judges flags on an intact link.
+priv fn frame_columns(mut out: std.bytes.Bytes, input: [u8]) -> bool fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(input, 0) else { return false }
+    let fields = record(input, gts.cbor.Span { from: end, to: input.len() }, 11)?
+    let id = octets(input, fields[9])?
+    if id.len() != 32 || fields[4].from != fields[1].from + 3 { return false }
+    let hashes = gts.hash.Contexts.new()
+    let header = hashes.header_id(input[..end])
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(input)
+    let data = bytes.into_vec()
+    out.push_str(",\"result\":{")
+    for table in registry_enums() {
+        if table.0 != "frame_type" { continue }
+        let labels = table.2.split(" ")
+        for kind in 1..=16 {
+            let .Some(flags) = gts.frame_flags(kind) else { return false }
+            if kind > 1 { out.push_str(",") }
+            out.push_str("\"${labels[kind - 1]}\":[")
+            for flip in [false, true] {
+                if flip { out.push_str(",") }
+                data[fields[1].from] = kind.to_u8()
+                data[fields[2].from] = if flags.0 != flip { 0xf5 } else { 0xf4 }
+                data[fields[3].from] = if flags.1 { 0xf5 } else { 0xf4 }
+                let digest = hashes.frame_id(header, data[fields[1].from..fields[7].from])
+                for j in 0..32 { data[id.from + j] = digest[j] }
+                let .Ok(r) = try { gts.read(data, gts.ReadOptions {})? } else { return false }
+                if r.segments.len() != 1 || r.segments[0].frames.len() != 1 { return false }
+                let findings = r.segments[0].frames[0].findings
+                out.push_str("[")
+                for j in 0..findings.len() {
+                    if j != 0 { out.push_str(",") }
+                    let f = findings[j]
+                    let reason = if f.reason is .Some(v) { std.json.encode(v.label()) } else { "null" }
+                    out.push_str("[\"${f.code.label()}\",$reason]")
+                }
+                out.push_str("]")
+            }
+            out.push_str("]")
+        }
+        out.push_str("}")
+        return true
+    }
+    false
+}
+
+/// P2-48 delegates the four numeric columns to each profile.
+priv fn profile_columns(f: gts.Finding) -> bool {
+    let .Some(.ProfileCheck { profile, check }) = f.subject else { return false }
+    let maxima: [u64; 7] = [5, 8, 2, 5, 11, 17, 6]
+    if profile == 0 || profile > maxima.len() || check == 0 || check > maxima[profile - 1] { return false }
+    let position = match profile {
+        1 => check >= 3
+        2 => check >= 2 && check <= 6
+        3 => true
+        _ => false
+    }
+    let count = match profile {
+        1 => check >= 2 && check <= 4
+        2 => check == 2 || check == 3 || check == 6 || check == 7
+        6 => check != 14
+        _ => true
+    }
+    (f.position is .Some(_)) == position && (f.count is .Some(_)) == count
+}
+
+/// Validate the actual record before it is projected to any subset
+/// of the requested output columns. An absent field differs from zero.
+priv fn registered_finding(f: gts.Finding, rules: [(gts.FindingCode, str, Vec<u64>)], file: bool) -> bool {
+    let code = f.code.code()
+    if code == 0 || code > rules.len() { return false }
+    let rule = rules[code - 1]
+    if rule.0 != f.code || (f.reason is .Some(_)) != rule.1.contains("r")
+        || (f.subject is .Some(_)) != rule.1.contains("s")
+        || (f.offset is .Some(_)) != rule.1.contains("o")
+        || (f.length is .Some(_)) != rule.1.contains("l") { return false }
+    if f.reason is .Some(reason) {
+        let permitted = false
+        for value in rule.2 { if value == reason.code() { permitted = true } }
+        if !permitted { return false }
+    }
+    if f.code == .ProfileViolation { return profile_columns(f) }
+    if (f.count is .Some(_)) != rule.1.contains("c") { return false }
+    if f.code == .ExceedsCapacity {
+        if f.reason == .Some(.NestingDepth) {
+            return f.count == .Some(1025) && (if file { f.position is .None && f.length == .Some(1) } else { f.position is .Some(_) })
+        }
+        return (f.position is .Some(_)) == (f.reason != .Some(.ItemCount))
+    }
+    if (f.position is .Some(_)) != rule.1.contains("p") { return false }
+    match f.code {
+        .UnknownEnumerationValue => match f.reason {
+            .Some(.UnknownCodec) => f.subject is .Some(.Codec(_))
+            .Some(.UnknownFrameType) => f.subject is .Some(.FrameType(_))
+            .Some(.UnknownItemKind) => f.subject is .Some(.ItemKind(_))
+            _ => false
+        }
+        .UnsupportedCritical => f.subject is .Some(.FrameType(_))
+        .SignatureInvalid | .SignatureUnverified => f.subject is .Some(.SignatureAlgorithm(_))
+        .ProfileNotChecked => f.subject is .Some(.Profile(_))
+        _ => true
+    }
+}
+
+priv fn registered_report(report: gts.Report) -> bool {
+    let rules = registry_rules()
+    for f in report.findings { if !registered_finding(f, rules, true) { return false } }
+    for segment in report.segments {
+        for f in segment.findings { if !registered_finding(f, rules, false) { return false } }
+        for frame in segment.frames {
+            for f in frame.findings {
+                if !registered_finding(f, rules, false) { return false }
+                if f.position is .Some(n) && n != frame.position { return false }
+            }
+        }
+    }
+    true
+}

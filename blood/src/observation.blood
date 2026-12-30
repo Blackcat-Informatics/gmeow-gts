@@ -1,0 +1,199 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// One whole-input read and the identity of the bytes that produced it.
+/// The fields stay together until the observation is consumed.
+pub struct WholeObservation {
+    priv count: u64
+    priv digest: [u8; 32]
+    priv report: Report
+}
+
+priv fn exact_digest(bytes: [u8]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.new()
+    h.update(bytes)
+    h.finish()
+}
+
+/// Read the supplied bytes and compute their unkeyed BLAKE3 digest.
+/// A read that stops at a capacity limit cannot bind a candidate.
+pub fn observe(bytes: [u8], capacity: Capacity) -> WholeObservation fails { ReadStopped } {
+    let report = read(bytes, ReadOptions { capacity: capacity.clone() })?
+    WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
+}
+
+/// Observe a whole input with P6 verification keys. A work
+/// budget refusal yields no observation.
+pub fn observe_with_keys(
+    bytes: [u8], capacity: Capacity, keys: VerificationKeys,
+) -> WholeObservation fails { ReadStopped } {
+    let report = read_with_keys(bytes, ReadOptions { capacity: capacity.clone() }, keys)?
+    WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
+}
+
+/// Number of bytes in the supplied input.
+pub fn WholeObservation.length(o: WholeObservation) -> u64 { o.count }
+
+/// BLAKE3-256 of every byte of the input in order.
+pub fn WholeObservation.digest(o: WholeObservation) -> [u8; 32] { o.digest }
+
+/// Release the read report. The returned report alone carries no binding.
+pub fn WholeObservation.into_report(move o: WholeObservation) -> Report { move o.report }
+
+/// A refusal before any acceptance dimension is evaluated (P7 §8.1).
+@derive(Copy, Eq, Show)
+pub enum ObservationRefusal {
+    InputNotComplete
+    ObservationNotBound
+}
+
+/// Check byte identity and coverage only. A successful check says
+/// nothing about policy, authenticity, trust or the external checkpoint.
+pub fn WholeObservation.check_binding(o: WholeObservation, candidate: [u8]) fails { ObservationRefusal } {
+    check_observed_ranges(o.count, o.digest, o.report.end, o.report.segments, candidate)?
+}
+
+priv fn check_observed_ranges(
+    count: u64, digest: [u8; 32], state: FileEnd, segments: [SegmentReport], candidate: [u8],
+) fails { ObservationRefusal } {
+    if count != candidate.len() || state == .NotRead { fail .InputNotComplete }
+    if digest != exact_digest(candidate) { fail .ObservationNotBound }
+    let end: u64 = 0
+    for segment in segments {
+        if segment.offset != end || segment.length > count - end { fail .InputNotComplete }
+        end += segment.length
+    }
+    if end != count { fail .InputNotComplete }
+}
+
+priv fn refusal_code(r: ObservationRefusal) -> SecureCode {
+    match r {
+        .InputNotComplete => .InputNotComplete
+        .ObservationNotBound => .ObservationNotBound
+    }
+}
+
+/// Append the refusal with all six dimensions unevaluated.
+pub fn ObservationRefusal.encode(r: ObservationRefusal, mut out: std.bytes.Bytes) {
+    secure_refusal(refusal_code(r)).encode(mut out)
+}
+
+/// Bind a whole read with P6 verification and P8 opening keys. Neither
+/// an invalid key input nor a budget stop produces an observation.
+pub fn observe_with_sealing(
+    bytes: [u8], capacity: Capacity, keys: VerificationKeys, input: SealingInput,
+) -> WholeObservation fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        observe_cancellable(bytes, capacity, keys, input)?
+    }
+}
+
+/// Bind the bytes of a whole read with caller cancellation and optional keys.
+/// The other outcomes are those of observe_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn observe_cancellable(
+    bytes: [u8], capacity: Capacity, keys: VerificationKeys, input: SealingInput,
+) -> WholeObservation needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    observe_with_marks(bytes, capacity, .None, keys, input)?
+}
+
+/// Bind a whole read with optional hostile mark limits and the caller's
+/// cancellation signal. Refused key inputs and stops yield no observation.
+pub fn observe_with_marks(
+    bytes: [u8], capacity: Capacity, marks: Option<MarkLimits>, keys: VerificationKeys, input: SealingInput,
+) -> WholeObservation needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    let report = read_cancellable(bytes, ReadOptions { capacity: capacity.clone(), marks }, keys, input)?
+    WholeObservation { count: bytes.len(), digest: exact_digest(bytes), report: move report }
+}
+
+/// A stream point, its finality and the identity of the input
+/// consumed in the same forward session.
+pub struct ForwardObservation {
+    priv count: u64
+    priv digest: [u8; 32]
+    priv end: bool
+    priv report: ForwardResult
+}
+
+/// Observe one forward request with verification keys. Pass end
+/// only at a declared end. Any wire, work or result failure yields
+/// no observation. A live point cannot establish acceptance.
+pub fn observe_forward(
+    input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool,
+) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    observe_stream(input, capacity, profiles, keys, end, false, { _ => {} })?
+}
+
+/// Retain authorized clear occurrences for scans at declared end.
+/// Any read failure discards the evidence and its audience binding.
+pub fn observe_forward_units(
+    input: [u8], capacity: Capacity, keys: VerificationKeys, audience: [u8; 32],
+) -> ForwardUnitEvidence fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    observe_forward_search(input, capacity, keys, audience, { _ => {} })?
+}
+
+/// Deliver arrivals as they become available during a forward search read.
+/// Earlier arrivals remain provisional if a later step fails.
+pub fn observe_forward_search(
+    input: [u8], capacity: Capacity, keys: VerificationKeys, audience: [u8; 32], visit: Arrival -> (),
+) -> ForwardUnitEvidence fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let observation = observe_stream(input, capacity, ProfileChecks {}, keys, true, true, visit)?
+    ForwardUnitEvidence { observation: move observation, audience }
+}
+
+priv fn observe_stream(
+    input: [u8], capacity: Capacity, profiles: ProfileChecks, keys: VerificationKeys, end: bool, retain: bool,
+    visit: Arrival -> (),
+) -> ForwardObservation fails { ForwardUnavailable, WireStop, LinkError, ReadStopped } {
+    let walk = ForwardRead.with_keys(capacity, keys)?
+    defer walk.wipe()
+    walk.retain_units = retain
+    walk.select_profiles(profiles)?
+    let at: u64 = 0
+    let hash = gts.blake3.Hasher.new()
+    while at < input.len() {
+        let start = at
+        if walk.next(input, mut at)? is .Some(batch) {
+            for item in batch.items { visit(item) }
+        }
+        if at <= start { fail ForwardUnavailable.InFlight }
+        hash.update(input[start..at])
+    }
+    let report = if end {
+        std.mem.replace(mut walk, ForwardRead.new(capacity)).finish()?
+    } else {
+        let snapshot: Option<ForwardResult> = .None
+        walk.visit({ view => snapshot = .Some(view.clone()) })?
+        let .Some(result) = snapshot else { fail ForwardUnavailable.InFlight }
+        move result
+    }
+    for segment in mut report.segments { sign_index_claims(mut segment) }
+    ForwardObservation { count: at, digest: hash.finish(), end, report: move report }
+}
+
+/// Number of bytes consumed through the observed input point.
+pub fn ForwardObservation.length(o: ForwardObservation) -> u64 { o.count }
+
+/// BLAKE3-256 of all bytes through the input point.
+pub fn ForwardObservation.digest(o: ForwardObservation) -> [u8; 32] { o.digest }
+
+/// Release the forward result without its binding.
+pub fn ForwardObservation.into_report(move o: ForwardObservation) -> ForwardResult { move o.report }
+
+/// Return an unevaluated refusal for a live point. A final point
+/// requires an external checkpoint and a complete, byte-bound result.
+pub fn ForwardObservation.accept(
+    o: ForwardObservation, candidate: [u8], policy: SecurePolicy, checkpoint: [u8],
+) -> SecureAcceptance {
+    if !o.end { return secure_refusal(.InputNotComplete) }
+    if !valid_policy(policy) { return secure_refusal(.PolicyInvalid) }
+    if checkpoint.len() != 32 { return secure_refusal(.CheckpointInvalid) }
+    let r = o.report
+    if try { check_observed_ranges(o.count, o.digest, r.end, r.segments, candidate)? } is .Err(reason) {
+        return secure_refusal(refusal_code(reason))
+    }
+    evaluate_checkpoint(r.segments, r.end, r.left_out, r.visible, o.digest, policy, checkpoint)
+}

@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// One observation of an export. Every member is a term id of the fold.
+pub struct ObservationListing {
+    pub observation: u64
+    /// The least resource IRI. A failed property check can leave none.
+    pub resource: Option<u64>
+    pub contains: Vec<u64>
+    pub managed_predicates: Vec<u64>
+}
+
+/// One export and its observations in the order of PF-container section 2.
+pub struct ExportListing {
+    pub export: u64
+    pub observations: Vec<ObservationListing>
+}
+
+/// IRIs stand first by their bytes. Other terms follow by their place.
+priv fn iri_order(c: FoldContent, a: u64, b: u64) -> Ordering {
+    match (c.terms[a], c.terms[b]) {
+        (.Iri(left), .Iri(right)) => left.cmp(right)
+        (.Iri(_), _) => .Less
+        (_, .Iri(_)) => .Greater
+        _ => a.cmp(b)
+    }
+}
+
+priv fn observation_order(c: FoldContent, a: ObservationListing, b: ObservationListing) -> Ordering {
+    if a.resource is .Some(left) {
+        let .Some(right) = b.resource else { return .Greater }
+        let order = iri_order(c, left, right)
+        if order != .Equal { return order }
+    } else if b.resource != .None { return .Less }
+    a.observation.cmp(b.observation)
+}
+
+/// List every export of the visible default graph, also when a profile
+/// check fails. A valid chain gives the order of the exports. An
+/// observation that names several exports is listed in each of them.
+pub fn FoldContent.exports(c: FoldContent) -> Vec<ExportListing> {
+    let nodes = container_nodes(c)
+    let counts = [0u64; 18]
+    let _ = container_chain(mut nodes, mut counts)
+    let result: Vec<ExportListing> = []
+    let slots: Map<u64, u64> = Map.new()
+    for i in 0..nodes.len() {
+        if nodes[i].export_node { result.push(ExportListing { export: i, observations: [] }) }
+    }
+    if counts[3] == 0 {
+        result.sort_by { a, b => (nodes[a.export].place ?? 0).cmp(nodes[b.export].place ?? 0) }
+    }
+    for i in 0..result.len() { slots.insert(result[i].export, i) }
+    for i in 0..nodes.len() {
+        if !nodes[i].observation { continue }
+        let resource: Option<u64> = .None
+        let contains: Vec<u64> = []
+        let managed: Vec<u64> = []
+        let owners: Vec<u64> = []
+        for pair in nodes[i].fields {
+            if pair.0 == 6 && slots.get_cloned(pair.1) is .Some(slot) { owners.push(slot) }
+            if pair.0 == 7 && c.terms[pair.1] is .Iri(_) {
+                if resource is .Some(least) && iri_order(c, least, pair.1) != .Greater { continue }
+                resource = .Some(pair.1)
+            }
+            if pair.0 == 18 { contains.push(pair.1) }
+            if pair.0 == 20 { managed.push(pair.1) }
+        }
+        contains.sort_by { a, b => iri_order(c, a, b) }
+        managed.sort_by { a, b => iri_order(c, a, b) }
+        for slot in owners {
+            result[slot].observations.push(ObservationListing {
+                observation: i, resource, contains: contains.clone(), managed_predicates: managed.clone(),
+            })
+        }
+    }
+    for row in mut result { row.observations.sort_by { a, b => observation_order(c, a, b) } }
+    result
+}

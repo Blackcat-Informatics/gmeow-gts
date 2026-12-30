@@ -1,0 +1,302 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn read_optional(d: [u8], mut at: u64, foreign: bool) -> bool fails { gts.cbor.Violation } {
+    let start = at
+    let n = gts.cbor.read_array(d, mut at)?
+    if n == 0 { refuse(start, .WrongLength)? }
+    let tag = enumeration(d, mut at, 2, foreign)?
+    if n != tag { refuse(start, .WrongLength)? }
+    tag == 2
+}
+
+priv struct Content {
+    count: u64 = 0
+    units: u64 = 0
+    terms: TermHeader = TermHeader { runs: [], group: 1 }
+    members: Vec<Member> = []
+    key: Option<KeyRecord> = .None
+    target: Option<(UnitTarget, bool)> = .None
+    filter: Option<UnitFilter> = .None
+    refused: Option<u64> = .None
+    facts: FrameFacts = FrameFacts {}
+}
+
+/// P12 revisions are open only in newer registries. P2 enumeration
+/// extensions use any foreign registry, including for pins in the body.
+priv fn open_header(t: u64,registry: u64) -> bool {
+    if t == EXECUTABLE { registry > REGISTRY_VERSION } else { registry != REGISTRY_VERSION }
+}
+
+/// These decisions depend only on the content record and precede any payload depth refusal.
+priv fn inspect_content(c: [u8], t: u64, foreign: bool, base: Option<u64>) -> Content fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    let result = Content {}
+    if t == 1 {
+        result.terms = term_header(c, foreign, base)?
+        result.facts.ordered = result.terms.ordered
+    } else if t >= 2 && t <= 7 {
+        let _ = gts.cbor.read_array(c, mut at)?
+        if t < 5 { result.facts.ordered = enumeration(c, mut at, 2, foreign)? == 1 }
+        result.count = if t <= 5 { positive(c, mut at)? } else { gts.cbor.read_uint(c, mut at)? }
+    } else if t >= CHUNK && t <= EXTERNAL {
+        let m = read_member(c, mut at, t, foreign)?
+        member_count(m)?
+        result.members.push(move m)
+    } else if t == STRING_INDEX {
+        result.target = .Some(unit_target(c, foreign)?)
+    } else if t == EXECUTABLE {
+        gts.cbor.read_record(c,mut at,1)?
+        let rev = positive(c,mut at)?
+        if rev > 1 { refuse(1,if foreign { .UnknownFrameType } else { .OutOfRange })? }
+    } else if t == KEYS {
+        gts.cbor.read_record(c, mut at, 2)?
+        result.count = gts.cbor.read_uint(c, mut at)?
+        result.units = gts.cbor.read_uint(c, mut at)?
+        if result.count == 0 && result.units == 0 { refuse(0, .OutOfRange)? }
+    } else if t == PACK {
+        gts.cbor.read_record(c, mut at, 2)?
+        result.count = positive(c, mut at)?
+        result.units = gts.cbor.read_uint(c, mut at)?
+    }
+    result
+}
+
+priv fn typed_payload(
+    mut c: Content, header: [u8], p: [u8], t: u64, foreign: bool, mut budget: Budget,
+    mut spellings: Spellings, complete: bool,
+) fails { gts.cbor.Violation } {
+    if t == 1 {
+        term_payload(c.terms, p, foreign, mut budget, mut c.refused, mut spellings, complete, mut c.facts)?
+    } else if t >= 2 && t <= 5 {
+        c.facts.size.count = c.count
+        row_payload(p, t, c.count, foreign, spellings, mut c.facts)?
+    } else if t == 6 || t == 7 {
+        c.facts.size.count = c.count
+        entries(p, c.count, t == 7, foreign, mut c.facts)?
+    } else if t >= CHUNK && t <= EXTERNAL {
+        read_body(mut c.members[0], p)?
+    } else if t == EXECUTABLE {
+        let _ = inspect_executable(p,foreign)?
+    } else if t == KEYS {
+        c.key = .Some(key_payload(p, c.count, c.units, foreign)?)
+    } else if t == PACK {
+        c.members = read_pack(p, c.count, c.units, foreign)?
+    } else if t == STRING_INDEX {
+        c.filter = .Some(unit_filter(p)?)
+    } else if t == INDEX || t == STRUCTURAL_INDEX {
+        c.facts.claims = .Some(index_payload(header, p, t == STRUCTURAL_INDEX, foreign)?)
+    }
+}
+
+priv fn content_fault(t: u64, reason: Reason) -> Finding {
+    if reason == .UnknownFrameType {
+        if is_critical(t) {
+            return Finding { code: .UnsupportedCritical, subject: .Some(.FrameType(t)), step: 11 }
+        }
+        return Finding {
+            code: .UnknownEnumerationValue, reason: .Some(reason), subject: .Some(.FrameType(t)), step: 11,
+        }
+    }
+    Finding { code: .MalformedValue, reason: .Some(reason), step: 11 }
+}
+
+/// The first refused head in the decoded root, if this type has one.
+priv fn refused_head(mut w: gts.cbor.Walker, bytes: [u8], t: u64) -> u64 {
+    if t == CERTIFICATION && bytes.len() > 1048576 { return bytes.len() }
+    if !holds_type(t) || t == COMMIT || t == STATE_PAGE || t == SEALED
+        || t == CHUNK || t == BLOB || t == EXTERNAL { return bytes.len() }
+    if w.walk(bytes, 0) is .TooDeep { at } { return at }
+    bytes.len()
+}
+
+/// Keep the verified source through the wire and repair passes. A
+/// reference to a plain frame points directly into the input.
+priv struct PendingPayload {
+    plain: Option<gts.cbor.Span>
+    decoded: Vec<u8> = []
+    cut: u64
+}
+
+/// Clear and opened frames share one P3 dictionary in item order.
+priv struct SegmentTerms {
+    next: Option<u64> = .Some(0)
+    spellings: Spellings = Spellings {}
+    stopped: bool = false
+    ordinal: u64 = 0
+    summary_end: u64 = 0
+    source_ends: [u64; 6] = [0; 6]
+}
+
+priv fn reserve_header(
+    mut w: gts.cbor.Walker, header: [u8], foreign: bool, mut terms: SegmentTerms,
+) -> Vec<Reservation> {
+    let runs: Vec<Reservation> = []
+    let result = try { reserve_terms(mut w, header, foreign, terms.next, mut runs)? }
+    if result is .Ok(next) { terms.next = next } else { runs.clear() }
+    runs
+}
+
+/// A typed decision only wins if its deciding bytes precede the
+/// refused head. Unknown payload tags do not end the depth walk.
+priv fn inspect_payload(
+    c: [u8], t: u64, plain: bool, bytes: [u8], cut: u64, registry: u64, base: Option<u64>,
+    mut budget: Budget, mut spellings: Spellings, mut result: Content,
+) -> Option<Finding> {
+    if (t == SEALED || t == KEYS) && !plain { return .Some(content_fault(t, .ForbiddenCombination)) }
+    if t == SEALED { return .None }
+    let content = inspect_content(c, t, open_header(t,registry), base) catch {
+        gts.cbor.Violation { at, reason } => { return .Some(content_fault(t, reason)) }
+    }
+    let check = try {
+        typed_payload(mut content, c, bytes[..cut], t, registry != REGISTRY_VERSION, mut budget, mut spellings, cut == bytes.len())?
+    }
+    if check is .Err(v) {
+        if cut == bytes.len() || v.at < cut && v.reason != .UnknownFrameType {
+            return .Some(content_fault(t, v.reason))
+        }
+    } else if cut == bytes.len() {
+        if content.refused is .Some(n) {
+            return .Some(Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 })
+        }
+        result = move content
+    }
+    .None
+}
+
+priv fn content_finding(mut frame: FrameReport, finding: Finding) {
+    let f = finding
+    f.position = .Some(frame.position)
+    if !(f.code is .UnknownEnumerationValue | .UnsupportedCritical) {
+        f.offset = .Some(frame.offset)
+        f.length = .Some(frame.length)
+    }
+    if frame.payload == .Unchecked(.ExceedsCapacity) {
+        frame.payload = .Verified
+        frame.findings.retain { old => old.reason != .Some(.NestingDepth) }
+    }
+    frame.findings.push(f)
+    sort_findings(mut frame.findings)
+}
+
+/// Reserve clear term runs even on a broken link. Opened term runs
+/// enter the same sequence only after P8 step 9 succeeds.
+priv fn judge_content(
+    mut w: gts.cbor.Walker, d: [u8], mut s: Segment, i: u64, mut terms: SegmentTerms, mut budget: Budget,
+) {
+    let e = s.states[i].envelope
+    let ordinal = terms.ordinal
+    if s.states[i].ordinary && s.states[i].has_id { terms.ordinal += 1 }
+    let base = terms.next
+    s.states[i].term_base = base
+    let foreign = s.registry != REGISTRY_VERSION
+    let runs: Vec<Reservation> = []
+    if e.frame_type == .Some(1) && e.content_available {
+        runs = reserve_header(mut w, d[e.at[4]..e.at[5]], foreign, mut terms)
+    }
+    if terms.stopped && e.frame_type != .Some(INDEX) && e.frame_type != .Some(STRUCTURAL_INDEX) {
+        s.states[i].admitted = false
+    }
+    if terms.stopped && s.states[i].foreign_parity {
+        // P1-38 gives the finding of an unknown geometry only while the fold runs.
+        s.report.frames[i].findings.retain { f => f.code != .UnknownEnumerationValue }
+    }
+    let content = Content {}
+    if s.states[i].admitted && e.frame_type == .Some(STATE_PAGE) {
+        let page = try { check_page_header(d[e.at[4]..e.at[5]],s.registry,e.decoded_length ?? 0)? }
+        if page is .Err(v) {
+            s.states[i].admitted = false
+            content_finding(mut s.report.frames[i],content_fault(STATE_PAGE,v.reason))
+        }
+        return
+    }
+    let saved = std.mem.replace(mut s.states[i].pending, .None)
+    if s.states[i].admitted && saved is .Some(p) {
+        if e.frame_type == .Some(CERTIFICATION) {
+            if s.report.frames[i].payload != .Verified {
+                s.states[i].admitted = false
+                return
+            }
+            if try { check_carrier(s, i, d)? } is .Err(v) {
+                s.states[i].admitted = false
+                content_finding(mut s.report.frames[i], content_fault(CERTIFICATION, v.reason))
+            }
+            return
+        }
+        if e.frame_type == .Some(SUMMARY) || e.frame_type == .Some(SOURCE_INDEX) {
+            let t = e.frame_type ?? 0
+            let header = d[e.at[4]..e.at[5]]
+            let verified = s.report.frames[i].payload == .Verified
+            let body = false
+            let result = try {
+                if t == SUMMARY {
+                    let summary = check_interval(header, ordinal, terms.summary_end, e.decoded_length ?? 0)?
+                    body = true
+                    if p.plain is .Some(span) { read_summary(mut summary, d[span.from..span.from + p.cut], foreign)? }
+                    else { read_summary(mut summary, p.decoded[..p.cut], foreign)? }
+                    if verified {
+                        terms.summary_end = summary.first + summary.count
+                        summary.frame = i
+                        summary.position = s.report.frames[i].position
+                        s.report.summaries.push(move summary)
+                    }
+                } else {
+                    let index = source_header(header, ordinal, terms.source_ends, foreign)?
+                    body = true
+                    if p.plain is .Some(span) { read_postings(mut index, d[span.from..span.from + p.cut])? }
+                    else { refuse(0, .ForbiddenCombination)? }
+                    if verified {
+                        terms.source_ends[index.family - 1] = index.first + index.count
+                        index.frame = i
+                        index.position = s.report.frames[i].position
+                        s.report.source_indexes.push(move index)
+                    }
+                }
+            }
+            if result is .Err(v) {
+                s.states[i].admitted = false
+                if !body || verified || v.at < p.cut && v.reason != .UnknownFrameType {
+                    content_finding(mut s.report.frames[i], content_fault(t, v.reason))
+                }
+            } else if !verified { s.states[i].admitted = false }
+            return
+        }
+        let header = d[e.at[4]..e.at[5]]
+        let t = e.frame_type ?? 0
+        let plain = e.storage == .Plain
+        let issue = if p.plain is .Some(span) {
+            inspect_payload(header, t, plain, d[span.from..span.to], p.cut, s.registry, base, mut budget, mut terms.spellings, mut content)
+        } else {
+            inspect_payload(header, t, plain, p.decoded, p.cut, s.registry, base, mut budget, mut terms.spellings, mut content)
+        }
+        if issue is .Some(f) {
+            if f.code == .UnsupportedCritical { terms.stopped = true }
+            s.states[i].admitted = false
+            content_finding(mut s.report.frames[i], f)
+        } else if s.report.frames[i].payload != .Verified {
+            s.states[i].admitted = false
+        } else {
+            s.states[i].members = move content.members
+            s.states[i].key = move content.key
+            if content.target is .Some(pair) && content.filter is .Some(filter) {
+                let (target, attested) = pair
+                let n = s.report.unit_indexes.len()
+                if n > 0 && target_order(s.report.unit_indexes[n - 1].target, target) != .Less {
+                    s.states[i].admitted = false
+                    content_finding(mut s.report.frames[i], content_fault(STRING_INDEX, .UnorderedOrRepeated))
+                } else {
+                    let claim = UnitIndexClaim {
+                        target, attested, filter: move filter, frame: i, position: s.report.frames[i].position,
+                    }
+                    s.report.unit_indexes.push(move claim)
+                }
+            }
+        }
+    }
+    content.facts.reserved = move runs
+    if !content.facts.reserved.is_empty() || content.facts.claims is .Some(_) || content.facts.size.count != 0 {
+        s.facts.insert(i, move content.facts)
+    }
+}

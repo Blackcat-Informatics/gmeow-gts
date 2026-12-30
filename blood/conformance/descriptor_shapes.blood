@@ -1,0 +1,73 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn shape_error(e: gts.DescriptorFault) -> str {
+    match e {
+        .Size => "structure:size"
+        .Key => "structure:key"
+        .Order => "structure:order"
+        .Target => "structure:target"
+        .Serves => "structure:serves"
+        .Located => "structure:located"
+        .Children => "structure:children"
+        .Arity => "structure:arity"
+        .Mask => "structure:mask"
+        .Nesting => "structure:nesting"
+        .Level => "structure:level"
+        .Capacity => "incomplete"
+    }
+}
+
+priv fn encode_shape(mut b: std.bytes.Bytes, c: std.json.Cursor, depth: u64) fails { std.json.Bad, std.Malformed, BadExpectation } {
+    if depth > 8 { fail BadExpectation {} }
+    if c.kind()? == .Array {
+        let items = c
+        let body = std.bytes.Bytes.new()
+        let n: u64 = 0
+        while items.next_elem()? is .Some(v) {
+            encode_shape(mut body,v,depth+1)?
+            n += 1
+        }
+        gts.cbor.push_head(mut b,4,n)
+        b.push_bytes(body)
+    } else if c.kind()? != .Number {
+        let text = c.as_str()?
+        if depth == 2 || text.len() == 64 { snap_bytes(mut b,std.enc.hex_decode_vec(text)?) }
+        else { snap_text(mut b,text) }
+    } else { snap_uint(mut b,c.as_u64()?) }
+}
+
+priv fn descriptor_shape(c: std.json.Cursor) -> str fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let kind = c.field("type")?.as_str()?.clone()
+    if kind == "manifest" {
+        let arity = c.field("arity")?.as_u64()?
+        let mask: Option<u64> = .Some(0)
+        if c.opt_field("mask")? is .Some(value) { mask = try { value.as_u64()? } }
+        if try { gts.descriptor_header(arity,mask)? } is .Err(e) { return shape_error(e) }
+    } else if kind == "nesting" {
+        let depth = c.field("depth")?.as_u64()?
+        if try { gts.admit_descriptor(false,depth,0,0,std.u64.MAX)? } is .Err(e) { return shape_error(e) }
+    } else {
+        let encoded = c.field("encoded")?.as_u64()?
+        let decoded = c.field("decoded")?.as_u64()?
+        if kind == "admit" {
+            let page = if c.opt_field("page")? is .Some(p) { p.as_bool()? } else { false }
+            let limit = c.field("caller_decoded")?.as_u64()?
+            if try { gts.admit_descriptor(page,0,encoded,decoded,limit)? } is .Err(e) { return shape_error(e) }
+        } else if kind == "page" {
+            let b = std.bytes.Bytes.new()
+            b.push_bytes(b"\x82\x02\x83\x04")
+            snap_uint(mut b,c.field("level")?.as_u64()?)
+            encode_shape(mut b,c.field("children")?,0)?
+            let offset = c.field("parent_offset")?.as_u64()?
+            let page = match try { gts.descriptor_page(b,offset,encoded,decoded)? } {
+                .Ok(value) => move value
+                .Err(e) => { return shape_error(e) }
+            }
+            if !page.supported { return "unsupported" }
+        } else { fail BadExpectation {} }
+    }
+    "ok"
+}

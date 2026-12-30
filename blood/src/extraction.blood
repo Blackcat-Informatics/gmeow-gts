@@ -1,0 +1,125 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Map one component, enforcing the portable ceiling even on a host
+/// that supports longer names. The second result gives a refusal.
+pub fn portable_name(bytes: [u8], reversible: bool, limit: u64) -> (str, str) {
+    if bytes.is_empty() || bytes == b"." || bytes == b".." { return ("", "invalid_archive_component") }
+    if reversible {
+        if bytes.len() > 125 || 5 + 2 * bytes.len() > limit { return ("", "component_too_long") }
+        return ("gts2~${std.enc.hex_str_in(bytes, .Upper)}", "")
+    }
+    for b in bytes {
+        if b < 32 || b == 47 || b == 92 || b == 60 || b == 62 || b == 58 || b == 34 || b == 124 || b == 63 || b == 42 {
+            return ("", "host_forbidden_byte")
+        }
+    }
+    let .Ok(name) = (try { std.text.from_utf8_slice(bytes)? }) else { return ("", "host_not_utf8") }
+    if name.ends_with(".") || name.ends_with(" ") { return ("", "host_trailing_dot_or_space") }
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 46 { end += 1 }
+    while end > 0 && bytes[end - 1] == 32 { end -= 1 }
+    let stem = std.text.ascii_upper_str(name[0..end].clone())
+    if stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL"
+        || stem.len() == 4 && (stem.starts_with("LPT") || stem.starts_with("COM")) && stem.byte(3) >= 49 && stem.byte(3) <= 57 {
+        return ("", "host_reserved_name")
+    }
+    if bytes.len() > 255 || bytes.len() > limit { return ("", "component_too_long") }
+    (name.clone(), "")
+}
+
+/// One planned entry. The stored path uses lower-case hex per
+/// component so unsigned byte ordering is preserved.
+pub struct ExtractionEntry {
+    pub stored: Vec<str>
+    pub host: Vec<str> = []
+    pub kind: str
+    pub verified: bool
+    pub hard: Vec<str> = []
+    pub target: Vec<u8> = []
+    pub metadata: [bool; 5]
+}
+
+/// Compare paths by component, placing a proper prefix first.
+pub fn path_order(a: [str], b: [str]) -> std.Ordering {
+    for i in 0..a.len() {
+        if i == b.len() { return .Greater }
+        let order = a[i].cmp(b[i])
+        if order != .Equal { return order }
+    }
+    a.len().cmp(b.len())
+}
+
+priv fn host_kind(entries: [ExtractionEntry], path: [str]) -> str {
+    for entry in entries {
+        if entry.host.view_of() == path { return entry.kind.clone() }
+    }
+    ""
+}
+
+/// Return an empty reason only for a confined exact-mode link.
+/// Check the current directory before consuming even a parent step.
+pub fn symbolic_target(entries: [ExtractionEntry], link: ExtractionEntry, reversible: bool) -> str {
+    if reversible { return "symlink_mapping_undefined" }
+    if link.host.is_empty() || link.target.is_empty() || link.target.contains(0) || link.target.contains(92) {
+        return "symlink_target_invalid"
+    }
+    let .Ok(text) = (try { std.text.from_utf8_slice(link.target)? }) else { return "symlink_target_invalid" }
+    if text.starts_with("/") || text.len() >= 2 && text.byte(1) == 58 { return "symlink_escape" }
+    let path = link.host.clone()
+    let _ = path.pop() catch { std.NotFound { .. } => { return "symlink_escape" } }
+    for part in text.split("/") {
+        if !path.is_empty() && host_kind(entries, path) != "directory" { return "symlink_target_not_plain" }
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if path.is_empty() { return "symlink_escape" }
+            let _ = path.pop() catch { std.NotFound { .. } => { return "symlink_escape" } }
+        } else { path.push(part.clone()) }
+    }
+    if path.len() < link.host.len() && link.host[0..path.len()] == path.view_of() { return "symlink_loop" }
+    let kind = host_kind(entries, path)
+    if kind == "" || kind == "symlink" { return "symlink_target_not_plain" }
+    ""
+}
+
+/// Entry index in stored order and whether the step applies metadata.
+@derive(Copy)
+pub struct ConstructionStep {
+    pub entry: u64
+    pub metadata: bool
+}
+
+/// Schedule an already validated tree in stored order within a phase.
+/// The shared inode receives metadata through its regular file.
+pub fn construction_order(entries: [ExtractionEntry]) -> Vec<ConstructionStep> {
+    let result: Vec<ConstructionStep> = []
+    let directories: Vec<u64> = []
+    for i in 0..entries.len() {
+        if entries[i].kind == "directory" { directories.push(i) }
+    }
+    directories.sort_by { a, b => {
+        let order = entries[a].stored.len().cmp(entries[b].stored.len())
+        if order == .Equal { a.cmp(b) } else { order }
+    } }
+    for i in directories {
+        if !entries[i].stored.is_empty() { result.push(ConstructionStep { entry: i, metadata: false }) }
+    }
+    for phase in 0..5 {
+        for i in 0..entries.len() {
+            let kind = entries[i].kind
+            if kind == "directory" { continue }
+            let step: u64 = match kind { "regular" => 0, "hardlink" => 1, "symlink" => 3, _ => 2 }
+            if step == phase || phase == 4 && kind != "hardlink" {
+                result.push(ConstructionStep { entry: i, metadata: phase == 4 })
+            }
+        }
+    }
+    directories.sort_by { a, b => {
+        let order = entries[b].stored.len().cmp(entries[a].stored.len())
+        if order == .Equal { a.cmp(b) } else { order }
+    } }
+    for i in directories { result.push(ConstructionStep { entry: i, metadata: true }) }
+    result
+}

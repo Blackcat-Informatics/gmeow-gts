@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct LegacyCodec {
+    name: str
+    dictionary: Option<gts.cbor.Span> = .None
+}
+
+priv struct SourceCatalog {
+    codecs: Map<u64, LegacyCodec> = Map.new()
+    encryption: Set<u64> = Set.new()
+    extensions: Map<u64, LegacyMap> = Map.new()
+}
+
+priv fn source_catalog(mut w: gts.cbor.Walker, d: [u8], header: LegacyMap) -> SourceCatalog
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let catalog = SourceCatalog {}
+    let .Some(s) = header.fields.get_cloned("cat") else { return catalog }
+    let .Whole(h) = gts.cbor.read_head(d, s.from) else { fail OutsideSourceView {} }
+    if h.major != 5 || h.info >= 28 { fail OutsideSourceView {} }
+    let at = s.from + h.size
+    for i in 0..h.arg {
+        let id = gts.cbor.read_uint(d, mut at)?
+        let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
+        let spec = legacy_map(mut w, d, at, end)?
+        at = end
+        let name = source_string(d, legacy_field(spec, "name")) ?? ""
+        let cls = source_string(d, legacy_field(spec, "cls")) ?? ""
+        for key in spec.fields.keys_view() {
+            if key != "cls" && key != "name" && key != "dct" && key != "p" {
+                catalog.extensions.insert(id, spec.clone())
+                break
+            }
+        }
+        if cls == "encrypt" {
+            catalog.encryption.insert(id)
+            continue
+        }
+        let codec = LegacyCodec { name }
+        if spec.fields.get_cloned("dct") is .Some(key) {
+            let .Some(tag) = source_string(d, key) else { continue }
+            let .Some(dict) = header.fields.get_cloned("dct") else { continue }
+            let entries = legacy_map(mut w, d, dict.from, dict.to)?
+            let .Some(value) = entries.fields.get_cloned(tag) else { continue }
+            let pos = value.from
+            codec.dictionary = .Some(gts.cbor.read_bytes(d, mut pos)?)
+        }
+        catalog.codecs.insert(id, move codec)
+    }
+    catalog
+}
+
+priv enum SourcePayload {
+    Direct(u64)
+    Decoded(Vec<u8>)
+    MissingKey
+    Unavailable
+    Limit
+}
+
+priv fn dictionary_decode(raw: [u8], encoded: [u8], limit: u64) -> Vec<u8> fails { std.compress.zstd.Error } {
+    let dict = if raw.len() >= 4 && raw[..4] == b"\x37\xa4\x30\xec" {
+        std.compress.zstd.Dict.parse(raw)?
+    } else { std.compress.zstd.Dict.raw_content(raw) }
+    std.compress.zstd.decompress_with_dict(encoded, dict, limit)?
+}
+
+priv fn source_payload(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, catalog: SourceCatalog, limit: u64) -> SourcePayload
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    source_payload_with_header(mut w,d,d,m,catalog,limit)?
+}
+
+// Catalogue spans address the segment header even when the frame arrives separately.
+priv fn source_payload_with_header(mut w: gts.cbor.Walker, header: [u8], d: [u8], m: LegacyMap,
+    catalog: SourceCatalog, limit: u64) -> SourcePayload fails { OutsideSourceView, gts.cbor.Violation } {
+    let .Some(x) = m.fields.get_cloned("x") else { return .Direct(direct_size(d, m)?) }
+    if source_major(d, x) != 4 { return .Unavailable }
+    let chain = source_array(mut w, d, x)?
+    let value = legacy_field(m, "d")
+    if chain.is_empty() { return .Direct(direct_size(d, m)?) }
+    if source_major(d, value) != 2 { return .Unavailable }
+    let at = value.from
+    let span = gts.cbor.read_bytes(d, mut at)?
+    let bytes = d[span.from..span.to].to_vec()
+    let length = chain.len()
+    while length > 0 {
+        length -= 1
+        at = chain[length].from
+        if source_major(d, chain[length]) != 0 { return .Unavailable }
+        let id = gts.cbor.read_uint(d, mut at)?
+        if catalog.encryption.contains(id) { return .MissingKey }
+        let .Some(codec) = catalog.codecs.get_view(id) else { return .Unavailable }
+        let bound = limit
+        if codec.name == "gzip" {
+            let gzip = try { std.compress.gzip.decompress(bytes, bound)? }
+            if gzip is .Err(.OutputTooLarge) { return .Limit }
+            let .Ok(decoded) = gzip else { return .Unavailable }
+            bytes = move decoded
+        } else if codec.name == "zstd" {
+            let result = try {
+                if codec.dictionary is .Some(dict) { dictionary_decode(header[dict.from..dict.to], bytes, bound)? }
+                else { std.compress.zstd.decompress(bytes, bound)? }
+            }
+            if result is .Err(.OutputTooLarge) { return .Limit }
+            if result is .Err(.WindowTooLarge) { fail OutsideSourceView {} }
+            let .Ok(decoded) = result else { return .Unavailable }
+            bytes = move decoded
+        } else if codec.name != "identity" { return .Unavailable }
+        if bytes.len() > limit { return .Limit }
+    }
+    .Decoded(move bytes)
+}

@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn endpoint(item: std.json.Cursor) -> gts.TypedValue fails { std.json.Bad, BadExpectation } {
+    let pair = item
+    if next_part(mut pair)?.as_u64()? != 2 { fail BadExpectation {} }
+    .Uint(next_part(mut pair)?.as_u64()?)
+}
+
+priv fn summary_test(selection: std.json.Cursor) -> gts.SummaryTest fails { std.json.Bad, BadExpectation } {
+    let fields = selection.field("test")?
+    let kind = selection.field("kind")?.as_u64()?
+    if kind == 1 {
+        let predicate = next_part(mut fields)?.as_str()?.clone()
+        let low = endpoint(next_part(mut fields)?)?
+        let high = endpoint(next_part(mut fields)?)?
+        return .Range { predicate, low, high }
+    }
+    if kind != 2 || next_part(mut fields)?.as_u64()? != 1 { fail BadExpectation {} }
+    .Member(gts.SummaryTerm.iri(next_part(mut fields)?.as_str()?))
+}
+
+priv fn summary_outcome(word: str) -> gts.IndexComparison fails { BadExpectation } {
+    if word == "verified" { return .Verified }
+    if word == "unverified" { return .Unverified }
+    fail BadExpectation {}
+}
+
+/// The shared summary input defines 0 as urn:s, 1 as urn:p and
+/// 2 as unsigned 7. Compare the delivered terms by identity since
+/// the canonical dictionary gives the two IRIs different ids.
+priv fn summary_quad(report: gts.Report, rows: std.json.Cursor) -> bool fails { std.json.Bad, BadExpectation } {
+    let list = rows
+    let row = next_part(mut list)?
+    for id in 0..3 { if next_part(mut row)?.as_u64()? != id { fail BadExpectation {} } }
+    if list.next_elem()? is .Some(_) { fail BadExpectation {} }
+    let .Some(content) = report.content else { return false }
+    let .Some(values) = report.values else { return false }
+    if content.lines.len() != 1 { return false }
+    let .Quad(q) = content.lines[0] else { return false }
+    q.graph == .None && content.terms[q.subject] == .Iri("urn:s")
+        && content.terms[q.predicate] == .Iri("urn:p")
+        && content.terms[q.object] is .Value(i) && values[i].value == .Uint(7)
+}
+
+priv fn summary_case(mut run: Run, dir: str, c: std.json.Cursor) needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
+} {
+    if c.field("read")?.field("registry_version")?.as_u64()? != 3 {
+        skip(mut run, "summary for a historical reader")
+        return
+    }
+    let label = c.field("label")?.as_str()?
+    let result = c.field("result")?
+    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let capacity = read_capacity(c.field("capacity")?)?
+    let keys = offered_keys(c)? ?? gts.VerificationKeys {}
+    let observation = gts.observe_with_keys(input, capacity, keys) catch {
+        _ => { fail BadExpectation {} }
+    }
+    let ok = true
+    if c.opt_field("selection")? is .Some(selection) {
+        let query = summary_test(selection)?
+        let actual = observation.select_summary(observation.digest(), 0, 3, query)
+        let out = std.bytes.Bytes.new()
+        actual.encode(mut out)
+        run.summary_tests += 1
+        if std.enc.hex_str(out) != result.field("selection_hex")?.as_str()? {
+            run.lines.push_str("mismatch summary selection [$label] actual ${std.enc.hex_str(out)}\n")
+            ok = false
+        }
+    }
+    let report = observation.into_report()
+    if report.segments.len() != 1 || report.segments[0].frames.len() < 3 { ok = false }
+    else {
+        let s = report.segments[0]
+        let frame = s.frames[2]
+        if result.opt_field("finding")? is .Some(one) {
+            let fields = one
+            let code = next_part(mut fields)?.as_str()?
+            let reason = next_part(mut fields)?.as_str()?
+            if !same_issue(s, 3, code, reason)? { ok = false }
+        } else if !frame.findings.is_empty() { ok = false }
+        if result.opt_field("fold")? is .Some(fold) {
+            if fold.kind()? == .Array {
+                if frame.fold != .Opaque(.Malformed) { ok = false }
+            } else if fold.as_str()? != "not_content" || frame.fold != .NotContent { ok = false }
+        }
+        if result.opt_str("range")? is .Some(range) {
+            if s.summaries.len() != 1 || s.summaries[0].range != .Some(summary_outcome(range)?)
+                || s.summaries[0].membership != .Some(summary_outcome(result.field("membership")?.as_str()?)?) {
+                ok = false
+            }
+        }
+        if result.opt_field("quad_ids")? is .Some(rows) && !summary_quad(report, rows)? { ok = false }
+    }
+    run.summary_cases += 1
+    if !ok {
+        run.summary_errors += 1
+        run.lines.push_str("mismatch summary case [$label]\n")
+    }
+}

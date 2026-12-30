@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// P5 §4.7 uses the same term digest as §4.5. All tuple text is
+/// ASCII, including the empty-array key for deferred resolution.
+priv fn residual_key(family: u64) -> [u8; 32] {
+    if family == 6 { return [0; 32] }
+    std.crypto.sha256(b"\x80")
+}
+
+priv fn source_tuple(tag: str, fields: u64) -> std.bytes.Bytes {
+    let t = std.bytes.Bytes.new()
+    put_array(mut t, fields + 1)
+    source_text(mut t, tag)
+    t
+}
+
+priv fn direct_tuple(tag: str, digest: [u8; 32]) -> std.bytes.Bytes {
+    let t = source_tuple(tag, 1)
+    put_bytes(mut t, digest)
+    t
+}
+
+priv fn target_tuple(tag: str, encoded: [u8]) -> std.bytes.Bytes {
+    let t = source_tuple(tag, 1)
+    t.push_bytes(encoded)
+    t
+}
+
+priv fn part_tuple(i: u64, digest: [u8; 32]) -> std.bytes.Bytes {
+    let t = source_tuple("part", 2)
+    put_uint(mut t, i)
+    put_bytes(mut t, digest)
+    t
+}
+
+priv fn graph_tuple(
+    tag: str, graph: Option<[u8; 32]>, terms: [[u8; 32]],
+) -> std.bytes.Bytes {
+    let t = source_tuple(tag, terms.len() + 1)
+    if graph is .Some(g) { put_bytes(mut t, g) } else { t.push_byte(0x40) }
+    for digest in terms { put_bytes(mut t, digest) }
+    t
+}
+
+priv fn qualified_source(digest: [u8; 32]) -> std.bytes.Bytes {
+    let t = std.bytes.Bytes.new()
+    t.push_bytes(b"\x82\x01")
+    put_bytes(mut t, digest)
+    t
+}
+
+priv fn hide_tuple(kind: u64, terms: [[u8; 32]], target: [u8]) -> std.bytes.Bytes {
+    let t = source_tuple("hide", 1)
+    put_array(mut t, 2)
+    put_uint(mut t, kind)
+    let required = statement_slots(kind)
+    if required > 0 {
+        put_array(mut t, required + 1)
+        for i in 0..required { put_bytes(mut t, terms[i]) }
+        if terms.len() == required { t.push_bytes(b"\x81\x01") }
+        else {
+            t.push_bytes(b"\x82\x02")
+            put_bytes(mut t, terms[required])
+        }
+    } else if kind != 5 {
+        if kind == 8 { put_array(mut t, 2) }
+        put_bytes(mut t, terms[0])
+    }
+    t.push_bytes(target)
+    t
+}
+
+/// Add the bias in two limbs. A negative CBOR argument a represents
+/// -1-a, so the low limb of its biased value is MAX-a.
+priv fn ordered_source_key(value: TypedValue) -> [u8; 32] {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(value_kind(value).to_u8())
+    match value {
+        .Bool(b) => {
+            out.push_u64_be(0)
+            out.push_u64_be(if b { 1 } else { 0 })
+        }
+        .Uint(n) => {
+            out.push_u64_be(0)
+            out.push_u64_be(n)
+        }
+        .Int { negative, argument } => {
+            out.push_u64_be(if negative { 0 } else { 1 })
+            out.push_u64_be(if negative { std.u64.MAX - argument } else { argument })
+        }
+        .Time { seconds, nanoseconds } => {
+            out.push_u32_be(if seconds < 0 { 0 } else { 1 })
+            out.push_u64_be(if seconds < 0 { std.u64.MAX - (-1i64 - seconds).to_u64() } else { seconds.to_u64() })
+            out.push_u32_be(nanoseconds)
+        }
+        .Octets(bytes) => {
+            let hash = std.crypto.sha256(bytes)
+            out.push_bytes(hash[..16])
+        }
+    }
+    let key: [u8; 32] = [0; 32]
+    for i in 0..17 { key[i] = out.byte(i) }
+    key
+}

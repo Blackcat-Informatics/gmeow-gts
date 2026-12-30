@@ -1,0 +1,293 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn singleton(nodes: [Vertex], i: u64) -> bool {
+    let c = nodes[i].colour
+    (i == 0 || nodes[i - 1].colour != c) && (i + 1 == nodes.len() || nodes[i + 1].colour != c)
+}
+
+/// Restrict the two parent partitions in their own order. Free
+/// occurrences alone connect the lines of each nested call.
+priv fn restrict_cells(cells: Cells, rows: [Vertex], free: [MaskedLine]) -> Vec<Cells> {
+    let children: Vec<Cells> = []
+    let group: Map<u64, u64> = Map.new()
+    let index = Vec.filled<u64>(rows.len(), 0)
+    for part in move connected(free) {
+        let n = children.len()
+        children.push(Cells {})
+        for j in part {
+            index[j] = n
+            for id in free[j].nodes { group.insert(id, n) }
+        }
+    }
+    for node in cells.nodes {
+        if group.get_cloned(node.id) is .Some(i) { children[i].nodes.push(node) }
+    }
+    for j in 0..rows.len() { children[index[j]].lines.push(rows[j]) }
+    children
+}
+
+/// Compute the fixing and entry sort charges from the partition.
+/// A repeated free leaf costs one removed incidence, but adds one
+/// position to the fixed encoding for every occurrence.
+priv fn fixing_debit(
+    lines: [MaskedLine], cells: Cells, path: Map<u64, u64>, mut credit: LabellingCredit,
+) -> u64 needs { ReadSignal } fails { ReadStopped } {
+    let removed: Set<u64> = Set.new()
+    for i in 0..cells.nodes.len() {
+        if singleton(cells.nodes, i) { removed.insert(cells.nodes[i].id) }
+    }
+    let units = removed.len()
+    let count: u64 = 0
+    let scan: u64 = 0
+    for v in cells.lines {
+        let line = lines[v.id]
+        let full = true
+        let seen: Set<u64> = Set.new()
+        for id in line.nodes {
+            if path.contains(id) { continue }
+            if !removed.contains(id) { full = false }
+            else if seen.insert(id) { units += 1 }
+        }
+        if full {
+            let cost = start_cost(line) + line.nodes.len()
+            count += 1
+            scan += 1 + cost
+        }
+    }
+    debit(mut credit, units + scan)?
+    debit_product(mut credit, rounds(count), scan)?
+    units + scan
+}
+
+priv fn first_rank(ranks: Map<u64, u64>, cells: Cells) -> u64 {
+    let rank = std.u64.MAX
+    for v in cells.nodes { rank = std.num.min(rank, ranks.get_cloned(v.id) ?? std.u64.MAX) }
+    assert rank != std.u64.MAX
+    rank
+}
+
+/// Fix singleton cells in colour order. A stopped child pays for
+/// entries, but neither pays for nor discovers the free remainder.
+priv fn fix_singletons(
+    ranks: Map<u64, u64>, lines: [MaskedLine], cells: Cells, mut path: Map<u64, u64>,
+    best: Option<Certificate>, mut credit: LabellingCredit, mut charge: u64,
+) -> Option<Fixing> needs { ReadSignal } fails { ReadStopped } {
+    charge = fixing_debit(lines, cells, path, mut credit)?
+    let work = Fixing {}
+    for i in 0..cells.nodes.len() {
+        if singleton(cells.nodes, i) {
+            let id = cells.nodes[i].id
+            path.insert(id, path.len())
+            work.fixed.push(id)
+        }
+    }
+    let rows: Vec<Vertex> = []
+    let free: Vec<MaskedLine> = []
+    for v in cells.lines {
+        let line = lines[v.id]
+        let rest = MaskedLine {}
+        for id in line.nodes {
+            if !path.contains(id) { rest.nodes.push(id) }
+        }
+        if !rest.nodes.is_empty() {
+            rows.push(v)
+            free.push(move rest)
+        } else {
+            let largest: u64 = 0
+            let .Some(bytes) = fixed_line(line, path, 0, mut largest) else { return .None }
+            let entry = std.bytes.Bytes.with_capacity(8 + bytes.len())
+            entry.push_u64_be(largest)
+            entry.push_bytes(bytes)
+            work.entries.push(move entry)
+        }
+    }
+    work.entries.sort_by { a, b => byte_order(a, b) }
+    if best is .Some(c) {
+        let s = c.levels[0].count
+        if work.fixed.len() > s || work.fixed.len() == s && entry_order(work.entries, c.levels[0].entries) == .Greater {
+            for id in work.fixed { let _ = path.remove(id) }
+            return .None
+        }
+    }
+    if !rows.is_empty() {
+        debit(mut credit, cells.nodes.len() - work.fixed.len() + rows.len())?
+        work.pending = restrict_cells(cells, rows, free)
+        let largest: u64 = 0
+        for part in work.pending { largest = std.num.max(largest, part.nodes.len() + part.lines.len()) }
+        work.split_units = cells.nodes.len() - work.fixed.len() + rows.len() - largest
+        charge = add(charge, work.split_units)
+        // Pop in ascending source order.
+        work.pending.sort_by { a, b => first_rank(ranks, b).cmp(first_rank(ranks, a)) }
+    }
+    .Some(move work)
+}
+
+priv struct Call {
+    first: u64
+    cells: Cells
+    choices: Vec<u64> = []
+    next: u64 = 0
+    work: Fixing = Fixing {}
+    incomplete: bool = false
+    best: Option<Certificate> = .None
+    attaining: Vec<u64> = []
+    witnesses: Vec<Certificate> = []
+    maps: Classes = Classes {}
+}
+
+priv fn new_call(ranks: Map<u64, u64>, move cells: Cells) -> Call {
+    let first = first_rank(ranks, cells)
+    let branch = for i in 0..cells.nodes.len() {
+        if singleton(cells.nodes, i) { break false }
+    } else { true }
+    let choices: Vec<u64> = []
+    if branch {
+        for v in cells.nodes {
+            if v.colour != cells.nodes[0].colour { break }
+            choices.push(v.id)
+        }
+        choices.sort_by { a, b => (ranks.get_cloned(a) ?? std.u64.MAX).cmp(ranks.get_cloned(b) ?? std.u64.MAX) }
+    }
+    Call { first, cells: move cells, choices: move choices }
+}
+
+/// Combine the current twin relation with every map of already
+/// completed children. Skipped and stopped predecessors count as visits.
+priv fn skip_known(mut call: Call, twins: Classes) {
+    if call.next == 0 || call.next >= call.choices.len() { return }
+    let classes = target_classes(call, twins)
+    let visited: Set<u64> = Set.new()
+    for i in 0..call.next { visited.insert(root_of(classes, call.choices[i])) }
+    while call.next < call.choices.len() && visited.contains(root_of(classes, call.choices[call.next])) {
+        call.next += 1
+    }
+}
+
+priv fn remember(
+    mut call: Call, lines: [MaskedLine], c: Certificate, mut credit: LabellingCredit,
+) needs { ReadSignal } fails { ReadStopped } {
+    debit_product(mut credit, call.witnesses.len(), 1 + blocks_of_eight(c.bytes))?
+    for witness in call.witnesses {
+        if certificate_order(witness, c) == .Equal {
+            check_map(lines, call.cells, witness.order, c.order, false, mut call.maps, mut credit)?
+            return
+        }
+    }
+    if call.witnesses.len() < std.num.max(4194304 / call.cells.nodes.len(), 8) {
+        call.witnesses.push(c.clone())
+    }
+}
+
+priv fn target_classes(call: Call, twins: Classes) -> Classes {
+    let classes = call.maps.clone()
+    for id in call.choices { join_nodes(mut classes, id, root_of(twins, id)) }
+    classes
+}
+
+/// The walk can retain fewer witnesses than there are equal children.
+/// Count the union of the orbits of every visited minimum, including
+/// twins and members skipped before the final minimum was known.
+priv fn finish_call(move call: Call, twins: Classes) -> Option<Certificate> {
+    let .Some(best) = std.mem.replace(mut call.best, .None) else { return .None }
+    let certificate = move best
+    if !call.choices.is_empty() {
+        let classes = target_classes(call, twins)
+        let roots: Set<u64> = Set.new()
+        for id in call.attaining { roots.insert(root_of(classes, id)) }
+        certificate.levels[0].target = call.choices.len()
+        for id in call.choices {
+            if roots.contains(root_of(classes, id)) { certificate.levels[0].attaining += 1 }
+        }
+    }
+    certificate.maps = move call.maps
+    .Some(move certificate)
+}
+
+/// L1 §§7.10 and 8.3. Both passes use the same explicit stack.
+/// A first failure leaves its siblings to visit but supplies no
+/// certificate to its parent. The walk retains the first minimum.
+priv fn search_component(
+    ranks: Map<u64, u64>, lines: [MaskedLine], move cells: Cells, first_pass: bool,
+    mut failures: Vec<FailureSite>, mut credit: LabellingCredit, mut walk: Walk,
+) -> Option<Certificate> needs { ReadSignal } fails { ReadStopped } {
+    let twins = twin_index(lines, cells)
+    let stack: Vec<Call> = [new_call(ranks, move cells)]
+    let path: Map<u64, u64> = Map.new()
+    let result: Option<Certificate> = .None
+    while (try stack.pop()).ok() is .Some(call) {
+        if !call.work.fixed.is_empty() {
+            if std.mem.replace(mut result, .None) is .Some(child) { call.work.nested.push(move child) }
+            else { call.incomplete = true }
+        } else {
+            let branch = !call.choices.is_empty()
+            let twin_units: u64 = 0
+            let failed = first_pass && branch && !test_twins(mut twins, lines, call.choices, true, mut credit, mut twin_units)?
+            if first_pass { walk.guarantee_twins = add(walk.guarantee_twins,twin_units) }
+            if failed {
+                failures.push(FailureSite {
+                    path_position: path.len(), tied_cell: call.choices.len(), first: call.choices[0],
+                })
+                continue
+            }
+            let current = call.cells.clone()
+            if branch {
+                let id = call.choices[call.next]
+                call.next += 1
+                refine_cells(lines, mut current, .Some(id), mut credit)?
+                if !first_pass {
+                    walk.charges.refine = add(walk.charges.refine, current.refine_units)
+                    if !walk_charge(mut walk, current.refine_units) { return .None }
+                }
+            }
+            let charge: u64 = 0
+            let fixed = fix_singletons(ranks, lines, current, mut path, call.best, mut credit, mut charge)?
+            if !first_pass {
+                let split = if fixed is .Some(w) { w.split_units } else { 0 }
+                walk.charges.split = add(walk.charges.split, split)
+                walk.charges.fix_sum = add(walk.charges.fix_sum, charge - split)
+                if !walk_charge(mut walk, charge) { return .None }
+            }
+            let .Some(work) = fixed else {
+                assert call.best is .Some(_)
+                skip_known(mut call, twins.classes)
+                if call.next < call.choices.len() { stack.push(move call) }
+                else {
+                    result = finish_call(move call, twins.classes)
+                }
+                continue
+            }
+            if branch { work.refine_units = current.refine_units }
+            call.work = move work
+            if !first_pass && call.next == 1 {
+                let _ = test_twins(mut twins, lines, call.choices, false, mut credit, mut twin_units)?
+                walk.charges.twin = add(walk.charges.twin, twin_units)
+                if !walk_charge(mut walk, twin_units) { return .None }
+            }
+        }
+        if (try call.work.pending.pop()).ok() is .Some(next) {
+            stack.push(move call)
+            stack.push(new_call(ranks, move next))
+            continue
+        }
+        for id in call.work.fixed { let _ = path.remove(id) }
+        if call.incomplete { continue }
+        let candidate = assemble(lines, call.cells, call.first, std.mem.replace(mut call.work, Fixing {}),
+            mut call.maps, mut credit)?
+        if !first_pass && !call.choices.is_empty() { remember(mut call, lines, candidate, mut credit)? }
+        let order = if call.best is .Some(prior) { certificate_order(candidate, prior) } else { Ordering.Less }
+        if order == .Less {
+            call.attaining.clear()
+            call.best = .Some(move candidate)
+        }
+        if order != .Greater && !call.choices.is_empty() { call.attaining.push(call.choices[call.next - 1]) }
+        if !first_pass { skip_known(mut call, twins.classes) }
+        if !first_pass && call.next < call.choices.len() { stack.push(move call) }
+        else {
+            result = finish_call(move call, twins.classes)
+        }
+    }
+    result
+}

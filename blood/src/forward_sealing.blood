@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Caller keys, verification credit and failed openings span the
+/// entire read. The layout and key assignments belong to one segment.
+priv struct ForwardSealing {
+    input: SealingInput = SealingInput {}
+    openings: Openings = Openings {}
+    verifier: Verifier
+}
+
+priv struct ForwardKey {
+    source: u64
+    record: KeyRecord
+    eligible: Vec<u64> = []
+    /// Whether a sealed frame before this one already names the index of the key.
+    used: bool = false
+    resolution: ResolutionState = .Pending
+}
+
+priv struct ForwardOpening {
+    index: u64
+    report: FrameReport
+    inner: Option<u64> = .None
+    missing: bool = false
+}
+
+priv struct ForwardSeal {
+    source: u64
+    index: u64
+    sv: [u8; 32]
+    envelope: Envelope
+    report: FrameReport
+}
+
+/// Take ownership of the sealing input, validating it before reading
+/// the first byte. On success arrange for wipe() at the end of the
+/// read, including on any early return. Failure erases the input.
+pub fn ForwardFrames.with_sealing(
+    cap: Capacity, move input: SealingInput,
+) -> ForwardFrames fails { ReadStopped, SealingInputRefused } {
+    let f = ForwardFrames.new(0, cap)
+    let keys = move input
+    let o = Openings {}
+    defer keys.wipe()
+    defer wipe_openings(mut o)
+    provide { ReadSignal.Clear } {
+        validate_sealing(mut f.sealing.verifier, keys, mut o)?
+    }
+    f.sealing.input = std.mem.replace(mut keys, SealingInput {})
+    f.sealing.openings = std.mem.replace(mut o, Openings {})
+    move f
+}
+
+/// Erase the supplied keys, expanded recipient keys and resolved secrets.
+/// Do not continue a read after wiping the keys.
+pub fn ForwardFrames.wipe(mut f: ForwardFrames) {
+    f.sealing.input.wipe()
+    wipe_openings(mut f.sealing.openings)
+    f.sealing.openings = Openings {}
+}
+
+/// Retain the verified ciphertext by ordinary ordinal. Only the
+/// layout, envelope and seal commitment are needed from the wire.
+priv fn pending_seal(
+    f: ForwardFrames, d: [u8], e: Envelope, link: ForwardLink, p: ForwardPayload, source: u64, index: Option<u64>,
+) -> Option<ForwardSeal> {
+    let .Some(i) = index else { return .None }
+    if f.order.stopped || e.storage != .Plain || try { seal_values(d, e, source, f.order.keys.len())? } is .Err(_) {
+        return .None
+    }
+    let report = FrameReport {
+        position: p.position, offset: link.offset, length: e.end - e.start, frame_type: e.frame_type,
+        transparent: false, effective_identifier: link.effective, link: link.link, payload: p.state,
+        charged_through_item: 0, stored: p.stored, findings: [],
+    }
+    let sv = stored_id(d, gts.cbor.Span { from: e.at[5] - 32, to: e.at[5] })
+    .Some(ForwardSeal { source, index: i, sv, envelope: e.clone(), report: move report })
+}
+
+priv fn forward_key(
+    mut f: ForwardFrames, index: u64, mut report: FrameReport,
+) -> ResolutionState needs { ReadSignal } fails { ReadStopped } {
+    if f.order.keys[index].resolution is .Pending {
+        let source = f.order.keys[index].source
+        let record = f.order.keys[index].record
+        let eligible = f.order.keys[index].eligible
+        let resolution = resolve_key_bytes(mut f.sealing.verifier, mut f.sealing.openings,
+            f.sealing.input.segment_keys, f.order.header, record, eligible, f.direct[source].bytes, mut report)?
+        f.order.keys[index].resolution = resolution
+        f.order.keys[index].record.recipients = []
+    }
+    f.order.keys[index].resolution
+}
+
+/// Open a linked or healed sealed frame once. Use the same inner
+/// grammar, payload checks and decoded-byte credit as the outer walk.
+/// A depth refusal also suppresses the preceding frame item.
+priv fn deliver_sealed(
+    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, move data: ForwardSeal,
+    mut recovery: ForwardRecovery,
+) needs { ReadSignal } fails { ReadStopped } {
+    let report = move data.report
+    if report.link == .Broken {
+        report.link = .Healed
+        report.effective_identifier = .Some(frame.identifier)
+    }
+    report.charged_through_item = recovery.charged()
+    let resolution = forward_key(mut f, data.index, mut report)?
+    let .Ready(key) = resolution else {
+        batch.openings.push(ForwardOpening { index: data.index, report: move report, missing: resolution is .Missing })
+        return
+    }
+    let k = f.order.keys[data.index].record
+    let ciphertext = f.direct[data.source].bytes
+    let request = SealInput {
+        key, ad: seal_ad(f.order.header, k.id, k.context, data.index, data.source), sv: data.sv,
+        payload: gts.cbor.Span { from: 0, to: ciphertext.len() },
+    }
+    let result = decrypt_frame(mut f.sealing.verifier, mut f.sealing.openings, ciphertext, request, mut report)?
+    let .Some(plain) = move result else {
+        batch.openings.push(ForwardOpening { index: data.index, report: move report })
+        return
+    }
+    let bytes = move plain
+    defer bytes.zeroize()
+    let s = empty_segment()
+    s.registry = f.links.registry
+    s.id = f.order.header
+    s.report.frames.push(move report)
+    s.states.push(FrameState {
+        envelope: move data.envelope, ordinary: true, detached: false, has_id: true, admitted: true, foreign_parity: false,
+    })
+    f.sealing.openings.decoded = Budget {
+        limit: recovery.max_bytes, total: recovery.total, refused: recovery.refused,
+    }
+    let cap = Capacity { decoded_bytes_per_frame: f.links.decoded_limit }
+    s.scope = std.mem.replace(mut f.scope, MarkScope {})
+    open_inner(mut s, 0, data.source, bytes, mut f.sealing.openings, cap, mut f.order.terms, mut f.formed, f.links.keys)
+    f.scope = move s.scope
+    recovery.total = f.sealing.openings.decoded.total
+    recovery.refused = f.sealing.openings.decoded.refused
+    let judged = s.report.frames[0].clone()
+    batch.openings.push(ForwardOpening { index: data.index, report: move judged, inner: s.states[0].inner })
+    for finding in batch.openings[batch.openings.len() - 1].report.findings {
+        if finding.reason == .Some(.NestingDepth) {
+            batch.items.truncate(batch.items.len() - 1)
+            return
+        }
+    }
+    if f.order.terms.stopped { f.order.stopped = true }
+    let members = std.mem.replace(mut s.states[0].members, [])
+    let check = deliver_members(mut batch, frame, f.links.keys, mut f.values, move members)
+    batch.openings[batch.openings.len() - 1].report.rebuilds = move check.rebuilds
+    if s.facts.remove(0) is .Some(facts) {
+        for run in facts.reserved { f.order.dictionary.reserved.push(run) }
+        let _ = deliver_graph(mut f.order, mut f.values, mut batch, frame, move facts, false)
+    }
+}

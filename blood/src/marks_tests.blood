@@ -1,0 +1,315 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+test "P7 a scope refusal leaves the global decoded charge, frame identity and next scope intact" {
+    let file: Vec<u8> = []
+    let w = Writer.for_marked_append(mut file, ReadOptions {}, [HostileMark { strains: 2 }])?
+    let _ = w.blob(b"abc", .None)
+    let _ = w.blob(b"d", .None)
+    let _ = w.blob(b"e", .None)
+    append(mut file, w.finish())
+    let tail = Writer.for_append(mut file, ReadOptions {})?
+    let _ = tail.blob(b"fg", .None)
+    append(mut file, tail.finish())
+    let options = ReadOptions { capacity: Capacity { decoded_bytes_per_read: 6 } }
+    let ignored = read(file, options)?
+    options.marks = .Some(MarkLimits { decoded_bytes_per_frame: 2, decoded_bytes_per_read: 1 })
+    let r = read(file, options)?
+    assert r.marks == options.marks
+    let frames = r.segments[0].frames
+    assert frames[0].payload == .Unchecked(.ExceedsCapacity) && frames[0].fold == .Opaque(.ExceedsCapacity)
+    assert frames[0].link == .Linked && frames[0].effective_identifier == ignored.segments[0].frames[0].effective_identifier
+    assert frames[0].findings[0].reason == .Some(.DecodedSize)
+    assert frames[1].payload == .Verified
+    assert frames[2].findings[0].reason == .Some(.TotalDecoded) && frames[2].findings[0].count == .Some(2)
+    let last = r.segments[1].frames[0]
+    assert last.findings[0].reason == .Some(.TotalDecoded) && last.findings[0].count == .Some(7)
+    assert ignored.segments[1].frames[0].findings[0].count == .Some(7)
+    assert r.left_out == 3 && ignored.left_out == 1
+    let walk = ForwardRead.new(options.capacity)
+    if options.marks is .Some(limits) { walk.honour(limits)? }
+    let at: u64 = 0
+    while at < file.len() { let _ = walk.next(file, mut at)? }
+    let result = walk.finish()?
+    assert result.marks == options.marks && result.left_out == 3
+    assert result.segments[0].frames[0].findings[0].reason == .Some(.DecodedSize)
+    assert result.segments[0].frames[1].payload == .Verified
+    assert result.segments[0].frames[2].findings[0].count == .Some(2)
+    assert result.segments[1].frames[0].findings[0].count == .Some(7)
+    options.capacity.decoded_bytes_per_read = 7
+    assert read(file, options)?.segments[1].frames[0].payload == .Verified
+}
+
+test "P7 displaced byte targets judge only covered folds and preserve all frame payloads" {
+    let w = Writer.new()
+    let _ = w.blob(b"inside", .None)
+    let file = w.finish()
+    let start = read(file, ReadOptions {})?.segments[0].frames[0].offset
+    let mark = HostileMark { strains: 1, target: .Bytes { offset: start + 1, length: 1 } }
+    let b = Writer.for_marked_append(mut file, ReadOptions {}, [mark])?
+    let _ = b.blob(b"after", .None)
+    append(mut file, b.finish())
+    let prefix = Writer.new()
+    let _ = prefix.blob(b"before", .None)
+    let joined = prefix.finish()
+    append(mut joined, file)
+    let options = ReadOptions { marks: .Some(MarkLimits { stored_bytes_per_frame: 0, labelled_lines: 0 }) }
+    let r = read(joined, options)?
+    assert r.left_out == 0 && r.segments.len() == 3
+    assert r.segments[0].content_digest is .Present(_) && r.segments[2].content_digest is .Present(_)
+    assert r.segments[1].content_digest == .Absent && r.content_digest == .Absent
+    assert r.findings[0].reason == .Some(.RefusalSize)
+    for s in r.segments { assert s.frames[0].payload == .Verified && s.frames[0].fold == .Folded }
+    let live = ForwardRead.new(Capacity {})
+    live.honour(MarkLimits {
+        stored_bytes_per_frame: 0, labelled_lines: 0, labelled_bytes_per_read: 0, labelling_units: 0,
+    })?
+    let at: u64 = 0
+    while at < joined.len() { let _ = live.next(joined,mut at)? }
+    let point = live.finish()?
+    assert point.segments.len() == 3 && point.left_out == 0
+    for segment in point.segments {
+        assert segment.frames[0].payload == .Verified && segment.frames[0].fold == .Folded
+    }
+    options.marks = .Some(MarkLimits { labelled_bytes_per_read: 0 })
+    let short = read(joined, options)?
+    assert short.findings[0].reason == .Some(.RefusalWeight)
+    assert short.segments[2].content_digest == r.segments[2].content_digest
+}
+
+test "P7 scoped formed and rebuilt refusals leave credit for later segments" {
+    let file: Vec<u8> = []
+    for i in 0..2 {
+        let w = if i == 0 {
+            Writer.for_marked_append(mut file, ReadOptions {}, [HostileMark { strains: 8 }])?
+        } else { Writer.for_append(mut file, ReadOptions {})? }
+        iri_run(mut w, 0, 3)
+        let _ = w.chunked_blob(b"abcd", 2, .None)?
+        append(mut file, w.finish())
+    }
+    let options = ReadOptions {
+        capacity: Capacity { formed_bytes_per_read: 3, rebuilt_bytes_per_read: 4 },
+        marks: .Some(MarkLimits { formed_bytes_per_read: 2, rebuilt_bytes_per_read: 3 }),
+    }
+    let r = read(file, options)?
+    let first = r.segments[0].frames
+    assert first[0].findings[0].reason == .Some(.TotalFormed)
+    assert first[3].findings[0].reason == .Some(.TotalRebuilt)
+    assert first[3].rebuilds[0].state == .Refused
+    assert r.segments[1].frames[0].fold == .Folded
+    assert r.segments[1].frames[3].verified.len() == 1
+}
+
+test "P1 capacity fitting preserves exact tear and filler advice and drops byte targets before scope" {
+    let first = Writer.new()
+    let _ = first.blob(Vec.filled<u8>(200, 1), .None)
+    let file = first.finish()
+    file.truncate(file.len() - 5)
+    let original = file.clone()
+    let marks: Vec<HostileMark> = [HostileMark { strains: 2 }]
+    for i in 0..64 {
+        marks.push(HostileMark { strains: 5, target: .Bytes { offset: i, length: 1 } })
+    }
+    let second = Writer.for_marked_append(mut file, ReadOptions {}, marks)?
+    assert file == original
+    let _ = second.blob(b"next", .None)
+    append(mut file, second.finish())
+    let options = ReadOptions { marks: .Some(MarkLimits { decoded_bytes_per_frame: 3 }) }
+    let r = read(file, options)?
+    let s = r.segments[1]
+    assert s.offset == original.len() + 5
+    assert s.opener == .Resync { scanned: false, displaced: false, past: .Matches, marks_ignored: 0 }
+    assert s.frames[0].findings[0].reason == .Some(.DecodedSize)
+    let at = s.offset
+    let opener = no_fields()
+    read_resync_place(file, mut at, mut opener)?
+    assert gts.cbor.read_option(file, mut at)?
+    let _ = read_digest(file, mut at, true)?
+    assert gts.cbor.read_array(file, mut at)? == 3
+    assert file[at..at + 2] == b"\x82\x03"
+}
+
+test "P1 invalid advisory ranges and repeated measurement fields refuse the append" {
+    let file: Vec<u8> = []
+    for mark in [
+        HostileMark { strains: 1, target: .Bytes { offset: std.u64.MAX, length: 2 } },
+        HostileMark { strains: 0 },
+        HostileMark { strains: 9, measures: [(2, 3), (2, 4)] },
+    ] {
+        assert (try {
+            let _ = Writer.for_marked_append(mut file, ReadOptions {}, [mark.clone()])?
+            false
+        } catch {
+            AppendError.InvalidMark => true
+            _ => ?
+        })
+        assert file.is_empty()
+    }
+}
+
+test "L1 directed cycles skip branches in source order and stay within the allowance" {
+    for (labels, units) in [(b"abcd", 154u64), (b"acbd", 202)] {
+        let file: Vec<u8> = []
+        let w = Writer.for_marked_append(mut file, ReadOptions {}, [HostileMark { strains: 3 }])?
+        path_dictionary(mut w, labels)
+        quad_frame(mut w, 4, b"\x84\x81\x82\x81\x01\x04\x81\x82\x00\x04\x84\x02\x01\x01\x22\x84\x01\x01\x01\x01")
+        let r = read(w.finish(), ReadOptions { marks: .Some(MarkLimits { labelling_units: 0 }) })?
+        let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+        assert stats.allowance == 232 && stats.limited_units == units
+        assert r.labelling_limit is .None && r.content_digest is .Present(_)
+    }
+}
+
+test "L1 COMPL(3,5) accepts 3506 walk units and refuses the final charge one unit below" {
+    let file: Vec<u8> = []
+    let w = Writer.for_marked_append(mut file, ReadOptions {}, [HostileMark { strains: 3 }])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x08\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x88")
+    for i in 0..8 {
+        p.push_byte(0x42)
+        p.push_str("n$i")
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    let rows = std.bytes.Bytes.new()
+    rows.push_bytes(b"\x84\x81\x82\x81\x01\x18\x28\x81\x82\x00\x18\x28\x98\x28")
+    let subjects = std.bytes.Bytes.new()
+    subjects.push_bytes(b"\x98\x28")
+    let subject: u64 = 0
+    let object: u64 = 0
+    for i in 0..8 {
+        for j in 0..8 {
+            if i == j || i < 3 && j < 3 { continue }
+            if i >= 3 && j >= 3 && ((i + 1) % 5 == j % 5 || (j + 1) % 5 == i % 5) { continue }
+            put_delta(mut rows, j + 1, mut object)
+            put_delta(mut subjects, i + 1, mut subject)
+        }
+    }
+    rows.push_bytes(subjects)
+    quad_frame(mut w, 40, rows)
+    let bytes = w.finish()
+    let options = ReadOptions { marks: .Some(MarkLimits { labelling_units: 3506 }) }
+    let full = read(bytes, options)?
+    let .Some(stats) = full.labelling else { fail BadIndexFixture {} }
+    assert stats.allowance == 2608 && stats.limited_units == 3506
+    options.marks = .Some(MarkLimits { labelling_units: 3505 })
+    let limited = read(bytes, options)?
+    assert limited.content_digest == .Absent && limited.left_out == 0
+    assert limited.findings[0].reason == .Some(.RefusalLimit)
+    assert limited.segments[0].findings[0].reason == .Some(.RefusalLimit)
+    let .Some(detail) = limited.labelling_limit else { fail BadIndexFixture {} }
+    assert detail.nodes == 8 && detail.units == 3506 && detail.broken_by == stats.broken_by
+    assert detail.source == [0x82, 0, 0x42, 0x6e, 0x30]
+    options.capacity.labelling_units = 0
+    assert try { read(bytes, options)? } is .Err(.OwnFoldLabelling)
+}
+
+test "P1 a restarted append marks only the remaining filler and records the enlarged tear" {
+    let initial = sample(1)
+    let start = initial.offsets[1]
+    let base = initial.bytes.len()-5
+    for written in 0..=5 {
+        let file = initial.bytes.slice(0,base)
+        for i in 0..written { file.push(0) }
+        let before = file.clone()
+        let writer = Writer.for_marked_append(mut file,ReadOptions {},[HostileMark { strains: 2 }])?
+        assert file == before
+        let suffix = writer.finish()
+        append(mut file,suffix)
+        let at = initial.bytes.len()
+        for i in base..at { assert file[i] == 0 }
+        let opener = no_fields()
+        read_resync_place(file,mut at,mut opener)?
+        assert gts.cbor.read_option(file,mut at)?
+        let past = read_digest(file,mut at,true)?
+        assert file[past.from..past.to] == gts.hash.Contexts.new().unit_digest(file[..initial.bytes.len()])
+        let count = gts.cbor.read_array(file,mut at)?
+        assert count == (if written < 5 { 3 } else { 1 })
+        if written < 5 {
+            assert file[at..at+4] == b"\x82\x03\x83\x02"
+            at += 4
+            assert gts.cbor.read_uint(file,mut at)? == base+written
+            assert gts.cbor.read_uint(file,mut at)? == 5-written
+        }
+        assert file[at..at+6] == b"\x84\x01\x81\x01\x02\x80"
+        at += 6
+        if written < 5 {
+            assert file[at..at+4] == b"\x85\x02\x83\x02"
+            at += 4
+            assert gts.cbor.read_uint(file,mut at)? == start
+            assert gts.cbor.read_uint(file,mut at)? == base+written-start
+            assert file[at..at+4] == b"\x09\x81\x01\x01"
+        }
+    }
+}
+
+test "P1 fitting removes measurements and collapses duplicate advice before dropping byte targets" {
+    let file = sample(1).bytes
+    let size = file.len()
+    let marks: Vec<HostileMark> = []
+    for i in 0..65 {
+        marks.push(HostileMark { strains: 2,target: .Bytes { offset: 0,length: 1 },measures: [(1,i)] })
+    }
+    let w = Writer.for_marked_append(mut file,ReadOptions {},marks)?
+    append(mut file,w.finish())
+    let at = size
+    let opener = no_fields()
+    read_resync_place(file,mut at,mut opener)?
+    assert gts.cbor.read_option(file,mut at)?
+    let _ = read_digest(file,mut at,true)?
+    assert file[at..at+9] == b"\x81\x84\x01\x83\x02\x00\x01\x02\x80"
+}
+
+test "P7 a zero mark limit on guaranteed input leaves both work credits in force" {
+    let file: Vec<u8> = []
+    let writer = Writer.for_marked_append(mut file,ReadOptions {},[HostileMark { strains: 3 }])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x03\x01\x82\x01\x02\x02\x18\x40")
+    let _ = emit(mut writer,1,c,b"\x82\x82\x82\x03\x81\x41a\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:po\x80")
+    quad_frame(mut writer,1,b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let bytes = writer.finish()
+    let keys = VerificationKeys { trusted_keys: [[1;32]] }
+    let options = ReadOptions {
+        capacity: Capacity { labelling_units: 110, cryptographic_units: 6 },
+        marks: .Some(MarkLimits { labelling_units: 0 }),
+    }
+    let ok = read_with_keys(bytes, options, keys)?
+    assert ok.labelling is .Some(s) && s.guaranteed && s.broken_by.is_empty()
+    assert ok.labelling_limit is .None && ok.content_digest is .Present(_)
+    assert ok.segments[0].content_digest == ok.content_digest
+    options.capacity.labelling_units = 109
+    assert try { read_with_keys(bytes, options, keys)? } is .Err(.FileLabelling)
+    options.capacity.labelling_units = 54
+    assert try { read_with_keys(bytes, options, keys)? } is .Err(.OwnFoldLabelling)
+    options.capacity.cryptographic_units = 5
+    assert try { read_with_keys(bytes, options, keys)? } is .Err(.KeyInputValidation)
+}
+
+test "P7 refusing a marked quad preserves the smaller digest and counts the opaque row frame" {
+    let file: Vec<u8> = []
+    let w = Writer.for_marked_append(mut file, ReadOptions {}, [HostileMark { strains: 1 }])?
+    three_iris(mut w,b"spo")
+    let before = read(w.out.view_of(),ReadOptions {})?
+    quad_frame(mut w,2,b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x00")
+    let bytes = w.finish()
+    let full = read(bytes,ReadOptions {})?
+    assert full.left_out == 0 && full.content_digest != before.content_digest
+    for use_mark in [false,true] {
+        let options = ReadOptions {}
+        if use_mark { options.marks = .Some(MarkLimits { decoded_bytes_per_read: 17 }) }
+        else { options.capacity.decoded_bytes_per_read = 17 }
+        let result = read(bytes,options)?
+        assert result.content_digest is .Present(_) && result.content_digest == before.content_digest
+        assert result.left_out == 1 && result.segments[0].frames.len() == 2
+        let frame = result.segments[0].frames[1]
+        assert frame.payload == .Unchecked(.ExceedsCapacity) && frame.fold == .Opaque(.ExceedsCapacity)
+        assert frame.link == .Linked && frame.effective_identifier == full.segments[0].frames[1].effective_identifier
+        assert frame.findings[0].code == .ExceedsCapacity && frame.findings[0].reason == .Some(.TotalDecoded)
+    }
+}

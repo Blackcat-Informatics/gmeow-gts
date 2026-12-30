@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn listing_statement(mut c: FoldContent, subject: u64, predicate: u64, object: u64) {
+    c.visible_lines.push(c.lines.len())
+    c.lines.push(.Quad(Quad { subject, predicate, object, graph: .None }))
+}
+
+/// Terms 0 to 7 are vocabulary, 8 to 10 exports, 11 to 16 observations
+/// and 17 to 22 the objects. No order of the ids is an order of the IRIs.
+priv fn listing_terms() -> FoldContent {
+    let c = FoldContent {}
+    c.terms.push(.Iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
+    for word in ["Export", "Observation", "previousExport", "export", "resource", "contains", "managedPredicate"] {
+        c.terms.push(.Iri("https://w3id.org/gts/pf/container#$word"))
+    }
+    for name in ["urn:c", "urn:a", "urn:b"] { c.terms.push(.Iri(name.clone())) }
+    for i in 11..17 { c.terms.push(.Blank { source: [i.to_u8()], position: .None }) }
+    for name in ["urn:r/z", "urn:r/ab", "urn:r/a", "urn:r/é"] { c.terms.push(.Iri(name.clone())) }
+    for i in 21..23 { c.terms.push(.Blank { source: [i.to_u8()], position: .None }) }
+    for x in 8..11 { listing_statement(mut c, x, 0, 1) }
+    for o in 11..17 { listing_statement(mut c, o, 0, 2) }
+    c
+}
+
+test "PF-container a valid chain orders exports and a broken chain leaves their term places" {
+    let c = listing_terms()
+    listing_statement(mut c, 8, 3, 9)
+    listing_statement(mut c, 10, 3, 8)
+    let chain = c.exports()
+    assert chain.len() == 3 && chain[0].export == 9 && chain[1].export == 8 && chain[2].export == 10
+    listing_statement(mut c, 9, 3, 10)
+    let cycle = c.exports()
+    assert cycle.len() == 3 && cycle[0].export == 8 && cycle[1].export == 9 && cycle[2].export == 10
+}
+
+test "PF-container observations stand by the least resource IRI then the term place" {
+    let c = listing_terms()
+    for o in 11..17 { listing_statement(mut c, o, 4, 8) }
+    listing_statement(mut c, 11, 5, 17)
+    listing_statement(mut c, 12, 5, 18)
+    listing_statement(mut c, 13, 5, 20)
+    listing_statement(mut c, 13, 5, 21)
+    listing_statement(mut c, 13, 5, 19)
+    listing_statement(mut c, 14, 5, 22)
+    listing_statement(mut c, 15, 5, 18)
+    let export = c.exports()[0].clone()
+    let order: Vec<u64> = []
+    let resources: Vec<Option<u64>> = []
+    for row in export.observations {
+        order.push(row.observation)
+        resources.push(row.resource)
+    }
+    assert order.view_of() == [14, 16, 13, 12, 15, 11]
+    assert resources.view_of() == [.None, .None, .Some(19), .Some(18), .Some(18), .Some(17)]
+}
+
+test "PF-container contained and managed objects stand by IRI bytes before other terms" {
+    let c = listing_terms()
+    listing_statement(mut c, 11, 4, 9)
+    listing_statement(mut c, 11, 5, 17)
+    for predicate in [6u64, 7] {
+        for object in [22u64, 20, 17, 21, 18, 19] { listing_statement(mut c, 11, predicate, object) }
+    }
+    let row = c.exports()[1].observations[0].clone()
+    assert row.contains.view_of() == [19, 18, 17, 20, 21, 22]
+    assert row.managed_predicates.view_of() == [19, 18, 17, 20, 21, 22]
+}
+
+test "PF-container a resource graph that its observation does not name fails the kind and is an orphan" {
+    let c = listing_terms()
+    c.terms.push(.Iri("https://w3id.org/gts/pf/container#kind"))
+    c.terms.push(.Iri("https://w3id.org/gts/pf/container#RdfResource"))
+    listing_statement(mut c, 11, 23, 24)
+    c.visible_lines.push(c.lines.len())
+    c.lines.push(.Quad(Quad { subject: 17, predicate: 18, object: 19, graph: .Some(20) }))
+    let nodes = container_nodes(c)
+    let counts = [0u64; 18]
+    container_properties(c, [], nodes, mut counts)
+    container_graphs(c, nodes, mut counts)
+    assert counts[7] == 1 && counts[9] == 1
+}
+
+test "PF-container a suppress frame counts for check 1 only when its seal opens" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let w = Writer.new()
+    w.out = std.bytes.Bytes.new()
+    w.out.push_bytes(b"\x87\x01\x02\x03\x01\x82\x02\x06\x81\x01\x81\x01")
+    w.last = w.keys.header_id(w.out)
+    w.opener_id = w.last
+    w.peaks = new_peaks(w.last)
+    raw_key(mut w, id, 1, 0, b"")
+    let inner = sealed_record(w.keys, SUPPRESS, b"\x81\x00", b"\x80")?
+    write_seal(mut w, sk, id, b"x", move inner)
+    let _ = w.commit()
+    let file = w.finish()
+    let checks = ProfileChecks.new()
+    let _ = checks.select(6, 1)
+    let options = ReadOptions { profiles: checks }
+    let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer input.wipe()
+    let opened = read_with_sealing(file, options, VerificationKeys {}, input)?
+    let found: Vec<Finding> = []
+    for x in opened.segments[0].findings { if x.code == .ProfileViolation { found.push(x.clone()) } }
+    assert found.view_of() == [violation(6, 1, .None, .Some(1))]
+    for x in read(file, options)?.segments[0].findings { assert x.code != .ProfileViolation }
+}

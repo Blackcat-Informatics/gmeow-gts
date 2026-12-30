@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// An existing file whose profile content a new segment cannot continue.
+@derive(Copy, Eq, Show)
+pub enum ContinueRefusal {
+    /// A frame that can hold entries is opaque, a row or entry is held, or
+    /// the read stopped before the fold.
+    Unavailable
+    /// The visible content fails a check of the profile, or holds none of it
+    /// where the profile needs some.
+    Invalid
+}
+
+/// Start a segment after an existing file and continue its visible tree.
+/// The conditions of Writer.for_marked_append apply. Entries of earlier
+/// segments can be removed, replaced and used as parents. An earlier
+/// regular file needs an IRI name before a new hard link can name it.
+pub fn FilesWriter.for_append(
+    mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark],
+) -> FilesWriter fails { AppendError, ReadStopped, ContinueRefusal } {
+    let w = append_segment(mut file, options, marks, .Some(5))?
+    let f = files_segment(move w)
+    let r = read(file, options)?
+    load_tree(mut f, r)?
+    f
+}
+
+/// Run every check on the visible dataset, whatever profile the file declares.
+priv fn check_tree(r: Report, fold: FoldContent, values: [ValueLiteral]) -> bool {
+    for s in r.segments {
+        if s.outcome != .Readable { continue }
+        let probe: Vec<SegmentReport> = [s.clone()]
+        probe[0].profile = .Some(5)
+        probe[0].findings.clear()
+        check_files(mut probe, fold, values, 11)
+        return probe[0].findings.is_empty()
+    }
+    true
+}
+
+/// A terms frame that names each segment. A frame that an earlier segment
+/// also holds names the earlier one.
+priv fn segment_frames(r: Report) -> Map<u64, [u8; 32]> {
+    let seen: Set<DigestKey> = Set.new()
+    let frames: Map<u64, [u8; 32]> = Map.new()
+    for s in r.segments {
+        if s.outcome != .Readable { continue }
+        for frame in s.frames {
+            if frame.frame_type != .Some(1) || frame.transparent || frame.link == .Broken { continue }
+            let .Some(id) = frame.effective_identifier else { continue }
+            if seen.insert(digest_key(id)) { frames.insert(s.ordinal, id) }
+        }
+    }
+    frames
+}
+
+priv fn earlier_name(t: ContentTerm, frames: Map<u64, [u8; 32]>) -> FileNodeName {
+    match t {
+        .Iri(text) => .Named(text.clone())
+        .Blank { source, .. } => {
+            let at: u64 = 1
+            let ordinal: u64 = 0
+            let parsed = try {
+                ordinal = gts.cbor.read_uint(source, mut at)?
+                gts.cbor.read_bytes(source, mut at)?
+            }
+            let .Ok(label) = parsed else { return .Lost }
+            let .Some(frame) = frames.get_cloned(ordinal) else { return .Lost }
+            .Held { frame, label: source[label.from..label.to].to_vec() }
+        }
+        _ => .Lost
+    }
+}
+
+/// Whether every frame that can hold content is folded with every row.
+priv fn fully_folded(r: Report) -> bool {
+    for s in r.segments {
+        for frame in s.frames { if frame.fold is .Opaque(_) { return false } }
+    }
+    r.visible.complete() && r.content is .Some(fold) && fold.held_rows == 0
+}
+
+priv fn load_tree(mut f: FilesWriter, r: Report) fails { ContinueRefusal } {
+    if !fully_folded(r) { fail .Unavailable }
+    let .Some(fold) = r.content else { fail .Unavailable }
+    let .Some(values) = r.values else { fail .Unavailable }
+    if !check_tree(r, fold, values) { fail .Invalid }
+    let frames = segment_frames(r)
+    let nodes = file_nodes(fold)
+    let entries: Map<u64, u64> = Map.new()
+    let rows = fold.files(values)
+    // A listing puts each directory before what it holds.
+    for row in rows {
+        let path: Vec<Vec<u8>> = []
+        for id in row.components {
+            if fold.terms[id] is .Value(i) && values[i].value is .Octets(bytes) { path.push(bytes.clone()) }
+        }
+        let at = add_place(mut f, path)
+        fill_place(mut f, at, nodes[row.entry].kind, earlier_name(fold.terms[row.entry], frames))
+        for id in row.attributes { f.places[at].records.push(earlier_name(fold.terms[id], frames)) }
+        for id in row.archives { f.places[at].records.push(earlier_name(fold.terms[id], frames)) }
+        entries.insert(row.entry, at)
+        if fold.terms[row.entry] is .Iri(name) { let _ = f.names.insert(name.clone()) }
+    }
+    for row in rows {
+        let .Some(at) = entries.get_cloned(row.entry) else { continue }
+        for pair in nodes[row.entry].statements {
+            if pair.0 == 12 && entries.get_cloned(pair.1) is .Some(target) { link_place(mut f, at, target) }
+        }
+    }
+    // A hidden IRI stays hidden in every later segment.
+    for record in fold.suppression {
+        if record.kind == .SuppressTerm && record.slots.len() == 1 && record.slots[0] is .Term(id)
+            && fold.terms[id] is .Iri(name) { let _ = f.names.insert(name.clone()) }
+    }
+}

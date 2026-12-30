@@ -1,0 +1,97 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn source_fold(report: gts.Report, result: std.json.Cursor) -> bool fails { std.json.Bad, BadExpectation } {
+    let .Some(commits) = result.opt_field("commits")? else { return true }
+    let ids = commits
+    for frame in report.segments[0].frames {
+        if frame.frame_type != .Some(14) { continue }
+        let .Some(id) = frame.effective_identifier else { return false }
+        if std.enc.hex_str(id) != next_part(mut ids)?.as_str()? { return false }
+    }
+    if ids.next_elem()? is .Some(_) { return false }
+    let .Some(content) = report.content else { return false }
+    let quads: u64 = 0
+    let annotations: u64 = 0
+    let visible: u64 = 0
+    for line in content.lines {
+        if line is .Quad(_) { quads += 1 }
+        if line is .Annotation(a) { annotations += a.count }
+    }
+    for id in content.visible_lines {
+        if content.lines[id] is .Annotation(a) { visible += a.count }
+    }
+    quads == result.field("folded_quad_count")?.as_u64()?
+        && annotations == result.field("annotation_count")?.as_u64()?
+        && visible == result.field("visible_annotations")?.as_u64()?
+}
+
+priv fn source_claims(
+    mut run: Run, label: str, result: std.json.Cursor, s: gts.SegmentReport,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let ok = compare_index_findings(mut run, label, result, s)?
+    if result.opt_field("verified_items")? is .Some(items) {
+        let expected = items
+        for index in s.source_indexes {
+            if index.comparison == .Verified {
+                let .Some(item) = expected.next_elem()? else { return false }
+                if item.as_u64()? != index.position { ok = false }
+            }
+        }
+        if expected.next_elem()? is .Some(_) { ok = false }
+    }
+    if result.opt_str("claim")? is .Some(claim) {
+        let item = result.field("item")?.as_u64()?
+        let found = false
+        for index in s.source_indexes {
+            if index.position == item && index.comparison == summary_outcome(claim)? { found = true }
+        }
+        if !found { ok = false }
+    }
+    if !ok {
+        for index in s.source_indexes {
+            run.lines.push_str("source index [$label] item ${index.position} ${index.comparison}\n")
+        }
+    }
+    ok
+}
+
+priv fn source_case(mut run: Run, dir: str, c: std.json.Cursor) needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
+} {
+    if c.field("read")?.field("registry_version")?.as_u64()? != 3 {
+        skip(mut run, "source index for a historical reader")
+        return
+    }
+    let label = c.field("label")?.as_str()?
+    let result = c.field("result")?
+    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let capacity = read_capacity(c.field("capacity")?)?
+    let keys = offered_keys(c)? ?? gts.VerificationKeys {}
+    let observation = gts.observe_with_keys(input, capacity, keys) catch {
+        _ => { fail BadExpectation {} }
+    }
+    let ok = true
+    let scope = gts.SelectionScope { object_digest: observation.digest(), audience: [0; 32] }
+    if c.opt_field("audience_changed")? is .Some(change) && change.as_bool()? { scope.audience = [1; 32] }
+    let evidence = observation.unit_evidence([0; 32])
+    if result.opt_field("plans")? is .Some(plans) {
+        let list = plans
+        while list.next_elem()? is .Some(plan) {
+            if !source_plan(mut run, label, plan, plan, evidence, scope)? { ok = false }
+        }
+    } else if result.opt_field("selection_hex")? is .Some(_) {
+        ok = source_plan(mut run, label, c, result, evidence, scope)?
+    }
+    let report = evidence.into_observation().into_report()
+    if report.segments.len() != 1 || !source_claims(mut run, label, result, report.segments[0])? { ok = false }
+    if report.segments.len() != 1 || !source_fold(report, result)? { ok = false }
+    run.source_cases += 1
+    if !ok {
+        run.source_errors += 1
+        run.lines.push_str("mismatch source case [$label]\n")
+    }
+}

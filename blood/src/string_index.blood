@@ -1,0 +1,286 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// P4 §1.1 identifies one clear unit by its ordinary position and
+/// optional pack directory index. The qualified name uses hash code 1.
+@derive(Copy, Eq, Show)
+pub struct UnitTarget {
+    pub position: u64
+    pub member: Option<u64> = .None
+    pub digest: [u8; 32]
+    pub length: u64
+}
+
+/// An unavailable dependency leaves the claim unverified.
+@derive(Copy, Eq, Show)
+pub enum IndexComparison {
+    Unverified
+    Verified
+    Contradicted
+}
+
+/// One admitted P5 §4.6 filter. Position is the item's position in
+/// the segment. Verification alone grants no authority to exclude.
+pub struct UnitIndexClaim {
+    pub position: u64
+    pub target: UnitTarget
+    pub attested: bool
+    pub comparison: IndexComparison = .Unverified
+    priv signer: Option<[u8; 32]> = .None
+    priv frame: u64
+    priv ordinal: u64 = 0
+    priv filter: UnitFilter
+}
+
+priv struct UnitFilter {
+    seed: u64
+    length: u64
+    count: u64
+    slots: Vec<u8>
+}
+
+priv fn target_order(a: UnitTarget, b: UnitTarget) -> Ordering {
+    if a.position != b.position { return a.position.cmp(b.position) }
+    if a.member is .Some(i) {
+        if b.member is .Some(j) { return i.cmp(j) }
+        return .Greater
+    }
+    if b.member is .Some(_) { .Less } else { .Equal }
+}
+
+priv fn unit_target(c: [u8], foreign: bool) -> (UnitTarget, bool) fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(c, mut at, 6)?
+    let position = gts.cbor.read_uint(c, mut at)?
+    let member: Option<u64> = .None
+    if read_optional(c, mut at, foreign)? { member = .Some(gts.cbor.read_uint(c, mut at)?) }
+    qualified(c, mut at, foreign)?
+    let digest = stored_id(c, gts.cbor.Span { from: at - 32, to: at })
+    let length = gts.cbor.read_uint(c, mut at)?
+    let _ = enumeration(c, mut at, 1, foreign)?
+    let law = enumeration(c, mut at, 2, foreign)?
+    (UnitTarget { position, member, digest, length }, law == 2)
+}
+
+priv fn unit_filter(p: [u8]) -> UnitFilter fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(p, mut at, 4)?
+    let seed = gts.cbor.read_uint(p, mut at)?
+    let field = at
+    let length = gts.cbor.read_uint(p, mut at)?
+    if length < 4 || length > 262144 || (length & (length - 1)) != 0 { refuse(field, .OutOfRange)? }
+    field = at
+    let count = positive(p, mut at)?
+    if count > 4294967295 / length - 2 { refuse(field, .OutOfRange)? }
+    field = at
+    let span = gts.cbor.read_bytes(p, mut at)?
+    if span.len() != 2 * (count + 2) * length { refuse(field, .WrongLength)? }
+    exact_end(p, at)?
+    let slots = std.bytes.Bytes.new()
+    slots.push_bytes(p[span.from..span.to])
+    UnitFilter { seed, length, count, slots: slots.into_vec() }
+}
+
+@overflow(wrap)
+priv fn gram_rank(key: u64) -> u64 {
+    let x = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9
+    x = (x ^ (x >> 27)) * 0x94d049bb133111eb
+    x ^ (x >> 31)
+}
+
+@overflow(wrap)
+priv fn gram_hash(key: u64, seed: u64) -> u64 {
+    let x = key + seed
+    x = (x ^ (x >> 33)) * 0xff51afd7ed558ccd
+    x = (x ^ (x >> 33)) * 0xc4ceb9fe1a85ec53
+    x ^ (x >> 33)
+}
+
+priv fn gram(d: [u8]) -> u64 {
+    let key: u64 = 0
+    for byte in d { key = (key << 8) | byte.to_u64() }
+    (d.len() << 48) | key
+}
+
+/// One winning six-byte gram per complete 16-byte window.
+priv fn winner(d: [u8]) -> u64 {
+    let best = std.u64.MAX
+    let rank = std.u64.MAX
+    for i in 0..11 {
+        let key = gram(d[i..i + 6])
+        let r = gram_rank(key)
+        if r < rank || r == rank && key < best {
+            best = key
+            rank = r
+        }
+    }
+    best
+}
+
+priv fn slot(f: UnitFilter, i: u64) -> u64 {
+    f.slots[2 * i].to_u64() | (f.slots[2 * i + 1].to_u64() << 8)
+}
+
+priv fn gram_slots(f: UnitFilter, h: u64) -> [u64; 3] {
+    // C*L fits in 32 bits. The product of the two high halves
+    // plus the carry from the low product also fits in 64 bits.
+    let span = f.length * f.count
+    let carry = ((h & 0xffffffff) * span) >> 32
+    let i = ((h >> 32) * span + carry) >> 32
+    let j = (i + f.length) ^ ((h >> 18) & (f.length - 1))
+    let k = (i + 2 * f.length) ^ (h & (f.length - 1))
+    [i, j, k]
+}
+
+priv fn fingerprint_difference(f: UnitFilter, h: u64) -> u64 {
+    let indexes = gram_slots(f, h)
+    slot(f, indexes[0]) ^ slot(f, indexes[1]) ^ slot(f, indexes[2]) ^ ((h ^ (h >> 32)) & 65535)
+}
+
+priv fn contains_gram(f: UnitFilter, key: u64) -> bool {
+    fingerprint_difference(f, gram_hash(key, f.seed)) == 0
+}
+
+/// Share the gram walk across verification, probes and construction.
+/// Repeated keys cost another probe and need no retained set.
+priv fn visit_grams(d: [u8], visit: u64 -> bool) -> bool {
+    for end in 3..=d.len() {
+        if !visit(gram(d[end - 3..end])) { return false }
+        if end >= 16 && !visit(winner(d[end - 16..end])) { return false }
+    }
+    true
+}
+
+/// Return distinct P5-23e keys in unsigned order for building a filter.
+/// Inputs shorter than three bytes yield no keys.
+pub fn substring_keys(d: [u8]) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    let _ = visit_grams(d) { key =>
+        keys.push(key)
+        true
+    }
+    keys.sort()
+    keys.dedup()
+    keys
+}
+
+priv fn all_present(f: UnitFilter, d: [u8]) -> bool {
+    visit_grams(d) { key => contains_gram(f, key) }
+}
+
+priv fn unit_prerequisite(frame: FrameReport, target: UnitTarget) -> Option<IndexComparison> {
+    if frame.frame_type == .Some(SEALED) { return .Some(.Contradicted) }
+    if frame.link == .Broken || frame.payload != .Verified { return .Some(.Unverified) }
+    let kind = frame.frame_type ?? 0
+    if kind != BLOB && kind != CHUNK && kind != PACK { return .Some(.Contradicted) }
+    if (kind == PACK) != (target.member is .Some(_)) { return .Some(.Contradicted) }
+    if frame.fold != .Folded { return .Some(.Unverified) }
+    .None
+}
+
+priv fn compare_unit(s: Segment, claim: UnitIndexClaim) -> IndexComparison {
+    let target = claim.target
+    if target.position >= claim.ordinal { return .Contradicted }
+    let i = s.ordinals[target.position]
+    let frame = s.report.frames[i]
+    if unit_prerequisite(frame, target) is .Some(result) { return result }
+    let index = target.member ?? 0
+    if index >= s.states[i].members.len() { return .Contradicted }
+    let m = s.states[i].members[index]
+    if m.kind != BLOB && m.kind != CHUNK { return .Contradicted }
+    if !m.verified { return .Unverified }
+    if m.length != target.length || m.digest != target.digest { return .Contradicted }
+    if all_present(claim.filter, m.unit) { .Verified } else { .Contradicted }
+}
+
+priv fn check_unit_indexes(mut s: Segment) {
+    let ordinal: u64 = 0
+    for j in 0..s.report.unit_indexes.len() {
+        let i = s.report.unit_indexes[j].frame
+        while ordinal < s.ordinals.len() && s.ordinals[ordinal] < i { ordinal += 1 }
+        if ordinal == s.ordinals.len() || s.ordinals[ordinal] != i || s.report.frames[i].fold != .NotContent { continue }
+        s.report.unit_indexes[j].ordinal = ordinal
+        let comparison = compare_unit(s, s.report.unit_indexes[j])
+        s.report.unit_indexes[j].comparison = comparison
+        if comparison == .Contradicted {
+            false_claim(mut s.report.frames[i], .StringIndex)
+            sort_findings(mut s.report.frames[i].findings)
+        }
+    }
+}
+
+/// The directory records offsets into the verified direct payload.
+/// A referenced pack uses its own ordinal and its source's byte slices.
+@derive(Copy)
+priv struct UnitSlice {
+    kind: u64
+    unit: bool
+    verified: bool
+    start: u64
+    length: u64
+    digest: [u8; 32]
+}
+
+priv fn forward_units(mut r: ForwardRead, source: u64, move members: Vec<UnitSlice>) {
+    if r.retain_units {
+        let segment = r.result.segments.len() - 1
+        let packed = r.frames.direct[source].kind == .Some(PACK)
+        for i in 0..members.len() {
+            let m = members[i]
+            if !m.verified { continue }
+            let target = UnitTarget {
+                position: r.ordinary, member: if packed { .Some(i) } else { .None }, digest: m.digest, length: m.length,
+            }
+            let bytes = range_bytes(r.frames.direct[source].bytes[m.start..m.start + m.length])
+            r.result.segments[segment].clear_units.push(ClearUnit { target, body: .Chunk(move bytes) })
+        }
+    }
+    for i in 0..members.len() {
+        let m = members[i]
+        if m.kind == BLOB || m.kind == RECIPE || m.kind == EXTERNAL {
+            r.frames.direct[r.ordinary].declarations.push((i, m.digest))
+        }
+    }
+    let indexes = r.result.segments[r.result.segments.len() - 1].unit_indexes
+    if !indexes.is_empty() && indexes[indexes.len() - 1].target.position > r.ordinary { return }
+    r.frames.direct[r.ordinary].source = source
+    r.frames.direct[r.ordinary].members = move members
+}
+
+priv fn forward_comparison(r: ForwardRead, claim: UnitIndexClaim) -> IndexComparison {
+    let target = claim.target
+    if target.position >= r.ordinary { return .Contradicted }
+    let entry = r.frames.direct[target.position]
+    let .Some(i) = entry.frame else { return .Unverified }
+    let frame = r.result.segments[r.result.segments.len() - 1].frames[i]
+    if unit_prerequisite(frame, target) is .Some(result) { return result }
+    let j = target.member ?? 0
+    if j >= entry.members.len() || !entry.members[j].unit { return .Contradicted }
+    let m = entry.members[j]
+    if !m.verified { return .Unverified }
+    if m.length != target.length || m.digest != target.digest { return .Contradicted }
+    let bytes = r.frames.direct[entry.source].bytes
+    if all_present(claim.filter, bytes[m.start..m.start + m.length]) { .Verified } else { .Contradicted }
+}
+
+priv fn forward_filter(mut r: ForwardRead, mut f: FrameReport, move claim: UnitIndexClaim) {
+    let segment = r.result.segments.len() - 1
+    let n = r.result.segments[segment].unit_indexes.len()
+    if n > 0 && target_order(r.result.segments[segment].unit_indexes[n - 1].target, claim.target) != .Less {
+        content_finding(mut f, content_fault(STRING_INDEX, .UnorderedOrRepeated))
+        f.fold = .Opaque(.Malformed)
+        return
+    }
+    claim.frame = r.result.segments[segment].frames.len()
+    claim.ordinal = r.ordinary
+    claim.comparison = forward_comparison(r, claim)
+    if claim.comparison == .Contradicted { false_claim(mut f, .StringIndex) }
+    let first = if n == 0 { 0 } else { r.result.segments[segment].unit_indexes[n - 1].target.position }
+    for ordinal in first..std.num.min(claim.target.position, r.ordinary) {
+        r.frames.direct[ordinal].members = []
+    }
+    r.result.segments[segment].unit_indexes.push(move claim)
+}

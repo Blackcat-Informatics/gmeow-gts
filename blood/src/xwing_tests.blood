@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "X-Wing draft 11 appendix C public key, encapsulation and shared secret" {
+    let seed: [u8; 32] = [0; 32]
+    let coins: [u8; 64] = [0; 64]
+    let source = std.crypto.Shake128.new()
+    source.squeeze(mut seed)
+    source.squeeze(mut coins)
+    let key = XWingKey {}
+    expand_xwing(seed, mut key)
+    let pk = xwing_public(key)
+    assert std.enc.hex_str(std.crypto.sha256(pk)) == "2e816deebcd76c5c80d0cd2d174478871658e8e2ff42bc9d4a6e486372e856bb"
+    assert std.enc.hex_str(recipient_key_id(pk)) == "b41a50fe2b2775c5d6860b3a49bee768e2618fa3ad194274c9871e5f2c98810d"
+    let enc: [u8; 1120] = [0; 1120]
+    let ss: [u8; 32] = [0; 32]
+    assert xwing_encap(pk, coins, mut enc, mut ss)
+    assert std.enc.hex_str(std.crypto.sha256(enc)) == "17cd532d657e44c897ca6583e548a5424fc70bf54f99515a4d2bcf99e3469f33"
+    assert std.enc.hex_str(ss) == "d2df0522128f09dd8e2c92b1e905c793d8f57a54c3da25861f10bf4ca613e384"
+    let opened: [u8; 32] = [0; 32]
+    xwing_decap(key, enc, mut opened)
+    assert opened == ss
+    enc[0] = enc[0] ^ 1
+    xwing_decap(key, enc, mut opened)
+    assert opened != ss
+    wipe_xwing(mut key)
+    pk[0] = 255
+    pk[1] = 255
+    assert !xwing_encap(pk, coins, mut enc, mut ss)
+}
+
+test "P8 X-Wing HPKE known answer and header binding" {
+    let seed: [u8; 32] = [0; 32]
+    let coins: [u8; 64] = [0; 64]
+    for i in 0..32 { seed[i] = i.to_u8() }
+    for i in 0..64 { coins[i] = (128 + i).to_u8() }
+    let pk = recipient_public_key(seed)
+    let recipient = recipient_key_id(pk)
+    assert std.enc.hex_str(recipient) == "04daec4b3a41d304b3f412312ac806040c7e0e890233ec374dd133eb44788586"
+    let enc: [u8; 1120] = [0; 1120]
+    let shared: [u8; 32] = [0; 32]
+    assert xwing_encap(pk, coins, mut enc, mut shared)
+    assert std.enc.hex_str(std.crypto.sha256(enc)) == "f504a90e6dfb2d16364704173e03e5b8d6e511b85d3b3466167dbbc5e4aa79cd"
+    assert std.enc.hex_str(shared) == "8665d0ea001f3b5ffab19a4554a813153818c7ad352806b0168548458871a32f"
+    let header = gts.hash.Contexts.new().header_id(PLAIN)
+    let target: [u8; 32] = [17; 32]
+    let info = wrap_info(header, recipient, target)
+    let key: [u8; 32] = [0; 32]
+    let nonce: [u8; 12] = [0; 12]
+    wrap_schedule(shared, info, mut key, mut nonce)
+    assert std.enc.hex_str(key) == "ed87d00deed6dd6354552619b408a142f62e7b4fdf78896b1a2aaacdd2285fac"
+    assert std.enc.hex_str(nonce) == "1ad72f2a5ff3bd5daac2cedf"
+    let wrapped = std.enc.hex_decode_vec("347182fcfa74fc0759581995c41edced7b8cc7f03ccd353a26cb3a60069f181a64898434945999f83c1aee189ef70a9d")?
+    let entries = std.bytes.Bytes.new()
+    recipient_entry(mut entries, WrapRecipient.new(pk)?, header, target, seed, coins)?
+    assert entries.len() == 1243
+    assert std.enc.hex_str(std.crypto.sha256(entries)) == "15a3e6fd8e84c17acbdc7b724d70f934001bdee81101ecdd5c80b07d8357b3e6"
+    let secret = XWingKey {}
+    expand_xwing(seed, mut secret)
+    let sk: [u8; 32] = [0; 32]
+    assert unwrap_key(secret, info, enc, wrapped, mut sk) && sk == seed
+    header[0] = header[0] ^ 1
+    assert !unwrap_key(secret, wrap_info(header, recipient, target), enc, wrapped, mut sk)
+    wipe_xwing(mut secret)
+}
+
+test "P8 X-Wing unwrap runs once, shares the opening budget and checks a direct candidate" {
+    let seed: [u8; 32] = [7; 32]
+    let pk = recipient_public_key(seed)
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let recipients: Vec<WrapRecipient> = [WrapRecipient.new(pk)?]
+    let file = provide { std.sys.Random.Fixed } {
+        example_pack().finish_for_recipients(sk, id, b"file", 0, recipients)?
+    }
+    let keys = SealingInput { recipient_keys: [RecipientKey { recipient_key_id: recipient_key_id(pk), seed }] }
+    defer keys.wipe()
+    // Tag 9 costs 78. One unwrap costs 38 and the two openings cost 43.
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 159 } }
+    let report = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    assert report.visible.complete() && report.end == .AtValidCommit
+    assert report.segments[0].frames[1].fold == .Folded
+    assert report.segments[0].frames[2].fold == .Folded
+    keys.segment_keys.push(SegmentKey { key_id: id, segment_key: sk })
+    options.capacity.cryptographic_units = 169
+    let same = observe_with_sealing(file, options.capacity, VerificationKeys {}, keys)?
+    assert same.into_report().visible.complete()
+    keys.segment_keys[0].segment_key[0] = 0
+    options.capacity.cryptographic_units = 126
+    let conflict = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    assert conflict.visible.unopened_sealed == 2
+    let frames = conflict.segments[0].frames
+    assert frames[1].findings.len() == 1 && frames[1].findings[0].code == .KeyConflict
+    assert frames[2].findings.is_empty() && frames[2].fold == .Opaque(.MissingKey)
+    options.capacity.cryptographic_units = 125
+    let _ = read_with_sealing(file, options, VerificationKeys {}, keys) catch {
+        ReadStopped.RecipientUnwrap => { return }
+        _ => ?
+    }
+    assert false
+}
+
+test "P8 X-Wing recipient validation refuses an inconsistent seed before reading" {
+    let seed: [u8; 32] = [7; 32]
+    let id = recipient_key_id(recipient_public_key(seed))
+    let keys = SealingInput { recipient_keys: [RecipientKey { recipient_key_id: id, seed: [8; 32] }] }
+    defer keys.wipe()
+    let _ = read_with_sealing(b"", ReadOptions {}, VerificationKeys {}, keys) catch {
+        SealingInputRefused { reason, index } => {
+            assert reason == .RecipientKeyMismatch && index == 0
+            return
+        }
+        _ => ?
+    }
+    assert false
+}
+
+test "P8 section 13.7 derives the published context and wrapping key digest from the fixed KEM output" {
+    let shared: [u8;32] = [0;32]
+    let sk: [u8;32] = [0;32]
+    for i in 0..32 {
+        shared[i] = (64+i).to_u8()
+        sk[i] = i.to_u8()
+    }
+    let header = gts.hash.Contexts.new().header_id(PLAIN)
+    let info = wrap_info(header,[0x44;32],[0x11;32])
+    assert info.len() == 104
+    assert std.enc.hex_str(info) == "8458205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d015820444444444444444444444444444444444444444444444444444444444444444458201111111111111111111111111111111111111111111111111111111111111111"
+    let context = std.bytes.Bytes.new()
+    context.push_byte(0)
+    context.push_bytes(wrap_extract(b"",b"psk_id_hash",b""))
+    context.push_bytes(wrap_extract(b"",b"info_hash",info))
+    assert std.enc.hex_str(context) == "00bcc3fca55d6d276085e2eab4b5565d370fca95069ee7bebb0a197b2556a5839f110997dfcac66879bdeadec56f38b31644add1acd200bd243a45fb7335cb996d"
+    assert std.enc.hex_str(wrap_extract(shared,b"secret",b"")) == "6eb8c7e1fa146fa53261108b87ec3798ba4a0d415b7790ae69638c7f1761b1dc"
+    let key: [u8;32] = [0;32]
+    let nonce: [u8;12] = [0;12]
+    wrap_schedule(shared,info,mut key,mut nonce)
+    assert std.enc.hex_str(std.crypto.sha256(key)) == "37aeb554ffd54a82aafd7f66986dea4c0de400c99b2be692c7a25315e6e81783"
+    assert std.enc.hex_str(nonce) == "42ea1e46e687c893d8602dec"
+    let wrapped = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_seal(key,nonce,b"",sk,mut wrapped)?
+    assert std.enc.hex_str(wrapped) == "0226f62d27510d36f77e7abc680dbec0b06bcb9e9fd7ed067a378b53d84b97b1d0343cd4a25728bfed376fdebc1bca05"
+    let plain = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(key,nonce,b"",wrapped,mut plain)?
+    assert plain.view_of() == sk[..]
+}

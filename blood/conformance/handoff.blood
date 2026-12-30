@@ -1,0 +1,435 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn handoff_pin(item: std.json.Cursor) -> gts.AssetPin fails { BadExpectation,std.Malformed,std.json.Bad } {
+    let pair = item
+    let name = next_part(mut pair)?
+    if next_part(mut name)?.as_u64()? != 1 { fail BadExpectation {} }
+    let digest = proof_digest(next_part(mut name)?)?
+    if name.next_elem()? is .Some(_) { fail BadExpectation {} }
+    let length = next_part(mut pair)?.as_u64()?
+    if pair.next_elem()? is .Some(_) { fail BadExpectation {} }
+    gts.AssetPin { digest,length }
+}
+
+priv struct HandoffFile {
+    source: gts.FrozenSource
+    layout: gts.ClearLayout
+    initial: Vec<u8>
+    frozen: Vec<u8>
+    manifest: Vec<u8>
+    previous: Vec<u8>
+    stored: Vec<u8>
+    record: Vec<u8> = []
+    key: [u8;32]
+    secret: [u8;32]
+}
+
+priv fn handoff_asset(state: gts.GraphState,pins: std.json.Cursor,label: str) -> Vec<u8>
+    fails { BadExpectation,std.Malformed,std.json.Bad } {
+    let bytes = release_asset(state,"urn:handoff:$label")?
+    if gts.AssetPin.of(bytes) != handoff_pin(pins.field(label)?)? { fail BadExpectation {} }
+    move bytes
+}
+
+priv fn handoff_release(data: [u8],row: std.json.Cursor,keys: gts.VerificationKeys,candidate: bool)
+    -> HandoffFile fails { BadExpectation,std.json.Bad,std.Malformed } {
+    let boundary = row.field("immutable_length")?.as_u64()?
+    if boundary >= data.len() || data.len() != row.field("length")?.as_u64()?
+        || std.crypto.sha256(data) != proof_digest(row.field("sha256")?)? { fail BadExpectation {} }
+    let prefix = data[..boundary]
+    let pair = row.field("external_segment_key")?
+    let sealing = gts.SealingInput { segment_keys: [gts.SegmentKey {
+        key_id: proof_digest(next_part(mut pair)?)?,segment_key: proof_digest(next_part(mut pair)?)? }] }
+    defer sealing.wipe()
+    let commit = proof_digest(row.field("release")?)?
+    let report = gts.read_with_sealing(prefix,gts.ReadOptions {},keys,sealing) catch { _ => { fail BadExpectation {} } }
+    if report.end != .AtAuthenticatedCommit || report.segments.len() != 1 { fail BadExpectation {} }
+    let segment = report.segments[0]
+    if state_commit(segment) != .Some(commit) || segment.committed_frames != segment.frames.len() { fail BadExpectation {} }
+    let last = segment.frames[segment.frames.len()-1]
+    if last.signatures.len() != 1 || last.signatures[0].status != .Valid
+        || last.signatures[0].key_id != keys.trusted_keys[0] { fail BadExpectation {} }
+    let selection = gts.graph_state_with_sealing(prefix,gts.ReadOptions {},keys,sealing,commit) catch { _ => { fail BadExpectation {} } }
+    let .Found(state) = selection else { fail BadExpectation {} }
+    let pins = row.field("assets")?
+    let d = handoff_asset(state,pins,"definition")?
+    let definition = gts.AssetPin.of(d)
+    let schema = gts.AssetPin.of(handoff_asset(state,pins,"schema")?)
+    let layout = gts.AssetPin.of(handoff_asset(state,pins,"layout")?)
+    let initial = handoff_asset(state,pins,"initial")?
+    let expected_schema = std.bytes.Bytes.new()
+    expected_schema.push_bytes(b"\x82\x88\x01\x66record\x63one")
+    if candidate { expected_schema.push_bytes(b"\x66object") }
+    else { expected_schema.push_bytes(b"\x65bytes") }
+    expected_schema.push_bytes(b"\x01\x81\x01\x81\x01\x81\x01\x88\x02\x65draft\x63one\x65bytes\x01\x81\x01\x81\x01\x81\x01")
+    let expected_layout = std.bytes.Bytes.new()
+    let width: u64 = if candidate { 256 } else { 46656 }
+    expected_layout.push_bytes(b"\x82\x85\x01\x00")
+    gts.cbor.push_head(mut expected_layout,0,width)
+    gts.cbor.push_head(mut expected_layout,0,width)
+    expected_layout.push_bytes(b"\x81\x01\x85\x02")
+    gts.cbor.push_head(mut expected_layout,0,width)
+    expected_layout.push_bytes(b"\x18\x28\x18\x28\x81\x01")
+    if schema != gts.AssetPin.of(expected_schema) || layout != gts.AssetPin.of(expected_layout)
+        || initial.len() != width/8+5 { fail BadExpectation {} }
+    let previous = handoff_asset(state,pins,"previous")?
+    let manifest = handoff_asset(state,pins,"manifest")?
+    let frozen = handoff_asset(state,pins,"frozen")?
+    let migration = handoff_asset(state,pins,"migration")?
+    let map = record(migration,gts.cbor.Span { from: 0,to: migration.len() },3)?
+    let prior = row.field("predecessor")?
+    if asset_pin(migration,map[0])? != gts.AssetPin.of(previous) || asset_pin(migration,map[1])? != gts.AssetPin.of(manifest)
+        || asset_pin(migration,map[2])? != gts.AssetPin.of(initial) || handoff_pin(next_part(mut prior)?)? != gts.AssetPin.of(previous)
+        || handoff_pin(next_part(mut prior)?)? != gts.AssetPin.of(manifest) { fail BadExpectation {} }
+    let fields = record(d,gts.cbor.Span { from: 0,to: d.len() },10)?
+    let instance = octets(d,fields[2])?
+    let epoch = number(d,fields[3])?
+    let pages = record(d,fields[7],1)?
+    let protection = record(d,fields[8],2)?
+    let option = record(d,protection[1],2)?
+    let identifier = octets(d,option[1])?
+    let link = record(d,fields[9],2)?
+    let credential = row.field("external_page_key")?
+    let key = proof_digest(next_part(mut credential)?)?
+    let secret = proof_digest(next_part(mut credential)?)?
+    if observation_text(d,fields[0])? != "gts2 state" || number(d,fields[1])? != 1
+        || d[instance.from..instance.to] != [0x41u8;32] || epoch != row.field("epoch")?.as_u64()?
+        || asset_pin(d,fields[4])? != schema || asset_pin(d,fields[5])? != layout || asset_pin(d,fields[6])? != gts.AssetPin.of(initial)
+        || number(d,pages[0])? != initial.len() || observation_text(d,protection[0])? != "private"
+        || number(d,option[0])? != 2 || d[identifier.from..identifier.to] != key
+        || number(d,link[0])? != 2 || asset_pin(d,link[1])? != gts.AssetPin.of(migration) { fail BadExpectation {} }
+    let first = gts.AssetPin.of(initial)
+    let map_pin = gts.AssetPin.of(migration)
+    let prior_pins = [gts.AssetPin.of(previous),gts.AssetPin.of(manifest)]
+    require_references([
+        gts.StateAsset { kind: .Definition,pin: definition,references: [schema,layout,first,map_pin] },
+        gts.StateAsset { kind: .Schema,pin: schema }, gts.StateAsset { kind: .Layout,pin: layout },
+        gts.StateAsset { kind: .Data,pin: first },
+        gts.StateAsset { kind: .Migration,pin: map_pin,references: [prior_pins[0],prior_pins[1],first] },
+        // The preceding records are compared with their admitted pins and
+        // never followed through an earlier migration.
+        gts.StateAsset { kind: .Definition,pin: prior_pins[0] }, gts.StateAsset { kind: .Manifest,pin: prior_pins[1] },
+    ],definition,7)?
+    let source = gts.FrozenSource { release: commit,definition,instance: [0x41;32],epoch,schema,layout }
+    let l = gts.ClearLayout { release: commit,definition: definition.digest,definition_bytes: definition.length,
+        initial: gts.AssetPin.of(initial).digest,pages: [initial.len()],fields: [],binary_page_bytes: initial.len() }
+    let result = HandoffFile { source: move source,layout: move l,initial: move initial,frozen: move frozen,
+        manifest: move manifest,previous: move previous,stored: data[boundary..].to_vec(),key,secret }
+    if candidate { result.record = handoff_asset(state,pins,"record")? }
+    move result
+}
+
+priv fn handoff_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let dir = "P12/working-state-handoff"
+    let raw = checked_load(root,m,"$dir/pair.json")?
+    let doc = std.json.Cursor.new(raw.bytes)
+    let rows = doc.field("cases")?
+    let first = next_part(mut rows)?
+    let again = doc.field("cases")?
+    let second = evidence_row(mut again,1)?
+    let publisher = checked_load(root,m,"P12/validator.bin")?
+    let signer = proof_digest(doc.field("publisher_key_id")?)?
+    if gts.verification_key_id(2,publisher.bytes) != signer { fail BadExpectation {} }
+    let keys = gts.VerificationKeys { trusted_keys: [signer],held_keys: [
+        gts.HeldKey { key_id: signer,algorithm: 2,public_key: move publisher.bytes }] }
+    let a = checked_load(root,m,"$dir/source.gts")?
+    let b = checked_load(root,m,"$dir/successor.gts")?
+    if job.field("input_sha256")?.as_str()? != a.hash { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${a.hash}\",\"result\":{")
+    let label = if id == "P12/working-state-handoff/pair.json#pair" { "pair" } else {
+        let split = id.split_once("#controls/") catch { _ => { fail BadExpectation {} } }
+        let index = std.num.parse_u64(split.after) catch { _ => { fail BadExpectation {} } }
+        let controls = doc.field("controls")?
+        evidence_row(mut controls,index)?.field("label")?.as_str()?.clone()
+    }
+    let meter = gts.StateCrypto { limit: if label == "no-credit" { 0 } else { 1024 } }
+    let refused = try { meter.reserve(1)? }
+    if label == "no-credit" {
+        if !(refused is .Err(.Capacity)) || meter.used != 0 { fail BadExpectation {} }
+        out.push_str("\"status\":\"capacity\",\"requested\":${meter.requested},\"image\":null}")
+        return true
+    }
+    if refused is .Err(_) { fail BadExpectation {} }
+    let old = handoff_release(a.bytes,first,keys,false)?
+    let new = handoff_release(b.bytes,second,keys,true)?
+    if label == "reuse" {
+        let reused = try { gts.check_rotation(old.key,new.key,old.secret,old.secret)? }
+        if !(reused is .Err(.Invalid)) { fail BadExpectation {} }
+        out.push_str("\"key_rotation\":\"invalid\"}")
+        return true
+    }
+    gts.check_rotation(old.key,new.key,old.secret,new.secret) catch { _ => { fail BadExpectation {} } }
+    let writes = Shared.new_atomic(first.field("encryptions")?.as_u64()?)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(if label == "lost-ledger" { std.u64.MAX } else { 0u64 })
+    defer failures.release_atomic()
+    let opens = Shared.new_atomic(0u64)
+    defer opens.release_atomic()
+    meter.reserve(6) catch { _ => { fail BadExpectation {} } }
+    let read = provide { TestUsage(writes.share(),failures.share(),opens.share()) } {
+        try { gts.recover_private(old.stored,old.layout,old.key,.Some(old.secret))? }
+    }
+    if label == "lost-ledger" {
+        if !(read is .Err(.Capacity)) || (opens.with { n => n.load(.Acquire) }) != 0 { fail BadExpectation {} }
+        out.push_str("\"status\":\"capacity\",\"key_uses\":0}")
+        return true
+    }
+    let .Ok(state) = read else { fail BadExpectation {} }
+    if label == "barrier" {
+        let frozen = gts.freeze_allowed(false,state.generation,state.generation)
+        if frozen { fail BadExpectation {} }
+        out.push_str("\"source\":\"indeterminate\",\"export\":${frozen}}")
+        return true
+    }
+    meter.reserve(6) catch { _ => { fail BadExpectation {} } }
+    let repeat = provide { TestUsage(writes.share(),failures.share(),opens.share()) } {
+        try { gts.recover_private(old.stored,old.layout,old.key,.Some(old.secret))? }
+    }
+    let .Ok(check) = repeat else { fail BadExpectation {} }
+    if !gts.freeze_allowed(true,state.generation,check.generation) || state.generation != 14 || state.image != check.image || state.request != check.request
+        || state.generations != [1u64] || state.banks != [1u64] || (opens.with { n => n.load(.Acquire) }) != 6 { fail BadExpectation {} }
+    let witness = doc.field("source_witness")?
+    let head = gts.StateHead { instance: proof_digest(next_part(mut witness)?)?,epoch: next_part(mut witness)?.as_u64()?,
+        generation: next_part(mut witness)?.as_u64()?,manifest: handoff_pin(next_part(mut witness)?)? }
+    let actual = shipment_head(old.source,state)
+    if actual.freshness(.Some(head)) != .Current || actual.manifest != handoff_pin(first.field("manifest")?)?
+        || gts.AssetPin.of(state.image) != handoff_pin(first.field("selected_image")?)? { fail BadExpectation {} }
+    let r = gts.AssetPin.of(new.record)
+    if r != handoff_pin(doc.field("record")?)? || state.image.len() != r.length+5 || state.image[..r.length] != new.record.view_of()
+        || state.image[r.length..] != b"draft" || new.initial.len() != 37 || new.initial[..32] != r.digest || new.initial[32..] != b"draft"
+        || new.frozen != state.image || gts.AssetPin.of(new.previous) != old.source.definition
+        || new.manifest.view_of() != old.source.manifest(state.generation,state.image).view_of() { fail BadExpectation {} }
+    let _ = verify_shipment(root,m,new.record)?
+    replay_epoch(first,old,state.image,14)?
+    replay_epoch(second,new,new.initial,0)?
+    let reserved = Shared.new_atomic(second.field("encryptions")?.as_u64()?)
+    defer reserved.release_atomic()
+    let rejected = Shared.new_atomic(0u64)
+    defer rejected.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    meter.reserve(8) catch { _ => { fail BadExpectation {} } }
+    let verified = provide { TestUsage(reserved.share(),rejected.share(),attempts.share()) } {
+        try { gts.verify_private_initial(new.stored,new.layout,new.initial,new.key,new.secret)? }
+    }
+    if !(verified is .Ok(_)) || (attempts.with { n => n.load(.Acquire) }) != 4 { fail BadExpectation {} }
+    let candidate = gts.StateHead { instance: new.source.instance,epoch: new.source.epoch,generation: 0,
+        manifest: gts.AssetPin.of(new.source.manifest(0,new.initial)) }
+    if candidate.manifest != handoff_pin(second.field("manifest")?)? || candidate.freshness(.None) != .Unknown { fail BadExpectation {} }
+    let kind = gts.lineage(actual,candidate,true) catch { _ => { fail BadExpectation {} } }
+    if kind != .Continuation { fail BadExpectation {} }
+    gts.verify_state_asset(.Visible,r,new.record) catch { _ => { fail BadExpectation {} } }
+    gts.check_record_map(actual,gts.AssetPin.of(new.manifest),true,state.image,new.record,new.initial) catch { _ => { fail BadExpectation {} } }
+    if label != "pair" { return handoff_control(mut out,label,old,new,actual,candidate,state)? }
+    out.push_str("\"source\":\"current\",\"mapping\":\"verified\",\"initialization\":\"verified\",\"successor_freshness\":\"unknown\",\"selected_bank\":[1,0],\"working_bytes_written\":0,\"guest_invocations\":0,\"source_admitted\":true,\"successor_admitted\":true}")
+    true
+}
+
+priv layer RecordedSalts(salts: [[u8;32]],move cursor: Shared<Atomic<u64>>): gts.PageEntropy {
+    fn fresh() -> Option<[u8;32]> {
+        let at = cursor.with { n => n.fetch_add(1,.Relaxed) }
+        if at >= salts.len() { return .None }
+        .Some(salts[at])
+    }
+}
+
+priv fn draft_update(file: HandoffFile,n: u64,image: [u8]) -> gts.ClearUpdate {
+    let invocation = [n.to_u8();32]
+    let request = std.bytes.Bytes.new()
+    request.push_bytes(b"\x87\x58\x20")
+    request.push_bytes(file.source.release)
+    file.source.definition.encode(mut request)
+    gts.cbor.push_head(mut request,0,n-1)
+    request.push_bytes(b"\x58\x20")
+    request.push_bytes(invocation)
+    request.push_bytes(b"\x58\x20")
+    request.push_bytes([0x61u8;32])
+    request.push_bytes(b"\x58\x20")
+    request.push_bytes([0x62u8;32])
+    request.push_bytes(b"\x82\x67changes\x81\x83\x02\x00\x82\x02\x45draft")
+    gts.ClearUpdate { expected: n-1,invocation,request: gts.AssetPin.of(request).digest,image: image.to_vec() }
+}
+
+// Reproduction uses independent counters. It is outside the read-only
+// verification pass and consumes only the public test salts.
+priv fn replay_epoch(row: std.json.Cursor,file: HandoffFile,image: [u8],updates: u64)
+    fails { BadExpectation,std.json.Bad,std.Malformed } {
+    let salts: Vec<[u8;32]> = []
+    let list = row.field("salts")?
+    while list.next_elem()? is .Some(value) {
+        let salt = proof_digest(value)?
+        if salts.contains(salt) || salts.len() >= 19 { fail BadExpectation {} }
+        salts.push(salt)
+    }
+    let cursor = Shared.new_atomic(0u64)
+    defer cursor.release_atomic()
+    let budget = Shared.new_atomic(0u64)
+    defer budget.release_atomic()
+    let failed = Shared.new_atomic(0u64)
+    defer failed.release_atomic()
+    let opens = Shared.new_atomic(0u64)
+    defer opens.release_atomic()
+    let result = provide { TestUsage(budget.share(),failed.share(),opens.share()) } {
+        provide { RecordedSalts(salts,cursor.share()) } {
+            try {
+                let d = gts.initialize_private(file.layout,file.initial,file.key,file.secret)?
+                for i in 0..updates {
+                    let change = draft_update(file,i+1,image)
+                    let next = gts.prepare_private(d,file.layout,change,file.key,file.secret)?
+                    d = move next.segment
+                }
+                move d
+            }
+        }
+    }
+    let .Ok(bytes) = result else { fail BadExpectation {} }
+    if bytes != file.stored || (cursor.with { n => n.load(.Acquire) }) != salts.len()
+        || (budget.with { n => n.load(.Acquire) }) != row.field("encryptions")?.as_u64()? { fail BadExpectation {} }
+    let report = gts.read(bytes,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 1 || state_commit(report.segments[0]) != .Some(proof_digest(row.field("terminal_commit")?)?) { fail BadExpectation {} }
+    let slots = row.field("slots")?
+    for i in 0..4 {
+        let slot = next_part(mut slots)?
+        let frame = report.segments[0].frames[i]
+        if frame.offset+row.field("immutable_length")?.as_u64()? != slot.field("offset")?.as_u64()?
+            || frame.length != slot.field("length")?.as_u64()? || frame.effective_identifier != .Some(proof_digest(slot.field("identifier")?)?) { fail BadExpectation {} }
+    }
+}
+
+priv fn handoff_control(mut out: std.bytes.Bytes,label: str,old: HandoffFile,new: HandoffFile,source: gts.StateHead,
+    candidate: gts.StateHead,state: gts.RecoveredImage) -> bool fails { BadExpectation } {
+    match label {
+        "stale" | "behind" | "unwitnessed" => {
+            let head = source.clone()
+            if label == "stale" { head.generation += 1 } else { head.generation -= 1 }
+            let status = source.freshness(if label == "unwitnessed" { .None } else { .Some(head) })
+            if status == .Stale { out.push_str("\"source\":\"stale\"}") }
+            else if status == .Unknown { out.push_str("\"source\":\"unknown\"}") }
+            else { fail BadExpectation {} }
+        }
+        "skipped-epoch" | "wrong-instance" | "clone" => {
+            let next = candidate.clone()
+            if label == "skipped-epoch" { next.epoch += 1 } else { next.instance = [0x42;32] }
+            if label == "clone" { next.epoch = 0 }
+            let child = rebuild_child(old,new,next,new.initial,source.manifest,label != "clone")?
+            next.manifest = child
+            let result = try { gts.lineage(source,next,label != "clone")? }
+            if result is .Ok(.Clone) { out.push_str("\"clone\":\"valid\",\"continuation\":false}") }
+            else if result is .Err(.Invalid) { out.push_str("\"continuation\":\"invalid\"}") }
+            else { fail BadExpectation {} }
+        }
+        "hidden" | "missing" | "denied" => {
+            let access: gts.AssetAccess = if label == "hidden" { .Hidden } else if label == "missing" { .Missing } else { .FetchFailed }
+            let result = try { gts.verify_state_asset(access,gts.AssetPin.of(new.record),b"")? }
+            match result {
+                .Err(.Opaque) => out.push_str("\"record\":\"opaque\"}")
+                .Err(.Incomplete) => out.push_str("\"record\":\"incomplete\"}")
+                .Err(.Unavailable) => out.push_str("\"record\":\"unavailable\"}")
+                _ => { fail BadExpectation {} }
+            }
+        }
+        "substituted-manifest" | "changed-value" | "missing-map" => {
+            let initial = new.initial.clone()
+            let manifest = source.manifest
+            if label == "changed-value" { initial[36] ^= 1 }
+            if label == "substituted-manifest" {
+                let different = state.image.clone()
+                different[0] ^= 1
+                manifest = gts.AssetPin.of(old.source.manifest(source.generation,different))
+            }
+            if label != "missing-map" {
+                let changed = rebuild_child(old,new,candidate,initial,manifest,true)?
+                if changed == candidate.manifest { fail BadExpectation {} }
+            }
+            let result = try { gts.check_record_map(source,manifest,label != "missing-map",state.image,new.record,initial)? }
+            if !(result is .Err(.Invalid)) { fail BadExpectation {} }
+            out.push_str("\"mapping\":\"invalid\"}")
+        }
+        "bad-bank" | "bad-decision" => {
+            let report = gts.read(new.stored,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+            let slot = report.segments[0].frames[if label == "bad-bank" { 2 } else { 3 }]
+            let span = private_payload(new.stored,slot)?
+            let bytes = new.stored.clone()
+            bytes[span.to-1] ^= 1
+            let writes = Shared.new_atomic(4u64)
+            defer writes.release_atomic()
+            let failures = Shared.new_atomic(0u64)
+            defer failures.release_atomic()
+            let opens = Shared.new_atomic(0u64)
+            defer opens.release_atomic()
+            let local = provide { TestUsage(writes.share(),failures.share(),opens.share()) } {
+                try { gts.recover_private(bytes,new.layout,new.key,.Some(new.secret))? }
+            }
+            let full = provide { TestUsage(writes.share(),failures.share(),opens.share()) } {
+                try { gts.verify_private_initial(bytes,new.layout,new.initial,new.key,new.secret)? }
+            }
+            if !(local is .Ok(_)) || !(full is .Err(.Invalid)) { fail BadExpectation {} }
+            out.push_str("\"initialization\":\"invalid\"}")
+        }
+        "certified" => {
+            let denied = try { gts.allow_mutation(0,old.stored.len())? }
+            if !(denied is .Err(.Denied)) { fail BadExpectation {} }
+            out.push_str("\"write\":\"denied\",\"changed_bytes\":0}")
+        }
+        "interrupted" => {
+            if gts.serving_head(source,candidate,candidate.manifest,.Some(source.clone()),true) != .Fenced
+                || candidate.freshness(.Some(source.clone())) != .Unknown { fail BadExpectation {} }
+            out.push_str("\"successor_freshness\":\"unknown\",\"dependent_effects\":0}")
+        }
+        _ => { return false }
+    }
+    true
+}
+
+// Recompute each inner pin and both banks before testing a changed
+// candidate against the independent source. The release identifier is
+// a local grant for this isolated comparison, outside the signed pair.
+priv fn rebuild_child(old: HandoffFile,new: HandoffFile,head: gts.StateHead,image: [u8],
+    predecessor: gts.AssetPin,migrate: bool) -> gts.AssetPin fails { BadExpectation } {
+    let pin = gts.AssetPin.of(image)
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x8a\x6agts2 state\x01\x58\x20")
+    d.push_bytes(head.instance)
+    gts.cbor.push_head(mut d,0,head.epoch)
+    new.source.schema.encode(mut d)
+    new.source.layout.encode(mut d)
+    pin.encode(mut d)
+    d.push_bytes(b"\x81\x18\x25\x82\x67private\x82\x02\x58\x20")
+    let key = [0x72u8;32]
+    let secret = [0x73u8;32]
+    gts.check_rotation(old.key,key,old.secret,secret) catch { _ => { fail BadExpectation {} } }
+    d.push_bytes(key)
+    if migrate {
+        let m = std.bytes.Bytes.new()
+        m.push_byte(0x83)
+        old.source.definition.encode(mut m)
+        predecessor.encode(mut m)
+        pin.encode(mut m)
+        d.push_bytes(b"\x82\x02")
+        gts.AssetPin.of(m).encode(mut d)
+    } else { d.push_bytes(b"\x81\x01") }
+    let def = gts.AssetPin.of(d)
+    let l = gts.ClearLayout { release: [0x71;32],definition: def.digest,definition_bytes: def.length,
+        initial: pin.digest,pages: [37],fields: [],binary_page_bytes: 37 }
+    let budget = Shared.new_atomic(0u64)
+    defer budget.release_atomic()
+    let failed = Shared.new_atomic(0u64)
+    defer failed.release_atomic()
+    let opens = Shared.new_atomic(0u64)
+    defer opens.release_atomic()
+    let salts = Shared.new_atomic(81u64)
+    defer salts.release_atomic()
+    let result = provide { TestUsage(budget.share(),failed.share(),opens.share()) } {
+        provide { ExampleSalts(salts.share()) } {
+            try { gts.initialize_private(l,image,key,secret)? }
+        }
+    }
+    if !(result is .Ok(_)) || (budget.with { n => n.load(.Acquire) }) != 4 { fail BadExpectation {} }
+    let source = gts.FrozenSource { release: l.release,instance: head.instance,epoch: head.epoch,
+        schema: new.source.schema,layout: new.source.layout,definition: def }
+    gts.AssetPin.of(source.manifest(0,image))
+}

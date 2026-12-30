@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+// P8 §9 pins draft-connolly-cfrg-xwing-kem-11, including its raw
+// X25519 output and its six-byte combiner label.
+priv struct XWingKey {
+    kem: KemKey = KemKey {}
+    scalar: [u8; 32] = [0; 32]
+    point: [u8; 32] = [0; 32]
+}
+
+priv fn expand_xwing(seed: [u8; 32], mut key: XWingKey) {
+    let expanded: [u8; 96] = [0; 96]
+    std.crypto.shake256_into(seed, mut expanded)
+    kem_generate(mut key.kem, expanded[..64], kem_roots())
+    for i in 0..32 { key.scalar[i] = expanded[64 + i] }
+    std.mem.volatile_zero(mut expanded)
+    key.point = std.crypto.x25519_public(key.scalar)
+}
+
+priv fn wipe_xwing(mut key: XWingKey) {
+    kem_wipe(mut key.kem)
+    std.mem.volatile_zero(mut key.scalar)
+}
+
+priv fn xwing_public(key: XWingKey) -> [u8; 1216] {
+    let pk: [u8; 1216] = [0; 1216]
+    for i in 0..1184 { pk[i] = key.kem.public[i] }
+    for i in 0..32 { pk[1184 + i] = key.point[i] }
+    pk
+}
+
+/// Derive the P8 X-Wing encapsulation key from a 32-byte recipient seed.
+pub fn recipient_public_key(seed: [u8; 32]) -> [u8; 1216] {
+    let key = XWingKey {}
+    expand_xwing(seed, mut key)
+    let pk = xwing_public(key)
+    wipe_xwing(mut key)
+    pk
+}
+
+/// Identify a P8 suite 1 public key by P2 context 16.
+pub fn recipient_key_id(public_key: [u8; 1216]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 recipient key id"))
+    h.update(b"\x82\x01\x59\x04\xc0")
+    h.update(public_key)
+    h.finish()
+}
+
+priv fn xwing_combine(ss_m: [u8], ss_x: [u8], ct_x: [u8], pk_x: [u8], mut shared: [u8; 32]) {
+    let h = std.crypto.Sha3_256.new()
+    h.update(ss_m)
+    h.update(ss_x)
+    h.update(ct_x)
+    h.update(pk_x)
+    h.update(b"\x5c\x2e\x2f\x2f\x5e\x5c")
+    h.finish_into_wipe(mut shared)
+}
+
+priv fn xwing_decap(key: XWingKey, enc: [u8], mut shared: [u8; 32]) {
+    let ss_m: [u8; 32] = [0; 32]
+    kem_decapsulate(key.kem, enc[..1088], mut ss_m)
+    let ct_x = stored_id(enc, gts.cbor.Span { from: 1088, to: 1120 })
+    let ss_x = std.crypto.x25519(key.scalar, ct_x)
+    xwing_combine(ss_m, ss_x, ct_x, key.point, mut shared)
+    std.mem.volatile_zero(mut ss_m)
+    std.mem.volatile_zero(mut ss_x)
+}
+
+/// Draft §5.4.1. The caller supplies fresh independent randomness
+/// for each encapsulation. Reject noncanonical ML-KEM public keys.
+priv fn xwing_encap(pk: [u8; 1216], coins: [u8; 64], mut enc: [u8; 1120], mut shared: [u8; 32]) -> bool {
+    for i in 0..3 {
+        let row: [u64; 256] = [0; 256]
+        kem_decode(mut row, pk[i * 384..(i + 1) * 384], 12)
+        for x in row { if x >= KEM_Q { return false } }
+    }
+    let ss_m: [u8; 32] = [0; 32]
+    kem_encapsulate(pk[..1184], coins[..32], kem_roots(), mut enc[..1088], mut ss_m)
+    let ek_x = stored_id(coins, gts.cbor.Span { from: 32, to: 64 })
+    let pk_x = stored_id(pk, gts.cbor.Span { from: 1184, to: 1216 })
+    let ct_x = std.crypto.x25519_public(ek_x)
+    let ss_x = std.crypto.x25519(ek_x, pk_x)
+    std.mem.volatile_zero(mut ek_x)
+    for i in 0..32 { enc[1088 + i] = ct_x[i] }
+    xwing_combine(ss_m, ss_x, ct_x, pk_x, mut shared)
+    std.mem.volatile_zero(mut ss_m)
+    std.mem.volatile_zero(mut ss_x)
+    true
+}

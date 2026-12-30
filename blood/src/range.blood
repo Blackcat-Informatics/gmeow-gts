@@ -1,0 +1,189 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The occupied heights are exactly the set bits of the leaf count (P5 §1.2).
+priv struct Peaks {
+    count: u64 = 0
+    hashes: Vec<[u8; 32]> = []
+    leaf: [u32; 8]
+    node: [u32; 8]
+    root_key: [u32; 8]
+}
+
+priv fn put_bytes(mut out: std.bytes.Bytes, b: [u8]) {
+    put(mut out, gts.cbor.BYTES, b.len())
+    out.push_bytes(b)
+}
+
+priv fn range_hash(key: [u32; 8], b: std.bytes.Bytes) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(key)
+    h.update(b)
+    h.finish()
+}
+
+priv fn empty_peaks() -> Peaks {
+    Peaks {
+        leaf: gts.blake3.context_key("gts2 range leaf"),
+        node: gts.blake3.context_key("gts2 range node"),
+        root_key: gts.blake3.context_key("gts2 range root"),
+    }
+}
+
+priv fn new_peaks(header: [u8; 32]) -> Peaks {
+    let peaks = empty_peaks()
+    push_leaf(mut peaks, header)
+    peaks
+}
+
+priv fn leaf_hash(p: Peaks, id: [u8; 32]) -> [u8; 32] {
+    let message = std.bytes.Bytes.with_capacity(35)
+    put_array(mut message, 1)
+    put_bytes(mut message, id)
+    range_hash(p.leaf, message)
+}
+
+priv fn node_hash(p: Peaks, left: [u8; 32], right: [u8; 32]) -> [u8; 32] {
+    let message = std.bytes.Bytes.with_capacity(69)
+    put_array(mut message, 2)
+    put_bytes(mut message, left)
+    put_bytes(mut message, right)
+    range_hash(p.node, message)
+}
+
+/// Push an aligned perfect subtree. The occupied heights above its
+/// base are the bits of the leaf count divided by the subtree width.
+priv fn push_tree(mut p: Peaks, width: u64, hash: [u8; 32]) {
+    let right = hash
+    let n = p.count / width
+    while n & 1 == 1 {
+        let top = p.hashes.len() - 1
+        right = node_hash(p, p.hashes[top], right)
+        p.hashes.truncate(top)
+        n = n >> 1
+    }
+    p.hashes.push(right)
+    p.count += width
+}
+
+priv fn push_leaf(mut p: Peaks, id: [u8; 32]) {
+    let hash = leaf_hash(p, id)
+    push_tree(mut p, 1, hash)
+}
+
+priv fn range_root(p: Peaks) -> [u8; 32] {
+    let message = std.bytes.Bytes.new()
+    put_array(mut message, 2)
+    put_uint(mut message, p.count)
+    put_array(mut message, p.hashes.len())
+    for hash in p.hashes { put_bytes(mut message, hash) }
+    range_hash(p.root_key, message)
+}
+
+/// Recompute after resynchronization, when every effective identifier is final.
+priv fn check_ranges(d: [u8], mut s: Segment) {
+    let covered = Covered { head: s.id }
+    let indexes = s.chain.index is .Some(_)
+    let peaks = new_peaks(s.id)
+    let tail: u64 = 0
+    let first: u64 = 0
+    for i in 0..s.states.len() {
+        let state = s.states[i]
+        if !state.ordinary { continue }
+        let .Some(id) = s.report.frames[i].effective_identifier else { continue }
+        let t = state.envelope.frame_type ?? 0
+        if t != INDEX && t != STRUCTURAL_INDEX {
+            if tail == 0 { first = s.report.frames[i].position }
+            tail += 1
+        }
+        let commit: Option<ProofRoot> = .None
+        if t == COMMIT && state.envelope.content_available {
+            commit = check_commit(d, state.envelope, peaks, mut s.report.frames[i])
+        }
+        if commit is .Some(root) {
+            s.report.commit_roots.push(root)
+            s.report.committed_frames = peaks.count
+            s.last_commit = .Some(s.report.frames[i].position)
+            tail = 0
+        }
+        if indexes {
+            if state.admitted && s.facts.get_view(i) is .Some(data) && data.claims is .Some(c) {
+                check_index(peaks, covered, c, mut s.report.frames[i])
+                if t == INDEX && peaks.count == s.ordinals.len() && covered.check_fold
+                    && s.report.frames[i].fold != .Opaque(.Malformed) {
+                    s.final_index = .Some(i)
+                }
+            }
+            if s.facts.get_view(i) is .Some(data) {
+                cover(mut covered, peaks.count - 1, t, s.report.frames[i].fold, state.members, data)
+            } else {
+                cover(mut covered, peaks.count - 1, t, s.report.frames[i].fold, state.members, FrameFacts {})
+            }
+            covered.head = id
+        }
+        s.states[i].valid_commit = commit != .None
+        push_leaf(mut peaks, id)
+    }
+    if tail != 0 {
+        for frame in mut s.report.frames {
+            if frame.position == first {
+                frame.findings.push(Finding {
+                    code: .UncommittedTail, position: .Some(first), count: .Some(tail), step: 13,
+                })
+                sort_findings(mut frame.findings)
+                break
+            }
+        }
+    }
+}
+
+priv fn check_commit(d: [u8], e: Envelope, peaks: Peaks, mut frame: FrameReport) -> Option<ProofRoot> {
+    for finding in frame.findings {
+        if finding.code == .MalformedValue { return .None }
+    }
+    let .Some(comparison) = compare_commit(d, e, peaks) else { return .None }
+    apply_commit(comparison, mut frame)
+}
+
+priv fn apply_commit(comparison: CommitComparison, mut frame: FrameReport) -> Option<ProofRoot> {
+    if !comparison.count_matches {
+        frame.findings.push(Finding {
+            code: .CommitCountMismatch, count: .Some(comparison.observed.count - 1), position: .Some(frame.position), step: 13,
+        })
+    }
+    if !comparison.root_matches {
+        frame.findings.push(Finding { code: .CommitRootMismatch, position: .Some(frame.position), step: 13 })
+    }
+    comparison.accepted(frame.link)
+}
+
+/// Both tests use the observed range, even when the written
+/// count is wrong. The observed root includes the opener.
+@derive(Copy, Eq)
+pub struct CommitComparison {
+    pub observed: ProofRoot
+    pub count_matches: bool
+    pub root_matches: bool
+}
+
+/// The commit covers this root only with a linked or healed identifier.
+pub fn CommitComparison.accepted(c: CommitComparison, link: Link) -> Option<ProofRoot> {
+    if link != .Broken && c.count_matches && c.root_matches { .Some(c.observed) } else { .None }
+}
+
+priv fn compare_commit(d: [u8], e: Envelope, peaks: Peaks) -> Option<CommitComparison> {
+    let at = e.at[4]
+    let fields = try {
+        gts.cbor.read_record(d, mut at, 2)?
+        let count = gts.cbor.read_uint(d, mut at)?
+        let root = gts.cbor.read_fixed(d, mut at, 32)?
+        (count, stored_id(d, root))
+    }
+    let .Ok(pair) = fields else { return .None }
+    let digest = range_root(peaks)
+    .Some(CommitComparison {
+        observed: ProofRoot { count: peaks.count, digest },
+        count_matches: pair.0 == peaks.count - 1, root_matches: pair.1 == digest,
+    })
+}

@@ -1,0 +1,241 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Bind the private slot to the exact encoded content record and opener.
+priv fn page_ad(opener: [u8;32], content: [u8], key_id: [u8;32]) -> std.bytes.Bytes {
+    let ad = std.bytes.Bytes.new()
+    put_array(mut ad,4)
+    source_text(mut ad,"gts2 private page")
+    put_bytes(mut ad,opener)
+    ad.push_bytes(content)
+    put_bytes(mut ad,key_id)
+    ad
+}
+
+priv fn page_keys(salt: [u8],secret: [u8;32],ad: [u8],mut material: [u8;76],mut key: [u8;32]) {
+    let prk = std.crypto.hmac_sha256(salt,secret)
+    let ok = try { std.crypto.hkdf_sha256_expand_into(prk,ad,mut material)? }
+    std.mem.volatile_zero(mut prk)
+    assert ok is .Ok(_)
+    for i in 0..32 { key[i] = material[i] }
+}
+
+priv fn page_commitment(material: [u8;76], ad: [u8], protected: [u8]) -> [u8;32] {
+    let mac = std.crypto.HmacSha256.new(material[44..])
+    mac.update(ad)
+    mac.update(protected)
+    let tag: [u8;32] = [0;32]
+    mac.finish_into_wipe(mut tag)
+    tag
+}
+
+priv fn open_page(slot: [u8], ad: [u8], secret: [u8;32], size: u64) -> std.bytes.Bytes fails { ImageError } {
+    if size == 0 || size > 65544 || slot.len() != ((size + 255) / 256)*256 + 80 { fail .Invalid }
+    let end = slot.len() - 32
+    let material: [u8;76] = [0;76]
+    let key: [u8;32] = [0;32]
+    page_keys(slot[..32],secret,ad,mut material,mut key)
+    defer std.mem.volatile_zero(mut material)
+    defer std.mem.volatile_zero(mut key)
+    let tag = page_commitment(material,ad,slot[..end])
+    if !std.crypto.ct_eq_fixed(tag,slot[end..]) { fail .Invalid }
+    let .Some(body) = siv_open(key,material[32..44],ad,slot[32..end]) else { fail .Invalid }
+    defer body.zeroize()
+    let bytes = body.view_of()
+    for i in size..bytes.len() {
+        if bytes[i] != 0 { fail .Invalid }
+    }
+    let result = std.bytes.Bytes.new()
+    result.push_bytes(bytes[..size])
+    result
+}
+
+/// The fixed secret and salts reproduce public test material only.
+priv fn example_protect(opener: [u8;32], content: [u8], salt_byte: u8, plaintext: [u8]) -> std.bytes.Bytes {
+    seal_page(page_ad(opener,content,[0x20u8;32]),[salt_byte;32],[0x30u8;32],plaintext)
+}
+
+priv fn seal_page(ad: [u8],salt: [u8;32],secret: [u8;32],plaintext: [u8]) -> std.bytes.Bytes {
+    let material: [u8;76] = [0;76]
+    let key: [u8;32] = [0;32]
+    page_keys(salt,secret,ad,mut material,mut key)
+    let block = std.bytes.Bytes.new()
+    block.push_bytes(plaintext)
+    while block.len()%256 != 0 { block.push_byte(0) }
+    let result = std.bytes.Bytes.new()
+    result.push_bytes(salt)
+    result.push_bytes(siv_seal(key,material[32..44],ad,block))
+    block.zeroize()
+    std.mem.volatile_zero(mut key)
+    let tag = page_commitment(material,ad,result)
+    std.mem.volatile_zero(mut material)
+    result.push_bytes(tag)
+    result
+}
+
+pub struct PublicationExample {
+    pub segment: Vec<u8> = []
+    pub written: u64 = 0
+    pub reserved: u64 = 0
+    pub generations: [u64;2] = [0;2]
+    pub selection: u8 = 0
+}
+
+priv fn example_slot(mut w: Writer, mut report: PublicationExample, pins: [u8], bank: u64, coordinate: u64,
+    salt: u8, changed: bool, move body: std.bytes.Bytes) -> [u8;32] fails { ImageError } {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content,6)
+    put_uint(mut content,2)
+    content.push_bytes(pins)
+    put_uint(mut content,bank)
+    put_uint(mut content,coordinate)
+    put_uint(mut content,if salt == 0 { body.len() } else { 336 })
+    let payload = if salt == 0 { move body } else {
+        let protected = example_protect(w.opener_id,content,salt,body)
+        let ad = page_ad(w.opener_id,content,[0x20u8;32])
+        let opened = open_page(protected,ad,[0x30u8;32],body.len())?
+        defer opened.zeroize()
+        if opened.view_of() != body.view_of() { fail .Invalid }
+        protected
+    }
+    report.reserved += payload.len() + 64
+    if changed { report.written += payload.len() + 64 }
+    emit(mut w,STATE_PAGE,content,payload)
+}
+
+/// Reconstruct the two-bank crate example from the public epoch-zero
+/// request. No lock, durability or authorization claim follows from this
+/// in-memory encoding. Inputs other than the sample edit are invalid.
+pub fn publication_example(request: [u8], encrypted: bool) -> (PublicationExample,PublicationExample) fails { ImageError } {
+    if request.len() != 195 || request[193..] != b"\x2e\x00" || request[..3] != b"\x87\x58\x20" || request[35..40] != b"\x82\x82\x01\x58\x20"
+        || request[72] != 0x18 || request[73] != (if encrypted { 216 } else { 180 })
+        || request[74] != 0 || request[177..193] != b"\x82\x67changes\x81\x83\x02\x07\x82\x02\x42" { fail .Invalid }
+    for i in 0..3 {
+        let at = 75 + 34*i
+        if request[at..at+2] != b"\x58\x20" { fail .Invalid }
+        for j in 0..32 { if request[at+2+j] != 0x41 + i.to_u8() { fail .Invalid } }
+    }
+    (crate_segment(request,encrypted,false)?,crate_segment(request,encrypted,true)?)
+}
+
+priv fn crate_segment(request: [u8], encrypted: bool, update: bool) -> PublicationExample fails { ImageError } {
+    let w = Writer.new()
+    let result = PublicationExample {}
+    let image: Vec<u8> = []
+    for i in 0..132 { image.push(0) }
+    image[30] = 44
+    let selected: [[u8;32];2] = [[0;32];2]
+    for bank in 0..2 {
+        let publish = bank == 1 && update
+        let old = image.clone()
+        if publish {
+            let fields = [
+                StateNumber { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
+                StateNumber { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
+            ]
+            edit_state_number(mut image,[64,68],fields,2,7,.Some(std.bytes.load_u16_le(request,193).to_u64()))?
+        }
+        for i in 0..2 {
+            let start = 64*i
+            let end: u64 = if i == 0 { 64 } else { 132 }
+            let changed = old[start..end] != image[start..end]
+            let body = std.bytes.Bytes.new()
+            body.push_u64_le(if changed { 1 } else { 0 })
+            body.push_bytes(image[start..end])
+            if bank == 0 || changed { result.generations[i] = std.bytes.load_u64_le(body,0) }
+            let salt: u8 = if !encrypted { 0 } else if changed { 7 } else { (bank*3+i+1).to_u8() }
+            let id = example_slot(mut w,mut result,request[1..74],bank,i,salt,changed,move body)?
+            if bank == 0 || changed { selected[i] = id }
+            if changed { result.selection = result.selection | (1u8 << i.to_u8()) }
+        }
+        let directory = std.bytes.Bytes.new()
+        directory.push_byte(result.selection)
+        for id in selected { directory.push_bytes(id) }
+        let decision = std.bytes.Bytes.new()
+        decision.push_u64_le(if publish { 1 } else { 0 })
+        decision.push_bytes(w.keys.unit_digest(image))
+        if publish {
+            decision.push_bytes(request[77..109])
+            decision.push_bytes(w.keys.unit_digest(request))
+        } else { decision.push_bytes([0u8;64]) }
+        decision.push_bytes(w.keys.unit_digest(directory))
+        decision.push_byte(result.selection)
+        let salt: u8 = if !encrypted { 0 } else if publish { 8 } else { (bank*3+3).to_u8() }
+        let _ = example_slot(mut w,mut result,request[1..74],bank,2,salt,publish,move decision)?
+    }
+    let _ = w.commit()
+    result.segment = w.finish()
+    result
+}
+
+
+test "P12 private page opening checks commitment, authentication, extent and zero padding" {
+    let opener = Writer.new().opener_id
+    let header = example_page(2,0,0,336)
+    let ad = page_ad(opener,header,[0x20u8;32])
+    let secret = [0x30u8;32]
+    let payload = [1u8;72]
+    let slot = example_protect(opener,header,1,payload)
+    let opened = open_page(slot,ad,secret,72)?
+    assert opened.view_of() == payload
+    let truncated = try { open_page(slot.view_of()[..335],ad,secret,72)? }
+    assert truncated is .Err(.Invalid)
+    let padded = [0u8;256]
+    padded[255] = 1
+    let nonzero = example_protect(opener,header,2,padded)
+    let invalid = try { open_page(nonzero,ad,secret,72)? }
+    assert invalid is .Err(.Invalid)
+    let altered = std.bytes.Bytes.into_vec(move slot)
+    altered[303] ^= 1
+    let stale = try { open_page(altered,ad,secret,72)? }
+    assert stale is .Err(.Invalid)
+    let material = [0u8;76]
+    let key = [0u8;32]
+    page_keys(altered[..32],secret,ad,mut material,mut key)
+    let tag = page_commitment(material,ad,altered[..304])
+    for i in 0..32 { altered[304+i] = tag[i] }
+    let rejected = try { open_page(altered,ad,secret,72)? }
+    assert rejected is .Err(.Invalid)
+}
+
+/// The layout and initial image of either epoch-zero example.
+pub fn crate_layout(request: [u8]) -> ClearLayout fails { ImageError } {
+    if request.len() != 195 || request[73] != 180 && request[73] != 216 { fail .Invalid }
+    let image = [0u8;132]
+    image[30] = 44
+    ClearLayout {
+        release: stored_id(request,gts.cbor.Span { from: 3,to: 35 }),
+        definition: stored_id(request,gts.cbor.Span { from: 40,to: 72 }),
+        definition_bytes: request[73].to_u64(), initial: gts.hash.Contexts.new().unit_digest(image),
+        pages: [64,68],fields: [
+            StateNumber { id: 1,count: 32,first: 0,width: 16,stride: 32,signed: true,minimum: 32768,maximum: 32767,presence: .Some(1024) },
+            StateNumber { id: 2,count: 32,first: 16,width: 16,stride: 32,maximum: 65535 },
+        ],
+    }
+}
+
+/// Bind the eight crate assets in order and close the release with a
+/// structural index. The caller checks the pins and migration record.
+pub fn crate_release(assets: [Vec<u8>]) -> ([u8;32],Vec<u8>) fails { ImageError } {
+    if assets.len() != 8 { fail .Invalid }
+    let w = Writer.new()
+    write_iris(mut w,["urn:x:a","urn:x:b","urn:x:c","urn:x:d","urn:x:e","urn:x:f","urn:x:g","urn:x:h"])
+    let names = std.bytes.Bytes.new()
+    put_array(mut names,assets.len())
+    for i in 0..assets.len() {
+        let digest = w.blob(assets[i],.None)
+        names.push_bytes(b"\x82\x82\x01")
+        put_uint(mut names,i)
+        names.push_bytes(b"\x82\x01\x82\x01")
+        put_bytes(mut names,digest)
+    }
+    let count = std.bytes.Bytes.new()
+    put_array(mut count,1)
+    put_uint(mut count,assets.len())
+    let _ = emit(mut w,6,count,names)
+    let release = w.commit()
+    let bytes = w.finish_indexed(false) catch { _ => { fail .Invalid } }
+    (release,move bytes)
+}

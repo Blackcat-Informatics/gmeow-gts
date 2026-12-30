@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Properties of one planned host operation.
+@derive(Copy)
+pub struct HostResolution {
+    pub symlink: bool
+    pub relative: bool
+    pub no_follow: bool
+}
+
+/// A handle-relative operation requires a pinned, unchanged directory.
+pub fn resolution_step(expected: str, observed: str, step: HostResolution) -> str {
+    if !step.relative || !step.no_follow { return "platform_unsupported" }
+    if expected != observed { return "directory_changed" }
+    if step.symlink { return "symlink_encountered" }
+    "allowed"
+}
+
+/// Identity and complete tree digest under the plan's fixed encoding.
+@derive(Eq)
+pub struct TreeStamp {
+    pub identity: str
+    pub digest: str
+}
+
+/// Facts checked through the same pinned parent before publication.
+pub struct Publication {
+    pub planned: TreeStamp
+    pub observed: TreeStamp
+    pub authority: Option<TreeStamp>
+    pub initial: Option<TreeStamp>
+    pub destination: Option<TreeStamp>
+    pub no_replace: bool
+    pub exchange: bool
+}
+
+/// Authorize one atomic operation. Exchange authorization requires
+/// separate verification after the operation.
+pub fn Publication.authorize(p: Publication) -> str {
+    if p.planned.identity != p.observed.identity { return "publication_context_changed" }
+    if p.planned.digest != p.observed.digest { return "staged_tree_mismatch" }
+    if p.authority == .None {
+        if p.initial != .None { return "fresh_destination_required" }
+        if p.destination != .None { return "destination_changed" }
+        if !p.no_replace { return "platform_unsupported" }
+        return "publish_no_replace"
+    }
+    if p.authority != p.initial || p.authority != p.destination { return "replacement_authority_mismatch" }
+    if !p.exchange { return "platform_unsupported" }
+    "exchange_authorized"
+}
+
+/// Check both names after a confirmed exchange. Missing observations
+/// require reversal just as a mismatched identity or digest does.
+pub fn verify_exchange(old: TreeStamp, planned: TreeStamp, destination: Option<TreeStamp>, displaced: Option<TreeStamp>) -> str {
+    if destination == .None || displaced == .None { return "reverse_exchange_verification_missing" }
+    if destination != .Some(planned.clone()) || displaced != .Some(old.clone()) { return "reverse_exchange" }
+    "publish_exchange_retain_displaced"
+}
+
+/// Authority for interpreting observations after an interrupted exchange.
+@derive(Copy)
+pub enum Disposition {
+    Unknown
+    Reversed
+    Recovery { replacement: bool }
+}
+
+/// Judge restoration after one confirmed reversal or a separately
+/// authorized recovery. Unknown outcomes preserve both trees.
+pub fn resolve_exchange(old: TreeStamp, planned: TreeStamp, destination: Option<TreeStamp>, staging: Option<TreeStamp>,
+    action: Disposition,
+) -> str {
+    if !(action is .Unknown) {
+        if destination == .Some(old.clone()) && staging == .Some(planned.clone()) { return "refused" }
+        if action is .Recovery { replacement } && replacement && destination == .Some(planned.clone()) && staging == .Some(old.clone()) {
+            return "publish_exchange_retain_displaced"
+        }
+    }
+    "indeterminate"
+}

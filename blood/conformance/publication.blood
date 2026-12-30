@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn publication_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,c: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let label = c.field("label")?.as_str()?
+    if label != "clear" && label != "private" { return false }
+    let encrypted = label == "private"
+    let path = "P12/$label-0.gts"
+    let target = "$label-1.gts"
+    let refs = job.field("references")?
+    if job.field("input_file")?.as_str()? != path || refs.field("input_file")?.as_str()? != path
+        || c.field("input_file")?.as_str()? != "$label-0.gts" || refs.field("output_file")?.as_str()? != "P12/$target" { fail BadExpectation {} }
+    let source = checked_load(root,m,path)?
+    if source.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let request = std.enc.hex_decode_vec(c.field("request_hex")?.as_str()?)?
+    if std.enc.hex_str(gts.hash.Contexts.new().unit_digest(request)) != c.field("request_digest")?.as_str()? { fail BadExpectation {} }
+    let (initial,next) = gts.publication_example(request,encrypted) catch { _ => { fail BadExpectation {} } }
+    if initial.segment.len() >= source.bytes.len() || initial.segment.len() != next.segment.len()
+        || initial.reserved != next.reserved { fail BadExpectation {} }
+    let boundary = source.bytes.len()-initial.segment.len()
+    if source.bytes[boundary..] != initial.segment.view_of() { fail BadExpectation {} }
+    // The pinned immutable releases have foreign openers. P2-56
+    // requires the registry finding and verification of every link.
+    let prefix = gts.read(source.bytes[..boundary],gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if prefix.segments.len() != 1 || prefix.end != .AtValidCommit || !prefix.findings.is_empty() { fail BadExpectation {} }
+    let origin = prefix.segments[0]
+    if origin.registry_version != .Some(1) || origin.findings.len() != 1
+        || origin.findings[0].code != .UnsupportedRegistryVersion || origin.committed_frames != origin.frames.len() { fail BadExpectation {} }
+    for f in origin.frames {
+        if f.link != .Linked || f.payload != .Verified || !f.findings.is_empty() { fail BadExpectation {} }
+    }
+    let .Some(release) = state_commit(prefix.segments[0]) else { fail BadExpectation {} }
+    if request[3..35] != release { fail BadExpectation {} }
+    if !encrypted {
+        let layout = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+        let (_,_,image) = frozen_crate(source.bytes[..boundary],layout)?
+        let rebuilt = gts.initialize_clear(layout,image) catch { _ => { fail BadExpectation {} } }
+        if rebuilt != initial.segment { fail BadExpectation {} }
+        gts.edit_state_number(mut image,layout.pages,layout.fields,2,7,.Some(46)) catch { _ => { fail BadExpectation {} } }
+        let u = gts.ClearUpdate { expected: 0,invocation: key_id(request[77..109])?,
+            request: gts.AssetPin.of(request).digest,image: move image }
+        let candidate = gts.prepare_clear(rebuilt,layout,u) catch { _ => { fail BadExpectation {} } }
+        if candidate.segment != next.segment || candidate.written != next.written { fail BadExpectation {} }
+    }
+    let assembled = std.bytes.Bytes.new()
+    assembled.push_bytes(source.bytes[..boundary])
+    assembled.push_bytes(next.segment)
+    let output = std.enc.hex_str(std.crypto.sha256(assembled))
+    let expected = checked_load(root,m,"P12/$target")?
+    if expected.bytes.view_of() != assembled.view_of() { fail BadExpectation {} }
+    let report = gts.read_sound(next.segment,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let s = report.segments[0]
+    if s.frames.len() != 7 || s.committed_frames != 1 { fail BadExpectation {} }
+    let a = next.selection & 1
+    let b = (next.selection >> 1) & 1
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"output_sha256\":\"$output\"")
+    out.push_str(",\"result\":{\"file\":\"$target\",\"selected_banks\":[$a,$b],\"page_generations\":[${next.generations[0]},${next.generations[1]}],\"written\":${next.written},\"reserved\":${next.reserved}}")
+    true
+}
+
+priv fn crate_update(l: gts.ClearLayout, s: gts.RecoveredImage, request: [u8], edit: str)
+    -> gts.ClearUpdate fails { BadExpectation } {
+    let image = s.image.clone()
+    let changes: Vec<(u64,u64)> = []
+    let id = std.crypto.sha256(std.bytes.of_str(edit))
+    let expected: u64 = 1
+    let field: u64 = if edit == "private-present-zero" { 1 } else { 2 }
+    match edit {
+        "interrupted-page" => {
+            id = [0x52;32]
+            changes.push((7,48))
+        }
+        "private-present-zero" => changes.push((7,0))
+        "first" | "other" | "conflicting" => {
+            expected = 0
+            if edit == "conflicting" { id = std.crypto.sha256(b"first") }
+            changes.push((7,if edit == "conflicting" { 47 } else { 46 }))
+        }
+        "Set only exposure 16 to 17 with a fresh ID expecting generation 1" => changes.push((16,17))
+        "Set only exposure 7 to 48 with a fresh ID expecting generation 1" => changes.push((7,48))
+        "Set exposure 7 to 46 with a fresh ID expecting generation 1" => changes.push((7,46))
+        "Set exposure 7 to 46 and exposure 16 to 17" => {
+            expected = 0
+            changes.push((7,46))
+            changes.push((16,17))
+        }
+        _ => { fail BadExpectation {} }
+    }
+    let r = std.bytes.Bytes.new()
+    r.push_bytes(b"\x87\x58\x20")
+    r.push_bytes(l.release)
+    let definition = gts.AssetPin { digest: l.definition,length: l.definition_bytes }
+    definition.encode(mut r)
+    r.push_byte(expected.to_u8())
+    r.push_bytes(b"\x58\x20")
+    r.push_bytes(id)
+    r.push_bytes(request[109..186])
+    r.push_byte(0x80 + changes.len().to_u8())
+    for pair in changes {
+        let (index,value) = pair
+        r.push_byte(0x83)
+        r.push_byte(field.to_u8())
+        r.push_byte(index.to_u8())
+        r.push_bytes(b"\x82\x02\x42")
+        r.push_u16_le(value.to_u16())
+        gts.edit_state_number(mut image,l.pages,l.fields,field,index,.Some(value)) catch { _ => { fail BadExpectation {} } }
+    }
+    gts.ClearUpdate { expected,invocation: id,request: gts.hash.Contexts.new().unit_digest(r),image: move image }
+}
+
+priv fn recovery_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,
+    c: std.json.Cursor,base: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let label = c.field("label")?.as_str()?
+    let path = "P12/${c.field("input_file")?.as_str()?}"
+    if job.field("input_file")?.as_str()? != path || job.field("references")?.field("input_file")?.as_str()? != path { fail BadExpectation {} }
+    let source = checked_load(root,m,path)?
+    if source.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let request = std.enc.hex_decode_vec(base.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let (initial,updated) = gts.publication_example(request,false) catch { _ => { fail BadExpectation {} } }
+    if source.bytes.len() < initial.segment.len() { fail BadExpectation {} }
+    let d = source.bytes[source.bytes.len()-initial.segment.len()..]
+    if path == "P12/clear-0.gts" {
+        if d != initial.segment.view_of() { fail BadExpectation {} }
+    } else if path != "P12/clear-1.gts" || d != updated.segment.view_of() { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":")
+    if label == "selection-crosses" || label == "same-page-twice" || label == "unchanged" || label == "two-pages" {
+        let s = gts.recover_clear(d,l) catch { _ => { fail BadExpectation {} } }
+        let update = crate_update(l,s,request,c.field("edit")?.as_str()?)?
+        let next = gts.prepare_clear(d,l,update) catch { _ => { fail BadExpectation {} } }
+        let result = next.selected
+        out.push_str("{\"generation\":${result.generation},\"selected_banks\":${std.json.encode(result.banks)},\"written\":${next.written}")
+        if label == "selection-crosses" { out.push_str(",\"decision_bank\":${result.decision}") }
+        if label == "selection-crosses" || label == "same-page-twice" {
+            out.push_str(",\"page_generations\":${std.json.encode(result.generations)}")
+        }
+        out.push_str("}")
+        return true
+    }
+    let changed = gts.crate_fault(label,d,updated.segment,l) catch { _ => { fail BadExpectation {} } }
+    let result = try { gts.recover_clear(changed,l)? }
+    if result is .Err(.Invalid) {
+        out.push_str("\"invalid\"")
+        return true
+    }
+    let .Ok(state) = result else { fail BadExpectation {} }
+    if label == "legacy" {
+        let update = gts.ClearUpdate { expected: state.generation,invocation: [1;32],request: [2;32],image: state.image.clone() }
+        let write = try { gts.prepare_clear(changed,l,update)? }
+        if !(write is .Err(.Unsupported)) { fail BadExpectation {} }
+        let (frozen,_,image) = frozen_crate(source.bytes[..source.bytes.len()-d.len()],l)?
+        if state.image != image { fail BadExpectation {} }
+        let manifest = frozen.manifest(state.generation,state.image)
+        if std.enc.hex_str(gts.AssetPin.of(manifest).digest) != "5c4dc3ad272fddddb2a1ee5b7efc62784ad5e3154478b5398af113061f14933a" { fail BadExpectation {} }
+        out.push_str("{\"read\":${state.generation},\"freeze\":${state.generation},\"write\":\"unsupported\"}")
+        return true
+    }
+    out.push_str("{\"generation\":${state.generation},\"selected_banks\":${std.json.encode(state.banks)}}")
+    true
+}

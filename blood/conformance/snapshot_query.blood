@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn query_slots(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let slots: Vec<str> = []
+    let cursor = c
+    while cursor.next_elem()? is .Some(s) {
+        if s.kind()? == .Null { slots.push("") } else { slots.push(s.as_str()?.clone()) }
+    }
+    slots
+}
+
+priv fn primitive_scans(c: std.json.Cursor, snapshots: std.json.Cursor)
+    -> Vec<gts.QueryScan> fails { std.json.Bad, std.Malformed } {
+    let scans: Vec<gts.QueryScan> = []
+    let fields = c.field("scans")?
+    while fields.next_field()? is .Some(field) {
+        let name = std.text.from_utf8_slice(field.key_raw)?
+        let detail = c.field("scans")?.field(name)?
+        let snap = snapshots.field(detail.field("snapshot")?.as_str()?)?
+        let binding: Vec<str> = []
+        for key in ["hash_algorithm","state","law","variant","audience","dataset_digest"] {
+            binding.push(std.text.from_utf8_slice(snap.field(key)?.raw()?)?)
+        }
+        let result = detail.field("result")?
+        let scan = gts.QueryScan { name: name.clone(), binding: std.json.encode(binding),
+            pattern: query_slots(detail.field("pattern")?)?, kind: result.field("kind")?.as_str()?.clone() }
+        if result.opt_field("rows")? is .Some(items) {
+            let rows = items
+            while rows.next_elem()? is .Some(row) { scan.rows.push(query_slots(row)?) }
+        }
+        scans.push(move scan)
+    }
+    scans
+}
+
+priv fn query_distinct(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if c.opt_field("distinct")? is .Some(d) { return d.as_bool()? }
+    false
+}
+
+priv fn expression(c: std.json.Cursor, scans: [gts.QueryScan], mut trace: gts.QueryEvidence, depth: u64)
+    -> gts.QueryBag fails { std.json.Bad, gts.SnapshotFailure } {
+    if depth > 128 { fail gts.SnapshotFailure.Capacity }
+    if c.opt_field("scan")? is .Some(s) {
+        let name = s.as_str()?
+        for scan in scans {
+            if name == scan.name { return trace.consult(scan)? }
+        }
+        fail gts.SnapshotFailure.Structure
+    }
+    if c.opt_field("join")? is .Some(operands) {
+        let j = operands
+        let .Some(a) = j.next_elem()? else { fail gts.SnapshotFailure.Structure }
+        let left = expression(a,scans,mut trace,depth+1)?
+        if left.complete && left.rows.is_empty() { return move left }
+        let .Some(b) = j.next_elem()? else { fail gts.SnapshotFailure.Structure }
+        let right = expression(b,scans,mut trace,depth+1)?
+        return gts.join_scans(left,right)?
+    }
+    for op in ["bind_join","exists","not_exists"] {
+        if c.opt_field(op)? is .Some(corr) {
+            let outer = expression(corr.field("outer")?,scans,mut trace,depth+1)?
+            let inner = query_slots(corr.field("inner")?)?
+            return gts.correlated_scans(mut trace,move outer,inner,scans,op)?
+        }
+    }
+    if c.opt_field("project")? is .Some(sub) {
+        let bag = expression(sub,scans,mut trace,depth+1)?
+        let vars = query_slots(c.field("vars")?)?
+        return gts.project_scans(move bag,.Some(move vars),query_distinct(c)?)
+    }
+    fail gts.SnapshotFailure.Unsupported
+}
+
+priv fn mappings(mut out: std.bytes.Bytes, rows: [gts.QueryWitness], proof: bool) fails { BadExpectation } {
+    let rendered: Vec<str> = []
+    for row in rows {
+        let fields: Vec<str> = []
+        for key in row.values.keys_view() {
+            let .Some(value) = row.values.get_view(key) else { fail BadExpectation {} }
+            fields.push("${std.json.encode(key)}:${std.json.encode(value)}")
+        }
+        fields.sort_by { a,b => a.cmp(b) }
+        let text = std.bytes.Bytes.new()
+        if proof { text.push_str("{\"solution\":") }
+        text.push_str("{")
+        for i in 0..fields.len() {
+            if i != 0 { text.push_str(",") }
+            text.push_str(fields[i])
+        }
+        text.push_str("}")
+        if proof { text.push_str(",\"proof\":${std.json.encode(row.proof)}}") }
+        rendered.push(std.text.from_utf8_slice(text) catch { _ => { fail BadExpectation {} } })
+    }
+    rdf_array(mut out,mut rendered)
+}
+
+priv fn compound_query(mut out: std.bytes.Bytes, desc: std.json.Cursor, number: str)
+    -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let i = std.num.parse_u64(number) catch { _ => { fail BadExpectation {} } }
+    let cases = desc.field("cases")?
+    for j in 0..i { let _ = next_part(mut cases)? }
+    let c = next_part(mut cases)?
+    let scans = primitive_scans(c,desc.field("snapshots")?)?
+    let q = c.field("query")?
+    let ask = q.opt_field("ask")?
+    let count = q.opt_field("count")?
+    let query = ask ?? (count ?? q)
+    let trace = gts.QueryEvidence.new()
+    let bag = expression(query,scans,mut trace,0) catch {
+        gts.SnapshotFailure.Unsupported => {
+            out.push_str(",\"expected\":{\"consulted\":${std.json.encode(trace.consulted)}")
+            if trace.failure is .Some(reason) {
+                if reason == "binding" { out.push_str(",\"kind\":\"unsupported\",\"reason\":\"binding\"}") }
+                else {
+                    let .Some(name) = trace.stopped_at else { return false }
+                    out.push_str(",\"kind\":\"$reason\",\"scan\":${std.json.encode(name)}}")
+                }
+                return true
+            }
+            fail BadExpectation {}
+        }
+        gts.SnapshotFailure.Structure => { fail BadExpectation {} }
+        gts.SnapshotFailure.Capacity => { fail BadExpectation {} }
+        _ => { fail BadExpectation {} }
+    }
+    out.push_str(",\"expected\":{\"consulted\":${std.json.encode(trace.consulted)}")
+    let positive = ask is .Some(_) && !bag.rows.is_empty()
+    let exact = positive || bag.complete
+    if positive { bag.deciding = bag.rows[0].proof.clone() }
+    if exact { out.push_str(",\"kind\":\"exact\",\"decided_by\":${std.json.encode(bag.deciding)}") }
+    else { out.push_str(",\"kind\":\"incomplete\"") }
+    if ask is .Some(_) {
+        if exact { out.push_str(",\"value\":${std.json.encode(positive)}") }
+    } else if count is .Some(_) {
+        let counted = gts.project_scans(move bag,.None,query_distinct(q)?)
+        let key = if exact { "count" } else { "lower_bound" }
+        out.push_str(",\"$key\":${counted.rows.len()}")
+    } else {
+        let key = if exact { "solutions" } else { "witnesses" }
+        out.push_str(",\"$key\":")
+        mappings(mut out,bag.rows,!exact)?
+        if !bag.undecided.is_empty() {
+            out.push_str(",\"undecided\":")
+            mappings(mut out,bag.undecided,false)?
+        }
+    }
+    out.push_str("}")
+    true
+}

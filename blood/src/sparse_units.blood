@@ -1,0 +1,51 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Check the index entries selected by the query before the first
+/// unit head. Other digests' placements make no claim for this query.
+priv fn sparse_units(mut r: Sparse, c: Claims) needs { RangeSource } fails { RangeReason } {
+    let .Unit(digest) = r.result.query.target else { fail .Query }
+    let target = stored_id(digest, gts.cbor.Span { from: 0, to: 32 })
+    let packs: Vec<PackLocation> = []
+    let selected: Vec<bool> = Vec.filled(c.count, false)
+    for entry in c.packs {
+        if entry.digest != target { continue }
+        if entry.frame >= c.count || r.placed[entry.frame].1 != PACK { fail .IndexClaims }
+        packs.push(entry)
+        selected[entry.frame] = true
+    }
+    for pos in 0..c.count {
+        let kind = r.placed[pos].1
+        if kind != CHUNK && kind != BLOB { continue }
+        let out = std.bytes.Bytes.new()
+        let e = covered_head(mut r, pos, mut out, true, false)?
+        let at = e.at[4] + 1
+        let .Ok(s) = try { gts.cbor.read_fixed(out, mut at, 32)? } else { fail .Payload }
+        selected[pos] = stored_id(out, s) == target
+    }
+
+    // Both sequences are in position and member order. Equality in
+    // both directions detects claims missing from a fetched directory.
+    let next: u64 = 0
+    for pos in 0..c.count {
+        if !selected[pos] { continue }
+        verify_covered(mut r, pos, false)?
+        let .Some(frame) = r.verified.get_view(pos) else { fail .Payload }
+        for m in frame.members {
+            if (m.kind != CHUNK && m.kind != BLOB) || m.digest != target { continue }
+            if frame.kind == PACK {
+                if next == packs.len() || packs[next].frame != pos || m.index != .Some(packs[next].member) {
+                    fail .Contradiction
+                }
+                next += 1
+            }
+            r.result.items.push(RangeItem {
+                position: r.placed[pos].0, member: m.index, value: .Unit(range_bytes(m.unit.view_of())),
+            })
+        }
+        if next < packs.len() && packs[next].frame == pos { fail .Contradiction }
+    }
+}

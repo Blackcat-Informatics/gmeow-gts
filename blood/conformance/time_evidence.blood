@@ -1,0 +1,57 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn validation_time(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let logical = id == "P12/state-operations.json#61"
+    let path = if logical { "P12/state-operations.json" } else { "P12/validation.gts" }
+    let .Some(hash) = m.files.get_view(path) else { fail BadExpectation {} }
+    if job.field("input_file")?.as_str()? != path || job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+    let catalog = checked_load(root,m,"P12/validation-delivery.json")?
+    let rows = std.json.Cursor.new(catalog.bytes).field("cases")?
+    let c = next_part(mut rows)?
+    let prefix = checked_load(root,m,"P12/${c.field("input_file")?.as_str()?}")?
+    let suffix = checked_load(root,m,"P12/${c.field("suffix_file")?.as_str()?}")?
+    let ca = checked_load(root,m,"P12/${c.field("issuer_file")?.as_str()?}")?
+    let ml = checked_load(root,m,"P12/${c.field("ml_file")?.as_str()?}")?
+    let slh = checked_load(root,m,"P12/${c.field("slh_file")?.as_str()?}")?
+    let tsa = checked_load(root,m,"P12/${c.field("tsa_file")?.as_str()?}")?
+    let now = std.time.parse_rfc3339(c.field("evaluation_time")?.as_str()?)?
+    let oids = c.field("infrastructure_algorithms")?
+    let allowed: Vec<str> = []
+    while oids.next_elem()? is .Some(item) { allowed.push(item.as_str()?.clone()) }
+    if c.field("timestamp_policy")?.as_str()? != "1.3.6.1.4.1.32473.1" || c.field("policy")?.as_u64()? != 2 { fail BadExpectation {} }
+    let signed = verify_shipment(root,m,prefix.bytes)?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(prefix.bytes)
+    bytes.push_bytes(suffix.bytes)
+    let d = bytes.view_of()
+    let policy = gts.ArchivePolicy {
+        mode: 2,archive: proof_digest(c.field("archive")?)?,purpose: c.field("purpose")?.as_str()?.clone(),
+        issuer: move ca.bytes,now,external: [],allowed: move allowed,max_age: 86400,
+        timestamp_policy: b"\x2b\x06\x01\x04\x01\x81\xfd\x59\x01".to_vec(),
+        grants: [
+            gts.ArchiveGrant { name: "ml",role: 1,first: 1,last: 1,leaf: move ml.bytes },
+            gts.ArchiveGrant { name: "slh",role: 2,first: 1,last: 1,leaf: move slh.bytes },
+            gts.ArchiveGrant { name: "tsa",role: 3,first: 1,last: 1,leaf: move tsa.bytes },
+        ],
+    }
+    let verified = gts.verify_archive(d,policy)
+    if verified.status != 1 || verified.chain.len() != 1 { fail BadExpectation {} }
+    let head = verified.chain[0].head
+    if head.offset != prefix.bytes.len() || head.sequence != 1 || head.length != suffix.bytes.len() { fail BadExpectation {} }
+    let time = verified.chain[0].evaluated
+    let pub_data = checked_load(root,m,"P12/publication.json")?
+    let table = std.json.Cursor.new(pub_data.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut table)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let (source,_,image) = frozen_crate(prefix.bytes,l)?
+    let observed = gts.StateHead { instance: source.instance,epoch: source.epoch,generation: 0,manifest: gts.AssetPin.of(source.manifest(0,image)) }
+    if observed.freshness(.Some(shipment_witness(source,l)?)) != .Stale { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":{\"freshness\":\"stale\"")
+    if logical { out.push_str(",\"independent_time\":\"RFC 3161 upper bound\"}") }
+    else { out.push_str(",\"signature\":\"${signed.signature}\",\"independent_time\":\"${std.time.format_rfc3339(time)}\"}") }
+    true
+}

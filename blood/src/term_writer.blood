@@ -1,0 +1,164 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// One term of a list whose statements name terms by their index.
+@derive(Eq, Show)
+pub enum WriteTerm {
+    Iri(str)
+    /// A blank node of the segment written. Equal labels are one node.
+    Blank(Vec<u8>)
+    /// A typed literal stored as a typed value.
+    Value(TypedValue)
+    /// A typed literal stored as text. The datatype is the index of an IRI
+    /// that stands earlier in the list.
+    Text { lexical: str, datatype: u64 }
+}
+
+priv fn term_block(t: WriteTerm) -> u64 {
+    match t {
+        .Iri(_) => 1
+        .Text { .. } => 2
+        .Blank(_) => 3
+        .Value(value) => if by_reference(value) { 7 } else { 6 }
+    }
+}
+
+/// Write one terms frame with a block for each run of one kind. A
+/// datatype is relative to base. Every value held by reference precedes
+/// the frame, because a value serves only what stands after it.
+priv fn write_terms(mut w: Writer, terms: [WriteTerm], base: u64) fails { Refused } {
+    if terms.is_empty() { return }
+    let runs: Vec<(u64, u64)> = []
+    for t in terms { push_run(mut runs, term_block(t)) }
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 4)
+    put_uint(mut c, w.term_base)
+    put_array(mut c, runs.len())
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 2)
+    put_array(mut p, runs.len())
+    let start: u64 = 0
+    for run in runs {
+        put_array(mut c, 2)
+        put_uint(mut c, run.0)
+        put_uint(mut c, run.1)
+        put_block(mut w, mut p, run.0, terms[start..start + run.1], base)?
+        start += run.1
+    }
+    put_uint(mut c, 2)
+    put_uint(mut c, 64)
+    put_array(mut p, 0)
+    let _ = emit(mut w, 1, c, p)
+    w.term_base += terms.len()
+}
+
+priv fn put_block(mut w: Writer, mut p: std.bytes.Bytes, kind: u64, terms: [WriteTerm], base: u64) fails { Refused } {
+    let widths: [u64; 8] = [0, 4, 7, 2, 4, 6, 2, 3]
+    put_array(mut p, widths[kind])
+    put_uint(mut p, kind)
+    if kind <= 2 {
+        let texts: Vec<str> = []
+        let datatypes = std.bytes.Bytes.new()
+        for t in terms {
+            match t {
+                .Iri(text) => texts.push(text.clone())
+                .Text { lexical, datatype } => {
+                    texts.push(lexical.clone())
+                    put_uint(mut datatypes, base + datatype)
+                }
+                _ => {}
+            }
+        }
+        put_front(mut p, texts, 64)
+        if kind == 2 {
+            put_array(mut p, terms.len())
+            for _ in terms { put_uint(mut p, 1) }
+            put_array(mut p, terms.len())
+            p.push_bytes(datatypes)
+            put_array(mut p, 0)
+        }
+        return
+    }
+    put_array(mut p, terms.len())
+    let lengths = std.bytes.Bytes.new()
+    for t in terms {
+        match t {
+            .Blank(label) => put_bytes(mut p, label)
+            .Value(value) => {
+                if kind == 7 && value is .Octets(bytes) {
+                    put_bytes(mut p, w.value(bytes)?)
+                    put_uint(mut lengths, bytes.len())
+                } else { put_typed_value(mut p, value) }
+            }
+            _ => {}
+        }
+    }
+    if kind == 7 {
+        put_array(mut p, terms.len())
+        p.push_bytes(lengths)
+    }
+}
+
+/// The position rules of P3 §1.2 for one row.
+priv fn check_positions(q: Quad, terms: [WriteTerm]) fails { Refused } {
+    check_row(q, terms.len())?
+    let named = terms[q.subject] is .Iri(_) | .Blank(_)
+    if q.graph is .Some(id) && !(terms[id] is .Iri(_) | .Blank(_)) { named = false }
+    if !named || !(terms[q.predicate] is .Iri(_)) {
+        fail Refused { finding: Finding { code: .PositionConstraint } }
+    }
+}
+
+priv fn validate_terms(terms: [WriteTerm], base: u64) fails { Refused } {
+    if terms.len() > std.u64.MAX - base {
+        fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
+    }
+    for i in 0..terms.len() {
+        match terms[i] {
+            .Value(value) => validate_values([value.clone()], base)?
+            .Text { datatype, .. } => {
+                if datatype >= i { fail Refused { finding: Finding { code: .ForwardReference } } }
+                if !(terms[datatype] is .Iri(_)) { fail Refused { finding: Finding { code: .PositionConstraint } } }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Write terms of any mix of kinds in arrival order, then quads whose ids
+/// index that list. Return the first segment id of the list. A forward id,
+/// a term in a position that does not allow it, an invalid time or an
+/// exhausted id range fails before any byte changes.
+pub fn Writer.term_quads(mut w: Writer, terms: [WriteTerm], rows: [Quad]) -> u64 fails { Refused } {
+    let base = w.term_base
+    validate_terms(terms, base)?
+    for q in rows { check_positions(q, terms)? }
+    write_terms(mut w, terms, base)?
+    write_statements(mut w, base, IriGraph { quads: rows.to_vec() }, false, 0, rows.len())
+    base
+}
+
+/// Bind term ids of this segment to blobs, one entry for each pair.
+priv fn write_blob_bindings(mut w: Writer, pairs: [(u64, [u8; 32])]) {
+    if pairs.is_empty() { return }
+    let count = std.bytes.Bytes.new()
+    put_array(mut count, 1)
+    put_uint(mut count, pairs.len())
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, pairs.len())
+    for pair in pairs {
+        put_array(mut p, 2)
+        put_array(mut p, 2)
+        put_uint(mut p, 1)
+        put_uint(mut p, pair.0)
+        put_array(mut p, 2)
+        put_uint(mut p, 1)
+        put_array(mut p, 2)
+        put_uint(mut p, 1)
+        put_bytes(mut p, pair.1)
+    }
+    let _ = emit(mut w, 6, count, p)
+}

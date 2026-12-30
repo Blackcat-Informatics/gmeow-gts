@@ -1,0 +1,281 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn same_subject(
+    result: std.json.Cursor, id: [u8; 32], header: [u8; 32], frame: [u8; 32],
+) -> bool fails { std.json.Bad } {
+    let subject = gts.signature_subject(id, header, frame)
+    let message = gts.signature_message(id, header, frame)
+    if std.enc.hex_str(subject) != result.field("subject")?.as_str()?
+        || std.enc.hex_str(message) != result.field("message")?.as_str()? { return false }
+    if result.opt_str("m_prime")? is .Some(expected) {
+        return std.enc.hex_str(gts.composite_representative(message)) == expected
+    }
+    true
+}
+
+priv fn composite_key(c: std.json.Cursor, input: [u8]) -> bool fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let key = c.field("key")?
+    let result = c.field("result")?
+    let ml = key_id(hex_field(key, "mldsa_seed")?)?
+    let ed = key_id(hex_field(key, "ed25519_seed")?)?
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..32 {
+        seeds[i] = ml[i]
+        seeds[32 + i] = ed[i]
+    }
+    let signer = gts.SigningKey.from_seeds(mut seeds)
+    defer signer.wipe()
+    let held = signer.held_key()
+    let prefix = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut prefix, gts.cbor.ARRAY, 2)
+    gts.cbor.push_head(mut prefix, gts.cbor.UINT, held.algorithm)
+    gts.cbor.push_head(mut prefix, gts.cbor.BYTES, held.public_key.len())
+    held.algorithm == key.field("algorithm")?.as_u64()? && input == held.public_key.view_of()
+        && std.enc.hex_str(held.key_id) == result.field("key_id")?.as_str()?
+        && std.enc.hex_str(prefix) == result.field("preimage_head")?.as_str()?
+        && prefix.len() + input.len() == result.field("preimage_length")?.as_u64()?
+}
+
+priv fn reproduce_signature(
+    c: std.json.Cursor, public: [u8], expected: [u8], mut lines: std.bytes.Bytes,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let projection = std.bytes.Bytes.new()
+    if !produce_signature(c, public, expected, mut lines, mut projection)? { return false }
+    let actual = std.json.Cursor.new(projection)
+    let result = c.field("result")?
+    for field in ["subject", "message", "m_prime", "value_sha256"] {
+        if actual.field(field)?.as_str()? != result.field(field)?.as_str()? { return false }
+    }
+    actual.field("value_length")?.as_u64()? == result.field("value_length")?.as_u64()?
+}
+
+priv fn produce_signature(
+    c: std.json.Cursor, public: [u8], expected: [u8], mut lines: std.bytes.Bytes, mut projection: std.bytes.Bytes,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let signer = c.field("signer")?
+    let subject = c.field("subject_fields")?
+    let raw = hex_field(signer, "private_key")?
+    if raw.len() != 64 { fail BadExpectation {} }
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..64 { seeds[i] = raw[i] }
+    std.mem.volatile_zero(mut raw)
+    let key = gts.SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let header = key_id(hex_field(subject, "header_identifier")?)?
+    let frame = key_id(hex_field(subject, "frame_identifier")?)?
+    if public != held.public_key.view_of() || held.algorithm != signer.field("algorithm")?.as_u64()?
+        || held.key_id != key_id(hex_field(signer, "key_id")?)? { return false }
+    let sig = key.sign_deterministic(header, frame) catch {
+        e => {
+            lines.push_str("P6 signature refused: $e\n")
+            return false
+        }
+    }
+    let message = gts.signature_message(held.key_id, header, frame)
+    let preimage = gts.signature_subject(held.key_id, header, frame)
+    let digest = std.enc.hex_str(std.crypto.sha256(sig.value))
+    projection.push_str("{\"subject\":\"${std.enc.hex_str(preimage)}\",\"message\":\"${std.enc.hex_str(message)}\",")
+    projection.push_str("\"m_prime\":\"${std.enc.hex_str(gts.composite_representative(message))}\",")
+    projection.push_str("\"value_length\":${sig.value.len()},\"value_sha256\":\"$digest\"}")
+    sig.key_id == held.key_id && sig.value[..] == expected
+}
+
+priv fn signing_case(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor,
+) needs { std.sys.Fs } fails { std.json.Bad, std.Malformed, BadExpectation, std.sys.IoError, std.compress.zstd.Error } {
+    let result = c.field("result")?
+    let ok = if name == "sign-composite-reproduce.json" {
+        let public = load(dir, c.field("public_key_file")?.as_str()?)?
+        let value = load(dir, c.field("value_file")?.as_str()?)?
+        reproduce_signature(c, public, value, mut run.lines)?
+    } else {
+        let input = load(dir, c.field("input_file")?.as_str()?)?
+        if name == "key-id-composite.json" { composite_key(c, input)? }
+        else if name == "composite-message-representative.json" {
+            let message = key_id(input)?
+            std.enc.hex_str(message) == result.field("message")?.as_str()?
+                && std.enc.hex_str(gts.composite_representative(message)) == result.field("m_prime")?.as_str()?
+        } else if name == "subject-composite.json" && input.len() == 96 {
+            let id = key_id(input[..32])?
+            let header = key_id(input[32..64])?
+            let frame = key_id(input[64..])?
+            id == key_id(hex_field(result, "K")?)? && header == key_id(hex_field(result, "H0")?)?
+                && frame == key_id(hex_field(result, "F")?)? && same_subject(result, id, header, frame)?
+        } else { fail BadExpectation {} }
+    }
+    run.signing_cases += 1
+    if !ok {
+        run.signing_errors += 1
+        let label = c.str_or("label", "")?
+        run.lines.push_str("mismatch signing $name [$label]\n")
+    }
+}
+
+priv fn signature_rows(mut out: std.bytes.Bytes, report: gts.Report, many: bool) -> bool {
+    let count: u64 = 0
+    if many { out.push_str("[") }
+    for segment in report.segments {
+        for frame in segment.frames {
+            for sig in frame.signatures {
+                if count > 0 { out.push_str(",") }
+                count += 1
+                let status = match sig.status.code() { 1 => "valid", 2 => "invalid", _ => "unverified" }
+                out.push_str("[\"$status\",")
+                if sig.status.reason() is .Some(reason) { out.push_str(std.json.encode(reason.label())) }
+                else { out.push_str("null") }
+                let id = std.enc.hex_str(sig.key_id)
+                out.push_str(",${sig.algorithm},\"$id\",${sig.coverage_first},${sig.coverage_end},${sig.authenticated}]")
+            }
+        }
+    }
+    if many { out.push_str("]") }
+    if many { count > 0 } else { count == 1 }
+}
+
+priv fn signature_fields(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, report: gts.Report, name: str, input: [u8], options: gts.ReadOptions,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> bool fails { BadExpectation, std.json.Bad, std.Malformed } {
+    out.push_str(",\"result\":")
+    if name.starts_with("P6/cosign-") {
+        let detached = c.field("cosigner")?
+        let public = hex_field(detached, "public_key")?
+        let value = hex_field(detached, "value")?
+        if value.len() != 3373 { fail BadExpectation {} }
+        let id = gts.verification_key_id(2, public)
+        let sig = gts.FrameSignature { key_id: id, value: [0; 3373] }
+        for i in 0..value.len() { sig.value[i] = value[i] }
+        let held = gts.HeldKey { key_id: id, algorithm: 2, public_key: move public }
+        let writer = gts.Writer.for_cosign(input) catch { _ => { fail BadExpectation {} } }
+        writer.attach_last(move held, sig) catch { _ => { fail BadExpectation {} } }
+        let appended = writer.finish()
+        out.push_str("{\"appended\":\"${std.enc.hex_str(appended)}\"}")
+        return true
+    }
+    if name == "P6/sig-list-order.json" {
+        let first = arrival_order(input, options, keys, sealing, false)?
+        let other = arrival_order(input, options, keys, sealing, true)?
+        out.push_str("{\"ABC\":")
+        if !signature_rows(mut out, first, true) { return false }
+        out.push_str(",\"CBA\":")
+        if !signature_rows(mut out, other, true) { return false }
+        out.push_str("}")
+        return true
+    }
+    if name == "P6/composite-ed25519-key-only.json" || name == "P6/composite-key-mismatch-ed25519.json" {
+        return signature_rows(mut out, report, false)
+    }
+    let many = name == "P6/cov-not-valid.json" || name == "P6/sig-record-valid.json"
+    let field = if many { "results" } else { "result" }
+    out.push_str("{\"$field\":")
+    if !signature_rows(mut out, report, many) { return false }
+    out.push_str("}")
+    true
+}
+
+priv fn signing_operation(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor,
+    name: str, c: std.json.Cursor, input: [u8],
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    out.push_str(",\"result\":")
+    if name == "P6/sign-composite-reproduce.json" {
+        let refs = job.field("references")?
+        let pk = resolve_input(m, name, c.field("public_key_file")?.as_str()?)?
+        let value = resolve_input(m, name, c.field("value_file")?.as_str()?)?
+        if refs.field("public_key_file")?.as_str()? != pk || refs.field("value_file")?.as_str()? != value {
+            fail BadExpectation {}
+        }
+        let public = checked_load(root, m, pk)?
+        let expected = checked_load(root, m, value)?
+        let result = std.bytes.Bytes.new()
+        let lines = std.bytes.Bytes.new()
+        if !produce_signature(c, public.bytes, expected.bytes, mut lines, mut result)? { fail BadExpectation {} }
+        out.push_bytes(result)
+        let digest = std.json.Cursor.new(result).field("value_sha256")?.as_str()?
+        out.push_str(",\"value_sha256\":\"$digest\"")
+    } else if name == "P6/key-id-composite.json" {
+        let algorithm = c.field("key")?.field("algorithm")?.as_u64()?
+        let prefix = std.bytes.Bytes.new()
+        gts.cbor.push_head(mut prefix, gts.cbor.ARRAY, 2)
+        gts.cbor.push_head(mut prefix, gts.cbor.UINT, algorithm)
+        gts.cbor.push_head(mut prefix, gts.cbor.BYTES, input.len())
+        let id = std.enc.hex_str(gts.verification_key_id(algorithm, input))
+        out.push_str("{\"key_id\":\"$id\",\"preimage_head\":\"${std.enc.hex_str(prefix)}\",")
+        out.push_str("\"preimage_length\":${prefix.len() + input.len()}}")
+    } else if name == "P6/subject-composite.json" {
+        if input.len() != 96 { fail BadExpectation {} }
+        let id = key_id(input[..32])?
+        let h = key_id(input[32..64])?
+        let f = key_id(input[64..])?
+        let subject = std.enc.hex_str(gts.signature_subject(id, h, f))
+        let msg = std.enc.hex_str(gts.signature_message(id, h, f))
+        out.push_str("{\"subject\":\"$subject\",\"message\":\"$msg\",\"K\":\"${std.enc.hex_str(id)}\",")
+        out.push_str("\"H0\":\"${std.enc.hex_str(h)}\",\"F\":\"${std.enc.hex_str(f)}\"}")
+    } else {
+        let msg = key_id(input)?
+        let rep = std.enc.hex_str(gts.composite_representative(msg))
+        out.push_str("{\"message\":\"${std.enc.hex_str(msg)}\",\"m_prime\":\"$rep\"}")
+    }
+    true
+}
+
+/// The three records are delivered separately to the writer. Re-read
+/// each completed file and require byte equality with the given file.
+priv fn arrival_order(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput, reverse: bool,
+) -> gts.Report fails { BadExpectation } {
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(input, 0) else { fail BadExpectation {} }
+    if end >= input.len() || input[end] != 0x8b { fail BadExpectation {} }
+    let at = end + 1
+    for i in 0..10 {
+        let .Complete { end } = walker.walk(input, at) else { fail BadExpectation {} }
+        at = end
+    }
+    if at >= input.len() || input[at] != 0x83 { fail BadExpectation {} }
+    let prefix = std.bytes.Bytes.new()
+    prefix.push_bytes(input[..at])
+    prefix.push_byte(0x80)
+    let file = prefix.into_vec()
+    at += 1
+    let records: Vec<gts.FrameSignature> = []
+    for i in 0..3 {
+        let record = try {
+            gts.cbor.read_record(input, mut at, 3)?
+            let alg = gts.cbor.read_uint(input, mut at)?
+            let id = gts.cbor.read_fixed(input, mut at, 32)?
+            let value = gts.cbor.read_fixed(input, mut at, 3373)?
+            (alg, id, value)
+        }
+        let .Ok(fields) = record else { fail BadExpectation {} }
+        if fields.0 != 2 { fail BadExpectation {} }
+        let id = key_id(input[fields.1.from..fields.1.to])?
+        let sig = gts.FrameSignature { key_id: id, value: [0; 3373] }
+        for j in 0..3373 { sig.value[j] = input[fields.2.from + j] }
+        records.push(move sig)
+    }
+    if at != input.len() { fail BadExpectation {} }
+    if reverse { records.reverse() }
+    for sig in records {
+        let found = for key in keys.held_keys {
+            if key.key_id == sig.key_id && key.algorithm == 2 {
+                file = gts.add_detached_signature(file, key.clone(), sig) catch { _ => { fail BadExpectation {} } }
+                break true
+            }
+        } else { false }
+        if !found { fail BadExpectation {} }
+    }
+    if file.view_of() != input { fail BadExpectation {} }
+    let result = provide { gts.ReadSignal.Clear } { read_signalled(file, options, keys, sealing)? }
+    let .Ok(report) = result else { fail BadExpectation {} }
+    move report
+}

@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Retain only the source heads and ordinary counts from a completed
+/// read with no broken or detached ordinary frame.
+pub struct FileSource {
+    priv heads: Vec<FileHead>
+}
+
+@derive(Copy)
+priv struct FileHead {
+    count: u64
+    head: [u8; 32]
+}
+
+priv struct FileEntry {
+    ordinal: u64
+    source: FileHead
+    path: Option<ProofPath>
+}
+
+priv fn source_heads(o: WholeObservation) -> (FileSource, bool) fails { ProofRefusal } {
+    if o.report.end == .NotRead || o.report.segments.is_empty() && o.count != 0 { fail .Unavailable }
+    let source = FileSource { heads: [] }
+    let broken = false
+    for s in o.report.segments {
+        let .Some(header) = s.header_identifier else { fail .Unavailable }
+        let head = FileHead { count: 0, head: header }
+        for f in s.frames {
+            if f.transparent { continue }
+            if f.effective_identifier is .Some(id) {
+                head.count += 1
+                head.head = id
+            }
+        }
+        if s.anchored_frames < head.count { broken = true }
+        source.heads.push(head)
+    }
+    (move source, broken)
+}
+
+/// Save checked source heads for later file proofs. A broken or
+/// detached source cannot provide reusable evidence.
+pub fn WholeObservation.file_source(o: WholeObservation) -> FileSource fails { ProofRefusal } {
+    let (source, broken) = source_heads(o)?
+    if broken { fail .BrokenSource }
+    move source
+}
+
+priv fn covering_commit(r: Report, ordinal: u64, count: u64) -> Option<ProofRoot> {
+    if ordinal >= r.segments.len() { return .None }
+    for root in r.segments[ordinal].commit_roots {
+        if root.count > count { return .Some(root) }
+    }
+    .None
+}
+
+priv fn decode_file_proof(d: [u8], n: u64) -> Vec<FileEntry> fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, n)?
+    let entries: Vec<FileEntry> = []
+    for i in 0..n {
+        gts.cbor.read_record(d, mut at, 4)?
+        let ordinal = gts.cbor.read_uint(d, mut at)?
+        let count = gts.cbor.read_uint(d, mut at)?
+        let head = stored_id(d, gts.cbor.read_fixed(d, mut at, 32)?)
+        let path: Option<ProofPath> = .None
+        if gts.cbor.read_option(d, mut at)? { path = .Some(decode_path(d, mut at, false)?) }
+        entries.push(FileEntry { ordinal, source: FileHead { count, head }, path })
+    }
+    exact_end(d, at)?
+    entries
+}
+
+priv fn extends_source(source: FileSource, later: Report, check_last_head: bool) -> bool {
+    if later.segments.len() < source.heads.len() { return false }
+    for i in 0..source.heads.len() {
+        let h = source.heads[i]
+        let s = later.segments[i]
+        if s.anchored_frames < h.count { return false }
+        let head = s.header_identifier
+        let count: u64 = 0
+        for f in s.frames {
+            if f.transparent { continue }
+            if f.effective_identifier is .Some(id) {
+                if count < h.count { head = .Some(id) }
+                count += 1
+            }
+        }
+        if i + 1 < source.heads.len() && count != h.count { return false }
+        if (check_last_head || i + 1 < source.heads.len()) && head != .Some(h.head) { return false }
+    }
+    true
+}
+
+priv fn judge_file_proof(
+    source: FileSource, broken: bool, later: WholeObservation, proof: [u8],
+) -> Finding fails { ProofRefusal } {
+    let n = source.heads.len()
+    let entries = decode_file_proof(proof, n) catch {
+        gts.cbor.Violation { .. } => { return malformed_proof(.Length) }
+    }
+    for i in 0..n {
+        if entries[i].ordinal != i { return malformed_proof(.Order) }
+    }
+    let r = later.report
+    if r.end == .NotRead { fail .Unavailable }
+    let root: Option<ProofRoot> = .None
+    for i in 0..n {
+        let h = source.heads[i]
+        let e = entries[i]
+        if e.source.count != h.count || e.source.head != h.head { return malformed_proof(.Count) }
+        root = covering_commit(r, i, h.count)
+        if e.path is .Some(p) {
+            if !(root is .Some(commit) && p.first == commit.count && p.end == h.count) {
+                return malformed_proof(.Count)
+            }
+        } else if root != .None { return malformed_proof(.Count) }
+    }
+    if broken { return failed_proof(.ConsistencyOldRoot) }
+    if !extends_source(source, r, root == .None) { return failed_proof(.ConsistencyDiverged) }
+    if n > 0 && root is .Some(commit) && entries[n - 1].path is .Some(path) {
+        let result = inclusion(commit, source.heads[n - 1].head, proof, path)
+        if result.code == .ProofMalformed { return result }
+        if result.code == .ProofFailed { return failed_proof(.ConsistencyDiverged) }
+    }
+    holds(.Consistency)
+}
+
+/// Verify extension from saved heads. A stopped target read cannot
+/// supply proof evidence. Verification does not modify either read.
+pub fn FileSource.verify_file(
+    source: FileSource, later: WholeObservation, proof: [u8],
+) -> Finding fails { ProofRefusal } {
+    judge_file_proof(source, false, later, proof)?
+}
+
+/// Verify directly from two whole reads. Apply proof grammar, order
+/// and count checks before the broken-source finding.
+pub fn WholeObservation.verify_file(
+    o: WholeObservation, later: WholeObservation, proof: [u8],
+) -> Finding fails { ProofRefusal } {
+    let (source, broken) = source_heads(o)?
+    judge_file_proof(source, broken, later, proof)?
+}
+
+/// Produce a P5 §3.5 proof of extension. Reject a stopped read or
+/// divergent prefix. Select the first covering commit of each segment.
+pub fn FileSource.prove_file(source: FileSource, later: WholeObservation) -> Vec<u8> fails { ProofRefusal } {
+    let r = later.report
+    if r.end == .NotRead { fail .Unavailable }
+    if !extends_source(source, r, true) { fail .Diverged }
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, source.heads.len())
+    for i in 0..source.heads.len() {
+        let h = source.heads[i]
+        put_array(mut out, 4)
+        put_uint(mut out, i)
+        put_uint(mut out, h.count)
+        put_bytes(mut out, h.head)
+        if covering_commit(r, i, h.count) is .Some(root) {
+            let s = r.segments[i]
+            let .Some(header) = s.header_identifier else { fail .Unavailable }
+            let ids: Vec<[u8; 32]> = [header]
+            for f in s.frames {
+                if ids.len() == root.count { break }
+                if !f.transparent && f.effective_identifier is .Some(id) { ids.push(id) }
+            }
+            if ids.len() != root.count { fail .Unavailable }
+            out.push_bytes(b"\x82\x02")
+            out.push_bytes(inclusion_proof(ids, h.count)?)
+        } else { out.push_bytes(b"\x81\x01") }
+    }
+    out.into_vec()
+}

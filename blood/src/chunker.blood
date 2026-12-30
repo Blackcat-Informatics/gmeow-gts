@@ -1,0 +1,53 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The 256 words of P4 §2.2. BLAKE3 emits little-endian words, but the
+/// chunker reads successive groups of eight output bytes in big-endian order.
+pub fn gear_table() -> [u64; 256] {
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 gear table"))
+    let gear: [u64; 256] = [0; 256]
+    for i in 0..32 {
+        let block = h.output_block(i)
+        for j in 0..8 { gear[8 * i + j] = std.bytes.load_u64_be(block, 8 * j) }
+    }
+    gear
+}
+
+/// Only this update is modulo 2^64.
+@overflow(wrap)
+priv fn fingerprint(fp: u64, word: u64) -> u64 { (fp << 1) + word }
+
+priv fn cut(bytes: [u8], gear: [u64; 256]) -> u64 {
+    if bytes.len() <= 16384 { return bytes.len() }
+    let fp: u64 = 0
+    let end = std.num.min(bytes.len(), 262144)
+    for i in 16320..end {
+        fp = fingerprint(fp, gear[bytes[i].to_u64()])
+        let length = i + 1
+        if length < 16384 { continue }
+        if length == end { return length }
+        if length < 65536 {
+            if fp >> 46 == 0 { return length }
+        } else if fp >> 50 == 0 {
+            return length
+        }
+    }
+    end
+}
+
+/// Returns the P4 chunk lengths of a single blob or value. Each call starts a new window.
+pub fn chunk_lengths(bytes: [u8]) -> Vec<u64> {
+    if bytes.len() == 0 { return [] }
+    if bytes.len() <= 16384 { return [bytes.len()] }
+    let gear = gear_table()
+    let lengths: Vec<u64> = []
+    let start: u64 = 0
+    while start < bytes.len() {
+        let n = cut(bytes[start..], gear)
+        lengths.push(n)
+        start += n
+    }
+    lengths
+}

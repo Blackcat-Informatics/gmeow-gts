@@ -1,0 +1,935 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The header with no profile, no canonical claim and no lineage.
+const PLAIN: [u8; 11] = b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01"
+
+priv fn append(mut to: Vec<u8>, bytes: [u8]) {
+    for b in bytes { to.push(b) }
+}
+
+/// A file of `PLAIN` and `n` blob frames, and the offset of each item.
+priv struct Sample {
+    bytes: Vec<u8>
+    offsets: Vec<u64>
+}
+
+/// Appends a blob frame with a three-byte payload, linked to `last`, and returns its identifier.
+priv fn push_blob(mut d: Vec<u8>, last: [u8; 32], n: u8) -> [u8; 32] {
+    let k = gts.hash.Contexts.new()
+    let payload: [u8; 3] = [n, n, n]
+    let identity = std.bytes.Bytes.new()
+    identity.push_bytes(b"\x09\xf5\xf4\x82\x58\x20")
+    identity.push_bytes(k.unit_digest(payload))
+    identity.push_bytes(b"\x81\x01\x03\x58\x20")
+    identity.push_bytes(k.payload_digest(payload))
+    let id = k.frame_id(last, identity)
+    let item = std.bytes.Bytes.new()
+    item.push_bytes(b"\x8b\x02")
+    item.push_bytes(identity)
+    item.push_bytes(b"\x81\x01\x43")
+    item.push_bytes(payload)
+    item.push_bytes(b"\x58\x20")
+    item.push_bytes(id)
+    item.push_byte(0x80)
+    append(mut d, item)
+    id
+}
+
+priv fn sample(n: u8) -> Sample {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    let offsets: Vec<u64> = [0]
+    let last = gts.hash.Contexts.new().header_id(PLAIN)
+    for i in 0..n {
+        offsets.push(d.len())
+        last = push_blob(mut d, last, i)
+    }
+    Sample { bytes: move d, offsets: move offsets }
+}
+
+/// The bare resync item that states `offset`.
+priv fn resync_item(offset: u64) -> std.bytes.Bytes {
+    past_item(offset, .None)
+}
+
+priv fn past_item(offset: u64, digest: Option<[u8; 32]>) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(gts.hash.SCAN_PATTERN[1..])
+    body.push_bytes(b"\x03\x01\x81\x01\x81\x01")
+    gts.cbor.push_head(mut body, gts.cbor.UINT, offset)
+    if digest is .Some(id) {
+        body.push_bytes(b"\x82\x02\x58\x20")
+        body.push_bytes(id)
+        body.push_byte(0x80)
+    } else { body.push_bytes(b"\x81\x01\x80") }
+    let item = std.bytes.Bytes.new()
+    item.push_byte(0x8b)
+    item.push_bytes(body)
+    item.push_bytes(b"\x58\x20")
+    item.push_bytes(gts.hash.Contexts.new().resync_id(body))
+    item
+}
+
+/// The code, the reason, the offset and the length of the first finding of the file.
+priv fn file_finding(tail: [u8]) -> (FindingCode, Option<u64>, Option<u64>) fails { ReadStopped } {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    append(mut d, tail)
+    let r = read(d, ReadOptions {})?
+    if r.findings.len() == 0 { return (.EmptyInput, .None, .None) }
+    (r.findings[0].code, r.findings[0].offset, r.findings[0].length)
+}
+
+/// The reason of the first finding of the one segment, for a tail that is one opaque item.
+priv fn item_reason(tail: [u8]) -> Option<Reason> fails { ReadStopped } {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    append(mut d, tail)
+    let r = read(d, ReadOptions {})?
+    if r.segments[0].findings.len() == 0 { return .None }
+    r.segments[0].findings[0].reason
+}
+
+test "the worked examples of framing give their outcomes" {
+    assert file_finding(b"\x8b\x02\x0e")? == (FindingCode.TornTail, Option.Some(11u64), Option.Some(3u64))
+    assert file_finding(b"\x1c")? == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(1u64))
+    assert file_finding(b"\x82\x01\x1c")? == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
+    assert file_finding(b"\x82\x01")? == (FindingCode.TornTail, Option.Some(11u64), Option.Some(2u64))
+    assert file_finding(b"\xbf\x00\xff")? == (FindingCode.UndelimitableInput, Option.Some(11u64), Option.Some(3u64))
+    assert item_reason(b"\xa0")? == .Some(.WrongType)
+    assert item_reason(b"\x9f\x02\xff")? == .Some(.NotDeterministic)
+    assert item_reason(b"\x82\x02\x00")? == .Some(.WrongLength)
+    assert item_reason(b"\x82\x03\x19\x01\x21")? == .Some(.NotDeterministic)
+    assert item_reason(b"\x81\x00")? == .Some(.UnregisteredValue)
+    // Ten elements where a frame has eleven.
+    let short = read(b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01\x8a\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00", ReadOptions {})?
+    assert short.segments[0].findings.len() == 1 && short.segments[0].findings[0].reason == .Some(.WrongLength)
+    assert short.segments[0].items == 2 && short.segments[0].frames.is_empty()
+    // A tear keeps the header and counts no frame.
+    let torn = read(b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01\x8b\x02\x0e", ReadOptions {})?
+    assert torn.segments.len() == 1 && torn.segments[0].items == 1 && torn.segments[0].frames.is_empty()
+    // The empty map at depth 1025, the same at depth 1024, and the arrays without it.
+    let arrays: Vec<u8> = Vec.filled(1024, 0x81)
+    assert file_finding(arrays)? == (FindingCode.TornTail, Option.Some(11u64), Option.Some(1024u64))
+    arrays.push(0xa0)
+    assert file_finding(arrays)? == (FindingCode.ExceedsCapacity, Option.Some(1035u64), Option.Some(1u64))
+    assert item_reason(arrays)? is .None
+    assert item_reason(arrays[1..])? == .Some(.WrongType)
+    let whole = PLAIN.to_vec()
+    append(mut whole, arrays)
+    let refused = read(whole, ReadOptions {})?
+    assert refused.findings.len() == 1 && refused.findings[0].reason == .Some(.NestingDepth)
+    assert refused.findings[0].count == .Some(1025)
+    // The header alone, and a file without a byte.
+    let header = read(PLAIN, ReadOptions {})?
+    assert header.segments.len() == 1 && header.segments[0].items == 1 && header.segments[0].frames.is_empty()
+    assert header.findings.is_empty() && header.segments[0].findings.is_empty()
+    assert read(b"", ReadOptions {})?.findings[0].code == .EmptyInput
+    assert read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {})?.findings[0].code == .UnsupportedGeneration
+}
+
+test "a sound file reads with every frame linked and verified" {
+    let s = sample(3)
+    let r = read_sound(s.bytes, ReadOptions {})?
+    assert r.segments.len() == 1
+    assert r.segments[0].anchored_frames == 3
+    for f in r.segments[0].frames {
+        assert f.link == .Linked
+        assert f.payload == .Verified
+    }
+}
+
+test "a refusal reaches the caller as an error with the code and the reason of the registry" {
+    let s = sample(2)
+    // The last byte of the payload of the first frame.
+    let at = s.offsets[2] - 36
+    s.bytes[at] = s.bytes[at] ^ 1
+    let _ = read_sound(s.bytes, ReadOptions {}) catch {
+        Refused { finding } => {
+            assert finding.code.code() == 13
+            assert finding.reason == .Some(.PayloadDigest)
+            assert finding.position == .Some(1)
+            return
+        }
+        _ => ?
+    }
+    assert false
+}
+
+test "a damaged identifier is healed by the next frame and broken without one" {
+    let s = sample(3)
+    let first = s.offsets[2] - 2
+    let last = s.bytes.len() - 2
+    s.bytes[first] = s.bytes[first] ^ 1
+    s.bytes[last] = s.bytes[last] ^ 1
+    let r = read(s.bytes, ReadOptions {})?
+    assert r.segments[0].frames[0].link == .Healed
+    assert r.segments[0].frames[1].link == .Linked
+    assert r.segments[0].integrity == .Damaged
+    assert r.segments[0].frames[2].link == .Broken
+    assert r.segments[0].frames[2].findings[0].code == .ChainBreak
+}
+
+test "a resync item with a true place is found after a torn item and one with a false place is not" {
+    let s = sample(2)
+    s.bytes.truncate(s.bytes.len() - 40)
+    let cut = s.bytes.len()
+    let nested = s.bytes.clone()
+    append(mut s.bytes, resync_item(cut))
+    let r = read(s.bytes, ReadOptions {})?
+    assert r.segments.len() == 2
+    assert r.segments[1].offset == cut
+    assert r.segments[1].opener == .Resync { scanned: true, displaced: false, past: .Absent, marks_ignored: 0 }
+    assert r.findings[0].code == .TornTail
+    append(mut nested, resync_item(cut - 1))
+    assert read(nested, ReadOptions {})?.segments.len() == 1
+}
+
+test "the total of the read refuses a frame before it is hashed and every frame after it" {
+    let s = sample(3)
+    let r = read(s.bytes, ReadOptions { capacity: Capacity { decoded_bytes_per_read: 5 } })?
+    assert r.segments[0].integrity == .IntactUnchecked
+    assert r.segments[0].frames[0].payload == .Verified
+    assert r.segments[0].frames[1].payload == .Unchecked(.ExceedsCapacity)
+    assert r.segments[0].frames[2].payload == .Unchecked(.ExceedsCapacity)
+    assert r.segments[0].frames[2].link == .Linked
+}
+
+test "append checks the first two fields by value and stops at the first lost boundary" {
+    for s in ["87", "8701", "9f1805190002", "98"] {
+        assert check_append(std.enc.hex_decode_vec(s)?, .None) == .AppendedResync
+    }
+    for s in ["8703", "870103", "810102", "1c", "4301"] {
+        assert check_append(std.enc.hex_decode_vec(s)?, .None) == .RefusedGeneration
+    }
+    assert check_append(b"", .None) == .Appended
+    assert check_append(b"\x9f\x18\x05\x19\x00\x02\xff", .None) == .Appended
+    let d = sample(0).bytes
+    d.push(0x1c)
+    let start = d.len()
+    append(mut d, resync_item(start))
+    let r = read(d, ReadOptions {})?
+    assert r.segments.len() == 2 && r.filler == 0
+    assert check_append(d, .None) == .AppendedResync
+    let failure = ReadFailure { offset: 11, length: 1 }
+    assert check_append(d, .Some(failure)) == .RefusedRead
+}
+
+test "P1-108 requires a complete read and a noninitial tear" {
+    assert read(PLAIN[..3], ReadOptions {})?.filler == 0
+    let d = sample(1).bytes
+    append(mut d, b"\x82\x44\x01")
+    assert read(d, ReadOptions {})?.filler == 4
+    let failed = ReadFailure { offset: d.len(), length: 1 }
+    assert read(d, ReadOptions { failure: .Some(failed) })?.filler == 0
+    for cap in [Capacity { items_per_read: 2 }, Capacity { decoded_bytes_per_read: 2 }] {
+        assert read(d, ReadOptions { capacity: cap.clone() })?.filler == 0
+    }
+    for cap in [Capacity { stored_bytes_per_frame: 1 }, Capacity { labelled_lines: 0 }, Capacity { rebuilt_bytes_per_read: 0 }] {
+        assert read(d, ReadOptions { capacity: cap.clone() })?.filler == 4
+    }
+    append(mut d, b"\x00\x00\x00\x00")
+    assert read(d, ReadOptions {})?.filler == 0
+    d.push(0x1c)
+    assert read(d, ReadOptions {})?.filler == 0
+    append(mut d, resync_item(d.len()))
+    append(mut d, b"\x82\x00")
+    assert read(d, ReadOptions {})?.filler == 1
+}
+
+test "a refused term or value prevents filler even after the wire walk reaches the tear" {
+    let writer = Writer.new()
+    iri_run(mut writer, 0, 3)
+    let _ = writer.value(b"value")?
+    let d = writer.finish()
+    append(mut d, b"\x82\x00")
+    assert read(d, ReadOptions {})?.filler == 1
+    for cap in [Capacity { formed_bytes_per_read: 2 }, Capacity { rebuilt_bytes_per_read: 4 }] {
+        let r = read(d, ReadOptions { capacity: cap.clone() })?
+        assert r.end == .Torn && r.filler == 0
+    }
+}
+
+test "a read stops at the item limit and at a wire depth past the bound" {
+    let s = sample(3)
+    let r = read(s.bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })?
+    assert r.segments[0].items == 2
+    assert r.findings[0].reason == .Some(.ItemCount)
+    let deep: Vec<u8> = []
+    append(mut deep, PLAIN)
+    for i in 0..1025 { deep.push(0x81) }
+    let refused = read(deep, ReadOptions {})?
+    assert refused.findings[0].reason == .Some(.NestingDepth)
+    assert refused.findings[0].offset == .Some(1035)
+    let restart = resync_item(deep.len())
+    append(mut deep,restart)
+    let suffix = Writer.new()
+    let _ = suffix.blob(b"later",.None)
+    let protected = suffix.finish_with_parity()
+    append(mut deep,protected)
+    let stopped = read(deep,ReadOptions {})?
+    assert stopped.segments.len() == 1 && stopped.segments[0].frames.is_empty()
+    assert stopped.findings.len() == 1 && stopped.findings[0].reason == .Some(.NestingDepth)
+    assert stopped.findings[0].offset == .Some(1035) && stopped.findings[0].length == .Some(1)
+    assert stopped.findings[0].count == .Some(1025)
+}
+
+test "every prefix and every changed byte has a result, and no changed frame reads as sound" {
+    let s = sample(3)
+    let frames = s.bytes.len()
+    let item = resync_item(s.bytes.len())
+    append(mut s.bytes, item)
+    for n in 0..s.bytes.len() {
+        let cut = read(s.bytes[..n], ReadOptions {})?
+        assert n == 0 || cut.segments.len() > 0 || cut.findings.len() > 0
+    }
+    for i in 0..s.bytes.len() {
+        let kept = s.bytes[i]
+        s.bytes[i] = kept ^ 0x41
+        let sound = read_sound(s.bytes, ReadOptions {}) catch {
+            Refused { finding } => {
+                s.bytes[i] = kept
+                continue
+            }
+            _ => ?
+        }
+        // A changed place or stored identifier of a resync item is no finding.
+        assert i >= frames && !sound.segments.is_empty()
+        s.bytes[i] = kept
+    }
+}
+
+test "visibility counts typed envelopes even when their opener prevents a frame judgement" {
+    // Each envelope has nine arbitrary fields after the type.
+    for registry in [0u8, 1, 2, 3, 4, 23] {
+        for hash in [0u8, 2, 23] {
+            let d: Vec<u8> = []
+            append(mut d, PLAIN)
+            d[3] = registry
+            d[4] = hash
+            for kind in [7u8, 18] {
+                for form in 0..5 {
+                    let count: u8 = if form == 4 { 10 } else { 11 }
+                    if form == 1 { d.push(0x98) }
+                    d.push(if form == 1 { count } else { 0x80 + count })
+                    if form == 2 { d.push(0x18) }
+                    d.push(2)
+                    if form == 3 { d.push(0x18) }
+                    d.push(kind)
+                    for _ in 2..count { d.push(0) }
+                }
+            }
+            let r = read(d, ReadOptions {})?
+            let s = r.segments[0]
+            let unknown = registry != 0 && registry != 3 && hash != 0
+            assert s.outcome == (if unknown { Outcome.LinksUnavailable } else { Outcome.Unreadable })
+            assert s.integrity == (if unknown { Integrity.NotChecked } else { Integrity.Damaged })
+            assert s.frames.is_empty() && s.items == 11 && s.findings.len() == 1
+            assert r.left_out == 10 && !r.visible.complete()
+            assert r.visible == Visibility { unfolded_suppress: 1, unopened_sealed: 1 }
+        }
+    }
+}
+
+test "only a resumed undelimitable region counts as an omission, while a torn tail always counts" {
+    for tail in [0x1cu8, 0x82] {
+        let d: Vec<u8> = []
+        append(mut d, PLAIN)
+        d.push(tail)
+        let prefix = read(d, ReadOptions {})?
+        assert prefix.segments[0].integrity == .Intact
+        assert prefix.left_out == (if tail == 0x1c { 0u64 } else { 1 })
+        let opener = resync_item(d.len())
+        append(mut d, opener)
+        let full = read(d, ReadOptions {})?
+        assert full.segments.len() == 2 && full.left_out == 1
+        assert full.segments[0].integrity == (if tail == 0x1c { Integrity.Damaged } else { Integrity.Intact })
+        assert full.segments[1].integrity == .Intact
+        assert full.segments[0].items == (if tail == 0x1c { 2u64 } else { 1 })
+        assert full.visible.complete()
+    }
+}
+
+test "closing items, lost framing and a new opener decide the end of a committed prefix" {
+    let writer = Writer.new()
+    let _ = writer.commit()
+    let d = writer.finish()
+    assert read(d, ReadOptions {})?.end == .AtValidCommit
+    // A misplaced snapshot locator has a finding but carries no content.
+    append(mut d, b"\x81\x06")
+    let closing = read(d, ReadOptions {})?
+    assert closing.end == .AtValidCommit && closing.left_out == 0
+    append(mut d, b"\x81\x07")
+    let opaque = read(d, ReadOptions {})?
+    assert opaque.end == .AfterCommit && opaque.left_out == 1
+    append(mut d, PLAIN)
+    assert read(d, ReadOptions {})?.end == .NoCommit
+    d.push(0x82)
+    assert read(d, ReadOptions {})?.end == .Torn
+    d.push(0x1c)
+    assert read(d, ReadOptions {})?.end == .Undelimitable
+    let cut = ReadFailure { offset: d.len() - 1, length: 1 }
+    assert read(d, ReadOptions { failure: .Some(cut) })?.end == .NotRead
+}
+
+priv fn add_signature(mut d: Vec<u8>, algorithm: u8, key: u8) {
+    d.push(0x83)
+    d.push(algorithm)
+    append(mut d, b"\x58\x20")
+    for _ in 0..32 { d.push(key) }
+    d.push(0x40)
+}
+
+test "P6 a foreign algorithm precedes a missing key in findings but follows it in the list" {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    d[3] = 2
+    let start = gts.hash.Contexts.new().header_id(d)
+    let id = push_blob(mut d, start, 8)
+    append(mut d, b"\x81\x07")
+    let _ = push_blob(mut d, id, 9)
+    d[d.len() - 1] = 0x82
+    add_signature(mut d, 2, 7)
+    add_signature(mut d, 3, 6)
+    let r = read(d, ReadOptions { capacity: Capacity { cryptographic_units: 0 } })?
+    let f = r.segments[0].frames[1]
+    assert f.position == 3 && f.link == .Linked
+    assert f.signatures.len() == 2
+    assert f.signatures[0].status == .KeyNotHeld && f.signatures[0].key_id[31] == 7
+    assert f.signatures[1].status == .UnknownAlgorithm && f.signatures[1].key_id[0] == 6
+    for result in f.signatures { assert result.ordinary_position == 1 }
+    assert f.findings.len() == 2
+    assert f.findings[0].subject == .Some(.SignatureAlgorithm(3))
+    assert f.findings[0].reason == .Some(.UnknownSignatureAlgorithm)
+    assert f.findings[1].subject == .Some(.SignatureAlgorithm(2))
+    assert f.findings[1].reason == .Some(.KeyNotHeld)
+    for issue in f.findings {
+        assert issue.code == .SignatureUnverified && issue.position == .Some(3)
+        assert issue.offset == .None && issue.length == .None && issue.count == .None
+    }
+}
+
+test "P6 the entire list must fit and pass grammar before any result is produced" {
+    let s = sample(1)
+    let at = s.bytes.len() - 1
+    s.bytes[at] = 0x82
+    add_signature(mut s.bytes, 2, 1)
+    add_signature(mut s.bytes, 2, 2)
+    let size = s.bytes.len() - at
+    let options = ReadOptions { capacity: Capacity { stored_bytes_per_frame: size } }
+    let fits = read(s.bytes, options)?
+    assert fits.segments[0].frames[0].signatures.len() == 2
+    options.capacity.stored_bytes_per_frame -= 1
+    let short = read(s.bytes, options)?
+    assert short.segments[0].frames[0].signatures.is_empty()
+    assert short.segments[0].frames[0].findings[0].count == .Some(size)
+    s.bytes[at + 39] = 3
+    let malformed = read(s.bytes, ReadOptions {})?
+    assert malformed.segments[0].frames[0].signatures.is_empty()
+    assert malformed.segments[0].frames[0].findings[0].reason == .Some(.UnregisteredValue)
+}
+
+test "P7 a whole observation binds its own bytes and refuses equal-length substitution before policy" {
+    let w = Writer.new()
+    let _ = w.blob(b"one", .None)
+    let _ = w.commit()
+    let file = w.finish()
+    let observation = observe(file, Capacity {})?
+    observation.check_binding(file)?
+    assert observation.length() == file.len()
+    assert (try { observation.check_binding(file[..file.len() - 1])? }) is .Err(.InputNotComplete)
+    let other = file.clone()
+    other[other.len() - 1] ^= 1
+    assert (try { observation.check_binding(other)? }) is .Err(.ObservationNotBound)
+    let report = observation.into_report()
+    assert report.end == .AtValidCommit
+    let stopped = observe(file, Capacity { items_per_read: 1 })?
+    assert (try { stopped.check_binding(file)? }) is .Err(.InputNotComplete)
+}
+
+test "P1-102 and P7-79 count a resumed damaged region before the first opener" {
+    let d: Vec<u8> = [0xff, 0xd8]
+    assert read(d, ReadOptions {})?.left_out == 0
+    append(mut d, resync_item(2))
+    let report = read(d, ReadOptions {})?
+    assert report.segments.len() == 1 && report.segments[0].offset == 2
+    assert report.segments[0].registry_version == .Some(REGISTRY_VERSION)
+    assert report.segments[0].integrity == .Intact && report.segments[0].items == 1
+    assert report.findings.len() == 1 && report.findings[0].code == .UndelimitableInput
+    assert report.findings[0].offset == .Some(0) && report.findings[0].length == .Some(2)
+    assert report.left_out == 1 && report.end == .NoCommit
+}
+
+priv fn claimed_writer() -> Writer {
+    let w = Writer.new()
+    w.out.clear()
+    w.out.push_bytes(b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01")
+    w.last = w.keys.header_id(w.out)
+    w.opener_id = w.last
+    w.peaks = new_peaks(w.last)
+    w
+}
+
+test "P7 result encoding leaves the caller buffer intact for an unevaluated canonical claim" {
+    let w = claimed_writer()
+    three_iris(mut w, b"spo")
+    for count in [1u64, std.u64.MAX] {
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x85\x81\x82\x81\x01\x01\x81\x00\x81\x01\x81\x02\x81")
+        put_uint(mut p, count)
+        annotation_rows(mut w, 1, p)
+    }
+    let _ = w.commit()
+    let report = read(w.finish(), ReadOptions {})?
+    assert report.segments[0].canonical_result.labelling == .LabellingRefused
+    let evaluated = std.bytes.Bytes.new()
+    report.encode(mut evaluated)?
+    assert !evaluated.view_of().is_empty()
+    report.segments[0].canonical_result.structure = .Unavailable
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"prefix")
+    assert try { report.encode(mut out)? } is .Err(.CanonicalCheck(0))
+    assert out.view_of() == b"prefix"
+}
+
+test "P7 a missing canonical commit is a sequence violation unless source failure or capacity intervenes" {
+    let header = claimed_writer().finish()
+    let report = read(header, ReadOptions {})?
+    let segment = report.segments[0]
+    let claim = segment.canonical_result
+    assert claim.claimed && claim.labelling == .Verified && claim.storage == .EncoderNotHeld
+    assert claim.first_difference() == .Some(Difference { check: .FrameSequence, position: 1 })
+    assert segment.findings.len() == 1 && segment.findings[0].code == .CanonicalViolated
+    assert segment.findings[0].reason == .Some(.Canonical(.FrameSequence))
+    let encoded = std.bytes.Bytes.new()
+    put_canonical(mut encoded, claim)
+    assert std.enc.hex_str(encoded) == "85f5810381018202048202820201"
+    let failed = read(header, ReadOptions { failure: .Some(ReadFailure { offset: header.len(), length: 1 }) })?
+    let levels = failed.segments[0].canonical_result
+    assert levels.structure == .ReadFailed && levels.labelling == .ReadFailed && levels.storage == .ReadFailed
+    assert levels.first_difference() == .None
+    let w = claimed_writer()
+    let _ = w.commit()
+    let limited = read(w.finish(), ReadOptions { capacity: Capacity { items_per_read: 1 } })?
+    let stopped = limited.segments[0].canonical_result
+    assert stopped.structure == .ExceedsCapacity && stopped.labelling == .ExceedsCapacity
+    assert stopped.storage == .ExceedsCapacity && stopped.first_difference() == .None
+}
+
+test "P7 the separate canonical labelling charge follows the own and file folds" {
+    let w = claimed_writer()
+    three_iris(mut w, b"spo")
+    quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let bytes = w.finish()
+    let options = ReadOptions { capacity: Capacity { labelling_units: 14 } }
+    let .Err(stop) = try { read(bytes, options)? } else {
+        assert false
+        return
+    }
+    assert stop == .CanonicalLabelling
+    let encoded = std.bytes.Bytes.new()
+    stop.encode(mut encoded)
+    assert encoded.view_of() == b"\x83\x01\x00\x06"
+    options.capacity.labelling_units += 1
+    let report = read(bytes, options)?
+    assert report.segments[0].canonical_result.labelling == .Verified
+}
+
+test "P7 a stored blank label must name a position even when its wire order is valid" {
+    for label in [0u8, 1] {
+        let w = claimed_writer()
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x00\x82\x82\x03\x01\x82\x01\x02\x02\x18\x40")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x82\x82\x03\x81\x41")
+        p.push_byte(label)
+        p.push_bytes(b"\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:po\x80")
+        let _ = emit(mut w, 1, c, p)
+        quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+        let result = read(w.finish(), ReadOptions {})?
+        let level = result.segments[0].canonical_result.labelling
+        if label == 0 { assert level == .Verified }
+        else { assert level == .Failed(Difference { check: .Labelling, position: 1 }) }
+    }
+}
+
+test "P4 a blob outside a pack carries its own canonical violation" {
+    let writer = claimed_writer()
+    let _ = writer.blob(b"abc", .None)
+    let _ = writer.commit()
+    let report = read(writer.finish(), ReadOptions {})?
+    let s = report.segments[0]
+    assert s.findings.is_empty() && s.canonical_result.structure == .Failed(Difference { check: .BlobRegion, position: 1 })
+    assert s.frames[0].findings.len() == 1 && s.frames[0].findings[0].reason == .Some(.Canonical(.BlobRegion))
+    assert s.frames[0].fold == .Folded && report.left_out == 0
+}
+
+test "P1 a text identifier leaves a computed predecessor only when the identity fields are typed" {
+    let file = sample(4)
+    let original = read(file.bytes,ReadOptions {})?
+    let end = file.offsets[2]
+    // The blob identity ends in a 32-byte digest. Its plain storage
+    // and three-byte payload occupy six bytes before the identifier.
+    let id = end-35
+    let digest = id-6-34
+    assert file.bytes[id..id+2] == b"\x58\x20" && file.bytes[digest..digest+2] == b"\x58\x20"
+    for well_typed in [true,false] {
+        let changed: Vec<u8> = []
+        append(mut changed,file.bytes[..digest])
+        if well_typed { append(mut changed,file.bytes[digest..digest+34]) }
+        else { changed.push(1) }
+        append(mut changed,file.bytes[digest+34..id])
+        append(mut changed,b"\x61x")
+        append(mut changed,file.bytes[end-1..])
+        let result = read(changed,ReadOptions {})?
+        let frames = result.segments[0].frames
+        assert frames.len() == 4 && frames[0].link == .Broken && frames[0].fold == .Opaque(.Malformed)
+        assert frames[0].findings[0].code == .MalformedValue
+        assert frames[0].payload == (if well_typed { .Verified } else { .Damaged })
+        assert frames[0].findings.len() == (if well_typed { 2 } else { 1 })
+        let tail = frames[if well_typed { 0 } else { 1 }].findings[1]
+        assert tail.position == .Some(if well_typed { 1 } else { 2 })
+        assert tail.code == .UncommittedTail && tail.count == .Some(if well_typed { 4 } else { 3 })
+        if well_typed {
+            assert frames[0].effective_identifier == original.segments[0].frames[0].effective_identifier
+            assert frames[1].link == .Linked
+        } else {
+            assert frames[0].effective_identifier == .None && frames[1].link == .Broken
+            assert frames[1].findings[0].code == .ChainBreak
+        }
+        assert frames[2].link == .Linked && frames[3].link == .Linked
+    }
+}
+
+test "P1 plain payload checks distinguish decoded length and digest from a foreign codec refusal" {
+    let k = gts.hash.Contexts.new()
+    let payload = b"\x05\x06"
+    for mode in 0..5 {
+        let header = PLAIN
+        if mode >= 3 { header[3] = 2 }
+        let identity = std.bytes.Bytes.new()
+        identity.push_bytes(b"\x09\xf5\xf4\x82")
+        put_bytes(mut identity,k.unit_digest(payload))
+        identity.push_bytes(b"\x81\x01")
+        if mode == 4 { identity.push_bytes(b"\x612") }
+        else { put_uint(mut identity,if mode == 1 { 3 } else { 2 }) }
+        put_bytes(mut identity,k.payload_digest(payload))
+        let d = std.bytes.Bytes.new()
+        d.push_bytes(header)
+        d.push_bytes(b"\x8b\x02")
+        d.push_bytes(identity)
+        if mode >= 3 {
+            d.push_bytes(b"\x83\x02\x02")
+            let stored = k.stored_hash(2,payload)
+            put_bytes(mut d,stored[..16])
+        } else { d.push_bytes(b"\x81\x01") }
+        if mode == 2 { put_bytes(mut d,b"\x05\x07") } else { put_bytes(mut d,payload) }
+        put_bytes(mut d,k.frame_id(k.header_id(header),identity))
+        d.push_byte(0x80)
+        let r = read(d,ReadOptions {})?
+        let f = r.segments[0].frames[0]
+        if mode < 4 { assert f.link == .Linked }
+        if mode < 4 { assert f.findings[f.findings.len()-1].code == .UncommittedTail }
+        if mode == 0 { assert f.payload == .Verified && f.findings.len() == 1 }
+        if mode == 1 || mode == 2 {
+            let why = if mode == 1 { Reason.DecodedLength } else { Reason.PayloadDigest }
+            assert f.payload == .Damaged && f.findings.len() == 2
+            assert f.findings[0].code == .DamagedFrame && f.findings[0].reason == .Some(why)
+        }
+        if mode == 3 {
+            assert f.payload == .Unchecked(.UnknownCodec) && f.stored == .Some(.Matches)
+            assert f.findings[0].code == .UnknownEnumerationValue && f.findings[0].reason == .Some(.UnknownCodec)
+        }
+        if mode == 4 { assert f.payload == .Damaged && f.findings[0].reason == .Some(.WrongType) }
+    }
+}
+
+test "P7 whole result preserves independent capacity and hostile limit fields" {
+    let cap = Capacity {
+        stored_bytes_per_frame: 1, decoded_bytes_per_frame: 2, labelling_units: 3,
+        cryptographic_units: 4, labelled_lines: 5, decoded_bytes_per_read: 6,
+        items_per_read: 7, rebuilt_bytes_per_read: 8, formed_bytes_per_read: 9,
+        labelled_bytes_per_read: 10,
+    }
+    let limits = MarkLimits {
+        stored_bytes_per_frame: 11, decoded_bytes_per_frame: 12, labelling_units: 13,
+        labelled_lines: 14, decoded_bytes_per_read: 15, rebuilt_bytes_per_read: 16,
+        formed_bytes_per_read: 17, labelled_bytes_per_read: 18,
+    }
+    let report = read(PLAIN, ReadOptions { capacity: cap, marks: .Some(limits) })?
+    let out = std.bytes.Bytes.new()
+    report.encode(mut out)?
+    assert std.enc.hex_str(out.view_of()[..30]) == "870103808b0102030405060708090a018202880b0c0d0e0f101112828080"
+}
+
+test "P1 an explicit marks input prevents filler even without a hostile target" {
+    // A 486-byte string after the 11-byte opener ends at offset 500.
+    let file: Vec<u8> = []
+    append(mut file,PLAIN)
+    append(mut file,b"\x59\x01\xe6")
+    for i in 0..384 { file.push(0x61) }
+    assert file.len() == 398
+    let original = file.clone()
+    for enabled in [false,true] {
+        let options = ReadOptions {}
+        if enabled { options.marks = .Some(MarkLimits {}) }
+        let report = read(file,options)?
+        let count: u64 = if enabled { 0 } else { 102 }
+        let offset: u64 = if enabled { 398 } else { 500 }
+        assert report.end == .Torn && report.filler == count
+        let suffix = Writer.for_append(mut file,options)?.finish()
+        assert file == original
+        for i in 0..count { assert suffix[i] == 0 }
+        assert suffix[count..count+20] == gts.hash.SCAN_PATTERN[..]
+        let at = count
+        let opener = no_fields()
+        read_resync_place(suffix,mut at,mut opener)?
+        assert opener.offset == .Some(offset)
+    }
+}
+
+test "P7 the item limit stops only where a byte remains and counts one past the limit" {
+    let s = sample(3)
+    // The header and three frames are four items.
+    for case in [(4u64, false, false), (3, false, true), (4, true, true)] {
+        let file = s.bytes.clone()
+        if case.1 { file.push(0x87) }
+        let r = read(file, ReadOptions { capacity: Capacity { items_per_read: case.0 } })?
+        let limits: u64 = 0
+        for f in r.findings {
+            if f.reason == .Some(.ItemCount) {
+                assert f.code == .ExceedsCapacity && f.count == .Some(case.0 + 1)
+                limits += 1
+            }
+        }
+        assert limits == (if case.2 { 1u64 } else { 0 })
+        assert r.segments[0].items == case.0
+        assert (r.end == .NotRead) == case.2
+    }
+}
+
+test "P7 a wire depth refusal decides no frame at or after it and ends a forward read at the next input point" {
+    let s = sample(2)
+    let file = s.bytes.clone()
+    let start = file.len()
+    // A seven element array holding 1025 nested arrays: the refused item begins 1024 bytes in.
+    file.push(0x87)
+    for i in 0..1025 { file.push(0x81) }
+    let refused = start + 1024
+    let later = resync_item(file.len())
+    append(mut file, later)
+    let r = read(file, ReadOptions {})?
+    assert r.end == .NotRead && r.content is .None && r.content_digest == .Absent
+    assert r.segments.len() == 1 && r.segments[0].frames.len() == 2
+    assert r.segments[0].content_digest == .Absent
+    assert r.findings.len() == 1 && r.findings[0].reason == .Some(.NestingDepth)
+    assert r.findings[0].offset == .Some(refused)
+
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    while at < refused { let _ = live.next(file[..refused], mut at)? }
+    assert live.result.end != .NotRead && live.result.findings.is_empty()
+    let _ = live.next(file[..refused + 1], mut at)?
+    assert live.result.end == .NotRead && live.result.findings.len() == 1
+    assert live.result.findings[0].reason == .Some(.NestingDepth)
+    assert live.result.findings[0].offset == .Some(refused)
+    assert live.result.segments[0].frames.len() == 2
+}
+
+priv fn resync_with(at: u64, value: [u8]) -> Vec<u8> {
+    let fields: Vec<Vec<u8>> = [
+        b"\x05".to_vec(), b"\x02".to_vec(), gts.hash.SCAN_PATTERN[3..].to_vec(), b"\x03".to_vec(), b"\x01".to_vec(),
+        b"\x81\x01".to_vec(), b"\x81\x01".to_vec(), b"\x0b".to_vec(), b"\x81\x01".to_vec(), b"\x80".to_vec(),
+        b"\x58\x20".to_vec(),
+    ]
+    for _ in 0..32 { fields[10].push(7) }
+    fields[at] = value.to_vec()
+    let out: Vec<u8> = PLAIN.to_vec()
+    out.push(0x8b)
+    for f in fields { append(mut out, f) }
+    out
+}
+
+test "P1 a resync item is judged field by field and only the grammar of its list judges a mark" {
+    let wide: Vec<u8> = b"\x98\x41".to_vec()
+    for i in 0..65u8 { append(mut wide, b"\x82\x18"); wide.push(100 + i); wide.push(0) }
+    let long: Vec<u8> = b"\x98\x40".to_vec()
+    for i in 0..64u8 {
+        append(mut long, b"\x84\x01\x83\x02\x1b\x00\x00\x00\x01\x00\x00\x00")
+        long.push(i)
+        append(mut long, b"\x1b\x00\x00\x00\x01\x00\x00\x00\x00\x01\x89")
+        for f in 1..10u8 { long.push(0x82); long.push(f); append(mut long, b"\x1b\x00\x00\x00\x01\x00\x00\x00\x00") }
+    }
+    assert long.len() == 2 + 64 * 123
+    let short = b"\x4f".to_vec()
+    append(mut short, gts.hash.SCAN_PATTERN[4..19])
+    let digest = b"\x82\x02\x41\x00".to_vec()
+    let cases: Vec<(u64, Vec<u8>, Reason)> = [
+        (1, b"\x20".to_vec(), .WrongType), (1, b"\x03".to_vec(), .OutOfRange),
+        (2, b"\x05".to_vec(), .WrongType), (2, move short, .OutOfRange), (2, b"\x40".to_vec(), .OutOfRange),
+        (7, b"\x20".to_vec(), .WrongType), (7, b"\x18\x0b".to_vec(), .NotDeterministic),
+        (8, b"\x00".to_vec(), .WrongType), (8, move digest, .WrongLength),
+        (10, b"\x00".to_vec(), .WrongType), (10, b"\x41\x00".to_vec(), .WrongLength),
+        // The list of marks: its type, the shape of an element, the count and the order.
+        (9, b"\x00".to_vec(), .WrongType), (9, b"\x81\x05".to_vec(), .WrongType), (9, b"\x81\x81\x20".to_vec(), .WrongType),
+        (9, b"\x81\x80".to_vec(), .WrongType), (9, move wide, .OutOfRange), (9, move long, .OutOfRange),
+        (9, b"\x82\x82\x18\x65\x00\x82\x18\x64\x00".to_vec(), .UnorderedOrRepeated),
+        (9, b"\x82\x82\x18\x64\x00\x82\x18\x64\x00".to_vec(), .UnorderedOrRepeated),
+        // The closed grammar holds at any depth of a mark.
+        (9, b"\x81\x82\x18\x64\x81\x18\x05".to_vec(), .NotDeterministic),
+        (9, b"\x81\x82\x18\x64\x9f\xff".to_vec(), .NotDeterministic),
+        (9, b"\x81\x82\x18\x64\xa0".to_vec(), .WrongType), (9, b"\x81\x82\x18\x64\xc0\x00".to_vec(), .WrongType),
+        (9, b"\x81\x82\x18\x64\xf9\x00\x00".to_vec(), .WrongType), (9, b"\x81\x82\x18\x64\xf6".to_vec(), .WrongType),
+        (9, b"\x81\x82\x18\x64\x61\xff".to_vec(), .WrongType),
+    ]
+    let wrong: Vec<u64> = []
+    for i in 0..cases.len() {
+        let (at, value, reason) = cases[i].clone()
+        let r = read(resync_with(at, value), ReadOptions {})?
+        assert r.segments.len() == 2
+        let s = r.segments[1]
+        // The place of the item is known only when the walk read a well-typed offset field.
+        let place = at > 7
+        let opener = Opener.Resync { scanned: false, displaced: !place, past: .Absent, marks_ignored: 0 }
+        if s.outcome != .Unreadable || s.opener != opener || s.findings.len() != 1
+            || s.findings[0].code != .MalformedValue || s.findings[0].reason != .Some(reason) { wrong.push(i) }
+    }
+    assert wrong == []
+    // An option with the tag 0, an option written as the empty array and a target written as the empty array.
+    let ignored: Vec<Vec<u8>> = [
+        b"\x81\x85\x02\x83\x02\x00\x01\x01\x81\x00\x01".to_vec(), b"\x81\x85\x02\x83\x02\x00\x01\x01\x80\x01".to_vec(),
+        b"\x81\x82\x03\x80".to_vec(),
+    ]
+    for value in ignored {
+        let s = read(resync_with(9, value), ReadOptions {})?.segments[1]
+        assert s.outcome == .Readable && s.findings.len() == 1 && s.findings[0].code == .LineageBegins
+        assert s.opener == .Resync { scanned: false, displaced: false, past: .Absent, marks_ignored: 1 }
+    }
+}
+
+/// Whether the list holds a finding of the code and every such finding has the step.
+priv fn made_by(list: [Finding], code: FindingCode, step: u8) -> bool {
+    let found = false
+    for f in list {
+        if f.code != code { continue }
+        if f.step != step { return false }
+        found = true
+    }
+    found
+}
+
+test "P7 section 3 generation, framing, opener, link, repair, signature and canonical findings name their steps" {
+    // R1 GENERATION.
+    assert made_by(read(b"", ReadOptions {})?.findings, .EmptyInput, 1)
+    assert made_by(read(b"\x82\x01\x01", ReadOptions {})?.findings, .NotThisFormat, 1)
+    let foreign = read(b"\x87\x01\x03\x01\x01\x81\x01\x81\x01\x81\x01", ReadOptions {})?
+    assert made_by(foreign.findings, .UnsupportedGeneration, 1)
+    // R2 FRAMING.
+    let torn = PLAIN.to_vec()
+    torn.push(0x81)
+    assert made_by(read(torn, ReadOptions {})?.findings, .TornTail, 2)
+    let lost = PLAIN.to_vec()
+    lost.push(0x1c)
+    assert made_by(read(lost, ReadOptions {})?.findings, .UndelimitableInput, 2)
+    assert made_by(read(b"\x1c", ReadOptions {})?.findings, .UndelimitableInput, 2)
+    let failure = ReadFailure { offset: PLAIN.len(), length: 1 }
+    assert made_by(read(PLAIN, ReadOptions { failure: .Some(failure) })?.findings, .ReadFailed, 2)
+    let counted = read(sample(3).bytes, ReadOptions { capacity: Capacity { items_per_read: 2 } })?
+    assert counted.findings[0].reason == .Some(.ItemCount) && counted.findings[0].step == 2
+    let deep = PLAIN.to_vec()
+    for _ in 0..1025 { deep.push(0x81) }
+    let nested = read(deep, ReadOptions {})?
+    assert nested.findings[0].reason == .Some(.NestingDepth) && nested.findings[0].step == 2
+    // R3 OPENER.
+    let header = PLAIN.to_vec()
+    header[4] = 2
+    assert made_by(read(header, ReadOptions {})?.segments[0].findings, .MalformedValue, 3)
+    header[3] = 4
+    assert made_by(read(header, ReadOptions {})?.segments[0].findings, .UnsupportedRegistryVersion, 3)
+    let first = Writer.new().finish()
+    let twice = first.clone()
+    append(mut twice, first)
+    assert made_by(read(twice, ReadOptions {})?.segments[1].findings, .LineageBegins, 3)
+    let next = Writer.for_append(mut first, ReadOptions {})?.finish()
+    // The lineage head begins after eleven header bytes and its two-byte head.
+    next[15] ^= 1
+    append(mut first, next)
+    assert made_by(read(first, ReadOptions {})?.segments[1].findings, .LineageMismatch, 3)
+    // R5 LINKS. A later frame heals the first identifier and nothing heals the last one.
+    let s = sample(3)
+    let healed = s.offsets[2] - 2
+    let last = s.bytes.len() - 2
+    s.bytes[healed] ^= 1
+    s.bytes[last] ^= 1
+    let links = read(s.bytes, ReadOptions {})?.segments[0].frames.clone()
+    assert made_by(links[0].findings, .HealedLink, 5) && made_by(links[2].findings, .ChainBreak, 5)
+    // R9 REPAIR and R10 UNPROTECTED TAIL.
+    let d = protected_blob(3500)
+    d[256] ^= 1
+    assert made_by(read(d, ReadOptions {})?.segments[0].frames[2].findings, .Repaired, 9)
+    for i in 1u64..5 { d[256 + i * 64] ^= 1 }
+    assert made_by(read(d, ReadOptions {})?.segments[0].frames[2].findings, .RepairFailed, 9)
+    let small = ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 16 } }
+    assert made_by(read(protected_blob(4), small)?.segments[0].findings, .UnprotectedTail, 10)
+    // R20 SIGNATURES.
+    let key = seeded(12)
+    defer key.wipe()
+    let signed = EvidenceWriter.new(key).finish_deterministic(key, .Commit)?
+    let unheld = read(signed, ReadOptions {})?.segments[0].frames.clone()
+    assert made_by(unheld[unheld.len() - 1].findings, .SignatureUnverified, 20)
+    signed[signed.len() - 1] ^= 1
+    let invalid = custody_read(signed, [key.held_key()])?.segments[0].frames.clone()
+    assert made_by(invalid[invalid.len() - 1].findings, .SignatureInvalid, 20)
+    // R22 CANONICAL CHECK.
+    assert made_by(read(claimed_writer().finish(), ReadOptions {})?.segments[0].findings, .CanonicalViolated, 22)
+}
+
+/// One segment whose header states the registry version and an option of
+/// the canonical form, with one blob frame.
+priv fn stated_form(registry: u8, form: u8) -> Vec<u8> {
+    let w = Writer.new()
+    w.out.clear()
+    w.out.push_bytes([0x87, 1, 2, registry, 1, 0x81, 1, 0x82, 2, form, 0x81, 1])
+    w.last = w.keys.header_id(w.out)
+    w.peaks = new_peaks(w.last)
+    let _ = w.blob(b"x", .None)
+    w.finish()
+}
+
+test "P1 an unknown canonical form is kept under a later registry and refused under a held one" {
+    let kept = read(stated_form(4, 9), ReadOptions {})?
+    let s = kept.segments[0]
+    assert s.outcome == .Readable && s.canonical == .Some(9)
+    assert s.frames.len() == 1 && s.frames[0].link == .Linked && s.frames[0].fold == .Folded
+    assert s.findings.len() == 1 && s.findings[0].code == .UnsupportedRegistryVersion
+    // The reader does not implement the form that the value names.
+    assert s.canonical_result == CanonicalResult {}
+    let held = read(stated_form(3, 9), ReadOptions {})?
+    assert held.segments[0].outcome == .Unreadable && held.segments[0].findings[0].code == .MalformedValue
+}
+
+test "P3 an unknown code under a later registry ends the judgment of its frame" {
+    // The order is the unknown code 9 and the payload is no text at all.
+    for registry in [4u8, 3] {
+        let w = Writer.new()
+        w.out.clear()
+        w.out.push_bytes([0x87, 1, 2, registry, 1, 0x81, 1, 0x81, 1, 0x81, 1])
+        w.last = w.keys.header_id(w.out)
+        w.peaks = new_peaks(w.last)
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x00\x81\x82\x01\x01\x09\x10")
+        let _ = emit(mut w, 1, c, b"\x00")
+        let f = read(w.finish(), ReadOptions {})?.segments[0].frames[0].clone()
+        if registry == 4 {
+            // A terms frame is critical, so its unknown value stops the fold.
+            assert f.fold == .Opaque(.UnsupportedCritical) && f.link == .Linked
+            assert f.findings[0].code == .UnsupportedCritical
+            for x in f.findings { assert x.code != .MalformedValue }
+        } else {
+            assert f.fold == .Opaque(.Malformed) && f.findings[0].reason == .Some(.UnregisteredValue)
+        }
+    }
+}

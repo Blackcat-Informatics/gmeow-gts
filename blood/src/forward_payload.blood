@@ -1,0 +1,225 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The R6 stored check and R7 payload check of one frame. These
+/// judgements are independent of the frame's link and fold states.
+pub struct ForwardPayload {
+    pub position: u64
+    pub stored: Option<Stored>
+    pub state: Payload
+    pub finding: Option<Finding>
+}
+
+/// One handover at a complete boundary. An opener or a non-frame
+/// can settle a link but never supplies a payload.
+pub struct FrameStep {
+    pub links: LinkStep
+    pub payload: Option<ForwardPayload>
+    pub commit: Option<CommitComparison>
+    pub arrivals: FrameBatch = FrameBatch {}
+}
+
+/// Keep one entry per ordinary frame. Only eligible direct frames
+/// can supply a reference. A reference shares its source's bytes.
+priv struct DirectPayload {
+    kind: Option<u64>
+    frame: Option<u64> = .None
+    source: u64 = 0
+    members: Vec<UnitSlice> = []
+    declarations: Vec<(u64, [u8; 32])> = []
+    facts: Option<FrameFacts> = .None
+    base: Option<u64> = .None
+    eligible: bool
+    state: Payload
+    bytes: Vec<u8> = []
+}
+
+@derive(Copy)
+priv enum PayloadLocation {
+    Absent
+    Scratch
+    Direct(u64)
+}
+
+/// Forward link, payload and commit checks. The segment store keeps verified
+/// direct bytes. The recovery state owns the read-wide byte credit.
+pub struct ForwardFrames {
+    priv scope: MarkScope = MarkScope {}
+    priv links: ForwardLinks
+    priv range: ForwardRange = ForwardRange {}
+    priv order: FrameOrder = FrameOrder {}
+    priv sealing: ForwardSealing
+    priv formed: Budget
+    priv values: Values = Values {}
+    priv position: u64 = 0
+    priv direct: Vec<DirectPayload> = []
+    priv current: PayloadLocation = .Absent
+    /// The offset of the refused head in the last payload, and the ordinary frame that holds its bytes.
+    priv cut: Option<u64> = .None
+    priv refused: Option<u64> = .None
+    priv scratch: Vec<u8> = []
+}
+
+/// Start at the first opener, with segment ordinal zero.
+pub fn ForwardFrames.new(offset: u64, cap: Capacity) -> ForwardFrames {
+    ForwardFrames.at_segment(offset, 0, cap)
+}
+
+/// Start the next segment after a recovery. Use the accepted opener
+/// offset and the number of preceding segments that survived the scan.
+pub fn ForwardFrames.at_segment(offset: u64, ordinal: u64, cap: Capacity) -> ForwardFrames {
+    ForwardFrames {
+        links: ForwardLinks.new(offset, cap), order: FrameOrder { ordinal },
+        formed: Budget { limit: cap.formed_bytes_per_read },
+        sealing: ForwardSealing { verifier: Verifier { remaining: cap.cryptographic_units } },
+    }
+}
+
+/// Resume at an accepted opener with the surviving segment count.
+/// Keep the read-wide credits, caller keys and failed opening counts.
+/// Discard all segment-local state, including the previous direct store.
+pub fn ForwardFrames.resume(mut f: ForwardFrames, offset: u64, ordinal: u64) {
+    let cap = Capacity { stored_bytes_per_frame: f.links.stored_limit, decoded_bytes_per_frame: f.links.decoded_limit }
+    f.links = ForwardLinks.new(offset, cap)
+    f.order = FrameOrder { ordinal }
+    f.range = ForwardRange {}
+    f.position = 0
+    f.direct.clear()
+    f.current = .Absent
+    f.scratch.clear()
+}
+
+/// Visit the last step's verified payload, including an empty one.
+/// Return false without calling the visitor for any other step.
+/// A verified payload alone does not establish a link or a fold.
+pub fn ForwardFrames.with_verified(f: ForwardFrames, visit: [u8] -> ()) -> bool {
+    match f.current {
+        .Absent => { return false }
+        .Scratch => { visit(f.scratch) }
+        .Direct(index) => { visit(f.direct[index].bytes) }
+    }
+    true
+}
+
+/// Apply a complete item in wire order. Use the same capacity and
+/// recovery state throughout the read. Only pass held items once
+/// their scan has established the order of the charges. The link's
+/// debit is already accounted for when the call returns.
+pub fn ForwardFrames.step(
+    mut f: ForwardFrames, item: WireItem, at_limit: bool, mut recovery: ForwardRecovery,
+) -> FrameStep fails { LinkError, ReadStopped } {
+    provide { ReadSignal.Clear } { step_signalled(mut f, item, at_limit, mut recovery)? }
+}
+
+/// Use the live read signal for R11.
+priv fn step_signalled(
+    mut f: ForwardFrames, item: WireItem, at_limit: bool, mut recovery: ForwardRecovery,
+) -> FrameStep needs { ReadSignal } fails { LinkError, ReadStopped } {
+    let head = f.links.last
+    let links = f.links.step(item, at_limit)?
+    f.current = .Absent
+    f.cut = .None
+    f.refused = .None
+    f.scratch.clear()
+    if links.opener {
+        f.position = 0
+        f.direct.clear()
+        f.range = ForwardRange {}
+        if f.links.registry != 0 { push_leaf(mut f.range.peaks, f.links.last) }
+    } else {
+        if f.links.registry != 0 { f.position += 1 }
+        if links.prior is .Some(prior) {
+            settle_range(mut f.range, prior)
+            if prior.effective is .Some(id) { head = id }
+            let last = f.direct.len() - 1
+            f.direct[last].eligible = prior.link == .Healed && f.direct[last].kind is .Some(_)
+            if !f.direct[last].eligible { f.direct[last].bytes = [] }
+        }
+    }
+    let step = FrameStep { links: move links, payload: .None, commit: .None }
+    let d = if item.kept_whole() { item.prefix.view_of() } else { item.spill.fields.view_of() }
+    let basis: Option<IndexBasis> = .None
+    if step.links.frame is .Some(link) && step.links.envelope is .Some(e) {
+        let payload = forward_payload(mut f, item, d, link, e, mut recovery)
+        if (e.frame_type == .Some(INDEX) || e.frame_type == .Some(STRUCTURAL_INDEX))
+            && !f.order.prohibited && (link.link == .Linked || link.pending) && payload.state == .Verified {
+            basis = .Some(index_basis(f.range.peaks, head))
+        }
+        step.commit = advance_range(mut f.range, d, link, e, payload, f.links.stored_limit)
+        step.payload = .Some(move payload)
+    }
+    step.arrivals = frame_arrivals(mut f, item, d, step, move basis, at_limit, mut recovery)?
+    step
+}
+
+priv fn forward_payload(
+    mut f: ForwardFrames, item: WireItem, d: [u8], link: ForwardLink, e: Envelope, mut recovery: ForwardRecovery,
+) -> ForwardPayload {
+    let hash: Option<[u8; 32]> = .None
+    if item.spill.stored is .Some(h) { hash = .Some(h.finish()) }
+    let stored = stored_check(f.links.keys, d, e, hash)
+    let check = forward_check(mut f, d, e, mut recovery)
+    if check.finding is .Some(reason) {
+        let finding = reason
+        finding.position = .Some(f.position)
+        if finding.code != .UnknownEnumerationValue {
+            finding.offset = .Some(item.offset)
+            finding.length = .Some(item.end - item.offset)
+        }
+        check.finding = .Some(finding)
+    }
+    if !link.transparent && link.effective is .Some(_) {
+        let direct = e.fault is .None && (e.storage is .Plain | .Compressed { .. })
+        let entry = DirectPayload {
+            kind: if direct { e.frame_type } else { .None }, eligible: direct && link.link != .Broken, state: check.state,
+        }
+        if direct && (link.link != .Broken || link.pending) && check.state == .Verified {
+            entry.bytes = std.mem.replace(mut f.scratch, [])
+            f.current = .Direct(f.direct.len())
+        } else if direct && (link.link != .Broken || link.pending) && f.cut is .Some(_) {
+            entry.bytes = std.mem.replace(mut f.scratch, [])
+            f.refused = .Some(f.direct.len())
+        }
+        f.direct.push(move entry)
+    }
+    ForwardPayload { position: f.position, stored, state: check.state, finding: check.finding }
+}
+
+priv fn forward_check(
+    mut f: ForwardFrames, d: [u8], e: Envelope, mut recovery: ForwardRecovery,
+) -> PayloadCheck {
+    let a = match payload_admission(e, f.links.stored_limit, f.links.decoded_limit) {
+        .Err(refused) => { return refused }
+        .Ok(admission) => admission
+    }
+    if !recovery.charge(a.length) { return over_capacity(.TotalDecoded, add(recovery.charged(), a.length)) }
+    if scope_check(mut f.scope, a.sizes, a.length) is .Some(refusal) {
+        return over_capacity(refusal.0, refusal.1)
+    }
+    if e.frame_type != .Some(SEALED) && e.storage is .Reference(target) {
+        let .Some(source) = f.direct.get_view(target) else { return damage(.ReferenceTarget) }
+        if !source.eligible || source.kind != e.frame_type || source.state == .Damaged { return damage(.ReferenceTarget) }
+        if source.state is .Unchecked(why) { return PayloadCheck { state: .Unchecked(why) } }
+        let check = check_decoded(f.links.keys, d, e, source.bytes)
+        // The source passed the depth check for this same type.
+        if check.state == .Verified { f.current = .Direct(target) }
+        return check
+    }
+    let check = check_direct_payload(f.links.keys, d, e, a, mut f.scratch)
+    if check.state != .Verified {
+        f.scratch.clear()
+        return check
+    }
+    if check.plain is .Some(p) { f.scratch = range_bytes(d[p.from..p.to]) }
+    let w = gts.cbor.Walker.new()
+    let cut = refused_head(mut w, f.scratch, e.frame_type ?? 0)
+    if cut < f.scratch.len() {
+        f.cut = .Some(cut)
+        return over_capacity(.NestingDepth, gts.cbor.NESTING_LIMIT + 1)
+    }
+    f.current = .Scratch
+    check
+}

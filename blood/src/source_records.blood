@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Build postings from source occurrences, never from the union.
+/// A known contradiction at one location survives missing inputs
+/// at a different record or frame.
+priv struct DerivedPostings {
+    family: u64
+    residual: [u8; 32]
+    postings: Vec<Posting> = []
+    frames: Set<u64> = Set.new()
+    records: Set<SourceLocation> = Set.new()
+}
+
+priv fn add_tuple(mut set: DerivedPostings, location: SourceLocation, tuple: [u8]) {
+    set.postings.push(Posting { location, key: std.crypto.sha256(tuple) })
+}
+
+priv fn deferred(mut set: DerivedPostings, location: SourceLocation) {
+    set.postings.push(Posting { location, key: set.residual })
+}
+
+/// Identify indirect occurrences even when their value is unavailable.
+/// A missing local definition can never be supplied by a later frame.
+priv fn record_digests(
+    mut set: DerivedPostings, location: SourceLocation, d: Dictionary, keys: SummaryKeys,
+    base: Option<u64>, ids: [u64],
+) -> Option<Vec<[u8; 32]>> {
+    let result: Vec<[u8; 32]> = []
+    for id in ids {
+        if !before(id, base) { continue }
+        let def = definition(d, id)
+        if def.indirect {
+            deferred(mut set, location)
+            return .None
+        }
+        if def.name is .Some(name) && keys.digests.get_cloned(name) is .Some(key) { result.push(key) }
+    }
+    if result.len() != ids.len() {
+        set.records.insert(location)
+        return .None
+    }
+    .Some(move result)
+}
+
+priv fn add_parts(mut set: DerivedPostings, location: SourceLocation, keys: SummaryKeys, triple: Triple) {
+    let ids = [triple.subject, triple.predicate, triple.object]
+    for i in 0..3 {
+        let .Some(digest) = keys.digests.get_cloned(ids[i]) else {
+            set.records.insert(location)
+            return
+        }
+        add_tuple(mut set, location, part_tuple(i, digest))
+    }
+}
+
+priv fn definition_postings(
+    mut set: DerivedPostings, position: u64, facts: FrameFacts, d: Dictionary, file: Dataset, keys: SummaryKeys,
+) {
+    for i in 0..facts.terms.len() {
+        let term = facts.terms[i]
+        let location = SourceLocation { position, ordinal: i }
+        let def = definition(d, term.id)
+        if set.family == 6 {
+            if term.kind == 7 { deferred(mut set, location) }
+            else if term.kind == 6 {
+                if def.name is .Some(id) && keys.ordered.get_cloned(id) is .Some(key) {
+                    set.postings.push(Posting { location, key })
+                } else { set.records.insert(location) }
+            }
+        } else if def.indirect { deferred(mut set, location) }
+        else if def.name is .Some(name) && keys.digests.get_cloned(name) is .Some(digest) {
+            add_tuple(mut set, location, direct_tuple("def", digest))
+            if file.names.keys_view()[name].triple is .Some(t) { add_parts(mut set, location, keys, t) }
+        } else { set.records.insert(location) }
+    }
+}
+
+priv fn entry_postings(
+    mut set: DerivedPostings, position: u64, facts: FrameFacts, d: Dictionary, keys: SummaryKeys, base: Option<u64>,
+) {
+    let at: u64 = 0
+    for i in 0..facts.entries.len() {
+        let entry = facts.entries[i]
+        let location = SourceLocation { position, ordinal: i }
+        let start = at
+        at = entry.end
+        if entry.foreign_blank {
+            deferred(mut set, location)
+            continue
+        }
+        let ids: Vec<u64> = []
+        for j in start..at {
+            if facts.leaves[j].value is .Term(id) { ids.push(id) }
+        }
+        let .Some(terms) = record_digests(mut set, location, d, keys, base, ids) else { continue }
+        if set.family == 1 {
+            add_tuple(mut set, location, direct_tuple("term", terms[0]))
+            add_tuple(mut set, location, target_tuple("ref", entry.target))
+        } else {
+            add_tuple(mut set, location, hide_tuple(entry.suppression, terms, entry.target))
+        }
+    }
+}
+
+priv fn adjacency(
+    mut set: DerivedPostings, location: SourceLocation, graph: Option<[u8; 32]>,
+    s: [u8; 32], p: [u8; 32], o: [u8; 32],
+) {
+    add_tuple(mut set, location, graph_tuple("out", graph, [p, s]))
+    add_tuple(mut set, location, graph_tuple("in", graph, [p, o]))
+    add_tuple(mut set, location, graph_tuple("pred", graph, [p]))
+}
+
+priv fn row_postings(
+    mut set: DerivedPostings, position: u64, kind: u64, facts: FrameFacts, d: Dictionary,
+    file: Dataset, keys: SummaryKeys, base: Option<u64>,
+) {
+    let row: u64 = 0
+    let reifies = SummaryTerm.iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies").digest
+    for run in facts.rows {
+        for j in 0..run.count {
+            let location = SourceLocation { position, ordinal: row }
+            let ids: Vec<u64> = []
+            if kind == 3 {
+                let pair = facts.reifiers[row]
+                ids.push(pair.0)
+                ids.push(pair.1)
+            } else if kind != 5 {
+                let q = facts.quads[row]
+                ids.push(q.subject)
+                ids.push(q.predicate)
+                ids.push(q.object)
+            }
+            if run.graph is .Some(g) { ids.push(g) }
+            row += 1
+            let .Some(terms) = record_digests(mut set, location, d, keys, base, ids) else { continue }
+            let graph: Option<[u8; 32]> = .None
+            if run.graph != .None { graph = .Some(terms[terms.len() - 1]) }
+            if kind == 5 {
+                add_tuple(mut set, location, graph_tuple("empty", graph, []))
+            } else if set.family == 4 {
+                if kind == 3 { adjacency(mut set, location, graph, terms[0], reifies, terms[1]) }
+                else { adjacency(mut set, location, graph, terms[0], terms[1], terms[2]) }
+            } else {
+                add_tuple(mut set, location, graph_tuple("r", graph, [terms[0]]))
+                if kind == 3 {
+                    add_tuple(mut set, location, direct_tuple("target", terms[1]))
+                    if definition(d, ids[1]).name is .Some(name) && file.names.keys_view()[name].triple is .Some(t) {
+                        add_parts(mut set, location, keys, t)
+                    } else { set.records.insert(location) }
+                } else {
+                    add_tuple(mut set, location, direct_tuple("ap", terms[1]))
+                    add_tuple(mut set, location, direct_tuple("ao", terms[2]))
+                }
+            }
+        }
+    }
+}

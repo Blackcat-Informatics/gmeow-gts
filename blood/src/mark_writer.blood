@@ -1,0 +1,76 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// A hostile mark can name this scope or a nonempty range of the
+/// original file, before any filler.
+@derive(Copy, Eq, Show)
+pub enum MarkTarget {
+    Scope
+    Bytes { offset: u64, length: u64 }
+}
+
+/// Advisory measurements supplied by the caller. Use P2 capacity field
+/// codes for strains and for each (field, value) pair in ascending field
+/// order. Supply only advice supported by the original read or by the
+/// content about to be written.
+pub struct HostileMark {
+    pub target: MarkTarget = .Scope
+    pub strains: u64
+    pub measures: Vec<(u64, u64)> = []
+}
+
+priv fn encode_hostile(mark: HostileMark, length: u64, measured: bool) -> std.bytes.Bytes fails { AppendError } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\x84\x01")
+    match mark.target {
+        .Scope => out.push_bytes(b"\x81\x01")
+        .Bytes { offset, length: n } => {
+            if n == 0 || offset > length || n > length - offset { fail .InvalidMark }
+            put_target(mut out, offset, n)
+        }
+    }
+    if mark.strains == 0 || mark.strains > LAST_CAPACITY_FIELD { fail .InvalidMark }
+    put_uint(mut out, mark.strains)
+    put_array(mut out, if measured { mark.measures.len() } else { 0 })
+    if measured {
+        let last: u64 = 0
+        for (field, value) in mark.measures {
+            if field <= last || field > LAST_CAPACITY_FIELD { fail .InvalidMark }
+            last = field
+            put_array(mut out, 2)
+            put_uint(mut out, field)
+            put_uint(mut out, value)
+        }
+    }
+    move out
+}
+
+/// The only defect and filler records this writer emits are exact and
+/// cannot be combined. P1-112 therefore reduces measurements first,
+/// then removes byte targets. At most nine distinct scope marks remain.
+priv fn fit_hostile(
+    marks: [HostileMark], length: u64, fixed: u64, reserved: u64,
+) -> Vec<std.bytes.Bytes> fails { AppendError } {
+    for step in 0..3 {
+        let encoded: Vec<std.bytes.Bytes> = []
+        for mark in marks {
+            if step == 2 && mark.target != .Scope { continue }
+            encoded.push(encode_hostile(mark, length, step == 0)?)
+        }
+        encoded.sort_by { a, b => byte_order(a, b) }
+        let kept: Vec<std.bytes.Bytes> = []
+        let bytes = fixed
+        for item in move encoded {
+            if !kept.is_empty() && item.view_of() == kept[kept.len() - 1].view_of() { continue }
+            bytes += item.len()
+            kept.push(move item)
+        }
+        let count = reserved + kept.len()
+        if count <= RESYNC_MARKS_MAX && bytes + gts.cbor.head_size(count) <= RESYNC_MAX { return move kept }
+    }
+    fail .InvalidMark
+}

@@ -1,0 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A direct key supplied by the caller for a key entry with the given id.
+/// No key bytes enter a Report.
+pub struct SegmentKey {
+    pub key_id: [u8; 32]
+    pub segment_key: [u8; 32]
+}
+
+/// An X-Wing key offered in seed form under its public identifier.
+pub struct RecipientKey {
+    pub suite: u64 = 1
+    pub recipient_key_id: [u8; 32]
+    pub seed: [u8; 32]
+}
+
+/// Caller-owned secret material. Keep both lists in caller order.
+pub struct SealingInput {
+    pub segment_keys: Vec<SegmentKey> = []
+    pub recipient_keys: Vec<RecipientKey> = []
+}
+
+/// Erase the caller's direct keys and recipient seeds.
+pub fn SealingInput.wipe(mut input: SealingInput) {
+    for k in mut input.segment_keys { std.mem.volatile_zero(mut k.segment_key) }
+    for k in mut input.recipient_keys { std.mem.volatile_zero(mut k.seed) }
+    input.segment_keys.clear()
+    input.recipient_keys.clear()
+}
+
+@derive(Copy, Eq, Show)
+pub enum SealingRefusalReason {
+    DuplicateSegmentKey
+    DuplicateRecipientKey
+    RecipientKeyMismatch
+}
+
+/// The first invalid entry in caller order, zero based within its list.
+/// Refusal precedes all file processing.
+@derive(Copy, Eq, Show)
+pub struct SealingInputRefused {
+    pub reason: SealingRefusalReason
+    pub index: u64
+}
+
+priv struct OpeningBucket {
+    secret: std.bytes.Bytes
+    failures: u64 = 0
+}
+
+priv struct Openings {
+    collect_snapshots: bool = false
+    snapshots: Vec<Vec<u8>> = []
+    by_id: Map<DigestKey, u64> = Map.new()
+    recipients: Map<DigestKey, u64> = Map.new()
+    expanded: Vec<XWingKey> = []
+    buckets: Vec<OpeningBucket> = []
+    decoded: Budget = Budget { limit: 0 }
+}
+
+priv fn wipe_openings(mut o: Openings) {
+    for block in mut o.snapshots { std.mem.volatile_zero(mut block) }
+    for key in mut o.expanded { wipe_xwing(mut key) }
+    for bucket in mut o.buckets { bucket.secret.zeroize() }
+}
+
+priv fn validate_sealing(
+    mut v: Verifier, input: SealingInput, mut o: Openings,
+) needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    // E([bytes32, bytes32]) takes 69 bytes. Tag 9 pays for the entire
+    // scan and all merge rounds before the first duplicate is reported.
+    let keys = input.segment_keys
+    let before = v.remaining
+    for i in 0..keys.len() { key_debit(mut v, 10)? }
+    let scan = before - v.remaining
+    ordering_debit(mut v, keys.len(), scan)?
+    for i in 0..keys.len() {
+        let key = digest_key(keys[i].key_id)
+        if o.by_id.contains(key) { fail SealingInputRefused { reason: .DuplicateSegmentKey, index: i } }
+        o.by_id.insert(key, i)
+    }
+    let recipients = input.recipient_keys
+    before = v.remaining
+    for entry in recipients {
+        key_debit(mut v, 1 + blocks_of_eight(69 + gts.cbor.head_size(entry.suite)))?
+    }
+    scan = before - v.remaining
+    ordering_debit(mut v, recipients.len(), scan)?
+    // Only suite 1 can pass validation, so all earlier ids have that suite.
+    for i in 0..recipients.len() {
+        let entry = recipients[i]
+        let id = digest_key(entry.recipient_key_id)
+        if entry.suite == 1 && o.recipients.contains(id) {
+            fail SealingInputRefused { reason: .DuplicateRecipientKey, index: i }
+        }
+        key_debit(mut v, 68)?
+        if entry.suite != 1 { fail SealingInputRefused { reason: .RecipientKeyMismatch, index: i } }
+        if i == 0 { o.expanded = Vec.with_capacity<XWingKey>(recipients.len()) }
+        o.expanded.push(XWingKey {})
+        expand_xwing(entry.seed, mut o.expanded[i])
+        if recipient_key_id(xwing_public(o.expanded[i])) != entry.recipient_key_id {
+            fail SealingInputRefused { reason: .RecipientKeyMismatch, index: i }
+        }
+        o.recipients.insert(id, i)
+    }
+}
+
+/// Different public identifiers and recipient entries can yield the
+/// same secret. Count failed openings under that secret across the read.
+priv fn failure_bucket(mut o: Openings, key: [u8; 32]) -> u64 {
+    let bucket = o.buckets.len()
+    for i in 0..bucket {
+        if std.crypto.ct_eq_fixed(o.buckets[i].secret, key) { bucket = i }
+    }
+    if bucket == o.buckets.len() {
+        let secret = std.bytes.Bytes.with_capacity(32)
+        secret.push_bytes(key)
+        o.buckets.push(OpeningBucket { secret: move secret })
+    }
+    bucket
+}
+
+priv fn open_tables(
+    d: [u8], mut r: State, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
+) needs { ReadSignal } fails { ReadStopped } {
+    o.decoded = Budget { limit: r.capacity.decoded_bytes_per_read, total: r.total, refused: r.refused }
+    for s in mut r.segments {
+        if s.report.outcome != .Readable { continue }
+        begin_scope(mut r.formed, (s.scope.limits ?? MarkLimits {}).formed_bytes_per_read)
+        check_sealed_segment(mut s)
+        check_key_table(d, mut s, mut v, keys, mut o, r.capacity, mut r.formed, r.keys)?
+        check_declared_order(mut s)
+    }
+    r.refused = o.decoded.refused
+}
+
+priv fn read_validated(
+    d: [u8], options: ReadOptions, move v: Verifier, keys: [SegmentKey], mut o: Openings,
+) -> Report needs { ReadSignal } fails { ReadStopped } {
+    let pending = validated_input(d, options, mut v, keys, mut o, .None)?
+    finish_read(d, move pending, move v.keys)
+}
+
+priv fn validated_input(
+    d: [u8], options: ReadOptions, mut v: Verifier, keys: [SegmentKey], mut o: Openings, compacting: Option<CompactScope>,
+) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
+    staged_input(d,options,mut v,keys,mut o,compacting,.OwnFoldLabelling)?
+}
+
+/// P9 uses the ordinary read sequence with a single labelling tag
+/// for the own fold, file fold and canonical check.
+priv fn staged_input(
+    d: [u8], options: ReadOptions, mut v: Verifier, keys: [SegmentKey], mut o: Openings,
+    compacting: Option<CompactScope>, stage: ReadStopped,
+) -> PendingRead needs { ReadSignal } fails { ReadStopped } {
+    check_signal()?
+    let r = walk_input(d, options)
+    check_signal()?
+    open_tables(d, mut r, mut v, keys, mut o)?
+    check_signal()?
+    let pending = prepare_read(d, options, move r, compacting,stage)?
+    check_signal()?
+    verify_read(d, mut pending, mut v)?
+    check_signal()?
+    check_canonical(mut pending)?
+    check_signal()?
+    pending
+}
+
+/// Read with P6 verification keys and the P8 sealing input. Validate
+/// all caller keys before reading any bytes. A failed work
+/// debit returns ReadStopped without a partial report.
+pub fn read_with_sealing(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
+) -> Report fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        read_cancellable(d, options, verification, input)?
+    }
+}
+
+/// Read with caller cancellation, verification keys and opening keys.
+/// The other outcomes are those of read_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn read_cancellable(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
+) -> Report needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    if options.profiles.bundle > 0 {
+        let progress = BundleProgress {}
+        return bundle_read(d,options,verification,input,mut progress)?
+    }
+    let v = verifier(verification, options.capacity.cryptographic_units)?
+    let o = Openings {}
+    defer wipe_openings(mut o)
+    validate_sealing(mut v, input, mut o)?
+    read_validated(d, options, move v, input.segment_keys, mut o)?
+}
+
+priv struct SealInput {
+    key: u64
+    ad: std.bytes.Bytes
+    sv: [u8; 32]
+    payload: gts.cbor.Span
+}
+
+priv fn opening_input(
+    s: Segment, d: [u8], key: u64, source: u64, i: u64, index: u64, ordinal: u64,
+) -> Option<SealInput> {
+    let .Some(k) = s.states[source].key else { return .None }
+    let e = s.states[i].envelope
+    let .Some(payload) = e.payload else { return .None }
+    // seal_values and the envelope shape have already verified this field.
+    let sv = stored_id(d, gts.cbor.Span { from: e.at[5] - 32, to: e.at[5] })
+    .Some(SealInput { key, ad: seal_ad(s.id, k.id, k.context, index, ordinal), sv, payload })
+}
+
+priv fn opening_finding(mut frame: FrameReport, code: FindingCode, reason: Reason, count: Option<u64>) {
+    frame.findings.push(Finding {
+        code, reason: .Some(reason), count, position: .Some(frame.position),
+        offset: .Some(frame.offset), length: .Some(frame.length), step: 11,
+    })
+}
+
+priv fn decrypt_frame(
+    mut v: Verifier, mut o: Openings, d: [u8], data: SealInput, mut frame: FrameReport,
+) -> Option<std.bytes.Bytes> needs { ReadSignal } fails { ReadStopped } {
+    let failed = o.buckets[data.key].failures
+    if failed == 1024 {
+        opening_finding(mut frame, .ExceedsCapacity, .FailedOpenings, .Some(failed))
+        return .None
+    }
+    let cost = 8 + blocks_of_eight(data.payload.len())
+    crypto_debit(mut v, cost, .FrameOpening)?
+    let ciphertext = d[data.payload.from..data.payload.to]
+    let result = try { open_ciphertext(o.buckets[data.key].secret, data.ad, data.sv, ciphertext)? }
+    match result {
+        .Ok(p) => .Some(move p)
+        .Err(e) => {
+            o.buckets[data.key].failures += 1
+            frame.payload = .Damaged
+            opening_finding(mut frame, .SealFailed, if e == .Aead { .Aead } else { .Commitment }, .None)
+            .None
+        }
+    }
+}
+
+/// Work consumed by a completed whole read. Key validation is part of
+/// the cryptographic total. File and own folds exclude canonical checks.
+@derive(Copy)
+pub struct ReadWork {
+    pub key_input: u64
+    pub cryptographic: u64
+    pub own: u64
+    pub file: u64
+    pub labelling: u64
+}
+
+/// Measure an independent whole read within the supplied limits.
+/// Insufficient credit stops the read. Invalid opening keys give
+/// SealingInputRefused. Neither failure returns partial measurements.
+pub fn measure_read(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput,
+) -> ReadWork fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        let cap = options.capacity
+        if options.profiles.bundle != 0 {
+            let progress = BundleProgress {}
+            let _ = bundle_read(d,options,verification,input,mut progress)?
+            return ReadWork { key_input: progress.key_input,own: progress.own,file: progress.file,
+                cryptographic: cap.cryptographic_units-progress.remaining.cryptographic_units,
+                labelling: cap.labelling_units-progress.remaining.labelling_units }
+        }
+        let v = verifier(verification, cap.cryptographic_units)?
+        let o = Openings {}
+        defer wipe_openings(mut o)
+        validate_sealing(mut v, input, mut o)?
+        let key_input = cap.cryptographic_units - v.remaining
+        let pending = validated_input(d, options, mut v, input.segment_keys, mut o, .None)?
+        let credit = pending.credit
+        let labelling = cap.labelling_units - credit.remaining
+        ReadWork {
+            key_input, cryptographic: cap.cryptographic_units - v.remaining, labelling,
+            own: credit.own_units, file: credit.file_units,
+        }
+    }
+}

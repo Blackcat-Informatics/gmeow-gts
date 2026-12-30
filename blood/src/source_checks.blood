@@ -1,0 +1,95 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+priv fn contributes_to_source(family: u64, kind: u64) -> bool {
+    if family == 1 { return kind == 6 || kind == BLOB || kind == RECIPE || kind == EXTERNAL || kind == PACK }
+    if family == 2 { return kind == 3 || kind == 4 }
+    if family == 3 { return kind == SUPPRESS }
+    if family == 4 { return kind >= 2 && kind <= 5 }
+    kind == 1
+}
+
+priv fn source_facts(
+    mut set: DerivedPostings, position: u64, kind: u64, facts: FrameFacts, d: Dictionary,
+    file: Dataset, keys: SummaryKeys, base: Option<u64>,
+) {
+    if kind == 1 { definition_postings(mut set, position, facts, d, file, keys) }
+    else if kind <= 5 { row_postings(mut set, position, kind, facts, d, file, keys, base) }
+    else { entry_postings(mut set, position, facts, d, keys, base) }
+}
+
+priv fn derive_postings(
+    s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys, index: SourceIndex,
+) -> DerivedPostings {
+    let family = index.family
+    let set = DerivedPostings { family, residual: residual_key(family) }
+    for position in index.first..index.first + index.count {
+        let i = s.ordinals[position]
+        let frame = s.report.frames[i]
+        let kind = frame.frame_type ?? 0
+        if !contributes_to_source(family, kind) { continue }
+        if frame.fold != .Folded {
+            set.frames.insert(position)
+            continue
+        }
+        let base = s.states[i].term_base
+        if kind >= BLOB {
+            for m in s.states[i].members {
+                if m.kind != BLOB && m.kind != RECIPE && m.kind != EXTERNAL { continue }
+                let location = SourceLocation { position, ordinal: m.index ?? 0 }
+                add_tuple(mut set, location, target_tuple("decl", qualified_source(m.digest)))
+            }
+        } else if s.facts.get_view(i) is .Some(facts) {
+            source_facts(mut set, position, kind, facts, d, file, keys, base)
+        }
+    }
+    set.postings.sort_by { a, b => posting_order(a, b) }
+    set
+}
+
+/// Merge the sorted source keys with the admitted stream. Equal
+/// source postings collapse even when a digest collision produced them.
+priv fn compare_postings(index: SourceIndex, set: DerivedPostings) -> IndexComparison {
+    let cursor = PostingCursor {}
+    let at: u64 = 0
+    while advance_posting(mut cursor, index) {
+        let actual = cursor.posting
+        if at < set.postings.len() && set.postings[at] == actual {
+            while at < set.postings.len() && set.postings[at] == actual { at += 1 }
+        } else if !set.frames.contains(actual.location.position) && !set.records.contains(actual.location) {
+            return .Contradicted
+        }
+    }
+    if at != set.postings.len() { return .Contradicted }
+    if !set.frames.is_empty() || !set.records.is_empty() { return .Unverified }
+    .Verified
+}
+
+priv fn check_source_indexes(mut s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys) {
+    let cursor: u64 = 0
+    let indexes = std.mem.replace(mut s.report.source_indexes, [])
+    let clear = true
+    for index in move indexes {
+        while cursor <= index.ordinal {
+            let f = s.report.frames[s.ordinals[cursor]]
+            if f.frame_type == .Some(SEALED) || !holds_type(f.frame_type ?? 0) || f.fold == .Opaque(.UnknownFrameType) {
+                clear = false
+            }
+            cursor += 1
+        }
+        let i = index.frame
+        if clear && s.report.frames[i].fold == .NotContent {
+            let expected = derive_postings(s, d, file, keys, index)
+            index.comparison = compare_postings(index, expected)
+        }
+        if index.comparison == .Contradicted {
+            false_claim(mut s.report.frames[i], .SourceIndex)
+            sort_findings(mut s.report.frames[i].findings)
+        }
+        s.report.source_indexes.push(move index)
+    }
+}

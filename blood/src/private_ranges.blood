@@ -1,0 +1,303 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// One reference of P8 §6.9. `place` is an absolute start, or the
+/// distance back from the parent for a located child.
+@derive(Copy, Eq)
+priv struct PrivateExtent {
+    name: [u8; 32]
+    place: u64
+    encoded: u64
+    decoded: u64
+    ordinal: u64
+    predecessor: [u8; 32]
+}
+
+/// The private bootstrap of a sealed publication. The caller obtains
+/// its bytes over a confidential and authenticated channel.
+@derive(Eq)
+pub struct PrivateBootstrap {
+    pub representation: Vec<u8>
+    pub opener: [u8; 32]
+    pub key_id: [u8; 32]
+    pub context: Vec<u8>
+    pub audience: [u8; 32]
+    pub publication_commit: [u8; 32]
+    priv root: PrivateExtent
+    priv keys: PrivateExtent
+    priv first_use: PrivateExtent
+}
+
+/// The scope that the caller selects before the read (P8-76).
+/// `capabilities` holds the exact encoded record of the root.
+pub struct PrivateSelection {
+    pub history: [u8; 32]
+    pub state: [u8; 32]
+    pub variant: u64
+    pub quad_count: u64
+    pub dataset_digest: [u8; 32]
+    pub capabilities: Vec<u8>
+}
+
+/// The access under which a setup was admitted. Change a generation
+/// on every change of policy or of an applicable key.
+@derive(Eq)
+pub struct PrivateAccess {
+    pub principal: str
+    pub policy_generation: u64
+    pub key_generation: u64
+}
+
+/// A verified setup that later reads can reuse under P8-70.
+pub struct PrivateSetup {
+    priv bootstrap: PrivateBootstrap
+    priv access: PrivateAccess
+}
+
+/// A read over one immutable representation after its setup.
+/// Its work counts every range, including those of a cold setup.
+pub struct PrivateRead {
+    pub work: SnapshotWork
+    priv bootstrap: PrivateBootstrap
+    priv size: u64
+    priv first: Vec<u8> = []
+}
+
+/// Authenticated plaintext of one delegated query. Keep it inside the
+/// authorized context and wipe it after use.
+pub struct PrivateBlocks {
+    pub root: Vec<u8>
+    pub authority: Vec<u8>
+    pub manifest: Vec<u8>
+}
+
+/// Erase the opened plaintext.
+pub fn PrivateBlocks.wipe(mut b: PrivateBlocks) {
+    std.mem.volatile_zero(mut b.root)
+    std.mem.volatile_zero(mut b.authority)
+    std.mem.volatile_zero(mut b.manifest)
+}
+
+priv fn private_id(d: [u8], mut at: u64) -> [u8; 32] fails { gts.cbor.Violation } {
+    stored_id(d, gts.cbor.read_fixed(d, mut at, 32)?)
+}
+
+priv fn private_extent(d: [u8], mut at: u64) -> PrivateExtent fails { gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, 6)?
+    let name = private_id(d, mut at)?
+    let place = gts.cbor.read_uint(d, mut at)?
+    let encoded = gts.cbor.read_uint(d, mut at)?
+    let decoded = gts.cbor.read_uint(d, mut at)?
+    let ordinal = gts.cbor.read_uint(d, mut at)?
+    PrivateExtent { name, place, encoded, decoded, ordinal, predecessor: private_id(d, mut at)? }
+}
+
+priv fn bootstrap_record(d: [u8], longest: u64) -> PrivateBootstrap fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 9)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { refuse(at, .UnregisteredValue)? }
+    let name = gts.cbor.read_bytes(d, mut at)?
+    if name.from == name.to || name.to - name.from > longest { refuse(at, .OutOfRange)? }
+    let opener = private_id(d, mut at)?
+    let key_id = private_id(d, mut at)?
+    let context = gts.cbor.read_bytes(d, mut at)?
+    if context.to - context.from > 64 { refuse(at, .WrongLength)? }
+    let audience = private_id(d, mut at)?
+    let publication_commit = private_id(d, mut at)?
+    let root = private_extent(d, mut at)?
+    gts.cbor.read_record(d, mut at, 2)?
+    let keys = private_extent(d, mut at)?
+    let first_use = private_extent(d, mut at)?
+    if at != d.len() { refuse(at, .WrongLength)? }
+    PrivateBootstrap {
+        representation: d[name.from..name.to].to_vec(), opener, key_id, context: d[context.from..context.to].to_vec(),
+        audience, publication_commit, root, keys, first_use,
+    }
+}
+
+/// Check the whole bootstrap against its schema. `longest` bounds the
+/// representation name. A value outside the schema gives Structure
+/// before any range is requested.
+pub fn PrivateBootstrap.parse(d: [u8], longest: u64) -> PrivateBootstrap fails { SnapshotFailure } {
+    bootstrap_record(d, longest) catch { _ => { fail SnapshotFailure.Structure } }
+}
+
+priv fn admit_private(work: SnapshotWork, size: u64, start: u64, e: PrivateExtent) fails { SnapshotFailure } {
+    if e.encoded == 0 || start > size || e.encoded > size - start { fail .Extent }
+    if e.encoded > work.limits.encoded_per_frame || e.decoded > work.limits.decoded_per_frame { fail .Capacity }
+}
+
+/// Check one complete frame, its identifier under the authenticated
+/// predecessor and its stored payload. No key is used.
+priv fn private_frame(d: [u8], e: PrivateExtent, kind: u64) -> Envelope fails { SnapshotFailure } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, 0) else { fail .Identity }
+    if end != d.len() || end < 2 || d[..2] != b"\x8b\x02" { fail .Identity }
+    let f = read_envelope(mut w, d, 0, end, REGISTRY_VERSION, std.u64.MAX)
+    if f.frame_type != .Some(kind) || f.fault != .None || !f.shaped || f.storage != .Plain { fail .Identity }
+    let hashes = gts.hash.Contexts.new()
+    let .Some(id) = f.identifier else { fail .Identity }
+    if hashes.frame_id(e.predecessor, d[f.at[1]..f.at[7]]) != stored_id(d, id) { fail .Identity }
+    let .Some(p) = f.payload else { fail .Identity }
+    let .Some(digest) = f.digest else { fail .Identity }
+    if f.decoded_length != .Some(p.to - p.from) || hashes.payload_digest(d[p.from..p.to]) != stored_id(d, digest) { fail .Identity }
+    f
+}
+
+priv fn setup_frame(d: [u8], e: PrivateExtent, kind: u64) -> Envelope fails { SnapshotFailure } {
+    let f = private_frame(d, e, kind)?
+    let .Some(id) = f.identifier else { fail .Identity }
+    if stored_id(d, id) != e.name || f.decoded_length != .Some(e.decoded) { fail .Identity }
+    f
+}
+
+priv fn seal_place(d: [u8], f: Envelope, ordinal: u64) fails { SnapshotFailure } {
+    seal_values(d, f, ordinal, 1) catch { _ => { fail SnapshotFailure.Identity } }
+}
+
+/// Establish a cold setup under P8-69. Admit the three references of the
+/// bootstrap, then read the keys frame and the first sealed frame. The
+/// caller supplies the opener evidence and the length of the immutable
+/// representation. No key is used and no membership in P5 is claimed.
+pub fn PrivateRead.cold(
+    move b: PrivateBootstrap, size: u64, opener: [u8; 32], limits: SnapshotLimits,
+) -> PrivateRead needs { RangeSource } fails { SnapshotFailure } {
+    let work = SnapshotWork { limits }
+    for e in [b.keys, b.first_use, b.root] { admit_private(work, size, e.place, e)? }
+    if opener != b.opener || b.keys.ordinal != 0 || b.keys.predecessor != opener { fail .Identity }
+    if b.first_use.ordinal != 1 || b.first_use.predecessor != b.keys.name
+        || b.first_use.place != b.keys.place + b.keys.encoded { fail .Identity }
+    let table = snapshot_fetch(mut work, b.keys.place, b.keys.encoded, false)?
+    let f = setup_frame(table, b.keys, KEYS)?
+    let entry = std.bytes.Bytes.new()
+    entry.push_bytes(b"\x82\x81\x83")
+    put_bytes(mut entry, b.key_id)
+    entry.push_byte(1)
+    put_bytes(mut entry, b.context)
+    entry.push_byte(0x80)
+    let .Some(p) = f.payload else { fail .Identity }
+    if table[f.at[4]..f.at[5]] != b"\x82\x01\x00" || table[p.from..p.to] != entry.view_of() { fail .Identity }
+    let first = snapshot_fetch(mut work, b.first_use.place, b.first_use.encoded, false)?
+    let g = setup_frame(first, b.first_use, SEALED)?
+    seal_place(first, g, 1)?
+    PrivateRead { work: move work, bootstrap: move b, size, first: move first }
+}
+
+/// Retain the verified setup for later reads under the same access.
+pub fn PrivateRead.setup(r: PrivateRead, access: PrivateAccess) -> PrivateSetup {
+    PrivateSetup { bootstrap: r.bootstrap.clone(), access: access.clone() }
+}
+
+/// Start a read without the setup ranges. Current authorization is checked
+/// first. Every field of the bootstrap except the root and the commit,
+/// and the whole access, must equal those of the admitted setup. Any
+/// difference gives Selector and requires a cold read.
+pub fn PrivateSetup.reuse(
+    s: PrivateSetup, move b: PrivateBootstrap, size: u64, access: PrivateAccess, authorized: bool, limits: SnapshotLimits,
+) -> PrivateRead fails { SnapshotFailure } {
+    if !authorized || s.access != access { fail .Selector }
+    let a = s.bootstrap
+    if a.representation != b.representation || a.opener != b.opener || a.key_id != b.key_id || a.context != b.context
+        || a.audience != b.audience || a.keys != b.keys || a.first_use != b.first_use { fail .Selector }
+    let work = SnapshotWork { limits }
+    for e in [b.keys, b.first_use, b.root] { admit_private(work, size, e.place, e)? }
+    PrivateRead { work: move work, bootstrap: move b, size }
+}
+
+/// Open the sealed snapshot at a located extent under P8-71. A frame that
+/// the setup already read is used once and is admitted again under the
+/// extent that locates it here.
+priv fn private_block(
+    mut r: PrivateRead, sk: [u8; 32], start: u64, e: PrivateExtent, role: u8,
+) -> Vec<u8> needs { RangeSource } fails { SnapshotFailure } {
+    admit_private(r.work, r.size, start, e)?
+    admit_snapshot(r.work, e.encoded, e.decoded)?
+    let held = r.first.len() > 0 && start == r.bootstrap.first_use.place && e.encoded == r.bootstrap.first_use.encoded
+    let data = if held { std.mem.replace(mut r.first, []) } else { snapshot_fetch(mut r.work, start, e.encoded, true)? }
+    r.work.decoded += e.decoded
+    let f = private_frame(data, e, SEALED)?
+    seal_place(data, f, e.ordinal)?
+    let .Some(p) = f.payload else { fail .Identity }
+    let sv = stored_id(data, gts.cbor.Span { from: f.at[5] - 32, to: f.at[5] })
+    let ad = seal_ad(r.bootstrap.opener, r.bootstrap.key_id, r.bootstrap.context, 0, e.ordinal)
+    let plain = open_ciphertext(sk, ad, sv, data[p.from..p.to]) catch { _ => { fail SnapshotFailure.Identity } }
+    defer plain.zeroize()
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(plain, 0) else { fail .Structure }
+    let inner = read_inner(mut w, plain, end, false) catch { _ => { fail SnapshotFailure.Structure } }
+    let body = plain.view_of()[inner.payload.from..inner.payload.to]
+    let digest = gts.hash.Contexts.new().payload_digest(body)
+    if inner.tag != 11 || inner.length != e.decoded || body.len() != e.decoded || digest != inner.digest
+        || digest != e.name { fail .Identity }
+    if body.len() < 3 || body[0] != 0x82 || body[1] != role { fail .Structure }
+    let .Complete { end: last } = w.walk(body, 0) else { fail .Structure }
+    if last != body.len() { fail .Structure }
+    let closed = try { gts.cbor.check_closed(body, 0, last)? }
+    if closed is .Err(_) { fail .Structure }
+    body.to_vec()
+}
+
+/// A child starts back from its parent and has a lower ordinal.
+priv fn private_child(
+    mut r: PrivateRead, sk: [u8; 32], parent: PrivateExtent, e: PrivateExtent, role: u8,
+) -> Vec<u8> needs { RangeSource } fails { SnapshotFailure } {
+    let start = snapshot_child_start(parent.place, e.place, e.encoded)?
+    if e.ordinal >= parent.ordinal { fail .Structure }
+    private_block(mut r, sk, start, e, role)?
+}
+
+/// Compare every scope field of the root with the caller's selection and
+/// return the located manifest and authority.
+priv fn private_root(
+    d: [u8], audience: [u8; 32], s: PrivateSelection,
+) -> (bool, PrivateExtent, Option<PrivateExtent>) fails { gts.cbor.Violation } {
+    let at: u64 = 2
+    gts.cbor.read_record(d, mut at, 9)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { refuse(at, .UnregisteredValue)? }
+    let same = private_id(d, mut at)? == audience
+    if private_id(d, mut at)? != s.history { same = false }
+    gts.cbor.read_record(d, mut at, 2)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { refuse(at, .UnregisteredValue)? }
+    if private_id(d, mut at)? != s.state { same = false }
+    gts.cbor.read_record(d, mut at, 2)?
+    if gts.cbor.read_uint(d, mut at)? != 1 { refuse(at, .UnregisteredValue)? }
+    if gts.cbor.read_uint(d, mut at)? != s.variant { same = false }
+    gts.cbor.read_record(d, mut at, 2)?
+    if gts.cbor.read_uint(d, mut at)? != s.quad_count { same = false }
+    if private_id(d, mut at)? != s.dataset_digest { same = false }
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    if d[at..end] != s.capabilities[..] { same = false }
+    at = end
+    let manifest = private_extent(d, mut at)?
+    let n = gts.cbor.read_array(d, mut at)?
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if tag == 1 && n == 1 {
+        if at != d.len() { refuse(at, .WrongLength)? }
+        return (same, manifest, .None)
+    }
+    if tag != 2 || n != 2 { refuse(at, .WrongLength)? }
+    let authority = private_extent(d, mut at)?
+    if at != d.len() { refuse(at, .WrongLength)? }
+    (same, manifest, .Some(authority))
+}
+
+/// Open the root, the authority block and the manifest of a delegated
+/// query (P8-73). The first use of the key serves the block that it
+/// holds without another range. A root whose scope differs from the
+/// selection gives Selector, and one without an authority gives Absent.
+/// The caller verifies the authority statement (P8-75) and the layout.
+pub fn PrivateRead.delegated(
+    mut r: PrivateRead, segment_key: [u8; 32], selection: PrivateSelection,
+) -> PrivateBlocks needs { RangeSource } fails { SnapshotFailure } {
+    let top = r.bootstrap.root
+    let root = private_block(mut r, segment_key, top.place, top, 1)?
+    let fields = private_root(root, r.bootstrap.audience, selection) catch { _ => { fail SnapshotFailure.Structure } }
+    if !fields.0 { fail .Selector }
+    let .Some(grant) = fields.2 else { fail .Absent }
+    let authority = private_child(mut r, segment_key, top, grant, 3)?
+    let manifest = private_child(mut r, segment_key, top, fields.1, 2)?
+    PrivateBlocks { root: move root, authority: move authority, manifest: move manifest }
+}

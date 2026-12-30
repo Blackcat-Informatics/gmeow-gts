@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Empty evidence strings exercise generic framing without granting
+/// any trust. The extent is supplied independently of the prefix.
+priv fn carrier_example(policy: u64, sequence: u64, extent: u64, crls: u64) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    put_array(mut s, 10)
+    source_text(mut s, "gts2 certification")
+    put_uint(mut s, 1)
+    put_uint(mut s, policy)
+    put_bytes(mut s, [0u8; 32])
+    source_text(mut s, "archive")
+    put_uint(mut s, sequence)
+    if extent == 0 { s.push_bytes(b"\x81\x01") }
+    else {
+        s.push_bytes(b"\x82\x02\x84\x01")
+        put_uint(mut s, extent)
+        put_bytes(mut s, [0u8; 64])
+        put_bytes(mut s, [1u8; 64])
+    }
+    put_uint(mut s, 125)
+    for i in 0..2 {
+        put_array(mut s, policy)
+        for code in 1..=policy {
+            put_array(mut s, 2)
+            put_uint(mut s, code)
+            put_bytes(mut s, [0u8; 64])
+        }
+    }
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 4)
+    put_bytes(mut p, s)
+    put_array(mut p, policy)
+    for i in 0..policy { put_bytes(mut p, []) }
+    if policy == 1 { p.push_bytes(b"\x81\x01") } else { p.push_bytes(b"\x82\x02\x40") }
+    put_array(mut p, crls)
+    for i in 0..crls { put_bytes(mut p, []) }
+    move p
+}
+
+test "P11 policy one requires genesis and zero CRLs with opaque evidence" {
+    certification_payload(carrier_example(1, 1, 0, 0), 125, false)?
+    assert try { certification_payload(carrier_example(1, 1, 0, 1), 125, false)? } is .Err(v) && v.reason == .InconsistentCounts
+    assert try { certification_payload(carrier_example(1, 2, 124, 0), 125, false)? } is .Err(v) && v.reason == .ForbiddenCombination
+}
+
+test "P11 archival predecessor ends at the header without wrapping or overrun" {
+    certification_payload(carrier_example(2, 2, 124, 16), 125, false)?
+    for extent in [125u64, std.u64.MAX] {
+        assert try { certification_payload(carrier_example(2, 2, extent, 0), 125, false)? } is .Err(v) && v.reason == .OutOfRange
+    }
+    for sequence in [0u64, 2u64] {
+        let expected = if sequence == 0 { Reason.OutOfRange } else { Reason.ForbiddenCombination }
+        assert try { certification_payload(carrier_example(2, sequence, 0, 0), 125, false)? } is .Err(v) && v.reason == expected
+    }
+    assert try { certification_payload(carrier_example(2, 1, 124, 0), 125, false)? } is .Err(v) && v.reason == .ForbiddenCombination
+    assert try { certification_payload(carrier_example(2, 1, 0, 0), 126, false)? } is .Err(v) && v.reason == .InconsistentCounts
+}
+
+test "P11 forward placement follows the carrier, commit and next item across byte cuts" {
+    let first = Writer.new()
+    let _ = first.commit()
+    let file = first.finish()
+    assert file.len() == 125
+    let w = Writer.new()
+    let content = std.bytes.Bytes.new()
+    content.push_byte(0x80)
+    let _ = emit(mut w, CERTIFICATION, content, carrier_example(1, 1, 0, 0))
+    let carrier_end = file.len() + w.out.len()
+    let _ = w.commit()
+    let commit_end = file.len() + w.out.len()
+    let _ = w.commit()
+    append(mut file, w.finish())
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    for end in 1..=file.len() {
+        while at < end { let _ = walk.next(file[..end], mut at)? }
+        if end < carrier_end { continue }
+        walk.visit { r =>
+            let s = r.segments[1]
+            let complete = end >= commit_end && end < file.len()
+            assert (s.frames[0].fold == .NotContent) == complete
+            assert (s.integrity == .Intact) == complete
+            assert r.left_out == (if complete { 0 } else { 1 })
+        }?
+    }
+    let torn = forward_report(file[..commit_end - 1], Capacity {})?
+    assert torn.findings[0].code == .TornTail && torn.findings[0].offset == .Some(carrier_end)
+    assert torn.segments[1].frames[0].fold == .Opaque(.Malformed)
+    let after = forward_report(file[..file.len() - 1], Capacity {})?
+    assert after.findings[0].code == .TornTail && after.findings[0].offset == .Some(commit_end)
+    assert after.segments[1].frames[0].fold == .NotContent
+    let final = walk.finish()?
+    let whole = read(file, ReadOptions {})?
+    assert final.segments[1].frames[0].fold == .Opaque(.Malformed)
+    assert final.segments[1].frames[0].findings == whole.segments[1].frames[0].findings
+}
+
+test "P11 missing commit and partial commit are torn but another complete frame is invalid" {
+    let first = Writer.new()
+    let _ = first.commit()
+    let file = first.finish()
+    let w = Writer.new()
+    let content = std.bytes.Bytes.new()
+    content.push_byte(0x80)
+    let _ = emit(mut w, CERTIFICATION, content, carrier_example(1, 1, 0, 0))
+    let boundary = file.len() + w.out.len()
+    let _ = w.commit()
+    let complete = file.len() + w.out.len()
+    let _ = w.commit()
+    append(mut file, w.finish())
+    let p = ArchivePolicy {
+        mode: 1, archive: [0u8; 32], purpose: "archive",
+        now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
+        issuer: [], grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+    }
+    for end in boundary..complete {
+        let r = verify_archive(file[..end], p)
+        assert r.status == 6 && r.chain.is_empty() && r.offset == .None
+    }
+    let checked = verify_archive(file[..complete], p)
+    assert checked.status == 4 && checked.hashes == [2u64]
+    let invalid = verify_archive(file, p)
+    assert invalid.status == 4 && invalid.offset == .None
+    p.items = 3
+    assert verify_archive(file, p).status == 7
+}
+
+test "P11 unseen checkpoint outranks no carrier but never a torn item or refusal" {
+    let writer = Writer.new()
+    let _ = writer.commit()
+    let file = writer.finish()
+    let p = ArchivePolicy {
+        mode: 1, archive: [0u8; 32], purpose: "archive",
+        now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
+        issuer: [], grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+        scan: file.len(),
+    }
+    let empty = verify_archive(file,p)
+    assert empty.status == 3 && empty.relation == 1
+    assert empty.chain.is_empty() && empty.offset == .None
+    assert empty.hashes.is_empty() && empty.signers.is_empty()
+    p.checkpoint = .Some(ArchiveHead {
+        sequence: 1, offset: file.len(), length: 512, sha: [1u8;64], sha3: [2u8;64],
+    })
+    let unseen = verify_archive(file,p)
+    assert unseen.status == 8 && unseen.relation == 4
+    assert unseen.chain.is_empty() && unseen.offset == .None
+    let torn = verify_archive(file[..file.len()-1],p)
+    assert torn.status == 6 && torn.relation == 4
+    p.scan -= 1
+    let refused = verify_archive(file,p)
+    assert refused.status == 7 && refused.relation == 4
+    assert refused.chain.is_empty() && refused.hashes.is_empty() && refused.signers.is_empty()
+}

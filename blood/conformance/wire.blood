@@ -1,0 +1,447 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// Exercise the declared position in the grammar. Noncanonical heads
+/// precede later type errors in byte order.
+priv fn position(d: [u8], name: str) fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    if name.starts_with("ser-option-") {
+        if gts.cbor.read_option(d, mut at)? { let _ = gts.cbor.read_uint(d, mut at)? }
+    } else if name.starts_with("ser-record-") || name == "ser-first-violation.json" {
+        gts.cbor.read_record(d, mut at, 3)?
+        for i in 0..3 { let _ = gts.cbor.read_uint(d, mut at)? }
+    } else if name.starts_with("ser-digest-") {
+        let _ = gts.cbor.read_fixed(d, mut at, 32)?
+    } else if name == "ser-enum-zero.json" {
+        let _ = gts.cbor.read_enum(d, mut at, 1)?
+    } else if name == "ser-negative-in-uint.json" || name.starts_with("ser-uint-long-form") {
+        let _ = gts.cbor.read_uint(d, mut at)?
+    } else {
+        gts.cbor.check_closed(d, 0, d.len())?
+        return
+    }
+    if at != d.len() { fail gts.cbor.Violation { at, reason: .WrongLength } }
+}
+
+/// Compare decimal tokens directly so both ends of the CBOR integer
+/// range survive JSON conversion without rounding or sign extension.
+priv fn check_heads(name: str, d: [u8], expected: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation, gts.cbor.Violation,
+} {
+    let list = expected
+    let fields = elements(d, gts.cbor.Span { from: 0, to: d.len() })?
+    for field in fields {
+        let value = next_part(mut list)?
+        let at = field.from
+        if name == "ser-length-heads.json" {
+            let .Whole(h) = gts.cbor.read_head(d, at) else { return false }
+            if h.major < gts.cbor.BYTES || h.major > gts.cbor.ARRAY || h.arg != value.as_u64()? { return false }
+        } else if name == "ser-uint-heads.json" {
+            if gts.cbor.read_uint(d, mut at)? != value.as_u64()? { return false }
+        } else if name == "ser-int-heads.json" {
+            let h = gts.cbor.read_integer(d, mut at)?
+            if h.major == gts.cbor.UINT {
+                if h.arg != value.as_u64()? { return false }
+            } else {
+                let actual = if h.arg == std.u64.MAX { "-18446744073709551616" } else { "-${h.arg + 1}" }
+                if value.raw()? != std.bytes.of_str(actual).view_of() { return false }
+            }
+        } else { fail BadExpectation {} }
+    }
+    list.next_elem()? is .None
+}
+
+priv fn serialization(name: str, d: [u8], result: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation,
+} {
+    let expected = result.field("position_result")?
+    let checked = try { position(d, name)? }
+    if expected.opt_str("malformed")? is .Some(reason) {
+        let .Err(v) = checked else { return false }
+        return match reason {
+            "not_deterministic" => v.reason == .NotDeterministic
+            "wrong_length" => v.reason == .WrongLength
+            "unregistered_value" => v.reason == .UnregisteredValue
+            "wrong_type" => v.reason == .WrongType
+            _ => { fail BadExpectation {} }
+        }
+    }
+    if checked is .Err(_) { return false }
+    check_heads(name, d, expected.field("ok")?) catch {
+        gts.cbor.Violation { .. } => false
+        _ => ?
+    }
+}
+
+priv fn hash_block(context: str, data: [u8]) -> [u8; 64] {
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key(context))
+    h.update(data)
+    h.output_block(0)
+}
+
+priv fn core_contexts() -> Vec<str> {
+    [
+        "header", "frame", "payload", "stored", "unit", "range_leaf", "range_node", "range_root",
+        "shard", "parity_table", "signature_subject", "key_id", "gear_table", "source_bytes", "nested_term",
+    ]
+}
+
+priv fn wire_projection(
+    mut out: std.bytes.Bytes, name: str, c: std.json.Cursor, d: [u8],
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    out.push_str(",\"result\":{")
+    if name.starts_with("P1/preimage-") {
+        let keys = gts.hash.Contexts.new()
+        let args = c.field("parameters")?
+        let message = std.bytes.Bytes.new()
+        if name == "P1/preimage-stored.json" {
+            let codec = args.field("codec")?.as_u64()?
+            let payload = hex_field(args, "stored_bytes")?
+            gts.cbor.push_head(mut message, gts.cbor.ARRAY, 1)
+            gts.cbor.push_head(mut message, gts.cbor.UINT, codec)
+            let digest = keys.stored_hash(codec, payload)
+            out.push_str("\"preimage_prefix\":\"${std.enc.hex_str(message)}\",\"payload\":\"${std.enc.hex_str(payload)}\",\"stored_check\":\"${std.enc.hex_str(digest[..16])}\"")
+        } else if name == "P1/preimage-identity.json" {
+            let previous = hex_field(args, "predecessor")?
+            let root = hex_field(args, "root")?
+            if previous.len() != 32 || root.len() != 32 { return false }
+            message.push_bytes(b"\x87\x58\x20")
+            message.push_bytes(previous)
+            let start = message.len()
+            message.push_bytes(b"\x0e\xf4\xf4\x82")
+            gts.cbor.push_head(mut message, gts.cbor.UINT, args.field("count")?.as_u64()?)
+            message.push_bytes(b"\x58\x20")
+            message.push_bytes(root)
+            gts.cbor.push_head(mut message, gts.cbor.UINT, d.len())
+            let digest = keys.payload_digest(d)
+            message.push_bytes(b"\x58\x20")
+            message.push_bytes(digest)
+            let id = keys.frame_id(previous, message.view_of()[start..])
+            out.push_str("\"preimage\":\"${std.enc.hex_str(message)}\",\"identifier\":\"${std.enc.hex_str(id)}\",\"payload_digest\":\"${std.enc.hex_str(digest)}\"")
+        } else { return false }
+    } else if name == "P1/resync-writer-fits.json" {
+        let measured = MarkSizes {}
+        let lines = std.bytes.Bytes.new()
+        if !measure_marks(mut lines, d, mut measured)? { return false }
+        out.push_str("\"size\":${d.len()},\"fixed_part\":${measured.fixed},\"sizes\":{")
+        out.push_str("\"observed_defect\":${measured.defect},\"torn_tail\":${measured.tear},\"filler\":${measured.filler},\"hostile\":${measured.hostile}}")
+    } else if name.starts_with("P1/ser-") {
+        let base = name.split_once("/") catch { _ => { fail BadExpectation {} } }
+        out.push_str("\"position_result\":{")
+        let checked = try { position(d, base.after)? }
+        if checked is .Err(v) {
+            out.push_str("\"malformed\":\"${v.reason.label()}\"")
+        } else {
+            let fields = elements(d, gts.cbor.Span { from: 0, to: d.len() })?
+            out.push_str("\"ok\":[")
+            for i in 0..fields.len() {
+                if i > 0 { out.push_str(",") }
+                let .Whole(h) = gts.cbor.read_head(d, fields[i].from) else { return false }
+                if base.after == "ser-length-heads.json" {
+                    if h.major < gts.cbor.BYTES || h.major > gts.cbor.ARRAY { return false }
+                    out.push_u64(h.arg)
+                } else if base.after == "ser-int-heads.json" && h.major == gts.cbor.NEGATIVE {
+                    if h.arg == std.u64.MAX { out.push_str("-18446744073709551616") }
+                    else { out.push_str("-${h.arg + 1}") }
+                } else if h.major == gts.cbor.UINT { out.push_u64(h.arg) }
+                else { return false }
+            }
+            out.push_str("]")
+        }
+        out.push_str("}")
+    } else if name == "P1/resync-marker.json" {
+        let block = gts.hash.Contexts.new().header_id(b"\x81\x05")
+        let marker = std.enc.hex_str(block[..16])
+        let pattern = "8b050250$marker"
+        if std.enc.hex_str(d) != pattern || d != gts.hash.SCAN_PATTERN[..] { return false }
+        for n in 1..d.len() {
+            if d[..n] == d[d.len() - n..] { return false }
+        }
+        out.push_str("\"output\":\"${std.enc.hex_str(block)}\",\"marker\":\"$marker\",\"pattern\":\"$pattern\"")
+    } else if name == "P1/boundary-hint-embedded.json" {
+        let hints = c.field("result")?.field("boundary_outcomes")?
+        let w = gts.cbor.Walker.new()
+        let first = true
+        out.push_str("\"boundary_outcomes\":{")
+        while hints.next_field()? is .Some(field) {
+            let key = std.text.from_utf8_slice(field.key_raw)?
+            let pos = std.num.parse_u64(key) catch { _ => { fail BadExpectation {} } }
+            if !first { out.push_str(",") }
+            first = false
+            let word = if w.reaches(d, pos) { "boundary_established" } else { "boundary_not_established" }
+            out.push_str("\"$pos\":\"$word\"")
+        }
+        if first { return false }
+        out.push_str("}")
+    } else if name == "P1/hctx-empty-message.json" {
+        if !d.is_empty() { return false }
+        let block = hash_block("gts2 gear table", d)
+        out.push_str("\"output\":\"${std.enc.hex_str(block)}\"")
+    } else {
+        let all = name == "P1/hctx-distinct.json"
+        if all { out.push_str("\"outputs\":{") }
+        let seen: Set<str> = Set.new()
+        for key in core_contexts() {
+            if !all && name != "P1/hctx-$key.json" { continue }
+            let words = key.replace("_", " ")
+            let block = hash_block("gts2 $words", d)
+            let value = std.enc.hex_str(block[..32])
+            if !seen.is_empty() { out.push_str(",") }
+            if all { out.push_str("\"$key\":\"$value\"") }
+            else {
+                out.push_str("\"context\":\"$key\",\"spelling\":\"gts2 $words\",\"message\":\"${std.enc.hex_str(d)}\",\"output\":\"$value\"")
+            }
+            if !seen.insert(move value) { return false }
+        }
+        if seen.is_empty() { return false }
+        if all { out.push_str("}") }
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn context_case(name: str, d: [u8], result: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if name == "hctx-empty-message.json" {
+        return d.is_empty() && std.enc.hex_str(hash_block("gts2 gear table", d)) == result.field("output")?.as_str()?
+    }
+    if name == "hctx-distinct.json" {
+        let outputs = result.field("outputs")?
+        let seen: Set<str> = Set.new()
+        for key in core_contexts() {
+            let words = key.replace("_", " ")
+            let block = hash_block("gts2 $words", d)
+            let value = std.enc.hex_str(block[..32])
+            if value != outputs.field(key)?.as_str()? || !seen.insert(move value) { return false }
+        }
+        return true
+    }
+    let key = result.field("context")?.as_str()?
+    let words = key.replace("_", " ")
+    let block = hash_block("gts2 $words", d)
+    name == "hctx-$key.json" && result.field("spelling")?.as_str()? == "gts2 $words"
+        && result.field("message")?.as_str()? == std.enc.hex_str(d)
+        && result.field("output")?.as_str()? == std.enc.hex_str(block[..32])
+}
+
+/// Rebuild the message prefix from its fields with the same APIs used
+/// for frame links and compressed storage checks.
+priv fn preimage(name: str, d: [u8], result: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation, std.Malformed,
+} {
+    let keys = gts.hash.Contexts.new()
+    if name == "resync-marker.json" {
+        let digest = keys.header_id(b"\x81\x05")
+        if d != gts.hash.SCAN_PATTERN[..] || d[4..] != digest[..16] { return false }
+        for n in 1..d.len() {
+            if d[..n] == d[d.len() - n..] { return false }
+        }
+        return std.enc.hex_str(d) == result.field("pattern")?.as_str()?
+            && std.enc.hex_str(digest) == result.field("output")?.as_str()?
+            && std.enc.hex_str(digest[..16]) == result.field("marker")?.as_str()?
+    }
+    if !d.is_empty() { fail BadExpectation {} }
+    if name == "preimage-stored.json" {
+        let prefix = std.enc.hex_decode_vec(result.field("preimage_prefix")?.as_str()?)?
+        let data = std.enc.hex_decode_vec(result.field("payload")?.as_str()?)?
+        let fields = record(prefix, gts.cbor.Span { from: 0, to: prefix.len() }, 1)?
+        let stored = keys.stored_hash(number(prefix, fields[0])?, data)
+        return std.enc.hex_str(stored[..16]) == result.field("stored_check")?.as_str()?
+    }
+    if name != "preimage-identity.json" { fail BadExpectation {} }
+    let message = std.enc.hex_decode_vec(result.field("preimage")?.as_str()?)?
+    let fields = record(message, gts.cbor.Span { from: 0, to: message.len() }, 7)?
+    let previous = octets(message, fields[0])?
+    let digest = octets(message, fields[6])?
+    let actual = keys.frame_id(message[previous.from..previous.to], message[fields[1].from..])
+    std.enc.hex_str(actual) == result.field("identifier")?.as_str()?
+        && std.enc.hex_str(keys.payload_digest(d)) == result.field("payload_digest")?.as_str()?
+        && message[digest.from..digest.to] == keys.payload_digest(d)[..]
+}
+
+priv fn boundary_hints(d: [u8], result: std.json.Cursor) -> bool fails {
+    std.json.Bad, BadExpectation, std.Malformed,
+} {
+    let fields = result.field("boundary_outcomes")?
+    let w = gts.cbor.Walker.new()
+    let checked = false
+    while fields.next_field()? is .Some(field) {
+        let key = std.text.from_utf8_slice(field.key_raw)?
+        let offset = std.num.parse_u64(key) catch { _ => { fail BadExpectation {} } }
+        let outcome = if w.reaches(d, offset) { "boundary_established" } else { "boundary_not_established" }
+        if outcome != field.value.as_str()? { return false }
+        checked = true
+    }
+    checked
+}
+
+priv fn wire_case(mut run: Run, dir: str, name: str, c: std.json.Cursor) needs { std.sys.Fs } fails {
+    std.json.Bad, std.Malformed, std.sys.IoError, std.compress.zstd.Error, BadExpectation,
+} {
+    if name == "payload-reference.json" {
+        if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION {
+            skip(mut run, "payload reference for a historical reader")
+            return
+        }
+    }
+    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let result = c.field("result")?
+    let ok = if name.starts_with("ser-") { serialization(name, input, result)? }
+        else if name == "boundary-hint-embedded.json" { boundary_hints(input, result)? }
+        else if name == "resync-writer-fits.json" { check_mark_sizes(mut run, input, result)? }
+        else if name == "payload-reference.json" { reference_accesses(input, c, result)? }
+        else if name.starts_with("hctx-") { context_case(name, input, result)? }
+        else { preimage(name, input, result)? }
+    run.wire += 1
+    if !ok {
+        let label = c.str_or("label", "")?
+        run.wire_errors += 1
+        run.lines.push_str("mismatch wire $name [$label]\n")
+    }
+}
+
+@derive(Copy)
+priv struct MarkSizes {
+    fixed: u64 = 0
+    defect: u64 = 0
+    tear: u64 = 0
+    filler: u64 = 0
+    hostile: u64 = 0
+}
+
+/// A readable opener can still be a poor example of a writer. Identify
+/// the tear by its finding code, independently of each record's length.
+priv fn check_mark_sizes(
+    mut run: Run, d: [u8], result: std.json.Cursor,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let m = MarkSizes {}
+    if !measure_marks(mut run.lines, d, mut m)? { return false }
+    let sizes = result.field("sizes")?
+    d.len() == result.field("size")?.as_u64()? && m.fixed == result.field("fixed_part")?.as_u64()?
+        && m.defect == sizes.field("observed_defect")?.as_u64()? && m.tear == sizes.field("torn_tail")?.as_u64()?
+        && m.filler == sizes.field("filler")?.as_u64()? && m.hostile == sizes.field("hostile")?.as_u64()?
+}
+
+priv fn measure_marks(mut lines: std.bytes.Bytes, d: [u8], mut m: MarkSizes) -> bool fails { BadExpectation } {
+    let report = gts.read(d, gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 1 || report.segments[0].outcome != .Readable { return false }
+    let fields = record(d, gts.cbor.Span { from: 0, to: d.len() }, 11)?
+    let offset = number(d, fields[7])?
+    let spans = elements(d, fields[9])?
+    if number(d, fields[3])? != gts.REGISTRY_VERSION { return false }
+    let fixed = d.len()
+    let defects: u64 = 0
+    let tears: u64 = 0
+    let fillers: u64 = 0
+    let hostile: u64 = 0
+    let filler_start = offset
+    let tear_end: Option<u64> = .None
+    let ok = true
+    let opener = report.segments[0]
+    let stored = octets(d, fields[10])?
+    let .Some(id) = opener.header_identifier else { return false }
+    let .Resync { marks_ignored, .. } = opener.opener else { return false }
+    if d[stored.from..stored.to] != id[..] || marks_ignored != 0 {
+        lines.push_str("resync-writer-fits identifier matches: ${d[stored.from..stored.to] == id[..]}, ignored marks: $marks_ignored\n")
+        ok = false
+    }
+    for span in spans {
+        let mark = elements(d, span)?
+        if mark.is_empty() { fail BadExpectation {} }
+        fixed -= span.len()
+        let tag = number(d, mark[0])?
+        if tag == 1 {
+            if hostile > 0 && m.hostile != span.len() { return false }
+            m.hostile = span.len()
+            hostile += 1
+        }
+        else if tag == 2 || tag == 3 {
+            if mark.len() != (if tag == 2 { 5u64 } else { 2 }) { fail BadExpectation {} }
+            let target = record(d, mark[1], 3)?
+            let start = number(d, target[1])?
+            let length = number(d, target[2])?
+            if number(d, target[0])? != 2 || length == 0 || start > offset || length > offset - start { return false }
+            if tag == 3 {
+                m.filler = span.len()
+                fillers += 1
+                filler_start = start
+                if length != offset - start {
+                    lines.push_str("resync-writer-fits filler ends at ${start + length}, expected $offset\n")
+                    ok = false
+                }
+            } else if number(d, mark[2])? == gts.FindingCode.TornTail.code() {
+                m.tear = span.len()
+                if optional(d, mark[3])? != .None { return false }
+                tears += 1
+                tear_end = .Some(start + length)
+                if number(d, mark[4])? != 1 { ok = false }
+            } else {
+                if defects > 0 && m.defect != span.len() { return false }
+                m.defect = span.len()
+                defects += 1
+            }
+        } else { fail BadExpectation {} }
+    }
+    // This particular example claims all 64 slots with both optional
+    // records. Other resync writers need not include either record.
+    if defects != 48 || hostile != 14 || tears != 1 || fillers != 1 || tear_end != .Some(filler_start) {
+        lines.push_str("resync-writer-fits marks: $hostile hostile, $fillers filler, $tears torn_tail, $defects other observed_defect\n")
+        ok = false
+    }
+    m.fixed = fixed
+    ok
+}
+
+priv fn ordinary_ids(s: gts.SegmentReport) -> Vec<[u8; 32]> fails { BadExpectation } {
+    let ids: Vec<[u8; 32]> = []
+    for frame in s.frames {
+        if frame.transparent { continue }
+        let .Some(id) = frame.effective_identifier else { fail BadExpectation {} }
+        ids.push(id)
+    }
+    ids
+}
+
+/// Compare the manifest's successive snapshots and independent rewrites.
+priv fn segment_comparison(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, name: str, d: [u8],
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.compress.zstd.Error, BadExpectation } {
+    if name == "P1/continue-close.json" {
+        let n: u64 = 0
+        let used: u64 = 0
+        while m.files.contains("P1/continue-close.request-$n.bin") {
+            let prefix = checked_load(root, m, "P1/continue-close.request-$n.bin")?
+            let size = prefix.bytes.len()
+            if size <= used || size > d.len() || d[..size] != prefix.bytes[..] { return false }
+            let w = gts.cbor.Walker.new()
+            if !w.reaches(d, size) { return false }
+            let read = gts.read(prefix.bytes, gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+            if read.segments.len() != 1 || read.segments[0].outcome != .Readable { return false }
+            for frame in read.segments[0].frames {
+                if frame.link != .Linked { return false }
+            }
+            used = size
+            n += 1
+        }
+        if used != d.len() || n == 0 { return false }
+        out.push_str(",\"result\":{\"requests\":$n,\"steps\":${n - 1}}")
+        return true
+    }
+    let base = checked_load(root, m, "P1/equal-heads-different-bytes.a.bin")?
+    let original = gts.read(base.bytes, gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let rewritten = gts.read(d, gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if original.segments.len() != 1 || rewritten.segments.len() != 1 { return false }
+    let a = original.segments[0]
+    let b = rewritten.segments[0]
+    if a.commit_roots.is_empty() || a.commit_roots != b.commit_roots
+        || original.content_digest == .Unsupported || original.content_digest != rewritten.content_digest { return false }
+    let before = ordinary_ids(a)?
+    let after = ordinary_ids(b)?
+    if after.is_empty() { return false }
+    let equal = if before == after { "true" } else { "false" }
+    let head = std.enc.hex_str(after[after.len() - 1])
+    out.push_str(",\"result\":{\"head\":\"$head\",\"frame_identifiers_equal_to_a\":$equal}")
+    true
+}

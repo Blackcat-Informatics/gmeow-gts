@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn summary_frame(mut w: Writer, first: u64, payload: [u8]) {
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 2)
+    put_uint(mut c, first)
+    put_uint(mut c, 1)
+    let _ = emit(mut w, SUMMARY, c, payload)
+}
+
+test "P5 a refused summary reserves no interval and a contradicted claim still reserves its own" {
+    let w = Writer.new()
+    w.iri_graph(IriGraph { iris: ["urn:g"], empty_graphs: [0] })?
+    let empty = b"\x81\x83\x02\x02\x84\x08\x01\x48abcdefgh\x41\x00"
+    let all = b"\x81\x83\x02\x02\x84\x08\x01\x48abcdefgh\x41\xff"
+    summary_frame(mut w, 1, b"\x80")
+    summary_frame(mut w, 1, empty)
+    summary_frame(mut w, 1, all)
+    summary_frame(mut w, 2, all)
+    let _ = w.commit()
+    let wire = w.finish()
+    let forward = capture_forward(wire, Capacity {})?
+    let fs = forward.segments[0]
+    assert fs.summaries.len() == 2
+    assert fs.frames[2].findings[0].reason == .Some(.WrongLength)
+    assert fs.frames[3].findings[0].reason == .Some(.SummaryMembership)
+    assert fs.frames[4].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert fs.summaries[1].membership == .Some(.Verified)
+    let observation = observe(wire, Capacity {})?
+    let query = SummaryTest.Member(SummaryTerm.iri("urn:g"))
+    let digest = observation.digest()
+    assert observation.select_summary(digest, 0, 4, query).decision == .Unknown
+    assert observation.select_summary(digest, 0, 6, query).decision == .Possible
+    assert observation.select_summary([0; 32], 0, 6, query).decision == .Unknown
+    let blank = SummaryTest.Member(SummaryTerm.blank(1, b"x"))
+    assert observation.select_summary(digest, 0, 6, blank).decision == .Unknown
+    let r = observation.into_report()
+    let s = r.segments[0]
+    assert s.summaries.len() == 2
+    assert s.frames[2].findings[0].reason == .Some(.WrongLength)
+    assert s.frames[3].findings[0].reason == .Some(.SummaryMembership)
+    assert s.frames[4].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert s.summaries[1].membership == .Some(.Verified)
+}
+
+test "P5 membership stays unverified for a rebuilt value even inside a triple" {
+    for inside in [false, true] {
+        let w = Writer.new()
+        let digest = w.value(b"xy")?
+        write_iris(mut w, ["urn:s", "urn:p"])
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x02\x81\x82\x07\x01\x02\x01")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x81\x83\x07\x81")
+        put_bytes(mut p, digest)
+        p.push_bytes(b"\x81\x02\x80")
+        let _ = emit(mut w, 1, c, p)
+        if inside {
+            c.clear()
+            c.push_bytes(b"\x84\x03\x81\x82\x04\x01\x02\x01")
+            let _ = emit(mut w, 1, c, b"\x82\x81\x84\x04\x81\x00\x81\x01\x81\x02\x80")
+            quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00")
+        } else {
+            quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+        }
+        let row = w.peaks.count - 2
+        summary_frame(mut w, row, b"\x81\x83\x02\x02\x84\x08\x01\x48abcdefgh\x41\x00")
+        let _ = w.commit()
+        let report = read_sound(w.finish(), ReadOptions {})?
+        assert report.content_digest is .Present(_)
+        assert report.segments[0].summaries[0].membership == .Some(.Unverified)
+    }
+}
+
+test "P5 numeric bounds compare integer arguments before union across predicate aliases" {
+    let w = Writer.new()
+    write_iris(mut w, ["urn:s", "urn:p", "urn:p"])
+    let low = TypedValue.Int { negative: true, argument: std.u64.MAX }
+    let high = TypedValue.Int { negative: false, argument: std.u64.MAX }
+    w.literal_values([low.clone(), high.clone()])?
+    quad_frame(mut w, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x04\x20\x82\x00\x00")
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x81\x83\x01\x02\x84\x02")
+    source_text(mut payload, value_datatype(3))
+    put_typed_value(mut payload, low)
+    put_typed_value(mut payload, high)
+    summary_frame(mut w, 2, payload)
+    let _ = w.commit()
+    let o = observe(w.finish(), Capacity {})?
+    let q = SummaryTest.Range { predicate: "urn:p", low: high.clone(), high: low.clone() }
+    assert o.select_summary(o.digest(), 0, 4, q).decision == .Unknown
+    let q2 = SummaryTest.Range { predicate: "urn:p", low, high }
+    assert o.select_summary(o.digest(), 0, 4, q2).decision == .Possible
+    let r = o.into_report()
+    assert r.segments[0].summaries[0].range == .Some(.Verified)
+}
+
+test "P5 a membership key encodes a language literal, a blank label and a triple" {
+    let iri = std.crypto.sha256(b"\x82\x01\x65urn:p")
+    let blank = std.crypto.sha256(b"\x82\x00\x41a")
+    // The qualifier is hashed on its own: E("en") is 62 65 6e.
+    let text = std.bytes.Bytes.new()
+    text.push_bytes(b"\x84\x02\x61x\x02")
+    put_bytes(mut text, std.crypto.sha256(b"\x62en"))
+    let literal = std.crypto.sha256(text)
+    assert SummaryTerm.iri("urn:p").key() == iri
+    // The label alone enters the key. The segment scope stands beside it.
+    assert SummaryTerm.blank(0, b"a").key() == blank && SummaryTerm.blank(7, b"a").key() == blank
+    let .Some(object) = SummaryTerm.literal("x", 2, "en") else { fail BadExample {} }
+    assert object.key() == literal
+    let whole = std.bytes.Bytes.new()
+    whole.push_bytes(b"\x84\x03")
+    for part in [blank, iri, literal] {
+        // Each component is a byte string of 32 bytes.
+        whole.push_bytes(b"\x58\x20")
+        whole.push_bytes(part)
+    }
+    let .Some(triple) = SummaryTerm.triple(SummaryTerm.blank(3, b"a"), SummaryTerm.iri("urn:p"), object) else { fail BadExample {} }
+    assert triple.key() == std.crypto.sha256(whole)
+    // Two literals of one language share one hash of the language text.
+    let file = Dataset {}
+    let keys = SummaryKeys {}
+    let language = intern_text(mut file, "en")
+    for word in ["x", "y"] {
+        let id = mapped_literal(mut file, word, language, 2)
+        summary_key(mut keys, file, id, 0)
+    }
+    assert keys.digests.len() == 2 && keys.language.len() == 1 && keys.datatype.is_empty()
+    assert keys.digests.get_cloned(0) == .Some(literal)
+}

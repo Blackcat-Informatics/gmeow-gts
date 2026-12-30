@@ -1,0 +1,134 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A descriptor presented to the query planner after discovery.
+/// Authority is scoped to the selected binding, manifest and payload.
+pub struct DescriptorOffer {
+    pub name: str
+    pub kind: u64
+    pub revision: u64
+    pub requirement: u64
+    pub coverage: u64
+    pub serves: Vec<u64>
+    pub same_binding: bool
+    pub valid_payload: bool
+    pub trusted: bool
+    pub withheld: bool = false
+    pub candidates: bool = false
+    pub exclusion: bool = false
+    pub bound: Option<u64> = .None
+}
+
+/// Core evidence and the selected invocation. A missing discovery
+/// certificate requires local verification before required use.
+pub struct DescriptorRequest {
+    pub invocation: str
+    pub class: u64
+    pub complete: bool
+    pub rows: Vec<str>
+    pub discovery: str = ""
+    pub foreign_card: bool = false
+    pub offers: Vec<DescriptorOffer> = []
+}
+
+/// Count bounds remain separate from exact core results.
+pub struct DescriptorDecision {
+    pub outcome: str
+    pub findings: Vec<str> = []
+    pub used: Vec<str> = []
+    pub rows: Option<Vec<str>> = .None
+    pub value: Option<bool> = .None
+    pub lower: Option<u64> = .None
+    pub upper: Option<u64> = .None
+}
+
+priv fn descriptor_law(kind: u64, revision: u64) -> Option<(u64,Vec<u64>)> {
+    if revision != 1 && !(revision == 2 && kind >= 1 && kind <= 3) { return .None }
+    match kind {
+        1 => .Some((1,[2]))
+        2 => .Some((1,[3]))
+        3 => .Some((3,[1]))
+        4 => .Some((4,[4,5]))
+        5 | 6 => .Some((1,[1,6]))
+        7 => .Some((1,[6]))
+        _ => .None
+    }
+}
+
+priv fn descriptor_issue(d: DescriptorOffer) -> Option<str> {
+    if d.withheld { return .Some("withheld") }
+    // The revision 1 invocation has no paged record evaluator.
+    if d.revision != 1 { return .Some("unsupported") }
+    let .Some(law) = descriptor_law(d.kind,d.revision) else { return .Some("unsupported") }
+    if d.requirement < 1 || d.requirement > 2 || d.coverage < 1 || d.coverage > 4 { return .Some("unsupported") }
+    if !d.valid_payload || d.coverage != law.0 || d.serves != law.1 { return .Some("payload") }
+    if !d.same_binding { return .Some("binding") }
+    if !d.trusted && d.coverage != 3 { return .Some("unverified") }
+    .None
+}
+
+/// Apply QS-14 and QS-15 for revision 1. A witness cannot prove a
+/// positive answer on an incomplete core. Reject contradictory evidence.
+pub fn decide_descriptors(request: DescriptorRequest) -> DescriptorDecision fails { SnapshotFailure } {
+    let required = request.invocation == "required"
+    let core = request.invocation == "core_only"
+    if !required && !core && request.invocation != "accelerator" || request.class == 0 || request.class > 6 { fail .Unsupported }
+    if required && (request.discovery == "withheld" || request.discovery == "unavailable") {
+        let reason = if request.discovery == "withheld" { "withheld" } else { "certification" }
+        return DescriptorDecision { outcome: "incomplete", findings: [reason] }
+    }
+    let answer = DescriptorDecision { outcome: "incomplete" }
+    if !core && request.foreign_card { answer.findings.push("binding") }
+    let used: Vec<str> = []
+    let exclusions: Vec<str> = []
+    let upper: Option<u64> = .None
+    let blocked = false
+    for d in request.offers {
+        if core || !required && d.requirement == 1 { continue }
+        let matches = d.serves.contains(request.class)
+        if descriptor_issue(d) is .Some(reason) {
+            if !answer.findings.contains(reason) { answer.findings.push(reason.clone()) }
+            if required && d.requirement == 1 && matches && reason != "unverified" {
+                if reason == "withheld" { return move answer }
+                blocked = true
+            }
+            continue
+        }
+        if !d.trusted || !matches { continue }
+        if d.coverage == 1 && d.exclusion { exclusions.push(d.name.clone()) }
+        if d.coverage == 4 && d.bound is .Some(n) { upper = .Some(std.num.min(upper ?? n,n)) }
+        if d.candidates { used.push(d.name.clone()) }
+    }
+    answer.findings.sort_by { a,b => a.cmp(b) }
+    if blocked {
+        answer.outcome = "unsupported"
+        return move answer
+    }
+    let count = request.rows.len()
+    if upper is .Some(n) && n < count || !exclusions.is_empty() && count > 0 { fail .Identity }
+    if !exclusions.is_empty() {
+        answer.outcome = "absent"
+        exclusions.sort_by { a,b => a.cmp(b) }
+        answer.used = move exclusions
+        if request.class == 6 { answer.value = .Some(false) } else { answer.rows = .Some([]) }
+        return move answer
+    }
+    if request.complete { answer.outcome = if count == 0 { "absent" } else { "exact" } }
+    if request.class == 6 {
+        if request.complete { answer.value = .Some(count > 0) }
+    } else if request.class == 4 && !request.complete {
+        answer.lower = .Some(count)
+        answer.upper = upper
+    } else {
+        let rows = request.rows.clone()
+        rows.sort_by { a,b => a.cmp(b) }
+        answer.rows = .Some(move rows)
+        if request.complete {
+            used.sort_by { a,b => a.cmp(b) }
+            answer.used = move used
+        }
+    }
+    move answer
+}

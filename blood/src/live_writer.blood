@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The PF-evidence §2 and PF-stream §2 cadences.
+const EVIDENCE_CADENCE: u64 = 1024
+const STREAM_CADENCE: u64 = 200
+
+/// A fixed-size list with one composite record. The key and lengths are
+/// final, so a later signature value moves no other byte of the segment.
+priv fn reserve_signature(mut w: Writer, key: [u8; 32], commit: [u8; 32]) {
+    w.out.push_bytes(b"\x81\x83\x02")
+    put_bytes(mut w.out, key)
+    let value: [u8; 3373] = [0; 3373]
+    put_bytes(mut w.out, value)
+    w.unsigned.push((w.out.len() - SIGNATURE_KEY_BYTES, commit))
+}
+
+/// Close the prefix unless its last ordinary frame is already a commit.
+priv fn close_prefix(mut w: Writer) {
+    if w.open > 0 || w.peaks.count == 1 { let _ = w.commit() }
+}
+
+/// The items after the final commit of a custody segment.
+@derive(Copy, Eq, Show)
+pub enum SegmentClose {
+    Commit
+    /// A structural index, the offsets item and the locator.
+    Index
+    /// A structural index with parity for the whole segment, offsets and locator.
+    IndexParity
+}
+
+/// One PF-evidence segment. Commits stand at the cadence and at the end,
+/// and each one carries a composite signature of the segment's key.
+/// The segment has no output before finish has made every signature.
+pub struct EvidenceWriter {
+    priv w: Writer
+}
+
+priv fn evidence_segment(move w: Writer, key: SigningKey) -> EvidenceWriter {
+    w.cadence = EVIDENCE_CADENCE
+    w.signer = .Some(key.held_key().key_id)
+    EvidenceWriter { w: move w }
+}
+
+/// Start the first segment of a file.
+pub fn EvidenceWriter.new(key: SigningKey) -> EvidenceWriter {
+    evidence_segment(start_segment(gts.hash.Contexts.new(), false, .None, .Some(2), false), key)
+}
+
+/// Start a segment after an existing file, with the conditions and
+/// refusals of Writer.for_marked_append. The lineage names the previous
+/// segment. After a filler the opener marks the torn item and the filler.
+pub fn EvidenceWriter.for_append(
+    mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark], key: SigningKey,
+) -> EvidenceWriter fails { AppendError, ReadStopped } {
+    evidence_segment(append_segment(mut file, options, marks, .Some(2))?, key)
+}
+
+/// Add content through the borrowed writer. A commit precedes any frame
+/// that would pass the cadence. Additional commits and composite
+/// signatures are permitted.
+pub fn EvidenceWriter.write(mut e: EvidenceWriter, content: (mut Writer) -> () fails E) fails E {
+    content(mut e.w)?
+}
+
+priv fn check_signer(w: Writer, key: SigningKey) fails { SignRefusal } {
+    if w.signer != .Some(key.held_key().key_id) { fail .WrongKey }
+}
+
+priv fn fill_signature(mut w: Writer, i: u64, sig: FrameSignature) {
+    let at = w.unsigned[i].0
+    let place = w.out.slice_mut(at, at + SIGNATURE_KEY_BYTES)
+    for j in 0..SIGNATURE_KEY_BYTES { place[j] = sig.value[j] }
+}
+
+priv fn close_writer(move w: Writer, closing: SegmentClose) -> Vec<u8> fails { Refused } {
+    match closing {
+        .Commit => w.finish()
+        .Index => w.finish_indexed(false)?
+        .IndexParity => w.finish_indexed(true)?
+    }
+}
+
+/// Commit any open frames, sign every reserved commit in the default hedged
+/// mode and close the segment. Another key, a failed draw or a failed
+/// signature releases no bytes.
+pub fn EvidenceWriter.finish(
+    move e: EvidenceWriter, key: SigningKey, closing: SegmentClose,
+) -> Vec<u8> needs { std.sys.Random } fails { SignRefusal, Refused, std.os.Errno } {
+    let w = move e.w
+    check_signer(w, key)?
+    close_prefix(mut w)
+    for i in 0..w.unsigned.len() {
+        let sig = key.sign(w.opener_id, w.unsigned[i].1)?
+        fill_signature(mut w, i, sig)
+    }
+    close_writer(move w, closing)?
+}
+
+/// Explicitly select deterministic signing. The same content and key
+/// reproduce the same bytes. The other refusals are those of finish.
+pub fn EvidenceWriter.finish_deterministic(
+    move e: EvidenceWriter, key: SigningKey, closing: SegmentClose,
+) -> Vec<u8> fails { SignRefusal, Refused } {
+    let w = move e.w
+    check_signer(w, key)?
+    close_prefix(mut w)
+    for i in 0..w.unsigned.len() {
+        let sig = key.sign_deterministic(w.opener_id, w.unsigned[i].1)?
+        fill_signature(mut w, i, sig)
+    }
+    close_writer(move w, closing)?
+}
+
+/// One PF-stream segment. Commits stand at the cadence and at the end.
+/// Parity follows every item that reaches a full span.
+pub struct StreamWriter {
+    priv w: Writer
+}
+
+priv fn stream_segment(move w: Writer) -> StreamWriter {
+    w.cadence = STREAM_CADENCE
+    StreamWriter { w: move w }
+}
+
+/// Start the first segment of a file.
+pub fn StreamWriter.new() -> StreamWriter {
+    stream_segment(start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false))
+}
+
+/// Start a segment after an existing file, with the conditions and
+/// refusals of Writer.for_marked_append.
+pub fn StreamWriter.for_append(
+    mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark],
+) -> StreamWriter fails { AppendError, ReadStopped } {
+    stream_segment(append_segment(mut file, options, marks, .Some(3))?)
+}
+
+/// Add content through the borrowed writer. A commit precedes any frame
+/// that would pass the cadence.
+pub fn StreamWriter.write(mut s: StreamWriter, content: (mut Writer) -> () fails E) fails E {
+    content(mut s.w)?
+}
+
+/// Commit any open frames and write the parity of every span, including
+/// the short final span. An indexed segment also has the structural index
+/// before that span, then the offsets item and the locator.
+pub fn StreamWriter.finish(move s: StreamWriter, indexed: bool) -> Vec<u8> fails { Refused } {
+    let w = move s.w
+    close_prefix(mut w)
+    if indexed { w.finish_indexed(true)? } else { w.finish_with_parity() }
+}

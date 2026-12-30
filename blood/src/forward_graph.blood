@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Original P3 ids and storage tags. Text holds an IRI or an inline
+/// lexical form. Raw holds a blank label or invalid UTF-8 bytes.
+/// Tags 5 and 7 carry the digest and length of the named value.
+pub struct ArrivalTerm {
+    pub id: u64
+    pub kind: u64
+    pub text: Option<str>
+    pub raw: Vec<u8>
+    pub form: u64
+    pub datatype: Option<u64>
+    pub language: Option<str>
+    pub parts: [u64; 3]
+    pub typed: Option<TypedValue>
+    pub reference: Option<([u8; 32], u64)>
+}
+
+/// Slots are in leaf preorder, using the ids of the wire dictionary.
+/// Suppression zero means a binding, otherwise it is the P3 entry tag.
+pub struct ArrivalEntry {
+    pub suppression: u64
+    pub slots: Vec<RecordSlot>
+    pub target: Option<RecordTarget>
+    pub foreign_blank: bool
+}
+
+priv fn arrival_term(move term: TermFact, languages: [str]) -> ArrivalTerm {
+    let language: Option<str> = .None
+    if term.form > 1 { language = .Some(languages[term.language].clone()) }
+    let reference: Option<([u8; 32], u64)> = .None
+    if term.reference is .Some(pair) { reference = .Some((digest_octets(pair.digest), pair.length)) }
+    ArrivalTerm {
+        id: term.id, kind: term.kind, text: move term.text, raw: move term.raw, form: term.form,
+        datatype: term.datatype, language: move language, parts: term.parts, typed: move term.typed, reference,
+    }
+}
+
+/// Apply P3 tests across the row in order. An unreserved id drops
+/// even a row whose first id would otherwise hold it. Only a fully
+/// readable row can fail a slot constraint.
+priv fn row_status(d: Dictionary, scope: Scope, row: ContentLine, mut issues: Resolution) -> u64 {
+    let ids: [u64; 4] = [0; 4]
+    let n: u64 = 4
+    match row {
+        .Quad(q) => { ids = [q.subject, q.predicate, q.object, q.graph ?? q.subject] }
+        .Annotation(a) => {
+            let q = a.row
+            ids = [q.subject, q.predicate, q.object, q.graph ?? q.subject]
+        }
+        .Reifier { reifier, triple, graph } => {
+            ids = [reifier, triple, graph ?? reifier, 0]
+            n = 3
+        }
+        .EmptyGraph(id) => {
+            ids[0] = id
+            n = 1
+        }
+    }
+    let held = false
+    let indirect = false
+    let kinds: [u64; 4] = [0; 4]
+    for i in 0..n {
+        let id = ids[i]
+        if !before(id, scope.base) {
+            issues.forward = true
+            return 3
+        }
+        let term = definition(d, id)
+        if unreadable_at(scope, term, id) { held = true }
+        if term.indirect { indirect = true }
+        kinds[i] = term.kind
+    }
+    if held {
+        issues.held = true
+        return 2
+    }
+    if !resource(kinds[0]) || !resource(kinds[n - 1]) || n == 4 && kinds[1] != 1 || n == 3 && kinds[1] != 4 {
+        issues.position = true
+        return 3
+    }
+    if indirect { 5 } else { 1 }
+}
+
+priv fn deliver_row(
+    order: FrameOrder, mut batch: FrameBatch, frame: FrameArrival, index: u64, row: ContentLine, mut issues: Resolution,
+) {
+    let status = row_status(order.dictionary, order.scope, row, mut issues)
+    deliver_status(mut batch, frame, index, status, .Row(row))
+}
+
+priv fn deliver_entries(
+    order: FrameOrder, mut batch: FrameBatch, frame: FrameArrival, entries: [EntryEnd], leaves: [LeafUse], mut issues: Resolution,
+) {
+    let first: u64 = 0
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let forward = false
+        let held = e.unreadable
+        let indirect = false
+        let slots: Vec<RecordSlot> = []
+        for leaf in leaves[first..e.end] {
+            slots.push(leaf.value.clone())
+            let .Term(id) = leaf.value else { continue }
+            if !before(id, order.scope.base) {
+                forward = true
+                continue
+            }
+            let t = definition(order.dictionary, id)
+            if unreadable_at(order.scope, t, id) || leaf.slot == .Subject && !resource(t.kind)
+                || leaf.slot == .Predicate && t.kind != 1 { held = true }
+            if t.indirect { indirect = true }
+        }
+        first = e.end
+        if forward { issues.forward = true } else if held { issues.held = true }
+        let status: u64 = if forward { 3 } else if held { 2 } else if indirect { 5 } else { 1 }
+        let record = ArrivalEntry {
+            suppression: e.suppression, slots: move slots, target: record_target(e.target), foreign_blank: e.foreign_blank,
+        }
+        if e.suppression == 0 { deliver_status(mut batch, frame, i, status, .Binding(move record)) }
+        else { deliver_status(mut batch, frame, i, status, .Entry(move record)) }
+    }
+}
+
+/// A declaration serves only later terms. The dictionary resets at
+/// every opener, while declared value pairs survive across segments.
+priv fn deliver_graph(
+    mut order: FrameOrder, mut values: Values, mut batch: FrameBatch, frame: FrameArrival, move facts: FrameFacts, clear: bool,
+) -> Resolution {
+    let issues = Resolution {}
+    let index: u64 = 0
+    let languages: Vec<u64> = []
+    if clear && order.clear_prefix {
+        for text in facts.languages { languages.push(intern_text(mut order.names, text.clone())) }
+    }
+    for t in move facts.terms {
+        let term = judge_term(order.dictionary, t, frame.segment, order.scope.doubt, .Forward, mut values, mut issues)
+        if clear && !term.indirect && order.clear_prefix {
+            name_definition(mut term, mut order.names, values, order.dictionary, t, languages, frame.segment)
+            if term.name is .Some(id) {
+                summary_key(mut order.hashes, order.names, id, frame.segment)
+                if t.typed is .Some(value) && !order.hashes.ordered.contains(id) {
+                    order.hashes.ordered.insert(id, ordered_source_key(value))
+                }
+            }
+        }
+        order.dictionary.terms.insert(t.id, term)
+        let status: u64 = if !term.readable { 4 } else if term.indirect { 5 } else { 1 }
+        deliver_status(mut batch, frame, index, status, .Term(arrival_term(move t, facts.languages)))
+        index += 1
+    }
+    for i in 0..facts.quads.len() {
+        let q = facts.quads[i]
+        if facts.counts.is_empty() { deliver_row(order, mut batch, frame, i, .Quad(q), mut issues) }
+        else { deliver_row(order, mut batch, frame, i, .Annotation(Annotation { row: q, count: facts.counts[i] }), mut issues) }
+    }
+    if facts.quads.is_empty() {
+        let row: u64 = 0
+        for run in facts.rows {
+            if facts.reifiers.is_empty() {
+                if run.graph is .Some(id) { deliver_row(order, mut batch, frame, row, .EmptyGraph(id), mut issues) }
+                row += 1
+            } else {
+                for j in 0..run.count {
+                    let (reifier, triple) = facts.reifiers[row]
+                    deliver_row(order, mut batch, frame, row, .Reifier { reifier, triple, graph: run.graph }, mut issues)
+                    row += 1
+                }
+            }
+        }
+    }
+    deliver_entries(order, mut batch, frame, facts.entries, facts.leaves, mut issues)
+    issues
+}

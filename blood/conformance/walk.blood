@@ -1,0 +1,18 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn walk_fields(mut out: std.bytes.Bytes, stats: gts.LabellingStatistics) -> bool {
+    let c = stats.charges
+    if c.start + c.refine + c.fix_sum + c.split + c.twin != stats.limited_units { return false }
+    out.push_str(",\"walk\":{\"total\":${stats.limited_units},\"allowance\":${stats.allowance}")
+    out.push_str(",\"kinds\":{\"START\":${c.start},\"REFINE\":${c.refine},\"FIX-SUM\":${c.fix_sum},\"SPLIT\":${c.split},\"TWIN\":${c.twin}}")
+    true
+}
+
+priv fn simple_walk(mut out: std.bytes.Bytes, stats: gts.LabellingStatistics) -> bool {
+    if !walk_fields(mut out, stats) { return false }
+    out.push_str(",\"broken_by\":${stats.broken_by.len()}}")
+    true
+}

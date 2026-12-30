@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The unkeyed BLAKE3 digest of the immutable object and a caller
+/// identifier for its authorized audience. Change the audience id
+/// whenever permissions, capacity or trust settings change.
+@derive(Copy, Eq, Show)
+pub struct SelectionScope {
+    pub object_digest: [u8; 32]
+    pub audience: [u8; 32]
+}
+
+/// Compute the scope once when the caller obtains immutable bytes.
+/// Selection uses this value without reading the original unit bodies.
+pub fn selection_scope(bytes: [u8], audience: [u8; 32]) -> SelectionScope {
+    SelectionScope { object_digest: exact_digest(bytes), audience }
+}
+
+/// A whole observation bound to one audience. The report and its
+/// checked filters and signatures remain private until released.
+pub struct UnitEvidence {
+    priv observation: WholeObservation
+    priv audience: [u8; 32]
+}
+
+/// Bind an observation to the audience under which the read completed.
+pub fn WholeObservation.unit_evidence(move o: WholeObservation, audience: [u8; 32]) -> UnitEvidence {
+    UnitEvidence { observation: move o, audience }
+}
+
+/// Forward selection evidence retains clear occurrences separately from the active direct store.
+pub struct ForwardUnitEvidence {
+    priv observation: ForwardObservation
+    priv audience: [u8; 32]
+}
+
+/// Release the forward observation after the last selection.
+pub fn ForwardUnitEvidence.into_observation(move e: ForwardUnitEvidence) -> ForwardObservation { move e.observation }
+
+/// Release the original observation after the last selection.
+pub fn UnitEvidence.into_observation(move e: UnitEvidence) -> WholeObservation { move e.observation }
+
+/// One occurrence and its probe allowance, including repeated grams.
+@derive(Eq, Show)
+pub struct UnitRequest {
+    pub segment: u64
+    pub target: UnitTarget
+    pub probe_limit: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum UnitDecision {
+    Unknown
+    Possible
+    Exclude
+}
+
+/// A P7 §3.9b result applies only to matches entirely inside the
+/// indicated occurrence. A positive filter still requires a scan.
+@derive(Eq)
+pub struct UnitSelection {
+    pub decision: UnitDecision = .Unknown
+    pub target: UnitTarget
+    pub index_id: Option<[u8; 32]> = .None
+    pub signer: Option<[u8; 32]> = .None
+}
+
+/// Append one deterministic P7 unit_selection.
+pub fn UnitSelection.encode(s: UnitSelection, mut out: std.bytes.Bytes) {
+    put_array(mut out, 4)
+    put_uint(mut out, match s.decision { .Unknown => 1, .Possible => 2, .Exclude => 3 })
+    put_array(mut out, 4)
+    put_target_fields(mut out, s.target)
+    put_result_digest(mut out, s.index_id)
+    put_result_digest(mut out, s.signer)
+}
+
+/// In ordinary order, the first authenticated signature starting at
+/// zero covers all as yet unsigned indexes up to its exclusive end.
+priv fn sign_index_claims(mut report: SegmentReport) {
+    if report.unit_indexes.is_empty() && report.summaries.is_empty() && report.source_indexes.is_empty() { return }
+    let next: u64 = 0
+    let summary: u64 = 0
+    let source: u64 = 0
+    for f in report.frames {
+        for signature in f.signatures {
+            if !signature.authenticated || signature.coverage_first != 0 { continue }
+            while next < report.unit_indexes.len() && report.unit_indexes[next].ordinal < signature.coverage_end {
+                report.unit_indexes[next].signer = .Some(signature.key_id)
+                next += 1
+            }
+            while summary < report.summaries.len() && report.summaries[summary].ordinal < signature.coverage_end {
+                report.summaries[summary].signer = .Some(signature.key_id)
+                summary += 1
+            }
+            while source < report.source_indexes.len() && report.source_indexes[source].ordinal < signature.coverage_end {
+                report.source_indexes[source].signer = .Some(signature.key_id)
+                source += 1
+            }
+            if next == report.unit_indexes.len() && summary == report.summaries.len()
+                && source == report.source_indexes.len() { return }
+        }
+    }
+}
+
+priv fn probe_index(s: SegmentReport, target: UnitTarget, literal: [u8]) -> UnitSelection {
+    let result = UnitSelection { target }
+    let lo: u64 = 0
+    let hi = s.unit_indexes.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let claim = s.unit_indexes[mid]
+        let order = target_order(claim.target, target)
+        if order == .Less { lo = mid + 1 }
+        else if order == .Greater { hi = mid }
+        else {
+            if claim.target != target || claim.comparison != .Verified { return result }
+            let .Some(id) = s.frames[claim.frame].effective_identifier else { return result }
+            result.index_id = .Some(id)
+            if all_present(claim.filter, literal) { result.decision = .Possible }
+            else if claim.attested && claim.signer != .None {
+                result.signer = claim.signer
+                result.decision = .Exclude
+            }
+            return result
+        }
+    }
+    result
+}
+
+/// Select without accessing any unit body or repeating signature checks.
+/// Stale evidence, short literals and inadequate limits yield Unknown.
+pub fn UnitEvidence.select(
+    e: UnitEvidence, scope: SelectionScope, request: UnitRequest, literal: [u8],
+) -> UnitSelection {
+    let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    select_units(r.segments, r.capacity, r.end, bound, scope, request, literal)
+}
+
+/// Probe the retained forward filters under the original object and audience binding.
+pub fn ForwardUnitEvidence.select(
+    e: ForwardUnitEvidence, scope: SelectionScope, request: UnitRequest, literal: [u8],
+) -> UnitSelection {
+    let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    select_units(r.segments, r.capacity, r.end, bound, scope, request, literal)
+}
+
+priv fn select_units(
+    segments: [SegmentReport], capacity: Capacity, end: FileEnd, bound: SelectionScope,
+    scope: SelectionScope, request: UnitRequest, literal: [u8],
+) -> UnitSelection {
+    let unknown = UnitSelection { target: request.target }
+    let n = literal.len()
+    if n < 3 || n > capacity.decoded_bytes_per_frame || n - 2 > request.probe_limit { return unknown }
+    if n >= 16 && n - 15 > request.probe_limit - (n - 2) { return unknown }
+    if scope != bound
+        || end == .NotRead || request.segment >= segments.len() { return unknown }
+    let s = segments[request.segment]
+    if s.outcome != .Readable || s.registry_version != .Some(REGISTRY_VERSION) { return unknown }
+    probe_index(s, request.target, literal)
+}
+
+/// P7 §3.9d. A limit refusal has no partial list.
+pub enum CollectionSelection {
+    Results(Vec<UnitSelection>)
+    Refused
+}
+
+/// Append the complete ordered result or the single refusal.
+pub fn CollectionSelection.encode(c: CollectionSelection, mut out: std.bytes.Bytes) {
+    if c is .Results(items) {
+        put_array(mut out, 2)
+        put_uint(mut out, 1)
+        put_array(mut out, items.len())
+        for item in items { item.encode(mut out) }
+    } else { out.push_bytes(b"\x81\x02") }
+}
+
+/// Keep repetitions in request order. Only the encoded individual
+/// selections consume output bytes. Exact fits succeed.
+pub fn UnitEvidence.select_collection(
+    e: UnitEvidence, scope: SelectionScope, requests: [UnitRequest], literal: [u8], output_bytes: u64,
+) -> CollectionSelection {
+    if requests.len() > e.observation.report.capacity.items_per_read { return .Refused }
+    let left = output_bytes
+    let results: Vec<UnitSelection> = []
+    let encoded = std.bytes.Bytes.new()
+    for request in requests {
+        let result = e.select(scope, request, literal)
+        encoded.clear()
+        result.encode(mut encoded)
+        if encoded.len() > left { return .Refused }
+        left -= encoded.len()
+        results.push(result)
+    }
+    .Results(move results)
+}

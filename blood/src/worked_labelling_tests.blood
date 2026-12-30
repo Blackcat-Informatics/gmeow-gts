@@ -1,0 +1,1096 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+@derive(Copy)
+priv struct BadExample {}
+
+/// L1 §12 inputs use ASCII source identifiers directly. A record
+/// payload of "-" denotes the empty string in these test inputs.
+priv fn example_line(mut names: Vec<Symbol>, mut ids: Map<str, u64>, input: str) -> MaskedLine {
+    let line = MaskedLine {}
+    let words = input.split(" ")
+    let first: u64 = 1
+    let graph = false
+    match words[0] {
+        "record" => {
+            line.bytes.push_byte(0x44)
+            labelled_text(mut line.bytes, if words[1] == "-" { "" } else { words[1] })
+            line.bytes.push_u64_be(if words.len() == 2 { 0 } else if words.len() == 3 { 1 } else { 2 })
+            first = 2
+        }
+        "empty" => { line.bytes.push_byte(0x43) }
+        "annotation" => {
+            line.bytes.push_byte(0x42)
+            line.bytes.push_u64_be(2)
+        }
+        "reifier" => { line.bytes.push_byte(0x41) }
+        _ => {
+            first = 0
+            line.bytes.push_byte(0x40)
+        }
+    }
+    for i in first..words.len() {
+        let word = words[i]
+        if word.starts_with("<") {
+            line.bytes.push_byte(1)
+            labelled_text(mut line.bytes, word[1..word.len() - 1])
+        } else if word == "triple" { line.bytes.push_byte(3) }
+        else if word == "literal" {
+            line.bytes.push_byte(2)
+            labelled_text(mut line.bytes, "v")
+            labelled_text(mut line.bytes, "t")
+            line.bytes.push_bytes(b"\x20\x20")
+        } else if word == "graph" {
+            graph = true
+            line.bytes.push_byte(0x21)
+        } else {
+            let id = ids.get_cloned(word) ?? names.len()
+            if id == names.len() {
+                ids.insert(word.clone(), id)
+                names.push(Symbol { source: std.bytes.of_str(word) })
+            }
+            line.nodes.push(id)
+            line.offsets.push(line.bytes.len())
+            line.bytes.push_byte(4)
+        }
+    }
+    if !graph && words[0] != "record" && words[0] != "empty" { line.bytes.push_byte(0x20) }
+    move line
+}
+
+priv struct ExampleComponent {
+    allowance: [u64;6]
+    twins: u64
+    offset: u64
+    copy: u64
+    identity: str
+    certificate: str
+    calls: Vec<str> = []
+    fixes: Vec<str> = []
+}
+
+
+priv fn example_name(bytes: [u8]) -> str fails { BadExample } {
+    std.bytes.to_str(bytes) catch { _ => { fail BadExample {} } }
+}
+
+/// Section 12 has at most one branching level. Each of its children
+/// attains, and every pair of siblings has equal certificates. Visit
+/// even the children skipped by the engine's automorphism shortcuts.
+priv fn reference_calls(
+    names: [Symbol], ranks: Map<u64, u64>, free: [MaskedLine], cells: Cells, c: Certificate,
+    want: ExampleComponent, mut totals: [u64;5], mut credit: LabellingCredit,
+) needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let call = new_call(ranks,cells.clone())
+    let copies = std.num.max(1u64,call.choices.len())
+    assert want.fixes.len() == call.choices.len()
+    assert c.levels[0].attaining == call.choices.len()
+    assert c.levels[0].target == call.choices.len()
+    let position: u64 = 0
+    let entries: u64 = 0
+    for depth in 0..c.levels.len() {
+        let level = c.levels[depth]
+        let p = if depth == 0 { 0u64 } else { c.levels[0].count }
+        if depth > 0 { assert level.children == 0 && level.target == 0 }
+        let fix = level.count+level.entries.len()+level.split_units
+        let formed: u64 = 0
+        for entry in level.entries { formed += (entry.len()+7)/8 }
+        let fixed = std.bytes.Bytes.new()
+        for i in 0..level.count {
+            let id = c.order[position+i]
+            for v in cells.lines { if free[v.id].nodes.contains(id) { fix += 1 } }
+            if i > 0 { fixed.push_str(", ") }
+            fixed.push_str("${example_name(names[id].source)?} ${p+i}")
+        }
+        let rule = if level.children == 0 { 1u64 } else { 2u64 }
+        let line = "rule $rule, p $p, s ${level.count}, fixes ${example_name(fixed)?}; units REFINE ${level.refine_units}, FIX $fix, ENTRIES $formed"
+        assert want.calls[depth] == line
+        totals[2] += copies*fix
+        totals[3] += copies*formed
+        entries += formed
+        if depth > 1 {
+            assert level.count == c.levels[1].count
+            assert entry_order(level.entries,c.levels[1].entries) == .Equal
+            totals[4] += copies*formed
+        }
+        position += level.count
+    }
+    assert position == c.order.len() && want.calls.len() == c.levels.len()
+    totals[4] += (copies-1)*entries
+    for i in 0..call.choices.len() {
+        let child = cells.clone()
+        refine_cells(free,mut child,.Some(call.choices[i]),mut credit)?
+        totals[1] += child.refine_units
+        let failures: Vec<FailureSite> = []
+        let walk = Walk {}
+        let .Some(other) = search_component(ranks,free,move child,false,mut failures,mut credit,mut walk)?
+            else { fail BadExample {} }
+        assert certificate_order(c,other) == .Equal
+        let fixed = std.bytes.Bytes.new()
+        for j in 0..other.levels[0].count {
+            if j > 0 { fixed.push_str(", ") }
+            fixed.push_str("${example_name(names[other.order[j]].source)?} $j")
+        }
+        assert fixed.view_of() == std.bytes.of_str(want.fixes[i]).view_of()
+    }
+}
+
+/// Check the local fixing order and the serialized certificate before
+/// global offsets are applied. Select the expected component using the
+/// global position computed in the complete run.
+priv fn example_components(
+    names: [Symbol], free: [MaskedLine], labels: OwnLabels, expected: [ExampleComponent], reference: [u64;5],
+) needs { ReadSignal } fails { ReadStopped, BadExample } {
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let ranks = source_ranks(names, TermNodes {}, free, mut credit)?
+    let groups = connected(free)
+    assert groups.len() == expected.len()
+    let totals = [0u64;5]
+    let largest: u64 = 0
+    for selected in move groups {
+        let cells = fresh(free, mut selected, mut credit)?
+        let failures: Vec<FailureSite> = []
+        let guarantee = Walk {}
+        let _ = search_component(ranks,free,cells.clone(),true,mut failures,mut credit,mut guarantee)?
+        failures.clear()
+        let stats = component_statistics(free,cells)
+        totals[0] += stats.units[0]
+        totals[1] += cells.refine_units
+        let vertices = cells.nodes.len()+cells.lines.len()
+        totals[2] += vertices
+        largest = std.num.max(largest,vertices)
+        let weight: u64 = 0
+        for v in cells.lines {
+            let line = free[v.id]
+            let distinct: Set<u64> = Set.new()
+            for id in line.nodes { let _ = distinct.insert(id) }
+            weight += distinct.len()*(1+(line.bytes.len()+7)/8)
+        }
+        let walk = Walk {}
+        let .Some(c) = search_component(ranks, free, cells.clone(), false, mut failures, mut credit, mut walk)?
+            else { fail BadExample {} }
+        let .Some(offset) = labels.positions.get_cloned(c.order[0]) else { fail BadExample {} }
+        let index = for i in 0..expected.len() {
+            if expected[i].offset == offset { break i }
+        } else { fail BadExample {} }
+        let want = expected[index]
+        if !want.calls.is_empty() { reference_calls(names,ranks,free,cells,c,want,mut totals,mut credit)? }
+        assert [stats.units[0],stats.label_elements,stats.incidences,stats.blank_nodes+stats.lines,weight,stats.allowance] == want.allowance
+        assert guarantee.guarantee_twins == want.twins && guarantee.guarantee_twins <= 4*weight
+        for i in 0..c.order.len() { assert labels.positions.get_cloned(c.order[i]) == .Some(offset + i) }
+        let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
+        let identity = std.enc.hex_str(component_identity(c, key))
+        assert identity == want.identity
+        let copy: u64 = 0
+        for i in 0..index { if expected[i].identity == identity { copy += 1 } }
+        assert copy == want.copy
+        let bytes = example_certificate(c)
+        assert std.enc.hex_str(bytes) == want.certificate
+    }
+    totals[2] -= largest
+    if reference[0] != 0 { assert totals == reference }
+}
+
+priv fn worked_example(
+    input: [str], positions: str, expected: [str], digest: str, components: [ExampleComponent], reference: [u64;5] = [0;5],
+) -> LabellingStatistics needs { ReadSignal } fails { ReadStopped, BadExample } {
+    let labels = OwnLabels { capture: true }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let names: Vec<Symbol> = []
+    let ids: Map<str, u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    for row in input {
+        let line = example_line(mut names, mut ids, row)
+        include_line(mut cost, line.bytes.len() + 8 * line.nodes.len())
+        partition_line(mut lines, mut free, move line)
+    }
+    assert fix_components(names, TermNodes {}, free, mut lines, cost, mut credit, mut labels)?
+    example_components(names, free, labels, components, reference)?
+    let ordered = positions.split(" ")
+    assert ordered.len() == names.len()
+    for i in 0..ordered.len() {
+        let .Some(id) = ids.get_cloned(ordered[i]) else { fail BadExample {} }
+        assert labels.positions.get_cloned(id) == .Some(i)
+    }
+    assert std.enc.hex_str(canonical_line_digest(mut lines)) == digest
+    assert lines.len() == expected.len()
+    for i in 0..lines.len() { assert std.enc.hex_str(lines[i]) == expected[i] }
+    let .Some(stats) = labels.statistics else { fail BadExample {} }
+    stats
+}
+
+test "L1 worked example 12.1 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "b <p> c", "c <p> d"],
+            "a b c d", [
+                "400500000000000000000100000000000000017005000000000000000120",
+                "400500000000000000010100000000000000017005000000000000000220",
+                "400500000000000000020100000000000000017005000000000000000320",
+            ], "15da0b8d7fc3f8829c516a8dc98fdf387a0854eae0c72b9041ff443a18fb27f8", [
+                ExampleComponent {
+                    allowance: [9, 6, 6, 7, 18, 159], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 4, fixes a 0, b 1, c 2, d 3; units REFINE 0, FIX 13, ENTRIES 15"],
+                    identity: "84e6b0b9114519d25ae5e650dc382dda2f6152604523163c5a66c12697f1251f",
+                    certificate: "000000000000000400000000000000030000000000000001400500000000000000000100000000000000017005000000000000000120000000000000000240050000000000000001010000000000000001700500000000000000022000000000000000034005000000000000000201000000000000000170050000000000000003200000000000000000",
+                },
+            ], [9, 20, 13, 15, 0],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == true
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [9, 20, 13, 15]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 3, 6, 6]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [42, 4, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 159]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [1, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [9, 20, 13, 15]
+    assert s.top_multiplicities == [1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 6]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [6, 4, 0, 3]
+    assert [s.blank_bearing_bytes, s.allowance] == [42, 159]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.2 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "b <p> c", "c <p> a", "x <p> y", "y <p> z", "z <p> x"],
+            "a c b x z y", [
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000010100000000000000017005000000000000000020",
+                "400500000000000000020100000000000000017005000000000000000120",
+                "400500000000000000030100000000000000017005000000000000000520",
+                "400500000000000000040100000000000000017005000000000000000320",
+                "400500000000000000050100000000000000017005000000000000000420",
+            ], "aad8fba9f3f9b55f69d2d2d7bdbc48f43f5164eaec2b947ce5870077c50501fd", [
+                ExampleComponent {
+                    allowance: [9, 6, 6, 6, 18, 156], twins: 9,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 3, fixes a 0, c 1, b 2; units REFINE 8, FIX 12, ENTRIES 15"],
+                    fixes: ["a 0, c 1, b 2", "b 0, a 1, c 2", "c 0, b 1, a 2"],
+                    identity: "0642fe795c2b0f0ac68c93348399d176cbd6666baf179e35f5da142aaa8dc857",
+                    certificate: "000000000000000300000000000000030000000000000001400500000000000000010100000000000000017005000000000000000020000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000201000000000000000170050000000000000001200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [9, 6, 6, 6, 18, 156], twins: 9,
+                    offset: 3, copy: 1,
+                    calls: ["rule 1, p 0, s 3, fixes x 0, z 1, y 2; units REFINE 8, FIX 12, ENTRIES 15"],
+                    fixes: ["x 0, z 1, y 2", "y 0, x 1, z 2", "z 0, y 1, x 2"],
+                    identity: "0642fe795c2b0f0ac68c93348399d176cbd6666baf179e35f5da142aaa8dc857",
+                    certificate: "000000000000000300000000000000030000000000000001400500000000000000010100000000000000017005000000000000000020000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000201000000000000000170050000000000000001200000000000000000",
+                },
+            ], [18, 72, 78, 90, 60],
+        )?
+    }
+    assert s.components.len() == 2
+    let c0 = s.components[0]
+    assert c0.largest_cell == .Some(3)
+    assert c0.forest == false
+    assert c0.calls == [0, 0, 1]
+    assert c0.chosen_children == [1, 0]
+    assert c0.target_sizes == [3]
+    assert c0.attaining == [3]
+    assert c0.nestings.is_empty()
+    assert c0.units == [9, 20, 12, 15]
+    assert c0.group_order == [GroupFactor { kind: .Attain, value: 3, exponent: 1 }]
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [3, 3, 6, 6]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [42, 0, 3, 0]
+    assert [c0.branching_depth, c0.allowance] == [1, 156]
+    let c1 = s.components[1]
+    assert c1.largest_cell == .Some(3)
+    assert c1.forest == false
+    assert c1.calls == [0, 0, 1]
+    assert c1.chosen_children == [1, 0]
+    assert c1.target_sizes == [3]
+    assert c1.attaining == [3]
+    assert c1.nestings.is_empty()
+    assert c1.units == [9, 20, 12, 15]
+    assert c1.group_order == [GroupFactor { kind: .Attain, value: 3, exponent: 1 }]
+    assert [c1.blank_nodes, c1.lines, c1.label_elements, c1.incidences] == [3, 3, 6, 6]
+    assert [c1.line_bytes, c1.singled_out, c1.unsettled, c1.nesting_depth] == [42, 0, 3, 0]
+    assert [c1.branching_depth, c1.allowance] == [1, 156]
+    assert s.size_histogram == [(1, 2)]
+    assert s.calls == [0, 0, 2]
+    assert s.chosen_children == [2, 0]
+    assert s.units == [18, 40, 30, 30]
+    assert s.top_multiplicities == [2]
+    assert s.group_order == [GroupFactor { kind: .Attain, value: 3, exponent: 2 }, GroupFactor { kind: .Sym, value: 2, exponent: 1 }]
+    assert s.broken_by == [FirstFailure { path_position: 0, tied_cell: 3, component_nodes: 3, component_lines: 3 }, FirstFailure { path_position: 0, tied_cell: 3, component_nodes: 3, component_lines: 3 }]
+    assert s.guaranteed == false
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [2, 0, 6, 12]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [12, 0, 6, 6]
+    assert [s.blank_bearing_bytes, s.allowance] == [84, 318]
+    assert s.diagnostic.len() == 2
+    assert s.diagnostic[0].failure == s.broken_by[0]
+    assert s.diagnostic[0].component_source == b"a" && s.diagnostic[0].cell_source == b"a"
+    assert s.diagnostic[1].failure == s.broken_by[1]
+    assert s.diagnostic[1].component_source == b"x" && s.diagnostic[1].cell_source == b"x"
+}
+
+test "L1 worked example 12.3 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["h <p> l1", "h <p> l2", "h <p> l3", "l1 <q> triple l2 <r> l1 graph h"],
+            "h l3 l1 l2", [
+                "400500000000000000000100000000000000017005000000000000000120",
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000000100000000000000017005000000000000000320",
+                "4005000000000000000201000000000000000171030500000000000000030100000000000000017205000000000000000221050000000000000000",
+            ], "90940e33e204957fe06d351c05295cd38e29c136643bed970bf0518d8cea3687", [
+                ExampleComponent {
+                    allowance: [14, 10, 9, 8, 33, 291], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 4, fixes h 0, l3 1, l1 2, l2 3; units REFINE 0, FIX 17, ENTRIES 24"],
+                    identity: "924860dc504ac19d10307ba797bd7bf0e2e34bff148e6e058e38737cc0b78e3e",
+                    certificate: "00000000000000040000000000000004000000000000000140050000000000000000010000000000000001700500000000000000012000000000000000024005000000000000000001000000000000000170050000000000000002200000000000000003400500000000000000000100000000000000017005000000000000000320000000000000000340050000000000000002010000000000000001710305000000000000000301000000000000000172050000000000000002210500000000000000000000000000000000",
+                },
+            ], [14, 33, 17, 24, 0],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == false
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [14, 33, 17, 24]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 4, 10, 9]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [69, 4, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 291]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [1, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [14, 33, 17, 24]
+    assert s.top_multiplicities == [1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 10]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [9, 4, 0, 4]
+    assert [s.blank_bearing_bytes, s.allowance] == [69, 291]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.4 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a1 <p> b1", "a1 <p> b2", "a2 <p> b1", "a2 <p> b2"],
+            "a1 a2 b1 b2", [
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000000100000000000000017005000000000000000320",
+                "400500000000000000010100000000000000017005000000000000000220",
+                "400500000000000000010100000000000000017005000000000000000320",
+            ], "c43f6553b89c4b7f1b23be4d94203d0d1571f0a197e373aeb413af87c1b2953b", [
+                ExampleComponent {
+                    allowance: [12, 8, 8, 8, 24, 232], twins: 12,
+                    offset: 0, copy: 0,
+                    calls: ["rule 2, p 0, s 2, fixes a1 0, a2 1; units REFINE 6, FIX 9, ENTRIES 0", "rule 1, p 2, s 1, fixes b1 2; units REFINE 0, FIX 5, ENTRIES 10", "rule 1, p 2, s 1, fixes b2 2; units REFINE 0, FIX 5, ENTRIES 10"],
+                    fixes: ["a1 0, a2 1", "a2 0, a1 1"],
+                    identity: "317cfcc5349aad5e59854af7992d2355d81d3661a4ff5fd8baf3157b092c9cd1",
+                    certificate: "0000000000000002000000000000000000000000000000020000000000000001000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000010000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+            ], [12, 32, 38, 40, 40],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .Some(2)
+    assert c0.forest == false
+    assert c0.calls == [2, 0, 1]
+    assert c0.chosen_children == [0, 1]
+    assert c0.target_sizes == [2]
+    assert c0.attaining == [2]
+    assert c0.nestings == [[2]]
+    assert c0.units == [12, 26, 19, 20]
+    assert c0.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }, GroupFactor { kind: .Sym, value: 2, exponent: 1 }]
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 4, 8, 8]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [56, 0, 4, 1]
+    assert [c0.branching_depth, c0.allowance] == [1, 232]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [2, 0, 1]
+    assert s.chosen_children == [0, 1]
+    assert s.units == [12, 26, 19, 20]
+    assert s.top_multiplicities == [1]
+    assert s.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }, GroupFactor { kind: .Sym, value: 2, exponent: 1 }]
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 8]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [8, 0, 4, 4]
+    assert [s.blank_bearing_bytes, s.allowance] == [56, 232]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.5 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["<s> <p> x", "<s> <p> y", "a <q> b", "b <q> a"],
+            "x y a b", [
+                "40010000000000000001730100000000000000017005000000000000000020",
+                "40010000000000000001730100000000000000017005000000000000000120",
+                "400500000000000000020100000000000000017105000000000000000320",
+                "400500000000000000030100000000000000017105000000000000000220",
+            ], "22fb6f06ab4f930e6e04ef0454c1ccaa16145e2995e7753c8c08638b5f941bbc", [
+                ExampleComponent {
+                    allowance: [4, 1, 1, 2, 4, 34], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 1, fixes x 0; units REFINE 0, FIX 3, ENTRIES 5"],
+                    identity: "6211858a72c62f8bdb28901f92922559f6a4b59a4f97b704b965fe4206ff5a28",
+                    certificate: "000000000000000100000000000000010000000000000000400100000000000000017301000000000000000170050000000000000000200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [4, 1, 1, 2, 4, 34], twins: 0,
+                    offset: 1, copy: 1,
+                    calls: ["rule 1, p 0, s 1, fixes y 0; units REFINE 0, FIX 3, ENTRIES 5"],
+                    identity: "6211858a72c62f8bdb28901f92922559f6a4b59a4f97b704b965fe4206ff5a28",
+                    certificate: "000000000000000100000000000000010000000000000000400100000000000000017301000000000000000170050000000000000000200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [6, 4, 4, 4, 12, 104], twins: 6,
+                    offset: 2, copy: 0,
+                    calls: ["rule 1, p 0, s 2, fixes a 0, b 1; units REFINE 4, FIX 8, ENTRIES 10"],
+                    fixes: ["a 0, b 1", "b 0, a 1"],
+                    identity: "66e8b81a4ddee1dae9994d604128dbd48d34ddff74f512689c8dad7620c50d85",
+                    certificate: "00000000000000020000000000000002000000000000000140050000000000000000010000000000000001710500000000000000012000000000000000014005000000000000000101000000000000000171050000000000000000200000000000000000",
+                },
+            ], [14, 20, 26, 30, 10],
+        )?
+    }
+    assert s.components.len() == 3
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == true
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [4, 2, 3, 5]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [1, 1, 1, 1]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [23, 1, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 34]
+    let c1 = s.components[1]
+    assert c1.largest_cell == .None
+    assert c1.forest == true
+    assert c1.calls == [1, 0, 0]
+    assert c1.chosen_children == [0, 0]
+    assert c1.target_sizes.is_empty()
+    assert c1.attaining.is_empty()
+    assert c1.nestings.is_empty()
+    assert c1.units == [4, 2, 3, 5]
+    assert c1.group_order.is_empty()
+    assert [c1.blank_nodes, c1.lines, c1.label_elements, c1.incidences] == [1, 1, 1, 1]
+    assert [c1.line_bytes, c1.singled_out, c1.unsettled, c1.nesting_depth] == [23, 1, 0, 0]
+    assert [c1.branching_depth, c1.allowance] == [0, 34]
+    let c2 = s.components[2]
+    assert c2.largest_cell == .Some(2)
+    assert c2.forest == false
+    assert c2.calls == [0, 0, 1]
+    assert c2.chosen_children == [1, 0]
+    assert c2.target_sizes == [2]
+    assert c2.attaining == [2]
+    assert c2.nestings.is_empty()
+    assert c2.units == [6, 12, 8, 10]
+    assert c2.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }]
+    assert [c2.blank_nodes, c2.lines, c2.label_elements, c2.incidences] == [2, 2, 4, 4]
+    assert [c2.line_bytes, c2.singled_out, c2.unsettled, c2.nesting_depth] == [28, 0, 2, 0]
+    assert [c2.branching_depth, c2.allowance] == [1, 104]
+    assert s.size_histogram == [(0, 2), (1, 1)]
+    assert s.calls == [2, 0, 1]
+    assert s.chosen_children == [1, 0]
+    assert s.units == [14, 16, 18, 20]
+    assert s.top_multiplicities == [2, 1]
+    assert s.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }, GroupFactor { kind: .Sym, value: 2, exponent: 1 }]
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [3, 2, 4, 6]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [6, 2, 2, 4]
+    assert [s.blank_bearing_bytes, s.allowance] == [74, 176]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.6 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a1 <p> b1", "a1 <p> b2", "a2 <p> b1", "a2 <p> b2", "u <p> c1", "v1 <p> c1", "u <p> c2", "v2 <p> c2"],
+            "a1 a2 b1 b2 u v1 c1 v2 c2", [
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000000100000000000000017005000000000000000320",
+                "400500000000000000010100000000000000017005000000000000000220",
+                "400500000000000000010100000000000000017005000000000000000320",
+                "400500000000000000040100000000000000017005000000000000000620",
+                "400500000000000000040100000000000000017005000000000000000820",
+                "400500000000000000050100000000000000017005000000000000000620",
+                "400500000000000000070100000000000000017005000000000000000820",
+            ], "05ba28bf4bce28c3e4113f8de9adf8cbf549e6de2550db47de69ddbd9bc652f6", [
+                ExampleComponent {
+                    allowance: [12, 8, 8, 8, 24, 232], twins: 12,
+                    offset: 0, copy: 0,
+                    calls: ["rule 2, p 0, s 2, fixes a1 0, a2 1; units REFINE 6, FIX 9, ENTRIES 0", "rule 1, p 2, s 1, fixes b1 2; units REFINE 0, FIX 5, ENTRIES 10", "rule 1, p 2, s 1, fixes b2 2; units REFINE 0, FIX 5, ENTRIES 10"],
+                    fixes: ["a1 0, a2 1", "a2 0, a1 1"],
+                    identity: "317cfcc5349aad5e59854af7992d2355d81d3661a4ff5fd8baf3157b092c9cd1",
+                    certificate: "0000000000000002000000000000000000000000000000020000000000000001000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000010000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [12, 8, 8, 9, 24, 236], twins: 0,
+                    offset: 4, copy: 0,
+                    calls: ["rule 2, p 0, s 1, fixes u 0; units REFINE 0, FIX 7, ENTRIES 0", "rule 1, p 1, s 2, fixes v1 1, c1 2; units REFINE 0, FIX 7, ENTRIES 10", "rule 1, p 1, s 2, fixes v2 1, c2 2; units REFINE 0, FIX 7, ENTRIES 10"],
+                    identity: "7868b0cc1be5dc2938479ebcf7b247340ec1f2336684c8e4e421ac4769ddb7a4",
+                    certificate: "0000000000000001000000000000000000000000000000020000000000000002000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000020000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+            ], [24, 58, 67, 60, 50],
+        )?
+    }
+    assert s.components.len() == 2
+    let c0 = s.components[0]
+    assert c0.largest_cell == .Some(2)
+    assert c0.forest == false
+    assert c0.calls == [2, 0, 1]
+    assert c0.chosen_children == [0, 1]
+    assert c0.target_sizes == [2]
+    assert c0.attaining == [2]
+    assert c0.nestings == [[2]]
+    assert c0.units == [12, 26, 19, 20]
+    assert c0.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }, GroupFactor { kind: .Sym, value: 2, exponent: 1 }]
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 4, 8, 8]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [56, 0, 4, 1]
+    assert [c0.branching_depth, c0.allowance] == [1, 232]
+    let c1 = s.components[1]
+    assert c1.largest_cell == .Some(2)
+    assert c1.forest == true
+    assert c1.calls == [2, 1, 0]
+    assert c1.chosen_children == [0, 0]
+    assert c1.target_sizes.is_empty()
+    assert c1.attaining.is_empty()
+    assert c1.nestings == [[2]]
+    assert c1.units == [12, 26, 21, 20]
+    assert c1.group_order == [GroupFactor { kind: .Sym, value: 2, exponent: 1 }]
+    assert [c1.blank_nodes, c1.lines, c1.label_elements, c1.incidences] == [5, 4, 8, 8]
+    assert [c1.line_bytes, c1.singled_out, c1.unsettled, c1.nesting_depth] == [56, 1, 4, 1]
+    assert [c1.branching_depth, c1.allowance] == [0, 236]
+    assert s.size_histogram == [(2, 2)]
+    assert s.calls == [4, 1, 1]
+    assert s.chosen_children == [0, 1]
+    assert s.units == [24, 52, 48, 40]
+    assert s.top_multiplicities == [1, 1]
+    assert s.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }, GroupFactor { kind: .Sym, value: 2, exponent: 2 }]
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [2, 0, 9, 16]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [16, 1, 8, 8]
+    assert [s.blank_bearing_bytes, s.allowance] == [112, 476]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.7 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["s <p> o", "reifier r triple s <p> o", "annotation r <q> literal", "empty g", "g <q> r", "empty <h>"],
+            "g r s o", [
+                "400500000000000000000100000000000000017105000000000000000120",
+                "400500000000000000020100000000000000017005000000000000000320",
+                "41050000000000000001030500000000000000020100000000000000017005000000000000000320",
+                "4200000000000000020500000000000000010100000000000000017102000000000000000176000000000000000174202020",
+                "4301000000000000000168",
+                "43050000000000000000",
+            ], "efb4715babe1737213c03fdd7daaacf29d2400f6b132aa2455b7be06d14ecc3e", [
+                ExampleComponent {
+                    allowance: [18, 9, 9, 9, 30, 282], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 4, fixes g 0, r 1, s 2, o 3; units REFINE 0, FIX 18, ENTRIES 27"],
+                    identity: "cb4ac208c7b72b7f89217f4d2a1aa553216b5f260ea1bfc15080f3ae58cc6176",
+                    certificate: "0000000000000004000000000000000500000000000000004305000000000000000000000000000000014005000000000000000001000000000000000171050000000000000001200000000000000001420000000000000002050000000000000001010000000000000001710200000000000000017600000000000000017420202000000000000000034005000000000000000201000000000000000170050000000000000003200000000000000003410500000000000000010305000000000000000201000000000000000170050000000000000003200000000000000000",
+                },
+            ], [18, 25, 18, 27, 0],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == false
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [18, 25, 18, 27]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 5, 9, 9]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [88, 4, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 282]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [1, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [18, 25, 18, 27]
+    assert s.top_multiplicities == [1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 9]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [9, 4, 0, 5]
+    assert [s.blank_bearing_bytes, s.allowance] == [88, 282]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.8 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "b <p> c", "c <p> d", "d <p> a", "record m a"],
+            "d c b a", [
+                "400500000000000000000100000000000000017005000000000000000320",
+                "400500000000000000010100000000000000017005000000000000000020",
+                "400500000000000000020100000000000000017005000000000000000120",
+                "400500000000000000030100000000000000017005000000000000000220",
+                "4400000000000000016d0000000000000001050000000000000003",
+            ], "66b0c9dbc78970596f2640853924262cd5e59f638956280bd8df10dfe79f977a", [
+                ExampleComponent {
+                    allowance: [16, 9, 9, 9, 28, 270], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 4, fixes d 0, c 1, b 2, a 3; units REFINE 0, FIX 18, ENTRIES 25"],
+                    identity: "b21fde04b17be7302ceda5ffdbf43ee8ff15d47607ef691ce9d2cb9b6ea171b6",
+                    certificate: "00000000000000040000000000000005000000000000000140050000000000000001010000000000000001700500000000000000002000000000000000024005000000000000000201000000000000000170050000000000000001200000000000000003400500000000000000000100000000000000017005000000000000000320000000000000000340050000000000000003010000000000000001700500000000000000022000000000000000034400000000000000016d00000000000000010500000000000000030000000000000000",
+                },
+            ], [16, 31, 18, 25, 0],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == false
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [16, 31, 18, 25]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 5, 9, 9]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [75, 4, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 270]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [1, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [16, 31, 18, 25]
+    assert s.top_multiplicities == [1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 9]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [9, 4, 0, 5]
+    assert [s.blank_bearing_bytes, s.allowance] == [75, 270]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.9 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "b <p> c", "c <p> d", "d <p> a", "record m a", "record m b"],
+            "d c a b", [
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000010100000000000000017005000000000000000020",
+                "400500000000000000020100000000000000017005000000000000000320",
+                "400500000000000000030100000000000000017005000000000000000120",
+                "4400000000000000016d0000000000000001050000000000000002",
+                "4400000000000000016d0000000000000001050000000000000003",
+            ], "7112add8f7d4ecd3f8a9a539b87338c1ed628972be65f9ad7d041b3aee001a9a", [
+                ExampleComponent {
+                    allowance: [20, 10, 10, 10, 32, 308], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 4, fixes d 0, c 1, a 2, b 3; units REFINE 0, FIX 20, ENTRIES 30"],
+                    identity: "be23f95c37d18e34ac04f10719cc997c028f0a5a721447d31c381eba4ada141c",
+                    certificate: "000000000000000400000000000000060000000000000001400500000000000000010100000000000000017005000000000000000020000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024400000000000000016d00000000000000010500000000000000020000000000000003400500000000000000020100000000000000017005000000000000000320000000000000000340050000000000000003010000000000000001700500000000000000012000000000000000034400000000000000016d00000000000000010500000000000000030000000000000000",
+                },
+            ], [20, 38, 20, 30, 0],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == false
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [20, 38, 20, 30]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 6, 10, 10]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [94, 4, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 308]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [1, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [20, 38, 20, 30]
+    assert s.top_multiplicities == [1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 10]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [10, 4, 0, 6]
+    assert [s.blank_bearing_bytes, s.allowance] == [94, 308]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.10 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "b <p> c", "c <p> d", "d <p> a", "record m a", "record m c"],
+            "b d a c", [
+                "400500000000000000000100000000000000017005000000000000000320",
+                "400500000000000000010100000000000000017005000000000000000220",
+                "400500000000000000020100000000000000017005000000000000000020",
+                "400500000000000000030100000000000000017005000000000000000120",
+                "4400000000000000016d0000000000000001050000000000000002",
+                "4400000000000000016d0000000000000001050000000000000003",
+            ], "54a7129c5af1a61c5219148b03235cba77bca2875ad9b707a6f1e904b454c494", [
+                ExampleComponent {
+                    allowance: [20, 10, 10, 10, 32, 308], twins: 12,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 4, fixes b 0, d 1, a 2, c 3; units REFINE 10, FIX 20, ENTRIES 30"],
+                    fixes: ["b 0, d 1, a 2, c 3", "d 0, b 1, c 2, a 3"],
+                    identity: "0056aa03ac4c563e9b49f177c7e14eee0366cdda9f5b0c7fd1c1ab5b255ed72c",
+                    certificate: "000000000000000400000000000000060000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000240050000000000000002010000000000000001700500000000000000002000000000000000024400000000000000016d00000000000000010500000000000000020000000000000003400500000000000000000100000000000000017005000000000000000320000000000000000340050000000000000003010000000000000001700500000000000000012000000000000000034400000000000000016d00000000000000010500000000000000030000000000000000",
+                },
+            ], [20, 50, 40, 60, 30],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .Some(2)
+    assert c0.forest == false
+    assert c0.calls == [0, 0, 1]
+    assert c0.chosen_children == [1, 0]
+    assert c0.target_sizes == [2]
+    assert c0.attaining == [2]
+    assert c0.nestings.is_empty()
+    assert c0.units == [20, 40, 20, 30]
+    assert c0.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }]
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [4, 6, 10, 10]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [94, 0, 4, 0]
+    assert [c0.branching_depth, c0.allowance] == [1, 308]
+    assert s.size_histogram == [(2, 1)]
+    assert s.calls == [0, 0, 1]
+    assert s.chosen_children == [1, 0]
+    assert s.units == [20, 40, 20, 30]
+    assert s.top_multiplicities == [1]
+    assert s.group_order == [GroupFactor { kind: .Attain, value: 2, exponent: 1 }]
+    assert s.broken_by == [FirstFailure { path_position: 0, tied_cell: 2, component_nodes: 4, component_lines: 6 }]
+    assert s.guaranteed == false
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 4, 10]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [10, 0, 4, 6]
+    assert [s.blank_bearing_bytes, s.allowance] == [94, 308]
+    assert s.diagnostic.len() == 1
+    assert s.diagnostic[0].failure == s.broken_by[0]
+    assert s.diagnostic[0].component_source == b"a" && s.diagnostic[0].cell_source == b"b"
+}
+
+test "L1 worked example 12.11 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "b <p> a", "record n", "record - a"],
+            "b a", [
+                "400500000000000000000100000000000000017005000000000000000120",
+                "400500000000000000010100000000000000017005000000000000000020",
+                "4400000000000000000000000000000001050000000000000001",
+                "4400000000000000016e0000000000000000",
+            ], "cff829b7e3ec3df575650cc589517ae64a6e8385c867211a6ff22d8a77cb9987", [
+                ExampleComponent {
+                    allowance: [10, 5, 5, 5, 16, 139], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 2, fixes b 0, a 1; units REFINE 0, FIX 10, ENTRIES 15"],
+                    identity: "eec145ea91b90dca47d5c2a2278ac89d9919eb37de3938413da6d82b2e8dbd0a",
+                    certificate: "0000000000000002000000000000000300000000000000014005000000000000000001000000000000000170050000000000000001200000000000000001400500000000000000010100000000000000017005000000000000000020000000000000000144000000000000000000000000000000010500000000000000010000000000000000",
+                },
+            ], [10, 15, 10, 15, 0],
+        )?
+    }
+    assert s.components.len() == 1
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == false
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [10, 15, 10, 15]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [2, 3, 5, 5]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [46, 2, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 139]
+    assert s.size_histogram == [(1, 1)]
+    assert s.calls == [1, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [10, 15, 10, 15]
+    assert s.top_multiplicities == [1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [1, 0, 2, 5]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [5, 2, 0, 3]
+    assert [s.blank_bearing_bytes, s.allowance] == [46, 139]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.12 checks canonical lines, positions and statistics" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["a <p> b", "record t x triple y <p> x"],
+            "a b x y", [
+                "400500000000000000000100000000000000017005000000000000000120",
+                "4400000000000000017400000000000000020500000000000000020305000000000000000301000000000000000170050000000000000002",
+            ], "68113c3c10ff3c20bf8d0f0885aa06eecfe6c9910de45dd7f3a3b0671750efa1", [
+                ExampleComponent {
+                    allowance: [3, 2, 2, 3, 6, 48], twins: 0,
+                    offset: 0, copy: 0,
+                    calls: ["rule 1, p 0, s 2, fixes a 0, b 1; units REFINE 0, FIX 5, ENTRIES 5"],
+                    identity: "0154b17885a9af0ee551fa99a6d32999a3aed9afb6d2557fbfbf412aa26850a1",
+                    certificate: "0000000000000002000000000000000100000000000000014005000000000000000001000000000000000170050000000000000001200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [5, 3, 2, 3, 10, 73], twins: 0,
+                    offset: 2, copy: 0,
+                    calls: ["rule 1, p 0, s 2, fixes x 0, y 1; units REFINE 0, FIX 5, ENTRIES 8"],
+                    identity: "d11aff18c3380678ca47e69b0afc6459b2d632c4c83e078fa672fecb7488f8d1",
+                    certificate: "00000000000000020000000000000001000000000000000144000000000000000174000000000000000205000000000000000003050000000000000001010000000000000001700500000000000000000000000000000000",
+                },
+            ], [8, 12, 13, 13, 0],
+        )?
+    }
+    assert s.components.len() == 2
+    let c0 = s.components[0]
+    assert c0.largest_cell == .None
+    assert c0.forest == true
+    assert c0.calls == [1, 0, 0]
+    assert c0.chosen_children == [0, 0]
+    assert c0.target_sizes.is_empty()
+    assert c0.attaining.is_empty()
+    assert c0.nestings.is_empty()
+    assert c0.units == [3, 5, 5, 5]
+    assert c0.group_order.is_empty()
+    assert [c0.blank_nodes, c0.lines, c0.label_elements, c0.incidences] == [2, 1, 2, 2]
+    assert [c0.line_bytes, c0.singled_out, c0.unsettled, c0.nesting_depth] == [14, 2, 0, 0]
+    assert [c0.branching_depth, c0.allowance] == [0, 48]
+    let c1 = s.components[1]
+    assert c1.largest_cell == .None
+    assert c1.forest == true
+    assert c1.calls == [1, 0, 0]
+    assert c1.chosen_children == [0, 0]
+    assert c1.target_sizes.is_empty()
+    assert c1.attaining.is_empty()
+    assert c1.nestings.is_empty()
+    assert c1.units == [5, 7, 5, 8]
+    assert c1.group_order.is_empty()
+    assert [c1.blank_nodes, c1.lines, c1.label_elements, c1.incidences] == [2, 1, 3, 2]
+    assert [c1.line_bytes, c1.singled_out, c1.unsettled, c1.nesting_depth] == [32, 2, 0, 0]
+    assert [c1.branching_depth, c1.allowance] == [0, 73]
+    assert s.size_histogram == [(1, 2)]
+    assert s.calls == [2, 0, 0]
+    assert s.chosen_children == [0, 0]
+    assert s.units == [8, 12, 13, 13]
+    assert s.top_multiplicities == [1, 1]
+    assert s.group_order.is_empty()
+    assert s.broken_by.is_empty()
+    assert s.guaranteed == true
+    assert [s.top_components, s.single_node_components, s.blank_nodes, s.label_elements] == [2, 0, 4, 5]
+    assert [s.incidences, s.singled_out, s.unsettled, s.blank_bearing_lines] == [4, 4, 0, 2]
+    assert [s.blank_bearing_bytes, s.allowance] == [46, 124]
+    assert s.diagnostic.len() == 0
+}
+
+test "L1 worked example 12.5b checks copy indices and canonical lines" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["<s> <p> x", "<s> <p> y", "a <q> b", "b <q> a", "<s> <p> xm"],
+            "x xm y a b", [
+                "40010000000000000001730100000000000000017005000000000000000020",
+                "40010000000000000001730100000000000000017005000000000000000120",
+                "40010000000000000001730100000000000000017005000000000000000220",
+                "400500000000000000030100000000000000017105000000000000000420",
+                "400500000000000000040100000000000000017105000000000000000320",
+            ], "2beb1c82ddc64626c22dccad3b4fef61937f24048ff0f5fede09fe8a901edebb", [
+                ExampleComponent {
+                    allowance: [4, 1, 1, 2, 4, 34], twins: 0,
+                    offset: 0, copy: 0,
+                    identity: "6211858a72c62f8bdb28901f92922559f6a4b59a4f97b704b965fe4206ff5a28",
+                    certificate: "000000000000000100000000000000010000000000000000400100000000000000017301000000000000000170050000000000000000200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [4, 1, 1, 2, 4, 34], twins: 0,
+                    offset: 1, copy: 1,
+                    identity: "6211858a72c62f8bdb28901f92922559f6a4b59a4f97b704b965fe4206ff5a28",
+                    certificate: "000000000000000100000000000000010000000000000000400100000000000000017301000000000000000170050000000000000000200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [4, 1, 1, 2, 4, 34], twins: 0,
+                    offset: 2, copy: 2,
+                    identity: "6211858a72c62f8bdb28901f92922559f6a4b59a4f97b704b965fe4206ff5a28",
+                    certificate: "000000000000000100000000000000010000000000000000400100000000000000017301000000000000000170050000000000000000200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [6, 4, 4, 4, 12, 104], twins: 6,
+                    offset: 3, copy: 0,
+                    identity: "66e8b81a4ddee1dae9994d604128dbd48d34ddff74f512689c8dad7620c50d85",
+                    certificate: "00000000000000020000000000000002000000000000000140050000000000000000010000000000000001710500000000000000012000000000000000014005000000000000000101000000000000000171050000000000000000200000000000000000",
+                },
+            ],
+        )?
+    }
+    assert s.components.len() == 4
+}
+
+test "L1 worked example 12.6/2 checks copy indices and canonical lines" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["z1 <p> z3", "z1 <p> z4", "z2 <p> z3", "z2 <p> z4", "u <p> c1", "v1 <p> c1", "u <p> c2", "v2 <p> c2"],
+            "z1 z2 z3 z4 u v1 c1 v2 c2", [
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000000100000000000000017005000000000000000320",
+                "400500000000000000010100000000000000017005000000000000000220",
+                "400500000000000000010100000000000000017005000000000000000320",
+                "400500000000000000040100000000000000017005000000000000000620",
+                "400500000000000000040100000000000000017005000000000000000820",
+                "400500000000000000050100000000000000017005000000000000000620",
+                "400500000000000000070100000000000000017005000000000000000820",
+            ], "05ba28bf4bce28c3e4113f8de9adf8cbf549e6de2550db47de69ddbd9bc652f6", [
+                ExampleComponent {
+                    allowance: [12, 8, 8, 8, 24, 232], twins: 12,
+                    offset: 0, copy: 0,
+                    identity: "317cfcc5349aad5e59854af7992d2355d81d3661a4ff5fd8baf3157b092c9cd1",
+                    certificate: "0000000000000002000000000000000000000000000000020000000000000001000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000010000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [12, 8, 8, 9, 24, 236], twins: 0,
+                    offset: 4, copy: 0,
+                    identity: "7868b0cc1be5dc2938479ebcf7b247340ec1f2336684c8e4e421ac4769ddb7a4",
+                    certificate: "0000000000000001000000000000000000000000000000020000000000000002000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000020000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+            ],
+        )?
+    }
+    assert s.components.len() == 2
+}
+
+test "L1 worked example 12.6/3 checks copy indices and canonical lines" {
+    let s = provide { ReadSignal.Clear } {
+        worked_example(
+            ["m <p> z", "m <p> c", "a <p> z", "a <p> c", "y <p> x", "b <p> x", "y <p> d", "n <p> d"],
+            "a m c z y b x n d", [
+                "400500000000000000000100000000000000017005000000000000000220",
+                "400500000000000000000100000000000000017005000000000000000320",
+                "400500000000000000010100000000000000017005000000000000000220",
+                "400500000000000000010100000000000000017005000000000000000320",
+                "400500000000000000040100000000000000017005000000000000000620",
+                "400500000000000000040100000000000000017005000000000000000820",
+                "400500000000000000050100000000000000017005000000000000000620",
+                "400500000000000000070100000000000000017005000000000000000820",
+            ], "05ba28bf4bce28c3e4113f8de9adf8cbf549e6de2550db47de69ddbd9bc652f6", [
+                ExampleComponent {
+                    allowance: [12, 8, 8, 8, 24, 232], twins: 12,
+                    offset: 0, copy: 0,
+                    identity: "317cfcc5349aad5e59854af7992d2355d81d3661a4ff5fd8baf3157b092c9cd1",
+                    certificate: "0000000000000002000000000000000000000000000000020000000000000001000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000010000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+                ExampleComponent {
+                    allowance: [12, 8, 8, 9, 24, 236], twins: 0,
+                    offset: 4, copy: 0,
+                    identity: "7868b0cc1be5dc2938479ebcf7b247340ec1f2336684c8e4e421ac4769ddb7a4",
+                    certificate: "0000000000000001000000000000000000000000000000020000000000000002000000000000000200000000000000024005000000000000000001000000000000000170050000000000000002200000000000000002400500000000000000010100000000000000017005000000000000000220000000000000000000000000000000020000000000000002000000000000000240050000000000000000010000000000000001700500000000000000022000000000000000024005000000000000000101000000000000000170050000000000000002200000000000000000",
+                },
+            ],
+        )?
+    }
+    assert s.components.len() == 2
+}
+
+priv fn example_certificate(c: Certificate) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    for level in c.levels {
+        bytes.push_u64_be(level.count)
+        bytes.push_u64_be(level.entries.len())
+        for entry in level.entries { bytes.push_bytes(entry) }
+        bytes.push_u64_be(level.children)
+    }
+    move bytes
+}
+
+test "L1 the unmarked cycle and the two stripped trees reproduce the example controls" {
+    provide { ReadSignal.Clear } {
+        let labels = OwnLabels { capture: true }
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let names: Vec<Symbol> = []
+        let ids: Map<str,u64> = Map.new()
+        let free: Vec<MaskedLine> = []
+        let lines: Vec<std.bytes.Bytes> = []
+        let cost = LineCost {}
+        for row in ["a <p> b","b <p> c","c <p> d","d <p> a"] {
+            free.push(example_line(mut names,mut ids,row))
+            include_line(mut cost,30)
+        }
+        assert fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+        assert std.enc.hex_str(canonical_line_digest(mut lines)) == "b80190ac470d999d111b26845559052ac65b5e482e78d67642c1f9358bc3d6e1"
+        let .Some(s) = labels.statistics else { fail BadExample {} }
+        assert !s.guaranteed && s.calls == [0,0,1] && s.components[0].target_sizes == [4]
+        assert s.broken_by == [FirstFailure { path_position: 0,tied_cell: 4,component_nodes: 4,component_lines: 4 }]
+        assert s.group_order == [GroupFactor { kind: .Attain,value: 4,exponent: 1 }]
+        for i in 0..4 { assert labels.positions.get_cloned(i) == .Some((4-i)%4) }
+
+        let pairs: Vec<MaskedLine> = []
+        for row in ["a1 <p> b1","a1 <p> b2","a2 <p> b1","a2 <p> b2",
+                    "u <p> c1","v1 <p> c1","u <p> c2","v2 <p> c2"] {
+            pairs.push(example_line(mut names,mut ids,row))
+        }
+        let ranks = source_ranks(names,TermNodes {},pairs,mut credit)?
+        let trees: Vec<Certificate> = []
+        for selected in move connected(pairs) {
+            let cells = fresh(pairs,mut selected,mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let .Some(c) = search_component(ranks,pairs,move cells,false,mut failures,mut credit,mut walk)?
+                else { fail BadExample {} }
+            trees.push(move c)
+        }
+        trees.sort_by { a,b => a.order.len().cmp(b.order.len()) }
+        assert trees.len() == 2 && trees[0].order.len() == 4 && trees[1].order.len() == 5
+        assert certificate_order(trees[0],trees[1]) == .Greater
+        let encoded: Vec<std.bytes.Bytes> = []
+        for tree in trees {
+            assert tree.levels.len() == 3
+            encoded.push(example_certificate(tree))
+        }
+        let changes: Vec<u64> = []
+        assert encoded[0].len() == encoded[1].len()
+        for i in 0..encoded[0].len() {
+            if encoded[0].byte(i) != encoded[1].byte(i) { changes.push(i) }
+        }
+        assert changes == [7,31,131]
+        for i in 0..3 {
+            let a = trees[0].levels[i]
+            let b = trees[1].levels[i]
+            assert a.count != b.count && a.children == b.children && entry_order(a.entries,b.entries) == .Equal
+        }
+    }
+}

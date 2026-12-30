@@ -1,0 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P5 proofs cover nonaligned intervals across peaks and distinguish changed leaves" {
+    let ids: Vec<[u8; 32]> = []
+    for i in 0..19 { ids.push([i.to_u8(); 32]) }
+    let root = proof_root(ids)?
+    for interval in [(0u64, 19u64), (1, 16), (3, 18), (15, 19), (18, 19)] {
+        let (first, end) = interval
+        let proof = range_proof(ids, first, end)?
+        let result = verify_range(root, ids[first..end], proof)
+        assert result.code == .ProofHolds && result.reason == .Some(.Range)
+        ids[first][0] ^= 1
+        assert verify_range(root, ids[first..end], proof).code == .ProofFailed
+        ids[first][0] ^= 1
+        assert verify_range(root, ids[first + 1..end], proof).reason == .Some(.Length)
+    }
+}
+
+test "P5 proofs check deterministic form before order and never expand a stated count" {
+    let root = ProofRoot { count: std.u64.MAX, digest: [0; 32] }
+    let max = b"\x1b\xff\xff\xff\xff\xff\xff\xff\xff"
+    let d = std.bytes.Bytes.new()
+    d.push_byte(0x83)
+    d.push_bytes(max)
+    d.push_byte(0)
+    d.push_byte(0x80)
+    assert verify_inclusion(root, [0; 32], d).reason == .Some(.Length)
+    d.clear()
+    d.push_bytes(b"\x83\x01")
+    d.push_bytes(max)
+    d.push_byte(0x80)
+    let old = ProofRoot { count: 1, digest: [0; 32] }
+    assert verify_consistency(old, root, d).reason == .Some(.Length)
+    assert verify_inclusion(root, [0; 32], b"\x83\x00\x00\x80").reason == .Some(.Order)
+    assert verify_inclusion(root, [0; 32], b"\x83\x00\x00\x98\x00").reason == .Some(.Length)
+    assert verify_inclusion(root, [0; 32], b"\x83\x01\x00\x80").reason == .Some(.Count)
+}
+
+test "P5 proofs use the first valid covering commit and distinguish a missing target segment" {
+    let w = Writer.new()
+    let _ = w.blob(b"a", .None)
+    let old = observe(w.out, Capacity {})?
+    let source = old.file_source()?
+    let _ = w.commit()
+    let _ = w.commit()
+    let later = observe(w.finish(), Capacity {})?
+    let proof = source.prove_file(later)?
+    assert source.verify_file(later, proof)?.code == .ProofHolds
+    let empty = observe(b"", Capacity {})?
+    assert old.verify_file(empty, proof)?.reason == .Some(.Count)
+    let same = source.prove_file(old)?
+    assert old.verify_file(empty, same)?.reason == .Some(.ConsistencyDiverged)
+    assert old.verify_file(later, same)?.reason == .Some(.Count)
+    let p = proof.clone()
+    p[p.len() - 1] ^= 1
+    assert old.verify_file(later, p)?.reason == .Some(.ConsistencyDiverged)
+    let report = later.into_report()
+    assert report.segments[0].commit_roots.len() == 2
+    assert report.segments[0].commit_roots[0].count == 2
+    assert report.segments[0].commit_roots[1].count == 3
+}

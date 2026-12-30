@@ -1,0 +1,168 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn tree_stamp(c: std.json.Cursor, name: str) -> Option<gts.TreeStamp> fails { std.json.Bad, BadExpectation } {
+    let .Some(pair) = c.opt_field(name)? else { return .None }
+    if pair.kind()? == .Null { return .None }
+    if pair.kind()? != .Array && pair.as_str()? == "absent" { return .None }
+    let .Some(id) = pair.next_elem()? else { fail BadExpectation {} }
+    let identity = id.as_str()?.clone()
+    let .Some(digest) = pair.next_elem()? else { fail BadExpectation {} }
+    let hash = digest.as_str()?.clone()
+    if pair.next_elem()? is .Some(_) { fail BadExpectation {} }
+    .Some(gts.TreeStamp { identity: move identity, digest: move hash })
+}
+
+priv fn permitted(c: std.json.Cursor, field: str) -> bool fails { std.json.Bad } {
+    c.opt_field(field)? is .Some(b) && b.as_bool()?
+}
+
+priv fn extraction_case(mut out: std.bytes.Bytes, c: std.json.Cursor, fields: [str]) -> bool needs { std.sys.Process } fails {
+    std.json.Bad, BadExpectation, std.Malformed,
+} {
+    if c.opt_field("start")? is .Some(_) {
+        // Fixed identities of the publication continuation table.
+        let old = gts.TreeStamp { identity: "dev1:ino7", digest: "tree7" }
+        let planned = gts.TreeStamp { identity: "stage", digest: "new-tree" }
+        let reverse = c.opt_str("reverse")?
+        let action: gts.Disposition = if permitted(c, "recovery_authority")? {
+            .Recovery { replacement: permitted(c, "replacement_authority")? }
+        } else if reverse == .Some("completed") { .Reversed } else { .Unknown }
+        let decision = gts.resolve_exchange(old, planned, tree_stamp(c, "verified_destination")?,
+            tree_stamp(c, "verified_staging")?, action)
+        out.push_str(",\"result\":\"$decision\"")
+        for field in fields {
+            if field == "result" { continue }
+            if decision != "indeterminate" { return false }
+            if field == "retain_both" { out.push_str(",\"retain_both\":true") }
+            else if field == "cleanup" { out.push_str(",\"cleanup\":false") }
+            else if field == "exchange_attempts_after_mismatch" && reverse == .Some("unsafe") {
+                out.push_str(",\"exchange_attempts_after_mismatch\":0")
+            } else { return false }
+        }
+        return true
+    }
+    let input = c.field("input")?
+    let decision = ""
+    if input.opt_field("entries")? is .Some(_) { return preflight(mut out, input)? }
+    if input.opt_str("expected")? is .Some(expected) {
+        decision = gts.resolution_step(expected, input.field("observed")?.as_str()?, gts.HostResolution {
+            symlink: permitted(input, "child_is_symlink")?, relative: permitted(input, "handle_relative")?,
+            no_follow: permitted(input, "no_follow")?,
+        })
+    } else {
+        let primitives = input.field("primitives")?
+        let .Some(planned) = tree_stamp(input, "planned_staging")? else { fail BadExpectation {} }
+        let .Some(observed) = tree_stamp(input, "observed_staging")? else { fail BadExpectation {} }
+        let plan = gts.Publication { planned: move planned, observed: move observed, authority: tree_stamp(input, "authority")?,
+            initial: tree_stamp(input, "initial")?, destination: tree_stamp(input, "publish")?,
+            no_replace: permitted(primitives, "no_replace")?, exchange: permitted(primitives, "exchange")? }
+        decision = plan.authorize()
+        if permitted(input, "exchange_performed")? {
+            if decision != "exchange_authorized" { return false }
+            let .Some(old) = plan.authority else { return false }
+            decision = gts.verify_exchange(old, plan.planned, tree_stamp(input, "post_destination")?, tree_stamp(input, "displaced")?)
+        }
+    }
+    out.push_str(",\"result\":{\"decision\":\"$decision\"}")
+    true
+}
+
+priv fn strings(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(c.raw()?)
+    let result: Vec<str> = []
+    while row.next_elem()? is .Some(value) { result.push(value.as_str()?.clone()) }
+    result
+}
+
+/// Request only Unicode transformations from the host standard library.
+/// No tree, policy, expected observation or GTS module enters this process.
+priv fn portable_keys(name: str) -> Vec<str> needs { std.sys.Process } fails { BadExpectation, std.json.Bad } {
+    let command = std.sys.command("python3")
+    command.args.push("-I")
+    command.args.push("-S")
+    command.args.push("-c")
+    command.args.push("import sys,json,unicodedata as u\ns=sys.argv[1]\nc=u.normalize('NFC',s)\nd=u.normalize('NFD',s)\nprint(json.dumps([s,s.casefold(),c,d,c.casefold(),d.casefold(),s.rstrip(' .').casefold()]))")
+    command.args.push(name.clone())
+    let result: Option<std.sys.Output> = try { std.sys.Process.run(command)? }
+    let .Some(output) = result else { fail BadExpectation {} }
+    let keys = strings(std.json.Cursor.new(std.bytes.of_str(output.stdout)))?
+    if keys.len() != 7 || keys[0] != name { fail BadExpectation {} }
+    keys
+}
+
+priv fn extract_entries(input: std.json.Cursor) -> Vec<gts.ExtractionEntry> fails { std.json.Bad, std.Malformed } {
+    let rows = input.field("entries")?
+    let entries: Vec<gts.ExtractionEntry> = []
+    while rows.next_elem()? is .Some(row) {
+        let meta = row.field("metadata")?
+        let entry = gts.ExtractionEntry {
+            stored: strings(row.field("path")?)?, kind: row.field("kind")?.as_str()?.clone(),
+            verified: row.field("content_verified")?.as_bool()?,
+            metadata: [permitted(meta,"acl")?, permitted(meta,"privileged_owner")?, permitted(meta,"security_xattrs")?,
+                permitted(meta,"set_user_id")?, permitted(meta,"set_group_id")?],
+        }
+        if row.field("hardlink_target")?.kind()? != .Null { entry.hard = strings(row.field("hardlink_target")?)? }
+        if row.field("symlink_target")?.kind()? != .Null { entry.target = hex_field(row, "symlink_target")? }
+        entries.push(move entry)
+    }
+    entries
+}
+
+priv fn stored_index(entries: [gts.ExtractionEntry], path: [str]) -> Option<u64> {
+    for i in 0..entries.len() {
+        if entries[i].stored.view_of() == path { return .Some(i) }
+    }
+    .None
+}
+
+priv fn preflight(mut out: std.bytes.Bytes, input: std.json.Cursor) -> bool needs { std.sys.Process } fails {
+    std.json.Bad, BadExpectation, std.Malformed,
+} {
+    let entries = extract_entries(input)?
+    let mode = input.field("mapping")?.as_str()?
+    if mode != "exact" && mode != "reversible" { return false }
+    let policy = gts.ExtractionPolicy {
+        reversible: mode == "reversible", component_bytes: input.field("max_component_bytes")?.as_u64()?,
+        reserved: strings(input.field("reserved_names")?)?, acls: permitted(input, "allow_acls")?,
+        privileged_owner: permitted(input, "allow_privileged_owner")?,
+        security_attributes: permitted(input, "allow_security_xattrs")?, set_id: permitted(input, "allow_setid")?,
+        symbolic_links: permitted(input, "allow_symlinks")?, hard_links: permitted(input, "allow_hardlinks")?,
+        special_files: permitted(input, "allow_special")?,
+    }
+    let keys: Map<str, Vec<str>> = Map.new()
+    for name in gts.names_needing_keys(entries, policy) { keys.insert(name.clone(), portable_keys(name)?) }
+    let errors = gts.plan_extraction(mut entries, policy, keys)
+    if !errors.is_empty() {
+        out.push_str(",\"result\":{\"decision\":\"refused\",\"refusals\":[")
+        for i in 0..errors.len() {
+            let e = errors[i]
+            if i > 0 { out.push_str(",") }
+            out.push_str("{\"code\":${std.json.encode(e.code)},\"path\":${std.json.encode(entries[e.entry].stored)},\"detail\":${std.json.encode(e.detail)}}")
+        }
+        out.push_str("]}")
+        return true
+    }
+    out.push_str(",\"result\":{\"decision\":\"planned\",\"mapping\":[")
+    for i in 0..entries.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"stored\":${std.json.encode(entries[i].stored)},\"host\":${std.json.encode(entries[i].host)}}")
+    }
+    out.push_str("],\"operations\":[")
+    let steps = gts.construction_order(entries)
+    for i in 0..steps.len() {
+        if i > 0 { out.push_str(",") }
+        let e = entries[steps[i].entry]
+        let kind = if steps[i].metadata { "metadata" } else { e.kind.clone() }
+        out.push_str("{\"kind\":${std.json.encode(kind)},\"path\":${std.json.encode(e.host)}")
+        if kind == "hardlink" {
+            let .Some(target) = stored_index(entries, e.hard) else { return false }
+            out.push_str(",\"source\":${std.json.encode(entries[target].host)}")
+        }
+        out.push_str("}")
+    }
+    out.push_str("]}")
+    true
+}

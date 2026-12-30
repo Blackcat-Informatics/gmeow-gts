@@ -1,0 +1,228 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn next_part(mut fields: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad, BadExpectation } {
+    let .Some(item) = fields.next_elem()? else { fail BadExpectation {} }
+    item
+}
+
+/// Take the target from the request tuple independently of the
+/// expected P7 encoding, including absent versus pack member zero.
+priv fn plan_target(p: std.json.Cursor) -> gts.UnitTarget fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let plan = p.field("plan")?
+    let _ = next_part(mut plan)?
+    let target = next_part(mut plan)?
+    let position = next_part(mut target)?.as_u64()?
+    let member = next_part(mut target)?
+    let index: Option<u64> = .None
+    let tag = next_part(mut member)?.as_u64()?
+    if tag == 2 { index = .Some(next_part(mut member)?.as_u64()?) }
+    else if tag != 1 { fail BadExpectation {} }
+    let name = next_part(mut target)?
+    if next_part(mut name)?.as_u64()? != 1 { fail BadExpectation {} }
+    let digest = key_id(std.enc.hex_decode_vec(next_part(mut name)?.as_str()?)?)?
+    let length = next_part(mut target)?.as_u64()?
+    gts.UnitTarget { position, member: index, digest, length }
+}
+
+priv fn key_list(c: std.json.Cursor, result: std.json.Cursor) -> bool fails { std.json.Bad, std.Malformed } {
+    let d = std.enc.hex_decode_vec(c.field("input")?.field("bytes_hex")?.as_str()?)?
+    let keys = gts.substring_keys(d)
+    let expected = result.field("keys")?
+    for key in keys {
+        let .Some(item) = expected.next_elem()? else { return false }
+        let bytes = std.enc.hex_decode_vec(item.as_str()?)?
+        if bytes.len() != 8 || std.bytes.load_u64_be(bytes, 0) != key { return false }
+    }
+    expected.next_elem()? is .None
+}
+
+priv fn scan_matches(scan: gts.ScanResult, expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !scan.complete { return false }
+    let list = expected
+    for offset in scan.offsets {
+        let .Some(item) = list.next_elem()? else { return false }
+        if item.as_u64()? != offset { return false }
+    }
+    list.next_elem()? is .None
+}
+
+priv fn compare_plans(
+    mut run: Run, label: str, c: std.json.Cursor, result: std.json.Cursor,
+    evidence: gts.UnitEvidence, scope: gts.SelectionScope,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let plans = result.field("plans")?
+    let scans = result.opt_field("scan_offsets")?
+    let occurrences: Vec<gts.StreamUnit> = []
+    let common: Vec<u8> = []
+    let ok = true
+    while plans.next_elem()? is .Some(p) {
+        let target = plan_target(p)?
+        let request = gts.UnitRequest { segment: 0, target, probe_limit: p.field("probe_limit")?.as_u64()? }
+        let literal = std.enc.hex_decode_vec(p.field("literal_hex")?.as_str()?)?
+        let selection = evidence.select(scope, request, literal)
+        let actual = std.bytes.Bytes.new()
+        selection.encode(mut actual)
+        run.selections += 1
+        if std.enc.hex_str(actual) != p.field("selection_hex")?.as_str()? {
+            run.lines.push_str("mismatch selection [$label] ${std.enc.hex_str(literal)} actual ${std.enc.hex_str(actual)}\n")
+            ok = false
+        }
+        let unit = gts.StreamUnit { segment: 0, target }
+        occurrences.push(unit.clone())
+        if scans is .Some(offsets) {
+            let list = offsets
+            let expected = next_part(mut list)?
+            run.scans += 1
+            if !scan_matches(evidence.scan(scope, [unit], literal), expected)? { ok = false }
+            scans = .Some(list)
+        }
+        if c.opt_field("stream_order")? is .Some(_) {
+            if !common.is_empty() && common != literal { fail BadExpectation {} }
+            common = move literal
+        }
+    }
+    if scans is .Some(rest) {
+        let remaining = rest
+        if remaining.next_elem()? is .Some(_) { fail BadExpectation {} }
+    }
+    if c.opt_field("stream_order")? is .Some(order) {
+        let list = order
+        let stream: Vec<gts.StreamUnit> = []
+        while list.next_elem()? is .Some(i) {
+            let index = i.as_u64()?
+            if index >= occurrences.len() { fail BadExpectation {} }
+            stream.push(occurrences[index].clone())
+        }
+        run.scans += 1
+        if !scan_matches(evidence.scan(scope, stream, common), result.field("stream_match_offsets")?)? { ok = false }
+    }
+    ok
+}
+
+priv fn same_issue(
+    s: gts.SegmentReport, item: u64, code: str, reason: str,
+) -> bool fails { BadExpectation } {
+    let expected = match code {
+        "malformed_value" => gts.FindingCode.MalformedValue
+        "index_claim_failed" => gts.FindingCode.IndexClaimFailed
+        "exceeds_capacity" => gts.FindingCode.ExceedsCapacity
+        _ => { fail BadExpectation {} }
+    }
+    let why = match reason {
+        "unordered_or_repeated" => gts.Reason.UnorderedOrRepeated
+        "out_of_range" => gts.Reason.OutOfRange
+        "wrong_length" => gts.Reason.WrongLength
+        "unregistered_value" => gts.Reason.UnregisteredValue
+        "forbidden_combination" => gts.Reason.ForbiddenCombination
+        "summary_range" => gts.Reason.SummaryRange
+        "summary_membership" => gts.Reason.SummaryMembership
+        "string_index" => gts.Reason.StringIndex
+        "source_index" => gts.Reason.SourceIndex
+        "not_deterministic" => gts.Reason.NotDeterministic
+        "decoded_size" => gts.Reason.DecodedSize
+        _ => { fail BadExpectation {} }
+    }
+    for f in s.frames {
+        if f.position != item { continue }
+        let count: u64 = 0
+        for finding in f.findings {
+            if finding.code == expected && finding.reason == .Some(why) { count += 1 }
+        }
+        return count == 1
+    }
+    false
+}
+
+priv fn compare_index_findings(
+    mut run: Run, label: str, result: std.json.Cursor, s: gts.SegmentReport,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let ok = true
+    if result.opt_field("findings_by_item")? is .Some(items) {
+        let list = items
+        while list.next_elem()? is .Some(entry) {
+            let fields = entry
+            let item = next_part(mut fields)?.as_u64()?
+            let code = next_part(mut fields)?.as_str()?
+            let reason = next_part(mut fields)?.as_str()?
+            if !same_issue(s, item, code, reason)? {
+                run.lines.push_str("mismatch index finding [$label] item $item expected $code $reason\n")
+                ok = false
+            }
+        }
+    }
+    if result.opt_field("finding")? is .Some(one) {
+        let fields = one
+        let item = result.field("item")?.as_u64()?
+        let code = next_part(mut fields)?.as_str()?
+        let reason = next_part(mut fields)?.as_str()?
+        if !same_issue(s, item, code, reason)? { ok = false }
+    }
+    ok
+}
+
+priv fn compare_claims(
+    mut run: Run, label: str, result: std.json.Cursor, s: gts.SegmentReport,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let ok = compare_index_findings(mut run, label, result, s)?
+    let verified: Vec<u64> = []
+    for index in s.unit_indexes {
+        if index.comparison == .Verified { verified.push(index.position) }
+    }
+    if result.opt_field("verified_items")? is .Some(items) {
+        let expected = items
+        for position in verified {
+            let .Some(item) = expected.next_elem()? else { return false }
+            if item.as_u64()? != position { ok = false }
+        }
+        if expected.next_elem()? is .Some(_) { ok = false }
+    }
+    if result.opt_str("claim")? is .Some(claim) {
+        if claim != "verified" || verified.len() != 1 { return false }
+        if result.opt_field("item")? is .Some(position) && position.as_u64()? != verified[0] { ok = false }
+        for f in s.frames {
+            if f.position != verified[0] { continue }
+            if f.fold != .NotContent { ok = false }
+            if result.opt_str("signature")? is .Some(status) {
+                if status != "valid" || f.signatures.len() != 1 || f.signatures[0].status != .Valid { ok = false }
+            }
+        }
+    }
+    ok
+}
+
+priv fn substring_case(mut run: Run, dir: str, c: std.json.Cursor) needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
+} {
+    let label = c.field("label")?.as_str()?
+    let result = c.field("result")?
+    let ok = true
+    if result.opt_field("keys")? is .Some(_) {
+        ok = key_list(c, result)?
+    } else {
+        if c.field("read")?.field("registry_version")?.as_u64()? != 3 {
+            skip(mut run, "substring index for a historical reader")
+            return
+        }
+        let name = c.field("input_file")?.as_str()?
+        let input = load(dir, name)?
+        let scope = gts.selection_scope(input, [0; 32])
+        if c.opt_str("evidence_file")? is .Some(other) { input = load(dir, other)? }
+        let capacity = read_capacity(c.field("capacity")?)?
+        let keys = offered_keys(c)? ?? gts.VerificationKeys {}
+        let observation = gts.observe_with_keys(input, capacity, keys) catch {
+            _ => { fail BadExpectation {} }
+        }
+        let evidence = observation.unit_evidence([0; 32])
+        ok = compare_plans(mut run, label, c, result, evidence, scope)?
+        let report = evidence.into_observation().into_report()
+        if report.segments.len() != 1 || !compare_claims(mut run, label, result, report.segments[0])? { ok = false }
+    }
+    run.substring_cases += 1
+    if !ok {
+        run.substring_errors += 1
+        run.lines.push_str("mismatch substring case [$label]\n")
+    }
+}

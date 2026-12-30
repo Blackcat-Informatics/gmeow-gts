@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The lowest failing rule wins over any later rule in the same item.
+@derive(Copy)
+priv struct SourceRules {
+    first: u64 = 15
+}
+
+priv fn reject_source(mut rules: SourceRules, number: u64) {
+    rules.first = std.num.min(rules.first, number)
+}
+
+priv fn source_reason(rule: u64) -> str {
+    if rule <= 6 { return "source_damaged" }
+    if rule <= 8 { return "source_not_decodable" }
+    if rule <= 11 { return "unrepresentable_term" }
+    "unrepresentable_frame"
+}
+
+priv struct LegacyTerm {
+    kind: u64 = 4
+    iri: Option<str> = .None
+    digest_text: Option<str> = .None
+}
+
+priv fn legacy_field(m: LegacyMap, key: str) -> gts.cbor.Span {
+    m.fields.get_cloned(key) ?? gts.cbor.Span { from: 0, to: 0 }
+}
+
+priv fn source_major(d: [u8], s: gts.cbor.Span) -> u8 {
+    if s.from == s.to { return 255 }
+    d[s.from] >> 5
+}
+
+priv fn source_string(d: [u8], s: gts.cbor.Span) -> Option<str> {
+    let at = s.from
+    if source_major(d, s) != 3 { return .None }
+    let .Ok(span) = try { gts.cbor.read_text(d, mut at)? } else { return .None }
+    let value: Option<str> = try { std.text.from_utf8_slice(d[span.from..span.to])? }
+    value
+}
+
+priv fn source_array(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span) -> Vec<gts.cbor.Span>
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = s.from
+    let n = gts.cbor.read_array(d, mut at)?
+    let result: Vec<gts.cbor.Span> = []
+    for i in 0..n {
+        let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
+        result.push(gts.cbor.Span { from: at, to: end })
+        at = end
+    }
+    if at != s.to { fail OutsideSourceView {} }
+    result
+}
+
+priv fn source_id(d: [u8], s: gts.cbor.Span, terms: [LegacyTerm], bad_type: u64, mut rules: SourceRules) -> Option<u64>
+    fails { gts.cbor.Violation } {
+    if source_major(d, s) > 1 {
+        reject_source(mut rules, bad_type)
+        return .None
+    }
+    let at = s.from
+    let h = gts.cbor.read_integer(d, mut at)?
+    if h.major != 0 || h.arg >= terms.len() {
+        reject_source(mut rules, 5)
+        return .None
+    }
+    .Some(h.arg)
+}
+
+priv fn legacy_row(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, terms: [LegacyTerm], bad_type: u64, mut rules: SourceRules)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    if source_major(d, s) != 4 {
+        reject_source(mut rules, bad_type)
+        return
+    }
+    let ids = source_array(mut w, d, s)?
+    if ids.len() != 3 && (bad_type == 9 || ids.len() != 4) { reject_source(mut rules, bad_type) }
+    for i in 0..ids.len() {
+        if source_id(d, ids[i], terms, bad_type, mut rules)? is .Some(id) {
+            let k = terms[id].kind
+            if i == 1 && k != 0 || (i == 0 || i == 3) && k != 0 && k != 2 { reject_source(mut rules, 10) }
+        }
+    }
+}
+
+priv fn source_term(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, terms: [LegacyTerm], mut rules: SourceRules) -> LegacyTerm
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    if source_major(d, s) != 5 {
+        reject_source(mut rules, 9)
+        return LegacyTerm {}
+    }
+    let m = legacy_map(mut w, d, s.from, s.to)?
+    let k = legacy_field(m, "k")
+    if source_major(d, k) != 0 {
+        reject_source(mut rules, 9)
+        return LegacyTerm {}
+    }
+    let at = k.from
+    let kind = gts.cbor.read_uint(d, mut at)?
+    let v = legacy_field(m, "v")
+    if kind <= 1 && source_string(d, v) is .None { reject_source(mut rules, 9) }
+    if kind == 0 { return LegacyTerm { kind, iri: source_string(d, v) } }
+    if kind == 1 {
+        let lang = m.fields.contains("l")
+        let dir = m.fields.contains("dir")
+        if lang && source_string(d, legacy_field(m, "l")) is .None { reject_source(mut rules, 9) }
+        if dir {
+            let direction = source_string(d, legacy_field(m, "dir")) ?? ""
+            if !lang || direction != "ltr" && direction != "rtl" { reject_source(mut rules, 9) }
+        }
+        if m.fields.get_cloned("dt") is .Some(dt) && source_id(d, dt, terms, 9, mut rules)? is .Some(id) {
+            if terms[id].iri is .Some(iri) {
+                if lang {
+                    let name = if dir { "dirLangString" } else { "langString" }
+                    if iri != "http://www.w3.org/1999/02/22-rdf-syntax-ns#$name" { reject_source(mut rules, 9) }
+                }
+            } else { reject_source(mut rules, 9) }
+        }
+        if source_string(d,v) is .Some(value) && value.len() == 71 && value.starts_with("blake3:") {
+            return LegacyTerm { kind, digest_text: .Some(value[7..].clone()) }
+        }
+    } else if kind == 2 {
+        if m.fields.contains("v") && source_major(d, v) != 3 { reject_source(mut rules, 9) }
+    } else if kind == 3 {
+        legacy_row(mut w, d, legacy_field(m, "tt"), terms, 9, mut rules)?
+    } else { reject_source(mut rules, 9) }
+    LegacyTerm { kind }
+}
+
+priv fn legacy_rows(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, definitions: bool, mut terms: Vec<LegacyTerm>, mut rules: SourceRules)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    if source_major(d, s) != 4 {
+        reject_source(mut rules, 8)
+        return
+    }
+    for row in source_array(mut w, d, s)? {
+        if definitions {
+            let term = source_term(mut w, d, row, terms, mut rules)?
+            terms.push(term)
+        } else { legacy_row(mut w, d, row, terms, 13, mut rules)? }
+    }
+}

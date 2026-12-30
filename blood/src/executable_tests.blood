@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn descriptor_sample(imports: [u8],grants: [u8],parameters: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let pin = AssetPin.of(b"asset")
+    put_array(mut out,15)
+    source_text(mut out,"urn:action")
+    put_array(mut out,2)
+    source_text(mut out,"urn:code")
+    pin.encode(mut out)
+    source_text(mut out,"start")
+    source_text(mut out,"unknown")
+    put_uint(mut out,2)
+    put_array(mut out,2)
+    source_text(mut out,"urn:definition")
+    pin.encode(mut out)
+    pin.encode(mut out)
+    pin.encode(mut out)
+    out.push_bytes(parameters)
+    out.push_byte(0x80)
+    out.push_bytes(imports)
+    out.push_bytes(grants)
+    out.push_bytes(b"\x80\x81\x61e\x85\x00\x01\x02\x03\x04")
+    out
+}
+
+test "P12 inert inspection accepts unknown runtime and imports but rejects unsorted sets, overlapping grants and bad parameters" {
+    let p = descriptor_sample(b"\x82\x61z\x62aa",b"\x82\x83\x01\x00\x02\x83\x01\x02\x01",
+        b"\x81\x84\x61x\x64uint\x63one\x08")
+    let e = inspect_executable(p,false)?
+    assert e.operation == "urn:action" && e.abi == 2 && e.runtime == "unknown"
+    assert e.code_iri == "urn:code" && e.code == AssetPin.of(b"asset")
+    assert e.imports.len() == 2 && e.imports[0] == "z" && e.imports[1] == "aa"
+    assert e.effects.len() == 1 && e.effects[0] == "e" && e.limits == [0,1,2,3,4]
+    let invalid = [
+        (descriptor_sample(b"\x81\x60",b"\x80",b"\x80"),Reason.OutOfRange),
+        (descriptor_sample(b"\x82\x62aa\x61z",b"\x80",b"\x80"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x82\x61a\x61a",b"\x80",b"\x80"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x80",b"\x82\x83\x01\x00\x02\x83\x01\x01\x01",b"\x80"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x80",b"\x81\x83\x01\x00\x00",b"\x80"),Reason.OutOfRange),
+        (descriptor_sample(b"\x80",b"\x80",b"\x81\x84\x61x\x63int\x63one\x03"),Reason.OutOfRange),
+        (descriptor_sample(b"\x80",b"\x80",b"\x81\x84\x61x\x64enum\x63one\x01"),Reason.ForbiddenCombination),
+        (descriptor_sample(b"\x80",b"\x80",b"\x82\x84\x61x\x63int\x63one\x02\x84\x61x\x63int\x63one\x01"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x99\x04\x01",b"\x80",b"\x80"),Reason.OutOfRange),
+    ]
+    for bad in invalid {
+        let result = try { inspect_executable(bad.0,false)? }
+        assert result is .Err(v) && v.reason == bad.1
+    }
+}
+
+test "P12 transparent pages have no arrivals and an executable delivers only its frame before the commit" {
+    let w = Writer.new()
+    let _ = emit(mut w,STATE_PAGE,example_page(2,0,0,72),[0u8;72])
+    let _ = emit(mut w,STATE_PAGE,example_page(2,1,0,73),[0u8;72])
+    let descriptor = descriptor_sample(b"\x80",b"\x80",b"\x80")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let id = emit(mut w,EXECUTABLE,c,descriptor)
+    let commit = w.commit()
+    let d = w.finish()
+    let whole = read(d,ReadOptions {})?
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    let arrivals: Vec<[u8;32]> = []
+    while at < d.len() {
+        if live.next(d,mut at)? is .Some(batch) {
+            for item in batch.items {
+                assert item.record.kind == 8
+                if item.value is .Frame(found) { arrivals.push(found) }
+            }
+        }
+    }
+    let report = live.finish()?
+    assert whole.segments[0].frames[2].fold == .NotContent
+    assert arrivals.len() == 2 && arrivals[0] == id && arrivals[1] == commit
+    assert report.segments[0].committed_frames == 2 && report.left_out == 1 && whole.left_out == 1
+    assert report.segments[0].frames[1].findings[0].reason == .Some(.InconsistentCounts)
+    for i in 0..4 {
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        whole.segments[0].frames[i].encode(mut a)
+        report.segments[0].frames[i].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
+}
+
+test "P12 whole and forward reads check executable revision before the first descriptor fault" {
+    for pair in [(3u8,1u64),(2,2),(3,2),(4,2)] {
+        let revision = pair.1
+        let w = Writer.new()
+        let opener = PLAIN
+        opener[3] = pair.0
+        w.out.clear()
+        w.out.push_bytes(opener)
+        w.last = w.keys.header_id(opener)
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        let header = std.bytes.Bytes.new()
+        put_array(mut header,1)
+        put_uint(mut header,revision)
+        let bad = descriptor_sample(b"\x82\x61x\x61x",b"\x81\x83\x00\x00\x01",b"\x80")
+        let id = emit(mut w,EXECUTABLE,header,bad)
+        let _ = w.commit()
+        let data = w.finish()
+        let whole = read(data,ReadOptions {})?
+        let live = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        let delivered = false
+        while at < data.len() {
+            if live.next(data,mut at)? is .Some(batch) {
+                for item in batch.items {
+                    if item.value is .Frame(found) && found == id { delivered = true }
+                }
+            }
+        }
+        let forward = live.finish()?
+        assert delivered && whole.left_out == 1 && forward.left_out == 1
+        let frame = whole.segments[0].frames[0]
+        assert frame.findings.len() == 1
+        if pair.0 > 3 {
+            assert frame.fold == .Opaque(.UnknownFrameType)
+            assert frame.findings[0].code == .UnknownEnumerationValue
+            assert frame.findings[0].reason == .Some(.UnknownFrameType)
+        } else {
+            assert frame.fold == .Opaque(.Malformed)
+            assert frame.findings[0].code == .MalformedValue
+            let reason = if revision == 1 { Reason.UnorderedOrRepeated } else { Reason.OutOfRange }
+            assert frame.findings[0].reason == .Some(reason)
+        }
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        frame.encode(mut a)
+        forward.segments[0].frames[0].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
+}
+
+test "P12 external authority cannot widen an operation or infer write access" {
+    let p = descriptor_sample(b"\x80",b"\x82\x83\x01\x00\x02\x83\x01\x02\x01",b"\x80")
+    let e = inspect_executable(p,false)?
+    let fields = [StateNumber { id: 1,count: 4,first: 0,width: 2,stride: 2,maximum: 3 }]
+    let g = NumericGrant { id: 1,first: 1,count: 2,readable: true }
+    admit_numeric(e,fields,g)?
+    g.writable = true
+    let write = try { admit_numeric(e,fields,g)? }
+    assert write is .Err(.Denied)
+    g.writable = false
+    g.count = 3
+    let outside = try { admit_numeric(e,fields,g)? }
+    assert outside is .Err(.Denied)
+    e.reads[1].first = 3
+    let gap = try { admit_numeric(e,fields,g)? }
+    assert gap is .Err(.Denied)
+    g.count = 1
+    e.reads[1].first = 4
+    let beyond = try { admit_numeric(e,fields,g)? }
+    assert beyond is .Err(.Denied)
+}
+
+test "P3 a frame referent resolves to an executable frame that neither names nor changes a state" {
+    for opaque in [false, true] {
+        let w = Writer.new()
+        write_iris(mut w, ["urn:asset"])
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x81\x01")
+        let descriptor = if opaque { descriptor_sample(b"\x82\x61x\x61x", b"\x80", b"\x80") }
+            else { descriptor_sample(b"\x80", b"\x80", b"\x80") }
+        let id = emit(mut w, EXECUTABLE, c, descriptor)
+        let binding = std.bytes.Bytes.new()
+        binding.push_bytes(b"\x81\x01")
+        let payload = std.bytes.Bytes.new()
+        payload.push_bytes(b"\x81\x82\x82\x01\x00\x82\x02")
+        put_bytes(mut payload, id)
+        let _ = emit(mut w, 6, binding, payload)
+        let name = w.commit()
+        let d = w.finish()
+        let r = read(d, ReadOptions {})?
+        let f = r.segments[0].frames[1]
+        assert f.fold == (if opaque { Fold.Opaque(.Malformed) } else { Fold.NotContent })
+        assert r.segments[0].frames[2].findings.is_empty()
+        assert graph_state(d, ReadOptions {}, id)? is .Missing
+        let selected = graph_state(d, ReadOptions {}, name)?
+        if opaque { assert selected is .Unavailable }
+        else {
+            let .Found(state) = selected else { fail BadIndexFixture {} }
+            assert state.content.bindings.len() == 1 && state.content.lines.is_empty()
+        }
+    }
+}

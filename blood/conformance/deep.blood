@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn deep_result(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let caps = c.field("capacities_read")?
+    let .Some(first) = caps.next_elem()? else { return false }
+    let options = gts.ReadOptions { capacity: read_capacity(first)? }
+    let .Some(second) = caps.next_elem()? else { return false }
+    let limit = read_capacity(second)?
+    if limit != read_capacity(c.field("capacity")?)? || caps.next_elem()? is .Some(_) { return false }
+    let .Ok(r) = try { gts.read(input, options)? } else { return false }
+    if r.segments.len() != 1 || !weight_reads(c.field("capacities_read")?, input, r)? { return false }
+    let .Some(content) = r.content else { return false }
+    let .Some(size) = r.segments[0].fold_size else { return false }
+    let .Some(stats) = r.labelling else { return false }
+    let budget = limit.labelled_bytes_per_read
+    if stats.weight != budget + 1 || r.segments[0].content_digest != r.content_digest { return false }
+    let .Present(digest) = r.content_digest else { return false }
+    let hex = std.enc.hex_str(digest)
+    out.push_str(",\"result\":{\"content_digest\":\"$hex\",\"Ddeep\":\"$hex\",\"weight\":${stats.weight},\"size\":$size")
+    out.push_str(",\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"bytes\":${input.len()}")
+    out.push_str(",\"second_read\":{\"labelled_bytes_per_read\":$budget,\"own_fold\":\"refusal_weight\",\"fold_of_the_file\":\"refusal_weight\"}")
+    let chain: Vec<u64> = []
+    let root: Option<u64> = .None
+    for i in 0..content.terms.len() {
+        if content.terms[i] is .Triple { .. } && !content.nested_positions.contains(i) {
+            if root is .Some(_) { return false }
+            root = .Some(i)
+        }
+    }
+    let .Some(top) = root else { return false }
+    let id = top
+    while content.terms[id] is .Triple { object, .. } {
+        chain.push(id)
+        id = object
+    }
+    let n = chain.len()
+    if n < 3 || n != content.nested_positions.len() + 1 { return false }
+    out.push_str(",\"n\":$n,\"nested_terms\":${n - 1}")
+    let key = gts.blake3.context_key("gts2 nested term")
+    let previous = std.bytes.Bytes.new()
+    for j in 1..n {
+        let index = chain[n - j]
+        let .Some(position) = content.nested_positions.get_cloned(index) else { return false }
+        let .Triple { subject, predicate, object } = content.terms[index] else { return false }
+        let message = std.bytes.Bytes.new()
+        gts.cbor.push_head(mut message, 4, 3)
+        for part in [subject, predicate, object] {
+            if content.terms[part] is .Iri(text) {
+                let iri = std.bytes.Bytes.new()
+                gts.cbor.push_head(mut iri, 4, 2)
+                snap_uint(mut iri, 1)
+                snap_text(mut iri, text)
+                let k = std.bytes.Bytes.new()
+                snap_bytes(mut k, iri)
+                snap_bytes(mut message, k)
+            } else {
+                if j == 1 || part != chain[n - j + 1] { return false }
+                snap_bytes(mut message, previous)
+            }
+        }
+        let h = gts.blake3.Hasher.derive(key)
+        h.update(message)
+        let d = h.finish()
+        if j == 1 || j == n - 1 {
+            let label = if j == 1 { "first_node" } else { "last_node" }
+            out.push_str(",\"$label\":{\"position\":$position,\"d\":\"${std.enc.hex_str(d)}\",\"preimage\":\"${std.enc.hex_str(message)}\"}")
+        }
+        previous = std.bytes.Bytes.new()
+        gts.cbor.push_head(mut previous, 4, 1)
+        snap_bytes(mut previous, d)
+    }
+    out.push_str("}")
+    true
+}

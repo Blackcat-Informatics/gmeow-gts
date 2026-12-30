@@ -1,0 +1,231 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// One nested read. Only its P7 encoding is delivered, never its content.
+pub struct NestedResult {
+    pub name: [u8;32]
+    pub depth: u64
+    pub capacity: Capacity
+    pub result: Result<Vec<u8>,ResultUnavailable>
+}
+
+/// Stop context outside the P7 result. Child numbers start at one.
+/// Zero means the outer read. Remaining credit is final only on success.
+pub struct BundleProgress {
+    pub child: u64 = 0
+    pub name: Option<[u8;32]> = .None
+    pub depth: u64 = 0
+    pub key_input: u64 = 0
+    pub own: u64 = 0
+    pub file: u64 = 0
+    pub remaining: Capacity = Capacity {}
+}
+
+priv struct BundleNode {
+    name: [u8;32]
+    depth: u64
+    report: Report
+    segment: Option<u64> = .None
+    counts: [u64;5] = [0;5]
+    children: Vec<DigestKey> = []
+    limited: bool = false
+    invalid: bool = false
+    deep: bool = false
+}
+
+priv fn bundle_one(d: [u8],options: ReadOptions,verification: VerificationKeys,input: SealingInput,
+    mut progress: BundleProgress) -> Report needs { ReadSignal } fails { ReadStopped,SealingInputRefused } {
+    let v = verifier(verification,options.capacity.cryptographic_units)?
+    let o = Openings {}
+    defer wipe_openings(mut o)
+    validate_sealing(mut v,input,mut o)?
+    progress.key_input += options.capacity.cryptographic_units - v.remaining
+    let pending = validated_input(d,options,mut v,input.segment_keys,mut o,.None)?
+    progress.own += pending.credit.own_units
+    progress.file += pending.credit.file_units
+    progress.remaining.items_per_read -= pending.state.count
+    progress.remaining.decoded_bytes_per_read -= pending.state.total
+    progress.remaining.rebuilt_bytes_per_read -= pending.rebuilt
+    progress.remaining.formed_bytes_per_read -= pending.state.formed.total
+    progress.remaining.labelled_bytes_per_read -= pending.credit.weight
+    progress.remaining.cryptographic_units = v.remaining
+    progress.remaining.labelling_units = pending.credit.remaining
+    finish_read(d,move pending,move v.keys)
+}
+
+priv fn nested_terms(fold: FoldContent) -> Vec<u64> {
+    let terms: Vec<u64> = []
+    for i in fold.visible_lines {
+        let .Quad(q) = fold.lines[i] else { continue }
+        if q.graph != .None { continue }
+        let .Iri(p) = fold.terms[q.predicate] else { continue }
+        let .Iri(o) = fold.terms[q.object] else { continue }
+        if p == RDF_TYPE && o == NESTED_FILE
+            && (fold.terms[q.subject] is .Iri(_) || fold.terms[q.subject] is .Blank { .. }) {
+            terms.push(q.subject)
+        }
+    }
+    move terms
+}
+
+priv fn bound_blob(fold: FoldContent,term: u64) -> Option<[u8;32]> {
+    let pin: Option<[u8;32]> = .None
+    for i in fold.visible_bindings {
+        let record = fold.bindings[i]
+        if record.slots.len() != 1 || record.slots[0] != .Term(term) { continue }
+        if pin is .Some(_) { return .None }
+        let .Some(.Blob(id)) = record.target else { return .None }
+        pin = .Some(id)
+    }
+    pin
+}
+
+priv fn bundle_node(move report: Report,name: [u8;32],depth: u64,seen: Map<DigestKey,u64>,
+    mut queue: Map<DigestKey,Vec<u8>>) -> BundleNode {
+    let node = BundleNode { name,depth,report: move report }
+    node.invalid = node.report.segments.is_empty()
+    for f in node.report.findings {
+        if f.code == .TornTail || f.code == .UndelimitableInput || f.code == .ReadFailed { node.invalid = true }
+        if f.code == .ExceedsCapacity { node.limited = true }
+    }
+    for i in 0..node.report.segments.len() {
+        let s = node.report.segments[i]
+        if s.header_identifier is .None { node.invalid = true }
+        if s.outcome == .Readable && s.profile == .Some(4) { node.segment = .Some(i) }
+        for f in s.findings { if f.code == .ExceedsCapacity { node.limited = true } }
+        for frame in s.frames {
+            for f in frame.findings { if f.code == .ExceedsCapacity { node.limited = true } }
+        }
+    }
+    if node.segment is .None || depth != 0 && node.invalid { return move node }
+    let .Some(fold) = node.report.content else { return move node }
+    let .Some(blobs) = node.report.blobs else { return move node }
+    for term in nested_terms(fold) {
+        let .Some(pin) = bound_blob(fold,term) else { node.counts[0] += 1
+            continue }
+        let .Some(blob) = (for i in 0..blobs.len() {
+            if blobs[i].digest == pin { break Option.Some(i) }
+        } else { Option.None }) else { node.counts[2] += 1
+            continue }
+        if blobs[blob].length > 4294967296 { node.counts[1] += 1
+            continue }
+        if blobs[blob].state == .Unchecked { continue }
+        if blobs[blob].state != .Complete { node.counts[2] += 1
+            continue }
+        let key = digest_key(pin)
+        node.children.push(key)
+        if depth == 4 || seen.contains(key) || queue.contains(key) { continue }
+        for s in node.report.segments {
+            for frame in s.frames {
+                for data in frame.verified {
+                    if data.kind == .Blob && data.digest == pin && !queue.contains(key) {
+                        queue.insert(key,data.bytes.clone())
+                    }
+                }
+            }
+        }
+    }
+    move node
+}
+
+priv fn nested_encode(r: Report) -> Vec<u8> fails { ResultUnavailable } {
+    let b = std.bytes.Bytes.new()
+    r.encode(mut b)?
+    b.into_vec()
+}
+
+/// Read a whole bundle under one shared allowance. A stopped read
+/// publishes no results. Progress identifies a stopping child.
+pub fn bundle_read(d: [u8],options: ReadOptions,verification: VerificationKeys,input: SealingInput,
+    mut progress: BundleProgress) -> Report needs { ReadSignal } fails { ReadStopped,SealingInputRefused } {
+    progress = BundleProgress { remaining: options.capacity.clone() }
+    let outer = bundle_one(d,options,verification,input,mut progress)?
+    let seen: Map<DigestKey,u64> = Map.new()
+    let queue: Map<DigestKey,Vec<u8>> = Map.new()
+    let nodes: Vec<BundleNode> = [bundle_node(move outer,[0;32],0,seen,mut queue)]
+    for depth in 1..5 {
+        let names: Vec<DigestKey> = []
+        for key in queue.keys_view() { names.push(key) }
+        names.sort_by { a,b => byte_order(digest_octets(a),digest_octets(b)) }
+        for key in names {
+            seen.insert(key,seen.len()+1)
+        }
+        for key in names {
+            let .Some(bytes) = queue.remove(key) else { assert false
+                continue }
+            let pin = digest_octets(key)
+            progress.child = nodes.len()
+            progress.name = .Some(pin)
+            progress.depth = depth
+            let child = ReadOptions { profiles: options.profiles,marks: options.marks,capacity: progress.remaining.clone() }
+            let report = bundle_one(bytes,child,verification,input,mut progress)?
+            nodes.push(bundle_node(move report,pin,depth,seen,mut queue))
+        }
+    }
+    // Edges can point to an earlier depth when a blob is shared.
+    // Propagate exclusions over all such paths before counting terms.
+    let changed = true
+    while changed {
+        changed = false
+        for j in 0..nodes.len() {
+            let i = nodes.len()-1-j
+            let limited = nodes[i].limited
+            let deep = nodes[i].deep
+            for key in nodes[i].children {
+                if seen.get_cloned(key) is .Some(k) {
+                    limited = limited || nodes[k].limited
+                    deep = deep || nodes[k].deep
+                } else { deep = true }
+            }
+            if limited != nodes[i].limited || deep != nodes[i].deep { changed = true }
+            nodes[i].limited = limited
+            nodes[i].deep = deep
+        }
+    }
+    for i in 0..nodes.len() {
+        let counts = nodes[i].counts
+        for key in nodes[i].children {
+            if seen.get_cloned(key) is .Some(k) {
+                if nodes[k].limited { continue }
+                if nodes[k].invalid { counts[3] += 1 }
+                else if nodes[k].deep { counts[4] += 1 }
+            } else { counts[4] += 1 }
+        }
+        if nodes[i].segment is .Some(s) {
+            for j in 0..options.profiles.bundle {
+                if counts[j] != 0 { nodes[i].report.segments[s].findings.push(violation(4,j+1,.None,.Some(counts[j]))) }
+            }
+            sort_findings(mut nodes[i].report.segments[s].findings)
+        }
+    }
+    let nested: Vec<NestedResult> = []
+    for i in 1..nodes.len() {
+        let n = nodes[i]
+        nested.push(NestedResult { name: n.name,depth: n.depth,capacity: n.report.capacity.clone(),result: try { nested_encode(n.report)? } })
+    }
+    for first in move nodes {
+        let result = move first.report
+        result.nested_results = move nested
+        return move result
+    }
+    assert false
+    fail .Cancelled
+}
+
+/// Append the companion list only when every nested result is encodable.
+pub fn Report.encode_nested(r: Report,mut out: std.bytes.Bytes) fails { ResultUnavailable } {
+    for child in r.nested_results {
+        if child.result is .Err(reason) { fail reason }
+    }
+    put_array(mut out,r.nested_results.len())
+    for child in r.nested_results {
+        put_array(mut out,3)
+        put_array(mut out,2)
+        put_uint(mut out,1)
+        put_bytes(mut out,child.name)
+        put_uint(mut out,child.depth)
+        if child.result is .Ok(bytes) { out.push_bytes(bytes) }
+    }
+}

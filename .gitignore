@@ -44,6 +44,9 @@ julia/*.cov
 julia/*.mem
 julia/coverage/
 
+# Blood
+blood/**/.blood/
+
 # Python
 python/.venv/
 python/dist/

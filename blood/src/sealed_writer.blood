@@ -1,0 +1,120 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Refusals before emitting a segment with encrypted content.
+@derive(Copy, Eq, Show)
+pub enum SealRefusal {
+    EmptyPack
+    EmptySegment
+    IneligibleFrame
+    ContextTooLong
+    PlaintextTooLong
+    KeyExhausted
+    InvalidRecipientKey
+    DuplicateRecipient
+    NoRecipients
+}
+
+priv fn sealed_record(
+    hashes: gts.hash.Contexts, kind: u64, content: [u8], payload: [u8],
+) -> std.bytes.Bytes fails { SealRefusal } {
+    let n = payload.len()
+    if n > MAX_PADDED { fail .PlaintextTooLong }
+    let size = 2 + content.len() + gts.cbor.head_size(n) * 2 + 34 + 2 + n
+    if size > MAX_PADDED { fail .PlaintextTooLong }
+    let encoded = std.bytes.Bytes.with_capacity(padded_length(size))
+    put_array(mut encoded, 6)
+    put_uint(mut encoded, kind)
+    encoded.push_bytes(content)
+    put_uint(mut encoded, n)
+    put_bytes(mut encoded, hashes.payload_digest(payload))
+    encoded.push_bytes(b"\x81\x01")
+    put_bytes(mut encoded, payload)
+    encoded.resize(padded_length(size), 0)
+    encoded
+}
+
+priv fn write_key(mut w: Writer, id: [u8; 32], context: [u8], count: u64, entries: [u8]) {
+    let content = std.bytes.Bytes.new()
+    content.push_bytes(b"\x82\x01")
+    put_uint(mut content, count)
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x82\x81\x83")
+    put_bytes(mut payload, id)
+    put_uint(mut payload, 1)
+    put_bytes(mut payload, context)
+    put_array(mut payload, count)
+    payload.push_bytes(entries)
+    let _ = emit(mut w, KEYS, content, payload)
+}
+
+priv fn write_seal(mut w: Writer, sk: [u8; 32], id: [u8; 32], context: [u8], move padded: std.bytes.Bytes) {
+    let ordinal = w.peaks.count - 1
+    let ad = seal_ad(w.opener_id, id, context, 0, ordinal)
+    let sv: [u8; 32] = [0; 32]
+    let ciphertext = seal_plaintext(sk, ad, padded, mut sv)
+    padded.zeroize()
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 3)
+    put_uint(mut content, 0)
+    put_uint(mut content, ordinal)
+    put_bytes(mut content, sv)
+    let _ = emit(mut w, SEALED, content, ciphertext)
+}
+
+/// Encode one full P8 §8.3 run. The ordinal in each entry belongs to
+/// the sealed output, including every preceding member index.
+priv fn member_index(
+    hashes: gts.hash.Contexts, first: u64, mut locations: Vec<PackLocation>,
+) -> std.bytes.Bytes fails { SealRefusal } {
+    sort_locations(mut locations)
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_uint(mut content, first)
+    put_uint(mut content, locations.len())
+    let entries = std.bytes.Bytes.new()
+    defer entries.zeroize()
+    put_array(mut entries, locations.len())
+    for loc in locations {
+        put_array(mut entries, 3)
+        put_bytes(mut entries, loc.digest)
+        put_uint(mut entries, loc.frame)
+        put_uint(mut entries, loc.member)
+        if entries.len() > MAX_PADDED { fail .PlaintextTooLong }
+    }
+    sealed_record(hashes, 10, content, entries)?
+}
+
+/// Prepare one committed pack and its member index without writing
+/// a clear copy of the pack to a segment.
+priv fn prepare_pack(move p: Pack) -> SealPlan fails { SealRefusal } {
+    defer p.directory.zeroize()
+    defer p.bodies.zeroize()
+    if p.count == 0 { fail .EmptyPack }
+    if p.bodies.len() > MAX_PADDED || p.directory.len() > MAX_PADDED - p.bodies.len() { fail .PlaintextTooLong }
+    let fields = pack_fields(p)
+    defer fields.1.zeroize()
+    let locations: Vec<PackLocation> = []
+    for loc in p.locations {
+        locations.push(PackLocation { digest: loc.digest, frame: 1, member: loc.member })
+    }
+    let plan = SealPlan { opener: Writer.new() }
+    errdefer wipe_plan(mut plan)
+    plan.frames.push(PlannedSeal { data: sealed_record(p.keys, 9, fields.0, fields.1)? })
+    let _ = index_run(mut plan, 0, 0, mut locations)?
+    move plan
+}
+
+/// Write a complete segment with one key, one pack, its encrypted member
+/// index and a commit. Supply an independent key identifier and a context
+/// unique across uses of this key in different files. Reserve two seals
+/// under the shared P8 §6.4 count before calling. Pass the number used
+/// before the reservation. A failed call returns no segment.
+pub fn Pack.finish_sealed(
+    move p: Pack, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
+) -> Vec<u8> fails { SealRefusal } {
+    let plan = prepare_pack(move p)?
+    plan.finish(segment_key, key_id, context, prior_seals)?
+}

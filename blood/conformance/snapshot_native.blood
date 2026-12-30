@@ -1,0 +1,162 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn frame_pin(d: [u8], pin: [u8; 32]) -> bool fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 11)?
+    let w = gts.cbor.Walker.new()
+    for i in 0..6 {
+        let .Complete { end } = w.walk(d, at) else { return false }
+        at = end
+    }
+    let s = gts.cbor.read_fixed(d, mut at, 32)?
+    d[s.from..s.to] == pin[..]
+}
+
+priv layer NativeSource(data: [u8], withheld: Option<[u8; 32]>): gts.RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> {
+        if offset > data.len() || length > data.len() - offset { return .None }
+        let d = data[offset..offset+length]
+        if withheld is .Some(pin) && try { frame_pin(d, pin)? } is .Ok(true) { return .None }
+        .Some(d.to_vec())
+    }
+}
+
+priv fn emit_matches(mut out: std.bytes.Bytes, name: str, matches: gts.SnapshotMatches) {
+    out.push_str(",\"$name\":[")
+    for i in 0..matches.rows.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str(std.json.encode(matches.rows[i][..].to_vec()))
+    }
+    out.push_str("]")
+}
+
+priv fn native_query(mut out: std.bytes.Bytes, d: [u8], layout: gts.SnapshotManifest, q: std.json.Cursor, scoped: bool)
+    -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let order = q.field("order")?.as_u64()?
+    let p = q.field("prefix")?
+    let prefix: Vec<u64> = []
+    while p.next_elem()? is .Some(v) { prefix.push(v.as_u64()?) }
+    let named = if q.opt_field("named_only")? is .Some(n) { n.as_bool()? } else { false }
+    let withheld: Option<[u8; 32]> = if q.opt_field("withheld")? is .Some(w) { .Some(proof_digest(w)?) } else { .None }
+    if scoped {
+        let full = gts.SnapshotWork {}
+        let .Ok(all) = provide { gts.RangeSource.Bytes(d) } { try { layout.scan(mut full, order, prefix, named)? } } else { return false }
+        if !all.missing.is_empty() { return false }
+        emit_matches(mut out, "rows", all)
+    }
+    let work = gts.SnapshotWork {}
+    let .Ok(found) = provide { NativeSource(d, withheld) } { try { layout.scan(mut work, order, prefix, named)? } } else { return false }
+    if scoped {
+        if found.missing.len() != 1 || Option.Some(found.missing[0]) != withheld { return false }
+        emit_matches(mut out, "partial", found)
+    } else {
+        let status = if !found.missing.is_empty() { "incomplete" } else if found.rows.is_empty() { "absent" } else { "exact" }
+        out.push_str(",\"outcome\":\"$status\"")
+        emit_matches(mut out, "rows", found)
+    }
+    true
+}
+
+priv fn native_job(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, operation: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let raw = checked_load(root, m, name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let desc = std.json.Cursor.new(raw.bytes)
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    if operation == "layout" { return native_layout(mut out,root,m,name,desc)? }
+    let parts = operation.split_once("/") catch { _ => { fail BadExpectation {} } }
+    if parts.before == "certification" {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        let cases = desc.field("certification")?
+        for i in 0..index { let _ = next_part(mut cases)? }
+        let row = next_part(mut cases)?
+        let file = next_part(mut row)?.as_str()?.clone()
+        let pin = proof_digest(next_part(mut row)?)?
+        let source = native_source(root,m,name,desc,"source.bin")?
+        let data = checked_load(root,m,resolve_input(m,name,file)?)?
+        return provide { gts.RangeSource.Bytes(data.bytes) } { native_certification(mut out,data.bytes,pin,source)? }
+    }
+    let scoped = parts.before == "graph_scoped"
+    if !scoped && parts.before != "queries" && parts.before != "lookups" { return false }
+    let meta = desc.field(if scoped { "graph_scoped" } else { "manifest" })?
+    let pin = if scoped { proof_digest(meta.field("manifest")?)? } else { proof_digest(desc.field("pin")?)? }
+    let start = meta.field("start")?.as_u64()?
+    let length = meta.field(if scoped { "encoded" } else { "encoded_length" })?.as_u64()?
+    let decoded = meta.field(if scoped { "decoded" } else { "decoded_length" })?.as_u64()?
+    let file = if scoped { "graph-scoped.bin" } else { "snapshot.bin" }
+    let source = checked_load(root, m, resolve_input(m, name, file)?)?
+    let work = gts.SnapshotWork {}
+    let .Ok(layout) = provide { gts.RangeSource.Bytes(source.bytes) } {
+        try { gts.pinned_manifest(mut work, source.bytes.len(), pin, start, length, decoded)? }
+    } else { return false }
+    let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+    let rows = if scoped { meta.field("queries")? } else { desc.field(parts.before)? }
+    for i in 0..index { let _ = next_part(mut rows)? }
+    let q = next_part(mut rows)?
+
+    if parts.before == "lookups" {
+        out.push_str(",\"lookup_result\":{")
+        let op = q.field("op")?.as_str()?.clone()
+        provide { gts.RangeSource.Bytes(source.bytes) } {
+            if op == "lookup" {
+                let term = hex_field(q, "term")?
+                match try { layout.lookup_term(mut work, term)? } {
+                    .Ok(rank) => { out.push_str("\"id\":$rank") }
+                    .Err(.Absent) => { out.push_str("\"outcome\":\"absent\"") }
+                    _ => { return false }
+                }
+            } else if op == "resolve" {
+                let rank = q.field("id")?.as_u64()?
+                let .Ok(term) = try { layout.resolve_term(mut work, rank, 1048576)? } else { return false }
+                out.push_str("\"term\":\"${std.enc.hex_str(term)}\"")
+            } else { fail BadExpectation {} }
+        }
+        out.push_str("}")
+        return true
+    }
+    native_query(mut out, source.bytes, layout, q, scoped)?
+}
+
+priv fn last_layout(d: [u8], pin: [u8; 32]) -> (u64,u64,u64) fails { BadExpectation, gts.cbor.Violation } {
+    let w = gts.cbor.Walker.new()
+    let at: u64 = 0
+    while at < d.len() {
+        let .Complete { end } = w.walk(d, at) else { fail BadExpectation {} }
+        if end == d.len() && frame_pin(d[at..end], pin)? {
+            let p = at+1
+            for i in 0..5 {
+                let .Complete { end: next } = w.walk(d, p) else { fail BadExpectation {} }
+                p = next
+            }
+            return (at,end-at,gts.cbor.read_uint(d, mut p)?)
+        }
+        at = end
+    }
+    fail BadExpectation {}
+}
+
+priv fn native_source(root: str, m: CorpusManifest, name: str, desc: std.json.Cursor, file: str)
+    -> gts.SnapshotProjection needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let input = checked_load(root, m, resolve_input(m, name, file)?)?
+    let state = proof_digest(desc.field("source_state")?)?
+    let .Ok(.Found(selected)) = try { gts.graph_state(input.bytes, gts.ReadOptions {}, state)? } else { fail BadExpectation {} }
+    gts.snapshot_projection(selected, .Visible, gts.Capacity {}) catch { _ => { fail BadExpectation {} } }
+}
+
+priv fn native_certification(mut out: std.bytes.Bytes, d: [u8], pin: [u8; 32], source: gts.SnapshotProjection)
+    -> bool needs { gts.RangeSource } fails { BadExpectation } {
+    let (start,length,decoded) = last_layout(d,pin) catch { _ => { fail BadExpectation {} } }
+    let work = gts.SnapshotWork {}
+    let .Ok(layout) = try { gts.pinned_manifest(mut work,d.len(),pin,start,length,decoded)? } else { return false }
+    let .Ok(certified) = try { layout.certify(mut work,source)? } else { return false }
+    let status = if certified { "certified" } else { "not certified" }
+    out.push_str(",\"status\":\"$status\"")
+    true
+}

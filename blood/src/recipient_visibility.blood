@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P8 §6.10 scope of one local source selection. The caller authenticates
+/// the history, source digest and publication bootstrap independently.
+/// The bootstrap binds the representation, opener, key id and context.
+@derive(Eq)
+pub struct RecipientScope {
+    pub principal: str
+    pub history: [u8; 32]
+    pub source_sha256: [u8; 32]
+    pub state: [u8; 32]
+    pub audience: [u8; 32]
+    pub projection: u64
+    pub variant: u64
+    pub bootstrap_sha256: [u8; 32]
+    pub policy_generation: u64
+    pub source_key_generation: u64
+    pub publication_key_generation: u64
+}
+
+/// A complete source fold retained within one authorized context.
+/// This establishes local visibility only. Publication authority
+/// and the correspondence of a projection require separate checks.
+pub struct RecipientVisibility {
+    priv valid: bool = true
+    priv scope: RecipientScope
+    priv selected: GraphState
+}
+
+/// Read the selected source under the caller's keys. A different source,
+/// absent authorization or unavailable state yields no admission.
+/// Invalid opening inputs and budget stops propagate to the caller.
+pub fn recipient_visibility(
+    source: [u8], scope: RecipientScope, authorized: bool, options: ReadOptions,
+    keys: VerificationKeys, sealing: SealingInput,
+) -> Option<RecipientVisibility> fails { ReadStopped, SealingInputRefused } {
+    if !authorized || std.crypto.sha256(source) != scope.source_sha256 { return .None }
+    let selected = graph_state_with_sealing(source, options, keys, sealing, scope.state)?
+    let .Found(state) = selected else { return .None }
+    .Some(RecipientVisibility { scope: scope.clone(), selected: move state })
+}
+
+/// Visit the selected state only on an exact scope match and current
+/// authorization. A refusal permanently invalidates this admission.
+/// Update the generation on every change of policy or key access.
+pub fn RecipientVisibility.visit_current(
+    mut admission: RecipientVisibility, current: RecipientScope, authorized: bool,
+    visit: GraphState -> (),
+) -> bool {
+    if !authorized || admission.scope != current {
+        admission.valid = false
+        return false
+    }
+    if !admission.valid { return false }
+    visit(admission.selected)
+    true
+}
+
+/// Open a complete, locally pinned publication inside an authorized
+/// context. Only a single intact segment with a keys frame, one or
+/// more sealed snapshot blocks and a final valid commit reaches the
+/// visitor. The visitor checks the bootstrap, authority and layout
+/// before disclosing any result. It must keep plaintext private.
+/// A refused input or exhausted budget fails the operation.
+pub fn visit_private_snapshot(
+    data: [u8], pin: [u8; 32], capacity: Capacity, input: SealingInput,
+    visit: (SegmentReport, [Vec<u8>]) -> bool,
+) -> bool needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    if std.crypto.sha256(data) != pin { return false }
+    let v = verifier(VerificationKeys {}, capacity.cryptographic_units)?
+    let o = Openings { collect_snapshots: true }
+    defer wipe_openings(mut o)
+    validate_sealing(mut v, input, mut o)?
+    let report = read_validated(data, ReadOptions { capacity: capacity.clone() }, move v, input.segment_keys, mut o)?
+    if report.segments.len() != 1 || report.left_out != 0 || !report.visible.complete()
+        || o.snapshots.is_empty() { return false }
+    let s = report.segments[0]
+    if s.items != s.frames.len() + 1 || s.integrity != .Intact || s.registry_version != .Some(REGISTRY_VERSION)
+        || s.frames.len() != o.snapshots.len() + 2 || s.committed_frames != s.frames.len()
+        || s.frames[0].frame_type != .Some(KEYS) || s.frames[s.frames.len() - 1].frame_type != .Some(COMMIT) { return false }
+    for i in 1..s.frames.len() - 1 {
+        if s.frames[i].frame_type != .Some(SEALED) || s.frames[i].fold != .Folded { return false }
+    }
+    visit(s, o.snapshots)
+}

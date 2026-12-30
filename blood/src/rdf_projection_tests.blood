@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "RDF projection merges reifier and annotation collisions without asserting the quoted triple" {
+    let c = FoldContent {
+        terms: [.Iri("urn:r"), .Iri(RDF_REIFIES), .Triple { subject: 3, predicate: 4, object: 5 },
+            .Iri("urn:s"), .Iri("urn:p"), .Iri("urn:o"), .Iri("urn:g")],
+    }
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(6) }
+    c.lines = [.Quad(q), .Reifier { reifier: 0, triple: 2, graph: .Some(6) },
+        .Annotation(Annotation { row: q, count: 3 })]
+    c.visible_lines = [1, 2]
+    for scope in [ProjectionScope.Visible, .Whole] {
+        let result = c.rdf(scope)
+        assert result.quads.len() == 1 && result.quads.contains(q)
+        assert result.empty_graph_names.len() == 0
+    }
+    c.visible_lines = [2]
+    assert c.rdf(.Visible).quads.contains(q)
+    c.visible_lines = [1]
+    assert c.rdf(.Visible).quads.contains(q)
+}
+
+test "RDF projection omits a fully hidden graph and keeps only explicit visible empty names" {
+    let c = FoldContent {
+        terms: [.Iri("urn:r"), .Triple { subject: 0, predicate: 2, object: 0 }, .Iri("urn:p"),
+            .Iri("urn:g"), .Iri("relative"), .Blank { source: [0x82, 0, 0x41, 120], position: .None }],
+        lines: [.Reifier { reifier: 0, triple: 1, graph: .Some(3) }, .EmptyGraph(4), .EmptyGraph(5)],
+        visible_lines: [1],
+    }
+    let visible = c.rdf(.Visible)
+    assert visible.quads.len() == 0
+    assert visible.empty_graph_names.len() == 1 && visible.empty_graph_names.contains(4)
+    let whole = c.rdf(.Whole)
+    let q = Quad { subject: 0, predicate: c.terms.len(), object: 1, graph: .Some(3) }
+    assert whole.quads.len() == 1 && whole.quads.contains(q)
+    assert whole.empty_graph_names.len() == 2 && whole.empty_graph_names.contains(5)
+    assert !whole.empty_graph_names.contains(3)
+}
+
+test "Projected import preserves lexical case and empty names through both visibility scopes" {
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    let other = Quad { subject: 0, predicate: 1, object: 3, graph: .None }
+    let state = GraphState {
+        name: [0; 32], first_segment: 0, segment: 0, position: 0,
+        visible_content: VisibleContent {}, blobs: [], values: [], verified: [],
+        content: FoldContent {
+            terms: [.Iri("s"), .Iri("p"),
+                .Language { lexical: "x", language: "EN", direction: .None },
+                .Language { lexical: "x", language: "en", direction: .None },
+                .Iri("g"), .Iri("hidden")],
+            lines: [.Annotation(Annotation { row: q, count: 3 }), .Quad(q),
+                .Quad(other), .EmptyGraph(4), .EmptyGraph(5)],
+            visible_lines: [0, 2, 3],
+        },
+    }
+    for scope in [ProjectionScope.Visible, .Whole] {
+        let .Ok(actual) = try { snapshot_projection(state, scope, Capacity {})? } else {
+            assert false
+            return
+        }
+        let plain = state.clone()
+        plain.content.lines = [.Quad(other), .EmptyGraph(4), .Quad(q)]
+        plain.content.visible_lines = [0, 1, 2]
+        if scope is .Whole {
+            plain.content.lines.push(.EmptyGraph(5))
+            plain.content.visible_lines.push(3)
+        }
+        let n: u64 = if scope is .Whole { 2 } else { 1 }
+        assert actual.rows.len() == 2 && actual.graphs.len() == n
+        assert actual.terms.len() == 4 + n
+        assert actual.terms[actual.terms.len()-2].scalar == b"\x84\x02\x61x\x02\x62EN"
+        assert actual.terms[actual.terms.len()-1].scalar == b"\x84\x02\x61x\x02\x62en"
+        for (_, count) in actual.graphs { assert count == 0 }
+        for variant in [ProjectionScope.Visible, .Whole] {
+            let .Ok(imported) = try { snapshot_projection(plain, variant, Capacity {})? } else {
+                assert false
+                return
+            }
+            assert imported.digest == actual.digest
+            assert imported.rows == actual.rows && imported.graphs == actual.graphs
+        }
+    }
+}
+
+test "RDF import retains a relative empty name and nonstandard literal texts byte for byte" {
+    let q = Quad { subject: 0, predicate: 1, object: 3, graph: .None }
+    let state = GraphState {
+        name: [0; 32], first_segment: 0, segment: 0, position: 0,
+        visible_content: VisibleContent {}, blobs: [], values: [], verified: [],
+        content: FoldContent {
+            terms: [.Iri("s"), .Iri("p"), .Iri("g"),
+                .Language { lexical: "a\n", language: "NO TAG", direction: .Some(.RightToLeft) },
+                .Iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"),
+                .Typed { lexical: "x", datatype: 4 }],
+            lines: [.EmptyGraph(2), .Quad(q),
+                .Quad(Quad { subject: 0, predicate: 1, object: 5, graph: .None })],
+            visible_lines: [0],
+        },
+    }
+    let .Ok(empty) = try { snapshot_projection(state,.Visible,Capacity {})? } else {
+        assert false
+        return
+    }
+    assert empty.rows.is_empty() && empty.graphs == [(1,0)]
+    assert empty.terms.len() == 1 && empty.terms[0].scalar == b"\x82\x01\x61g"
+    let .Ok(all) = try { snapshot_projection(state,.Whole,Capacity {})? } else {
+        assert false
+        return
+    }
+    assert all.rows.len() == 2 && all.graphs == [(1,0)]
+    assert all.terms[all.terms.len()-2].scalar == b"\x84\x02\x62a\n\x04\x66NO TAG"
+    assert all.terms[all.terms.len()-1].scalar == b"\x84\x02\x61x\x01\x78\x35http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+}
+
+test "P3 source order after refusal changes no projected quad" {
+    let w = Writer.new()
+    let h = std.bytes.Bytes.new()
+    h.push_bytes(b"\x84\x00\x82\x82\x01\x02\x82\x03\x03\x02\x10")
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x82\x84\x01\x82\x00\x09\x82\x0a\x01\x4bhttp://e/po\x82\x03\x83\x42ab\x41z\x42aa\x80")
+    let _ = emit(mut w,1,h,d)
+    quad_frame(mut w,3,b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x01\x00\x00\x83\x02\x01\x01")
+    let _ = w.commit()
+    let file = w.finish()
+    assert std.enc.hex_str(std.crypto.sha256(file)) == "6b958ab1390205bb3a21aa1315854f6d57364c2c949e15b068a89fe0d0ac1f88"
+    let sources = ["8200417a","8200426161","8200426162"]
+    for limit in [1u64,3] {
+        let report = read(file,ReadOptions { capacity: Capacity { labelled_lines: limit } })?
+        let .Some(fold) = report.content else { fail BadExample {} }
+        assert fold.lines.len() == 3 && fold.terms.len() == 5
+        assert fold.terms[0] == .Iri("http://e/o") && fold.terms[1] == .Iri("http://e/p")
+        assert (report.content_digest is .Present(_)) == (limit == 3)
+        if limit == 1 {
+            assert report.findings[0].reason == .Some(.RefusalSize)
+            for i in 0..3 {
+                let .Quad(q) = fold.lines[i] else { fail BadExample {} }
+                let .Blank { source,position } = fold.terms[q.subject] else { fail BadExample {} }
+                assert std.enc.hex_str(source) == sources[i] && position == .None
+            }
+        }
+        for scope in [ProjectionScope.Visible,.Whole] {
+            let projection = fold.rdf(scope)
+            assert projection.empty_graph_names.is_empty() && projection.quads.len() == 3
+            let seen: Set<str> = Set.new()
+            for q in projection.quads.items_view() {
+                assert q.predicate == 1 && q.object == 0 && q.graph == .None
+                let .Blank { source,.. } = fold.terms[q.subject] else { fail BadExample {} }
+                assert seen.insert(std.enc.hex_str(source))
+            }
+            for source in sources { assert seen.contains(source) }
+        }
+    }
+}
+
+test "P3 import of a reifier and a counted annotation keeps the projection and loses the binding" {
+    let w = Writer.new()
+    let h = std.bytes.Bytes.new()
+    h.push_bytes(b"\x84\x00\x82\x82\x01\x07\x82\x04\x01\x02\x10")
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x82\x84\x01\x87\x00\x09\x09\x09\x09\x09\x09\x87\x0a\x01\x01\x01\x01\x01\x01\x50http://e/spogrqv\x84\x04\x81\x00\x81\x01\x81\x02\x80")
+    let _ = emit(mut w,1,h,d)
+    for kind in [3u64,4] {
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x82\x02\x01")
+        let row = std.bytes.Bytes.new()
+        if kind == 3 { row.push_bytes(b"\x83\x81\x82\x82\x02\x03\x01\x81\x04\x81\x07") }
+        else { row.push_bytes(b"\x85\x81\x82\x82\x02\x03\x01\x81\x04\x81\x05\x81\x06\x81\x03") }
+        let _ = emit(mut w,kind,header,row)
+    }
+    let _ = w.blob(b"abc",.None)
+    let count = std.bytes.Bytes.new()
+    count.push_bytes(b"\x81\x01")
+    let binding = std.bytes.Bytes.new()
+    binding.push_bytes(b"\x81\x82\x82\x01\x00\x82\x01\x82\x01\x58\x20")
+    binding.push_bytes(std.enc.hex_decode_vec("fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab")?)
+    let _ = emit(mut w,6,count,binding)
+    let _ = w.commit()
+    let file = w.finish()
+    assert std.enc.hex_str(std.crypto.sha256(file)) == "3df267a784cbaca173a0f0ab327303fd6684f8aa8299415c475a5fa964eef3e1"
+    let r = read(file,ReadOptions {})?
+    let .Present(original) = r.content_digest else { fail BadExample {} }
+    let .Some(content) = r.content else { fail BadExample {} }
+    assert content.bindings.len() == 1 && content.lines.len() == 2
+    assert content.lines[1] is .Annotation(a) && a.count == 3
+    let state = GraphState {
+        name: [0;32],first_segment: 0,segment: 0,position: 0,content,
+        visible_content: VisibleContent {},blobs: [],values: [],verified: [],
+    }
+    for scope in [ProjectionScope.Visible,.Whole] {
+        let q = state.content.rdf(scope)
+        assert q.quads.len() == 2 && q.empty_graph_names.is_empty()
+        let plain = state.clone()
+        plain.content = FoldContent { terms: state.content.terms.clone(),visible_lines: [0,1] }
+        plain.content.terms.push(.Iri(RDF_REIFIES))
+        for row in q.quads.items_view() { plain.content.lines.push(.Quad(row)) }
+        let again = plain.content.rdf(scope)
+        assert again.quads.len() == 2 && again.empty_graph_names.is_empty()
+        for row in q.quads.items_view() { assert again.quads.contains(row) }
+        let imported = snapshot_projection(state,scope,Capacity {})?
+        let repeated = snapshot_projection(plain,scope,Capacity {})?
+        assert imported.rows == repeated.rows && imported.graphs == repeated.graphs
+        assert imported.digest == repeated.digest && imported.digest != original
+    }
+}

@@ -1,0 +1,166 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn recipient_keys(
+    mut keys: gts.SealingInput, materials: std.json.Cursor, cases: std.json.Cursor, principal: str,
+) fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let offered = cases.field("keys")?.field(principal)?
+    while offered.next_elem()? is .Some(role) {
+        let entry = materials.field("segment_keys")?.field(role.as_str()?)?
+        keys.segment_keys.push(gts.SegmentKey {
+            key_id: key_id(hex_field(entry, "id")?)?, segment_key: key_id(hex_field(entry, "test_key")?)?,
+        })
+    }
+}
+
+priv fn recipient_source(
+    source: [u8], materials: std.json.Cursor, cases: std.json.Cursor, principal: str, selector: str,
+) -> gts.StateSelection fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let id = key_id(hex_field(materials.field("source_selectors")?, selector)?)?
+    let keys = gts.SealingInput {}
+    defer keys.wipe()
+    recipient_keys(mut keys, materials, cases, principal)?
+    gts.graph_state_with_sealing(source, gts.ReadOptions {}, gts.VerificationKeys {}, keys, id) catch {
+        _ => { fail BadExpectation {} }
+    }
+}
+
+priv fn source_projection(mut out: std.bytes.Bytes, selected: gts.StateSelection) -> bool {
+    if selected is .Unavailable {
+        out.push_str(",\"visible\":null,\"empty_graphs\":null")
+        return true
+    }
+    let .Found(state) = selected else { return false }
+    let visible: Vec<str> = []
+    let empty: Vec<str> = []
+    let prefix = "https://example.org/"
+    let fold = state.content
+    for i in fold.visible_lines {
+        match fold.lines[i] {
+            .Quad(q) => {
+                let .Iri(s) = fold.terms[q.subject] else { return false }
+                let .Iri(p) = fold.terms[q.predicate] else { return false }
+                let .Iri(o) = fold.terms[q.object] else { return false }
+                if q.graph != .None || p != "https://example.org/p" || !s.starts_with(prefix)
+                    || !o.starts_with(prefix) { return false }
+                visible.push(s[prefix.len()..].clone())
+            }
+            .EmptyGraph(g) => {
+                let .Iri(iri) = fold.terms[g] else { return false }
+                if !iri.starts_with(prefix) { return false }
+                empty.push(iri[prefix.len()..].clone())
+            }
+            _ => { return false }
+        }
+    }
+    visible.sort()
+    empty.sort()
+    out.push_str(",\"visible\":${std.json.encode(visible)},\"empty_graphs\":${std.json.encode(empty)}")
+    true
+}
+
+priv fn grant_contains(policy: std.json.Cursor, role: str, principal: str) -> bool fails { std.json.Bad } {
+    let names = policy.field(role)?
+    while names.next_elem()? is .Some(name) {
+        if name.as_str()? == principal { return true }
+    }
+    false
+}
+
+priv fn recipient_table(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, cases: std.json.Cursor, selector: str,
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let parts = selector.split_once("/") catch { _ => { fail BadExpectation {} } }
+    let index: Option<u64> = try { std.num.parse_u64(parts.after)? }
+    let .Some(n) = index else { fail BadExpectation {} }
+    let rows = cases.field(parts.before)?
+    for _ in 0..n {
+        if rows.next_elem()? is .None { fail BadExpectation {} }
+    }
+    let .Some(row) = rows.next_elem()? else { fail BadExpectation {} }
+    let .Some(first) = row.next_elem()? else { fail BadExpectation {} }
+    let actor = first.as_str()?.clone()
+    if parts.before == "output_candidates" {
+        let policy = cases.field("release_policy")?
+        let holders = policy.field(actor)?
+        let allowed = true
+        while holders.next_elem()? is .Some(holder) {
+            let principal = holder.as_str()?
+            if !grant_contains(policy, "A", principal)? || !grant_contains(policy, "B", principal)? { allowed = false }
+        }
+        out.push_str(",\"allowed\":${std.json.encode(allowed)}")
+        return true
+    }
+    let source = checked_load(root, m, "P8/snapshot-recipient/source.bin")?
+    let materials = checked_load(root, m, "P8/snapshot-recipient/materials.json")?
+    let inputs = std.json.Cursor.new(materials.bytes)
+    if parts.before == "cache" || parts.before == "visibility_reuse" {
+        return visibility_case(mut out, parts.before, mut row, actor, cases, inputs, source)?
+    }
+    if parts.before == "private_queries" {
+        let .Some(subject) = row.next_elem()? else { fail BadExpectation {} }
+        let publication = checked_load(root, m, "P8/snapshot-recipient/publication.bin")?
+        return private_query(mut out, publication.bytes, source.bytes, inputs, cases, actor, subject.as_str()?)?
+    }
+    if parts.before != "source" { return false }
+    let .Some(state) = row.next_elem()? else { fail BadExpectation {} }
+    let result = recipient_source(source.bytes, inputs, cases, actor, state.as_str()?)?
+    source_projection(mut out, result)
+}
+
+priv fn visibility_case(
+    mut out: std.bytes.Bytes, group: str, mut row: std.json.Cursor, actor: str, cases: std.json.Cursor,
+    materials: std.json.Cursor, source: CheckedFile,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let selectors = materials.field("source_selectors")?
+    let policy = cases.field("release_policy")?
+    let principal = if group == "cache" { actor.clone() } else { "reviewer" }
+    let scope = gts.RecipientScope {
+        principal: principal.clone(), source_sha256: key_id(std.enc.hex_decode_vec(source.hash)?)?,
+        audience: key_id(hex_field(materials, "audience")?)?, history: key_id(hex_field(materials, "history")?)?,
+        state: key_id(hex_field(selectors, "final")?)?, projection: 1, variant: 1,
+        bootstrap_sha256: std.crypto.sha256(hex_field(materials, "bootstrap")?),
+        policy_generation: 1, source_key_generation: 1, publication_key_generation: 1,
+    }
+    let current = scope.clone()
+    let active = true
+    if group == "cache" {
+        let .Some(old) = row.next_elem()? else { fail BadExpectation {} }
+        scope.policy_generation = old.as_u64()?
+        let .Some(next) = row.next_elem()? else { fail BadExpectation {} }
+        current.principal = next.as_str()?.clone()
+        let .Some(now) = row.next_elem()? else { fail BadExpectation {} }
+        current.policy_generation = now.as_u64()?
+    } else {
+        let .Some(state) = row.next_elem()? else { fail BadExpectation {} }
+        current.state = key_id(hex_field(selectors, state.as_str()?)?)?
+        let .Some(history) = row.next_elem()? else { fail BadExpectation {} }
+        if history.as_str()? == "other" { current.history = [0; 32] }
+        let .Some(audience) = row.next_elem()? else { fail BadExpectation {} }
+        if audience.as_str()? == "other" { current.audience = [0; 32] }
+        let .Some(generation) = row.next_elem()? else { fail BadExpectation {} }
+        current.policy_generation = generation.as_u64()?
+        let .Some(access) = row.next_elem()? else { fail BadExpectation {} }
+        current.source_key_generation = access.as_u64()?
+        let .Some(auth) = row.next_elem()? else { fail BadExpectation {} }
+        active = auth.as_bool()?
+    }
+    let keys = gts.SealingInput {}
+    defer keys.wipe()
+    recipient_keys(mut keys, materials, cases, principal)?
+    let eligible = grant_contains(policy, "R", principal)?
+    let admitted = gts.recipient_visibility(source.bytes, scope, eligible, gts.ReadOptions {}, gts.VerificationKeys {}, keys) catch { _ => { fail BadExpectation {} } }
+    let .Some(cache) = admitted else { return false }
+    let authorized = active && grant_contains(policy, "R", current.principal)?
+    let visible = false
+    let allowed = cache.visit_current(current, authorized, { view => visible = view.name == current.state })
+    if visible != allowed { return false }
+    if !allowed && cache.visit_current(scope, true, { _ => visible = true }) { return false }
+    if visible != allowed { return false }
+    out.push_str(",\"allowed\":${std.json.encode(allowed)}")
+    true
+}

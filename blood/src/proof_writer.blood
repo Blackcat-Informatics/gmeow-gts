@@ -1,0 +1,87 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Compute a P5 root for an opener followed by ordinary identifiers.
+/// An empty sequence has no root.
+pub fn proof_root(ids: [[u8; 32]]) -> ProofRoot fails { ProofRefusal } {
+    if ids.is_empty() { fail .InvalidInterval }
+    let p = empty_peaks()
+    for id in ids { push_leaf(mut p, id) }
+    ProofRoot { count: p.count, digest: range_root(p) }
+}
+
+/// The prover visits disjoint perfect subtrees. Reuse a single
+/// logarithmic stack and retain no table of internal nodes.
+priv fn put_tree(mut out: std.bytes.Bytes, mut p: Peaks, ids: [[u8; 32]]) {
+    p.hashes.clear()
+    p.count = 0
+    for id in ids { push_leaf(mut p, id) }
+    assert p.hashes.len() == 1
+    put_bytes(mut out, p.hashes[0])
+}
+
+priv fn put_subtrees(mut out: std.bytes.Bytes, mut p: Peaks, ids: [[u8; 32]], parts: [Subtree]) {
+    for part in parts { put_tree(mut out, mut p, ids[part.first..part.first + part.width]) }
+}
+
+/// Encode an inclusion proof. The opener has index zero. Reject an
+/// index outside the supplied sequence.
+pub fn inclusion_proof(ids: [[u8; 32]], index: u64) -> Vec<u8> fails { ProofRefusal } {
+    if index >= ids.len() { fail .InvalidInterval }
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, 3)
+    put_uint(mut out, ids.len())
+    put_uint(mut out, index)
+    let peaks = decompose(0, ids.len())
+    let t = containing_peak(peaks, index)
+    put_array(mut out, peaks[t].height + peaks.len() - 1)
+    let p = empty_peaks()
+    let width: u64 = 1
+    for i in 0..peaks[t].height {
+        let sibling = (index / width ^ 1) * width
+        put_tree(mut out, mut p, ids[sibling..sibling + width])
+        width *= 2
+    }
+    put_subtrees(mut out, mut p, ids, peaks[..t])
+    put_subtrees(mut out, mut p, ids, peaks[t + 1..])
+    out.into_vec()
+}
+
+/// Encode a consistency proof from a nonempty prefix to all leaves.
+/// An equal count is valid. An empty or longer prefix is refused.
+pub fn consistency_proof(ids: [[u8; 32]], old_count: u64) -> Vec<u8> fails { ProofRefusal } {
+    if old_count == 0 || old_count > ids.len() { fail .InvalidInterval }
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, 3)
+    put_uint(mut out, old_count)
+    put_uint(mut out, ids.len())
+    let prefix = decompose(0, old_count)
+    let suffix = decompose(old_count, ids.len())
+    put_array(mut out, prefix.len() + suffix.len())
+    let p = empty_peaks()
+    put_subtrees(mut out, mut p, ids, prefix)
+    put_subtrees(mut out, mut p, ids, suffix)
+    out.into_vec()
+}
+
+/// Encode a range proof for the nonempty half-open interval
+/// [first, end). Reject reversed bounds and missing leaves.
+pub fn range_proof(ids: [[u8; 32]], first: u64, end: u64) -> Vec<u8> fails { ProofRefusal } {
+    if first >= end || end > ids.len() { fail .InvalidInterval }
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, 4)
+    put_uint(mut out, first)
+    put_uint(mut out, end)
+    put_uint(mut out, ids.len())
+    let left = decompose(0, first)
+    let right = decompose(end, ids.len())
+    put_array(mut out, left.len() + right.len())
+    let p = empty_peaks()
+    put_subtrees(mut out, mut p, ids, left)
+    put_subtrees(mut out, mut p, ids, right)
+    out.into_vec()
+}

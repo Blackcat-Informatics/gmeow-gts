@@ -1,0 +1,550 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "distribution checks respect the selected prefix across segments" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(1), false)
+    let bytes = w.finish()
+    let other = Writer.new()
+    for byte in other.finish() { bytes.push(byte) }
+    let p = ProfileChecks.new()
+    assert !p.select(1, 0) && !p.select(2, 9)
+    assert p.select(1, 1)
+    let first = read(bytes, ReadOptions { profiles: p })?
+    let a = first.segments[0].findings
+    assert a.len() == 1 && a[0] == violation(1, 1, .None, .None)
+    assert p.select(1, 2) && !p.select(1, 6)
+    let both = read(bytes, ReadOptions { profiles: p })?
+    let b = both.segments[0].findings
+    assert b.len() == 2 && b[1] == violation(1, 2, .None, .Some(2))
+}
+
+test "stream parity becomes due after the reaching item only for check two" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+    let data: Vec<u8> = []
+    for i in 0..2 * SPAN_MAX { data.push(71) }
+    let _ = w.blob(data, .None)
+    let end = w.out.len()
+    let _ = w.commit()
+    let bytes = w.finish()
+    let p = ProfileChecks.new()
+    assert p.select(3, 1)
+    let first = read(bytes, ReadOptions { profiles: p })?
+    assert first.segments[0].frames[0].findings.is_empty()
+    assert p.select(3, 2)
+    let prefix = read(bytes[0..end], ReadOptions { profiles: p })?
+    for f in prefix.segments[0].frames[0].findings { assert f.code != .ProfileViolation }
+    let full = read(bytes, ReadOptions { profiles: p })?
+    let list = full.segments[0].frames[0].findings
+    assert list.len() == 1 && list[0] == violation(3, 2, .Some(1), .Some(2))
+    let walk = ForwardRead.new(Capacity {})
+    walk.select_profiles(p)?
+    let at: u64 = 0
+    while at < end { let _ = walk.next(bytes[..end], mut at)? }
+    walk.visit({ point =>
+        for f in point.segments[0].frames[0].findings { assert f.code != .ProfileViolation }
+    })?
+    while at < bytes.len() { let _ = walk.next(bytes, mut at)? }
+    let result = walk.finish()?
+    assert result.segments[0].frames[0].findings == list
+}
+
+priv fn evidence_writer() -> Writer {
+    start_segment(gts.hash.Contexts.new(), false, .None, .Some(2), false)
+}
+
+test "evidence distinguishes an unsigned commit from a malformed list and an untrusted signature" {
+    let p = ProfileChecks.new()
+    assert p.select(2, 8)
+    let w = evidence_writer()
+    let _ = w.commit()
+    let plain = read(w.out, ReadOptions { profiles: p })?
+    assert plain.segments[0].frames[0].findings == [violation(2, 4, .Some(1), .None)]
+    let bytes = w.out.clone().into_vec()
+    bytes[bytes.len() - 1] = 0
+    let malformed = read(bytes, ReadOptions { profiles: p })?
+    let frame = malformed.segments[0].frames[0]
+    assert frame.findings[0].code == .MalformedValue && frame.signatures.is_empty()
+    for issue in frame.findings {
+        assert issue != violation(2, 4, .Some(1), .None) && issue != violation(2, 5, .Some(1), .None)
+    }
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    w.sign_last_deterministic(key)?
+    let algorithm = w.signature_start + 2
+    let signed = w.finish()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let capacity = Capacity { cryptographic_units: 640 }
+    let trusted = read_with_keys(signed, ReadOptions { profiles: p, capacity }, keys)?
+    assert trusted.segments[0].frames[0].authenticated
+    assert trusted.segments[0].frames[0].findings.is_empty()
+    let unknown = read(signed, ReadOptions { profiles: p })?
+    let f = unknown.segments[0].frames[0]
+    assert f.signatures.len() == 1 && !f.signatures[0].authenticated
+    assert f.findings[f.findings.len() - 1] == violation(2, 5, .Some(1), .None)
+    assert p.select(2, 4)
+    let limited = read(signed, ReadOptions { profiles: p })?
+    for finding in limited.segments[0].frames[0].findings { assert finding.code != .ProfileViolation }
+    assert p.select(2, 6)
+    // A foreign registry can carry a signature algorithm unknown here.
+    signed[3] = 4
+    signed[algorithm] = 3
+    let foreign = read(signed, ReadOptions { profiles: p })?
+    let findings = foreign.segments[0].frames[0].findings
+    assert findings.contains(violation(2, 6, .Some(1), .Some(1)))
+    assert findings.contains(violation(2, 4, .Some(1), .None))
+}
+
+test "evidence counts a long tail and places one suppression finding on the last evidence segment" {
+    let w = evidence_writer()
+    for i in 0..1026 { let _ = w.external(b"source", .None) }
+    let bytes = w.finish()
+    let next = evidence_writer()
+    append(mut bytes, next.finish())
+    let other = Writer.new()
+    other.iri_graph(IriGraph { iris: ["p"] })?
+    suppress_term(mut other, b"\x82\x01\x01")
+    append(mut bytes, other.finish())
+    let p = ProfileChecks.new()
+    assert p.select(2, 8)
+    let r = read(bytes, ReadOptions { profiles: p })?
+    let s = r.segments[0]
+    assert s.frames[1024].findings.contains(violation(2, 2, .Some(1025), .Some(1026)))
+    assert s.frames[0].findings.contains(violation(2, 3, .Some(1), .Some(1026)))
+    assert s.findings == [violation(2, 8, .None, .None)]
+    let issues = r.segments[1].findings
+    assert issues.contains(violation(2, 1, .None, .None))
+    assert issues.contains(violation(2, 7, .None, .Some(1)))
+    assert issues.contains(violation(2, 8, .None, .None))
+    assert !r.segments[2].findings.contains(violation(2, 7, .None, .Some(1)))
+}
+
+test "stream interval reports the first excess position and final count through commit healing" {
+    let p = ProfileChecks.new()
+    assert p.select(3, 1)
+    for count in 199..203 {
+        let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+        for _ in 0..count { let _ = w.blob(b"x", .None) }
+        let _ = w.commit()
+        let id = w.out.len() - 2
+        let bytes = w.finish_with_parity()
+        bytes[id] ^= 1
+        let whole = read(bytes, ReadOptions { profiles: p })?
+        let forward = observe_forward(bytes, Capacity {}, p, VerificationKeys {}, true)?.into_report()
+        let frames = forward.segments[0].frames
+        assert frames[count].link == .Healed
+        let hits: u64 = 0
+        for i in 0..frames.len() {
+            for f in frames[i].findings {
+                if f.code != .ProfileViolation { continue }
+                hits += 1
+                assert i == 200 && f == violation(3, 1, .Some(201), .Some(count))
+                assert whole.segments[0].frames[i].findings.contains(f)
+            }
+        }
+        assert hits == (if count > 200 { 1 } else { 0 })
+    }
+}
+
+priv fn outer_bundle(child: [u8]) -> Vec<u8> fails { Refused } {
+    let w = start_segment(gts.hash.Contexts.new(),false,.None,.Some(4),false)
+    let pin = w.blob(child,.None)
+    let graph = IriGraph {
+        iris: ["urn:child","http://www.w3.org/1999/02/22-rdf-syntax-ns#type","https://w3id.org/gts/pf/bundle#NestedFile"],
+        quads: [Quad { subject: 0,predicate: 1,object: 2,graph: .None }],empty_graphs: [],
+    }
+    w.iri_graph(graph)?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x81\x82\x82\x01\x00\x82\x01\x82\x01")
+    put_bytes(mut p,pin)
+    let _ = emit(mut w,6,c,p)
+    let _ = w.commit()
+    w.finish()
+}
+
+test "PF-bundle reads to depth four and propagates an unread fifth child" {
+    let base = Writer.new()
+    let _ = base.commit()
+    let d = base.finish()
+    for i in 0..4 { d = outer_bundle(d)? }
+    let p = ProfileChecks.new()
+    assert p.select(4,5)
+    let options = ReadOptions { profiles: p }
+    let four = read(d,options)?
+    assert four.nested_results.len() == 4
+    assert four.segments[0].findings.is_empty()
+    for i in 0..4 {
+        assert four.nested_results[i].depth == i+1
+        assert four.nested_results[i].result is .Ok(_)
+    }
+    let five = read(outer_bundle(d)?,options)?
+    assert five.nested_results.len() == 4
+    assert five.segments[0].findings.contains(violation(4,5,.None,.Some(1)))
+}
+
+test "PF-dist a verified file requires all checks and a complete whole read even without any violation" {
+    let w = Writer.new()
+    let _ = w.blob(b"body",.None)
+    let _ = w.commit()
+    let source = w.finish()
+    let product = compact(source,ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let checks = ProfileChecks.new()
+    assert read(bytes,ReadOptions {})?.distribution() == .Inconclusive
+    for n in 1..=5 {
+        assert checks.select(1,n)
+        let report = read(bytes,ReadOptions { profiles: checks })?
+        assert report.segments[0].registry_version == .Some(3)
+        assert report.distribution() == (if n == 5 { Distribution.Verified } else { .Inconclusive })
+    }
+    let options = ReadOptions { profiles: checks }
+    let walk = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    while at < bytes.len() { let _ = walk.next(bytes,mut at)? }
+    assert walk.finish()?.distribution() == .Inconclusive
+    assert read(source,options)?.distribution() == .Refuted
+    assert read([],options)?.distribution() == .Refuted
+    let first = provide { ReadSignal.Clear } {
+        read_generations(b"\xa1\x61v\x01",options,VerificationKeys {},SealingInput {})?
+    }
+    assert first.distribution() == .Refuted
+    let torn = bytes.clone()
+    torn.push(0x81)
+    assert read(torn,options)?.distribution() == .Refuted
+    let short = ReadOptions { profiles: checks,capacity: Capacity { items_per_read: 1 } }
+    assert read(source,short)?.distribution() == .Inconclusive
+    let failed = ReadOptions { profiles: checks,failure: .Some(ReadFailure { offset: source.len(),length: 17 }) }
+    assert read(source,failed)?.distribution() == .Inconclusive
+}
+
+test "PF-dist refuting facts survive incomplete verification except on failed and count-limited reads" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let options = ReadOptions { profiles: checks }
+    let w = Writer.new()
+    let _ = w.blob(b"body",.None)
+    let _ = w.commit()
+    let product = compact(w.finish(),ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let small = ReadOptions { profiles: checks,capacity: Capacity { decoded_bytes_per_read: 0 } }
+    assert read(bytes,small)?.distribution() == .Inconclusive
+    let pair = bytes.clone()
+    append(mut pair,bytes)
+    let report = read(pair,small)?
+    assert report.segments.len() == 2 && report.distribution() == .Refuted
+    for s in report.segments {
+        let seen: u64 = 0
+        for finding in s.findings {
+            if finding == violation(1,2,.None,.Some(2)) { seen += 1 }
+        }
+        assert seen == 1
+    }
+    let begins: u64 = 0
+    for finding in report.segments[1].findings { if finding.code == .LineageBegins { begins += 1 } }
+    assert begins == 1
+    let whole = read(bytes,options)?
+    whole.segments[0].canonical_result.storage = .Differs
+    assert whole.distribution() == .Verified
+    whole.visible.unopened_sealed = 1
+    assert whole.distribution() == .Inconclusive
+    whole.visible.unopened_sealed = 0
+    whole.content_digest = .Absent
+    assert whole.distribution() == .Inconclusive
+    whole.segments[0].frames[0].findings.push(violation(1,3,.Some(1),.Some(67108865)))
+    assert whole.distribution() == .Refuted
+}
+
+test "PF-dist each condition of a verified file changes the verdict on its own" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let options = ReadOptions { profiles: checks }
+    let w = Writer.new()
+    let _ = w.blob(b"body",.None)
+    let _ = w.commit()
+    let product = compact(w.finish(),ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let apart = Difference { check: .Header,position: 1 }
+    for n in 0..24 {
+        let r = read(bytes,options)?
+        assert r.distribution() == .Verified
+        let expected = Distribution.Inconclusive
+        if n == 0 { r.segments[0].header_identifier = .None }
+        if n == 1 { r.segments[0].canonical_result.claimed = false }
+        if n == 2 { r.segments[0].canonical_result.structure = .ExceedsCapacity }
+        if n == 3 { r.segments[0].canonical_result.labelling = .LabellingRefused }
+        if n == 4 { r.segments[0].content_digest = .Present([7; 32]) }
+        if n == 5 { r.segments[0].offset = 1 }
+        if n == 6 { r.segments[0].integrity = .IntactUnchecked }
+        if n == 7 { r.segments[0].integrity = .NotChecked }
+        if n == 8 { r.visible.unfolded_suppress = 1 }
+        if n == 9 { r.segments[0].findings.push(Finding { code: .ProfileNotChecked }) }
+        if n == 10 { r.segments[0].frames[0].findings.push(Finding { code: .ProfileNotChecked }) }
+        if n == 11 { r.segments[0].findings.push(Finding { code: .ExceedsCapacity }) }
+        if n == 12 { r.segments[0].frames[0].findings.push(Finding { code: .ExceedsCapacity }) }
+        if n == 13 { r.findings.push(Finding { code: .ExceedsCapacity }) }
+        if n == 14 { r.segments[0].canonical_result.labelling = .EncoderNotHeld }
+        if n >= 15 { expected = .Refuted }
+        if n == 15 { r.segments[0].profile = .None }
+        if n == 16 { r.segments[0].profile = .Some(2) }
+        if n == 17 { r.segments[0].canonical_result.structure = .Failed(apart) }
+        if n == 18 { r.segments[0].canonical_result.labelling = .Failed(apart) }
+        if n == 19 { r.segments[0].integrity = .Damaged }
+        if n == 20 { r.findings.push(Finding { code: .TornTail }) }
+        if n == 21 { r.findings.push(Finding { code: .UndelimitableInput }) }
+        if n == 22 { r.segments[0].findings.push(violation(1,1,.None,.None)) }
+        if n == 23 { r.segments[0].frames[0].findings.push(violation(1,5,.Some(1),.None)) }
+        assert r.distribution() == expected
+        // An unfinished verification never cancels a refuting fact.
+        r.visible.unopened_sealed = 1
+        assert r.distribution() == expected
+        // A failed read says nothing about the bytes it did not reach.
+        r.findings.push(Finding { code: .ReadFailed })
+        assert r.distribution() == .Inconclusive
+    }
+    let r = read(bytes,options)?
+    // Another profile's violation and the authenticity leave the verdict unchanged.
+    r.segments[0].findings.push(violation(2,1,.None,.None))
+    assert r.segments[0].authenticity == .Unauthenticated && r.distribution() == .Verified
+}
+
+test "PF-dist ceilings admit an element of two to the 26 and refuse one byte more without decoding it" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let options = ReadOptions {
+        profiles: checks,
+        capacity: Capacity { stored_bytes_per_frame: 134217728,decoded_bytes_per_frame: 134217728 },
+    }
+    // The external content holds 45 bytes beside its media type.
+    for over in 0..2 {
+        let media = std.text.repeat("m",67108864 - 45 + over)
+        let w = Writer.new()
+        let _ = w.external(b"",.Some(media.clone()))
+        let _ = w.commit()
+        let source = w.finish()
+        let plain = compact(source,options,CompactOptions {})?
+        let .Written(canonical) = plain.result else { fail BadIndexFixture {} }
+        let large = read(canonical,options)?
+        assert large.segments[0].canonical_result.structure == .Verified
+        assert large.segments[0].canonical_result.labelling == .Verified
+        let refused = false
+        let _ = compact(source,options,CompactOptions { profile: .Some(1) }) catch {
+            CompactError.NoDistribution => {
+                refused = true
+                plain
+            }
+            e => { fail e }
+        }
+        assert refused == (over == 1)
+        let direct = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+        let _ = direct.external(b"",.Some(media))
+        let findings = read(direct.finish(),options)?.segments[0].frames[0].findings
+        let expected = violation(1,4,.Some(1),.Some(67108865))
+        assert findings.contains(expected) == (over == 1)
+        let seen: u64 = 0
+        for f in findings { if f.code == .ProfileViolation { assert f == expected; seen += 1 } }
+        assert seen == over
+    }
+}
+
+test "PF-dist reports a frame over both ceilings beside each capacity finding" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let w = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+    let _ = w.blob(Vec.filled<u8>(67108865,7),.None)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let wide = Capacity { stored_bytes_per_frame: 134217728 }
+    let findings = read(bytes,ReadOptions { capacity: wide,profiles: checks })?.segments[0].frames[0].findings
+    assert findings.contains(violation(1,3,.Some(1),.Some(67108865)))
+    assert findings.contains(violation(1,4,.Some(1),.Some(67108865)))
+    let decoded = false
+    for f in findings { if f.code == .ExceedsCapacity && f.reason == .Some(.DecodedSize) { decoded = true } }
+    assert decoded
+    let minimum = read(bytes,ReadOptions { profiles: checks })?.segments[0].frames[0].findings
+    let stored = false
+    for f in minimum { if f.code == .ExceedsCapacity && f.reason == .Some(.StoredSize) { stored = true } }
+    assert stored && minimum.contains(violation(1,4,.Some(1),.Some(67108865)))
+}
+
+test "PF-dist finds a keys or sealed frame type as read in every registry and none in an untyped item" {
+    let checks = ProfileChecks.new()
+    assert checks.select(1,4)
+    let four = ReadOptions { profiles: checks }
+    assert checks.select(1,5)
+    let five = ReadOptions { profiles: checks }
+    for kind in [17u64,18,3] {
+        let w = start_segment(gts.hash.Contexts.new(),false,.None,.Some(1),false)
+        let content = std.bytes.Bytes.new()
+        content.push_bytes(b"\x81\x01")
+        let start = w.out.len()
+        let _ = emit(mut w,kind,content,b"")
+        let bytes = w.finish()
+        for registry in [3u8,4] {
+            bytes[3] = registry
+            let expected = violation(1,5,.Some(1),.None)
+            assert read(bytes,five)?.segments[0].frames[0].findings.contains(expected) == (kind != 3)
+            assert !read(bytes,four)?.segments[0].frames[0].findings.contains(expected)
+            // A transparent frame is judged as any frame.
+            bytes[start + 4] = 0xf5
+            assert read(bytes,five)?.segments[0].frames[0].findings.contains(expected) == (kind != 3)
+            bytes[start + 4] = 0xf4
+        }
+        // The type element is null, so the item has no type to judge.
+        bytes[3] = 3
+        assert bytes[start + 2] == (if kind == 17 { 17u8 } else if kind == 18 { 18 } else { 3 })
+        bytes[start + 2] = 0xf6
+        let malformed = false
+        for f in read(bytes,five)?.segments[0].frames[0].findings {
+            assert f.code != .ProfileViolation
+            if f.code == .MalformedValue { malformed = true }
+        }
+        assert malformed
+    }
+}
+
+test "PF-dist changes only its header and what the header determines in a canonical file" {
+    let w = Writer.new()
+    let _ = w.blob(b"body",.Some("text/plain"))
+    w.iri_graph(IriGraph { iris: ["urn:a"],quads: [Quad { subject: 0,predicate: 0,object: 0,graph: .None }] })?
+    let _ = w.commit()
+    let source = w.finish()
+    let plain = compact(source,ReadOptions {},CompactOptions {})?
+    let marked = compact(source,ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(a) = plain.result else { fail BadIndexFixture {} }
+    let .Written(b) = marked.result else { fail BadIndexFixture {} }
+    // The worked header of section 7, thirteen bytes.
+    assert b[..13] == b"\x87\x01\x02\x03\x01\x82\x02\x01\x82\x02\x01\x81\x01"
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let x = read(a,ReadOptions {})?
+    let y = read(b,ReadOptions { profiles: checks })?
+    let bare = read(b,ReadOptions {})?
+    assert y.segments.len() == 1 && y.segments[0].canonical_result.claimed
+    assert x.content_digest == y.content_digest && y.content_digest is .Present(_)
+    assert x.segments[0].frames.len() == y.segments[0].frames.len()
+    for i in 0..x.segments[0].frames.len() {
+        let f = x.segments[0].frames[i]
+        let g = y.segments[0].frames[i]
+        assert f.frame_type == g.frame_type && f.position == g.position
+        assert g.frame_type != .Some(17) && g.frame_type != .Some(18)
+        assert g.findings == bare.segments[0].frames[i].findings
+    }
+    // Without the profile the read is the same except for one information finding.
+    assert y.segments[0].findings.is_empty() && bare.segments[0].findings.len() == 1
+    let only = bare.segments[0].findings[0]
+    assert only == Finding { code: .ProfileNotChecked,subject: .Some(.Profile(1)),step: 21 }
+    assert bare.content_digest == y.content_digest && bare.end == y.end
+}
+
+test "PF-dist a verified file can name blobs that it does not hold" {
+    let w = Writer.new()
+    let _ = w.external(b"elsewhere",.None)
+    let _ = w.commit()
+    let product = compact(w.finish(),ReadOptions {},CompactOptions { profile: .Some(1) })?
+    let .Written(bytes) = product.result else { fail BadIndexFixture {} }
+    let checks = ProfileChecks.new()
+    assert checks.select(1,5)
+    let report = read(bytes,ReadOptions { profiles: checks })?
+    let .Some(blobs) = report.blobs else { fail BadIndexFixture {} }
+    assert blobs.len() == 1 && blobs[0].state == .External
+    assert report.distribution() == .Verified && report.segments[0].authenticity == .Unauthenticated
+}
+
+test "PF-dist the worked finding has the printed 27 bytes" {
+    let out = std.bytes.Bytes.new()
+    violation(1,3,.Some(5),.Some(67108865)).encode(mut out)
+    assert out.len() == 27
+    assert out == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x01\x82\x02\x03\x82\x02\x05\x81\x01\x81\x01\x82\x02\x1a\x04\x00\x00\x01"
+}
+
+test "PF-evidence a writer that commits every Ne frames, signs each commit and ends on a commit raises no evidence violation" {
+    let checks = ProfileChecks.new()
+    assert checks.select(2,4)
+    let options = ReadOptions { profiles: checks }
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = evidence_writer()
+    for i in 0..1024 {
+        let _ = w.blob(b"x",.None)
+        if i == 1023 {
+            let _ = w.commit()
+            w.sign_last_deterministic(key)?
+        }
+    }
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish()
+    let report = read(bytes,options)?
+    for f in report.segments[0].frames {
+        for g in f.findings { assert g.code != .ProfileViolation }
+    }
+    for g in report.segments[0].findings { assert g.code != .ProfileViolation }
+}
+
+test "evidence takes the authentication of a sealed suppression from the frame that carries it" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let p = ProfileChecks.new()
+    assert p.select(2, 8)
+    for signed in [false, true] {
+        let w = evidence_writer()
+        raw_key(mut w, id, 1, 0, b"")
+        let inner = sealed_record(w.keys, SUPPRESS, b"\x81\x00", b"\x80")?
+        write_seal(mut w, sk, id, b"x", move inner)
+        if signed { w.sign_last_deterministic(key)? }
+        let _ = w.commit()
+        let file = w.finish()
+        let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        defer input.wipe()
+        let r = read_with_sealing(file, ReadOptions { profiles: p }, keys, input)?
+        assert r.segments[0].frames[1].fold == .Folded && r.segments[0].frames[1].authenticated == signed
+        assert r.segments[0].findings.contains(violation(2, 7, .None, .Some(1))) != signed
+    }
+}
+
+/// The findings of one profile check over the file.
+priv fn check_findings(r: SegmentReport, profile: u64, check: u64) -> u64 {
+    let n: u64 = 0
+    for f in r.findings {
+        if f.subject == .Some(.ProfileCheck { profile, check }) { n += 1 }
+    }
+    n
+}
+
+test "P1 a check over the whole file joins a resumed segment to the segments before it" {
+    // Two prefixes of equal length: one suppresses, the other binds.
+    for (profile, check) in [(2u64, 7u64), (6, 1)] {
+        let counts: Vec<u64> = []
+        for suppress in [true, false] {
+            let w = Writer.new()
+            w.iri_graph(IriGraph { iris: ["p"] })?
+            if suppress { suppress_term(mut w, b"\x82\x01\x01") }
+            let _ = w.commit()
+            let file = w.finish()
+            let start = file.len()
+            let next = append_segment(mut file, ReadOptions {}, [HostileMark { strains: 2 }], .Some(profile))?
+            let _ = next.commit()
+            append(mut file, next.finish())
+            let p = ProfileChecks.new()
+            assert p.select(profile, if profile == 2 { 8 } else { 1 })
+            let r = read(file, ReadOptions { profiles: p })?
+            assert r.segments.len() == 2 && r.segments[1].offset == start && r.segments[1].opener is .Resync { .. }
+            assert check_findings(r.segments[0], profile, check) == 0
+            counts.push(check_findings(r.segments[1], profile, check))
+        }
+        // The later segment reports the frame of the earlier one.
+        assert counts.view_of() == [1, 0]
+    }
+}

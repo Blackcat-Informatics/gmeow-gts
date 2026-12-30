@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// The codes of the registry that this engine implements.
+namespace gts
+
+/// The registry version that this engine implements.
+pub const REGISTRY_VERSION: u64 = 3
+
+/// The reason of a finding. `code` gives its value in the registry.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    DataShard
+    ParityShard
+    TooManyErasures
+    VerifyFailed
+    Count
+    Length
+    Order
+    Inclusion
+    ConsistencyOldRoot
+    ConsistencyNewRoot
+    ConsistencyDiverged
+    Range
+    Consistency
+    UnknownCodec
+    UnknownFrameType
+    UnknownSignatureAlgorithm
+    KeyNotHeld
+    KeyMismatch
+    ValueLength
+    CompositeClassicalFailed
+    CompositePostQuantumFailed
+    NotDeterministic
+    WrongType
+    WrongLength
+    OutOfRange
+    UnregisteredValue
+    UnorderedOrRepeated
+    InconsistentCounts
+    ForbiddenCombination
+    CodecConstraint
+    PayloadDigest
+    DecodedLength
+    BlobLength
+    BlobDigest
+    Chunk
+    Term
+    Value
+    Blob
+    Frame
+    GraphState
+    StateUnavailable
+    Quad
+    Reifier
+    Graph
+    ReifierBinding
+    Annotation
+    Binding
+    TotalRebuilt
+    TotalFormed
+    RefusalSize
+    RefusalWeight
+    RefusalWidth
+    RefusalLimit
+    RefusalTermNode
+    Padding
+    SealedOrdinal
+    SealedMembers
+    FailedOpenings
+    Aead
+    Commitment
+    DecodeFailed
+    IndexHead
+    IndexRoot
+    IndexOffsets
+    IndexDigest
+    IndexMembers
+    IndexDirectory
+    IndexLocator
+    DecodedSize
+    StoredSize
+    Head
+    Ordinal
+    UnknownItemKind
+    TotalDecoded
+    ItemCount
+    SnapshotLocator
+    NestingDepth
+    ReferenceTarget
+    SummaryRange
+    SummaryMembership
+    StringIndex
+    SourceIndex
+    SourceDamaged
+    SourceNotDecodable
+    UnrepresentableTerm
+    UnrepresentableFrame
+    SourceNotDeterministic
+    SourceExceedsCapacity
+    ContentMismatch
+    Canonical(CanonicalCheck)
+}
+
+pub fn Reason.code(r: Reason) -> u64 {
+    match r {
+        .DataShard => 40
+        .ParityShard => 41
+        .TooManyErasures => 42
+        .VerifyFailed => 43
+        .Count => 44
+        .Length => 45
+        .Order => 46
+        .Inclusion => 47
+        .ConsistencyOldRoot => 48
+        .ConsistencyNewRoot => 49
+        .ConsistencyDiverged => 50
+        .Range => 51
+        .Consistency => 52
+        .UnknownCodec => 1
+        .UnknownFrameType => 2
+        .UnknownSignatureAlgorithm => 53
+        .KeyNotHeld => 54
+        .KeyMismatch => 57
+        .ValueLength => 58
+        .CompositeClassicalFailed => 63
+        .CompositePostQuantumFailed => 64
+        .NotDeterministic => 3
+        .WrongType => 4
+        .WrongLength => 5
+        .OutOfRange => 6
+        .UnregisteredValue => 7
+        .UnorderedOrRepeated => 8
+        .InconsistentCounts => 9
+        .ForbiddenCombination => 10
+        .CodecConstraint => 11
+        .PayloadDigest => 12
+        .DecodedLength => 13
+        .BlobLength => 14
+        .BlobDigest => 15
+        .Chunk => 24
+        .Term => 25
+        .Value => 26
+        .Blob => 27
+        .Frame => 28
+        .GraphState => 29
+        .StateUnavailable => 88
+        .Quad => 34
+        .Reifier => 35
+        .Graph => 36
+        .ReifierBinding => 37
+        .Annotation => 38
+        .Binding => 39
+        .TotalRebuilt => 89
+        .TotalFormed => 90
+        .RefusalSize => 85
+        .RefusalWeight => 91
+        .RefusalWidth => 32
+        .RefusalLimit => 33
+        .RefusalTermNode => 92
+        .Padding => 93
+        .SealedOrdinal => 94
+        .SealedMembers => 95
+        .FailedOpenings => 96
+        .Aead => 97
+        .Commitment => 98
+        .DecodeFailed => 16
+        .IndexHead => 17
+        .IndexRoot => 18
+        .IndexOffsets => 19
+        .IndexDigest => 20
+        .IndexMembers => 21
+        .IndexDirectory => 22
+        .IndexLocator => 23
+        .DecodedSize => 30
+        .StoredSize => 31
+        .Head => 55
+        .Ordinal => 56
+        .UnknownItemKind => 84
+        .TotalDecoded => 86
+        .ItemCount => 87
+        .SnapshotLocator => 99
+        .NestingDepth => 100
+        .SummaryRange => 101
+        .SummaryMembership => 102
+        .ReferenceTarget => 103
+        .StringIndex => 104
+        .SourceIndex => 105
+        .SourceDamaged => 77
+        .SourceNotDecodable => 78
+        .UnrepresentableTerm => 79
+        .UnrepresentableFrame => 80
+        .SourceNotDeterministic => 81
+        .SourceExceedsCapacity => 82
+        .ContentMismatch => 83
+        .Canonical(check) => 64 + check.code()
+    }
+}
+
+/// The kind of event that a finding reports. `code` gives its value in the registry.
+@derive(Copy, Eq, Show)
+pub enum FindingCode {
+    EmptyInput
+    NotThisFormat
+    UnsupportedGeneration
+    UnsupportedRegistryVersion
+    UnknownEnumerationValue
+    UnsupportedCritical
+    MalformedValue
+    UndelimitableInput
+    TornTail
+    ReadFailed
+    ChainBreak
+    HealedLink
+    DamagedFrame
+    StoredCheckMismatch
+    CommitCountMismatch
+    CommitRootMismatch
+    UncommittedTail
+    IndexClaimFailed
+    MissingDependency
+    UnreferencedUnit
+    ConflictingDeclaration
+    ExceedsCapacity
+    DeclaredOrderViolated
+    ForwardReference
+    PositionConstraint
+    IllFormedTerm
+    OpaqueTerm
+    LabellingRefused
+    CanonicalViolated
+    SuppressionUnmatched
+    BindingUnanchored
+    ParityDamaged
+    ParityMismatch
+    ParityUnexplained
+    ParityStale
+    RepairFailed
+    Repaired
+    UnprotectedTail
+    ProofMalformed
+    ProofFailed
+    ProofHolds
+    SignatureInvalid
+    SignatureUnverified
+    LineageBegins
+    LineageMismatch
+    ProfileViolation
+    ConversionStopped
+    ProfileNotChecked
+    SegmentKeyNotHeld
+    UnwrapFailed
+    KeyConflict
+    SealFailed
+    SealScopeViolated
+}
+
+pub fn FindingCode.code(c: FindingCode) -> u64 {
+    match c {
+        .EmptyInput => 1
+        .NotThisFormat => 2
+        .UnsupportedGeneration => 3
+        .UnsupportedRegistryVersion => 4
+        .UnknownEnumerationValue => 5
+        .UnsupportedCritical => 6
+        .MalformedValue => 7
+        .UndelimitableInput => 8
+        .TornTail => 9
+        .ReadFailed => 10
+        .ChainBreak => 11
+        .HealedLink => 12
+        .DamagedFrame => 13
+        .StoredCheckMismatch => 14
+        .CommitCountMismatch => 15
+        .CommitRootMismatch => 16
+        .UncommittedTail => 17
+        .IndexClaimFailed => 18
+        .MissingDependency => 19
+        .UnreferencedUnit => 44
+        .ConflictingDeclaration => 45
+        .ExceedsCapacity => 20
+        .DeclaredOrderViolated => 21
+        .ForwardReference => 22
+        .PositionConstraint => 23
+        .IllFormedTerm => 24
+        .OpaqueTerm => 25
+        .LabellingRefused => 26
+        .CanonicalViolated => 27
+        .SuppressionUnmatched => 28
+        .BindingUnanchored => 29
+        .ParityDamaged => 30
+        .ParityMismatch => 31
+        .ParityUnexplained => 32
+        .ParityStale => 33
+        .RepairFailed => 34
+        .Repaired => 35
+        .UnprotectedTail => 36
+        .ProofMalformed => 37
+        .ProofFailed => 38
+        .ProofHolds => 39
+        .SignatureInvalid => 40
+        .SignatureUnverified => 41
+        .LineageBegins => 42
+        .LineageMismatch => 43
+        .ProfileViolation => 46
+        .ConversionStopped => 47
+        .ProfileNotChecked => 48
+        .SegmentKeyNotHeld => 49
+        .UnwrapFailed => 50
+        .KeyConflict => 51
+        .SealFailed => 52
+        .SealScopeViolated => 53
+    }
+}
+
+/// The highest code of the enumerations that a reader advisory mark names.
+const LAST_FINDING_CODE: u64 = 53
+const LAST_REASON: u64 = 105
+const LAST_CAPACITY_FIELD: u64 = 9
+
+/// The item kinds.
+const HEADER: u64 = 1
+const FRAME: u64 = 2
+const LOCATOR: u64 = 3
+const OFFSETS: u64 = 4
+const RESYNC: u64 = 5
+const SNAPSHOT_LOCATOR: u64 = 6
+
+/// The frame types that a rule of the wire names.
+const SUPPRESS: u64 = 7
+const PACK: u64 = 13
+const CHUNK: u64 = 8
+const BLOB: u64 = 9
+const RECIPE: u64 = 10
+const VALUE: u64 = 11
+const EXTERNAL: u64 = 12
+const COMMIT: u64 = 14
+const INDEX: u64 = 15
+const PARITY: u64 = 16
+const KEYS: u64 = 17
+const SEALED: u64 = 18
+const SNAPSHOT: u64 = 19
+const CERTIFICATION: u64 = 20
+const STRUCTURAL_INDEX: u64 = 21
+const SUMMARY: u64 = 22
+const STATE_PAGE: u64 = 23
+const EXECUTABLE: u64 = 24
+const STRING_INDEX: u64 = 25
+const SOURCE_INDEX: u64 = 26
+const LAST_FRAME_TYPE: u64 = SOURCE_INDEX
+
+/// The fields of the content record of each frame type, by code: `u` a uint, `d` a digest or a
+/// `bytes` of 32 bytes, `t` an optional text, `o` an optional uint, `q` a qualified name, `r` the
+/// runs of a `terms` frame and `p` a definition pin.
+const CONTENT: [str; 27] = [
+    "", "uruu", "uu", "uu", "uu", "u", "u", "u", "d", "dt", "dutu", "duu", "qut", "uu", "ud", "ud",
+    "uuudd", "uu", "uud", "", "", "ud", "uu", "udpuuu", "u", "uoquuu", "uuuuu",
+]
+
+priv fn is_critical(frame_type: u64) -> bool { frame_type <= PACK || frame_type == SEALED }
+
+priv fn is_transparent(frame_type: u64) -> bool { frame_type == PARITY || frame_type == STATE_PAGE }
+
+/// Return the required critical and transparent flags of a registered
+/// frame type. Zero and unassigned types have no flag pair.
+pub fn frame_flags(kind: u64) -> Option<(bool, bool)> {
+    if kind == 0 || kind > LAST_FRAME_TYPE { return .None }
+    .Some((is_critical(kind), is_transparent(kind)))
+}

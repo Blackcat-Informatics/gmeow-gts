@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+priv fn difference(check: CanonicalCheck, position: u64) -> CanonicalLevel {
+    .Failed(Difference { check, position })
+}
+
+priv fn unpacked(kind: u64) -> bool { kind >= CHUNK && kind <= VALUE }
+
+/// A chunk-only pack or an unreadable pack inherits the first later
+/// declaration's region. With no such declaration it belongs to blobs.
+priv fn pack_region(s: Segment, frame: u64) -> CanonicalCheck {
+    for i in frame..s.states.len() {
+        if s.report.frames[i].frame_type != .Some(PACK) { continue }
+        for member in s.states[i].members {
+            if member.kind == VALUE { return .ValueRegion }
+            if member.kind == RECIPE || member.kind == BLOB { return .BlobRegion }
+        }
+    }
+    .BlobRegion
+}
+
+priv fn frame_check(s: Segment, i: u64, kind: u64) -> CanonicalCheck {
+    if kind == 1 { return .Terms }
+    if kind >= 2 && kind <= 5 { return .Rows }
+    if kind == 6 { return .Bindings }
+    if kind == SUPPRESS { return .Suppression }
+    if kind == VALUE { return .ValueRegion }
+    if kind == PACK { return pack_region(s, i) }
+    if unpacked(kind) || kind == EXTERNAL { return .BlobRegion }
+    if kind == COMMIT { return .Commit }
+    if kind == INDEX { return .Index }
+    .FrameSequence
+}
+
+/// Only a conflict within this segment changes the structure judgement.
+priv fn own_conflict(s: Segment, i: u64) -> bool {
+    let by_name: Map<DigestKey, u64> = Map.new()
+    for state in s.states {
+        for m in state.members {
+            if m.kind == CHUNK || m.kind == VALUE { continue }
+            let key = digest_key(m.digest)
+            let shortest = by_name.get_cloned(key) ?? m.length
+            by_name.insert(key, std.num.min(shortest, m.length))
+        }
+    }
+    for m in s.states[i].members {
+        if m.kind == CHUNK || m.kind == VALUE { continue }
+        if by_name.get_cloned(digest_key(m.digest)) != .Some(m.length) { return true }
+    }
+    false
+}
+
+priv fn counted_frame(s: Segment, i: u64) -> bool {
+    let frame = s.report.frames[i]
+    if frame.frame_type == .Some(PARITY) { return false }
+    if frame.fold is .Opaque(_) { return true }
+    for f in frame.findings {
+        match f.code {
+            .MissingDependency => {
+                if !(f.reason is .Some(.Blob) | .Some(.Frame) | .Some(.GraphState) | .Some(.StateUnavailable)) { return true }
+            }
+            .IndexClaimFailed => {
+                if !(f.reason is .Some(.IndexOffsets) | .Some(.IndexLocator) | .Some(.SnapshotLocator) | .Some(.IndexDigest)) { return true }
+            }
+            .ConflictingDeclaration => { if own_conflict(s, i) { return true } }
+            .UnknownEnumerationValue | .UnsupportedCritical | .MalformedValue | .ChainBreak | .HealedLink
+                | .DamagedFrame | .CommitCountMismatch | .CommitRootMismatch | .UnreferencedUnit
+                | .DeclaredOrderViolated | .ForwardReference | .PositionConstraint | .IllFormedTerm | .OpaqueTerm => { return true }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// With an unusable frame, P7 §4.6 checks only earlier kind and order
+/// violations. Rebuilding the surviving fold could invent an earlier cut.
+priv fn broken_structure(s: Segment, bad: u64) -> CanonicalLevel {
+    let prior: u64 = 0
+    let position: u64 = 1
+    let stream = s.lengths[0]
+    for i in 0..bad + 1 {
+        let frame = s.report.frames[i]
+        if frame.position != position { return difference(.FrameSequence, position) }
+        let kind = frame.frame_type ?? 0
+        if unpacked(kind) || i == bad { return difference(frame_check(s, i, kind), position) }
+        if stream >= SPAN_MAX {
+            if kind != PARITY { return difference(.FrameSequence, position) }
+            stream -= SPAN_MAX
+        } else {
+            let rank: u64 = if kind == PACK { 1 } else if kind == EXTERNAL { 2 }
+                else if kind >= 1 && kind <= SUPPRESS { 2 + kind }
+                else if kind == COMMIT || kind == INDEX { kind } else { 0 }
+            if rank == 0 || rank < prior || rank >= COMMIT && rank == prior { return difference(.FrameSequence, position) }
+            prior = rank
+            stream += frame.length
+        }
+        position += 1
+    }
+    assert false
+    .Unavailable
+}
+
+/// The P5 checks have compared the index fields against the actual
+/// prefix. Its digest bytes belong to labelling alone. A refusal at
+/// that level also removes the presence and statistics requirements.
+priv fn index_present(s: Segment, i: u64) -> bool {
+    for f in s.report.findings { if f.code == .LabellingRefused { return true } }
+    if s.facts.get_view(i) is .Some(data) && data.claims is .Some(c) {
+        return c.digest != .None && (s.final_index == .Some(i) || statistics_match(c, s.graph, s.records))
+    }
+    false
+}
+
+/// Compare the verified chain against the reconstructed frame commitments.
+/// The lengths used to place parity include the segment's own signatures
+/// and storage. Neither parity payloads nor accelerator bytes are claimed.
+priv fn compare_sequence(s: Segment, expected: [(u64, [u8; 32])], value_packs: u64, wide: Option<u64>) -> CanonicalLevel {
+    let position: u64 = 1
+    let annotation_frame: u64 = 0
+    let ordinary: u64 = 0
+    let stream = s.lengths[0]
+    for i in 0..s.states.len() {
+        let frame = s.report.frames[i]
+        if frame.position != position { return difference(.FrameSequence, position) }
+        let kind = frame.frame_type ?? 0
+        if unpacked(kind) { return difference(frame_check(s, i, kind), position) }
+        if stream >= SPAN_MAX || ordinary > expected.len() && stream != 0 {
+            if kind != PARITY { return difference(.FrameSequence, position) }
+            stream -= std.num.min(stream, SPAN_MAX)
+        } else {
+            if ordinary < expected.len() {
+                let (want, id) = expected[ordinary]
+                if kind != want { return difference(.FrameSequence, position) }
+                if kind == 4 {
+                    if wide == .Some(annotation_frame) { return difference(.Rows,position) }
+                    annotation_frame += 1
+                }
+                if frame.effective_identifier != .Some(id) {
+                    let check = frame_check(s, i, kind)
+                    if kind == PACK && (ordinary < value_packs) != (check == .ValueRegion) {
+                        return difference(.FrameSequence, position)
+                    }
+                    return difference(check, position)
+                }
+            } else {
+                if ordinary > expected.len() || kind != INDEX { return difference(.FrameSequence, position) }
+                if !index_present(s, i) { return difference(.Index, position) }
+            }
+            stream += frame.length
+            ordinary += 1
+        }
+        position += 1
+    }
+    if ordinary != expected.len() + 1 || stream != 0 { return difference(.FrameSequence, position) }
+    for i in 0..2 {
+        let kind = if i == 0 { OFFSETS } else { LOCATOR }
+        if i >= s.closing.len() || s.closing[i].position != position || s.closing[i].kind != kind {
+            return difference(.FrameSequence, position)
+        }
+        position += 1
+    }
+    if position != s.report.items { return difference(.FrameSequence, position) }
+    .Verified
+}
+
+priv fn structure_level(s: Segment, dataset: Option<Dataset>) -> CanonicalLevel {
+    if s.registry != REGISTRY_VERSION || s.lineage != .None { return difference(.Header, 0) }
+    if s.report.items == 1 { return difference(.FrameSequence, 1) }
+    for i in 0..s.states.len() {
+        if counted_frame(s, i) { return broken_structure(s, i) }
+        let kind = s.report.frames[i].frame_type ?? 0
+        if unpacked(kind) && s.report.frames[i].position == 1 { return difference(frame_check(s, i, kind), 1) }
+    }
+    let .Some(file) = dataset else { return .Unavailable }
+    if !s.graph.complete { return .Unavailable }
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, s.report.profile, true)
+    w.reconstruct = true
+    let dict = canonical_dictionary(w.keys, file, s.graph, OwnLabels {})
+    canonical_values(mut w, file, dict)
+    let value_packs = w.expected.len()
+    if !reconstruct_blobs(mut w, s) { return .Unavailable }
+    let rows = write_fold(mut w, file, s.graph, dict)
+    // Counts wider than a uint have no canonical row. Compare all earlier
+    // items normally, including the dictionary and any earlier row cuts.
+    let wide: Option<u64> = .None
+    if s.graph.wide_annotations.len() > 0 {
+        let oversized: Set<Quad> = Set.new()
+        for q in s.graph.annotations.keys_view() {
+            if s.graph.wide_annotations.contains(q) { oversized.insert(renumber(q,dict.ids)) }
+        }
+        for i in 0..rows.annotations.len() {
+            if oversized.contains(rows.annotations[i].row) {
+                wide = .Some(i / ROW_BUDGET)
+                break
+            }
+        }
+    }
+    compare_sequence(s, w.expected, value_packs,wide)
+}

@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Equal terms in a segment share their first id. Unassigned and excluded ids
+/// have no alias. P3 §3.3 compares storage forms before any value is rebuilt.
+priv struct Spellings {
+    first: Map<Vec<u8>, u64> = Map.new()
+    alias: Map<u64, u64> = Map.new()
+}
+
+priv fn Spellings.resolve(s: Spellings, id: u64) -> u64 { s.alias.get_cloned(id) ?? id }
+
+/// Cursors to the first entry of each column of a checked term block.
+@derive(Copy)
+priv struct Columns {
+    starts: [u64; 6] = [0; 6]
+}
+
+priv fn next_string(p: [u8], mut at: [u64; 6], mut text: Vec<u8>) fails { gts.cbor.Violation } {
+    let keep = gts.cbor.read_uint(p, mut at[0])?
+    let n = gts.cbor.read_uint(p, mut at[1])?
+    text.truncate(keep)
+    for i in 0..n { text.push(p[at[2] + i]) }
+    at[2] += n
+}
+
+/// Form a key from the tag and a sequence of self-delimiting CBOR fields.
+/// Resolve triple components and datatype ids in term order, without recursion.
+priv fn spelling(
+    s: Spellings, p: [u8], mut term: TermFact, mut at: [u64; 6], mut text: Vec<u8>, names: [gts.cbor.Span],
+) -> Vec<u8> fails { gts.cbor.Violation } {
+    let kind = term.kind
+    let key = std.bytes.Bytes.new()
+    put_uint(mut key, kind)
+    if kind == 1 || kind == 2 {
+        next_string(p, mut at, mut text)?
+        put_bytes(mut key, text)
+        match try { std.text.from_utf8_slice(text)? } {
+            .Ok(value) => { term.text = .Some(move value) }
+            .Err(_) => {
+                term.invalid = true
+                term.raw = text.clone()
+            }
+        }
+    } else if kind == 3 {
+        let b = gts.cbor.read_bytes(p, mut at[0])?
+        put_bytes(mut key, p[b.from..b.to])
+        for byte in p[b.from..b.to] { term.raw.push(byte) }
+    } else if kind == 4 {
+        for i in 0..3 {
+            term.parts[i] = gts.cbor.read_uint(p, mut at[i])?
+            put_uint(mut key, s.resolve(term.parts[i]))
+        }
+    } else if kind == 5 || kind == 7 {
+        let b = gts.cbor.read_bytes(p, mut at[0])?
+        put_bytes(mut key, p[b.from..b.to])
+        let length = gts.cbor.read_uint(p, mut at[1])?
+        term.reference = .Some(ValuePair { digest: digest_key(stored_id(p, b)), length })
+        put_uint(mut key, length)
+    } else {
+        let start = at[0]
+        term.typed = .Some(typed_value(p, mut at[0], false)?)
+        key.push_bytes(p[start..at[0]])
+    }
+    if kind == 2 || kind == 5 {
+        let j = if kind == 2 { 3u64 } else { 2 }
+        let form = gts.cbor.read_uint(p, mut at[j])?
+        term.form = form
+        put_uint(mut key, form)
+        if form == 1 {
+            let datatype = gts.cbor.read_uint(p, mut at[j + 1])?
+            term.datatype = .Some(datatype)
+            put_uint(mut key, s.resolve(datatype))
+        } else {
+            term.language = gts.cbor.read_uint(p, mut at[j + 2])?
+            let b = names[term.language]
+            put_bytes(mut key, p[b.from..b.to])
+        }
+    }
+    std.bytes.Bytes.into_vec(move key)
+}
+
+priv fn define_spellings(
+    mut s: Spellings, p: [u8], header: TermHeader, blocks: [Columns], names: [gts.cbor.Span], mut facts: FrameFacts,
+) fails { gts.cbor.Violation } {
+    for b in names {
+        let language = std.text.from_utf8_slice(p[b.from..b.to]) catch {
+            _ => { fail gts.cbor.Violation { at: b.from, reason: .WrongType } }
+        }
+        facts.languages.push(move language)
+    }
+    let id = header.base
+    for i in 0..blocks.len() {
+        let at = blocks[i].starts
+        let text: Vec<u8> = []
+        let run = header.runs[i]
+        if run.0 == 6 || run.0 == 7 { facts.size.count = add(facts.size.count, run.1) }
+        for j in 0..run.1 {
+            let term = TermFact { id, kind: run.0 }
+            let key = spelling(s, p, mut term, mut at, mut text, names)?
+            if run.0 == 4 {
+                facts.size.triples.push(id)
+                facts.size.components.push(term.parts[2])
+            }
+            facts.terms.push(move term)
+            if s.first.get_cloned(key) is .Some(prior) {
+                s.alias.insert(id, prior)
+            } else {
+                s.first.insert(move key, id)
+            }
+            if id != std.u64.MAX { id += 1 }
+        }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv struct AnnotationKey {
+    graph: Option<u64>
+    reifier: u64
+    predicate: u64
+    object: u64
+}
+
+/// P3-27 applies within one frame, after all row counts and deltas pass.
+/// Advance the graph runs alongside the three columns. The count is no part of equality.
+priv fn annotations(
+    d: [u8], starts: [u64; 4], count: u64, s: Spellings, mut out: Vec<Quad>,
+) fails { gts.cbor.Violation } {
+    let at = starts
+    let _ = gts.cbor.read_array(d, mut at[0])?
+    let remaining: u64 = 0
+    let graph: Option<u64> = .None
+    let last: [u64; 3] = [0; 3]
+    let seen: Set<AnnotationKey> = Set.new()
+    for i in 0..count {
+        if remaining == 0 {
+            gts.cbor.read_record(d, mut at[0], 2)?
+            graph = if gts.cbor.read_option(d, mut at[0])? {
+                Option.Some(gts.cbor.read_uint(d, mut at[0])?)
+            } else { .None }
+            remaining = positive(d, mut at[0])?
+        }
+        remaining -= 1
+        for j in 0..3 { last[j] = delta(d, mut at[j + 1], last[j])? }
+        out.push(Quad { subject: last[0], predicate: last[1], object: last[2], graph })
+        let name = graph
+        if graph is .Some(id) { name = .Some(s.resolve(id)) }
+        let row = AnnotationKey {
+            graph: name, reifier: s.resolve(last[0]), predicate: s.resolve(last[1]), object: s.resolve(last[2]),
+        }
+        if seen.contains(row) { refuse(at[3], .UnorderedOrRepeated)? }
+        seen.insert(row)
+    }
+}

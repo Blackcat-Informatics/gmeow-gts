@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P10 admission ceilings for a single native query.
+@derive(Copy)
+pub struct SnapshotLimits {
+    pub requests: u64 = std.u64.MAX
+    pub physical_bytes: u64 = std.u64.MAX
+    pub decoded_bytes: u64 = std.u64.MAX
+    pub blocks_per_query: u64 = std.u64.MAX
+    pub bytes_per_request: u64 = std.u64.MAX
+    pub encoded_per_frame: u64 = std.u64.MAX
+    pub decoded_per_frame: u64 = std.u64.MAX
+}
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotFailure {
+    NotPublished
+    Capacity
+    Withheld
+    Identity
+    Structure
+    Extent
+    Unsupported
+    Absent
+    Selector
+    MissingUnit
+    NoLocation
+}
+
+@derive(Copy)
+priv struct LocatedBlock {
+    pin: [u8; 32]
+    offset: u64
+    length: u64
+    decoded: u64
+}
+
+/// Physical attempts and admitted decoded work, preserved on failure.
+pub struct SnapshotWork {
+    pub limits: SnapshotLimits = SnapshotLimits {}
+    pub ranges: Vec<(u64, u64)> = []
+    pub withheld: u64 = 0
+    pub physical: u64 = 0
+    pub decoded: u64 = 0
+    pub blocks: u64 = 0
+    pub carrier: Option<SnapshotCarrier> = .None
+}
+
+priv fn snapshot_fetch(mut work: SnapshotWork, offset: u64, length: u64, block: bool) -> Vec<u8>
+    needs { RangeSource } fails { SnapshotFailure } {
+    if work.carrier is .Some(_) {
+        if block && work.blocks >= work.limits.blocks_per_query { fail .Capacity }
+        let .Some(carrier) = std.mem.replace(mut work.carrier, .None) else { fail .Structure }
+        let before = work.ranges.len()
+        let attempt = try { carrier_slice(mut carrier, mut work, offset, length)? }
+        work.carrier = .Some(move carrier)
+        if block && (attempt is .Ok(_) || work.ranges.len() > before) { work.blocks += 1 }
+        let bytes = match move attempt {
+            .Ok(data) => move data
+            .Err(reason) => { fail reason }
+        }
+        return bytes
+    }
+    let cap = work.limits
+    if work.ranges.len() >= cap.requests || length > cap.bytes_per_request || work.physical > cap.physical_bytes
+        || length > cap.physical_bytes - work.physical || block && work.blocks >= cap.blocks_per_query { fail .Capacity }
+    work.ranges.push((offset, length))
+    work.physical += length
+    if block { work.blocks += 1 }
+    let .Some(data) = RangeSource.fetch(offset, length) else {
+        work.withheld += 1
+        fail .Withheld
+    }
+    if data.len() != length { fail .Identity }
+    data
+}
+
+priv fn admit_snapshot(work: SnapshotWork, size: u64, decoded: u64) fails { SnapshotFailure } {
+    if size > work.limits.encoded_per_frame || decoded > work.limits.decoded_per_frame
+        || work.decoded > work.limits.decoded_bytes || decoded > work.limits.decoded_bytes - work.decoded { fail .Capacity }
+}
+
+/// Resolve a P10 backward reference without unsigned wraparound.
+pub fn snapshot_child_start(parent: u64, back: u64, length: u64) -> u64 fails { SnapshotFailure } {
+    if length == 0 || length > back || back > parent { fail .Extent }
+    parent - back
+}
+
+priv fn snapshot_location(d: [u8], mut at: u64, origin: u64) -> LocatedBlock
+    fails { SnapshotFailure, gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, 4)?
+    let span = gts.cbor.read_fixed(d, mut at, 32)?
+    let back = gts.cbor.read_uint(d, mut at)?
+    let length = gts.cbor.read_uint(d, mut at)?
+    let decoded = gts.cbor.read_uint(d, mut at)?
+    LocatedBlock { pin: stored_id(d, span), offset: snapshot_child_start(origin, back, length)?, length, decoded }
+}
+
+priv fn snapshot_block(mut work: SnapshotWork, loc: LocatedBlock) -> Vec<u8> needs { RangeSource } fails { SnapshotFailure } {
+    admit_snapshot(work, loc.length, loc.decoded)?
+    // Reserve the inner decode before a carrier can spend the balance.
+    let before = work.blocks
+    work.decoded += loc.decoded
+    let attempt = try { snapshot_fetch(mut work, loc.offset, loc.length, true)? }
+    let data = match move attempt {
+        .Ok(bytes) => move bytes
+        .Err(reason) => {
+            if work.blocks == before { work.decoded -= loc.decoded }
+            fail reason
+        }
+    }
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(data, 0) else { fail .Identity }
+    if end != loc.length { fail .Identity }
+    let frame = read_envelope(mut w, data, 0, end, REGISTRY_VERSION, 0)
+    if frame.frame_type != .Some(SNAPSHOT) || data[frame.at[4]..frame.at[5]] != b"\x80" || frame.fault != .None || frame.decoded_length != .Some(loc.decoded) { fail .Identity }
+    let .Some(p) = frame.payload else { fail .Identity }
+    let keys = gts.hash.Contexts.new()
+    if stored_check(keys, data, frame, .None) == .Some(.Mismatch) { fail .Identity }
+    let stored = data[p.from..p.to]
+    let decoded: Vec<u8> = []
+    if frame.storage == .Plain { decoded = stored.to_vec() }
+    else if frame.storage is .Compressed { known: true, .. } {
+        if !has_codec_header(stored, loc.decoded) || !inflate(stored, loc.decoded, mut decoded) { fail .Identity }
+    } else { fail .Unsupported }
+    if check_decoded(keys, data, frame, decoded).state != .Verified || keys.payload_digest(decoded) != loc.pin { fail .Identity }
+    if decoded.len() < 2 || decoded[..2] != b"\x82\x02" { fail .Structure }
+    move decoded
+}
+
+/// A verified P5 close. It proves neither source certification nor freshness.
+pub struct SnapshotClose {
+    pub variant: Option<u64> = .None
+    pub pin: [u8; 32]
+    pub start: u64
+    pub state: Option<[u8; 32]> = .None
+    priv manifest: Option<LocatedBlock> = .None
+    priv directory: LocatedBlock
+}
+
+priv fn root_listing(payload: [u8], pin: [u8; 32], start: u64, origin: u64) -> SnapshotClose
+    fails { SnapshotFailure, gts.cbor.Violation } {
+    let at: u64 = 4
+    let variant: Option<u64> = .None
+    let state: Option<[u8; 32]> = .None
+    let manifest: Option<LocatedBlock> = .None
+    if snapshot_option(payload, mut at)? {
+        gts.cbor.read_record(payload, mut at, 4)?
+        let span = gts.cbor.read_fixed(payload, mut at, 32)?
+        state = .Some(stored_id(payload, span))
+        variant = .Some(gts.cbor.read_uint(payload, mut at)?)
+        manifest = .Some(snapshot_location(payload, mut at, origin)?)
+        if snapshot_option(payload, mut at)? { let _ = snapshot_location(payload, mut at, origin)? }
+    }
+    let directory = snapshot_location(payload, mut at, origin)?
+    SnapshotClose { pin, start, state, variant, manifest, directory }
+}
+
+priv fn admitted_close(mut work: SnapshotWork, d: [u8], base: u64, expected: Option<[u8; 32]>) -> SnapshotClose
+    fails { SnapshotFailure } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end: origin } = w.walk(d, 0) else { fail .Structure }
+    let .Complete { end } = w.walk(d, origin) else { fail .Structure }
+    let .Complete { end: marker } = w.walk(d, end) else { fail .Structure }
+    if d.len() - marker != 11 { fail .Structure }
+    let frame = read_envelope(mut w, d, origin, end, REGISTRY_VERSION, 0)
+    let .Some(p) = frame.payload else { fail .Structure }
+    admit_snapshot(work, end - origin, p.to - p.from)?
+    admit_snapshot(work, marker - end, 0)?
+    work.decoded += p.to - p.from
+    let .Some(pin) = closing_pin(d, 212, .Some(0), base) else { fail .Structure }
+    if expected is .Some(id) && id != pin { fail .Identity }
+    root_listing(d[p.from..p.to], pin, base, base + origin) catch {
+        gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+}
+
+/// Discover a P10 close through an immutable range source at the given
+/// extent. Charge either an admitted suffix or two exact reads. Missing
+/// markers, invalid distances, resource limits, unavailable ranges and
+/// invalid evidence are distinct failures.
+pub fn discover_close(mut work: SnapshotWork, length: u64, prefetch: bool, expected: Option<[u8; 32]>)
+    -> SnapshotClose needs { RangeSource } fails { SnapshotFailure } {
+    if length < 11 { fail .NotPublished }
+    let window = std.num.min(length, 429)
+    let size: u64 = if prefetch && window <= work.limits.bytes_per_request && work.physical <= work.limits.physical_bytes
+        && window <= work.limits.physical_bytes - work.physical { window } else { 11 }
+    let suffix = snapshot_fetch(mut work, length - size, size, false)?
+    let marker = size - 11
+    if suffix[marker..marker+3] != b"\x82\x06\x1b" { fail .NotPublished }
+    let back: u64 = 0
+    for b in suffix[marker+3..] { back = (back << 8) | b.to_u64() }
+    if back == 0 || back > 418 || back > length - 11 { fail .Extent }
+    let start = length - 11 - back
+    if back <= marker { return admitted_close(mut work, suffix[marker-back..], start, expected)? }
+    let close = snapshot_fetch(mut work, start, back, false)?
+    close.push_bytes(suffix)
+    admitted_close(mut work, close, start, expected)?
+}
+
+/// Recheck a previously observed close against the immutable extent
+/// and the verified pin of its last segment. No range reads are issued.
+pub fn observed_close(d: [u8], s: SegmentReport) -> SnapshotClose fails { SnapshotFailure } {
+    let .Some(pin) = s.publication else { fail .NotPublished }
+    if s.offset > d.len() || d.len() - s.offset > 429 { fail .Extent }
+    let work = SnapshotWork {}
+    admitted_close(mut work, d[s.offset..], s.offset, .Some(pin))?
+}

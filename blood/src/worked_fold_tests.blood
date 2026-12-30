@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn printed_frame(mut w: Writer, kind: u64, header: [u8], payload: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(header)
+    let _ = emit(mut w, kind, c, payload)
+}
+
+test "P3 restart groups and signed deltas reconstruct four rows in two graphs" {
+    let terms = b"\x84\x00\x83\x82\x01\x04\x82\x02\x01\x82\x03\x01\x01\x02"
+    let rows = b"\x82\x01\x04"
+    let faults: Vec<Option<Reason>> = [
+        .None, .Some(.NotDeterministic), .Some(.ForbiddenCombination), .Some(.OutOfRange),
+        .Some(.NotDeterministic), .Some(.InconsistentCounts), .Some(.UnregisteredValue),
+        .Some(.NotDeterministic), .Some(.InconsistentCounts), .Some(.OutOfRange),
+    ]
+    for i in 0..faults.len() {
+        let w = Writer.new()
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x83\x84\x01\x84\x00")
+        p.push_byte(match i { 1 => 9, 3 => 12, _ => 10 })
+        p.push_byte(if i == 2 { 1 } else { 0 })
+        p.push_bytes(b"\x09\x84\x0a")
+        p.push_byte(if i == 1 { 2 } else { 1 })
+        p.push_bytes(b"\x0a\x01")
+        if i == 1 { put_bytes(mut p,b"http://e/aabhttp://e/pt") }
+        else { put_bytes(mut p,b"http://e/abhttp://e/pt") }
+        p.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41x\x81")
+        p.push_byte(match i { 5 => 2, 6 => 5, _ => 1 })
+        p.push_bytes(b"\x81\x03\x80\x82\x03\x81\x42b0")
+        if i == 4 { p.push_bytes(b"\x81\x62en") } else { p.push_byte(0x80) }
+        printed_frame(mut w,1,terms,p)
+        let q = std.bytes.Bytes.new()
+        q.push_bytes(b"\x84\x82\x82\x81\x01\x02")
+        if i == 7 { q.push_bytes(b"\x82\x81\x01\x02") }
+        else { q.push_bytes(b"\x82\x82\x02\x00\x02") }
+        q.push_bytes(b"\x82\x82\x02\x03\x82\x03")
+        q.push_byte(if i == 8 { 2 } else { 1 })
+        q.push_bytes(b"\x84\x01\x03\x22\x03\x84\x00\x00\x05")
+        q.push_byte(if i == 9 { 0x25 } else { 0x23 })
+        printed_frame(mut w,2,rows,q)
+        let _ = w.commit()
+        let r = read(w.finish(),ReadOptions {})?
+        if faults[i] is .Some(reason) {
+            let f = r.segments[0].frames[if i <= 6 { 0 } else { 1 }]
+            assert f.findings[0].code == .MalformedValue && f.findings[0].reason == .Some(reason)
+            continue
+        }
+        assert p.len() == 57 && q.len() == 28 && terms.len() == 14
+        assert r.segments[0].frames[0].findings.is_empty() && r.segments[0].frames[1].findings.is_empty()
+        let .Some(fold) = r.content else { fail BadExample {} }
+        assert fold.terms.len() == 6 && fold.lines.len() == 4
+        for (id,iri) in [(0u64,"http://e/a"),(1,"http://e/ab"),(2,"http://e/p"),(3,"http://e/t")] {
+            assert fold.terms[id] == .Iri(iri.clone())
+        }
+        assert fold.terms[4] == .Typed { lexical: "x", datatype: 3 }
+        assert fold.terms[5] is .Blank { source,.. } && source == b"\x82\x00\x42b0"
+        for j in 0..4 {
+            let .Quad(row) = fold.lines[j] else { fail BadExample {} }
+            assert row.subject == [0u64,0,5,1][j] && row.object == [1u64,4,1,4][j]
+            assert row.predicate == (if j == 3 { 3 } else { 2 })
+            assert row.graph == (if j < 2 { .None } else { .Some(0) })
+        }
+    }
+}
+
+test "P3 one language table resolves inline and referenced literals alongside typed values" {
+    let faults: Vec<Option<Reason>> = [
+        .None,.Some(.InconsistentCounts),.Some(.OutOfRange),.Some(.OutOfRange),
+        .Some(.UnregisteredValue),.Some(.WrongLength),
+    ]
+    for i in 0..faults.len() {
+        let w = Writer.new()
+        let _ = w.value(b"abc")?
+        let header = b"\x84\x00\x84\x82\x01\x01\x82\x02\x04\x82\x05\x01\x82\x06\x02\x01\x18\x40"
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x84\x84\x01\x81\x00\x81\x0a\x4ahttp://e/t")
+        p.push_bytes(b"\x87\x02\x84\x00\x03\x03\x01\x84\x03\x00\x00\x03\x46cathat\x84\x01\x02\x03\x02")
+        if i == 1 { p.push_byte(0x80) } else { p.push_bytes(b"\x81\x00") }
+        p.push_bytes(b"\x83\x00\x00")
+        p.push_byte(if i == 2 { 2 } else { 1 })
+        p.push_bytes(b"\x86\x05\x81")
+        put_bytes(mut p,w.keys.unit_digest(b"abc"))
+        p.push_bytes(b"\x81\x03\x81\x02\x80\x81\x01\x82\x06\x82\x82\x02\x07")
+        match i {
+            3 => p.push_bytes(b"\x83\x04\x1b\x00\x00\x00\x3a\xff\xf4\x41\x80\x00"),
+            4 => p.push_bytes(b"\x82\x06\x01"),
+            5 => p.push_bytes(b"\x82\x04\x1a\x6a\x29\xc2\x40"),
+            _ => p.push_bytes(b"\x83\x04\x1a\x6a\x29\xc2\x40\x00"),
+        }
+        p.push_bytes(b"\x82\x62en\x62fr")
+        printed_frame(mut w,1,header,p)
+        // Keep all five ordinary literal definitions reachable in the delivered fold.
+        quad_frame(mut w,5,b"\x84\x81\x82\x81\x01\x05\x81\x82\x00\x05\x85\x01\x01\x01\x01\x01\x85\x00\x00\x00\x00\x00")
+        let _ = w.commit()
+        let r = read(w.finish(),ReadOptions {})?
+        let frame = r.segments[0].frames[2]
+        if faults[i] is .Some(reason) {
+            assert frame.findings[0].code == .MalformedValue && frame.findings[0].reason == .Some(reason)
+            continue
+        }
+        assert header.len() == 18 && p.len() == 114
+        assert frame.findings.is_empty()
+        let .Some(fold) = r.content else { fail BadExample {} }
+        assert fold.lines.len() == 5 && fold.terms.len() == 8
+        assert fold.terms[0] == .Iri("http://e/t")
+        assert fold.terms.contains(ContentTerm.Typed { lexical: "cat", datatype: 0 })
+        assert fold.terms.contains(ContentTerm.Language { lexical: "cat", language: "en", direction: .None })
+        assert fold.terms.contains(ContentTerm.Language { lexical: "cat", language: "en", direction: .Some(.LeftToRight) })
+        assert fold.terms.contains(ContentTerm.Language { lexical: "chat", language: "fr", direction: .None })
+        assert fold.terms.contains(ContentTerm.Language { lexical: "abc", language: "fr", direction: .None })
+        let .Some(values) = r.values else { fail BadExample {} }
+        assert values.len() == 2 && values[0].value == .Uint(7) && values[0].lexical == "7"
+        assert values[0].datatype == "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+        assert values[1].value == .Time { seconds: 1781121600, nanoseconds: 0 }
+        assert values[1].lexical == "2026-06-10T20:00:00Z"
+        assert values[1].datatype == "http://www.w3.org/2001/XMLSchema#dateTime"
+    }
+}
+priv fn fold_example_segment(mut w: Writer, second: bool) {
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x83\x84\x01\x87\x00\x00\x00\x00\x00\x00\x00\x87\x01\x01\x01\x01\x01\x02\x01\x48apogqr1d")
+    d.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41v\x81\x01\x81\x06\x80\x82\x03\x81\x41b\x80")
+    printed_frame(mut w,1,b"\x84\x00\x83\x82\x01\x07\x82\x02\x01\x82\x03\x01\x02\x10",d)
+    if second {
+        quad_frame(mut w,3,b"\x84\x82\x82\x82\x02\x03\x01\x82\x81\x01\x02\x81\x82\x01\x03\x83\x02\x00\x00\x83\x00\x00\x08")
+    } else {
+        quad_frame(mut w,2,b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x08")
+    }
+    let a = std.bytes.Bytes.new()
+    a.push_bytes(b"\x85\x81\x82\x81\x01\x01\x81\x05\x81\x04\x81\x07\x81")
+    a.push_byte(if second { 2 } else { 1 })
+    annotation_rows(mut w,1,a)
+    if !second { printed_frame(mut w,5,b"\x81\x01",b"\x81\x81\x03") }
+}
+
+test "P3 cross segment suppression resolves only the named blank and preserves the canonical fold" {
+    let baseline = std.bytes.Bytes.new()
+    for variant in 0..3 {
+        let w = Writer.new()
+        fold_example_segment(mut w,variant == 1)
+        let _ = w.commit()
+        let anchor = w.last
+        let file = w.finish()
+        let next = Writer.for_append(mut file,ReadOptions {})?
+        fold_example_segment(mut next,variant != 1)
+        let hidden = variant == 2
+        if hidden {
+            let entries = std.bytes.Bytes.new()
+            entries.push_bytes(b"\x84\x82\x01\x82\x01\x03")
+            for label in ["b","zz"] {
+                entries.push_bytes(b"\x82\x02\x84\x82\x02\x82")
+                put_bytes(mut entries,anchor)
+                put_bytes(mut entries,std.bytes.of_str(label))
+                entries.push_bytes(b"\x82\x01\x01\x82\x01\x02\x81\x01")
+            }
+            entries.push_bytes(b"\x82\x05\x82\x01")
+            put_bytes(mut entries,[11u8;32])
+            printed_frame(mut next,7,b"\x81\x04",entries)
+        }
+        let _ = next.commit()
+        append(mut file,next.finish())
+        let r = read(file,ReadOptions {})?
+        assert r.content_digest is .Present(_)
+        let .Some(fold) = r.content else { fail BadExample {} }
+        assert fold.terms.len() == 10 && fold.lines.len() == 5
+        for (id,text) in [(0u64,"a"),(1,"d"),(2,"g"),(3,"o"),(4,"p"),(5,"q"),(6,"r1")] {
+            assert fold.terms[id] == .Iri(text.clone())
+        }
+        assert fold.terms[7] == .Typed { lexical: "v", datatype: 1 }
+        for j in 0..4 {
+            let .Quad(q) = fold.lines[j] else { fail BadExample {} }
+            assert q.subject == [0u64,8,9,0][j] && q.predicate == 4 && q.object == 3
+            assert q.graph == (if j == 3 { .Some(2) } else { .None })
+        }
+        let .Annotation(a) = fold.lines[4] else { fail BadExample {} }
+        assert a.count == 3 && a.row == Quad { subject: 6, predicate: 5, object: 7, graph: .None }
+        let c = compact(file,ReadOptions {},CompactOptions {})?
+        let .Written(bytes) = c.result else { fail BadExample {} }
+        let again = read(bytes,ReadOptions {})?
+        assert again.content_digest == r.content_digest
+        if !hidden {
+            if variant == 0 { baseline.push_bytes(bytes) } else { assert baseline.view_of() == bytes }
+            assert fold.terms[8] is .Blank { source,.. } && source == b"\x82\x00\x41b"
+            assert fold.terms[9] is .Blank { source,.. } && source == b"\x82\x01\x41b"
+            continue
+        }
+        let faults = r.segments[1].frames[3].findings
+        assert faults.len() == 2
+        assert faults[0].code == .SuppressionUnmatched && faults[0].reason == .Some(.Blob)
+        assert faults[1].code == .SuppressionUnmatched && faults[1].reason == .Some(.Quad)
+        assert fold.visible_lines.len() == 3 && fold.visible_lines[0] == 0 && fold.visible_lines[2] == 4
+        let .Quad(visible) = fold.lines[fold.visible_lines[1]] else { fail BadExample {} }
+        assert fold.terms[visible.subject] is .Blank { source,.. } && source == b"\x82\x01\x41b"
+        assert fold.visible_named_graphs == [.None]
+        assert fold.suppression.len() == 4
+        let .Some(rebuilt) = again.content else { fail BadExample {} }
+        assert rebuilt.lines == fold.lines && rebuilt.visible_lines == fold.visible_lines
+        assert rebuilt.suppression.len() == 4
+        for i in 0..4 { assert rebuilt.suppression[i].encoded == fold.suppression[i].encoded }
+    }
+}
+test "P3 record payloads separate named slots from unresolved pairs and ground declarations" {
+    let file = Dataset {}
+    let g = intern_symbol(mut file,Symbol { text: "g" })
+    let p = intern_symbol(mut file,Symbol { text: "p" })
+    let o = intern_symbol(mut file,Symbol { text: "o" })
+    let b = intern_symbol(mut file,blank_symbol(0,b"b"))
+    let a = intern_symbol(mut file,Symbol { text: "http://e/a" })
+    let name = [11u8;32]
+    let anchor = [12u8;32]
+    let e1 = entry_line(file,FoldRecord { suppression: 1,slots: [.Term(g)],target: [] })
+    assert e1.bytes.view_of()[9..15] == b"\x82\x02\x82\x01\x81\x01"
+    let e2 = entry_line(file,FoldRecord { suppression: 2,slots: [.Term(b),.Term(p),.Term(o)],target: [] })
+    assert e2.bytes.view_of()[9..21] == b"\x82\x02\x85\x02\x81\x01\x81\x01\x81\x01\x81\x01"
+    assert e2.nodes == [b] && e2.offsets == [29]
+    assert e2.bytes.view_of()[21..29] == b"\x00\x00\x00\x00\x00\x00\x00\x03"
+    let symbols = b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x01\x00\x00\x00\x00\x00\x00\x00\x01o"
+    assert e2.bytes.view_of()[30..] == symbols
+    let e3 = entry_line(file,FoldRecord { suppression: 2,slots: [
+        .Blank { frame: anchor,label: [0x7a,0x7a] },.Term(p),.Term(o),
+    ],target: [] })
+    let pair = e3.bytes.view_of()
+    assert pair[66..] == symbols
+    assert e3.nodes.is_empty() && pair[9..17] == b"\x82\x02\x85\x02\x83\x02\x58\x20"
+    assert pair[17..49] == anchor && pair[49..58] == b"\x42zz\x81\x01\x81\x01\x81\x01"
+    assert pair[58..66] == b"\x00\x00\x00\x00\x00\x00\x00\x02"
+    let target = std.bytes.Bytes.new()
+    target.push_bytes(b"\x82\x01\x58\x20")
+    target.push_bytes(name)
+    let e4 = entry_line(file,FoldRecord { suppression: 5,slots: [],target: target.view_of().to_vec() })
+    assert e4.bytes.view_of()[9..17] == b"\x82\x02\x82\x05\x82\x01\x58\x20"
+    assert e4.bytes.view_of()[17..49] == name && e4.bytes.len() == 57
+    assert e4.bytes.view_of()[49..] == b"\x00\x00\x00\x00\x00\x00\x00\x00"
+    let referent = std.bytes.Bytes.new()
+    referent.push_bytes(b"\x82\x01")
+    referent.push_bytes(target)
+    let binding = entry_line(file,FoldRecord { suppression: 0,slots: [.Term(a)],target: referent.view_of().to_vec() })
+    assert binding.bytes.view_of()[9..20] == b"\x82\x01\x82\x81\x01\x82\x01\x82\x01\x58\x20"
+    assert binding.bytes.view_of()[20..52] == name
+    let declaration = blob_line(BlobEntry { digest: name,length: 3,media_types: ["text/plain"],state: .Complete })
+    assert declaration.len() == 70 && declaration.view_of()[8] == 53
+    assert declaration.view_of()[9..17] == b"\x82\x03\x84\x01\x82\x01\x58\x20"
+    assert declaration.view_of()[17..49] == name
+    assert declaration.view_of()[49..62] == b"\x03\x81\x6atext/plain"
+    assert declaration.view_of()[62..] == b"\x00\x00\x00\x00\x00\x00\x00\x00"
+    let n = intern_value(mut file,.Uint(7))
+    let t = intern_value(mut file,.Time { seconds: 1781121600,nanoseconds: 0 })
+    let number = value_line(file,n,2)
+    let time = value_line(file,t,4)
+    assert number.view_of()[9..15] == b"\x82\x04\x82\x02\x81\x01"
+    assert time.view_of()[9..15] == b"\x82\x04\x82\x04\x81\x01"
+}
+test "P3 a binding breaks twin symmetry without depending on the source label" {
+    let canonical = std.bytes.Bytes.new()
+    let position: u64 = 0
+    for bound in [0u8,2,3] {
+        let w = Writer.new()
+        printed_frame(mut w,1,b"\x84\x00\x82\x82\x01\x02\x82\x03\x02\x02\x10",
+            b"\x82\x82\x84\x01\x82\x00\x00\x82\x01\x01\x42po\x82\x03\x82\x41x\x41y\x80")
+        quad_frame(mut w,2,b"\x84\x81\x82\x81\x01\x02\x81\x82\x00\x02\x82\x01\x00\x82\x02\x01")
+        if bound != 0 {
+            let entry = std.bytes.Bytes.new()
+            entry.push_bytes(b"\x81\x82\x82\x01")
+            entry.push_byte(bound)
+            entry.push_bytes(b"\x82\x01\x82\x01")
+            put_bytes(mut entry,[11u8;32])
+            printed_frame(mut w,6,b"\x81\x01",entry)
+        }
+        let _ = w.commit()
+        let file = w.finish()
+        let r = read(file,ReadOptions {})?
+        let .Some(fold) = r.content else { fail BadExample {} }
+        assert fold.lines.len() == 2 && fold.terms.len() == 4
+        if bound == 0 {
+            assert fold.terms[2] is .Blank { source,position: .Some(0) } && source == b"\x82\x00\x41x"
+            assert fold.terms[3] is .Blank { source,position: .Some(1) } && source == b"\x82\x00\x41y"
+            continue
+        }
+        let findings = r.segments[0].frames[2].findings
+        assert findings.len() == 1 && findings[0].code == .MissingDependency && findings[0].reason == .Some(.Blob)
+        assert fold.bindings.len() == 1 && fold.bindings[0].target == .Some(.Blob([11u8;32]))
+        let .Term(id) = fold.bindings[0].slots[0] else { fail BadExample {} }
+        let .Blank { source,position: .Some(index) } = fold.terms[id] else { fail BadExample {} }
+        let output = compact(file,ReadOptions {},CompactOptions {})?
+        let .Written(bytes) = output.result else { fail BadExample {} }
+        assert r.content_digest is .Present(_) && r.content_digest == read(bytes,ReadOptions {})?.content_digest
+        if bound == 2 {
+            assert source == b"\x82\x00\x41x"
+            position = index
+            canonical.push_bytes(bytes)
+        } else {
+            assert source == b"\x82\x00\x41y" && index == position
+            assert canonical.view_of() == bytes
+        }
+    }
+}
+test "P3 projection preserves all five texts before external RDF admission" {
+    let w = Writer.new()
+    let integer = "http://www.w3.org/2001/XMLSchema#integer"
+    let custom = "urn:example:datatype"
+    let language = "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+    write_iris(mut w,["urn:s","urn:p","urn:o","s",integer.clone(),custom.clone(),language.clone()])
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x87\x02")
+    put_front(mut p,["not-an-integer","x","x","x"],64)
+    p.push_bytes(b"\x84\x01\x01\x02\x01\x83\x04\x05\x06\x81\x00\x81\x69not a tag")
+    printed_frame(mut w,1,b"\x84\x07\x81\x82\x02\x04\x02\x18\x40",p)
+    quad_frame(mut w,5,b"\x84\x81\x82\x81\x01\x05\x81\x82\x01\x05\x85\x07\x01\x25\x07\x01\x85\x00\x00\x03\x22\x00")
+    let _ = w.commit()
+    let r = read(w.finish(),ReadOptions {})?
+    assert r.findings.is_empty() && r.segments[0].findings.is_empty()
+    for frame in r.segments[0].frames { assert frame.findings.is_empty() }
+    let .Some(fold) = r.content else { fail BadExample {} }
+    let dataset = fold.rdf(.Whole)
+    assert dataset.quads.len() == 5 && dataset.empty_graph_names.is_empty()
+    let matches: [bool;5] = [false;5]
+    for q in dataset.quads.items_view() {
+        assert q.graph == .None && fold.terms[q.predicate] == .Iri("urn:p")
+        if fold.terms[q.subject] == .Iri("s") {
+            assert fold.terms[q.object] == .Iri("urn:o")
+            matches[2] = true
+            continue
+        }
+        assert fold.terms[q.subject] == .Iri("urn:s")
+        let obj = fold.terms[q.object]
+        if obj is .Typed { lexical,datatype } {
+            if fold.terms[datatype] == .Iri(integer.clone()) {
+                assert lexical == "not-an-integer"
+                matches[0] = true
+            } else {
+                assert lexical == "x"
+                if fold.terms[datatype] == .Iri(custom.clone()) { matches[1] = true }
+                if fold.terms[datatype] == .Iri(language.clone()) { matches[4] = true }
+            }
+        } else {
+            assert obj == .Language { lexical: "x",language: "not a tag",direction: .None }
+            matches[3] = true
+        }
+    }
+    for seen in matches { assert seen }
+}

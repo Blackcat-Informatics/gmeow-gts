@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// P2 §4.7 names the rule that locates a difference in a head claim.
+@derive(Copy, Eq, Show)
+pub enum CanonicalCheck {
+    Header
+    FrameSequence
+    Terms
+    Rows
+    ValueRegion
+    BlobRegion
+    Bindings
+    Suppression
+    Commit
+    Index
+    Labelling
+    ContentDigest
+}
+
+pub fn CanonicalCheck.code(check: CanonicalCheck) -> u64 {
+    match check {
+        .Header => 1
+        .FrameSequence => 2
+        .Terms => 3
+        .Rows => 4
+        .ValueRegion => 5
+        .BlobRegion => 6
+        .Bindings => 7
+        .Suppression => 8
+        .Commit => 9
+        .Index => 10
+        .Labelling => 11
+        .ContentDigest => 12
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Difference {
+    pub check: CanonicalCheck
+    pub position: u64
+}
+
+/// A level of the canonical check. Access skips the level on a
+/// forward read. Unavailable means
+/// the engine cannot judge this level and has no wire value for it.
+@derive(Copy, Eq, Show)
+pub enum CanonicalLevel {
+    NotClaimed
+    Access
+    ReadFailed
+    ExceedsCapacity
+    LabellingRefused
+    EncoderNotHeld
+    Differs
+    Verified
+    Failed(Difference)
+    Unavailable
+}
+
+@derive(Eq, Show)
+pub struct CanonicalResult {
+    pub claimed: bool = false
+    pub structure: CanonicalLevel = .NotClaimed
+    pub labelling: CanonicalLevel = .NotClaimed
+    pub storage: CanonicalLevel = .NotClaimed
+}
+
+pub fn CanonicalResult.available(c: CanonicalResult) -> bool {
+    c.structure != .Unavailable && c.labelling != .Unavailable && c.storage != .Unavailable
+}
+
+pub fn CanonicalResult.first_difference(c: CanonicalResult) -> Option<Difference> {
+    if !c.available() { return .None }
+    if c.structure is .Failed(a) {
+        if c.labelling is .Failed(b) && b.position < a.position { return .Some(b) }
+        return .Some(a)
+    }
+    if c.labelling is .Failed(b) { return .Some(b) }
+    .None
+}
+
+priv fn put_level(mut out: std.bytes.Bytes, level: CanonicalLevel) {
+    match level {
+        .Verified => out.push_bytes(b"\x81\x01")
+        .Differs | .Failed(_) => out.push_bytes(b"\x81\x03")
+        .ExceedsCapacity => out.push_bytes(b"\x82\x02\x02")
+        .LabellingRefused => out.push_bytes(b"\x82\x02\x03")
+        .EncoderNotHeld => out.push_bytes(b"\x82\x02\x04")
+        .NotClaimed => out.push_bytes(b"\x82\x02\x05")
+        .Access => out.push_bytes(b"\x82\x02\x06")
+        .ReadFailed => out.push_bytes(b"\x82\x02\x07")
+        .Unavailable => { assert false }
+    }
+}
+
+priv fn put_canonical(mut out: std.bytes.Bytes, c: CanonicalResult) {
+    put_array(mut out, 5)
+    put_bool(mut out, c.claimed)
+    put_level(mut out, c.structure)
+    put_level(mut out, c.labelling)
+    put_level(mut out, c.storage)
+    if c.first_difference() is .Some(diff) {
+        out.push_bytes(b"\x82\x02\x82")
+        put_uint(mut out, diff.check.code())
+        put_uint(mut out, diff.position)
+    } else { encode_option(mut out, .None) }
+}
+
+priv fn claimed(report: SegmentReport) -> bool {
+    report.outcome == .Readable && report.canonical == .Some(1)
+}
+
+priv struct OwnLabels {
+    capture_identities: bool = false
+    identities: Vec<[u8;32]> = []
+    limits: MarkLimits = MarkLimits {}
+    refusal: Option<LabellingLimit> = .None
+    statistics: Option<LabellingStatistics> = .None
+    capture: bool = false
+    digest: Option<[u8; 32]> = .None
+    positions: Map<u64, u64> = Map.new()
+}
+
+@derive(Copy)
+priv struct CanonicalLimits {
+    structure: bool = false
+    labelling: bool = false
+    storage: bool = false
+    index: Option<u64> = .None
+}
+
+/// P7 §4.6 selects the last usable full index. A later unusable
+/// index leaves the earlier comparison in force.
+priv fn canonical_limits(s: Segment) -> CanonicalLimits {
+    let limits = CanonicalLimits {}
+    for i in 0..s.states.len() {
+        let f = s.report.frames[i]
+        let kind = f.frame_type ?? 0
+        if f.payload == .Unchecked(.ExceedsCapacity) { limits.structure = true }
+        if f.fold == .Opaque(.ExceedsCapacity) && is_critical(kind) { limits.labelling = true }
+        for finding in f.findings {
+            if finding.reason == .Some(.TotalFormed) { limits.structure = true }
+            if finding.reason is .Some(.StoredSize) | .Some(.DecodedSize) | .Some(.TotalDecoded) { limits.storage = true }
+        }
+        for rebuild in f.rebuilds {
+            if rebuild.state != .Refused { continue }
+            limits.structure = true
+            if rebuild.member is .Some(j) {
+                if s.states[i].members[j].kind == VALUE { limits.labelling = true }
+            } else if kind == VALUE { limits.labelling = true }
+        }
+        if kind != INDEX || f.fold != .NotContent && f.fold != .Opaque(.ExceedsCapacity) { continue }
+        if f.payload == .Unchecked(.ExceedsCapacity) { limits.index = .Some(i) }
+        else if f.payload == .Verified && s.facts.get_view(i) is .Some(facts)
+            && facts.claims is .Some(c) && c.digest != .None {
+            limits.index = .Some(i)
+        }
+    }
+    if limits.index is .Some(i) && s.report.frames[i].payload == .Unchecked(.ExceedsCapacity) { limits.labelling = true }
+    limits
+}
+
+priv fn canonical_levels(s: Segment, dataset: Option<Dataset>, mut credit: LabellingCredit) -> CanonicalResult needs { ReadSignal } fails { ReadStopped } {
+    let limits = canonical_limits(s)
+    let structure = if limits.structure { CanonicalLevel.ExceedsCapacity } else { structure_level(s, dataset) }
+    let storage = if limits.storage { CanonicalLevel.ExceedsCapacity } else { CanonicalLevel.EncoderNotHeld }
+    let labelling = CanonicalLevel.Unavailable
+    if limits.labelling { labelling = .ExceedsCapacity }
+    else if dataset is .Some(file) && s.labels.digest is .Some(digest) {
+        // R22 repeats the R15 debit schedule after signature checks.
+        // Its cancellation observations belong to this run. The fold
+        // has already passed its labelled byte and line limits.
+        let entries: Vec<BlobEntry> = []
+        let by_name: Map<DigestKey, u64> = Map.new()
+        collect_declarations(s, mut by_name, mut entries)
+        for entry in mut entries { order_media(mut entry.media_types) }
+        let labels = OwnLabels { capture: true }
+        let budget = Budget { limit: std.u64.MAX }
+        let findings: Vec<Finding> = []
+        let _ = label_set(entries, file, s.graph, mut budget, 22, mut findings, mut credit, mut labels)?
+        assert labels.digest == .Some(digest) && findings.is_empty()
+        labelling = check_labels(file, s, limits.index, digest)
+    } else {
+        for f in s.report.findings {
+            if f.code == .LabellingRefused { labelling = .LabellingRefused }
+        }
+    }
+    CanonicalResult { claimed: true, structure, labelling, storage }
+}
+
+priv fn check_canonical(mut pending: PendingRead) needs { ReadSignal } fails { ReadStopped } {
+    let used = pending.state.capacity.labelling_units - pending.credit.remaining
+    if pending.credit.stage == .OwnFoldLabelling { pending.credit.own_units = used }
+    pending.credit.file_units = used - pending.credit.own_units
+    if pending.credit.stage != .ConverterLabelling { pending.credit.stage = .CanonicalLabelling }
+    for s in mut pending.state.segments {
+        if !claimed(s.report) { continue }
+        check_signal()?
+        let result = if pending.unavailable {
+            let level = if pending.state.failed { CanonicalLevel.ReadFailed } else { CanonicalLevel.ExceedsCapacity }
+            CanonicalResult { claimed: true, structure: level, labelling: level, storage: level }
+        } else { canonical_levels(s, pending.dataset, mut pending.credit)? }
+        if result.available() && result.first_difference() is .Some(diff) {
+            let finding = Finding {
+                code: .CanonicalViolated, reason: .Some(.Canonical(diff.check)), position: .Some(diff.position), step: 22,
+            }
+            // P7 §1.4 assigns a named frame its own finding. A
+            // header, missing item or non-frame belongs to the segment.
+            for frame in mut s.report.frames {
+                if frame.position == diff.position {
+                    frame.findings.push(move finding)
+                    sort_findings(mut frame.findings)
+                    break
+                }
+            } else {
+                s.report.findings.push(move finding)
+                sort_findings(mut s.report.findings)
+            }
+        }
+        s.report.canonical_result = move result
+    }
+}

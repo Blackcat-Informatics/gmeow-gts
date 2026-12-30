@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// External definitions use dependency order. Triple components index
+/// this list. Local ids belong to the request's segment dictionary.
+pub enum SourceTerm {
+    Local(u64)
+    Iri(str)
+    Blank { segment: u64, label: Vec<u8> }
+    Literal { lexical: str, form: u64, qualifier: str }
+    Triple { subject: u64, predicate: u64, object: u64 }
+}
+
+/// A query takes term slots in P5 tuple order. Omit the graph slot
+/// for the default graph. In a suppression query the optional graph
+/// is last. Only kind 5 (blob) and kind 8 (binding) take targets.
+pub enum SourceTest {
+    Term
+    Referent(RecordTarget)
+    Declaration([u8; 32])
+    Reifier
+    Target
+    Part(u64)
+    AnnotationPredicate
+    AnnotationObject
+    Hide { kind: u64, target: Option<RecordTarget> }
+    Outgoing
+    Incoming
+    Predicate
+    Empty
+    Definition
+    Range { low: TypedValue, high: TypedValue }
+}
+
+/// Position is the index's item position. Slots index the definitions
+/// in terms. A range takes no definitions or slots.
+pub struct SourceRequest {
+    pub segment: u64
+    pub position: u64
+    pub byte_limit: u64
+    pub location_limit: u64
+    pub terms: Vec<SourceTerm> = []
+    pub slots: Vec<u64> = []
+    pub query: SourceTest
+}
+
+priv fn source_referent(target: RecordTarget) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, 2)
+    match target {
+        .Blob(id) => {
+            put_uint(mut out, 1)
+            out.push_bytes(qualified_source(id))
+        }
+        .Frame(id) => {
+            put_uint(mut out, 2)
+            put_bytes(mut out, id)
+        }
+        .State(id) => {
+            put_uint(mut out, 3)
+            put_bytes(mut out, id)
+        }
+    }
+    out
+}
+
+priv fn suppression_test(
+    kind: u64, target: Option<RecordTarget>, slots: [[u8; 32]],
+) -> Option<std.bytes.Bytes> {
+    if kind == 5 {
+        if slots.is_empty() && target is .Some(.Blob(digest)) {
+            return .Some(hide_tuple(kind, slots, qualified_source(digest)))
+        }
+        return .None
+    }
+    if kind == 8 {
+        if slots.len() == 1 && target is .Some(t) { return .Some(hide_tuple(kind, slots, source_referent(t))) }
+        return .None
+    }
+    if target != .None || kind < 1 || kind > 7 { return .None }
+    let n = statement_slots(kind)
+    if n == 0 && slots.len() != 1 || n > 0 && slots.len() != n && slots.len() != n + 1 { return .None }
+    .Some(hide_tuple(kind, slots, []))
+}
+
+priv fn graph_test(tag: str, n: u64, slots: [[u8; 32]]) -> Option<std.bytes.Bytes> {
+    if slots.len() == n && n != 0 { return .Some(graph_tuple(tag, .None, slots)) }
+    if slots.len() != n + 1 { return .None }
+    .Some(graph_tuple(tag, .Some(slots[0]), slots[1..]))
+}
+
+priv fn query_tuple(family: u64, query: SourceTest, slots: [[u8; 32]]) -> Option<std.bytes.Bytes> {
+    let n = slots.len()
+    if family == 1 {
+        if query is .Term && n == 1 { return .Some(direct_tuple("term", slots[0])) }
+        if query is .Referent(t) && n == 0 { return .Some(target_tuple("ref", source_referent(t))) }
+        if query is .Declaration(id) && n == 0 { return .Some(target_tuple("decl", qualified_source(id))) }
+    }
+    if (family == 2 || family == 5) && query is .Part(i) && i < 3 && n == 1 {
+        return .Some(part_tuple(i, slots[0]))
+    }
+    if family == 2 {
+        if query is .Reifier { return graph_test("r", 1, slots) }
+        if query is .Target && n == 1 { return .Some(direct_tuple("target", slots[0])) }
+        if query is .AnnotationPredicate && n == 1 { return .Some(direct_tuple("ap", slots[0])) }
+        if query is .AnnotationObject && n == 1 { return .Some(direct_tuple("ao", slots[0])) }
+    }
+    if family == 3 && query is .Hide { kind, target } { return suppression_test(kind, target, slots) }
+    if family == 4 {
+        if query is .Outgoing { return graph_test("out", 2, slots) }
+        if query is .Incoming { return graph_test("in", 2, slots) }
+        if query is .Predicate { return graph_test("pred", 1, slots) }
+        if query is .Empty { return graph_test("empty", 0, slots) }
+    }
+    if family == 5 && query is .Definition && n == 1 { return .Some(direct_tuple("def", slots[0])) }
+    .None
+}
+
+/// Size of the external definition's P5-23b digest input. The
+/// language or datatype field occupies one encoded digest.
+priv fn external_definition(
+    term: SourceTerm, segment: u64, prior: [SummaryTerm], limit: u64,
+) -> Option<(SummaryTerm, u64)> {
+    match term {
+        .Local(_) => .None
+        .Iri(text) => {
+            let size = 2 + gts.cbor.head_size(text.len()) + text.len()
+            if size > limit { return .None }
+            .Some((SummaryTerm.iri(text), size))
+        }
+        .Blank { segment: scope, label } => {
+            let size = 2 + gts.cbor.head_size(label.len()) + label.len()
+            if scope != segment || size > limit { return .None }
+            .Some((SummaryTerm.blank(scope, label), size))
+        }
+        .Literal { lexical, form, qualifier } => {
+            let size = 37 + gts.cbor.head_size(lexical.len()) + lexical.len()
+            if size > limit { return .None }
+            let .Some(t) = SummaryTerm.literal(lexical, form, qualifier) else { return .None }
+            .Some((t, size))
+        }
+        .Triple { subject, predicate, object } => {
+            if subject >= prior.len() || predicate >= prior.len() || object >= prior.len() || limit < 104 { return .None }
+            let .Some(t) = SummaryTerm.triple(prior[subject], prior[predicate], prior[object]) else { return .None }
+            .Some((t, 104))
+        }
+    }
+}
+
+priv fn query_key(
+    family: u64, request: SourceRequest, s: SegmentReport, limit: u64,
+) -> Option<[u8; 32]> {
+    let terms: Vec<SummaryTerm> = []
+    let external: Set<DigestKey> = Set.new()
+    let room = limit
+    for term in request.terms {
+        if term is .Local(id) {
+            let .Some(t) = s.source_terms.get_cloned(id) else { return .None }
+            terms.push(t)
+        } else {
+            let .Some(pair) = external_definition(term, request.segment, terms, limit) else { return .None }
+            let (t, size) = pair
+            let key = digest_key(t.digest)
+            if !external.contains(key) {
+                if size > room { return .None }
+                room -= size
+                external.insert(key)
+            }
+            terms.push(t)
+        }
+    }
+    if request.slots.len() > 4 { return .None }
+    let slots: Vec<[u8; 32]> = []
+    let local: u64 = 0
+    for id in request.slots {
+        if id >= terms.len() { return .None }
+        slots.push(terms[id].digest)
+        if request.terms[id] is .Local(term) { local += 2 + gts.cbor.head_size(term) }
+    }
+    let .Some(tuple) = query_tuple(family, request.query, slots) else { return .None }
+    let size = if external.is_empty() { tuple.len() - slots.len() * 34 + local } else { tuple.len() }
+    if size > room { return .None }
+    .Some(std.crypto.sha256(tuple))
+}

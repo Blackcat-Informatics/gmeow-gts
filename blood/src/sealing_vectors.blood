@@ -1,0 +1,100 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Check both directions of a public RFC 8452 C.2 example. A wrong
+/// nonce length or an input beyond the P8 bound returns false. The callback receives only
+/// a verified public ciphertext after opening succeeds.
+pub fn check_aead_vector(
+    key: [u8; 32], nonce: [u8], ad: [u8], plaintext: [u8], expected: [u8], emit: [u8] -> (),
+) -> bool {
+    if nonce.len() != 12 || ad.len() > MAX_PADDED || plaintext.len() > MAX_PADDED
+        || expected.len() != plaintext.len() + 16 { return false }
+    let encrypted = siv_seal(key, nonce, ad, plaintext)
+    if encrypted.view_of() != expected { return false }
+    let .Some(opened) = siv_open(key, nonce, ad, expected) else { return false }
+    defer opened.zeroize()
+    if opened.view_of() != plaintext { return false }
+    emit(encrypted)
+    true
+}
+
+/// Compare the outputs of the P8 §5 schedule against public test
+/// values. Do not supply live key material.
+pub fn check_schedule_vector(
+    segment_key: [u8; 32], expected_aead: [u8; 32], expected_commit: [u8; 32],
+    emit: ([u8], [u8]) -> (),
+) -> bool {
+    let aead: [u8; 32] = [0; 32]
+    let commit: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut aead)
+    defer std.mem.volatile_zero(mut commit)
+    seal_keys(segment_key, mut aead, mut commit)
+    if !std.crypto.ct_eq_fixed(aead, expected_aead) || !std.crypto.ct_eq_fixed(commit, expected_commit) { return false }
+    emit(aead, commit)
+    true
+}
+
+/// Verify an X-Wing draft 11 known answer with public test seeds.
+/// Compare key generation, both directions of the encapsulation and
+/// the P8 recipient identifier. Emit the computed values only
+/// after all four match the supplied public example.
+pub fn check_xwing_vector(
+    seed: [u8; 32], eseed: [u8; 64], public_key: [u8], ciphertext: [u8],
+    shared: [u8; 32], recipient: [u8; 32],
+    emit: ([u8], [u8], [u8], [u8]) -> (),
+) -> bool {
+    let key = XWingKey {}
+    defer wipe_xwing(mut key)
+    expand_xwing(seed, mut key)
+    let pk = xwing_public(key)
+    let id = recipient_key_id(pk)
+    if pk[..] != public_key || id != recipient { return false }
+    let enc: [u8; 1120] = [0; 1120]
+    let secret: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut secret)
+    if !xwing_encap(pk, eseed, mut enc, mut secret) || enc[..] != ciphertext
+        || !std.crypto.ct_eq_fixed(secret, shared) { return false }
+    std.mem.volatile_zero(mut secret)
+    xwing_decap(key, enc, mut secret)
+    if !std.crypto.ct_eq_fixed(secret, shared) { return false }
+    emit(pk, enc, secret, id)
+    true
+}
+
+/// Reproduce the P8 public wrap example with fixed test inputs only.
+/// The seed and segment key run from 00 through 1f and the coins from
+/// 80 through bf. Require an exact writer entry and a successful unwrap
+/// before emitting the public transcript. No application key is accepted.
+pub fn check_wrap_example(
+    header: [u8; 32], target: [u8; 32], entry: [u8],
+    emit: ([u8], [u8], [u8], [u8], [u8], [u8], [u8], [u8], [u8]) -> (),
+) -> bool {
+    let seed: [u8; 32] = [0; 32]
+    let coins: [u8; 64] = [0; 64]
+    for i in 0..32 { seed[i] = i.to_u8() }
+    for i in 0..64 { coins[i] = (128 + i).to_u8() }
+    let recipient = XWingKey {}
+    defer wipe_xwing(mut recipient)
+    expand_xwing(seed, mut recipient)
+    let pk = xwing_public(recipient)
+    let .Ok(r) = try { WrapRecipient.new(pk)? } else { return false }
+    let encoded = std.bytes.Bytes.new()
+    if try { recipient_entry(mut encoded, r, header, target, seed, coins)? } is .Err(_)
+        || encoded.view_of() != entry { return false }
+    let info = wrap_info(header, r.id, target)
+    let enc: [u8; 1120] = [0; 1120]
+    let shared: [u8; 32] = [0; 32]
+    if !xwing_encap(pk, coins, mut enc, mut shared) { return false }
+    let key: [u8; 32] = [0; 32]
+    let nonce: [u8; 12] = [0; 12]
+    wrap_schedule(shared, info, mut key, mut nonce)
+    let wrapped = std.bytes.Bytes.with_capacity(48)
+    if try { std.crypto.aes_gcm_seal(key, nonce, b"", seed, mut wrapped)? } is .Err(_) { return false }
+    let opened: [u8; 32] = [0; 32]
+    if !unwrap_key(recipient, info, enc, wrapped, mut opened) || opened != seed { return false }
+    emit(pk, r.id, info, shared, key, nonce, enc, wrapped, opened)
+    true
+}

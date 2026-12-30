@@ -1,0 +1,312 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A term is a preorder sequence. Triple takes the next three complete
+/// terms as children. Constants and source identifiers are arbitrary octets.
+@derive(Eq, Hash)
+pub enum L1Atom {
+    Iri(Vec<u8>)
+    Literal { lexical: Vec<u8>, datatype: Vec<u8>, language: Option<Vec<u8>>, direction: Option<u8> }
+    Blank(Vec<u8>)
+    Triple
+}
+
+/// The kind is the tag in L1 §3.2. Supply the graph separately for a
+/// statement. Empty graphs have one term. Only a record has a payload
+/// and only an annotation has a nonzero count.
+@derive(Eq, Hash)
+pub struct L1Line {
+    pub kind: u8
+    pub terms: Vec<Vec<L1Atom>> = []
+    pub graph: Option<Vec<L1Atom>> = .None
+    pub payload: Vec<u8> = []
+    pub count: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum L1InputReason { Slot, Count, Repeated, Kind }
+
+pub enum L1Refusal {
+    Input(L1InputReason)
+    Graph { variant: u8, source: Option<Vec<u8>> }
+    Limit(LabellingLimit)
+}
+
+/// The position is the index in the canonical map. Copies of a
+/// component share its identity and have distinct copy indices.
+pub struct L1Entry {
+    pub source: Vec<u8>
+    pub component: [u8;32]
+    pub local: u64
+    pub copy: u64
+}
+
+pub struct L1Result {
+    pub entries: Vec<L1Entry>
+    pub lines: Vec<std.bytes.Bytes>
+    pub digest: [u8;32]
+    pub statistics: LabellingStatistics
+}
+
+priv fn valid_l1_term(term: [L1Atom]) -> bool {
+    let needed: u64 = 1
+    for atom in term {
+        if needed == 0 { return false }
+        needed -= 1
+        if atom is .Triple { needed += 3 }
+        if atom is .Literal { direction: .Some(d), .. } && d != 0x30 && d != 0x31 { return false }
+    }
+    needed == 0
+}
+
+priv fn valid_l1_slots(row: L1Line) -> bool {
+    for term in row.terms { if !valid_l1_term(term) { return false } }
+    if row.graph is .Some(g) && (row.kind >= 0x43 || !valid_l1_term(g)) { return false }
+    if row.kind != 0x44 && !row.payload.is_empty() || row.kind != 0x42 && row.count != 0 { return false }
+    if row.kind == 0x44 { return true }
+    if row.kind == 0x43 { return row.terms.len() == 1 }
+    if row.kind == 0x41 { return row.terms.len() == 2 && row.terms[1][0] is .Triple }
+    row.terms.len() == 3 && row.terms[1][0] is .Iri(_)
+}
+
+/// Compare complete typed values before masking. In particular, neither
+/// an annotation count nor two blanks with equal masks decide equality.
+priv fn check_l1_input(input: [L1Line]) fails { L1Refusal } {
+    let seen: Set<L1Line> = Set.new()
+    let carried: Set<Vec<L1Atom>> = Set.new()
+    let repeated = false
+    let bad_kind = false
+    let zero = false
+    for row in input {
+        if row.kind < 0x40 || row.kind > 0x44 {
+            bad_kind = true
+            continue
+        }
+        if !valid_l1_slots(row) { fail .Input(.Slot) }
+        if row.kind == 0x42 && row.count == 0 { zero = true }
+        let key = row.clone()
+        key.count = 0
+        if !seen.insert(move key) { repeated = true }
+        if row.graph is .Some(g) { carried.insert(g.clone()) }
+    }
+    if zero { fail .Input(.Count) }
+    if repeated { fail .Input(.Repeated) }
+    if bad_kind { fail .Input(.Kind) }
+    let smallest: u8 = 4
+    let source: Option<Vec<u8>> = .None
+    for row in input {
+        if row.kind != 0x43 || !carried.contains(row.terms[0]) { continue }
+        let variant: u8 = match row.terms[0][0] {
+            .Iri(_) => 0
+            .Literal { .. } => 1
+            .Blank(_) => 2
+            .Triple => 3
+        }
+        if variant > smallest { continue }
+        smallest = variant
+        if row.terms[0][0] is .Blank(name) {
+            if source is .Some(old) && byte_order(old,name) != .Greater { continue }
+            source = .Some(name.clone())
+        } else { source = .None }
+    }
+    if smallest < 4 { fail .Graph { variant: smallest, source: move source } }
+}
+
+priv fn l1_constant(mut out: std.bytes.Bytes, value: [u8]) {
+    out.push_u64_be(value.len())
+    out.push_bytes(value)
+}
+
+priv fn mask_l1_term(mut line: MaskedLine, term: [L1Atom], mut ids: Map<Vec<u8>,u64>) {
+    for atom in term {
+        match atom {
+            .Iri(value) => {
+                line.bytes.push_byte(1)
+                l1_constant(mut line.bytes,value)
+            }
+            .Literal { lexical,datatype,language,direction } => {
+                line.bytes.push_byte(2)
+                l1_constant(mut line.bytes,lexical)
+                l1_constant(mut line.bytes,datatype)
+                if language is .Some(lang) {
+                    line.bytes.push_byte(0x21)
+                    l1_constant(mut line.bytes,lang)
+                } else { line.bytes.push_byte(0x20) }
+                if direction is .Some(d) {
+                    line.bytes.push_byte(0x21)
+                    line.bytes.push_byte(d)
+                } else { line.bytes.push_byte(0x20) }
+            }
+            .Triple => { line.bytes.push_byte(3) }
+            .Blank(source) => {
+                let id = ids.get_cloned(source) ?? ids.len()
+                if id == ids.len() { ids.insert(source.clone(),id) }
+                line.nodes.push(id)
+                line.offsets.push(line.bytes.len())
+                line.bytes.push_byte(4)
+            }
+        }
+    }
+}
+
+priv fn mask_l1_line(row: L1Line,mut ids: Map<Vec<u8>,u64>) -> MaskedLine {
+    let line = MaskedLine {}
+    line.bytes.push_byte(row.kind)
+    if row.kind == 0x42 { line.bytes.push_u64_be(row.count) }
+    if row.kind == 0x44 {
+        l1_constant(mut line.bytes,row.payload)
+        line.bytes.push_u64_be(row.terms.len())
+    }
+    for term in row.terms { mask_l1_term(mut line,term,mut ids) }
+    if row.kind < 0x43 {
+        if row.graph is .Some(g) {
+            line.bytes.push_byte(0x21)
+            mask_l1_term(mut line,g,mut ids)
+        } else { line.bytes.push_byte(0x20) }
+    }
+    move line
+}
+
+/// A ground line has no refinement work. Measure its encoding now and
+/// emit it only after the global sequence debit succeeds.
+priv fn ground_term_size(term: [L1Atom]) -> Option<u64> {
+    let size: u64 = 0
+    for atom in term {
+        match atom {
+            .Blank(_) => { return .None }
+            .Triple => { size += 1 }
+            .Iri(value) => { size += 9 + value.len() }
+            .Literal { lexical, datatype, language, direction } => {
+                size += 19 + lexical.len() + datatype.len()
+                if language is .Some(lang) { size += 8 + lang.len() }
+                if direction is .Some(_) { size += 1 }
+            }
+        }
+    }
+    .Some(size)
+}
+
+priv fn ground_line_size(row: L1Line) -> Option<u64> {
+    let size: u64 = 1
+    if row.kind == 0x42 { size += 8 }
+    if row.kind == 0x44 { size += 16 + row.payload.len() }
+    for term in row.terms {
+        let .Some(n) = ground_term_size(term) else { return .None }
+        size += n
+    }
+    if row.kind < 0x43 {
+        size += 1
+        if row.graph is .Some(graph) {
+            let .Some(n) = ground_term_size(graph) else { return .None }
+            size += n
+        }
+    }
+    .Some(size)
+}
+
+/// Label a sequence of typed L1 lines, preserving source octets. A
+/// malformed input or a search limit yields only a refusal. Exhausting
+/// the independent work credit stops the read before returning a result.
+pub fn label_lines(input: [L1Line],limit: u64,work: u64) -> L1Result fails { L1Refusal,ReadStopped } {
+    check_l1_input(input)?
+    let ids: Map<Vec<u8>,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    let ground: Vec<u64> = []
+    for i in 0..input.len() {
+        if ground_line_size(input[i]) is .Some(size) {
+            include_line(mut cost,size)
+            ground.push(i)
+            continue
+        }
+        let line = mask_l1_line(input[i],mut ids)
+        include_line(mut cost,line.bytes.len()+8*line.nodes.len())
+        partition_line(mut lines,mut free,move line)
+    }
+    let names: Vec<Symbol> = []
+    for name in ids.keys_view() { names.push(Symbol { source: name.clone() }) }
+    let labels = OwnLabels { capture: true,capture_identities: true,limits: MarkLimits { labelling_units: limit } }
+    let credit = LabellingCredit { remaining: work }
+    let ok = provide { ReadSignal.Clear } {
+        fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+    }
+    if !ok && labels.refusal is .Some(reason) { fail .Limit(reason.clone()) }
+    assert ok
+    for i in ground {
+        let line = mask_l1_line(input[i],mut ids)
+        assert line.nodes.is_empty()
+        lines.push(move line.bytes)
+    }
+    let order: Vec<u64> = Vec.filled(names.len(),std.u64.MAX)
+    for i in 0..labels.positions.len() { order[labels.positions.values_view()[i]] = labels.positions.keys_view()[i] }
+    let digest = canonical_line_digest(mut lines)
+    assert labels.statistics is .Some(_)
+    let statistics = labels.statistics ?? LabellingStatistics {}
+    let components = move labels.identities
+    assert components.len() == statistics.components.len()
+    let entries: Vec<L1Entry> = []
+    let copy: u64 = 0
+    for i in 0..components.len() {
+        if i > 0 && components[i] == components[i-1] { copy += 1 } else { copy = 0 }
+        for local in 0..statistics.components[i].blank_nodes {
+            let id = order[entries.len()]
+            entries.push(L1Entry { source: names[id].source.clone(),component: components[i],local,copy })
+        }
+    }
+    assert entries.len() == names.len()
+    L1Result { entries: move entries,lines: move lines,digest,statistics: move statistics }
+}
+
+/// Compare the claimed bytes and digest with a relabelling by the supplied
+/// source order. This checks a bijection and the resulting lines only.
+/// It gives no verdict on component identities or canonical order.
+pub fn matches_relabelling(input: [L1Line], order: [Vec<u8>], lines: [std.bytes.Bytes], digest: [u8;32]) -> bool {
+    if lines.len() != input.len() || try { check_l1_input(input)? } is .Err(_) { return false }
+    let ids: Map<Vec<u8>,u64> = Map.new()
+    let positions: Map<u64,u64> = Map.new()
+    for i in 0..order.len() {
+        if ids.contains(order[i]) { return false }
+        ids.insert(order[i].clone(),i)
+        positions.insert(i,i)
+    }
+    let seen: Set<u64> = Set.new()
+    let encoded: Vec<std.bytes.Bytes> = []
+    for row in input {
+        let mask = mask_l1_line(row,mut ids)
+        if ids.len() != order.len() { return false }
+        for node in mask.nodes { seen.insert(node) }
+        let largest: u64 = 0
+        let .Some(bytes) = fixed_line(mask,positions,0,mut largest) else { return false }
+        encoded.push(move bytes)
+    }
+    if seen.len() != order.len() || canonical_line_digest(mut encoded) != digest { return false }
+    for i in 0..lines.len() { if encoded[i].view_of() != lines[i].view_of() { return false } }
+    true
+}
+
+/// A limit refusal leaves the claim undecided. A work stop returns
+/// no verdict, including when the search-free pass has completed.
+pub enum L1Comparison {
+    Confirmed
+    Refuted
+    Undecided(LabellingLimit)
+}
+
+/// Recompute the canonical sequence under the verifier's own limits.
+/// Compare every line in the order supplied, without sorting the claim.
+pub fn compare_labelling(input: [L1Line],lines: [std.bytes.Bytes],limit: u64,work: u64) -> L1Comparison fails { ReadStopped } {
+    let result = label_lines(input,limit,work) catch {
+        L1Refusal.Limit(reason) => { return .Undecided(move reason) }
+        L1Refusal.Input(_) => { return .Refuted }
+        L1Refusal.Graph { .. } => { return .Refuted }
+        _ => ?
+    }
+    if lines.len() != result.lines.len() { return .Refuted }
+    for i in 0..lines.len() {
+        if result.lines[i].view_of() != lines[i].view_of() { return .Refuted }
+    }
+    .Confirmed
+}

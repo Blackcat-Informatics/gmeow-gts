@@ -1,0 +1,287 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P7 §8 policy. The required key identifiers must be nonempty, sorted
+/// and distinct. The only supported algorithm list is [2].
+pub struct SecurePolicy {
+    pub required_key_ids: Vec<[u8; 32]>
+    pub acceptable_algorithms: Vec<u64> = [2]
+    pub version: u64 = 1
+    pub frame_scope: u64 = 1
+    pub sealed_content: u64 = 1
+    pub tail: u64 = 1
+    pub checkpoint_kind: u64 = 1
+}
+
+priv fn valid_policy(p: SecurePolicy) -> bool {
+    if p.version != 1 || p.frame_scope != 1 || p.sealed_content != 1 || p.tail != 1 || p.checkpoint_kind != 1
+        || p.required_key_ids.is_empty() || p.acceptable_algorithms.len() != 1 || p.acceptable_algorithms[0] != 2 {
+        return false
+    }
+    for i in 1..p.required_key_ids.len() {
+        if !precedes(p.required_key_ids[i - 1], p.required_key_ids[i]) { return false }
+    }
+    true
+}
+
+priv fn policy_checkpoint(p: SecurePolicy, digest: [u8; 32]) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.new()
+    put_array(mut bytes, 3)
+    put_uint(mut bytes, 1)
+    put_array(mut bytes, 7)
+    put_uint(mut bytes, p.version)
+    put_array(mut bytes, p.required_key_ids.len())
+    for id in p.required_key_ids { put_bytes(mut bytes, id) }
+    put_array(mut bytes, p.acceptable_algorithms.len())
+    for code in p.acceptable_algorithms { put_uint(mut bytes, code) }
+    put_uint(mut bytes, p.frame_scope)
+    put_uint(mut bytes, p.sealed_content)
+    put_uint(mut bytes, p.tail)
+    put_uint(mut bytes, p.checkpoint_kind)
+    put_bytes(mut bytes, digest)
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 secure acceptance"))
+    h.update(bytes)
+    h.finish()
+}
+
+@derive(Copy, Eq, Show)
+pub enum SecureDecision {
+    Accepted
+    Rejected
+    Refused
+}
+
+@derive(Copy, Eq, Show)
+pub enum SecureDimension {
+    Meets
+    DoesNotMeet
+    NotEvaluated
+}
+
+@derive(Copy, Eq, Show)
+pub enum CheckpointDimension {
+    Matches
+    Differs
+    NotEvaluated
+}
+
+@derive(Copy, Eq, Show)
+pub enum SecureCode {
+    SegmentRequired
+    SegmentNotIntact
+    CommittedHistoryDetached
+    UncommittedTail
+    EndNotAuthenticatedCommit
+    ContentLeftOut
+    RequiredSignatureMissing
+    SegmentNotAuthenticated
+    RequiredSignerNotTrusted
+    VisibilityIncomplete
+    SuppressNotFolded
+    UnauthenticatedSuppress
+    SealedContentUnopened
+    CheckpointMismatch
+    PolicyInvalid
+    ReadResultInvalid
+    AccessNotSupported
+    InputNotComplete
+    CheckpointInvalid
+    ObservationNotBound
+}
+
+pub fn SecureCode.code(c: SecureCode) -> u64 {
+    match c {
+        .SegmentRequired => 1
+        .SegmentNotIntact => 2
+        .CommittedHistoryDetached => 3
+        .UncommittedTail => 4
+        .EndNotAuthenticatedCommit => 5
+        .ContentLeftOut => 6
+        .RequiredSignatureMissing => 7
+        .SegmentNotAuthenticated => 8
+        .RequiredSignerNotTrusted => 9
+        .VisibilityIncomplete => 10
+        .SuppressNotFolded => 11
+        .UnauthenticatedSuppress => 12
+        .SealedContentUnopened => 13
+        .CheckpointMismatch => 14
+        .PolicyInvalid => 15
+        .ReadResultInvalid => 16
+        .AccessNotSupported => 17
+        .InputNotComplete => 18
+        .CheckpointInvalid => 19
+        .ObservationNotBound => 20
+    }
+}
+
+@derive(Copy, Eq)
+pub struct SecureFinding {
+    pub code: SecureCode
+    pub segment: Option<u64> = .None
+    pub key_id: Option<[u8; 32]> = .None
+}
+
+/// The six dimensions and every applicable finding travel with the decision.
+pub struct SecureAcceptance {
+    pub decision: SecureDecision
+    pub integrity: SecureDimension
+    pub cryptographic_validity: SecureDimension
+    pub deployment_trust: SecureDimension
+    pub visibility: SecureDimension
+    pub sealed_content: SecureDimension
+    pub checkpoint: CheckpointDimension
+    pub findings: Vec<SecureFinding>
+}
+
+priv fn put_dimension(mut out: std.bytes.Bytes, d: SecureDimension) {
+    put_array(mut out, 1)
+    put_uint(mut out, match d { .Meets => 1, .DoesNotMeet => 2, .NotEvaluated => 3 })
+}
+
+/// Append the complete P7 secure_acceptance record.
+pub fn SecureAcceptance.encode(a: SecureAcceptance, mut out: std.bytes.Bytes) {
+    put_array(mut out, 8)
+    put_uint(mut out, match a.decision { .Accepted => 1, .Rejected => 2, .Refused => 3 })
+    put_dimension(mut out, a.integrity)
+    put_dimension(mut out, a.cryptographic_validity)
+    put_dimension(mut out, a.deployment_trust)
+    put_dimension(mut out, a.visibility)
+    put_dimension(mut out, a.sealed_content)
+    put_array(mut out, 1)
+    put_uint(mut out, match a.checkpoint { .Matches => 1, .Differs => 2, .NotEvaluated => 3 })
+    put_array(mut out, a.findings.len())
+    for finding in a.findings {
+        put_array(mut out, 3)
+        put_uint(mut out, finding.code.code())
+        encode_option(mut out, finding.segment)
+        if finding.key_id is .Some(id) {
+            put_array(mut out, 2)
+            put_uint(mut out, 2)
+            put_bytes(mut out, id)
+        } else { encode_option(mut out, .None) }
+    }
+}
+
+priv fn secure_refusal(code: SecureCode) -> SecureAcceptance {
+    SecureAcceptance {
+        decision: .Refused, integrity: .NotEvaluated, cryptographic_validity: .NotEvaluated,
+        deployment_trust: .NotEvaluated, visibility: .NotEvaluated, sealed_content: .NotEvaluated,
+        checkpoint: .NotEvaluated, findings: [SecureFinding { code }],
+    }
+}
+
+priv fn reject(mut a: SecureAcceptance, code: SecureCode, segment: Option<u64>, key_id: Option<[u8; 32]>) {
+    a.decision = .Rejected
+    a.findings.push(SecureFinding { code, segment, key_id })
+    match code {
+        .RequiredSignatureMissing => { a.cryptographic_validity = .DoesNotMeet }
+        .SegmentNotAuthenticated | .RequiredSignerNotTrusted => { a.deployment_trust = .DoesNotMeet }
+        .VisibilityIncomplete | .SuppressNotFolded | .UnauthenticatedSuppress => { a.visibility = .DoesNotMeet }
+        .SealedContentUnopened => { a.sealed_content = .DoesNotMeet }
+        .CheckpointMismatch => { a.checkpoint = .Differs }
+        _ => { a.integrity = .DoesNotMeet }
+    }
+}
+
+@derive(Copy)
+priv struct CoveredPrefix {
+    valid: u64 = 0
+    trusted: u64 = 0
+}
+
+/// Count committed positions before each ordinary boundary. A closing
+/// index advances the boundary without adding a required position.
+/// In frame order, both ends of nonempty coverage intervals are
+/// nondecreasing. Once a counted position is missed, no later interval
+/// that begins after that gap can extend the key's covered prefix.
+priv fn judge_segment(mut a: SecureAcceptance, s: SegmentReport, p: SecurePolicy) {
+    let at = Option.Some(s.ordinal)
+    if s.integrity != .Intact { reject(mut a, .SegmentNotIntact, at, .None) }
+    if s.anchored_frames < s.committed_frames { reject(mut a, .CommittedHistoryDetached, at, .None) }
+    let counts: Vec<u64> = [0]
+    let committed: u64 = 0
+    let tail = false
+    let cover: Map<DigestKey, CoveredPrefix> = Map.new()
+    for f in s.frames {
+        if f.transparent || f.effective_identifier == .None { continue }
+        let ordinal = counts.len() - 1
+        if requires_coverage(f) {
+            if ordinal < s.committed_frames { committed += 1 } else { tail = true }
+        }
+        counts.push(committed)
+        for signature in f.signatures {
+            if signature.status != .Valid || signature.algorithm != 2
+                || signature.coverage_end == signature.coverage_first { continue }
+            let key = digest_key(signature.key_id)
+            let prefix = cover.get_cloned(key) ?? CoveredPrefix {}
+            let first = counts[signature.coverage_first]
+            let end = counts[signature.coverage_end]
+            if prefix.valid >= first { prefix.valid = end }
+            if signature.authenticated && prefix.trusted >= first { prefix.trusted = end }
+            cover.insert(key, prefix)
+        }
+    }
+    if s.authenticity != .Authenticated || s.authenticated_frames != committed {
+        reject(mut a, .SegmentNotAuthenticated, at, .None)
+    }
+    if tail { reject(mut a, .UncommittedTail, at, .None) }
+    for id in p.required_key_ids {
+        let prefix = cover.get_cloned(digest_key(id)) ?? CoveredPrefix {}
+        if prefix.valid < committed { reject(mut a, .RequiredSignatureMissing, at, .Some(id)) }
+        if prefix.trusted < committed { reject(mut a, .RequiredSignerNotTrusted, at, .Some(id)) }
+    }
+}
+
+/// Judge one whole observation under P7 §8. Supply a checkpoint issued
+/// independently of this operation. An invalid policy, malformed checkpoint
+/// or failed byte binding refuses before any dimension is evaluated.
+pub fn WholeObservation.accept(
+    o: WholeObservation, candidate: [u8], policy: SecurePolicy, checkpoint: [u8],
+) -> SecureAcceptance {
+    if !valid_policy(policy) { return secure_refusal(.PolicyInvalid) }
+    if checkpoint.len() != 32 { return secure_refusal(.CheckpointInvalid) }
+    let result = try { o.check_binding(candidate)? }
+    if result is .Err(reason) { return secure_refusal(refusal_code(reason)) }
+    evaluate_checkpoint(o.report.segments, o.report.end, o.report.left_out, o.report.visible, o.digest, policy, checkpoint)
+}
+
+priv fn evaluate_checkpoint(
+    segments: [SegmentReport], end: FileEnd, left_out: u64, visible: Visibility, digest: [u8; 32],
+    policy: SecurePolicy, checkpoint: [u8],
+) -> SecureAcceptance {
+    let a = SecureAcceptance {
+        decision: .Accepted, integrity: .Meets, cryptographic_validity: .Meets,
+        deployment_trust: .Meets, visibility: .Meets, sealed_content: .Meets, checkpoint: .Matches, findings: [],
+    }
+    if segments.is_empty() { reject(mut a, .SegmentRequired, .None, .None) }
+    for s in segments { judge_segment(mut a, s, policy) }
+    if end != .AtAuthenticatedCommit { reject(mut a, .EndNotAuthenticatedCommit, .None, .None) }
+    if left_out != 0 { reject(mut a, .ContentLeftOut, .None, .None) }
+    if !visible.complete() { reject(mut a, .VisibilityIncomplete, .None, .None) }
+    if visible.unfolded_suppress != 0 { reject(mut a, .SuppressNotFolded, .None, .None) }
+    if visible.unauthenticated_suppress != 0 { reject(mut a, .UnauthenticatedSuppress, .None, .None) }
+    if visible.unopened_sealed != 0 { reject(mut a, .SealedContentUnopened, .None, .None) }
+    let computed = policy_checkpoint(policy, digest)
+    if checkpoint != computed[..] { reject(mut a, .CheckpointMismatch, .None, .None) }
+    a
+}
+
+/// Count the committed ordinary positions which require secure coverage.
+/// Their ordinals start at zero and include gaps for both closing indexes.
+pub fn SegmentReport.required_positions(s: SegmentReport) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    let ordinal: u64 = 0
+    for f in s.frames {
+        if f.transparent || f.effective_identifier == .None { continue }
+        if ordinal >= s.committed_frames { break }
+        if requires_coverage(f) { positions.push(ordinal) }
+        ordinal += 1
+    }
+    positions
+}
+
+priv fn requires_coverage(f: FrameReport) -> bool {
+    f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX)
+}

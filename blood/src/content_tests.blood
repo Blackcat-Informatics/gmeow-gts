@@ -1,0 +1,724 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "registry 3 alone is current and the actual header bytes govern every foreign link" {
+    for version in [1u8, 2, 3, 4] {
+        let d: Vec<u8> = []
+        append(mut d, PLAIN)
+        d[3] = version
+        let header = gts.hash.Contexts.new().header_id(d)
+        let _ = push_blob(mut d, header, 0xff)
+        let r = read(d, ReadOptions {})?
+        let segment = r.segments[0]
+        assert segment.registry_version == .Some(version.to_u64())
+        assert segment.header_identifier == .Some(header)
+        assert segment.frames[0].link == .Linked && segment.frames[0].payload == .Verified
+        assert r.blobs is .Some(blobs) && blobs.len() == 1
+        if version == 3 {
+            assert segment.findings.is_empty()
+        } else {
+            assert segment.findings.len() == 1
+            assert segment.findings[0].code == .UnsupportedRegistryVersion
+        }
+    }
+}
+
+test "closed grammar violations of unknown foreign items retain both findings" {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    d[3] = 2
+    append(mut d, b"\x82\x07\xa0")
+    let r = read(d, ReadOptions {})?
+    assert r.segments.len() == 1 && r.segments[0].items == 2
+    let findings = r.segments[0].findings
+    assert findings.len() == 3
+    assert findings[0].code == .UnsupportedRegistryVersion
+    assert findings[1].reason == .Some(.UnknownItemKind)
+    assert findings[2].reason == .Some(.WrongType)
+}
+
+priv fn iri_run(mut w: Writer, base: u64, prefix: u64) {
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0x84)
+    put_uint(mut c, base)
+    c.push_bytes(b"\x81\x82\x01\x02\x01\x02")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x01\x82\x00")
+    put_uint(mut p, prefix)
+    p.push_bytes(b"\x82\x03\x01\x44abcd\x80")
+    let _ = emit(mut w, 1, c, p)
+}
+
+test "term ids survive a bad base and a refusal precedes front coding without charging malformed headers" {
+    let w = Writer.new()
+    iri_run(mut w, 1, 100)
+    iri_run(mut w, 2, 3)
+    iri_run(mut w, 4, 10)
+    iri_run(mut w, 6, 0)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions { capacity: Capacity { formed_bytes_per_read: 3 } })?
+    let frames = r.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.InconsistentCounts)
+    assert frames[1].findings.is_empty()
+    assert frames[2].payload == .Verified
+    assert frames[2].fold == .Opaque(.ExceedsCapacity)
+    assert frames[2].findings[0].reason == .Some(.TotalFormed)
+    assert frames[2].findings[0].count == .Some(13)
+    assert frames[3].findings[0].reason == .Some(.TotalFormed)
+    assert frames[3].findings[0].count == .Some(3)
+}
+
+priv fn annotation_rows(mut w: Writer, n: u64, payload: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x02")
+    put_uint(mut c, n)
+    let _ = emit(mut w, 4, c, payload)
+}
+
+test "P3-27 resolves graph aliases across terms frames and ignores counts and intervening rows" {
+    let w = Writer.with_references()
+    iri_run(mut w, 0, 1)
+    iri_run(mut w, 2, 1)
+    // Named graphs 0 and 2 have identical text. The middle row has the default graph.
+    annotation_rows(mut w, 3, b"\x85\x83\x82\x82\x02\x00\x01\x82\x81\x01\x01\x82\x82\x02\x02\x01\x83\x00\x00\x00\x83\x01\x00\x00\x83\x01\x00\x00\x83\x01\x00\x01")
+    let row = b"\x85\x81\x82\x81\x01\x01\x81\x00\x81\x01\x81\x01\x81\x01"
+    annotation_rows(mut w, 1, row)
+    annotation_rows(mut w, 1, row)
+    let r = read(w.finish(), ReadOptions {})?
+    let frames = r.segments[0].frames
+    assert frames[2].fold == .Opaque(.Malformed)
+    assert frames[2].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert frames[3].fold == .Folded && frames[4].fold == .Folded
+}
+
+test "P3-27 compares undeclared ids directly and follows count validation" {
+    let w = Writer.new()
+    let repeat = b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x00\x82\x01\x00"
+    annotation_rows(mut w, 2, repeat)
+    annotation_rows(mut w, 3, repeat)
+    annotation_rows(mut w, 2, b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x00\x82\x01\x20")
+    annotation_rows(mut w, 2, b"\x85\x81\x82\x81\x01\x02\x82\x00\x00\x82\x01\x00\x82\x02\x01\x82\x01\x00")
+    let r = read(w.finish(), ReadOptions {})?
+    let frames = r.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert frames[1].findings[0].reason == .Some(.InconsistentCounts)
+    assert frames[2].findings[0].reason == .Some(.OutOfRange)
+    assert frames[3].fold == .Folded
+}
+
+test "a binary blob bypasses depth checks and a shallow payload decision wins before depth" {
+    let w = Writer.new()
+    let deep = std.bytes.Bytes.new()
+    for i in 0..1024 { deep.push_byte(0x81) }
+    deep.push_byte(0)
+    let _ = w.blob(deep, .None)
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let _ = emit(mut w, 6, c, deep)
+    let _ = emit(mut w, 6, c, b"\xff")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let frames = r.segments[0].frames
+    assert frames[0].verified[0].bytes == deep.view_of()
+    assert frames[1].payload == .Verified
+    assert frames[1].findings[0].reason == .Some(.WrongLength)
+    assert frames[2].findings[0].reason == .Some(.WrongLength)
+}
+
+test "an unknown foreign binding leaf does not suppress a later depth refusal or stop the next frame" {
+    let d: Vec<u8> = []
+    append(mut d, PLAIN)
+    d[3] = 4
+    let k = gts.hash.Contexts.new()
+    let header = k.header_id(d)
+    let nested = std.bytes.Bytes.new()
+    nested.push_bytes(b"\x81\x82\x82\x04")
+    for i in 0..1024 { nested.push_byte(0x81) }
+    nested.push_bytes(b"\x00\x00")
+    let identity = std.bytes.Bytes.new()
+    identity.push_bytes(b"\x06\xf5\xf4\x81\x01")
+    put_uint(mut identity, nested.len())
+    put_bytes(mut identity, k.payload_digest(nested))
+    let id = k.frame_id(header, identity)
+    let frame = std.bytes.Bytes.new()
+    frame.push_bytes(b"\x8b\x02")
+    frame.push_bytes(identity)
+    frame.push_bytes(b"\x81\x01")
+    put_bytes(mut frame, nested)
+    put_bytes(mut frame, id)
+    frame.push_byte(0x80)
+    append(mut d, frame)
+    let _ = push_blob(mut d, id, 1)
+    let report = read(d, ReadOptions {})?
+    let first = report.segments[0].frames[0]
+    assert first.payload == .Unchecked(.ExceedsCapacity)
+    assert first.findings[0].reason == .Some(.NestingDepth)
+    assert report.segments[0].frames[1].fold == .Folded
+    assert report.blobs is .Some(blobs) && blobs.len() == 1
+}
+
+test "an oversized content record reserves no ids and supplies no key index" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x8e")
+    for i in 0..7 { c.push_bytes(b"\x82\x01\x01\x82\x02\x01") }
+    c.push_bytes(b"\x01\x02")
+    let _ = emit(mut w, 1, c, b"\x80")
+    iri_run(mut w, 0, 1)
+    let keys = std.bytes.Bytes.new()
+    keys.push_bytes(b"\x82\x01\x00")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x83")
+    let id: [u8; 32] = [11; 32]
+    put_bytes(mut p, id)
+    p.push_bytes(b"\x01\x40\x80")
+    let _ = emit(mut w, KEYS, keys, p)
+    ciphertext(mut w, std.u64.MAX)
+    let _ = w.commit()
+    let report = read(w.finish(), ReadOptions { capacity: Capacity { stored_bytes_per_frame: 40 } })?
+    let frames = report.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.StoredSize)
+    assert frames[1].fold == .Folded
+    assert frames[2].findings[0].reason == .Some(.UnorderedOrRepeated)
+    assert frames[3].findings[0].reason == .Some(.StoredSize)
+}
+
+priv fn clear_keys(mut w: Writer) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x01\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x83")
+    let id: [u8; 32] = [23; 32]
+    put_bytes(mut p, id)
+    p.push_bytes(b"\x01\x40\x81\x85\x01")
+    put_bytes(mut p, id)
+    put_bytes(mut p, id)
+    p.push_bytes(b"\x40\x40")
+    let _ = emit(mut w, KEYS, c, p)
+}
+
+priv fn ciphertext(mut w: Writer, ordinal: u64) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x83\x00")
+    put_uint(mut c, ordinal)
+    let sv: [u8; 32] = [0; 32]
+    put_bytes(mut c, sv)
+    let payload: [u8; 17] = [0xff; 17]
+    let _ = emit(mut w, SEALED, c, payload)
+}
+
+test "P8 a bad recipient costs only the entry and a later resolution reports the first use" {
+    let w = Writer.new()
+    clear_keys(mut w)
+    ciphertext(mut w, 5)
+    ciphertext(mut w, 2)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let frames = r.segments[0].frames
+    assert frames[0].findings[0].reason == .Some(.WrongLength)
+    assert frames[0].fold == .Folded
+    assert frames[1].fold == .Opaque(.Malformed)
+    assert frames[2].fold == .Opaque(.MissingKey)
+    assert frames[1].findings[0].reason == .Some(.SealedOrdinal)
+    assert frames[1].findings[1].code == .SegmentKeyNotHeld
+    assert frames[1].findings[1].count == .Some(2)
+    assert frames[2].payload == .Verified && frames[2].findings.is_empty()
+    assert frames[2].verified.is_empty()
+}
+
+test "outer sealed reference bytes are checked as ciphertext before storage admission" {
+    let w = Writer.new()
+    ciphertext(mut w, 0)
+    let bytes = w.finish()
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker, bytes, PLAIN.len(), bytes.len(), REGISTRY_VERSION, 0)
+    let changed: Vec<u8> = []
+    append(mut changed, bytes[..e.at[7]])
+    append(mut changed, b"\x82\x03\x00")
+    append(mut changed, bytes[e.at[8]..])
+    let linked = read(changed, ReadOptions {})?
+    let f = linked.segments[0].frames[0]
+    assert f.payload == .Verified && f.findings[0].reason == .Some(.ForbiddenCombination)
+    assert f.findings[0].step == 11
+    changed[changed.len() - 2] ^= 1
+    let broken = read(changed, ReadOptions {})?
+    let g = broken.segments[0].frames[0]
+    assert g.payload == .Verified && g.fold == .Opaque(.ChainBreak)
+    for issue in g.findings { assert issue.code != .MalformedValue }
+}
+
+test "a later keys frame prohibits a clear closing index even with a broken link" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x00")
+    let hash: [u8; 32] = [0; 32]
+    put_bytes(mut c, hash)
+    let _ = emit(mut w, INDEX, c, b"\x80")
+    clear_keys(mut w)
+    let d = w.finish()
+    d[d.len() - 2] ^= 1
+    let r = read(d, ReadOptions {})?
+    let frames = r.segments[0].frames
+    assert frames[1].link == .Broken
+    let found = false
+    for f in frames[0].findings {
+        if f.reason == .Some(.ForbiddenCombination) { found = true }
+    }
+    assert found
+}
+
+test "P3 folded triple objects count by reservation even when the object comes later" {
+    let w = Writer.new()
+    iri_run(mut w, 0, 1)
+    for base in [2u8, 3] {
+        let c = std.bytes.Bytes.new()
+        c.push_byte(0x84)
+        c.push_byte(base)
+        c.push_bytes(b"\x81\x82\x04\x01\x02\x01")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x81\x84\x04\x81\x00\x81\x01\x81")
+        p.push_byte(if base == 2 { 3 } else { 1 })
+        p.push_byte(0x80)
+        let _ = emit(mut w, 1, c, p)
+    }
+    let _ = w.commit()
+    let bytes = w.finish()
+    let empty = read(PLAIN, ReadOptions {})?
+    let ok = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 1 } })?
+    assert ok.content_digest == empty.content_digest
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 0 } })?
+    assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert short.findings[0].reason == .Some(.RefusalSize)
+    assert short.content_digest == .Absent
+}
+
+test "P3 size counts typed values before union and gives size precedence over weight" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x81\x82\x06\x02\x02\x01")
+    let _ = emit(mut w, 1, c, b"\x82\x81\x82\x06\x82\x82\x02\x01\x82\x02\x01\x80")
+    let _ = w.commit()
+    let bytes = w.finish()
+    let cap = Capacity { labelled_lines: 1, labelled_bytes_per_read: 0 }
+    let short = read(bytes, ReadOptions { capacity: cap.clone() })?
+    assert short.segments[0].frames[0].fold == .Folded
+    assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert short.findings[0].reason == .Some(.RefusalSize)
+}
+
+test "P3 every nested component of a binding counts whether inline or named by id" {
+    let w = Writer.new()
+    let terms = std.bytes.Bytes.new()
+    terms.push_bytes(b"\x84\x00\x81\x82\x04\x01\x02\x01")
+    let _ = emit(mut w, 1, terms, b"\x82\x81\x84\x04\x81\x01\x81\x01\x81\x01\x80")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    // The outer triple holds an id for triple 0 and an inline triple.
+    // Its foreign blank occurs inside the inline triple.
+    p.push_bytes(b"\x81\x82\x82\x03\x83\x82\x01\x00\x82\x01\x01\x82\x03\x83")
+    p.push_bytes(b"\x82\x01\x01\x82\x01\x01\x82\x02\x82")
+    let digest: [u8; 32] = [0; 32]
+    put_bytes(mut p, digest)
+    p.push_bytes(b"\x41b\x82\x02")
+    put_bytes(mut p, digest)
+    let _ = emit(mut w, 6, c, p)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 2 } })?
+    assert short.segments[0].frames[1].fold == .Folded
+    assert short.segments[0].findings[0].reason == .Some(.RefusalSize)
+    assert short.findings[0].reason == .Some(.RefusalSize)
+    let at_limit = read(bytes, ReadOptions { capacity: Capacity { labelled_lines: 3 } })?
+    assert at_limit.findings.is_empty() && at_limit.segments[0].findings.is_empty()
+}
+
+priv fn three_iris(mut w: Writer, text: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x81\x82\x01\x03\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x01\x83\x00\x00\x00\x83\x01\x01\x01")
+    put_bytes(mut p, text)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+priv fn quad_frame(mut w: Writer, count: u64, payload: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x82\x02")
+    put_uint(mut c, count)
+    let _ = emit(mut w, 2, c, payload)
+}
+
+test "IRI quads count occurrences before union and bytes after union across dictionaries" {
+    let w = Writer.new()
+    three_iris(mut w, b"spo")
+    quad_frame(mut w, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x00")
+    let _ = w.commit()
+    let file = w.finish()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    three_iris(mut next, b"pos")
+    quad_frame(mut next, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x02")
+    let _ = next.commit()
+    append(mut file, next.finish())
+    // Two own folds and one file fold each have one 32-byte line.
+    let cap = Capacity { labelled_bytes_per_read: 96, labelled_lines: 3 }
+    let r = read_sound(file, ReadOptions { capacity: cap.clone() })?
+    assert r.content_digest is .Present(_)
+    assert r.content_digest == r.segments[0].content_digest && r.content_digest == r.segments[1].content_digest
+    assert r.iri_graph is .Some(g) && g.quads.len() == 1 && g.iris.len() == 3
+        && g.iris[g.quads[0].subject] == "s" && g.iris[g.quads[0].object] == "o"
+        && g.iris[g.quads[0].predicate] == "p" && g.quads[0].graph == .None
+    cap.labelled_bytes_per_read = 95
+    let short = read(file, ReadOptions { capacity: cap.clone() })?
+    assert short.content_digest == .Absent && short.findings[0].reason == .Some(.RefusalWeight)
+    assert short.iri_graph is .Some(g) && g.quads.len() == 1
+    cap.labelled_lines = 2
+    let size = read(file, ReadOptions { capacity: cap.clone() })?
+    assert size.findings[0].reason == .Some(.RefusalSize)
+}
+
+test "R16 drops a forward row before holding an unreadable row and keeps accepted statements" {
+    let w = Writer.new()
+    three_iris(mut w, b"s\xffo")
+    // Row one has an undefined subject and unreadable object. Row two
+    // names only defined ids. The last row is readable.
+    quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x01\x00\x01\x83\x03\x22\x00")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let f = r.segments[0].frames
+    assert f[0].fold == .Folded && f[0].findings[0].code == .IllFormedTerm
+    assert f[1].findings.len() == 2
+    assert f[1].findings[0].code == .ForwardReference && f[1].findings[1].code == .OpaqueTerm
+    assert r.iri_graph is .Some(g) && g.quads.len() == 1 && g.iris.len() == 2
+    assert r.content_digest == .Absent && r.segments[0].content_digest == .Absent
+    assert r.labelling is .Some(stats) && stats.guaranteed && stats.top_components == 0
+    assert r.segments[0].labelling is .Some(own) && own.units == [0, 0, 0, 0]
+}
+
+test "P3 an annotation carries a graph across segments and sums counts before width refusal" {
+    for overflow in [false, true] {
+        let w = Writer.new()
+        three_iris(mut w, b"spo")
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x81\x02")
+        let _ = emit(mut w, 5, c, b"\x81\x82\x00\x01")
+        let _ = w.commit()
+        let file = w.finish()
+        let next = Writer.for_append(mut file, ReadOptions {})?
+        three_iris(mut next, b"spo")
+        for count in [1u64, if overflow { std.u64.MAX } else { 2 }] {
+            let p = std.bytes.Bytes.new()
+            p.push_bytes(b"\x85\x81\x82\x82\x02\x01\x01\x81\x00\x81\x01\x81\x02\x81")
+            put_uint(mut p, count)
+            annotation_rows(mut next, 1, p)
+        }
+        let _ = next.commit()
+        append(mut file, next.finish())
+        let r = read(file, ReadOptions {})?
+        assert r.iri_graph is .Some(g) && g.empty_graphs.len() == 1 && g.iris[g.empty_graphs[0]] == "s"
+            && g.annotations.len() == 1 && g.annotations[0].count == (if overflow { std.u64.MAX } else { 3 })
+        if overflow {
+            assert r.content_digest == .Absent && r.findings[0].reason == .Some(.RefusalWidth)
+            assert r.segments[1].findings[0].reason == .Some(.RefusalWidth)
+        } else {
+            assert r.content_digest is .Present(_) && r.content_digest != r.segments[1].content_digest
+        }
+    }
+}
+
+priv fn reference_text(mut w: Writer, base: u64, digest: [u8; 32], length: u64) {
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0x84)
+    put_uint(mut c, base)
+    c.push_bytes(b"\x81\x82\x05\x01\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x86\x05\x81")
+    put_bytes(mut p, digest)
+    p.push_byte(0x81)
+    put_uint(mut p, length)
+    p.push_bytes(b"\x81\x02\x80\x81\x00\x81\x62en")
+    let _ = emit(mut w, 1, c, p)
+}
+
+test "P3 literal references distinguish missing pairs, earlier invalid UTF-8 and failed rebuilds" {
+    let w = Writer.new()
+    let digest = w.keys.unit_digest(b"\xff")
+    reference_text(mut w, 0, digest, 1)
+    reference_text(mut w, 1, digest, 1)
+    let _ = w.value(b"\xff")?
+    let _ = w.commit()
+    let file = w.finish()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    reference_text(mut next, 0, digest, 1)
+    reference_text(mut next, 1, digest, 2)
+    let _ = next.commit()
+    append(mut file, next.finish())
+    let r = read(file, ReadOptions {})?
+    assert r.segments[0].frames[0].findings[0].reason == .Some(.Value)
+    assert r.segments[0].frames[1].findings.is_empty()
+    assert r.segments[1].frames[0].findings[0].code == .IllFormedTerm
+    assert r.segments[1].frames[1].findings[0].reason == .Some(.Value)
+    assert r.content_digest == read(PLAIN, ReadOptions {})?.content_digest
+    let refused = read(file, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })?
+    assert refused.segments[0].frames[3].rebuilds[0].state == .Refused
+    assert refused.segments[1].frames[0].findings.is_empty()
+    assert refused.segments[1].frames[1].findings[0].reason == .Some(.Value)
+}
+
+test "P3 language literals from text and a value have one identity and distinct directions" {
+    let first = Writer.new()
+    let digest = first.value(b"v")?
+    let _ = first.commit()
+    let file = first.finish()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    three_iris(mut next, b"spo")
+    reference_text(mut next, 3, digest, 1)
+    let row = b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00"
+    quad_frame(mut next, 1, row)
+    let _ = next.commit()
+    append(mut file, next.finish())
+    let reference = read_sound(file, ReadOptions {})?
+    assert reference.segments[1].content_digest == .Absent && reference.content_digest is .Present(_)
+    for form in [2u8, 3, 4] {
+        let w = Writer.new()
+        three_iris(mut w, b"spo")
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x84\x03\x81\x82\x02\x01\x02\x10")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x82\x81\x87\x02\x81\x00\x81\x01\x41v\x81")
+        p.push_byte(form)
+        p.push_bytes(b"\x80\x81\x00\x81\x62en")
+        let _ = emit(mut w, 1, c, p)
+        quad_frame(mut w, 1, row)
+        let _ = w.commit()
+        let bytes = w.finish()
+        let weight = if form == 2 { 210u64 } else { 218 }
+        let r = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight } })?
+        assert (r.content_digest == reference.content_digest) == (form == 2)
+        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: weight - 1 } })?
+        assert short.findings[0].reason == .Some(.RefusalWeight)
+    }
+}
+
+test "P3 binding and suppression records collapse repeated slots and share the file budget" {
+    let w = Writer.new()
+    three_iris(mut w, b"sps")
+    let target = w.last
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x02")
+    let p = std.bytes.Bytes.new()
+    p.push_byte(0x82)
+    for id in [0u8, 2] {
+        p.push_bytes(b"\x82\x82\x01")
+        p.push_byte(id)
+        p.push_bytes(b"\x82\x02")
+        put_bytes(mut p, target)
+    }
+    let _ = emit(mut w, 6, c, p)
+    let _ = emit(mut w, 7, c, b"\x82\x82\x01\x82\x01\x00\x82\x01\x82\x01\x02")
+    let _ = w.commit()
+    let bytes = w.finish()
+    // One 68-byte binding and one 33-byte suppression, charged twice.
+    let r = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 202 } })?
+    assert r.content_digest is .Present(_) && r.iri_graph is .None
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 201 } })?
+    assert short.segments[0].content_digest == r.content_digest
+    assert short.findings[0].reason == .Some(.RefusalWeight)
+}
+
+test "P3 order compares ids across quads frames, stops at unordered rows and leaves the union intact" {
+    let writer = Writer.new()
+    write_iris(mut writer, ["s", "p", "o"])
+    let row = b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00"
+    for order in [1u8, 1, 2, 1] {
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x82")
+        header.push_byte(order)
+        header.push_byte(1)
+        let _ = emit(mut writer, 2, header, row)
+    }
+    let _ = writer.commit()
+    let bytes = writer.finish()
+    let report = read(bytes, ReadOptions {})?
+    let live = capture_forward(bytes, Capacity {})?
+    let frames = report.segments[0].frames
+    for i in 1..5 { assert live.segments[0].frames[i].findings == frames[i].findings }
+    assert frames[1].findings.is_empty() && frames[2].fold == .Folded
+    assert frames[2].findings.len() == 1 && frames[2].findings[0].code == .DeclaredOrderViolated
+    assert frames[3].findings.is_empty() && frames[4].findings.is_empty()
+    assert report.iri_graph is .Some(g) && g.quads.len() == 1
+    assert report.left_out == 0 && report.content_digest is .Present(_)
+}
+
+test "P3 order skips a forward datatype and compares the surrounding IRI bytes" {
+    let w = Writer.new()
+    let header = std.bytes.Bytes.new()
+    header.push_bytes(b"\x84\x00\x83\x82\x01\x01\x82\x02\x01\x82\x01\x01\x01\x10")
+    let _ = emit(mut w, 1, header,
+        b"\x82\x83\x84\x01\x81\x00\x81\x01\x41z\x87\x02\x81\x00\x81\x01\x41x\x81\x01\x81\x01\x80\x84\x01\x81\x00\x81\x01\x41a\x80")
+    let _ = w.commit()
+    let bytes = w.finish()
+    let report = read(bytes, ReadOptions {})?
+    let frame = report.segments[0].frames[0]
+    assert capture_forward(bytes, Capacity {})?.segments[0].frames[0].findings == frame.findings
+    assert frame.fold == .Folded && frame.findings.len() == 2
+    assert frame.findings[0].code == .DeclaredOrderViolated && frame.findings[1].code == .ForwardReference
+}
+
+test "P3 a generated literal duplicates an inline spelling only in a canonical frame" {
+    for order in [1u8, 2] {
+        let w = Writer.new()
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x84\x00\x83\x82\x01\x01\x82\x02\x01\x82\x06\x01")
+        header.push_byte(order)
+        header.push_byte(16)
+        let payload = std.bytes.Bytes.new()
+        payload.push_bytes(b"\x82\x83\x84\x01\x81\x00\x81\x18\x33\x58\x33")
+        payload.push_str("http://www.w3.org/2001/XMLSchema#nonNegativeInteger")
+        payload.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41\x37\x81\x01\x81\x00\x80\x82\x06\x81\x82\x02\x07\x80")
+        let _ = emit(mut w, 1, header, payload)
+        let _ = w.commit()
+        let bytes = w.finish()
+        let report = read(bytes, ReadOptions {})?
+        let frame = report.segments[0].frames[0]
+        assert capture_forward(bytes, Capacity {})?.segments[0].frames[0].findings == frame.findings
+        assert frame.fold == .Folded && report.values is .Some(values) && values.len() == 1
+        if order == 1 {
+            assert frame.findings.len() == 1 && frame.findings[0].code == .DeclaredOrderViolated
+        } else { assert frame.findings.is_empty() }
+    }
+}
+
+test "P7 width refusal preserves the first structural difference" {
+    for ordered in [true,false] {
+        let w = start_segment(gts.hash.Contexts.new(),false,.None,.None,true)
+        if ordered { write_iris(mut w,["a","p","r"]) }
+        else { three_iris(mut w,b"par") }
+        for count in [std.u64.MAX,1u64] {
+            let p = std.bytes.Bytes.new()
+            p.push_bytes(b"\x85\x81\x82\x81\x01\x01\x81\x02\x81\x00\x81\x01\x81")
+            put_uint(mut p,count)
+            annotation_rows(mut w,1,p)
+        }
+        let _ = w.commit()
+        let r = read(w.finish(),ReadOptions {})?
+        let result = r.segments[0].canonical_result
+        assert result.labelling == .LabellingRefused
+        if ordered { assert result.first_difference() == .Some(Difference { check: .Rows,position: 2 }) }
+        else { assert result.first_difference() == .Some(Difference { check: .Terms,position: 1 }) }
+    }
+}
+
+test "P1 an earlier value changes only resolution and join evidence after resync" {
+    for restate in [false,true] {
+        let left = Writer.new()
+        let digest = left.value(b"v")?
+        let _ = left.commit()
+        let a = left.finish()
+        let right = Writer.new()
+        let _ = right.value(b"w")?
+        let _ = right.commit()
+        let b = right.finish()
+        assert a.len() == b.len() && a != b
+        let start = a.len()
+        let w = Writer.for_marked_append(mut a,ReadOptions {},[HostileMark { strains: 2 }])?
+        if restate { let _ = w.value(b"v")? }
+        three_iris(mut w,b"spo")
+        reference_text(mut w,3,digest,1)
+        quad_frame(mut w,1,b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00")
+        let _ = w.commit()
+        let suffix = w.finish()
+        append(mut a,suffix)
+        append(mut b,suffix)
+        let x = read(a,ReadOptions {})?
+        let y = read(b,ReadOptions {})?
+        assert x.segments.len() == 2 && y.segments.len() == 2
+        assert x.segments[1].offset == start && y.segments[1].offset == start
+        assert x.segments[1].opener is .Resync { past: .Matches,.. }
+        assert y.segments[1].opener is .Resync { past: .Differs,.. }
+        assert x.content_digest is .Present(_)
+        assert x.segments[1].content_digest == y.segments[1].content_digest
+        if restate {
+            assert y.content_digest == x.content_digest && x.segments[1].content_digest is .Present(_)
+        } else {
+            assert y.content_digest == .Absent && x.segments[1].content_digest == .Absent
+        }
+        assert y.segments[1].findings.len() == 1
+        assert y.segments[1].findings[0].code == .LineageMismatch
+        y.segments[1].findings.clear()
+        if !restate {
+            let missing = y.segments[1].frames[1].findings.pop()?
+            assert missing.code == .MissingDependency && missing.reason == .Some(.Value)
+            let opaque = y.segments[1].frames[2].findings.pop()?
+            assert opaque.code == .OpaqueTerm
+        }
+        let .Resync { scanned,displaced,marks_ignored,.. } = y.segments[1].opener else { assert false }
+        y.segments[1].opener = .Resync { scanned,displaced,marks_ignored,past: .Matches }
+        let l = std.bytes.Bytes.new()
+        let r = std.bytes.Bytes.new()
+        put_segment_result(mut l,x.segments[1])
+        put_segment_result(mut r,y.segments[1])
+        assert l.view_of() == r.view_of()
+    }
+}
+
+test "P7 refused labelling sorts by source before filtering the hidden wire row" {
+    // Reproduce the hidden, term-places and segments inputs. The read
+    // record alone cannot distinguish different orders of delivery.
+    let digests = [
+        "691aed38deab8bf637e6fbaddb7585ea929238cd02ae7401b5b6189c9d3f681e",
+        "d19ab74f0afd8136d5722135431711600dea7ef7f51e57adf8bed4393e2ec7df",
+        "e5bfee0265d43a6102ff1a92dd09df21da52ed1a2daf2bc01eee7b641900fd43",
+    ]
+    for i in 0..3 {
+        let file: Vec<u8> = []
+        let segments: u64 = if i == 2 { 2 } else { 1 }
+        for j in 0..segments {
+            let w = Writer.for_append(mut file,ReadOptions {})?
+            let header = std.bytes.Bytes.new()
+            let terms = std.bytes.Bytes.new()
+            terms.push_bytes(b"\x82\x82\x84\x01\x82\x00\x09\x82\x0a\x01\x4bhttp://e/po\x82\x03")
+            if i == 2 {
+                header.push_bytes(b"\x84\x00\x82\x82\x01\x02\x82\x03\x01\x02\x10")
+                terms.push_bytes(b"\x81\x41b\x80")
+                let _ = emit(mut w,1,header,terms)
+                quad_frame(mut w,1,b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x02")
+            } else {
+                header.push_bytes(b"\x84\x00\x82\x82\x01\x02\x82\x03\x02\x02\x10")
+                terms.push_bytes(b"\x82\x41b\x41a\x80")
+                let _ = emit(mut w,1,header,terms)
+                quad_frame(mut w,2,b"\x84\x81\x82\x81\x01\x02\x81\x82\x00\x02\x82\x01\x00\x82\x02\x01")
+            }
+            if i == 0 {
+                let count = std.bytes.Bytes.new()
+                count.push_bytes(b"\x81\x01")
+                let entry = std.bytes.Bytes.new()
+                entry.push_bytes(b"\x81\x82\x02\x84\x82\x01\x03\x82\x01\x00\x82\x01\x01\x81\x01")
+                let _ = emit(mut w,7,count,entry)
+            }
+            let _ = w.commit()
+            append(mut file,w.finish())
+        }
+        assert std.enc.hex_str(std.crypto.sha256(file)) == digests[i]
+        let r = read(file,ReadOptions { capacity: Capacity { labelled_lines: 1 } })?
+        assert r.findings.len() == 1 && r.findings[0].code == .LabellingRefused
+        assert r.findings[0].reason == .Some(.RefusalSize) && r.findings[0].position == .None
+        let .Some(fold) = r.content else { fail BadExample {} }
+        assert fold.terms.len() == 4 && fold.lines.len() == 2
+        assert fold.terms[0] == .Iri("http://e/o") && fold.terms[1] == .Iri("http://e/p")
+        for k in 0..2 {
+            let ordinal: u8 = if i == 2 { k.to_u8() } else { 0 }
+            let label: u8 = if i == 2 || k == 1 { 98 } else { 97 }
+            assert fold.terms[k+2] == .Blank { source: [0x82,ordinal,0x41,label], position: .None }
+            assert fold.lines[k] == .Quad(Quad { subject: k+2, predicate: 1, object: 0, graph: .None })
+        }
+        assert fold.visible_named_graphs == [.None]
+        if i == 0 {
+            assert fold.visible_lines == [1] && fold.suppression.len() == 1
+            assert fold.suppression[0].encoded == b"\x82\x02\x84\x82\x01\x02\x82\x01\x01\x82\x01\x00\x81\x01"
+        } else { assert fold.visible_lines == [0,1] && fold.suppression.is_empty() }
+    }
+}

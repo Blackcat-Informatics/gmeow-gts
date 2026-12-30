@@ -1,0 +1,126 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 a stream boundary is independent of splits inside heads, strings, maps and tags" {
+    let d = b"\x9f\xc1\xbf\x01\x5f\x42\xff\x00\x40\xff\xff\x7f\x61a\xff\x1b\x00\x00\x00\x00\x00\x00\x00\x01\xff"
+    for cut in 0..=d.len() {
+        let wire = ForwardWire.new(Capacity {})
+        let at: u64 = 0
+        let item = wire.next(d[..cut], mut at)?
+        assert wire.received() == cut && at == cut
+        if cut < d.len() {
+            assert item is .None && wire.boundary() == 0
+            at = 0
+            item = wire.next(d[cut..], mut at)?
+        }
+        assert item is .Some(i) && i.offset == 0 && i.end == d.len() && i.prefix.view_of() == d[..]
+        assert wire.boundary() == d.len() && wire.finish() is .None
+    }
+}
+
+test "P7 forward framing keeps exactly one prefix through the resync bound and counts the next byte" {
+    for n in [4125u64, 4126] {
+        let d: Vec<u8> = [0x59, 0x10, (n - 4096).to_u8()]
+        for i in 0..n { d.push(42) }
+        d.push(0xff)
+        let w = ForwardWire.new(Capacity { stored_bytes_per_frame: 32, items_per_read: 1 })
+        let at: u64 = 0
+        let first = w.next(d, mut at)?
+        assert first is .Some(item) && item.prefix.len() == 4128 && item.kept_whole() == (n == 4125)
+        assert w.boundary() == n + 3 && at == n + 3
+        assert try { w.next(d, mut at)? } is .Err(.ItemCount { offset }) && offset == n + 3
+        assert at == d.len() && w.received() == d.len()
+    }
+}
+
+test "P1 forward depth refuses the initial byte except for breaks and string chunks" {
+    let d: Vec<u8> = Vec.filled(1023, 0x81)
+    for tail in [b"\x5f\x40\xff", b"\x81\xff\x00", b"\x81\x1b\x00", b"\x7f\x59\x00"] {
+        let w = ForwardWire.new(Capacity {})
+        let at: u64 = 0
+        assert w.next(d, mut at)? is .None
+        at = 0
+        let result = try { w.next(tail, mut at)? }
+        if tail[0] == 0x5f {
+            assert result is .Ok(.Some(_)) && at == 3
+            assert w.greatest_depth() == 1024
+        } else if tail[1] == 0x1b {
+            assert result is .Err(.NestingDepth { offset: 1024 }) && at == 2
+            assert w.greatest_depth() == 1025
+        } else {
+            assert result is .Err(.Undelimitable { offset: 0, decided: 1025 }) && at == 2
+        }
+    }
+}
+
+test "P7 in-flight strings are distinct from a malformed simple value" {
+    let w = ForwardWire.new(Capacity {})
+    let at: u64 = 0
+    assert w.next(b"\x43a", mut at)? is .None
+    assert w.finish() is .Some(tail) && tail.prefix.view_of() == b"\x43a"
+    let other = ForwardWire.new(Capacity {})
+    at = 0
+    assert other.next(b"\xf8", mut at)? is .None
+    at = 0
+    assert try { other.next(b"\x00\x00", mut at)? } is .Err(.Undelimitable { offset: 0, decided: 2 })
+    assert at == 1 && other.boundary() == 0
+}
+
+test "P7 a refused body preserves its link and accepts a witness across the scan bound" {
+    let cap = Capacity { stored_bytes_per_frame: 64 }
+    let writer = Writer.new()
+    let _ = writer.blob(Vec.filled(8192, 42u8), .None)
+    let _ = writer.commit()
+    let d = writer.finish()
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(d, PLAIN.len()) else { fail LinkError.Incomplete }
+    d[end - 2] ^= 1
+    for cut in [PLAIN.len() + 4160, end - 35, end - 34, end - 1, end] {
+        let wire = ForwardWire.new(cap)
+        let links = ForwardLinks.new(0, cap)
+        let at: u64 = 0
+        let .Some(header) = wire.next(d[..cut], mut at)? else { fail LinkError.Incomplete }
+        let _ = links.step(header, false)?
+        let item = wire.next(d[..cut], mut at)?
+        if cut < end {
+            assert item is .None && at == cut
+            item = wire.next(d, mut at)?
+        }
+        let .Some(first) = item else { fail LinkError.Incomplete }
+        assert at == end && first.prefix.len() == 4160 && first.spill.fields.len() < 256
+        let linked = links.step(first, false)?
+        assert linked.frame is .Some(link) && link.pending && link.debit == .None && link.fault == .None
+        let .Some(commit) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+        let next = links.step(commit, false)?
+        assert next.prior is .Some(link) && link.link == .Healed
+        assert next.frame is .Some(link) && link.link == .Linked
+    }
+}
+
+test "P1 a flag beyond a malformed critical string still selects the next predecessor" {
+    let sample = sample(2)
+    for flag in [0xf4u8, 0xf5] {
+        let d: Vec<u8> = [0x8b, 2, 9, 0x59, 0x20, 0]
+        for i in 0..8192 { d.push(42) }
+        d.push(flag)
+        append(mut d, sample.bytes[sample.offsets[1] + 5..])
+        let cap = Capacity { stored_bytes_per_frame: 64 }
+        let chain = ForwardLinks.new(0, cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        let .Some(header) = wire.next(PLAIN, mut at)? else { fail LinkError.Incomplete }
+        let _ = chain.step(header, false)?
+        at = 0
+        assert wire.next(d[..8198], mut at)? is .None
+        let .Some(first) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+        let step = chain.step(first, false)?
+        assert step.frame is .Some(f) && f.fault == .Some(.WrongType) && f.computed == .None
+        assert step.frame is .Some(f) && f.transparent == (flag == 0xf5) && f.debit == .Some(3)
+        let .Some(last) = wire.next(d, mut at)? else { fail LinkError.Incomplete }
+        let next = chain.step(last, false)?
+        assert next.frame is .Some(f) && (f.link == .Linked) == (flag == 0xf4)
+    }
+}
