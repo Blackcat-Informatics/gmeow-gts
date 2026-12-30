@@ -1,8 +1,8 @@
 [
   ["P1/header-previous-head-unheld-algorithm.json#0", "disagrees with the text", [], "The record applies a registry version rule that differs from the text."],
   ["P1/marks-registry-version-not-raised.json#0", "disagrees with the text", [], "The record applies a registry version rule that differs from the text."],
-  ["P1/preimage-identity.json#0", "input not recorded", [], "The case names a fully encoded record and gives an empty input file. Its parameters appear in the note only."],
-  ["P1/preimage-stored.json#0", "input not recorded", [], "The case names a fully encoded record and gives an empty input file. Its parameters appear in the note only."],
+  ["P1/preimage-identity.json#0", "input not recorded", [], "The input file is empty. The preimage appears only in the recorded result, and a direct test checks its values."],
+  ["P1/preimage-stored.json#0", "input not recorded", [], "The input file is empty. The preimage appears only in the recorded result, and a direct test checks its values."],
   ["P1/resync-first-byte-foreign.json#0", "disagrees with the text", [], "The record and the text count different bytes in left_out."],
   ["P1/resync-first-byte-foreign.json#1", "disagrees with the text", [], "The record and the text count different bytes in left_out."],
   ["P1/resync-previous-head-unheld-algorithm.json#0", "disagrees with the text", [], "The record applies a registry version rule that differs from the text."],
