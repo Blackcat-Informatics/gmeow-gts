@@ -693,7 +693,7 @@ def test_rfc8949_deterministic_key_order() -> None:
     GTS wire map (frames, headers, codec catalogs) therefore hashes the same
     under both, and no compatibility break occurred when the encoder moved to
     true 8949. The orderings DIVERGE on mixed-type keys; pin the divergent
-    case so the Rust implementation (#277) matches the right one.
+    case so the Rust implementation matches the right one.
     """
     # {"z": 1, 1000: 2}: "z" encodes 61 7a (2 bytes); 1000 encodes 19 03 e8
     # (3 bytes). RFC 7049 length-first puts "z" first; RFC 8949 bytewise puts
@@ -755,7 +755,7 @@ def test_deterministic_writer_sorts_mixed_graph_reifier_rows() -> None:
 def test_corpus_matches_committed_expectations() -> None:
     """The frozen corpus (generated/gts-vectors/) is the cross-implementation
     truth: the oracle must reproduce every committed .expected.json exactly.
-    The Rust core (#277) runs the same gate from the same files."""
+    The Rust core runs the same gate from the same files."""
     import json
 
     from gts.vectors import corpus, expected_for

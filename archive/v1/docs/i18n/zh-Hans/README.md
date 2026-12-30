@@ -10,7 +10,7 @@
 
 GTS，即 `Graph Transport Substrate`，是一种 append-only 格式，用于传输 RDF 图及其相关数据，并提供内容标识符、可验证段、可选签名以及多语言 CLI/API 表面。
 
-本页是 #364 翻译批次的本地化入口。术语遵循 [`本地化词汇表`](../GLOSSARY.md)；总体本地化索引位于 [`docs/i18n/README.md`](../README.md)。
+本页是首个翻译批次的本地化入口。术语遵循 [`本地化词汇表`](../GLOSSARY.md)；总体本地化索引位于 [`docs/i18n/README.md`](../README.md)。
 
 ## 本批次的本地化文档
 
@@ -57,4 +57,4 @@ GTS，即 `Graph Transport Substrate`，是一种 append-only 格式，用于传
 
 ## 状态
 
-本地化规范、一致性页面和实现者参考标记为 `translated`，相对于英文文档仍然是信息性内容。其他页面标记为 `draft`，以便将初始翻译与 #369 的最终 QA 分开处理。命令、路径、URL、包名、API 标识符、JSON 值、诊断代码和代码片段必须与英文源文档保持完全一致。
+本地化规范、一致性页面和实现者参考标记为 `translated`，相对于英文文档仍然是信息性内容。其他页面标记为 `draft`，以便将初始翻译与最终 QA 分开处理。命令、路径、URL、包名、API 标识符、JSON 值、诊断代码和代码片段必须与英文源文档保持完全一致。

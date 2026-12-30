@@ -27,7 +27,7 @@ export default [
             ],
             "@typescript-eslint/switch-exhaustiveness-check": "error",
 
-            // Evaluated during issue #143 but intentionally deferred:
+            // Evaluated but intentionally deferred:
             // - no-floating-promises: Node test() calls intentionally register tests
             //   by returning a Promise-like value at top level; enabling this cleanly
             //   needs a test harness convention pass.

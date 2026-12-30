@@ -100,7 +100,7 @@ done
 fail=0
 
 # --- byte-identity gate: identical input MUST pack to identical bytes ------- #
-# Hard gate (#5): GTS is content-addressed and cat-append composable, so the same
+# Hard gate: GTS is content-addressed and cat-append composable, so the same
 # fixture must serialize identically regardless of which engine wrote it.
 log "Byte-identity: all engines must pack the fixture to identical bytes"
 if [ "$(sha256sum "$WORK"/packed_*.gts | awk '{print $1}' | sort -u | wc -l)" -eq 1 ]; then
