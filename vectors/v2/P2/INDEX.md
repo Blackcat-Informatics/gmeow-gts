@@ -166,9 +166,9 @@ diagnostics never qualify a signature finding.
 | `registry/zero/tag/member` | built and matches | the variant member with the tag 0: unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/tag/suppression_entry` | built and matches | the variant suppression_entry with the tag 0: unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
 | `registry/zero/tag/leaf` | built and matches | the variant leaf with the tag 0: unregistered_value, whatever h and r (P2-63); two inputs, h = r = 1 and h = 2, r = 1 |
-| `registry/unknown/item_kind` | built and matches | the code 6, one above the highest of item_kind, with h = r = 1: unregistered_value (P2-57) |
+| `registry/unknown/item_kind` | built and matches | the code 6, a value of item_kind that registry version 3 assigns, with h = 1 and r = 3: forbidden_combination (P2-57) |
 | `registry/unknown/option_tag` | built and matches | the code 3, one above the highest of option_tag, with h = r = 1: unregistered_value (P2-57) |
-| `registry/unknown/storage_kind` | built and matches | the code 3, one above the highest of storage_kind, with h = r = 1: unregistered_value (P2-57) |
+| `registry/unknown/storage_kind` | built and matches | the code 3, a value of storage_kind that registry version 3 assigns, with h = 1 and r = 3: forbidden_combination (P2-57) |
 | `registry/unknown/codec` | built and matches | the code 2, one above the highest of codec, with h = r = 1: unregistered_value (P2-57) |
 | `registry/unknown/hash_algorithm` | built and matches | the code 2, one above the highest of hash_algorithm, with h = r = 1: unregistered_value (P2-57) |
 | `registry/unknown/signature_algorithm` | built and matches | the code 3, one above the highest of signature_algorithm, with h = r = 1: unregistered_value (P2-57) |

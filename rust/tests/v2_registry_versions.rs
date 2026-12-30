@@ -101,9 +101,8 @@ fn number(value: &Value) -> u64 {
     u64::try_from(integer).expect("a uint")
 }
 
-/// Each finding of the first segment, those of the version and the tail aside.
-fn findings(file: &str, access: ReadAccess) -> Vec<Pair> {
-    let data = bytes(file);
+/// The decoded read result of `data` for a reader of registry version 3.
+fn read_result(data: &[u8], access: ReadAccess) -> Value {
     let capacity = ReadCapacity {
         access,
         registry_version: 3,
@@ -111,7 +110,7 @@ fn findings(file: &str, access: ReadAccess) -> Vec<Pair> {
     };
     let inputs = KeyInputs::default();
     let read =
-        read_wire_with_inputs(&data, capacity, &inputs, u64::MAX, None).expect("a completed read");
+        read_wire_with_inputs(data, capacity, &inputs, u64::MAX, None).expect("a completed read");
     let claim = Claim {
         readers: 2,
         registry_version: 3,
@@ -125,7 +124,33 @@ fn findings(file: &str, access: ReadAccess) -> Vec<Pair> {
         formed_bytes_per_read: 1 << 37,
     };
     let encoded = encode_read_result(&read, &claim, &record, &inputs).expect("a read result");
-    let result: Value = ciborium::from_reader(encoded.as_slice()).expect("deterministic CBOR");
+    ciborium::from_reader(encoded.as_slice()).expect("deterministic CBOR")
+}
+
+/// The bytes before the first accepted resync item count once in `left_out`, as a damaged region
+/// or as a torn tail (P1-102, P7-79).
+#[test]
+fn the_bytes_before_a_first_resync_item_are_left_out_once() {
+    for name in ["resync-first-byte-foreign", "resync-first-item-torn"] {
+        for (suffix, access) in [
+            ("whole", ReadAccess::Whole),
+            ("forward", ReadAccess::Forward),
+        ] {
+            let path = format!(
+                "{}/../vectors/v2/P1/{name}.{suffix}.bin",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let data = std::fs::read(&path).expect("a corpus input");
+            let result = read_result(&data, access);
+            let left_out = items(&items(&result)[6]).last().map(number);
+            assert_eq!(left_out, Some(1), "{name}.{suffix}");
+        }
+    }
+}
+
+/// Each finding of the first segment, those of the version and the tail aside.
+fn findings(file: &str, access: ReadAccess) -> Vec<Pair> {
+    let result = read_result(&bytes(file), access);
     let segment = items(&items(&items(&items(&result)[6])[1])[0]);
     let frames = items(&segment[16])
         .iter()

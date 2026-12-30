@@ -220,6 +220,8 @@ GtsV2WireTest >> assertTypedFileEndOf: entry root: root [
 	budget := (GtsV2PayloadBudget withReadLimit: (capacity at: 'decoded_bytes_per_read'))
 		itemLimit: (capacity at: 'items_per_read').
 	read := GtsCborReader decode: (GtsHex decode: (entry at: 'read_result')).
+	"The read result states the registry version of the reader (P7 1.1)."
+	budget registryVersion: read second.
 	inputs := read sixth.
 	report := (GtsV2Wire inspect: input budget: budget)
 		typedWireFindingsHeld: inputs second trusted: inputs first.
@@ -254,15 +256,18 @@ GtsV2WireTest >> testTypedOpenersMatchP1Records [
 
 { #category : #private }
 GtsV2WireTest >> assertTypedOpenerOf: entry [
-	| fileName input capacity budget report file |
+	| fileName input capacity budget result report file |
 	fileName := entry at: 'input_file'.
 	input := ('/workspace/vectors/v2/P1/', fileName) asFileReference
 		binaryReadStreamDo: [ :stream | stream upToEnd ].
 	capacity := entry at: 'capacity'.
 	budget := (GtsV2PayloadBudget withReadLimit: (capacity at: 'decoded_bytes_per_read'))
 		itemLimit: (capacity at: 'items_per_read').
+	"The result states the registry version of the reader that it records (P7)."
+	result := GtsCborReader decode: (GtsHex decode: (entry at: 'read_result')).
+	budget registryVersion: result second.
 	report := (GtsV2Wire inspect: input budget: budget) typedWireFindings.
-	file := (GtsCborReader decode: (GtsHex decode: (entry at: 'read_result'))) seventh.
+	file := result seventh.
 	file second do: [ :segment |
 		| actual expected ordinal |
 		ordinal := segment first.
@@ -359,15 +364,18 @@ GtsV2WireTest >> testTypedWireIntegrityFindingsMatchP1Records [
 
 { #category : #private }
 GtsV2WireTest >> assertTypedWireIntegrityOf: entry [
-	| name input capacity budget report file wireFinding |
+	| name input capacity budget result report file wireFinding |
 	name := entry at: 'input_file'.
 	input := ('/workspace/vectors/v2/P1/', name) asFileReference
 		binaryReadStreamDo: [ :stream | stream upToEnd ].
 	capacity := entry at: 'capacity'.
 	budget := (GtsV2PayloadBudget withReadLimit: (capacity at: 'decoded_bytes_per_read'))
 		itemLimit: (capacity at: 'items_per_read').
+	result := GtsCborReader decode: (GtsHex decode: (entry at: 'read_result')).
+	"The read result states the registry version of the reader (P7 1.1)."
+	budget registryVersion: result second.
 	report := (GtsV2Wire inspect: input budget: budget) typedWireFindings.
-	file := (GtsCborReader decode: (GtsHex decode: (entry at: 'read_result'))) seventh.
+	file := result seventh.
 	wireFinding := [ :finding |
 		(#(4 5 6 7 11 12 13 14 20 30 42 43) includes: finding first) or: [
 			finding first = 18 and: [ #(19 23) includes: finding second second ] ] ].

@@ -4,9 +4,14 @@
 package ca.blackcatinformatics.gts.v2
 
 import com.github.luben.zstd.ZstdInputStream
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import kotlin.io.path.Path
 import kotlin.io.path.readBytes
+import kotlin.io.path.readText
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -16,6 +21,23 @@ import kotlin.test.assertTrue
 
 class WireInspectionTest {
     private fun vector(name: String): ByteArray = Path("../vectors/v2/P1/$name.bin").readBytes()
+
+/**
+ * The registry version that the first case of a P1 record states for its reader: element 1 of its read_result (P7 1.1),
+ * or the registry_version of its result when the record is a first-generation read with no read_result.
+ */
+private fun statedRegistry(name: String): ULong {
+    val first = Json.parseToJsonElement(Path("../vectors/v2/P1/$name.json").readText())
+        .jsonObject["cases"]!!.jsonArray[0].jsonObject
+    val readResult = first["read_result"]
+    if (readResult == null) {
+        return first["result"]!!.jsonObject["registry_version"]!!.jsonPrimitive.content.toULong()
+    }
+    val encoded = readResult.jsonPrimitive.content.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    val fields = CborField(encoded, 0, encoded.size).fields(7)
+    fields.next()
+    return fields.next().uint()
+}
 
     @Test
     fun dispatchesOnTheCompleteFirstItemAndKeepsUnsignedGeneration() {
@@ -88,7 +110,7 @@ class WireInspectionTest {
 
     @Test
     fun validatesOpenersAndKeepsInvalidSegmentsUnchecked() {
-        val newer = assertIs<WireInspection.VersionTwo>(inspectWire(vector("header-hash-newer")))
+        val newer = assertIs<WireInspection.VersionTwo>(inspectWire(vector("header-hash-newer"), registryVersion = statedRegistry("header-hash-newer")))
         val events = newer.events.toList()
         assertEquals(OpenerEnvelope(2uL, 9uL), assertIs<WireEvent.Item>(events.first()).opener)
         assertEquals(ItemKind.UNCHECKED, assertIs<WireEvent.Item>(events.last()).kind)

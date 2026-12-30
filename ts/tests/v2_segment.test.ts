@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fieldOffsets } from "../src/v2_inspect.js";
+import { leftOut } from "../src/v2_result_file.js";
 import { readWire } from "../src/v2_segment.js";
 
 const P7 = new URL("../../../vectors/v2/P7/", import.meta.url);
@@ -105,4 +106,19 @@ test("a frame whose decoded length cannot be read is damaged by its malformed fi
         kind: "damaged",
         damage: "malformed_fields",
     });
+});
+
+test("the bytes before the first accepted resync item are left out once", () => {
+    const P1 = new URL("../../../vectors/v2/P1/", import.meta.url);
+    for (const name of [
+        "resync-first-byte-foreign",
+        "resync-first-item-torn",
+    ]) {
+        for (const access of ["whole", "forward"]) {
+            const wire = readWire(
+                readFileSync(new URL(`${name}.${access}.bin`, P1)),
+            );
+            assert.equal(leftOut(wire, [0]), 1n, `${name}.${access}`);
+        }
+    }
 });

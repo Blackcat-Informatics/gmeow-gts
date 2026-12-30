@@ -1,12 +1,12 @@
 {
  "name": "registry/unknown/item_kind",
  "status": "built and matches",
- "note": "the code 6, one above the highest of item_kind, with h = r = 1: unregistered_value (P2-57)",
+ "note": "the code 6 is a value of item_kind in registry version 3, which the reader implements and the header of version 1 does not: forbidden_combination (P2-57)",
  "cases": [
   {
    "label": "",
    "input_file": "registry__unknown__item_kind.bin",
-   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000e810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810103030000008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e80818707820207810182020182020b82020381018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000401",
+   "read_result": "870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b00000020000000000181018280808702819200000e810182025820e9dc54662899695160ab279ede7b16ce9807b2d696e097645943288916e3fedc820201820201810103030000008085f4820205820205820205810182025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8081870782020a810182020182020b82020381018082025820bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e8201000401",
    "capacity": {
     "stored_bytes_per_frame": 67108864,
     "decoded_bytes_per_frame": 67108864,
@@ -22,7 +22,7 @@
    },
    "result": {
     "code": 7,
-    "reason": 7,
+    "reason": 10,
     "severity": "error",
     "readings": [
      {
@@ -32,14 +32,14 @@
       "findings": [
        {
         "code": "malformed_value",
-        "reason": "unregistered_value",
+        "reason": "forbidden_combination",
         "position": 1,
         "offset": 11,
         "length": 3
        }
       ],
       "expected_finding_bytes": [
-       "8707820207810182020182020b8202038101"
+       "870782020a810182020182020b8202038101"
       ]
      }
     ]

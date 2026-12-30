@@ -5,11 +5,11 @@
 
 Measured state of each engine against all 5034 jobs of the v2 suite plan, one row per engine and suite part. The generator writes every row from the observations of the engines; no row is written by hand. A job is matched when the engine's observation equals the vector's expectation in every compared field. Unmatched jobs are the mismatched jobs plus the jobs with no observation. A job with no observation counts as unmatched with the cause `not run`: the engine has no observer for it, or the observer cannot compute its fields. An engine with no observations at all has every job `not run`. This table records measured state and does not state that the suite is accepted. Worked fixtures appear only in the CSV report. The `rust` row measures the core through the C ABI, not the Rust crate's own public API, which has no whole-corpus run.
 
-Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13`. Fixture pin `289be234c418166f627c75d10f9e1f2c57e3909e313784d748f282bada001205`.
+Suite revision `69f79ebf549811809264768272f4689260a785bd7cfba571a32832b45499e443`. Fixture pin `2ae4356b978f0e7a62c325e158b47d6ba60f5b8d7e5ad906e9cbbb28e6f648c6`.
 
 | Engine | Suite | Jobs | Matched | Unmatched | Unmatched by cause |
 | --- | --- | ---: | ---: | ---: | --- |
-| rust (core through the C ABI) | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| rust (core through the C ABI) | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | rust (core through the C ABI) | P10 | 336 | 0 | 336 | not run 336 |
 | rust (core through the C ABI) | P11 | 61 | 0 | 61 | not run 61 |
 | rust (core through the C ABI) | P12 | 194 | 0 | 194 | not run 194 |
@@ -28,7 +28,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | rust (core through the C ABI) | PF-files | 81 | 31 | 50 | not run 50 |
 | rust (core through the C ABI) | PF-rollset | 15 | 9 | 6 | not run 6 |
 | rust (core through the C ABI) | PF-stream | 63 | 0 | 63 | not run 63 |
-| python | P1 | 1902 | 1455 | 447 | not run 441; read_result 6 |
+| python | P1 | 1902 | 1458 | 444 | not run 441; read_result 3 |
 | python | P10 | 336 | 289 | 47 | not run 32; closing_item_findings 14; expected 1 |
 | python | P11 | 61 | 44 | 17 | not run 17 |
 | python | P12 | 194 | 73 | 121 | not run 121 |
@@ -47,7 +47,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | python | PF-files | 81 | 40 | 41 | not run 41 |
 | python | PF-rollset | 15 | 10 | 5 | not run 5 |
 | python | PF-stream | 63 | 4 | 59 | not run 59 |
-| go | P1 | 1902 | 1455 | 447 | not run 441; read_result 6 |
+| go | P1 | 1902 | 1458 | 444 | not run 441; read_result 3 |
 | go | P10 | 336 | 18 | 318 | not run 318 |
 | go | P11 | 61 | 0 | 61 | not run 61 |
 | go | P12 | 194 | 38 | 156 | not run 156 |
@@ -66,7 +66,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | go | PF-files | 81 | 40 | 41 | not run 41 |
 | go | PF-rollset | 15 | 10 | 5 | not run 5 |
 | go | PF-stream | 63 | 4 | 59 | not run 59 |
-| typescript | P1 | 1902 | 1455 | 447 | not run 441; read_result 6 |
+| typescript | P1 | 1902 | 1458 | 444 | not run 441; read_result 3 |
 | typescript | P10 | 336 | 0 | 336 | not run 336 |
 | typescript | P11 | 61 | 0 | 61 | not run 61 |
 | typescript | P12 | 194 | 0 | 194 | not run 194 |
@@ -123,7 +123,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | kotlin | PF-files | 81 | 0 | 81 | not run 81 |
 | kotlin | PF-rollset | 15 | 0 | 15 | not run 15 |
 | kotlin | PF-stream | 63 | 0 | 63 | not run 63 |
-| cpp | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| cpp | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | cpp | P10 | 336 | 0 | 336 | not run 336 |
 | cpp | P11 | 61 | 0 | 61 | not run 61 |
 | cpp | P12 | 194 | 0 | 194 | not run 194 |
@@ -142,7 +142,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | cpp | PF-files | 81 | 31 | 50 | not run 50 |
 | cpp | PF-rollset | 15 | 9 | 6 | not run 6 |
 | cpp | PF-stream | 63 | 0 | 63 | not run 63 |
-| dotnet | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| dotnet | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | dotnet | P10 | 336 | 0 | 336 | not run 336 |
 | dotnet | P11 | 61 | 0 | 61 | not run 61 |
 | dotnet | P12 | 194 | 0 | 194 | not run 194 |
@@ -161,7 +161,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | dotnet | PF-files | 81 | 31 | 50 | not run 50 |
 | dotnet | PF-rollset | 15 | 9 | 6 | not run 6 |
 | dotnet | PF-stream | 63 | 0 | 63 | not run 63 |
-| php | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| php | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | php | P10 | 336 | 0 | 336 | not run 336 |
 | php | P11 | 61 | 0 | 61 | not run 61 |
 | php | P12 | 194 | 0 | 194 | not run 194 |
@@ -180,7 +180,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | php | PF-files | 81 | 31 | 50 | not run 50 |
 | php | PF-rollset | 15 | 9 | 6 | not run 6 |
 | php | PF-stream | 63 | 0 | 63 | not run 63 |
-| lua | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| lua | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | lua | P10 | 336 | 0 | 336 | not run 336 |
 | lua | P11 | 61 | 0 | 61 | not run 61 |
 | lua | P12 | 194 | 0 | 194 | not run 194 |
@@ -199,7 +199,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | lua | PF-files | 81 | 31 | 50 | not run 50 |
 | lua | PF-rollset | 15 | 9 | 6 | not run 6 |
 | lua | PF-stream | 63 | 0 | 63 | not run 63 |
-| swift | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| swift | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | swift | P10 | 336 | 0 | 336 | not run 336 |
 | swift | P11 | 61 | 0 | 61 | not run 61 |
 | swift | P12 | 194 | 0 | 194 | not run 194 |
@@ -218,7 +218,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | swift | PF-files | 81 | 31 | 50 | not run 50 |
 | swift | PF-rollset | 15 | 9 | 6 | not run 6 |
 | swift | PF-stream | 63 | 0 | 63 | not run 63 |
-| ruby | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| ruby | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | ruby | P10 | 336 | 0 | 336 | not run 336 |
 | ruby | P11 | 61 | 0 | 61 | not run 61 |
 | ruby | P12 | 194 | 0 | 194 | not run 194 |
@@ -237,7 +237,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | ruby | PF-files | 81 | 31 | 50 | not run 50 |
 | ruby | PF-rollset | 15 | 9 | 6 | not run 6 |
 | ruby | PF-stream | 63 | 0 | 63 | not run 63 |
-| r | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| r | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | r | P10 | 336 | 0 | 336 | not run 336 |
 | r | P11 | 61 | 0 | 61 | not run 61 |
 | r | P12 | 194 | 0 | 194 | not run 194 |
@@ -256,7 +256,7 @@ Suite revision `e0ad3732ea132de16ec281cae4d3ba6747034527bf879e078b2c848a90a9be13
 | r | PF-files | 81 | 31 | 50 | not run 50 |
 | r | PF-rollset | 15 | 9 | 6 | not run 6 |
 | r | PF-stream | 63 | 0 | 63 | not run 63 |
-| julia | P1 | 1902 | 1452 | 450 | not run 444; read_result 6 |
+| julia | P1 | 1902 | 1455 | 447 | not run 444; read_result 3 |
 | julia | P10 | 336 | 0 | 336 | not run 336 |
 | julia | P11 | 61 | 0 | 61 | not run 61 |
 | julia | P12 | 194 | 0 | 194 | not run 194 |
