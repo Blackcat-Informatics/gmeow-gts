@@ -158,7 +158,9 @@ def test_new_registry_unknown_hash_keeps_opener_fields() -> None:
 def test_scan_candidate_matches_corpus(name: str) -> None:
     case = json.loads((P1 / f"{name}.json").read_text())["cases"][0]
     data = (P1 / case["input_file"]).read_bytes()
-    segments = cbor2.loads(bytes.fromhex(case["read_result"]))[-1][1]
+    report = cbor2.loads(bytes.fromhex(case["read_result"]))
+    reader_version = report[1]
+    segments = report[-1][1]
     budget = PayloadBudget(
         stored_bytes_per_frame=0,
         decoded_bytes_per_frame=0,
@@ -169,7 +171,9 @@ def test_scan_candidate_matches_corpus(name: str) -> None:
     if len(segments) == 1:
         assert result is None
     else:
-        assert result == decode_resync(data, segments[1][1])
+        assert result == decode_resync(
+            data, segments[1][1], reader_version=reader_version
+        )
         assert isinstance(result, DecodedResync)
         assert result.identifier == segments[1][4][1]
     # Both candidates claim their true offsets and consume the full charge.
