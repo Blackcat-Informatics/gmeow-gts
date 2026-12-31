@@ -201,6 +201,8 @@ function frameWireFindings(
                 ? found("unsupported_critical", {
                       subject,
                       position: BigInt(frame.position),
+                      // The type is an element of the envelope (P1 3.3).
+                      step: 4,
                   })
                 : found("unknown_enumeration_value", {
                       reason: "unknown_frame_type",
@@ -224,7 +226,9 @@ function frameWireFindings(
             ),
         );
     }
-    if (state.kind === "unchecked" && PAYLOAD_SIZE.has(state.refusal.kind)) {
+    // A reference repeats the refusal of its target, which gives the finding (P1-40c).
+    const refused = state.kind === "unchecked" && !frame.payload.inherited;
+    if (refused && PAYLOAD_SIZE.has(state.refusal.kind)) {
         const refusal = state.refusal as { kind: Reason; count: bigint };
         out.push(
             found("exceeds_capacity", {
@@ -236,7 +240,7 @@ function frameWireFindings(
             }),
         );
     }
-    if (state.kind === "unchecked" && state.refusal.kind === "unknown_codec") {
+    if (refused && state.refusal.kind === "unknown_codec") {
         out.push(
             found("unknown_enumeration_value", {
                 reason: "unknown_codec",

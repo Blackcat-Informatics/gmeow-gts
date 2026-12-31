@@ -5,7 +5,7 @@
 //! admits the raw key lists, opening, the two whole-read folds and signature
 //! verification in that order. A typed stop replaces every partial outcome.
 
-import { admissionFailures } from "./v2_admission.js";
+import { admissionFailures, type AdmissionFailure } from "./v2_admission.js";
 import { V2InvariantError } from "./v2_invariant.js";
 import { Buffer } from "node:buffer";
 import { encodeCanonical } from "./browser_wire.js";
@@ -91,7 +91,12 @@ import {
     type WireSegment,
 } from "./v2_segment.js";
 import type { CommitReport } from "./v2_prefix.js";
-import { classifyOpaque, decodedOf, topReason } from "./v2_result_opaque.js";
+import {
+    classifyOpaque,
+    decodedOf,
+    topReason,
+    wireReasons,
+} from "./v2_result_opaque.js";
 import {
     found,
     sortFindings,
@@ -524,10 +529,10 @@ function blobFramesOf(
     registry: bigint,
 ): {
     contents: (readonly [number, BlobContent])[];
-    errors: Map<number, string>;
+    errors: Map<number, RdfProjectionError>;
 } {
     const contents: (readonly [number, BlobContent])[] = [];
-    const errors = new Map<number, string>();
+    const errors = new Map<number, RdfProjectionError>();
     let stopped = false;
     for (const frame of segment.frames) {
         const type = frame.frameType;
@@ -551,7 +556,7 @@ function blobFramesOf(
             ]);
         } catch (error) {
             if (!(error instanceof RdfProjectionError)) throw error;
-            errors.set(frame.position, error.message);
+            errors.set(frame.position, error);
         }
     }
     return { contents, errors };
@@ -589,7 +594,7 @@ function admittedOf(
     segment: WireSegment,
     header: Header | undefined,
     registry: bigint,
-): ReadonlyMap<number, Reason> {
+): ReadonlyMap<number, AdmissionFailure> {
     return header === undefined
         ? new Map()
         : admissionFailures(segment, header.registryVersion, registry);
@@ -1073,6 +1078,7 @@ function foldingView(
                     storedMatches: undefined,
                     state: { kind: "verified", decoded: opened.decoded },
                 },
+                typedFailure: opened.typedFailure,
             };
         }),
     };
@@ -1199,7 +1205,7 @@ function resultOf(
 /** What the opening of the keys and sealed frames of a segment gives to the read (P8 7.2). */
 interface Openings {
     /** The findings of the opening, by the position of the frame that carries them. */
-    readonly findings: Map<number, Finding[]>;
+    readonly findings: Map<number, StepFinding[]>;
     /** The sealed frames that the opening leaves opaque, with the reason of each. */
     readonly opaque: Map<number, OpaqueReason>;
     /** The number of sealed frames not folded (P7 1.4, VISIBILITY). */
@@ -1219,12 +1225,13 @@ const LOCATED_OPENING_CODES: ReadonlySet<FindingCode> = new Set([
 ]);
 
 /** The finding of an opening, as the result carries it. */
-function openingFinding(finding: SealFinding): Finding {
+function openingFinding(finding: SealFinding): StepFinding {
     const located = LOCATED_OPENING_CODES.has(finding.code);
+    const reason = finding.reason as Finding["reason"];
     return {
         code: finding.code,
         position: BigInt(finding.position),
-        reason: finding.reason as Finding["reason"],
+        reason,
         subject: finding.subject,
         offset:
             located && finding.offset !== undefined
@@ -1235,6 +1242,7 @@ function openingFinding(finding: SealFinding): Finding {
                 ? BigInt(finding.length)
                 : undefined,
         count: finding.count,
+        step: finding.step ?? stepOf(finding.code, reason),
     };
 }
 
@@ -1249,7 +1257,7 @@ function openPacks(
     registry: bigint,
     innerDecoded: { total: bigint },
 ): Openings {
-    const findings = new Map<number, Finding[]>();
+    const findings = new Map<number, StepFinding[]>();
     const opaque = new Map<number, OpaqueReason>();
     const inner = new Map<number, InnerFrame>();
     const payloads = new Map<number, PayloadState>();
@@ -1277,7 +1285,13 @@ function openPacks(
     });
     // A `keys` frame that the table does not apply is opaque and malformed (P8 4.3).
     for (const key of opened.keys) {
-        if (!key.applied) opaque.set(key.position, "malformed");
+        if (key.applied) continue;
+        const frame = segment.frames.find(
+            (one) => one.position === key.position,
+        );
+        const reasons = new Set(frame === undefined ? [] : wireReasons(frame));
+        if (key.reason !== undefined) reasons.add("malformed");
+        opaque.set(key.position, topReason(reasons));
     }
     for (const frame of opened.frames) {
         if (frame.payload !== undefined) {
@@ -1528,7 +1542,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     const blobFrames = folding.map((segment, ordinal) =>
         readable[ordinal]
             ? blobFramesOf(segment, registry)
-            : { contents: [], errors: new Map<number, string>() },
+            : {
+                  contents: [],
+                  errors: new Map<number, RdfProjectionError>(),
+              },
     );
     const blobSegments = segments.map((_, ordinal) =>
         blobRead.foldSegment(
@@ -1575,6 +1592,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         blobErrors: blobFrames[ordinal].errors,
         admitted: admittedOf(segment, headers[ordinal]?.header, registry),
         stringIndexFindings: segment.stringIndexes.findings,
+        opened: new Set(openings[ordinal].inner.keys()),
         stops: new Set(
             [...openings[ordinal].opaque]
                 .filter(([, reason]) => reason === "unsupported_critical")
@@ -1601,6 +1619,22 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             contextOf(segments[ordinal], ordinal, reported),
         ),
     );
+    // The content phase does not judge a `keys` or `sealed` frame after the end of the fold, so what
+    // the key table or its opening decided gives no finding (P7 R11).
+    segments.forEach((segment, ordinal) => {
+        const content = contents[ordinal];
+        if (content.tag !== "folded") return;
+        for (const { position, frameType } of segment.frames) {
+            if (
+                (frameType === KEYS || frameType === SEALED) &&
+                content.fold.applies.get(position)?.has("stopped")
+            ) {
+                openings[ordinal].findings.delete(position);
+                openings[ordinal].opaque.delete(position);
+                openings[ordinal].payloads.delete(position);
+            }
+        }
+    });
     // The canonical check forms the own fold of a segment that the size refuses (P7 4.6).
     const unlimited = 1n << 128n;
     const refolded = (ordinal: number): ContentFold => {
@@ -1971,6 +2005,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     subject: finding.subject,
                     count: finding.count,
                     position: BigInt(finding.position),
+                    // A value of the content is judged here, unlike the type of the envelope.
+                    ...(finding.code === "unknown_enumeration_value"
+                        ? { step: 11 }
+                        : {}),
                     ...(finding.code === "malformed_value" ||
                     finding.code === "exceeds_capacity"
                         ? {
@@ -2111,6 +2149,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         }
         for (const check of segment.indexes) {
             const outcome = check.outcome;
+            // A malformed index claims nothing; one in a sealed segment is malformed (P8-28).
+            if (opaque.get(check.position) === "malformed") continue;
             const frame = segment.frames.find(
                 (one) => one.position === check.position,
             );
@@ -2281,13 +2321,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             placed.set(position, [...(placed.get(position) ?? []), finding]);
         }
         for (const [position, list] of openings[ordinal].findings) {
-            placed.set(position, [
-                ...(placed.get(position) ?? []),
-                ...list.map((finding) => ({
-                    ...finding,
-                    step: stepOf(finding.code, finding.reason),
-                })),
-            ]);
+            placed.set(position, [...(placed.get(position) ?? []), ...list]);
         }
         placed.set(-1, [
             ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal),

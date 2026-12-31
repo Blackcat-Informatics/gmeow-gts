@@ -497,7 +497,13 @@ export function stringIndexContent(content: Uint8Array): StringIndexBinding {
     const decoder = new Decoder(content, 0);
     decoder.record(6);
     const targetPosition = decoder.uint();
-    const member = decoder.option((reader) => reader.uint());
+    // The tag of the member is an enumeration as the other codes of the record are (P2-62).
+    const start = decoder.offset;
+    const size = decoder.head(4);
+    if (size === 0n) fail("wrong_length", start);
+    const tag = contentCode(decoder, 2);
+    if (BigInt(tag) !== size) fail("wrong_length", start);
+    const member = tag === 2 ? decoder.uint() : undefined;
     decoder.record(2);
     const algorithm = BigInt(contentCode(decoder, 1));
     const digest = decoder.byteString(32);

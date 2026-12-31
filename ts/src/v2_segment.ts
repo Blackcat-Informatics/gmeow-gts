@@ -70,6 +70,7 @@ import {
     type PayloadCheck,
     type ReadCapacity,
     type ReferenceTarget,
+    refuseDeep,
     storedMatches,
 } from "./v2_payload.js";
 import {
@@ -160,6 +161,9 @@ export interface OrdinaryFrame {
     link: FrameLink["state"];
     payload: PayloadCheck;
 }
+
+/** The frame type of a `keys` frame (P8 3.1). */
+const KEYS_FRAME = 17n;
 
 /** An item of a segment and the bytes it covers. */
 export interface WireItem {
@@ -398,6 +402,37 @@ function resolveReference(
 }
 
 /**
+ * The typed failure of a verified payload that the bytes before its first item deeper than the
+ * limit decide. The grammar decides only what stands before that item, at every registry version; a
+ * payload that holds no such item has no refusal to precede.
+ */
+export function typedFailureOf(
+    frame: Frame,
+    payload: PayloadCheck,
+    registryVersion: bigint,
+    readerVersion: bigint,
+): TypedFailure | undefined {
+    if (payload.state.kind !== "verified") return undefined;
+    const decoded = payload.state.decoded;
+    const refusedAt = CBOR_PAYLOAD_TYPES.has(frame.frameType)
+        ? depthRefusal(decoded, NESTING_LIMIT)
+        : undefined;
+    const structural =
+        frame.frameType === STRUCTURAL_INDEX &&
+        readerVersion >= 3n &&
+        registryVersion >= 3n;
+    if (refusedAt === undefined && !structural) return undefined;
+    return firstTypedFailure(
+        frame.frameType,
+        decoded,
+        refusedAt ?? decoded.length,
+        frame.content,
+        registryVersion,
+        readerVersion,
+    );
+}
+
+/**
  * Reads the frame item at `boundary`: its envelope when it decodes, otherwise its link and
  * payload from its raw fields. `failed` tells whether the envelope failed before the check of the
  * length against the type.
@@ -512,26 +547,21 @@ function observeFrame(
             envelope = { error };
         }
     }
-    // The grammar decides only what stands before the first item deeper than the limit, at every
-    // registry version; a payload that holds no such item has no refusal to precede.
-    const refusedAt =
-        "frame" in envelope &&
-        CBOR_PAYLOAD_TYPES.has(envelope.frame.frameType) &&
-        payload.state.kind === "verified"
-            ? depthRefusal(payload.state.decoded, NESTING_LIMIT)
-            : undefined;
+    // Nothing of a part is judged for a broken link, a malformed envelope or a `keys` frame with
+    // other flags (P8-6), so no typed failure stands in place of a refusal for depth.
+    if (
+        link.state === "broken" ||
+        !("frame" in envelope) ||
+        (frameType === KEYS_FRAME &&
+            (envelope.frame.critical || envelope.frame.transparent))
+    ) {
+        refuseDeep(frameType, payload, budget.readerVersion);
+    }
     const typedFailure =
-        (refusedAt !== undefined ||
-            (frameType === STRUCTURAL_INDEX &&
-                budget.readerVersion >= 3n &&
-                registryVersion >= 3n)) &&
-        "frame" in envelope &&
-        payload.state.kind === "verified"
-            ? firstTypedFailure(
-                  envelope.frame.frameType,
-                  payload.state.decoded,
-                  refusedAt ?? payload.state.decoded.length,
-                  envelope.frame.content,
+        "frame" in envelope
+            ? typedFailureOf(
+                  envelope.frame,
+                  payload,
                   registryVersion,
                   budget.readerVersion,
               )
@@ -964,6 +994,7 @@ function endAtResync(
     data: Uint8Array,
     lost: Boundary,
     offset: number,
+    readerVersion: bigint,
 ): void {
     const healed = healedLast(segment);
     if (healed !== undefined) {
@@ -973,6 +1004,8 @@ function endAtResync(
             state: "broken",
             effectiveIdentifier: stored,
         };
+        refuseDeep(healed.frameType, healed.payload, readerVersion);
+        healed.typedFailure = undefined;
         segment.head = stored;
     }
     segment.endOffset = offset;
@@ -1021,7 +1054,13 @@ function recoverLostItem(
             : undefined;
     const candidate = walk.recover(scanner, start, lost, budget, parity);
     if (candidate?.kind === "accepted") {
-        endAtResync(segment, data, lost, candidate.offset);
+        endAtResync(
+            segment,
+            data,
+            lost,
+            candidate.offset,
+            budget.readerVersion,
+        );
         return candidate;
     }
     if (candidate?.kind === "parity") {

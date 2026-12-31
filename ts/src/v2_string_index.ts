@@ -148,6 +148,8 @@ export interface StringIndexFinding {
     code:
         "index_claim_failed" | "malformed_value" | "unknown_enumeration_value";
     reason: "string_index" | "unknown_frame_type" | HeaderReason;
+    /** The frame type that an unknown code makes unknown. */
+    subject?: { kind: "frame_type"; code: bigint };
 }
 
 /** The string indexes of one segment and their findings, in frame order. */
@@ -350,6 +352,10 @@ export function readStringIndexes(
                                   position: frame.position,
                                   code: "unknown_enumeration_value",
                                   reason: "unknown_frame_type",
+                                  subject: {
+                                      kind: "frame_type",
+                                      code: STRING_INDEX,
+                                  },
                               }
                             : {
                                   position: frame.position,

@@ -26,6 +26,7 @@ import {
     CBOR_PAYLOAD_TYPES,
     depthRefusal,
     NESTING_LIMIT,
+    SHALLOW_PAYLOAD_TYPES,
 } from "./v2_framing.js";
 import { REGISTRY_VERSION } from "./v2_header.js";
 import { firstTypedFailure } from "./v2_records.js";
@@ -69,7 +70,15 @@ export type PayloadDamage =
 export type PayloadState =
     | { kind: "verified"; decoded: Uint8Array }
     | { kind: "damaged"; damage: PayloadDamage }
-    | { kind: "unchecked"; refusal: PayloadRefusal };
+    | {
+          kind: "unchecked";
+          refusal: PayloadRefusal;
+          /**
+           * The decoded bytes of a payload that its own depth refuses, kept for the rules that the
+           * content phase judges before the refusal.
+           */
+          decoded?: Uint8Array;
+      };
 
 /**
  * The result of the lookup of the target of a `stored_reference` (P1 section 3.1a): the decoded
@@ -85,6 +94,8 @@ export type ReferenceTarget =
 export interface PayloadCheck {
     storedMatches: boolean | undefined;
     state: PayloadState;
+    /** Whether the refusal is that of the target of a `stored_reference`, which reports it (P1-40c). */
+    inherited?: boolean;
 }
 
 /**
@@ -128,8 +139,13 @@ function nestingRefusal(
     content: Uint8Array | undefined,
     registryVersion: bigint,
     readerVersion: bigint,
-): PayloadRefusal | undefined {
-    if (!CBOR_PAYLOAD_TYPES.has(frameType)) return undefined;
+): PayloadState | undefined {
+    if (
+        !CBOR_PAYLOAD_TYPES.has(frameType) ||
+        SHALLOW_PAYLOAD_TYPES.has(frameType)
+    ) {
+        return undefined;
+    }
     const refused = depthRefusal(decoded, NESTING_LIMIT);
     if (refused === undefined) return undefined;
     // A typed failure decided before the refused item stands; the payload is then not refused.
@@ -145,7 +161,61 @@ function nestingRefusal(
     ) {
         return undefined;
     }
-    return { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) };
+    return depthOutcome(decoded);
+}
+
+/** The refusal of the decoded payload `decoded` for its depth, without any typed finding. */
+function depthOutcome(decoded: Uint8Array): PayloadState {
+    return {
+        kind: "unchecked",
+        refusal: { kind: "nesting_depth", count: BigInt(NESTING_LIMIT + 1) },
+        decoded,
+    };
+}
+
+/**
+ * Refuses the payload of a frame that no rule of a part judges: a verified payload of a CBOR type
+ * with an item deeper than the limit is refused for its depth, whatever typed failure stands before
+ * that item (P1 6.3a, "Shallow findings"). Every other state is kept.
+ */
+export function refuseDeep(
+    frameType: bigint | undefined,
+    payload: PayloadCheck,
+    readerVersion: bigint,
+): void {
+    const state = payload.state;
+    if (
+        readerVersion >= 3n &&
+        state.kind === "verified" &&
+        frameType !== undefined &&
+        CBOR_PAYLOAD_TYPES.has(frameType) &&
+        depthRefusal(state.decoded, NESTING_LIMIT) !== undefined
+    ) {
+        payload.state = depthOutcome(state.decoded);
+    }
+}
+
+/**
+ * Gives a `stored_reference` the refusal of its target for depth, unless a step before the lookup
+ * or the lookup itself decides its outcome (P1-40c). The checks of its length and its digest come
+ * after the state of the target, so they decide nothing here. Returns whether it is inherited.
+ */
+export function inheritDepth(
+    payload: PayloadCheck,
+    refusal: PayloadRefusal,
+): boolean {
+    const state = payload.state;
+    const lookedUp =
+        state.kind === "verified" ||
+        (state.kind === "unchecked" &&
+            state.refusal.kind === "nesting_depth") ||
+        (state.kind === "damaged" &&
+            (state.damage === "decoded_length" ||
+                state.damage === "payload_digest"));
+    if (!lookedUp) return false;
+    payload.state = { kind: "unchecked", refusal };
+    payload.inherited = true;
+    return true;
 }
 
 /** The decoded bytes of a frame's payload, or the reason it does not hold (P1 section 5.4). */
@@ -196,14 +266,14 @@ export function checkPayload(
         return { kind: "damaged", damage: "payload_digest" };
     }
     if (readerVersion >= 3n && frame.frameType !== undefined) {
-        const refusal = nestingRefusal(
+        const refused = nestingRefusal(
             frame.frameType,
             decoded,
             frame.content instanceof Uint8Array ? frame.content : undefined,
             registryVersion,
             readerVersion,
         );
-        if (refusal !== undefined) return { kind: "unchecked", refusal };
+        if (refused !== undefined) return refused;
     }
     return { kind: "verified", decoded };
 }
@@ -322,6 +392,13 @@ export class PayloadBudget {
                       target,
                   )
                 : { kind: "unchecked" as const, refusal };
-        return { storedMatches, state };
+        return {
+            storedMatches,
+            state,
+            inherited:
+                refusal === undefined &&
+                frame.storage.kind === "reference" &&
+                target?.kind === "unchecked",
+        };
     }
 }
