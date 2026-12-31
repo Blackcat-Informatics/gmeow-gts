@@ -16,8 +16,8 @@ use super::{
 };
 use crate::v2::{
     attachments::{
-        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, CHUNK, EXTERNAL,
-        PACK, RECIPE, VALUE,
+        decode_attachment, decode_external, decode_pack, unit_digest, Attachment, Reference, BLOB,
+        CHUNK, EXTERNAL, PACK, RECIPE, VALUE,
     },
     certification,
     frame::{
@@ -852,10 +852,33 @@ impl Context {
             return Ok(FoldState::Opaque(2));
         }
         match (kind, self.access) {
-            // Whole access takes the units of these in `unit`; an external declaration has none.
-            (EXTERNAL, _) | (CHUNK, ReadAccess::Whole) => Ok(FoldState::Folded),
+            (EXTERNAL, _) => self.external(frame, item, records),
+            // Whole access takes the unit of a chunk in `unit`.
+            (CHUNK, ReadAccess::Whole) => Ok(FoldState::Folded),
             _ => self.attachment(kind, frame, item, records),
         }
+    }
+
+    /// The judgement of the content record of an `external` frame, which has no payload and no unit
+    /// (P4 3): the tag of its media type is the value that it can fail on.
+    fn external(
+        &mut self,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
+        let Ok(envelope) = &frame.envelope else {
+            return Err(ResultError::Unsupported("an external without an envelope"));
+        };
+        let Err(error) = decode_external(envelope.content) else {
+            return Ok(FoldState::Folded);
+        };
+        if let Some(fold) = self.unregistered(error, frame, records)? {
+            return Ok(fold);
+        }
+        records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
+        self.integrity = 3;
+        Ok(FoldState::Opaque(2))
     }
 
     /// The judgement of a `bindings` or `suppress` frame of a whole read (P3 7.1 and 9.1): a frame

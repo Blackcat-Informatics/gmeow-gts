@@ -8,18 +8,14 @@
 //! failure is decided by the bytes before that item (P1 6.3a, "Shallow findings").
 
 use super::{
-    code::{
-        malformed_code, FORBIDDEN_COMBINATION, OUT_OF_RANGE, PADDING, WRONG_LENGTH, WRONG_TYPE,
-    },
+    code::{malformed_code, FORBIDDEN_COMBINATION, OUT_OF_RANGE, PADDING, WRONG_LENGTH},
     crypto::padme,
     inner::{InnerStop, MemberEntry},
 };
 use crate::v2::{
-    attachments::{EXTERNAL, PACK},
+    attachments::{decode_external, EXTERNAL, PACK},
     frame::{reference_storage, SNAPSHOT, STORED_REFERENCE, STRUCTURAL_REGISTRY_VERSION},
-    framing::{
-        walk_item, FramingReason, Stop, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REGISTRY_VERSION,
-    },
+    framing::{walk_item, Stop, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REGISTRY_VERSION},
     payload::judge_cbor,
     sparse::{decode_bindings, decode_suppression},
     typed_judge::id_base_differs,
@@ -48,7 +44,7 @@ pub(super) struct Versions {
 
 impl Versions {
     /// Whether the segment declares a version above the reader's (P1 2.7).
-    fn newer(self) -> bool {
+    pub(super) fn newer(self) -> bool {
         self.segment > self.reader
     }
 
@@ -107,13 +103,8 @@ pub(super) fn read_record(padded: &[u8], versions: Versions) -> Result<Record<'_
                 _ => InnerStop::NestingDepth,
             });
         }
-        Err(Stop::Delimit(failure)) => {
-            let reason = match failure.reason {
-                FramingReason::TornTail => WRONG_LENGTH,
-                FramingReason::UndelimitableInput => WRONG_TYPE,
-            };
-            return Err(InnerStop::Malformed(reason));
-        }
+        // The plaintext holds no complete item, whatever keeps its first item from an end.
+        Err(Stop::Delimit(_)) => return Err(InnerStop::Malformed(WRONG_LENGTH)),
     };
     let record = record_fields(&padded[..end], versions).map_err(malformed)?;
     if padded.len() != padme(end) || padded[end..].iter().any(|byte| *byte != 0) {
@@ -257,6 +248,10 @@ pub(super) fn judge_payload(
         InnerType::Members => return Judged::Passed,
         InnerType::Frame(kind) => kind,
     };
+    if kind == EXTERNAL {
+        // No registry version adds a tag to the option of its media type (P2-66).
+        return decode_external(record.content).map_or_else(failure, |_| Judged::Passed);
+    }
     if !CBOR_PAYLOAD_TYPES.contains(&kind) {
         return Judged::Passed;
     }
@@ -271,13 +266,8 @@ pub(super) fn judge_payload(
         versions.segment,
         versions.reader,
     );
-    // The fold judges the payload of a terms, row or pack frame that the bound does not refuse,
-    // but for a code below its lower bound, which is malformed in every segment (P2-63).
-    let judged_here = |error: &HeaderError| {
-        matches!(kind, FRAME_BINDINGS | FRAME_SUPPRESS | SNAPSHOT)
-            || versions.newer() && error.reason == MalformedReason::UnregisteredValue
-    };
-    if let Some(error) = typed.filter(|error| nesting.is_some() || judged_here(error)) {
+    // The typed failure of a clear frame comes before every rule of its fold.
+    if let Some(error) = typed {
         return failure(error);
     }
     if nesting.is_some() {

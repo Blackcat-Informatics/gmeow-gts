@@ -176,16 +176,20 @@ fn bytes32(value: &Value) -> Result<[u8; 32], u64> {
     }
 }
 
-/// The `key_index` that a sealed frame's content gives, read from its envelope alone (P8 4.3).
+/// The `key_index` that a sealed frame's content gives, read from its envelope alone, whatever
+/// field of the envelope is malformed (P8 4.3).
 pub(super) fn sealed_key_index(frame: &WireFrame<'_>) -> Option<u64> {
-    let envelope = frame.envelope.as_ref().ok()?;
-    if envelope.frame_type != SEALED {
+    if frame.frame_type != Some(SEALED) {
         return None;
     }
-    let (Value::Array(fields), length) = first_item(envelope.content).ok()? else {
+    let content = frame
+        .envelope
+        .as_ref()
+        .map_or(frame.malformed_content, |envelope| Some(envelope.content))?;
+    let (Value::Array(fields), length) = first_item(content).ok()? else {
         return None;
     };
-    (length == envelope.content.len())
+    (length == content.len())
         .then(|| fields.first().and_then(uint))
         .flatten()
 }

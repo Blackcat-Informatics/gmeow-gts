@@ -366,6 +366,7 @@ pub(crate) fn check_all() {
     transparent_frames();
     sealed_records();
     sealed_payloads();
+    failures_that_a_clear_frame_shares();
 }
 
 /// A typed failure that the bytes before the first too deep item decide stands without a refusal.
@@ -1157,4 +1158,101 @@ fn sealed_payloads() {
     check("sealed ids", &data, 3, 2, &folded);
     let data = sealed(3, &[failed], &[frame(1, next, ONE_TERM)]);
     check("clear ids", &data, 3, 2, &folded);
+}
+
+/// A sealed frame has the outcome of the clear frame of its inner type, and the rules on the
+/// envelope of a sealed frame and on its plaintext come before it (P8 7.2, steps 8 and 10).
+fn failures_that_a_clear_frame_shares() {
+    let malformed = |finding| (vec![finding], VERIFIED, MALFORMED);
+    let quad = frame(2, QUADS, ONE_QUAD);
+    let folded = (vec![], VERIFIED, FOLDED);
+    let mut cases = Vec::new();
+
+    for version in [3, 4] {
+        // A plaintext without a complete item is of a wrong length, whatever stops its item.
+        for record in ["ff", "1c", "f818", "5f01ff", "8606ff", "8606811c"] {
+            cases.push((
+                format!("plaintext {record}"),
+                sealed(version, &[record.to_owned()], &[]),
+                1,
+                malformed(WRONG_LENGTH),
+            ));
+        }
+        // The flags of the type `sealed` are fixed (P8-6), and its key index counts as a use of
+        // the entry whatever they are (P8-61).
+        let h0 = blake3::derive_key("gts2 header", &header(version));
+        let sound = sealed_frame(&h0, 1, &inner(2, QUADS, ONE_QUAD));
+        let ancillary = Frame {
+            critical: Some(false),
+            ..sound.clone()
+        };
+        let data = segment(version, &[keys(), ancillary]);
+        let refused = malformed(FORBIDDEN);
+        cases.push(("not critical".into(), data.clone(), 1, refused.clone()));
+        cases.push(("keys before it".into(), data, 0, folded.clone()));
+        let transparent = Frame {
+            transparent: Some(true),
+            ..sound
+        };
+        let data = segment(version, &[keys(), transparent]);
+        cases.push(("transparent".into(), data, 1, refused));
+        // No registry version adds a tag to the option of a media type (P2-66).
+        for tag in ["8100", "820000", "8103", "83030000", "8104", "820300"] {
+            let content = format!("838201{}00{tag}", digest(0));
+            cases.push((
+                format!("media type {tag}"),
+                segment(version, &[frame(12, &content, "")]),
+                0,
+                malformed(UNREGISTERED),
+            ));
+            cases.push((
+                format!("sealed media type {tag}"),
+                sealed(version, &[inner(8, &content, "")], &[]),
+                1,
+                malformed(UNREGISTERED),
+            ));
+        }
+        for (kind, payload, reason) in [
+            (2, "0081828101018182020181018101", WRONG_TYPE),
+            (3, "841801828101018182020181018101", WRONG_LENGTH),
+        ] {
+            cases.push((
+                format!("clear {payload}"),
+                segment(version, &[frame(kind.into(), QUADS, payload)]),
+                0,
+                malformed(reason),
+            ));
+            cases.push((
+                format!("sealed {payload}"),
+                sealed(version, &[inner(kind, QUADS, payload)], &[]),
+                1,
+                malformed(reason),
+            ));
+        }
+    }
+
+    // A newer kind of a pack member stops the fold of its segment.
+    let pack = "8281830580004100";
+    let stopped = (vec![], VERIFIED, STOPPED);
+    let critical = (vec![UNSUPPORTED], VERIFIED, CRITICAL);
+    let clear = segment(4, &[frame(13, "820100", pack), quad.clone()]);
+    let within = sealed(4, &[inner(9, "820100", pack)], &[quad]);
+    cases.push(("clear pack".into(), clear.clone(), 0, critical.clone()));
+    cases.push(("after a clear pack".into(), clear, 1, stopped.clone()));
+    cases.push(("sealed pack".into(), within.clone(), 1, critical));
+    cases.push(("after a sealed pack".into(), within, 2, stopped));
+
+    let mut failed = Vec::new();
+    for (label, data, at, want) in &cases {
+        for access in [ReadAccess::Whole, ReadAccess::Forward] {
+            let found = read(data, 3, access).frames.swap_remove(*at);
+            if found != *want {
+                let version = data[3];
+                failed.push(format!(
+                    "{label}, version {version}, {access:?}: {found:?}, want {want:?}"
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

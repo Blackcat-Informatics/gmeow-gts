@@ -626,10 +626,13 @@ impl<'a> Decoder<'a> {
             None => self.uint()?,
         };
         let version_three = held && (SNAPSHOT..=SOURCE_INDEX).contains(&frame_type);
-        let check_flags = versions.is_some() && (frame_type <= PARITY || version_three);
+        // The type of a sealed frame fixes its flags (P8-6), which a reader of registry version 1
+        // does not know.
+        let sealed = sealing && frame_type == SEALED;
+        let check_flags = versions.is_some() && (frame_type <= PARITY || sealed || version_three);
         let error = self.error(MalformedReason::ForbiddenCombination);
         let critical = self.boolean()?;
-        if check_flags && critical != (frame_type < COMMIT) {
+        if check_flags && critical != (frame_type < COMMIT || sealed) {
             return Err(error);
         }
         let error = self.error(MalformedReason::ForbiddenCombination);

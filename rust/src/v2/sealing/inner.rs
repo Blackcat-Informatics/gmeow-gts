@@ -23,6 +23,7 @@ use crate::{
     v2::{
         attachments::{decode_pack, unit_digest, BLOB, PACK},
         payload::{check_inner, PayloadBudget, PayloadDamage, PayloadRefusal, PayloadState},
+        HeaderError, MalformedReason,
     },
     wire,
 };
@@ -179,7 +180,7 @@ pub(super) fn judge(padded: &[u8], mut limits: InnerLimits<'_>) -> Result<InnerF
     let judged = judge_payload(&record, &decoded, limits.next_id, limits.versions);
     let frame = inner_frame(record.inner_type, record.content.to_vec(), decoded);
     match judged {
-        Judged::Passed => Ok(fold_rules(frame, limits.ordinal)),
+        Judged::Passed => fold_rules(frame, limits.ordinal, limits.versions),
         Judged::Failure(reason) => Ok(InnerFrame {
             unfolded: Some(reason),
             ..frame
@@ -256,30 +257,48 @@ fn inner_frame(inner_type: InnerType, content: Vec<u8>, payload: Vec<u8>) -> Inn
 
 /// Apply the rules of step 10 that this reader judges here: the shape of a pack (P4-21 and P4-22)
 /// and of a sealed member index (P8-43).
-fn fold_rules(mut frame: InnerFrame, ordinal: u64) -> InnerFrame {
+///
+/// # Errors
+///
+/// Returns [`InnerStop::UnsupportedCritical`] for a pack whose first failure is a member kind that
+/// only a later registry version holds (P8-33).
+fn fold_rules(
+    mut frame: InnerFrame,
+    ordinal: u64,
+    versions: Versions,
+) -> Result<InnerFrame, InnerStop> {
     let judged = match frame.frame_type {
-        Some(PACK) => pack_units(&frame.content, &frame.payload).map(InnerDetail::Pack),
+        Some(PACK) => match pack_units(&frame.content, &frame.payload) {
+            // The typed grammar has judged every code that no later version can hold (P2-63).
+            Err(error)
+                if versions.newer() && error.reason == MalformedReason::UnregisteredValue =>
+            {
+                return Err(InnerStop::UnsupportedCritical);
+            }
+            units => units
+                .map(InnerDetail::Pack)
+                .map_err(|error| malformed_code(error.reason)),
+        },
         None => member_index(&frame.content, &frame.payload, ordinal)
             .map(|index| InnerDetail::Members(Some(index))),
-        _ => return frame,
+        _ => return Ok(frame),
     };
     match judged {
         Ok(detail) => frame.detail = detail,
         Err(reason) => frame.unfolded = Some(reason),
     }
-    frame
+    Ok(frame)
 }
 
-/// The members of the pack of `content` and `payload` (P4-21 and P4-22), or the reason of its
-/// `malformed_value`.
-fn pack_units(content: &[u8], payload: &[u8]) -> Result<PackUnits, u64> {
-    let members = decode_pack(content, payload).map_err(|error| malformed_code(error.reason))?;
+/// The members of the pack of `content` and `payload` (P4-21 and P4-22), or its first failure.
+fn pack_units(content: &[u8], payload: &[u8]) -> Result<PackUnits, HeaderError> {
+    let members = decode_pack(content, payload)?;
     let mut units = Vec::new();
     let mut named = Vec::new();
-    for (index, member) in members.iter().enumerate() {
+    for (index, member) in (0_u64..).zip(&members) {
         if member.kind <= BLOB {
             units.push(Unit {
-                member: u64::try_from(index).map_err(|_cause| OUT_OF_RANGE)?,
+                member: index,
                 digest: member.reference.digest,
                 blob: member.kind == BLOB,
                 damaged: unit_digest(member.bytes) != member.reference.digest,
