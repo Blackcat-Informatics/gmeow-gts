@@ -176,8 +176,9 @@ fn bytes32(value: &Value) -> Result<[u8; 32], u64> {
     }
 }
 
-/// The `key_index` that a sealed frame's content gives, read from its envelope alone, whatever
-/// field of the envelope is malformed (P8 4.3).
+/// The `key_index` that a sealed frame's content gives, read from its envelope alone (P8 4.3 and
+/// P8-61): the first field of the content record, whatever the fields after it hold. `None` for a
+/// frame of another type and for a content without an unsigned integer in that place.
 pub(super) fn sealed_key_index(frame: &WireFrame<'_>) -> Option<u64> {
     if frame.frame_type != Some(SEALED) {
         return None;
@@ -186,12 +187,11 @@ pub(super) fn sealed_key_index(frame: &WireFrame<'_>) -> Option<u64> {
         .envelope
         .as_ref()
         .map_or(frame.malformed_content, |envelope| Some(envelope.content))?;
-    let (Value::Array(fields), length) = first_item(content).ok()? else {
+    let mut record = Decoder::new(content, 0);
+    if record.head(4).ok()? == 0 {
         return None;
-    };
-    (length == content.len())
-        .then(|| fields.first().and_then(uint))
-        .flatten()
+    }
+    record.uint().ok()
 }
 
 /// One recipient entry as its fields (P8 4.2), before the rules of 9.3.

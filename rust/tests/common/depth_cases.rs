@@ -1160,6 +1160,18 @@ fn sealed_payloads() {
     check("clear ids", &data, 3, 2, &folded);
 }
 
+/// A `keys` frame, a sealed frame under its entry with `field` in place of its ordinal, and a sound
+/// sealed frame under the same entry.
+fn after_a_malformed_use(version: u8, field: &str) -> Vec<u8> {
+    let h0 = blake3::derive_key("gts2 header", &header(version));
+    let sound = sealed_frame(&h0, 2, &inner(2, QUADS, ONE_QUAD));
+    let malformed = Frame {
+        content: format!("8300{field}{}", digest(0)),
+        ..sound.clone()
+    };
+    segment(version, &[keys(), malformed, sound])
+}
+
 /// A sealed frame has the outcome of the clear frame of its inner type, and the rules on the
 /// envelope of a sealed frame and on its plaintext come before it (P8 7.2, steps 8 and 10).
 fn failures_that_a_clear_frame_shares() {
@@ -1196,6 +1208,18 @@ fn failures_that_a_clear_frame_shares() {
         };
         let data = segment(version, &[keys(), transparent]);
         cases.push(("transparent".into(), data, 1, refused));
+        // The key index stands before the fields that break the content, whatever they hold: a
+        // field that nests to the bound of the frame, and an undefined value.
+        for (name, field) in [("deep", chain(1021)), ("undefined", "f7".to_owned())] {
+            let data = after_a_malformed_use(version, &field);
+            for (at, want) in [
+                (0, folded.clone()),
+                (1, malformed(WRONG_TYPE)),
+                (2, folded.clone()),
+            ] {
+                cases.push((format!("{name} field, frame {at}"), data.clone(), at, want));
+            }
+        }
         // No registry version adds a tag to the option of a media type (P2-66).
         for tag in ["8100", "820000", "8103", "83030000", "8104", "820300"] {
             let content = format!("838201{}00{tag}", digest(0));
