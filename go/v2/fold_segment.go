@@ -201,6 +201,7 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 	}
 	frameOrdinal := r.counted
 	wire := wireFrame.frame
+	r.settle(wire)
 	if !wire.Transparent && wire.EffectiveID != nil {
 		r.counted++
 	}
@@ -218,7 +219,7 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 			if b.work.stopped != nil {
 				return b.work.stopped
 			}
-			r.opened.record(s, wireFrame.position, outcome)
+			r.opened.record(s, wireFrame.position, r.settleSealed(outcome))
 		}
 	}
 	return r.foldDecided(wireFrame)
@@ -302,7 +303,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 	case (registry >= 2 && b.registry >= 2) && kind == keysType:
 		if opened.applied[position] {
 			delete(out.opaque, position)
-		} else {
+		} else if hasDecoded && !r.stopped {
 			note(OpaqueMalformed)
 		}
 		return
@@ -323,8 +324,11 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		return
 	case f.stringIndex:
 		if hasDecoded && !r.stopped && r.strings != nil && f.EffectiveID != nil {
-			index, failure := r.strings.admit(position, *f.EffectiveID, f.Content, decoded)
+			index, failure := r.strings.admit(position, *f.EffectiveID, f.Content, decoded, registry > b.registry)
 			switch {
+			case failure != nil && failure.unknown:
+				note(OpaqueUnknownFrameType)
+				*findings = append(*findings, b.unknownFrameType(ordinal, position))
 			case failure != nil:
 				note(OpaqueMalformed)
 				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
@@ -341,14 +345,14 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		return
 	case (kind == statePageType || kind == executableType) && min(registry, b.registry) >= 3:
 		if hasDecoded && !r.stopped {
-			reason := checkP12Frame(kind, f.Content, decoded, registry > b.registry)
+			failure := checkP12Frame(kind, f.Content, decoded, uint64(len(decoded)), registry > b.registry)
 			switch {
-			case reason == UnregisteredValue && registry > b.registry:
+			case failure != nil && failure.unknown:
 				note(OpaqueUnknownFrameType)
 				*findings = append(*findings, b.unknownFrameType(ordinal, position))
-			case reason != "":
+			case failure != nil:
 				note(OpaqueMalformed)
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
+				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
 			default:
 				delete(out.opaque, position)
 			}
@@ -356,7 +360,13 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		return
 	case (kind == 19 || kind == 20) && min(registry, b.registry) >= 3:
 		if hasDecoded && !r.stopped {
-			if reason := checkExtensionFrame(f, kind); reason != "" {
+			var reason Reason
+			if kind == certificationType {
+				reason = checkCertificationFrame(f)
+			} else if failure := checkSnapshotFrame(f.Content, decoded); failure != nil {
+				reason = failure.reason
+			}
+			if reason != "" {
 				note(OpaqueMalformed)
 				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
 			} else {
@@ -509,10 +519,23 @@ func (b *resultBuild) unknownFrameType(ordinal, position int) contentFinding {
 	return b.frameFinding(ordinal, position, FindingUnknownEnumerationValue, ReasonUnknownFrameType)
 }
 
-// checkExtensionFrame checks the ordinary snapshot or certification carrier.
-// The selected P10 operation or an explicit P11 verification judges the evidence.
-func checkExtensionFrame(frame *Frame, kind uint64) Reason {
-	if kind == 20 && (!frame.storedPlain || len(frame.records) != 0) {
+// checkSnapshotFrame checks the carrier of a snapshot, [role, body] with any item of
+// the closed grammar as its body (P10 4.1). The P10 operation judges the evidence.
+func checkSnapshotFrame(content, payload []byte) *contentFailure {
+	if reason := checkRecord(content); reason != "" {
+		return &contentFailure{reason: reason}
+	}
+	c := newPayloadCursor(payload)
+	c.record(2)
+	c.uintBetween(1, 3, UnregisteredValue)
+	c.closedItem()
+	return c.done()
+}
+
+// checkCertificationFrame checks the carrier of a certification. An explicit P11
+// verification judges the evidence.
+func checkCertificationFrame(frame *Frame) Reason {
+	if !frame.storedPlain || len(frame.records) != 0 {
 		return ForbiddenCombination
 	}
 	if reason := checkRecord(frame.Content); reason != "" {
@@ -525,20 +548,6 @@ func checkExtensionFrame(frame *Frame, kind uint64) Reason {
 	}
 	if reason := grammar(bytes); reason != "" {
 		return reason
-	}
-	if kind == 19 {
-		fields, reason := array(bytes, 2)
-		if reason != "" {
-			return reason
-		}
-		role, reason := uintValue(fields.next())
-		if reason != "" {
-			return reason
-		}
-		if role < 1 || role > 3 {
-			return UnregisteredValue
-		}
-		return ""
 	}
 	if len(bytes) > 1<<20 {
 		return OutOfRange

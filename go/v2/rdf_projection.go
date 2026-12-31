@@ -128,6 +128,7 @@ type rdfProjector struct {
 	scope              int
 	formed             uint64
 	valueTextRemaining uint64
+	registry           uint64
 }
 
 // WholeRDFProjection projects the RDF rows of wire-checked, header-led registry
@@ -161,6 +162,7 @@ func (result WireResult) WholeRDFProjectionWithValueLimit(valueTextBytes uint64)
 	p := rdfProjector{
 		interned:           make(map[scopedRDFTerm]int),
 		valueTextRemaining: valueTextBytes,
+		registry:           max(1, result.registry),
 	}
 	for ordinal, segment := range result.Segments {
 		p.scope = ordinal
@@ -185,11 +187,33 @@ func (p *rdfProjector) segment(segment Segment) error {
 		if item.Frame == nil || item.Reason != "" {
 			return fmt.Errorf("unreadable %s item at byte %d: %s", item.Kind, item.Offset, item.Reason)
 		}
-		if reason := p.frame(item.Frame, &dictionary); reason != "" {
+		reason := p.frame(item.Frame, &dictionary)
+		if reason == NestingDepth && item.Frame.depth != nil {
+			reason = p.depthReason(&segment, *item.Frame, uint64(len(dictionary.entries)))
+		}
+		if reason != "" {
 			return fmt.Errorf("frame type %d at byte %d: %s", item.Frame.Type, item.Offset, reason)
 		}
 	}
 	return nil
+}
+
+// depthReason settles the refusal of a frame that the wire checks refused for depth as
+// the content phase does, and gives the failure that stands before it (P1 6.3a). Every
+// frame before it was projected, so terms is the count that its segment defined.
+func (p *rdfProjector) depthReason(segment *Segment, frame Frame, terms uint64) Reason {
+	build := &resultBuild{registry: p.registry}
+	newer := segment.Opener.Registry > p.registry
+	fold := segmentFold{build: build, segment: segment, graph: newGraphContent(&formedBudget{limit: rdfFormedCapacity}, newer)}
+	fold.graph.next = idBound{low: terms}
+	fold.settle(&frame)
+	if frame.Payload.State != Verified {
+		return NestingDepth
+	}
+	if failure := fold.judgePayload(&frame, frame.Payload.Decoded); failure != nil {
+		return failure.reason
+	}
+	return "unsupported_frame_type"
 }
 
 func (p *rdfProjector) frame(frame *Frame, dictionary *rdfReadDictionary) Reason {

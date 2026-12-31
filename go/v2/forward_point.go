@@ -164,7 +164,7 @@ func (r *forwardResults) placeProfile(note profileNote) {
 			return old.Code == FindingProfileViolation && old.Subject != nil && f.Subject != nil && *old.Subject.Check == *f.Subject.Check
 		})
 	}
-	frame.Findings = mergeFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
+	frame.Findings = insertFindings([]stepFinding{{f, findingStep(f.Code, 0)}}, frame.Findings)
 }
 
 func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults {
@@ -240,7 +240,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 			}
 			index.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
 			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool { return f.Code == FindingIndexClaimFailed })
-			index.Findings = mergeFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(index.Position)}, 11}}, index.Findings)
+			index.Findings = insertFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(index.Position)}, 11}}, index.Findings)
 			s.Integrity = IntegrityDamaged
 		}
 	}
@@ -258,7 +258,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	if delta.tailCount != 0 {
 		at, _ := locate(uint64(delta.tailStart))
 		finding := Finding{Code: FindingUncommittedTail, Position: uintPointer(uint64(delta.tailStart)), Count: uintPointer(delta.tailCount)}
-		s.Frames[at].Findings = mergeFindings([]stepFinding{{finding, 13}}, s.Frames[at].Findings)
+		s.Frames[at].Findings = insertFindings([]stepFinding{{finding, 13}}, s.Frames[at].Findings)
 		r.tailPosition = delta.tailStart
 	}
 	if frame.Fold.Tag == FoldTagOpaque {
@@ -269,7 +269,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		if found {
 			target := &s.Frames[at]
 			target.Findings = slices.DeleteFunc(slices.Clone(target.Findings), func(f Finding) bool { return f.Code == FindingSegmentKeyMissing })
-			target.Findings = mergeFindings(keyResolutionFindings(nil, delta.resolutionAt, resolution), target.Findings)
+			target.Findings = insertFindings(keyResolutionFindings(nil, delta.resolutionAt, resolution), target.Findings)
 		}
 	}
 	r.listing = append(r.listing, delta.arrivals...)

@@ -152,6 +152,7 @@ type WireResult struct {
 	// Refused is the input error that ended this invocation before framing.
 	Refused    error
 	trusted    map[Digest]bool
+	registry   uint64 // The registry version of the reader.
 	Dispatch   Dispatch
 	Grammar    Grammar
 	Generation uint64
@@ -246,7 +247,7 @@ func readWire(ctx context.Context, data []byte, capacity ReadCapacity, retainPay
 	}
 	payloads := payloadBudget{capacity: capacity, marks: inputs.Marks}
 	result := walkWire(data, &payloads, retainPayload, &work)
-	result.data, result.trusted = data, admitted.trusted
+	result.data, result.trusted, result.registry = data, admitted.trusted, capacity.RegistryVersion
 	if work.stopped != nil {
 		return WireResult{Stopped: work.stopped, Spent: work.spent}
 	}
@@ -641,10 +642,14 @@ func (s *Segment) checkLinks(walk *itemWalk, fields *frameFields, reader uint64)
 func (f *frameFields) observePayload(s *Segment, budget *payloadBudget, retainPayload bool) {
 	f.Payload = budget.check(f, s)
 	if s.Opener.Registry >= 3 && budget.capacity.RegistryVersion >= 3 && !f.Transparent && f.EffectiveID != nil {
-		s.noteOrdinary(&f.Frame, f.Payload.Decoded)
+		decoded := f.Payload.Decoded
+		if f.depth != nil {
+			decoded = f.depth.decoded
+		}
+		s.noteOrdinary(&f.Frame, decoded)
 	}
 	if !retainPayload {
-		f.Payload.Decoded = nil
+		f.Payload.Decoded, f.depth = nil, nil
 	}
 	f.contentWithinCapacity = f.contentSize <= budget.capacity.StoredBytesPerFrame
 	if !f.Transparent && f.EffectiveID != nil && f.signaturesSize <= budget.capacity.StoredBytesPerFrame {

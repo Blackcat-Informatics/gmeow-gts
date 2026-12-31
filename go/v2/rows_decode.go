@@ -236,7 +236,7 @@ func decodeRows(frameType uint64, content, payload []byte, newer bool, previous 
 		return nil, failure
 	}
 
-	c := newFoldCursor(payload)
+	c := newPayloadCursor(payload)
 	c.record(rowPayloadSizes[frameType])
 	if frameType == uint64(rowEmptyGraph) {
 		graphs := readRowDeltas(c, 0)

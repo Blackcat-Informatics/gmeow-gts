@@ -87,7 +87,7 @@ func findingStep(code FindingCode, reason FindingReason) int {
 		switch reason {
 		case ReasonItemCount:
 			return 2
-		case ReasonStoredSize, ReasonDecodedSize, ReasonTotalDecoded:
+		case ReasonStoredSize, ReasonDecodedSize, ReasonTotalDecoded, ReasonNestingDepth:
 			return 7
 		case ReasonTotalRebuilt:
 			return 14
@@ -163,6 +163,21 @@ func mergeFindings(wire []stepFinding, fold []Finding) []Finding {
 	out := make([]Finding, len(all))
 	for index, f := range all {
 		out[index] = f.Finding
+	}
+	return out
+}
+
+// insertFindings adds findings to a list that stands in the order of P7 section 1.4. The
+// findings of the list keep their order: a code and a reason do not give the step of each,
+// since the items step and the content step both produce malformed_value.
+func insertFindings(added []stepFinding, listed []Finding) []Finding {
+	out := slices.Clone(listed)
+	for _, f := range added {
+		at := len(out)
+		for at > 0 && compareStepped(stepped(out[at-1]), f) > 0 {
+			at--
+		}
+		out = slices.Insert(out, at, f.Finding)
 	}
 	return out
 }

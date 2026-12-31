@@ -17,6 +17,8 @@ type rdfCursor struct {
 	data   []byte
 	pos    int
 	reason Reason
+	// short records that the first failure needs a byte past the end of data.
+	short bool
 }
 
 func (c *rdfCursor) takeHead(major byte, signed bool) head {
@@ -27,6 +29,7 @@ func (c *rdfCursor) takeHead(major byte, signed bool) head {
 	switch {
 	case reason != "" || h.major == 7 && h.indefinite:
 		c.reason = WrongLength
+		c.short = c.pos >= len(c.data)
 	case h.major <= 4 && !h.shortest:
 		c.reason = NotDeterministic
 	case h.major != major && (!signed || h.major != 1):
@@ -66,7 +69,9 @@ func (c *rdfCursor) list() uint64 { return c.takeHead(4, false).value }
 
 func (c *rdfCursor) body(major byte) []byte {
 	length := c.takeHead(major, false).value
-	c.check(length <= uint64(len(c.data)-c.pos), WrongLength)
+	if c.reason == "" && length > uint64(len(c.data)-c.pos) {
+		c.reason, c.short = WrongLength, true
+	}
 	if c.reason != "" {
 		return nil
 	}
