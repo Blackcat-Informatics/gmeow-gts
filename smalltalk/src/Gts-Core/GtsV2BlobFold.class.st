@@ -65,7 +65,7 @@ GtsV2BlobFold class >> memberOfType: type content: content bytes: bytes [
 GtsV2BlobFold class >> entriesOf: bytes count: count total: length minimum: minimum [
 	| entries sum |
 	count < minimum ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
-	entries := GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :entry |
+	entries := GtsV2RdfColumns readItem: bytes with: [ :entry |
 		| pair |
 		pair := entry fields: 2.
 		{ (GtsV2RdfColumns body: pair next size: 32). pair next uint } ].

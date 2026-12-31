@@ -27,7 +27,7 @@ GtsV2RdfSuppression >> record: identifier segment: blanks [
 GtsV2RdfSuppression >> read: content bytes: bytes dictionary: dictionary segment: blanks [
 	| count entries |
 	count := (content fields: 1) next uint.
-	entries := GtsV2RdfColumns read: (GtsV2RdfColumns item: bytes) with: [ :item | self entry: item ].
+	entries := GtsV2RdfColumns readItem: bytes with: [ :item | self entry: item ].
 	GtsV2RdfColumns requireCount: count in: entries.
 	entries do: [ :entry | entry second do: [ :leaf | self checkLeaf: leaf ] ].
 	frames add: { entries. dictionary. dictionary size. blanks }

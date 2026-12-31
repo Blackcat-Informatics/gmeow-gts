@@ -41,10 +41,10 @@ GtsV2StringIndexStore >> observeType: type unit: unit doubt: doubt [
 ]
 
 { #category : #admitting }
-GtsV2StringIndexStore >> admitAt: position identifier: identifier content: content payload: payload [
-	"Check, order and compare one index; signals GtsV2EnvelopeError with the P2 reason of the first fault. The answer is a dictionary of the index with its verdict."
+GtsV2StringIndexStore >> admitAt: position identifier: identifier content: content payload: payload newer: newer [
+	"Check, order and compare one index; signals GtsV2EnvelopeError with the P2 reason of the first fault, and GtsV2UnknownContentCode for a content value that only a later registry version can hold. The answer is a dictionary of the index with its verdict."
 	| binding failure filter order index |
-	binding := self bindingOf: content.
+	binding := self bindingOf: content newer: newer.
 	failure := GtsV2PayloadGrammar firstFailureOfType: 25 content: content bytes: payload
 		refusedAt: payload size + 2 registry: 3 reader: 3.
 	failure ifNotNil: [ GtsV2EnvelopeError signal: failure ].
@@ -72,22 +72,24 @@ GtsV2StringIndexStore >> order: pair notAfter: previous [
 ]
 
 { #category : #private }
-GtsV2StringIndexStore >> bindingOf: content [
-	"The content values of P1 3.2 in field order; a code outside its enumeration is unregistered_value (P2-62 for a reader of the segment's own version)."
-	| fields position member name algorithm digestField digest length scheme law |
+GtsV2StringIndexStore >> bindingOf: content newer: newer [
+	"The content values of P1 3.2 in field order. A code outside its enumeration is unregistered_value, or a value of a later registry version when the segment is above the reader's version (P2-62). The option tag of the member is judged so."
+	| fields position option member name algorithm digestField digest length scheme law |
 	fields := content fields: 6.
 	position := fields next uint.
-	fields next optionUpTo: content end do: [ :field | member := field uint ].
+	option := fields next.
+	(option arrayPrefix: 1) next uint > 2 ifTrue: [ ^ self unknownCode: newer ].
+	option optionUpTo: content end do: [ :field | member := field uint ].
 	name := fields next fields: 2.
 	algorithm := name next uint.
-	algorithm = 1 ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	self code: algorithm upTo: 1 newer: newer.
 	digestField := name next.
 	digest := digestField bytesStartingAt: (digestField byteBodyOfSize: 32).
 	length := fields next uint.
 	scheme := fields next uint.
-	scheme = 1 ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	self code: scheme upTo: 1 newer: newer.
 	law := fields next uint.
-	(law between: 1 and: 2) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	self code: law upTo: 2 newer: newer.
 	^ Dictionary new
 		at: #position put: position;
 		at: #member put: member;
@@ -95,6 +97,17 @@ GtsV2StringIndexStore >> bindingOf: content [
 		at: #length put: length;
 		at: #law put: law;
 		yourself
+]
+
+{ #category : #private }
+GtsV2StringIndexStore >> code: code upTo: last newer: newer [
+	(code between: 1 and: last) ifFalse: [ self unknownCode: (newer and: [ code > 0 ]) ]
+]
+
+{ #category : #private }
+GtsV2StringIndexStore >> unknownCode: newer [
+	newer ifTrue: [ ^ GtsV2UnknownContentCode signal ].
+	GtsV2EnvelopeError signal: 'unregistered_value'
 ]
 
 { #category : #private }

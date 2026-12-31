@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedFrame,
 	#superclass : #Object,
-	#instVars : [ 'position', 'offset', 'length', 'frameType', 'applied', 'opaqueReason', 'payloadState', 'findings', 'inner', 'ordinal', 'packUnits', 'memberIndex', 'externalFindings', 'rebuilds', 'unsupported' ],
+	#instVars : [ 'position', 'offset', 'length', 'frameType', 'applied', 'opaqueReason', 'payloadState', 'findings', 'inner', 'ordinal', 'packUnits', 'memberIndex', 'externalFindings', 'rebuilds', 'unsupported', 'envelopeFault' ],
 	#category : #'Gts-Core'
 }
 
@@ -160,6 +160,27 @@ GtsV2SealedFrame >> addAtPosition: code count: count [
 GtsV2SealedFrame >> malformed: reasonName [
 	self add: 7 reason: (GtsV2SealedFinding reasonCodeOf: reasonName).
 	opaqueReason := 2
+]
+
+{ #category : #reporting }
+GtsV2SealedFrame >> malformedEnvelope: reasonName [
+	"A violation of the envelope, which is judged with the items of the segment and before the payload check."
+	envelopeFault := true.
+	self malformed: reasonName
+]
+
+{ #category : #testing }
+GtsV2SealedFrame >> hasEnvelopeFault [
+	^ envelopeFault = true
+]
+
+{ #category : #reporting }
+GtsV2SealedFrame >> refuseDepth [
+	"The inner record or the decoded inner payload holds an item deeper than the bound: the frame has no inner frame and no failed opening is counted (P8 7.2, DEPTH)."
+	inner := nil.
+	self add: 20 reason: (GtsV2SealedFinding reasonCodeOf: 'nesting_depth') count: GtsV2CborWalker nestingLimit + 1.
+	payloadState := { #unchecked. 2 }.
+	opaqueReason := 7
 ]
 
 { #category : #reporting }

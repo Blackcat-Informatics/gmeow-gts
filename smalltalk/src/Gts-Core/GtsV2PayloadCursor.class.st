@@ -107,21 +107,65 @@ GtsV2PayloadCursor >> skip: length [
 
 { #category : #parsing }
 GtsV2PayloadCursor >> readDigest [
+	^ self readBytesOfSize: 32
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readBytesOfSize: size [
+	"Reads a byte string of the size and answers the position of its first byte."
 	| start |
-	(self readHead: 2) = 32 ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	(self readHead: 2) = size ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
 	start := offset.
-	self skip: 32.
+	self skip: size.
 	^ start
 ]
 
 { #category : #parsing }
+GtsV2PayloadCursor >> readByteString [
+	"Reads a byte string and answers its bytes."
+	| length start |
+	length := self readHead: 2.
+	start := offset.
+	self skip: length.
+	^ walker bytes copyFrom: start to: offset - 1
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readByteStringOfSize: size [
+	| start |
+	start := self readBytesOfSize: size.
+	^ walker bytes copyFrom: start to: offset - 1
+]
+
+{ #category : #parsing }
 GtsV2PayloadCursor >> readText [
+	"Reads a text and answers its UTF-8 bytes."
 	| length start |
 	length := self readHead: 3.
 	start := offset.
 	self skip: length.
 	(GtsCborText isValidUtf8: walker bytes from: start to: offset) ifFalse: [
-		GtsV2EnvelopeError signal: 'wrong_type' ]
+		GtsV2EnvelopeError signal: 'wrong_type' ].
+	^ walker bytes copyFrom: start to: offset - 1
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readClosedItem [
+	"Reads one item of the closed grammar of P1 1.4: integers, byte strings, texts, arrays and the two flags."
+	| pending head start |
+	pending := 1.
+	[ pending > 0 ] whileTrue: [
+		pending := pending - 1.
+		start := offset.
+		head := self nextHead.
+		((head major between: 5 and: 6) or: [
+			head major = 7 and: [ ((walker bytes at: start) between: 244 and: 245) not ] ])
+			ifTrue: [ GtsV2EnvelopeError signal: 'wrong_type' ].
+		head major = 2 ifTrue: [ self skip: head argument ].
+		head major = 3 ifTrue: [
+			offset := start.
+			self readText ].
+		head major = 4 ifTrue: [ pending := pending + head argument ] ]
 ]
 
 { #category : #parsing }

@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2SealedInner,
 	#superclass : #Object,
-	#instVars : [ 'innerType', 'content', 'decodedLength', 'digest', 'payload' ],
+	#instVars : [ 'innerType', 'content', 'decodedLength', 'digest', 'payload', 'deep' ],
 	#category : #'Gts-Core'
 }
 
@@ -21,6 +21,17 @@ GtsV2SealedInner >> setRecord: record payload: decoded [
 	payload := decoded
 ]
 
+{ #category : #testing }
+GtsV2SealedInner >> isDeep [
+	"Whether the decoded payload, a CBOR root, holds an item deeper than the nesting bound of the reader."
+	^ deep = true
+]
+
+{ #category : #initialization }
+GtsV2SealedInner >> deep: aBoolean [
+	deep := aBoolean
+]
+
 { #category : #accessing }
 GtsV2SealedInner >> innerType [
 	"The sealed_inner_type code (P8 3.2)."
@@ -29,7 +40,7 @@ GtsV2SealedInner >> innerType [
 
 { #category : #accessing }
 GtsV2SealedInner >> frameType [
-	"The frame type of the inner frame, nil for sealed_members and snapshot, which are no frame types."
+	"The frame type of the inner frame, nil for sealed_members, which is no frame type."
 	^ innerType <= 11 ifTrue: [ GtsV2SealedInnerRecord frameTypeOf: innerType ]
 ]
 
