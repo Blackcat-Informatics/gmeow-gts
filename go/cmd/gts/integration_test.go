@@ -202,6 +202,23 @@ func TestInfoDispatchesV2AndLegacy(t *testing.T) {
 	}
 }
 
+// A typed failure before an item deeper than the nesting limit is the problem that both
+// commands report, and the refusal is where the version of the segment leaves no failure.
+func TestInfoAndVerifyReportDepthPrecedence(t *testing.T) {
+	const malformed, refused = "malformed envelope: wrong_length", "unchecked payload: nesting_depth"
+	for _, c := range []struct{ command, file, want, absent string }{
+		{"info", "nesting-precedence-shallow-rows-typed-failure.bin", malformed, refused},
+		{"verify", "nesting-precedence-shallow-rows-typed-failure.bin", malformed, refused},
+		{"info", "nesting-precedence-shallow-unsupported-version-depth-refusal.bin", refused, "malformed envelope"},
+	} {
+		cmd, stdout, stderr := run(t, c.command, vector(t, "v2/P1/"+c.file))
+		output := stdout.String() + stderr.String()
+		if cmd.ProcessState.ExitCode() != 1 || !strings.Contains(output, c.want) || strings.Contains(output, c.absent) {
+			t.Errorf("%s %s: exit %d, want %q and not %q:\n%s", c.command, c.file, cmd.ProcessState.ExitCode(), c.want, c.absent, output)
+		}
+	}
+}
+
 func TestInfoReportsWireFailures(t *testing.T) {
 	cmd, stdout, stderr := run(t, "info",
 		vector(t, "v2/P1/stored-mismatch.bin"),

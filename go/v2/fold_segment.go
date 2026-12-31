@@ -379,6 +379,15 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		note(OpaqueMalformed)
 		return
 	case kind > lastRegisteredFrame:
+		if kind == summaryType && min(registry, b.registry) >= 3 && hasDecoded && !r.stopped {
+			// A summary that keeps its grammar has the outcome of a type without a use here.
+			failure := checkSummaryPayload(decoded, f.DecodedLength, registry > b.registry)
+			if failure != nil && !failure.unknown {
+				note(OpaqueMalformed)
+				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
+				return
+			}
+		}
 		critical, known := f.Critical, f.flagsKnown
 		switch {
 		case known && critical:

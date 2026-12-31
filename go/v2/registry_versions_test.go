@@ -167,15 +167,15 @@ func TestCodeOutsideItsEnumerationInANewerSegment(t *testing.T) {
 		return versionedFrame{"1819", "f4f4", "8600" + option + "82" + algorithm + zero + "00" + scheme + law, "8101",
 			"8400040158" + "18" + hex.EncodeToString(make([]byte, 24))}
 	}
-	page := func(algorithm string) versionedFrame {
-		return versionedFrame{"17", "f4f5", "8602" + zero + "8282" + algorithm + zero + "00000009", "8101", "000000000000000000"}
+	page := func(algorithm, digest string) versionedFrame {
+		return versionedFrame{"17", "f4f5", "8602" + zero + "8282" + algorithm + digest + "00000009", "8101", "000000000000000000"}
 	}
 	for name, build := range map[string]func(code string) versionedFrame{
 		"string index option":    func(code string) versionedFrame { return index("81"+code, "01", "01", "01") },
 		"string index algorithm": func(code string) versionedFrame { return index("8101", code, "01", "01") },
 		"string index scheme":    func(code string) versionedFrame { return index("8101", "01", code, "01") },
 		"string index law":       func(code string) versionedFrame { return index("8101", "01", "01", code) },
-		"state page algorithm":   page,
+		"state page algorithm":   func(code string) versionedFrame { return page(code, zero) },
 	} {
 		for code, want := range map[string]codeReason{
 			"00": {FindingMalformedValue, ReasonUnregisteredValue},
@@ -186,6 +186,15 @@ func TestCodeOutsideItsEnumerationInANewerSegment(t *testing.T) {
 					t.Errorf("%s %s, access %d: found %v, want %v", name, code, access, got, want)
 				}
 			}
+		}
+	}
+	// The length of a digest is judged only for an algorithm that the reader holds (P1 3.2).
+	long := page("09", "5840"+hex.EncodeToString(make([]byte, 64))).file(t, 4)
+	for _, access := range []Access{AccessWhole, AccessForward} {
+		result := readVersioned(t, long, access)
+		want := []codeReason{{FindingUnknownEnumerationValue, ReasonUnknownFrameType}}
+		if got := versionFindings(t, result); !slices.Equal(got, want) || result.File.Segments[0].Frames[0].Link != LinkStateLinked {
+			t.Errorf("long digest, access %d: found %v with link %v, want %v linked", access, got, result.File.Segments[0].Frames[0].Link, want)
 		}
 	}
 }

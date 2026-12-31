@@ -215,6 +215,7 @@ func TestTypedFailureBeforeTheRefusalPointStands(t *testing.T) {
 		one("executable descriptor length", 3, "1818", noncritical, "8101", "81"+chain, WrongLength),
 		one("executable descriptor field", 3, "1818", noncritical, "8101", "8f"+chain, WrongType),
 		one("string index scheme", 3, "1819", noncritical, scheme, "81"+chain, UnregisteredValue),
+		one("summary entry", 3, "16", noncritical, "820001", "81"+chainOf(1100), WrongLength),
 		// P8-59 continues the judging past a cipher and a suite that the reader does not hold.
 		one("key entry past an unknown cipher", 4, "11", "f4f4", "820100", keys("8183"+zeroDigestHex+"09"+chain+"80"), WrongType),
 		one("recipient entry past an unknown suite", 4, "11", "f4f4", "820001", keys("80"+"818509"+chain+"404040"), WrongType),
@@ -257,6 +258,10 @@ func TestDepthRefusalStandsWhereNoTypedFindingIsMade(t *testing.T) {
 	for _, c := range []depthCase{
 		refused("snapshot body", 3, OpaqueExceedsCapacity, versionedFrame{"13", noncritical, "80", plainStorage, "8201" + chainOf(1023)}),
 		refused("field after a newer payload value", 4, OpaqueExceedsCapacity, quads(quadsContent, "84818281"+graphTagUnknown+"8280"+chainOf(1022)+"8080")),
+		// The reader derives nothing from a summary, so its type is unknown here as elsewhere.
+		refused("summary entry of a newer version", 4, OpaqueExceedsCapacity,
+			versionedFrame{"16", noncritical, "820001", plainStorage, "81830901" + chainOf(1022)},
+			codeReason{FindingUnknownEnumerationValue, ReasonUnknownFrameType}),
 		with(refused("broken link before a content value", 4, OpaqueChainBreak, quads("820100", deepRows()), broken), breakLink),
 		with(refused("broken link before a payload failure", 3, OpaqueChainBreak, quads(quadsContent, shallowRows()), broken), breakLink),
 		refused("flags of the frame", 3, OpaqueMalformed, versionedFrame{quadsKind, noncritical, quadsContent, plainStorage, shallowRows()}, forbidden),
@@ -414,6 +419,217 @@ func TestInnerRecordIsJudgedInByteOrder(t *testing.T) {
 	} {
 		if _, failure := (Opener{Registry: test.segment}).parseInner(unhex(t, test.record), capacity); failure == nil || failure.short || failure.reason != test.want {
 			t.Fatalf("failure = %+v, want %q", failure, test.want)
+		}
+	}
+}
+
+// The read that keeps no payload settles a refusal as the content phase does: each corpus
+// case has the first failure of its frame, or keeps the refusal (P1 6.3a).
+func TestInspectionSettlesTheRefusalOfAPayload(t *testing.T) {
+	vectors := filepath.Join("..", "..", "vectors", "v2", "P1")
+	files, err := filepath.Glob(filepath.Join(vectors, "nesting-precedence-*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no precedence case: %v", err)
+	}
+	for _, file := range files {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var document struct {
+			Cases []evidenceVectorCase `json:"cases"`
+		}
+		if err := json.Unmarshal(raw, &document); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range document.Cases {
+			data, err := os.ReadFile(filepath.Join(vectors, c.InputFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			capacity := DefaultReadCapacity()
+			capacity.RegistryVersion = c.Read.RegistryVersion
+			inspectsAsRead(t, filepath.Base(file)+" "+c.Label, data, capacity)
+		}
+	}
+}
+
+// inspectsAsRead requires that the inspection of data gives each frame the refusal for
+// depth or the first typed failure that the whole read gives it.
+func inspectsAsRead(t *testing.T, name string, data []byte, capacity ReadCapacity) {
+	t.Helper()
+	result := readAs(t, data, capacity, ReadInputs{})
+	for ordinal, segment := range InspectWire(data, capacity).Segments {
+		frames := result.File.Segments[ordinal].Frames
+		for _, item := range segment.Items {
+			if item.Frame == nil {
+				continue
+			}
+			var refused bool
+			var malformed FindingReason
+			for _, found := range frames[0].Findings {
+				refused = refused || found.Reason == ReasonNestingDepth
+				if found.Code == FindingMalformedValue && malformed == 0 {
+					malformed = found.Reason
+				}
+			}
+			frames = frames[1:]
+			got := item.Frame
+			if (got.Payload.Reason == NestingDepth) != refused || got.Payload.Decoded != nil {
+				t.Fatalf("%s: frame at byte %d has payload %+v, want refused %v", name, item.Offset, got.Payload, refused)
+			}
+			if capacity.depthLimit() == 0 {
+				continue // Without a bound there is no refusal, and an inspection judges no other payload.
+			}
+			if (got.Malformed == "") != (malformed == 0) || malformed != 0 && reasonCode(got.Malformed) != malformed {
+				t.Fatalf("%s: frame at byte %d is malformed by %q, want reason %d", name, item.Offset, got.Malformed, malformed)
+			}
+		}
+	}
+}
+
+// An inspection settles a refusal from the state that the frames before it leave: the count
+// of the terms defined, the end of the fold, a link healed or lost later, and the target
+// of a reference (P1 6.3a, P1-40c, P2-59).
+func TestInspectionSettlesARefusalInItsSegment(t *testing.T) {
+	quads := func(payload string) versionedFrame {
+		return versionedFrame{quadsKind, quadsFlags, quadsContent, plainStorage, payload}
+	}
+	terms := func(base string) versionedFrame {
+		return versionedFrame{"01", quadsFlags, "84" + base + "818201010101", plainStorage, "828180" + chainOf(1023)}
+	}
+	reference := quads(shallowRows())
+	reference.storage = "820300"
+	// compressed is a file of version 1 whose frame stores its payload in one raw zstd block.
+	compressed := func(payload string) []byte {
+		header, decoded := versionedHeader(1, 1, 0x81, 1), unhex(t, payload)
+		size := len(decoded)<<3 | 1
+		stored := slices.Concat(zstdHeader(uint64(len(decoded))), []byte{byte(size), byte(size >> 8), byte(size >> 16)}, decoded)
+		digest, check := hash("gts2 payload", decoded), hash("gts2 stored", append([]byte{0x81, 1}, stored...))
+		identity := appendHead(unhex(t, quadsKind+quadsFlags+quadsContent), 0, uint64(len(decoded)))
+		identity = appendByteString(identity, digest[:])
+		id := frameID(hash("gts2 header", header), identity)
+		frame := appendByteString(slices.Concat(header, []byte{0x8b, 2}, identity, []byte{0x83, 2, 1}), check[:16])
+		return append(appendByteString(appendByteString(frame, stored), id[:]), 0x80)
+	}
+	file := func(version byte, edit func([][]byte, Digest), frames ...versionedFrame) []byte {
+		data := versionedHeader(version, 1, 0x81, 1)
+		head := hash("gts2 header", data)
+		var items [][]byte
+		for _, f := range frames {
+			item, id := f.after(t, head)
+			head = id
+			if f.storage != plainStorage {
+				item = bytes.Replace(item, appendByteString(nil, unhex(t, f.payload)), []byte{0x40}, 1)
+			}
+			items = append(items, item)
+		}
+		if edit != nil {
+			edit(items, head)
+		}
+		return append(data, slices.Concat(items...)...)
+	}
+	stop := quads("8481828101018182020181018101")
+	stop.content = "820901"
+	last := func(items [][]byte, _ Digest) { item := items[len(items)-1]; item[len(item)-2] ^= 1 }
+	first := func(items [][]byte, _ Digest) { item := items[0]; item[len(item)-2] ^= 1 }
+	for name, data := range map[string][]byte{
+		"term count of the frames before":       file(1, nil, terms("00"), terms("01")),
+		"term count that the frames contradict": file(1, nil, terms("00"), terms("05")),
+		"frame after the fold stopped":          file(4, nil, stop, quads(shallowRows())),
+		"unknown critical type before":          file(4, nil, versionedFrame{"1840", "f5f4", "80", plainStorage, "80"}, quads(shallowRows())),
+		"unknown noncritical type before":       file(4, nil, versionedFrame{"1840", "f4f4", "80", plainStorage, "80"}, quads(shallowRows())),
+		"broken link":                           file(3, last, quads(shallowRows())),
+		"healed link":                           file(3, first, quads(shallowRows()), quads("8481828101018182020181018101")),
+		"reference":                             file(3, nil, quads(shallowRows()), reference),
+		"keys frame":                            file(3, nil, versionedFrame{"11", "f4f4", "820100", plainStorage, "8281" + chainOf(1100)}),
+		"certification frame":                   file(3, nil, versionedFrame{"14", "f4f4", "80", plainStorage, chainOf(1100)}),
+		"compressed payload":                    compressed(shallowRows()),
+	} {
+		inspectsAsRead(t, name, data, ReaderCapacity())
+	}
+}
+
+// A summary that breaks the grammar of P5 4.5 is malformed, and one that keeps it has the
+// type that this reader does not evaluate.
+func TestSummaryPayloadGrammar(t *testing.T) {
+	path := filepath.Join("..", "..", "vectors", "v2", "P5")
+	raw, err := os.ReadFile(filepath.Join(path, "segment-summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Cases []struct {
+			Label     string `json:"label"`
+			InputFile string `json:"input_file"`
+			Result    struct {
+				Finding []any `json:"finding"`
+			} `json:"result"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	judged := 0
+	for _, c := range document.Cases {
+		if len(c.Result.Finding) == 0 || c.Result.Finding[0] != "malformed_value" {
+			continue
+		}
+		judged++
+		data, err := os.ReadFile(filepath.Join(path, c.InputFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, access := range []Access{AccessWhole, AccessForward} {
+			frames := readVersioned(t, data, access).File.Segments[0].Frames
+			at := slices.IndexFunc(frames, func(f FrameResult) bool { return f.FrameType != nil && *f.FrameType == summaryType })
+			want := malformedFor(Reason(c.Result.Finding[1].(string)))
+			if !slices.ContainsFunc(frames[at].Findings, func(f Finding) bool { return codeReason{f.Code, f.Reason} == want }) || frames[at].Fold.Reason != OpaqueMalformed {
+				t.Errorf("%s, access %v: %+v, want %+v", c.Label, access, frames[at], want)
+			}
+		}
+	}
+	if judged == 0 {
+		t.Fatal("no malformed summary in the corpus")
+	}
+
+	const seed = "480000000000000000"
+	datatype := func(name string) string {
+		text := xsdNamespace + name
+		return hex.EncodeToString(append(appendHead(nil, 3, uint64(len(text))), text...))
+	}
+	date, number := datatype("dateTime"), datatype("nonNegativeInteger")
+	entry := func(datatype, low, high string) string { return "830101" + "8400" + datatype + low + high }
+	member := "830201" + "840801" + seed + "4100"
+	for _, c := range []struct {
+		name, payload string
+		version       byte
+		want          Reason // Empty for a summary that keeps the grammar.
+	}{
+		{"range and membership", "82" + entry(number, "820201", "820202") + member, 3, ""},
+		{"times in order of nanoseconds", "81" + entry(date, "83040000", "83040001"), 3, ""},
+		{"kind of a newer version", "8183090180", 4, ""},
+		{"no entry", "80", 3, WrongLength},
+		{"three entries", "83" + member + member + member, 3, WrongLength},
+		{"repeated kind", "82" + member + member, 3, UnorderedOrRepeated},
+		{"unregistered kind", "8183090180", 3, UnregisteredValue},
+		{"unregistered law", "8183020380", 3, UnregisteredValue},
+		{"datatype of another kind", "81" + entry(date, "820201", "820202"), 3, ForbiddenCombination},
+		{"kind without a range", "81" + entry(datatype("hexBinary"), "82054101", "82054102"), 3, ForbiddenCombination},
+		{"kinds that differ", "81" + entry(number, "820201", "820302"), 3, ForbiddenCombination},
+		{"decreasing range", "81" + entry(number, "820202", "820201"), 3, OutOfRange},
+		{"filter shorter than its bits", "81830201" + "841001" + seed + "4100", 3, WrongLength},
+		{"bytes after the item", "81" + member + "00", 3, WrongLength},
+	} {
+		want := codeReason{FindingUnknownEnumerationValue, ReasonUnknownFrameType}
+		if c.want != "" {
+			want = malformedFor(c.want)
+		}
+		data := versionedFrame{"16", noncritical, "820001", plainStorage, c.payload}.file(t, c.version)
+		for _, access := range []Access{AccessWhole, AccessForward} {
+			if got := versionFindings(t, readVersioned(t, data, access)); !slices.Equal(got, []codeReason{want}) {
+				t.Errorf("%s, access %v: found %v, want %v", c.name, access, got, want)
+			}
 		}
 	}
 }

@@ -60,7 +60,7 @@ var laterShapes = map[uint64][]shapeField{
 	certificationType:   {shapeArray0},
 	structuralIndexType: {shapeArray2, shapeUint, shapeDigest},
 	summaryType:         {shapeArray2, shapeUint, shapeUint},
-	statePageType: {shapeArray6, shapeUint, shapeDigest, shapeArray2, shapeArray2, shapeUint, shapeDigest, shapeUint,
+	statePageType: {shapeArray6, shapeUint, shapeDigest, shapeArray2, shapeArray2, shapeNameAlgorithm, shapeNameDigest, shapeUint,
 		shapeUint, shapeUint, shapeUint},
 	executableType: {shapeArray1, shapeUint},
 	// The position, option(member), name, length, scheme and law.

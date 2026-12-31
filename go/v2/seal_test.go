@@ -132,6 +132,46 @@ func TestSealedInnerAdmission(t *testing.T) {
 	}
 }
 
+// An inner snapshot is registered from version 3 and is stored plain. The payload of a
+// compressed one is not decoded, and a fault of the padding stands before its storage
+// (P8-32, P8-66 and step 8 of P8 section 7.2).
+func TestSealedSnapshotIsAdmittedPlainFromVersionThree(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		reader, segment uint64
+		storage, stored string
+		padding         byte
+		want            FindingReason
+	}{
+		{"plain", 3, 3, "8101", "820180", 0, 0},
+		{"plain in a segment of version 2", 3, 2, "8101", "820180", 0, ReasonForbiddenCombination},
+		{"plain for a reader of version 2", 2, 2, "8101", "820180", 0, ReasonUnregisteredValue},
+		{"compressed", 3, 3, "820201", "00", 0, ReasonForbiddenCombination},
+		{"compressed in a newer segment", 3, 4, "820201", "00", 0, ReasonForbiddenCombination},
+		{"compressed with bad padding", 3, 3, "820201", "00", 1, reasonCode("padding")},
+	} {
+		digest := hash("gts2 payload", unhex(t, "820180"))
+		item := appendByteString(unhex(t, "860b8003"), digest[:])
+		item = appendByteString(append(item, unhex(t, c.storage)...), unhex(t, c.stored))
+		padding := make([]byte, int(padme(uint64(len(item))))-len(item))
+		if c.padding != 0 {
+			padding[0] = c.padding
+		}
+		capacity := DefaultReadCapacity()
+		capacity.RegistryVersion = c.reader
+		out := Opener{Registry: c.segment}.openInner(append(item, padding...), &payloadBudget{capacity: capacity})
+		if c.want == 0 {
+			if out.frame == nil || out.frame.Type != snapshotType {
+				t.Errorf("%s: outcome %+v, want a snapshot", c.name, out)
+			}
+			continue
+		}
+		if out.reason != OpaqueMalformed || out.finding.Code != FindingMalformedValue || out.finding.Reason != c.want {
+			t.Errorf("%s: outcome %+v, want malformed by %v", c.name, out, c.want)
+		}
+	}
+}
+
 // TestSealedSuppressNeedsItsKey protects P8 section 7.2 as check 7 uses it: an
 // inner suppress frame counts only when the sealed frame opens. With the right
 // segment key the unsigned sealed frame of evidence-suppress-sealed gives one

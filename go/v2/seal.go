@@ -191,6 +191,10 @@ func (o Opener) parseInner(plaintext []byte, capacity ReadCapacity) (sealedInner
 	c.record(6)
 	inner.innerType = c.uintBetween(1, math.MaxUint64, UnregisteredValue)
 	inner.known = inner.innerType <= sealedMembersInner || inner.innerType == 11 && min(reader, o.Registry) >= 3
+	if inner.innerType == 11 && reader >= 3 && o.Registry < 3 {
+		// The reader holds the type, and the version of the segment does not (P2-57).
+		c.check(false, ForbiddenCombination)
+	}
 	c.check(inner.known || newer, UnregisteredValue)
 	inner.content = c.innerContent(inner)
 	inner.decodedLength = c.uint()
@@ -208,6 +212,8 @@ func (o Opener) parseInner(plaintext []byte, capacity ReadCapacity) (sealedInner
 		return inner, &contentFailure{reason: "padding"}
 	case inner.innerType == 8 && inner.decodedLength != 0:
 		return inner, &contentFailure{reason: OutOfRange}
+	case inner.innerType == 11 && inner.known && inner.storageTag == 2:
+		return inner, &contentFailure{reason: ForbiddenCombination} // P8-66
 	}
 	return inner, nil
 }

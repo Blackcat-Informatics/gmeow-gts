@@ -3,6 +3,8 @@
 
 package v2
 
+import "slices"
+
 // A decoded payload with an item deeper than the nesting limit is refused unless
 // its frame has a typed failure that no byte at or after that item decides (P1 6.3a,
 // "Shallow findings"). Only the content phase holds what such a finding needs:
@@ -13,8 +15,10 @@ package v2
 // depthRefusal is the refusal of a payload that the content phase has yet to settle.
 type depthRefusal struct {
 	// decoded is the payload, and offset that of its first item deeper than the limit.
-	decoded []byte
-	offset  int
+	// stored is its zstd frame when the read released decoded, which has size bytes.
+	decoded, stored []byte
+	size            uint64
+	offset          int
 	// target is the refused frame that a stored reference names. resolved is the
 	// payload of the reference, and own its refusal, where the target is not refused
 	// in the end.
@@ -47,6 +51,22 @@ func (f *Frame) awaitTarget(target *Frame, resolved Payload) Payload {
 	return depthRefused()
 }
 
+// release drops a payload that can be decoded from the input again.
+func (d *depthRefusal) release(f *frameFields) {
+	if d.target == nil && f.storage.tag == 2 {
+		d.decoded, d.stored, d.size = nil, f.storedPayload, f.DecodedLength
+	}
+}
+
+// payload is the decoded payload, decoded again where the read released it.
+func (d *depthRefusal) payload() []byte {
+	if d.stored == nil {
+		return d.decoded
+	}
+	// The payload check decoded and verified the same bytes.
+	return decodeZstd(d.stored, d.stored[len(zstdHeader(d.size)):], d.size)
+}
+
 // settle decides the refusal of a frame that the content phase reaches, after
 // every frame before it. A payload whose refusal does not stand is verified, and
 // the content phase then judges the frame as any other.
@@ -65,8 +85,81 @@ func (r *segmentFold) settle(f *Frame) {
 			return
 		}
 	}
-	if r.failsBefore(f, refusal.decoded[:refusal.offset]) {
-		f.Payload = Payload{State: Verified, Decoded: refusal.decoded}
+	if decoded := refusal.payload(); r.failsBefore(f, decoded[:refusal.offset]) {
+		f.Payload = Payload{State: Verified, Decoded: decoded}
+	}
+}
+
+// settleInspected settles each refusal of a segment that a read without a content phase
+// walked, once its links are final. The first typed failure of a frame whose refusal
+// does not stand becomes its Malformed, so that the frame is not reported as sound.
+func (s *Segment) settleInspected(reader uint64) {
+	if !slices.ContainsFunc(s.Items, func(item Item) bool { return item.Frame != nil && item.Frame.depth != nil }) {
+		return
+	}
+	newer := s.Opener.Registry > reader
+	r := segmentFold{
+		build: &resultBuild{registry: reader}, segment: s,
+		graph: newGraphContent(&formedBudget{limit: rdfFormedCapacity}, newer),
+	}
+	retained := make(map[*Frame][]byte)
+	if newer {
+		// Only a value of a newer segment stops the fold, and those segments keep the
+		// payload of each ordinary frame.
+		for _, entry := range s.ordinary {
+			retained[entry.frame] = entry.decoded
+		}
+	}
+	for _, item := range s.Items {
+		f := item.Frame
+		if f == nil {
+			continue
+		}
+		if f.depth != nil {
+			r.settle(f)
+			if f.Payload.State == Verified {
+				f.Malformed = r.inspectedFailure(f)
+			}
+			f.Payload.Decoded = nil
+		}
+		r.pass(f, retained[f])
+	}
+}
+
+// inspectedFailure is the first typed failure of a frame whose refusal does not stand.
+func (r *segmentFold) inspectedFailure(f *Frame) Reason {
+	switch f.Type {
+	case keysType:
+		if declared := newSegmentKeyTable(r.graph.newer).declaration(f); declared != nil {
+			return declared.reason
+		}
+		return ""
+	case certificationType:
+		return checkCertificationFrame(f)
+	}
+	if failure := r.judgePayload(f, f.Payload.Decoded); failure != nil {
+		return failure.reason
+	}
+	return ""
+}
+
+// pass advances the state on which a later refusal depends past a frame: the count of
+// the terms defined, and the end of the fold at a critical value of a newer version.
+func (r *segmentFold) pass(f *Frame, decoded []byte) {
+	newer := r.graph.newer
+	switch {
+	case r.stopped || !f.typeKnown || f.Type == 0:
+	case f.Type > lastRegisteredFrame:
+		r.stopped = newer && f.flagsKnown && f.Critical && !heldFrameType(f.Type, r.build.registry)
+	case f.Type > packFrameType:
+	default:
+		if newer && envelopeHolds(f) && f.Link != Broken && f.Payload.State == Verified {
+			failure := r.judgePayload(f, decoded)
+			r.stopped = failure != nil && failure.unknown
+		}
+		if f.Type == termsFrameType && f.contentWithinCapacity {
+			r.graph.reserve(f.Content)
+		}
 	}
 }
 
@@ -107,6 +200,8 @@ func (r *segmentFold) judgePayload(f *Frame, payload []byte) *contentFailure {
 		case min(registry, reader) < 3:
 		case kind == snapshotType:
 			return checkSnapshotFrame(f.Content, payload)
+		case kind == summaryType:
+			return checkSummaryPayload(payload, f.DecodedLength, newer)
 		case kind == executableType:
 			return checkP12Frame(kind, f.Content, payload, f.DecodedLength, newer)
 		}
