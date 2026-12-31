@@ -537,10 +537,9 @@ GtsV2WireFindings >> refusedContentFinding: reason of: event base: base [
 
 { #category : #private }
 GtsV2WireFindings >> metadataContentFailureOf: event [
-	"The rules of a certification or summary frame that need the frame or the segment and come before the payload, or nil: a certification is stored plain, has no signatures and is the item after a header that states registry version 3 and no option (P11 1.1); the interval of a summary lies among the ordinary frames before it and after the interval of the summary admitted last (P5 4.5)."
+	"The rules of a certification or summary frame that need the frame or the segment and come before the payload, or nil: a certification is the item after a header that states registry version 3 and no option (P11 1.1); the interval of a summary lies among the ordinary frames before it and after the interval of the summary admitted last (P5 4.5)."
 	event frameType = 20 ifTrue: [
-		(event frame payload sealedStorageTag = 1 and: [ event frame signatureRecords list hasNext not and: [
-			position = 1 and: [ event offset = loneHeaderEnd ] ] ]) ifFalse: [ ^ 'forbidden_combination' ] ].
+		(position = 1 and: [ event offset = loneHeaderEnd ]) ifFalse: [ ^ 'forbidden_combination' ] ].
 	event frameType = 22 ifTrue: [
 		^ [ | interval |
 			interval := self summaryIntervalOf: event.
@@ -689,9 +688,12 @@ GtsV2WireFindings >> recordBlobOf: event [
 	(foldStopped or: [ event problem notNil or: [ event link = #broken or: [
 		event payload state ~= #verified ] ] ]) ifTrue: [ ^ self ].
 	[ members := GtsV2BlobFold membersOfFrameType: event frameType content: event frame content
-		bytes: event payload decoded ]
-		on: GtsV2EnvelopeError, GtsV2FramingError
-		do: [ :error | reason := error messageText ].
+		bytes: event payload decoded newer: newerRegistry ]
+		on: GtsV2EnvelopeError, GtsV2FramingError, GtsV2UnknownContentCode
+		do: [ :error |
+			(error isKindOf: GtsV2UnknownContentCode) ifTrue: [
+				^ self addContentFinding: (self unsupportedCritical: event frameType) to: event ].
+			reason := error messageText ].
 	reason ifNotNil: [
 		"The commit checks report a malformed pack."
 		(event frameType = 13 and: [ claimChecks notNil ]) ifTrue: [ ^ self ].

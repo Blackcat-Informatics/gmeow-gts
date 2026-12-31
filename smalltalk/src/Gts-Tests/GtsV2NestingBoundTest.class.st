@@ -152,7 +152,7 @@ GtsV2NestingBoundTest >> append: frame after: predecessor on: stream [
 		(GtsCborWriter encode: (frame at: #transparent ifAbsent: [ #(16 23) includes: kind ])),
 		(frame at: #content),
 		(frame at: #length ifAbsent: [ GtsCborWriter encode: payload size ]),
-		(GtsCborWriter encode: (GtsBlake3 deriveWith: 'gts2 payload' bytes: payload)).
+		(GtsCborWriter encode: (frame at: #digest ifAbsent: [ GtsBlake3 deriveWith: 'gts2 payload' bytes: payload ])).
 	computed := GtsBlake3 deriveWith: 'gts2 frame' prefix: #[135 88 32], predecessor bytes: fields from: 1 to: fields size + 1.
 	stream nextPutAll: #[139 2]; nextPutAll: fields.
 	frame at: #target
@@ -163,7 +163,7 @@ GtsV2NestingBoundTest >> append: frame after: predecessor on: stream [
 	(frame includesKey: #broken)
 		ifTrue: [ stream nextPut: (computed first bitXor: 1); nextPutAll: computed allButFirst ]
 		ifFalse: [ stream nextPutAll: computed ].
-	stream nextPut: 128.
+	stream nextPutAll: (frame at: #signatures ifAbsent: [ #[128] ]).
 	^ computed
 ]
 
@@ -237,9 +237,9 @@ GtsV2NestingBoundTest >> read: data reader: reader access: access limits: limits
 
 { #category : #reading }
 GtsV2NestingBoundTest >> outcomeOf: frame [
-	"{ findings as { code. reason or 0 }. payload state. opaque reason or 0 }. The uncommitted tail and the terms that no frame defines are left out. A depth finding states the extent of the item of the frame and the refused depth."
+	"{ findings as { code. reason or 0 }. payload state. opaque reason or 0 }. The uncommitted tail, the terms that no frame defines and the signatures without a trusted key are left out. A depth finding states the extent of the item of the frame and the refused depth."
 	| findings |
-	findings := (frame at: 11) reject: [ :finding | #(17 22 23) includes: finding first ].
+	findings := (frame at: 11) reject: [ :finding | #(17 22 23 41) includes: finding first ].
 	^ { (findings collect: [ :finding |
 			| reason |
 			reason := finding second size = 2 ifTrue: [ finding second second ] ifFalse: [ 0 ].
@@ -658,6 +658,70 @@ GtsV2NestingBoundTest >> testAPayloadThatIsNoCborRootKeepsTheReasonOfItsContent 
 		self
 			assert: (self segment: 3 frames: { self frame: row first content: row second payload: row third })
 			at: 1 gives: (self malformed: 7) label: 'content of type ', row first printString ]
+]
+
+{ #category : #tests }
+GtsV2NestingBoundTest >> testAnUnregisteredNameAlgorithmOfALaterVersionStopsTheFold [
+	"P2-59, P2-62, P2-63 and P8-33: the name of an external blob, in a clear and in a sealed frame."
+	| content data frame |
+	content := [ :algorithm | #[131 130], { algorithm } asByteArray, self zero, #[1 129 1] ].
+	data := self segment: 4 frames: { self frame: 12 content: (content value: 2) payload: #[]. self quad }.
+	self assert: data at: 1 gives: #(#(#(6 0)) 1 4) label: 'clear'.
+	self assert: data at: 2 gives: self stopped label: 'after the clear frame'.
+	frame := ((self read: data reader: 3 access: 'whole' limits: #()) at: 17) first.
+	self assert: (frame at: 11) first third equals: #(2 #(2 12)).
+	data := self sealed: 4 inner: { self inner: 8 content: (content value: 2) payload: #[] } after: { self quad }.
+	self assert: data at: 2 gives: #(#(#(6 0)) 1 4) label: 'sealed'.
+	self assert: data at: 3 gives: self stopped label: 'after the sealed frame'.
+	frame := ((self read: data reader: 3 access: 'whole' limits: #()) at: 17) second.
+	self assert: (frame at: 11) first third equals: #(2 #(2 18)).
+	#(#(4 0) #(3 0) #(3 2)) do: [ :pair | | external |
+		external := content value: pair second.
+		self assert: (self segment: pair first frames: { self frame: 12 content: external payload: #[] })
+			at: 1 gives: (self malformed: 7) label: 'clear ', pair printString.
+		self assert: (self sealed: pair first inner: { self inner: 8 content: external payload: #[] } after: #())
+			at: 2 gives: (self malformed: 7) label: 'sealed ', pair printString ]
+]
+
+{ #category : #tests }
+GtsV2NestingBoundTest >> testABrokenSealedFrameKeepsTheOutcomeOfItsPayloadCheck [
+	"P1-65, P1-67, P8 7.2 step 1 and P8-38: the link and the payload check are separate, and neither needs a key."
+	| sealed broken |
+	sealed := self sealedFrame: (self inner: 6 content: #[129 1] payload: #[128]) ordinal: 1 version: 3.
+	broken := self frame: sealed with: { #broken -> true }.
+	self assert: (self segment: 3 frames: { self keys. broken }) at: 2 gives: #(#(#(11 0)) 1 6) label: 'verified'.
+	self
+		assert: (self segment: 3 frames: { self keys. self frame: broken with: { #digest -> (ByteArray new: 32) } })
+		at: 2 gives: #(#(#(11 0) #(13 12)) 2 6) label: 'damaged'.
+	"The check takes the stored bytes, whatever the storage field holds."
+	self
+		assert: (self segment: 3 frames: { self keys. self frame: broken with: { #storage -> (#[131 2 1 80], (ByteArray new: 16), #[64]) } })
+		at: 2 gives: #(#(#(11 0) #(14 0) #(13 13)) 2 6) label: 'compressed'.
+	self
+		assert: (self segment: 3 frames: { self keys. broken })
+		reader: 3 limits: { 'decoded_bytes_per_read' -> 60 }
+		at: 2 gives: #(#(#(11 0) #(20 86)) 3 6) label: 'over capacity'
+]
+
+{ #category : #tests }
+GtsV2NestingBoundTest >> testTheStorageAndSignaturesOfACertificationAreRulesOfTheEnvelope [
+	"P11 1.1 and P1-9: plain storage and the empty signature list are judged whatever the link and the payload check give."
+	| first signed compressed certified |
+	first := self segment: 3 frames: { self quad }.
+	signed := #signatures -> (#[129 131 2], self zero, #[64]).
+	compressed := #storage -> (#[131 2 1 80], (ByteArray new: 16), #[71 40 181 47 253 32 1 0]).
+	certified := [ :payload :parts |
+		first, (self segment: 3 frames: { self frame: (self frame: 20 content: #[128] payload: payload) with: parts }) ].
+	self assert: (certified value: #[0] value: { signed. #broken -> true })
+		at: 1 gives: (self malformed: 10) label: 'signature, broken link'.
+	self assert: (certified value: #[0] value: { compressed. #broken -> true })
+		at: 1 gives: #(#(#(7 10) #(14 0) #(13 16)) 2 2) label: 'storage, broken link'.
+	self assert: (certified value: #[0] value: { compressed })
+		at: 1 gives: #(#(#(7 10) #(14 0) #(13 16)) 2 2) label: 'storage, damaged payload'.
+	self assert: (certified value: #[0] value: { signed. #digest -> (ByteArray new: 32) })
+		at: 1 gives: #(#(#(7 10) #(13 12)) 2 2) label: 'signature, damaged payload'.
+	self assert: (certified value: (self chain: 1100) value: { signed })
+		at: 1 gives: { { #(7 10). self depth }. 3. 2 } label: 'signature, deep payload'
 ]
 
 { #category : #tests }

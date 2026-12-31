@@ -152,7 +152,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 		self checkSignatures: signatures newer: futureSignatures.
 		signatures ].
 	"A list on a parity frame is parity damage; the list itself is still judged, and a parity frame whose transparent field is not true carries signature results (P6-3)."
-	((parity or: [ self isStatePage ]) and: [ signatureRecords isNotNil and: [ signatureRecords list hasNext ] ])
+	((parity or: [ self isStatePage or: [ self isCertification ] ]) and: [ signatureRecords isNotNil and: [ signatureRecords list hasNext ] ])
 		ifTrue: [ self recordProblem: 'forbidden_combination' ].
 	(length isNotNil and: [ (frameType = 8 and: [ length = 0 ])
 		or: [ (#(12 14) includes: frameType) and: [ length ~= 0 ] ] ])
@@ -160,6 +160,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	payload := (GtsV2FramePayload length: length digest: digest storage: storage stored: stored
 		bodyStart: bodyStart contentSize: content size signaturesSize: signatures size)
 		referenceFault: referenceFault = true;
+		judgesStoredBytes: (reader >= 2 and: [ frameType = 18 ]);
 		yourself
 ]
 
@@ -326,8 +327,14 @@ GtsV2FrameEnvelope >> isRegistry3Metadata [
 
 { #category : #testing }
 GtsV2FrameEnvelope >> breaksPlainStorage: storage [
-	"Whether a frame of a registry 3 type whose payload is stored plain (P1 3.2) has another storage form that the reader holds. An unknown form is judged as an unknown codec (P2-60)."
-	^ self isRegistry3Metadata and: [ (frameType between: 23 and: 26) and: [ storage isZstd or: [ storage isReference ] ] ]
+	"Whether a frame of a registry 3 type whose payload is stored plain (P1 3.2, P11 1.1) has another storage form that the reader holds. An unknown form is judged as an unknown codec (P2-60)."
+	^ self isRegistry3Metadata and: [ (frameType = 20 or: [ frameType between: 23 and: 26 ]) and: [ storage isZstd or: [ storage isReference ] ] ]
+]
+
+{ #category : #testing }
+GtsV2FrameEnvelope >> isCertification [
+	"The certification frame of P11 1.1, which has no signatures."
+	^ frameType = 20 and: [ heldRegistry >= 3 ]
 ]
 
 { #category : #testing }

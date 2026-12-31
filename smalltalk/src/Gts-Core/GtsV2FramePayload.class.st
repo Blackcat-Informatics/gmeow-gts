@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2FramePayload,
 	#superclass : #Object,
-	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault' ],
+	#instVars : [ 'decodedLength', 'digest', 'storage', 'stored', 'bodyStart', 'contentSize', 'signaturesSize', 'referenceFault', 'judgesStoredBytes' ],
 	#category : #'Gts-Core'
 }
 
@@ -57,6 +57,12 @@ GtsV2FramePayload >> codecCode [
 	^ storage ifNotNil: [ storage codecCode ]
 ]
 
+{ #category : #initialization }
+GtsV2FramePayload >> judgesStoredBytes: aBoolean [
+	"Whether the payload check takes the stored bytes and no codec, whatever the storage field holds, as for a sealed frame (P8 7.2, step 1)."
+	judgesStoredBytes := aBoolean
+]
+
 { #category : #validation }
 GtsV2FramePayload >> checkWith: budget retainDecoded: retain [
 	^ self checkWith: budget retainDecoded: retain nestingTyped: nil
@@ -83,7 +89,7 @@ GtsV2FramePayload >> checkWith: budget retainDecoded: retain nestingTyped: typed
 	refusal ifNotNil: [ ^ refusal ].
 	keep := retain or: [ typed notNil ].
 	storage isReference ifTrue: [ ^ self checkReference: lookup retaining: retain nestingTyped: typed ].
-	storage tag = 1 ifTrue: [
+	(storage tag = 1 or: [ judgesStoredBytes = true ]) ifTrue: [
 		storedSize = decodedLength ifFalse: [ ^ self damaged: 'decoded_length' ].
 		computed := stored deriveWith: 'gts2 payload' prefix: #[] from: bodyStart to: stored end.
 		^ self resultForDigest: computed nestingTyped: typed retaining: retain decoded: [

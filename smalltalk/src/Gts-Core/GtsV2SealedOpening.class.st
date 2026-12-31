@@ -293,7 +293,7 @@ GtsV2SealedOpening >> sealedFrame: item at: index ordinal: ordinal [
 	envelope := event frame.
 	frame := self newFrameFor: item ordinal: ordinal.
 	(self isMalformedEnvelope: event of: frame) ifTrue: [ ^ self ].
-	"Step 1: the link and the payload check, which need no key."
+	"Step 1: the link and the payload check, which need no key. After a broken link the outcome of the payload check is the one that the wire read reports."
 	event link = #broken ifTrue: [ frame opaqueReason: 6. ^ self ].
 	outer := self outerPayloadOf: event.
 	outer == #damaged ifTrue: [ frame payloadState: #damaged. frame opaqueReason: 1. ^ self ].
