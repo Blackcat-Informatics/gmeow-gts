@@ -137,10 +137,13 @@ type segmentFold struct {
 	opened               *sealedOpening
 	table                *segmentKeyTable
 	counted              uint64
-	hiddenBefore         idBound
-	stopped              bool
-	stoppedAt            int
-	sealedSegment        bool
+	// ordinary is the position of the frame being judged among the ordinary frames, and
+	// covered the end of the last interval that a summary admitted (P5-23a).
+	ordinary, covered uint64
+	hiddenBefore      idBound
+	stopped           bool
+	stoppedAt         int
+	sealedSegment     bool
 	// strings admits the string indexes of the segment; it is nil below registry 3.
 	strings *stringIndexStore
 }
@@ -201,6 +204,7 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 	}
 	frameOrdinal := r.counted
 	wire := wireFrame.frame
+	r.ordinary = frameOrdinal
 	r.settle(wire)
 	if !wire.Transparent && wire.EffectiveID != nil {
 		r.counted++
@@ -381,8 +385,10 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 	case kind > lastRegisteredFrame:
 		if kind == summaryType && min(registry, b.registry) >= 3 && hasDecoded && !r.stopped {
 			// A summary that keeps its grammar has the outcome of a type without a use here.
-			failure := checkSummaryPayload(decoded, f.DecodedLength, registry > b.registry)
-			if failure != nil && !failure.unknown {
+			end, failure := r.checkSummary(f, decoded)
+			if failure == nil {
+				r.covered = end
+			} else if !failure.unknown {
 				note(OpaqueMalformed)
 				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
 				return

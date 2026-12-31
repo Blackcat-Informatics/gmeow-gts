@@ -633,7 +633,7 @@ func (w forwardWireProjection) apply(p *StreamPoint, h *ForwardHistory) {
 				e.note = &n
 			}
 		}
-		result := forwardResults{result: p.Result, tailPosition: h.state.tailPosition, priorSuppress: h.state.priorSuppress}
+		result := forwardResults{result: p.Result, tailPosition: h.state.tailPosition, openerLength: h.state.openerLength, priorSuppress: h.state.priorSuppress}
 		result.receive(batch)
 		p.Result = result.result
 	}

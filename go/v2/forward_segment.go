@@ -111,7 +111,7 @@ func (r *forwardSegmentReader) describe(handovers []frameHandover, batch *forwar
 			if err := crypto.verify(h.frame.item, opener); err != nil {
 				return err
 			}
-			delta := progress.describe(h, ordinal, crypto.keys.trusted)
+			delta := progress.describe(h, ordinal, max(1, crypto.payloads.capacity.RegistryVersion), crypto.keys.trusted)
 			if crypto.projection != nil || h.frame.item.Frame.unlisted {
 				delta.arrivals = nil
 			}
@@ -180,10 +180,12 @@ func (r *forwardResults) receive(batch forwardBatch) {
 }
 
 // Malformed physical items belong to the opener or item step. Content-level
-// findings at segment scope, including forbidden canonical sealing, use R11.
-func segmentStepped(f Finding) stepFinding {
+// findings at segment scope use R11. One is the canonical claim that sealing forbids: only
+// a readable opener makes that claim, so its item has no malformed value of its own.
+func segmentStepped(s *SegmentResult, f Finding) stepFinding {
 	note := stepped(f)
-	if f.Code == FindingMalformedValue && f.Position != nil && f.Offset != nil {
+	claim := s.Canonical.Claimed && f.Reason == ReasonForbiddenCombination && f.Position != nil && *f.Position == 0
+	if f.Code == FindingMalformedValue && f.Position != nil && f.Offset != nil && !claim {
 		note.step = 4
 		if *f.Position == 0 {
 			note.step = 3
@@ -200,7 +202,7 @@ func (r *forwardResults) replaceTail(s *SegmentResult, note *stepFinding) {
 	step, at := wireStep[FindingUnprotectedTail], 0
 	if r.ordered {
 		at, _ = slices.BinarySearchFunc(s.Findings, step, func(f Finding, step int) int {
-			return cmp.Compare(segmentStepped(f).step, step)
+			return cmp.Compare(segmentStepped(s, f).step, step)
 		})
 	} else {
 		at = slices.IndexFunc(s.Findings, func(f Finding) bool { return f.Code == FindingUnprotectedTail })
@@ -223,7 +225,7 @@ func (r *forwardResults) replaceTail(s *SegmentResult, note *stepFinding) {
 func (r *forwardResults) noteSegment(s *SegmentResult, next stepFinding) {
 	if r.ordered {
 		at, _ := slices.BinarySearchFunc(s.Findings, next, func(f Finding, next stepFinding) int {
-			if compareStepped(segmentStepped(f), next) > 0 {
+			if compareStepped(segmentStepped(s, f), next) > 0 {
 				return 1
 			}
 			return -1
@@ -232,9 +234,9 @@ func (r *forwardResults) noteSegment(s *SegmentResult, next stepFinding) {
 	} else {
 		all := make([]stepFinding, 0, len(s.Findings)+1)
 		for _, f := range s.Findings {
-			all = append(all, segmentStepped(f))
+			all = append(all, segmentStepped(s, f))
 		}
 		s.Findings = mergeFindings(append(all, next), nil)
 	}
-	r.ordered = segmentStepped(next.Finding).step == next.step
+	r.ordered = segmentStepped(s, next.Finding).step == next.step
 }

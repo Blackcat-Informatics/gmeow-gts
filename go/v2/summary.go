@@ -10,9 +10,24 @@ const (
 	summaryRangeKinds   = 4 // The value kinds from bool to time.
 )
 
+// checkSummary judges a summary at its ordinary position: the covered interval, a value of
+// the content record, and then the payload (P1 3.1, P5-23a). It returns the end of the
+// interval, which the caller records when the summary has no failure.
+func (r *segmentFold) checkSummary(f *Frame, payload []byte) (uint64, *contentFailure) {
+	c := newFoldCursor(f.Content)
+	c.record(2)
+	first, count := c.uint(), c.uint()
+	c.check(count > 0 && first <= r.ordinary && count <= r.ordinary-first, OutOfRange)
+	c.check(first >= r.covered, UnorderedOrRepeated)
+	if failure := c.done(); failure != nil {
+		return 0, failure
+	}
+	return first + count, checkSummaryPayload(payload, f.DecodedLength, r.segment.Opener.Registry > r.build.registry)
+}
+
 // checkSummaryPayload judges the payload of a summary against its grammar (P5 4.5).
-// length is that of the whole payload, of which payload can be a prefix. The covered
-// interval and the claims are not judged: this reader derives nothing from a summary.
+// length is that of the whole payload, of which payload can be a prefix. The claims are
+// not judged: this reader derives nothing from a summary.
 func checkSummaryPayload(payload []byte, length uint64, newer bool) *contentFailure {
 	if length > summaryPayloadLimit {
 		return &contentFailure{reason: OutOfRange}

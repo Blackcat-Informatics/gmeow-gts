@@ -72,6 +72,7 @@ func (r *forwardDecisions) observe(item Item, atLimit bool, out *[]frameHandover
 		}
 		return nil
 	}
+	r.content.fold.ordinary = r.ordinary
 	r.content.fold.settle(f)
 	current := forwardFrameAt{item: item, position: position, ordinal: r.ordinary}
 	if !f.Transparent && f.EffectiveID != nil {

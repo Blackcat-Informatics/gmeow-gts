@@ -189,7 +189,7 @@ func (p *rdfProjector) segment(segment Segment) error {
 		}
 		reason := p.frame(item.Frame, &dictionary)
 		if reason == NestingDepth && item.Frame.depth != nil {
-			reason = p.depthReason(&segment, *item.Frame, uint64(len(dictionary.entries)))
+			reason = p.depthReason(&segment, item, uint64(len(dictionary.entries)))
 		}
 		if reason != "" {
 			return fmt.Errorf("frame type %d at byte %d: %s", item.Frame.Type, item.Offset, reason)
@@ -201,11 +201,17 @@ func (p *rdfProjector) segment(segment Segment) error {
 // depthReason settles the refusal of a frame that the wire checks refused for depth as
 // the content phase does, and gives the failure that stands before it (P1 6.3a). Every
 // frame before it was projected, so terms is the count that its segment defined.
-func (p *rdfProjector) depthReason(segment *Segment, frame Frame, terms uint64) Reason {
+func (p *rdfProjector) depthReason(segment *Segment, item Item, terms uint64) Reason {
+	frame := *item.Frame
 	build := &resultBuild{registry: p.registry}
 	newer := segment.Opener.Registry > p.registry
 	fold := segmentFold{build: build, segment: segment, graph: newGraphContent(&formedBudget{limit: rdfFormedCapacity}, newer)}
 	fold.graph.next = idBound{low: terms}
+	for _, before := range segment.Items {
+		if f := before.Frame; before.Offset < item.Offset && f != nil && !f.Transparent && f.EffectiveID != nil {
+			fold.ordinary++
+		}
+	}
 	fold.settle(&frame)
 	if frame.Payload.State != Verified {
 		return NestingDepth

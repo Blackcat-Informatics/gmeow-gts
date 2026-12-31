@@ -103,9 +103,9 @@ func (s *Segment) settleInspected(reader uint64) {
 		graph: newGraphContent(&formedBudget{limit: rdfFormedCapacity}, newer),
 	}
 	retained := make(map[*Frame][]byte)
-	if newer {
-		// Only a value of a newer segment stops the fold, and those segments keep the
-		// payload of each ordinary frame.
+	if s.Opener.Registry >= 3 {
+		// The payloads that decide the state of the fold are a summary and, in a newer
+		// segment, a content frame. Both stand in segments that keep them.
 		for _, entry := range s.ordinary {
 			retained[entry.frame] = entry.decoded
 		}
@@ -123,6 +123,9 @@ func (s *Segment) settleInspected(reader uint64) {
 			f.Payload.Decoded = nil
 		}
 		r.pass(f, retained[f])
+		if !f.Transparent && f.EffectiveID != nil {
+			r.ordinary++
+		}
 	}
 }
 
@@ -144,16 +147,25 @@ func (r *segmentFold) inspectedFailure(f *Frame) Reason {
 }
 
 // pass advances the state on which a later refusal depends past a frame: the count of
-// the terms defined, and the end of the fold at a critical value of a newer version.
+// the terms defined, the interval that a summary admits, and the end of the fold at a
+// critical value of a newer version.
 func (r *segmentFold) pass(f *Frame, decoded []byte) {
 	newer := r.graph.newer
+	judged := envelopeHolds(f) && f.Link != Broken && f.Payload.State == Verified
 	switch {
 	case r.stopped || !f.typeKnown || f.Type == 0:
+	case f.Type == summaryType && min(r.segment.Opener.Registry, r.build.registry) >= 3:
+		if !judged {
+			return
+		}
+		if end, failure := r.checkSummary(f, decoded); failure == nil {
+			r.covered = end
+		}
 	case f.Type > lastRegisteredFrame:
 		r.stopped = newer && f.flagsKnown && f.Critical && !heldFrameType(f.Type, r.build.registry)
 	case f.Type > packFrameType:
 	default:
-		if newer && envelopeHolds(f) && f.Link != Broken && f.Payload.State == Verified {
+		if newer && judged {
 			failure := r.judgePayload(f, decoded)
 			r.stopped = failure != nil && failure.unknown
 		}
@@ -201,7 +213,8 @@ func (r *segmentFold) judgePayload(f *Frame, payload []byte) *contentFailure {
 		case kind == snapshotType:
 			return checkSnapshotFrame(f.Content, payload)
 		case kind == summaryType:
-			return checkSummaryPayload(payload, f.DecodedLength, newer)
+			_, failure = r.checkSummary(f, payload)
+			return failure
 		case kind == executableType:
 			return checkP12Frame(kind, f.Content, payload, f.DecodedLength, newer)
 		}

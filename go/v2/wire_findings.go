@@ -93,8 +93,9 @@ func findingStep(code FindingCode, reason FindingReason) int {
 			return 14
 		}
 		return 11
-	case code == FindingUnknownEnumerationValue && (reason == ReasonUnknownFrameType || reason == ReasonUnknownItemKind):
-		// The items step judges an envelope's frame type and an item's kind.
+	case code == FindingUnknownEnumerationValue && reason == ReasonUnknownItemKind:
+		// The items step judges an item's kind. joinFrameFindings gives that step to the
+		// unknown frame type of an envelope.
 		return 4
 	case code == FindingMissingDependency && reason == ReasonChunk:
 		// UNITS AND VALUES (R14) reports the missing chunk of a declaration.

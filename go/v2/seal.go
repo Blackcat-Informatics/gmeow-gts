@@ -180,12 +180,9 @@ func (o Opener) parseInner(plaintext []byte, capacity ReadCapacity) (sealedInner
 	reader := capacity.RegistryVersion
 	newer := o.Registry > reader
 	end, reason := itemEndWithin(plaintext, 0, capacity.depthLimit())
-	switch reason {
-	case "", NestingDepth:
-	case TornTail:
+	if reason != "" && reason != NestingDepth {
+		// The plaintext holds no complete item.
 		return inner, &contentFailure{reason: WrongLength}
-	default:
-		return inner, &contentFailure{reason: reason}
 	}
 	c := newPayloadCursor(plaintext[:end])
 	c.record(6)

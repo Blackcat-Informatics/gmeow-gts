@@ -38,7 +38,7 @@ type forwardFrameDelta struct {
 	end                                FileEnd
 }
 
-func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Digest]bool) forwardFrameDelta {
+func (p *forwardProgress) describe(h frameHandover, segment int, reader uint64, trusted map[Digest]bool) forwardFrameDelta {
 	wire := h.frame.item.Frame
 	pos := h.frame.position
 	inner := wire
@@ -88,7 +88,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, trusted map[Dig
 	frame := FrameResult{
 		Position: uint64(pos), Offset: uint64(h.frame.item.Offset), Length: uint64(h.frame.item.End - h.frame.item.Offset),
 		FrameType: h.frame.item.frameType(), Link: linkState(wire.Link), Payload: payloadRecord(payload), Stored: storedState(wire.StoredMatches),
-		Signatures: signatures, Fold: fold, Findings: joinFrameFindings(pos, wire.Type, wireFindings, h.checks.sealFindings, contentNotes),
+		Signatures: signatures, Fold: fold, Findings: joinFrameFindings(pos, wire.Type, reader, wireFindings, h.checks.sealFindings, contentNotes),
 	}
 	for _, entry := range content.blobs {
 		b := entry.content
@@ -129,6 +129,8 @@ type forwardResults struct {
 	result        ReadResult
 	listing       []ArrivalItem
 	tailPosition  int
+	// openerLength is the length of the first item of the current segment.
+	openerLength uint64
 	// ordered is true while the findings of the current segment are in the order
 	// of their steps.
 	ordered bool
@@ -189,7 +191,7 @@ func newForwardResults(capacity ReadCapacity, inputs ReadInputs) forwardResults 
 func (r *forwardResults) begin(s SegmentResult) {
 	r.result.File.Segments = append(r.result.File.Segments, s)
 	r.result.File.End = EndNoCommit
-	r.tailPosition, r.ordered = -1, false
+	r.tailPosition, r.ordered, r.openerLength = -1, false, s.Length
 	r.priorSuppress = r.result.File.Visible.UnauthenticatedSuppress
 }
 
@@ -223,7 +225,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 	}
 	if delta.firstSealing {
 		if s.Canonical.Claimed {
-			r.noteSegment(s, stepFinding{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(0)}, 11})
+			r.noteSegment(s, at(FindingMalformedValue, ReasonForbiddenCombination, 0, int(s.Offset), int(s.Offset+r.openerLength), 11))
 			s.Integrity = IntegrityDamaged
 		}
 		for i := range s.Frames {
@@ -240,7 +242,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 			}
 			index.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
 			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool { return f.Code == FindingIndexClaimFailed })
-			index.Findings = insertFindings([]stepFinding{{Finding{Code: FindingMalformedValue, Reason: ReasonForbiddenCombination, Position: uintPointer(index.Position)}, 11}}, index.Findings)
+			index.Findings = insertFindings([]stepFinding{at(FindingMalformedValue, ReasonForbiddenCombination, int(index.Position), int(index.Offset), int(index.Offset+index.Length), 11)}, index.Findings)
 			s.Integrity = IntegrityDamaged
 		}
 	}
