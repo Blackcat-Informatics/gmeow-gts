@@ -215,7 +215,7 @@ func TestTypedFailureBeforeTheRefusalPointStands(t *testing.T) {
 		one("executable descriptor length", 3, "1818", noncritical, "8101", "81"+chain, WrongLength),
 		one("executable descriptor field", 3, "1818", noncritical, "8101", "8f"+chain, WrongType),
 		one("string index scheme", 3, "1819", noncritical, scheme, "81"+chain, UnregisteredValue),
-		one("summary entry", 3, "16", noncritical, "820001", "81"+chainOf(1100), WrongLength),
+		one("summary entry", 3, "16", noncritical, "820001", "81"+chainOf(1100), WrongType),
 		// P8-59 continues the judging past a cipher and a suite that the reader does not hold.
 		one("key entry past an unknown cipher", 4, "11", "f4f4", "820100", keys("8183"+zeroDigestHex+"09"+chain+"80"), WrongType),
 		one("recipient entry past an unknown suite", 4, "11", "f4f4", "820001", keys("80"+"818509"+chain+"404040"), WrongType),
@@ -614,6 +614,11 @@ func TestSummaryPayloadGrammar(t *testing.T) {
 		{"repeated kind", "82" + member + member, 3, UnorderedOrRepeated},
 		{"unregistered kind", "8183090180", 3, UnregisteredValue},
 		{"unregistered law", "8183020380", 3, UnregisteredValue},
+		// The kind is the tag of the entry: it is judged before the length of the entry.
+		{"newer kind of another length", "81820900", 4, ""},
+		{"unregistered kind of another length", "81820900", 3, UnregisteredValue},
+		{"known kind of another length", "81820100", 3, WrongLength},
+		{"empty entry", "8180", 3, WrongLength},
 		{"datatype of another kind", "81" + entry(date, "820201", "820202"), 3, ForbiddenCombination},
 		{"kind without a range", "81" + entry(datatype("hexBinary"), "82054101", "82054102"), 3, ForbiddenCombination},
 		{"kinds that differ", "81" + entry(number, "820201", "820302"), 3, ForbiddenCombination},

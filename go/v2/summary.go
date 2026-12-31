@@ -22,8 +22,11 @@ func checkSummaryPayload(payload []byte, length uint64, newer bool) *contentFail
 	c.check(entries >= 1 && entries <= 2, WrongLength)
 	previous := uint64(0)
 	for entry := uint64(0); entry < entries && c.reason == ""; entry++ {
-		c.record(3)
+		// The entry is a variant: its kind is read before its length is judged (P1-9).
+		size := c.list()
+		c.check(size > 0, WrongLength)
 		kind := c.contentCode(2, newer)
+		c.check(size == 3, WrongLength)
 		c.check(kind > previous, UnorderedOrRepeated)
 		previous = kind
 		c.contentCode(2, newer)
