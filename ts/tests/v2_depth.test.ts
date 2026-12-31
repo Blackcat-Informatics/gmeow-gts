@@ -608,6 +608,51 @@ test("a reference keeps the outcome of its own steps before a refusal of its tar
     check("size of the reference", pair, 1, inherited, 3, stored);
 });
 
+/** The rows of a `quads` frame, whose typed failure stands before an item at depth 1025. */
+const DEEP_ROWS = frame(2, QUADS, `848180${chain(1023)}8080`);
+
+/** The payloads of a reference to `DEEP_ROWS`: its own, one of another length and one of another digest. */
+const REFERENCED = [
+    ["same", DEEP_ROWS.payload],
+    ["length", `${DEEP_ROWS.payload}00`],
+    ["digest", DEEP_ROWS.payload.replace("8080", "8081")],
+] as const;
+
+/**
+ * The state of the target decides the outcome of a reference before its length and its digest, also
+ * when its link is broken: a refusal of the target gives the reference no finding of its own
+ * (P1-40c).
+ */
+test("a reference with a broken link takes the refusal that its target has in the end", () => {
+    for (const [label, payload] of REFERENCED) {
+        // The end of the fold refuses the target.
+        const reference = { ...DEEP_ROWS, payload, target: 1, broken: true };
+        const data = segment(4, [STOP, DEEP_ROWS, reference]);
+        check(`${label}, target`, data, 1, [[DEPTH], "unchecked", "stopped"]);
+        check(label, data, 2, [[BROKEN], "unchecked", BROKEN]);
+    }
+});
+
+/** A target that is not refused in the end leaves the reference its own checks (P1 5.4). */
+test("a reference with a broken link has its own checks when its target is not refused", () => {
+    const outcomes: readonly Outcome[] = [
+        [[BROKEN, DEPTH], "unchecked", BROKEN],
+        [[BROKEN, "damaged_frame decoded_length"], "damaged", BROKEN],
+        [[BROKEN, DIGEST], "damaged", BROKEN],
+    ];
+    REFERENCED.forEach(([label, payload], index) => {
+        const reference = { ...DEEP_ROWS, payload, target: 0, broken: true };
+        const data = segment(3, [DEEP_ROWS, reference]);
+        check(`${label}, target`, data, 0, malformed(WRONG_LENGTH));
+        check(label, data, 1, outcomes[index]);
+    });
+    // Only the fold knows that the id base of the target is wrong.
+    const terms = frame(1, "8407818201010101", `82818209${chain(1023)}80`);
+    const based = segment(4, [terms, { ...terms, target: 0, broken: true }]);
+    check("id base, target", based, 0, malformed(INCONSISTENT));
+    check("id base", based, 1, outcomes[0]);
+});
+
 /**
  * A critical frame of an unknown type stops the fold whatever else its envelope breaks (P1 3.3,
  * P2-59), and a newer inner type stops it at any sealed frame that opens (P8-33).

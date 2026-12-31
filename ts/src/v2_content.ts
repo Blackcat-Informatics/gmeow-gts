@@ -2705,8 +2705,10 @@ export function idBaseDiffers(content: Uint8Array, expected: bigint): boolean {
  * findings"). The payload check has judged the typed failures that the frame alone decides; this
  * adds what only the fold of the segment knows: the running count of terms, the interval of a
  * summary and the end of the fold. A payload with a failure that stands is verified and any other
- * is refused. A reference takes the refusal that its target has in the end (P1-40c), so the frames
- * are settled in item order. A second call for the same fold changes nothing.
+ * is refused. A reference takes the refusal that its target has in the end (P1-40c), whatever its
+ * link, so the frames are settled in item order. No rule of a part judges any other frame with a
+ * broken link, so what the wire read decided for it stands. A second call for the same fold changes
+ * nothing.
  */
 function settleDepth(
     segment: WireSegment,
@@ -2716,13 +2718,8 @@ function settleDepth(
     context: ContentContext,
 ): void {
     const { payload, envelope } = frame;
-    if (
-        context.registry < 3n ||
-        frame.link.state === "broken" ||
-        !("frame" in envelope)
-    ) {
-        return;
-    }
+    if (context.registry < 3n || !("frame" in envelope)) return;
+    const broken = frame.link.state === "broken";
     const { content, storage } = envelope.frame;
     if (storage.kind === "reference") {
         const target = segment.ordinary[Number(storage.target)]?.payload;
@@ -2751,6 +2748,9 @@ function settleDepth(
                 found,
             );
             payload.inherited = false;
+            if (broken) {
+                refuseDeep(frame.frameType, payload, context.registry);
+            }
             frame.typedFailure = typedFailureOf(
                 envelope.frame,
                 payload,
@@ -2759,6 +2759,7 @@ function settleDepth(
             );
         }
     }
+    if (broken) return;
     const state = payload.state;
     if (state.kind === "unchecked" && state.refusal.kind === "nesting_depth") {
         // The rules of the content record that only the fold can judge come before the payload.
