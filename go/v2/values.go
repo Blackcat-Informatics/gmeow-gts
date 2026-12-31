@@ -143,11 +143,6 @@ func grammarBefore(item []byte, limit int) Reason {
 
 type valueCheck func([]byte) Reason
 
-func checkUint(item []byte) Reason {
-	_, reason := uintValue(item)
-	return reason
-}
-
 func checkDigest(item []byte) Reason {
 	_, reason := byteValue(item, 32)
 	return reason
