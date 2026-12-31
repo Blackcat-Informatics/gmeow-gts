@@ -293,3 +293,53 @@ test "PF-bundle a canonical file differs only by its header and keeps its nested
     let child = read(small_file("a"), ReadOptions {})?
     assert !child.segments[0].canonical_result.claimed && y.segments[0].canonical_result.claimed
 }
+
+/// A file whose one segment rebuilds ten bytes, copies four prefix bytes and folds one row.
+priv fn charged_file(text: str) -> Vec<u8> fails { Refused } {
+    let w = Writer.new()
+    let row = Quad { subject: 0, predicate: 1, object: 0, graph: .None }
+    w.iri_graph(IriGraph { iris: ["urn:$text", "urn:p"], quads: [row] })?
+    let _ = w.chunked_blob(std.bytes.of_str("rebuilt-$text"), 5, .None)?
+    let _ = w.commit()
+    w.finish()
+}
+
+test "PF-bundle the outer and nested reads share one rebuilt, one formed and one labelled total" {
+    let b = BundleWriter.new()
+    let files = [charged_file("aa")?, charged_file("bb")?]
+    for i in 0..2 { let _ = b.nested_file(["urn:a", "urn:b"][i], files[i], .None)? }
+    let bytes = b.finish(.Commit)?
+    let free = read(bytes, bundle_options())?.nested_results
+    let first = free[0].capacity.clone()
+    let second = free[1].capacity.clone()
+    assert first.rebuilt_bytes_per_read - second.rebuilt_bytes_per_read == 10
+    for kind in 0..3 {
+        // The outer read and the first nested read leave nothing for the second.
+        let options = bundle_options()
+        if kind == 0 { options.capacity.rebuilt_bytes_per_read -= second.rebuilt_bytes_per_read }
+        if kind == 1 { options.capacity.formed_bytes_per_read -= second.formed_bytes_per_read }
+        if kind == 2 { options.capacity.labelled_bytes_per_read -= second.labelled_bytes_per_read }
+        let list = read(bytes, options)?.nested_results
+        assert list.len() == 2
+        let reasons: Vec<Option<Reason>> = []
+        for i in 0..2 {
+            let left = list[i].capacity.clone()
+            if i == 1 {
+                let rest = [left.rebuilt_bytes_per_read, left.formed_bytes_per_read, left.labelled_bytes_per_read]
+                assert rest[kind] == 0
+            }
+            let file = if gts.hash.Contexts.new().unit_digest(files[0]) == list[i].name { files[0].clone() } else { files[1].clone() }
+            let alone = read(file, ReadOptions { capacity: left })?
+            let reason: Option<Reason> = .None
+            for s in alone.segments {
+                for f in s.findings { if f.code == .LabellingRefused { reason = f.reason } }
+                for frame in s.frames {
+                    for f in frame.findings { if f.code == .ExceedsCapacity { reason = f.reason } }
+                }
+            }
+            reasons.push(reason)
+        }
+        assert reasons[0] == .None
+        assert reasons[1] == .Some([Reason.TotalRebuilt, .TotalFormed, .RefusalWeight][kind])
+    }
+}

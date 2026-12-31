@@ -156,3 +156,47 @@ test "P11 unseen checkpoint outranks no carrier but never a torn item or refusal
     assert refused.status == .Refused && refused.relation == .Unseen
     assert refused.chain.is_empty() && refused.hashes.is_empty() && refused.signers.is_empty()
 }
+
+test "P1 a generic read verifies no certificate and invokes no executable" {
+    let file: Vec<u8> = []
+    let first = Writer.new()
+    let _ = first.commit()
+    append(mut file, first.finish())
+    let content = std.bytes.Bytes.new()
+    content.push_byte(0x80)
+    let valid = carrier_example(1, 1, 0, 0).view_of().to_vec()
+    // One certificate signature of four octets that no parser accepts, no list and no predecessor.
+    let n = valid.len()
+    assert valid[n - 5..] == b"\x81\x40\x81\x01\x80"
+    let garbage = valid[..n - 5].to_vec()
+    append(mut garbage, b"\x81\x44\xde\xad\xbe\xef\x81\x01\x80")
+    let w = Writer.new()
+    let _ = emit(mut w, CERTIFICATION, content, garbage)
+    let _ = w.commit()
+    append(mut file, w.finish())
+    // The code asset is held and is no program, and the descriptor names an unknown runtime.
+    let action = Writer.new()
+    let _ = action.blob(b"asset", .None)
+    let revision = std.bytes.Bytes.new()
+    revision.push_bytes(b"\x81\x01")
+    let descriptor = descriptor_sample(b"\x80", b"\x80", b"\x80")
+    let _ = emit(mut action, EXECUTABLE, revision, descriptor)
+    let _ = action.commit()
+    let policy = ArchivePolicy {
+        mode: 1, archive: [0u8; 32], purpose: "archive",
+        now: std.time.parse_rfc3339("2027-01-01T00:00:00Z")?,
+        grants: [], external: [], timestamp_policy: [], allowed: [], max_age: 86400,
+    }
+    // The explicit operation refuses the evidence. A read reports nothing and spends no cryptographic unit.
+    assert verify_archive(file, policy).status == .Invalid
+    append(mut file, action.finish())
+    let r = read(file, ReadOptions { capacity: Capacity { cryptographic_units: 0 } })?
+    assert r.end == .AtValidCommit && r.findings.is_empty() && r.segments.len() == 3
+    for s in r.segments {
+        assert s.integrity == .Intact
+        // Each header states no lineage, so every segment after the first begins one.
+        for f in s.findings { assert f.code == .LineageBegins && s.ordinal > 0 }
+        for f in s.frames { assert f.findings.is_empty() && f.payload == .Verified }
+    }
+    assert r.segments[1].frames[0].fold == .NotContent && r.segments[2].frames[1].frame_type == .Some(EXECUTABLE)
+}

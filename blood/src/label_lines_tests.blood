@@ -270,3 +270,139 @@ test "L1 a record moves the positions of two blanks that the quads order the oth
     // The record singles out one node. Exactly one of the two choices reverses the order.
     assert moved == 1
 }
+
+/// One quad `<s> <p> _:x` for each source, in the order given.
+priv fn leaf_quads(sources: [Vec<u8>]) -> Vec<L1Line> {
+    let rows: Vec<L1Line> = []
+    for source in sources {
+        rows.push(L1Line { kind: 0x40,terms: [[.Iri([115])],[.Iri([112])],[.Blank(source.clone())]] })
+    }
+    move rows
+}
+
+test "L1 source identifiers spelled like numbers are ordered as whole byte strings" {
+    let two = std.bytes.of_str("2")
+    let ten = std.bytes.of_str("10")
+    for sources in [[two.clone(), ten.clone()], [ten.clone(), two.clone()]] {
+        let r = label_lines(leaf_quads(sources),0,std.u64.MAX)?
+        assert r.entries.len() == 2 && r.statistics.top_multiplicities == [2]
+        assert r.entries[0].component == r.entries[1].component
+        assert r.entries[0].source == ten && r.entries[1].source == two
+        for i in 0..2 { assert r.entries[i].copy == i && r.entries[i].local == 0 }
+    }
+}
+
+test "L1 a source identifier is compared whole and returned byte for byte whatever it spells" {
+    let results: Vec<L1Result> = []
+    let plain = [std.bytes.of_str("a"), std.bytes.of_str("b"), std.bytes.of_str("c"), std.bytes.of_str("d")]
+    let spelled = [std.bytes.of_str("_:0"), std.bytes.of_str("_:1"), std.bytes.of_str("_:2"), std.bytes.of_str("urn:x")]
+    for names in [plain.clone(), spelled.clone()] {
+        let rows: Vec<L1Line> = []
+        // A path with two twins at its end, so that the source order decides one choice.
+        for (a,b) in [(0u64,1u64),(1,2),(1,3)] {
+            rows.push(L1Line { kind: 0x40,terms: [[.Blank(names[a].clone())],[.Iri([112])],[.Blank(names[b].clone())]] })
+        }
+        let r = label_lines(rows,0,std.u64.MAX)?
+        assert r.entries.len() == 4
+        results.push(move r)
+    }
+    assert results[0].digest == results[1].digest && results[0].lines.len() == results[1].lines.len()
+    for i in 0..results[0].lines.len() { assert results[0].lines[i].view_of() == results[1].lines[i].view_of() }
+    for i in 0..4 {
+        let x = results[0].entries[i]
+        let y = results[1].entries[i]
+        assert x.component == y.component && x.local == y.local && x.copy == y.copy
+        let which = for j in 0..4 { if x.source == plain[j] { break j } } else { 4u64 }
+        assert which < 4 && y.source == spelled[which]
+    }
+}
+
+test "L1 a complete digraph nests sixty two calls deep without a refusal" {
+    let n: u64 = 64
+    let names: Vec<Vec<u8>> = []
+    for i in 0..n { names.push([(48 + i / 10).to_u8(), (48 + i % 10).to_u8()]) }
+    let rows: Vec<L1Line> = []
+    for i in 0..n {
+        for j in 0..n {
+            if i != j {
+                rows.push(L1Line { kind: 0x40,terms: [[.Blank(names[i].clone())],[.Iri([112])],[.Blank(names[j].clone())]] })
+            }
+        }
+    }
+    assert rows.len() == 4032
+    let r = label_lines(rows,0,std.u64.MAX)?
+    assert r.statistics.guaranteed && r.statistics.components.len() == 1
+    assert r.entries.len() == n
+    for i in 0..n { assert r.entries[i].source == names[i] && r.entries[i].local == i }
+    let c = r.statistics.components[0]
+    assert c.nesting_depth == 62 && c.target_sizes.len() == 63
+    for i in 0..63 { assert c.target_sizes[i] == 64 - i }
+    // The order of the group is 64!, one factor for each target.
+    assert r.statistics.group_order.len() == 63
+    for i in 0..63 {
+        assert r.statistics.group_order[i] == GroupFactor { kind: .Attain,value: i + 2,exponent: 1 }
+    }
+}
+
+test "L1 renaming the source identifiers of twins exchanges their identities and keeps the graph's" {
+    let results: Vec<L1Result> = []
+    // The names of a1, a2, b1 and b2.
+    let one = std.bytes.of_str("1")
+    let two = std.bytes.of_str("2")
+    let three = std.bytes.of_str("3")
+    let four = std.bytes.of_str("4")
+    for names in [[one.clone(), two.clone(), three.clone(), four.clone()], [two.clone(), one.clone(), three.clone(), four.clone()]] {
+        let rows: Vec<L1Line> = []
+        for (a,b) in [(0u64,2u64),(0,3),(1,2),(1,3)] {
+            rows.push(L1Line { kind: 0x40,terms: [[.Blank(names[a].clone())],[.Iri([112])],[.Blank(names[b].clone())]] })
+        }
+        results.push(label_lines(rows,0,std.u64.MAX)?)
+    }
+    assert results[0].digest == results[1].digest
+    for i in 0..4 { assert results[0].lines[i].view_of() == results[1].lines[i].view_of() }
+    for r in results {
+        assert r.entries.len() == 4
+        // The orbit of the two twins holds local positions 0 and 1; the smaller source holds 0.
+        assert r.entries[0].source == std.bytes.of_str("1") && r.entries[0].local == 0
+        assert r.entries[1].source == std.bytes.of_str("2") && r.entries[1].local == 1
+        assert r.entries[0].component == results[0].entries[0].component
+        assert r.entries[1].component == results[0].entries[0].component
+    }
+    // The node a1 is named 1 and then 2, so its local position goes from 0 to 1.
+    for (run,name,local) in [(0u64,one,0u64),(1,two,1)] {
+        for entry in results[run].entries { if entry.source == name { assert entry.local == local } }
+    }
+}
+
+test "L1 decimal position names move the eleventh copy and fixed width position names keep every copy" {
+    let letters: Vec<Vec<u8>> = []
+    for i in 0..11u64 { letters.push([(97 + i).to_u8()]) }
+    let fixed: Vec<Vec<u8>> = []
+    for i in 0..11u64 {
+        let name = std.bytes.Bytes.new()
+        name.push_u64_be(i)
+        fixed.push(name.into_vec())
+    }
+    let decimal: Vec<Vec<u8>> = []
+    for i in 0..11u64 { decimal.push(std.bytes.of_str("$i")) }
+    let results: Vec<L1Result> = []
+    for names in [letters, fixed.clone(), decimal.clone()] {
+        let rows: Vec<L1Line> = []
+        for i in 0..11 {
+            rows.push(L1Line { kind: 0x40,terms: [[.Iri([115])],[.Iri([112])],[.Blank(names[i].clone())]] })
+        }
+        results.push(label_lines(rows,0,std.u64.MAX)?)
+    }
+    for r in results {
+        assert r.entries.len() == 11 && r.digest == results[0].digest
+        for i in 0..11 {
+            assert r.entries[i].component == results[0].entries[0].component
+            assert r.entries[i].local == 0 && r.entries[i].copy == i
+        }
+    }
+    // The node at position i of the first naming was renamed by the encoding of i.
+    for i in 0..11 { assert results[1].entries[i].source == fixed[i] }
+    // "10" precedes "2", so the node named by 10 takes position 2.
+    assert results[2].entries[2].source == decimal[10]
+    assert results[2].entries[10].source == decimal[9]
+}

@@ -658,3 +658,98 @@ test "P6-52 three signatures give one list in each order of arrival" {
         if first is .Some(bytes) { assert bytes == signed } else { first = .Some(move signed) }
     }
 }
+
+priv fn seeded_keys(key: SigningKey) -> VerificationKeys {
+    let held = key.held_key()
+    VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+}
+
+test "P6 a trusted signature gives no state over a frame that is not folded" {
+    let seeds: [u8; 64] = [7; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    let _ = w.blob(b"content", .None)
+    let end = w.out.len()
+    let name = w.commit()
+    w.sign_last_deterministic(key)?
+    let d = w.finish()
+    let keys = seeded_keys(key)
+    let sound = graph_state_with_sealing(d, ReadOptions {}, keys.clone(), SealingInput {}, name)?
+    assert !(sound is .Unavailable)
+    // The last payload byte stands before the identifier and the empty signature list.
+    d[end - 36] ^= 1
+    let r = read_with_keys(d, ReadOptions {}, keys.clone())?
+    let s = r.segments[0]
+    assert s.frames[0].payload == .Damaged && s.frames[1].authenticated && s.committed_frames == 2
+    let state = graph_state_with_sealing(d, ReadOptions {}, keys, SealingInput {}, name)?
+    assert state is .Unavailable
+}
+
+test "P6 a signed file cut back to an earlier signed commit reads as authenticated" {
+    let seeds: [u8; 64] = [8; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    let _ = w.blob(b"a", .None)
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let n = w.out.len()
+    let _ = w.blob(b"b", .None)
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let d = w.finish()
+    let r = read_with_keys(d[..n], ReadOptions {}, seeded_keys(key))?
+    let s = r.segments[0]
+    assert r.end == .AtAuthenticatedCommit && s.authenticity == .Authenticated
+    assert r.findings.is_empty() && s.findings.is_empty()
+    for f in s.frames { assert f.findings.is_empty() }
+}
+
+test "P6 the halves of two honest signatures of one key verify in either combination" {
+    let seeds: [u8; 64] = [9; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    let _ = w.commit()
+    let file = w.finish()
+    let suffix = Writer.for_cosign(file)?
+    let a = key.sign_deterministic(suffix.opener_id, suffix.last)?
+    // One signature has no drawn randomness and the other is hedged.
+    let b = provide { std.sys.Random.Fixed } { key.sign(suffix.opener_id, suffix.last)? }
+    // The ML-DSA half is 3309 bytes and the Ed25519 half 64.
+    assert a.value.len() == 3373 && a.value[..3309] != b.value[..3309]
+    for pair in [(0u64, 1u64), (1, 0)] {
+        let mixed = a.clone()
+        for i in 0..3309 { mixed.value[i] = if pair.0 == 0 { a.value[i] } else { b.value[i] } }
+        for i in 3309..3373 { mixed.value[i] = if pair.1 == 0 { a.value[i] } else { b.value[i] } }
+        let cosign = Writer.for_cosign(file)?
+        cosign.attach_last(key.held_key(), mixed)?
+        let joined = file.clone()
+        append(mut joined, cosign.finish())
+        let r = read_with_keys(joined, ReadOptions {}, seeded_keys(key))?
+        assert r.end == .AtAuthenticatedCommit
+        let f = r.segments[0].frames[1]
+        assert f.signatures[0].status == .Valid && f.authenticated && f.findings.is_empty()
+    }
+}
+
+test "P6 a signed index authenticates its coverage and vouches for no commit root" {
+    let seeds: [u8; 64] = [10; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    let _ = w.blob(b"a", .None)
+    let sound = w.peaks.hashes[0]
+    w.peaks.hashes[0] = [9; 32]
+    let _ = w.commit()
+    w.peaks.hashes[0] = sound
+    write_index(mut w, .None)
+    w.sign_last_deterministic(key)?
+    let r = read_with_keys(w.finish(), ReadOptions {}, seeded_keys(key))?
+    let s = r.segments[0]
+    assert s.frames[2].signatures[0].authenticated && s.frames[2].signatures[0].coverage_end == 3
+    for f in s.frames { assert f.authenticated }
+    assert s.frames[1].findings.len() == 1 && s.frames[1].findings[0].code == .CommitRootMismatch
+    assert s.committed_frames == 0
+}

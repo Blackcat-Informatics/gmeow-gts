@@ -841,3 +841,262 @@ test "L1 section 8.1 a comparison of certificates ends at its first difference" 
     assert certificate_order(certificates[0], certificates[2]) == .Less
     assert certificate_order(certificates[1], certificates[1]) == .Equal
 }
+
+test "L1 equal certificates of two children give an automorphism that moves one child to the other" {
+    provide { ReadSignal.Clear } {
+        let names: Vec<Symbol> = []
+        let ids: Map<str,u64> = Map.new()
+        let lines: Vec<MaskedLine> = []
+        for row in ["a <p> b","b <p> c","c <p> a"] { lines.push(example_line(mut names,mut ids,row)) }
+        let selected: Vec<u64> = [0,1,2]
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+        let cells = fresh(lines,mut selected,mut credit)?
+        let id: [u64;3] = [ids.get_cloned("a") ?? 3,ids.get_cloned("b") ?? 3,ids.get_cloned("c") ?? 3]
+        let children: Vec<Certificate> = []
+        for v in [id[0],id[1]] {
+            let child = cells.clone()
+            refine_cells(lines,mut child,.Some(v),mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let .Some(c) = search_component(ranks,lines,move child,false,mut failures,mut credit,mut walk)?
+                else { fail BadExample {} }
+            children.push(move c)
+        }
+        assert certificate_order(children[0],children[1]) == .Equal
+        // phi sends the node at a position below a to the node at that position below b.
+        let phi: Map<u64,u64> = Map.new()
+        for i in 0..3 { phi.insert(children[0].order[i],children[1].order[i]) }
+        for i in 0..3 { assert phi.get_cloned(id[i]) == .Some(id[(i+1)%3]) }
+        for line in lines {
+            let a = phi.get_cloned(line.nodes[0]) ?? 3
+            let b = phi.get_cloned(line.nodes[1]) ?? 3
+            let image = for other in lines {
+                if other.nodes[0] == a && other.nodes[1] == b && other.bytes.view_of() == line.bytes.view_of() { break true }
+            } else { false }
+            assert image
+        }
+    }
+}
+
+test "L1 certificates compare entry lists with a proper prefix first and never by their encodings" {
+    let certificates: Vec<Certificate> = []
+    for parts in [[b"a", b"z"][..], [b"b"][..]] {
+        let entries: Vec<std.bytes.Bytes> = []
+        for part in parts {
+            let e = std.bytes.Bytes.new()
+            e.push_bytes(part)
+            entries.push(move e)
+        }
+        certificates.push(Certificate { bytes: 24, first: 0, levels: [Level {
+            count: 1, entries: move entries, children: 0, classes: [], split_units: 0, refine_units: 0,
+        }] })
+    }
+    // The shorter list of B makes the encoding of B the smaller one.
+    assert byte_order(example_certificate(certificates[1]).view_of(), example_certificate(certificates[0]).view_of()) == .Less
+    assert certificate_order(certificates[0], certificates[1]) == .Less
+    assert certificate_order(certificates[1], certificates[0]) == .Greater
+}
+
+test "L1 equal component identity and local position name one graph and one orbit" {
+    let alphabet = ["a","b","c"]
+    let seen: Map<str,(u64,u64)> = Map.new()
+    let shared: u64 = 0
+    for mask in 1..512 {
+        let input: Vec<L1Line> = []
+        for j in 0..9 {
+            if mask & (1u64 << j) == 0 { continue }
+            input.push(L1Line { kind: 0x40,terms: [
+                [.Blank(std.bytes.of_str(alphabet[j/3]))],[.Iri([112])],[.Blank(std.bytes.of_str(alphabet[j%3]))],
+            ] })
+        }
+        let r = label_lines(input,std.u64.MAX,std.u64.MAX)?
+        for entry in r.entries {
+            let inside = [false;3]
+            for other in r.entries {
+                if other.component == entry.component && other.copy == entry.copy { inside[other.source[0]-97] = true }
+            }
+            let sub: u64 = 0
+            for j in 0..9 { if inside[j/3] && inside[j%3] { sub |= mask & (1u64 << j) } }
+            let (class,_) = graph_class(sub)
+            // The orbit of the node is the least image of it under the maps onto the class representative.
+            let node = entry.source[0].to_u64() - 97
+            let orbit: u64 = 3
+            for a in 0..3 {
+                for b in 0..3 {
+                    if a == b { continue }
+                    let perm = [a,b,3-a-b]
+                    let renamed: u64 = 0
+                    for j in 0..9 {
+                        if sub & (1u64 << j) != 0 { renamed |= 1u64 << (3*perm[j/3]+perm[j%3]) }
+                    }
+                    if renamed == class && perm[node] < orbit { orbit = perm[node] }
+                }
+            }
+            assert orbit < 3
+            let key = "${std.enc.hex_str(entry.component)} ${entry.local}"
+            if seen.get_cloned(key) is .Some(known) {
+                assert known.0 == class && known.1 == orbit
+                shared += 1
+            } else { seen.insert(move key,(class,orbit)) }
+        }
+    }
+    assert shared > 0
+}
+
+test "L1 a renaming that keeps the source order keeps every charge of the walk" {
+    let results: Vec<L1Result> = []
+    for names in [["a","b","c","d"], ["w","x","y","z"]] {
+        let rows: Vec<L1Line> = []
+        for i in 0..4 {
+            rows.push(L1Line { kind: 0x40,terms: [[.Blank(std.bytes.of_str(names[i]))],[.Iri([112])],
+                [.Blank(std.bytes.of_str(names[(i+1)%4]))]] })
+        }
+        let r = label_lines(rows,0,std.u64.MAX)?
+        assert r.statistics.limited_units == 154
+        results.push(move r)
+    }
+    assert results[0].statistics.charges == results[1].statistics.charges
+    assert results[0].digest == results[1].digest
+    for i in 0..4 { assert results[0].lines[i].view_of() == results[1].lines[i].view_of() }
+    // COMPL(3, 5) under L1 section 13.1 passes its allowance, so L decides the walk.
+    let refused: Vec<u64> = []
+    for prefix in ["n","m"] {
+        let rows: Vec<L1Line> = []
+        for i in 0..8 {
+            for j in 0..8 {
+                if i == j || i < 3 && j < 3 { continue }
+                if i >= 3 && j >= 3 && ((i+1)%5 == j%5 || (j+1)%5 == i%5) { continue }
+                rows.push(L1Line { kind: 0x40,terms: [[.Blank(std.bytes.of_str("$prefix$i"))],[.Iri([112])],
+                    [.Blank(std.bytes.of_str("$prefix$j"))]] })
+            }
+        }
+        assert rows.len() == 40
+        let full = label_lines(rows,3506,std.u64.MAX)?
+        assert full.statistics.limited_units == 3506
+        assert compare_labelling(rows,full.lines,3506,std.u64.MAX)? is .Confirmed
+        let .Undecided(r) = compare_labelling(rows,full.lines,3505,std.u64.MAX)? else { fail BadExample {} }
+        refused.push(r.units)
+    }
+    assert refused[0] == refused[1]
+}
+
+test "L1 the walk of examples 12.2 and 12.4 lies between the result path and the reference tree" {
+    // Each row holds units (a) to (d) of the result path and of the reference tree, and A.
+    for (rows,path,tree,allowance,guaranteed) in [
+        (["a <p> b","b <p> c","c <p> a","x <p> y","y <p> z","z <p> x"][..],118u64,258u64,318u64,false),
+        (["a1 <p> b1","a1 <p> b2","a2 <p> b1","a2 <p> b2"][..],77,122,232,true),
+    ] {
+        let (labels,_) = provide { ReadSignal.Clear } { run_graph(rows,std.u64.MAX)? }
+        let .Some(s) = labels.statistics else { fail BadExample {} }
+        assert s.units[0] + s.units[1] + s.units[2] + s.units[3] == path
+        assert s.allowance == allowance && s.guaranteed == guaranteed
+        let walked = s.limited_units - s.charges.twin
+        assert walked >= path && walked <= tree
+        // Only a guaranteed input is bounded by its allowance.
+        if guaranteed { assert s.limited_units <= allowance }
+    }
+}
+
+test "L1 the search-free run over one twin class explores the first child only" {
+    let rows = ["a1 <p> b1","a1 <p> b2","a2 <p> b1","a2 <p> b2"]
+    provide { ReadSignal.Clear } {
+        let run = walk_component(rows,true)?
+        let child = run.cells.clone()
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let a1 = run.ids.get_cloned("a1") ?? std.u64.MAX
+        refine_cells(run.lines,mut child,.Some(a1),mut credit)?
+        assert child.refine_units == 6
+        let refine = std.u64.MAX - credit.remaining
+        // The twin test costs 12. Child a1 pays its refinement, a FIX-SUM of 6 and a remainder of
+        // 6; each nested call 15, 12 for its entry sort and 14; then 30 to sort the two,
+        // 12 for their exchange and 29 for its certificate. Child a2 pays nothing.
+        assert run.units == 12 + refine + 6 + 6 + 2 * (15 + 12 + 14) + 30 + 12 + 29
+        let s = guarantee_graph(rows,4,.None)?
+        assert s.allowance == 232 && s.limited_units <= 232
+    }
+}
+
+test "L1 a child of a complete bipartite twin class fixes one node and the identity follows it" {
+    let rows: Vec<str> = []
+    for a in ["a0","a1","a2"] {
+        for b in ["b0","b1","b2"] { rows.push("$a <p> $b") }
+    }
+    // Every b has path position 3 below the three fixed a.
+    let entries = std.bytes.Bytes.new()
+    for a in 0..3u64 {
+        entries.push_u64_be(3)
+        entries.push_bytes(b"\x40\x05")
+        entries.push_u64_be(a)
+        entries.push_bytes(b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x05")
+        entries.push_u64_be(3)
+        entries.push_byte(0x20)
+    }
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_u64_be(1)
+    leaf.push_u64_be(3)
+    leaf.push_bytes(entries)
+    leaf.push_u64_be(0)
+    // cert = (1, [], [(2, [], [leaf, leaf, leaf])]); the other shape fixes the class at once.
+    let expected = std.bytes.Bytes.new()
+    for word in [1u64,0,1,2,0,3] { expected.push_u64_be(word) }
+    let at_once = std.bytes.Bytes.new()
+    for word in [3u64,0,3] { at_once.push_u64_be(word) }
+    for i in 0..3 {
+        expected.push_bytes(leaf)
+        at_once.push_bytes(leaf)
+    }
+    let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
+    let hashes: Vec<[u8;32]> = []
+    for encoding in [expected.clone(), at_once] {
+        let h = gts.blake3.Hasher.derive(key)
+        h.update(encoding)
+        hashes.push(h.finish())
+    }
+    provide { ReadSignal.Clear } {
+        let c = walk_component(rows,false)?.certificate
+        assert c.levels[0].count == 1 && c.levels[0].children == 1
+        assert example_certificate(c).view_of() == expected.view_of()
+        assert component_identity(c,key) == hashes[0] && hashes[0] != hashes[1]
+    }
+}
+
+test "L1 a child with a greater nested entry list still attains when its nested call fixes fewer nodes" {
+    // A cubic graph on twelve nodes, every edge written in both directions.
+    let rows: Vec<str> = []
+    for (a,b) in [("11","4"),("3","10"),("5","6"),("7","8"),("0","2"),("9","1"),("9","7"),("5","2"),("10","8"),
+        ("1","4"),("11","0"),("6","3"),("10","7"),("11","3"),("0","1"),("2","6"),("9","5"),("8","4")] {
+        rows.push("v$a <p> v$b")
+        rows.push("v$b <p> v$a")
+    }
+    provide { ReadSignal.Clear } {
+        let run = walk_component(rows,false)?
+        let call = new_call(run.ranks,run.cells.clone())
+        assert call.choices.len() == 12
+        let children: Vec<Certificate> = []
+        for v in call.choices {
+            let child = run.cells.clone()
+            let credit = LabellingCredit { remaining: std.u64.MAX }
+            refine_cells(run.lines,mut child,.Some(v),mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let .Some(c) = search_component(run.ranks,run.lines,move child,false,mut failures,mut credit,mut walk)?
+                else { fail BadExample {} }
+            children.push(move c)
+        }
+        let least: u64 = 0
+        for i in 1..children.len() {
+            if certificate_order(children[i],children[least]) == .Less { least = i }
+        }
+        // The first child ties with the least one on s and E. Its first nested call has
+        // the smaller E and the greater s, so only s of that nested call separates them.
+        let first = children[0]
+        let best = children[least]
+        assert first.levels[0].count == best.levels[0].count
+        assert entry_order(first.levels[0].entries,best.levels[0].entries) == .Equal
+        assert best.levels[1].count < first.levels[1].count
+        assert entry_order(best.levels[1].entries,first.levels[1].entries) == .Greater
+        assert certificate_order(best,first) == .Less
+        assert certificate_order(run.certificate,best) == .Equal
+    }
+}

@@ -193,3 +193,84 @@ test "P3 a frame referent resolves to an executable frame that neither names nor
         }
     }
 }
+
+/// An executable and a blob under parity, with two state pages spliced behind the opener. The
+/// pages are no part of the stream, so the parity of the file without them covers this one.
+priv fn paged_file(fill: u8) -> Vec<u8> {
+    let plain = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let _ = emit(mut plain, EXECUTABLE, c, descriptor_sample(b"\x80", b"\x80", b"\x80"))
+    let _ = plain.blob(b"beside the pages", .None)
+    let _ = plain.commit()
+    let protected = plain.finish_with_parity()
+    let pages = Writer.new()
+    let at = pages.out.len()
+    let _ = emit(mut pages, STATE_PAGE, example_page(2, 0, 0, 72), [fill; 72])
+    let _ = emit(mut pages, STATE_PAGE, example_page(2, 1, 0, 72), [73u8; 72])
+    let slots = pages.finish()
+    let file = protected[..at].to_vec()
+    append(mut file, slots.view_of()[at..])
+    append(mut file, protected.view_of()[at..])
+    move file
+}
+
+test "P5 a page update changes no parity and parity repairs an executable frame of the stream" {
+    let before = paged_file(72)
+    let updated = paged_file(74)
+    let old = read(before, ReadOptions {})?.segments[0]
+    let new = read(updated, ReadOptions {})?.segments[0]
+    assert before.len() == updated.len() && before != updated && old.frames[0].transparent
+    assert new.findings.is_empty() && new.committed_frames == old.committed_frames
+    assert new.frames.len() == 6
+    for i in 0..6 {
+        for f in new.frames[i].findings {
+            assert f.code != .ParityMismatch && f.code != .ParityStale && f.code != .ParityDamaged
+        }
+        // Only the updated page takes another identifier.
+        assert new.frames[i].effective_identifier == old.frames[i].effective_identifier || i == 0
+    }
+    let code = new.frames[2]
+    assert code.frame_type == .Some(EXECUTABLE) && !code.transparent
+    let damaged = updated.clone()
+    // Forty bytes before the end lies inside the descriptor.
+    damaged[code.offset + code.length - 40] ^= 1
+    let r = read(damaged, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.frames[2].payload == .Damaged
+    let parity = s.frames[5]
+    assert parity.findings.len() == 2 && parity.findings[0].code == .ParityMismatch
+    assert parity.findings[0].count == .Some(1) && parity.findings[1].code == .Repaired
+    assert r.repaired_copy is .Some(copy) && copy == updated
+}
+
+/// A blob that passes a full span and a commit, with pages before, between and behind them if asked.
+priv fn spanned_file(paged: bool) -> Vec<u8> {
+    let w = Writer.new()
+    if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 0, 0, 72), [72u8; 72]) }
+    let _ = w.blob(Vec.filled(SPAN_MAX, 71u8), .None)
+    if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 1, 0, 72), [73u8; 72]) }
+    let _ = w.commit()
+    if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 1, 1, 72), [74u8; 72]) }
+    w.finish_with_parity()
+}
+
+test "P5 the parity a writer adds leaves its transparent pages out of the stream" {
+    let paged = spanned_file(true)
+    let plain = spanned_file(false)
+    let s = read(paged, ReadOptions {})?.segments[0]
+    let kinds: Vec<u64> = []
+    let rest = paged[..s.frames[0].offset].to_vec()
+    for f in s.frames {
+        for finding in f.findings {
+            assert finding.code != .ParityMismatch && finding.code != .ParityStale && finding.code != .ParityDamaged
+        }
+        let kind = f.frame_type ?? 0
+        kinds.push(kind)
+        if kind != STATE_PAGE { append(mut rest, paged[f.offset..f.offset + f.length]) }
+    }
+    // Each parity frame stands directly behind the ordinary item that reaches the end of its span.
+    assert kinds == [STATE_PAGE, 9, PARITY, STATE_PAGE, COMMIT, PARITY, STATE_PAGE]
+    // Without its pages the file is the one written without them, parity included.
+    assert rest == plain
+}

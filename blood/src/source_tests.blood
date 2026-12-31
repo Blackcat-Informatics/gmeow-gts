@@ -175,3 +175,49 @@ test "source indexes report a proved omission beside an unbound occurrence" {
         }
     }
 }
+
+test "P6 a source index restricts only under one signature over the whole prefix through it" {
+    for broken in [false, true] {
+        let w = Writer.new()
+        let _ = w.blob(b"first", .None)
+        let from = w.out.len()
+        let _ = w.blob(b"second", .None)
+        let to = w.out.len()
+        let _ = w.blob(b"third", .None)
+        let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+        w.iri_graph(IriGraph { iris: ["s", "p", "o"], quads: [q] })?
+        w.index_interval(IndexPlan { first: 3, count: 2, law: .ExclusionAttested, families: [4] }, Capacity {})?
+        // The signature stands on the source index, so no root check bears on it.
+        let seeds: [u8; 64] = [6; 64]
+        let key = SigningKey.from_seeds(mut seeds)
+        defer key.wipe()
+        w.sign_last_deterministic(key)?
+        let _ = w.commit()
+        let held = key.held_key()
+        let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held.clone()] }
+        let bytes = w.finish()
+        if broken {
+            // Another whole frame in the same place leaves the next link broken.
+            let other = Writer.new()
+            let _ = other.blob(b"first", .None)
+            let _ = other.blob(b"SECOND", .None)
+            assert other.out.len() == to
+            for i in from..to { bytes[i] = other.out.byte(i) }
+        }
+        let scope = selection_scope(bytes, [2; 32])
+        let o = observe_with_sealing(bytes, Capacity {}, keys, SealingInput {})?
+        let evidence = o.unit_evidence(scope.audience)
+        let request = SourceRequest {
+            segment: 0, position: 6, byte_limit: 1024, location_limit: 8, query: .Outgoing,
+            terms: [.Iri("s"), .Iri("p")], slots: [0, 1],
+        }
+        let first = evidence.select_source(scope, request)
+        assert evidence.select_source(scope, request) == first
+        if broken {
+            assert first.signer == .None
+            assert first.decision == .Order
+        } else {
+            assert first.decision == .Restrict && first.signer == .Some(held.key_id)
+        }
+    }
+}

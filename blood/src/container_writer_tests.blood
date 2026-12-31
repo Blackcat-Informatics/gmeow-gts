@@ -279,3 +279,63 @@ test "PF-container an auxiliary resource of a tombstone is dangling" {
     let .Some(fold) = r.content else { fail BadIndexFixture {} }
     assert fold.visible_named_graphs.len() == 2
 }
+
+test "PF-container the canonical file has the same frames with and without the profile" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_root(["d"]), pod_document("one")])?
+    let source = c.finish(.Commit)?
+    let frames: Vec<Vec<(Option<u64>, Vec<u8>)>> = []
+    let headers: Vec<Vec<u8>> = []
+    for profile in [Option.Some(6u64), .None] {
+        let .Written(copy) = compact(source, ReadOptions {}, CompactOptions { profile })?.result else {
+            fail BadIndexFixture {}
+        }
+        let s = read(copy, ReadOptions {})?.segments[0]
+        headers.push(copy[..s.frames[0].offset].to_vec())
+        let list: Vec<(Option<u64>, Vec<u8>)> = []
+        for f in s.frames {
+            if f.transparent { continue }
+            let walker = gts.cbor.Walker.new()
+            let e = read_envelope(mut walker, copy, f.offset, f.offset + f.length, REGISTRY_VERSION, 0)
+            // The commit root and the index head follow the header identifier.
+            let named = f.frame_type == .Some(COMMIT) || f.frame_type == .Some(INDEX)
+            list.push((f.frame_type, if named { Vec.new() } else { copy[e.at[2]..e.at[9]].to_vec() }))
+        }
+        frames.push(move list)
+    }
+    assert headers[0] != headers[1] && frames[0].len() > 4 && frames[0] == frames[1]
+}
+
+test "PF-container the checks change nothing that the core reads" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_root(["d"]), pod_document("one")])?
+    // A second root statement in a copy of the state gives a failed check.
+    let failing = ContainerWriter.new()
+    let _ = failing.w.commit()
+    for bytes in [c.finish(.Commit)?, failing.w.finish()] {
+        let bare = read(bytes, ReadOptions {})?
+        let judged = read(bytes, pod_checks())?
+        assert bare.content_digest == judged.content_digest && bare.end == judged.end
+        assert bare.visible == judged.visible && bare.segments.len() == judged.segments.len()
+        for i in 0..bare.segments.len() {
+            let a = bare.segments[i].clone()
+            let b = judged.segments[i].clone()
+            assert a.integrity == b.integrity && a.content_digest == b.content_digest
+            assert a.canonical_result == b.canonical_result && a.committed_frames == b.committed_frames
+            assert a.frames.len() == b.frames.len()
+            for j in 0..a.frames.len() {
+                assert a.frames[j].effective_identifier == b.frames[j].effective_identifier
+                assert a.frames[j].link == b.frames[j].link && a.frames[j].payload == b.frames[j].payload
+                assert a.frames[j].fold == b.frames[j].fold && a.frames[j].findings == b.frames[j].findings
+            }
+            // Only the findings of the profile step differ.
+            let rest: Vec<Vec<Finding>> = []
+            for list in [a.findings.clone(), b.findings.clone()] {
+                let kept: Vec<Finding> = []
+                for f in list { if f.step != 21 { kept.push(f.clone()) } }
+                rest.push(kept)
+            }
+            assert rest[0] == rest[1]
+        }
+    }
+}
