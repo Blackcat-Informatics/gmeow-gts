@@ -1,0 +1,306 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Row runs from a verified payload. Retain the encoded runs, never a
+/// separate entry for each row of an expanded run.
+@derive(Copy)
+priv struct GraphRun {
+    graph: Option<u64>
+    count: u64
+}
+
+/// A run of consecutive rows of one graph in one frame. An absent graph is the default graph.
+@derive(Copy, Eq)
+pub struct GraphRange {
+    pub graph: Option<u64>
+    pub kind: u64
+    pub frame: u64
+    pub row: u64
+    pub count: u64
+}
+
+/// The place of a unit, given by its frame and its number in the pack directory.
+@derive(Copy, Eq)
+pub struct PackLocation {
+    pub digest: [u8; 32]
+    pub frame: u64
+    pub member: u64
+}
+
+/// The claims of a closing index. The grammar accepts an empty graph
+/// entry and a repeated graph name. Both fail the directory claim.
+priv struct Claims {
+    count: u64
+    head: [u8; 32]
+    types: Vec<(u64, u64)> = []
+    groups: Vec<(Option<u64>, u64)> = []
+    graphs: Vec<GraphRange> = []
+    ordered: bool = true
+    records: u64 = 0
+    lines: u64 = 0
+    blanks: u64 = 0
+    predicates: Vec<(u64, u64)> = []
+    root: [u8; 32] = [0; 32]
+    digest: Option<[u8; 32]> = .None
+    packs: Vec<PackLocation> = []
+}
+
+priv fn graph_order(a: Option<u64>, b: Option<u64>) -> Ordering {
+    if a == b { return .Equal }
+    let .Some(x) = a else { return .Less }
+    let .Some(y) = b else { return .Greater }
+    x.cmp(y)
+}
+
+/// Reads a frame type that an index names. The version of the segment decides whether it holds
+/// the value (P2-57).
+priv fn indexed_type(p: [u8], mut at: u64, registry: u64) -> u64 fails { gts.cbor.Violation } {
+    let start = at
+    let kind = enumeration(p, mut at, LAST_FRAME_TYPE, foreign_registry(registry))?
+    if value_fault(frame_type_version(kind), registry, REGISTRY_VERSION) is .Some(why) { refuse(start, why)? }
+    kind
+}
+
+/// Read in field order. Do not compare a claim before the entire
+/// payload passes the grammar, including fields that cannot be checked.
+priv fn index_payload(header: [u8], p: [u8], structural: bool, registry: u64) -> Claims fails { gts.cbor.Violation } {
+    let foreign = foreign_registry(registry)
+    let at: u64 = 0
+    gts.cbor.read_record(header, mut at, 2)?
+    let count = gts.cbor.read_uint(header, mut at)?
+    let head = stored_id(header, gts.cbor.read_fixed(header, mut at, 32)?)
+    let c = Claims { count, head }
+    at = 0
+    gts.cbor.read_record(p, mut at, if structural { 4 } else { 6 })?
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 2)?
+        let kind = indexed_type(p, mut at, registry)?
+        c.types.push((kind, gts.cbor.read_uint(p, mut at)?))
+    }
+    let previous: Option<u64> = .None
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 2)?
+        let graph: Option<u64> = .None
+        if read_optional(p, mut at, foreign)? { graph = .Some(gts.cbor.read_uint(p, mut at)?) }
+        let n = gts.cbor.read_array(p, mut at)?
+        c.groups.push((graph, n))
+        if n == 0 || i > 0 && graph_order(previous, graph) != .Less { c.ordered = false }
+        previous = graph
+        for j in 0..n {
+            gts.cbor.read_record(p, mut at, 4)?
+            let kind = indexed_type(p, mut at, registry)?
+            let frame = gts.cbor.read_uint(p, mut at)?
+            let row = gts.cbor.read_uint(p, mut at)?
+            let count = gts.cbor.read_uint(p, mut at)?
+            c.graphs.push(GraphRange { graph, kind, frame, row, count })
+        }
+    }
+    if !structural {
+        gts.cbor.read_record(p, mut at, 4)?
+        c.lines = gts.cbor.read_uint(p, mut at)?
+        c.records = gts.cbor.read_uint(p, mut at)?
+        c.blanks = gts.cbor.read_uint(p, mut at)?
+        let predicates = gts.cbor.read_array(p, mut at)?
+        for i in 0..predicates {
+            gts.cbor.read_record(p, mut at, 2)?
+            let id = gts.cbor.read_uint(p, mut at)?
+            c.predicates.push((id, gts.cbor.read_uint(p, mut at)?))
+        }
+    }
+    c.root = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
+    if !structural && read_optional(p, mut at, foreign)? {
+        c.digest = .Some(stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?))
+    }
+    for i in 0..gts.cbor.read_array(p, mut at)? {
+        gts.cbor.read_record(p, mut at, 3)?
+        let digest = stored_id(p, gts.cbor.read_fixed(p, mut at, 32)?)
+        let frame = gts.cbor.read_uint(p, mut at)?
+        let member = gts.cbor.read_uint(p, mut at)?
+        c.packs.push(PackLocation { digest, frame, member })
+    }
+    exact_end(p, at)?
+    c
+}
+
+priv struct Directory {
+    graphs: Vec<GraphRange> = []
+    last: [Option<u64>; 4] = [.None; 4]
+}
+
+/// P5 §4.3 lets an opaque pack prevent the pack comparison alone.
+/// A separate cursor per row type joins graph runs across frame boundaries.
+priv struct Covered {
+    head: [u8; 32]
+    types: Vec<(u64, u64)> = []
+    directory: Directory = Directory {}
+    packs: Vec<PackLocation> = []
+    check_graphs: bool = true
+    check_packs: bool = true
+    check_fold: bool = true
+}
+
+priv fn push_run(mut types: Vec<(u64, u64)>, kind: u64) {
+    let n = types.len()
+    if n > 0 && types[n - 1].0 == kind {
+        types[n - 1].1 += 1
+    } else {
+        types.push((kind, 1))
+    }
+}
+
+priv fn cover_rows(mut covered: Directory, frame: u64, kind: u64, rows: [GraphRun]) {
+    let row: u64 = 0
+    for run in rows {
+        if covered.last[kind - 2] is .Some(i) && covered.graphs[i].graph == run.graph {
+            covered.graphs[i].count += run.count
+        } else {
+            covered.last[kind - 2] = .Some(covered.graphs.len())
+            covered.graphs.push(GraphRange { graph: run.graph, kind, frame, row, count: run.count })
+        }
+        row += run.count
+    }
+}
+
+priv fn cover(
+    mut covered: Covered, frame: u64, kind: u64, fold: Fold, members: [Member], data: FrameFacts,
+) {
+    push_run(mut covered.types, kind)
+    if fold is .Opaque(_) { covered.check_fold = false }
+    if kind >= 2 && kind <= 5 {
+        if fold != .Folded { covered.check_graphs = false }
+        if covered.check_graphs { cover_rows(mut covered.directory, frame, kind, data.rows) }
+    } else if kind == PACK {
+        if fold != .Folded { covered.check_packs = false }
+        if !covered.check_packs { return }
+        for i in 0..members.len() {
+            let m = members[i]
+            if m.kind == CHUNK || m.kind == BLOB {
+                covered.packs.push(PackLocation { digest: m.digest, frame, member: i })
+            }
+        }
+    }
+}
+
+priv fn sort_ranges(mut ranges: Vec<GraphRange>) {
+    ranges.sort_by { a, b => {
+        if a.graph != b.graph { graph_order(a.graph, b.graph) }
+        else if a.frame != b.frame { a.frame.cmp(b.frame) }
+        else { a.row.cmp(b.row) }
+    } }
+}
+
+priv fn graph_matches(covered: Covered, c: Claims) -> bool {
+    if !covered.check_graphs { return true }
+    if !c.ordered || c.graphs.len() != covered.directory.graphs.len() { return false }
+    let ranges = covered.directory.graphs.clone()
+    sort_ranges(mut ranges)
+    ranges == c.graphs
+}
+
+priv fn location_order(a: PackLocation, b: PackLocation) -> Ordering {
+    if a.digest != b.digest { return byte_order(a.digest, b.digest) }
+    if a.frame != b.frame { return a.frame.cmp(b.frame) }
+    a.member.cmp(b.member)
+}
+
+priv fn sort_locations(mut packs: Vec<PackLocation>) {
+    packs.sort_by { a, b => location_order(a, b) }
+}
+
+priv fn pack_matches(covered: Covered, c: Claims) -> bool {
+    if !covered.check_packs { return true }
+    if c.packs.len() != covered.packs.len() { return false }
+    let packs = covered.packs.clone()
+    sort_locations(mut packs)
+    packs == c.packs
+}
+
+priv fn false_claim(mut f: FrameReport, reason: Reason) {
+    f.findings.push(Finding { code: .IndexClaimFailed, position: .Some(f.position), reason: .Some(reason), step: 19 })
+}
+
+/// P5 §4.1 counts accepted rows by their original predicate ids even
+/// when the union collapses duplicate quads or equivalent spellings.
+priv fn statistics_match(c: Claims, graph: GraphFold, records: u64) -> bool {
+    let lines = line_count(graph)
+    if c.lines != lines || c.blanks != graph.uses.blanks.len() { return false }
+    if c.records != records + graph.records.len() + graph.values.len() { return false }
+    if c.predicates.len() != graph.counts.len() { return false }
+    for i in 0..c.predicates.len() {
+        let (id, rows) = c.predicates[i]
+        if i != 0 && id <= c.predicates[i - 1].0 { return false }
+        if graph.counts.get_cloned(id) != .Some(rows) { return false }
+    }
+    true
+}
+
+/// The three claims that both whole and forward readers compare.
+/// A pending index keeps the range as it stood before its own leaf.
+priv struct IndexBasis {
+    count: u64
+    head: [u8; 32]
+    root: [u8; 32]
+}
+
+priv fn index_basis(peaks: Peaks, head: [u8; 32]) -> IndexBasis {
+    IndexBasis { count: peaks.count - 1, head, root: range_root(peaks) }
+}
+
+/// The P5 head result covers both the frame count and the head.
+/// A mismatch of both gives one index_head finding.
+@derive(Copy, Eq, Show)
+pub struct ClosingIndexComparison {
+    pub position: u64
+    pub head_matches: bool
+    pub root_matches: bool
+}
+
+priv fn compare_index(basis: IndexBasis, c: Claims, position: u64) -> ClosingIndexComparison {
+    ClosingIndexComparison {
+        position, head_matches: c.count == basis.count && c.head == basis.head, root_matches: c.root == basis.root,
+    }
+}
+
+/// Structural claims can be checked at the same time as the commit roots.
+priv fn check_index(peaks: Peaks, covered: Covered, c: Claims, mut f: FrameReport) {
+    if f.fold == .Opaque(.Malformed) { return }
+    f.index_compared = true
+    let result = compare_index(index_basis(peaks, covered.head), c, f.position)
+    if !result.head_matches { false_claim(mut f, .IndexHead) }
+    if !result.root_matches { false_claim(mut f, .IndexRoot) }
+    let directory = c.types == covered.types && graph_matches(covered, c)
+    if !pack_matches(covered, c) { false_claim(mut f, .IndexMembers) }
+    if !directory { false_claim(mut f, .IndexDirectory) }
+    sort_findings(mut f.findings)
+}
+
+/// Digest claims need the segment's labelled set. A held row withholds
+/// the digest alone. Refusal by the labeller prevents both comparisons.
+priv fn check_final_index(mut s: Segment) {
+    let .Some(i) = s.final_index else { return }
+    let .Some(data) = s.facts.get_view(i) else { return }
+    let .Some(c) = data.claims else { return }
+    let expected: Option<[u8; 32]> = .None
+    match s.report.content_digest {
+        .Present(value) => { expected = .Some(value) }
+        .Absent => {
+            if !s.graph.held { return }
+            for f in s.report.findings {
+                if f.code == .LabellingRefused { return }
+            }
+        }
+        .Unsupported => { return }
+    }
+    let bad_digest = c.digest != expected
+    let bad_statistics = !statistics_match(c, s.graph, s.records)
+    let reported = false
+    for f in s.report.frames[i].findings {
+        if f.reason == .Some(.IndexDirectory) { reported = true }
+    }
+    if bad_digest { false_claim(mut s.report.frames[i], .IndexDigest) }
+    if bad_statistics && !reported { false_claim(mut s.report.frames[i], .IndexDirectory) }
+    sort_findings(mut s.report.frames[i].findings)
+}

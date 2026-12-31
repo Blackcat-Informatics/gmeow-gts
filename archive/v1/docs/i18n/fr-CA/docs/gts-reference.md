@@ -34,14 +34,14 @@ Un lecteur/rédacteur léger en dépendances pour le format filaire **Graph Tran
 - **Signature COSE (§9.2)** — `Writer(signer=…)` signe chaque trame en COSE_Sign1 sur son
   `id` (EdDSA/Ed25519) ; `read(data, keys=…)` vérifie et enregistre le statut par trame
   dans `Graph.signatures` (`valid`/`invalid`/`unverified` sous un `KeyProvider`). Plus
-  la **détection de troncature** via `read(data, expected_head=…)` → `TruncatedLog` (#272).
+  la **détection de troncature** via `read(data, expected_head=…)` → `TruncatedLog`.
 - **Chiffrement COSE (§9.3)** — `Writer.add_frame(…, encrypt=(kid, key))` scelle une
   charge utile en tant que `COSE_Encrypt0` (la transformation la plus externe) et enregistre le destinataire ;
   `read(data, keys=…)` décrypte lorsque la clé de contenu est détenue, sinon la trame se replie en
   un **nœud opaque** `missing-key` avec son destinataire visible (l'invariant d'opacité) —
-  divulgation sélective (#272).
+  divulgation sélective.
 
-## Pas encore (suivis sous #267)
+## Pas encore (suivis)
 
 Multi-destinataire / ECDH key-wrap (ceci livre le destinataire unique `COSE_Encrypt0`) ;
 le contrat trust/profile-policy v1 (signatures-required, pseudonymous-`kid`,

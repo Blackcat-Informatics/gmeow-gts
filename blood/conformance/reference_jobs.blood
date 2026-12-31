@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn reference_capacity(c: std.json.Cursor, access: str, split: bool) -> gts.Capacity fails {
+    std.json.Bad, BadExpectation,
+} {
+    if c.opt_field("capacities_read")? is .Some(entries) {
+        let list = entries
+        if !split { fail BadExpectation {} }
+        let found: Option<gts.Capacity> = .None
+        while list.next_elem()? is .Some(entry) {
+            if entry.field("access")?.as_str()? == access {
+                if found is .Some(_) { fail BadExpectation {} }
+                found = .Some(read_capacity(entry)?)
+            }
+        }
+        let .Some(capacity) = found else { fail BadExpectation {} }
+        return capacity
+    }
+    let cap = c.field("capacity")?
+    if split || cap.field("access")?.as_str()? != access { fail BadExpectation {} }
+    read_capacity(cap)?
+}
+
+priv fn payload_json(p: gts.Payload) -> str {
+    match p {
+        .Verified => "\"verified\""
+        .Damaged => "\"damaged\""
+        .Unchecked(.ExceedsCapacity) => "[\"unchecked\",\"exceeds_capacity\"]"
+        .Unchecked(.UnknownCodec) => "[\"unchecked\",\"unknown_codec\"]"
+    }
+}
+
+priv fn reference_common(mut out: std.bytes.Bytes, name: str, data: ReferenceData) -> bool {
+    match name {
+        "payload" => { out.push_str(payload_json(data.payload)) }
+        "stored" => {
+            let state = match data.stored {
+                .None => "absent"
+                .Some(.Matches) => "matches"
+                .Some(.Mismatch) => "mismatch"
+            }
+            out.push_str("\"$state\"")
+        }
+        "decoded_hex" => {
+            let .Some(hex) = data.decoded else { return false }
+            out.push_str("\"$hex\"")
+        }
+        "identifiers" => { out.push_str(std.json.encode(data.identifiers)) }
+        "charged_through_item" => { out.push_u64(data.charged) }
+        "commit_root" | "committed_frames" => {
+            let .Some(root) = data.root else { return false }
+            if name == "commit_root" { out.push_str("\"${std.enc.hex_str(root.digest)}\"") }
+            else { out.push_u64(root.count) }
+        }
+        _ => { return false }
+    }
+    true
+}
+
+priv fn reference_finding(mut out: std.bytes.Bytes, frame: gts.FrameReport) -> bool {
+    for f in frame.findings {
+        if f.code == .ExceedsCapacity && f.reason == .Some(.TotalDecoded) && f.count is .Some(n) {
+            out.push_str("[\"exceeds_capacity\",\"total_decoded\",$n]")
+            return true
+        }
+        if f.code != .DamagedFrame { continue }
+        let reason = match f.reason {
+            .Some(.ReferenceTarget) => "reference_target"
+            .Some(.PayloadDigest) => "payload_digest"
+            .Some(.DecodedLength) => "decoded_length"
+            _ => { return false }
+        }
+        out.push_str("[\"damaged_frame\",\"$reason\"]")
+        return true
+    }
+    false
+}
+
+priv fn reference_result(
+    mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity, access: str, shape: std.json.Cursor,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    // Only the segment and item select input. The other keys name
+    // projections. Their expected values never enter a measurement.
+    let ordinal = shape.u64_or("segment", 0)?
+    let item = shape.u64_or("item", 2)?
+    if item == 0 { fail BadExpectation {} }
+    let fields = shape
+    let names: Vec<str> = []
+    while fields.next_field()? is .Some(field) {
+        let name = std.text.from_utf8_slice(field.key_raw)?
+        if names.contains(name) { fail BadExpectation {} }
+        names.push(move name)
+    }
+    if !names.contains("payload") { return false }
+    out.push_str(",\"result\":{")
+    if access == "forward" {
+        if ordinal != 0 { return false }
+        let .Some(data) = measure_forward_reference(input, cap, item) else { return false }
+        for i in 0..names.len() {
+            if i > 0 { out.push_str(",") }
+            out.push_str("${std.json.encode(names[i])}:")
+            if !reference_common(mut out, names[i], data) { return false }
+        }
+    } else {
+        if !whole_reference_result(mut out, input, cap, ordinal, item, names)? { return false }
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn payloads_complete(report: gts.Report) -> bool {
+    if report.end == .NotRead { return false }
+    for segment in report.segments {
+        for frame in segment.frames {
+            if frame.payload != .Verified { return false }
+        }
+    }
+    true
+}
+
+priv fn whole_reference_result(
+    mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity, ordinal: u64, item: u64, names: Vec<str>,
+) -> bool fails { BadExpectation } {
+    let .Ok(observed) = try { gts.observe(input, cap)? } else { return false }
+    let scope = gts.SelectionScope { object_digest: observed.digest(), audience: [0; 32] }
+    let evidence = observed.unit_evidence(scope.audience)
+    let decoded: Option<str> = .None
+    if names.contains("decoded_hex") {
+        let visited = evidence.with_unit(scope, ordinal, item - 1, .None) { bytes =>
+            decoded = .Some(std.enc.hex_str(bytes))
+        }
+        if !visited { return false }
+    }
+    let report = evidence.into_observation().into_report()
+    if ordinal >= report.segments.len() { return false }
+    let s = report.segments[ordinal]
+    if item > s.frames.len() { return false }
+    let f = s.frames[item - 1]
+    if f.position != item { return false }
+    let data = ReferenceData {
+        decoded: move decoded, payload: f.payload, stored: f.stored, charged: f.charged_through_item,
+    }
+    for frame in s.frames {
+        if frame.transparent || frame.effective_identifier is .None {
+            if data.decoded is .Some(_) && frame.position <= item { return false }
+            continue
+        }
+        if frame.effective_identifier is .Some(id) { data.identifiers.push(std.enc.hex_str(id)) }
+    }
+    if s.commit_roots.len() == 1 { data.root = .Some(s.commit_roots[0]) }
+    for i in 0..names.len() {
+        let name = names[i]
+        if i > 0 { out.push_str(",") }
+        out.push_str("${std.json.encode(name)}:")
+        match name {
+            "segment" => { out.push_u64(s.ordinal) }
+            "item" => { out.push_u64(f.position) }
+            "committed_frames" => { out.push_u64(s.committed_frames) }
+            "complete" => { out.push_str(std.json.encode(payloads_complete(report))) }
+            "finding" => { if !reference_finding(mut out, f) { return false } }
+            "target_payload" => { out.push_str(payload_json(s.frames[0].payload)) }
+            "span" | "parity_mismatch" => {
+                let .Some(protection) = reference_protection(input, s)? else { return false }
+                if name == "span" { out.push_str("[${protection.first},${protection.end}]") }
+                else { out.push_str(std.json.encode(protection.mismatch)) }
+            }
+            "repair" | "repaired_sha256" | "fresh_payload" => {
+                let .Some(copy) = report.repaired_copy else { return false }
+                if name == "repair" { out.push_str("\"repaired\"") }
+                else if name == "repaired_sha256" { out.push_str("\"${std.enc.hex_str(std.crypto.sha256(copy))}\"") }
+                else {
+                    let .Ok(fresh) = try { gts.read(copy, gts.ReadOptions { capacity: cap.clone() })? } else { return false }
+                    if ordinal >= fresh.segments.len() || item > fresh.segments[ordinal].frames.len() { return false }
+                    out.push_str(payload_json(fresh.segments[ordinal].frames[item - 1].payload))
+                }
+            }
+            _ => { if !reference_common(mut out, name, data) { return false } }
+        }
+    }
+    true
+}

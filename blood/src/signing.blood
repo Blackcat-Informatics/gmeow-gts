@@ -1,0 +1,191 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A P6 signing key has one owner. Consume it with wipe after use.
+/// Neither component may be shared with another signature algorithm.
+pub linear struct SigningKey {
+    priv seeds: std.crypto.Secret<[u8; 64]>
+}
+
+/// Import a dedicated composite key in P6 §4.2 order and clear the
+/// caller's seed buffer. Each component must be fresh for this key.
+pub fn SigningKey.from_seeds(mut seeds: [u8; 64]) -> SigningKey {
+    SigningKey { seeds: std.crypto.Secret.from_mut(mut seeds) }
+}
+
+/// Draw fresh component seeds from the caller's cryptographic Random
+/// service. Propagate a random source failure without returning a key.
+pub fn SigningKey.generate() -> SigningKey needs { std.sys.Random } fails { SignRefusal, std.os.Errno } {
+    let draw = std.sys.Random.bytes(64)?
+    defer std.mem.volatile_zero(mut draw)
+    if draw.len() != 64 { fail .IncompleteDraw }
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..64 { seeds[i] = draw[i] }
+    SigningKey.from_seeds(mut seeds)
+}
+
+/// Consume the key and wipe its private seeds.
+pub fn SigningKey.wipe(move key: SigningKey) {
+    let SigningKey { seeds } = move key
+    seeds.wipe()
+}
+
+/// Failure before any signature bytes enter a writer.
+@derive(Copy, Eq, Show)
+pub enum SignRefusal {
+    NoFrame
+    IncompleteDraw
+    DuplicateSigner
+    MaskExhausted
+    SelfVerification(SignatureStatus)
+    SelfCheckStopped(ReadStopped)
+    /// The key is not the one that the segment reserved its signatures for.
+    WrongKey
+}
+
+/// The P6 value for algorithm 2 and its key identifier. The value is
+/// the ML-DSA-65 signature followed by the Ed25519 signature.
+pub struct FrameSignature {
+    pub key_id: [u8; 32]
+    pub value: [u8; 3373]
+}
+
+priv fn signing_public(seed: [u8], mut sk: MlPrivate) -> HeldKey {
+    let public: Vec<u8> = Vec.filled(1984, 0)
+    ml_expand(seed[..32], mut sk, mut public.items.slice_mut(0, 1952))
+    let ed = std.crypto.ed25519_public_slice(seed[32..64])
+    for i in 0..32 { public[1952 + i] = ed[i] }
+    let id = verification_key_id(2, public)
+    HeldKey { key_id: id, algorithm: 2, public_key: move public }
+}
+
+/// Return the full P6 public key and its identifier for verification.
+/// Trust remains a separate caller input.
+pub fn SigningKey.held_key(key: SigningKey) -> HeldKey {
+    let sk = MlPrivate {}
+    defer ml_clear(mut sk)
+    signing_public(key.seeds.expose_bytes(), mut sk)
+}
+
+/// Run the same key admission and signature policy as a whole read,
+/// with one held key and no trust assignment.
+priv fn self_check(
+    move held: HeldKey, sig: FrameSignature, header: [u8; 32], frame: [u8; 32],
+) -> SignatureStatus needs { ReadSignal } fails { ReadStopped } {
+    let keys = VerificationKeys {}
+    keys.held_keys.push(move held)
+    let v = verifier(keys, std.u64.MAX)?
+    verify_signature(mut v, 2, sig.key_id, header, frame, sig.value)?
+}
+
+priv fn make_signature(
+    key: SigningKey, header: [u8; 32], frame: [u8; 32], rnd: [u8; 32],
+) -> FrameSignature fails { SignRefusal } {
+    let sk = MlPrivate {}
+    defer ml_clear(mut sk)
+    let seed = key.seeds.expose_bytes()
+    let held = signing_public(seed, mut sk)
+    let input = composite_representative(signature_message(held.key_id, header, frame))
+    let sig = FrameSignature { key_id: held.key_id, value: [0; 3373] }
+    errdefer std.mem.volatile_zero(mut sig.value)
+    if !ml_sign(sk, held.public_key.view_of()[..1952], input, rnd, mut sig.value[..3309]) {
+        fail .MaskExhausted
+    }
+    let ed = std.crypto.ed25519_sign_slice(seed[32..64], input)
+    for i in 0..64 { sig.value[3309 + i] = ed[i] }
+    let verified = provide { ReadSignal.Clear } { try { self_check(move held, sig, header, frame)? } }
+    let status = match verified { .Ok(s) => s, .Err(stop) => { fail .SelfCheckStopped(stop) } }
+    if status != .Valid { fail .SelfVerification(status) }
+    move sig
+}
+
+/// Sign an opener and effective ordinary identifier in the default
+/// hedged mode. Require a fresh cryptographic draw. Propagate a random
+/// source error or a signing refusal without releasing a signature.
+pub fn SigningKey.sign(
+    key: SigningKey, header: [u8; 32], frame: [u8; 32],
+) -> FrameSignature needs { std.sys.Random } fails { SignRefusal, std.os.Errno } {
+    let draw = std.sys.Random.bytes(32)?
+    if draw.len() != 32 {
+        std.mem.volatile_zero(mut draw)
+        fail .IncompleteDraw
+    }
+    let rnd: [u8; 32] = [0; 32]
+    defer std.mem.volatile_zero(mut rnd)
+    for i in 0..32 { rnd[i] = draw[i] }
+    std.mem.volatile_zero(mut draw)
+    make_signature(key, header, frame, rnd)?
+}
+
+/// Explicit P6-28 deterministic mode. The same subject and key
+/// reproduce the same value. Refuse on exhaustion or failed verification.
+pub fn SigningKey.sign_deterministic(
+    key: SigningKey, header: [u8; 32], frame: [u8; 32],
+) -> FrameSignature fails { SignRefusal } {
+    make_signature(key, header, frame, [0; 32])?
+}
+
+/// All signatures this writer emits have the same algorithm and fixed
+/// lengths. Their encoded order is therefore the order of the key ids.
+priv fn insert_signature(mut w: Writer, sig: FrameSignature) fails { SignRefusal } {
+    let start = w.signature_start
+    let old_end = w.out.len()
+    let head = gts.cbor.read_head(w.out, start)
+    let .Whole(list) = head else { fail .NoFrame }
+    // E([2, id, value]) has four prefix bytes, a 32-byte id and
+    // a three-byte string head before the 3373 signature bytes.
+    let records = start + list.size
+    let at = records
+    for i in 0..list.arg {
+        let id = w.out.view_of()[at + 4..at + 36]
+        let order = byte_order(sig.key_id, id)
+        if order == .Equal { fail .DuplicateSigner }
+        if order == .Less { break }
+        at += 39 + SIGNATURE_KEY_BYTES
+    }
+    let encoded = std.bytes.Bytes.new()
+    put_array(mut encoded, list.arg + 1)
+    encoded.push_bytes(w.out.view_of()[records..at])
+    encoded.push_bytes(b"\x83\x02")
+    put_bytes(mut encoded, sig.key_id)
+    put_bytes(mut encoded, sig.value)
+    encoded.push_bytes(w.out.view_of()[at..])
+    w.out.truncate(start)
+    w.out.push_bytes(encoded)
+    // A reserved value in this list moves with its record and list head.
+    let i = w.unsigned.len()
+    if i > 0 && w.unsigned[i - 1].0 > start {
+        let record = 39 + SIGNATURE_KEY_BYTES
+        let moved = w.out.len() - old_end - record
+        if at < w.unsigned[i - 1].0 { moved += record }
+        w.unsigned[i - 1].0 += moved
+    }
+    // A signature extends the item ending every full span that this
+    // frame already crossed. It can cross additional spans itself.
+    let j = w.boundaries.len()
+    while j > 0 && w.boundaries[j - 1].0 == old_end {
+        j -= 1
+        w.boundaries[j] = (w.out.len(), w.last)
+    }
+    record_boundaries(mut w)
+}
+
+/// Add a hedged signature to the most recent ordinary frame. Use a
+/// cryptographic Random service. An absent frame, duplicate signer,
+/// randomness failure or signing failure leaves the writer unchanged.
+pub fn Writer.sign_last(mut w: Writer, key: SigningKey) needs { std.sys.Random } fails { SignRefusal, std.os.Errno } {
+    if w.signature_start == 0 { fail .NoFrame }
+    let sig = key.sign(w.opener_id, w.last)?
+    insert_signature(mut w, sig)?
+}
+
+/// Explicitly select deterministic signing for the most recent ordinary
+/// frame. The same refusals as sign_last apply without a random draw.
+pub fn Writer.sign_last_deterministic(mut w: Writer, key: SigningKey) fails { SignRefusal } {
+    if w.signature_start == 0 { fail .NoFrame }
+    let sig = key.sign_deterministic(w.opener_id, w.last)?
+    insert_signature(mut w, sig)?
+}

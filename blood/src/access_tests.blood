@@ -1,0 +1,852 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The findings that forward access gives, by its table of steps, for a file without a profile or a sealed frame.
+priv fn runs_forward(f: Finding) -> bool {
+    match f.code {
+        .Repaired | .RepairFailed | .ConflictingDeclaration | .UnreferencedUnit | .BindingUnanchored
+            | .SuppressionUnmatched | .LabellingRefused | .CanonicalViolated => false
+        .DamagedFrame => f.reason != .Some(.BlobLength) && f.reason != .Some(.BlobDigest)
+        .MissingDependency => f.reason == .Some(.Value)
+        .IndexClaimFailed => f.reason != .Some(.SealedMembers) && f.reason != .Some(.IndexDigest) && f.reason != .Some(.IndexDirectory)
+        .ExceedsCapacity => f.reason != .Some(.TotalRebuilt)
+        _ => true
+    }
+}
+
+/// Whether forward access gives exactly the findings of the whole read that its table keeps.
+priv fn same_findings(forward: [Finding], whole: [Finding], held: bool) -> bool {
+    let kept: Vec<Finding> = []
+    for f in whole { if runs_forward(f) && !(held && f.code == .OpaqueTerm) { kept.push(f.clone()) } }
+    let given: Vec<Finding> = []
+    for f in forward {
+        if !runs_forward(f) { return false }
+        if !(held && f.code == .OpaqueTerm) { given.push(f.clone()) }
+    }
+    given == kept
+}
+
+/// The first field that differs outside the table of fields by access.
+priv fn access_difference(forward: ForwardResult, whole: Report) -> Option<str> {
+    // A whole read resumes at a parity frame after bytes that cannot be delimited.
+    if forward.end is .Torn | .Undelimitable && whole.end != forward.end { return .None }
+    if forward.end != whole.end { return .Some("end") }
+    if forward.left_out != whole.left_out { return .Some("left_out") }
+    if forward.visible != whole.visible { return .Some("visible") }
+    if !same_findings(forward.findings, whole.findings, false) { return .Some("file findings") }
+    if forward.segments.len() != whole.segments.len() { return .Some("segments") }
+    for i in 0..whole.segments.len() {
+        let a = forward.segments[i]
+        let b = whole.segments[i]
+        if a.offset != b.offset || a.length != b.length || a.items != b.items { return .Some("extent") }
+        if a.opener != b.opener || a.outcome != b.outcome || a.header_identifier != b.header_identifier { return .Some("opener") }
+        if a.registry_version != b.registry_version || a.hash_algorithm != b.hash_algorithm || a.profile != b.profile { return .Some("header") }
+        if a.authenticity != b.authenticity || a.committed_frames != b.committed_frames || a.anchored_frames != b.anchored_frames { return .Some("states") }
+        if !same_findings(a.findings, b.findings, false) { return .Some("segment findings") }
+        if a.content_digest != .Absent { return .Some("digest") }
+        if a.frames.len() != b.frames.len() { return .Some("frames") }
+        let unrun = false
+        // The commit that covers a broken frame releases its rows under whole access alone.
+        let held = false
+        for j in 0..b.frames.len() {
+            let x = a.frames[j]
+            let y = b.frames[j]
+            if y.link == .Broken && !y.transparent { held = b.committed_frames > 0 }
+            if x.position != y.position || x.offset != y.offset || x.length != y.length || x.frame_type != y.frame_type { return .Some("frame extent") }
+            if x.transparent != y.transparent || x.effective_identifier != y.effective_identifier { return .Some("identifier") }
+            if x.link != y.link || x.payload != y.payload || x.stored != y.stored || x.fold != y.fold { return .Some("frame state ${j}") }
+            if !same_findings(x.findings, y.findings, held) { return .Some("frame findings ${j}") }
+            if x.rebuilds.len() != y.rebuilds.len() { return .Some("rebuilds") }
+            for k in 0..x.rebuilds.len() {
+                if x.rebuilds[k].state != .NotRun || x.rebuilds[k].member != y.rebuilds[k].member { return .Some("rebuild") }
+                unrun = true
+            }
+        }
+        // Forward integrity omits what the rebuild and the unreferenced units would show.
+        if a.integrity != b.integrity && !(unrun && a.integrity == .IntactUnchecked) { return .Some("integrity") }
+    }
+    .None
+}
+
+priv fn mixed_segment(mut w: Writer) fails { Refused } {
+    w.iri_graph(IriGraph { iris: ["urn:p", "urn:s"], quads: [Quad { subject: 1, predicate: 0, object: 1, graph: .None }] })?
+    let _ = w.blob(b"clear", .Some("text/plain"))
+    let _ = w.chunked_blob(b"aabbc", 2, .None)?
+    let _ = w.external(b"away", .None)
+    suppress_term(mut w, b"\x82\x01\x00")
+    let _ = w.commit()
+}
+
+
+priv fn supplied_key() -> SealingInput {
+    SealingInput { segment_keys: [SegmentKey { key_id: [17; 32], segment_key: [7; 32] }] }
+}
+
+/// A forward read of the whole input. A depth refusal or the item limit ends it before the last byte.
+priv fn forward_whole(bytes: [u8], cap: Capacity, keys: VerificationKeys) -> ForwardResult fails { ForwardUnavailable, WireStop, LinkError, ReadStopped, SealingInputRefused } {
+    let live = ForwardRead.with_sealing(cap, keys, supplied_key())?
+    let at: u64 = 0
+    while at < bytes.len() {
+        let _ = live.next(bytes, mut at)?
+        // The walk ends at the byte that decides a depth refusal.
+        if live.result.end == .NotRead { break }
+    }
+    live.finish()?
+}
+
+/// Gives every frame the digest of its plain payload and the identifier that its fields have, so that a
+/// changed field reaches the checks after the link.
+priv fn relink(mut d: Vec<u8>) {
+    let keys = gts.hash.Contexts.new()
+    let w = gts.cbor.Walker.new()
+    let at: u64 = 0
+    let last: [u8; 32] = [0; 32]
+    let registry: u64 = 0
+    while at < d.len() {
+        let .Complete { end } = w.walk(d, at) else { return }
+        let p = at
+        if loose_kind(d, mut p) == .Some(HEADER) {
+            let j = judge_opener(mut w, d, at, end, false)
+            registry = j.fields.registry_version
+            last = keys.header_id(d[at..end])
+        } else if d[at] == 0x8b && d[at + 1] == 2 {
+            let e = read_envelope(mut w, d, at, end, registry, 1048576)
+            if e.storage == .Plain && e.digest is .Some(span) && e.payload is .Some(body) {
+                let digest = keys.payload_digest(d[body.from..body.to])
+                for i in 0..32 { d[span.from + i] = digest[i] }
+            }
+            if e.identifier is .Some(span) {
+                if compute_id(keys, d, e, last) is .Some(id) {
+                    for i in 0..32 { d[span.from + i] = id[i] }
+                }
+                if e.transparent != .Some(true) { last = stored_id(d, span) }
+            }
+        }
+        at = end
+    }
+}
+
+/// The first difference between the two accesses that the table does not allow.
+priv fn compare_access(
+    place: str, file: [u8], keys: VerificationKeys, mut first: Option<str>,
+) fails { ReadStopped, SealingInputRefused } {
+    if first is .Some(_) { return }
+    let whole = read_with_sealing(file, ReadOptions {}, keys, supplied_key())?
+    let live: Option<ForwardResult> = try { forward_whole(file, Capacity {}, keys)? }
+    let what: Option<str> = if live is .Some(l) { access_difference(l, whole) } else { Option<str>.Some("no forward result") }
+    if what is .Some(field) { first = .Some("${place}: ${field}") }
+}
+
+/// Compares the accesses on the file, on its prefixes and with bytes changed, one in every `step`. Each
+/// change is read as it stands, where it mostly breaks a link, and again with the links restored.
+priv fn compare_changes(
+    file: [u8], keys: VerificationKeys, step: u64,
+) -> Option<str> fails { ReadStopped, SealingInputRefused } {
+    let first: Option<str> = .None
+    compare_access("unchanged", file, keys, mut first)?
+    for n in 0..file.len() / step {
+        let i = n * step
+        compare_access("prefix ${i}", file[..i], keys, mut first)?
+        for flip in [0x01u8, 0x20, 0x80] {
+            let changed = file.to_vec()
+            changed[i] ^= flip
+            compare_access("byte ${i} flip ${flip}", changed, keys, mut first)?
+            relink(mut changed)
+            compare_access("byte ${i} flip ${flip} relinked", changed, keys, mut first)?
+        }
+    }
+    first
+}
+
+test "P7 forward access differs from whole access only by its table in clear files" {
+    let w = Writer.new()
+    mixed_segment(mut w)?
+    let file = w.finish_indexed(false)?
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    mixed_segment(mut next)?
+    append(mut file, next.finish())
+    assert compare_changes(file, VerificationKeys {}, 1)? == .None
+}
+
+test "P7 forward access differs from whole access only by its table in parity files" {
+    assert compare_changes(protected_blob(4), VerificationKeys {}, 1)? == .None
+}
+
+test "P7 forward access differs from whole access only by its table in sealed files" {
+    let sk: [u8; 32] = [7; 32]
+    let id: [u8; 32] = [17; 32]
+    let file = example_pack().finish_sealed(sk, id, b"units", 0)?
+    let whole = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, supplied_key())?
+    assert whole.segments[0].frames[1].fold == .Folded
+    assert compare_changes(file, VerificationKeys {}, 1)? == .None
+    // A repeated key, a wrong ordinal and a key that no reader holds.
+    let w = Writer.new()
+    clear_keys(mut w)
+    ciphertext(mut w, 5)
+    ciphertext(mut w, 2)
+    clear_keys(mut w)
+    let _ = w.commit()
+    assert compare_changes(w.finish(), VerificationKeys {}, 1)? == .None
+}
+
+/// An unknown item kind and an unknown frame type under each combination of the frame's flags.
+priv fn compare_unknown(registry: u8) fails { ReadStopped, SealingInputRefused, Refused } {
+    for critical in [0xf4u8, 0xf5] {
+        for transparent in [0xf4u8, 0xf5] {
+            let w = Writer.new()
+            let _ = w.blob(b"before", .None)
+            let at = w.out.len()
+            let c = std.bytes.Bytes.new()
+            c.push_bytes(b"\x81\x01")
+            let _ = emit(mut w, 77, c, b"new")
+            let _ = w.blob(b"after", .None)
+            suppress_term(mut w, b"\x82\x01\x00")
+            let _ = w.commit()
+            let frames = w.finish_indexed(false)?
+            frames[3] = registry
+            frames[at + 4] = critical
+            frames[at + 5] = transparent
+            let file = frames[..at].to_vec()
+            append(mut file, b"\x82\x18\x4d\x01")
+            append(mut file, frames[at..])
+            relink(mut file)
+            assert compare_changes(file, VerificationKeys {}, 1)? == .None
+        }
+    }
+}
+
+test "P7 forward access differs from whole access only by its table under an earlier registry" {
+    compare_unknown(2)?
+}
+
+test "P7 forward access differs from whole access only by its table under a later registry" {
+    compare_unknown(4)?
+}
+
+test "P7 both accesses count hidden suppression and sealed frames under an opener without links" {
+    let w = Writer.new()
+    let _ = w.blob(b"hidden", .None)
+    suppress_term(mut w, b"\x82\x01\x00")
+    ciphertext(mut w, 0)
+    let _ = w.commit()
+    let file = w.finish()
+    // A later registry can name a hash that this reader does not hold.
+    file[3] = 4
+    file[4] = 2
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    let _ = next.blob(b"new", .None)
+    let _ = next.commit()
+    append(mut file, next.finish())
+    let r = forward_whole(file, Capacity {}, VerificationKeys {})?
+    assert r.segments[0].outcome == .LinksUnavailable && r.segments[0].integrity == .NotChecked
+    assert r.visible.unfolded_suppress == 1 && r.visible.unopened_sealed == 1 && r.left_out == 4
+    assert compare_changes(file, VerificationKeys {}, 1)? == .None
+}
+
+test "P7 forward access differs from whole access only by its table in signed files" {
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let keys = VerificationKeys { held_keys: [key.held_key()] }
+    let w = Writer.new()
+    let _ = w.blob(b"one", .None)
+    w.sign_last_deterministic(key)?
+    suppress_term(mut w, b"\x82\x01\x00")
+    let _ = w.blob(b"two", .None)
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    assert compare_changes(w.finish(), keys, 97)? == .None
+}
+
+/// A content record with the shape of a frame type, whose integers are all `n`.
+priv fn shaped_content(kind: u64, n: u8) -> std.bytes.Bytes {
+    let c = std.bytes.Bytes.new()
+    let zero: [u8; 32] = [0; 32]
+    let shape = CONTENT[kind]
+    put_array(mut c, shape.len())
+    for i in 0..shape.len() {
+        let field = shape.byte(i)
+        if field == 'u' { c.push_byte(n) }
+        else if field == 'd' { put_bytes(mut c, zero) }
+        else if field == 'q' { c.push_bytes(b"\x82\x01"); put_bytes(mut c, zero) }
+        else if field == 'r' { c.push_bytes(b"\x80") }
+        else if field == 'p' { c.push_bytes(b"\x82\x82\x01"); put_bytes(mut c, zero); c.push_byte(n) }
+        else { c.push_bytes(b"\x81\x01") }
+    }
+    c
+}
+
+test "P7 a fault before a refused head decides every frame type alike under both accesses" {
+    let first: Option<str> = .None
+    let decided: u64 = 0
+    let refused: u64 = 0
+    let heads: [[u8]; 9] = [
+        b"", b"\x80", b"\x81", b"\x82", b"\x82\x81", b"\x81\x82\x01", b"\x83\x01", b"\x82\x81\x84\x01\x82", b"\x81\x01",
+    ]
+    for kind in 1..=LAST_FRAME_TYPE {
+        for n in 0u8..4 {
+            for head in heads {
+                for deep in [0u64, 1030] {
+                    let w = Writer.new()
+                    let _ = w.blob(b"before", .None)
+                    let p = std.bytes.Bytes.new()
+                    p.push_bytes(head)
+                    for i in 0..deep { p.push_byte(0x81) }
+                    if deep > 0 { p.push_byte(1) }
+                    let _ = emit(mut w, kind, shaped_content(kind, n), p)
+                    let end = w.out.len()
+                    let _ = w.blob(b"after", .None)
+                    let _ = w.commit()
+                    let _ = w.blob(b"tail", .None)
+                    let file = w.finish()
+                    for registry in [3u8, 2, 4] {
+                        file[3] = registry
+                        relink(mut file)
+                        if deep > 0 && registry == 3 {
+                            let f = read(file, ReadOptions {})?.segments[0].frames[1].clone()
+                            if f.payload == .Unchecked(.ExceedsCapacity) { refused += 1 }
+                            if f.payload == .Verified && f.fold == .Opaque(.Malformed) { decided += 1 }
+                        }
+                        // The link holds, is healed by the next frame, or fails after the change of its payload.
+                        for place in [0u64, 2, 40] {
+                            let d = file.clone()
+                            if place > 0 { d[end - place] ^= 1 }
+                            compare_access("type ${kind} content ${n} registry ${registry} place ${place}", d,
+                                VerificationKeys {}, mut first)?
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert first == .None
+    assert decided > 0 && refused > 0
+}
+
+test "P1 a parity geometry of a later registry gives no finding after the fold stops" {
+    for option in [1u8, 3] {
+        for registry in [4u8, 5] {
+            let w = Writer.new()
+            let digest = w.keys.unit_digest(b"one")
+            let c = std.bytes.Bytes.new()
+            c.push_bytes(b"\x82")
+            put_bytes(mut c, digest)
+            c.push_byte(0x81)
+            c.push_byte(option)
+            let _ = emit(mut w, BLOB, c, b"one")
+            let _ = emit(mut w, PARITY, shaped_content(PARITY, 2), b"")
+            let _ = w.commit()
+            let file = w.finish()
+            file[3] = registry
+            relink(mut file)
+            let f = read(file, ReadOptions {})?.segments[0].frames.clone()
+            if option == 1 {
+                assert f[0].fold == .Folded && f[1].fold == .Opaque(.UnknownFrameType)
+                assert f[1].findings.len() == 1 && f[1].findings[0].code == .UnknownEnumerationValue
+            } else {
+                // The content of the blob names an option that this reader does not hold.
+                assert f[0].fold == .Opaque(.UnsupportedCritical)
+                assert f[1].fold == .Opaque(.Stopped) && f[1].findings.is_empty()
+            }
+            let first: Option<str> = .None
+            compare_access("option ${option} registry ${registry}", file, VerificationKeys {}, mut first)?
+            assert first == .None
+        }
+    }
+}
+
+priv fn finding_count(findings: [Finding], code: FindingCode) -> u64 {
+    let n: u64 = 0
+    for f in findings { if f.code == code { n += 1 } }
+    n
+}
+
+test "P7 a commit releases the rows after a broken frame under whole access and never under forward access" {
+    let row = Quad { subject: 1, predicate: 0, object: 1, graph: .None }
+    for committed in [false, true] {
+        let w = Writer.new()
+        write_iris(mut w, ["urn:p", "urn:s"])
+        // The identifier of this frame names a predecessor that the file does not hold.
+        let broken: [u8; 32] = [9; 32]
+        w.last = broken
+        let _ = w.blob(b"broken", .None)
+        write_statements(mut w, 0, IriGraph { quads: [row] }, false, 0, 1)
+        if committed { let _ = w.commit() }
+        // The run of the broken frame is decided 4096 bytes past its end (P7 R5).
+        // This frame carries the input past that point.
+        let filler: Vec<u8> = Vec.filled(8192, 0x41)
+        let before_filler = w.out.len()
+        let _ = w.blob(filler, .None)
+        let file = w.finish()
+
+        let whole = read(file, ReadOptions {})?
+        let f = whole.segments[0].frames
+        assert f[1].link == .Broken && f[2].link == .Linked && f[2].fold == .Folded
+        assert finding_count(f[2].findings, .OpaqueTerm) == (if committed { 0u64 } else { 1 })
+        assert (whole.iri_graph is .Some(g) && g.quads.len() == 1) == committed
+
+        let live = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        let rows: u64 = 0
+        while at < file.len() {
+            let .Some(batch) = live.next(file, mut at)? else { continue }
+            for item in batch.items {
+                if item.value is .Row(.Quad(value)) {
+                    // Status 2 is held, and an empty list of open questions is settled.
+                    assert value == row && item.record.position == 3
+                    assert item.record.status == 2 && item.record.open.is_empty()
+                    assert at > before_filler
+                    rows += 1
+                }
+            }
+        }
+        let forward = live.finish()?
+        assert rows == 1
+        assert forward.segments[0].committed_frames == whole.segments[0].committed_frames
+        assert (forward.segments[0].committed_frames > 0) == committed
+        assert finding_count(forward.segments[0].frames[2].findings, .OpaqueTerm) == 1
+    }
+}
+
+test "P7 a stopped read keeps the row findings of each frame under forward access and reports none under whole access" {
+    let w = Writer.new()
+    write_iris(mut w, ["urn:p", "urn:s"])
+    // The subject is an id that no earlier terms frame defines.
+    write_statements(mut w, 0, IriGraph { quads: [Quad { subject: 7, predicate: 0, object: 1, graph: .None }] }, false, 0, 1)
+    let base = w.finish()
+    for mode in 0..4 {
+        let file = base.clone()
+        let options = ReadOptions {}
+        if mode == 1 {
+            options.capacity.items_per_read = 3
+            append(mut file, b"\x82\x04\x80")
+        } else if mode == 2 {
+            let deep: Vec<u8> = Vec.filled(1026, 0x81)
+            append(mut file, deep)
+        } else if mode == 3 {
+            options.failure = .Some(ReadFailure { offset: file.len(), length: 7 })
+        }
+        let whole = read(file, options)?
+        let live = ForwardRead.new(options.capacity.clone())
+        let at: u64 = 0
+        while at < file.len() {
+            let _ = live.next(file, mut at)?
+            if live.result.end == .NotRead { break }
+        }
+        let forward = if mode == 3 { live.fail_read(7)? } else { live.finish()? }
+        let stopped = mode > 0
+        assert forward.end == whole.end && (whole.end == .NotRead) == stopped
+        assert finding_count(forward.segments[0].frames[1].findings, .ForwardReference) == 1
+        assert finding_count(whole.segments[0].frames[1].findings, .ForwardReference) == (if stopped { 0u64 } else { 1 })
+        assert (whole.content is .None) == stopped
+        if stopped { assert whole.content_digest == .Absent && whole.blobs is .None }
+    }
+}
+/// A blob frame whose payload holds an acceptable resync item, and the offset of that item.
+priv fn write_carrier(mut w: Writer) -> u64 {
+    let start = w.out.len()
+    // Every offset used here takes two argument bytes, so the place does not move with its value.
+    let probe = Writer.new()
+    let guess = resync_item(1000)
+    let _ = probe.blob(guess, .None)
+    let place = start + probe.out.len() - 11 - 34 - 1 - guess.len()
+    let payload = resync_item(place)
+    while payload.len() < guess.len() { payload.push_byte(0) }
+    let _ = w.blob(payload, .None)
+    place
+}
+
+/// Reads a carrier `Q1`, the item, and a linked blob `Q2` when `after` is set. A second segment at the
+/// carried resync item shows that the item lost framing.
+priv fn after_carrier(registry: u8, item: [u8], after: bool) -> (Report, u64) fails { ReadStopped } {
+    let w = Writer.new()
+    w.out.set(3, registry)
+    w.last = w.keys.header_id(w.out)
+    w.opener_id = w.last
+    let _ = w.blob(b"T".to_vec(), .None)
+    // The filler frame takes the carrier past offset 256.
+    let filler: Vec<u8> = Vec.filled(256, 0x41)
+    let _ = w.blob(filler, .None)
+    let place = write_carrier(mut w)
+    w.out.push_bytes(item)
+    if after { let _ = w.blob(b"Q2", .None) }
+    let file = w.finish()
+    assert file[place..place + 20] == gts.hash.SCAN_PATTERN[..]
+    (read(file, ReadOptions {})?, place)
+}
+
+test "P1 only an item whose structure fails loses framing and scans the item before it" {
+    let locator = b"\x82\x06\x1b\x00\x00\x00\x00\x00\x00\x00\x01"
+    let nothing: Vec<u8> = []
+    // The registry of the segment, the item, whether a linked frame follows, whether framing is lost.
+    let cases: [(u8, Vec<u8>, bool, bool)] = [
+        (3, move nothing, true, false),
+        // A kind outside version 1 fails under version 1 only, and its grammar is no term of the test.
+        (1, b"\x82\x07\x01".to_vec(), true, true),
+        (2, b"\x82\x07\x01".to_vec(), true, false),
+        (3, b"\x82\x07\x01".to_vec(), true, false),
+        (4, b"\x82\x07\x01".to_vec(), true, false),
+        (1, locator.to_vec(), true, true),
+        (2, locator.to_vec(), true, false),
+        (3, b"\x82\x06\x01".to_vec(), true, false),
+        (4, b"\x82\x06\x01".to_vec(), true, false),
+        // A closing kind of version 1 keeps its grammar in every segment.
+        (3, b"\x82\x05\x01".to_vec(), true, true),
+        (4, b"\x82\x05\x01".to_vec(), true, true),
+        // A well-formed closing item out of place passes, and its claim is not judged here.
+        (3, locator.to_vec(), true, false),
+        (4, locator.to_vec(), true, false),
+        (3, b"\x82\x04\x80".to_vec(), true, false),
+        // The first generation begins with a map. Another generation gives an unreadable opener.
+        (3, b"\xa0".to_vec(), true, true),
+        (4, b"\xa0".to_vec(), true, true),
+        (3, b"\x87\x01\x03\x03\x01\x81\x01\x81\x01\x81\x01".to_vec(), false, true),
+        // A second file joined at its header, and a resync item that states another place.
+        (3, PLAIN.to_vec(), false, false),
+        (3, resync_item(1).view_of().to_vec(), false, false),
+        // Bytes that cannot be delimited and an incomplete item.
+        (3, b"\x1c".to_vec(), false, true),
+        (3, b"\x8b\x02\x0e".to_vec(), false, true),
+    ]
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        let (r, place) = after_carrier(c.0, c.1, c.2)?
+        let carried = false
+        for s in r.segments { if s.offset == place { carried = true } }
+        if carried != c.3 { wrong |= 1 << i }
+        if !c.3 && c.2 {
+            // Without a scan the segment holds every frame, each linked.
+            if r.segments.len() != 1 || r.segments[0].frames.len() != 4 { wrong |= 1 << i + 16 }
+            for f in r.segments[0].frames { if f.link != .Linked { wrong |= 1 << i + 32 } }
+        }
+    }
+    assert wrong == 0
+    let (foreign, _) = after_carrier(4, b"\x82\x07\x01", true)?
+    let found = foreign.segments[0].findings
+    assert found.len() == 2 && found[0].code == .UnsupportedRegistryVersion
+    assert found[1].code == .UnknownEnumerationValue && found[1].reason == .Some(.UnknownItemKind)
+}
+
+test "P1 a frame loses framing by its fields and its link and never by its payload" {
+    // Each case changes the last frame of the segment, which follows the carrier.
+    let results: Vec<bool> = []
+    for case in 0..6 {
+        let w = Writer.new()
+        let filler: Vec<u8> = Vec.filled(256, 0x41)
+        let _ = w.blob(filler, .None)
+        let place = write_carrier(mut w)
+        let at = w.out.len()
+        if case == 4 { let _ = emit(mut w, PARITY, shaped_content(PARITY, 1), b"") }
+        else { let _ = w.blob(b"body", .None) }
+        let file = w.finish()
+        let end = file.len()
+        // The payload of the blob ends before the identifier (34 bytes) and the empty signature list.
+        if case == 1 { file[end - 36] ^= 1 }
+        // The critical flag of a blob is true by its type.
+        if case == 2 { file[at + 3] = 0xf4; relink(mut file) }
+        // The stored identifier itself, with no later frame as a witness.
+        if case == 3 { file[end - 2] ^= 1 }
+        if case == 4 { file[at + 3] = 0xf5; relink(mut file) }
+        if case == 5 {
+            // A content of a floating point number, which the closed grammar admits in no item.
+            let d = file[..at + 5].to_vec()
+            append(mut d, b"\xf9\x00\x00")
+            append(mut d, file[at + 41..])
+            file = move d
+        }
+        let r = read(file, ReadOptions {})?
+        let carried = false
+        for s in r.segments { if s.offset == place { carried = true } }
+        results.push(carried)
+        if case == 1 { assert r.segments[0].frames[2].payload == .Damaged && r.segments[0].frames[2].link == .Linked }
+    }
+    assert results == [false, false, true, true, true, true]
+}
+
+test "P1 a scan starts after the first byte of the item before and never enters a frame healed by the lost item" {
+    // The item before the lost bytes is itself an acceptable resync item.
+    let file = PLAIN.to_vec()
+    append(mut file, resync_item(11))
+    let tail = file.len()
+    file.push(0x1c)
+    let r = read(file, ReadOptions {})?
+    assert r.segments.len() == 2 && r.segments[1].offset == 11
+    assert r.findings.len() == 1 && r.findings[0].offset == .Some(tail) && r.findings[0].length == .Some(1)
+    for healed in [false, true] {
+        let w = Writer.new()
+        let filler: Vec<u8> = Vec.filled(256, 0x41)
+        let _ = w.blob(filler, .None)
+        let place = write_carrier(mut w)
+        let at = w.out.len()
+        let _ = w.blob(b"witness", .None)
+        let d = w.finish()
+        // The witness links to the computed identifier of the carrier and fails by its critical flag.
+        d[at + 3] = 0xf4
+        relink(mut d)
+        if healed { d[at - 2] ^= 1 }
+        let s = read(d, ReadOptions {})?.segments.clone()
+        if healed {
+            assert s.len() == 1 && s[0].frames[1].link == .Healed && s[0].frames.len() == 3
+        } else { assert s.len() == 2 && s[1].offset == place }
+    }
+}
+
+test "P1 a clear payload is refused for depth only where its check and the order of its rules leave room" {
+    let arrays: Vec<u8> = Vec.filled(1030, 0x81)
+    let typed: Vec<u8> = b"\x82\xa0".to_vec()
+    append(mut typed, arrays)
+    let trailing: Vec<u8> = b"\x80".to_vec()
+    append(mut trailing, arrays)
+    // Sound, broken link, field rule, stopped fold, damaged payload, bytes after the one item.
+    let wrong: u64 = 0
+    for case in 0..6 {
+        let w = Writer.new()
+        if case == 3 { let c = std.bytes.Bytes.new(); c.push_byte(0x80); let _ = emit(mut w, 99, c, b"") }
+        if case == 1 { w.last = [9; 32] }
+        let content = std.bytes.Bytes.new()
+        content.push_bytes(b"\x81\x01")
+        let at = w.out.len()
+        let _ = emit(mut w, 6, content, if case == 5 { trailing } else { typed })
+        if case == 2 { w.out.set(at + 3, 0xf4) }
+        let file = w.finish()
+        if case == 3 { file[3] = 4; file[13 + 2] = 0xf5; relink(mut file) }
+        if case == 2 { relink(mut file) }
+        if case == 4 { file[file.len() - 36] ^= 1 }
+        let s = read(file, ReadOptions {})?.segments[0].clone()
+        let f = s.frames[s.frames.len() - 1].clone()
+        // No commit follows, which the last frame states.
+        f.findings.retain { x => x.code != .UncommittedTail }
+        let depth: u64 = 0
+        let wrong_type: u64 = 0
+        for x in f.findings {
+            if x.reason == .Some(.NestingDepth) { depth += 1 }
+            if x.reason == .Some(.WrongType) { wrong_type += 1 }
+        }
+        // The typed error, the refusal, the state of the payload and the number of findings.
+        let right = match case {
+            0 => wrong_type == 1 && depth == 0 && f.payload == .Verified && f.findings.len() == 1
+            1 => wrong_type == 0 && depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.findings.len() == 2 && f.link == .Broken
+            2 => wrong_type == 0 && depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.findings.len() == 2 && f.link == .Linked
+            3 => wrong_type == 0 && depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.findings.len() == 1
+            4 => wrong_type == 0 && depth == 0 && f.payload == .Damaged && f.findings.len() == 1
+            _ => wrong_type == 0 && depth == 0 && f.payload == .Verified && f.findings.len() == 1 && f.findings[0].code == .MalformedValue
+        }
+        if !right { wrong |= 1 << case }
+    }
+    assert wrong == 0
+}
+/// The findings of one quads frame over an IRI (id 0), a blank node (1), an integer (2) and an
+/// unreadable triple (3), given as rows of subject, predicate and object.
+priv fn row_findings(rows: [[u8; 3]]) -> Report fails { Refused, ReadStopped } {
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:a"), .Blank(b"b".to_vec()), .Value(.Uint(7))], [])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x03\x81\x82\x04\x01\x02\x01")
+    // The predicate of the triple is the blank node.
+    let _ = emit(mut w, 1, c, b"\x82\x81\x84\x04\x81\x00\x81\x01\x81\x00\x80")
+    // One predicate value for all rows keeps the runs apart from the question.
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x84\x81\x82\x81\x01")
+    put_uint(mut p, rows.len())
+    let runs: Vec<(u8, u64)> = []
+    for r in rows {
+        if runs.len() > 0 && runs[runs.len() - 1].0 == r[1] { runs[runs.len() - 1].1 += 1 }
+        else { runs.push((r[1], 1)) }
+    }
+    put_array(mut p, runs.len())
+    for r in runs {
+        put_array(mut p, 2)
+        put_uint(mut p, r.0.to_u64())
+        put_uint(mut p, r.1)
+    }
+    for column in [2u64, 0] {
+        put_array(mut p, rows.len())
+        let last: u8 = 0
+        for r in rows {
+            let v = r[column]
+            if v >= last { put_uint(mut p, (v - last).to_u64()) } else { p.push_byte(0x20 + (last - v - 1)) }
+            last = v
+        }
+    }
+    quad_frame(mut w, rows.len(), p)
+    let _ = w.commit()
+    read(w.finish(), ReadOptions {})?
+}
+
+test "P3 the first condition that holds drops or holds a row and a frame reports each code once" {
+    // Subject, predicate and object of one row, then the counts of forward_reference, opaque_term and
+    // position_constraint, the lines, and whether the content digest is present.
+    let cases: [(Vec<[u8; 3]>, u64, u64, u64, u64, bool)] = [
+        ([[0u8, 0, 2]].to_vec(), 0, 0, 0, 1, true),
+        // An undefined id comes before an unreadable term and before a position rule.
+        ([[3u8, 0, 9]].to_vec(), 1, 0, 0, 0, true),
+        ([[0u8, 1, 9]].to_vec(), 1, 0, 0, 0, true),
+        // An unreadable term comes before a position rule, and holds the row.
+        ([[0u8, 1, 3]].to_vec(), 0, 1, 0, 0, false),
+        ([[2u8, 0, 0]].to_vec(), 0, 0, 1, 0, true),
+        // Two rows of each kind and one sound row.
+        ([[0u8, 0, 9], [1, 0, 9], [0, 0, 3], [1, 0, 3], [2, 0, 0], [2, 0, 1], [0, 0, 0]].to_vec(), 1, 1, 1, 1, false),
+    ]
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        let r = row_findings(c.0)?
+        let f = r.segments[0].frames[2].findings
+        let .Some(fold) = r.content else { fail BadIndexFixture {} }
+        let right = finding_count(f, .ForwardReference) == c.1 && finding_count(f, .OpaqueTerm) == c.2
+            && finding_count(f, .PositionConstraint) == c.3 && f.len() == c.1 + c.2 + c.3
+            && fold.lines.len() == c.4 && (r.content_digest is .Present(_)) == c.5
+        if !right { wrong |= 1 << i }
+    }
+    assert wrong == 0
+}
+
+test "P3 unreadable terms keep their ids and a frame reports each of the three codes once" {
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:s"), .Blank(b"b".to_vec())], [])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x02\x83\x82\x02\x02\x82\x04\x04\x82\x01\x01\x02\x10")
+    let p = std.bytes.Bytes.new()
+    // Ids 2 and 3 have lexical forms that are not UTF-8.
+    p.push_bytes(b"\x82\x83\x87\x02\x82\x00\x00\x82\x01\x01\x42\xff\xfe\x82\x01\x01\x82\x00\x00\x80")
+    // Ids 4 and 5 name a later id. Ids 6 and 7 have a blank node as predicate.
+    p.push_bytes(b"\x84\x04\x84\x00\x00\x00\x00\x84\x00\x00\x01\x01\x84\x18\x64\x18\x64\x00\x00")
+    p.push_bytes(b"\x84\x01\x81\x00\x81\x05\x45urn:o\x80")
+    let _ = emit(mut w, 1, c, p)
+    // The objects are ids 8, 2, 4 and 6.
+    quad_frame(mut w, 4, b"\x84\x81\x82\x81\x01\x04\x81\x82\x00\x04\x84\x08\x25\x02\x02\x84\x00\x00\x00\x00")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let f = r.segments[0].frames
+    assert f[1].fold == .Folded && f[1].findings.len() == 3
+    for code in [FindingCode.IllFormedTerm, FindingCode.ForwardReference, FindingCode.PositionConstraint] {
+        assert finding_count(f[1].findings, code) == 1
+    }
+    assert f[2].findings.len() == 1 && f[2].findings[0].code == .OpaqueTerm
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    // The IRI after the unreadable terms still has id 8.
+    assert fold.lines.len() == 1 && fold.terms.contains(ContentTerm.Iri("urn:o"))
+    assert r.content_digest == .Absent
+}
+
+test "P3 a binding or an entry with a triple leaf that breaks a position rule is held at any depth" {
+    let pair = std.bytes.Bytes.new()
+    pair.push_bytes(b"\x82\x02\x82")
+    let absent: [u8; 32] = [5; 32]
+    put_bytes(mut pair, absent)
+    pair.push_bytes(b"\x41u")
+    // Ids 0, 1 and 2 are an IRI, a blank node and an integer.
+    let iri: Vec<u8> = b"\x82\x01\x00".to_vec()
+    let blank: Vec<u8> = b"\x82\x01\x01".to_vec()
+    let number: Vec<u8> = b"\x82\x01\x02".to_vec()
+    let away: Vec<u8> = pair.view_of().to_vec()
+    let triple: Vec<u8> = b"\x82\x03\x83".to_vec()
+    for part in [iri.clone(), iri.clone(), away.clone()] { append(mut triple, part) }
+    let cases: [(Vec<u8>, Vec<u8>, bool)] = [
+        (iri.clone(), iri.clone(), false), (blank.clone(), iri.clone(), false), (away.clone(), iri.clone(), false),
+        (number.clone(), iri.clone(), true), (triple.clone(), iri.clone(), true),
+        (iri.clone(), blank.clone(), true), (iri.clone(), number.clone(), true),
+        (iri.clone(), away.clone(), true), (iri.clone(), triple.clone(), true),
+    ]
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        for deep in [0u64, 1, 300] {
+            let leaf: Vec<u8> = []
+            for j in 0..deep {
+                append(mut leaf, b"\x82\x03\x83")
+                append(mut leaf, iri)
+                append(mut leaf, iri)
+            }
+            append(mut leaf, b"\x82\x03\x83")
+            append(mut leaf, c.0)
+            append(mut leaf, c.1)
+            append(mut leaf, away)
+            for binding in [false, true] {
+                let w = Writer.new()
+                let _ = w.term_quads([.Iri("urn:a"), .Blank(b"b".to_vec()), .Value(.Uint(7))], [])?
+                if binding {
+                    let digest = w.blob(b"blob", .None)
+                    let content = std.bytes.Bytes.new()
+                    content.push_bytes(b"\x81\x01")
+                    let p = std.bytes.Bytes.new()
+                    p.push_bytes(b"\x81\x82")
+                    p.push_bytes(leaf)
+                    p.push_bytes(b"\x82\x01\x82\x01")
+                    put_bytes(mut p, digest)
+                    let _ = emit(mut w, 6, content, p)
+                } else { suppress_term(mut w, leaf) }
+                let _ = w.commit()
+                let r = read(w.finish(), ReadOptions {})?
+                let f = r.segments[0].frames[if binding { 2u64 } else { 1 }].clone()
+                let held = finding_count(f.findings, .OpaqueTerm) == 1 && r.content_digest == .Absent
+                if f.fold != .Folded || held != c.2 { wrong |= 1 << i }
+            }
+        }
+    }
+    assert wrong == 0
+}
+
+test "P3 a refused weight forms no whole nested term" {
+    // The whole texts of these terms together exceed 16 GB. Their ids take three columns of small integers.
+    let n: u64 = 60000
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:a")], [])?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x01\x81\x82\x04")
+    put_uint(mut c, n)
+    c.push_bytes(b"\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x04")
+    for column in 0..3 {
+        put_array(mut p, n)
+        for i in 0..n { put_uint(mut p, if column == 2 { i } else { 0 }) }
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    let row = std.bytes.Bytes.new()
+    row.push_bytes(b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81")
+    put_uint(mut row, n)
+    row.push_bytes(b"\x81\x00")
+    quad_frame(mut w, 1, row)
+    let _ = w.commit()
+    // No credit is left for a call of L1.
+    let cap = Capacity { labelled_bytes_per_read: 100000, labelling_units: 0 }
+    let r = read(w.finish(), ReadOptions { capacity: cap })?
+    assert r.findings.len() == 1 && r.findings[0].code == .LabellingRefused
+    assert r.findings[0].reason == .Some(.RefusalWeight) && r.findings[0].position is .None
+    assert r.segments[0].findings.len() == 1 && r.segments[0].findings[0].reason == .Some(.RefusalWeight)
+    assert r.content is .Some(fold) && fold.lines.len() == 1
+}
+
+priv fn plain_row(s: u64, p: u64, o: u64) -> Quad { Quad { subject: s, predicate: p, object: o, graph: .None } }
+
+test "P3 no vocabulary changes a fold and a writer declares arrival for terms and rows out of order" {
+    let rdf = [
+        "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+        "http://www.w3.org/2002/07/owl#sameAs", "urn:x", "urn:y",
+    ]
+    let plain = ["urn:a", "urn:b", "urn:c", "urn:x", "urn:y"]
+    let quads: [Quad] = [plain_row(4, 2, 3), plain_row(3, 1, 4), plain_row(3, 0, 1), plain_row(4, 2, 4)]
+    for i in 0..2 {
+        let names: Vec<str> = []
+        for n in if i == 0 { rdf } else { plain } { names.push(n.clone()) }
+        let w = Writer.new()
+        // The terms and the rows are written from the last to the first.
+        let terms: Vec<WriteTerm> = []
+        for j in 0..5 { terms.push(.Iri(names[4 - j].clone())) }
+        let rows: Vec<Quad> = []
+        for q in quads { rows.push(plain_row(4 - q.subject, 4 - q.predicate, 4 - q.object)) }
+        let _ = w.term_quads(terms, rows)?
+        let _ = w.commit()
+        let r = read(w.finish(), ReadOptions {})?
+        assert faults(r).is_empty()
+        let .Some(g) = r.iri_graph else { fail BadIndexFixture {} }
+        for j in 0..5 { assert g.iris[j] == names[j] }
+        assert g.quads.len() == 4 && r.visible_content is .Some(v) && v.lines == 4
+        for q in quads { assert g.quads.contains(q) }
+    }
+}

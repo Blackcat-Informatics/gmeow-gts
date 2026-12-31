@@ -1,0 +1,365 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The byte string must remain fixed throughout one query. Return
+/// exactly the requested bytes or None if the range cannot be read.
+pub service RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>>
+}
+
+/// A range source backed by a caller-owned input.
+pub layer RangeSource.Bytes(data: [u8]): RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> {
+        if offset > data.len() || length > data.len() - offset { return .None }
+        .Some(range_bytes(data[offset..offset + length]))
+    }
+}
+
+/// P2 range_reason. The first failed step determines the reason.
+@derive(Copy, Eq, Show)
+pub enum RangeReason {
+    Locator
+    IndexItem
+    Offsets
+    Header
+    Identifier
+    Payload
+    IndexClaims
+    Sealed
+    FrameType
+    Contradiction
+    Capacity
+    Query
+    Value
+    Placement
+    Read
+}
+
+/// The P2 `range_reason` code.
+pub fn RangeReason.code(reason: RangeReason) -> u64 {
+    match reason {
+        .Locator => 1
+        .IndexItem => 2
+        .Offsets => 3
+        .Header => 4
+        .Identifier => 5
+        .Payload => 6
+        .IndexClaims => 7
+        .Sealed => 8
+        .FrameType => 9
+        .Contradiction => 10
+        .Capacity => 11
+        .Query => 12
+        .Value => 13
+        .Placement => 14
+        .Read => 15
+    }
+}
+
+/// The locally established header and index offsets. The count is
+/// present only after local verification of the index.
+@derive(Copy, Eq, Show)
+pub struct RangeScope {
+    pub header_offset: u64
+    pub index_offset: u64
+    pub frame_count: Option<u64> = .None
+}
+
+/// A target names the default graph, an IRI graph or a unit digest.
+pub enum RangeTarget {
+    Graph(Option<str>)
+    Unit(Vec<u8>)
+}
+
+/// The segment end is exclusive. Suppression applies only to rows.
+pub struct RangeQuery {
+    pub segment_end: u64
+    pub target: RangeTarget
+    pub suppression: bool = false
+}
+
+/// A direct term, a lexical reference with its P3 form and
+/// qualifier, or a reference to a typed octet value. Datatype ids
+/// and triple components index the answer's term table.
+@derive(Eq, Show)
+pub enum RangeTerm {
+    Direct(ContentTerm)
+    LiteralRef { digest: [u8; 32], length: u64, form: u64, datatype: Option<u64>, language: Option<str> }
+    ValueRef { digest: [u8; 32], length: u64 }
+}
+
+/// A row, or the bytes of a unit.
+pub enum RangeValue {
+    Row(ContentLine)
+    Unit(Vec<u8>)
+}
+
+/// An occurrence in wire order. Row indexes start at zero. The
+/// visibility is present only on rows queried with suppression.
+pub struct RangeItem {
+    pub position: u64
+    pub member: Option<u64> = .None
+    pub index: u64 = 0
+    pub by_reference: bool = false
+    pub visible: Option<bool> = .None
+    pub value: RangeValue
+}
+
+/// A local answer establishes neither chain membership nor absence.
+/// A present reason means unknown and always leaves items empty.
+pub struct RangeAnswer {
+    pub query: RangeQuery
+    pub capacity: Capacity
+    pub scope: Option<RangeScope> = .None
+    pub reason: Option<RangeReason> = .None
+    pub items: Vec<RangeItem> = []
+    pub terms: Vec<RangeTerm> = []
+    pub ranges: Vec<gts.cbor.Span> = []
+    pub charged: u64 = 0
+}
+
+/// Append the P7 answer. The read trace and delivered bytes are
+/// separate evidence and never enter the seven fields.
+pub fn RangeAnswer.encode(a: RangeAnswer, mut out: std.bytes.Bytes) {
+    put_array(mut out, 7)
+    put_uint(mut out, REGISTRY_VERSION)
+    put_capacity(mut out, a.capacity, 3)
+    put_array(mut out, 3)
+    put_uint(mut out, a.query.segment_end)
+    put_array(mut out, 2)
+    match a.query.target {
+        .Unit(digest) => {
+            put_uint(mut out, 2)
+            put_bytes(mut out, digest)
+        }
+        .Graph(name) => {
+            put_uint(mut out, 1)
+            if name is .Some(text) {
+                out.push_bytes(b"\x82\x02")
+                gts.cbor.push_head(mut out, gts.cbor.TEXT, text.len())
+                out.push_str(text)
+            } else { encode_option(mut out, .None) }
+        }
+    }
+    put_bool(mut out, a.query.suppression)
+    if a.reason is .Some(why) {
+        put_uint(mut out, 2)
+        encode_option(mut out, .Some(why.code()))
+    } else {
+        put_uint(mut out, 1)
+        encode_option(mut out, .None)
+    }
+    if a.scope is .Some(s) {
+        out.push_bytes(b"\x82\x02\x83")
+        put_uint(mut out, s.header_offset)
+        put_uint(mut out, s.index_offset)
+        encode_option(mut out, s.frame_count)
+    } else { encode_option(mut out, .None) }
+    put_array(mut out, a.items.len())
+    for item in a.items {
+        put_array(mut out, 5)
+        put_uint(mut out, item.position)
+        encode_option(mut out, item.member)
+        put_uint(mut out, item.index)
+        put_bool(mut out, item.by_reference)
+        if item.visible is .Some(visible) {
+            encode_option(mut out, .Some(if visible { 1 } else { 2 }))
+        } else { encode_option(mut out, .None) }
+    }
+}
+
+priv struct Sparse {
+    result: RangeAnswer
+    keys: gts.hash.Contexts
+    cache: Map<u64, Vec<u8>> = Map.new()
+    offsets: Vec<u64> = []
+    index: u64 = 0
+    h0: [u8; 32] = [0; 32]
+    /// The version that the opener declares. Every value of the segment is judged against it.
+    registry: u64 = REGISTRY_VERSION
+    structural: bool = false
+    sealed: bool = false
+    placed: Vec<(u64, u64)> = []
+    verified: Map<u64, LocalFrame> = Map.new()
+    base: Option<u64> = .Some(0)
+    bases: Vec<Option<u64>> = []
+    spellings: Spellings = Spellings {}
+    formed: Budget
+    walker: gts.cbor.Walker = gts.cbor.Walker.new()
+}
+
+priv fn range_charge(mut r: Sparse, n: u64) fails { RangeReason } {
+    if n > r.result.capacity.decoded_bytes_per_read - r.result.charged { fail .Capacity }
+    r.result.charged += n
+}
+
+/// The procedure repeats whole CBOR heads, strings and tails at
+/// identical positions when promoting a head to a local verification.
+priv fn fetch_range(
+    mut r: Sparse, at: u64, n: u64, mut out: std.bytes.Bytes,
+) needs { RangeSource } fails { RangeReason } {
+    if n == 0 { return }
+    if r.cache.get_view(at) is .Some(bytes) {
+        if bytes.len() != n { fail .Payload }
+        out.push_bytes(bytes.view_of())
+        return
+    }
+    range_charge(mut r, n)?
+    r.result.ranges.push(gts.cbor.Span { from: at, to: at + n })
+    let .Some(bytes) = RangeSource.fetch(at, n) else { fail .Read }
+    if bytes.len() != n { fail .Read }
+    out.push_bytes(bytes)
+    r.cache.insert(at, move bytes)
+}
+
+/// Read a head in two charges, first its initial byte and then its
+/// argument. Never cross the item boundary or prefetch a later head.
+priv fn range_head(
+    mut r: Sparse, mut at: u64, end: u64, mut out: std.bytes.Bytes, why: RangeReason,
+) -> gts.cbor.Head needs { RangeSource } fails { RangeReason } {
+    if at >= end { fail why }
+    let start = out.len()
+    fetch_range(mut r, at, 1, mut out)?
+    at += 1
+    let info = out.view_of()[start] & 31
+    if info >= 24 && info <= 27 {
+        let n: u64 = 1 << (info - 24).to_u64()
+        if n > end - at { fail why }
+        fetch_range(mut r, at, n, mut out)?
+        at += n
+    }
+    let .Whole(h) = gts.cbor.read_head(out, start) else { fail why }
+    h
+}
+
+/// Cross a CBOR item without materializing skipped strings. The
+/// wire cursor and the length of the captured bytes are independent.
+priv fn range_field(
+    mut r: Sparse, mut at: u64, end: u64, mut out: std.bytes.Bytes,
+    strings: bool, depth: u64, why: RangeReason,
+) -> gts.cbor.Head needs { RangeSource } fails { RangeReason } {
+    let first = range_head(mut r, mut at, end, mut out, why)?
+    walk_range(mut r, mut at, end, mut out, strings, depth, why, first)?
+    first
+}
+
+priv fn walk_range(
+    mut r: Sparse, mut at: u64, end: u64, mut out: std.bytes.Bytes,
+    strings: bool, depth: u64, why: RangeReason, first: gts.cbor.Head,
+) needs { RangeSource } fails { RangeReason } {
+    let h = first
+    loop {
+        let .Some(done) = r.walker.step(h, depth) else { fail why }
+        if (h.major == gts.cbor.BYTES || h.major == gts.cbor.TEXT) && h.info != 31 {
+            if h.arg > end - at { fail why }
+            if strings { fetch_range(mut r, at, h.arg, mut out)? }
+            at += h.arg
+        }
+        if done { return }
+        h = range_head(mut r, mut at, end, mut out, why)?
+    }
+}
+
+priv fn head_is(h: gts.cbor.Head, major: u8, value: u64) -> bool {
+    h.major == major && h.arg == value && h.is_shortest()
+}
+
+priv fn range_payload(
+    mut r: Sparse, mut at: u64, end: u64, mut out: std.bytes.Bytes, why: RangeReason,
+) -> u64 needs { RangeSource } fails { RangeReason } {
+    let h = range_head(mut r, mut at, end, mut out, why)?
+    if h.major != gts.cbor.BYTES || h.info == 31 { fail .Payload }
+    if h.arg > end - at { fail why }
+    h.arg
+}
+
+priv fn range_limits(r: Sparse, stored: u64, decoded: u64) fails { RangeReason } {
+    if stored > r.result.capacity.stored_bytes_per_frame || decoded > r.result.capacity.decoded_bytes_per_frame {
+        fail .Capacity
+    }
+}
+
+/// Decoded bytes and content of one locally verified frame. Retain
+/// the storage kind to refuse a second hop even on a cache hit.
+priv struct LocalFrame {
+    kind: u64
+    direct: bool
+    content: Vec<u8>
+    decoded: Vec<u8>
+    members: Vec<Member> = []
+    facts: FrameFacts = FrameFacts {}
+}
+
+priv fn sparse_directory(mut r: Sparse, length: u64) -> Claims needs { RangeSource } fails { RangeReason } {
+    let q = sparse_locator(mut r, length)?
+    let end = r.result.query.segment_end - 11
+    let at = q
+    let index = sparse_index(mut r, mut at, end)?
+    let walked: Vec<u64> = [q, at]
+    let offsets = after_index(mut r, mut at, end, mut walked)?
+    sparse_offsets(mut r, offsets, walked)?
+    sparse_opener(mut r, q)?
+    if r.result.query.target is .Unit(digest) && digest.len() != 32 { fail .Query }
+    let before = sparse_predecessor(mut r, r.index)?
+    let e = local_envelope(mut r, index, before)?
+    let f = local_payload(mut r, index, e, 0)?
+    let .Ok(c) = try { index_payload(f.content, f.decoded, f.kind == STRUCTURAL_INDEX, r.registry)? } else {
+        fail .Payload
+    }
+    r.result.scope = .Some(RangeScope { header_offset: r.offsets[0], index_offset: q, frame_count: .Some(c.count) })
+    sparse_claims(mut r, c)?
+    sparse_place(mut r, c)?
+    c
+}
+
+/// A series of queries over one stable file. A cancelled query
+/// terminates this read. Answers already delivered remain usable.
+pub struct SparseRead {
+    priv length: u64
+    priv capacity: Capacity
+    priv stopped: bool = false
+}
+
+/// Start a series of queries over a file of the given length.
+pub fn SparseRead.new(length: u64,move capacity: Capacity) -> SparseRead {
+    SparseRead { length,capacity }
+}
+
+/// Read the rows or unit occurrences named by a segment's index and heads.
+/// The source must supply one stable file of the stated length.
+/// Cancellation at LOCATE stops without an answer. A failed check
+/// returns an unknown answer with the trace up to that check.
+pub fn read_by_range(
+    length: u64, move query: RangeQuery, move capacity: Capacity,
+) -> RangeAnswer needs { RangeSource, ReadSignal } fails { ReadStopped } {
+    let reader = SparseRead.new(length,move capacity)
+    reader.next(move query)?
+}
+
+/// Observe the signal once at LOCATE, even for an invalid segment end.
+/// After cancellation every later call fails without consulting the source.
+pub fn SparseRead.next(mut reader: SparseRead,move query: RangeQuery)
+    -> RangeAnswer needs { RangeSource,ReadSignal } fails { ReadStopped } {
+    if reader.stopped || ReadSignal.cancelled(.None,false) {
+        reader.stopped = true
+        fail .Cancelled
+    }
+    let capacity = reader.capacity.clone()
+    let length = reader.length
+    let formed = Budget { limit: capacity.formed_bytes_per_read }
+    let r = Sparse { formed, result: RangeAnswer { query, capacity }, keys: gts.hash.Contexts.new() }
+    let result = try {
+        let c = sparse_directory(mut r, length)?
+        if r.result.query.target is .Unit(_) { sparse_units(mut r, c)? }
+        else { sparse_graph(mut r, c)? }
+    }
+    if result is .Err(reason) {
+        r.result.reason = .Some(reason)
+        r.result.items.clear()
+        r.result.terms.clear()
+    }
+    r.result
+}

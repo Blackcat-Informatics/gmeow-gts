@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-// Regression guard for #5: the files profile must encode `mode` as a decimal
+// Regression guard: the files profile must encode `mode` as a decimal
 // xsd:integer and `modified` at second precision, matching the Rust/Go/Python
 // engines so the same fixture packs to byte-identical output everywhere.
 
@@ -20,7 +20,7 @@ import { diff, isFilesProfileError, pack } from "../src/files.js";
 import { Read } from "../src/reader.js";
 import { toNQuads } from "../src/nquads.js";
 
-test("files profile: second-precision modified, decimal mode (#5)", () => {
+test("files profile: second-precision modified, decimal mode", () => {
     const dir = mkdtempSync(join(tmpdir(), "gts-enc-"));
     const f = join(dir, "a.txt");
     writeFileSync(f, "hello");

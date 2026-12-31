@@ -1,0 +1,163 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Change one field of the archived statement or outer evidence list.
+/// Keep signature and timestamp bytes opaque throughout generic admission.
+priv fn edited_evidence(d: [u8], span: gts.cbor.Span, label: str) -> std.bytes.Bytes fails { BadExpectation } {
+    let fields = record(d, span, 4)?
+    let statement = octets(d, fields[0])?
+    let parts = record(d, statement, 10)?
+    let body = std.bytes.Bytes.new()
+    body.push_byte(0x8a)
+    for i in 0..10 {
+        let field = parts[i]
+        if i == 0 && label == "domain" { snap_text(mut body, "other") }
+        else if i == 1 && (label == "domain" || label == "revision") { body.push_byte(0) }
+        else if i == 2 && label == "policy" { body.push_byte(3) }
+        else if i == 3 && label == "width" {
+            let bytes = octets(d, field)?
+            snap_bytes(mut body, d[bytes.from..bytes.to - 1])
+        } else if i == 8 && label == "hash-count-before-shape" || i == 9 && label == "signer-count-before-shape" {
+            body.push_bytes(b"\x81\xf6")
+        } else if i == 9 && label == "role-order" {
+            let roles = record(d, field, 2)?
+            body.push_byte(0x82)
+            body.push_bytes(d[roles[1].from..roles[1].to])
+            body.push_bytes(d[roles[0].from..roles[0].to])
+        } else { body.push_bytes(d[field.from..field.to]) }
+    }
+    if label == "trailing" { body.push_byte(0) }
+    let result = std.bytes.Bytes.new()
+    result.push_byte(0x84)
+    snap_bytes(mut result, body)
+    for i in 1..4 {
+        let field = fields[i]
+        if i == 1 && label == "count" {
+            let signatures = record(d, field, 2)?
+            result.push_byte(0x81)
+            result.push_bytes(d[signatures[0].from..signatures[0].to])
+        } else if i == 2 && label == "timestamp" { result.push_bytes(b"\x81\x01") }
+        else if i == 3 && label == "crls" {
+            result.push_byte(0x91)
+            for j in 0..17 { result.push_byte(0x40) }
+        } else { result.push_bytes(d[field.from..field.to]) }
+    }
+    if label == "payload" {
+        let extra: Vec<u8> = Vec.filled(1048577 - result.len(), 0)
+        result.push_bytes(extra)
+    }
+    move result
+}
+
+priv fn append_carrier_frame(
+    mut out: std.bytes.Bytes, predecessor: [u8; 32], kind: u64, content: [u8], payload: [u8], signed: bool,
+) -> [u8; 32] {
+    let hash = gts.hash.Contexts.new()
+    let record = std.bytes.Bytes.new()
+    snap_uint(mut record, kind)
+    record.push_bytes(b"\xf4\xf4")
+    record.push_bytes(content)
+    snap_uint(mut record, payload.len())
+    snap_bytes(mut record, hash.payload_digest(payload))
+    let id = hash.frame_id(predecessor, record)
+    out.push_bytes(b"\x8b\x02")
+    out.push_bytes(record)
+    out.push_bytes(b"\x81\x01")
+    snap_bytes(mut out, payload)
+    snap_bytes(mut out, id)
+    if signed {
+        out.push_bytes(b"\x81\x83\x02")
+        snap_bytes(mut out, [0u8; 32])
+        snap_bytes(mut out, [])
+    } else { out.push_byte(0x80) }
+    id
+}
+
+priv fn carrier_input(d: [u8], prefix: [u8], label: str) -> std.bytes.Bytes fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    if d.len() <= prefix.len() || d[..prefix.len()] != prefix { fail BadExpectation {} }
+    let .Complete { end } = w.walk(d, prefix.len()) else { fail BadExpectation {} }
+    let header = gts.hash.Contexts.new().header_id(d[prefix.len()..end])
+    let .Complete { end: next } = w.walk(d, end) else { fail BadExpectation {} }
+    let frame = record(d, gts.cbor.Span { from: end, to: next }, 11)?
+    let payload = edited_evidence(d, octets(d, frame[8])?, label)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(d[..end])
+    let id = append_carrier_frame(mut out, header, 20, b"\x80", payload, label == "outer-signature")
+    let root = gts.proof_root([header, id]) catch { _ => { fail BadExpectation {} } }
+    let body = std.bytes.Bytes.new()
+    body.push_byte(0x82)
+    body.push_byte(if label == "count-at-commit" { 0 } else { 1 })
+    snap_bytes(mut body, root.digest)
+    let commit = append_carrier_frame(mut out, id, 14, body, [], false)
+    if label == "placement" {
+        let peaks = gts.proof_root([header, id, commit]) catch { _ => { fail BadExpectation {} } }
+        body.clear()
+        body.push_bytes(b"\x82\x02")
+        snap_bytes(mut body, commit)
+        let index = std.bytes.Bytes.new()
+        index.push_bytes(b"\x86\x82\x82\x14\x01\x82\x0e\x01\x80\x84\x00\x00\x00\x80")
+        snap_bytes(mut index, peaks.digest)
+        index.push_bytes(b"\x81\x01\x80")
+        let _ = append_carrier_frame(mut out, commit, 15, body, index, false)
+    }
+    if label == "valid" && d != out.view_of() { fail BadExpectation {} }
+    move out
+}
+
+priv fn carrier_fields(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, c: std.json.Cursor, names: Vec<str>,
+) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    if names.contains("explicit_status") { return false }
+    let base = checked_load(root, m, "P11/archival-1.gts")?
+    let source = checked_load(root, m, "P11/source.gts")?
+    let data = carrier_input(base.bytes, source.bytes, c.field("label")?.as_str()?)?
+    let .Ok(r) = try { gts.read(data, gts.ReadOptions {})? } else { return false }
+    if r.segments.len() < 2 { return false }
+    let s = r.segments[r.segments.len() - 1]
+    if s.frames.len() < 2 || s.frames[0].frame_type != .Some(20) { return false }
+    for f in s.frames {
+        if f.link != .Linked || f.payload != .Verified { return false }
+    }
+    let walk = gts.ForwardRead.new(gts.Capacity {})
+    let at: u64 = 0
+    while at < data.len() {
+        let step: Option<Option<gts.FrameBatch>> = try { walk.next(data, mut at)? }
+        if step is .None { return false }
+    }
+    let .Some(forward) = terminal_forward(move walk) else { return false }
+    if forward.segments.len() != r.segments.len() { return false }
+    let live = forward.segments[forward.segments.len() - 1]
+    if live.frames.len() != s.frames.len() || live.frames[0].fold != s.frames[0].fold
+        || live.frames[0].findings != s.frames[0].findings { return false }
+    if names.contains("finding") {
+        if s.frames[0].fold != .NotContent || !s.frames[0].findings.is_empty() || !s.frames[1].findings.is_empty() { return false }
+        let work = gts.measure_read(data, gts.ReadOptions {}, gts.VerificationKeys {}, gts.SealingInput {}) catch {
+            _ => { fail BadExpectation {} }
+        }
+        if work.cryptographic != 0 { return false }
+        out.push_str(",\"finding\":null,\"generic_evidence_operations\":0")
+        return true
+    }
+    if s.frames[0].fold != .Opaque(.Malformed) { return false }
+    for f in s.frames[0].findings {
+        if f.code != .MalformedValue { continue }
+        let .Some(reason) = f.reason else { return false }
+        out.push_str(",\"step\":${f.step},\"reason\":\"${reason.label()}\"")
+        if names.contains("independent_step_13") {
+            for issue in s.frames[1].findings {
+                if issue.step == 13 {
+                    out.push_str(",\"independent_step_13\":\"${issue.code.label()}\"")
+                    return true
+                }
+            }
+            return false
+        }
+        return true
+    }
+    false
+}

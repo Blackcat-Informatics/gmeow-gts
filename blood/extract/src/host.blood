@@ -1,0 +1,168 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// The handle-relative calls of PF-files §7.3. Each name ends with a zero
+/// byte and is one component, except the caller's path to the parent.
+pub extern service Posix {
+    fn openat(dir: i32, @ptr name: [u8], flags: i32, mode: u32) -> i32 fails { std.os.Errno } = "openat";
+    fn mkdirat(dir: i32, @ptr name: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
+    fn unlinkat(dir: i32, @ptr name: [u8], flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
+    fn renameat2(from_dir: i32, @ptr old: [u8], to_dir: i32, @ptr new: [u8], flags: u32) -> i32 fails { std.os.Errno } = "renameat2";
+    fn linkat(from_dir: i32, @ptr old: [u8], to_dir: i32, @ptr new: [u8], flags: i32) -> i32 fails { std.os.Errno } = "linkat";
+    fn symlinkat(@ptr target: [u8], dir: i32, @ptr name: [u8]) -> i32 fails { std.os.Errno } = "symlinkat";
+    fn readlinkat(dir: i32, @ptr name: [u8], mut into: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
+    fn mknodat(dir: i32, @ptr name: [u8], mode: u32, device: u64) -> i32 fails { std.os.Errno } = "mknodat";
+    fn statx(dir: i32, @ptr name: [u8], flags: i32, mask: u32, @ptr mut into: [u8]) -> i32 fails { std.os.Errno } = "statx";
+    fn getdents64(dir: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "getdents64";
+    fn read(fd: i32, mut into: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, bytes: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn fsync(fd: i32) -> i32 fails { std.os.Errno } = "fsync";
+    fn close(fd: i32) -> i32 = "close";
+    fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod";
+    fn fchown(fd: i32, owner: u32, group: u32) -> i32 fails { std.os.Errno } = "fchown";
+    fn fchownat(dir: i32, @ptr name: [u8], owner: u32, group: u32, flags: i32) -> i32 fails { std.os.Errno } = "fchownat";
+    fn futimens(fd: i32, @ptr times: [i64]) -> i32 fails { std.os.Errno } = "futimens";
+    fn utimensat(dir: i32, @ptr name: [u8], @ptr times: [i64], flags: i32) -> i32 fails { std.os.Errno } = "utimensat";
+    fn geteuid() -> u32 = "geteuid";
+    fn getegid() -> u32 = "getegid";
+}
+
+const AT_FDCWD: i32 = -100
+const AT_REMOVEDIR: i32 = 0x200
+const AT_SYMLINK_NOFOLLOW: i32 = 0x100
+const AT_EMPTY_PATH: i32 = 0x1000
+const CLOSE_ON_EXEC: i32 = 0x80000
+/// Write to a new file, and fail if the name exists.
+const CREATE_EXCLUSIVE: i32 = 0xC1
+/// Return at once instead of waiting for the writer of a FIFO.
+const NO_WAIT: i32 = 0x800
+const RENAME_NOREPLACE: u32 = 1
+const RENAME_EXCHANGE: u32 = 2
+
+const KIND_DIRECTORY: u32 = 0x4000
+const KIND_REGULAR: u32 = 0x8000
+const KIND_FIFO: u32 = 0x1000
+const KIND_SYMLINK: u32 = 0xA000
+
+const ENOENT: i32 = 2
+const EIO: i32 = 5
+const EEXIST: i32 = 17
+const EINVAL: i32 = 22
+const ENOSYS: i32 = 38
+
+/// A refused host operation. The error number is 0 when the host gave none.
+@derive(Eq, Show)
+pub struct HostRefusal {
+    pub code: str
+    pub detail: str = ""
+    pub errno: i32 = 0
+}
+
+/// The flags of the parent path, which the caller chose and may contain links.
+priv fn open_parent_flags() -> i32 { CLOSE_ON_EXEC | std.os.o_directory() }
+
+priv fn directory_flags() -> i32 { open_parent_flags() | std.os.o_nofollow() }
+
+priv fn read_flags() -> i32 { CLOSE_ON_EXEC | NO_WAIT | std.os.o_nofollow() }
+
+priv fn create_flags() -> i32 { CLOSE_ON_EXEC | CREATE_EXCLUSIVE | std.os.o_nofollow() }
+
+priv fn host_error(operation: str, e: std.os.Errno) -> HostRefusal {
+    HostRefusal { code: "host_error", detail: operation.clone(), errno: e.code }
+}
+
+/// The bytes of a name with the zero byte that ends it for the host.
+priv fn c_name(name: [u8]) -> Vec<u8> {
+    let bytes = name.to_vec()
+    bytes.push(0)
+    bytes
+}
+
+/// What the host states about one object.
+@derive(Eq, Show)
+pub struct HostObject {
+    pub identity: str
+    /// The file type bits of the mode.
+    pub kind: u32
+    /// The permission bits of the mode.
+    pub mode: u32
+    pub links: u32
+    pub owner: [u64; 2]
+    pub modified: (i64, u32)
+    pub device: (u32, u32)
+}
+
+priv fn little(b: [u8], at: u64, width: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..width { n = n << 8 | b[at + width - 1 - i].to_u64() }
+    n
+}
+
+/// Observe an open handle with an empty name, or one name without following a link.
+priv fn inspect(dir: i32, name: [u8]) -> HostObject needs { Posix } fails { std.os.Errno } {
+    let b: Vec<u8> = Vec.filled(256, 0)
+    let _ = Posix.statx(dir, c_name(name), AT_SYMLINK_NOFOLLOW | (if name.is_empty() { AT_EMPTY_PATH } else { 0 }), 0x7FF, mut b)?
+    let mode = little(b, 28, 2).to_u32()
+    HostObject {
+        identity: "${little(b, 136, 4)}:${little(b, 140, 4)}:${little(b, 32, 8)}",
+        kind: mode & 0xF000, mode: mode & 0xFFF, links: little(b, 16, 4).to_u32(),
+        owner: [little(b, 20, 4), little(b, 24, 4)],
+        modified: (little(b, 112, 8).to_i64(), little(b, 120, 4).to_u32()),
+        device: (little(b, 128, 4).to_u32(), little(b, 132, 4).to_u32()),
+    }
+}
+
+priv fn object_at(dir: i32, name: [u8]) -> HostObject needs { Posix } fails { HostRefusal } {
+    inspect(dir, name) catch { e => { fail host_error("statx", e) } }
+}
+
+/// Nothing when no object has the name.
+priv fn object_if_present(dir: i32, name: [u8]) -> Option<HostObject> needs { Posix } fails { HostRefusal } {
+    let found = try inspect(dir, name)
+    match move found {
+        .Ok(o) => .Some(o)
+        .Err(e) => { if e.code == ENOENT { .None } else { fail host_error("statx", e) } }
+    }
+}
+
+priv fn shut(fd: i32) needs { Posix } { let _ = Posix.close(fd) }
+
+/// Open one directory below a handle and require the expected identity.
+priv fn open_directory(dir: i32, name: [u8], expected: str) -> i32 needs { Posix } fails { HostRefusal } {
+    let seen = object_at(dir, name)?
+    let decision = gts.resolution_step(expected, seen.identity, gts.HostResolution {
+        symlink: seen.kind == KIND_SYMLINK, relative: true, no_follow: true,
+    })
+    if seen.kind == KIND_SYMLINK { fail HostRefusal { code: "symlink_encountered" } }
+    if decision != "allowed" { fail HostRefusal { code: decision } }
+    let fd = Posix.openat(dir, c_name(name), directory_flags(), 0) catch { e => { fail host_error("openat", e) } }
+    errdefer shut(fd)
+    if object_at(fd, b"")?.identity != expected { fail HostRefusal { code: "directory_changed" } }
+    fd
+}
+
+/// Every name in a directory except its own two, in ascending byte order.
+priv fn directory_names(dir: i32) -> Vec<Vec<u8>> needs { Posix } fails { HostRefusal } {
+    // A new handle starts at the first name.
+    let fd = Posix.openat(dir, b".\0", directory_flags(), 0) catch { e => { fail host_error("openat", e) } }
+    defer shut(fd)
+    let names: Vec<Vec<u8>> = []
+    let b: Vec<u8> = Vec.filled(32768, 0)
+    while true {
+        let n = (Posix.getdents64(fd, mut b) catch { e => { fail host_error("getdents64", e) } }).to_u64()
+        if n == 0 { break }
+        let at: u64 = 0
+        while at < n {
+            let size = little(b, at + 16, 2)
+            let end = at + 19
+            while b[end] != 0 { end += 1 }
+            let name = b[at + 19..end].to_vec()
+            if name.view_of() != b"." && name.view_of() != b".." { names.push(move name) }
+            at += size
+        }
+    }
+    names.sort_by { x, y => std.bytes.cmp(x, y) }
+    names
+}

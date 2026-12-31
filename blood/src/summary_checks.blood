@@ -1,0 +1,158 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Disjoint intervals let the reader check every row once. A missing
+/// dependency prevents a comparison. A readable contradiction alone
+/// is insufficient when another required occurrence is unavailable.
+@derive(Copy)
+priv struct SummaryChecks {
+    range_available: bool = true
+    membership_available: bool = true
+    range_wrong: bool = false
+    missing_bit: bool = false
+    saw_low: bool = false
+    saw_high: bool = false
+    predicate: Option<u64> = .None
+}
+
+priv fn check_occurrence(
+    mut checks: SummaryChecks, d: Dictionary, keys: SummaryKeys, filter: Membership, base: Option<u64>, local: u64,
+) {
+    let term = definition(d, local)
+    if !before(local, base) || term.indirect || !term.readable {
+        checks.membership_available = false
+        return
+    }
+    if term.name is .Some(id) && keys.digests.get_cloned(id) is .Some(hash) {
+        if !membership_positive(filter, hash) { checks.missing_bit = true }
+    } else { checks.membership_available = false }
+}
+
+priv fn check_range_row(
+    mut checks: SummaryChecks, d: Dictionary, file: Dataset, bounds: ValueBounds, base: Option<u64>, q: Quad,
+) {
+    let predicate = definition(d, q.predicate)
+    if !before(q.predicate, base) || !predicate.readable {
+        checks.range_available = false
+        return
+    }
+    if predicate.name != checks.predicate { return }
+    let object = definition(d, q.object)
+    if !before(q.object, base) || !d.terms.contains(q.object) {
+        checks.range_available = false
+        return
+    }
+    // The original storage kind is decisive, including when the
+    // same literal is also present in the dictionary in another form.
+    if object.kind != 6 {
+        checks.range_wrong = true
+        return
+    }
+    if object.name is .Some(id) && file.typed.get_view(id) is .Some(value) {
+        if value_kind(value) != value_kind(bounds.low) || value_before(value, bounds.low) || value_before(bounds.high, value) {
+            checks.range_wrong = true
+        }
+        if value == bounds.low { checks.saw_low = true }
+        if value == bounds.high { checks.saw_high = true }
+    } else { checks.range_available = false }
+}
+
+priv fn summary_rows(
+    s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys, mut summary: SegmentSummary, usable: bool,
+) {
+    let checks = start_summary(d, file, mut summary, s.states[summary.frame].term_base)
+    if !usable { return }
+    let membership = decoded_membership(summary.filter)
+    for ordinal in summary.first..summary.first + summary.count {
+        let i = s.ordinals[ordinal]
+        let f = s.report.frames[i]
+        let kind = f.frame_type ?? 0
+        if kind < 2 || kind > 5 { continue }
+        if f.fold != .Folded {
+            checks.membership_available = false
+            if kind == 2 { checks.range_available = false }
+            continue
+        }
+        let .Some(facts) = s.facts.get_view(i) else { continue }
+        let base = s.states[i].term_base
+        check_summary_facts(mut checks, d, file, keys, summary, membership, kind, facts, base)
+    }
+    finish_summary(mut summary, checks)
+}
+
+priv fn start_summary(d: Dictionary, file: Dataset, mut summary: SegmentSummary, base: Option<u64>) -> SummaryChecks {
+    let checks = SummaryChecks {}
+    if summary.bounds is .Some(bounds) {
+        let predicate = definition(d, bounds.predicate)
+        if !before(bounds.predicate, base) || !predicate.readable {
+            checks.range_available = false
+        } else if predicate.kind != 1 {
+            checks.range_wrong = true
+        } else if predicate.name is .Some(id) {
+            checks.predicate = .Some(id)
+            let resolved = bounds.clone()
+            resolved.iri = .Some(file.names.keys_view()[id].text.clone())
+            summary.bounds = .Some(move resolved)
+        }
+    }
+    checks
+}
+
+priv fn check_summary_facts(
+    mut checks: SummaryChecks, d: Dictionary, file: Dataset, keys: SummaryKeys, summary: SegmentSummary,
+    membership: Option<Membership>, kind: u64, facts: FrameFacts, base: Option<u64>,
+) {
+    if kind == 2 && summary.bounds is .Some(bounds) {
+        for q in facts.quads { check_range_row(mut checks, d, file, bounds, base, q) }
+    }
+    let .Some(filter) = membership else { return }
+    for q in facts.quads {
+        for id in [q.subject, q.predicate, q.object] { check_occurrence(mut checks, d, keys, filter, base, id) }
+    }
+    for pair in facts.reifiers {
+        check_occurrence(mut checks, d, keys, filter, base, pair.0)
+        check_occurrence(mut checks, d, keys, filter, base, pair.1)
+    }
+    // A repeated graph run tests the same membership bits.
+    for run in facts.rows {
+        if run.graph is .Some(id) { check_occurrence(mut checks, d, keys, filter, base, id) }
+    }
+}
+
+priv fn finish_summary(mut summary: SegmentSummary, checks: SummaryChecks) {
+    if summary.bounds is .Some(_) && checks.range_available {
+        let ok = !checks.range_wrong && checks.saw_low && checks.saw_high
+        summary.range = .Some(if ok { IndexComparison.Verified } else { .Contradicted })
+    }
+    if summary.filter is .Some(_) && checks.membership_available {
+        summary.membership = .Some(if checks.missing_bit { IndexComparison.Contradicted } else { .Verified })
+    }
+}
+
+/// R19 checks original row ids and the definition visible at arrival.
+/// Sealed and unknown frames disqualify the entire following prefix.
+priv fn check_summaries(mut s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys) {
+    let summaries = std.mem.replace(mut s.report.summaries, [])
+    let cursor: u64 = 0
+    let usable = true
+    for summary in move summaries {
+        let i = summary.frame
+        while cursor <= summary.ordinal {
+            let f = s.report.frames[s.ordinals[cursor]]
+            if f.frame_type == .Some(SEALED) || !holds_type(f.frame_type ?? 0) || f.fold == .Opaque(.UnknownFrameType) {
+                usable = false
+            }
+            cursor += 1
+        }
+        if s.report.frames[i].fold == .NotContent {
+            summary_rows(s, d, file, keys, mut summary, usable)
+            if summary.range == .Some(.Contradicted) { false_claim(mut s.report.frames[i], .SummaryRange) }
+            if summary.membership == .Some(.Contradicted) { false_claim(mut s.report.frames[i], .SummaryMembership) }
+            sort_findings(mut s.report.frames[i].findings)
+        }
+        s.report.summaries.push(move summary)
+    }
+}

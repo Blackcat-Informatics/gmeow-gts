@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn descriptor_sample(imports: [u8],grants: [u8],parameters: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let pin = AssetPin.of(b"asset")
+    put_array(mut out,15)
+    source_text(mut out,"urn:action")
+    put_array(mut out,2)
+    source_text(mut out,"urn:code")
+    pin.encode(mut out)
+    source_text(mut out,"start")
+    source_text(mut out,"unknown")
+    put_uint(mut out,2)
+    put_array(mut out,2)
+    source_text(mut out,"urn:definition")
+    pin.encode(mut out)
+    pin.encode(mut out)
+    pin.encode(mut out)
+    out.push_bytes(parameters)
+    out.push_byte(0x80)
+    out.push_bytes(imports)
+    out.push_bytes(grants)
+    out.push_bytes(b"\x80\x81\x61e\x85\x00\x01\x02\x03\x04")
+    out
+}
+
+test "P12 inert inspection accepts unknown runtime and imports but rejects unsorted sets, overlapping grants and bad parameters" {
+    let p = descriptor_sample(b"\x82\x61z\x62aa",b"\x82\x83\x01\x00\x02\x83\x01\x02\x01",
+        b"\x81\x84\x61x\x64uint\x63one\x08")
+    let e = inspect_executable(p,false)?
+    assert e.operation == "urn:action" && e.abi == 2 && e.runtime == "unknown"
+    assert e.code_iri == "urn:code" && e.code == AssetPin.of(b"asset")
+    assert e.imports.len() == 2 && e.imports[0] == "z" && e.imports[1] == "aa"
+    assert e.effects.len() == 1 && e.effects[0] == "e" && e.limits == [0,1,2,3,4]
+    let invalid = [
+        (descriptor_sample(b"\x81\x60",b"\x80",b"\x80"),Reason.OutOfRange),
+        (descriptor_sample(b"\x82\x62aa\x61z",b"\x80",b"\x80"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x82\x61a\x61a",b"\x80",b"\x80"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x80",b"\x82\x83\x01\x00\x02\x83\x01\x01\x01",b"\x80"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x80",b"\x81\x83\x01\x00\x00",b"\x80"),Reason.OutOfRange),
+        (descriptor_sample(b"\x80",b"\x80",b"\x81\x84\x61x\x63int\x63one\x03"),Reason.OutOfRange),
+        (descriptor_sample(b"\x80",b"\x80",b"\x81\x84\x61x\x64enum\x63one\x01"),Reason.ForbiddenCombination),
+        (descriptor_sample(b"\x80",b"\x80",b"\x82\x84\x61x\x63int\x63one\x02\x84\x61x\x63int\x63one\x01"),Reason.UnorderedOrRepeated),
+        (descriptor_sample(b"\x99\x04\x01",b"\x80",b"\x80"),Reason.OutOfRange),
+    ]
+    for bad in invalid {
+        let result = try { inspect_executable(bad.0,false)? }
+        assert result is .Err(v) && v.reason == bad.1
+    }
+}
+
+test "P12 transparent pages have no arrivals and an executable delivers only its frame before the commit" {
+    let w = Writer.new()
+    let _ = emit(mut w,STATE_PAGE,example_page(2,0,0,72),[0u8;72])
+    let _ = emit(mut w,STATE_PAGE,example_page(2,1,0,73),[0u8;72])
+    let descriptor = descriptor_sample(b"\x80",b"\x80",b"\x80")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let id = emit(mut w,EXECUTABLE,c,descriptor)
+    let commit = w.commit()
+    let d = w.finish()
+    let whole = read(d,ReadOptions {})?
+    let live = ForwardRead.new(Capacity {})
+    let at: u64 = 0
+    let arrivals: Vec<[u8;32]> = []
+    while at < d.len() {
+        if live.next(d,mut at)? is .Some(batch) {
+            for item in batch.items {
+                assert item.record.kind == 8
+                if item.value is .Frame(found) { arrivals.push(found) }
+            }
+        }
+    }
+    let report = live.finish()?
+    assert whole.segments[0].frames[2].fold == .NotContent
+    assert arrivals.len() == 2 && arrivals[0] == id && arrivals[1] == commit
+    assert report.segments[0].committed_frames == 2 && report.left_out == 1 && whole.left_out == 1
+    assert report.segments[0].frames[1].findings[0].reason == .Some(.InconsistentCounts)
+    for i in 0..4 {
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        whole.segments[0].frames[i].encode(mut a)
+        report.segments[0].frames[i].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
+}
+
+test "P12 whole and forward reads check executable revision before the first descriptor fault" {
+    for pair in [(3u8,1u64),(2,2),(3,2),(4,2)] {
+        let revision = pair.1
+        let w = Writer.new()
+        let opener = PLAIN
+        opener[3] = pair.0
+        w.out.clear()
+        w.out.push_bytes(opener)
+        w.last = w.keys.header_id(opener)
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        let header = std.bytes.Bytes.new()
+        put_array(mut header,1)
+        put_uint(mut header,revision)
+        let bad = descriptor_sample(b"\x82\x61x\x61x",b"\x81\x83\x00\x00\x01",b"\x80")
+        let id = emit(mut w,EXECUTABLE,header,bad)
+        let _ = w.commit()
+        let data = w.finish()
+        let whole = read(data,ReadOptions {})?
+        let live = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        let delivered = false
+        while at < data.len() {
+            if live.next(data,mut at)? is .Some(batch) {
+                for item in batch.items {
+                    if item.value is .Frame(found) && found == id { delivered = true }
+                }
+            }
+        }
+        let forward = live.finish()?
+        assert delivered && whole.left_out == 1 && forward.left_out == 1
+        let frame = whole.segments[0].frames[0]
+        assert frame.findings.len() == 1
+        if pair.0 > 3 {
+            assert frame.fold == .Opaque(.UnknownFrameType)
+            assert frame.findings[0].code == .UnknownEnumerationValue
+            assert frame.findings[0].reason == .Some(.UnknownFrameType)
+        } else {
+            assert frame.fold == .Opaque(.Malformed)
+            assert frame.findings[0].code == .MalformedValue
+            // Version 3 assigned the frame type, so its own fault comes first below that version.
+            let reason = if pair.0 < 3 { Reason.ForbiddenCombination }
+                else if revision == 1 { Reason.UnorderedOrRepeated } else { Reason.OutOfRange }
+            assert frame.findings[0].reason == .Some(reason)
+        }
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        frame.encode(mut a)
+        forward.segments[0].frames[0].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
+}
+
+test "P12 external authority cannot widen an operation or infer write access" {
+    let p = descriptor_sample(b"\x80",b"\x82\x83\x01\x00\x02\x83\x01\x02\x01",b"\x80")
+    let e = inspect_executable(p,false)?
+    let fields = [StateField { id: 1,count: 4,first: 0,width: 2,stride: 2,maximum: 3 }]
+    let g = NumericGrant { id: 1,first: 1,count: 2,readable: true }
+    admit_numeric(e,fields,g)?
+    g.writable = true
+    let write = try { admit_numeric(e,fields,g)? }
+    assert write is .Err(.Denied)
+    g.writable = false
+    g.count = 3
+    let outside = try { admit_numeric(e,fields,g)? }
+    assert outside is .Err(.Denied)
+    e.reads[1].first = 3
+    let gap = try { admit_numeric(e,fields,g)? }
+    assert gap is .Err(.Denied)
+    g.count = 1
+    e.reads[1].first = 4
+    let beyond = try { admit_numeric(e,fields,g)? }
+    assert beyond is .Err(.Denied)
+}
+
+test "P3 a frame referent resolves to an executable frame that neither names nor changes a state" {
+    for opaque in [false, true] {
+        let w = Writer.new()
+        write_iris(mut w, ["urn:asset"])
+        let c = std.bytes.Bytes.new()
+        c.push_bytes(b"\x81\x01")
+        let descriptor = if opaque { descriptor_sample(b"\x82\x61x\x61x", b"\x80", b"\x80") }
+            else { descriptor_sample(b"\x80", b"\x80", b"\x80") }
+        let id = emit(mut w, EXECUTABLE, c, descriptor)
+        let binding = std.bytes.Bytes.new()
+        binding.push_bytes(b"\x81\x01")
+        let payload = std.bytes.Bytes.new()
+        payload.push_bytes(b"\x81\x82\x82\x01\x00\x82\x02")
+        put_bytes(mut payload, id)
+        let _ = emit(mut w, 6, binding, payload)
+        let name = w.commit()
+        let d = w.finish()
+        let r = read(d, ReadOptions {})?
+        let f = r.segments[0].frames[1]
+        assert f.fold == (if opaque { Fold.Opaque(.Malformed) } else { Fold.NotContent })
+        assert r.segments[0].frames[2].findings.is_empty()
+        assert graph_state(d, ReadOptions {}, id)? is .Missing
+        let selected = graph_state(d, ReadOptions {}, name)?
+        if opaque { assert selected is .Unavailable }
+        else {
+            let .Found(state) = selected else { fail BadIndexFixture {} }
+            assert state.content.bindings.len() == 1 && state.content.lines.is_empty()
+        }
+    }
+}
+
+/// An executable and a blob under parity, with two state pages spliced behind the opener. The
+/// pages are no part of the stream, so the parity of the file without them covers this one.
+priv fn paged_file(fill: u8) -> Vec<u8> {
+    let plain = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let _ = emit(mut plain, EXECUTABLE, c, descriptor_sample(b"\x80", b"\x80", b"\x80"))
+    let _ = plain.blob(b"beside the pages", .None)
+    let _ = plain.commit()
+    write_index(mut plain, .None)
+    let protected = plain.finish_with_parity()
+    let pages = Writer.new()
+    let at = pages.out.len()
+    let _ = emit(mut pages, STATE_PAGE, example_page(2, 0, 0, 72), [fill; 72])
+    let _ = emit(mut pages, STATE_PAGE, example_page(2, 1, 0, 72), [73u8; 72])
+    let slots = pages.finish()
+    let file = protected[..at].to_vec()
+    append(mut file, slots.view_of()[at..])
+    append(mut file, protected.view_of()[at..])
+    move file
+}
+
+test "P5 a page update changes no parity and parity repairs an executable frame of the stream" {
+    let before = paged_file(72)
+    let updated = paged_file(74)
+    let old = read(before, ReadOptions {})?.segments[0]
+    let new = read(updated, ReadOptions {})?.segments[0]
+    assert before.len() == updated.len() && before != updated && old.frames[0].transparent
+    assert new.findings.is_empty() && new.committed_frames == old.committed_frames
+    assert new.frames.len() == 7 && new.frames[5].frame_type == .Some(STRUCTURAL_INDEX)
+    assert new.frames[5].index_compared && new.frames[5].findings.is_empty()
+    for i in 0..7 {
+        for f in new.frames[i].findings {
+            assert f.code != .ParityMismatch && f.code != .ParityStale && f.code != .ParityDamaged
+        }
+        // Only the updated page takes another identifier.
+        assert new.frames[i].effective_identifier == old.frames[i].effective_identifier || i == 0
+    }
+    let code = new.frames[2]
+    assert code.frame_type == .Some(EXECUTABLE) && !code.transparent
+    let damaged = updated.clone()
+    // Forty bytes before the end lies inside the descriptor.
+    damaged[code.offset + code.length - 40] ^= 1
+    let r = read(damaged, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.frames[2].payload == .Damaged
+    let parity = s.frames[6]
+    assert parity.findings.len() == 2 && parity.findings[0].code == .ParityMismatch
+    assert parity.findings[0].count == .Some(1) && parity.findings[1].code == .Repaired
+    assert r.repaired_copy is .Some(copy) && copy == updated
+}
+
+/// A blob that passes a full span and a commit, with pages before, between and behind them if asked.
+priv fn spanned_file(paged: bool) -> Vec<u8> {
+    let w = Writer.new()
+    if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 0, 0, 72), [72u8; 72]) }
+    let _ = w.blob(Vec.filled(SPAN_MAX, 71u8), .None)
+    if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 1, 0, 72), [73u8; 72]) }
+    let _ = w.commit()
+    if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 1, 1, 72), [74u8; 72]) }
+    w.finish_with_parity()
+}
+
+test "P5 the parity a writer adds leaves its transparent pages out of the stream" {
+    let paged = spanned_file(true)
+    let plain = spanned_file(false)
+    let s = read(paged, ReadOptions {})?.segments[0]
+    let kinds: Vec<u64> = []
+    let rest = paged[..s.frames[0].offset].to_vec()
+    for f in s.frames {
+        for finding in f.findings {
+            assert finding.code != .ParityMismatch && finding.code != .ParityStale && finding.code != .ParityDamaged
+        }
+        let kind = f.frame_type ?? 0
+        kinds.push(kind)
+        if kind != STATE_PAGE { append(mut rest, paged[f.offset..f.offset + f.length]) }
+    }
+    // Each parity frame stands directly behind the ordinary item that reaches the end of its span.
+    assert kinds == [STATE_PAGE, 9, PARITY, STATE_PAGE, COMMIT, PARITY, STATE_PAGE]
+    // Without its pages the file is the one written without them, parity included.
+    assert rest == plain
+}
+
+test "P5 repair restores no damaged page and gives no value for it" {
+    let file = paged_file(72)
+    let page = read(file, ReadOptions {})?.segments[0].frames[0]
+    assert page.frame_type == .Some(STATE_PAGE) && page.payload == .Verified
+    // The last payload byte stands before the identifier and the empty signature list.
+    file[page.offset + page.length - 36] ^= 1
+    let r = read(file, ReadOptions {})?
+    assert r.segments[0].frames[0].payload == .Damaged && r.repaired_copy == .None
+    // The parity frame judges the stream as whole, so nothing speaks of the page but its own frame.
+    let parity = r.segments[0].frames[r.segments[0].frames.len() - 1]
+    assert parity.frame_type == .Some(PARITY) && parity.findings.is_empty()
+    for f in r.segments[0].frames { for x in f.findings { assert x.code != .Repaired && x.code != .RepairFailed } }
+}
+
+test "P5 pages stay outside the parity of an appended segment whose signature reaches the end of a span" {
+    let seeds: [u8; 64] = [12; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let first = Writer.new()
+    let _ = first.commit()
+    let whole = first.finish()
+    let size = whole.len()
+    let torn = whole.clone()
+    append(mut torn, b"\x8b\x02\x09\xf5\xf4\x82\x58\x20\x01\x02")
+    for file in [whole, torn] {
+        let stripped: Vec<Vec<u8>> = []
+        for paged in [false, true] {
+            let copy = file.clone()
+            let w = Writer.for_append(mut copy, ReadOptions {})?
+            assert (w.padding > 0) == (file.len() > size)
+            if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 0, 0, 72), [72u8; 72]) }
+            // The blob ends before the end of the span and its signature stands after it.
+            let _ = w.blob(Vec.filled(SPAN_MAX - 1000, 71u8), .None)
+            assert w.boundaries.is_empty()
+            w.sign_last_deterministic(key)?
+            assert w.boundaries.len() == 1
+            if paged { let _ = emit(mut w, STATE_PAGE, example_page(2, 1, 0, 72), [73u8; 72]) }
+            let _ = w.commit()
+            let joined = file.clone()
+            append(mut joined, w.finish_with_parity())
+            let r = read(joined, ReadOptions {})?
+            let s = r.segments[1]
+            let kinds: Vec<u64> = []
+            let rest = joined[..s.frames[0].offset].to_vec()
+            for f in s.frames {
+                for x in f.findings { assert x.code != .ParityMismatch && x.code != .ParityStale && x.code != .ParityDamaged }
+                let kind = f.frame_type ?? 0
+                if kind == STATE_PAGE { continue }
+                kinds.push(kind)
+                append(mut rest, joined[f.offset..f.offset + f.length])
+            }
+            assert kinds == [BLOB, PARITY, COMMIT, PARITY]
+            stripped.push(move rest)
+        }
+        assert stripped[0] == stripped[1]
+    }
+}

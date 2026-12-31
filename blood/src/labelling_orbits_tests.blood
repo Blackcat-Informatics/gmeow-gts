@@ -1,0 +1,1137 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The smallest adjacency mask over all six permutations identifies
+/// an isomorphism class independently of L1's choice of positions.
+priv fn graph_class(mask: u64) -> (u64,u64) {
+    let symmetries: u64 = 0
+    let least = mask
+    for a in 0..3 {
+        for b in 0..3 {
+            if a == b { continue }
+            let perm = [a,b,3-a-b]
+            let renamed: u64 = 0
+            for i in 0..9 {
+                if mask & (1u64 << i) != 0 {
+                    renamed |= 1u64 << (3*perm[i/3]+perm[i%3])
+                }
+            }
+            if renamed == mask { symmetries += 1 }
+            if renamed < least { least = renamed }
+        }
+    }
+    (least,symmetries)
+}
+
+priv fn labelled_graph(mask: u64,reverse: bool,symmetries: u64) -> (str,[u64;3],u64) needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let rows = ["a <p> a","a <p> b","a <p> c","b <p> a","b <p> b","b <p> c","c <p> a","c <p> b","c <p> c"]
+    let labels = OwnLabels { capture: true }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    for j in 0..9 {
+        let i = if reverse { 8-j } else { j }
+        if mask & (1u64 << i) == 0 { continue }
+        let row = example_line(mut names,mut ids,rows[i])
+        include_line(mut cost,30)
+        partition_line(mut lines,mut free,move row)
+    }
+    if mask != 0 { check_stable_pairs(free)? }
+    assert fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+    let digest = canonical_line_digest(mut lines)
+    let .Some(stats) = labels.statistics else { fail BadExample {} }
+    assert stats.blank_nodes == names.len() && stats.lines == free.len()
+    assert stats.label_elements == 2*free.len() && stats.blank_bearing_bytes == 14*free.len()
+    if mask == 0 {
+        assert std.enc.hex_str(digest) == "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
+        assert stats.guaranteed && stats.components.is_empty() && stats.units == [0;4]
+        assert stats.top_components == 0 && stats.top_multiplicities.is_empty() && stats.group_order.is_empty()
+    }
+    // Permutations of unused names are absent from the input's group.
+    let order: u64 = if names.len() == 0 { 6 } else if names.len() == 1 { 2 } else { 1 }
+    for factor in stats.group_order {
+        assert factor.value >= 2 && factor.value <= 3 && factor.exponent == 1
+        order *= if factor.kind == .Sym && factor.value == 3 { 6 } else { factor.value }
+    }
+    assert order == symmetries
+    assert stats.blank_bearing_lines == free.len()
+    let edges: u64 = 0
+    for i in 0..9 {
+        if mask & (1u64 << i) != 0 { edges += if i/3 == i%3 { 1 } else { 2 } }
+    }
+    assert stats.incidences == edges
+    for component in stats.components {
+        assert component.forest == (component.incidences+1 == component.blank_nodes+component.lines)
+        if component.forest { assert component.calls[2] == 0 }
+    }
+    let positions: Set<u64> = Set.new()
+    for id in 0..names.len() {
+        let .Some(pos) = labels.positions.get_cloned(id) else { fail BadExample {} }
+        assert pos < names.len() && positions.insert(pos)
+    }
+    let expected: u64 = 0
+    for row in free {
+        let .Some(a) = labels.positions.get_cloned(row.nodes[0]) else { fail BadExample {} }
+        let .Some(b) = labels.positions.get_cloned(row.nodes[1]) else { fail BadExample {} }
+        expected |= 1u64 << (3*a+b)
+    }
+    let bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    for i in 0..9 {
+        if expected & (1u64 << i) == 0 { continue }
+        let line = std.bytes.Bytes.new()
+        line.push_bytes(b"\x40\x05")
+        line.push_u64_be(i/3)
+        line.push_bytes(b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x05")
+        line.push_u64_be(i%3)
+        line.push_byte(0x20)
+        assert lines[at].view_of() == line.view_of()
+        bytes.push_bytes(line)
+        at += 1
+    }
+    assert at == lines.len() && at == free.len()
+    let assignment: [u64;3] = [3;3]
+    let alphabet = ["a","b","c"]
+    for i in 0..3 {
+        if ids.get_cloned(alphabet[i]) is .Some(id) { assignment[i] = labels.positions.get_cloned(id) ?? 3 }
+    }
+    (std.enc.hex_str(bytes),assignment,expected)
+}
+
+test "L1 all three-node directed graphs agree with exhaustive isomorphism in both row orders" {
+    let classes: Map<u64,str> = Map.new()
+    let results: Set<str> = Set.new()
+    let digests: Map<str,str> = Map.new()
+    for mask in 0..512 {
+        let (key,symmetries) = graph_class(mask)
+        let (result,assignment,canonical) = provide { ReadSignal.Clear } { labelled_graph(mask,false,symmetries)? }
+        let reversed = provide { ReadSignal.Clear } { labelled_graph(mask,true,symmetries)? }
+        assert result == reversed.0 && assignment == reversed.1
+        let input: Vec<L1Line> = []
+        let alphabet = ["a","b","c"]
+        for i in 0..9 {
+            let j = 8-i
+            if mask & (1u64 << j) == 0 { continue }
+            input.push(L1Line { kind: 0x40,terms: [
+                [.Blank(std.bytes.of_str(alphabet[j/3]))],[.Iri([112])],[.Blank(std.bytes.of_str(alphabet[j%3]))],
+            ] })
+        }
+        let typed = label_lines(input,std.u64.MAX,std.u64.MAX)?
+        let bytes = std.bytes.Bytes.new()
+        for line in typed.lines { bytes.push_bytes(line) }
+        assert std.enc.hex_str(bytes) == result
+        assert typed.entries.len() == typed.statistics.blank_nodes
+        // Two graphs have one digest exactly when they have one canonical sequence.
+        let digest = std.enc.hex_str(typed.digest)
+        if digests.get_cloned(digest) is .Some(known) { assert known == result }
+        else { digests.insert(digest,result.clone()) }
+        for i in 0..typed.entries.len() {
+            let source = typed.entries[i].source
+            assert assignment[source[0]-97] == i
+        }
+        let fixed = provide { ReadSignal.Clear } { labelled_graph(canonical,true,symmetries)? }
+        assert fixed.0 == result && fixed.2 == canonical
+        for i in 0..3 { assert fixed.1[i] == 3 || fixed.1[i] == i }
+        if classes.get_cloned(key) is .Some(known) { assert result == known }
+        else {
+            assert results.insert(result.clone())
+            classes.insert(key,move result)
+        }
+    }
+    assert classes.len() == 104 && digests.len() == 104
+}
+
+priv fn run_graph(rows: [str],limit: u64) -> (OwnLabels,Map<str,u64>)
+    needs { ReadSignal } fails { ReadStopped } {
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    for row in rows {
+        let line = example_line(mut names,mut ids,row)
+        include_line(mut cost,line.bytes.len()+8*line.nodes.len())
+        partition_line(mut lines,mut free,move line)
+    }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let labels = OwnLabels { capture: true }
+    labels.limits.labelling_units = limit
+    assert fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+    (move labels,move ids)
+}
+
+priv fn guarantee_graph(rows: [str],order: u64,failure: Option<(u64,u64)>) -> LabellingStatistics
+    needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let (labels,ids) = run_graph(rows,if failure is .None { 0 } else { std.u64.MAX })?
+    let .Some(stats) = labels.statistics else { fail BadExample {} }
+    assert stats.top_components == 1 && stats.guaranteed == (failure is .None)
+    if failure is .Some(pair) {
+        assert stats.broken_by.len() == 1
+        let f = stats.broken_by[0]
+        assert f.path_position == pair.0 && f.tied_cell == pair.1
+        assert f.component_nodes == ids.len() && f.component_lines == rows.len()
+    } else {
+        assert stats.broken_by.is_empty() && stats.limited_units <= stats.allowance
+    }
+    let actual: u64 = 1
+    for factor in stats.group_order {
+        for i in 0..factor.exponent {
+            if factor.kind == .Sym {
+                for n in 1..factor.value+1 { actual *= n }
+            } else { actual *= factor.value }
+        }
+    }
+    assert actual == order
+    move stats
+}
+
+test "L1 equally refined bipartite graphs and hubs differ on the twin guarantee" {
+    provide { ReadSignal.Clear } {
+        let twins = guarantee_graph(["a <p> x","a <p> y","a <p> z","b <p> x","b <p> y","b <p> z",
+            "c <p> x","c <p> y","c <p> z"],36,.None)?
+        let rotation = guarantee_graph(["a <p> x","b <p> y","c <p> z","x <p> b","y <p> c","z <p> a",
+            "a <p> b","b <p> c","c <p> a"],3,.Some((0,3)))?
+        for c in [twins.components[0].largest_cell,rotation.components[0].largest_cell] { assert c == .Some(3) }
+        assert twins.singled_out == 0 && rotation.singled_out == 0
+        assert twins.unsettled == 6 && rotation.unsettled == 6
+        assert twins.label_elements == 18 && rotation.label_elements == 18
+        assert !twins.components[0].forest && !rotation.components[0].forest
+        let hub = guarantee_graph(["h <p> a","h <p> b","h <p> c"],6,.None)?
+        let triangle = guarantee_graph(["h <p> a","h <p> b","h <p> c","a <q> b","b <q> c","c <q> a"],3,.Some((1,3)))?
+        assert hub.singled_out == 1 && triangle.singled_out == 1
+        assert hub.unsettled == 3 && triangle.unsettled == 3
+        let _ = guarantee_graph(["a <p> b","b <p> a"],2,.None)?
+        let _ = guarantee_graph(["a <p> b","b <p> c","c <p> d","d <p> a"],4,.Some((0,4)))?
+        let cube: Vec<str> = []
+        for i in 0..8 {
+            for bit in [1u64,2,4] {
+                let j = i ^ bit
+                cube.push("v$i <p> v$j")
+            }
+        }
+        let regular = guarantee_graph(cube,48,.Some((0,8)))?
+        assert regular.components[0].target_sizes.len() == 2
+        assert regular.components[0].target_sizes[0] == 8 && regular.components[0].target_sizes[1] == 3
+        let _ = guarantee_graph(["a <p> x","a <p> y","b <p> x","b <p> y",
+            "x <p> a","x <p> b","y <p> a","y <p> b"],8,.Some((0,4)))?
+    }
+}
+
+test "L1 seed five changes the COMPL walk and limit outcome while preserving canonical lines" {
+    // PERM(8) from S(5) under L1 section 13.1.
+    let permutation = [7u64,2,6,4,0,1,5,3]
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let cost = LineCost {}
+    for i in 0..8 {
+        for j in 0..8 {
+            if i == j || i < 3 && j < 3 { continue }
+            if i >= 3 && j >= 3 && ((i+1)%5 == j%5 || (j+1)%5 == i%5) { continue }
+            let line = example_line(mut names,mut ids,"n$i <p> n$j")
+            include_line(mut cost,30)
+            free.push(move line)
+        }
+    }
+    assert free.len() == 40
+    let typed: Vec<L1Line> = []
+    for row in free {
+        let pair: Vec<Vec<L1Atom>> = []
+        for id in row.nodes {
+            let i = names[id].source[1]-48
+            let name = std.bytes.Bytes.new()
+            name.push_u64_be(permutation[i])
+            if !pair.is_empty() { pair.push([.Iri([112])]) }
+            pair.push([.Blank(name.into_vec())])
+        }
+        typed.push(L1Line { kind: 0x40, terms: move pair })
+    }
+    let full = label_lines(typed,4539,std.u64.MAX)?
+    assert compare_labelling(typed,full.lines,3506,std.u64.MAX)? is .Undecided(r)
+        && r.units > 3506 && !r.broken_by.is_empty()
+    assert compare_labelling(typed,full.lines,4539,std.u64.MAX)? is .Confirmed
+    assert compare_labelling(typed,full.lines,4538,std.u64.MAX)? is .Undecided(last)
+        && last.units == 4539 && last.nodes == 8 && !last.broken_by.is_empty()
+    let first: Vec<std.bytes.Bytes> = []
+    for run in 0..3 {
+        if run == 1 {
+            for i in 0..8 {
+                let .Some(id) = ids.get_cloned("n$i") else { fail BadExample {} }
+                let source = std.bytes.Bytes.new()
+                source.push_u64_be(permutation[i])
+                names[id].source = source.into_vec()
+            }
+        }
+        let lines: Vec<std.bytes.Bytes> = []
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let labels = OwnLabels { capture: true }
+        labels.limits.labelling_units = if run == 1 { 4539 } else { 3506 }
+        let ok = provide { ReadSignal.Clear } {
+            fix_components(names,TermNodes {},free,mut lines,cost,mut credit,mut labels)?
+        }
+        if run == 2 {
+            assert !ok && lines.is_empty() && labels.positions.is_empty() && labels.statistics is .None
+            assert labels.refusal is .Some(r) && r.units > 3506 && !r.broken_by.is_empty()
+        } else {
+            assert ok && labels.statistics is .Some(s) && s.allowance == 2608 && s.limited_units == labels.limits.labelling_units
+            assert canonical_line_digest(mut lines) == full.digest
+            assert lines.len() == 40
+            if run == 0 { first = move lines }
+            else { for i in 0..40 { assert first[i].view_of() == lines[i].view_of() } }
+        }
+    }
+}
+
+/// An unconstrained component offset still requires the exact local order.
+priv fn check_local_order(rows: [str],order: [str]) needs { ReadSignal } fails { ReadStopped,BadExample } {
+    let (labels,ids) = run_graph(rows,std.u64.MAX)?
+    let offset: u64 = 0
+    for i in 0..order.len() {
+        let .Some(id) = ids.get_cloned(order[i]) else { fail BadExample {} }
+        let .Some(pos) = labels.positions.get_cloned(id) else { fail BadExample {} }
+        if i == 0 { offset = pos }
+        assert pos == offset+i
+    }
+}
+
+test "L1 shortcut counterexamples preserve source ties, certificate precedence and component-local refinement" {
+    provide { ReadSignal.Clear } {
+        check_local_order(["c <p> b","b <p> c","a <p> b","b <p> a","a <p> c","c <p> a"],["a","b","c"])?
+        let fifteen: Vec<str> = ["c0 <p> c1","c1 <p> c2","c2 <p> c0"]
+        for x in ["a1","a2"] {
+            for y in ["c0","c1","c2"] {
+                fifteen.push("$x <p> $y")
+                fifteen.push("$y <p> $x")
+            }
+        }
+        check_local_order(fifteen,["a1","a2","c0","c2","c1"])?
+        let shared: Vec<str> = ["y0 <p> y3","y1 <p> y0","y1 <p> y2","y2 <p> y0","y3 <p> y0"]
+        let order = ["y1","y2","y3","y0"]
+        check_local_order(shared,order)?
+        shared.push("x0 <p> x1")
+        shared.push("x0 <p> x2")
+        check_local_order(shared,order)?
+    }
+}
+
+// For directed edges with one predicate a line class is determined by
+// its two endpoint colours and whether the occurrences share one node.
+// A loop contributes one label [0,1], distinct from [0] and [1].
+priv fn edge_class(line: MaskedLine,colours: [u64;3]) -> u64 {
+    let a = line.nodes[0]
+    let b = line.nodes[1]
+    if a == b { 9+colours[a] } else { 3*colours[a]+colours[b] }
+}
+
+priv fn stable_pair(lines: [MaskedLine],colours: [u64;3],n: u64) -> bool {
+    let counts = [[0u64;27];3]
+    for line in lines {
+        let a = line.nodes[0]
+        let b = line.nodes[1]
+        let k = edge_class(line,colours)
+        counts[a][k] += 1
+        if a != b { counts[b][12+k] += 1 }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            if colours[i] == colours[j] && counts[i] != counts[j] { return false }
+        }
+    }
+    true
+}
+
+// Enumerate every partition on up to three nodes independently of the
+// queue. Each stable pair must refine every intermediate partition.
+priv fn check_stable_pairs(lines: [MaskedLine]) needs { ReadSignal } fails { ReadStopped } {
+    let selected: Vec<u64> = []
+    for i in 0..lines.len() { selected.push(i) }
+    let cells = initial_cells(lines,mut selected)
+    let n = cells.nodes.len()
+    let stable: Vec<[u64;3]> = []
+    for colours in [[0u64,0,0],[0,0,1],[0,1,0],[0,1,1],[0,1,2]] {
+        if stable_pair(lines,colours,n) { stable.push(colours) }
+    }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let previous = [0u64;12]
+    let queued = [false;12]
+    let pops: u64 = 0
+    walk_cells(lines,mut cells,.None,mut credit) { before,p,popped =>
+        let groups = [0u64;12]
+        let start: u64 = 0
+        while start < p.order.len() {
+            for i in start..start+p.size[start] { groups[p.order[i]] = start }
+            start += p.size[start]
+        }
+        if popped is .Some(splitter) {
+            pops += 1
+            assert pops <= 2*p.order.len()
+            assert queued[splitter]
+            for k in 0..splitter { assert !queued[k] }
+            queued[splitter] = false
+            check_fragments(lines,before,splitter,previous,groups,mut queued)
+        } else {
+            queued[0] = true
+            queued[n] = true
+        }
+        for v in 0..p.order.len() {
+            assert p.pending[v] == queued[v]
+            previous[v] = groups[v]
+        }
+        for colours in stable {
+            for i in 0..n {
+                for j in 0..i {
+                    if colours[before.nodes[i].id] == colours[before.nodes[j].id] { assert groups[i] == groups[j] }
+                }
+            }
+            for i in 0..lines.len() {
+                for j in 0..i {
+                    if edge_class(lines[before.lines[i].id],colours) == edge_class(lines[before.lines[j].id],colours) {
+                        assert groups[n+i] == groups[n+j]
+                    }
+                }
+            }
+        }
+    }?
+    for pending in queued { assert !pending }
+    let actual = [0u64;3]
+    for node in cells.nodes { actual[node.id] = node.colour }
+    assert stable_pair(lines,actual,n)
+    for x in cells.lines {
+        for y in cells.lines {
+            assert (x.colour == y.colour) == (edge_class(lines[x.id],actual) == edge_class(lines[y.id],actual))
+        }
+    }
+}
+
+// Reconstruct the labels directly from the two columns. Check all
+// vertices including non-neighbours, independently of the sparse walk.
+priv fn check_fragments(lines: [MaskedLine],cells: Cells,splitter: u64,prior: [u64;12],
+    after: [u64;12],mut queued: [bool;12]) {
+    let n = cells.nodes.len()
+    let total = n+lines.len()
+    let keys: Vec<Vec<u64>> = []
+    for v in 0..total {
+        let key: Vec<u64> = []
+        for w in 0..total {
+            if prior[w] != splitter || (v < n) == (w < n) { continue }
+            let id = cells.nodes[if v < n { v } else { w }].id
+            let line = lines[cells.lines[if v < n { w-n } else { v-n }].id]
+            if id == line.nodes[0] { key.push(if id == line.nodes[1] { 2 } else { 1 }) }
+            else if id == line.nodes[1] { key.push(3) }
+        }
+        key.sort()
+        keys.push(move key)
+    }
+    for v in 0..total {
+        let offset = prior[v]
+        for w in 0..total {
+            if prior[w] != prior[v] { continue }
+            let i: u64 = 0
+            while i < keys[w].len() && i < keys[v].len() && keys[w][i] == keys[v][i] { i += 1 }
+            if i < keys[v].len() && (i == keys[w].len() || keys[w][i] < keys[v][i]) { offset += 1 }
+        }
+        assert after[v] == offset
+    }
+    for start in 0..total {
+        let sizes = [0u64;12]
+        for v in 0..total { if prior[v] == start { sizes[after[v]] += 1 } }
+        if sizes[start] == 0 { continue }
+        let omit = start
+        for k in start..total { if sizes[k] > sizes[omit] { omit = k } }
+        let pending = queued[start]
+        for k in start..total { if sizes[k] > 0 { queued[k] = pending || k != omit } }
+    }
+}
+
+/// Independently decode L1 §6.8 for the relation blank <p> blank.
+/// The path map shrinks on return from a child. The next final position
+/// advances across siblings. No source names enter this reconstruction.
+priv fn rebuild_edges(
+    levels: [Level], mut next: u64, mut path: Vec<u64>, mut offset: u64, mut edges: u64,
+) {
+    let level = levels[next]
+    next += 1
+    let inherited = path.len()
+    assert level.count > 0
+    for i in 0..level.count {
+        path.push(offset)
+        offset += 1
+    }
+    for i in 0..level.entries.len() {
+        let d = level.entries[i].view_of()
+        assert d.len() == 38 && d[8..10] == b"\x40\x05"
+        assert d[18..29] == b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x05" && d[37] == 0x20
+        let a = std.bytes.load_u64_be(d,10)
+        let b = std.bytes.load_u64_be(d,29)
+        let m = std.bytes.load_u64_be(d,0)
+        assert m == std.num.max(a,b) && inherited <= m && m < path.len()
+        if i > 0 { assert byte_order(level.entries[i-1],d) == .Less }
+        let bit = 1u64 << (8*path[a]+path[b])
+        assert edges & bit == 0
+        edges |= bit
+    }
+    for j in 0..level.children {
+        rebuild_edges(levels,mut next,mut path,mut offset,mut edges)
+        assert path.len() == inherited+level.count
+    }
+    path.truncate(inherited)
+}
+
+priv fn check_edge_certificate(c: Certificate, lines: [MaskedLine], selected: [u64]) fails { BadExample } {
+    let path: Vec<u64> = []
+    let next: u64 = 0
+    let size: u64 = 0
+    let actual: u64 = 0
+    rebuild_edges(c.levels,mut next,mut path,mut size,mut actual)
+    assert next == c.levels.len() && path.is_empty() && size == c.order.len() && size <= 8
+    let positions: Map<u64,u64> = Map.new()
+    for i in 0..size { positions.insert(c.order[i],i) }
+    assert positions.len() == size
+    let expected: u64 = 0
+    for id in selected {
+        let row = lines[id]
+        let .Some(a) = positions.get_cloned(row.nodes[0]) else { fail BadExample {} }
+        let .Some(b) = positions.get_cloned(row.nodes[1]) else { fail BadExample {} }
+        expected |= 1u64 << (8*a+b)
+    }
+    assert actual == expected
+}
+
+test "L1 REBUILD recovers directed edges from certificates alone across sibling offsets" {
+    provide { ReadSignal.Clear } {
+        let rows = ["a <p> a","a <p> b","a <p> c","b <p> a","b <p> b","b <p> c","c <p> a","c <p> b","c <p> c",
+            "a <p> d","b <p> d","c <p> d","d <p> e","d <p> f","d <p> g"]
+        for mask in 1..513 {
+            let names: Vec<Symbol> = []
+            let ids: Map<str,u64> = Map.new()
+            let lines: Vec<MaskedLine> = []
+            for i in 0..rows.len() {
+                let include = if mask == 512 { i >= 9 } else { mask & (1u64 << i) != 0 }
+                if include {
+                    lines.push(example_line(mut names,mut ids,rows[i]))
+                }
+            }
+            let credit = LabellingCredit { remaining: std.u64.MAX }
+            let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+            for selected in move connected(lines) {
+                let cells = fresh(lines,mut selected,mut credit)?
+                let failures: Vec<FailureSite> = []
+                let walk = Walk {}
+                let .Some(c) = search_component(ranks,lines,move cells,false,mut failures,mut credit,mut walk)?
+                    else { fail BadExample {} }
+                check_edge_certificate(c,lines,selected)?
+                if mask == 512 {
+                    assert c.levels.len() == 7 && c.levels[0].children == 6
+                    assert c.levels[0].classes == [3,3]
+                }
+            }
+        }
+    }
+}
+test "L1 a rotation skips only its checked orbit and fails after individualisation" {
+    provide { ReadSignal.Clear } {
+        let names: Vec<Symbol> = []
+        let ids: Map<str,u64> = Map.new()
+        let lines: Vec<MaskedLine> = []
+        for row in ["a <p> b","b <p> c","c <p> d","d <p> a"] {
+            lines.push(example_line(mut names,mut ids,row))
+        }
+        let selected: Vec<u64> = [0,1,2,3]
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+        let cells = fresh(lines,mut selected,mut credit)?
+        let call = new_call(ranks,cells.clone())
+        let all = [0u64,1,2,3]
+        assert call.choices == all
+        call.next = 1
+        // Reflection reverses every directed edge.
+        check_map(lines,cells,all,[0,3,2,1],false,mut call.maps,mut credit)?
+        skip_known(mut call,Classes {})
+        assert call.next == 1 && call.maps.parent.is_empty()
+        // A half turn links a to c but cannot skip b.
+        check_map(lines,cells,all,[2,3,0,1],false,mut call.maps,mut credit)?
+        skip_known(mut call,Classes {})
+        assert call.next == 1 && root_of(call.maps,0) == root_of(call.maps,2)
+        let quarter = [1u64,2,3,0]
+        check_map(lines,cells,all,quarter,false,mut call.maps,mut credit)?
+        skip_known(mut call,Classes {})
+        assert call.next == 4
+        let child = cells.clone()
+        refine_cells(lines,mut child,.Some(0),mut credit)?
+        let local = Classes {}
+        check_map(lines,child,all,quarter,false,mut local,mut credit)?
+        assert local.parent.is_empty()
+        let failures: Vec<FailureSite> = []
+        let walk = Walk {}
+        call.best = search_component(ranks,lines,move child,false,mut failures,mut credit,mut walk)?
+        call.attaining = [0,1]
+        let .Some(result) = finish_call(move call,Classes {}) else { fail BadExample {} }
+        assert result.levels[0].attaining == 4 && result.order == [0,3,2,1]
+    }
+}
+
+test "L1 section 7.10 examples report their printed targets, group orders and failures" {
+    provide { ReadSignal.Clear } {
+        let complete: Vec<str> = []
+        for x in ["a","b","c","d"] {
+            for y in ["a","b","c","d"] { if x != y { complete.push("$x <p> $y") } }
+        }
+        let k4 = guarantee_graph(complete,24,.None)?
+        let targets = [4u64,3,2]
+        assert k4.components[0].target_sizes == targets && k4.components[0].attaining == targets
+        // Refinement singles out the hub, so its equal leaves never branch.
+        let hub = guarantee_graph(["h <q> <s>","h <p> l1","h <p> l2"],2,.None)?
+        assert hub.calls[2] == 0 && hub.singled_out == 1 && hub.unsettled == 2
+        let paley: Vec<str> = []
+        for i in 0..13 {
+            for step in [1u64,3,4,9,10,12] {
+                let j = (i+step)%13
+                paley.push("v$i <p> v$j")
+            }
+        }
+        let qr = guarantee_graph(paley,78,.Some((0,13)))?
+        assert qr.blank_nodes == 13 && qr.blank_bearing_lines == 78
+    }
+}
+
+test "L1 an automorphism of the input keeps annotation counts" {
+    // Each node annotates the same subject. Exchanging the nodes keeps
+    // the set of lines only when their counts are equal.
+    for (second,attaining,classes) in [(3u64,2u64,1u64),(4,1,2)] {
+        let rows: Vec<L1Line> = []
+        for (name,count) in [(97u8,3u64),(98,second)] {
+            rows.push(L1Line { kind: 0x42,count,terms: [[.Iri([115])],[.Iri([112])],[.Blank([name])]] })
+        }
+        let r = label_lines(rows,0,std.u64.MAX)?
+        assert r.statistics.guaranteed && r.statistics.top_multiplicities.len() == classes
+        assert r.statistics.group_order.len() == attaining - 1
+        if attaining == 2 {
+            assert r.statistics.group_order == [GroupFactor { kind: .Sym,value: 2,exponent: 1 }]
+        }
+        for name in [99u8,100] {
+            // One component: the pair now hangs from a shared graph node.
+            rows.push(L1Line { kind: 0x42,count: if name == 99 { 3 } else { second },
+                graph: .Some([.Blank([103])]),terms: [[.Iri([115])],[.Iri([112])],[.Blank([name])]] })
+        }
+        let joined = label_lines(rows[2..],0,std.u64.MAX)?
+        assert joined.statistics.top_components == 1 && joined.statistics.guaranteed
+        assert joined.statistics.group_order.len() == attaining - 1
+    }
+}
+
+test "L1 the allowance and the walk total saturate instead of refusing" {
+    let top = std.u64.MAX
+    assert allowance_product(1u64 << 63,2) == top && allowance_product(top,top) == top
+    assert allowance_product(top,1) == top && allowance_product(0,top) == 0 && allowance_product(3,5) == 15
+    assert add(top,1) == top && add(top - 1,1) == top
+    // A saturated allowance raises the bound to the largest integer.
+    let walk = Walk { units: top - 1 }
+    assert walk_charge(mut walk,9) && walk.units == top && walk_charge(mut walk,top) && walk.units == top
+    let bounded = Walk { units: 5,limit: 9 }
+    assert walk_charge(mut bounded,4) && !walk_charge(mut bounded,top) && bounded.units == top
+}
+
+test "L1 section 8.1 the search-free pass spends 9 or 12 twin units on isomorphic four-cycles" {
+    provide { ReadSignal.Clear } {
+        for (rows,units) in [
+            (["a <p> b","b <p> c","c <p> d","d <p> a"],9u64),
+            (["a <p> c","c <p> b","b <p> d","d <p> a"],12),
+        ] {
+            let names: Vec<Symbol> = []
+            let ids: Map<str,u64> = Map.new()
+            let lines: Vec<MaskedLine> = []
+            for row in rows { lines.push(example_line(mut names,mut ids,row)) }
+            let selected: Vec<u64> = [0,1,2,3]
+            let credit = LabellingCredit { remaining: std.u64.MAX }
+            let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+            let cells = fresh(lines,mut selected,mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let _ = search_component(ranks,lines,move cells,true,mut failures,mut credit,mut walk)?
+            // The failed test costs 3 units for each line it reads.
+            assert walk.guarantee_twins == units && failures.len() == 1
+        }
+        let pair: Vec<str> = []
+        for (x,y) in [("a0","a1"),("a0","a2"),("a0","a3"),("a1","a2"),("a1","a3"),
+            ("b0","b1"),("b0","b2"),("b0","b3"),("b1","b2"),("b1","b3"),("a2","b2"),("a3","b3")] {
+            pair.push("$x <p> $y")
+            pair.push("$y <p> $x")
+        }
+        let k4pair = guarantee_graph(pair,16,.Some((0,8)))?
+        assert k4pair.components[0].attaining[0] == 4 && k4pair.components[0].target_sizes[0] == 8
+    }
+}
+
+priv struct WalkedComponent {
+    certificate: Certificate
+    ids: Map<str, u64>
+    lines: Vec<MaskedLine>
+    cells: Cells
+    ranks: Map<u64, u64>
+    /// Units that the search debits after the first refinement.
+    units: u64
+}
+
+priv fn walk_component(rows: [str], first_pass: bool) -> WalkedComponent needs { ReadSignal } fails { ReadStopped, BadExample } {
+    let names: Vec<Symbol> = []
+    let ids: Map<str, u64> = Map.new()
+    let lines: Vec<MaskedLine> = []
+    for row in rows { lines.push(example_line(mut names, mut ids, row)) }
+    let selected: Vec<u64> = []
+    for i in 0..lines.len() { selected.push(i) }
+    let credit = LabellingCredit { remaining: std.u64.MAX }
+    let ranks = source_ranks(names, TermNodes {}, lines, mut credit)?
+    let cells = fresh(lines, mut selected, mut credit)?
+    let failures: Vec<FailureSite> = []
+    let walk = Walk {}
+    let before = credit.remaining
+    let .Some(certificate) = search_component(ranks, lines, cells.clone(), first_pass, mut failures, mut credit, mut walk)?
+        else { fail BadExample {} }
+    WalkedComponent { certificate: move certificate, ids: move ids, lines: move lines, cells: move cells, ranks: move ranks, units: before - credit.remaining }
+}
+
+/// The classes that the maps of a completed call generate, as sorted names.
+priv fn mapped_classes(c: WalkedComponent) -> Vec<str> {
+    let names = c.ids.keys_view().to_vec()
+    names.sort()
+    let roots: Vec<u64> = []
+    let found: Vec<str> = []
+    for name in names {
+        let id = c.ids.get_cloned(name) ?? std.u64.MAX
+        let root = root_of(c.certificate.maps, id)
+        let place = roots.len()
+        for i in 0..roots.len() { if roots[i] == root { place = i } }
+        if place == roots.len() {
+            roots.push(root)
+            found.push(name.clone())
+        } else { found[place] = "${found[place]} $name" }
+    }
+    let joined: Vec<str> = []
+    for text in found { if text.contains(" ") { joined.push(text.clone()) } }
+    joined
+}
+
+test "L1 section 8.3 K1 relates twins only after the first child of a call" {
+    let node = Vertex { id: 0, colour: 0 }
+    let call = Call { first: 0, cells: Cells { nodes: [node, Vertex { id: 1, colour: 0 }, Vertex { id: 2, colour: 0 }, Vertex { id: 3, colour: 0 }] }, choices: [0, 1, 2, 3] }
+    let twins = Classes {}
+    join_nodes(mut twins, 0, 1)
+    join_nodes(mut twins, 2, 3)
+    // Before the first child no class of twins excludes a child.
+    skip_known(mut call, twins)
+    assert call.next == 0
+    call.next = 1
+    skip_known(mut call, twins)
+    assert call.next == 2
+    call.next = 3
+    skip_known(mut call, twins)
+    assert call.next == 4
+    // Without the class every later child is visited.
+    call.next = 1
+    skip_known(mut call, Classes {})
+    assert call.next == 1
+}
+
+test "L1 section 8.3 K2 keeps a bounded number of witnesses in the order of completion" {
+    // floor(2^22 / n) is 9 at the first size and 8 is the least bound.
+    for (n, bound) in [(466033u64, 9u64), (524288, 8), (1048576, 8)] {
+        let call = Call { first: 0, cells: Cells { nodes: Vec.filled(n, Vertex { id: 0, colour: 0 }) } }
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        provide { ReadSignal.Clear } {
+            for i in 0..bound + 1 {
+                let child = Certificate { bytes: 24, first: i, order: [i], levels: [Level {
+                    count: i, entries: [], children: 0, classes: [], split_units: 0, refine_units: 0,
+                }] }
+                let before = credit.remaining
+                remember(mut call, [], child, mut credit)?
+                // Each kept witness costs one unit and one for each eight bytes.
+                assert before - credit.remaining == std.num.min(i, bound) * 4
+                assert call.witnesses.len() == std.num.min(i + 1, bound)
+            }
+            for i in 0..bound { assert call.witnesses[i].first == i }
+            assert call.maps.parent.is_empty()
+            for (key, node) in [(bound, 100u64), (2, 101)] {
+                let later = Certificate { bytes: 24, first: node, order: [node], levels: [Level {
+                    count: key, entries: [], children: 0, classes: [], split_units: 0, refine_units: 0,
+                }] }
+                remember(mut call, [], later, mut credit)?
+            }
+            // The child above the bound names no map; a kept one does.
+            assert root_of(call.maps, 100) == 100 && root_of(call.maps, bound) == bound
+            assert root_of(call.maps, 101) == root_of(call.maps, 2)
+            assert call.witnesses.len() == bound
+        }
+    }
+}
+
+test "L1 section 8.3 K3 carries the maps of nested calls and the exchange of equal neighbours" {
+    provide { ReadSignal.Clear } {
+        // Two directed triangles below one node. Each nested rule 3 call
+        // owns its rotation; equal certificates add the exchange.
+        let star = ["h <p> a0", "h <p> a1", "h <p> a2", "h <p> b0", "h <p> b1", "h <p> b2", "a0 <q> a1", "a1 <q> a2", "a2 <q> a0"]
+        let equal = star[..].to_vec()
+        for row in ["b0 <q> b1", "b1 <q> b2", "b2 <q> b0"] { equal.push(row.clone()) }
+        assert mapped_classes(walk_component(equal, false)?) == ["a0 a1 a2 b0 b1 b2"]
+        let other = star[..].to_vec()
+        for row in ["b0 <r> b1", "b1 <r> b2", "b2 <r> b0"] { other.push(row.clone()) }
+        assert mapped_classes(walk_component(other, false)?) == ["a0 a1 a2", "b0 b1 b2"]
+        // The exchange sends each position to the same position.
+        assert mapped_classes(walk_component(["h <p> a", "h <p> b", "a <q> c", "b <q> d"], false)?) == ["a b", "c d"]
+        // A nested rule 2 call carries the exchange inside it.
+        assert mapped_classes(walk_component(["g <p> h", "g <p> i", "h <q> a", "h <q> b", "i <q> c", "i <q> d"], false)?)
+            == ["a b c d", "h i"]
+        // A call of rule 1 owns no map.
+        assert mapped_classes(walk_component(["a <p> b", "b <p> c"], false)?).is_empty()
+        // The twins of the target stay out of the maps of the nested call,
+        // while the exchange below its child is carried.
+        let square = mapped_classes(walk_component(["g <p> a", "g <p> b", "a <q> x", "a <q> y", "b <q> x", "b <q> y"], false)?)
+        assert square == ["a b"] || square == ["x y"]
+    }
+}
+
+test "L1 section 8.6 the search-free pass pays the events of the walk with its child sort and map check" {
+    // Fix h: 3. Split 4 nodes and 4 lines: 8. Each nested call fixes two
+    // nodes, three incidences and two entries for 17, sorts them for 12
+    // and forms a certificate of 100 bytes for 14. The outer call sorts
+    // both children for 30, checks one map over four lines of 3 units
+    // for 12 and forms a certificate of 224 bytes for 29.
+    let rows = ["h <p> a", "h <p> b", "a <q> c", "b <q> d"]
+    provide { ReadSignal.Clear } {
+        for first_pass in [true, false] {
+            assert walk_component(rows, first_pass)?.units == 3 + 8 + 2 * (17 + 12 + 14) + 30 + 12 + 29
+        }
+    }
+}
+
+test "L1 section 8.6 a stopped child pays its entries and nothing for its remainder" {
+    provide { ReadSignal.Clear } {
+        let c = walk_component(["h <p> a", "h <p> b", "a <q> c", "b <q> d"], false)?
+        for (count, units) in [(1u64, 11u64), (0, 3)] {
+            let best = Certificate { bytes: 24, first: 0, levels: [Level {
+                count, entries: [], children: 0, classes: [], split_units: 0, refine_units: 0,
+            }] }
+            let path: Map<u64, u64> = Map.new()
+            let credit = LabellingCredit { remaining: 100 }
+            let charge: u64 = 0
+            let work = fix_singletons(c.ranks, c.lines, c.cells, mut path, .Some(move best), mut credit, mut charge)?
+            // A child stops when it fixes more nodes than the best child.
+            assert (work is .None) == (count == 0)
+            assert 100 - credit.remaining == units
+        }
+    }
+}
+
+test "L1 section 8.1 a comparison of certificates ends at its first difference" {
+    let make = [(1u64, b"b", b"a"), (1, b"a", b"z"), (2, b"a", b"a")]
+    let certificates: Vec<Certificate> = []
+    for (count, first, second) in make {
+        let entries: Vec<std.bytes.Bytes> = []
+        for part in [first, second] {
+            let e = std.bytes.Bytes.new()
+            e.push_bytes(part)
+            entries.push(move e)
+        }
+        certificates.push(Certificate { bytes: 24, first: 0, levels: [Level {
+            count, entries: move entries, children: 0, classes: [], split_units: 0, refine_units: 0,
+        }] })
+    }
+    // The first entries differ, so the later and opposite pair has no part.
+    assert certificate_order(certificates[0], certificates[1]) == .Greater
+    // The number of fixed nodes stands before every entry.
+    assert certificate_order(certificates[0], certificates[2]) == .Less
+    assert certificate_order(certificates[1], certificates[1]) == .Equal
+}
+
+test "L1 equal certificates of two children give an automorphism that moves one child to the other" {
+    provide { ReadSignal.Clear } {
+        let names: Vec<Symbol> = []
+        let ids: Map<str,u64> = Map.new()
+        let lines: Vec<MaskedLine> = []
+        for row in ["a <p> b","b <p> c","c <p> a"] { lines.push(example_line(mut names,mut ids,row)) }
+        let selected: Vec<u64> = [0,1,2]
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let ranks = source_ranks(names,TermNodes {},lines,mut credit)?
+        let cells = fresh(lines,mut selected,mut credit)?
+        let id: [u64;3] = [ids.get_cloned("a") ?? 3,ids.get_cloned("b") ?? 3,ids.get_cloned("c") ?? 3]
+        let children: Vec<Certificate> = []
+        for v in [id[0],id[1]] {
+            let child = cells.clone()
+            refine_cells(lines,mut child,.Some(v),mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let .Some(c) = search_component(ranks,lines,move child,false,mut failures,mut credit,mut walk)?
+                else { fail BadExample {} }
+            children.push(move c)
+        }
+        assert certificate_order(children[0],children[1]) == .Equal
+        // phi sends the node at a position below a to the node at that position below b.
+        let phi: Map<u64,u64> = Map.new()
+        for i in 0..3 { phi.insert(children[0].order[i],children[1].order[i]) }
+        for i in 0..3 { assert phi.get_cloned(id[i]) == .Some(id[(i+1)%3]) }
+        for line in lines {
+            let a = phi.get_cloned(line.nodes[0]) ?? 3
+            let b = phi.get_cloned(line.nodes[1]) ?? 3
+            let image = for other in lines {
+                if other.nodes[0] == a && other.nodes[1] == b && other.bytes.view_of() == line.bytes.view_of() { break true }
+            } else { false }
+            assert image
+        }
+    }
+}
+
+test "L1 certificates compare entry lists with a proper prefix first and never by their encodings" {
+    let certificates: Vec<Certificate> = []
+    for parts in [[b"a", b"z"][..], [b"b"][..]] {
+        let entries: Vec<std.bytes.Bytes> = []
+        for part in parts {
+            let e = std.bytes.Bytes.new()
+            e.push_bytes(part)
+            entries.push(move e)
+        }
+        certificates.push(Certificate { bytes: 24, first: 0, levels: [Level {
+            count: 1, entries: move entries, children: 0, classes: [], split_units: 0, refine_units: 0,
+        }] })
+    }
+    // The shorter list of B makes the encoding of B the smaller one.
+    assert byte_order(example_certificate(certificates[1]).view_of(), example_certificate(certificates[0]).view_of()) == .Less
+    assert certificate_order(certificates[0], certificates[1]) == .Less
+    assert certificate_order(certificates[1], certificates[0]) == .Greater
+}
+
+test "L1 equal component identity and local position name one graph and one orbit" {
+    let alphabet = ["a","b","c"]
+    let seen: Map<str,(u64,u64)> = Map.new()
+    let shared: u64 = 0
+    for mask in 1..512 {
+        let input: Vec<L1Line> = []
+        for j in 0..9 {
+            if mask & (1u64 << j) == 0 { continue }
+            input.push(L1Line { kind: 0x40,terms: [
+                [.Blank(std.bytes.of_str(alphabet[j/3]))],[.Iri([112])],[.Blank(std.bytes.of_str(alphabet[j%3]))],
+            ] })
+        }
+        let r = label_lines(input,std.u64.MAX,std.u64.MAX)?
+        for entry in r.entries {
+            let inside = [false;3]
+            for other in r.entries {
+                if other.component == entry.component && other.copy == entry.copy { inside[other.source[0]-97] = true }
+            }
+            let sub: u64 = 0
+            for j in 0..9 { if inside[j/3] && inside[j%3] { sub |= mask & (1u64 << j) } }
+            let (class,_) = graph_class(sub)
+            // The orbit of the node is the least image of it under the maps onto the class representative.
+            let node = entry.source[0].to_u64() - 97
+            let orbit: u64 = 3
+            for a in 0..3 {
+                for b in 0..3 {
+                    if a == b { continue }
+                    let perm = [a,b,3-a-b]
+                    let renamed: u64 = 0
+                    for j in 0..9 {
+                        if sub & (1u64 << j) != 0 { renamed |= 1u64 << (3*perm[j/3]+perm[j%3]) }
+                    }
+                    if renamed == class && perm[node] < orbit { orbit = perm[node] }
+                }
+            }
+            assert orbit < 3
+            let key = "${std.enc.hex_str(entry.component)} ${entry.local}"
+            if seen.get_cloned(key) is .Some(known) {
+                assert known.0 == class && known.1 == orbit
+                shared += 1
+            } else { seen.insert(move key,(class,orbit)) }
+        }
+    }
+    assert shared > 0
+}
+
+test "L1 a renaming that keeps the source order keeps every charge of the walk" {
+    let results: Vec<L1Result> = []
+    for names in [["a","b","c","d"], ["w","x","y","z"]] {
+        let rows: Vec<L1Line> = []
+        for i in 0..4 {
+            rows.push(L1Line { kind: 0x40,terms: [[.Blank(std.bytes.of_str(names[i]))],[.Iri([112])],
+                [.Blank(std.bytes.of_str(names[(i+1)%4]))]] })
+        }
+        let r = label_lines(rows,0,std.u64.MAX)?
+        assert r.statistics.limited_units == 154
+        results.push(move r)
+    }
+    assert results[0].statistics.charges == results[1].statistics.charges
+    assert results[0].digest == results[1].digest
+    for i in 0..4 { assert results[0].lines[i].view_of() == results[1].lines[i].view_of() }
+    // COMPL(3, 5) under L1 section 13.1 passes its allowance, so L decides the walk.
+    let refused: Vec<u64> = []
+    for prefix in ["n","m"] {
+        let rows: Vec<L1Line> = []
+        for i in 0..8 {
+            for j in 0..8 {
+                if i == j || i < 3 && j < 3 { continue }
+                if i >= 3 && j >= 3 && ((i+1)%5 == j%5 || (j+1)%5 == i%5) { continue }
+                rows.push(L1Line { kind: 0x40,terms: [[.Blank(std.bytes.of_str("$prefix$i"))],[.Iri([112])],
+                    [.Blank(std.bytes.of_str("$prefix$j"))]] })
+            }
+        }
+        assert rows.len() == 40
+        let full = label_lines(rows,3506,std.u64.MAX)?
+        assert full.statistics.limited_units == 3506
+        assert compare_labelling(rows,full.lines,3506,std.u64.MAX)? is .Confirmed
+        let .Undecided(r) = compare_labelling(rows,full.lines,3505,std.u64.MAX)? else { fail BadExample {} }
+        refused.push(r.units)
+    }
+    assert refused[0] == refused[1]
+}
+
+test "L1 the walk of examples 12.2 and 12.4 lies between the result path and the reference tree" {
+    // Each row holds units (a) to (d) of the result path and of the reference tree, and A.
+    for (rows,path,tree,allowance,guaranteed) in [
+        (["a <p> b","b <p> c","c <p> a","x <p> y","y <p> z","z <p> x"][..],118u64,258u64,318u64,false),
+        (["a1 <p> b1","a1 <p> b2","a2 <p> b1","a2 <p> b2"][..],77,122,232,true),
+    ] {
+        let (labels,_) = provide { ReadSignal.Clear } { run_graph(rows,std.u64.MAX)? }
+        let .Some(s) = labels.statistics else { fail BadExample {} }
+        assert s.units[0] + s.units[1] + s.units[2] + s.units[3] == path
+        assert s.allowance == allowance && s.guaranteed == guaranteed
+        let walked = s.limited_units - s.charges.twin
+        assert walked >= path && walked <= tree
+        // Only a guaranteed input is bounded by its allowance.
+        if guaranteed { assert s.limited_units <= allowance }
+    }
+}
+
+test "L1 the search-free run over one twin class explores the first child only" {
+    let rows = ["a1 <p> b1","a1 <p> b2","a2 <p> b1","a2 <p> b2"]
+    provide { ReadSignal.Clear } {
+        let run = walk_component(rows,true)?
+        let child = run.cells.clone()
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let a1 = run.ids.get_cloned("a1") ?? std.u64.MAX
+        refine_cells(run.lines,mut child,.Some(a1),mut credit)?
+        assert child.refine_units == 6
+        let refine = std.u64.MAX - credit.remaining
+        // The twin test costs 12. Child a1 pays its refinement, a FIX-SUM of 6 and a remainder of
+        // 6; each nested call 15, 12 for its entry sort and 14; then 30 to sort the two,
+        // 12 for their exchange and 29 for its certificate. Child a2 pays nothing.
+        assert run.units == 12 + refine + 6 + 6 + 2 * (15 + 12 + 14) + 30 + 12 + 29
+        let s = guarantee_graph(rows,4,.None)?
+        assert s.allowance == 232 && s.limited_units <= 232
+    }
+}
+
+test "L1 a child of a complete bipartite twin class fixes one node and the identity follows it" {
+    let rows: Vec<str> = []
+    for a in ["a0","a1","a2"] {
+        for b in ["b0","b1","b2"] { rows.push("$a <p> $b") }
+    }
+    // Every b has path position 3 below the three fixed a.
+    let entries = std.bytes.Bytes.new()
+    for a in 0..3u64 {
+        entries.push_u64_be(3)
+        entries.push_bytes(b"\x40\x05")
+        entries.push_u64_be(a)
+        entries.push_bytes(b"\x01\x00\x00\x00\x00\x00\x00\x00\x01p\x05")
+        entries.push_u64_be(3)
+        entries.push_byte(0x20)
+    }
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_u64_be(1)
+    leaf.push_u64_be(3)
+    leaf.push_bytes(entries)
+    leaf.push_u64_be(0)
+    // cert = (1, [], [(2, [], [leaf, leaf, leaf])]); the other shape fixes the class at once.
+    let expected = std.bytes.Bytes.new()
+    for word in [1u64,0,1,2,0,3] { expected.push_u64_be(word) }
+    let at_once = std.bytes.Bytes.new()
+    for word in [3u64,0,3] { at_once.push_u64_be(word) }
+    for i in 0..3 {
+        expected.push_bytes(leaf)
+        at_once.push_bytes(leaf)
+    }
+    let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
+    let hashes: Vec<[u8;32]> = []
+    for encoding in [expected.clone(), at_once] {
+        let h = gts.blake3.Hasher.derive(key)
+        h.update(encoding)
+        hashes.push(h.finish())
+    }
+    provide { ReadSignal.Clear } {
+        let c = walk_component(rows,false)?.certificate
+        assert c.levels[0].count == 1 && c.levels[0].children == 1
+        assert example_certificate(c).view_of() == expected.view_of()
+        assert component_identity(c,key) == hashes[0] && hashes[0] != hashes[1]
+    }
+}
+
+test "L1 a child with a greater nested entry list still attains when its nested call fixes fewer nodes" {
+    // A cubic graph on twelve nodes, every edge written in both directions.
+    let rows: Vec<str> = []
+    for (a,b) in [("11","4"),("3","10"),("5","6"),("7","8"),("0","2"),("9","1"),("9","7"),("5","2"),("10","8"),
+        ("1","4"),("11","0"),("6","3"),("10","7"),("11","3"),("0","1"),("2","6"),("9","5"),("8","4")] {
+        rows.push("v$a <p> v$b")
+        rows.push("v$b <p> v$a")
+    }
+    provide { ReadSignal.Clear } {
+        let run = walk_component(rows,false)?
+        let call = new_call(run.ranks,run.cells.clone())
+        assert call.choices.len() == 12
+        let children: Vec<Certificate> = []
+        for v in call.choices {
+            let child = run.cells.clone()
+            let credit = LabellingCredit { remaining: std.u64.MAX }
+            refine_cells(run.lines,mut child,.Some(v),mut credit)?
+            let failures: Vec<FailureSite> = []
+            let walk = Walk {}
+            let .Some(c) = search_component(run.ranks,run.lines,move child,false,mut failures,mut credit,mut walk)?
+                else { fail BadExample {} }
+            children.push(move c)
+        }
+        let least: u64 = 0
+        for i in 1..children.len() {
+            if certificate_order(children[i],children[least]) == .Less { least = i }
+        }
+        // The first child ties with the least one on s and E. Its first nested call has
+        // the smaller E and the greater s, so only s of that nested call separates them.
+        let first = children[0]
+        let best = children[least]
+        assert first.levels[0].count == best.levels[0].count
+        assert entry_order(first.levels[0].entries,best.levels[0].entries) == .Equal
+        assert best.levels[1].count < first.levels[1].count
+        assert entry_order(best.levels[1].entries,first.levels[1].entries) == .Greater
+        assert certificate_order(best,first) == .Less
+        assert certificate_order(run.certificate,best) == .Equal
+    }
+}
+
+test "L1 section 10.4 a child stops on a greater E at an equal s and continues on an equal or smaller one" {
+    provide { ReadSignal.Clear } {
+        let c = walk_component(["h <p> a", "h <p> b", "a <q> c", "b <q> d", "h <r> h"], false)?
+        let found: Vec<std.bytes.Bytes> = []
+        // The best child so far has no E, the E of this child, or that E with a further entry.
+        for turn in [3u64, 0, 1, 2] {
+            let entries: Vec<std.bytes.Bytes> = []
+            if turn == 1 || turn == 2 { for e in found { entries.push(e.clone()) } }
+            if turn == 2 {
+                let further = std.bytes.Bytes.new()
+                for i in 0..32 { further.push_byte(0xff) }
+                entries.push(further)
+            }
+            let best = Certificate { bytes: 24, first: 0, levels: [Level {
+                count: 1, entries: move entries, children: 0, classes: [], split_units: 0, refine_units: 0,
+            }] }
+            let path: Map<u64, u64> = Map.new()
+            let credit = LabellingCredit { remaining: 1000 }
+            let charge: u64 = 0
+            let given: Option<Certificate> = if turn == 3 { .None } else { .Some(move best) }
+            let work = fix_singletons(c.ranks, c.lines, c.cells, mut path, given, mut credit, mut charge)?
+            assert (work is .None) == (turn == 0)
+            if turn == 3 && work is .Some(first) {
+                assert first.fixed.len() == 1 && first.entries.len() == 1
+                for e in first.entries { found.push(e.clone()) }
+            }
+        }
+    }
+}

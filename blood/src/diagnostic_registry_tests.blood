@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P2 FindingCode assignments from 890 preserve codes and diagnostic labels" {
+    for row in [
+        (FindingCode.EmptyInput, 1u64, "empty_input", Severity.Fatal),
+        (FindingCode.NotThisFormat, 2u64, "not_this_format", Severity.Fatal),
+        (FindingCode.UnsupportedGeneration, 3u64, "unsupported_generation", Severity.Fatal),
+        (FindingCode.UnsupportedRegistryVersion, 4u64, "unsupported_registry_version", Severity.Error),
+        (FindingCode.UnknownEnumerationValue, 5u64, "unknown_enumeration_value", Severity.Warning),
+        (FindingCode.UnsupportedCritical, 6u64, "unsupported_critical", Severity.Error),
+        (FindingCode.MalformedValue, 7u64, "malformed_value", Severity.Error),
+        (FindingCode.UndelimitableInput, 8u64, "undelimitable_input", Severity.Fatal),
+        (FindingCode.TornTail, 9u64, "torn_tail", Severity.Warning),
+        (FindingCode.ReadFailed, 10u64, "read_failed", Severity.Fatal),
+        (FindingCode.ChainBreak, 11u64, "chain_break", Severity.Error),
+        (FindingCode.HealedLink, 12u64, "healed_link", Severity.Warning),
+        (FindingCode.DamagedFrame, 13u64, "damaged_frame", Severity.Error),
+        (FindingCode.StoredCheckMismatch, 14u64, "stored_check_mismatch", Severity.Warning),
+        (FindingCode.CommitCountMismatch, 15u64, "commit_count_mismatch", Severity.Error),
+        (FindingCode.CommitRootMismatch, 16u64, "commit_root_mismatch", Severity.Error),
+        (FindingCode.UncommittedTail, 17u64, "uncommitted_tail", Severity.Information),
+        (FindingCode.IndexClaimFailed, 18u64, "index_claim_failed", Severity.Warning),
+        (FindingCode.MissingDependency, 19u64, "missing_dependency", Severity.Warning),
+        (FindingCode.ExceedsCapacity, 20u64, "exceeds_capacity", Severity.Warning),
+        (FindingCode.DeclaredOrderViolated, 21u64, "declared_order_violated", Severity.Error),
+        (FindingCode.ForwardReference, 22u64, "forward_reference", Severity.Error),
+        (FindingCode.PositionConstraint, 23u64, "position_constraint", Severity.Error),
+        (FindingCode.IllFormedTerm, 24u64, "ill_formed_term", Severity.Error),
+        (FindingCode.OpaqueTerm, 25u64, "opaque_term", Severity.Warning),
+        (FindingCode.LabellingRefused, 26u64, "labelling_refused", Severity.Warning),
+        (FindingCode.CanonicalViolated, 27u64, "canonical_violated", Severity.Error),
+        (FindingCode.SuppressionUnmatched, 28u64, "suppression_unmatched", Severity.Information),
+        (FindingCode.BindingUnanchored, 29u64, "binding_unanchored", Severity.Information),
+        (FindingCode.ParityDamaged, 30u64, "parity_damaged", Severity.Warning),
+        (FindingCode.ParityMismatch, 31u64, "parity_mismatch", Severity.Error),
+        (FindingCode.ParityUnexplained, 32u64, "parity_unexplained", Severity.Warning),
+        (FindingCode.ParityStale, 33u64, "parity_stale", Severity.Warning),
+        (FindingCode.RepairFailed, 34u64, "repair_failed", Severity.Error),
+        (FindingCode.Repaired, 35u64, "repaired", Severity.Information),
+        (FindingCode.UnprotectedTail, 36u64, "unprotected_tail", Severity.Information),
+        (FindingCode.ProofMalformed, 37u64, "proof_malformed", Severity.Error),
+        (FindingCode.ProofFailed, 38u64, "proof_failed", Severity.Error),
+        (FindingCode.ProofHolds, 39u64, "proof_holds", Severity.Information),
+        (FindingCode.SignatureInvalid, 40u64, "signature_invalid", Severity.Error),
+        (FindingCode.SignatureUnverified, 41u64, "signature_unverified", Severity.Warning),
+        (FindingCode.LineageBegins, 42u64, "lineage_begins", Severity.Information),
+        (FindingCode.LineageMismatch, 43u64, "lineage_mismatch", Severity.Warning),
+        (FindingCode.UnreferencedUnit, 44u64, "unreferenced_unit", Severity.Information),
+        (FindingCode.ConflictingDeclaration, 45u64, "conflicting_declaration", Severity.Error),
+        (FindingCode.ProfileViolation, 46u64, "profile_violation", Severity.Error),
+        (FindingCode.ConversionStopped, 47u64, "conversion_stopped", Severity.Fatal),
+        (FindingCode.ProfileNotChecked, 48u64, "profile_not_checked", Severity.Information),
+    ] {
+        assert row.0.code() == row.1 && row.0.label() == row.2 && row.0.severity() == row.3
+    }
+}
+
+test "P8 FindingCode assignments from 270 preserve codes and diagnostic labels" {
+    for row in [
+        (FindingCode.SegmentKeyNotHeld, 49u64, "segment_key_not_held", Severity.Warning),
+        (FindingCode.UnwrapFailed, 50u64, "unwrap_failed", Severity.Warning),
+        (FindingCode.KeyConflict, 51u64, "key_conflict", Severity.Error),
+        (FindingCode.SealFailed, 52u64, "seal_failed", Severity.Error),
+        (FindingCode.SealScopeViolated, 53u64, "seal_scope_violated", Severity.Warning),
+    ] {
+        assert row.0.code() == row.1 && row.0.label() == row.2 && row.0.severity() == row.3
+    }
+}
+
+test "P2 Reason assignments from 1169 preserve codes and diagnostic labels" {
+    for row in [
+        (Reason.UnknownCodec, 1u64, "unknown_codec"),
+        (Reason.UnknownFrameType, 2u64, "unknown_frame_type"),
+        (Reason.NotDeterministic, 3u64, "not_deterministic"),
+        (Reason.WrongType, 4u64, "wrong_type"),
+        (Reason.WrongLength, 5u64, "wrong_length"),
+        (Reason.OutOfRange, 6u64, "out_of_range"),
+        (Reason.UnregisteredValue, 7u64, "unregistered_value"),
+        (Reason.UnorderedOrRepeated, 8u64, "unordered_or_repeated"),
+        (Reason.InconsistentCounts, 9u64, "inconsistent_counts"),
+        (Reason.ForbiddenCombination, 10u64, "forbidden_combination"),
+        (Reason.CodecConstraint, 11u64, "codec_constraint"),
+        (Reason.PayloadDigest, 12u64, "payload_digest"),
+        (Reason.DecodedLength, 13u64, "decoded_length"),
+        (Reason.BlobLength, 14u64, "blob_length"),
+        (Reason.BlobDigest, 15u64, "blob_digest"),
+        (Reason.DecodeFailed, 16u64, "decode_failed"),
+        (Reason.IndexHead, 17u64, "index_head"),
+        (Reason.IndexRoot, 18u64, "index_root"),
+        (Reason.IndexOffsets, 19u64, "index_offsets"),
+        (Reason.IndexDigest, 20u64, "index_digest"),
+        (Reason.IndexMembers, 21u64, "index_members"),
+        (Reason.IndexDirectory, 22u64, "index_directory"),
+        (Reason.IndexLocator, 23u64, "index_locator"),
+        (Reason.Chunk, 24u64, "chunk"),
+        (Reason.Term, 25u64, "term"),
+        (Reason.Value, 26u64, "value"),
+        (Reason.Blob, 27u64, "blob"),
+        (Reason.Frame, 28u64, "frame"),
+        (Reason.GraphState, 29u64, "state"),
+        (Reason.DecodedSize, 30u64, "decoded_size"),
+        (Reason.StoredSize, 31u64, "stored_size"),
+        (Reason.RefusalWidth, 32u64, "refusal_width"),
+        (Reason.RefusalLimit, 33u64, "refusal_limit"),
+        (Reason.Quad, 34u64, "quad"),
+        (Reason.Reifier, 35u64, "reifier"),
+        (Reason.Graph, 36u64, "graph"),
+        (Reason.ReifierBinding, 37u64, "reifier_binding"),
+        (Reason.Annotation, 38u64, "annotation"),
+        (Reason.Binding, 39u64, "binding"),
+        (Reason.DataShard, 40u64, "data"),
+        (Reason.ParityShard, 41u64, "parity"),
+        (Reason.TooManyErasures, 42u64, "too_many_erasures"),
+        (Reason.VerifyFailed, 43u64, "verify_failed"),
+        (Reason.Count, 44u64, "count"),
+        (Reason.Length, 45u64, "length"),
+        (Reason.Order, 46u64, "order"),
+        (Reason.Inclusion, 47u64, "inclusion"),
+        (Reason.ConsistencyOldRoot, 48u64, "consistency_old_root"),
+        (Reason.ConsistencyNewRoot, 49u64, "consistency_new_root"),
+        (Reason.ConsistencyDiverged, 50u64, "consistency_diverged"),
+        (Reason.Range, 51u64, "range"),
+        (Reason.Consistency, 52u64, "consistency"),
+        (Reason.UnknownSignatureAlgorithm, 53u64, "unknown_signature_algorithm"),
+        (Reason.KeyNotHeld, 54u64, "key_not_held"),
+        (Reason.Head, 55u64, "head"),
+        (Reason.Ordinal, 56u64, "ordinal"),
+        (Reason.KeyMismatch, 57u64, "key_mismatch"),
+        (Reason.ValueLength, 58u64, "value_length"),
+        (Reason.CompositeClassicalFailed, 63u64, "composite_classical_failed"),
+        (Reason.CompositePostQuantumFailed, 64u64, "composite_post_quantum_failed"),
+        (Reason.Canonical(.Header), 65u64, "header"),
+        (Reason.Canonical(.FrameSequence), 66u64, "frame_sequence"),
+        (Reason.Canonical(.Terms), 67u64, "terms"),
+        (Reason.Canonical(.Rows), 68u64, "rows"),
+        (Reason.Canonical(.ValueRegion), 69u64, "value_region"),
+        (Reason.Canonical(.BlobRegion), 70u64, "blob_region"),
+        (Reason.Canonical(.Bindings), 71u64, "bindings"),
+        (Reason.Canonical(.Suppression), 72u64, "suppression"),
+        (Reason.Canonical(.Commit), 73u64, "commit"),
+        (Reason.Canonical(.Index), 74u64, "index"),
+        (Reason.Canonical(.Labelling), 75u64, "labelling"),
+        (Reason.Canonical(.ContentDigest), 76u64, "content_digest"),
+        (Reason.SourceDamaged, 77u64, "source_damaged"),
+        (Reason.SourceNotDecodable, 78u64, "source_not_decodable"),
+        (Reason.UnrepresentableTerm, 79u64, "unrepresentable_term"),
+        (Reason.UnrepresentableFrame, 80u64, "unrepresentable_frame"),
+        (Reason.SourceNotDeterministic, 81u64, "source_not_deterministic"),
+        (Reason.SourceExceedsCapacity, 82u64, "source_exceeds_capacity"),
+        (Reason.ContentMismatch, 83u64, "content_mismatch"),
+        (Reason.UnknownItemKind, 84u64, "unknown_item_kind"),
+        (Reason.RefusalSize, 85u64, "refusal_size"),
+        (Reason.TotalDecoded, 86u64, "total_decoded"),
+        (Reason.ItemCount, 87u64, "item_count"),
+        (Reason.StateUnavailable, 88u64, "state_unavailable"),
+        (Reason.TotalRebuilt, 89u64, "total_rebuilt"),
+        (Reason.TotalFormed, 90u64, "total_formed"),
+        (Reason.RefusalWeight, 91u64, "refusal_weight"),
+        (Reason.RefusalTermNode, 92u64, "refusal_term_node"),
+    ] {
+        assert row.0.code() == row.1 && row.0.label() == row.2
+    }
+}
+
+test "P8 Reason assignments from 315 preserve codes and diagnostic labels" {
+    for row in [
+        (Reason.Padding, 93u64, "padding"),
+        (Reason.SealedOrdinal, 94u64, "sealed_ordinal"),
+        (Reason.SealedMembers, 95u64, "sealed_members"),
+        (Reason.FailedOpenings, 96u64, "failed_openings"),
+        (Reason.Aead, 97u64, "aead"),
+        (Reason.Commitment, 98u64, "commitment"),
+    ] {
+        assert row.0.code() == row.1 && row.0.label() == row.2
+    }
+}
+
+test "P2 Reason assignments from 1679 preserve codes and diagnostic labels" {
+    for row in [
+        (Reason.SnapshotLocator, 99u64, "snapshot_locator"),
+        (Reason.NestingDepth, 100u64, "nesting_depth"),
+        (Reason.SummaryRange, 101u64, "summary_range"),
+        (Reason.SummaryMembership, 102u64, "summary_membership"),
+        (Reason.ReferenceTarget, 103u64, "reference_target"),
+        (Reason.StringIndex, 104u64, "string_index"),
+        (Reason.SourceIndex, 105u64, "source_index"),
+    ] {
+        assert row.0.code() == row.1 && row.0.label() == row.2
+    }
+}

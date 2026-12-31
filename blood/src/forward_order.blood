@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// P3-20 keeps one comparable predecessor across adjacent ordered
+/// frames. Datatype spelling and triple depth come from the dictionary.
+priv struct PreviousTerm {
+    fact: TermFact
+    language: str
+    depth: u64
+}
+
+priv struct ForwardTerms {
+    index: OrderIndex = OrderIndex {}
+    iris: Map<u64, TermFact> = Map.new()
+    last: Option<PreviousTerm> = .None
+}
+
+priv fn precedes_term(
+    order: ForwardTerms, prev: PreviousTerm, t: TermFact, depth: u64, languages: [str],
+) -> bool {
+    if term_key_order(prev.fact, t, prev.depth, depth) is .Some(result) { return result == .Less }
+    if prev.fact.datatype is .Some(p) && t.datatype is .Some(q) {
+        let .Some(a) = order.iris.get_view(p) else { return false }
+        let .Some(b) = order.iris.get_view(q) else { return false }
+        return spelling_order(a, b) == .Less
+    }
+    prev.language.cmp(languages[t.language]) == .Less
+}
+
+/// Unreadable text still has an ordering key. A missing datatype
+/// or an unresolved triple depth skips just that comparison.
+priv fn forward_terms_ascend(
+    mut order: ForwardTerms, dictionary: Dictionary, facts: FrameFacts, position: u64,
+) -> bool {
+    let good = true
+    let prior = std.mem.replace(mut order.last, .None)
+    for i in 0..facts.terms.len() {
+        let t = facts.terms[i]
+        let .Some(slot) = order_slot(mut order.index, dictionary, t, position, i) else { continue }
+        if t.kind == 1 { order.iris.insert(t.id, t.clone()) }
+        if !facts.ordered { continue }
+        let earlier = if order.last is .Some(_) { std.mem.replace(mut order.last, .None) }
+            else { std.mem.replace(mut prior, .None) }
+        if earlier is .Some(prev) && !precedes_term(order, prev, t, slot.depth, facts.languages) { good = false }
+        let language = if t.form > 1 { facts.languages[t.language].clone() } else { "" }
+        order.last = .Some(PreviousTerm { fact: t.clone(), language, depth: slot.depth })
+    }
+    good
+}
+
+/// P3-89 compares readable, directly available literals within one
+/// ordered frame. Neither form of value reference has rebuilt bytes.
+priv fn repeated_literal(order: ForwardTerms, arrivals: [Arrival]) -> bool {
+    let kinds: Map<Vec<u8>, u64> = Map.new()
+    for item in arrivals {
+        if item.record.status != 1 { continue }
+        let .Term(t) = item.value else { continue }
+        let key = std.bytes.Bytes.new()
+        if t.kind == 2 && t.datatype is .Some(id) && t.text is .Some(text) {
+            let .Some(iri) = order.iris.get_view(id) else { continue }
+            let .Some(name) = iri.text else { continue }
+            put_bytes(mut key, std.bytes.of_str(name))
+            key.push_str(text)
+        } else if t.typed is .Some(value) {
+            put_bytes(mut key, std.bytes.of_str(value_datatype(value_kind(value))))
+            key.push_str(value_lexical(value))
+        } else { continue }
+        let bytes = key.into_vec()
+        if kinds.get_cloned(bytes) is .Some(previous) && previous != t.kind { return true }
+        kinds.insert(move bytes, t.kind)
+    }
+    false
+}

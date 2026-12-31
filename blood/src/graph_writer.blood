@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn check_row(q: Quad, size: u64) fails { Refused } {
+    if q.subject >= size || q.predicate >= size || q.object >= size || q.graph is .Some(id) && id >= size {
+        fail Refused { finding: Finding { code: .ForwardReference } }
+    }
+}
+
+priv fn validate_graph(g: IriGraph, base: u64) fails { Refused } {
+    let n = g.iris.len()
+    if n > std.u64.MAX - base {
+        fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
+    }
+    for q in g.quads { check_row(q, n)? }
+    for id in g.empty_graphs {
+        if id >= n { fail Refused { finding: Finding { code: .ForwardReference } } }
+    }
+    if g.annotations.is_empty() { return }
+    let names: Map<str, u64> = Map.new()
+    let ids: Vec<u64> = []
+    for name in g.iris {
+        let id = names.get_cloned(name) ?? names.len()
+        if id == names.len() { names.insert(name.clone(), id) }
+        ids.push(id)
+    }
+    let seen: Set<Quad> = Set.new()
+    for a in g.annotations {
+        check_row(a.row, n)?
+        if a.count == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+        let q = renumber(a.row, ids)
+        if seen.contains(q) {
+            fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.UnorderedOrRepeated) } }
+        }
+        seen.insert(q)
+    }
+}
+
+/// The common prefix can end inside a multibyte character. Write the
+/// remaining bytes without slicing a string at that boundary.
+priv fn write_iris(mut w: Writer, names: [str]) {
+    let group: u64 = 64
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 4)
+    put_uint(mut c, w.term_base)
+    put_array(mut c, 1)
+    put_array(mut c, 2)
+    put_uint(mut c, 1)
+    put_uint(mut c, names.len())
+    put_uint(mut c, if w.canonical { 1 } else { 2 })
+    put_uint(mut c, group)
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 2)
+    put_array(mut p, 1)
+    put_array(mut p, 4)
+    put_uint(mut p, 1)
+    put_front(mut p, names, group)
+    put_array(mut p, 0)
+    let _ = emit(mut w, 1, c, p)
+    w.term_base += names.len()
+}
+
+priv fn put_front(mut p: std.bytes.Bytes, names: [str], group: u64) {
+    put_array(mut p, names.len())
+    let lengths = std.bytes.Bytes.new()
+    put_array(mut lengths, names.len())
+    let suffixes = std.bytes.Bytes.new()
+    for i in 0..names.len() {
+        let keep: u64 = 0
+        if i % group != 0 {
+            let n = std.num.min(names[i - 1].len(), names[i].len())
+            while keep < n && names[i - 1].byte(keep) == names[i].byte(keep) { keep += 1 }
+        }
+        put_uint(mut p, keep)
+        put_uint(mut lengths, names[i].len() - keep)
+        for j in keep..names[i].len() { suffixes.push_byte(names[i].byte(j)) }
+    }
+    p.push_bytes(lengths)
+    put_bytes(mut p, suffixes)
+}
+
+priv fn put_delta(mut column: std.bytes.Bytes, value: u64, mut prior: u64) {
+    if value < prior { put(mut column, gts.cbor.NEGATIVE, prior - value - 1) }
+    else { put_uint(mut column, value - prior) }
+    prior = value
+}
+
+priv fn push_graph(mut runs: Vec<GraphRun>, graph: Option<u64>) {
+    let n = runs.len()
+    if n > 0 && runs[n - 1].graph == graph {
+        runs[n - 1].count += 1
+    } else {
+        runs.push(GraphRun { graph, count: 1 })
+    }
+}
+
+priv fn put_graph_runs(mut p: std.bytes.Bytes, graphs: [GraphRun]) {
+    put_array(mut p, graphs.len())
+    for run in graphs {
+        put_array(mut p, 2)
+        encode_option(mut p, run.graph)
+        put_uint(mut p, run.count)
+    }
+}
+
+priv fn write_statements(mut w: Writer, base: u64, g: IriGraph, annotations: bool, start: u64, end: u64) {
+    let count = end - start
+    if count == 0 { return }
+    let kind: u64 = if annotations { 4 } else { 2 }
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 2)
+    put_uint(mut c, if w.canonical { 1 } else { 2 })
+    put_uint(mut c, count)
+    let graphs: Vec<GraphRun> = []
+    let predicates: Vec<(u64, u64)> = []
+    let subjects = std.bytes.Bytes.new()
+    let objects = std.bytes.Bytes.new()
+    let properties = std.bytes.Bytes.new()
+    let counts = std.bytes.Bytes.new()
+    let last: [u64; 4] = [0; 4]
+    for i in start..end {
+        let row = if annotations { g.annotations[i].row } else { g.quads[i] }
+        let name: Option<u64> = .None
+        if row.graph is .Some(id) { name = .Some(base + id) }
+        push_graph(mut graphs, name)
+        put_delta(mut subjects, base + row.subject, mut last[0])
+        put_delta(mut objects, base + row.object, mut last[2])
+        if annotations {
+            put_delta(mut properties, base + row.predicate, mut last[1])
+            put_delta(mut counts, g.annotations[i].count, mut last[3])
+        } else {
+            push_run(mut predicates, base + row.predicate)
+        }
+    }
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, if annotations { 5 } else { 4 })
+    put_graph_runs(mut p, graphs)
+    if annotations {
+        put_array(mut p, count)
+        p.push_bytes(subjects)
+        put_array(mut p, count)
+        p.push_bytes(properties)
+    } else {
+        put_array(mut p, predicates.len())
+        for run in predicates {
+            put_array(mut p, 2)
+            put_uint(mut p, run.0)
+            put_uint(mut p, run.1)
+        }
+    }
+    put_array(mut p, count)
+    p.push_bytes(objects)
+    put_array(mut p, count)
+    if annotations { p.push_bytes(counts) } else { p.push_bytes(subjects) }
+    make_room(mut w, 1)
+    cover_rows(mut w.directory, w.peaks.count - 1, kind, graphs)
+    let _ = emit(mut w, kind, c, p)
+}
+
+priv fn write_empty_graphs(mut w: Writer, base: u64, names: [u64]) {
+    if names.len() == 0 { return }
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 1)
+    put_uint(mut c, names.len())
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 1)
+    put_array(mut p, names.len())
+    let graphs: Vec<GraphRun> = []
+    let prior: u64 = 0
+    for id in names {
+        put_delta(mut p, base + id, mut prior)
+        push_graph(mut graphs, .Some(base + id))
+    }
+    make_room(mut w, 1)
+    cover_rows(mut w.directory, w.peaks.count - 1, 5, graphs)
+    let _ = emit(mut w, 5, c, p)
+}
+
+/// Write local IRI names in arrival order followed by each nonempty row
+/// type. Each call takes its own zero-based ids. Invalid ids, a zero count,
+/// repeated annotation keys or id exhaustion fail before any bytes change.
+pub fn Writer.iri_graph(mut w: Writer, g: IriGraph) fails { Refused } {
+    let base = w.term_base
+    validate_graph(g, base)?
+    if g.iris.is_empty() { return }
+    write_iris(mut w, g.iris)
+    write_statements(mut w, base, g, false, 0, g.quads.len())
+    write_statements(mut w, base, g, true, 0, g.annotations.len())
+    write_empty_graphs(mut w, base, g.empty_graphs)
+}

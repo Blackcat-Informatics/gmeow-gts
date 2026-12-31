@@ -20,6 +20,7 @@ from gts.v2 import (
     read_content,
     read_wire,
 )
+from gts.v2.access import Access
 from gts.v2.canonical_check import CanonicalResult, CheckState
 from gts.v2.content import ContentCapacity
 from gts.v2.file_result import (
@@ -318,11 +319,13 @@ def test_read_wire_recovers_and_settles_links_as_in_corpus(name: str) -> None:
         if capacity["access"] != "whole":
             continue
         data = (P1 / case["input_file"]).read_bytes()
+        report = cbor2.loads(bytes.fromhex(case["read_result"]))
         result = read_wire(
             data,
             items_per_read=capacity["items_per_read"],
             stored_bytes_per_frame=capacity["stored_bytes_per_frame"],
             decoded_bytes_per_frame=capacity["decoded_bytes_per_frame"],
+            registry_version=report[1],
             decoded_bytes_per_read=capacity["decoded_bytes_per_read"],
         )
         file_result = cbor2.loads(bytes.fromhex(case["read_result"]))[-1]
@@ -676,6 +679,20 @@ def test_first_item_finding_of_each_decision_is_segmentless(
     ]
     assert result.end == end
     assert result.left_out == left_out
+
+
+@pytest.mark.parametrize("access", ["whole", "forward"])
+@pytest.mark.parametrize(
+    "name", ["resync-first-byte-foreign", "resync-first-item-torn"]
+)
+def test_bytes_before_the_first_accepted_resync_item_are_left_out_once(
+    name: str, access: str
+) -> None:
+    """A damaged region or a torn tail before the first segment counts once (P7-79)."""
+    raw = (_VECTORS / "P1" / f"{name}.{access}.bin").read_bytes()
+    capacity = ContentCapacity(access=Access[access.upper()])
+    result = file_result(read_content(raw, capacity), raw, capacity)
+    assert result.left_out == 1
 
 
 def test_item_limit_of_zero_refuses_the_input_as_not_read() -> None:

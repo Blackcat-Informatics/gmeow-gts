@@ -1,0 +1,529 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+// The writer of PF-container refuses a broken archive, so these tests state
+// the rows themselves. Each test breaks one rule and expects the exact list
+// of failed checks with their counts.
+
+priv const CX: str = "urn:cx/"
+
+priv fn cx_row(mut c: ContainerWriter, subject: u64, code: u64, object: u64) {
+    container_state_row(mut c, subject, code, object)
+}
+
+/// Objects of the classes and kinds are vocabulary terms, one id below the code.
+priv fn cx_type(mut c: ContainerWriter, subject: u64, class: u64) {
+    cx_row(mut c, subject, 28, class - 1)
+}
+
+/// An observation with the four properties that every kind requires.
+priv fn cx_obs(mut c: ContainerWriter, export: u64, resource: str, kind: u64) -> u64 {
+    let s = container_blank(mut c)
+    cx_type(mut c, s, 22)
+    cx_row(mut c, s, 6, export)
+    container_link(mut c, s, 7, "$CX$resource")
+    cx_row(mut c, s, 9, kind - 1)
+    container_value(mut c, s, 10, .Time { seconds: 1, nanoseconds: 0 })
+    s
+}
+
+/// The export node with its five properties and no predecessor or binding.
+priv fn cx_node(mut c: ContainerWriter, export: u64) {
+    cx_type(mut c, export, 21)
+    container_link(mut c, export, 2, CX.clone())
+    container_link(mut c, export, 3, "urn:agent")
+    container_value(mut c, export, 4, .Time { seconds: 2, nanoseconds: 0 })
+    container_value(mut c, export, 5, .Bool(true))
+}
+
+priv fn cx_commit(mut c: ContainerWriter) -> [u8; 32] {
+    let _ = try container_flush(mut c)
+    c.w.commit()
+}
+
+/// Commit the content, then write the node and its state binding.
+priv fn cx_close(mut c: ContainerWriter, export: u64) -> [u8; 32] {
+    let state = cx_commit(mut c)
+    cx_node(mut c, export)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, export, state)
+    let _ = c.w.commit()
+    state
+}
+
+priv fn cx_judged(move c: ContainerWriter, limit: u64) -> Vec<Finding> {
+    let w = move c.w
+    let bytes = w.finish()
+    let checks = ProfileChecks.new()
+    let _ = checks.select(6, limit)
+    let list: Vec<Finding> = []
+    if try { read(bytes, ReadOptions { profiles: checks })? } is .Ok(r) {
+        for f in faults(r) { list.push(f.clone()) }
+    }
+    list
+}
+
+priv fn cx_fails(move c: ContainerWriter, expected: [(u64, u64)]) {
+    let found = cx_judged(move c, 17)
+    let wanted: Vec<Finding> = []
+    for (check, count) in expected { wanted.push(violation(6, check, .None, .Some(count))) }
+    assert found == wanted
+}
+
+/// One export whose only observation is its root container, listing nothing.
+priv fn cx_base() -> (ContainerWriter, u64, u64) {
+    let c = ContainerWriter.new()
+    let x = container_iri(mut c, "urn:x1")
+    let root = cx_obs(mut c, x, "", 25)
+    (move c, x, root)
+}
+
+test "PF-container a complete hand-written archive passes and an export needs one state binding" {
+    let (c, x, _) = cx_base()
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [])
+    // No binding.
+    let (c, x, _) = cx_base()
+    let _ = cx_commit(mut c)
+    cx_node(mut c, x)
+    let _ = cx_commit(mut c)
+    cx_fails(move c, [(2, 1)])
+    // A blob referent in place of a state referent.
+    let (c, x, _) = cx_base()
+    let _ = cx_commit(mut c)
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_blob_bindings(mut c.w, [(x, declare_blob(mut c, b"x", .None))])
+    let _ = c.w.commit()
+    cx_fails(move c, [(2, 1)])
+}
+
+test "PF-container a set of exports that is not one chain counts every export or one" {
+    // No export at all counts one.
+    let empty = ContainerWriter.new()
+    let _ = empty.w.commit()
+    cx_fails(move empty, [(3, 1)])
+    // Two exports without a predecessor count both.
+    let c = ContainerWriter.new()
+    let x = container_iri(mut c, "urn:x1")
+    let y = container_iri(mut c, "urn:x2")
+    let _ = cx_obs(mut c, x, "", 25)
+    let _ = cx_obs(mut c, y, "", 25)
+    let state = cx_commit(mut c)
+    for e in [x, y] { cx_node(mut c, e) }
+    let _ = try container_flush(mut c)
+    for e in [x, y] { write_state_binding(mut c.w, e, state) }
+    let _ = c.w.commit()
+    cx_fails(move c, [(3, 2)])
+    // A fork: two exports name one predecessor.
+    let c = ContainerWriter.new()
+    let ids: Vec<u64> = []
+    for name in ["urn:x1", "urn:x2", "urn:x3"] { ids.push(container_iri(mut c, name)) }
+    for e in ids { let _ = cx_obs(mut c, e, "", 25) }
+    let state = cx_commit(mut c)
+    for e in ids { cx_node(mut c, e) }
+    cx_row(mut c, ids[1], 1, ids[0])
+    cx_row(mut c, ids[2], 1, ids[0])
+    let _ = try container_flush(mut c)
+    for e in ids { write_state_binding(mut c.w, e, state) }
+    let _ = c.w.commit()
+    cx_fails(move c, [(3, 3)])
+}
+
+test "PF-container a cycle beside a sound chain fails the whole set" {
+    let c = ContainerWriter.new()
+    let ids: Vec<u64> = []
+    for name in ["urn:x1", "urn:x2", "urn:x3"] { ids.push(container_iri(mut c, name)) }
+    for e in ids { let _ = cx_obs(mut c, e, "", 25) }
+    let state = cx_commit(mut c)
+    for e in ids { cx_node(mut c, e) }
+    cx_row(mut c, ids[1], 1, ids[2])
+    cx_row(mut c, ids[2], 1, ids[1])
+    let _ = try container_flush(mut c)
+    for e in ids { write_state_binding(mut c.w, e, state) }
+    let _ = c.w.commit()
+    cx_fails(move c, [(3, 3)])
+}
+
+test "PF-container export and observation properties are judged by class, number and range" {
+    // A second root.
+    let (c, x, _) = cx_base()
+    let state = cx_commit(mut c)
+    cx_node(mut c, x)
+    container_link(mut c, x, 2, "urn:second")
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(4, 1)])
+    // A truth value written as text with its datatype has no pair of VALUES.
+    let (c, x, _) = cx_base()
+    let state = cx_commit(mut c)
+    let kind = container_iri(mut c, "http://www.w3.org/2001/XMLSchema#boolean")
+    let _ = try container_flush(mut c)
+    cx_type(mut c, x, 21)
+    container_link(mut c, x, 2, CX.clone())
+    container_link(mut c, x, 3, "urn:agent")
+    container_value(mut c, x, 4, .Time { seconds: 2, nanoseconds: 0 })
+    let text = container_term(mut c, .Text { lexical: "true", datatype: kind })
+    cx_row(mut c, x, 5, text)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(4, 1)])
+    // A relation type without an auxiliary resource.
+    let (c, x, root) = cx_base()
+    container_value(mut c, root, 17, .Octets(b"acl".to_vec()))
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(5, 1)])
+    // An empty entity tag.
+    let (c, x, root) = cx_base()
+    container_value(mut c, root, 13, .Octets(Vec.new()))
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(5, 1)])
+    // A count where a time stands.
+    let (c, x, root) = cx_base()
+    container_value(mut c, root, 11, .Uint(3))
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(5, 1)])
+    // A property of an observation on a term that is not one, and a
+    // property of an export on an observation: two subjects.
+    let (c, x, root) = cx_base()
+    let stray = container_iri(mut c, "urn:stray")
+    container_link(mut c, stray, 19, CX.clone())
+    container_value(mut c, root, 5, .Bool(true))
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(5, 2)])
+    // Two kinds fail the property and leave the content unjudged.
+    let (c, x, root) = cx_base()
+    cx_row(mut c, root, 9, 26)
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(5, 1)])
+}
+
+test "PF-container two observations of one resource in one export both count" {
+    let (c, x, _) = cx_base()
+    let _ = cx_obs(mut c, x, "", 25)
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(6, 2)])
+}
+
+test "PF-container each kind fixes its graph, binding, status and listing" {
+    // A tombstone with a media type, a resource without its graph, bytes
+    // without a binding and an unreadable resource that lists members.
+    let (c, x, root) = cx_base()
+    let gone = cx_obs(mut c, x, "a", 27)
+    container_value(mut c, gone, 12, .Octets(b"text/plain".to_vec()))
+    let _ = cx_obs(mut c, x, "b", 23)
+    let _ = cx_obs(mut c, x, "c", 24)
+    let closed = cx_obs(mut c, x, "d", 26)
+    container_link(mut c, closed, 18, "${CX}a")
+    for name in ["a", "b", "c", "d"] { container_link(mut c, root, 18, "$CX$name") }
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(7, 4)])
+}
+
+test "PF-container a graph belongs to one observation and each named graph to one" {
+    let (c, x, root) = cx_base()
+    let other = cx_obs(mut c, x, "a", 23)
+    let first = cx_obs(mut c, x, "b", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    container_link(mut c, root, 18, "${CX}b")
+    let shared = container_iri(mut c, "urn:g")
+    cx_row(mut c, other, 14, shared)
+    cx_row(mut c, first, 14, shared)
+    let loose = container_iri(mut c, "urn:loose")
+    c.rows.push(Quad { subject: loose, predicate: loose, object: loose, graph: .Some(loose) })
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(8, 2), (9, 1)])
+}
+
+test "PF-container a blank node of a resource graph occurs nowhere else" {
+    let (c, x, root) = cx_base()
+    let doc = cx_obs(mut c, x, "a", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    let graph = container_blank(mut c)
+    cx_row(mut c, doc, 14, graph)
+    let node = container_blank(mut c)
+    let p = container_iri(mut c, "urn:p")
+    c.rows.push(Quad { subject: node, predicate: p, object: graph, graph: .Some(graph) })
+    let _ = cx_close(mut c, x)
+    // A blank graph name stands inside its graph and in the line that names
+    // it. That line is exempt.
+    cx_fails(move c, [])
+    let (c, x, root) = cx_base()
+    let doc = cx_obs(mut c, x, "a", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    let graph = container_blank(mut c)
+    cx_row(mut c, doc, 14, graph)
+    let p = container_iri(mut c, "urn:p")
+    c.rows.push(Quad { subject: p, predicate: p, object: p, graph: .Some(graph) })
+    c.rows.push(Quad { subject: p, predicate: p, object: graph, graph: .None })
+    let _ = cx_close(mut c, x)
+    // Any other line that holds the name fails.
+    cx_fails(move c, [(10, 1)])
+    let (c, x, root) = cx_base()
+    let doc = cx_obs(mut c, x, "a", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    let graph = container_blank(mut c)
+    cx_row(mut c, doc, 14, graph)
+    let node = container_blank(mut c)
+    let p = container_iri(mut c, "urn:p")
+    c.rows.push(Quad { subject: node, predicate: p, object: p, graph: .Some(graph) })
+    c.rows.push(Quad { subject: p, predicate: p, object: node, graph: .None })
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(10, 1)])
+}
+
+test "PF-container containment needs an observation and reach starts at the root" {
+    let (c, x, root) = cx_base()
+    container_link(mut c, root, 18, "urn:never")
+    // Two resources that name each other are named by no reachable one.
+    let a = cx_obs(mut c, x, "a", 26)
+    let b = cx_obs(mut c, x, "b", 26)
+    container_link(mut c, a, 19, "${CX}b")
+    container_link(mut c, b, 19, "${CX}a")
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(12, 1), (13, 2)])
+    // A failure of check 6 withholds checks 11 to 13.
+    let (c, x, root) = cx_base()
+    container_link(mut c, root, 18, "urn:never")
+    let _ = cx_obs(mut c, x, "", 25)
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(6, 2)])
+}
+
+test "PF-container content that follows the commit of its export is late" {
+    // A statement of the observation.
+    let (c, x, root) = cx_base()
+    let state = cx_commit(mut c)
+    cx_node(mut c, x)
+    container_link(mut c, root, 20, "urn:later")
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(15, 1)])
+    // A line of its graph.
+    let (c, x, root) = cx_base()
+    let doc = cx_obs(mut c, x, "a", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    let graph = container_iri(mut c, "urn:g")
+    cx_row(mut c, doc, 14, graph)
+    c.rows.push(Quad { subject: graph, predicate: graph, object: graph, graph: .Some(graph) })
+    let state = cx_commit(mut c)
+    cx_node(mut c, x)
+    c.rows.push(Quad { subject: graph, predicate: graph, object: x, graph: .Some(graph) })
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(16, 1)])
+    // The binding of its blob.
+    let (c, x, root) = cx_base()
+    let bytes = cx_obs(mut c, x, "a", 24)
+    container_value(mut c, bytes, 12, .Octets(b"image/png".to_vec()))
+    container_link(mut c, root, 18, "${CX}a")
+    let state = cx_commit(mut c)
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_blob_bindings(mut c.w, [(bytes, declare_blob(mut c, b"image", .None))])
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(17, 1)])
+}
+
+test "PF-container a reader runs the checks at or below its number and an unresolved state judges no lateness" {
+    let (c, x, root) = cx_base()
+    let _ = cx_obs(mut c, x, "", 25)
+    container_link(mut c, root, 13, "urn:tag")
+    let _ = cx_close(mut c, x)
+    assert cx_judged(move c, 4).is_empty()
+    let (c, x, _) = cx_base()
+    let _ = cx_commit(mut c)
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, [7; 32])
+    let _ = c.w.commit()
+    let found = cx_judged(move c, 17)
+    assert found.len() == 1
+    assert found[0].code == .MissingDependency && found[0].reason == .Some(.GraphState)
+}
+
+/// Two members of the root: bytes a with a label, and nothing else.
+priv fn cx_image(mut c: ContainerWriter, export: u64, root: u64) -> u64 {
+    let s = cx_obs(mut c, export, "a", 24)
+    container_value(mut c, s, 12, .Octets(b"image/png".to_vec()))
+    container_link(mut c, root, 18, "${CX}a")
+    let _ = try container_flush(mut c)
+    s
+}
+
+test "PF-container a blob keeps its whole entry from the state of its export" {
+    // An external blob is judged by its declaration alone.
+    let (c, x, root) = cx_base()
+    let s = cx_image(mut c, x, root)
+    let digest = c.w.keys.unit_digest(b"image")
+    write_external(mut c.w, digest, 5, .Some("image/png"))
+    write_blob_bindings(mut c.w, [(s, digest)])
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [])
+    // A media type that a later frame adds changes the entry.
+    let (c, x, root) = cx_base()
+    let s = cx_image(mut c, x, root)
+    let digest = c.w.blob(b"image", .Some("image/png"))
+    write_blob_bindings(mut c.w, [(s, digest)])
+    let state = cx_commit(mut c)
+    write_external(mut c.w, digest, 5, .Some("image/x"))
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(17, 1)])
+    // Bytes that follow an external declaration change it too.
+    let (c, x, root) = cx_base()
+    let s = cx_image(mut c, x, root)
+    let digest = c.w.keys.unit_digest(b"image")
+    write_external(mut c.w, digest, 5, .Some("image/png"))
+    write_blob_bindings(mut c.w, [(s, digest)])
+    let state = cx_commit(mut c)
+    let _ = c.w.blob(b"image", .Some("image/png"))
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(17, 1)])
+}
+
+test "PF-container a blob first complete after its state was incomplete there" {
+    let (c, x, root) = cx_base()
+    let s = cx_image(mut c, x, root)
+    let body = std.bytes.Bytes.new()
+    put_array(mut body, 2)
+    let held = describe_unit(c.w.keys.unit_digest(b"im"), 2, mut body)
+    let _ = describe_unit(c.w.keys.unit_digest(b"age"), 3, mut body)
+    let digest = c.w.keys.unit_digest(b"image")
+    let _ = emit(mut c.w, CHUNK, held, b"im")
+    let _ = emit(mut c.w, RECIPE, describe_entries(RECIPE, digest, 5, 2, .Some("image/png")), body)
+    write_blob_bindings(mut c.w, [(s, digest)])
+    let state = cx_commit(mut c)
+    let _ = c.w.blob(b"image", .Some("image/png"))
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    let found = cx_judged(move c, 17)
+    // The recipe also keeps the finding of the core for the unit it lacks.
+    assert found.len() == 2 && found[0] == violation(6, 17, .None, .Some(1))
+    assert found[1].code == .MissingDependency && found[1].reason == .Some(.Chunk)
+}
+
+test "PF-container a state behind a closed seal is unavailable and judges no lateness" {
+    let (c, x, root) = cx_base()
+    let _ = try container_flush(mut c)
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    raw_key(mut c.w, id, 1, 0, b"")
+    let inner = sealed_record(c.w.keys, 1, b"\x81\x00", b"\x80")?
+    write_seal(mut c.w, sk, id, b"x", move inner)
+    let state = cx_commit(mut c)
+    cx_node(mut c, x)
+    container_link(mut c, root, 20, "urn:later")
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    let found = cx_judged(move c, 17)
+    let missing = false
+    for f in found {
+        if f.code == .MissingDependency { missing = f.reason == .Some(.StateUnavailable) }
+        assert f.code != .ProfileViolation
+    }
+    assert missing
+}
+
+/// Write one triple term, which the writer of terms does not offer.
+priv fn cx_triple(mut c: ContainerWriter, subject: u64, predicate: u64, object: u64) -> u64 {
+    let _ = try container_flush(mut c)
+    let head = std.bytes.Bytes.new()
+    put_array(mut head, 4)
+    put_uint(mut head, c.w.term_base)
+    head.push_bytes(b"\x81\x82\x04\x01\x02\x18\x40")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x82\x81\x84\x04")
+    for id in [subject, predicate, object] {
+        put_array(mut body, 1)
+        put_uint(mut body, id)
+    }
+    body.push_byte(0x80)
+    let _ = emit(mut c.w, 1, head, body)
+    c.w.term_base += 1
+    c.w.term_base - 1
+}
+
+test "PF-container a blank node inside a triple term counts as an occurrence" {
+    let (c, x, root) = cx_base()
+    let doc = cx_obs(mut c, x, "a", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    let graph = container_iri(mut c, "urn:g")
+    cx_row(mut c, doc, 14, graph)
+    let node = container_blank(mut c)
+    c.rows.push(Quad { subject: node, predicate: graph, object: graph, graph: .Some(graph) })
+    let inner = cx_triple(mut c, graph, graph, node)
+    let outer = cx_triple(mut c, graph, graph, inner)
+    c.rows.push(Quad { subject: graph, predicate: graph, object: outer, graph: .None })
+    let _ = cx_close(mut c, x)
+    cx_fails(move c, [(10, 1)])
+}
+
+test "PF-container a graph stated empty after its export is late" {
+    let (c, x, root) = cx_base()
+    let doc = cx_obs(mut c, x, "a", 23)
+    container_link(mut c, root, 18, "${CX}a")
+    let graph = container_iri(mut c, "urn:g")
+    cx_row(mut c, doc, 14, graph)
+    let state = cx_commit(mut c)
+    write_empty_graphs(mut c.w, 0, [graph])
+    cx_node(mut c, x)
+    let _ = try container_flush(mut c)
+    write_state_binding(mut c.w, x, state)
+    let _ = c.w.commit()
+    cx_fails(move c, [(16, 1)])
+}
+
+test "PF-container a blob left unchecked by the rebuild limit is not judged incomplete" {
+    let (c, x, root) = cx_base()
+    let s = cx_image(mut c, x, root)
+    let digest = c.w.chunked_blob(b"image", 2, .Some("image/png"))?
+    write_blob_bindings(mut c.w, [(s, digest)])
+    let _ = cx_close(mut c, x)
+    let w = move c.w
+    let bytes = w.finish()
+    let options = pod_checks()
+    options.capacity.rebuilt_bytes_per_read = 4
+    let r = read(bytes, options)?
+    let refused = false
+    for f in faults(r) {
+        assert f.code != .ProfileViolation
+        if f.code == .ExceedsCapacity { refused = true }
+    }
+    assert refused
+}
+
+test "PF-container a suppress frame fails check 1 beside the core finding for its entry" {
+    let (c, x, _) = cx_base()
+    let _ = cx_close(mut c, x)
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_bytes(b"\x82\x02\x82")
+    put_bytes(mut leaf, [5u8; 32])
+    leaf.push_bytes(b"\x41u")
+    suppress_term(mut c.w, leaf)
+    let _ = c.w.commit()
+    let w = move c.w
+    let r = read(w.finish(), pod_checks())?
+    assert faults(r) == [violation(6, 1, .None, .Some(1))]
+    let unmatched = false
+    for s in r.segments {
+        for f in s.findings { if f.code == .SuppressionUnmatched { unmatched = true } }
+        for frame in s.frames { for f in frame.findings { if f.code == .SuppressionUnmatched { unmatched = true } } }
+    }
+    assert unmatched
+}

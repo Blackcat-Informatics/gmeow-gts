@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P3 VALUES generate exact literals and preserve the full integer and civil time ranges" {
+    let w = Writer.new()
+    let input: Vec<TypedValue> = [
+        .Octets([0xff, 0x41]), .Uint(std.u64.MAX), .Uint(0), .Bool(true), .Bool(false),
+        .Time { seconds: 253402300799, nanoseconds: 999999999 },
+        .Time { seconds: -62135596800, nanoseconds: 0 },
+        .Time { seconds: 1781121600, nanoseconds: 500000000 },
+        .Time { seconds: -1, nanoseconds: 1 },
+        .Int { negative: false, argument: std.u64.MAX }, .Int { negative: true, argument: 4 },
+        .Int { negative: true, argument: std.u64.MAX }, .Int { negative: false, argument: 0 },
+        .Octets([]), .Bool(false),
+    ]
+    w.literal_values(input)?
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    assert r.content_digest is .Present(_) && r.content_digest == r.segments[0].content_digest
+    assert r.iri_graph is .None
+    let expected = [
+        "false", "true", "0", "18446744073709551615",
+        "-18446744073709551616", "-5", "0", "18446744073709551615",
+        "0001-01-01T00:00:00Z", "1969-12-31T23:59:59.000000001Z",
+        "2026-06-10T20:00:00.5Z", "9999-12-31T23:59:59.999999999Z", "", "FF41",
+    ]
+    let order = [4u64, 3, 2, 1, 11, 10, 12, 9, 6, 8, 7, 5, 13, 0]
+    assert r.values is .Some(list) && list.len() == expected.len()
+    if r.values is .Some(list) {
+        for i in 0..expected.len() {
+            assert list[i].lexical == expected[i]
+            assert list[i].value == input[order[i]]
+        }
+        assert list[2].datatype == "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"
+        assert list[6].datatype == "http://www.w3.org/2001/XMLSchema#integer"
+    }
+}
+
+test "P3 a time outside the interval refuses the whole write" {
+    let w = Writer.new()
+    let bad: Vec<TypedValue> = [
+        .Time { seconds: -62135596801, nanoseconds: 0 },
+        .Time { seconds: 253402300800, nanoseconds: 0 },
+        .Time { seconds: 0, nanoseconds: 1000000000 },
+    ]
+    for t in bad {
+        assert try { w.literal_values([TypedValue.Uint(7), t.clone()])? } is .Err(_)
+    }
+    assert w.finish() == PLAIN
+}
+
+test "P3 repeated typed definitions spend one record per fold even when no row uses the term" {
+    let w = Writer.new()
+    w.literal_values([TypedValue.Uint(7), TypedValue.Uint(7)])?
+    let _ = w.commit()
+    let bytes = w.finish()
+    // Tag, lengths and payload cost 23. The literal costs 19 + 1 + 51.
+    let ok = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 188 } })?
+    assert ok.values is .Some(list) && list.len() == 1
+    assert ok.content_digest is .Present(_) && ok.content_digest != read(PLAIN, ReadOptions {})?.content_digest
+    let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 187 } })?
+    assert short.segments[0].content_digest == ok.content_digest
+    assert short.findings[0].reason == .Some(.RefusalWeight) && short.content_digest == .Absent
+    assert short.values == ok.values
+}
+
+test "P3 a binary reference can use an earlier segment but its own fold has no pair" {
+    let w = Writer.new()
+    let digest = w.value(b"\xffA")?
+    let _ = w.commit()
+    let bytes = w.finish()
+    let next = Writer.for_append(mut bytes, ReadOptions {})?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x81\x82\x07\x01\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x83\x07\x81")
+    put_bytes(mut p, digest)
+    p.push_bytes(b"\x81\x02\x80")
+    let _ = emit(mut next, 1, c, p)
+    let _ = next.commit()
+    append(mut bytes, next.finish())
+    let r = read_sound(bytes, ReadOptions {})?
+    let inline = Writer.new()
+    inline.literal_values([TypedValue.Octets([255, 65])])?
+    let _ = inline.commit()
+    let expected = read_sound(inline.finish(), ReadOptions {})?
+    assert r.values == expected.values && r.content_digest == expected.content_digest
+    assert r.segments[1].content_digest == read(PLAIN, ReadOptions {})?.content_digest
+    let failed = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } })?
+    assert failed.values is .Some(list) && list.is_empty()
+    assert failed.segments[1].frames[0].findings.is_empty()
+}
+
+test "P3 octets at the threshold follow inline values and require a rebuilt declaration" {
+    let large: TypedValue = .Octets(Vec.filled(524288, 0xab))
+    let w = Writer.new()
+    w.literal_values([large.clone(), TypedValue.Octets([0xff])])?
+    let _ = w.commit()
+    let bytes = w.finish()
+    let r = read_sound(bytes, ReadOptions {})?
+    assert r.values is .Some(list) && list.len() == 2 && list[0].lexical == "FF" && list[1].value == large
+    let short = read(bytes, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 524287 } })?
+    assert short.values is .Some(list) && list.len() == 1 && list[0].lexical == "FF"
+}
+
+test "P3 text and a generated literal collapse as objects but only the value contributes a pair" {
+    let digest = ContentDigest.Absent
+    for typed in [false, true] {
+        let w = Writer.new()
+        w.iri_graph(IriGraph { iris: ["s", "p", "http://www.w3.org/2001/XMLSchema#nonNegativeInteger"] })?
+        if typed { w.literal_values([TypedValue.Uint(7)])? }
+        let c = std.bytes.Bytes.new()
+        put_array(mut c, 4)
+        put_uint(mut c, w.term_base)
+        c.push_bytes(b"\x81\x82\x02\x01\x02\x01")
+        let _ = emit(mut w, 1, c, b"\x82\x81\x87\x02\x81\x00\x81\x01\x417\x81\x01\x81\x02\x80\x80")
+        quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00")
+        if typed { quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x04\x81\x00") }
+        let _ = w.commit()
+        // A single quad spends 93 bytes and a VALUES pair spends 94.
+        let budget = if typed { 374u64 } else { 186 }
+        let r = read_sound(w.finish(), ReadOptions { capacity: Capacity { labelled_bytes_per_read: budget } })?
+        assert r.content_digest is .Present(_) && r.content_digest != digest
+        assert r.values is .Some(list) && list.is_empty() != typed
+        digest = r.content_digest
+    }
+}

@@ -1,0 +1,475 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// These tests build and publish trees on the host file system. The tests
+/// of the plan alone are in plan_tests.
+priv struct Site {
+    base: str
+    outside: str
+}
+
+priv fn site(t: std.r#test.TempDir) -> Site needs { std.sys.Fs } fails { std.sys.IoError } {
+    let s = Site { base: t.join("parent")?, outside: t.join("outside")? }
+    std.sys.Fs.create_dir_mode(s.base, 0x1C0)?
+    std.sys.Fs.create_dir_mode(s.outside, 0x1C0)?
+    std.sys.Fs.write("${s.outside}/kept", std.bytes.of_str("kept"))?
+    s
+}
+
+priv fn planned(move tree: Vec<gts.TreeEntry>) -> Plan needs { Posix } fails { HostRefusal } {
+    let policy = gts.ExtractionPolicy { hard_links: true, special_files: true, symbolic_links: true }
+    let r = plan(move tree, policy, current_principal(TIME), Map.new())
+    match move r {
+        .Ok(p) => p
+        .Err(list) => { fail HostRefusal { code: list[0].code.clone() } }
+    }
+}
+
+priv fn small(text: str) -> Plan needs { Posix } fails { HostRefusal } {
+    planned([node(["docs"], .Directory), node(["docs", "a.txt"], file(text))])?
+}
+
+/// The names in the parent, which show any private tree that remains.
+priv fn parent_names(s: Site) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for e in std.sys.Fs.list(s.base)? { names.push(e.name.clone()) }
+    names
+}
+
+priv fn reason_of(o: Outcome) -> str {
+    match o {
+        .Published(p) => p.operation.clone()
+        .Refused { reason, .. } => reason.code.clone()
+        .Indeterminate(u) => "indeterminate ${u.failed_operation}"
+    }
+}
+
+priv fn link_at(target: str, path: str) needs { Posix } fails { std.os.Errno } {
+    let _ = Posix.symlinkat(c_name(std.bytes.of_str(target)), AT_FDCWD, c_name(std.bytes.of_str(path)))?
+}
+
+test "extract disk publishes every supported kind with its metadata" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let dir = node(["docs"], .Directory)
+        dir.permissions = [.OwnerRead, .OwnerExecute, .GroupRead]
+        dir.modified = .Some((-5, 7))
+        let a = node(["docs", "a.txt"], file("content"))
+        a.modified = .Some((1234567890, 123456789))
+        let b = node(["docs", "0-link"], .HardLink([b"docs".to_vec(), b"a.txt".to_vec()]))
+        b.modified = a.modified
+        let p = planned([move dir, move a, move b, node(["empty"], file("")), node(["pipe"], .Fifo),
+            node(["soft"], .SymbolicLink(b"docs/a.txt".to_vec()))])?
+        let expected = p.digest.clone()
+        let pair = extract(move p, s.base, "out", .None)?
+        assert pair.0 is .Published(r) && r.operation == "publish_no_replace" && r.paths.len() == 7 && r.refused.len() == 1
+        assert observe(s.base, "out")? is .Some(seen) && seen.digest == expected && seen.identity == pair.1.staging_identity
+        assert parent_names(s)? == ["out"]
+        assert std.sys.Fs.read_text("${s.base}/out/soft")? == "content"
+        let o = object_at(AT_FDCWD, std.bytes.of_str("${s.base}/out/docs/0-link"))?
+        assert o.links == 2 && o.mode == 0x1C0 && o.modified == (1234567890, 123456789)
+        let d = object_at(AT_FDCWD, std.bytes.of_str("${s.base}/out/docs"))?
+        assert d.mode == 0x160 && d.modified == (-5, 7)
+        assert object_at(AT_FDCWD, std.bytes.of_str("${s.base}/out/pipe"))?.kind == KIND_FIFO
+        (move pair.1).close()
+    }
+}
+
+test "extract disk writes reversible names" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let r = plan([node(["a:b"], file("x"))], gts.ExtractionPolicy { reversible: true }, current_principal(TIME), Map.new())
+        let .Ok(p) = move r else { assert false; return }
+        let pair = extract(move p, s.base, "out", .None)?
+        assert pair.0 is .Published(done) && done.reversible
+        assert std.sys.Fs.read_text("${s.base}/out/gts2~613A62")? == "x"
+        (move pair.1).close()
+    }
+}
+
+test "extract disk refuses a present destination and one that appears later" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        std.sys.Fs.create_dir_mode("${s.base}/out", 0x1C0)?
+        let first = try extract(small("a")?, s.base, "out", .None)
+        assert first is .Err(e) && e.code == "fresh_destination_required"
+        assert parent_names(s)? == ["out"]
+        let x = begin(small("a")?, s.base, "late", .None)?
+        x.construct()?
+        std.sys.Fs.create_dir_mode("${s.base}/late", 0x1C0)?
+        std.sys.Fs.write("${s.base}/late/theirs", std.bytes.of_str("theirs"))?
+        assert reason_of(x.publish()) == "destination_changed"
+        x.discard()?
+        assert std.sys.Fs.read_text("${s.base}/late/theirs")? == "theirs" && parent_names(s)?.len() == 2
+        (move x).close()
+    }
+}
+
+test "extract disk does not follow a directory changed to a link" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let x = begin(small("a")?, s.base, "out", .None)?
+        run_step(mut x, x.plan.steps[0])?
+        let staging = "${s.base}/${std.text.from_utf8_lossy(x.staging_name)}"
+        std.sys.Fs.rename("$staging/docs", "$staging/moved")?
+        link_at(s.outside, "$staging/docs")?
+        let step = x.plan.steps[1]
+        let r = try run_step(mut x, step)
+        assert r is .Err(e) && e.code == "symlink_encountered"
+        assert std.sys.Fs.list(s.outside)?.len() == 1
+        // Cleanup removes the link and not what it names.
+        x.discard()?
+        assert std.sys.Fs.read_text("${s.outside}/kept")? == "kept" && parent_names(s)?.is_empty()
+        (move x).close()
+    }
+}
+
+test "extract disk refuses another directory in the place of a planned one" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let x = begin(small("a")?, s.base, "out", .None)?
+        run_step(mut x, x.plan.steps[0])?
+        let staging = "${s.base}/${std.text.from_utf8_lossy(x.staging_name)}"
+        std.sys.Fs.rename("$staging/docs", "$staging/moved")?
+        std.sys.Fs.create_dir_mode("$staging/docs", 0x1C0)?
+        let step = x.plan.steps[1]
+        let r = try run_step(mut x, step)
+        assert r is .Err(e) && e.code == "directory_changed"
+        x.discard()?
+        (move x).close()
+    }
+}
+
+test "extract disk refuses to publish a staged tree that differs from the plan" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let x = begin(small("a")?, s.base, "out", .None)?
+        x.construct()?
+        let staging = "${s.base}/${std.text.from_utf8_lossy(x.staging_name)}"
+        std.sys.Fs.write("$staging/docs/a.txt", std.bytes.of_str("b"))?
+        assert reason_of(x.publish()) == "staged_tree_mismatch"
+        std.sys.Fs.rename(staging, "${s.base}/elsewhere")?
+        assert reason_of(x.publish()) == "publication_context_changed"
+        // A private tree that lost its name stays and the failure is visible.
+        assert (try x.discard()) is .Err(_)
+        assert parent_names(s)? == ["elsewhere"]
+        (move x).close()
+    }
+}
+
+test "extract disk refuses a failed random source and an existing staging name" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        provide { NoDraw } {
+            let r = try begin(small("a")?, s.base, "out", .None)
+            assert r is .Err(e) && e.code == "random_unavailable"
+        }
+        assert parent_names(s)?.is_empty()
+        provide { std.sys.Random.Fixed } {
+            let x = begin(small("a")?, s.base, "out", .None)?
+            let again = try begin(small("a")?, s.base, "out", .None)
+            assert again is .Err(e) && e.code == "staging_exists"
+            // The name has 128 random bits, and only the owner can enter the directory.
+            let o = object_at(x.parent, x.staging_name)?
+            assert x.staging_name.len() == ".gts2-stage-".len() + 32 && o.mode == 0x1C0 && o.identity == x.staging_identity
+            assert parent_names(s)?.len() == 1
+            (move x).close()
+        }
+    }
+}
+
+priv layer NoDraw: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: 5 } }
+}
+
+priv fn first_tree(s: Site) -> gts.TreeStamp needs { Posix, std.sys.Random } fails { HostRefusal } {
+    let pair = extract(small("old")?, s.base, "out", .None)?
+    (move pair.1).close()
+    observe(s.base, "out")? ?? gts.TreeStamp { identity: "", digest: "" }
+}
+
+test "extract disk replaces an authorized tree and keeps the old one until commit" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let old = first_tree(s)?
+        let pair = extract(small("new")?, s.base, "out", .Some(old.clone()))?
+        assert pair.0 is .Published(r) && r.operation == "publish_exchange_retain_displaced" && r.displaced == .Some(old.clone())
+        assert std.sys.Fs.read_text("${s.base}/out/docs/a.txt")? == "new" && parent_names(s)?.len() == 2
+        pair.1.commit()?
+        assert parent_names(s)? == ["out"]
+        (move pair.1).close()
+        let stale = try extract(small("newer")?, s.base, "out", .Some(old))
+        assert stale is .Err(e) && e.code == "replacement_authority_mismatch"
+        assert std.sys.Fs.read_text("${s.base}/out/docs/a.txt")? == "new"
+    }
+}
+
+test "extract disk refuses a destination changed after its authority" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let x = begin(small("new")?, s.base, "out", .Some(first_tree(s)?))?
+        x.construct()?
+        std.sys.Fs.write("${s.base}/out/docs/a.txt", std.bytes.of_str("edited"))?
+        assert reason_of(x.publish()) == "replacement_authority_mismatch"
+        assert std.sys.Fs.read_text("${s.base}/out/docs/a.txt")? == "edited"
+        x.discard()?
+        (move x).close()
+    }
+}
+
+test "extract disk reverses an exchange and reports the restored tree" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let old = first_tree(s)?
+        let x = begin(small("new")?, s.base, "out", .Some(old.clone()))?
+        x.construct()?
+        assert exchange(x) is .Ok(_)
+        assert std.sys.Fs.read_text("${s.base}/out/docs/a.txt")? == "new"
+        assert reason_of(reverse_exchange(x, old)) == "exchange_reversed"
+        assert observe(s.base, "out")? == .Some(old.clone())
+        x.discard()?
+        assert parent_names(s)? == ["out"]
+        (move x).close()
+    }
+}
+
+test "extract disk reports a reversal that restores a changed tree as indeterminate" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let old = first_tree(s)?
+        let x = begin(small("new")?, s.base, "out", .Some(old.clone()))?
+        x.construct()?
+        assert exchange(x) is .Ok(_)
+        std.sys.Fs.write("${s.base}/out/docs/a.txt", std.bytes.of_str("edited"))?
+        assert reason_of(settle_exchange(x, old)) == "indeterminate verify_reversal"
+        assert std.sys.Fs.read_text("${s.base}/out/docs/a.txt")? == "old" && parent_names(s)?.len() == 2
+        (move x).close()
+    }
+}
+
+test "extract disk leaves an unsafe reversal alone and recovers under authority" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let old = first_tree(s)?
+        let x = begin(small("new")?, s.base, "out", .Some(old.clone()))?
+        x.construct()?
+        assert exchange(x) is .Ok(_)
+        std.sys.Fs.rename("${s.base}/out", "${s.base}/aside")?
+        std.sys.Fs.create_dir_mode("${s.base}/out", 0x1C0)?
+        let o = settle_exchange(x, old)
+        assert reason_of(o) == "indeterminate verify_exchange" && parent_names(s)?.len() == 3
+        let .Indeterminate(u) = o else { assert false; return }
+        assert u.at_staging == .Some(old.clone()) && recover(s.base, u, true)? == "indeterminate"
+        std.sys.Fs.rename("${s.base}/out", "${s.base}/theirs")?
+        std.sys.Fs.rename("${s.base}/aside", "${s.base}/out")?
+        assert recover(s.base, u, false)? == "indeterminate"
+        assert recover(s.base, u, true)? == "publish_exchange_retain_displaced"
+        (move x).close()
+    }
+}
+
+priv fn json_texts(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad } {
+    let row = std.json.Cursor.new(c.raw()?)
+    let list: Vec<str> = []
+    while row.next_elem()? is .Some(value) { list.push(value.as_str()?.clone()) }
+    list
+}
+
+priv fn raw_path(stored: [str]) -> Vec<Vec<u8>> fails { std.Malformed } {
+    let path: Vec<Vec<u8>> = []
+    for name in stored { path.push(std.enc.hex_decode_vec(name)?) }
+    path
+}
+
+/// One entry whose names are given as octets, since a stored name need not be UTF-8.
+priv fn raw_node(path: [[u8]], kind: gts.EntryKind) -> gts.TreeEntry {
+    let e = node([], kind)
+    e.path = []
+    for name in path { e.path.push(name.to_vec()) }
+    e
+}
+
+priv fn raw_files(names: [[u8]]) -> Vec<gts.TreeEntry> {
+    let tree: Vec<gts.TreeEntry> = []
+    for name in names { tree.push(raw_node([name], file("content"))) }
+    tree
+}
+
+/// The tree of a corpus case. The corpus names each case and records its result. It states the
+/// paths of only some trees, so each tree is built here from the case that the label describes.
+priv fn case_tree(label: str) -> Option<Vec<gts.TreeEntry>> {
+    let docs = node(["docs"], .Directory)
+    let a = node(["docs", "a"], file("content"))
+    if label == "traversal-bytes-are-one-name" { return .Some(raw_files([b"../x"])) }
+    if label == "nul-is-not-truncated" { return .Some(raw_files([b"a\x00b"])) }
+    if label == "casefold-collision" { return .Some(raw_files([b"Readme", b"readme"])) }
+    if label == "normalization-collision" { return .Some(raw_files([b"\xc3\xa9", b"e\xcc\x81"])) }
+    if label == "portable-reserved-name" { return .Some(raw_files([b"CON.txt"])) }
+    if label == "adapter-control-name-exact" { return .Some(raw_files([b".gts2-control"])) }
+    if label == "adapter-control-name-reversible" { return .Some(raw_files([b"control"])) }
+    if label == "reversible-mapping-round-trip" {
+        return .Some(raw_files([b"a/b", b"a\x00b", b"\xffA", b"gts2~612F62", b"Readme", b"readme"]))
+    }
+    if label == "safe-operation-order" || label == "symlink-intermediate-before-parent" {
+        let tree: Vec<gts.TreeEntry> = [docs, a, node(["docs", "b"], .HardLink([b"docs".to_vec(), b"a".to_vec()])),
+            node(["docs", "c"], .SymbolicLink(b"a".to_vec()))]
+        // The target passes through the link c before it reaches a.
+        if label != "safe-operation-order" { tree.push(node(["docs", "d"], .SymbolicLink(b"c/../a".to_vec()))) }
+        return .Some(tree)
+    }
+    if label == "symbolic-link-escape" {
+        return .Some([docs, node(["docs", "link"], .SymbolicLink(b"../../outside".to_vec()))])
+    }
+    if label == "symbolic-link-chain" {
+        return .Some([docs, a, node(["docs", "l1"], .SymbolicLink(b"a".to_vec())), node(["docs", "l2"], .SymbolicLink(b"l1".to_vec()))])
+    }
+    if label == "hard-link-to-symbolic-link" {
+        return .Some([docs, a, node(["docs", "link"], .SymbolicLink(b"a".to_vec())),
+            node(["docs", "hard"], .HardLink([b"docs".to_vec(), b"link".to_vec()]))])
+    }
+    if label == "authority-bearing-metadata-defaults" {
+        let e = node(["privileged"], file("content"))
+        e.attributes.push((b"system.posix_acl_access".to_vec(), []))
+        e.attributes.push((b"security.capability".to_vec(), []))
+        e.owner_id = .Some(0)
+        e.permissions.push(.SetUserId)
+        return .Some([e, node(["device"], .CharacterDevice { major: 1, minor: 3 })])
+    }
+    .None
+}
+
+/// The Unicode keys of the letter e with an acute accent in both forms. The
+/// corpus needs no other.
+priv fn accent_keys() -> Map<str, Vec<str>> {
+    let whole = "\u{e9}"
+    let parts = "e\u{301}"
+    let keys: Map<str, Vec<str>> = Map.new()
+    keys.insert(whole.clone(), [whole.clone(), whole.clone(), whole.clone(), parts.clone(), whole.clone(), parts.clone(), whole.clone()])
+    keys.insert(parts.clone(), [parts.clone(), parts.clone(), whole.clone(), parts.clone(), whole.clone(), parts.clone(), parts.clone()])
+    keys
+}
+
+test "extract disk gives the corpus results for every tree case" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        // The governing corpus must be named. Its tree cases are required, so a
+        // copy without them fails here instead of passing with nothing checked.
+        let source = std.sys.Env.var("GTS_EXTRACTION_CASES")
+        assert source.is_some()
+        let text = std.sys.Fs.read_text(source.clone() ?? "")?
+        let cases = std.json.Cursor.new(std.bytes.of_str(text)).field("cases")?
+        let published: u64 = 0
+        let refused: u64 = 0
+        while cases.next_elem()? is .Some(row) {
+            let .Some(tree) = case_tree(row.field("label")?.as_str()?) else { continue }
+            let input = row.field("input")?
+            // Where the corpus states the paths, the tree has exactly those.
+            if input.opt_field("path")? is .Some(one) {
+                assert tree.len() == 1 && tree[0].path == raw_path(json_texts(one)?)?
+            }
+            if input.opt_field("paths")? is .Some(stated) {
+                let list = stated
+                let n: u64 = 0
+                while list.next_elem()? is .Some(one) {
+                    assert tree[n].path == raw_path(json_texts(one)?)?
+                    n += 1
+                }
+                assert n == tree.len()
+            }
+            let mapping: Option<str> = if input.opt_field("mapping")? is .Some(m) { .Some(m.as_str()?.clone()) } else { .None }
+            let policy = gts.ExtractionPolicy {
+                reversible: mapping == .Some("reversible"), hard_links: true,
+                reserved: if input.opt_field("reserved_names")? is .Some(names) { json_texts(names)? } else { [] },
+                symbolic_links: if input.opt_field("symlinks")? is .Some(b) { b.as_bool()? } else { false },
+            }
+            let expected = row.field("result")?
+            let t = std.r#test.TempDir.new()?
+            defer t.close_quiet()
+            let r = plan(move tree, policy, current_principal(TIME), accent_keys())
+            if expected.field("decision")?.as_str()? == "refused" {
+                let found = codes(r)
+                assert !found.is_empty() && std.sys.Fs.list(t.path())?.is_empty()
+                let wanted = expected.field("refusals")?
+                while wanted.next_elem()? is .Some(e) { assert found.contains(e.field("code")?.as_str()?) }
+                refused += 1
+                continue
+            }
+            let .Ok(p) = move r else { assert false; return }
+            let pair = extract(move p, t.path(), "out", .None)?
+            let .Published(done) = pair.0 else { assert false; return }
+            let mapped = expected.field("mapping")?
+            while mapped.next_elem()? is .Some(m) {
+                let path = (json_texts(m.field("stored")?)?, json_texts(m.field("host")?)?)
+                let known = false
+                for q in done.paths { if q.0 == path.0 && q.1 == path.1 { known = true } }
+                assert known
+                let _ = object_at(AT_FDCWD, std.bytes.of_str("${t.path()}/out${host_key(path.1)}"))?
+            }
+            (move pair.1).close()
+            published += 1
+        }
+        assert published == 2 && refused == 11
+    }
+}
+
+test "extract plan refuses a link through a link and a name above the portable bound" {
+    provide { Posix } {
+        let links = gts.ExtractionPolicy { symbolic_links: true, hard_links: true }
+        let .Some(through) = case_tree("symlink-intermediate-before-parent") else { assert false; return }
+        assert codes(plan(move through, links, current_principal(TIME), Map.new())) == ["symlink_target_not_plain"]
+        // A host name has at most 255 bytes, and the reversible form of n bytes has 5 + 2n.
+        for row in [(false, 255u64, false), (false, 256, true), (true, 125, false), (true, 126, true)] {
+            let name: Vec<u8> = Vec.filled(row.1, 0x61)
+            let found = codes(plan(raw_files([name]), gts.ExtractionPolicy { reversible: row.0 }, current_principal(TIME), Map.new()))
+            let wanted: Vec<str> = if row.2 { ["component_too_long"] } else { [] }
+            assert found == wanted
+        }
+    }
+}
+
+priv fn listed(name: str) -> Vec<Vec<u8>> { [std.bytes.of_str(name)] }
+
+test "extract disk writes the tree of a verified read" {
+    provide { Posix, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.new()?
+        defer t.close_quiet()
+        let s = site(t)?
+        let rwx: Vec<gts.FilePermission> = [.OwnerRead, .OwnerWrite, .OwnerExecute]
+        let f = gts.FilesWriter.new()
+        f.entry(gts.TreeEntry { path: listed("a"), kind: file("first"), permissions: rwx.clone(), modified: .Some((99, 1)) })?
+        f.entry(gts.TreeEntry { path: listed("b"), kind: .HardLink(listed("a")), permissions: rwx.clone(), modified: .Some((99, 1)) })?
+        f.entry(gts.TreeEntry { path: listed("p"), kind: .Fifo, permissions: rwx.clone() })?
+        let bytes = f.finish(.Commit)?
+        let report = gts.read(bytes, gts.ReadOptions {})?
+        let pair = extract(planned(report.file_tree()?)?, s.base, "out", .None)?
+        assert pair.0 is .Published(_)
+        assert std.sys.Fs.read_text("${s.base}/out/b")? == "first"
+        assert object_at(AT_FDCWD, std.bytes.of_str("${s.base}/out/a"))?.modified == (99, 1)
+        (move pair.1).close()
+    }
+}

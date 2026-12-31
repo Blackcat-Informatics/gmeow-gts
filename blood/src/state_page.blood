@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P12-4 checks only the local fields. Never open a page during R11.
+priv fn check_page_header(d: [u8], registry: u64, decoded: u64) fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d,mut at,6)?
+    let revision = positive(d,mut at)?
+    if revision > 2 {
+        if foreign_registry(registry) { refuse(1,.UnknownFrameType)? }
+        refuse(1,.OutOfRange)?
+    }
+    let _ = gts.cbor.read_fixed(d,mut at,32)?
+    gts.cbor.read_record(d,mut at,2)?
+    qualified(d,mut at,foreign_registry(registry))?
+    let _ = gts.cbor.read_uint(d,mut at)?
+    let bank = at
+    if gts.cbor.read_uint(d,mut at)? > 1 { refuse(bank,.OutOfRange)? }
+    let coordinate = at
+    if gts.cbor.read_uint(d,mut at)? > 4096 { refuse(coordinate,.OutOfRange)? }
+    let length = at
+    let n = gts.cbor.read_uint(d,mut at)?
+    if n < 9 || n > 65872 { refuse(length,.OutOfRange)? }
+    if n != decoded { refuse(length,.InconsistentCounts)? }
+    exact_end(d,at)?
+}
+
+priv fn example_page(revision: u64, bank: u64, coordinate: u64, length: u64) -> std.bytes.Bytes {
+    let c = std.bytes.Bytes.new()
+    put_array(mut c,6)
+    put_uint(mut c,revision)
+    put_bytes(mut c,[0u8;32])
+    put_array(mut c,2)
+    put_array(mut c,2)
+    put_uint(mut c,1)
+    put_bytes(mut c,[1u8;32])
+    put_uint(mut c,180)
+    put_uint(mut c,bank)
+    put_uint(mut c,coordinate)
+    put_uint(mut c,length)
+    c
+}
+
+test "P12 page bounds precede length equality and future revisions precede bank checks" {
+    for length in [9u64,65872] {
+        check_page_header(example_page(1,1,4096,length),3,length)?
+    }
+    for header in [example_page(0,0,0,72),example_page(2,2,0,72),example_page(2,0,4097,72),
+        example_page(2,0,0,8),example_page(2,0,0,65873),example_page(3,2,0,72)] {
+        let result = try { check_page_header(header,3,71)? }
+        assert result is .Err(v) && v.reason == .OutOfRange
+    }
+    let future = try { check_page_header(example_page(3,2,0,72),4,71)? }
+    assert future is .Err(v) && v.reason == .UnknownFrameType
+}
+
+test "P12 pages leave the terminal commit unchanged and a broken link suppresses page inspection" {
+    let w = Writer.new()
+    let slot: [u8;72] = [0xff;72]
+    let _ = emit(mut w,STATE_PAGE,example_page(2,0,0,72),slot)
+    let _ = emit(mut w,STATE_PAGE,example_page(2,1,0,73),slot)
+    let end = w.out.len()
+    let reference = Writer.new()
+    assert w.commit() == reference.commit()
+    let bytes = w.finish()
+    let report = read(bytes,ReadOptions {})?
+    let s = report.segments[0]
+    assert s.committed_frames == 1 && s.frames[2].link == .Linked
+    assert s.frames[0].transparent && s.frames[0].fold == .NotContent && s.frames[0].findings.is_empty()
+    let bad = s.frames[1].findings
+    assert bad.len() == 1 && bad[0].code == .MalformedValue && bad[0].reason == .Some(.InconsistentCounts)
+    bytes[end-2] ^= 1
+    let broken = read(bytes,ReadOptions {})?
+    let findings = broken.segments[0].frames[1].findings
+    assert findings.len() == 1 && findings[0].code == .ChainBreak
+}

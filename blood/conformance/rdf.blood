@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Only the observer judges the additional rdf_dataset field. Decline
+/// syntax beyond simple absolute ASCII names and primary language tags.
+priv fn rdf_alpha(b: u8) -> bool {
+    b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+priv fn rdf_iri(name: str) -> bool fails { BadExpectation } {
+    if name.is_empty() || !rdf_alpha(name.byte(0)) { return false }
+    let colon = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b <= 32 || b == 60 || b == 62 || b == 34 || b == 92 { return false }
+        if rdf_alpha(b) || b >= 48 && b <= 57 || b == 45 || b == 46 || b == 43 { continue }
+        if b == 58 { colon = true }
+        else if !colon { return false }
+        else if b != 47 && b != 95 && b != 35 { fail BadExpectation {} }
+    }
+    if name.split("#").len() > 2 { return false }
+    colon
+}
+
+priv fn rdf_literal(lexical: str, datatype: str, mut valid: bool) -> str fails { BadExpectation } {
+    if !rdf_iri(datatype)? || datatype == "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+        || datatype == "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString" { valid = false }
+    "{\"literal\":${std.json.encode(lexical)},\"datatype\":${std.json.encode(datatype)}}"
+}
+
+priv fn rdf_term(c: gts.FoldContent, values: [gts.ValueLiteral], id: u64, mut valid: bool, depth: u64) -> str fails { BadExpectation } {
+    if id == c.terms.len() { return "{\"iri\":${std.json.encode(gts.RDF_REIFIES)}}" }
+    if depth > 512 { fail BadExpectation {} }
+    match c.terms[id] {
+        .Iri(text) => {
+            if !rdf_iri(text)? { valid = false }
+            "{\"iri\":${std.json.encode(text)}}"
+        }
+        .Blank { source, .. } => "{\"blank\":\"${std.enc.hex_str(source)}\"}"
+        .Typed { lexical, datatype } => {
+            let .Iri(name) = c.terms[datatype] else { fail BadExpectation {} }
+            rdf_literal(lexical, name, mut valid)?
+        }
+        .Value(index) => rdf_literal(values[index].lexical, values[index].datatype, mut valid)?
+        .Language { lexical, language, direction } => {
+            if language.is_empty() { valid = false }
+            else {
+                if language.len() < 2 || language.len() > 8 { fail BadExpectation {} }
+                for i in 0..language.len() {
+                    if !rdf_alpha(language.byte(i)) { fail BadExpectation {} }
+                }
+            }
+            let dir = match direction {
+                .None => ""
+                .Some(.LeftToRight) => ",\"direction\":\"ltr\""
+                .Some(.RightToLeft) => ",\"direction\":\"rtl\""
+            }
+            "{\"literal\":${std.json.encode(lexical)},\"language\":${std.json.encode(language)}$dir}"
+        }
+        .Triple { subject, predicate, object } => {
+            let s = rdf_term(c, values, subject, mut valid, depth + 1)?
+            let p = rdf_term(c, values, predicate, mut valid, depth + 1)?
+            let o = rdf_term(c, values, object, mut valid, depth + 1)?
+            "{\"triple\":[$s,$p,$o]}"
+        }
+    }
+}
+
+priv fn rdf_array(mut out: std.bytes.Bytes, mut rows: Vec<str>) {
+    rows.sort_by { a, b => a.cmp(b) }
+    out.push_str("[")
+    for i in 0..rows.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str(rows[i])
+    }
+    out.push_str("]")
+}
+
+priv fn rdf_fields(mut out: std.bytes.Bytes, report: gts.Report) -> bool fails { BadExpectation } {
+    let .Some(c) = report.content else { return false }
+    let .Some(values) = report.values else { return false }
+    let valid = true
+    out.push_str(",\"projection\":{")
+    for whole in [false, true] {
+        let scope: gts.ProjectionScope = if whole { .Whole } else { .Visible }
+        let projected = c.rdf(scope)
+        let quads: Vec<str> = []
+        let empty: Vec<str> = []
+        for q in projected.quads.items_view() {
+            let s = rdf_term(c, values, q.subject, mut valid, 0)?
+            let p = rdf_term(c, values, q.predicate, mut valid, 0)?
+            let o = rdf_term(c, values, q.object, mut valid, 0)?
+            let g = if q.graph is .Some(id) { rdf_term(c, values, id, mut valid, 0)? } else { "null" }
+            quads.push("[$s,$p,$o,$g]")
+        }
+        for id in projected.empty_graph_names.items_view() { empty.push(rdf_term(c, values, id, mut valid, 0)?) }
+        let key = if whole { "whole" } else { "visible" }
+        out.push_str("\"$key\":{\"quads\":")
+        rdf_array(mut out, mut quads)
+        out.push_str(",\"empty_graph_names\":")
+        rdf_array(mut out, mut empty)
+        out.push_str("},")
+    }
+    out.push_str("\"rdf_dataset\":${std.json.encode(valid)}}")
+    true
+}
+
+/// The N-Quads serialization of an empty Q is the empty byte string.
+/// Any names in G0 are lost when the consumer writes only Q.
+priv fn empty_projection(mut out: std.bytes.Bytes, c: std.json.Cursor) -> bool fails { BadExpectation, std.json.Bad } {
+    let dataset = c.field("dataset")?
+    let rows = dataset.field("quads")?
+    if rows.next_elem()? is .Some(_) { return false }
+    let names = dataset.field("empty_graph_names")?
+    let graph = gts.IriGraph {}
+    let valid = true
+    while names.next_elem()? is .Some(item) {
+        let name = item.field("iri")?.as_str()?
+        if !rdf_iri(name)? { valid = false }
+        graph.empty_graphs.push(graph.iris.len())
+        graph.iris.push(name.clone())
+    }
+    let writer = gts.Writer.new()
+    if try { writer.iri_graph(graph)? } is .Err(_) { return false }
+    let _ = writer.commit()
+    let .Ok(report) = try { gts.read(writer.finish(), gts.ReadOptions {})? } else { return false }
+    let .Some(content) = report.content else { return false }
+    let projected = content.rdf(.Whole)
+    if projected.quads.len() != 0 || projected.empty_graph_names.len() != graph.iris.len() { return false }
+    if !rdf_fields(mut out, report)? { return false }
+    let full = projected.empty_graph_names.len() == 0
+    out.push_str(",\"result\":{\"complete_projection\":{\"rdf_claim_permitted\":${std.json.encode(valid)}},\"quads_only\":{\"rdf_claim_permitted\":true,\"represents_full_projection\":${std.json.encode(full)},\"example_nquads_utf8_hex\":\"\"}}")
+    true
+}

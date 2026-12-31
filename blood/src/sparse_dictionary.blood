@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Sparse terms carry their original references. No value frame,
+/// declaration or rebuild participates in dictionary resolution.
+priv struct RangeDictionary {
+    ids: Dictionary = Dictionary {}
+    file: Dataset = Dataset {}
+    references: Map<u64, RangeTerm> = Map.new()
+    indirect: Set<u64> = Set.new()
+    graphs: Set<u64> = Set.new()
+    default_graph: bool
+}
+
+priv fn reference_name(
+    mut dict: RangeDictionary, t: TermFact, pair: ValuePair, languages: [str],
+) -> u64 fails { RangeReason } {
+    let digest = digest_octets(pair.digest)
+    let length = pair.length
+    // The internal key is disjoint from the two-field blank source.
+    let key = std.bytes.Bytes.new()
+    put_array(mut key, 5)
+    put_uint(mut key, t.kind)
+    put_bytes(mut key, digest)
+    put_uint(mut key, length)
+    put_uint(mut key, t.form)
+    let datatype: Option<u64> = .None
+    let language: Option<str> = .None
+    if t.datatype is .Some(local) {
+        let .Some(id) = definition(dict.ids, local).name else { fail .Payload }
+        datatype = .Some(id)
+        put_uint(mut key, id)
+    } else if t.kind == 5 {
+        let text = languages[t.language]
+        language = .Some(text.clone())
+        gts.cbor.push_head(mut key, gts.cbor.TEXT, text.len())
+        key.push_str(text)
+    } else { put_uint(mut key, 0) }
+    let name = intern_symbol(mut dict.file, Symbol { source: key.into_vec() })
+    if t.kind == 7 {
+        dict.references.insert(name, .ValueRef { digest, length })
+    } else {
+        dict.references.insert(name, .LiteralRef { digest, length, form: t.form, datatype, language: move language })
+    }
+    name
+}
+
+priv fn range_terms(
+    mut dict: RangeDictionary, facts: FrameFacts, graph: Option<str>,
+) fails { RangeReason } {
+    let values = Values {}
+    let issues = Resolution {}
+    let languages: Vec<u64> = []
+    for text in facts.languages { languages.push(intern_text(mut dict.file, text.clone())) }
+    for t in facts.terms {
+        let term = judge_term(dict.ids, t, 0, false, .Sparse, mut values, mut issues)
+        if term.readable {
+            if t.reference is .Some(pair) {
+                term.name = .Some(reference_name(mut dict, t, pair, facts.languages)?)
+            } else if t.kind == 2 {
+                term.name = literal_id(mut dict.file, values, dict.ids, t, languages)
+            } else if t.text is .Some(text) {
+                term.name = .Some(intern_symbol(mut dict.file, Symbol { text: text.clone() }))
+                if graph is .Some(target) && target == text { dict.graphs.insert(t.id) }
+            } else if t.kind == 3 {
+                term.name = .Some(intern_symbol(mut dict.file, blank_symbol(0, t.raw)))
+            } else if t.kind == 4 {
+                let .Some(subject) = definition(dict.ids, t.parts[0]).name else { fail .Payload }
+                let .Some(predicate) = definition(dict.ids, t.parts[1]).name else { fail .Payload }
+                let .Some(object) = definition(dict.ids, t.parts[2]).name else { fail .Payload }
+                let triple = Triple { subject, predicate, object }
+                term.name = .Some(intern_symbol(mut dict.file, Symbol { triple: .Some(triple) }))
+            } else if t.typed is .Some(value) {
+                term.name = .Some(intern_value(mut dict.file, value.clone()))
+            }
+            let .Some(name) = term.name else { fail .Payload }
+            if term.indirect { dict.indirect.insert(name) }
+        }
+        dict.ids.terms.insert(t.id, term)
+    }
+}
+
+/// Save the bound before every frame. Graph selection sees every
+/// alias, but a row can use only ids that precede its own frame.
+priv fn sparse_dictionary(mut r: Sparse) -> RangeDictionary needs { RangeSource } fails { RangeReason } {
+    let .Graph(graph) = r.result.query.target else { fail .Query }
+    let name = graph.clone()
+    let dict = RangeDictionary { default_graph: name == .None }
+    for pos in 0..r.placed.len() {
+        r.bases.push(r.base)
+        if r.placed[pos].1 != 1 { continue }
+        verify_covered(mut r, pos, false)?
+        let .Some(held) = r.verified.get_view(pos) else { fail .Payload }
+        range_terms(mut dict, held.facts, name)?
+        let .Ok(next) = try { advance_base(r.base, held.facts.terms.len())? } else { fail .Payload }
+        r.base = next
+    }
+    dict
+}
+
+priv fn names_graph(dict: RangeDictionary, graph: Option<u64>) -> bool {
+    if graph is .Some(id) { return dict.graphs.contains(id) }
+    dict.default_graph
+}
+
+priv fn renumber_line(line: ContentLine, ids: [u64]) -> ContentLine {
+    match line {
+        .Quad(q) => .Quad(renumber(q, ids))
+        .Annotation(a) => .Annotation(Annotation { row: renumber(a.row, ids), count: a.count })
+        .EmptyGraph(id) => .EmptyGraph(ids[id])
+        .Reifier { reifier, triple, graph } => {
+            let name: Option<u64> = .None
+            if graph is .Some(id) { name = .Some(ids[id]) }
+            .Reifier { reifier: ids[reifier], triple: ids[triple], graph: name }
+        }
+    }
+}
+
+/// Keep only terms used by returned occurrences. Children precede
+/// parents, so two linear passes also handle deeply nested triples.
+priv fn deliver_range(mut a: RangeAnswer, dict: RangeDictionary) {
+    let g = dict.file.graph
+    let names = dict.file.names.keys_view()
+    let used = line_terms(g, names.len())
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        if !used[i] { continue }
+        if names[i].triple is .Some(t) {
+            used[t.subject] = true
+            used[t.predicate] = true
+            used[t.object] = true
+        }
+        if names[i].literal is .Some(t) && t.form == 1 { used[t.qualifier] = true }
+        if dict.references.get_view(i) is .Some(.LiteralRef { datatype: .Some(id), .. }) { used[id] = true }
+    }
+    let ids = Vec.filled<u64>(names.len(), 0)
+    let labels = OwnLabels {}
+    for id in 0..names.len() {
+        if !used[id] { continue }
+        ids[id] = a.terms.len()
+        if dict.references.get_cloned(id) is .Some(reference) {
+            if reference is .LiteralRef { digest, length, form, datatype: .Some(t), .. } {
+                a.terms.push(.LiteralRef { digest, length, form, datatype: .Some(ids[t]), language: .None })
+            } else { a.terms.push(move reference) }
+        } else {
+            a.terms.push(.Direct(direct_term(dict.file, ids, id, labels)))
+        }
+    }
+    for item in mut a.items {
+        if item.value is .Row(line) { item.value = .Row(renumber_line(line, ids)) }
+    }
+}

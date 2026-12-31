@@ -1,0 +1,311 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The record of a P7 arrival. Codes follow P2. An empty open
+/// list means settled, otherwise the codes are in ascending order.
+@derive(Eq, Show)
+pub struct ArrivalRecord {
+    pub kind: u64
+    pub segment: u64
+    pub position: u64
+    pub index: u64
+    pub status: u64 = 1
+    pub open: Vec<u64> = []
+}
+
+/// The declared content and, for a member, the directory body length.
+/// The kind is the frame type for a stand-alone declaration and the
+/// member kind when body_length is present.
+pub struct ArrivalDeclaration {
+    pub kind: u64
+    pub digest: [u8; 32]
+    pub media: Option<str>
+    pub length: u64
+    pub entry_count: u64
+    pub body_length: Option<u64>
+}
+
+/// The fields that R19 leaves uncompared under forward access.
+/// Each graph group gives the graph and the number of successive
+/// ranges in it, preserving even empty and repeated groups.
+pub enum IndexClaim {
+    TypeRuns(Vec<(u64, u64)>)
+    GraphDirectory { groups: Vec<(Option<u64>, u64)>, ranges: Vec<GraphRange> }
+    Statistics { lines: u64, records: u64, blanks: u64, predicates: Vec<(u64, u64)> }
+    ContentDigest(Option<[u8; 32]>)
+    PackMembers(Vec<PackLocation>)
+}
+
+/// One item that a forward read delivers, as listed in P7 section 3.8.
+pub enum ArrivalValue {
+    Term(ArrivalTerm)
+    Row(ContentLine)
+    Binding(ArrivalEntry)
+    Entry(ArrivalEntry)
+    Frame([u8; 32])
+    Declaration(ArrivalDeclaration)
+    Unit { digest: [u8; 32], bytes: Vec<u8> }
+    Claim(IndexClaim)
+}
+
+/// Values accompany the records and are never fields of a read result.
+pub struct Arrival {
+    pub record: ArrivalRecord
+    pub value: ArrivalValue
+}
+
+priv fn deliver(mut batch: FrameBatch, frame: FrameArrival, index: u64, move value: ArrivalValue) {
+    deliver_status(mut batch, frame, index, 1, move value)
+}
+
+priv fn deliver_status(
+    mut batch: FrameBatch, frame: FrameArrival, index: u64, status: u64, move value: ArrivalValue,
+) {
+    let r = ArrivalRecord { segment: frame.segment, position: frame.position, index, kind: 8, status }
+    let active = status == 1 || status == 5
+    match value {
+        .Frame(_) => {}
+        .Term(_) => { r.kind = 1 }
+        .Row(row) => {
+            r.kind = 2
+            if active {
+                r.open.push(3)
+                if row is .Annotation(_) { r.open.push(4) }
+                if row is .EmptyGraph(_) { r.open.push(5) }
+            }
+        }
+        .Binding(record) => {
+            r.kind = 3
+            if active {
+                if record.foreign_blank { r.open.push(1) }
+                r.open.push(2)
+                r.open.push(3)
+            }
+        }
+        .Entry(record) => {
+            r.kind = 4
+            if active && record.foreign_blank { r.open.push(1) }
+        }
+        .Declaration(d) => {
+            r.kind = 5
+            if d.kind != VALUE && !(d.body_length is .Some(_) && d.kind == 4) { r.open = [3, 6] }
+        }
+        .Unit { .. } => { r.kind = 6 }
+        .Claim(_) => {
+            r.kind = 7
+            r.status = 6
+        }
+    }
+    batch.items.push(Arrival { record: move r, value: move value })
+}
+
+/// Frame-local evidence collected before the typed values move to the caller.
+priv struct ForwardCheck {
+    position: u64
+    issues: Resolution = Resolution {}
+    fault: Option<Finding> = .None
+    unordered: bool = false
+    damaged: u64 = 0
+    source: u64 = 0
+    members: Vec<UnitSlice> = []
+    header: Vec<u8> = []
+    base: Option<u64> = .None
+    facts: Option<FrameFacts> = .None
+    claim: Option<UnitIndexClaim> = .None
+    rebuilds: Vec<Rebuild> = []
+}
+
+priv fn deliver_members(
+    mut batch: FrameBatch, frame: FrameArrival, keys: gts.hash.Contexts, mut values: Values, move members: Vec<Member>,
+) -> ForwardCheck {
+    let check = ForwardCheck { position: frame.position }
+    for m in move members {
+        if m.kind == RECIPE || m.kind == VALUE { check.rebuilds.push(Rebuild { member: m.index, state: .NotRun }) }
+        if m.kind == VALUE {
+            values.candidates.insert(ValuePair { digest: digest_key(m.digest), length: m.length }, Candidate {})
+        }
+        let i = m.index ?? 0
+        if m.kind != CHUNK {
+            let packed = m.index is .Some(_)
+            let d = ArrivalDeclaration {
+                kind: if packed { m.kind - CHUNK + 1 } else { m.kind }, digest: m.digest, length: m.length,
+                media: move m.media, entry_count: m.count, body_length: if packed { .Some(m.body_length) } else { .None },
+            }
+            deliver(mut batch, frame, i, .Declaration(move d))
+        }
+        let unit = m.kind == BLOB || m.kind == CHUNK
+        let verified = unit && keys.unit_digest(m.unit) == m.digest
+        check.members.push(UnitSlice { kind: m.kind, unit, verified, start: m.body_start, length: m.length, digest: m.digest })
+        if unit {
+            if verified {
+                deliver(mut batch, frame, i, .Unit { digest: m.digest, bytes: move m.unit })
+            } else { check.damaged += 1 }
+        }
+    }
+    check
+}
+
+priv fn deliver_claims(mut batch: FrameBatch, frame: FrameArrival, move c: Claims, structural: bool) {
+    deliver(mut batch, frame, 2, .Claim(.TypeRuns(move c.types)))
+    deliver(mut batch, frame, 3, .Claim(.GraphDirectory { groups: move c.groups, ranges: move c.graphs }))
+    if !structural {
+        deliver(mut batch, frame, 4, .Claim(.Statistics {
+            lines: c.lines, records: c.records, blanks: c.blanks, predicates: move c.predicates,
+        }))
+        deliver(mut batch, frame, 6, .Claim(.ContentDigest(c.digest)))
+    }
+    deliver(mut batch, frame, 7, .Claim(.PackMembers(move c.packs)))
+}
+
+/// The direct store owns verified bytes, even for a reference. A
+/// pending frame needs only its header and the store index until a
+/// witness settles the link. Never run R11 on a broken link.
+priv struct PendingContent {
+    kind: u64
+    plain: bool
+    header: Vec<u8>
+    source: u64
+    basis: Option<IndexBasis>
+    /// The refused head, when the depth of the payload is past the limit.
+    cut: Option<u64> = .None
+}
+
+/// A rule that the bytes before a refused head decide stands in place of the depth refusal (P1 §6.3a).
+/// Without one the frame stays unchecked and gives no arrival.
+priv fn deliver_refused(
+    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, plain: bool, header: [u8],
+    source: u64, cut: u64,
+) {
+    if f.order.stopped && t != INDEX && t != STRUCTURAL_INDEX || t == CERTIFICATION { return }
+    let bytes = f.direct[source].bytes
+    let foreign = foreign_registry(f.links.registry)
+    let fault: Option<Finding> = .None
+    if t == SUMMARY || t == SOURCE_INDEX {
+        let body = false
+        let result = try {
+            if t == SUMMARY {
+                let summary = check_interval(header, source, f.order.terms.summary_end, bytes.len())?
+                body = true
+                read_summary(mut summary, bytes[..cut], foreign)?
+            } else {
+                let index = source_header(header, source, f.order.terms.source_ends, foreign)?
+                body = true
+                read_postings(mut index, bytes[..cut])?
+            }
+        }
+        if result is .Err(v) && (!body || v.at < cut && v.reason != .UnknownFrameType) {
+            fault = .Some(content_fault(t, v.reason))
+        }
+    } else {
+        let content = Content {}
+        fault = inspect_payload(header, t, plain, bytes, cut, f.links.registry, f.order.scope.base,
+            mut f.formed, mut f.order.terms.spellings, mut content)
+    }
+    let .Some(issue) = fault else { return }
+    if issue.code == .UnsupportedCritical { f.order.stopped = true }
+    deliver(mut batch, frame, 0, .Frame(frame.identifier))
+    batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+}
+
+/// The rule that keeps a keys frame from waiting for the layout of the frame after it.
+priv fn key_fault(f: ForwardFrames, header: [u8], plain: bool, bytes: [u8]) -> Finding {
+    let content = Content {}
+    let budget = Budget { limit: std.u64.MAX }
+    let spellings = Spellings {}
+    inspect_payload(header, KEYS, plain, bytes, bytes.len(), f.links.registry, .None, mut budget, mut spellings,
+        mut content) ?? content_fault(KEYS, .UnorderedOrRepeated)
+}
+
+priv fn deliver_content(
+    mut f: ForwardFrames, mut batch: FrameBatch, frame: FrameArrival, t: u64, plain: bool, header: [u8], source: u64,
+    basis: Option<IndexBasis>,
+) {
+    let bytes = f.direct[source].bytes
+    if t == SUMMARY || t == SOURCE_INDEX {
+        batch.content.push(ForwardCheck {
+            position: frame.position, header: range_bytes(header), source, base: f.order.scope.base,
+        })
+        return
+    }
+    if t == INDEX || t == STRUCTURAL_INDEX {
+        if f.order.prohibited {
+            // P8-28 is a finding of the segment. It does not replace a violation of the index itself.
+            if try { index_payload(header, bytes, t == STRUCTURAL_INDEX, f.links.registry)? } is .Err(v) {
+                batch.content.push(ForwardCheck { position: frame.position, fault: .Some(content_fault(t, v.reason)) })
+            }
+            return
+        }
+        let .Some(covered) = basis else { return }
+        match try { index_payload(header, bytes, t == STRUCTURAL_INDEX, f.links.registry)? } {
+            .Ok(c) => {
+                batch.indexes.push(compare_index(covered, c, frame.position))
+                deliver_claims(mut batch, frame, move c, t == STRUCTURAL_INDEX)
+            }
+            .Err(v) => {
+                batch.content.push(ForwardCheck { position: frame.position, fault: .Some(content_fault(t, v.reason)) })
+            }
+        }
+        return
+    }
+    if f.order.stopped { return }
+    if t == KEYS {
+        let issue = key_fault(f, header, plain, bytes)
+        if issue.code == .UnsupportedCritical { f.order.stopped = true }
+        batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+        return
+    }
+    let result = try {
+        let c = inspect_content(header, t, open_header(t,f.links.registry), f.order.scope.base)?
+        typed_payload(mut c, header, bytes, t, f.links.registry, mut f.formed, mut f.order.terms.spellings, true)?
+        move c
+    }
+    match move result {
+        .Ok(c) => {
+            if c.refused is .Some(n) {
+                f.order.declared.last = .None
+                let issue = Finding { code: .ExceedsCapacity, reason: .Some(.TotalFormed), count: .Some(n), step: 11 }
+                batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+                return
+            }
+            if t <= SUPPRESS {
+                let unordered = false
+                if t >= 2 && t <= 4 {
+                    if c.facts.ordered { unordered = !rows_ascend(c.facts, t, mut f.order.rows[t - 2]) }
+                    else { f.order.rows[t - 2] = .None }
+                }
+                let ordered = t == 1 && c.facts.ordered
+                if t == 1 {
+                    unordered = !forward_terms_ascend(mut f.order.declared, f.order.dictionary, c.facts, frame.position)
+                }
+                let first = batch.items.len()
+                let retained = FrameFacts {
+                    rows: c.facts.rows.clone(), quads: c.facts.quads.clone(), reifiers: c.facts.reifiers.clone(),
+                    entries: c.facts.entries.clone(), leaves: c.facts.leaves.clone(),
+                }
+                for term in c.facts.terms { retained.terms.push(TermFact { id: term.id, kind: term.kind }) }
+                let issues = deliver_graph(mut f.order, mut f.values, mut batch, frame, move c.facts, true)
+                if ordered && repeated_literal(f.order.declared, batch.items[first..]) { unordered = true }
+                batch.content.push(ForwardCheck { position: frame.position, issues, unordered, base: f.order.scope.base, facts: .Some(move retained) })
+            } else if c.target is .Some(pair) && c.filter is .Some(filter) {
+                let claim = UnitIndexClaim {
+                    position: frame.position, target: pair.0, attested: pair.1, filter: move filter, frame: 0,
+                }
+                batch.content.push(ForwardCheck { position: frame.position, claim: .Some(move claim) })
+            } else {
+                let check = deliver_members(mut batch, frame, f.links.keys, mut f.values, move c.members)
+                check.source = source
+                batch.content.push(move check)
+            }
+        }
+        .Err(v) => {
+            let issue = content_fault(t, v.reason)
+            if issue.code == .UnsupportedCritical { f.order.stopped = true }
+            if t == 1 { f.order.declared.last = .None }
+            if t >= 2 && t <= 4 { f.order.rows[t - 2] = .None }
+            batch.content.push(ForwardCheck { position: frame.position, fault: .Some(issue) })
+        }
+    }
+}

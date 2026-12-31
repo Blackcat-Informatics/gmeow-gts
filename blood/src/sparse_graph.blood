@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Resolve each occurrence separately. The sets beside the rows
+/// are used for hiding only, never to combine or reorder the answer.
+priv fn sparse_line(
+    mut dict: RangeDictionary, facts: FrameFacts, kind: u64, graph: Option<u64>, row: u64, base: Option<u64>,
+) -> Option<(ContentLine, bool)> {
+    let name: Option<u64> = .None
+    if graph is .Some(local) {
+        if !before(local, base) { return .None }
+        let term = definition(dict.ids, local)
+        if !resource(term.kind) || !term.readable { return .None }
+        name = term.name
+    }
+    if kind == 5 {
+        let .Some(id) = name else { return .None }
+        dict.file.graph.empty.insert(id, true)
+        return .Some((ContentLine.EmptyGraph(id), false))
+    }
+    if kind == 3 {
+        let pair = facts.reifiers[row]
+        if !before(pair.0, base) || !before(pair.1, base) { return .None }
+        let a = definition(dict.ids, pair.0)
+        let b = definition(dict.ids, pair.1)
+        if !resource(a.kind) || b.kind != 4 { return .None }
+        let .Some(reifier) = a.name else { return .None }
+        let .Some(triple) = b.name else { return .None }
+        dict.file.graph.reifiers.insert(ReifierBinding { reifier, triple, graph: name })
+        return .Some((ContentLine.Reifier { reifier, triple, graph: name }, b.indirect))
+    }
+    let q = facts.quads[row]
+    if !before(q.subject, base) || !before(q.predicate, base) || !before(q.object, base) { return .None }
+    let s = definition(dict.ids, q.subject)
+    let p = definition(dict.ids, q.predicate)
+    let o = definition(dict.ids, q.object)
+    if !resource(s.kind) || p.kind != 1 { return .None }
+    let .Some(subject) = s.name else { return .None }
+    let .Some(predicate) = p.name else { return .None }
+    let .Some(object) = o.name else { return .None }
+    let resolved = Quad { subject, predicate, object, graph: name }
+    let count = if kind == 4 { facts.counts[row] } else { 0u64 }
+    add_row(mut dict.file.graph, resolved, count)
+    if kind == 4 { return .Some((ContentLine.Annotation(Annotation { row: resolved, count }), o.indirect)) }
+    .Some((ContentLine.Quad(resolved), o.indirect))
+}
+
+/// Track one continuation per row type. A continuation skips other
+/// types, including terms and commits. Compare the assigned rows
+/// before dropping forward references and holding unreadable rows.
+priv fn sparse_rows(
+    mut r: Sparse, mut dict: RangeDictionary, c: Claims,
+) needs { RangeSource } fails { RangeReason } {
+    let ranges: Vec<GraphRange> = []
+    for g in c.graphs {
+        if !names_graph(dict, g.graph) { continue }
+        if g.frame >= c.count || r.placed[g.frame].1 != g.kind { fail .IndexClaims }
+        ranges.push(g)
+    }
+    ranges.sort_by { a, b => {
+        if a.frame != b.frame { a.frame.cmp(b.frame) } else { a.row.cmp(b.row) }
+    } }
+    let last: [u64; 6] = [0; 6]
+    for pos in 0..c.count {
+        let t = r.placed[pos].1
+        if t >= 2 && t <= 5 { last[t] = pos }
+    }
+    let left: [u64; 6] = [0; 6]
+    let next: u64 = 0
+    for pos in 0..c.count {
+        let (item, kind) = r.placed[pos]
+        if kind < 2 || kind > 5 { continue }
+        if left[kind] == 0 && (next == ranges.len() || ranges[next].frame != pos) { continue }
+        verify_covered(mut r, pos, false)?
+        let .Some(frame) = r.verified.get_view(pos) else { fail .Payload }
+        let row: u64 = 0
+        for run in frame.facts.rows {
+            let target = names_graph(dict, run.graph)
+            for i in 0..run.count {
+                while next < ranges.len() && ranges[next].frame == pos && ranges[next].row == row {
+                    if left[kind] > 0 { fail .Contradiction }
+                    left[kind] = ranges[next].count
+                    next += 1
+                }
+                if target != (left[kind] > 0) { fail .Contradiction }
+                if target {
+                    left[kind] -= 1
+                    if sparse_line(mut dict, frame.facts, kind, run.graph, row, r.bases[pos]) is .Some(pair) {
+                        r.result.items.push(RangeItem {
+                            position: item, index: row, by_reference: pair.1, value: .Row(pair.0),
+                        })
+                    }
+                }
+                row += 1
+            }
+        }
+        if next < ranges.len() && ranges[next].frame == pos { fail .Contradiction }
+        if pos == last[kind] && left[kind] > 0 { fail .Contradiction }
+    }
+}
+
+priv fn sparse_visible(rows: GraphFold, line: ContentLine) -> bool {
+    match line {
+        .Quad(q) => rows.quads.contains(q)
+        .Annotation(a) => rows.annotations.contains(a.row)
+        .EmptyGraph(id) => rows.empty.contains(id)
+        .Reifier { reifier, triple, graph } => rows.reifiers.contains(ReifierBinding { reifier, triple, graph })
+    }
+}
+
+priv fn sparse_suppression(mut r: Sparse, mut dict: RangeDictionary) needs { RangeSource } fails { RangeReason } {
+    if !r.result.query.suppression { return }
+    let issues = Resolution {}
+    let own = GraphFold {}
+    for pos in 0..r.placed.len() {
+        if r.placed[pos].1 != SUPPRESS { continue }
+        verify_covered(mut r, pos, false)?
+        let .Some(frame) = r.verified.get_view(pos) else { fail .Payload }
+        let scope = Scope { base: r.bases[pos], doubt: false }
+        collect_entries(dict.ids, frame.facts, scope, 0, pos, mut issues, mut own, mut dict.file)
+    }
+    if own.records.is_empty() {
+        for item in mut r.result.items { item.visible = .Some(true) }
+        return
+    }
+    for item in r.result.items {
+        if item.by_reference { fail .Value }
+    }
+    for record in own.records.keys_view() {
+        for slot in record.slots {
+            if slot is .Term(id) && dict.indirect.contains(id) { fail .Value }
+        }
+    }
+    dict.file.graph.records = move own.records
+    let matched: Set<u64> = Set.new()
+    let hidden = hidden_terms(dict.file, mut matched)
+    let rows = visible_rows(dict.file, hidden, mut matched)
+    for item in mut r.result.items {
+        if item.value is .Row(line) { item.visible = .Some(sparse_visible(rows, line)) }
+    }
+}
+
+priv fn sparse_graph(mut r: Sparse, c: Claims) needs { RangeSource } fails { RangeReason } {
+    let dict = sparse_dictionary(mut r)?
+    sparse_rows(mut r, mut dict, c)?
+    sparse_suppression(mut r, mut dict)?
+    deliver_range(mut r.result, dict)
+}

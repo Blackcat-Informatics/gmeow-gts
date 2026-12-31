@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Compare the complete sequence including the last chunk.
+priv fn same_lengths(input: [u8], expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let actual = gts.chunk_lengths(input)
+    let list = expected
+    let i: u64 = 0
+    while list.next_elem()? is .Some(value) {
+        if i >= actual.len() || actual[i] != value.as_u64()? { return false }
+        i += 1
+    }
+    i == actual.len()
+}
+
+/// The suite specifies the unshipped golden input by its BLAKE3 stream and SHA-256.
+/// The case states no input for its `stream_insert` and `text` lists, so they are not compared.
+priv fn golden(dir: str, name: str, c: std.json.Cursor) -> bool needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error,
+} {
+    let expected = c.field("result")?
+    let h = gts.blake3.Hasher.new()
+    h.update(b"gts2 P4 chunker golden stream")
+    let stream = std.bytes.Bytes.new()
+    for i in 0..65536 { stream.push_bytes(h.output_block(i)) }
+    let digest = std.enc.hex_str(std.crypto.sha256(stream))
+    if digest != "f07f91e1376601061ced3044d6f6f0bee5470211fc381bf3d720a34fc0f1d7d7" { return false }
+    let path = std.path.join(dir, name)
+    if std.sys.Fs.exists(path)? || std.sys.Fs.exists("$path.zst")? {
+        let supplied = load(dir, name)?
+        if supplied.view_of() != stream.view_of() { return false }
+    }
+    if !same_lengths(b"", expected.field("empty")?)? { return false }
+    for n in [63u64, 64, 65, 16384, 16385] {
+        if !same_lengths(stream.view_of()[..n], expected.field("first$n")?)? { return false }
+    }
+    let zeros = std.bytes.Bytes.new()
+    for i in 0..1048576 { zeros.push_byte(0) }
+    same_lengths(zeros, expected.field("zeros1MiB")?)? && same_lengths(stream, expected.field("stream")?)?
+}
+
+/// Compare the P4 worked example, the empty input and the supplied
+/// 1 MiB stream, in that order and under both hash contexts.
+priv fn unit_digests(input: [u8], expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if input.len() != 1048576 { return false }
+    let stream = gts.blake3.Hasher.new()
+    stream.update(b"P4 unit-digest")
+    for i in 0..16384 {
+        let block = stream.output_block(i)
+        if block[..] != input[i * 64..i * 64 + 64] { return false }
+    }
+    let keys = gts.hash.Contexts.new()
+    let units = expected.field("unit")?
+    let payloads = expected.field("payload")?
+    for i in 0..3 {
+        let .Some(u) = units.next_elem()? else { return false }
+        let .Some(p) = payloads.next_elem()? else { return false }
+        let bytes: [u8] = if i == 0 { b"abc" } else if i == 1 { b"" } else { input }
+        if std.enc.hex_str(keys.unit_digest(bytes)) != u.as_str()?
+            || std.enc.hex_str(keys.payload_digest(bytes)) != p.as_str()? { return false }
+    }
+    units.next_elem()? is .None && payloads.next_elem()? is .None
+}
+
+priv fn chunk_case(
+    dir: str, c: std.json.Cursor, name: str,
+) -> bool needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error } {
+    let expected = c.field("result")?
+    let file = c.field("input_file")?.as_str()?
+    if name == "chunker-golden.json" { return golden(dir, file, c)? }
+    let input = load(dir, file)?
+    if name == "unit-digest.json" { return unit_digests(input, expected)? }
+    if name == "chunker-end.json" {
+        return input.len() == 16385 && same_lengths(input[..16384], expected.field("16384")?)?
+            && same_lengths(input, expected.field("16385")?)?
+    }
+    if name == "chunker-table.json" {
+        let b = std.bytes.Bytes.new()
+        let table = gts.gear_table()
+        for word in table { b.push_u64_be(word) }
+        let digest = gts.hash.Contexts.new().unit_digest(b)
+        return b.view_of() == input[..] && std.enc.hex_str(b) == expected.field("table")?.as_str()?
+            && std.enc.hex_str(digest) == expected.field("unit_digest_of_table")?.as_str()?
+            && table[0] == expected.field("G0")?.as_u64()? && table[1] == expected.field("G1")?.as_u64()?
+            && table[255] == expected.field("G255")?.as_u64()?
+    }
+    if name == "chunker-two-byte-step.json" {
+        return same_lengths(input, expected.field("one_byte")?)? && !same_lengths(input, expected.field("two_byte")?)?
+    }
+    same_lengths(input, expected.field("lengths")?)?
+}
+
+priv fn chunk_file(
+    dir: str, name: str,
+) -> Tally needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error } {
+    let text = std.sys.Fs.read(std.path.join(dir, name))?
+    let doc = std.json.Cursor.new(text)
+    let cases = doc.field("cases")?
+    let t = Tally {}
+    while cases.next_elem()? is .Some(c) {
+        if chunk_case(dir, c, name)? { t.matched += 1 } else { t.mismatched += 1 }
+    }
+    t
+}
+
+/// The constituent cases are explicit so a missing descriptor cannot give a pass.
+priv fn chunking(root: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dir = std.path.join(root, "P4")
+    let total: u64 = 0
+    let status: u8 = 0
+    for label in ["cut-loose", "cut-max", "cut-min", "cut-strict", "end", "golden", "restart", "table", "two-byte-step"] {
+        let name = "chunker-$label.json"
+        let t = chunk_file(dir, name) catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read $name")
+                return 2
+            }
+        }
+        if t.mismatched != 0 || t.matched != (if label == "restart" { 3u64 } else { 1 }) {
+            std.sys.Stdio.eprintln("chunking mismatch in $name")
+            status = 1
+        }
+        total += t.matched
+    }
+    if try { std.sys.Stdio.write_out("P4 chunking: $total cases matched. The stream_insert and text lists of chunker-golden.json state no input and were not compared.\n")? } is .Err(_) {
+        return 2
+    }
+    status
+}

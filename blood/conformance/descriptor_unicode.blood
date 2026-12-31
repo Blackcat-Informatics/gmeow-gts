@@ -1,0 +1,60 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn unicode_jobs(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, operation: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    let raw = checked_load(root,m,name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let table = checked_load(root,m,"P10/snapshot-descriptors/ucd-17.0.0.json")?
+    let u = gts.DescriptorUnicode.load(table.bytes) catch { _ => { fail BadExpectation {} } }
+    let parts = operation.split_once("/") catch { _ => { fail BadExpectation {} } }
+    let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+    let group = parts.before
+    let rows = std.json.Cursor.new(raw.bytes).field(group)?
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    if group == "entries" || group == "postings" {
+        if index != 0 { fail BadExpectation {} }
+        let input = rows.field("input")?
+        let literals: Vec<gts.IndexedLiteral> = []
+        while input.next_elem()? is .Some(item) {
+            let pair = item
+            let subject = next_part(mut pair)?.as_u64()?
+            let text = next_part(mut pair)?.as_str()?.clone()
+            literals.push(gts.IndexedLiteral { subject, text: move text })
+        }
+        out.push_str(",\"expected\":[")
+        let comma = false
+        if group == "entries" {
+            for entry in u.entries(literals) {
+                if comma { out.push_str(",") }
+                out.push_str("[${std.json.encode(entry.0)},${entry.1},${std.json.encode(entry.2)}]")
+                comma = true
+            }
+        } else {
+            for posting in u.postings(literals) {
+                if comma { out.push_str(",") }
+                out.push_str("[${std.json.encode(posting.0)},${std.json.encode(posting.1)}]")
+                comma = true
+            }
+        }
+        out.push_str("]")
+        return true
+    }
+    for j in 0..index { let _ = next_part(mut rows)? }
+    let row = next_part(mut rows)?
+    if group == "scopes" {
+        let scope = row.field("scope")?
+        let covers = scope.next_elem()? is .None
+        out.push_str(",\"covers\":$covers")
+    } else if group == "labels" {
+        let form = u.label(row.field("input")?.as_str()?)
+        out.push_str(",\"label\":${std.json.encode(form.0)},\"key\":${std.json.encode(form.1)}")
+    } else if group == "tokens" {
+        out.push_str(",\"tokens\":${std.json.encode(u.tokens(row.field("input")?.as_str()?))}")
+    } else { fail BadExpectation {} }
+    true
+}

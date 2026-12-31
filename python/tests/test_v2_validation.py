@@ -253,6 +253,21 @@ def test_recipient_delivery(carrier, pytestconfig):
     assert result == verify_observations(data, ADMIT, **options)
     assert result[0].accepted
     assert usage.input_bytes == len(data) + len(packed)
+    for witness, freshness in (
+        (HEAD, "current"),
+        (options["current"], "stale"),
+        (None, "unknown"),
+    ):
+        (private,) = verify_observations(
+            packed,
+            replace(ADMIT, require_current=True),
+            delivery=delivery,
+            **(options | {"current": witness}),
+        )
+        assert private.freshness == freshness
+        assert private.accepted == (freshness == "current")
+        assert private.signature == private.authority == "verified"
+        assert private.independent_time is None
     for blocked in (
         replace(delivery, recipient=None),
         replace(delivery, audience=b"D" * 32),

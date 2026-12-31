@@ -18,6 +18,15 @@ Package release numbers below identify the software being released.
 
 ### Added
 
+- The Rust engine makes `decode_header_for_reader` public. A caller reads one header as a reader of a stated registry version, as
+  the Python and TypeScript engines already allow.
+- The Blood engine reads and writes v2 from the text of the specification. It covers whole, forward and range reads, sealing,
+  conversion, snapshots, certification, working states and the profiles. `blood/check_spec_lines.py` binds lines of the text
+  to passing tests, replays every current job of the corpus and keeps a reason for each job that it does not reproduce.
+- The Blood engine closes the open last segment of a finished file (`closing_suffix`), and it resolves P12 state definitions with
+  their schemas, layouts, dictionaries and migrations. State images hold byte strings and objects beside numbers.
+- The Blood engine verifies P11 evidence with every infrastructure algorithm of P11 section 3: RSA with SHA-256, SHA-384 or
+  SHA-512, ML-DSA-87 and SLH-DSA-SHA2-256s. Each grant names its own issuer and a sequence interval, a time interval or both.
 - The profile table of P2 gains the value `7`, `rollset`, defined by `PF-rollset`: a catalogue of rolled segment files with six
   checks over its own rows and a holder procedure for agreement with each member. No registry version and no frame changes.
 - P2 registry version `3` assigns the frame type `structural_index` (`21`), a non-critical closing index whose payload states the
@@ -69,6 +78,8 @@ Package release numbers below identify the software being released.
 
 ### Fixed
 
+- The Rust, Python, Go and TypeScript v2 readers count a damaged region that stands before the first accepted resync item in
+  `left_out` (P1-102, P7-79). They gave `0` for a file whose only loss was such a region, which reads as a file that lost nothing.
 - Frame signatures now honour the signing algorithm declared in the COSE
   protected header (§9.2: readers MUST honour the declared algorithm). Rust,
   Python, Go, TypeScript (including the browser WebCrypto path), Kotlin and
@@ -561,7 +572,7 @@ at `0.9.4`.
 
 ### Added
 
-- **`visual-hashing` standalone Rust crate (#16).** The emojihash utility
+- **`visual-hashing` standalone Rust crate.** The emojihash utility
   (BLAKE3-XOF → 6-bit → 64-emoji visual hash) is GTS-independent, so it now lives
   in its own crate, `visual-hashing/`, ready to publish to crates.io
   independently of GTS. It also carries **randomart** (the OpenSSH "Drunken
@@ -576,7 +587,7 @@ at `0.9.4`.
   `visual-hashing` requirement, since `gmeow-gts` packaging resolves that
   dependency from crates.io rather than the in-repo path.)
 
-- **Cross-engine COSE_Encrypt0 (#18): AES-256-GCM payload encryption in all four engines.**
+- **Cross-engine COSE_Encrypt0: AES-256-GCM payload encryption in all four engines.**
   - `encrypt0` / `decrypt0` / `recipient_kid` (§9.3) in Rust (pure-Rust
     `aes-gcm`), Go (`crypto/aes` + `crypto/cipher`), and TypeScript
     (`@noble/ciphers`) — byte-compatible with the Python reference. The COSE
@@ -591,10 +602,10 @@ at `0.9.4`.
   - The Rust seal/open paths stay pure / wasm-friendly: `aes-gcm` is built with
     `getrandom` off, and the random-IV `encrypt0` convenience (the only RNG user)
     is gated off `wasm32`, so the `wasm32-unknown-unknown` build is still green.
-  - This was the last tracked crypto-parity follow-up from #15; signing (#15),
-    `extract-key` (#17), and now encryption (#18) all reach four-engine parity.
+  - This was the last tracked crypto-parity follow-up; signing,
+    `extract-key`, and now encryption all reach four-engine parity.
 
-- **Cross-engine `extract-key` (#17): OpenPGP key inspection in all four engines.**
+- **Cross-engine `extract-key`: OpenPGP key inspection in all four engines.**
   - A minimal OpenPGP reader (de-armor → packet parse → raw Ed25519 key + v4
     SHA-1 fingerprint) in Rust (`openpgp.rs`, pure-Rust `sha1`), Go
     (`openpgp` package, `crypto/sha1`), and TypeScript (`openpgp.ts`,
@@ -603,16 +614,16 @@ at `0.9.4`.
     `gts.openpgp` reference. SHA-1 appears solely because RFC 4880 mandates it
     for v4 fingerprints; it is not a general-purpose hash here.
   - **`gts extract-key <file>`** in the Rust, Go, and TypeScript CLIs (Python
-    already had it, #12): prints the embedded transport key's `kid`, OpenPGP
+    already had it): prints the embedded transport key's `kid`, OpenPGP
     fingerprint, emojihash, and armored public key. Gated by a frozen shared
     vector set (`vectors/openpgp/*.json` + `scripts/gen_openpgp_vectors.py`):
     every engine parses the same key to the same raw bytes / fingerprint /
     emojihash, and the CLI reproduces the Python-generated stdout byte-for-byte.
   - The Rust OpenPGP reader stays pure / wasm-friendly (the `wasm32` build is
     still green).
-  - COSE_Encrypt0 landed as #18 (above) — four-engine crypto parity is complete.
+  - COSE_Encrypt0 landed (above) — four-engine crypto parity is complete.
 
-- **Cross-engine crypto parity (#15): COSE_Sign1 + emojihash in all four engines.**
+- **Cross-engine crypto parity: COSE_Sign1 + emojihash in all four engines.**
   - **COSE_Sign1 Ed25519** (`sign_id`/`verify_sig`, detached over the frame id,
     §9.2) in Rust (`ed25519-dalek`), Go (`crypto/ed25519`), and TypeScript
     (`@noble/ed25519`) — byte-compatible with the Python reference and gated by a
@@ -631,18 +642,18 @@ at `0.9.4`.
     COSE signatures against raw Ed25519 public keys (repeatable; exit 1 on any
     invalid signature).
   - All crypto stays pure / wasm-friendly (the Rust `wasm32` build is still green).
-  - Cross-engine `extract-key` landed as #17 (above); COSE_Encrypt0
-    (random-IV AES-GCM) remains tracked as #18.
+  - Cross-engine `extract-key` landed (above); COSE_Encrypt0
+    (random-IV AES-GCM) remains a follow-up.
 
-- `gts extract-key <file>` (Python CLI, #12): prints the embedded transport
+- `gts extract-key <file>` (Python CLI): prints the embedded transport
   (verification) key for a signed GTS — `kid`, OpenPGP fingerprint, emojihash,
   and the armored public key.
-- `gts from-nq <in.nq> -o <out.gts>` (Python CLI, #14): build a GTS from
+- `gts from-nq <in.nq> -o <out.gts>` (Python CLI): build a GTS from
   N-Quads — the inverse of `fold`. Native N-Quads(-star) parser (no rdflib);
   handles IRIs, blank nodes, language/datatyped literals, named graphs, and the
   RDF 1.2 reifying style. `-` reads stdin, so `rdflib → n-quads → gts` pipes. Also
   exported as `gts.from_nquads`.
-- Relational export (Python CLI, #13): `gts to-sqlite`, `gts to-duckdb`,
+- Relational export (Python CLI): `gts to-sqlite`, `gts to-duckdb`,
   `gts to-parquet` load a folded graph into the integer-id, dictionary-encoded
   five-table schema (`terms`/`quads`/`reifiers`/`annotations`/`blobs`). SQLite
   uses the standard library; DuckDB and Parquet need the new `[db]` extra
@@ -650,7 +661,7 @@ at `0.9.4`.
 
 ### Fixed
 
-- **Cross-engine `pack` byte parity (#5).** The TypeScript and Go engines encoded
+- **Cross-engine `pack` byte parity.** The TypeScript and Go engines encoded
   the files-profile `mode` as an octal string (`"644"`) instead of the decimal
   `xsd:integer` value (`"420"`) the Rust and Python engines use, and TypeScript
   emitted millisecond-precision `modified` timestamps (`…20.000Z`). All four

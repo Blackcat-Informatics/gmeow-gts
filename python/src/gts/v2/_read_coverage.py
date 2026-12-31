@@ -63,13 +63,10 @@ def file_coverage(
     decision = wire.opening.decision
     if decision == "first_generation":
         return None
-    prefix = wire.opening.damaged_prefix
-    # Before the first opener there is no segment to contain a damaged
-    # region. A torn prefix counts by its framing finding.
-    left_out = int(
-        decision == "torn_tail"
-        or (prefix is not None and prefix.failure == "torn_tail")
-    )
+    # The bytes before an accepted resync item count once: as a torn tail when they are
+    # a proper prefix of an item, and as a damaged region of the file otherwise
+    # (P1-102, P7-79). No segment holds them.
+    left_out = int(decision == "torn_tail" or wire.opening.damaged_prefix is not None)
     for ordinal, segment in enumerate(wire.segments):
         observation = observations.get(ordinal)
         if observation is None:

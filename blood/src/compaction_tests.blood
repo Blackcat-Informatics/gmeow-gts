@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+test "P7 compaction restores the worked head and blank label without changing the source" {
+    let original = worked_segment(0)?
+    let renamed = worked_segment(1)?
+    let c = compact(renamed, ReadOptions {}, CompactOptions {})?
+    let .Written(bytes) = c.result else { fail BadIndexFixture {} }
+    assert bytes == original && bytes != renamed
+    assert c.source.segments[0].canonical_result.labelling is .Failed(_)
+    assert c.source.content_digest == read_sound(bytes, ReadOptions {})?.content_digest
+    let result = std.bytes.Bytes.new()
+    c.result.encode(mut result)
+    assert result.view_of()[..2] == b"\x82\x01"
+}
+
+test "P7 compaction selects a segment or the file union and retains typed values" {
+    let a = Writer.new()
+    a.literal_values([TypedValue.Uint(3), TypedValue.Bool(true)])?
+    let _ = a.commit()
+    let bytes = a.finish()
+    let b = Writer.for_append(mut bytes, ReadOptions {})?
+    let _ = b.blob(b"second", .None)
+    let _ = b.commit()
+    append(mut bytes, b.finish())
+    let file = compact(bytes, ReadOptions {}, CompactOptions {})?
+    let .Written(union) = file.result else { fail BadIndexFixture {} }
+    let r = read_sound(union, ReadOptions {})?
+    assert r.content_digest == file.source.content_digest && r.values == file.source.values
+    assert r.segments.len() == 1 && r.segments[0].canonical_result.structure == .Verified
+    for i in 0..2 {
+        let c = compact(bytes, ReadOptions {}, CompactOptions { scope: .Segment(i), profile: .Some(99) })?
+        let .Written(own) = c.result else { fail BadIndexFixture {} }
+        let s = read(own, ReadOptions {})?
+        assert s.segments[0].profile == .Some(99) && s.segments[0].canonical_result.structure == .Verified
+        assert s.content_digest == file.source.segments[i].content_digest && s.content_digest != r.content_digest
+    }
+}
+
+test "P7 compaction stops in order for a refused terms frame, a held row and a labelling refusal" {
+    let w = Writer.new()
+    write_iris(mut w, ["urn:s", "urn:p", "urn:o"])
+    quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let _ = w.commit()
+    let bytes = w.finish()
+    let options = ReadOptions { capacity: Capacity { formed_bytes_per_read: 0, labelled_lines: 0 } }
+    let formed = compact(bytes, options, CompactOptions {})?
+    assert formed.result == .Stopped { code: .ExceedsCapacity, reason: .Some(.TotalFormed) }
+    options.capacity.formed_bytes_per_read = 100
+    let refused = compact(bytes, options, CompactOptions {})?
+    assert refused.result == .Stopped { code: .LabellingRefused, reason: .Some(.RefusalSize) }
+    let bad = Writer.new()
+    three_iris(mut bad, b"\xffpo")
+    quad_frame(mut bad, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let held = compact(bad.finish(), options, CompactOptions {})?
+    assert held.result == .Stopped { code: .OpaqueTerm, reason: .None }
+    let out = std.bytes.Bytes.new()
+    held.result.encode(mut out)
+    assert std.enc.hex_str(out) == "830218198101"
+}
+
+test "P7 an absent recipe unit precedes a bad length and a verified declaration cures both" {
+    let w = Writer.new()
+    test_unit(mut w, b"a", b"a")
+    let name = w.keys.unit_digest(b"abc")
+    let body = std.bytes.Bytes.new()
+    put_array(mut body, 2)
+    let _ = describe_unit(w.keys.unit_digest(b"a"), 2, mut body)
+    let _ = describe_unit(w.keys.unit_digest(b"c"), 1, mut body)
+    let _ = emit(mut w, RECIPE, describe_entries(RECIPE, name, 3, 2, .None), body)
+    let absent = compact(w.out, ReadOptions {}, CompactOptions {})?
+    assert absent.result == .Stopped { code: .MissingDependency, reason: .Some(.Chunk) }
+    let refused = compact(w.out, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 2 } }, CompactOptions {})?
+    assert refused.result == .Stopped { code: .ExceedsCapacity, reason: .Some(.TotalRebuilt) }
+    let _ = w.blob(b"abc", .None)
+    let complete = compact(w.out, ReadOptions {}, CompactOptions {})?
+    let .Written(bytes) = complete.result else { fail BadIndexFixture {} }
+    let r = read_sound(bytes, ReadOptions {})?
+    assert r.content_digest == complete.source.content_digest
+    assert r.segments[0].frames[0].verified[0].bytes == b"abc"
+}
+
+test "P7 compaction writes opened content in clear and reports what a keyless read left out" {
+    let sk: [u8; 32] = [3; 32]
+    let id: [u8; 32] = [4; 32]
+    let pack = Pack.new()
+    let _ = pack.blob(b"body", .None)
+    let bytes = pack.finish_sealed(sk, id, b"compact", 0)?
+    let locked = compact(bytes, ReadOptions {}, CompactOptions {})?
+    assert locked.source.left_out == 2 && locked.source.end == .AtValidCommit
+    let .Written(empty) = locked.result else { fail BadIndexFixture {} }
+    assert empty == IriGraph {}.canonical(Capacity {})?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let c = compact_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys, CompactOptions {})?
+    assert c.source.left_out == 0
+    let .Written(clear) = c.result else { fail BadIndexFixture {} }
+    let report = read_sound(clear, ReadOptions {})?
+    assert report.content_digest == c.source.content_digest
+    assert report.segments[0].frames[0].verified[0].bytes == b"body"
+}
+
+test "P7 compaction omits both discovery indexes and gives the bytes of the file without them" {
+    let results: Vec<Vec<u8>> = []
+    for indexed in [false, true] {
+        let w = Writer.new()
+        let row = Quad { subject: 0, predicate: 1, object: 0, graph: .None }
+        let _ = w.value_quads(["urn:s", "urn:p"], [.Uint(7)], [row])?
+        let n = w.ordinary_count()
+        if indexed {
+            let _ = w.searchable_blob(b"a searchable body", .None, .Candidate)?
+            w.index_interval(IndexPlan { first: 0, count: n, families: [1] }, Capacity {})?
+        } else { let _ = w.blob(b"a searchable body", .None) }
+        let _ = w.commit()
+        let c = compact(w.finish(), ReadOptions {}, CompactOptions {})?
+        let s = c.source.segments[0]
+        assert s.unit_indexes.len() == (if indexed { 1 } else { 0 })
+        assert s.source_indexes.len() == (if indexed { 1 } else { 0 })
+        let .Written(bytes) = c.result else { fail BadIndexFixture {} }
+        let output = read_sound(bytes, ReadOptions {})?
+        assert output.content_digest == c.source.content_digest
+        for frame in output.segments[0].frames {
+            assert frame.frame_type != .Some(STRING_INDEX) && frame.frame_type != .Some(SOURCE_INDEX)
+        }
+        results.push(bytes)
+    }
+    assert results[0] == results[1]
+}

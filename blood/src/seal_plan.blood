@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv struct PlannedSeal {
+    data: std.bytes.Bytes
+    index: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Padded plaintext for one segment, including its protected pack
+/// indexes. Keep private until consumed by finish or discard.
+pub struct SealPlan {
+    priv opener: Writer
+    priv frames: Vec<PlannedSeal> = []
+    priv indexes: u64 = 0
+}
+
+/// The exact number of seals to reserve under the segment key.
+pub fn SealPlan.count(plan: SealPlan) -> u64 { plan.frames.len() + plan.indexes }
+
+priv fn wipe_plan(mut plan: SealPlan) {
+    for frame in mut plan.frames {
+        frame.data.zeroize()
+        frame.index.zeroize()
+    }
+}
+
+/// Wipe the pending plaintext when abandoning a reservation.
+pub fn SealPlan.discard(move plan: SealPlan) { wipe_plan(mut plan) }
+
+/// P8-45 places each index immediately after the last pack in the
+/// run, even when intervening frames precede the next pack.
+priv fn index_run(
+    mut plan: SealPlan, last: u64, first: u64, mut locations: Vec<PackLocation>,
+) -> u64 fails { SealRefusal } {
+    let index = member_index(plan.opener.keys, first, mut locations)?
+    plan.frames[last].index = move index
+    locations.clear()
+    plan.indexes += 1
+    // The keys frame is ordinal zero. Count the newly added index too.
+    last + 1 + plan.indexes
+}
+
+priv fn starts_run(held: u64, added: u64) -> bool {
+    held > SEALED_RUN || added > SEALED_RUN - held
+}
+
+/// A standalone P4 unit or declaration becomes a one-member pack.
+/// Recipe and value bodies contribute no unit length and no location.
+priv fn singleton_pack(
+    hashes: gts.hash.Contexts, kind: u64, content: [u8], payload: [u8],
+) -> std.bytes.Bytes fails { SealRefusal } {
+    if payload.len() > MAX_PADDED || content.len() > MAX_PADDED - payload.len() { fail .PlaintextTooLong }
+    let header = std.bytes.Bytes.new()
+    put_array(mut header, 2)
+    put_uint(mut header, 1)
+    put_uint(mut header, if kind <= BLOB { payload.len() } else { 0 })
+    let data = std.bytes.Bytes.new()
+    defer data.zeroize()
+    data.push_bytes(b"\x82\x81\x83")
+    put_uint(mut data, kind - CHUNK + 1)
+    data.push_bytes(content)
+    put_uint(mut data, payload.len())
+    put_bytes(mut data, payload)
+    sealed_record(hashes, 9, header, data)?
+}
+
+/// Expand direct references from this writer's earlier payloads.
+/// The source ordinal and the output ordinal differ by the keys frame
+/// and the number of completed index runs.
+priv fn prepare_frames(
+    mut plan: SealPlan, d: [u8], start: u64, members: [PackLocation],
+) fails { SealRefusal } {
+    let walk = gts.cbor.Walker.new()
+    let at = start
+    let direct: Vec<gts.cbor.Span> = []
+    let next: u64 = 0
+    let first: u64 = 0
+    let last: Option<u64> = .None
+    let locations: Vec<PackLocation> = []
+    while at < d.len() {
+        let .Complete { end } = walk.walk(d, at) else { fail .IneligibleFrame }
+        let e = read_envelope(mut walk, d, at, end, REGISTRY_VERSION, std.u64.MAX)
+        let kind = e.frame_type ?? 0
+        if kind == 0 || kind > PACK || e.fault != .None || e.signatures != 0 { fail .IneligibleFrame }
+        let .Some(span) = e.payload else { fail .IneligibleFrame }
+        let source = plan.frames.len()
+        let bytes = span
+        if e.storage is .Reference(pos) {
+            if pos >= source || direct[pos].len() == 0 { fail .IneligibleFrame }
+            bytes = direct[pos]
+        } else if e.storage != .Plain { fail .IneligibleFrame }
+        direct.push(span)
+        let content = d[e.at[4]..e.at[5]]
+        let payload = d[bytes.from..bytes.to]
+        if kind == PACK || kind >= CHUNK && kind <= VALUE {
+            let begin = next
+            while next < members.len() && members[next].frame == source { next += 1 }
+            let unit = kind == CHUNK || kind == BLOB
+            let n = if unit { 1u64 } else { next - begin }
+            if last is .Some(i) && starts_run(locations.len(), n) {
+                first = index_run(mut plan, i, first, mut locations)?
+            }
+            last = .Some(source)
+            let frame = plan.count() + 1
+            if unit {
+                locations.push(PackLocation { digest: plan.opener.keys.unit_digest(payload), frame, member: 0 })
+            }
+            for i in begin..next {
+                locations.push(PackLocation { digest: members[i].digest, frame, member: members[i].member })
+            }
+        }
+        let tag = if kind == PACK { 9u64 } else if kind == EXTERNAL { 8 } else { kind }
+        let data = if kind >= CHUNK && kind <= VALUE {
+            singleton_pack(plan.opener.keys, kind, content, payload)?
+        } else { sealed_record(plan.opener.keys, tag, content, payload)? }
+        plan.frames.push(PlannedSeal { data: move data })
+        at = end
+    }
+    if plan.frames.is_empty() { fail .EmptySegment }
+    if next != members.len() { fail .IneligibleFrame }
+    if last is .Some(i) { let _ = index_run(mut plan, i, first, mut locations)? }
+}
+
+/// Prepare an entire uncommitted content segment for sealing under one
+/// key. Retain the opener and any append filler. Refuse an empty writer,
+/// a commit, an index, any other non-content frame or oversized plaintext.
+/// This consumes the clear writer. Reserve count() uses before finishing.
+pub fn Writer.prepare_sealed(move w: Writer) -> SealPlan fails { SealRefusal } {
+    defer w.out.zeroize()
+    if w.canonical || w.reconstruct { fail .IneligibleFrame }
+    let walk = gts.cbor.Walker.new()
+    let .Complete { end } = walk.walk(w.out, w.padding) else { fail .IneligibleFrame }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(w.out.view_of()[..end])
+    let opener = Writer {
+        keys: move w.keys, opener_id: w.opener_id, last: w.opener_id, padding: w.padding,
+        out: move out, peaks: new_peaks(w.opener_id), references: false, sources: Map.new(),
+    }
+    let plan = SealPlan { opener: move opener }
+    errdefer wipe_plan(mut plan)
+    prepare_frames(mut plan, w.out, end, w.locations)?
+    move plan
+}
+
+priv fn check_reservation(plan: SealPlan, context: [u8], prior: u64) fails { SealRefusal } {
+    if context.len() > 64 { fail .ContextTooLong }
+    if prior > 4294967296 || plan.count() > 4294967296 - prior { fail .KeyExhausted }
+}
+
+priv fn emit_plan(
+    move plan: SealPlan, sk: [u8; 32], id: [u8; 32], context: [u8],
+    count: u64, entries: [u8],
+) -> Vec<u8> {
+    let w = move plan.opener
+    write_key(mut w, id, context, count, entries)
+    for frame in mut plan.frames {
+        write_seal(mut w, sk, id, context, std.mem.replace(mut frame.data, std.bytes.Bytes.new()))
+        if frame.index.len() > 0 {
+            write_seal(mut w, sk, id, context, std.mem.replace(mut frame.index, std.bytes.Bytes.new()))
+        }
+    }
+    let _ = w.commit()
+    w.finish()
+}
+
+/// Emit a direct key entry, every seal in order and one final commit.
+/// Use an independent identifier and a unique context under this key.
+/// Pass the shared count before the reservation. An oversized context
+/// or insufficient remaining allowance refuses the entire output.
+pub fn SealPlan.finish(
+    move plan: SealPlan, segment_key: [u8; 32], key_id: [u8; 32], context: [u8], prior_seals: u64,
+) -> Vec<u8> fails { SealRefusal } {
+    errdefer wipe_plan(mut plan)
+    check_reservation(plan, context, prior_seals)?
+    emit_plan(move plan, segment_key, key_id, context, 0, b"")
+}

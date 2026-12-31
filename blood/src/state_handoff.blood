@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// How a new head relates to an old one. A continuation keeps the instance, and a clone starts
+/// another.
+@derive(Copy,Eq,Show)
+pub enum Lineage {
+    Continuation
+    Clone
+}
+
+/// Compare the candidate with an independently admitted parent. A
+/// different instance may begin a new history but cannot continue one.
+pub fn lineage(old: StateHead,next: StateHead,migrates: bool) -> Lineage fails { RecoveryError } {
+    if next.generation != 0 { fail .Invalid }
+    if next.instance != old.instance {
+        if next.epoch != 0 || migrates { fail .Invalid }
+        return .Clone
+    }
+    if !migrates || old.epoch == std.u64.MAX || next.epoch != old.epoch+1 { fail .Invalid }
+    .Continuation
+}
+
+/// Both identifiers and secret material must change. The caller also
+/// checks independent creation and custody evidence for each epoch.
+pub fn check_rotation(old_id: [u8;32],new_id: [u8;32],old: [u8;32],next: [u8;32]) fails { RecoveryError } {
+    if old_id == new_id || std.crypto.ct_eq_fixed(old,next) { fail .Invalid }
+}
+
+/// The record mapping replaces an exact immutable record prefix by
+/// its P4 name and preserves the complete trailing fixed-width field.
+pub fn check_record_map(head: StateHead,predecessor: AssetPin,authorized: bool,image: [u8],record: [u8],
+    candidate: [u8]) fails { RecoveryError } {
+    if !authorized || predecessor != head.manifest || record.len() > image.len() || candidate.len() < 32 { fail .Invalid }
+    if image[..record.len()] != record || candidate[..32] != AssetPin.of(record).digest
+        || image[record.len()..] != candidate[32..] { fail .Invalid }
+}
+
+/// What the caller's view of an asset allows.
+@derive(Copy,Eq,Show)
+pub enum AssetAccess {
+    Visible
+    Hidden
+    Missing
+    FetchFailed
+}
+
+/// Require a complete authorized view before resolving the inner pin.
+pub fn verify_state_asset(access: AssetAccess,expected: AssetPin,bytes: [u8]) fails { RecoveryError } {
+    match access {
+        .Hidden => { fail .Opaque }
+        .Missing => { fail .Incomplete }
+        .FetchFailed => { fail .Unavailable }
+        .Visible => if AssetPin.of(bytes) != expected { fail .Invalid }
+    }
+}
+
+/// The head that may serve requests. `Fenced` means that neither may.
+@derive(Copy,Eq,Show)
+pub enum InstalledHead {
+    Source
+    Successor
+    Fenced
+}
+
+/// An unresolved reservation bars both heads. Recheck the installed
+/// bytes and independent witness before serving either file.
+pub fn serving_head(source: StateHead,successor: StateHead,installed: AssetPin,witness: Option<StateHead>,
+    outstanding: bool) -> InstalledHead {
+    if outstanding { return .Fenced }
+    if installed == source.manifest && source.freshness(witness) == .Current { return .Source }
+    if installed == successor.manifest && successor.freshness(witness) == .Current { return .Successor }
+    .Fenced
+}
+
+/// A budget of cryptographic operations. After a refusal `requested` states the total that
+/// would have been needed.
+pub struct StateCrypto {
+    pub limit: u64
+    pub used: u64 = 0
+    pub requested: u64 = 0
+}
+
+/// Reserve `count` operations before any of them runs. A refusal uses none.
+pub fn StateCrypto.reserve(mut m: StateCrypto,count: u64) fails { RecoveryError } {
+    if count > std.u64.MAX-m.used { fail .Overflow }
+    m.requested = m.used+count
+    if m.requested > m.limit { fail .Capacity }
+    m.used = m.requested
+}
+
+/// True when the barrier held and the two observed values are equal.
+pub fn freeze_allowed(barrier: bool,before: u64,after: u64) -> bool {
+    barrier && before == after
+}
+
+/// Deny a write that starts inside the protected prefix.
+pub fn allow_mutation(start: u64,protected: u64) fails { RecoveryError } {
+    if start < protected { fail .Denied }
+}

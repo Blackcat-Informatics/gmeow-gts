@@ -1,0 +1,240 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A ground line enters the final sequence directly. A line with a
+/// blank node belongs to exactly one component (L1 §7.1).
+priv fn partition_line(mut lines: Vec<std.bytes.Bytes>, mut free: Vec<MaskedLine>, move line: MaskedLine) {
+    if line.nodes.is_empty() { lines.push(move line.bytes) } else { free.push(move line) }
+}
+
+priv fn byte_order(a: [u8], b: [u8]) -> Ordering {
+    if precedes(a, b) { return .Less }
+    if precedes(b, a) { return .Greater }
+    .Equal
+}
+
+/// Build the incidence list once and visit each line and node once.
+/// A repeated blank in a line needs no special traversal rule.
+priv fn connected(lines: [MaskedLine]) -> Vec<Vec<u64>> {
+    let incident: Vec<Vec<u64>> = []
+    let ids: Map<u64, u64> = Map.new()
+    for i in 0..lines.len() {
+        for id in lines[i].nodes {
+            let n = ids.get_cloned(id) ?? ids.len()
+            if n == ids.len() {
+                ids.insert(id, n)
+                incident.push([])
+            }
+            incident[n].push(i)
+        }
+    }
+    let groups: Vec<Vec<u64>> = []
+    let visited: Vec<bool> = Vec.filled(lines.len(), false)
+    for first in 0..lines.len() {
+        if visited[first] { continue }
+        let queue: Vec<u64> = [first]
+        visited[first] = true
+        let cursor: u64 = 0
+        while cursor < queue.len() {
+            for id in lines[queue[cursor]].nodes {
+                if ids.get_cloned(id) is .Some(n) {
+                    for i in incident[n] {
+                        if !visited[i] {
+                            visited[i] = true
+                            queue.push(i)
+                        }
+                    }
+                    incident[n].clear()
+                }
+            }
+            cursor += 1
+        }
+        groups.push(move queue)
+    }
+    groups
+}
+
+/// The certificate uses local positions. Only the final line sequence
+/// adds the component's offset.
+priv fn fixed_line(
+    line: MaskedLine, positions: Map<u64, u64>, offset: u64, mut largest: u64,
+) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.with_capacity(line.bytes.len() + 8 * line.nodes.len())
+    let start: u64 = 0
+    for i in 0..line.nodes.len() {
+        let id = line.nodes[i]
+        let .Some(local) = positions.get_cloned(id) else { return .None }
+        if local > largest { largest = local }
+        out.push_bytes(line.bytes.view_of()[start..line.offsets[i]])
+        out.push_byte(5)
+        out.push_u64_be(local + offset)
+        start = line.offsets[i] + 1
+    }
+    out.push_bytes(line.bytes.view_of()[start..])
+    .Some(move out)
+}
+
+priv struct Component {
+    statistics: ComponentStatistics
+    identity: [u8; 32]
+    first: u64
+    selected: Vec<u64>
+    positions: Map<u64, u64>
+}
+
+/// Assign source ranks once. Every comparison in both passes uses
+/// the integer rank, including ties of nested and top components.
+priv fn source_ranks(
+    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut credit: LabellingCredit,
+) -> Map<u64, u64> needs { ReadSignal } fails { ReadStopped } {
+    let seen: Set<u64> = Set.new()
+    let ordered: Vec<u64> = []
+    let scan: u64 = 0
+    for line in lines {
+        for id in line.nodes {
+            if !seen.insert(id) { continue }
+            let length = if nodes.sources.get_view(id) is .Some(source) { source.len() } else { names[id].source.len() }
+            scan += 1 + blocks_of_eight(length)
+            ordered.push(id)
+        }
+    }
+    debit_product(mut credit, rounds(ordered.len()), scan)?
+    ordered.sort_by { a, b => source_order(names, nodes, a, b) }
+    let ranks: Map<u64, u64> = Map.new()
+    for i in 0..ordered.len() { ranks.insert(ordered[i], i) }
+    ranks
+}
+
+priv struct Top {
+    first: u64
+    source: u64
+    selected: Vec<u64>
+    stats: ComponentStatistics = ComponentStatistics { blank_nodes: 0, lines: 0 }
+}
+
+/// L1 §8.6. Complete the search-free pass over the entire input
+/// before beginning the walk. Split and start are charged only once.
+priv fn fix_components(
+    names: [Symbol], nodes: TermNodes, lines: [MaskedLine], mut out: Vec<std.bytes.Bytes>,
+    cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
+) -> bool needs { ReadSignal } fails { ReadStopped } {
+    let stats = LabellingStatistics { lines: cost.count, weight: cost.weight }
+    let ranks = source_ranks(names, nodes, lines, mut credit)?
+    debit(mut credit, ranks.len() + lines.len())?
+    let tops: Vec<Top> = []
+    for selected in move connected(lines) {
+        let first = std.u64.MAX
+        let source: u64 = 0
+        for i in selected {
+            for id in lines[i].nodes {
+                let rank = ranks.get_cloned(id) ?? std.u64.MAX
+                if rank < first {
+                    source = id
+                    first = rank
+                }
+            }
+        }
+        assert first != std.u64.MAX
+        tops.push(Top { first, source, selected: move selected })
+    }
+    tops.sort_by { a, b => a.first.cmp(b.first) }
+    let failures: Vec<FailureSite> = []
+    let largest: u64 = 0
+    let allowance: u64 = 0
+    let walk = Walk {}
+    for top in mut tops {
+        let start: u64 = 0
+        for i in top.selected { start += start_cost(lines[i]) }
+        debit(mut credit, start)?
+        let cells = fresh(lines, mut top.selected, mut credit)?
+        let n = cells.nodes.len()
+        largest = std.num.max(largest, n + top.selected.len())
+        top.stats = component_statistics(lines, cells)
+        allowance = add(allowance, top.stats.allowance)
+        let _ = search_component(ranks, lines, move cells, true, mut failures, mut credit, mut walk)?
+        for site in failures {
+            stats.diagnostic.push(FailureDiagnostic {
+                failure: FirstFailure {
+                    path_position: site.path_position, tied_cell: site.tied_cell,
+                    component_nodes: n, component_lines: top.selected.len(),
+                },
+                component_source: label_source(names, nodes, top.source),
+                cell_source: label_source(names, nodes, site.first),
+            })
+        }
+        failures.clear()
+    }
+    let split = ranks.len() + lines.len() - largest
+    walk.charges.split = split
+    walk.units = split
+    walk.limit = std.num.max(labels.limits.labelling_units, add(allowance, split))
+    let components: Vec<Component> = []
+    let key = gts.blake3.context_key("nested-refinement-labelling 1 component")
+    for top in move tops {
+        let statistics = move top.stats
+        let result: Option<Certificate> = .None
+        walk.charges.start = add(walk.charges.start, statistics.units[0])
+        if walk_charge(mut walk, statistics.units[0]) {
+            let cells = fresh(lines, mut top.selected, mut credit)?
+            walk.charges.refine = add(walk.charges.refine, cells.refine_units)
+            if walk_charge(mut walk, cells.refine_units) {
+                result = search_component(ranks, lines, move cells, false, mut failures, mut credit, mut walk)?
+            }
+        }
+        if walk.units > walk.limit {
+            summarize_failures(mut stats)
+            assert !stats.broken_by.is_empty()
+            labels.refusal = .Some(LabellingLimit {
+                broken_by: move stats.broken_by, source: label_source(names, nodes, top.source),
+                nodes: statistics.blank_nodes, units: walk.units,
+            })
+            return false
+        }
+        let .Some(c) = result else { return false }
+        let identity = component_identity(c, key)
+        result_path(mut statistics, move c.levels)
+        let positions: Map<u64, u64> = Map.new()
+        for i in 0..c.order.len() { positions.insert(c.order[i], i) }
+        components.push(Component {
+            identity, statistics: move statistics, first: top.first, selected: move top.selected, positions: move positions,
+        })
+    }
+    debit_product(mut credit, rounds(components.len()), 6 * components.len())?
+    components.sort_by { a, b => {
+        if a.identity != b.identity { byte_order(a.identity, b.identity) }
+        else { a.first.cmp(b.first) }
+    } }
+    final_debit(mut credit, cost)?
+    let offset: u64 = 0
+    let previous: Option<[u8; 32]> = .None
+    for c in move components {
+        if previous == .Some(c.identity) {
+            let last = stats.top_multiplicities.len() - 1
+            stats.top_multiplicities[last] += 1
+        } else {
+            stats.top_multiplicities.push(1)
+            previous = .Some(c.identity)
+        }
+        if labels.capture_identities { labels.identities.push(c.identity) }
+        stats.components.push(move c.statistics)
+        if labels.capture {
+            for id in c.positions.keys_view() {
+                if c.positions.get_cloned(id) is .Some(local) { labels.positions.insert(id, local + offset) }
+            }
+        }
+        for i in c.selected {
+            let largest: u64 = 0
+            let .Some(bytes) = fixed_line(lines[i], c.positions, offset, mut largest) else { return false }
+            out.push(move bytes)
+        }
+        offset += c.positions.len()
+    }
+    stats.charges = walk.charges
+    stats.limited_units = walk.units
+    summarize(mut stats)
+    labels.statistics = .Some(move stats)
+    true
+}

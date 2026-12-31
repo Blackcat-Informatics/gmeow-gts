@@ -1,0 +1,329 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn release_asset(state: gts.GraphState,name: str) -> Vec<u8> fails { BadExpectation } {
+    let fold = state.content
+    let found: Option<[u8;32]> = .None
+    for index in fold.visible_bindings {
+        let binding = fold.bindings[index]
+        if binding.slots.len() != 1 { continue }
+        let .Term(id) = binding.slots[0] else { continue }
+        let .Iri(iri) = fold.terms[id] else { continue }
+        if iri != name { continue }
+        let .Some(.Blob(pin)) = binding.target else { fail BadExpectation {} }
+        if found is .Some(prior) && prior != pin { fail BadExpectation {} }
+        found = .Some(pin)
+    }
+    let .Some(digest) = found else { fail BadExpectation {} }
+    if !state.visible_content.blobs.contains(digest) { fail BadExpectation {} }
+    for item in state.verified {
+        if item.declaration.digest == digest && item.declaration.kind == .Blob { return item.declaration.bytes.clone() }
+    }
+    fail BadExpectation {}
+}
+
+priv fn asset_pin(d: [u8], field: gts.cbor.Span) -> gts.AssetPin fails { BadExpectation } {
+    let pair = record(d,field,2)?
+    let name = record(d,pair[0],2)?
+    if number(d,name[0])? != 1 { fail BadExpectation {} }
+    let digest = octets(d,name[1])?
+    gts.AssetPin { digest: key_id(d[digest.from..digest.to])?,length: number(d,pair[1])? }
+}
+
+priv fn frozen_crate(data: [u8],l: gts.ClearLayout) -> (gts.FrozenSource,gts.AssetPin,Vec<u8>) fails { BadExpectation } {
+    shipment_release(data,l,false)?
+}
+
+priv fn shipment_release(data: [u8],l: gts.ClearLayout,encrypted: bool) -> (gts.FrozenSource,gts.AssetPin,Vec<u8>) fails { BadExpectation } {
+    let selection = gts.graph_state(data,gts.ReadOptions {},l.release) catch { _ => { fail BadExpectation {} } }
+    let .Found(state) = selection else { fail BadExpectation {} }
+    let schema = gts.AssetPin.of(release_asset(state,"urn:x:a")?)
+    let layout = gts.AssetPin.of(release_asset(state,"urn:x:b")?)
+    let image = release_asset(state,"urn:x:c")?
+    let policy = gts.AssetPin.of(release_asset(state,"urn:x:d")?)
+    let d = release_asset(state,"urn:x:e")?
+    let definition = gts.AssetPin.of(d)
+    if definition.digest != l.definition || definition.length != l.definition_bytes { fail BadExpectation {} }
+    let fields = record(d,gts.cbor.Span { from: 0,to: d.len() },10)?
+    if d[fields[0].from..fields[0].to] != b"\x6agts2 state" || number(d,fields[1])? != 1
+        || number(d,fields[3])? != 0 || schema != asset_pin(d,fields[4])? || layout != asset_pin(d,fields[5])?
+        || asset_pin(d,fields[6])? != gts.AssetPin.of(image) || gts.AssetPin.of(image).digest != l.initial
+        || d[fields[7].from..fields[8].from] != b"\x82\x18\x40\x18\x44" || d[fields[9].from..] != b"\x81\x01" { fail BadExpectation {} }
+    let protection = record(d,fields[8],2)?
+    let label = observation_text(d,protection[0])?
+    let size = if encrypted {
+        let key = record(d,protection[1],2)?
+        let value = octets(d,key[1])?
+        if number(d,key[0])? != 2 || d[value.from..value.to] != [0x20u8;32] { fail BadExpectation {} }
+        value.to-value.from
+    } else {
+        if d[protection[1].from..protection[1].to] != b"\x81\x01" { fail BadExpectation {} }
+        0
+    }
+    let private_slots = gts.private_definition(number(d,fields[1])?,label,size) catch { _ => { fail BadExpectation {} } }
+    if private_slots != encrypted { fail BadExpectation {} }
+    let bytes = octets(d,fields[2])?
+    let instance = key_id(d[bytes.from..bytes.to])?
+    if instance != (if encrypted { [0x12u8;32] } else { [0x11u8;32] }) { fail BadExpectation {} }
+    let initial = gts.AssetPin.of(image)
+    require_references([
+        gts.StateAsset { kind: .Definition,pin: definition,references: [schema,layout,initial] },
+        gts.StateAsset { kind: .Schema,pin: schema }, gts.StateAsset { kind: .Layout,pin: layout },
+        gts.StateAsset { kind: .Data,pin: initial },
+    ],definition,3)?
+    let source = gts.FrozenSource { release: l.release,definition,instance,epoch: 0,schema,layout }
+    (move source,policy,move image)
+}
+
+priv fn require_references(assets: [gts.StateAsset],root: gts.AssetPin,count: u64) fails { BadExpectation } {
+    let followed = gts.check_state_references(assets,root,0) catch { _ => { fail BadExpectation {} } }
+    if followed != count { fail BadExpectation {} }
+}
+
+priv fn observation_text(d: [u8],s: gts.cbor.Span) -> str fails { BadExpectation } {
+    let at = s.from
+    let bytes = gts.cbor.read_text(d,mut at) catch { _ => { fail BadExpectation {} } }
+    if at != s.to { fail BadExpectation {} }
+    std.text.from_utf8_slice(d[bytes.from..bytes.to]) catch { _ => { fail BadExpectation {} } }
+}
+
+priv struct StatementJudgment {
+    signature: str
+    scope: str
+    authority: str
+    outcome: str
+}
+
+priv fn statement_judgment(frame: gts.FrameReport,manifest: gts.AssetPin,policy: gts.AssetPin,
+    signer: [u8;32],purpose: str,audience: [u8;32],grant: Option<[u8;32]>) -> StatementJudgment fails { BadExpectation } {
+    if frame.frame_type != .Some(9) || frame.link != .Linked || frame.payload != .Verified
+        || frame.verified.len() != 1 || frame.signatures.len() != 1 { fail BadExpectation {} }
+    let d = frame.verified[0].bytes
+    let fields = elements(d,gts.cbor.Span { from: 0,to: d.len() })?
+    if fields.len() != 14 && fields.len() != 16 { fail BadExpectation {} }
+    let legacy = fields.len() == 14
+    let offset: u64 = if legacy { 0 } else { 2 }
+    if observation_text(d,fields[0])? != "gts2 validation" || number(d,fields[1])? != (if legacy { 1 } else { 2 })
+        || asset_pin(d,fields[2])? != manifest { fail BadExpectation {} }
+    let key = octets(d,fields[8+offset])?
+    let sig = frame.signatures[0]
+    let valid = sig.status == .Valid && sig.algorithm == 2 && sig.key_id == signer && d[key.from..key.to] == signer
+    let signature = if valid { "verified" } else { "invalid" }
+    let outcome = observation_text(d,fields[7+offset])?
+    if legacy { return StatementJudgment { signature,scope: "unsupported",authority: "unsupported",outcome } }
+    let use = observation_text(d,fields[5])?
+    let recipient = octets(d,fields[6])?
+    let addressed = key_id(d[recipient.from..recipient.to])?
+    let contract = d[fields[3].from..fields[4].to] == b"\x81\x83\x02\x07\x01\x81\x01"
+        && asset_pin(d,fields[7])? == policy && observation_text(d,fields[8])? == "1"
+        && d[fields[13].from..] == b"\x80\x81\x01\x81\x01"
+    let scope = if contract && use == purpose && addressed == audience { "verified" } else { "invalid" }
+    let authorized = valid && sig.authenticated && frame.authenticated && contract && use == "accept cargo"
+        && grant == .Some(addressed) && observation_text(d,fields[11])? == "validator"
+    let authority = if authorized { "verified" } else { "untrusted" }
+    StatementJudgment { signature,scope,authority,outcome }
+}
+
+priv fn observation_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,
+    c: std.json.Cursor,base: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let label = c.field("label")?.as_str()?
+    let path = "P12/validation.gts"
+    let logical = id.starts_with("P12/state-operations.json#")
+    if !logical && (job.field("input_file")?.as_str()? != path || job.field("references")?.field("input_file")?.as_str()? != path
+        || c.field("input_file")?.as_str()? != "validation.gts") { fail BadExpectation {} }
+    let carrier = checked_load(root,m,path)?
+    let input_hash = job.field("input_sha256")?.as_str()?
+    if !logical && carrier.hash != input_hash { fail BadExpectation {} }
+    let request = std.enc.hex_decode_vec(base.field("request_hex")?.as_str()?)?
+    let layout = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let (source,policy,image) = frozen_crate(carrier.bytes,layout)?
+    let manifest = source.manifest(0,image)
+    let pin = gts.AssetPin.of(manifest)
+    if std.enc.hex_str(pin.digest) != "5c4dc3ad272fddddb2a1ee5b7efc62784ad5e3154478b5398af113061f14933a" { fail BadExpectation {} }
+    let exposure = gts.read_state_number(image,layout.pages,layout.fields,2,7) catch { _ => { fail BadExpectation {} } }
+    if exposure != .Some(44) { fail BadExpectation {} }
+    let public = checked_load(root,m,"P12/validator.bin")?
+    let signer = gts.verification_key_id(2,public.bytes)
+    let keys = gts.VerificationKeys { trusted_keys: [signer],held_keys: [
+        gts.HeldKey { key_id: signer,algorithm: 2,public_key: move public.bytes },
+    ] }
+    let original = gts.read_with_keys(carrier.bytes,gts.ReadOptions {},keys) catch { _ => { fail BadExpectation {} } }
+    if original.segments.len() != 2 || state_commit(original.segments[0]) != .Some(source.release) { fail BadExpectation {} }
+    let last = original.segments[1]
+    if last.frames.len() != 3 || last.committed_frames != 3 || last.frames[0].verified.len() != 1
+        || last.frames[0].verified[0].bytes.view_of() != manifest.view_of() { fail BadExpectation {} }
+    let opener = carrier.bytes[last.offset..last.frames[0].offset]
+    let built = gts.observation_example(opener,manifest,policy,.Signed) catch { _ => { fail BadExpectation {} } }
+    if built.view_of() != carrier.bytes[last.offset..] { fail BadExpectation {} }
+    let frame = last.frames[1]
+    if frame.verified.len() != 1 || std.enc.hex_str(frame.verified[0].digest) != "aea435dde579fccff3d3bab7eb299213f1b587941e0c8ca0d6b4ca6574da687d" { fail BadExpectation {} }
+    let data = std.bytes.Bytes.new()
+    if label == "unsigned-image" || label == "conflict" {
+        let kind: gts.ObservationExample = if label == "conflict" { .Conflicting } else { .UnsignedImage }
+        let replacement = gts.observation_example(opener,manifest,policy,kind) catch { _ => { fail BadExpectation {} } }
+        data.push_bytes(carrier.bytes[..last.offset])
+        data.push_bytes(replacement)
+        if label == "conflict" {
+            let seed = [0x55u8;64]
+            let second = gts.SigningKey.from_seeds(mut seed)
+            defer second.wipe()
+            let held = second.held_key()
+            if held.key_id == signer { fail BadExpectation {} }
+            keys.trusted_keys.push(held.key_id)
+            keys.held_keys.push(move held)
+        }
+    } else if label == "signed-mutation" || label == "legacy-statement" {
+        let kind: gts.ObservationExample = if label == "signed-mutation" { .ChangedPurpose } else { .Legacy }
+        let replacement = gts.observation_example(opener,manifest,policy,kind) catch { _ => { fail BadExpectation {} } }
+        data.push_bytes(carrier.bytes[..last.offset])
+        if label == "signed-mutation" {
+            let old = record(carrier.bytes,gts.cbor.Span { from: frame.offset,to: frame.offset+frame.length },11)?
+            let walker = gts.cbor.Walker.new()
+            let at = frame.offset-last.offset
+            let .Complete { end } = walker.walk(replacement,at) else { fail BadExpectation {} }
+            let new = record(replacement,gts.cbor.Span { from: at,to: end },11)?
+            data.push_bytes(replacement[..new[10].from])
+            data.push_bytes(carrier.bytes[old[10].from..old[10].to])
+            data.push_bytes(replacement[end..])
+        } else { data.push_bytes(replacement) }
+    } else { data.push_bytes(carrier.bytes) }
+    let report = gts.read_with_keys(data,gts.ReadOptions {},keys) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let s = report.segments[1]
+    if s.committed_frames != s.frames.len() || s.frames.len() < 2 || s.frames[0].verified.len() != 1
+        || s.frames[0].verified[0].bytes.view_of() != manifest.view_of() { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$input_hash\",\"result\":")
+    if label == "unsigned-image" {
+        if s.frames.len() != 2 || s.frames[1].frame_type != .Some(14) { fail BadExpectation {} }
+        out.push_str("{\"image\":\"verified\",\"signature\":\"absent\"}")
+        return true
+    }
+    if label == "conflict" {
+        if s.frames.len() != 4 { fail BadExpectation {} }
+        let statuses: Vec<str> = []
+        let outcomes: Vec<str> = []
+        for i in 0..2 {
+            let v = statement_judgment(s.frames[i+1],pin,policy,keys.trusted_keys[i],"accept cargo",[0x43;32],.Some([0x43;32]))?
+            if v.authority != "verified" || v.scope != "verified" { fail BadExpectation {} }
+            statuses.push(v.signature.clone())
+            outcomes.push(v.outcome.clone())
+        }
+        out.push_str("{\"signatures\":${std.json.encode(statuses)},\"outcomes\":${std.json.encode(outcomes)}}")
+        return true
+    }
+    if s.frames.len() != 3 { fail BadExpectation {} }
+    let purpose = c.opt_str("requested_purpose")? ?? "accept cargo"
+    let audience = [0x43u8;32]
+    if c.opt_str("requested_audience_hex")? is .Some(hex) { audience = key_id(std.enc.hex_decode_vec(hex)?)? }
+    let grant = [0x43u8;32]
+    if label == "grant" { grant[0] ^= 1 }
+    let v = statement_judgment(s.frames[1],pin,policy,signer,purpose,audience,if label == "no-role" { .None } else { .Some(grant) })?
+    let observed = gts.StateHead { instance: source.instance,epoch: source.epoch,generation: 0,manifest: pin }
+    if label == "claimed-time" {
+        if observed.freshness(.None) != .Unknown || s.frames.len() != 3 || s.frames[2].frame_type != .Some(14) { fail BadExpectation {} }
+        out.push_str("{\"independent_time\":\"absent\",\"freshness\":\"unknown\"}")
+        return true
+    }
+    if label == "no-role" {
+        out.push_str("{\"signature\":\"${v.signature}\",\"authority\":\"${v.authority}\"}")
+        return true
+    }
+    if label == "substitution" {
+        let altered = image.clone()
+        altered[30] = 46
+        if gts.AssetPin.of(source.manifest(0,altered)) == pin { fail BadExpectation {} }
+        source.epoch += 1
+        if gts.AssetPin.of(source.manifest(0,image)) == pin { fail BadExpectation {} }
+        source.epoch = 0
+        source.schema.digest[0] ^= 1
+        if gts.AssetPin.of(source.manifest(0,image)) == pin { fail BadExpectation {} }
+        let wrong = statement_judgment(s.frames[1],pin,policy,signer,"release cargo",audience,.Some(grant))?
+        policy.digest[0] ^= 1
+        let changed = statement_judgment(s.frames[1],pin,policy,signer,purpose,audience,.Some(grant))?
+        if wrong.scope != "invalid" || changed.scope != "invalid" { fail BadExpectation {} }
+        out.push_str("\"invalid\"")
+        return true
+    }
+    let accepted = v.signature == "verified" && v.scope == "verified" && v.authority == "verified" && v.outcome == "pass"
+    out.push_str("{\"signature\":\"${v.signature}\"")
+    if label == "signed" || label == "historical" {
+        let working = checked_load(root,m,"P12/clear-1.gts")?
+        if working.bytes.len() <= last.offset || working.bytes[..last.offset] != carrier.bytes[..last.offset] { fail BadExpectation {} }
+        let current = gts.recover_clear(working.bytes[last.offset..],layout) catch { _ => { fail BadExpectation {} } }
+        let head = gts.StateHead { instance: source.instance,epoch: source.epoch,generation: current.generation,
+            manifest: gts.AssetPin.of(source.manifest(current.generation,current.image)) }
+        if observed.freshness(.Some(move head)) != .Stale { fail BadExpectation {} }
+        if label == "historical" {
+            let live = gts.read_state_number(current.image,layout.pages,layout.fields,2,7) catch { _ => { fail BadExpectation {} } }
+            let .Some(now) = live else { fail BadExpectation {} }
+            let .Some(then) = exposure else { fail BadExpectation {} }
+            out.push_str(",\"image\":\"verified\",\"signed_exposure\":$then,\"live_exposure\":$now,\"authority\":\"${v.authority}\",\"freshness\":\"stale\"}")
+            return true
+        }
+        out.push_str(",\"image\":\"verified\",\"outcome\":${std.json.encode(v.outcome)},\"independent_time\":\"absent\",\"freshness\":\"stale\"")
+    } else { out.push_str(",\"accepted\":$accepted") }
+    if label != "grant" && label != "signed-mutation" { out.push_str(",\"scope\":\"${v.scope}\"") }
+    if label == "signed" || label == "grant" || label == "legacy-statement" { out.push_str(",\"authority\":\"${v.authority}\"") }
+    out.push_str("}")
+    true
+}
+
+priv fn validation_pack(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let data = checked_load(root,m,"P12/validation-delivery.json")?
+    let rows = std.json.Cursor.new(data.bytes).field("cases")?
+    let c = evidence_row(mut rows,1)?
+    let pack = checked_load(root,m,"P12/validation-private.gts")?
+    let path = if id == "P12/publication.json#44" { "P12/validation.gts" }
+        else if id == "P12/state-operations.json#62" { "P12/state-operations.json" } else { "P12/validation-private.gts" }
+    let .Some(hash) = m.files.get_view(path) else { fail BadExpectation {} }
+    if job.field("input_file")?.as_str()? != path || job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+    let pin = gts.AssetPin { digest: key_id(hex_field(c,"member_digest")?)?,length: c.field("member_size")?.as_u64()? }
+    let audience = [0x43u8;32]
+    let missing = try { gts.private_carrier(pack.bytes,pin,audience,audience,.None,gts.ReadOptions {})? }
+    if !(missing is .Err(.Opaque)) { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+    if id == "P12/state-operations.json#62" {
+        out.push_str("{\"completeness\":\"opaque\"}")
+        return true
+    }
+    let key = gts.RecipientKey { suite: 1,recipient_key_id: key_id(hex_field(c,"recipient_key_id")?)?,
+        seed: key_id(hex_field(c,"recipient_seed")?)? }
+    let wrong = try { gts.private_carrier(pack.bytes,pin,[0x42;32],audience,.Some(gts.RecipientKey { suite: 1,recipient_key_id: key.recipient_key_id,seed: key.seed }),gts.ReadOptions {})? }
+    if !(wrong is .Err(.Opaque)) { fail BadExpectation {} }
+    let inner = gts.private_carrier(pack.bytes,pin,audience,audience,.Some(key),gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let original = checked_load(root,m,"P12/validation.gts")?
+    if inner != original.bytes { fail BadExpectation {} }
+    let judgment = verify_shipment(root,m,inner)?
+    out.push_str("{\"authorized_signature\":\"${judgment.signature}\"")
+    if id == "P12/publication.json#44" { out.push_str(",\"unauthorized_completeness\":\"opaque\",\"outer_signature_suffices\":false}") }
+    else { out.push_str(",\"missing_recipient\":\"opaque\",\"wrong_audience\":\"opaque\"}") }
+    true
+}
+
+priv fn verify_shipment(root: str,m: CorpusManifest,inner: [u8]) -> StatementJudgment
+    needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let audience = [0x43u8;32]
+    let publication = checked_load(root,m,"P12/publication.json")?
+    let cases = std.json.Cursor.new(publication.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(next_part(mut cases)?.field("request_hex")?.as_str()?)?
+    let layout = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let (source,policy,image) = frozen_crate(inner,layout)?
+    let manifest = source.manifest(0,image)
+    let public = checked_load(root,m,"P12/validator.bin")?
+    let signer = gts.verification_key_id(2,public.bytes)
+    let keys = gts.VerificationKeys { trusted_keys: [signer],held_keys: [
+        gts.HeldKey { key_id: signer,algorithm: 2,public_key: move public.bytes },
+    ] }
+    let report = gts.read_with_keys(inner,gts.ReadOptions {},keys) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let last = report.segments[1]
+    if last.frames.len() != 3 || last.committed_frames != 3 || last.frames[0].verified.len() != 1
+        || last.frames[0].verified[0].bytes.view_of() != manifest.view_of() { fail BadExpectation {} }
+    let judgment = statement_judgment(last.frames[1],gts.AssetPin.of(manifest),policy,signer,"accept cargo",audience,.Some(audience))?
+    if judgment.signature != "verified" || judgment.scope != "verified" || judgment.authority != "verified" { fail BadExpectation {} }
+    move judgment
+}

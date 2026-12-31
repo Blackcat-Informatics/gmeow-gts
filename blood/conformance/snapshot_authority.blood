@@ -1,0 +1,232 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn checkpoint_case(m: std.json.Cursor,state: str,selector: std.json.Cursor,records: std.json.Cursor)
+    -> (str,str) fails { std.json.Bad,std.Malformed,BadExpectation } {
+    if selector.raw()? == b"null" { return ("unavailable","no_release_selector") }
+    let limit = m.field("capacity")?.field("checkpoints")?.as_u64()?
+    let names = query_slots(records)?
+    let history = proof_digest(m.field("history")?)?
+    let selected = selector.as_u64()?
+    let .Ok(set) = try { gts.ReleaseSelections.open(history,selected,names.len(),limit)? }
+        else { return ("unavailable","checkpoint_limit") }
+    let grants = query_slots(m.field("release_grants")?)?
+    for name in names {
+        let record = m.field("envelopes")?.field(name)?
+        let signer = record.field("key")?.as_str()?
+        let issuer = proof_digest(m.field("key_ids")?.field(signer)?)?
+        let public = std.enc.hex_decode_vec(m.field("public_keys")?.field(signer)?.as_str()?)?
+        let data = std.enc.hex_decode_vec(record.field("signed_segment")?.as_str()?)?
+        set.accept(data,issuer,public,grants.contains(signer)) catch { _ => { fail BadExpectation {} } }
+    }
+    let field = match state {
+        "base" => "source_state"
+        "later" => "later_state"
+        _ => { fail BadExpectation {} }
+    }
+    set.freshness(proof_digest(m.field(field)?)?)
+}
+
+priv fn authority_jobs(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, operation: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let raw = checked_load(root,m,name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let invocation = name.ends_with("invocations.json")
+    let table_name = ""
+    let index: u64 = 0
+    if invocation { index = std.num.parse_u64(operation) catch { _ => { fail BadExpectation {} } } }
+    else {
+        let parts = operation.split_once("/") catch { _ => { fail BadExpectation {} } }
+        index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        table_name = parts.before.clone()
+    }
+    let cases = std.json.Cursor.new(raw.bytes).field("cases")?
+    let list = if invocation { cases } else { cases.field(table_name)? }
+    for j in 0..index { let _ = next_part(mut list)? }
+    let row = next_part(mut list)?
+    let base = checked_load(root,m,"P10/snapshot-authority/cases.json")?
+    let groups = std.json.Cursor.new(base.bytes).field("cases")?
+    let group = table_name.clone()
+    if invocation {
+        let .Some(refname) = row.opt_field("row")? else {
+            let established = publication_invocation(root,m,row)?
+            let result = if established { "committed by a closing segment and its verified root (QS-4)" } else { "not established" }
+            out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\",\"expected\":{\"publication\":\"$result\"}")
+            return true
+        }
+        if row.field("source_sha256")?.as_str()? != base.hash { fail BadExpectation {} }
+        let parts = refname.as_str()?.split_once("/") catch { _ => { fail BadExpectation {} } }
+        group = parts.before.clone()
+    }
+    let material = checked_load(root,m,"P10/snapshot-authority/materials.json")?
+    let doc = std.json.Cursor.new(material.bytes)
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    if invocation { out.push_str(",\"expected\":{") } else { out.push_str(",") }
+    let dname = ""
+    let cname = ""
+    if group == "combined" {
+        if invocation {
+            let c = row.field("inputs")?
+            let a = c.field("derivation")?.as_str()?.split_once("/") catch { _ => { fail BadExpectation {} } }
+            let b = c.field("checkpoint")?.as_str()?.split_once("/") catch { _ => { fail BadExpectation {} } }
+            dname = a.after.clone()
+            cname = b.after.clone()
+        } else {
+            let _ = next_part(mut row)?
+            dname = next_part(mut row)?.as_str()?.clone()
+            cname = next_part(mut row)?.as_str()?.clone()
+        }
+    }
+    if group == "derivations" || group == "combined" {
+        let decision = if invocation && group == "derivations" {
+            let c = row.field("inputs")?
+            derivation_case(root,m,doc,c.field("snapshot")?.as_str()?,claim_name(c.field("attestation")?)?,c.field("request_local_check")?.as_bool()?)?
+        } else {
+            let bytes = if group == "combined" { authority_row(groups,"derivations",dname)? } else { row.raw()?.to_vec() }
+            let r = std.json.Cursor.new(bytes)
+            let _ = next_part(mut r)?
+            let snapshot = next_part(mut r)?.as_str()?.clone()
+            let claim = claim_name(next_part(mut r)?)?
+            derivation_case(root,m,doc,snapshot,claim,next_part(mut r)?.as_bool()?)?
+        }
+        out.push_str("\"integrity\":\"${decision.0}\",\"derivation\":\"${decision.1}\",")
+        if group == "derivations" { out.push_str("\"reason\":\"${decision.2}\"") }
+    }
+    if group == "checkpoints" || group == "combined" {
+        let answer = if invocation && group == "checkpoints" {
+            let c = row.field("inputs")?
+            checkpoint_case(doc,c.field("state")?.as_str()?,c.field("selected_release")?,c.field("records")?)?
+        } else {
+            let bytes = if group == "combined" { authority_row(groups,"checkpoints",cname)? } else { row.raw()?.to_vec() }
+            let r = std.json.Cursor.new(bytes)
+            let _ = next_part(mut r)?
+            let state = next_part(mut r)?.as_str()?.clone()
+            let selector = next_part(mut r)?.raw()?.to_vec()
+            let records = next_part(mut r)?
+            checkpoint_case(doc,state,std.json.Cursor.new(selector),records)?
+        }
+        out.push_str("\"freshness\":\"${answer.0}\"")
+        if group == "checkpoints" { out.push_str(",\"reason\":\"${answer.1}\"") }
+    }
+    if invocation { out.push_str("}") }
+    true
+}
+
+priv fn claim_name(v: std.json.Cursor) -> str fails { std.json.Bad } {
+    if v.raw()? == b"null" { "" } else { v.as_str()?.clone() }
+}
+
+priv fn authority_row(groups: std.json.Cursor,group: str,name: str) -> Vec<u8> fails { std.json.Bad,BadExpectation } {
+    let rows = groups.field(group)?
+    while rows.next_elem()? is .Some(item) {
+        let fields = item
+        if next_part(mut fields)?.as_str()? == name { return item.raw()?.to_vec() }
+    }
+    fail BadExpectation {}
+}
+
+priv layer AssertionSource(data: [u8], first: u64): gts.RangeSource {
+    fn fetch(offset: u64,length: u64) -> Option<Vec<u8>> {
+        if offset < first || offset-first > data.len() || length > data.len()-(offset-first) { return .None }
+        .Some(data[offset-first..offset-first+length].to_vec())
+    }
+}
+
+priv fn family_granted(m: std.json.Cursor, codes: [u64]) -> bool fails { std.json.Bad,BadExpectation } {
+    let grants = m.field("family_grants")?
+    while grants.next_elem()? is .Some(item) {
+        let grant = item
+        if next_part(mut grant)?.as_u64()? != 1 { continue }
+        let list = next_part(mut grant)?
+        let families: Vec<u64> = []
+        while list.next_elem()? is .Some(code) { families.push(code.as_u64()?) }
+        let required = next_part(mut grant)?
+        if required.next_elem()? is .None && families.view_of() == codes { return true }
+    }
+    false
+}
+
+priv fn derivation_case(root: str,m: CorpusManifest,doc: std.json.Cursor,snapshot: str,claim: str,local: bool)
+    -> (str,str,str) needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let name = "P10/snapshot-authority/materials.json"
+    let meta = doc.field("snapshots")?.field(snapshot)?
+    let file = meta.field("file")?
+    if file.raw()? == b"null" { return ("unavailable","unestablished","manifest_unavailable") }
+    let data = checked_load(root,m,resolve_input(m,name,file.as_str()?)?)?
+    let pin = proof_digest(meta.field("pin")?)?
+    let start = meta.field("manifest_offset")?.as_u64()?
+    let length = meta.field("manifest_length")?.as_u64()?
+    let decoded = meta.field("manifest_payload")?.as_str()?.len()/2
+    if decoded > doc.field("capacity")?.field("manifest_bytes")?.as_u64()? || decoded > 4096 {
+        return ("unavailable","unestablished","manifest_unavailable")
+    }
+    let first = if meta.opt_field("available_from")? is .Some(f) { f.as_u64()? } else { 0 }
+    let state = proof_digest(doc.field("source_state")?)?
+    let work = gts.SnapshotWork {}
+    provide { AssertionSource(data.bytes,first) } {
+        let layout = match try { gts.pinned_manifest(mut work,first+data.bytes.len(),pin,start,length,decoded)? } {
+            .Ok(layout) => move layout
+            .Err(.Identity) => { return ("mismatch","unestablished","manifest_identity") }
+            _ => { fail BadExpectation {} }
+        }
+        if local {
+            let source = checked_load(root,m,resolve_input(m,name,doc.field("source_file")?.as_str()?)?)?
+            let .Ok(.Found(selected)) = try { gts.graph_state(source.bytes,gts.ReadOptions {},state)? } else { fail BadExpectation {} }
+            let .Ok(projection) = try { gts.snapshot_projection(selected,.Visible,gts.Capacity {})? } else { fail BadExpectation {} }
+            match try { layout.certify(mut work,projection)? } {
+                .Ok(true) => { return ("verified","rebuilt","local_construction") }
+                .Err(.Withheld) | .Err(.Capacity) | .Err(.Unsupported) => {}
+                _ => { return ("verified","contradicted","rebuild_mismatch") }
+            }
+        }
+        if claim.is_empty() {
+            return ("verified","unestablished",if local { "reconstruction_unavailable" } else { "no_attestation" })
+        }
+        let record = doc.field("envelopes")?.field(claim)?
+        let signer = record.field("key")?.as_str()?
+        let issuer = proof_digest(doc.field("key_ids")?.field(signer)?)?
+        let public = std.enc.hex_decode_vec(doc.field("public_keys")?.field(signer)?.as_str()?)?
+        let segment = std.enc.hex_decode_vec(record.field("signed_segment")?.as_str()?)?
+        let granted = query_slots(doc.field("derivation_grants")?)?.contains(signer) && family_granted(doc,layout.family_codes())?
+        let decision = layout.derivation(proof_digest(doc.field("history")?)?,state,.Visible,segment,issuer,public,granted)
+        ("verified",decision.0.clone(),decision.1.clone())
+    }
+}
+
+priv fn publication_invocation(root: str,m: CorpusManifest,row: std.json.Cursor) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let name = "P10/snapshot-publication/discovery.json"
+    let discovery = checked_load(root,m,name)?
+    if discovery.hash != row.field("source_sha256")?.as_str()? { fail BadExpectation {} }
+    let file = match row.field("source_row")?.field("case")?.as_str()? {
+        "standalone" => "standalone.bin"
+        "after_append" => "competing.bin"
+        _ => { fail BadExpectation {} }
+    }
+    let source = checked_load(root,m,resolve_input(m,name,"source.bin")?)?
+    let .Ok(report) = try { gts.read(source.bytes,gts.ReadOptions {})? } else { return false }
+    if report.segments.len() != 1 { return false }
+    let .Some(state) = state_commit(report.segments[0]) else { return false }
+    let data = checked_load(root,m,resolve_input(m,name,file)?)?
+    let work = gts.SnapshotWork {}
+    let transport = row.field("transport")?
+    provide { gts.RangeSource.Bytes(data.bytes) } {
+        let .Ok(close) = try { gts.discover_close(mut work,data.bytes.len(),false,.None)? } else { return false }
+        let .Ok(layout) = try { close.select_manifest(mut work,.State(state),1)? } else { return false }
+        if layout.pin != proof_digest(transport.field("manifest")?)? { return false }
+    }
+    if work.ranges.len() != transport.field("requests")?.as_u64()? { return false }
+    let ranges = transport.field("ranges")?
+    for r in work.ranges {
+        let pair = next_part(mut ranges)?
+        if next_part(mut pair)?.as_u64()? != r.0 || next_part(mut pair)?.as_u64()? != r.1 || pair.next_elem()? is .Some(_) { return false }
+    }
+    ranges.next_elem()? is .None
+}

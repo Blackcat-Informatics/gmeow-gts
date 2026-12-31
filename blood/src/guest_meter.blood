@@ -1,0 +1,171 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The metered resources of a guest run.
+@derive(Copy,Eq,Show)
+pub enum GuestResource { Instruction,Memory,Call,Output,Dirty,Compile,CompileMemory }
+
+/// Why a guest gave no result. `Trap` is a fault of the program, and `Capacity` names the
+/// resource that ran out.
+@derive(Copy,Eq,Show)
+pub enum GuestFailure { Unsupported,Invalid,Capacity(GuestResource),Trap,Denied,InvalidResult }
+
+/// The five descriptor limits followed by compile work and compile memory.
+/// Memory counts cumulative allocations. A refusal ends the invocation.
+pub struct GuestMeter {
+    priv limit: [u64;7]
+    priv used: [u64;7]
+    priv stopped: Option<GuestResource> = .None
+    priv refused: u64 = 0
+    priv dirty: Set<u64>
+}
+
+priv fn resource_index(kind: GuestResource) -> u64 {
+    match kind {
+        .Instruction => 0
+        .Memory => 1
+        .Call => 2
+        .Output => 3
+        .Dirty => 4
+        .Compile => 5
+        .CompileMemory => 6
+    }
+}
+
+/// Supply the pinned build and feature checks before loading a program.
+/// Revision one charges a byte of work for each byte of each compiler pass.
+pub fn guest_meter(declared: [u64;5],grant: [u64;5],compile_work: u64,compile_memory: u64,
+    revision: u64,pins_match: bool) -> GuestMeter fails { GuestFailure } {
+    if revision != 1 || !pins_match { fail .Unsupported }
+    let limit = [0u64;7]
+    for i in 0..5 { limit[i] = if declared[i] < grant[i] { declared[i] } else { grant[i] } }
+    limit[5] = compile_work
+    limit[6] = compile_memory
+    GuestMeter { limit,used: [0;7],dirty: Set.new() }
+}
+
+/// The amounts used, in the order of `GuestResource`.
+pub fn GuestMeter.charges(m: GuestMeter) -> [u64;7] { m.used }
+
+/// Use `n` units of a resource. The first refusal is final, and every later debit repeats it.
+pub fn GuestMeter.debit(mut m: GuestMeter,kind: GuestResource,n: u64) fails { GuestFailure } {
+    if m.stopped is .Some(first) { fail .Capacity(first) }
+    let i = resource_index(kind)
+    if n > m.limit[i]-m.used[i] {
+        m.refused = n
+        m.stopped = .Some(kind)
+        fail .Capacity(kind)
+    }
+    m.used[i] += n
+}
+
+/// First refused total as a carry bit and a low word, even past u64.
+pub fn GuestMeter.refusal(m: GuestMeter) -> Option<(GuestResource,bool,u64)> {
+    let .Some(kind) = m.stopped else { return .None }
+    let before = m.used[resource_index(kind)]
+    .Some((kind,m.refused > std.u64.MAX-before,before.wrapping_add(m.refused)))
+}
+
+/// Charge the input copy, decoding and validation before consulting
+/// any compiled artifact. The two passes each cost one unit per byte.
+pub fn GuestMeter.program(mut m: GuestMeter,length: u64) fails { GuestFailure } {
+    // Reserve for the entry name, parser, type table, owned import
+    // labels, input and body. Each table element consumes a wire byte.
+    m.debit(.CompileMemory,512)?
+    for i in 0..64 { m.debit(.CompileMemory,length)? }
+    m.debit(.Compile,length)?
+    m.debit(.Compile,length)?
+}
+
+/// Charge the input and observation buffers and the initial guest memory
+/// before the first instruction or initializer runs.
+pub fn GuestMeter.initialize(mut m: GuestMeter,inputs: u64,observations: u64,initial: u64) fails { GuestFailure } {
+    m.debit(.Memory,inputs)?
+    m.debit(.Memory,observations)?
+    m.debit(.Memory,initial)?
+}
+
+/// Count distinct image bytes including the presence bitmap.
+/// Use only for a previously checked field range in the admitted layout.
+pub fn GuestMeter.touch(mut m: GuestMeter,f: StateField,start: u64,count: u64) fails { GuestFailure } {
+    if count == 0 || count > 1024 || start >= f.count || count > f.count-start { fail .Trap }
+    for i in start..start+count {
+        let at = f.first+i*f.stride
+        for j in at/8..((at+f.width-1)/8+1) { m.touch_byte(j)? }
+        if f.presence is .Some(p) { m.touch_byte((p+i)/8)? }
+    }
+}
+
+priv fn GuestMeter.touch_byte(mut m: GuestMeter,index: u64) fails { GuestFailure } {
+    if !m.dirty.contains(index) {
+        m.debit(.Dirty,1)?
+        m.debit(.Memory,8)?
+        let _ = m.dirty.insert(index)
+    }
+}
+
+test "P12 guest charges stop on the first refused debit and cannot wrap" {
+    let m = guest_meter([2,3,4,5,6],[1,4,3,6,5],8,std.u64.MAX,1,true)?
+    m.program(4)?
+    m.initialize(1,1,1)?
+    m.debit(.Instruction,1)?
+    m.debit(.Call,3)?
+    m.debit(.Output,5)?
+    m.debit(.Dirty,5)?
+    let before = m.charges()
+    assert before == [1u64,3,3,5,5,8,768]
+    let r = try { m.debit(.CompileMemory,std.u64.MAX)? }
+    assert r is .Err(.Capacity(.CompileMemory))
+    assert m.refusal() == .Some((GuestResource.CompileMemory,true,767))
+    let later = try { m.debit(.Instruction,1)? }
+    assert later is .Err(.Capacity(.CompileMemory)) && m.charges() == before
+}
+
+test "P12 dirty charges count shared packed bytes and presence once" {
+    let m = guest_meter([0,24,0,0,3],[0,24,0,0,4],0,0,1,true)?
+    let f = StateField { id: 1,first: 0,count: 12,width: 2,stride: 2,maximum: 3,presence: .Some(24) }
+    m.touch(f,0,5)?
+    m.touch(f,3,5)?
+    assert m.charges()[4] == 3
+    let r = try { m.touch(f,8,1)? }
+    assert r is .Err(.Capacity(.Dirty))
+}
+
+// Handle and indexes only. Wasm adds an address and capacity, and Lua
+// supplies a trailing string on calls that send bytes to the host.
+priv fn numeric_arity(label: str) -> u64 fails { GuestFailure } {
+    match label {
+        "input" | "output" => 2
+        "read" | "write" => 4
+        _ => { fail .Unsupported }
+    }
+}
+
+/// An admitted entry uses one selected runtime for the entire invocation.
+pub enum NumericProgram {
+    Wasm(WasmEntry)
+    Lua(LuaEntry)
+}
+
+/// Compile the pinned code of an operation for its declared runtime. The caller states whether
+/// the runtime is available.
+pub fn numeric_program(mut meter: GuestMeter,e: Executable,code: [u8],available: bool)
+    -> NumericProgram fails { GuestFailure } {
+    if !available || e.abi != 1 { fail .Unsupported }
+    match e.runtime {
+        "wasm-core-1" => .Wasm(compile_wasm(mut meter,code,e.code,e.entry,e.imports)?)
+        "lua-5.4" => .Lua(compile_lua(mut meter,code,e.code,e.entry,e.imports)?)
+        _ => { fail .Unsupported }
+    }
+}
+
+/// Run the compiled operation once on a copy of the image, within the grant and the meter.
+pub fn NumericProgram.invoke(program: NumericProgram,mut meter: GuestMeter,l: ClearLayout,g: NumericGrant,
+    image: [u8],input: [u8]) -> GuestResult fails { GuestFailure } {
+    match program {
+        .Wasm(w) => invoke_wasm(mut meter,w,l,g,image,input)?
+        .Lua(p) => invoke_lua(mut meter,p,l,g,image,input)?
+    }
+}

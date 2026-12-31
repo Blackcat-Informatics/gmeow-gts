@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// FIPS 204 Algorithm 6. The three private vectors stay in NTT form
+/// from key generation until the signing operation ends.
+priv struct MlPrivate {
+    k: [u8; 32] = [0; 32]
+    s1: [[u64; 256]; 5] = [[0; 256]; 5]
+    s2: [[u64; 256]; 6] = [[0; 256]; 6]
+    t0: [[u64; 256]; 6] = [[0; 256]; 6]
+}
+
+priv fn ml_clear(mut sk: MlPrivate) {
+    std.mem.volatile_zero(mut sk.k)
+    for row in mut sk.s1 { std.mem.volatile_zero_slice(mut row) }
+    for row in mut sk.s2 { std.mem.volatile_zero_slice(mut row) }
+    for row in mut sk.t0 { std.mem.volatile_zero_slice(mut row) }
+}
+
+/// RejBoundedPoly with eta four. Take the low nibble first.
+priv fn ml_small(seed: [u8], counter: u8, mut row: [u64; 256]) {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    h.update([counter, 0])
+    let block: [u8; 136] = [0; 136]
+    defer h.wipe()
+    defer std.mem.volatile_zero(mut block)
+    let n: u64 = 0
+    while n < 256 {
+        h.squeeze(mut block)
+        for b in block {
+            for x in [b & 15, b >> 4] {
+                if x < 9 {
+                    row[n] = (ML_Q + 4 - x.to_u64()) % ML_Q
+                    n += 1
+                    if n == 256 { return }
+                }
+            }
+        }
+    }
+}
+
+/// SimpleBitPack for ten-bit high parts and the unsigned twenty-bit
+/// representation of z. Each polynomial ends at a byte boundary.
+priv fn ml_pack(row: [u64; 256], width: u64, mut out: [u8]) {
+    let word: u64 = 0
+    let held: u64 = 0
+    let at: u64 = 0
+    for x in row {
+        word |= x << held
+        held += width
+        while held >= 8 {
+            out[at] = (word & 255).to_u8()
+            at += 1
+            word = word >> 8
+            held -= 8
+        }
+    }
+}
+
+priv fn ml_expand(seed: [u8], mut sk: MlPrivate, mut pk: [u8]) {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    h.update(b"\x06\x05")
+    let buf: [u8; 128] = [0; 128]
+    h.finish_into_wipe(mut buf)
+    defer std.mem.volatile_zero(mut buf)
+    let roots = ml_roots()
+    for i in 0..32 {
+        pk[i] = buf[i]
+        sk.k[i] = buf[96 + i]
+    }
+    for j in 0..5 {
+        ml_small(buf[32..96], j.to_u8(), mut sk.s1[j])
+        ml_ntt(mut sk.s1[j], roots)
+    }
+    for r in 0..6 {
+        ml_small(buf[32..96], (5 + r).to_u8(), mut sk.s2[r])
+        let t: [u64; 256] = [0; 256]
+        for j in 0..5 { ml_accumulate(mut t, buf[..32], r, j, sk.s1[j]) }
+        ml_inverse(mut t, roots)
+        for i in 0..256 {
+            let value = (t[i] + sk.s2[r][i]) % ML_Q
+            let high = (value + 4095) >> 13
+            sk.t0[r][i] = (value + ML_Q - (high << 13)) % ML_Q
+            t[i] = high
+        }
+        ml_pack(t, 10, mut pk[32 + 320 * r..32 + 320 * (r + 1)])
+        ml_ntt(mut sk.s2[r], roots)
+        ml_ntt(mut sk.t0[r], roots)
+    }
+}
+
+priv fn ml_mask(seed: [u8], counter: u64, mut row: [u64; 256]) {
+    let h = std.crypto.Shake256.new()
+    h.update(seed)
+    h.update([(counter & 255).to_u8(), (counter >> 8).to_u8()])
+    let bytes: [u8; 640] = [0; 640]
+    h.finish_into_wipe(mut bytes)
+    ml_unpack(bytes, 20, mut row)
+    std.mem.volatile_zero(mut bytes)
+    for i in 0..256 { row[i] = (ML_Q + ML_GAMMA1 - row[i]) % ML_Q }
+}
+
+/// A single pass of the rejection loop. Keep the output local through
+/// the final hint count check. Clear scratch on every return.
+priv struct MlAttempt {
+    y: [[u64; 256]; 5] = [[0; 256]; 5]
+    transformed: [[u64; 256]; 5] = [[0; 256]; 5]
+    w: [[u64; 256]; 6] = [[0; 256]; 6]
+    product: [u64; 256] = [0; 256]
+    low: [u64; 256] = [0; 256]
+}
+
+priv fn ml_clear_attempt(mut work: MlAttempt) {
+    for row in mut work.y { std.mem.volatile_zero_slice(mut row) }
+    for row in mut work.transformed { std.mem.volatile_zero_slice(mut row) }
+    for row in mut work.w { std.mem.volatile_zero_slice(mut row) }
+    std.mem.volatile_zero_slice(mut work.product)
+    std.mem.volatile_zero_slice(mut work.low)
+}
+
+priv fn ml_product(a: [u64; 256], b: [u64; 256], roots: [u64; 256], mut out: [u64; 256]) {
+    for i in 0..256 { out[i] = (a[i] * b[i]) % ML_Q }
+    ml_inverse(mut out, roots)
+}
+
+priv fn ml_attempt(
+    sk: MlPrivate, rho: [u8], mu: [u8], mask: [u8], start: u64, roots: [u64; 256], mut sig: [u8],
+) -> bool {
+    let a = MlAttempt {}
+    defer ml_clear_attempt(mut a)
+    for j in 0..5 {
+        ml_mask(mask, start + j, mut a.y[j])
+        a.transformed[j] = a.y[j]
+        ml_ntt(mut a.transformed[j], roots)
+    }
+    let h = std.crypto.Shake256.new()
+    h.update(mu)
+    for r in 0..6 {
+        for j in 0..5 { ml_accumulate(mut a.w[r], rho, r, j, a.transformed[j]) }
+        ml_inverse(mut a.w[r], roots)
+        let packed: [u8; 128] = [0; 128]
+        for i in 0..128 {
+            let lo = ml_use_hint(a.w[r][2 * i], false)
+            let hi = ml_use_hint(a.w[r][2 * i + 1], false)
+            packed[i] = lo | (hi << 4)
+        }
+        h.update(packed)
+        std.mem.volatile_zero(mut packed)
+    }
+    h.finish_into_wipe(mut sig[..48])
+    let c = ml_challenge(sig[..48])
+    ml_ntt(mut c, roots)
+    let reject = false
+    for j in 0..5 {
+        ml_product(c, sk.s1[j], roots, mut a.product)
+        for i in 0..256 {
+            let z = (a.y[j][i] + a.product[i]) % ML_Q
+            let packed = (ML_GAMMA1 + ML_Q - z) % ML_Q
+            if packed <= ML_BETA || packed >= 2 * ML_GAMMA1 - ML_BETA { reject = true }
+            a.product[i] = packed
+        }
+        ml_pack(a.product, 20, mut sig[48 + j * 640..48 + (j + 1) * 640])
+    }
+    if reject { return false }
+    let n: u64 = 0
+    for i in 3248..3309 { sig[i] = 0 }
+    for r in 0..6 {
+        ml_product(c, sk.s2[r], roots, mut a.product)
+        ml_product(c, sk.t0[r], roots, mut a.low)
+        for i in 0..256 {
+            let v = (ML_Q + a.w[r][i] - a.product[i]) % ML_Q
+            let high = ml_use_hint(v, false)
+            let low = (ML_Q + v - high.to_u64() * 2 * ML_GAMMA2) % ML_Q
+            let limit = ML_GAMMA2 - ML_BETA
+            if low >= limit && low <= ML_Q - limit { reject = true }
+            let delta = a.low[i]
+            if delta >= ML_GAMMA2 && delta <= ML_Q - ML_GAMMA2 { reject = true }
+            if high != ml_use_hint((v + delta) % ML_Q, false) {
+                if n == ML_OMEGA { return false }
+                sig[3248 + n] = i.to_u8()
+                n += 1
+            }
+        }
+        sig[3248 + ML_OMEGA + r] = n.to_u8()
+    }
+    !reject
+}
+
+/// FIPS 204 Algorithms 2 and 7. Each trial consumes five consecutive
+/// ExpandMask nonces. Exhaustion refuses the signature before reuse.
+priv fn ml_sign(
+    sk: MlPrivate, pk: [u8], message: [u8], rnd: [u8; 32], mut sig: [u8],
+) -> bool {
+    let mu = ml_mu(pk, message, COMPOSITE_LABEL)
+    let mask: [u8; 64] = [0; 64]
+    defer std.mem.volatile_zero(mut mask)
+    let h = std.crypto.Shake256.new()
+    h.update(sk.k)
+    h.update(rnd)
+    h.update(mu)
+    h.finish_into_wipe(mut mask)
+    let roots = ml_roots()
+    let counter: u64 = 0
+    while counter <= 65531 {
+        if ml_attempt(sk, pk[..32], mu, mask, counter, roots, mut sig) { return true }
+        std.mem.volatile_zero(mut sig)
+        counter += 5
+    }
+    false
+}

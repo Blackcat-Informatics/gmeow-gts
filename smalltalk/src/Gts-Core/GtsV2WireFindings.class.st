@@ -1491,8 +1491,8 @@ GtsV2WireFindings >> unknown: reason subject: subject [
 GtsV2WireFindings >> recordGapAt: offset to: end reason: reason [
 	| torn |
 	torn := reason = 'torn_tail'.
-	"Before the first opener no segment holds a damaged region: a torn prefix counts by its finding alone."
-	(torn or: [ end < inputLength and: [ segmentFindings notEmpty ] ]) ifTrue: [ leftOut := leftOut + 1 ].
+	"A gap that a resync item ends counts once, before the first segment too (P1-102, P7-79)."
+	(torn or: [ end < inputLength ]) ifTrue: [ leftOut := leftOut + 1 ].
 	fileFindings add: (self code: (torn ifTrue: [ 9 ] ifFalse: [ 8 ])
 		reason: nil position: nil offset: offset length: end - offset count: nil)
 ]

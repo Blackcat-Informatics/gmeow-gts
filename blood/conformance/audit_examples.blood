@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn audit_example(name: str) -> bool {
+    name == "P3/package-two-releases.json" || name == "P3/two-licence-statements.json"
+        || name == "P3/artwork-revisions-sealed-notes.json" || name == "P3/revised-belief-audit-link.json"
+}
+
+priv fn audit_line(line: gts.ContentLine, terms: [gts.ContentTerm]) -> str fails { BadExpectation } {
+    if line is .Reifier { reifier, triple, graph } {
+        if graph != .None { fail BadExpectation {} }
+        let .Triple { subject, predicate, object } = terms[triple] else { fail BadExpectation {} }
+        let name = example_term(terms[reifier])?
+        let s = example_term(terms[subject])?
+        let p = example_term(terms[predicate])?
+        let o = example_term(terms[object])?
+        return "reifier_binding($name, <<$s $p $o>>)"
+    }
+    if line is .Annotation(a) {
+        let q = a.row
+        if q.graph != .None { fail BadExpectation {} }
+        let s = example_term(terms[q.subject])?
+        let p = example_term(terms[q.predicate])?
+        let o = if terms[q.object] is .Typed { lexical, datatype } {
+            "${std.json.encode(lexical)}^^${example_term(terms[datatype])?}"
+        } else { example_term(terms[q.object])? }
+        return "annotation($s, $p, $o) x${a.count}"
+    }
+    example_line(line, terms)?
+}
+
+priv fn audit_result(mut out: std.bytes.Bytes, name: str, r: gts.Report) -> bool fails { BadExpectation } {
+    let .Some(c) = r.content else { return false }
+    let .Some(blobs) = r.blobs else { return false }
+    let package = name == "P3/package-two-releases.json"
+    let licence = name == "P3/two-licence-statements.json"
+    let artwork = name == "P3/artwork-revisions-sealed-notes.json"
+    let visible: Vec<str> = []
+    let hidden: Vec<str> = []
+    let bindings: Vec<str> = []
+    let targets: Set<str> = Set.new()
+    for binding in c.bindings {
+        if binding.slots.len() != 1 { return false }
+        let .Term(id) = binding.slots[0] else { return false }
+        let .Some(.Blob(digest)) = binding.target else { return false }
+        let found = false
+        for blob in blobs {
+            if blob.digest == digest && blob.state == .Complete { found = true }
+        }
+        if !found { return false }
+        let term = example_term(c.terms[id])?
+        if package {
+            if !targets.insert(std.enc.hex_str(digest)) { return false }
+            bindings.push("$term -> blob N${targets.len()}")
+        } else { bindings.push("$term -> blob") }
+    }
+    if package {
+        out.push_str(",\"result\":{\"bindings\":${std.json.encode(bindings)},\"blobs\":${blobs.len()}}")
+        return true
+    }
+    for i in 0..c.lines.len() {
+        let value = audit_line(c.lines[i], c.terms)?
+        if c.visible_lines.contains(i) { visible.push(move value) }
+        else { hidden.push(move value) }
+    }
+    out.push_str(",\"result\":{\"visible_lines\":${std.json.encode(visible)}")
+    if !licence { out.push_str(",\"hidden_lines\":${std.json.encode(hidden)}") }
+    if licence || artwork { out.push_str(",\"bindings\":${std.json.encode(bindings)}") }
+    if licence { out.push_str(",\"segment_authenticity\":${std.json.encode(fold_trust(r))}") }
+    if artwork {
+        let findings: Vec<str> = []
+        for s in r.segments {
+            let first = true
+            for frame in s.frames {
+                if frame.frame_type != .Some(18) { continue }
+                for f in frame.findings {
+                    if !first || f.code != .SegmentKeyNotHeld { return false }
+                    let .Some(n) = f.count else { return false }
+                    findings.push("${f.code.label()} at the first sealed frame of segment ${s.ordinal}, count $n")
+                }
+                first = false
+            }
+        }
+        out.push_str(",\"unopened_sealed\":${r.visible.unopened_sealed},\"findings\":${std.json.encode(findings)}")
+    }
+    out.push_str("}")
+    true
+}

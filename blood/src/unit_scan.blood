@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// An occurrence in an authorized stream. Repetitions and order are
+/// significant. Unrelated pack entries never join implicitly.
+@derive(Eq, Show)
+pub struct StreamUnit {
+    pub segment: u64
+    pub target: UnitTarget
+}
+
+/// Offsets are byte positions in the concatenation. An unavailable
+/// unit interrupts a match and leaves coverage incomplete.
+pub struct ScanResult {
+    pub complete: bool = true
+    pub offsets: Vec<u64> = []
+}
+
+priv enum UnitBody {
+    Chunk(Vec<u8>)
+    Blob { frame: u64, declaration: u64 }
+}
+
+priv struct ClearUnit {
+    target: UnitTarget
+    body: UnitBody
+}
+
+/// Hold each verified clear unit once. A blob's declaration already
+/// owns its bytes. A chunk has no declaration, so keep its decoded body.
+priv fn retain_units(mut s: Segment) {
+    for ordinal in 0..s.ordinals.len() {
+        let i = s.ordinals[ordinal]
+        let kind = s.report.frames[i].frame_type ?? 0
+        if kind != PACK && kind != BLOB && kind != CHUNK { continue }
+        let declaration: u64 = 0
+        for m in mut s.states[i].members {
+            if !m.verified || m.kind != BLOB && m.kind != CHUNK { continue }
+            let target = UnitTarget { position: ordinal, member: m.index, digest: m.digest, length: m.length }
+            let body = if m.kind == BLOB {
+                let values = s.report.frames[i].verified
+                while declaration < values.len() && values[declaration].member != m.index { declaration += 1 }
+                assert declaration < values.len()
+                UnitBody.Blob { frame: i, declaration }
+            } else { UnitBody.Chunk(std.mem.replace(mut m.unit, [])) }
+            s.report.clear_units.push(ClearUnit { target, body: move body })
+        }
+    }
+}
+
+priv fn clear_unit(s: SegmentReport, target: UnitTarget) -> Option<u64> {
+    let lo: u64 = 0
+    let hi = s.clear_units.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let candidate = s.clear_units[mid].target
+        let order = target_order(candidate, target)
+        if order == .Less { lo = mid + 1 }
+        else if order == .Greater { hi = mid }
+        else if candidate == target { return .Some(mid) }
+        else { return .None }
+    }
+    .None
+}
+
+/// Visit a verified clear unit at an ordinary position, numbered
+/// from zero. Supply a member index for a pack. Return false without
+/// visiting for a stale scope, a failed read or an unavailable unit.
+pub fn UnitEvidence.with_unit(
+    e: UnitEvidence, scope: SelectionScope, segment: u64, position: u64, member: Option<u64>, visit: [u8] -> (),
+) -> bool {
+    let r = e.observation.report
+    if scope.object_digest != e.observation.digest || scope.audience != e.audience || r.end == .NotRead
+        || segment >= r.segments.len() { return false }
+    let s = r.segments[segment]
+    for unit in s.clear_units {
+        if unit.target.position > position { break }
+        if unit.target.position != position || unit.target.member != member { continue }
+        match unit.body {
+            .Chunk(bytes) => { visit(bytes) }
+            .Blob { frame, declaration } => { visit(s.frames[frame].verified[declaration].bytes) }
+        }
+        return true
+    }
+    false
+}
+
+/// KMP keeps the longest matching prefix across any number of unit
+/// boundaries and resumes after a match at its longest proper border.
+priv fn borders(literal: [u8]) -> Vec<u64> {
+    let lengths: Vec<u64> = [0]
+    let n: u64 = 0
+    for i in 1..literal.len() {
+        while n > 0 && literal[n] != literal[i] { n = lengths[n - 1] }
+        if literal[n] == literal[i] { n += 1 }
+        lengths.push(n)
+    }
+    lengths
+}
+
+priv fn scan_unit(
+    literal: [u8], lengths: [u64], bytes: [u8], start: u64, mut matched: u64, mut result: ScanResult,
+) {
+    for i in 0..bytes.len() {
+        while matched > 0 && literal[matched] != bytes[i] { matched = lengths[matched - 1] }
+        if literal[matched] == bytes[i] { matched += 1 }
+        if matched == literal.len() {
+            result.offsets.push(start + i + 1 - matched)
+            matched = lengths[matched - 1]
+        }
+    }
+}
+
+/// Scan a continuous stream of verified clear units, including all
+/// joins and overlapping matches. Supply only authorized occurrences.
+/// A stale scope, empty or oversized literal, excessive item count,
+/// unavailable occurrence or offset overflow leaves coverage incomplete.
+pub fn UnitEvidence.scan(
+    e: UnitEvidence, scope: SelectionScope, units: [StreamUnit], literal: [u8],
+) -> ScanResult {
+    let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    scan_units(r.segments, r.capacity, r.end, bound, scope, units, literal)
+}
+
+/// Scan verified forward occurrences with the same scope and join rules as whole access.
+pub fn ForwardUnitEvidence.scan(
+    e: ForwardUnitEvidence, scope: SelectionScope, units: [StreamUnit], literal: [u8],
+) -> ScanResult {
+    let r = e.observation.report
+    let bound = SelectionScope { object_digest: e.observation.digest, audience: e.audience }
+    scan_units(r.segments, r.capacity, r.end, bound, scope, units, literal)
+}
+
+priv fn scan_units(
+    segments: [SegmentReport], capacity: Capacity, end: FileEnd, bound: SelectionScope,
+    scope: SelectionScope, units: [StreamUnit], literal: [u8],
+) -> ScanResult {
+    if literal.is_empty() || literal.len() > capacity.decoded_bytes_per_frame || units.len() > capacity.items_per_read
+        || scope != bound || end == .NotRead {
+        return ScanResult { complete: false }
+    }
+    let result = ScanResult {}
+    let lengths = borders(literal)
+    let matched: u64 = 0
+    let offset: u64 = 0
+    for unit in units {
+        if unit.target.length > std.u64.MAX - offset {
+            result.complete = false
+            break
+        }
+        let start = offset
+        offset += unit.target.length
+        if unit.segment >= segments.len() {
+            result.complete = false
+            matched = 0
+            continue
+        }
+        let s = segments[unit.segment]
+        let .Some(i) = clear_unit(s, unit.target) else {
+            result.complete = false
+            matched = 0
+            continue
+        }
+        match s.clear_units[i].body {
+            .Chunk(bytes) => scan_unit(literal, lengths, bytes, start, mut matched, mut result)
+            .Blob { frame, declaration } => scan_unit(literal, lengths,
+                s.frames[frame].verified[declaration].bytes, start, mut matched, mut result)
+        }
+    }
+    result
+}

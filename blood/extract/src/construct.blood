@@ -1,0 +1,243 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// One extraction with its open handles. Every name is relative to the
+/// pinned parent or to the private staging tree. Close it once.
+pub struct Extraction {
+    pub plan: Plan
+    pub parent_identity: str
+    /// The name in the parent that the extraction publishes.
+    pub destination: Vec<u8>
+    /// The private name. After an exchange it holds the displaced tree.
+    pub staging_name: Vec<u8>
+    pub staging_identity: str
+    /// The tree that the caller permits the extraction to replace.
+    pub authority: Option<gts.TreeStamp>
+    /// The destination before construction.
+    pub initial: Option<gts.TreeStamp>
+    priv parent: i32
+    priv staging: i32
+    /// The identity of each object that this plan created.
+    priv created: Vec<str>
+}
+
+/// The effective user and group with the time for entries that state none.
+pub fn current_principal(time: (i64, u32)) -> Principal needs { Posix } {
+    Principal { owner: [Posix.geteuid().to_u64(), Posix.getegid().to_u64()], time }
+}
+
+/// Open the parent once by the caller's path. All later names are relative to it.
+priv fn open_parent(path: str) -> i32 needs { Posix } fails { HostRefusal } {
+    let bytes = std.bytes.of_str(path)
+    if bytes.is_empty() || bytes.contains(0) { fail HostRefusal { code: "parent_invalid" } }
+    Posix.openat(AT_FDCWD, c_name(bytes), open_parent_flags(), 0) catch { e => { fail host_error("open_parent", e) } }
+}
+
+priv fn check_name(name: [u8]) fails { HostRefusal } {
+    if name.is_empty() || name == b"." || name == b".." || name.find_byte(0, name.len(), 47) < name.len()
+        || name.find_byte(0, name.len(), 0) < name.len() {
+        fail HostRefusal { code: "destination_invalid" }
+    }
+}
+
+/// Observe the tree that a caller can then permit an extraction to replace.
+pub fn observe(parent: str, name: str) -> Option<gts.TreeStamp> needs { Posix } fails { HostRefusal } {
+    let bytes = std.bytes.of_str(name)
+    check_name(bytes)?
+    let fd = open_parent(parent)?
+    defer shut(fd)
+    observe_name(fd, bytes)?
+}
+
+/// Pin the parent, observe the destination and create the private staging
+/// directory of PF-files §7.3. A refusal changes nothing.
+pub fn begin(
+    move p: Plan, parent: str, name: str, authority: Option<gts.TreeStamp>,
+) -> Extraction needs { Posix, std.sys.Random } fails { HostRefusal } {
+    let destination = std.bytes.of_str(name)
+    check_name(destination)?
+    let fd = open_parent(parent)?
+    errdefer shut(fd)
+    let initial = observe_name(fd, destination)?
+    if authority == .None && initial != .None { fail HostRefusal { code: "fresh_destination_required" } }
+    if authority != .None && authority != initial { fail HostRefusal { code: "replacement_authority_mismatch" } }
+    let draw = std.sys.Random.bytes(16) catch { e => { fail HostRefusal { code: "random_unavailable", errno: e.code } } }
+    if draw.len() != 16 { fail HostRefusal { code: "random_unavailable" } }
+    let staging_name = std.bytes.of_str(".gts2-stage-${std.enc.hex_str_in(draw, .Lower)}")
+    let _ = Posix.mkdirat(fd, c_name(staging_name), 0x1C0) catch { e => {
+        if e.code == EEXIST { fail HostRefusal { code: "staging_exists", errno: e.code } }
+        fail host_error("mkdirat", e)
+    } }
+    let o = object_at(fd, staging_name)?
+    if o.kind != KIND_DIRECTORY || o.owner[0] != Posix.geteuid().to_u64() || o.mode & 0x3F != 0 {
+        fail HostRefusal { code: "staging_changed" }
+    }
+    let staging = open_directory(fd, staging_name, o.identity)?
+    let created: Vec<str> = Vec.filled(p.entries.len(), "")
+    created[0] = o.identity.clone()
+    Extraction {
+        parent_identity: object_at(fd, b"")?.identity, plan: move p, destination, staging_name, staging_identity: o.identity.clone(),
+        authority: authority.clone(), initial, parent: fd, staging, created,
+    }
+}
+
+/// Close the handles. The trees stay as they are.
+pub fn Extraction.close(move x: Extraction) needs { Posix } {
+    shut(x.staging)
+    shut(x.parent)
+}
+
+/// Require that the staging name still holds the pinned directory.
+priv fn check_staging(x: Extraction) needs { Posix } fails { HostRefusal } {
+    let o = object_if_present(x.parent, x.staging_name)?
+    if !(o is .Some(seen) && seen.identity == x.staging_identity) { fail HostRefusal { code: "publication_context_changed" } }
+}
+
+/// Open a planned directory from the staging root, one component at a time.
+/// Each one must be the directory that this plan created.
+priv fn open_planned(x: Extraction, path: [str]) -> i32 needs { Posix } fails { HostRefusal } {
+    let fd = Posix.openat(x.staging, b".\0", directory_flags(), 0) catch { e => { fail host_error("openat", e) } }
+    for i in 0..path.len() {
+        let at = x.plan.places.get_cloned(host_key(path[0..i + 1])) ?? 0
+        let next = try open_directory(fd, std.bytes.of_str(path[i]), x.created[at])
+        shut(fd)
+        match move next {
+            .Ok(n) => { fd = n }
+            .Err(e) => { fail e }
+        }
+    }
+    fd
+}
+
+/// Require the object that this plan created under a name.
+priv fn check_created(x: Extraction, dir: i32, name: [u8], entry: u64) -> HostObject needs { Posix } fails { HostRefusal } {
+    let o = object_at(dir, name)?
+    if o.kind == KIND_SYMLINK && x.plan.rows[entry].kind != KIND_SYMLINK { fail HostRefusal { code: "symlink_encountered" } }
+    if o.identity != x.created[entry] || o.kind != x.plan.rows[entry].kind { fail HostRefusal { code: "object_changed" } }
+    o
+}
+
+priv fn create_file(dir: i32, name: [u8], bytes: [u8]) -> str needs { Posix } fails { HostRefusal } {
+    let control = b".gts2-control\0"
+    let fd = Posix.openat(dir, control, create_flags(), 0x180) catch { e => { fail host_error("create", e) } }
+    defer shut(fd)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Posix.write(fd, bytes[at..bytes.len()]) catch { e => { fail host_error("write", e) } }
+        if n == 0 { fail HostRefusal { code: "host_error", detail: "write" } }
+        at += n.to_u64()
+    }
+    let _ = Posix.fsync(fd) catch { e => { fail host_error("fsync", e) } }
+    let _ = Posix.renameat2(dir, control, dir, c_name(name), RENAME_NOREPLACE) catch { e => { fail host_error("renameat2", e) } }
+    object_at(fd, b"")?.identity
+}
+
+priv fn create_link(x: Extraction, dir: i32, name: [u8], source: u64) needs { Posix } fails { HostRefusal } {
+    let path = x.plan.mapped[source].host
+    let depth = path.len() - 1
+    let from = open_planned(x, path[0..depth])?
+    defer shut(from)
+    let old = std.bytes.of_str(path[depth])
+    let before = check_created(x, from, old, source)?
+    let _ = Posix.linkat(from, c_name(old), dir, c_name(name), 0) catch { e => { fail host_error("linkat", e) } }
+    let after = object_at(dir, name)?
+    if after.identity != before.identity || after.links != before.links + 1 { fail HostRefusal { code: "hardlink_identity_mismatch" } }
+}
+
+priv fn create(mut x: Extraction, entry: u64, dir: i32, name: [u8]) needs { Posix } fails { HostRefusal } {
+    if x.plan.sources[entry] is .Some(source) { create_link(x, dir, name, source)? }
+    else {
+        match x.plan.entries[entry].kind {
+            .Directory => { let _ = Posix.mkdirat(dir, c_name(name), 0x1C0) catch { e => { fail host_error("mkdirat", e) } } }
+            .RegularFile { bytes, .. } => {
+                let identity = create_file(dir, name, bytes)?
+                if object_at(dir, name)?.identity != identity { fail HostRefusal { code: "object_changed" } }
+            }
+            .SymbolicLink(target) => {
+                let _ = Posix.symlinkat(c_name(target), dir, c_name(name)) catch { e => { fail host_error("symlinkat", e) } }
+            }
+            _ => {
+                let _ = Posix.mknodat(dir, c_name(name), KIND_FIFO | 0x180, 0) catch { e => { fail host_error("mknodat", e) } }
+            }
+        }
+    }
+    let o = object_at(dir, name)?
+    if o.kind != x.plan.rows[entry].kind { fail HostRefusal { code: "object_changed" } }
+    x.created[entry] = o.identity.clone()
+}
+
+/// Apply the owner, the mode and then the time. A change of owner can clear
+/// mode bits, and the time comes last.
+priv fn apply_metadata(row: TreeRow, fd: i32) needs { Posix } fails { HostRefusal } {
+    let _ = Posix.fchown(fd, row.owner[0].to_u32(), row.owner[1].to_u32()) catch { e => { fail host_error("fchown", e) } }
+    let _ = Posix.fchmod(fd, row.mode) catch { e => { fail host_error("fchmod", e) } }
+    let times = [0i64, 0x3FFFFFFE, row.modified.0, row.modified.1.to_i64()]
+    let _ = Posix.futimens(fd, times) catch { e => { fail host_error("futimens", e) } }
+}
+
+/// Run one step of the plan below freshly opened and checked directories.
+priv fn run_step(mut x: Extraction, step: gts.ConstructionStep) needs { Posix } fails { HostRefusal } {
+    let path = x.plan.mapped[step.entry].host.clone()
+    let kind = x.plan.rows[step.entry].kind
+    if step.metadata && kind == KIND_DIRECTORY {
+        let fd = open_planned(x, path)?
+        defer shut(fd)
+        return apply_metadata(x.plan.rows[step.entry], fd)?
+    }
+    let depth = path.len() - 1
+    let dir = open_planned(x, path[0..depth])?
+    defer shut(dir)
+    let name = std.bytes.of_str(path[depth])
+    if !step.metadata { return create(mut x, step.entry, dir, name)? }
+    let row = x.plan.rows[step.entry]
+    let _ = check_created(x, dir, name, step.entry)?
+    if kind == KIND_SYMLINK {
+        let _ = Posix.fchownat(dir, c_name(name), row.owner[0].to_u32(), row.owner[1].to_u32(), AT_SYMLINK_NOFOLLOW) catch { e => { fail host_error("fchownat", e) } }
+        let times = [0i64, 0x3FFFFFFE, row.modified.0, row.modified.1.to_i64()]
+        let _ = Posix.utimensat(dir, c_name(name), times, AT_SYMLINK_NOFOLLOW) catch { e => { fail host_error("utimensat", e) } }
+        return
+    }
+    let fd = Posix.openat(dir, c_name(name), read_flags(), 0) catch { e => { fail host_error("openat", e) } }
+    defer shut(fd)
+    let _ = check_created(x, fd, b"", step.entry)?
+    apply_metadata(row, fd)?
+}
+
+/// Build the complete private tree in the order of the plan.
+pub fn Extraction.construct(mut x: Extraction) needs { Posix } fails { HostRefusal } {
+    for i in 0..x.plan.steps.len() {
+        let step = x.plan.steps[i]
+        run_step(mut x, step)?
+    }
+}
+
+/// Remove everything below an open directory without following a link.
+priv fn remove_children(dir: i32) needs { Posix } fails { HostRefusal } {
+    let _ = Posix.fchmod(dir, 0x1C0) catch { e => { fail host_error("fchmod", e) } }
+    for name in directory_names(dir)? {
+        let o = object_at(dir, name)?
+        if o.kind == KIND_DIRECTORY {
+            let fd = open_directory(dir, name, o.identity)?
+            defer shut(fd)
+            remove_children(fd)?
+        }
+        let flags: i32 = if o.kind == KIND_DIRECTORY { AT_REMOVEDIR } else { 0 }
+        let _ = Posix.unlinkat(dir, c_name(name), flags) catch { e => { fail host_error("unlinkat", e) } }
+    }
+}
+
+/// Remove the tree with this name while it has the expected identity.
+priv fn remove_tree(parent: i32, name: [u8], expected: str) needs { Posix } fails { HostRefusal } {
+    let fd = open_directory(parent, name, expected)?
+    defer shut(fd)
+    remove_children(fd)?
+    if object_at(parent, name)?.identity != expected { fail HostRefusal { code: "directory_changed" } }
+    let _ = Posix.unlinkat(parent, c_name(name), AT_REMOVEDIR) catch { e => { fail host_error("unlinkat", e) } }
+}
+
+/// Remove an unpublished staging tree. A failure leaves it in place.
+pub fn Extraction.discard(x: Extraction) needs { Posix } fails { HostRefusal } {
+    remove_tree(x.parent, x.staging_name, x.staging_identity)?
+}

@@ -1,0 +1,49 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P3 §10a adds this predicate to the result vocabulary when the
+/// dictionary contains no such term.
+pub const RDF_REIFIES: str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies"
+
+/// The rows of a projection, either those that no suppression hides or all of them.
+@derive(Copy)
+pub enum ProjectionScope {
+    Visible
+    Whole
+}
+
+/// Quad and empty-graph ids refer to the original fold. The sole
+/// possible extra id is terms.len(), denoting RDF_REIFIES. Values
+/// use the literal texts delivered with the fold. Neither set is ordered.
+pub struct RdfProjection {
+    pub quads: Set<Quad> = Set.new()
+    pub empty_graph_names: Set<u64> = Set.new()
+}
+
+/// Project a fold without interpreting its texts. Keep quoted triples
+/// intact and coalesce equal quads across all three line kinds.
+pub fn FoldContent.rdf(c: FoldContent, scope: ProjectionScope) -> RdfProjection {
+    let result = RdfProjection {}
+    let reifies = c.terms.len()
+    for i in 0..c.terms.len() {
+        if c.terms[i] is .Iri(text) && text == RDF_REIFIES { reifies = i }
+    }
+    let visible: u64 = 0
+    for i in 0..c.lines.len() {
+        if scope is .Visible {
+            if visible == c.visible_lines.len() || c.visible_lines[visible] != i { continue }
+            visible += 1
+        }
+        match c.lines[i] {
+            .EmptyGraph(g) => { let _ = result.empty_graph_names.insert(g) }
+            .Quad(q) => { let _ = result.quads.insert(q) }
+            .Annotation(a) => { let _ = result.quads.insert(a.row) }
+            .Reifier { reifier, triple, graph } => {
+                let _ = result.quads.insert(Quad { subject: reifier, predicate: reifies, object: triple, graph })
+            }
+        }
+    }
+    result
+}

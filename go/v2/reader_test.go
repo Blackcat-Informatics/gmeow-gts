@@ -13,10 +13,53 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fxamacker/cbor/v2"
 	"github.com/klauspost/compress/zstd"
 
 	"go.blackcatinformatics.ca/gts/v2"
 )
+
+// statedRegistry is the registry version that the first case of a P1 record states for its
+// reader: element 1 of its read_result (P7 1.1), or the registry_version of its result when
+// the record is a first-generation read that carries no read_result.
+func statedRegistry(t *testing.T, name string) uint64 {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "vectors", "v2", "P1", name+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct {
+			ReadResult string `json:"read_result"`
+			Result     *struct {
+				RegistryVersion uint64 `json:"registry_version"`
+			} `json:"result"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(data, &fixture); err != nil || len(fixture.Cases) == 0 {
+		t.Fatalf("P1 record %s: %v", name, err)
+	}
+	first := fixture.Cases[0]
+	if first.ReadResult == "" {
+		if first.Result == nil {
+			t.Fatalf("P1 record %s states no registry version", name)
+		}
+		return first.Result.RegistryVersion
+	}
+	encoded, err := hex.DecodeString(first.ReadResult)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result []cbor.RawMessage
+	if err := cbor.Unmarshal(encoded, &result); err != nil || len(result) < 2 {
+		t.Fatalf("P1 record %s read_result: %v", name, err)
+	}
+	var registry uint64
+	if err := cbor.Unmarshal(result[1], &registry); err != nil {
+		t.Fatal(err)
+	}
+	return registry
+}
 
 func vector(t *testing.T, name string) []byte {
 	t.Helper()
@@ -181,7 +224,9 @@ func TestDispatchUsesFirstTypedGeneration(t *testing.T) {
 		{"header-long-form-first-item", v2.SecondGeneration, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := v2.ReadWire(vector(t, tc.name), v2.DefaultReadCapacity())
+			capacity := v2.DefaultReadCapacity()
+			capacity.RegistryVersion = statedRegistry(t, tc.name)
+			got := v2.ReadWire(vector(t, tc.name), capacity)
 			if got.Dispatch != tc.dispatch || got.Generation != tc.generation {
 				t.Fatalf("dispatch %q, generation %d", got.Dispatch, got.Generation)
 			}
@@ -191,7 +236,9 @@ func TestDispatchUsesFirstTypedGeneration(t *testing.T) {
 		})
 	}
 
-	got := v2.ReadWire(vector(t, "header-long-form-first-item"), v2.DefaultReadCapacity())
+	capacity := v2.DefaultReadCapacity()
+	capacity.RegistryVersion = statedRegistry(t, "header-long-form-first-item")
+	got := v2.ReadWire(vector(t, "header-long-form-first-item"), capacity)
 	if segment := got.Segments[0]; segment.Items[0].Reason != v2.NotDeterministic || segment.Head != nil {
 		t.Fatalf("long-form header was handled as %+v", segment)
 	}

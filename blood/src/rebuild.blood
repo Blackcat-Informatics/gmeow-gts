@@ -1,0 +1,222 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The outcome of rebuilding a declared blob or value from its units. `NotRun` means that the
+/// access does not perform the check.
+@derive(Copy, Eq, Show)
+pub enum RebuildState {
+    Verified
+    Incomplete(Reason)
+    Refused
+    NotRun
+}
+
+/// One rebuild outcome. The member is absent for a declaration in its own frame.
+@derive(Copy, Eq, Show)
+pub struct Rebuild {
+    pub member: Option<u64>
+    pub state: RebuildState
+}
+
+/// Appends a P7 rebuild_result. The member index counts the entire directory.
+pub fn Rebuild.encode(r: Rebuild, mut out: std.bytes.Bytes) {
+    put_array(mut out, 2)
+    encode_option(mut out, r.member)
+    match r.state {
+        .Verified => out.push_bytes(b"\x81\x01")
+        .Incomplete(reason) => {
+            out.push_bytes(b"\x82\x02")
+            put_uint(mut out, reason.code())
+        }
+        .Refused => out.push_bytes(b"\x81\x03")
+        .NotRun => out.push_bytes(b"\x81\x04")
+    }
+}
+
+/// The kind of a declaration that a read rebuilds.
+@derive(Copy, Eq, Show)
+pub enum Declaration {
+    Blob
+    Value
+}
+
+/// The decoded bytes of one declaration, released only after all checks of P4 §6.2.
+pub struct VerifiedBytes {
+    pub kind: Declaration
+    pub member: Option<u64>
+    pub digest: [u8; 32]
+    pub bytes: Vec<u8>
+}
+
+@derive(Copy)
+priv struct Budget {
+    limit: u64
+    total: u64 = 0
+    refused: bool = false
+    scope_limit: u64 = std.u64.MAX
+    scope_total: u64 = 0
+    scope_refused: bool = false
+}
+
+/// Formed and rebuilt lengths have a separate total per marked scope.
+/// Only admitted work advances the read's total.
+priv fn begin_scope(mut b: Budget, limit: u64) {
+    b.scope_limit = limit
+    b.scope_total = 0
+    b.scope_refused = false
+}
+
+/// Returns the reported count on refusal. A refused charge is never added.
+priv fn spend(mut b: Budget, n: u64) -> Option<u64> {
+    if b.refused || n > b.limit - b.total {
+        b.refused = true
+        return .Some(add(b.total, n))
+    }
+    if b.scope_refused || n > b.scope_limit - b.scope_total {
+        b.scope_refused = true
+        return .Some(add(b.scope_total, n))
+    }
+    b.scope_total += n
+    b.total += n
+    .None
+}
+
+/// Fixed-width map key. Compare all 32 bytes even when two table hashes agree.
+@derive(Copy, Eq, Hash)
+priv struct DigestKey {
+    a: u64
+    b: u64
+    c: u64
+    d: u64
+}
+
+priv fn digest_key(d: [u8; 32]) -> DigestKey {
+    DigestKey {
+        a: std.bytes.load_u64_be(d, 0), b: std.bytes.load_u64_be(d, 8),
+        c: std.bytes.load_u64_be(d, 16), d: std.bytes.load_u64_be(d, 24),
+    }
+}
+
+priv fn digest_octets(k: DigestKey) -> [u8; 32] {
+    let bytes = std.bytes.Bytes.with_capacity(32)
+    bytes.push_u64_be(k.a)
+    bytes.push_u64_be(k.b)
+    bytes.push_u64_be(k.c)
+    bytes.push_u64_be(k.d)
+    stored_id(bytes, gts.cbor.Span { from: 0, to: 32 })
+}
+
+priv struct UnitIndex {
+    first: Map<DigestKey, (u64, u64)>
+    clear: Map<DigestKey, u64>
+    named: Map<DigestKey, bool>
+}
+
+priv fn damage_at(mut f: FrameReport, reason: Reason) {
+    f.findings.push(Finding {
+        code: .DamagedFrame, reason: .Some(reason), position: .Some(f.position),
+        offset: .Some(f.offset), length: .Some(f.length), step: 14,
+    })
+}
+
+priv fn index_units(k: gts.hash.Contexts, mut s: Segment) -> UnitIndex {
+    let index = UnitIndex { first: Map.new(), clear: Map.new(), named: Map.new() }
+    for i in 0..s.states.len() {
+        for j in 0..s.states[i].members.len() {
+            let m = s.states[i].members[j]
+            for entry in m.entries { index.named.insert(digest_key(entry.digest), true) }
+            if m.kind == BLOB { index.named.insert(digest_key(m.digest), true) }
+            if m.kind != CHUNK && m.kind != BLOB { continue }
+            if k.unit_digest(m.unit) != m.digest {
+                damage_at(mut s.report.frames[i], .PayloadDigest)
+                continue
+            }
+            let key = digest_key(m.digest)
+            if !index.first.contains(key) { index.first.insert(key, (i, j)) }
+            if s.states[i].inner == .None && !index.clear.contains(key) { index.clear.insert(key, i) }
+            s.states[i].members[j].verified = true
+        }
+    }
+    index
+}
+
+/// Resolve only same-segment occurrences, including units later in this pack.
+priv fn rebuild(
+    k: gts.hash.Contexts, index: UnitIndex, states: [FrameState], i: u64, m: Member,
+    mut budget: Budget, mut f: FrameReport,
+) -> RebuildState {
+    if spend(mut budget, m.length) is .Some(count) {
+        f.findings.push(Finding {
+            code: .ExceedsCapacity, reason: .Some(.TotalRebuilt), count: .Some(count),
+            position: .Some(f.position), offset: .Some(f.offset), length: .Some(f.length), step: 14,
+        })
+        return .Refused
+    }
+    let bytes = std.bytes.Bytes.new()
+    let hasher = k.unit_hasher()
+    for entry in m.entries {
+        let location = index.first.get_cloned(digest_key(entry.digest))
+        if location is .Some(at) && at.0 <= i {
+            let unit = states[at.0].members[at.1].unit
+            if unit.len() != entry.length {
+                damage_at(mut f, .BlobLength)
+                return .Incomplete(.BlobLength)
+            }
+            bytes.push_bytes(unit)
+            hasher.update(unit)
+        } else {
+            f.findings.push(Finding { code: .MissingDependency, reason: .Some(.Chunk), position: .Some(f.position), step: 14 })
+            return .Incomplete(.Chunk)
+        }
+    }
+    if hasher.finish() != m.digest {
+        damage_at(mut f, .BlobDigest)
+        return .Incomplete(.BlobDigest)
+    }
+    f.verified.push(VerifiedBytes {
+        kind: if m.kind == RECIPE { .Blob } else { .Value },
+        member: m.index, digest: m.digest, bytes: bytes.into_vec(),
+    })
+    .Verified
+}
+
+/// P8-42 applies to all named units, even if the rebuild stops early.
+/// A later clear copy does not supply this declaration.
+priv fn sealed_only(index: UnitIndex, i: u64, m: Member) -> bool {
+    for entry in m.entries {
+        let key = digest_key(entry.digest)
+        if index.clear.get_cloned(key) is .Some(at) && at <= i { continue }
+        if index.first.get_cloned(key) is .Some(loc) && loc.0 <= i { return true }
+    }
+    false
+}
+
+priv fn rebuild_segment(k: gts.hash.Contexts, mut s: Segment, mut budget: Budget) {
+    let index = index_units(k, mut s)
+    for i in 0..s.states.len() {
+        let disclosed = false
+        for m in s.states[i].members {
+            if m.kind == CHUNK && !index.named.contains(digest_key(m.digest)) {
+                s.report.frames[i].findings.push(Finding {
+                    code: .UnreferencedUnit, position: .Some(s.report.frames[i].position), step: 14,
+                })
+            } else if m.kind == RECIPE || m.kind == VALUE {
+                if !disclosed && s.states[i].inner == .None && sealed_only(index, i, m) {
+                    disclosed = true
+                    s.report.frames[i].findings.push(Finding {
+                        code: .SealScopeViolated, position: .Some(s.report.frames[i].position), step: 14,
+                    })
+                }
+                let state = rebuild(k, index, s.states, i, m, mut budget, mut s.report.frames[i])
+                s.report.frames[i].rebuilds.push(Rebuild { member: m.index, state })
+            } else if m.kind == BLOB && m.verified {
+                s.report.frames[i].verified.push(VerifiedBytes {
+                    kind: .Blob, member: m.index, digest: m.digest, bytes: m.unit.clone(),
+                })
+            }
+        }
+        if !s.states[i].members.is_empty() { sort_findings(mut s.report.frames[i].findings) }
+    }
+}

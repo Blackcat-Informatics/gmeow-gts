@@ -1,0 +1,148 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn l1_text(mut line: std.bytes.Bytes, value: str) {
+    line.push_u64_be(value.len())
+    line.push_str(value)
+}
+
+priv fn typed_line(mut line: std.bytes.Bytes, value: gts.ValueLiteral) {
+    line.push_byte(2)
+    l1_text(mut line, value.lexical)
+    l1_text(mut line, value.datatype)
+    line.push_bytes(b"\x20\x20")
+}
+
+priv struct LiteralExample {
+    kind: str
+    source: str
+    node: str
+    digest: str
+    quad: str
+    record: str
+}
+
+priv fn literal_example(
+    content: gts.FoldContent, value: gts.ValueLiteral, row: gts.ContentLine, mut lines: Vec<std.bytes.Bytes>,
+) -> LiteralExample fails { BadExpectation } {
+    let .Quad(q) = row else { fail BadExpectation {} }
+    let terms = content.terms.view_of()
+    let .Triple { subject: a, predicate: p, object: id } = terms[q.object] else { fail BadExpectation {} }
+    let .Some(position) = content.nested_positions.get_cloned(id) else { fail BadExpectation {} }
+    let .Triple { subject, predicate, object } = terms[id] else { fail BadExpectation {} }
+    if q.graph != .None { fail BadExpectation {} }
+    let line = std.bytes.Bytes.new()
+    line.push_byte(0x40)
+    let s = simple_iri(mut line, terms[q.subject])?
+    let pred = simple_iri(mut line, terms[q.predicate])?
+    line.push_byte(3)
+    let left = simple_iri(mut line, terms[a])?
+    let mid = simple_iri(mut line, terms[p])?
+    fixed_at(mut line, position)
+    line.push_byte(0x20)
+    lines.push(move line)
+    let rec = std.bytes.Bytes.new()
+    rec.push_byte(0x44)
+    rec.push_u64_be(11)
+    rec.push_bytes(b"\x82\x05\x84\x81\x01\x81\x01\x81\x01\x81\x01")
+    rec.push_u64_be(4)
+    fixed_at(mut rec, position)
+    let inner = simple_iri(mut rec, terms[subject])?
+    let end = simple_iri(mut rec, terms[predicate])?
+    let message = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut message, 4, 3)
+    let sources: Vec<str> = []
+    for part in [subject, predicate] {
+        let .Iri(text) = terms[part] else { fail BadExpectation {} }
+        let v = std.bytes.Bytes.new()
+        gts.cbor.push_head(mut v, 4, 2)
+        snap_uint(mut v, 1)
+        snap_text(mut v, text)
+        let iri = std.bytes.Bytes.new()
+        snap_bytes(mut iri, v)
+        sources.push(std.enc.hex_str(iri))
+        snap_bytes(mut message, iri)
+    }
+    let v = std.bytes.Bytes.new()
+    gts.cbor.push_head(mut v, 4, 4)
+    snap_uint(mut v, 2)
+    let kind = "typed"
+    let word = value.lexical.clone()
+    if terms[object] is .Language { lexical, language, direction: .Some(.LeftToRight) } {
+        kind = "language"
+        word = lexical.clone()
+        if word != "x" { fail BadExpectation {} }
+        snap_text(mut v, lexical)
+        snap_uint(mut v, 3)
+        snap_text(mut v, language)
+        rec.push_byte(2)
+        l1_text(mut rec, lexical)
+        l1_text(mut rec, "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString")
+        rec.push_byte(0x21)
+        l1_text(mut rec, language)
+        rec.push_bytes(b"\x21\x30")
+    } else {
+        if terms[object] != .Value(0) { fail BadExpectation {} }
+        snap_text(mut v, value.lexical)
+        snap_uint(mut v, 1)
+        snap_text(mut v, value.datatype)
+        typed_line(mut rec, value)
+    }
+    lines.push(move rec)
+    let k = std.bytes.Bytes.new()
+    snap_bytes(mut k, v)
+    snap_bytes(mut message, k)
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 nested term"))
+    h.update(message)
+    let d = h.finish()
+    let tag = "n#${std.enc.hex_str(d[0..4])}"
+    let digest = std.enc.hex_str(d)
+    let source = "\"E(v) $kind\":\"${std.enc.hex_str(v)}\",\"K $kind\":\"${std.enc.hex_str(k)}\",\"preimage $kind\":\"${std.enc.hex_str(message)}\""
+    let node = "{\"node\":\"$tag\",\"K\":[\"${sources[0]}\",\"${sources[1]}\",\"${std.enc.hex_str(k)}\"],\"preimage\":\"${std.enc.hex_str(message)}\",\"preimage_bytes\":${message.len()},\"d\":\"$digest\",\"source_identifier\":\"815820$digest\",\"position\":$position}"
+    let quad = "quad($s, $pred, <<$left $mid $tag>>, -)"
+    let record = "record(P8205848101810181018101, $tag, $inner, $end, b'$word')"
+    LiteralExample { kind, source, node, digest, quad, record }
+}
+
+priv fn literal_result(mut out: std.bytes.Bytes, r: gts.Report, input: [u8]) -> bool fails { BadExpectation } {
+    let .Some(content) = r.content else { return false }
+    let .Some(stats) = r.labelling else { return false }
+    let .Some(values) = r.values else { return false }
+    let .Present(digest) = r.content_digest else { return false }
+    if values.len() != 1 || values[0].value != .Uint(7) || values[0].lexical != "7" { return false }
+    if r.segments.len() != 1 || content.lines.len() != 2 || content.nested_positions.len() != 2 { return false }
+    let .Some(size) = r.segments[0].fold_size else { return false }
+    if stats.unsettled != 0 || !stats.guaranteed || stats.blank_nodes != 2 || stats.top_components != 2 { return false }
+    let lines: Vec<std.bytes.Bytes> = []
+    let value = std.bytes.Bytes.new()
+    value.push_byte(0x44)
+    value.push_u64_be(6)
+    value.push_bytes(b"\x82\x04\x82\x02\x81\x01")
+    value.push_u64_be(1)
+    typed_line(mut value, values[0])
+    lines.push(move value)
+    let parts: Vec<LiteralExample> = []
+    for row in content.lines { parts.push(literal_example(content, values[0], row, mut lines)?) }
+    parts.sort_by { a, b => a.kind.cmp(b.kind) }
+    if parts[0].kind != "language" || parts[1].kind != "typed" { return false }
+    lines.sort_by { a, b => std.enc.hex_str(a).cmp(std.enc.hex_str(b)) }
+    let seq = std.bytes.Bytes.new()
+    seq.push_u64_be(lines.len())
+    for line in lines { seq.push_bytes(line) }
+    let oracle = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
+    oracle.update(seq)
+    let checked = oracle.finish()
+    if checked != digest || seq.len() != stats.weight + 8 { return false }
+    let hex = std.enc.hex_str(digest)
+    out.push_str(",\"result\":{\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"bytes\":${input.len()},\"size\":$size")
+    out.push_str(",\"refusal\":null,\"lines\":2,\"records\":1,\"nested_terms\":2,\"labelled\":${stats.lines},\"blank_positions\":{}")
+    out.push_str(",\"max_depth_of_a_triple_term\":1,\"weight\":${stats.weight},\"content_digest\":\"$hex\",\"guaranteed\":true")
+    out.push_str(",\"labelled_set\":[\"${parts[0].quad}\",\"${parts[1].quad}\",\"record(P820482028101, b'7')\",\"${parts[0].record}\",\"${parts[1].record}\"]")
+    out.push_str(",\"term_nodes\":[${parts[0].node},${parts[1].node}],\"sources\":{${parts[0].source},${parts[1].source}}")
+    out.push_str(",\"oracle_digest\":\"${std.enc.hex_str(checked)}\",\"oracle_guaranteed\":true,\"Dlit\":\"$hex\",\"Dlang\":\"${parts[0].digest}\",\"Dtyped\":\"${parts[1].digest}\"")
+    if !simple_walk(mut out, stats) { return false }
+    out.push_str("}")
+    true
+}

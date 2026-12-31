@@ -1,0 +1,289 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P9 both float forms use one width policy throughout an item" {
+    let values = std.enc.hex_decode_vec("84f93e00f98000fa47c35000fb3fb999999999999a")?
+    let wide = std.bytes.Bytes.new()
+    source_form(mut wide, values, true)?
+    assert std.enc.hex_str(wide) == "84fb3ff8000000000000fb8000000000000000fb40f86a0000000000fb3fb999999999999a"
+    let short = std.bytes.Bytes.new()
+    source_form(mut short, wide, false)?
+    assert short.view_of() == values.view_of()
+}
+
+test "P9 NaN payload and sign survive widening but not the identifier preimage" {
+    assert wide_float(0xfe01, 5, 10) == 0xfff8040000000000
+    assert wide_float(0x7e00, 5, 10) == 0x7ff8000000000000
+    assert wide_float(0x7f800001, 8, 23) == 0x7ff0000020000000
+    let input = std.enc.hex_decode_vec("84f9fe01fa7f800001fb7ff0000000000000f9fc00")?
+    for wide in [true, false] {
+        let bytes = std.bytes.Bytes.new()
+        source_form(mut bytes, input, wide)?
+        assert std.enc.hex_str(bytes) == "84f97e00f97e00f97c00f9fc00"
+    }
+}
+
+test "P9 exact narrowing keeps subnormals and skips embedded bytes" {
+    let input = std.enc.hex_decode_vec("8443f97e01f90001fa00000001fb0000000000000001")?
+    let wide = std.bytes.Bytes.new()
+    source_form(mut wide, input, true)?
+    assert std.enc.hex_str(wide) == "8443f97e01fb3e70000000000000fb36a0000000000000fb0000000000000001"
+    let short = std.bytes.Bytes.new()
+    source_form(mut short, wide, false)?
+    assert short.view_of() == input.view_of()
+}
+
+test "P9 reverse gzip and zstd by local id and stop on the first oversized intermediate" {
+    let plain = b"\x81\x83\x00\x01\x02"
+    let inner = std.compress.gzip.compress(plain)
+    let outer = std.compress.zstd.compress(inner)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(b"\xa2\x61d")
+    put_bytes(mut bytes, outer)
+    bytes.push_bytes(b"\x61x\x82\x09\x03")
+    let w = gts.cbor.Walker.new()
+    let m = legacy_map(mut w, bytes, 0, bytes.len())?
+    let catalog = SourceCatalog {}
+    catalog.codecs.insert(9, LegacyCodec { name: "gzip" })
+    catalog.codecs.insert(3, LegacyCodec { name: "zstd" })
+    let fit = source_payload(mut w, bytes, m, catalog, inner.len())?
+    assert fit is .Decoded(payload) && payload.view_of() == plain
+    let short = source_payload(mut w, bytes, m, catalog, inner.len() - 1)?
+    assert short is .Limit
+    let _ = catalog.codecs.remove(9)
+    assert source_payload(mut w, bytes, m, catalog, inner.len() - 1)? is .Limit
+    assert source_payload(mut w, bytes, m, catalog, inner.len())? is .Unavailable
+}
+
+test "P9 source extent counts children beyond the second generation depth limit" {
+    let d: Vec<u8> = Vec.filled(4096, 0x81)
+    let w = gts.cbor.Walker.new()
+    assert source_extent(mut w, d, 0)? == .Torn
+    d.push_bytes(b"\xa1\x61k\xc2\x42\x81\xff\x00")
+    assert source_extent(mut w, d, 0)? == .Complete { end: 4103 }
+    assert source_extent(mut w, d[..4102], 0)? == .Torn
+}
+
+priv layer ReadSignal.AtConversionDebit(target: u64,after: bool): ReadSignal {
+    let count: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool {
+        if stage == .None { return after && count.load(.Relaxed) == target }
+        let i = count.fetch_add(1,.Relaxed)
+        if i >= 28 && i < 56 { assert stage == .Some(.ConverterCompaction) }
+        else { assert stage == .Some(.ConverterLabelling) }
+        !after && i == target
+    }
+}
+
+/// A first generation file with one quad.
+const MINIMAL_SOURCE: str = "d9d9f7a561760162696458207912ccfcf272c5bcca75fb5138ae3f3aa5f6cf163148548d77fd1e6396d9756463636174a500a263636c7366656e636f6465646e616d65686964656e7469747901a263636c7368636f6d7072657373646e616d6564677a697002a263636c7368636f6d7072657373646e616d65647a73746403a263636c7368636f6d7072657373646e616d656e7a7374642d7273796e6361626c6507a263636c7367656e6372797074646e616d656d636f73652d656e6372797074306367747364475453316470726f666767656e65726963a4616483a2616b0061766a687474703a2f2f652f61a2616b0061766a687474703a2f2f652f70a2616b0061766a687474703a2f2f652f626174657465726d736269645820afaa502ccf7e426112c1f20e5566ba3626e65d701fbf507d27eb39ecda2ab97d647072657658207912ccfcf272c5bcca75fb5138ae3f3aa5f6cf163148548d77fd1e6396d97564a46164818300010261746571756164736269645820b2cf84ae75460ae64a83ea926d613b15c17aa3614dd867e189d344d9f8b655aa64707265765820afaa502ccf7e426112c1f20e5566ba3626e65d701fbf507d27eb39ecda2ab97d"
+
+test "P9 minimal source shares one credit across five labelling runs and cancellation precedes each short debit" {
+    // The source quad and the generated dataset and segment metadata
+    // form seven lines. Each run has 28 debits, including the
+    // 404-unit final sort (101 scan units and three merge rounds).
+    let source = std.enc.hex_decode_vec(MINIMAL_SOURCE)?
+    provide { PlainConversion } {
+        for i in 0..5 {
+            let cap = Capacity { labelling_units: 1442*(i+1)-1,cryptographic_units: 0 }
+            let .Interrupted(stop) = convert_graph(source,cap)? else { fail BadExample {} }
+            let record = std.bytes.Bytes.new()
+            stop.encode(mut record)
+            if i == 1 { assert std.enc.hex_str(record) == "83010008" }
+            else { assert std.enc.hex_str(record) == "83010007" }
+            provide { ReadSignal.AtConversionDebit(28*(i+1)-1,false) } {
+                let .Interrupted(cancel) = convert_graph_cancellable(source,cap)? else { fail BadExample {} }
+                record.clear()
+                cancel.encode(mut record)
+                assert std.enc.hex_str(record) == "8102"
+            }
+        }
+        provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+            assert convert_graph_cancellable(b"",Capacity {})? is .Interrupted(.Cancelled)
+        }
+        for boundary in [28u64,56,84,112,140] {
+            provide { ReadSignal.AtConversionDebit(boundary,true) } {
+                assert convert_graph_cancellable(source,Capacity {})? is .Interrupted(.Cancelled)
+            }
+        }
+        let exact = Capacity { labelling_units: 7210,cryptographic_units: 0 }
+        let .Converted { file,proof } = convert_graph(source,exact)? else { fail BadExample {} }
+        assert check_conversion(source,file,proof,Capacity {})? == 0
+        provide { ReadSignal.AtConversionDebit(140,false) } {
+            let .Converted { file: again,proof: second } = convert_graph_cancellable(source,Capacity {})? else { fail BadExample {} }
+            assert file == again && proof == second
+        }
+    }
+}
+
+/// S1 frames of every type, before one suppress frame. The plain blob has
+/// no node; the named blob has a representation and the third is external.
+const TARGET_SOURCE: str = "d9d9f7a561760162696458207912ccfcf272c5bcca75fb5138ae3f3aa5f6cf163148548d77fd1e6396d9756463636174a500a263636c7366656e636f6465646e616d65686964656e7469747901a263636c7368636f6d7072657373646e616d6564677a697002a263636c7368636f6d7072657373646e616d65647a73746403a263636c7368636f6d7072657373646e616d656e7a7374642d7273796e6361626c6507a263636c7367656e6372797074646e616d656d636f73652d656e6372797074306367747364475453316470726f666767656e65726963a4616485a2616b0061766575726e3a73a2616b0061766575726e3a70a2616b0061766575726e3a6fa2616b0061766575726e3a72a2616b0061766575726e3a676174657465726d73626964582085bcd7cdef721411f1fd0d9f3bb774fded7cfdd71efe46b0a0c365c1c28ea1cf647072657658207912ccfcf272c5bcca75fb5138ae3f3aa5f6cf163148548d77fd1e6396d97564a46164838300010283000102840001020461746571756164736269645820056cc441b3a2b17fe12afff64dc2f841b27ed568054e6fabf30a4e96e81614126470726576582085bcd7cdef721411f1fd0d9f3bb774fded7cfdd71efe46b0a0c365c1c28ea1cfa461648384030001028403000102850300010204617467726569666965736269645820cca094a20123f296addc9211dc967969473e7c7814881797883b106a71e1295064707265765820056cc441b3a2b17fe12afff64dc2f841b27ed568054e6fabf30a4e96e8161412a461648383030102830301028403010004617465616e6e6f746269645820368d2ccd7deb7fee18dafb93dcb44e169a623621886ce3dca3a87340157d1af064707265765820cca094a20123f296addc9211dc967969473e7c7814881797883b106a71e12950a46164a565616e6e6f74818302010065626c6f6273a27847626c616b65333a39333432633362353838313466306461383565626364613532343561323031363362636261663161613165376463373865383465663938633366326364373831456e616d65647847626c616b65333a6437396235663765653065363964303139643761666363646139356331303264663138656163623033383837373236373939333031303231616235343437633645706c61696e6571756164738183000102657465726d7383a2616b0061766575726e3a61a2616b0061766575726e3a62a2616b0061766575726e3a636772656966696573818402000102617468736e617073686f746269645820ea686570ec0aff57d1d8b74e71ba658289dda787fd103514583713527bb0825464707265765820368d2ccd7deb7fee18dafb93dcb44e169a623621886ce3dca3a87340157d1af0a4616445706c61696e617464626c6f626269645820e0b3934092024633f90fb7f39cef7433e43295e5df274988e6e86767b55c401464707265765820ea686570ec0aff57d1d8b74e71ba658289dda787fd103514583713527bb08254a56164456e616d6564617464626c6f626269645820b8f6fbe2a889ac042d6e79eb45e82c632749b187509a963913b3c274aaad3abb63707562a26372657064636f7079666469676573747847626c616b65333a3933343263336235383831346630646138356562636461353234356132303136336263626166316161316537646337386538346566393863336632636437383164707265765820e0b3934092024633f90fb7f39cef7433e43295e5df274988e6e86767b55c4014a4617464626c6f62626964582049830bbcfc7074829540cdc2d676c697f8393ed12d41d0d793f37a842adca5d063707562a2626d746a746578742f706c61696e666469676573747847626c616b65333a3833343536363166666663313235666361666533316466653630353038616539323962666139353131303231303334323536313730363732663932333835663164707265765820b8f6fbe2a889ac042d6e79eb45e82c632749b187509a963913b3c274aaad3abba46164a1616b016174646d6574616269645820aa2d438421581be9bf985891789cd36016e0ae3408cab0b6cfc33cfa1299f3b36470726576582049830bbcfc7074829540cdc2d676c697f8393ed12d41d0d793f37a842adca5d0a46164a361780764686561645820aa2d438421581be9bf985891789cd36016e0ae3408cab0b6cfc33cfa1299f3b365636f756e7409617465696e64657862696458204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d6511564707265765820aa2d438421581be9bf985891789cd36016e0ae3408cab0b6cfc33cfa1299f3b3"
+
+priv fn suppressed(frame: str) -> Vec<(RecordKind, u64)> fails { OutsideSourceView, gts.cbor.Violation, EncoderFailed, BadExample, ReadStopped } {
+    let source = std.enc.hex_decode_vec(TARGET_SOURCE) catch { _ => { fail BadExample {} } }
+    source.push_bytes(std.enc.hex_decode_vec(frame) catch { _ => { fail BadExample {} } })
+    let .Converted { file, proof } = provide { PlainConversion } { convert_graph(source, Capacity {})? } else { fail BadExample {} }
+    assert check_conversion(source, file, proof, Capacity {})? == 0
+    let .Some(content) = read(file, ReadOptions {})?.content else { fail BadExample {} }
+    let found: Vec<(RecordKind, u64)> = []
+    for record in content.suppression {
+        // The suppressed term of a blob is its declaration node.
+        if record.kind == .SuppressTerm {
+            let .Term(node) = record.slots[0] else { fail BadExample {} }
+            assert content.terms[node] is .Blank { .. }
+            let typed = for line in content.lines {
+                if line is .Quad(q) && q.subject == node && content.terms[q.predicate] == .Iri(RDF_TYPE) {
+                    break content.terms[q.object] == .Iri("${VOCAB}BlobDeclaration") || content.terms[q.object] == .Iri("${VOCAB}ExternalBlob")
+                }
+            } else { false }
+            assert typed
+        }
+        let seen = false
+        for i in 0..found.len() {
+            if found[i].0 == record.kind {
+                found[i].1 += 1
+                seen = true
+            }
+        }
+        if !seen { found.push((record.kind, 1)) }
+    }
+    found
+}
+
+test "P9 a frame target suppresses exactly the entries of the named frame" {
+    // Repeated rows of one frame are one entry.
+    assert suppressed("a46164a1677461726765747381a26269645820056cc441b3a2b17fe12afff64dc2f841b27ed568054e6fabf30a4e96e8161412646b696e64656672616d65617468737570707265737362696458200615260fb72ef50663360eb59e4c896d7bb80a8706f5ddedca598ab8f4e2b1e4647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressQuad, 2)]
+    assert suppressed("a46164a1677461726765747381a26269645820cca094a20123f296addc9211dc967969473e7c7814881797883b106a71e12950646b696e64656672616d65617468737570707265737362696458209305b2b8e75b2ef2c2e7860681d4bc52113d67cec2546c72e14382f570a0153e647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressReifierBinding, 2)]
+    assert suppressed("a46164a1677461726765747381a26269645820368d2ccd7deb7fee18dafb93dcb44e169a623621886ce3dca3a87340157d1af0646b696e64656672616d6561746873757070726573736269645820be0a82a1158a8e668de0d2d06d42bfdb75eb971e8e7fef8f2fb8bf19c1a95e92647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressAnnotation, 2)]
+    // A snapshot has its rows, both inline blobs and the node of one.
+    assert suppressed("a46164a1677461726765747381a26269645820ea686570ec0aff57d1d8b74e71ba658289dda787fd103514583713527bb08254646b696e64656672616d65617468737570707265737362696458204583bc01700eceb8670363fe078ac154872a48f4179cd3c1d4601fc3af413f5d647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressTerm, 1), (.SuppressQuad, 1), (.SuppressBlob, 2), (.SuppressReifierBinding, 1), (.SuppressAnnotation, 1)]
+    assert suppressed("a46164a1677461726765747381a26269645820e0b3934092024633f90fb7f39cef7433e43295e5df274988e6e86767b55c4014646b696e64656672616d6561746873757070726573736269645820b1ef1c85cc5f121b504a263d8e07d0a66d1229aaba81b099ee32d72d43515b85647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressBlob, 1)]
+    assert suppressed("a46164a1677461726765747381a26269645820b8f6fbe2a889ac042d6e79eb45e82c632749b187509a963913b3c274aaad3abb646b696e64656672616d6561746873757070726573736269645820f0031c5481823e96a6a6146aab52eb3a277c7d16ba8eef9dd1396288ff15480e647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressTerm, 1), (.SuppressBlob, 1)]
+    assert suppressed("a46164a1677461726765747381a2626964582049830bbcfc7074829540cdc2d676c697f8393ed12d41d0d793f37a842adca5d0646b696e64656672616d6561746873757070726573736269645820945d72deb64bed1785eb885f3898e916d7c8c8eef1174775017889e9bc233e83647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressTerm, 1)]
+}
+
+test "P9 a frame target on a frame without content or an unknown identifier has no entry" {
+    for frame in [
+        "a46164a1677461726765747381a2626964582085bcd7cdef721411f1fd0d9f3bb774fded7cfdd71efe46b0a0c365c1c28ea1cf646b696e64656672616d6561746873757070726573736269645820de717bfd86e7d6ea1ecdee051da0b38b4abd0eee9075aa6def89ce3da661f68b647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115",
+        "a46164a1677461726765747381a26269645820aa2d438421581be9bf985891789cd36016e0ae3408cab0b6cfc33cfa1299f3b3646b696e64656672616d6561746873757070726573736269645820a32f21b4c06aff434e3775fcd15592403ec93685f4d6f886bde86fa69550d30a647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115",
+        "a46164a1677461726765747381a262696458204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115646b696e64656672616d65617468737570707265737362696458209c05534fe81609f945730079e99850dbe28a2af26f25098304ff119e3588479a647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115",
+        "a46164a1677461726765747381a262696458207912ccfcf272c5bcca75fb5138ae3f3aa5f6cf163148548d77fd1e6396d97564646b696e64656672616d6561746873757070726573736269645820c42d743e2e07e6e5838c6ac9a0b299e91faeace6cefca8150f6bb27b1eaca265647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115",
+        "a46164a1677461726765747381a262696458200000000000000000000000000000000000000000000000000000000000000000646b696e64656672616d6561746873757070726573736269645820db76eeba0d395b7d8ceb660f9916f8ffeaed309dc2a482f42d564827eb66a23b647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115",
+    ] { assert suppressed(frame)?.is_empty() }
+    // The union of three frames keeps one blob entry for the shared blob.
+    assert suppressed("a46164a1677461726765747383a26269645820056cc441b3a2b17fe12afff64dc2f841b27ed568054e6fabf30a4e96e8161412646b696e64656672616d65a26269645820e0b3934092024633f90fb7f39cef7433e43295e5df274988e6e86767b55c4014646b696e64656672616d65a26269645820ea686570ec0aff57d1d8b74e71ba658289dda787fd103514583713527bb08254646b696e64656672616d6561746873757070726573736269645820672f72feb1056b2c9f3e26f3e27b0f5d94d81ed6c7c662cc0bb4948c0983bed4647072657658204f67d0cde7dfe2bad1f065652099a99363c3993f3db881d4cb1252f744d65115")? == [(.SuppressTerm, 1), (.SuppressQuad, 3), (.SuppressBlob, 2), (.SuppressReifierBinding, 1), (.SuppressAnnotation, 1)]
+}
+
+test "P9 an index extension key is carried on the payload of its frame" {
+    let source = std.enc.hex_decode_vec(TARGET_SOURCE) catch { _ => { fail BadExample {} } }
+    let .Converted { file, .. } = provide { PlainConversion } { convert_graph(source, Capacity {})? } else { fail BadExample {} }
+    let .Some(content) = read(file, ReadOptions {})?.content else { fail BadExample {} }
+    let carried: u64 = 0
+    for line in content.lines {
+        if line is .Quad(q) && content.terms[q.predicate] == .Iri("${VOCAB}payloadExtension") {
+            carried += 1
+            let typed = for other in content.lines {
+                if other is .Quad(t) && t.subject == q.subject && content.terms[t.predicate] == .Iri("${VOCAB}frameType") {
+                    if content.terms[t.object] is .Typed { lexical, .. } { break lexical == "index" }
+                }
+            } else { false }
+            assert typed
+        }
+    }
+    assert carried == 1
+}
+
+test "P9 two reads that differ in digest, count or extent are not deterministic" {
+    let first = SourceRead { bytes: [1; 32], items: [(0, 10), (10, 5)] }
+    let stop = Option.Some(SourceStop { reason: "source_not_deterministic", offset: 0 })
+    assert source_difference(first, SourceRead { bytes: [1; 32], items: [(0, 10), (10, 5)] }) == .None
+    assert source_difference(first, SourceRead { bytes: [2; 32], items: [(0, 10), (10, 5)] }) == stop
+    assert source_difference(first, SourceRead { bytes: [1; 32], items: [(0, 10)] }) == stop
+    assert source_difference(first, SourceRead { bytes: [1; 32], items: [(0, 9), (9, 6)] }) == stop
+    assert source_difference(first, SourceRead { bytes: [1; 32], items: [(0, 10), (10, 6)] }) == stop
+}
+
+test "P9 a result whose digest or claim differs is a content mismatch" {
+    let source = std.enc.hex_decode_vec(MINIMAL_SOURCE)?
+    let .Converted { file, .. } = provide { PlainConversion } { convert_graph(source, Capacity {})? } else { fail BadExample {} }
+    let stop = Option.Some(SourceStop { reason: "content_mismatch", offset: 0 })
+    let report = read(file, ReadOptions {})?
+    let expected = report.content_digest
+    assert result_stop(report, expected) == .None
+    assert result_stop(report, .Present([0; 32])) == stop
+    assert result_stop(read(b"", ReadOptions {})?, expected) == stop
+    let twice = file.clone()
+    append(mut twice, file)
+    assert result_stop(read(twice, ReadOptions {})?, expected) == stop
+    let torn = read(file[..file.len() - 1], ReadOptions {})?
+    assert result_stop(torn, torn.content_digest) == stop
+    // A held row and a blob without its unit each stop compaction. The claim
+    // of the segment fails even when both digests agree.
+    for shape in 0..2 {
+        let w = start_segment(gts.hash.Contexts.new(), false, .None, .None, true)
+        if shape == 0 {
+            three_iris(mut w, b"\xffpo")
+            quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+        } else {
+            let c = std.bytes.Bytes.new()
+            c.push_bytes(b"\x83")
+            put_bytes(mut c, w.keys.unit_digest(b"gone"))
+            c.push_bytes(b"\x04\x81\x01")
+            let p = std.bytes.Bytes.new()
+            p.push_bytes(b"\x81")
+            put_bytes(mut p, w.keys.unit_digest(b"gone"))
+            let _ = emit(mut w, RECIPE, c, p)
+        }
+        let _ = w.commit()
+        let bad = read(w.finish(), ReadOptions {})?
+        assert result_stop(bad, bad.content_digest) == stop
+    }
+    // A refused labelling of the result is a limit before it is a mismatch.
+    let refused = read(file, ReadOptions { capacity: Capacity { labelled_lines: 6 } })?
+    assert result_stop(refused, expected) == .Some(SourceStop { reason: "source_exceeds_capacity", offset: 0 })
+}
+
+test "P9 a source stops at its first item above the item count or the decoded total and an earlier fault wins" {
+    let d = std.enc.hex_decode_vec(MINIMAL_SOURCE)?
+    let w = gts.cbor.Walker.new()
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < d.len() {
+        starts.push(at)
+        let .Complete { end } = source_extent(mut w,d,at)? else { fail BadExample {} }
+        at = end
+    }
+    assert starts.len() == 3
+    for n in 0..3 {
+        let .Some(stop) = source_envelope_stop(d,Capacity { items_per_read: n })? else { fail BadExample {} }
+        assert stop.reason == "source_exceeds_capacity" && stop.offset == starts[n]
+    }
+    assert source_envelope_stop(d,Capacity { items_per_read: 3 })? is .None
+    // The converted file holds more items than its source and has the offset 0.
+    provide { PlainConversion } {
+        for (n,offset) in [(2u64,starts[2]),(3,0)] {
+            let .Stopped(stop) = convert_graph(d,Capacity { items_per_read: n })? else { fail BadExample {} }
+            assert stop.reason == "source_exceeds_capacity" && stop.offset == offset
+        }
+    }
+    // The smallest total that admits the source also admits it item by item.
+    let total: u64 = 0
+    while source_envelope_stop(d,Capacity { decoded_bytes_per_read: total })? is .Some(stop) {
+        assert stop.reason == "source_exceeds_capacity" && starts.contains(stop.offset)
+        total += 1
+        if total > d.len() { fail BadExample {} }
+    }
+    assert total > 0
+    let .Some(short) = source_envelope_stop(d,Capacity { decoded_bytes_per_read: total-1 })? else { fail BadExample {} }
+    assert short.offset == starts[2]
+    // The last byte of item 1 belongs to its previous identifier.
+    let broken = d.clone()
+    broken[starts[2]-1] ^= 1
+    let .Some(first) = source_envelope_stop(broken,Capacity { items_per_read: 2 })? else { fail BadExample {} }
+    assert first.reason == "source_damaged" && first.offset == starts[1]
+    let .Some(both) = source_envelope_stop(broken,Capacity { items_per_read: 1 })? else { fail BadExample {} }
+    assert both.reason == "source_exceeds_capacity" && both.offset == starts[1]
+}

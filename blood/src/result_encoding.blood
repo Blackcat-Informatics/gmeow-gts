@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A result field the engine cannot supply. Refuse the encoding
+/// without appending a prefix or inventing an unchecked reason.
+@derive(Copy, Eq, Show)
+pub enum ResultUnavailable {
+    CanonicalCheck(u64)
+    SegmentDigest(u64)
+    FileDigest
+}
+
+priv fn put_capacity(mut out: std.bytes.Bytes, cap: Capacity, access: u64) {
+    put_array(mut out, 11)
+    put_uint(mut out, cap.stored_bytes_per_frame)
+    put_uint(mut out, cap.decoded_bytes_per_frame)
+    put_uint(mut out, cap.labelling_units)
+    put_uint(mut out, cap.cryptographic_units)
+    put_uint(mut out, cap.labelled_lines)
+    put_uint(mut out, cap.decoded_bytes_per_read)
+    put_uint(mut out, cap.items_per_read)
+    put_uint(mut out, cap.rebuilt_bytes_per_read)
+    put_uint(mut out, cap.formed_bytes_per_read)
+    put_uint(mut out, cap.labelled_bytes_per_read)
+    put_uint(mut out, access)
+}
+
+priv fn put_result_digest(mut out: std.bytes.Bytes, digest: Option<[u8; 32]>) {
+    if digest is .Some(value) {
+        put_array(mut out, 2)
+        put_uint(mut out, 2)
+        put_bytes(mut out, value)
+    } else { encode_option(mut out, .None) }
+}
+
+priv fn put_content_digest(mut out: std.bytes.Bytes, digest: ContentDigest) {
+    assert digest != .Unsupported
+    if digest is .Present(value) { put_result_digest(mut out, .Some(value)) }
+    else { put_result_digest(mut out, .None) }
+}
+
+priv fn put_findings(mut out: std.bytes.Bytes, findings: [Finding]) {
+    put_array(mut out, findings.len())
+    for f in findings { f.encode(mut out) }
+}
+
+/// Append the P7 frame_result. Verified bytes and effective identifiers
+/// belong to the delivery interface and stay outside the record.
+pub fn FrameReport.encode(frame: FrameReport, mut out: std.bytes.Bytes) {
+    put_array(mut out, 11)
+    put_uint(mut out, frame.position)
+    put_uint(mut out, frame.offset)
+    put_uint(mut out, frame.length)
+    encode_option(mut out, frame.frame_type)
+    put_uint(mut out, frame.link.code())
+    frame.payload.encode(mut out)
+    encode_option(mut out, match frame.stored { .Some(s) => Option.Some(s.code()), .None => .None })
+    put_array(mut out, frame.signatures.len())
+    for signature in frame.signatures { signature.encode(mut out) }
+    frame.fold.encode(mut out)
+    put_array(mut out, frame.rebuilds.len())
+    for rebuild in frame.rebuilds { rebuild.encode(mut out) }
+    put_findings(mut out, frame.findings)
+}
+
+priv fn put_segment_result(mut out: std.bytes.Bytes, s: SegmentReport) {
+    put_array(mut out, 18)
+    put_uint(mut out, s.ordinal)
+    put_uint(mut out, s.offset)
+    put_uint(mut out, s.length)
+    s.opener.encode(mut out)
+    put_result_digest(mut out, s.header_identifier)
+    encode_option(mut out, s.registry_version)
+    encode_option(mut out, s.hash_algorithm)
+    encode_option(mut out, s.profile)
+    put_uint(mut out, s.integrity.code())
+    put_uint(mut out, s.authenticity.code())
+    put_uint(mut out, s.anchored_frames)
+    put_uint(mut out, s.committed_frames)
+    put_uint(mut out, s.authenticated_frames)
+    let count: u64 = 0
+    for frame in s.frames { if frame.transparent { count += 1 } }
+    put_array(mut out, count)
+    for frame in s.frames { if frame.transparent { put_uint(mut out, frame.position) } }
+    put_canonical(mut out, s.canonical_result)
+    put_content_digest(mut out, s.content_digest)
+    put_array(mut out, s.frames.len())
+    for frame in s.frames { frame.encode(mut out) }
+    put_findings(mut out, s.findings)
+}
+
+/// Append a whole read_result with the reader's original capacity,
+/// mark limits, selected profile checks and the canonical verification key
+/// sets. An unavailable canonical level or
+/// unsupported digest fails with ResultUnavailable before any write.
+pub fn Report.encode(report: Report, mut out: std.bytes.Bytes) fails { ResultUnavailable } {
+    for s in report.segments {
+        if !s.canonical_result.available() { fail .CanonicalCheck(s.ordinal) }
+        if s.content_digest == .Unsupported { fail .SegmentDigest(s.ordinal) }
+    }
+    if report.content_digest == .Unsupported { fail .FileDigest }
+    put_read_result(mut out, report.capacity, 1, report.dual_reader, report.profiles, report.marks, report.verification_keys, report.segments,
+        report.findings, report.content_digest, report.visible, report.end, report.left_out)
+}
+
+priv fn put_read_result(
+    mut out: std.bytes.Bytes, cap: Capacity, access: u64, dual_reader: bool, profiles: ProfileChecks, marks: Option<MarkLimits>, keys: VerificationKeys,
+    segments: [SegmentReport], findings: [Finding], digest: ContentDigest, visible: Visibility, end: FileEnd, left_out: u64,
+) {
+    put_array(mut out, 7)
+    put_uint(mut out, if dual_reader { 2 } else { 1 })
+    put_uint(mut out, REGISTRY_VERSION)
+    put_profiles(profiles, mut out)
+    put_capacity(mut out, cap, access)
+    if marks is .Some(limits) {
+        out.push_bytes(b"\x82\x02")
+        limits.encode(mut out)
+    } else { encode_option(mut out, .None) }
+    keys.encode(mut out)
+    put_array(mut out, 7)
+    put_uint(mut out, 2)
+    put_array(mut out, segments.len())
+    for s in segments { put_segment_result(mut out, s) }
+    put_findings(mut out, findings)
+    put_content_digest(mut out, digest)
+    visible.encode(mut out)
+    put_uint(mut out, end.code())
+    put_uint(mut out, left_out)
+}

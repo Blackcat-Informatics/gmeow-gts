@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+@derive(Copy)
+priv enum CompactMatch {
+    Exact
+    SameHead
+    /// The recorded output has a version 1 or 2 opener. P2-15 requires version 3 in every new
+    /// output, so the head differs and the content digest decides.
+    EarlierOpener
+    Different
+}
+
+priv fn compaction_expected(
+    dir: str, name: str, c: std.json.Cursor,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed,
+} {
+    if c.opt_str("compaction_result")? is .Some(result) { return .Some(std.enc.hex_decode_vec(result)?) }
+    if name == "canonical__compaction__missing-unit.json" {
+        return .Some(std.enc.hex_decode_vec(c.field("result")?.field("result_hex")?.as_str()?)?)
+    }
+    if c.opt_field("compaction")? is .Some(request) && request.str_or("outcome", "")? == "written"
+        && request.opt_str("source_file")? is .None {
+        let file = load(dir, c.field("output_file")?.as_str()?)?
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(b"\x82\x01")
+        gts.cbor.push_head(mut out, gts.cbor.BYTES, file.len())
+        out.push_bytes(file)
+        return .Some(out.into_vec())
+    }
+    .None
+}
+
+/// Whether a segment declares an earlier registry version, which no new output repeats.
+priv fn earlier_opener(s: gts.SegmentReport) -> bool {
+    s.registry_version is .Some(v) && v > 0 && v < gts.REGISTRY_VERSION
+}
+
+/// The reference encoder and the plain writer can differ on storage.
+/// In that case compare the full chain through the closing index and
+/// independently verify both files and the source content digest.
+priv fn check_compaction(
+    expected: [u8], compacted: gts.Compaction,
+) -> CompactMatch fails { BadExpectation } {
+    let encoded = std.bytes.Bytes.new()
+    compacted.result.encode(mut encoded)
+    let exact = encoded.view_of() == expected
+    let .Written(bytes) = compacted.result else { return if exact { .Exact } else { .Different } }
+    if expected.len() < 3 || expected[..2] != b"\x82\x01" { return .Different }
+    let at: u64 = 2
+    let wanted = gts.cbor.read_bytes(expected, mut at) catch { _ => { fail BadExpectation {} } }
+    if at != expected.len() { fail BadExpectation {} }
+    let .Ok(actual) = try { gts.read(bytes, gts.ReadOptions {})? } else { return .Different }
+    if actual.segments.len() != 1 || actual.content_digest != compacted.source.content_digest
+        || !(actual.content_digest is .Present(_)) || actual.left_out != 0 { return .Different }
+    let a = actual.segments[0]
+    if a.canonical_result.structure != .Verified || a.canonical_result.labelling != .Verified
+        || a.integrity != .Intact { return .Different }
+    if exact { return .Exact }
+    let .Ok(reference) = try { gts.read(expected[wanted.from..wanted.to], gts.ReadOptions {})? } else { return .Different }
+    if reference.segments.len() != 1 || reference.content_digest != actual.content_digest { return .Different }
+    let b = reference.segments[0]
+    if b.canonical_result.structure != .Verified || b.canonical_result.labelling != .Verified { return .Different }
+    if earlier_opener(b) && a.registry_version == .Some(gts.REGISTRY_VERSION) { return .EarlierOpener }
+    if b.header_identifier != a.header_identifier { return .Different }
+    if same_chain(a, b) { .SameHead } else { .Different }
+}
+
+priv fn same_chain(a: gts.SegmentReport, b: gts.SegmentReport) -> bool {
+    if a.header_identifier != b.header_identifier { return false }
+    let i: u64 = 0
+    for f in a.frames {
+        if f.transparent { continue }
+        while i < b.frames.len() && b.frames[i].transparent { i += 1 }
+        if i == b.frames.len() || f.frame_type != b.frames[i].frame_type
+            || f.effective_identifier != b.frames[i].effective_identifier { return false }
+        i += 1
+    }
+    while i < b.frames.len() && b.frames[i].transparent { i += 1 }
+    i == b.frames.len()
+}
+
+priv fn compact_options(c: std.json.Cursor) -> gts.CompactOptions fails { std.json.Bad } {
+    let request = gts.CompactOptions {}
+    if c.opt_field("compaction")? is .Some(fields) && fields.opt_field("profile")? is .Some(value) {
+        request.profile = .Some(value.as_u64()?)
+    }
+    request
+}
+
+priv fn compacted_read(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+    c: std.json.Cursor, expected: [u8], mut verdict: Option<CompactMatch>,
+) -> Result<gts.Report, gts.ReadStopped> fails { std.json.Bad, BadExpectation } {
+    let request = compact_options(c)?
+    let compacted = gts.compact_with_sealing(input, options, keys, sealing, request) catch {
+        gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
+        gts.CompactError.NoFold | gts.CompactError.UnsupportedFold | gts.CompactError.InvalidProfile | gts.CompactError.NoDistribution | gts.CompactError.Encoding => {
+            verdict = .Some(.Different)
+            return sealed_read(input, options, keys, sealing)?
+        }
+        stop => { return .Err(stop) }
+    }
+    verdict = .Some(check_compaction(expected, compacted)?)
+    .Ok(move compacted.source)
+}
+
+/// A successful claimed head must survive a compaction of the same
+/// fold and profile. Stored bytes, including parity, can change.
+priv fn round_trip(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput, report: gts.Report,
+) -> Option<bool> {
+    if report.segments.len() != 1 || !(report.content_digest is .Present(_)) { return .None }
+    let s = report.segments[0]
+    if s.canonical_result.structure != .Verified || s.canonical_result.labelling != .Verified { return .None }
+    let request = gts.CompactOptions { profile: s.profile }
+    let run: Option<gts.Compaction> = try { gts.compact_with_sealing(input, options, keys, sealing, request)? }
+    let .Some(compacted) = run else { return .Some(false) }
+    let .Written(bytes) = compacted.result else { return .Some(false) }
+    let .Ok(after) = try { gts.read(bytes, gts.ReadOptions {})? } else { return .Some(false) }
+    if after.segments.len() != 1 || after.content_digest != report.content_digest || after.left_out != 0 { return .Some(false) }
+    let next = after.segments[0]
+    if next.canonical_result.structure != .Verified || next.canonical_result.labelling != .Verified { return .Some(false) }
+    .Some(earlier_opener(s) || same_chain(s, next))
+}

@@ -1,0 +1,149 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The five storage kinds of P3 §1.5. Int represents the full CBOR range.
+/// Its value is argument when positive or zero and -1 - argument when
+/// negative. Time counts seconds since the Unix epoch, then nanoseconds.
+@derive(Eq, Show)
+pub enum TypedValue {
+    Bool(bool)
+    Uint(u64)
+    Int { negative: bool, argument: u64 }
+    Time { seconds: i64, nanoseconds: u32 }
+    Octets(Vec<u8>)
+}
+
+/// One readable pair in VALUES. Its two texts are generated from the value.
+@derive(Eq, Show)
+pub struct ValueLiteral {
+    pub value: TypedValue
+    pub lexical: str
+    pub datatype: str
+}
+
+priv fn value_kind(value: TypedValue) -> u64 {
+    match value {
+        .Bool(_) => 1
+        .Uint(_) => 2
+        .Int { .. } => 3
+        .Time { .. } => 4
+        .Octets(_) => 5
+    }
+}
+
+priv fn value_datatype(kind: u64) -> str {
+    if kind == 1 { return "http://www.w3.org/2001/XMLSchema#boolean" }
+    if kind == 2 { return "http://www.w3.org/2001/XMLSchema#nonNegativeInteger" }
+    if kind == 3 { return "http://www.w3.org/2001/XMLSchema#integer" }
+    if kind == 4 { return "http://www.w3.org/2001/XMLSchema#dateTime" }
+    "http://www.w3.org/2001/XMLSchema#hexBinary"
+}
+
+/// Work in days from 0001-01-01 so division is exact toward midnight
+/// even before the epoch. A nanosecond timestamp cannot span this range.
+priv fn civil_time(seconds: i64, ns: u32) -> str {
+    let elapsed = seconds + 62135596800
+    let date = std.time.civil_from_days(elapsed / 86400 - 719162)
+    let time = std.time.TimeOfDay {
+        hour: std.time.Hour((elapsed / 3600 % 24).to_u8()),
+        minute: std.time.Minute((elapsed / 60 % 60).to_u8()),
+        second: std.time.Second((elapsed % 60).to_u8()),
+        nano: std.time.Nano(ns),
+    }
+    std.time.format_datetime_utc(std.time.DateTime { date, time })
+}
+
+priv fn value_lexical(value: TypedValue) -> str {
+    match value {
+        .Bool(v) => if v { "true" } else { "false" }
+        .Uint(n) => "$n"
+        .Int { negative, argument } => {
+            if !negative { return "$argument" }
+            if argument == std.u64.MAX { return "-18446744073709551616" }
+            "-${argument + 1}"
+        }
+        .Time { seconds, nanoseconds } => civil_time(seconds, nanoseconds)
+        .Octets(bytes) => std.enc.hex_str_in(bytes, .Upper)
+    }
+}
+
+/// Text spellings and generated spellings share the same literal.
+/// Only a readable typed storage occurrence adds a pair to the fold.
+priv fn intern_value(mut file: Dataset, move value: TypedValue) -> u64 {
+    let lexical = intern_text(mut file, value_lexical(value))
+    let qualifier = intern_symbol(mut file, Symbol { text: value_datatype(value_kind(value)) })
+    let literal = Literal { form: 1, lexical, qualifier }
+    let id = intern_symbol(mut file, Symbol { literal: .Some(literal) })
+    if !file.typed.contains(id) { file.typed.insert(id, move value) }
+    id
+}
+
+priv fn value_line(file: Dataset, id: u64, kind: u64) -> std.bytes.Bytes {
+    let line = MaskedLine {}
+    line.bytes.push_byte(0x44)
+    line.bytes.push_u64_be(6)
+    line.bytes.push_bytes(b"\x82\x04\x82")
+    put_uint(mut line.bytes, kind)
+    line.bytes.push_bytes(b"\x81\x01")
+    line.bytes.push_u64_be(1)
+    put_symbol(mut line, file, id)
+    move line.bytes
+}
+
+/// The canonical dictionary orders short values by kind and value,
+/// then large octets by unit digest and length, whatever their storage.
+priv const VALUE_THRESHOLD: u64 = 524288
+
+priv fn value_order_key(value: TypedValue, keys: gts.hash.Contexts) -> std.bytes.Bytes {
+    if value is .Octets(bytes) && bytes.len() >= VALUE_THRESHOLD {
+        let out = std.bytes.Bytes.new()
+        out.push_byte(6)
+        out.push_bytes(keys.unit_digest(bytes))
+        out.push_u64_be(bytes.len())
+        return out
+    }
+    inline_value_key(value)
+}
+
+/// P3 §11.1 compares the value as stored in an inline term, even
+/// when its canonical rendering would instead use a reference.
+priv fn inline_value_key(value: TypedValue) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(value_kind(value).to_u8())
+    match value {
+        .Bool(v) => put_bool(mut out, v)
+        .Uint(n) => out.push_u64_be(n)
+        .Int { negative, argument } => {
+            out.push_byte(if negative { 0 } else { 1 })
+            out.push_u64_be(if negative { std.u64.MAX - argument } else { argument })
+        }
+        .Time { seconds, nanoseconds } => {
+            out.push_u64_be((seconds + 62135596800).to_u64())
+            out.push_u32_be(nanoseconds)
+        }
+        .Octets(bytes) => out.push_bytes(bytes)
+    }
+    out
+}
+
+priv fn deliver_values(mut file: Dataset, keys: gts.hash.Contexts) -> Vec<ValueLiteral> {
+    let ordered: Vec<(std.bytes.Bytes, u64)> = []
+    for id in file.graph.values.keys_view() {
+        if file.typed.get_view(id) is .Some(value) { ordered.push((value_order_key(value, keys), id)) }
+    }
+    ordered.sort_by { a, b => byte_order(a.0, b.0) }
+    let result: Vec<ValueLiteral> = []
+    for pair in ordered {
+        let id = pair.1
+        if file.typed.remove(id) is .Some(value) && file.names.keys_view()[id].literal is .Some(t) {
+            result.push(ValueLiteral {
+                value: move value, lexical: file.texts.keys_view()[t.lexical].clone(), datatype: datatype_text(file, t),
+            })
+        }
+    }
+    assert result.len() == file.graph.values.len()
+    result
+}

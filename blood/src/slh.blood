@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+// FIPS 205, pure SLH-DSA-SHA2-256s. The address uses the 22-byte
+// compressed SHA-2 form, with a fresh type-specific suffix per call.
+priv fn slh_hash(seed: [u8],layer: u64,tree: u64,domain: u8,leaf: u64,height: u64,index: u64,data: [u8]) -> [u8;32] {
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(seed)
+    if domain == 0 || domain == 3 && height == 0 { input.push_bytes([0u8;32]) }
+    else { input.push_bytes([0u8;96]) }
+    input.push_byte(layer.to_u8())
+    input.push_u64_be(tree)
+    input.push_byte(domain)
+    input.push_u32_be(leaf.to_u32())
+    input.push_u32_be(height.to_u32())
+    input.push_u32_be(index.to_u32())
+    input.push_bytes(data)
+    if domain == 0 || domain == 3 && height == 0 { return std.crypto.sha256(input) }
+    let wide = std.crypto.sha512(input)
+    let out = [0u8;32]
+    for i in 0..32 { out[i] = wide[i] }
+    out
+}
+
+priv fn slh_path(seed: [u8],layer: u64,tree: u64,leaf: u64,index: u64,node: [u8;32],auth: [u8],forest: bool) -> [u8;32] {
+    let value = node
+    let at = index
+    for h in 0..auth.len()/32 {
+        let pair = std.bytes.Bytes.new()
+        if at%2 == 0 { pair.push_bytes(value) }
+        pair.push_bytes(auth[h*32..h*32+32])
+        if at%2 == 1 { pair.push_bytes(value) }
+        at /= 2
+        value = slh_hash(seed,layer,tree,if forest { 3 } else { 2 },if forest { leaf } else { 0 },h+1,at,pair)
+    }
+    value
+}
+
+priv fn slh_forest(seed: [u8],tree: u64,leaf: u64,digest: [u8],sig: [u8]) -> [u8;32] {
+    let roots = std.bytes.Bytes.new()
+    for i in 0..22 {
+        let index: u64 = 0
+        for j in 0..14 {
+            let bit = 14*i+j
+            index = index*2+((digest[bit/8] >> (7-bit%8).to_u8()) & 1).to_u64()
+        }
+        index += i*16384
+        let start = i*480
+        let node = slh_hash(seed,0,tree,3,leaf,0,index,sig[start..start+32])
+        roots.push_bytes(slh_path(seed,0,tree,leaf,index,node,sig[start+32..start+480],true))
+    }
+    slh_hash(seed,0,tree,4,leaf,0,0,roots)
+}
+
+priv fn slh_wots(seed: [u8],layer: u64,tree: u64,leaf: u64,message: [u8;32],sig: [u8]) -> [u8;32] {
+    let digits = [0u8;67]
+    let checksum: u64 = 0
+    for i in 0..32 {
+        digits[2*i] = message[i] >> 4
+        digits[2*i+1] = message[i] & 15
+        checksum += 30-digits[2*i].to_u64()-digits[2*i+1].to_u64()
+    }
+    for i in 0..3 {
+        digits[66-i] = (checksum%16).to_u8()
+        checksum /= 16
+    }
+    let ends = std.bytes.Bytes.new()
+    for i in 0..67 {
+        let value = [0u8;32]
+        for j in 0..32 { value[j] = sig[32*i+j] }
+        for j in digits[i].to_u64()..15 {
+            value = slh_hash(seed,layer,tree,0,leaf,i,j,value)
+        }
+        ends.push_bytes(value)
+    }
+    slh_hash(seed,layer,tree,1,leaf,0,0,ends)
+}
+
+/// Check the pure archival signature over a DER signed attribute set.
+/// The fixed parameter set uses 22 FORS trees and eight XMSS layers.
+pub fn verify_slh256s(key: [u8],message: [u8],signature: [u8]) -> bool {
+    if key.len() != 64 || signature.len() != 29792 { return false }
+    let seed = key[..32]
+    let h = std.crypto.Sha512.new()
+    h.update(signature[..32])
+    h.update(key)
+    h.update([0u8,0])
+    h.update(message)
+    let mgf = std.crypto.Sha512.new()
+    mgf.update(signature[..32])
+    mgf.update(seed)
+    mgf.update(h.finish())
+    mgf.update([0u8;4])
+    let digest = mgf.finish()
+    let tree: u64 = 0
+    for i in 39..46 { tree = tree*256+digest[i].to_u64() }
+    let leaf = digest[46].to_u64()
+    let node = slh_forest(seed,tree,leaf,digest[..39],signature[32..10592])
+    for layer in 0..8 {
+        let start = 10592+2400*layer
+        let value = slh_wots(seed,layer,tree,leaf,node,signature[start..start+2144])
+        node = slh_path(seed,layer,tree,leaf,leaf,value,signature[start+2144..start+2400],false)
+        leaf = tree%256
+        tree /= 256
+    }
+    node[..] == key[32..]
+}

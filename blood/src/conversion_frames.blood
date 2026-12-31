@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn legacy_metadata(mut w: gts.cbor.Walker, d: [u8], s: gts.cbor.Span, mut rules: SourceRules)
+    fails { OutsideSourceView } {
+    let .Whole(h) = gts.cbor.read_head(d, s.from) else { fail OutsideSourceView {} }
+    if h.major != 5 {
+        reject_source(mut rules, 14)
+        return
+    }
+    let at = s.from + h.size
+    for i in 0..h.arg {
+        for j in 0..2 {
+            let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
+            let item = gts.cbor.Span { from: at, to: end }
+            if source_major(d, item) == 3 {
+                if source_string(d, item) is .None { reject_source(mut rules, 9) }
+            } else if j == 0 { reject_source(mut rules, 14) }
+            at = end
+        }
+    }
+}
+
+priv fn legacy_digest_type(d: [u8], s: gts.cbor.Span) -> bool {
+    if source_major(d, s) == 3 { return true }
+    if source_major(d, s) != 2 { return false }
+    let at = s.from
+    let span: Option<gts.cbor.Span> = try { gts.cbor.read_fixed(d, mut at, 32)? }
+    span is .Some(_)
+}
+
+priv fn legacy_blob(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, mut rules: SourceRules, decoded: Option<[u8;32]> = .None)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let inline = m.fields.contains("d")
+    let data = legacy_field(m, "d")
+    if inline && source_major(d, data) != 2 { reject_source(mut rules, 8) }
+    let public = legacy_field(m, "pub")
+    if source_major(d, public) != 5 {
+        if m.fields.contains("pub") || !inline { reject_source(mut rules, 14) }
+        return
+    }
+    let fields = legacy_map(mut w, d, public.from, public.to)?
+    let digest = legacy_field(fields, "digest")
+    if !inline {
+        if !legacy_digest_type(d, digest) { reject_source(mut rules, 14) }
+    } else if fields.fields.contains("digest") && source_major(d, data) == 2 {
+        let at = data.from
+        let hash = if decoded is .Some(value) { value } else {
+            let span = gts.cbor.read_bytes(d, mut at)?
+            let h = gts.blake3.Hasher.new()
+            h.update(d[span.from..span.to])
+            h.finish()
+        }
+        if source_major(d, digest) == 2 {
+            at = digest.from
+            let raw = gts.cbor.read_bytes(d, mut at)?
+            if d[raw.from..raw.to] != hash[..] { reject_source(mut rules, 6) }
+        } else if source_string(d, digest) != .Some("blake3:${std.enc.hex_str(hash)}") { reject_source(mut rules, 6) }
+    }
+}
+
+priv fn legacy_targets(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, terms: [LegacyTerm], mut rules: SourceRules)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let targets = legacy_field(m, "targets")
+    if source_major(d, targets) != 4 {
+        reject_source(mut rules, 14)
+        return
+    }
+    for span in source_array(mut w, d, targets)? {
+        if source_major(d, span) != 5 {
+            reject_source(mut rules, 14)
+            continue
+        }
+        let entry = legacy_map(mut w, d, span.from, span.to)?
+        let kind = source_string(d, legacy_field(entry, "kind")) ?? ""
+        let id = legacy_field(entry, "id")
+        if kind == "term" || kind == "reifier" {
+            let _ = source_id(d, id, terms, 14, mut rules)?
+        } else if kind == "quad" {
+            legacy_row(mut w, d, legacy_field(entry, "q"), terms, 14, mut rules)?
+        } else if kind == "frame" {
+            if !legacy_digest_type(d, id) { reject_source(mut rules, 14) }
+        } else if kind == "blob" {
+            if !legacy_digest_type(d, legacy_field(entry, "digest")) { reject_source(mut rules, 14) }
+        } else { reject_source(mut rules, 14) }
+    }
+}
+
+priv fn legacy_fields(mut w: gts.cbor.Walker, d: [u8], m: LegacyMap, header: bool, mut terms: Vec<LegacyTerm>,ids: [[u8;32]]) -> u64
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let rules = SourceRules {}
+    if header {
+        terms.clear()
+        for key in ["prof", "layout"] {
+            if m.fields.get_cloned(key) is .Some(s) {
+                if source_major(d, s) != 3 { reject_source(mut rules, 14) }
+                else if source_string(d, s) is .None { reject_source(mut rules, 9) }
+            }
+        }
+        return rules.first
+    }
+    let kind = source_string(d, legacy_field(m, "t")) ?? ""
+    if kind == "blob" {
+        legacy_blob(mut w,d,m,mut rules)?
+        return rules.first
+    }
+    legacy_body(mut w,d,legacy_field(m,"d"),kind,mut terms,ids)?
+}
+
+priv fn legacy_body(mut w: gts.cbor.Walker,d: [u8],value: gts.cbor.Span,kind: str,
+    mut terms: Vec<LegacyTerm>,ids: [[u8;32]]) -> u64 fails { OutsideSourceView,gts.cbor.Violation } {
+    let rules = SourceRules {}
+    if kind == "index" {
+        if source_major(d,value) != 5 { return 8 }
+        return if index_matches(mut w,d,value,ids)? { 15 } else { 3 }
+    }
+    if kind == "terms" || kind == "quads" {
+        legacy_rows(mut w, d, value, kind == "terms", mut terms, mut rules)?
+    } else if kind == "meta" {
+        legacy_metadata(mut w, d, value, mut rules)?
+    } else if kind == "suppress" || kind == "snapshot" {
+        if source_major(d, value) != 5 { return if kind == "snapshot" { 8 } else { 14 } }
+        let sub = legacy_map(mut w, d, value.from, value.to)?
+        if kind == "suppress" { legacy_targets(mut w, d, sub, terms, mut rules)? }
+        else {
+            if sub.fields.get_cloned("blobs") is .Some(blobs) {
+                let scratch = SourceGraph {}
+                let rule = snapshot_blobs(mut w, d, blobs, mut scratch, false)?
+                if rule < 15 { reject_source(mut rules, rule) }
+            }
+            let local: Vec<LegacyTerm> = []
+            for key in ["terms", "quads"] {
+                if sub.fields.get_cloned(key) is .Some(span) {
+                    legacy_rows(mut w, d, span, key == "terms", mut local, mut rules)?
+                }
+            }
+            for name in ["reifies", "annot"] {
+                if sub.fields.get_cloned(name) is .Some(span) {
+                    legacy_extra_rows(mut w, d, span, name, local, mut rules)?
+                }
+            }
+            if sub.fields.get_cloned("meta") is .Some(meta) { legacy_metadata(mut w, d, meta, mut rules)? }
+            for term in move local { terms.push(move term) }
+        }
+    } else if kind == "reifies" || kind == "annot" {
+        legacy_extra_rows(mut w, d, value, kind, terms, mut rules)?
+    } else { reject_source(mut rules, 12) }
+    rules.first
+}
+
+priv fn legacy_extra_rows(mut w: gts.cbor.Walker, d: [u8], value: gts.cbor.Span, kind: str, terms: [LegacyTerm], mut rules: SourceRules)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    if source_major(d, value) != 4 {
+        reject_source(mut rules, 8)
+        return
+    }
+    for row in source_array(mut w, d, value)? {
+        if source_major(d, row) != 4 {
+            reject_source(mut rules, 13)
+            continue
+        }
+        let ids = source_array(mut w, d, row)?
+        let count: u64 = if kind == "reifies" { 4 } else { 3 }
+        if ids.len() != count && ids.len() != count + 1 { reject_source(mut rules, 13) }
+        for i in 0..ids.len() {
+            if source_id(d, ids[i], terms, 13, mut rules)? is .Some(id) {
+                let k = terms[id].kind
+                if i == count - 2 && k != 0 { reject_source(mut rules, 10) }
+                if i != count - 1 && i != count - 2 && k != 0 && k != 2 { reject_source(mut rules, 10) }
+            }
+        }
+    }
+}

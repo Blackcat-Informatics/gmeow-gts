@@ -1,0 +1,223 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "source indexes retain pack member ordinals and aliases before union" {
+    let w = Writer.with_references()
+    let pack = Pack.new()
+    let _ = pack.chunk(b"one")?
+    let id = pack.blob(b"one", .None)
+    let _ = pack.blob(b"one", .None)
+    let _ = w.pack(move pack)?
+    let _ = w.external(b"one", .None)
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    w.iri_graph(IriGraph { iris: ["s", "p", "o", "s"], quads: [q, q, q, q] })?
+    let options = MembershipOptions { bits: 128, hashes: 3, seed: [1; 8] }
+    let plan = IndexPlan { first: 0, count: w.ordinary_count(), families: [1, 4, 5], membership: .Some(options) }
+    assert plan.count == 4
+    w.index_interval(plan, Capacity {})?
+    assert w.ordinary_count() == 8
+    assert (try w.index_interval(plan, Capacity {})) is .Err(.Overlap)
+    assert w.ordinary_count() == 8
+    let _ = w.commit()
+    let bytes = w.finish_indexed(true)?
+    let scope = selection_scope(bytes, [2; 32])
+    let evidence = observe(bytes, Capacity {})?.unit_evidence(scope.audience)
+    let request = SourceRequest {
+        segment: 0, position: 6, byte_limit: 1024, location_limit: 3, query: .Declaration(id),
+    }
+    let declarations = evidence.select_source(scope, request)
+    assert declarations.decision == .Order && declarations.signer == .None
+    assert declarations.locations == [
+        SourceLocation { position: 0, ordinal: 1 }, SourceLocation { position: 0, ordinal: 2 },
+        SourceLocation { position: 1, ordinal: 0 },
+    ]
+    request.position = 7
+    request.query = .Outgoing
+    request.terms = [.Local(1), .Local(3)]
+    request.slots = [0, 1]
+    assert evidence.select_source(scope, request).decision == .Scan
+    request.location_limit = 4
+    let rows = evidence.select_source(scope, request)
+    assert rows.decision == .Order && rows.locations.len() == 4
+    assert rows.locations[3] == SourceLocation { position: 3, ordinal: 3 }
+    request.terms = [.Iri("p"), .Local(0)]
+    assert evidence.select_source(scope, request) == rows
+    request.position = 8
+    request.query = .Definition
+    request.terms = [.Iri("s")]
+    request.slots = [0]
+    assert evidence.select_source(scope, request).locations.len() == 2
+    request.terms = [.Blank { segment: 1, label: [1] }]
+    assert evidence.select_source(scope, request).decision == .Scan
+    let o = evidence.into_observation()
+    let probe = SummaryTest.Member(SummaryTerm.iri("s"))
+    assert o.select_summary(scope.object_digest, 0, 5, probe).decision == .Possible
+    let r = o.into_report()
+    assert r.segments[0].summaries[0].membership == .Some(.Verified)
+    assert r.iri_graph is .Some(g) && g.quads.len() == 1
+}
+
+test "source indexes order full width endpoints and always include indirect octets" {
+    let w = Writer.new()
+    let a = TypedValue.Int { negative: true, argument: std.u64.MAX }
+    let b = TypedValue.Int { negative: false, argument: std.u64.MAX }
+    let t = TypedValue.Time { seconds: -1, nanoseconds: 999999999 }
+    w.literal_values([b.clone(), a.clone(), t.clone(), .Time { seconds: 0, nanoseconds: 0 }, .Octets([3])])?
+    let digest = w.value(b"xy")?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x05\x81\x82\x07\x01\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x83\x07\x81")
+    put_bytes(mut p, digest)
+    p.push_bytes(b"\x81\x02\x80")
+    let _ = emit(mut w, 1, c, p)
+    let n = w.ordinary_count()
+    w.index_interval(IndexPlan { first: 0, count: n, families: [6] }, Capacity {})?
+    let _ = w.commit()
+    let bytes = w.finish()
+    let scope = selection_scope(bytes, [0; 32])
+    let evidence = observe(bytes, Capacity {})?.unit_evidence(scope.audience)
+    let request = SourceRequest {
+        segment: 0, position: n + 1, byte_limit: 1024, location_limit: 3,
+        query: .Range { low: a.clone(), high: b.clone() },
+    }
+    let matches = evidence.select_source(scope, request)
+    assert matches.decision == .Order
+    let residual = SourceLocation { position: n - 1, ordinal: 0 }
+    assert matches.locations == [
+        SourceLocation { position: 0, ordinal: 0 }, SourceLocation { position: 0, ordinal: 1 }, residual,
+    ]
+    request.query = .Range { low: b, high: a }
+    assert evidence.select_source(scope, request).decision == .Scan
+    request.query = .Range { low: t.clone(), high: t }
+    assert evidence.select_source(scope, request).locations == [SourceLocation { position: 0, ordinal: 2 }, residual]
+    request.query = .Range { low: .Octets([3]), high: .Octets([4]) }
+    assert evidence.select_source(scope, request).decision == .Scan
+    request.query = .Range { low: .Octets([4]), high: .Octets([4]) }
+    assert evidence.select_source(scope, request).locations == [residual]
+}
+
+test "source indexes refuse the complete write on invalid bounds and capacity" {
+    let w = Writer.new()
+    let q = Quad { subject: 0, predicate: 1, object: 0, graph: .None }
+    let invalid = try { w.value_quads(["s"], [.Uint(7)], [q])? }
+    assert invalid is .Err(_) && w.ordinary_count() == 0
+    let base = w.value_quads(["urn:s", "urn:p"], [.Uint(7)], [q])?
+    let plan = IndexPlan { first: 0, count: 3, families: [4, 6], predicate: .Some(base + 1) }
+    let cap = Capacity { items_per_read: 6 }
+    assert (try w.index_interval(plan, cap)) is .Err(.Capacity)
+    plan.membership = .Some(MembershipOptions { bits: 524288, hashes: 1, seed: [0; 8] })
+    assert (try w.index_interval(plan, Capacity {})) is .Err(.SummaryTooLarge)
+    assert w.ordinary_count() == 3
+    plan.membership = .Some(MembershipOptions { bits: 64, hashes: 8, seed: [0; 8] })
+    w.index_interval(plan, Capacity {})?
+    let _ = w.commit()
+    let report = read_sound(w.finish(), ReadOptions {})?
+    let s = report.segments[0]
+    assert s.summaries[0].range == .Some(.Verified)
+    assert s.summaries[0].membership == .Some(.Verified)
+    assert s.source_indexes.len() == 2 && s.source_indexes[0].comparison == .Verified
+    assert s.source_indexes[1].comparison == .Verified
+}
+
+test "source indexes distinguish overflowing bitmap ordinals from nonexistent records" {
+    let w = Writer.new()
+    write_iris(mut w, ["x"])
+    let header = std.bytes.Bytes.new()
+    header.push_bytes(b"\x85\x05\x01\x01\x00\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x81\x85")
+    put_bytes(mut p, [0u8; 32])
+    put_uint(mut p, 0)
+    let end = p.len()
+    put_uint(mut p, std.u64.MAX)
+    p.push_bytes(b"\xf5\x41\x07")
+    let _ = emit(mut w, SOURCE_INDEX, header, p)
+    p.truncate(end)
+    p.push_bytes(b"\x00\xf5\x41\x03")
+    let _ = emit(mut w, SOURCE_INDEX, header, p)
+    p.truncate(end)
+    put_uint(mut p, std.u64.MAX)
+    p.push_bytes(b"\xf4\x80")
+    let _ = emit(mut w, SOURCE_INDEX, header, p)
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    let s = r.segments[0]
+    assert s.frames[1].findings[0].reason == .Some(.OutOfRange)
+    assert s.frames[2].findings[0].reason == .Some(.NotDeterministic)
+    assert s.frames[3].findings[0].reason == .Some(.SourceIndex)
+    assert s.source_indexes.len() == 1 && s.source_indexes[0].comparison == .Contradicted
+}
+
+test "source indexes report a proved omission beside an unbound occurrence" {
+    for known in [true, false] {
+        let w = Writer.new()
+        three_iris(mut w, b"spo")
+        if known {
+            quad_frame(mut w, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x01\x82\x00\x00")
+        } else { quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00") }
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x85\x04\x01\x02\x01\x01")
+        let _ = emit(mut w, SOURCE_INDEX, header, b"\x80")
+        let _ = w.commit()
+        let r = read(w.finish(), ReadOptions {})?
+        let s = r.segments[0]
+        assert s.frames[1].findings[0].code == .ForwardReference
+        if known {
+            assert s.source_indexes[0].comparison == .Contradicted
+            assert s.frames[2].findings[0].reason == .Some(.SourceIndex)
+        } else {
+            assert s.source_indexes[0].comparison == .Unverified
+            assert s.frames[2].findings.is_empty()
+        }
+    }
+}
+
+test "P6 a source index restricts only under one signature over the whole prefix through it" {
+    for broken in [false, true] {
+        let w = Writer.new()
+        let _ = w.blob(b"first", .None)
+        let from = w.out.len()
+        let _ = w.blob(b"second", .None)
+        let to = w.out.len()
+        let _ = w.blob(b"third", .None)
+        let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+        w.iri_graph(IriGraph { iris: ["s", "p", "o"], quads: [q] })?
+        w.index_interval(IndexPlan { first: 3, count: 2, law: .ExclusionAttested, families: [4] }, Capacity {})?
+        // The signature stands on the source index, so no root check bears on it.
+        let seeds: [u8; 64] = [6; 64]
+        let key = SigningKey.from_seeds(mut seeds)
+        defer key.wipe()
+        w.sign_last_deterministic(key)?
+        let _ = w.commit()
+        let held = key.held_key()
+        let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held.clone()] }
+        let bytes = w.finish()
+        if broken {
+            // Another whole frame in the same place leaves the next link broken.
+            let other = Writer.new()
+            let _ = other.blob(b"first", .None)
+            let _ = other.blob(b"SECOND", .None)
+            assert other.out.len() == to
+            for i in from..to { bytes[i] = other.out.byte(i) }
+        }
+        let scope = selection_scope(bytes, [2; 32])
+        let o = observe_with_sealing(bytes, Capacity {}, keys, SealingInput {})?
+        let evidence = o.unit_evidence(scope.audience)
+        let request = SourceRequest {
+            segment: 0, position: 6, byte_limit: 1024, location_limit: 8, query: .Outgoing,
+            terms: [.Iri("s"), .Iri("p")], slots: [0, 1],
+        }
+        let first = evidence.select_source(scope, request)
+        assert evidence.select_source(scope, request) == first
+        if broken {
+            assert first.signer == .None
+            assert first.decision == .Order
+        } else {
+            assert first.decision == .Restrict && first.signer == .Some(held.key_id)
+        }
+    }
+}

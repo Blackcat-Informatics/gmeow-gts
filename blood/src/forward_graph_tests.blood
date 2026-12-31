@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P7 value references use only preceding declarations and keep the declared pair across openers" {
+    let first = Writer.new()
+    let digest = first.keys.unit_digest(b"\xff")
+    reference_text(mut first, 0, digest, 1)
+    let _ = first.value(b"\xff")?
+    let file = first.finish()
+    let next = Writer.new()
+    three_iris(mut next, b"spo")
+    reference_text(mut next, 3, digest, 1)
+    reference_text(mut next, 4, digest, 2)
+    quad_frame(mut next, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00")
+    append(mut file, next.finish())
+    let cap = Capacity { rebuilt_bytes_per_read: 0 }
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    let _ = checked_step(mut wire, mut frames, mut credit, file, mut at)?
+    let missing = checked_step(mut wire, mut frames, mut credit, file, mut at)?
+    for i in 0..3 { let _ = checked_step(mut wire, mut frames, mut credit, file, mut at)? }
+    let iris = checked_step(mut wire, mut frames, mut credit, file, mut at)?
+    assert iris.arrivals.items[2].value is .Term(t) && t.id == 1 && t.text == .Some("p")
+    let found = checked_step(mut wire, mut frames, mut credit, file, mut at)?
+    let item = found.arrivals.items[1]
+    assert item.record.status == 5 && item.record.segment == 1 && item.record.open.is_empty()
+    assert item.value is .Term(t) && t.id == 3 && t.reference == .Some((digest, 1)) && t.language == .Some("en")
+    let different = checked_step(mut wire, mut frames, mut credit, file, mut at)?
+    assert different.arrivals.items[1].record.status == 4
+    let row = checked_step(mut wire, mut frames, mut credit, file, mut at)?
+    let q = row.arrivals.items[1]
+    assert q.record.status == 5 && q.record.open == [3u64]
+    assert q.value is .Row(.Quad(value)) && value.subject == 0 && value.predicate == 1
+        && value.object == 3 && value.graph is .None
+    assert missing.arrivals.items[1].record.status == 4
+}
+
+test "P7 a healed dictionary supplies its witness and a binding preserves foreign leaves" {
+    let w = Writer.new()
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(1) }
+    write_iris(mut w, ["first", "second", "third"])
+    let at_row = w.out.len()
+    let header = w.last
+    write_statements(mut w, 0, IriGraph { annotations: [Annotation { row: q, count: 7 }] }, true, 0, 1)
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_bytes(b"\x82\x02\x82")
+    put_bytes(mut leaf, header)
+    leaf.push_bytes(b"\x41u")
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x81\x82")
+    p.push_bytes(leaf)
+    p.push_bytes(b"\x82\x02")
+    put_bytes(mut p, header)
+    let _ = emit(mut w, 6, c, p)
+    suppress_term(mut w, leaf)
+    let d = w.finish()
+    d[at_row - 2] ^= 1
+    let cap = Capacity {}
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let pending = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert pending.arrivals.items.is_empty()
+    let step = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert step.arrivals.items.len() == 6
+    let row = step.arrivals.items[5]
+    assert row.record.status == 1 && row.record.open == [3u64, 4]
+    assert row.value is .Row(.Annotation(a)) && a.row == q && a.count == 7
+    let bindings = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let binding = bindings.arrivals.items[1]
+    assert binding.record.open == [1u64, 2, 3] && binding.value is .Binding(b)
+        && b.target == .Some(.Frame(header)) && b.slots[0] is .Blank { frame, label } && frame == header && label == b"u"
+    let suppression = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let item = suppression.arrivals.items[1]
+    assert item.record.open == [1u64] && item.value is .Entry(e) && e.suppression == 1 && e.foreign_blank
+}
+
+test "P7 a refused terms frame reserves ids and a forward reference still drops a row" {
+    let w = Writer.new()
+    write_iris(mut w, ["same-a", "same-b"])
+    write_iris(mut w, ["other"])
+    let held = Quad { subject: 0, predicate: 2, object: 2, graph: .None }
+    let dropped = Quad { subject: 0, predicate: 2, object: 3, graph: .None }
+    let after_refusal = Quad { subject: 2, predicate: 2, object: 2, graph: .None }
+    write_statements(mut w, 0, IriGraph { quads: [held, dropped, after_refusal] }, false, 0, 3)
+    let d = w.finish()
+    let cap = Capacity { formed_bytes_per_read: 0 }
+    let frames = ForwardFrames.new(0, cap)
+    let credit = ForwardRecovery.new(cap)
+    let wire = ForwardWire.new(cap)
+    let at: u64 = 0
+    let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let refused = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    assert refused.arrivals.items.len() == 1
+    let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let rows = checked_step(mut wire, mut frames, mut credit, d, mut at)?
+    let items = rows.arrivals.items
+    assert items.len() == 4
+    assert items[1].record.status == 2 && items[1].record.open.is_empty()
+    assert items[2].record.status == 3 && items[2].record.open.is_empty()
+    assert items[2].value is .Row(.Quad(value)) && value == dropped
+    assert items[3].record.status == 2
+}
+
+test "P7 a held or dropped binding or suppression entry arrives settled" {
+    let w = Writer.new()
+    write_iris(mut w, ["same-a", "same-b"])
+    let target = w.last
+    // Id 0 is unreadable when its frame is refused. Id 7 is not defined.
+    for id in [0u8, 7] {
+        let count = std.bytes.Bytes.new()
+        count.push_bytes(b"\x81\x01")
+        let p = std.bytes.Bytes.new()
+        p.push_bytes(b"\x81\x82\x82\x01")
+        p.push_byte(id)
+        p.push_bytes(b"\x82\x02")
+        put_bytes(mut p, target)
+        let _ = emit(mut w, 6, count, p)
+        suppress_term(mut w, if id == 0 { b"\x82\x01\x00" } else { b"\x82\x01\x07" })
+    }
+    let d = w.finish()
+    for formed in [0u64, 5] {
+        let cap = Capacity { formed_bytes_per_read: formed }
+        let frames = ForwardFrames.new(0, cap)
+        let credit = ForwardRecovery.new(cap)
+        let wire = ForwardWire.new(cap)
+        let at: u64 = 0
+        for i in 0..2 { let _ = checked_step(mut wire, mut frames, mut credit, d, mut at)? }
+        for i in 0..4 {
+            let items = checked_step(mut wire, mut frames, mut credit, d, mut at)?.arrivals.items
+            assert items.len() == 2 && items[0].record.kind == 8
+            let r = items[1].record
+            if i >= 2 { assert r.status == 3 && r.open.is_empty() }
+            else if formed == 0 { assert r.status == 2 && r.open.is_empty() }
+            else { assert r.status == 1 && r.open.is_empty() == (i == 1) }
+        }
+    }
+}

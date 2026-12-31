@@ -1,0 +1,103 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P10 QD-4 selector names. The variant is supplied separately.
+@derive(Copy)
+pub enum SnapshotSelector {
+    State([u8; 32])
+    Dataset([u8; 32])
+    Manifest([u8; 32])
+}
+
+priv struct CatalogPath {
+    target: Vec<u8>
+    next: LocatedBlock
+    minimum: Vec<u8> = []
+    upper: Vec<u8> = []
+    level: Option<u64> = .None
+}
+
+priv fn catalog_listing(d: [u8], mut at: u64, origin: u64, key: [u8]) -> LocatedBlock
+    fails { gts.cbor.Violation, SnapshotFailure } {
+    gts.cbor.read_record(d, mut at, 4)?
+    let state = gts.cbor.read_fixed(d, mut at, 32)?
+    let variant = gts.cbor.read_uint(d, mut at)?
+    if variant != 1 && variant != 2 { fail .Structure }
+    let manifest = snapshot_location(d, mut at, origin)?
+    if manifest.decoded > 4096 { fail .Structure }
+    if snapshot_option(d, mut at)? { let _ = snapshot_location(d, mut at, origin)? }
+    if key[1].to_u64() != variant || key[0] == 1 && key[2..] != d[state.from..state.to]
+        || key[0] == 3 && key[2..] != manifest.pin[..] { fail .Selector }
+    manifest
+}
+
+priv fn catalog_step(mut path: CatalogPath, d: [u8]) -> bool fails { gts.cbor.Violation, SnapshotFailure } {
+    let at: u64 = 2
+    gts.cbor.read_record(d, mut at, 3)?
+    let label = gts.cbor.read_text(d, mut at)?
+    if d[label.from..label.to] != b"catalog" { fail .Structure }
+    let level = gts.cbor.read_uint(d, mut at)?
+    if level > 64 || path.level is .Some(n) && n != level { fail .Structure }
+    let count = gts.cbor.read_array(d, mut at)?
+    if count > 16 || count == 0 && (level != 0 || !path.minimum.is_empty()) { fail .Structure }
+    let prior: Vec<u8> = []
+    let chosen: Option<LocatedBlock> = .None
+    let lower: Vec<u8> = []
+    let upper = path.upper.clone()
+    for i in 0..count {
+        gts.cbor.read_record(d, mut at, 2)?
+        let span = gts.cbor.read_fixed(d, mut at, 34)?
+        let key = d[span.from..span.to]
+        if key[0] < 1 || key[0] > 3 || key[1] < 1 || key[1] > 2 { fail .Structure }
+        if i == 0 && !path.minimum.is_empty() && key != path.minimum.view_of() { fail .Structure }
+        if i > 0 && byte_order(prior, key) != .Less { fail .Structure }
+        if !path.upper.is_empty() && byte_order(key, path.upper) != .Less { fail .Structure }
+        let loc = if level == 0 { catalog_listing(d, mut at, path.next.offset, key)? }
+            else { snapshot_location(d, mut at, path.next.offset)? }
+        if level > 0 && (loc.length > 4096 || loc.decoded > 4096) { fail .Structure }
+        if byte_order(path.target, key) != .Less {
+            chosen = .Some(loc)
+            lower = key.to_vec()
+        } else if chosen is .Some(_) && lower == prior { upper = key.to_vec() }
+        prior = key.to_vec()
+    }
+    if at != d.len() { fail .Structure }
+    let .Some(child) = chosen else { fail .Absent }
+    if level == 0 && lower != path.target { fail .Absent }
+    path.next = child
+    if level == 0 { return true }
+    path.minimum = move lower
+    path.upper = move upper
+    path.level = .Some(level - 1)
+    false
+}
+
+/// Traverse the authenticated selector path and verify a revision-1
+/// manifest. Only a checked catalog gap gives Absent. Caller capacity,
+/// missing transport, malformed pages and mismatched selectors fail
+/// separately. Source derivation remains a separate check.
+pub fn SnapshotClose.select_manifest(s: SnapshotClose, mut work: SnapshotWork, selector: SnapshotSelector, variant: u8)
+    -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
+    if variant != 1 && variant != 2 { fail .Selector }
+    let (kind, pin) = match selector {
+        .State(value) => (1u8, value)
+        .Dataset(value) => (2u8, value)
+        .Manifest(value) => (3u8, value)
+    }
+    let target: Vec<u8> = [kind, variant]
+    target.push_bytes(pin)
+    let path = CatalogPath { target, next: s.directory }
+    loop {
+        let d = snapshot_block(mut work, path.next)?
+        let leaf = catalog_step(mut path, d) catch {
+            gts.cbor.Violation { .. } => { fail .Structure }
+            _ => ?
+        }
+        if leaf { break }
+    }
+    let manifest = fetch_native_manifest(mut work, path.next)?
+    if kind == 2 && pin != manifest.dataset { fail .Selector }
+    move manifest
+}

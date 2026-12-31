@@ -1,0 +1,220 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn projection_file(state: GraphState, scope: ProjectionScope, normalize: bool) -> Dataset fails { SnapshotFailure } {
+    let file = Dataset {}
+    let ids: Vec<u64> = []
+    for term in state.content.terms {
+        let id = match term {
+            .Iri(text) => intern_symbol(mut file, Symbol { text: text.clone() })
+            .Blank { source, .. } => intern_symbol(mut file, Symbol { source: source.clone() })
+            .Typed { lexical, datatype } => {
+                if datatype >= ids.len() { fail .Structure }
+                mapped_literal(mut file, lexical, ids[datatype], 1)
+            }
+            .Language { lexical, language, direction } => {
+                let spelling = if normalize { std.text.ascii_lower_str(language) } else { language.clone() }
+                let qualifier = intern_text(mut file, move spelling)
+                let form: u64 = match direction {
+                    .None => 2
+                    .Some(.LeftToRight) => 3
+                    .Some(.RightToLeft) => 4
+                }
+                mapped_literal(mut file, lexical, qualifier, form)
+            }
+            .Value(i) => {
+                if i >= state.values.len() { fail .Structure }
+                let value = state.values[i]
+                let qualifier = intern_symbol(mut file, Symbol { text: value.datatype.clone() })
+                mapped_literal(mut file, value.lexical, qualifier, 1)
+            }
+            .Triple { subject, predicate, object } => {
+                if subject >= ids.len() || predicate >= ids.len() || object >= ids.len() { fail .Structure }
+                let t = Triple { subject: ids[subject], predicate: ids[predicate], object: ids[object] }
+                intern_symbol(mut file, Symbol { triple: .Some(t) })
+            }
+        }
+        ids.push(id)
+    }
+    ids.push(intern_symbol(mut file, Symbol { text: RDF_REIFIES }))
+    let projection = state.content.rdf(scope)
+    for q in projection.quads.items_view() {
+        let graph: Option<u64> = if q.graph is .Some(g) { .Some(ids[g]) } else { .None }
+        add_row(mut file.graph, Quad { subject: ids[q.subject], predicate: ids[q.predicate], object: ids[q.object], graph }, 0)
+    }
+    for g in projection.empty_graph_names.items_view() { file.graph.empty.insert(ids[g], true) }
+    remove_carried(mut file.graph)
+    file.graph.uses = term_uses(file.names.keys_view(), file.graph)
+    file
+}
+
+/// The independent import of a selected graph state. Its ranks are
+/// one-based. No storage order or graph count comes from the manifest.
+pub struct SnapshotProjection {
+    pub digest: [u8; 32]
+    pub rows: Vec<[u64; 4]> = []
+    pub graphs: Vec<(u64,u64)> = []
+    priv blanks: Map<Vec<u8>,u64> = Map.new()
+    priv terms: Vec<NativeKey> = []
+}
+
+priv fn source_scalar(file: Dataset, term: OrderedTerm) -> NativeKey fails { SnapshotFailure } {
+    let name = file.names.keys_view()[term.symbol]
+    let bytes = std.bytes.Bytes.new()
+    if term.kind == 3 {
+        put_array(mut bytes, 2)
+        put_uint(mut bytes, 3)
+        put_bytes(mut bytes, term.key)
+    } else if name.literal is .Some(lit) {
+        put_array(mut bytes, 4)
+        put_uint(mut bytes, 2)
+        source_text(mut bytes, file.texts.keys_view()[lit.lexical])
+        put_uint(mut bytes, lit.form)
+        if lit.form == 1 { source_text(mut bytes, file.names.keys_view()[lit.qualifier].text) }
+        else { source_text(mut bytes, file.texts.keys_view()[lit.qualifier]) }
+    } else {
+        put_array(mut bytes, 2)
+        put_uint(mut bytes, 1)
+        source_text(mut bytes, name.text)
+    }
+    let at: u64 = 0
+    dictionary_key(bytes, mut at, 0) catch { _ => { fail .Structure } }
+}
+
+/// Apply P3 labelling to the projected import, including its empty graphs.
+pub fn snapshot_projection(state: GraphState, scope: ProjectionScope, cap: Capacity)
+    -> SnapshotProjection fails { SnapshotFailure } {
+    let file = projection_file(state, scope, false)?
+    if add(file.graph.quads.len(), file.graph.empty.len()) > cap.labelled_lines { fail .Capacity }
+    let credit = LabellingCredit { remaining: cap.labelling_units }
+    let labels = OwnLabels { capture: true }
+    let result = provide { ReadSignal.Clear } {
+        mapped_label(file, [], cap, mut labels, mut credit) catch { _ => { fail .Capacity } }
+    }
+    let .Present(digest) = result else { fail .Capacity }
+    let dict = ranked_dictionary(gts.hash.Contexts.new(), file, file.graph, labels, true)
+    let source = SnapshotProjection { digest }
+    for id in file.graph.uses.blanks.items_view() {
+        let .Some(pos) = labels.positions.get_cloned(id) else { fail .Structure }
+        source.blanks.insert(file.names.keys_view()[id].source.clone(),pos)
+    }
+    for term in dict.terms {
+        if file.names.keys_view()[term.symbol].triple is .Some(t) {
+            let o = dict.ids[t.object]
+            let depth = if source.terms[o].tag == 4 { source.terms[o].fields[0]+1 } else { 1 }
+            source.terms.push(NativeKey { tag: 4, fields: [depth,dict.ids[t.subject]+1,dict.ids[t.predicate]+1,o+1] })
+        } else { source.terms.push(source_scalar(file, term)?) }
+    }
+    let counts: Map<u64,u64> = Map.new()
+    for g in file.graph.empty.keys_view() { counts.insert(dict.ids[g]+1, 0) }
+    for q in file.graph.quads.keys_view() {
+        let graph = if q.graph is .Some(g) { dict.ids[g]+1 } else { 0 }
+        if graph > 0 { counts.insert(graph, (counts.get_cloned(graph) ?? 0)+1) }
+        source.rows.push([dict.ids[q.subject]+1,dict.ids[q.predicate]+1,dict.ids[q.object]+1,graph])
+    }
+    for id in counts.keys_view() { source.graphs.push((id,counts.get_cloned(id) ?? 0)) }
+    source.graphs.sort_by { a, b => a.0.cmp(b.0) }
+    source.rows.sort_by { a, b => key_order(a,b) }
+    move source
+}
+
+/// Check every advertised family against the independently projected
+/// source. A missing block interrupts certification. A false comparison
+/// identifies a well-formed layout that represents different data.
+pub fn SnapshotManifest.certify(m: SnapshotManifest, mut work: SnapshotWork, source: SnapshotProjection)
+    -> bool needs { RangeSource } fails { SnapshotFailure } {
+    if m.descriptors is .Some(_) { fail .Unsupported }
+    m.certify_families(mut work,source)?
+}
+
+/// Certify only the native family data. This does not verify the
+/// optional descriptor catalog, payloads or their exclusion laws.
+pub fn SnapshotManifest.certify_families(m: SnapshotManifest, mut work: SnapshotWork, source: SnapshotProjection)
+    -> bool needs { RangeSource } fails { SnapshotFailure } {
+    if m.dataset != source.digest || m.terms != source.terms.len() || m.quads != source.rows.len()
+        || m.graphs != source.graphs.len() { return false }
+    for family in 0..11 {
+        if !m.families.contains(family) && !m.embedded.contains(family) { continue }
+        let read = native_read(m, mut work, NativeInterval { family })?
+        if !read.missing.is_empty() { fail .Withheld }
+        if read.entries.len() != family_count(m, family) { fail .Structure }
+        if family == 0 {
+            for i in 0..m.terms {
+                if native_order(source.terms[i], read.entries[i].key) != .Equal { return false }
+            }
+        } else if family == 1 {
+            for i in 0..m.graphs {
+                if source.graphs[i] != (read.entries[i].key.fields[0],read.entries[i].count) { return false }
+            }
+        } else {
+            let slots = permutation(family)?
+            let expected: Vec<[u64; 4]> = []
+            for row in source.rows {
+                expected.push([row[slots[0]],row[slots[1]],row[slots[2]],row[slots[3]]])
+            }
+            expected.sort_by { a, b => key_order(a,b) }
+            for i in 0..m.quads {
+                if expected[i] != read.entries[i].key.fields { return false }
+            }
+        }
+    }
+    true
+}
+
+/// Resolve a source blank within this projection. Unused names have no position.
+pub fn SnapshotProjection.blank_position(p: SnapshotProjection, segment: u64, label: [u8]) -> Option<u64> {
+    p.blanks.get_cloned(blank_symbol(segment,label).source)
+}
+
+/// Count distinct projected quads after ASCII language normalization.
+/// The caller must first admit every used term for strict RDF conversion.
+pub fn normalized_quad_count(state: GraphState, scope: ProjectionScope) -> u64 fails { SnapshotFailure } {
+    projection_file(state,scope,true)?.graph.quads.len()
+}
+
+/// Counts on the selected source state. Multiplicity is the sum of all
+/// selected annotation counts. Fail with Capacity if that sum exceeds uint.
+pub struct ProjectionLoss {
+    pub hidden: u64 = 0
+    pub reifiers: u64 = 0
+    pub annotations: u64 = 0
+    pub multiplicity: u64 = 0
+    pub coincident: u64 = 0
+    pub values: u64
+    pub bindings: u64
+    pub suppressions: u64
+    pub blobs: u64
+}
+
+/// Compute source distinctions lost when converting a named fold.
+pub fn projection_loss(state: GraphState, scope: ProjectionScope) -> ProjectionLoss fails { SnapshotFailure } {
+    let c = state.content
+    let loss = ProjectionLoss { values: state.values.len(), bindings: c.bindings.len(),
+        suppressions: c.suppression.len(), blobs: state.blobs.len() }
+    let visible: u64 = 0
+    let candidates: u64 = 0
+    for i in 0..c.lines.len() {
+        if scope is .Visible {
+            if visible == c.visible_lines.len() || c.visible_lines[visible] != i {
+                loss.hidden += 1
+                continue
+            }
+            visible += 1
+        }
+        match c.lines[i] {
+            .EmptyGraph(_) => { continue }
+            .Quad(_) => {}
+            .Reifier { .. } => { loss.reifiers += 1 }
+            .Annotation(a) => {
+                loss.annotations += 1
+                if a.count > std.u64.MAX-loss.multiplicity { fail .Capacity }
+                loss.multiplicity += a.count
+            }
+        }
+        candidates += 1
+    }
+    loss.coincident = candidates-c.rdf(scope).quads.len()
+    loss
+}

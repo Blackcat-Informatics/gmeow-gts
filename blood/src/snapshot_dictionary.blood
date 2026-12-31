@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn dictionary_entry(m: SnapshotManifest, mut work: SnapshotWork, query: NativeInterval)
+    -> NativeEntry needs { RangeSource } fails { SnapshotFailure } {
+    let found = native_read(m, mut work, query)?
+    if !found.missing.is_empty() { fail .Withheld }
+    if found.entries.len() > 1 { fail .Structure }
+    found.entries.pop() catch { _ => { fail .Absent } }
+}
+
+priv fn compact_lookup(m: SnapshotManifest, mut work: SnapshotWork, d: [u8])
+    -> u64 needs { RangeSource } fails { SnapshotFailure, gts.cbor.Violation } {
+    let at: u64 = 0
+    let tasks: Vec<bool> = [false]
+    let resolved: Vec<(u64,u64)> = []
+    while (try tasks.pop()).ok() is .Some(combine) {
+        let key = NativeKey {}
+        if combine {
+            key.tag = 4
+            for i in 0..3 {
+                let pair = resolved.pop() catch { _ => { fail .Structure } }
+                key.fields[3-i] = pair.0
+                key.fields[0] = std.num.max(key.fields[0], pair.1 + 1)
+            }
+        } else if d.len()-at >= 2 && d[at] == 0x84 && d[at+1] == 4 {
+            at += 2
+            tasks.push(true)
+            for i in 0..3 { tasks.push(false) }
+            continue
+        } else {
+            key = dictionary_key(d, mut at, 0)?
+        }
+        let depth = if key.tag == 4 { key.fields[0] } else { 0 }
+        let query = NativeInterval { family: 0, low: .Some(duplicate_key(key)), high: .Some(move key) }
+        let entry = dictionary_entry(m, mut work, query)?
+        resolved.push((entry.ordinal+1, depth))
+    }
+    if at != d.len() || resolved.len() != 1 { fail .Structure }
+    resolved[0].0
+}
+
+/// Find the local rank of a single deterministic P10 snapshot term.
+/// Absent and Withheld distinguish a verified miss from missing data.
+pub fn SnapshotManifest.lookup_term(m: SnapshotManifest, mut work: SnapshotWork, d: [u8])
+    -> u64 needs { RangeSource } fails { SnapshotFailure } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, 0) else { fail .Structure }
+    if end != d.len() { fail .Structure }
+    compact_lookup(m, mut work, d) catch {
+        gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+}
+
+/// Expand a local rank to a snapshot term. Refuse before exceeding the
+/// output byte limit. Every component lookup uses the original manifest.
+pub fn SnapshotManifest.resolve_term(m: SnapshotManifest, mut work: SnapshotWork, id: u64, limit: u64)
+    -> Vec<u8> needs { RangeSource } fails { SnapshotFailure } {
+    if id == 0 || id > m.terms { fail .Absent }
+    let output: Vec<u8> = []
+    let tasks: Vec<(u64,u64)> = [(id,0)]
+    let depths: Vec<u64> = []
+    while (try tasks.pop()).ok() is .Some(task) {
+        if task.0 == 0 {
+            let deepest: u64 = 0
+            for i in 0..3 {
+                let depth = depths.pop() catch { _ => { fail .Structure } }
+                deepest = std.num.max(deepest, depth)
+            }
+            if task.1 != deepest + 1 { fail .Structure }
+            depths.push(task.1)
+            continue
+        }
+        let query = NativeInterval { family: 0, ordinal: .Some(task.0-1) }
+        let entry = dictionary_entry(m, mut work, query)?
+        if entry.key.tag == 4 {
+            if limit-output.len() < 2 { fail .Capacity }
+            output.push_bytes(b"\x84\x04")
+            tasks.push((0,entry.key.fields[0]))
+            for i in 0..3 { tasks.push((entry.key.fields[3-i],0)) }
+        } else {
+            if limit-output.len() < entry.key.scalar.len() { fail .Capacity }
+            output.push_bytes(entry.key.scalar)
+            depths.push(0)
+        }
+    }
+    move output
+}

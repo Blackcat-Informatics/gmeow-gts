@@ -1,0 +1,151 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct LegacyBlob {
+    data: Option<Vec<u8>> = .None
+    fields: Map<str, gts.cbor.Span> = Map.new()
+    name: Option<[u8; 32]> = .None
+    node: Option<u64> = .None
+}
+
+priv struct BlobMapping {
+    known: Map<str, [u8; 32]> = Map.new()
+    positions: Map<str, u64> = Map.new()
+    entries: Vec<LegacyBlob> = []
+    sources: Vec<BlobSource> = []
+}
+
+priv fn remember_digest(mut b: BlobMapping, digest: [u8; 32]) -> str {
+    let text = "blake3:${std.enc.hex_str(digest)}"
+    b.known.insert(text.clone(), digest)
+    text
+}
+
+priv fn digest_position(mut b: BlobMapping, d: [u8], span: gts.cbor.Span) -> str
+    fails { gts.cbor.Violation } {
+    if source_string(d, span) is .Some(text) { return text }
+    let at = span.from
+    let raw = gts.cbor.read_fixed(d, mut at, 32)?
+    let id: [u8; 32] = [0; 32]
+    for i in 0..32 { id[i] = d[raw.from + i] }
+    remember_digest(mut b, id)
+}
+
+priv fn collect_blob(mut b: BlobMapping, d: [u8], data: Option<gts.cbor.Span>, fields: LegacyMap,
+    move decoded: Option<Vec<u8>> = .None) -> str
+    fails { gts.cbor.Violation } {
+    let text = ""
+    let bytes: Option<Vec<u8>> = .None
+    if data is .Some(value) {
+        let body = match move decoded {
+            .Some(raw) => move raw
+            .None => {
+                let at = value.from
+                let span = gts.cbor.read_bytes(d, mut at)?
+                d[span.from..span.to].to_vec()
+            }
+        }
+        let h = gts.blake3.Hasher.new()
+        h.update(body)
+        text = remember_digest(mut b, h.finish())
+        bytes = .Some(move body)
+    } else {
+        text = digest_position(mut b, d, legacy_field(fields, "digest"))?
+    }
+    let i = b.positions.get_cloned(text) ?? b.entries.len()
+    if i == b.entries.len() {
+        b.positions.insert(text.clone(), i)
+        b.entries.push(LegacyBlob {})
+    }
+    if bytes is .Some(_) { b.entries[i].data = move bytes }
+    for key in fields.fields.keys_view() {
+        b.entries[i].fields.insert(key.clone(), legacy_field(fields, key))
+    }
+    text
+}
+
+priv fn digest_property(mut s: SourceGraph, node: u64, property_name: str, text: str) {
+    if s.blobs.known.get_cloned(text) is .Some(hash) {
+        let value = carried(mut s, .Octets(hash[..].to_vec()), 5)
+        property(mut s, node, property_name, value)
+    } else {
+        let value = text_term(mut s, text, XSD_STRING)
+        property(mut s, node, "digestText", value)
+    }
+}
+
+priv fn blob_text(d: [u8], fields: Map<str, gts.cbor.Span>, name: str) -> Option<str> fails { OutsideSourceView } {
+    let .Some(span) = fields.get_cloned(name) else { return .None }
+    let .Some(text) = source_string(d, span) else { fail OutsideSourceView {} }
+    .Some(text)
+}
+
+priv fn finish_source_blobs(mut s: SourceGraph, d: [u8]) fails { OutsideSourceView } {
+    let contexts = gts.hash.Contexts.new()
+    let names = s.blobs.positions.keys_view().to_vec()
+    for text in names {
+        let .Some(i) = s.blobs.positions.get_cloned(text) else { fail OutsideSourceView {} }
+        let fields = std.mem.replace(mut s.blobs.entries[i].fields, Map.new())
+        let media = blob_text(d, fields, "mt")?
+        let rep = blob_text(d, fields, "rep")?
+        let extra = carried_map(mut s, d, fields, ["mt", "rep", "digest"])?
+        let node: u64 = 0
+        if std.mem.replace(mut s.blobs.entries[i].data,.None) is .Some(body) {
+            let digest = contexts.unit_digest(body)
+            s.blobs.entries[i].name = .Some(digest)
+            s.blobs.sources.push(.Present { bytes: move body, media: media.clone() })
+            if rep is .None && extra is .None { continue }
+            node = instance(mut s, "BlobDeclaration")
+            let binding = source_referent(.Blob(digest))
+            s.file.graph.records.insert(FoldRecord { suppression: 0, slots: [.Term(node)], target: binding.into_vec() }, 0)
+        } else {
+            node = instance(mut s, "ExternalBlob")
+            if media is .Some(mt) {
+                let value = text_term(mut s, mt, XSD_STRING)
+                property(mut s, node, "mediaType", value)
+            }
+        }
+        s.blobs.entries[i].node = .Some(node)
+        digest_property(mut s, node, "digest", text)
+        if rep is .Some(label) {
+            let value = text_term(mut s, label, XSD_STRING)
+            property(mut s, node, "representation", value)
+        }
+        if extra is .Some(map) { property(mut s, node, "pub", map) }
+    }
+}
+
+priv fn snapshot_blobs(mut w: gts.cbor.Walker, d: [u8], span: gts.cbor.Span, mut s: SourceGraph, collect: bool)
+    -> u64 fails { OutsideSourceView, gts.cbor.Violation } {
+    let .Whole(h) = gts.cbor.read_head(d, span.from) else { fail OutsideSourceView {} }
+    if h.major != 5 { return 8 }
+    if h.info == 31 { fail OutsideSourceView {} }
+    let at = span.from + h.size
+    let rule: u64 = 15
+    for i in 0..h.arg {
+        let .Complete { end: middle } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
+        let .Complete { end } = source_extent(mut w, d, middle)? else { fail OutsideSourceView {} }
+        let key = gts.cbor.Span { from: at, to: middle }
+        let value = gts.cbor.Span { from: middle, to: end }
+        at = end
+        if source_major(d, value) != 2 {
+            rule = 14
+            continue
+        }
+        if !legacy_digest_type(d, key) { return 6 }
+        let name = digest_position(mut s.blobs, d, key)?
+        if collect {
+            let text = collect_blob(mut s.blobs, d, .Some(value), LegacyMap {})?
+            s.history[s.current].blobs.push((text, true))
+        } else {
+            let pos = middle
+            let raw = gts.cbor.read_bytes(d, mut pos)?
+            let hash = gts.blake3.Hasher.new()
+            hash.update(d[raw.from..raw.to])
+            if name != "blake3:${std.enc.hex_str(hash.finish())}" { return 6 }
+        }
+    }
+    rule
+}

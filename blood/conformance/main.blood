@@ -1,0 +1,1054 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+/// Runs the engine over the conformance corpus: `conformance VECTORS PART...`.
+namespace conformance
+
+/// The counts of one part of the corpus for one group of stored readers.
+priv struct Tally {
+    matched: u64 = 0
+    mismatched: u64 = 0
+    registry_only: u64 = 0
+    exact_records: u64 = 0
+    different_records: u64 = 0
+    unavailable_records: u64 = 0
+    other_parameters: u64 = 0
+    beyond: u64 = 0
+    observations: u64 = 0
+    binding_refusals: u64 = 0
+    observation_errors: u64 = 0
+    acceptance_checks: u64 = 0
+    acceptance_errors: u64 = 0
+    deliveries: u64 = 0
+    delivery_errors: u64 = 0
+    round_trips: u64 = 0
+    round_trip_errors: u64 = 0
+    compact_exact: u64 = 0
+    compact_heads: u64 = 0
+    compact_earlier: u64 = 0
+    compact_errors: u64 = 0
+    canonical_levels: u64 = 0
+    canonical_errors: u64 = 0
+    signature_checks: u64 = 0
+    signature_errors: u64 = 0
+    authenticity_checks: u64 = 0
+    authenticity_errors: u64 = 0
+    compared_digests: u64 = 0
+    digest_errors: u64 = 0
+    unsupported_digests: u64 = 0
+    filler_checks: u64 = 0
+    restarts: u64 = 0
+    copies: u64 = 0
+    wrong_copies: u64 = 0
+    position_checks: u64 = 0
+    position_errors: u64 = 0
+    copy_reads: u64 = 0
+    wrong_reads: u64 = 0
+    resolution_checks: u64 = 0
+    resolution_errors: u64 = 0
+    index_checks: u64 = 0
+    index_errors: u64 = 0
+    repair_checks: u64 = 0
+    repair_errors: u64 = 0
+}
+
+priv struct Run {
+    current: Tally = Tally {}
+    historical: Tally = Tally {}
+    signing_cases: u64 = 0
+    signing_errors: u64 = 0
+    sealing_cases: u64 = 0
+    sealing_errors: u64 = 0
+    wrap_refusals: u64 = 0
+    wrap_errors: u64 = 0
+    input_refusals: u64 = 0
+    refusal_errors: u64 = 0
+    wire: u64 = 0
+    wire_errors: u64 = 0
+    wire_files: u64 = 0
+    wire_frames: u64 = 0
+    wire_links: u64 = 0
+    wire_payloads: u64 = 0
+    wire_payload_errors: u64 = 0
+    prefixes: u64 = 0
+    prefix_errors: u64 = 0
+    arrival_points: u64 = 0
+    arrival_items: u64 = 0
+    arrival_errors: u64 = 0
+    link_points: u64 = 0
+    point_links: u64 = 0
+    link_errors: u64 = 0
+    recoveries: u64 = 0
+    recovery_errors: u64 = 0
+    wire_failures: u64 = 0
+    sparse_cases: u64 = 0
+    sparse_errors: u64 = 0
+    chunk_cases: u64 = 0
+    chunk_errors: u64 = 0
+    geometry: u64 = 0
+    geometry_errors: u64 = 0
+    collections: u64 = 0
+    collection_errors: u64 = 0
+    proofs: u64 = 0
+    produced: u64 = 0
+    proof_errors: u64 = 0
+    cancellations: u64 = 0
+    cancellation_errors: u64 = 0
+    crypto_stops: u64 = 0
+    label_stops: u64 = 0
+    label_errors: u64 = 0
+    stop_errors: u64 = 0
+    appends: u64 = 0
+    append_errors: u64 = 0
+    unavailable: bool = false
+    not_run: std.OrderedMap<str, u64>
+    lines: std.bytes.Bytes
+}
+
+priv fn skip(mut run: Run, reason: str) {
+    let n = run.not_run.get_cloned(reason) ?? 0
+    run.not_run.insert(reason.clone(), n + 1)
+}
+
+/// The input of a case: the named file, or its compressed form when only that one is stored.
+priv fn load(dir: str, name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.zstd.Error } {
+    let path = std.path.join(dir, name)
+    if std.sys.Fs.exists(path)? { return std.sys.Fs.read(path)? }
+    let packed = std.sys.Fs.read("$path.zst")?
+    std.compress.zstd.decompress(packed, 1 << 32)?
+}
+
+priv fn failure_of(c: std.json.Cursor) -> Option<gts.ReadFailure> fails { std.json.Bad } {
+    let .Some(read) = c.opt_field("read")? else { return .None }
+    let .Some(f) = read.opt_field("read_failure")? else { return .None }
+    .Some(gts.ReadFailure { offset: f.field("offset")?.as_u64()?, length: f.field("length")?.as_u64()? })
+}
+
+priv fn append_word(actual: gts.AppendOutcome) -> str {
+    match actual {
+        .Appended => "appended"
+        .AppendedResync => "appended_resync"
+        .RefusedGeneration => "refused_generation"
+        .RefusedRead => "refused_read"
+    }
+}
+
+/// The outcome is independent of the recovered whole read. Some cases
+/// supply only an operation and no read record.
+priv fn compare_append(
+    mut run: Run, name: str, c: std.json.Cursor, input: [u8], outcome: std.json.Cursor,
+) fails { std.json.Bad } {
+    let actual = gts.check_append(input, failure_of(c)?)
+    let code = actual.code()
+    let word = append_word(actual)
+    let expected = outcome.field("outcome")?.as_str()?
+    let wrong = expected != word
+    if outcome.opt_field("code")? is .Some(n) { wrong = wrong || n.as_u64()? != code }
+    run.appends += 1
+    if wrong {
+        let label = c.str_or("label", "")?
+        run.lines.push_str("mismatch append $name [$label] expected $expected actual $word ($code)\n")
+        run.append_errors += 1
+    }
+}
+
+/// Preserve caller order and duplicates for the tag 9 scan.
+priv fn offered_keys(c: std.json.Cursor) -> Option<gts.VerificationKeys> fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let .Some(read) = c.opt_field("read")? else { return .None }
+    let .Some(held) = read.opt_field("held_keys")? else { return .None }
+    let trusted = read.field("trusted_keys")?
+    let keys = gts.VerificationKeys {}
+    while trusted.next_elem()? is .Some(entry) {
+        keys.trusted_keys.push(key_id(std.enc.hex_decode_vec(entry.as_str()?)?)?)
+    }
+    let list = held
+    while list.next_elem()? is .Some(item) {
+        let entry = item
+        if entry.kind()? == .Object {
+            keys.held_keys.push(gts.HeldKey {
+                key_id: key_id(std.enc.hex_decode_vec(entry.field("key_id")?.as_str()?)?)?,
+                algorithm: entry.field("algorithm")?.as_u64()?,
+                public_key: std.enc.hex_decode_vec(entry.field("public_key")?.as_str()?)?,
+            })
+        } else {
+            let .Some(id) = entry.next_elem()? else { fail BadExpectation {} }
+            let digest = key_id(std.enc.hex_decode_vec(id.as_str()?)?)?
+            let .Some(code) = entry.next_elem()? else { fail BadExpectation {} }
+            let algorithm = code.as_u64()?
+            let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
+            let public_key = std.enc.hex_decode_vec(value.as_str()?)?
+            if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
+            keys.held_keys.push(gts.HeldKey { key_id: digest, algorithm, public_key: move public_key })
+        }
+    }
+    .Some(move keys)
+}
+
+priv fn read_capacity(cap: std.json.Cursor) -> gts.Capacity fails { std.json.Bad } {
+    gts.Capacity {
+        stored_bytes_per_frame: cap.field("stored_bytes_per_frame")?.as_u64()?,
+        decoded_bytes_per_frame: cap.field("decoded_bytes_per_frame")?.as_u64()?,
+        labelling_units: cap.field("labelling_units")?.as_u64()?,
+        cryptographic_units: cap.field("cryptographic_units")?.as_u64()?,
+        labelled_lines: cap.field("labelled_lines")?.as_u64()?,
+        decoded_bytes_per_read: cap.field("decoded_bytes_per_read")?.as_u64()?,
+        items_per_read: cap.field("items_per_read")?.as_u64()?,
+        rebuilt_bytes_per_read: cap.field("rebuilt_bytes_per_read")?.as_u64()?,
+        formed_bytes_per_read: cap.field("formed_bytes_per_read")?.as_u64()?,
+        labelled_bytes_per_read: cap.field("labelled_bytes_per_read")?.as_u64()?,
+    }
+}
+
+/// A stopped P7 invocation supplies raw keys and capacity outside the
+/// result. Defer cases that require the forward schedule.
+priv fn budget_stop(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor, expected: str,
+) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+    let cap = c.field("capacity")?
+    if cap.field("access")?.as_str()? != "whole" {
+        if cap.field("access")?.as_str()? == "forward" && c.opt_field("stream_points")? is .Some(_) {
+            let input = forward_input(dir, c)?
+            link_points(mut run, c, input, read_capacity(cap)?, name, false)?
+        }
+        skip(mut run, "the stop requires forward access")
+        return
+    }
+    let labelling = expected.starts_with("830100")
+    let offered = offered_keys(c)?
+    let signal = if c.opt_field("read")? is .Some(read) { read.opt_str("signal")? } else { Option<str>.None }
+    if signal is .Some(value) && value != "observed at the first debit" { fail BadExpectation {} }
+    if signal is .None && !labelling && offered is .None { fail BadExpectation {} }
+    let keys = offered ?? gts.VerificationKeys {}
+    let input = load(dir, c.field("input_file")?.as_str()?)?
+    let options = gts.ReadOptions { capacity: read_capacity(cap)? }
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    let flag = Shared.new_atomic(signal is .Some(_))
+    let result = provide { gts.ReadSignal.Flag(move flag) } {
+        read_signalled(input, options, keys, sealing)?
+    }
+    let encoded = std.bytes.Bytes.new()
+    if result is .Err(stop) { stop.encode(mut encoded) }
+    if signal is .Some(_) { run.cancellations += 1 }
+    else if labelling { run.label_stops += 1 } else { run.crypto_stops += 1 }
+    let wanted = std.enc.hex_decode_vec(expected)?
+    if encoded.view_of() != wanted.view_of() {
+        let label = c.str_or("label", "")?
+        run.lines.push_str("mismatch stop $name [$label] expected $expected actual ${std.enc.hex_str(encoded)}\n")
+        if signal is .Some(_) { run.cancellation_errors += 1 }
+        else if labelling { run.label_errors += 1 } else { run.stop_errors += 1 }
+    }
+}
+
+/// Parse the raw caller lists without changing order or duplicates.
+priv fn sealing_input(c: std.json.Cursor, mut keys: gts.SealingInput) fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let .Some(read) = c.opt_field("read")? else { return }
+    let .Some(input) = read.opt_field("sealing_input")? else { return }
+    if input.kind()? == .Array {
+        let empty = input
+        if empty.next_elem()? is .Some(_) { fail BadExpectation {} }
+        return
+    }
+    let entries = input.field("segment_keys")?
+    while entries.next_elem()? is .Some(item) {
+        let entry = item
+        if entry.kind()? == .Object {
+            keys.segment_keys.push(gts.SegmentKey {
+                key_id: key_id(std.enc.hex_decode_vec(entry.field("key_id")?.as_str()?)?)?,
+                segment_key: key_id(std.enc.hex_decode_vec(entry.field("segment_key")?.as_str()?)?)?,
+            })
+        } else {
+            let .Some(id) = entry.next_elem()? else { fail BadExpectation {} }
+            let digest = key_id(std.enc.hex_decode_vec(id.as_str()?)?)?
+            let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
+            let key = key_id(std.enc.hex_decode_vec(value.as_str()?)?)?
+            if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
+            keys.segment_keys.push(gts.SegmentKey { key_id: digest, segment_key: key })
+        }
+    }
+    let recipients = input.field("recipient_keys")?
+    while recipients.next_elem()? is .Some(item) {
+        let entry = item
+        if entry.kind()? == .Object {
+            keys.recipient_keys.push(gts.RecipientKey {
+                suite: entry.field("suite")?.as_u64()?,
+                recipient_key_id: key_id(std.enc.hex_decode_vec(entry.field("recipient_key_id")?.as_str()?)?)?,
+                seed: key_id(std.enc.hex_decode_vec(entry.field("seed")?.as_str()?)?)?,
+            })
+        } else {
+            let .Some(code) = entry.next_elem()? else { fail BadExpectation {} }
+            let suite = code.as_u64()?
+            let .Some(id) = entry.next_elem()? else { fail BadExpectation {} }
+            let digest = key_id(std.enc.hex_decode_vec(id.as_str()?)?)?
+            let .Some(value) = entry.next_elem()? else { fail BadExpectation {} }
+            let seed = key_id(std.enc.hex_decode_vec(value.as_str()?)?)?
+            if entry.next_elem()? is .Some(_) { fail BadExpectation {} }
+            keys.recipient_keys.push(gts.RecipientKey { suite, recipient_key_id: digest, seed })
+        }
+    }
+}
+
+priv fn sealed_read(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput, both: bool = false,
+) -> Result<gts.Report, gts.ReadStopped> fails { BadExpectation } {
+    provide { gts.ReadSignal.Clear } {
+        if both {
+            match generation_read(input,options,keys,sealing)? {
+                .Ok(.Current(report)) => .Ok(move report)
+                .Ok(.First(_)) => { fail BadExpectation {} }
+                .Err(stop) => .Err(stop)
+            }
+        } else { read_signalled(input, options, keys, sealing)? }
+    }
+}
+
+priv fn read_signalled(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> Result<gts.Report, gts.ReadStopped> needs { gts.ReadSignal } fails { BadExpectation } {
+    let report = gts.read_cancellable(input, options, keys, sealing) catch {
+        gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move report)
+}
+
+priv fn sealed_observation(
+    input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys, sealing: gts.SealingInput,
+) -> Result<gts.WholeObservation, gts.ReadStopped> fails { BadExpectation } {
+    let observation = provide { gts.ReadSignal.Clear } {
+        gts.observe_with_marks(input, options.capacity, options.marks, keys, sealing)?
+    } catch {
+        gts.SealingInputRefused { reason, index } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move observation)
+}
+
+priv fn secure_policy(c: std.json.Cursor) -> gts.SecurePolicy fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let ids = c.field("required_key_ids")?
+    let algorithms = c.field("acceptable_algorithms")?
+    let keys: Vec<[u8; 32]> = []
+    let codes: Vec<u64> = []
+    while ids.next_elem()? is .Some(id) { keys.push(key_id(std.enc.hex_decode_vec(id.as_str()?)?)?) }
+    while algorithms.next_elem()? is .Some(code) { codes.push(code.as_u64()?) }
+    gts.SecurePolicy {
+        version: c.field("version")?.as_u64()?, required_key_ids: move keys, acceptable_algorithms: move codes,
+        frame_scope: c.field("frame_scope")?.as_u64()?, sealed_content: c.field("sealed_content")?.as_u64()?,
+        tail: c.field("tail")?.as_u64()?, checkpoint_kind: c.field("checkpoint_kind")?.as_u64()?,
+    }
+}
+
+/// The result in a substitution case describes the observed source.
+/// Keep the candidate separate for the independent P7-145 check.
+priv fn observed_read(
+    dir: str, c: std.json.Cursor, input: [u8], options: gts.ReadOptions, keys: gts.VerificationKeys,
+    mut error: Option<str>, mut acceptance_error: Option<str>, sealing: gts.SealingInput,
+) -> Result<gts.Report, gts.ReadStopped> needs { std.sys.Fs } fails {
+    std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation,
+} {
+    let source = c.opt_str("observation_result_file")?
+    if source == .None && c.opt_str("observed_digest")? == .None && c.opt_field("observed_length")? is .None
+        && c.opt_str("acceptance_result")? == .None {
+        return sealed_read(input, options, keys, sealing)?
+    }
+    if options.failure != .None { fail BadExpectation {} }
+    let observation = if source is .Some(path) {
+        let bytes = load(dir, path)?
+        sealed_observation(bytes, options, keys, sealing)?
+    } else {
+        sealed_observation(input, options, keys, sealing)?
+    }
+    let observation = match observation { .Ok(o) => move o, .Err(stop) => return .Err(stop) }
+    let digest = observation.digest()
+    let expected = std.enc.hex_decode_vec(c.field("observed_digest")?.as_str()?)?
+    if observation.length() != c.field("observed_length")?.as_u64()? || digest[..] != expected {
+        error = .Some("observation length or digest")
+    }
+    if c.opt_str("acceptance_result")? is .Some(encoded) {
+        let policy = secure_policy(c.field("policy")?)?
+        let checkpoint = std.enc.hex_decode_vec(c.field("checkpoint")?.as_str()?)?
+        let decision = observation.accept(input, policy, checkpoint)
+        let actual = std.bytes.Bytes.new()
+        decision.encode(mut actual)
+        let wanted = std.enc.hex_decode_vec(encoded)?
+        if wanted.view_of() != actual.view_of() {
+            acceptance_error = .Some("expected $encoded actual ${std.enc.hex_str(actual)}")
+        }
+        if source is .Some(_) && (decision.decision != .Refused || decision.findings.len() != 1
+            || decision.findings[0].code != .ObservationNotBound) {
+            error = .Some("observation refusal")
+        }
+    } else if try { observation.check_binding(input)? } is .Err(_) { error = .Some("observation binding") }
+    .Ok(observation.into_report())
+}
+
+/// A sealing refusal is independent of the file. Give the reader
+/// zero bytes and require the exact refusal before a report can exist.
+priv fn input_refusal(mut run: Run, c: std.json.Cursor, expected: std.json.Cursor) fails {
+    std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let refusal = expected.field("sealing_input_refused")?
+    let index = refusal.field("index")?.as_u64()?
+    let code = refusal.field("reason")?.as_str()?
+    let keys = gts.SealingInput {}
+    defer keys.wipe()
+    sealing_input(c, mut keys)?
+    let cap = c.field("capacity")?
+    let units = cap.field("cryptographic_units")?.as_u64()?
+    let options = gts.ReadOptions { capacity: gts.Capacity { cryptographic_units: units } }
+    let verification = offered_keys(c)? ?? gts.VerificationKeys {}
+    run.input_refusals += 1
+    let _ = gts.read_with_sealing(b"", options, verification, keys) catch {
+        gts.SealingInputRefused { reason, index: at } => {
+            let actual = match reason {
+                .DuplicateSegmentKey => "duplicate_segment_key"
+                .DuplicateRecipientKey => "duplicate_recipient_key"
+                .RecipientKeyMismatch => "recipient_key_mismatch"
+            }
+            if code != actual || index != at || expected.field("bytes_read")?.as_u64()? != 0 {
+                run.refusal_errors += 1
+            }
+            return
+        }
+        stop => {
+            run.lines.push_str("mismatch sealing refusal expected $code at $index actual $stop\n")
+            run.refusal_errors += 1
+            return
+        }
+    }
+    run.lines.push_str("mismatch sealing refusal expected $code at $index actual read result\n")
+    run.refusal_errors += 1
+}
+
+/// P8-60 refuses an invalid length at the writer's public-key boundary.
+priv fn wrap_refusal(mut run: Run, c: std.json.Cursor) fails { std.json.Bad, BadExpectation } {
+    let expected = c.field("result")?
+    if !expected.field("error_of_the_wrap_call")?.as_bool()? || expected.field("entry_written")?.as_bool()? {
+        fail BadExpectation {}
+    }
+    run.wrap_refusals += 1
+    if !invalid_recipient(c)? { run.wrap_errors += 1 }
+}
+
+priv fn invalid_recipient(c: std.json.Cursor) -> bool fails { std.json.Bad, BadExpectation } {
+    let request = c.field("writer_request")?
+    let size = request.field("recipient_public_key_length")?.as_u64()?
+    if request.field("operation")?.as_str()? != "wrap"
+        || request.field("recipient_public_key")?.as_str()? != "bytes of $size zero octets"
+        || size != 1215 && size != 1217 {
+        fail BadExpectation {}
+    }
+    let bytes: Vec<u8> = Vec.filled(size, 0)
+    let result = try { gts.WrapRecipient.new(bytes)? }
+    result is .Err(.InvalidRecipientKey)
+}
+
+priv fn tally_record(mut tally: Tally, mut lines: std.bytes.Bytes, name: str, result: RecordMatch) {
+    match result {
+        .Exact => tally.exact_records += 1
+        .Different(offset) => {
+            tally.different_records += 1
+            lines.push_str("read_result mismatch $name at byte $offset\n")
+        }
+        .Unavailable(reason) => {
+            tally.unavailable_records += 1
+            lines.push_str("read_result unavailable $name $reason\n")
+        }
+        .DifferentParameters => tally.other_parameters += 1
+    }
+}
+
+/// Some P5 cases store the original bytes separately. Positions refer
+/// to the damaged input, up to and including the first frame after resumption.
+priv struct Companion {
+    file: str
+    positions: Vec<u64> = []
+}
+
+priv fn repair_companion(name: str, list: std.json.Cursor) -> Option<Companion> fails {
+    std.json.Bad, BadExpectation,
+} {
+    let short = name == "parity-short-run.json"
+    if !short && name != "recover-a.json" && name != "recover-c.json" { return .None }
+    let label = if short { "intact" } else { "repaired-copy" }
+    let scan = list
+    let found: Option<Companion> = .None
+    while scan.next_elem()? is .Some(c) {
+        if c.str_or("label", "")? != label { continue }
+        if found is .Some(_) { fail BadExpectation {} }
+        let original = Companion { file: c.field("input_file")?.as_str()?.clone() }
+        if name == "recover-a.json" {
+            if !c.field("result")?.field("repaired_copy_equals_original")?.as_bool()? { fail BadExpectation {} }
+        } else if name == "recover-c.json" {
+            let positions = c.field("result")?.field("f3_position")?
+            while positions.next_elem()? is .Some(p) { original.positions.push(p.as_u64()?) }
+            if original.positions.len() != 3 { fail BadExpectation {} }
+        }
+        found = .Some(move original)
+    }
+    if found is .None { fail BadExpectation {} }
+    move found
+}
+
+priv fn same_positions(report: gts.Report, expected: [u64]) -> bool {
+    if report.segments.is_empty() || report.segments[0].frames.len() < expected.len() { return false }
+    for i in 0..expected.len() {
+        if report.segments[0].frames[i].position != expected[i] { return false }
+    }
+    true
+}
+
+priv fn run_case(
+    mut run: Run, dir: str, name: str, c: std.json.Cursor, companion: Option<Companion>,
+) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+    let expected = if c.opt_str("read_result")? is .Some(stored) {
+        std.enc.hex_decode_vec(stored)?
+    } else if c.opt_str("read_result_file")? is .Some(file) {
+        load(dir, file)?
+    } else {
+        if c.opt_str("read_stopped")? is .Some(stop) && (stop == "83010109" || stop == "83010105" || stop == "83010101" || stop == "83010102"
+            || stop == "83010003" || stop == "83010004" || stop == "83010006" || stop == "8102") {
+            budget_stop(mut run, dir, name, c, stop)?
+        } else if c.opt_str("answer")? is .Some(_) && c.opt_field("query")? is .Some(_) {
+            sparse_case(mut run, dir, name, c)?
+        } else if name == "payload-reference.json" || name.starts_with("ser-") || name.starts_with("hctx-") || name == "resync-marker.json"
+            || name == "resync-writer-fits.json" || name == "boundary-hint-embedded.json"
+            || name == "preimage-stored.json" || name == "preimage-identity.json" {
+            wire_case(mut run, dir, name, c)?
+        } else if name.starts_with("chunker-") || name == "unit-digest.json" {
+            run.chunk_cases += 1
+            if !chunk_case(dir, c, name)? {
+                let label = c.str_or("label", "")?
+                run.lines.push_str("mismatch chunking or unit digest $name [$label]\n")
+                run.chunk_errors += 1
+            }
+        } else if name == "subject-composite.json" || name == "key-id-composite.json"
+            || name == "sign-composite-reproduce.json" || name == "composite-message-representative.json" {
+            signing_case(mut run, dir, name, c)?
+        } else if name == "p8-aead-kat.json" || name == "p8-key-schedule.json"
+            || name == "p8-hmac-kat.json" || name == "xwing-kat.json" {
+            record_sealing(mut run, name, c, check_sealing_case(name, c)?)?
+        } else if name == "p8-wrap-pk-length.json" {
+            wrap_refusal(mut run, c)?
+        } else if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
+            && result.opt_field("sealing_input_refused")? is .Some(_) {
+            input_refusal(mut run, c, result)?
+        } else if c.opt_field("append_outcome")? is .Some(outcome) {
+            let input = load(dir, c.field("input_file")?.as_str()?)?
+            compare_append(mut run, name, c, input, outcome)?
+        } else {
+            skip(mut run, "the case stores no read result")
+        }
+        return
+    }
+    let reader = reader_of(expected)?
+    if reader.access == 2 {
+        let input = forward_input(dir, c)?
+        forward_wire_case(mut run, name, c, expected, input, reader.capacity)?
+        skip(mut run, "complete forward read result")
+        return
+    }
+    if reader.access != 1 {
+        skip(mut run, "the read is not of the whole input")
+        return
+    }
+    let options = gts.ReadOptions { capacity: reader.capacity.clone(), marks: reader.marks, failure: failure_of(c)? }
+    let source = ""
+    let prefix: Option<u64> = .None
+    if c.opt_str("input_file")? is .Some(path) {
+        source = path.clone()
+    } else if c.opt_field("input_cut")? is .Some(cut) {
+        source = cut.field("file")?.as_str()?.clone()
+        prefix = .Some(cut.field("length")?.as_u64()?)
+    } else if c.opt_field("input_edit")? is .Some(_) {
+        skip(mut run, "the input requires edits")
+        return
+    } else {
+        fail BadExpectation {}
+    }
+    let full = std.path.join(dir, source)
+    if !std.sys.Fs.exists(full)? && !std.sys.Fs.exists("$full.zst")? {
+        run.unavailable = true
+        skip(mut run, "missing input $source")
+        return
+    }
+    let input = load(dir, source)?
+    if prefix is .Some(n) {
+        if n > input.len() { fail BadExpectation {} }
+        input.truncate(n)
+    }
+    if c.opt_field("append_outcome")? is .Some(outcome) {
+        compare_append(mut run, name, c, input, outcome)?
+    } else if name == "append-check-recovery-resumed.json" {
+        compare_append(mut run, name, c, input, c.field("result")?)?
+    }
+    let binding_error: Option<str> = .None
+    if offered_keys(c)? is .Some(raw) { reader.keys = move raw }
+    let current = reader.registry == gts.REGISTRY_VERSION
+    let acceptance_error: Option<str> = .None
+    let sealing = gts.SealingInput {}
+    defer sealing.wipe()
+    sealing_input(c, mut sealing)?
+    if name == "p8-seal-kat.json" && current {
+        let exact = seal_example(input, sealing)?
+        record_sealing(mut run, name, c, exact)?
+    }
+    let compact: Option<CompactMatch> = .None
+    let outcome = if compaction_expected(dir, name, c)? is .Some(wanted) {
+        compacted_read(input, options, reader.keys, sealing, c, wanted, mut compact)?
+    } else { observed_read(dir, c, input, options, reader.keys, mut binding_error, mut acceptance_error, sealing)? }
+    if outcome is .Err(stop) {
+        let label = c.str_or("label", "")?
+        let group = if current { "current" } else { "historical" }
+        run.lines.push_str("mismatch $group $name [$label] unexpected $stop\n")
+        if current { run.current.mismatched += 1 } else { run.historical.mismatched += 1 }
+        return
+    }
+    let .Ok(report) = outcome else { fail BadExpectation {} }
+    let o = compare(expected, report)?
+    let tally = if current {
+        std.mem.replace(mut run.current, Tally {})
+    } else {
+        std.mem.replace(mut run.historical, Tally {})
+    }
+    if c.opt_field("result")? is .Some(result) && result.kind()? == .Object
+        && result.opt_field("delivered")? is .Some(delivered) {
+        tally.deliveries += 1
+        if !same_delivery(delivered, report)? {
+            tally.delivery_errors += 1
+            note_difference(mut o, "delivered content differs")
+        }
+    }
+    if current && round_trip(input, options, reader.keys, sealing, report) is .Some(same) {
+        tally.round_trips += 1
+        if !same {
+            tally.round_trip_errors += 1
+            note_difference(mut o, "canonical head or digest changed after compaction")
+        }
+    }
+    if compact is .Some(result) {
+        match result {
+            .Exact => { tally.compact_exact += 1 }
+            .SameHead => { tally.compact_heads += 1 }
+            .EarlierOpener => { tally.compact_earlier += 1 }
+            .Different => {
+                tally.compact_errors += 1
+                note_difference(mut o, "compaction result differs")
+            }
+        }
+    }
+    if c.opt_str("observed_digest")? is .Some(_) {
+        tally.observations += 1
+        if c.opt_str("observation_result_file")? is .Some(_) { tally.binding_refusals += 1 }
+        if binding_error is .Some(message) {
+            tally.observation_errors += 1
+            note_difference(mut o, message)
+        }
+    }
+    if c.opt_str("acceptance_result")? is .Some(_) {
+        tally.acceptance_checks += 1
+        if acceptance_error is .Some(message) {
+            let label = c.str_or("label", "")?
+            tally.acceptance_errors += 1
+            run.lines.push_str("acceptance mismatch $name [$label] $message\n")
+            note_difference(mut o, "secure acceptance")
+        }
+    }
+    if name.starts_with("resync-filler-table-") && o.difference == .None {
+        if report.segments.is_empty() { fail BadExpectation {} }
+        let last = report.segments[report.segments.len() - 1]
+        check_filler(mut o, input, last.offset, c.field("label")?.as_str()?, options)?
+        tally.restarts += 1
+    }
+    if name == "append-filler-limits.json" && c.opt_field("result")? is .Some(result) {
+        let n = result.field("filler")?.as_u64()?
+        if report.filler != n { note_difference(mut o, "append filler expected $n actual ${report.filler}") }
+        tally.filler_checks += 1
+    }
+    tally.canonical_levels += o.canonical_levels
+    tally.canonical_errors += o.canonical_errors
+    tally.signature_checks += o.signature_checks
+    tally.signature_errors += o.signature_errors
+    tally.authenticity_checks += o.authenticity_checks
+    tally.authenticity_errors += o.authenticity_errors
+    tally.resolution_checks += o.resolution_checks
+    tally.resolution_errors += o.resolution_errors
+    tally.index_checks += o.index_checks
+    tally.index_errors += o.index_errors
+    tally.repair_checks += o.repair_checks
+    tally.repair_errors += o.repair_errors
+    let label = c.str_or("label", "")?
+    let group = if current { "current" } else { "historical" }
+    tally_record(mut tally, mut run.lines, "$group $name [$label]", o.result)
+    if o.signature_errors > 0 || o.authenticity_errors > 0 {
+        run.lines.push_str("P6 mismatch $group $name [$label] ${o.signature_errors} signature lists, ${o.authenticity_errors} segments\n")
+    }
+    if o.resolution_errors > 0 {
+        run.lines.push_str("resolution mismatch $group $name [$label] ${o.resolution_errors} of ${o.resolution_checks}\n")
+    }
+    if o.index_errors > 0 {
+        run.lines.push_str("index finding mismatch $group $name [$label] ${o.index_errors} of ${o.index_checks}\n")
+    }
+    if o.repair_errors > 0 {
+        run.lines.push_str("repair finding mismatch $group $name [$label] ${o.repair_errors} of ${o.repair_checks}\n")
+    }
+    let path = c.opt_str("repaired_copy_file")?
+    if companion is .Some(original) && (o.accepted || name != "parity-short-run.json") {
+        if path is .Some(file) {
+            if file != original.file { fail BadExpectation {} }
+        }
+        path = .Some(original.file.clone())
+        if !original.positions.is_empty() {
+            tally.position_checks += 1
+            if !same_positions(report, original.positions) {
+                tally.position_errors += 1
+                run.lines.push_str("recovery positions differ $group $name [$label]\n")
+                note_difference(mut o, "recovery positions differ")
+            }
+        }
+    }
+    if path is .Some(file) {
+        let wanted = load(dir, file)?
+        tally.copies += 1
+        if report.repaired_copy is .Some(copy) {
+            if copy != wanted {
+                tally.wrong_copies += 1
+                run.lines.push_str("repair bytes differ $group $name [$label]\n")
+                note_difference(mut o, "repaired bytes differ")
+            }
+            if c.opt_str("repaired_copy_read_result")? is .Some(result) {
+                let .Ok(fresh) = sealed_read(copy, options, reader.keys, sealing)? else { fail BadExpectation {} }
+                let repaired = compare(std.enc.hex_decode_vec(result)?, fresh)?
+                tally.copy_reads += 1
+                tally_record(mut tally, mut run.lines, "$group $name [$label] repaired copy", repaired.result)
+                if repaired.difference is .Some(what) {
+                    tally.wrong_reads += 1
+                    run.lines.push_str("repaired read mismatch $group $name [$label] $what\n")
+                    if o.difference == .None { o.difference = .Some("repaired copy $what") }
+                    o.extra_registry += repaired.extra_registry
+                    if repaired.other_difference is .Some(other) { note_difference(mut o, "repaired copy $other") }
+                }
+                o.beyond += repaired.beyond
+                o.compared_digests += repaired.compared_digests
+                o.digest_errors += repaired.digest_errors
+                o.unsupported_digests += repaired.unsupported_digests
+            }
+        } else {
+            tally.wrong_copies += 1
+            run.lines.push_str("missing repaired copy $group $name [$label]\n")
+            note_difference(mut o, "missing repaired copy")
+        }
+    } else if o.repair_checks > 0 && report.end != .NotRead && o.accepted != (report.repaired_copy is .Some(_)) {
+        note_difference(mut o, "repaired copy presence")
+    }
+    tally.beyond += o.beyond
+    if o.digest_errors > 0 {
+        run.lines.push_str("digest mismatch $group $name [$label] ${o.digest_errors} of ${o.compared_digests}\n")
+    }
+    tally.digest_errors += o.digest_errors
+    tally.compared_digests += o.compared_digests
+    if o.unsupported_digests > 0 {
+        run.lines.push_str("unsupported digests $group $name [$label] ${o.unsupported_digests}\n")
+    }
+    tally.unsupported_digests += o.unsupported_digests
+    if o.difference is .Some(what) {
+        tally.mismatched += 1
+        if o.extra_registry > 0 {
+            if o.other_difference is .Some(other) {
+                run.lines.push_str("additional difference $group $name [$label] $other\n")
+            } else { tally.registry_only += 1 }
+        }
+        run.lines.push_str("mismatch $group $name [$label] $what\n")
+    } else {
+        tally.matched += 1
+    }
+    if current { run.current = move tally } else { run.historical = move tally }
+}
+
+priv fn run_file(
+    mut run: Run, dir: str, name: str,
+) needs { std.sys.Fs } fails { std.json.Bad, std.sys.IoError, std.compress.zstd.Error, std.Malformed, BadExpectation } {
+    let text = std.sys.Fs.read(std.path.join(dir, name))?
+    let doc = std.json.Cursor.new(text)
+    let .Some(list) = doc.opt_field("cases")? else { return }
+    let companion = repair_companion(name, list)?
+    let cases = list
+    while cases.next_elem()? is .Some(c) {
+        if companion is .Some(_) && c.str_or("label", "")? == "repaired-copy"
+            && c.opt_field("read_result")? is .None && c.opt_field("read_result_file")? is .None {
+            continue
+        }
+        if name == "range-roots-1-17.json" || name.starts_with("proof-")
+            && (c.opt_field("proof_file")? is .Some(_) || c.opt_field("proofs")? is .Some(_)) {
+            proof_case(mut run, dir, name, c) catch {
+                _ => { fail BadExpectation {} }
+            }
+            if c.opt_field("read_result")? is .None && c.opt_field("read_result_file")? is .None { continue }
+        }
+        if name == "gf-tables.json" || name == "gf-toy.json" || name == "parity-matrix.json" || name == "parity-span-full.json" {
+            parity_case(mut run, name, c)?
+        } else if name == "collection-search.json" { collection_case(mut run, dir, c)? }
+        else if name == "source-index.json" || name == "segment-summary.json" || name == "string-index.json" {
+            skip(mut run, "the job replay compares the complete result")
+        }
+        else { run_case(mut run, dir, name, c, companion)? }
+    }
+}
+
+/// A description file, or an input that it names, that cannot be read.
+priv struct Unreadable { name: str }
+
+priv fn run_part(mut run: Run, dir: str) needs { std.sys.Fs } fails { Unreadable } {
+    if dir.ends_with(".json") {
+        let parent = std.path.parent(dir) catch { _ => { fail Unreadable { name: dir.clone() } } }
+        let name = std.path.relative(parent, dir)
+        run_file(mut run, parent, name) catch { _ => { fail Unreadable { name: dir.clone() } } }
+        return
+    }
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch { _ => { fail Unreadable { name: dir.clone() } } }
+    for e in entries {
+        if e.name.ends_with(".json") { names.push(e.name.clone()) }
+    }
+    names.sort()
+    for name in names {
+        run_file(mut run, dir, name) catch { _ => { fail Unreadable { name: name.clone() } } }
+    }
+}
+
+priv fn push_tally(mut out: std.bytes.Bytes, part: str, group: str, t: Tally) {
+    let matched = t.matched
+    let mismatched = t.mismatched
+    let beyond = t.beyond
+    if t.exact_records + t.different_records + t.unavailable_records + t.other_parameters > 0 {
+        out.push_str("$part $group read_result: ${t.exact_records} exact, ${t.different_records} differing, ${t.unavailable_records} unavailable, ${t.other_parameters} different parameters\n")
+    }
+    if t.registry_only > 0 {
+        out.push_str("$part $group mismatches with only extra registry findings: ${t.registry_only}\n")
+    }
+    if t.observations > 0 {
+        out.push_str("$part $group observations: ${t.observations} compared, ${t.binding_refusals} expected refusals, ${t.observation_errors} mismatched\n")
+    }
+    if t.acceptance_checks > 0 {
+        out.push_str("$part $group secure acceptance: ${t.acceptance_checks} compared, ${t.acceptance_errors} mismatched\n")
+    }
+    if t.deliveries > 0 {
+        out.push_str("$part $group content order: ${t.deliveries} compared, ${t.delivery_errors} mismatched\n")
+    }
+    if t.round_trips > 0 {
+        out.push_str("$part $group canonical round trips: ${t.round_trips} compared, ${t.round_trip_errors} mismatched\n")
+    }
+    if t.compact_exact + t.compact_heads + t.compact_earlier + t.compact_errors > 0 {
+        out.push_str("$part $group compaction: ${t.compact_exact} exact, ${t.compact_heads} same head with different storage, ${t.compact_earlier} equal in content to an output with an earlier opener, ${t.compact_errors} mismatched\n")
+    }
+    if t.canonical_levels > 0 {
+        out.push_str("$part $group canonical levels: ${t.canonical_levels} compared, ${t.canonical_errors} mismatched\n")
+    }
+    if t.signature_checks > 0 {
+        out.push_str("$part $group signatures: ${t.signature_checks} nonempty lists compared, ${t.signature_errors} mismatched\n")
+    }
+    if t.authenticity_checks > 0 {
+        out.push_str("$part $group authenticity: ${t.authenticity_checks} segments compared, ${t.authenticity_errors} mismatched\n")
+    }
+    if t.resolution_checks > 0 {
+        out.push_str("$part $group resolution findings: ${t.resolution_checks} frames compared, ${t.resolution_errors} mismatched\n")
+    }
+    if t.index_checks > 0 {
+        out.push_str("$part $group index findings: ${t.index_checks} frames compared, ${t.index_errors} mismatched\n")
+    }
+    if t.repair_checks > 0 {
+        out.push_str("$part $group repair findings: ${t.repair_checks} frames compared, ${t.repair_errors} mismatched\n")
+    }
+    if t.copies > 0 {
+        out.push_str("$part $group repaired bytes: ${t.copies} expected, ${t.wrong_copies} different or missing\n")
+    }
+    if t.position_checks > 0 {
+        out.push_str("$part $group recovery position lists: ${t.position_checks} compared, ${t.position_errors} mismatched\n")
+    }
+    if t.copy_reads > 0 {
+        out.push_str("$part $group repaired reads: ${t.copy_reads} compared, ${t.wrong_reads} mismatched\n")
+    }
+    if t.restarts > 0 { out.push_str("$part $group filler and restart bytes: ${t.restarts} compared\n") }
+    if t.filler_checks > 0 { out.push_str("$part $group filler lengths: ${t.filler_checks} compared\n") }
+    out.push_str("$part $group: $matched matched, $mismatched mismatched, $beyond expected findings of other layers\n")
+    out.push_str("$part $group digests: ${t.compared_digests} compared, ${t.unsupported_digests} unsupported, ${t.digest_errors} mismatched\n")
+}
+
+priv fn Run.has_errors(r: Run) -> bool {
+    r.current.mismatched > 0 || r.wire_errors > 0 || r.geometry_errors > 0 || r.collection_errors > 0 || r.proof_errors > 0
+        || r.append_errors > 0
+        || r.stop_errors > 0 || r.cancellation_errors > 0 || r.label_errors > 0 || r.refusal_errors > 0
+        || r.wire_failures > 0 || r.wire_payload_errors > 0 || r.prefix_errors > 0
+        || r.link_errors > 0 || r.arrival_errors > 0 || r.recovery_errors > 0 || r.sparse_errors > 0 || r.chunk_errors > 0 || r.signing_errors > 0 || r.sealing_errors > 0 || r.wrap_errors > 0
+}
+
+priv fn Run.has_checks(r: Run) -> bool {
+    r.current.matched + r.current.mismatched + r.wire + r.wire_files + r.recoveries + r.sparse_cases + r.chunk_cases + r.geometry + r.collections
+        + r.proofs + r.produced + r.appends + r.crypto_stops
+        + r.cancellations + r.label_stops + r.input_refusals + r.wrap_refusals + r.sealing_cases + r.signing_cases > 0
+}
+
+/// Exit with 1 for a current read or standalone operation mismatch and
+/// with 2 for unreadable input or a selection without such checks.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln("usage: conformance VECTORS (PART|DESCRIPTION.json)... | conformance VECTORS --chunking | conformance VECTORS --jobs FILE | conformance DOCS --outline PART...")
+        return 2
+    }
+    if args.len() > 2 && args[1] == "--outline" {
+        return check_outline(args[0],args[2..]) catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read the specification outline")
+                return 2
+            }
+        }
+    }
+    if args.len() == 3 && args[1] == "--jobs" {
+        let path = encoder_path() catch {
+            _ => {
+                std.sys.Stdio.eprintln("GTS_ZSTD_REFERENCE requires the working x86-64 zstd 1.5.7 reference filter")
+                return 2
+            }
+        }
+        return provide { ReferenceFilter(move path) } { observations(args[0], args[2])? } catch {
+            _ => {
+                std.sys.Stdio.eprintln("cannot read the corpus manifest, job list or output")
+                return 2
+            }
+        }
+    }
+    if args.len() == 2 && args[1] == "--chunking" { return chunking(args[0]) }
+    let status: u8 = 0
+    for i in 1..args.len() {
+        let part = args[i]
+        let run = Run { not_run: std.OrderedMap.new(), lines: std.bytes.Bytes.new() }
+        if try { run_part(mut run, std.path.join(args[0], part))? } is .Err(e) {
+            std.sys.Stdio.eprintln("$part: cannot read ${e.name}")
+            return 2
+        }
+        push_tally(mut run.lines, part, "current", run.current)
+        push_tally(mut run.lines, part, "historical", run.historical)
+        if run.wire > 0 {
+            run.lines.push_str("$part wire: ${run.wire} cases, ${run.wire_errors} mismatched\n")
+        }
+        if run.wire_files > 0 {
+            run.lines.push_str("$part forward framing: ${run.wire_frames} frames in ${run.wire_files} cases, ${run.wire_links} links, ${run.wire_failures} mismatched cases\n")
+        }
+        if run.wire_payloads > 0 {
+            run.lines.push_str("$part forward payloads: ${run.wire_payloads} checked, ${run.wire_payload_errors} mismatched\n")
+        }
+        if run.prefixes > 0 {
+            run.lines.push_str("$part forward prefixes: ${run.prefixes} checked, ${run.prefix_errors} mismatched\n")
+        }
+        if run.link_points > 0 {
+            run.lines.push_str("$part stream points: ${run.link_points} checked, ${run.point_links} links, ${run.link_errors} mismatched points\n")
+        }
+        if run.arrival_points > 0 {
+            run.lines.push_str("$part stream arrivals: ${run.arrival_points} checked, ${run.arrival_items} items, ${run.arrival_errors} mismatched points\n")
+        }
+        if run.recoveries > 0 {
+            run.lines.push_str("$part forward recovery: ${run.recoveries} cases, ${run.recovery_errors} mismatched\n")
+        }
+        if run.sparse_cases > 0 {
+            run.lines.push_str("$part sparse reads: ${run.sparse_cases} cases, ${run.sparse_errors} mismatched\n")
+        }
+        if run.chunk_cases > 0 {
+            run.lines.push_str("$part chunking and unit digests: ${run.chunk_cases} cases, ${run.chunk_errors} mismatched\n")
+        }
+        if run.geometry > 0 {
+            run.lines.push_str("$part parity geometry: ${run.geometry} cases, ${run.geometry_errors} mismatched\n")
+        }
+        if run.collections > 0 {
+            run.lines.push_str("$part collections: ${run.collections} cases, ${run.collection_errors} mismatched\n")
+        }
+        if run.proofs + run.produced > 0 {
+            run.lines.push_str("$part proofs: ${run.proofs} findings, ${run.produced} encodings and roots, ${run.proof_errors} mismatched\n")
+        }
+        if run.signing_cases > 0 {
+            run.lines.push_str("$part signing: ${run.signing_cases} compared, ${run.signing_errors} mismatched\n")
+        }
+        if run.sealing_cases > 0 {
+            run.lines.push_str("$part sealing: ${run.sealing_cases} compared, ${run.sealing_errors} mismatched\n")
+        }
+        if run.wrap_refusals > 0 {
+            run.lines.push_str("$part wrap refusals: ${run.wrap_refusals} compared, ${run.wrap_errors} mismatched\n")
+        }
+        if run.input_refusals > 0 {
+            run.lines.push_str("$part sealing refusals: ${run.input_refusals} compared, ${run.refusal_errors} mismatched\n")
+        }
+        if run.label_stops > 0 {
+            run.lines.push_str("$part labelling stops: ${run.label_stops} compared, ${run.label_errors} mismatched\n")
+        }
+        if run.cancellations > 0 {
+            run.lines.push_str("$part cancellations: ${run.cancellations} compared, ${run.cancellation_errors} mismatched\n")
+        }
+        if run.crypto_stops > 0 {
+            run.lines.push_str("$part cryptographic stops: ${run.crypto_stops} compared, ${run.stop_errors} mismatched\n")
+        }
+        if run.appends > 0 {
+            run.lines.push_str("$part append outcomes: ${run.appends} compared, ${run.append_errors} mismatched\n")
+        }
+        for j in 0..run.not_run.len() {
+            let .Some(reason) = run.not_run.key_view_at(j) else { break }
+            let n = run.not_run.get_cloned(reason) ?? 0
+            run.lines.push_str("$part not run: $n, $reason\n")
+        }
+        if try { std.sys.Stdio.write_out(run.lines)? } is .Err(_) { return 2 }
+        if run.has_errors() && status == 0 { status = 1 }
+        if run.unavailable || !run.has_checks() {
+            std.sys.Stdio.eprintln("$part: missing input or no current reads or standalone operations checked")
+            status = 2
+        }
+    }
+    status
+}
+
+priv fn encoder_path() -> str needs { std.sys.Env, std.sys.Process } fails { BadExpectation } {
+    let path = std.os.env("GTS_ZSTD_REFERENCE") ?? ""
+    if path.is_empty() { return "" }
+    let version = std.sys.command(path)
+    version.args.push("--version")
+    let machine = std.sys.command("uname")
+    machine.args.push("-m")
+    let arch: Option<std.sys.Output> = try { std.sys.Process.run(machine)? }
+    let build: Option<std.sys.Output> = try { std.sys.Process.run(version)? }
+    let .Some(cpu) = arch else { fail BadExpectation {} }
+    let .Some(lib) = build else { fail BadExpectation {} }
+    if cpu.stdout.trim() != "x86_64" || lib.stdout.trim() != "10507" { fail BadExpectation {} }
+    move path
+}
+
+priv fn compress_reference(path: str, bytes: [u8]) -> Vec<u8> needs { std.sys.Process } fails {
+    std.sys.IoError, BadExpectation,
+} {
+    let config = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(std.sys.command(path), config)?
+    let output = std.bytes.Bytes.new()
+    let transfer = try {
+        child.write_all(bytes)?
+        child.close_stdin()
+        while child.read_stdout_some(mut output)? > 0 {}
+    }
+    if transfer is .Err(e) {
+        child.abort()
+        fail e
+    }
+    let status = child.close_exit()?
+    if status != (.Code { code: 0 }) || output.len() == 0 { fail BadExpectation {} }
+    output.into_vec()
+}
+
+priv layer ReferenceFilter(move path: str): gts.ReferenceEncoder needs { std.sys.Process } {
+    fn held() -> bool { !path.is_empty() }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { try { compress_reference(path, bytes)? } }
+}

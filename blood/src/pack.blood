@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+@derive(Copy)
+priv struct PackedUnit {
+    digest: [u8; 32]
+    member: u64
+    start: u64
+    length: u64
+}
+
+/// A noncanonical pack under construction. Each declaration contributes its own
+/// unit bodies and directory entries. The writer supplies the envelope and chain.
+pub struct Pack {
+    priv keys: gts.hash.Contexts
+    priv count: u64 = 0
+    priv units: u64 = 0
+    priv locations: Vec<PackedUnit> = []
+    priv directory: std.bytes.Bytes
+    priv bodies: std.bytes.Bytes
+}
+
+/// An empty pack.
+pub fn Pack.new() -> Pack {
+    Pack {
+        keys: gts.hash.Contexts.new(), directory: std.bytes.Bytes.new(), bodies: std.bytes.Bytes.new(),
+    }
+}
+
+/// Add a nonempty chunk without declaring a blob or value. An empty
+/// chunk fails before any directory entry or body is added.
+pub fn Pack.chunk(mut p: Pack, bytes: [u8]) -> [u8; 32] fails { Refused } {
+    if bytes.len() == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    let name = p.keys.unit_digest(bytes)
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 1)
+    put_bytes(mut content, name)
+    pack_member(mut p, CHUNK, name, content, bytes)
+    name
+}
+
+/// Adds one blob, including an empty blob, cut by the P4 fingerprint.
+pub fn Pack.blob(mut p: Pack, bytes: [u8], media: Option<str>) -> [u8; 32] {
+    let lengths = chunk_lengths(bytes)
+    if lengths.len() < 2 {
+        let digest = p.keys.unit_digest(bytes)
+        let content = std.bytes.Bytes.new()
+        put_array(mut content, 2)
+        put_bytes(mut content, digest)
+        put_media(mut content, media)
+        pack_member(mut p, BLOB, digest, content, bytes)
+        return digest
+    }
+    pack_entries(mut p, RECIPE, bytes, lengths, media)
+}
+
+/// Adds a value and its units. An empty value is refused without adding any member.
+pub fn Pack.value(mut p: Pack, bytes: [u8]) -> [u8; 32] fails { Refused } {
+    if bytes.len() == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    pack_entries(mut p, VALUE, bytes, chunk_lengths(bytes), .None)
+}
+
+priv fn pack_member(mut p: Pack, kind: u64, digest: [u8; 32], content: std.bytes.Bytes, body: [u8]) {
+    put_array(mut p.directory, 3)
+    put_uint(mut p.directory, kind - CHUNK + 1)
+    p.directory.push_bytes(content)
+    put_uint(mut p.directory, body.len())
+    if kind == CHUNK || kind == BLOB {
+        p.locations.push(PackedUnit { digest, member: p.count, start: p.bodies.len(), length: body.len() })
+        p.units += body.len()
+    }
+    p.bodies.push_bytes(body)
+    p.count += 1
+}
+
+priv fn pack_entries(mut p: Pack, kind: u64, bytes: [u8], lengths: [u64], media: Option<str>) -> [u8; 32] {
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, lengths.len())
+    let at: u64 = 0
+    for n in lengths {
+        let unit = bytes[at..at + n]
+        let digest = p.keys.unit_digest(unit)
+        let chunk = describe_unit(digest, unit.len(), mut payload)
+        pack_member(mut p, CHUNK, digest, chunk, unit)
+        at += n
+    }
+    let digest = p.keys.unit_digest(bytes)
+    let content = describe_entries(kind, digest, bytes.len(), lengths.len(), media)
+    pack_member(mut p, kind, digest, content, payload)
+    digest
+}
+
+priv fn pack_fields(p: Pack) -> (std.bytes.Bytes, std.bytes.Bytes) {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_uint(mut content, p.count)
+    put_uint(mut content, p.units)
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, 2)
+    put_array(mut payload, p.count)
+    payload.push_bytes(p.directory)
+    put_bytes(mut payload, p.bodies)
+    (move content, move payload)
+}
+
+/// Writes one complete pack and returns its frame identifier. No frame is
+/// written for an empty directory, which fails with out_of_range.
+pub fn Writer.pack(mut w: Writer, move p: Pack) -> [u8; 32] fails { Refused } {
+    if p.count == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    write_pack(mut w, p)
+}
+
+priv fn write_pack(mut w: Writer, p: Pack) -> [u8; 32] {
+    let fields = pack_fields(p)
+    make_room(mut w, 1)
+    for entry in p.locations {
+        w.locations.push(PackLocation { digest: entry.digest, frame: w.peaks.count - 1, member: entry.member })
+    }
+    emit(mut w, PACK, fields.0, fields.1)
+}

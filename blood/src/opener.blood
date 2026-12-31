@@ -1,0 +1,338 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The most bytes and the most marks of a resync item. The byte bound is also the charge of a
+/// resync candidate.
+const RESYNC_MAX: u64 = 4096
+const RESYNC_MARKS_MAX: u64 = 64
+
+/// The fields of an opener that a reader uses, as far as its grammar let them be read.
+priv struct OpenerFields {
+    registry_version: u64 = 0
+    hash_algorithm: u64 = 0
+    profile: Option<u64> = .None
+    canonical: Option<u64> = .None
+    previous_head: Option<gts.cbor.Span> = .None
+    ordinal: u64 = 0
+    offset: Option<u64> = .None
+    past: Option<gts.cbor.Span> = .None
+    marks_ignored: u64 = 0
+    hostile_scope: bool = false
+    hostile_ranges: Vec<gts.cbor.Span> = []
+    identifier: gts.cbor.Span
+    /// The first byte after element 9 of a resync item.
+    body_end: u64 = 0
+}
+
+priv fn no_fields() -> OpenerFields { OpenerFields { identifier: gts.cbor.Span { from: 0, to: 0 } } }
+
+priv fn refuse(at: u64, reason: Reason) fails { gts.cbor.Violation } {
+    fail gts.cbor.Violation { at, reason }
+}
+
+/// Whether this reader computes the links of a segment with the fields `f`.
+priv fn holds_hash(f: OpenerFields) -> bool { f.hash_algorithm == 1 }
+
+/// Reads a digest whose length is known only when the reader holds the hash algorithm.
+priv fn read_digest(d: [u8], mut at: u64, held: bool) -> gts.cbor.Span fails { gts.cbor.Violation } {
+    if held { gts.cbor.read_fixed(d, mut at, 32)? } else { gts.cbor.read_bytes(d, mut at)? }
+}
+
+/// Reads the registry version, the hash algorithm and the profile.
+priv fn read_claims(d: [u8], mut at: u64, mut f: OpenerFields) fails { gts.cbor.Violation } {
+    let start = at
+    f.registry_version = gts.cbor.read_uint(d, mut at)?
+    if f.registry_version == 0 { refuse(start, .OutOfRange)? }
+    start = at
+    f.hash_algorithm = gts.cbor.read_uint(d, mut at)?
+    if f.hash_algorithm == 0 || f.hash_algorithm > 1 && !foreign_registry(f.registry_version) {
+        refuse(start, .UnregisteredValue)?
+    }
+    if gts.cbor.read_option(d, mut at)? {
+        start = at
+        let profile = gts.cbor.read_uint(d, mut at)?
+        if profile == 0 { refuse(start, .UnregisteredValue)? }
+        f.profile = .Some(profile)
+    }
+}
+
+priv fn read_lineage(d: [u8], mut at: u64, mut f: OpenerFields) fails { gts.cbor.Violation } {
+    if !gts.cbor.read_option(d, mut at)? { return }
+    gts.cbor.read_record(d, mut at, 2)?
+    let head = read_digest(d, mut at, holds_hash(f))?
+    let start = at
+    f.ordinal = gts.cbor.read_uint(d, mut at)?
+    if f.ordinal == 0 { refuse(start, .OutOfRange)? }
+    f.previous_head = .Some(head)
+}
+
+priv fn read_generation(d: [u8], mut at: u64) fails { gts.cbor.Violation } {
+    let start = at
+    if gts.cbor.read_uint(d, mut at)? != 2 { refuse(start, .OutOfRange)? }
+}
+
+/// Reads a header into `f`. A violation leaves in `f` the fields before it.
+priv fn read_header(d: [u8], from: u64, mut f: OpenerFields) fails { gts.cbor.Violation } {
+    let at = from
+    gts.cbor.read_record(d, mut at, 7)?
+    let _ = gts.cbor.read_uint(d, mut at)?
+    read_generation(d, mut at)?
+    read_claims(d, mut at, mut f)?
+    if gts.cbor.read_option(d, mut at)? {
+        let start = at
+        let form = gts.cbor.read_uint(d, mut at)?
+        f.canonical = .Some(form)
+        if form == 0 || form > 1 && !foreign_registry(f.registry_version) {
+            refuse(start, .UnregisteredValue)?
+        }
+    }
+    read_lineage(d, mut at, mut f)?
+}
+
+/// Reads elements 0 to 7 of a resync item and moves `at` past them.
+priv fn read_resync_place(d: [u8], mut at: u64, mut f: OpenerFields) fails { gts.cbor.Violation } {
+    gts.cbor.read_record(d, mut at, 11)?
+    let _ = gts.cbor.read_uint(d, mut at)?
+    read_generation(d, mut at)?
+    let start = at
+    let marker = gts.cbor.read_bytes(d, mut at)?
+    if d[marker.from..marker.to] != gts.hash.SCAN_PATTERN[4..] { refuse(start, .OutOfRange)? }
+    read_claims(d, mut at, mut f)?
+    read_lineage(d, mut at, mut f)?
+    f.offset = .Some(gts.cbor.read_uint(d, mut at)?)
+}
+
+/// Reads elements 8 to 10 of a resync item from `at`.
+priv fn read_resync_rest(
+    mut w: gts.cbor.Walker, d: [u8], mut at: u64, mut f: OpenerFields,
+) fails { gts.cbor.Violation } {
+    if gts.cbor.read_option(d, mut at)? {
+        f.past = .Some(read_digest(d, mut at, holds_hash(f))?)
+    }
+    let marks = gts.cbor.read_array(d, mut at)?
+    let previous = gts.cbor.Span { from: at, to: at }
+    for i in 0..marks {
+        let start = at
+        check_mark_form(d, start)?
+        if i == RESYNC_MARKS_MAX { refuse(start, .OutOfRange)? }
+        let .Complete { end } = w.walk(d, start) else {
+            // The bytes end inside the mark; a violation before that point comes first.
+            gts.cbor.check_closed(d, start, d.len())?
+            fail gts.cbor.Violation { at: d.len(), reason: .WrongLength }
+        }
+        if i > 0 && !precedes(d[previous.from..previous.to], d[start..end]) {
+            refuse(start, .UnorderedOrRepeated)?
+        }
+        gts.cbor.check_closed(d, start, end)?
+        if !mark_applies(d, start, end, mut f) { f.marks_ignored += 1 }
+        previous = gts.cbor.Span { from: start, to: end }
+        at = end
+    }
+    f.body_end = at
+    f.identifier = read_digest(d, mut at, holds_hash(f))?
+}
+
+/// Requires an array with a uint first at `start`, the form of a mark. An array of another form
+/// breaks the rule at its own first byte.
+priv fn check_mark_form(d: [u8], start: u64) fails { gts.cbor.Violation } {
+    let at = start
+    if gts.cbor.read_array(d, mut at)? == 0 { refuse(start, .WrongType)? }
+    if gts.cbor.read_head(d, at) is .Whole(h) && h.major != gts.cbor.UINT { refuse(start, .WrongType)? }
+}
+
+/// Reads a mark whose bytes keep the closed grammar and tells whether it applies to this reader.
+priv fn mark_applies(d: [u8], from: u64, to: u64, mut f: OpenerFields) -> bool {
+    match try { read_mark(d[..to], from, mut f)? } {
+        .Ok(applies) => applies
+        .Err(_) => false
+    }
+}
+
+priv fn read_mark(d: [u8], from: u64, mut f: OpenerFields) -> bool fails { gts.cbor.Violation } {
+    let offset = f.offset ?? 0
+    let range: Option<gts.cbor.Span> = .None
+    let at = from
+    let fields = gts.cbor.read_array(d, mut at)?
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if tag == 0 || tag > 3 { return false }
+    if fields != (if tag == 1 { 4u64 } else if tag == 2 { 5 } else { 2 }) { return false }
+    let target_fields = gts.cbor.read_array(d, mut at)?
+    if target_fields == 0 { return false }
+    let target = gts.cbor.read_uint(d, mut at)?
+    if target == 2 && target_fields == 3 {
+        let first = gts.cbor.read_uint(d, mut at)?
+        let length = gts.cbor.read_uint(d, mut at)?
+        if length == 0 || first > offset || length > offset - first { return false }
+        range = .Some(gts.cbor.Span { from: first, to: first + length })
+    } else if target != 1 || target_fields != 1 || tag != 1 {
+        return false
+    }
+    if tag == 1 {
+        let strains = gts.cbor.read_uint(d, mut at)?
+        if strains == 0 || strains > LAST_CAPACITY_FIELD { return false }
+        let last: u64 = 0
+        for i in 0..gts.cbor.read_array(d, mut at)? {
+            gts.cbor.read_record(d, mut at, 2)?
+            let field = gts.cbor.read_uint(d, mut at)?
+            if field <= last || field > LAST_CAPACITY_FIELD { return false }
+            let _ = gts.cbor.read_uint(d, mut at)?
+            last = field
+        }
+        if range is .Some(span) { f.hostile_ranges.push(span) }
+        else { f.hostile_scope = true }
+    } else if tag == 2 {
+        let finding = gts.cbor.read_uint(d, mut at)?
+        if finding == 0 || finding > LAST_FINDING_CODE { return false }
+        if gts.cbor.read_option(d, mut at)? {
+            let reason = gts.cbor.read_uint(d, mut at)?
+            if reason == 0 || reason > LAST_REASON { return false }
+        }
+        let _ = gts.cbor.read_uint(d, mut at)?
+    }
+    true
+}
+
+/// An opener as judged: its outcome, the reason when it is unreadable, and its fields.
+priv struct OpenerJudgement {
+    outcome: Outcome
+    reason: Option<Reason>
+    fields: OpenerFields
+    resync: bool
+}
+
+/// Judges the complete item `d[from..end]` whose first element is the kind of an opener.
+priv fn judge_opener(mut w: gts.cbor.Walker, d: [u8], from: u64, end: u64, resync: bool) -> OpenerJudgement {
+    let f = no_fields()
+    let read = try {
+        if resync {
+            let at = from
+            read_resync_place(d, mut at, mut f)?
+            read_resync_rest(mut w, d, mut at, mut f)?
+        } else {
+            read_header(d, from, mut f)?
+        }
+    }
+    let reason: Option<Reason> = .None
+    if read is .Err(v) { reason = .Some(v.reason) }
+    if resync && end - from > RESYNC_MAX {
+        // Only a violation within the first bytes of an item that is too long comes before its length.
+        if !(read is .Err(v) && v.at < from + RESYNC_MAX) { reason = .Some(.OutOfRange) }
+    }
+    let outcome = if reason is .Some(_) {
+        Outcome.Unreadable
+    } else if holds_hash(f) {
+        Outcome.Readable
+    } else {
+        Outcome.LinksUnavailable
+    }
+    OpenerJudgement { outcome, reason, fields: f, resync }
+}
+
+/// What the generation of the first item of a file lets a reader do.
+@derive(Copy, Eq)
+priv enum Generation {
+    This
+    Other
+    NoFormat
+}
+
+/// The value of the uint at `at`, whatever the width of its head.
+priv fn loose_uint(d: [u8], mut at: u64) -> Option<u64> {
+    let .Whole(h) = gts.cbor.read_head(d, at) else { return .None }
+    if h.major != gts.cbor.UINT { return .None }
+    at += h.size
+    .Some(h.arg)
+}
+
+/// The value of the uint that is the first element of the array at `at`, whatever the widths of the
+/// two heads, and moves `at` past it.
+priv fn loose_kind(d: [u8], mut at: u64) -> Option<u64> {
+    let .Whole(h) = gts.cbor.read_head(d, at) else { return .None }
+    if h.major != gts.cbor.ARRAY || h.info < 28 && h.arg == 0 { return .None }
+    at += h.size
+    loose_uint(d, mut at)
+}
+
+/// Whether the text at `at` holds `v`, in any form of a text.
+priv fn is_version_key(d: [u8], at: u64) -> bool {
+    let .Whole(h) = gts.cbor.read_head(d, at) else { return false }
+    if h.major != gts.cbor.TEXT { return false }
+    let i = at + h.size
+    if h.info < 28 { return h.arg == 1 && d[i] == 'v' }
+    let found = false
+    while d[i] != 0xff {
+        let .Whole(c) = gts.cbor.read_head(d, i) else { return false }
+        i += c.size
+        if c.arg > 0 {
+            if found || c.arg > 1 || d[i] != 'v' { return false }
+            found = true
+        }
+        i += c.arg
+    }
+    found
+}
+
+/// Whether the complete item at `from` is a header of the first generation or of its grammar.
+priv fn first_version(mut w: gts.cbor.Walker, d: [u8], from: u64) -> Option<u64> {
+    let at = from
+    let .Whole(h) = gts.cbor.read_head(d, at) else { return .None }
+    if h.major == gts.cbor.TAG && h.arg == 55799 {
+        at += h.size
+        let .Whole(inner) = gts.cbor.read_head(d, at) else { return .None }
+        h = inner
+    }
+    if h.major != gts.cbor.MAP { return .None }
+    at += h.size
+    let pairs = if h.info < 28 { h.arg } else { std.u64.MAX }
+    for i in 0..pairs {
+        if d[at] == 0xff { return .None }
+        let key = at
+        let .Complete { end } = w.walk(d, at) else { return .None }
+        at = end
+        if is_version_key(d, key) { return loose_uint(d, mut at) }
+        let .Complete { end: next } = w.walk(d, at) else { return .None }
+        at = next
+    }
+    .None
+}
+
+/// Decides the generation of a file by its complete first item `d[from..end]`.
+priv fn generation(mut w: gts.cbor.Walker, d: [u8], from: u64, end: u64) -> Generation {
+    let at = from
+    if loose_kind(d, mut at) is .Some(k) && (k == HEADER || k == RESYNC) {
+        // An array of one element has no generation: the bytes after it are another item.
+        if at < end && loose_uint(d, mut at) is .Some(g) {
+            return if g < 2 { .NoFormat } else if g == 2 { .This } else { .Other }
+        }
+    }
+    if first_version(mut w, d, from) is .Some(_) { .Other } else { .NoFormat }
+}
+
+/// A tested occurrence starts at the marker's array head. Keep
+/// all field spans local to that occurrence, including on a stream.
+priv struct CandidateHead {
+    fields: OpenerFields
+    after: u64
+}
+
+priv fn candidate_head(d: [u8], offset: u64) -> Option<CandidateHead> {
+    let f = no_fields()
+    let p: u64 = 0
+    if try { read_resync_place(d[..std.num.min(104, d.len())], mut p, mut f)? } is .Err(_) { return .None }
+    if !holds_hash(f) || f.offset != .Some(offset) { return .None }
+    .Some(CandidateHead { fields: move f, after: p })
+}
+
+/// Test shape and identifier only after the charge. Return the number
+/// of bytes to the next item, including the stored identifier.
+priv fn candidate_end(
+    keys: gts.hash.Contexts, mut w: gts.cbor.Walker, d: [u8], move head: CandidateHead,
+) -> Option<u64> {
+    let at = head.after
+    let limit = std.num.min(RESYNC_MAX, d.len())
+    if try { read_resync_rest(mut w, d[..limit], mut at, mut head.fields)? } is .Err(_) { return .None }
+    if keys.resync_id(d[1..head.fields.body_end]) != stored_id(d, head.fields.identifier) { return .None }
+    .Some(at)
+}

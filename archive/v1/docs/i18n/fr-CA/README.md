@@ -10,7 +10,7 @@
 
 GTS, ou `Graph Transport Substrate`, est un format append-only pour transporter des graphes RDF et leurs données associées avec des identifiants de contenu, des segments vérifiables, des signatures optionnelles et des surfaces CLI/API dans plusieurs langages.
 
-Cette page sert d'entrée locale pour le lot de traduction #364. Les termes suivent le [`glossaire de localisation`](../GLOSSARY.md); l'index général de localisation est [`docs/i18n/README.md`](../README.md).
+Cette page sert d'entrée locale pour le premier lot de traduction. Les termes suivent le [`glossaire de localisation`](../GLOSSARY.md); l'index général de localisation est [`docs/i18n/README.md`](../README.md).
 
 ## Documents localisés de ce lot
 
@@ -57,4 +57,4 @@ Cette page sert d'entrée locale pour le lot de traduction #364. Les termes suiv
 
 ## Statut
 
-La spécification, les pages de conformité et les références d'implémentation localisées sont marquées `translated` et demeurent informatives par rapport aux documents anglais. Les autres pages sont marquées `draft` afin de séparer la traduction initiale de la revue finale prévue par #369. Les commandes, chemins, URLs, noms de paquets, identifiants d'API, valeurs JSON, codes de diagnostic et extraits de code doivent rester exactement comme dans les sources anglaises.
+La spécification, les pages de conformité et les références d'implémentation localisées sont marquées `translated` et demeurent informatives par rapport aux documents anglais. Les autres pages sont marquées `draft` afin de séparer la traduction initiale de la revue finale prévue. Les commandes, chemins, URLs, noms de paquets, identifiants d'API, valeurs JSON, codes de diagnostic et extraits de code doivent rester exactement comme dans les sources anglaises.

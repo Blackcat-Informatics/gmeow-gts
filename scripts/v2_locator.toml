@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc.
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+# Non-normative description of the ordinary closing locator, P1 section 2.6.
+# Offsets count bytes from the start of the input. Spans exclude the end.
+specification = "3a7e8cce90091473796894d41b160a57d9e4bbd3"
+suite_sha256 = "69f79ebf549811809264768272f4689260a785bd7cfba571a32832b45499e443"
+registry = 3
+clauses = ["P1-28", "P1-29", "P1-30", "P1-31"]
+
+[locator]
+record_hex = "8203"
+uint_head_hex = "1b"
+argument_bytes = 8
+byte_order = "big"
+distance = "locator.start - target.start"
+
+[target]
+envelope_hex = "8b02"
+frame_types = [15, 21]
+candidate = "complete frame ending at or before locator.start"
+selection = "last preceding eligible frame in the same segment"
+confirmation = "final top-level locator targets the selected frame"
+
+# Findings in precedence order. Suffix recognition emits none.
+[findings.not_deterministic]
+code = "malformed_value"
+numbers = [7, 3]
+
+[findings.index_locator]
+code = "index_claim_failed"
+numbers = [18, 23]
+
+# P7 records the findings but has no suffix field. Check these independent
+# recognition expectations separately. An omitted candidate means no match.
+[jobs."P1/locator-recognised.json#0"]
+candidate = 700
+confirmed = true
+
+[jobs."P1/locator-last-index.json#0"]
+candidate = 144
+confirmed = false
+
+[jobs."P1/locator-last-index.json#1"]
+candidate = 403
+confirmed = true
+
+[jobs."P1/locator-short-form.json#0"]
+confirmed = false
+
+[jobs."P1/locator-lookalike-torn.json#0"]
+candidate = 102
+confirmed = false

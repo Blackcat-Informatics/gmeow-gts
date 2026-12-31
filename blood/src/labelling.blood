@@ -1,0 +1,282 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A computed P7 digest option, or a fold outside the reader's current coverage.
+/// Unsupported also applies when an earlier unsupported fold has unknown weight.
+@derive(Copy, Eq, Show)
+pub enum ContentDigest {
+    Present([u8; 32])
+    Absent
+    Unsupported
+}
+
+/// P3 §6.5 counts occurrences before the union, including nested
+/// candidates whose component ids can be reserved by a later frame.
+priv struct SizeFacts {
+    count: u64 = 0
+    triples: Vec<u64> = []
+    components: Vec<u64> = []
+}
+
+priv fn fold_size(s: Segment) -> u64 {
+    let triples: Set<u64> = Set.new()
+    let count: u64 = 0
+    for i in 0..s.states.len() {
+        if s.report.frames[i].fold != .Folded { continue }
+        if s.facts.get_view(i) is .Some(facts) {
+            for id in facts.size.triples { triples.insert(id) }
+            count = add(count, facts.size.count)
+        }
+        for m in s.states[i].members {
+            if m.kind != CHUNK && m.kind != VALUE { count += 1 }
+        }
+    }
+    if !triples.is_empty() {
+        for i in s.facts.keys_view() {
+            if s.report.frames[i].fold != .Folded { continue }
+            if s.facts.get_view(i) is .Some(facts) {
+                for id in facts.size.components {
+                    if triples.contains(id) { count += 1 }
+                }
+            }
+        }
+    }
+    count
+}
+
+/// L1 tag and two 8-byte lengths, then the constant 40 bytes of the CBOR
+/// record through the digest, the declared length and the media list.
+priv fn record_weight(entry: BlobEntry) -> u64 {
+    let n = 57 + gts.cbor.head_size(entry.length) + gts.cbor.head_size(entry.media_types.len())
+    for media in entry.media_types { n += gts.cbor.head_size(media.len()) + media.len() }
+    n
+}
+
+priv fn blob_line(entry: BlobEntry) -> std.bytes.Bytes {
+    let line = std.bytes.Bytes.new()
+    line.push_byte(0x44)
+    line.push_u64_be(record_weight(entry) - 17)
+    entry.encode_declaration(mut line)
+    line.push_u64_be(0)
+    line
+}
+
+/// Append the P4 blob declaration line used in the labelled set.
+/// The entry carries its distinct media types in canonical order.
+pub fn BlobEntry.encode_declaration(entry: BlobEntry, mut line: std.bytes.Bytes) {
+    line.push_bytes(b"\x82\x03\x84")
+    put_uint(mut line, if entry.state == .External { 2 } else { 1 })
+    line.push_bytes(b"\x82\x01")
+    put_bytes(mut line, entry.digest)
+    put_uint(mut line, entry.length)
+    put_array(mut line, entry.media_types.len())
+    for media in entry.media_types {
+        put(mut line, gts.cbor.TEXT, media.len())
+        line.push_str(media)
+    }
+}
+
+/// A nested triple component is itself a free term node. No descent
+/// through a chain of nested triples is necessary to classify a line.
+priv fn has_leaf(file: Dataset, id: u64) -> bool {
+    let names = file.names.keys_view()
+    if names[id].triple is .Some(t) {
+        return !names[t.subject].source.is_empty() || !names[t.object].source.is_empty() || names[t.object].triple != .None
+    }
+    !names[id].source.is_empty()
+}
+
+priv fn has_graph_leaf(file: Dataset, graph: Option<u64>) -> bool {
+    graph is .Some(id) && has_leaf(file, id)
+}
+
+priv fn has_row_leaf(file: Dataset, q: Quad) -> bool {
+    has_leaf(file, q.subject) || has_leaf(file, q.object) || has_graph_leaf(file, q.graph)
+}
+
+/// L1 §7.6 orders all lines by their complete encodings. Build only
+/// the masked component inputs before the final sequence debit.
+priv fn line_digest(
+    entries: [BlobEntry], dataset: Dataset, graph: GraphFold, nodes: TermNodes,
+    cost: LineCost, mut credit: LabellingCredit, mut labels: OwnLabels,
+) -> ContentDigest needs { ReadSignal } fails { ReadStopped } {
+    let lines: Vec<std.bytes.Bytes> = []
+    let free: Vec<MaskedLine> = []
+    let ground = graph.uses.blanks.is_empty() && graph.uses.nested.is_empty()
+    if ground {
+        final_debit(mut credit, cost)?
+        labels.statistics = .Some(LabellingStatistics { lines: cost.count, weight: cost.weight })
+    }
+    for masked in [true, false] {
+        if ground && masked { continue }
+        for q in graph.quads.keys_view() {
+            if ground || masked == has_row_leaf(dataset, q) {
+                partition_line(mut lines, mut free, statement_line(dataset, q, 0))
+            }
+        }
+        for r in graph.reifiers.items_view() {
+            if ground || masked == (has_leaf(dataset, r.reifier) || has_leaf(dataset, r.triple) || has_graph_leaf(dataset, r.graph)) {
+                partition_line(mut lines, mut free, reifier_line(dataset, r))
+            }
+        }
+        for q in graph.annotations.keys_view() {
+            if !ground && masked != has_row_leaf(dataset, q) { continue }
+            if graph.annotations.get_cloned(q) is .Some(count) {
+                partition_line(mut lines, mut free, statement_line(dataset, q, count))
+            }
+        }
+        for id in graph.empty.keys_view() {
+            if !ground && masked != has_leaf(dataset, id) { continue }
+            let line = MaskedLine {}
+            line.bytes.push_byte(0x43)
+            put_symbol(mut line, dataset, id)
+            partition_line(mut lines, mut free, move line)
+        }
+        for record in graph.records.keys_view() {
+            let held = for slot in record.slots {
+                if slot is .Term(id) && has_leaf(dataset, id) { break true }
+            } else { false }
+            if held == masked { partition_line(mut lines, mut free, entry_line(dataset, record)) }
+        }
+        if masked {
+            for id in graph.uses.nested.items_view() {
+                if dataset.names.keys_view()[id].triple is .Some(t) { free.push(nested_line(dataset, id, t)) }
+            }
+            assert lines.is_empty() && !free.is_empty()
+            if !fix_components(dataset.names.keys_view(), nodes, free, mut lines, cost, mut credit, mut labels)? { return .Unsupported }
+            free.clear()
+        }
+    }
+    assert free.is_empty()
+    for id in graph.values.keys_view() {
+        if graph.values.get_cloned(id) is .Some(kind) { lines.push(value_line(dataset, id, kind)) }
+    }
+    for entry in entries { lines.push(blob_line(entry)) }
+    let digest = canonical_line_digest(mut lines)
+    if labels.capture { labels.digest = .Some(digest) }
+    if graph.held { .Absent } else { .Present(digest) }
+}
+
+priv fn canonical_line_digest(mut lines: Vec<std.bytes.Bytes>) -> [u8; 32] {
+    lines.sort_by { a, b => byte_order(a, b) }
+    let count = std.bytes.Bytes.new()
+    count.push_u64_be(lines.len())
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
+    h.update(count)
+    for line in lines { h.update(line) }
+    h.finish()
+}
+
+priv fn no_label(reason: Reason, step: u8, mut findings: Vec<Finding>) -> ContentDigest {
+    findings.push(Finding { code: .LabellingRefused, reason: .Some(reason), step })
+    sort_findings(mut findings)
+    .Absent
+}
+
+priv fn label_set(
+    entries: [BlobEntry], dataset: Dataset, graph: GraphFold,
+    mut budget: Budget, step: u8, mut findings: Vec<Finding>, mut credit: LabellingCredit, mut labels: OwnLabels,
+) -> ContentDigest needs { ReadSignal } fails { ReadStopped } {
+    let cost = LineCost {}
+    for q in graph.quads.keys_view() {
+        include_line(mut cost, quad_weight(dataset, q))
+    }
+    for q in graph.annotations.keys_view() {
+        include_line(mut cost, 8 + quad_weight(dataset, q))
+    }
+    for id in graph.empty.keys_view() {
+        include_line(mut cost, 1 + term_weight(dataset, id))
+    }
+    for record in graph.records.keys_view() {
+        include_line(mut cost, entry_weight(dataset, record))
+    }
+    for id in graph.values.keys_view() {
+        include_line(mut cost, 23 + term_weight(dataset, id))
+    }
+    for r in graph.reifiers.items_view() {
+        include_line(mut cost, reifier_weight(dataset, r))
+    }
+    for id in graph.uses.nested.items_view() {
+        include_line(mut cost, 36 + term_weight(dataset, id))
+    }
+    for entry in entries {
+        include_line(mut cost, record_weight(entry))
+    }
+    if cost.weight > labels.limits.labelled_bytes_per_read || spend(mut budget, cost.weight) != .None {
+        return no_label(.RefusalWeight, step, mut findings)
+    }
+    let .Some(nodes) = build_nodes(dataset, graph.uses) else {
+        return no_label(.RefusalTermNode, step, mut findings)
+    }
+    if graph.wide_annotations.len() > 0 { return no_label(.RefusalWidth, step, mut findings) }
+    let result = line_digest(entries, dataset, graph, nodes, cost, mut credit, mut labels)?
+    if labels.refusal is .Some(_) { return no_label(.RefusalLimit, step, mut findings) }
+    result
+}
+
+/// The file and each segment have distinct sets, sizes and
+/// refusal outcomes. They share a single cumulative labelled-byte budget.
+priv fn label_folds(
+    mut segments: Vec<Segment>, file: [BlobEntry], dataset: Dataset, capacity: Capacity, mut findings: Vec<Finding>,
+    mut credit: LabellingCredit, mut file_labels: OwnLabels, compacting: Option<CompactScope>,
+) -> ContentDigest needs { ReadSignal } fails { ReadStopped } {
+    let budget = Budget { limit: capacity.labelled_bytes_per_read }
+    let limit = capacity.labelled_lines
+    let total: u64 = 0
+    let supported = true
+    for i in 0..segments.len() {
+        if segments[i].report.outcome != .Readable { continue }
+        check_signal()?
+        let limits = if segments[i].marked { file_labels.limits } else { MarkLimits {} }
+        let size = fold_size(segments[i])
+        segments[i].report.fold_size = .Some(size)
+        total = add(total, size)
+        // Size comes before weight. A refusal here consumes no bytes
+        // and needs no graph resolution, even after an unsupported fold.
+        if size > limit || size > limits.labelled_lines {
+            segments[i].report.content_digest = no_label(.RefusalSize, 15, mut segments[i].report.findings)
+            continue
+        }
+        if budget.refused {
+            segments[i].report.content_digest = no_label(.RefusalWeight, 15, mut segments[i].report.findings)
+            continue
+        }
+        if !segments[i].graph.complete { supported = false }
+        if !supported {
+            segments[i].report.content_digest = .Unsupported
+            continue
+        }
+        let labels = OwnLabels { limits, capture: claimed(segments[i].report) || compacting == .Some(.Segment(i)) }
+        let digest = ContentDigest.Absent
+        let own_findings: Vec<Finding> = []
+        if segments.len() == 1 {
+            segments[i].records = file.len()
+            digest = label_set(file, dataset, segments[i].graph,
+                mut budget, 15, mut own_findings, mut credit, mut labels)?
+        } else {
+            let by_name: Map<DigestKey, u64> = Map.new()
+            let own = collect_blobs(segments[i..i + 1], mut by_name)
+            segments[i].records = own.len()
+            digest = label_set(own, dataset, segments[i].graph,
+                mut budget, 15, mut own_findings, mut credit, mut labels)?
+        }
+        if !own_findings.is_empty() {
+            for f in move own_findings { segments[i].report.findings.push(f) }
+            sort_findings(mut segments[i].report.findings)
+        }
+        segments[i].labels = move labels
+        segments[i].report.content_digest = digest
+    }
+    credit.weight = budget.total
+    check_signal()?
+    if total > limit || total > file_labels.limits.labelled_lines { return no_label(.RefusalSize, 18, mut findings) }
+    if budget.refused { return no_label(.RefusalWeight, 18, mut findings) }
+    if !supported || !dataset.graph.complete { return .Unsupported }
+    credit.own_units = capacity.labelling_units - credit.remaining
+    if credit.stage != .ConverterLabelling { credit.stage = .FileLabelling }
+    let result = label_set(file, dataset, dataset.graph, mut budget, 18, mut findings, mut credit, mut file_labels)?
+    credit.weight = budget.total
+    result
+}

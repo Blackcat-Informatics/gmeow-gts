@@ -11,6 +11,7 @@ bindings:
     - gmeow_gts::v2::reader::read_wire
     - gmeow_gts::v2::reader::Dispatch
     - gmeow_gts::v2::reader::FlagFields
+    - gmeow_gts::v2::decode_header_for_reader
     - gmeow_gts::v2::writer::SegmentWriter::append_structural_index
   tests:
     - gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage
@@ -72,6 +73,7 @@ bindings:
     - gmeow_gts::test_crate::v2_registry_versions::a_frame_that_is_not_decoded_keeps_its_place_for_the_frames_after_it
     - gmeow_gts::test_crate::v2_registry_versions::an_index_after_a_stop_is_refused_for_its_depth
     - gmeow_gts::v2::sealing::members::tests::the_layout_traces_of_a_member_index_are_judged_as_recorded
+    - gmeow_gts::test_crate::v2_registry_versions::the_bytes_before_a_first_resync_item_are_left_out_once
   examples:
     - gmeow_gts::v2::reader::read_wire
 depends: []
@@ -93,6 +95,9 @@ A caller that holds the bytes of a file needs to know which format generation wr
 
 **Framing test.** The framing test judges every item as a reader of registry version 1 does. The content of a frame type that version 1 does not hold is not judged. An opener that only a later reader finds unreadable begins its segment and starts no scan. The items of that segment are delimited and counted. When its hash algorithm is one of version 1, the links, the field rules and the grammar of the closing items still decide where framing is lost in it. The segment reports none of these judgements.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing -->
+
+**Bytes before the first segment.** When a file continues at an accepted resync item, the bytes before that item belong to no segment. The reader reports them as a torn tail or as undelimitable input. The read result counts them once in `left_out` in either case.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::the_bytes_before_a_first_resync_item_are_left_out_once -->
 
 **Malformed envelope.** A frame whose envelope breaks a field rule keeps the results of its link and of its payload. Each of them is judged from the fields that it reads, and the frame is not folded.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_registry_versions::a_malformed_envelope_keeps_the_link_and_payload_results -->
@@ -227,6 +232,7 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_registry_versions::an_opener_that_only_a_later_reader_refuses_keeps_the_framing` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::an_undelimitable_region_at_the_item_limit_is_not_searched` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_registry_versions::an_unknown_frame_does_not_hide_a_contradicted_index` | test | [Contract](#contract) |
+| `gmeow_gts::test_crate::v2_registry_versions::the_bytes_before_a_first_resync_item_are_left_out_once` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::the_storage_of_a_sealed_frame_does_not_decide_its_payload` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_registry_versions::the_storage_of_an_inner_snapshot_is_judged_by_a_reader_that_holds_it` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment` | test | [Contract](#contract) |

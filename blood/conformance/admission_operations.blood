@@ -1,0 +1,234 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn append_admission(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fails { std.json.Bad,BadExpectation } {
+    let predecessor = c.field("predecessor")?.as_str()?
+    let file = gts.Writer.new().finish()
+    if predecessor == "readable" {
+        let header = gts.Writer.new().finish()
+        for b in header { file.push(b) }
+        let r = gts.read(file,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+        let run: u64 = 0
+        let finding: Option<gts.FindingCode> = .None
+        for s in r.segments {
+            for f in s.findings {
+                if f.code == .LineageBegins {
+                    finding = .Some(f.code)
+                    run = 0
+                }
+            }
+            run += 1
+        }
+        let .Some(code) = finding else { return false }
+        out.push_str(",\"header_hex\":\"${std.enc.hex_str(header)}\",\"lineage_finding\":\"${code.label()}\",\"run_segments\":$run")
+        return true
+    }
+    let depth = if predecessor == "readable without lineage" { 0u64 } else {
+        let prefix = "readable with lineage ordinal "
+        if !predecessor.starts_with(prefix) { return false }
+        std.num.parse_u64(predecessor[prefix.len()..]) catch { _ => { fail BadExpectation {} } }
+    }
+    for i in 0..depth {
+        let w = gts.Writer.for_append(mut file,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+        for b in w.finish() { file.push(b) }
+    }
+    let next = gts.Writer.for_append(mut file,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if c.field("operation")?.as_str()? == "checked append with an embedded role 3 frame" {
+        next.authority_body(b"\x80") catch { _ => { fail BadExpectation {} } }
+    }
+    let data = next.finish()
+    let walker = gts.cbor.Walker.new()
+    let .Complete { end } = walker.walk(data,0) else { return false }
+    let fields = record(data,gts.cbor.Span { from: 0,to: end },7)?
+    let value = record(data,fields[6],2)?
+    if number(data,value[0])? != 2 { return false }
+    let lineage = record(data,value[1],2)?
+    let ordinal = number(data,lineage[1])?
+    for b in data { file.push(b) }
+    let r = gts.read(file,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    for s in r.segments {
+        for f in s.findings { if f.code == .LineageMismatch || f.code == .LineageBegins { return false } }
+    }
+    out.push_str(",\"lineage\":\"present\",\"ordinal\":$ordinal")
+    true
+}
+
+priv fn prohibited_positions(s: gts.SegmentReport) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    for f in s.findings {
+        if f.reason == .Some(.ForbiddenCombination) && f.position is .Some(pos) { positions.push(pos) }
+    }
+    for frame in s.frames {
+        for f in frame.findings {
+            if f.reason == .Some(.ForbiddenCombination) && f.position is .Some(pos) { positions.push(pos) }
+        }
+    }
+    positions
+}
+
+priv fn forward_admission(mut out: std.bytes.Bytes,d: [u8],early: bool) -> bool fails { BadExpectation } {
+    let walk = gts.ForwardRead.new(gts.Capacity {})
+    let at: u64 = 0
+    let claims: Vec<u64> = []
+    let before: Vec<u64> = []
+    let protected = false
+    while at < d.len() {
+        let batch = walk.next(d,mut at) catch { _ => { fail BadExpectation {} } }
+        let .Some(b) = batch else { continue }
+        if !b.prohibitions.is_empty() { protected = true }
+        for item in b.items {
+            if item.record.kind != 7 { continue }
+            claims.push(item.record.index)
+            if !protected { before.push(item.record.index) }
+        }
+    }
+    let .Some(r) = terminal_forward(move walk) else { return false }
+    if r.segments.len() != 1 { return false }
+    let s = r.segments[0]
+    let positions = prohibited_positions(s)
+    if positions.is_empty() { return false }
+    out.push_str(",\"positions\":${std.json.encode(positions)},\"reason\":\"${gts.Reason.ForbiddenCombination.label()}\"")
+    if early {
+        let retracted: Vec<u64> = []
+        for id in before { if !claims.contains(id) { retracted.push(id) } }
+        let usable = s.frames[0].fold == .NotContent
+        out.push_str(",\"claims_before_keys\":${std.json.encode(before)},\"claims_retracted\":${std.json.encode(retracted)},\"usable_for_exclusion\":$usable")
+    } else { out.push_str(",\"claims\":${std.json.encode(claims)}") }
+    true
+}
+
+priv fn admission_operation(mut out: std.bytes.Bytes,c: std.json.Cursor,access: str) -> bool fails { std.json.Bad,BadExpectation } {
+    if c.opt_field("inner_type")? is .Some(_) { return inner_admission(mut out,c)? }
+    if c.opt_field("predecessor")? is .Some(_) { return append_admission(mut out,c)? }
+    if access == "sparse" {
+        let indexes = strings(c.field("indexes")?)?
+        for index in indexes {
+            let runs = c.field("type_runs")?
+            let items: Vec<str> = ["header"]
+            while runs.next_elem()? is .Some(row) {
+                let fields = row
+                let kind = next_part(mut fields)?.as_u64()?
+                let n = next_part(mut fields)?.as_u64()?
+                if n != 1 || kind < 17 || kind > 18 { return false }
+                items.push(if kind == 17 { "keys" } else { "sealed" })
+            }
+            items.push(index.clone())
+            items.push("offsets")
+            items.push("locator")
+            let d = gts.admission_example(items,.None) catch { _ => { fail BadExpectation {} } }
+            let q = gts.RangeQuery { segment_end: d.len(),target: .Graph(.None) }
+            let a = provide { gts.RangeSource.Bytes(d),gts.ReadSignal.Clear } {
+                gts.read_by_range(d.len(),move q,gts.Capacity {}) catch { _ => { fail BadExpectation {} } }
+            }
+            if a.reason != .Some(.Sealed) || !a.items.is_empty() { return false }
+        }
+        if indexes.is_empty() { return false }
+        out.push_str(",\"range_status\":\"unknown\",\"reason\":\"sealed\"")
+        return true
+    }
+    let ordinary = c.opt_field("ordinary")? is .Some(_)
+    if !ordinary && c.opt_field("items")? is .None { return false }
+    let items = strings(c.field(if ordinary { "ordinary" } else { "items" })?)?
+    let profile: Option<u64> = .None
+    let options = gts.ReadOptions {}
+    let keys = gts.VerificationKeys {}
+    if c.opt_str("profile")? is .Some(name) {
+        if name == "evidence" {
+            profile = .Some(2)
+            if !options.profiles.select(2,3) { return false }
+            let seeds: [u8;64] = [0;64]
+            let key = gts.SigningKey.from_seeds(mut seeds)
+            defer key.wipe()
+            let held = key.held_key()
+            keys.trusted_keys.push(held.key_id)
+            keys.held_keys.push(move held)
+        } else if name == "stream" {
+            profile = .Some(3)
+            if !options.profiles.select(3,2) { return false }
+        } else { return false }
+    }
+    let member = items.contains("sealed_members")
+    let d = if member {
+        let pack = gts.Pack.new()
+        let _ = pack.blob(b"member",.None)
+        pack.finish_sealed([1;32],[2;32],b"member",0) catch { _ => { fail BadExpectation {} } }
+    } else { gts.admission_example(items,profile) catch { _ => { fail BadExpectation {} } } }
+    if access == "forward" { return forward_admission(mut out,d,items[1] == "structural_index")? }
+    let r = gts.read_with_keys(d,options,keys) catch { _ => { fail BadExpectation {} } }
+    if r.segments.len() != 1 { return false }
+    let s = r.segments[0]
+    let positions = prohibited_positions(s)
+    if member { out.push_str(",\"p8_28_findings\":${std.json.encode(positions)}") }
+    else if ordinary {
+        out.push_str(",\"committed_frames\":${s.committed_frames},\"committed_counted_positions\":${std.json.encode(s.required_positions())}")
+    } else if profile == .Some(2) {
+        if !s.frames[0].authenticated || s.commit_roots.is_empty() { return false }
+        let tail: u64 = 0
+        let check: u64 = 0
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code == .UncommittedTail { tail += f.count ?? 0 }
+                if f.subject is .Some(.ProfileCheck { profile: 2,check: 3 }) { check += f.count ?? 0 }
+            }
+        }
+        out.push_str(",\"uncommitted_tail\":$tail,\"check_3_count\":$check")
+    } else if profile == .Some(3) {
+        let covered = false
+        for frame in s.frames {
+            if frame.frame_type == .Some(16) && frame.findings.is_empty() { covered = true }
+        }
+        for f in s.findings { if f.code == .UnprotectedTail || f.code == .ProfileViolation { covered = false } }
+        out.push_str(",\"final_span_covered\":$covered")
+    } else {
+        let opaque: Vec<u64> = []
+        let checked: Vec<u64> = []
+        for f in s.frames {
+            if f.frame_type != .Some(15) && f.frame_type != .Some(21) { continue }
+            if f.fold == .Opaque(.Malformed) { opaque.push(f.position) }
+            if f.index_compared { checked.push(f.position) }
+        }
+        if positions.is_empty() { return false }
+        out.push_str(",\"positions\":${std.json.encode(positions)},\"reason\":\"${gts.Reason.ForbiddenCombination.label()}\"")
+        out.push_str(",\"opaque_indexes\":${std.json.encode(opaque)},\"r19_indexes\":${std.json.encode(checked)}")
+    }
+    true
+}
+
+/// Step 8 ends before payload operations. Provide complete deterministic
+/// records with the Padmé length for the three storage alternatives.
+priv fn inner_admission(mut out: std.bytes.Bytes,c: std.json.Cursor) -> bool fails { std.json.Bad,BadExpectation } {
+    if c.field("reader_registry_version")?.as_u64()? != gts.REGISTRY_VERSION || c.field("inner_type")?.as_u64()? != 11 { return false }
+    let h = c.field("header_registry_version")?.as_u64()?
+    let reference = c.opt_field("inner_storage_tag")? is .Some(_)
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x86\x0b\x80\x03\x58\x20")
+    let digest = gts.hash.Contexts.new().payload_digest(b"\x82\x02\x80")
+    d.push_bytes(digest)
+    if reference {
+        if c.field("inner_storage_tag")?.as_u64()? != 3 { return false }
+        d.push_bytes(b"\x81\x03")
+    } else {
+        // A case that records no storage concerns the type alone.
+        if c.opt_field("inner_storage")? is .Some(stated) {
+            let storage = stated
+            let tag = next_part(mut storage)?.as_u64()?
+            if tag == 1 { d.push_bytes(b"\x81\x01") }
+            else if tag == 2 && next_part(mut storage)?.as_u64()? == 1 { d.push_bytes(b"\x82\x02\x01") }
+            else { return false }
+            if storage.next_elem()? is .Some(_) { return false }
+        } else { d.push_bytes(b"\x81\x01") }
+    }
+    d.push_bytes(b"\x43\x82\x02\x80")
+    let padding = c.str_or("padding","valid")?
+    if padding == "nonzero" { d.push_byte(1) }
+    d.resize((d.len()+3)/4*4,0)
+    let issue = gts.inner_record_issue(d,h)
+    if issue is .Some(reason) {
+        out.push_str(",\"finding\":\"malformed_value\",\"opaque_reason\":\"malformed\",\"reason\":\"${reason.label()}\"")
+    } else { out.push_str(",\"finding\":null,\"opaque_reason\":null,\"reason\":null") }
+    if reference { out.push_str(",\"reference_lookups\":0") }
+    else if c.opt_field("decompressions")? is .Some(_) { out.push_str(",\"decompressions\":0") }
+    true
+}

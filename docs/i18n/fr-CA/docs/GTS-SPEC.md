@@ -27,15 +27,17 @@ segment, y compris la conversion, la reprise et la forme canonique. Lire chaque 
 antérieur selon son en-tête, même dans un fichier mixte. Pour les signatures de première
 génération, appliquer la grammaire COSE de la section 9.2 de S1.
 
-La version 3 du registre est close selon [P2 §9](../../../v2/P2.md). La conformité à la version 3 englobe les trois
-versions (P7 §5). En l’absence de norme X-Wing définitive, aucune comparaison ne s’applique.
+La version 3 du registre est close selon [P2 §9](../../../v2/P2.md). Toute modification acceptée
+met à jour les tables et le journal dans un même changement. Elle prend effet à la publication de la
+révision qui la consigne. Indiquer cette révision de la spécification et le corpus correspondant
+avec la déclaration de conformité (P7 §5).
 
 Les [exemples](../../../../vectors/v2/examples/INDEX.md) portent sur les sites isolés,
 les justificatifs scellés, la perte d’accès aux clés et les preuves de requêtes privées.
 La [migration vérifiée](../../../../vectors/v2/P12/working-state-handoff/INDEX.md)
 relie deux fichiers de travail P12 sans modifier le format.
 
-La version `2` du registre est volontairement prospective. Sa suite X-Wing fixe exactement la révision préstandard
+La suite X-Wing fixe exactement la révision préstandard
 `draft-connolly-cfrg-xwing-kem-11`; ce choix ne signifie pas que le processus de normalisation externe est terminé. P2 définit
 la comparaison à effectuer lors de la publication d'une spécification X-Wing finale et préserve le sens exact des fichiers
 existants.

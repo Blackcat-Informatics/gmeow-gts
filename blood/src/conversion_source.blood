@@ -1,0 +1,242 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A P9 source stop that precedes building the conversion fold.
+@derive(Eq, Show)
+pub struct SourceStop {
+    pub reason: str
+    pub offset: u64
+}
+
+priv struct LegacyMap {
+    fields: Map<str, gts.cbor.Span> = Map.new()
+    pairs: Vec<(u8, gts.cbor.Span)> = []
+}
+
+/// An item requires a source representation outside the direct map view.
+@derive(Copy)
+pub struct OutsideSourceView {}
+
+priv fn legacy_map(mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64) -> LegacyMap fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = start
+    let .Whole(head) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+    if head.major == 6 && head.arg == 55799 { at += head.size }
+    let .Whole(h) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+    if h.major != 5 || h.info >= 28 || h.size != gts.cbor.head_size(h.arg) { fail OutsideSourceView {} }
+    at += h.size
+    let map = LegacyMap {}
+    let prior = gts.cbor.Span { from: at, to: at }
+    for i in 0..h.arg {
+        let from = at
+        let key = gts.cbor.read_text(d, mut at)?
+        if byte_order(d[prior.from..prior.to], d[from..at]) != .Less { fail OutsideSourceView {} }
+        prior = gts.cbor.Span { from, to: at }
+        let text = std.text.from_utf8_slice(d[key.from..key.to]) catch { _ => { fail OutsideSourceView {} } }
+        let .Complete { end: next } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
+        let omit: u8 = if text == "id" { 1 } else if text == "sig" { 2 } else { 0 }
+        map.fields.insert(text, gts.cbor.Span { from: at, to: next })
+        map.pairs.push((omit, gts.cbor.Span { from, to: next }))
+        at = next
+    }
+    if at != end { fail OutsideSourceView {} }
+    move map
+}
+
+priv fn legacy_digest(d: [u8], map: LegacyMap, header: bool, wide: bool) -> [u8; 32] fails { OutsideSourceView } {
+    let bytes = std.bytes.Bytes.new()
+    let count = map.pairs.len() - 1
+    if !header && map.fields.contains("sig") { count -= 1 }
+    gts.cbor.push_head(mut bytes, 5, count)
+    for pair in map.pairs {
+        if pair.0 == 1 || !header && pair.0 == 2 { continue }
+        source_form(mut bytes, d[pair.1.from..pair.1.to], wide)?
+    }
+    let h = gts.blake3.Hasher.new()
+    h.update(bytes)
+    h.finish()
+}
+
+priv fn legacy_id(d: [u8], map: LegacyMap, key: str) -> [u8; 32] fails { OutsideSourceView, gts.cbor.Violation } {
+    let .Some(field) = map.fields.get_cloned(key) else { fail OutsideSourceView {} }
+    let at = field.from
+    let span = gts.cbor.read_fixed(d, mut at, 32)?
+    let id: [u8; 32] = [0; 32]
+    for i in 0..32 { id[i] = d[span.from + i] }
+    id
+}
+
+priv fn direct_size(d: [u8], map: LegacyMap) -> u64 fails { OutsideSourceView, gts.cbor.Violation } {
+    let .Some(value) = map.fields.get_cloned("d") else { return 0 }
+    let .Whole(h) = gts.cbor.read_head(d, value.from) else { fail OutsideSourceView {} }
+    if h.major != 2 { return value.to - value.from }
+    let at = value.from
+    let bytes = gts.cbor.read_bytes(d, mut at)?
+    bytes.to - bytes.from
+}
+
+/// Inspect the envelope of a deterministic, directly carried S1 source.
+/// None means that the envelope checks give no stop. This does not
+/// establish that the fold is convertible.
+/// Supply deterministic CBOR maps with text keys. A transform or an
+/// unsupported envelope returns OutsideSourceView. Invalid typed fields
+/// return a CBOR violation.
+pub fn source_envelope_stop(d: [u8], capacity: Capacity) -> Option<SourceStop> fails { OutsideSourceView, gts.cbor.Violation } {
+    let items: Vec<(u64, u64)> = []
+    source_envelope(d, capacity, mut items)?
+}
+
+/// Append the offset and length of each item that passes the checks.
+priv fn source_envelope(d: [u8], capacity: Capacity, mut extents: Vec<(u64, u64)>) -> Option<SourceStop>
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let at: u64 = 0
+    let w = gts.cbor.Walker.new()
+    let items = capacity.items_per_read
+    let decoded = capacity.decoded_bytes_per_read
+    let catalog = SourceCatalog {}
+    let terms: Vec<LegacyTerm> = []
+    let ids: Vec<[u8; 32]> = []
+    let prior: Option<[u8; 32]> = .None
+    let layout = FirstLayout {}
+    let segment: u64 = 0
+    if d.is_empty() { return .Some(SourceStop { reason: "source_damaged", offset: 0 }) }
+    while at < d.len() {
+        let limit = SourceStop { reason: "source_exceeds_capacity", offset: at }
+        let damaged = SourceStop { reason: "source_damaged", offset: at }
+        if items == 0 { return .Some(limit) }
+        items -= 1
+        let .Complete { end } = source_extent(mut w, d, at)? else {
+            if d.len() - at > capacity.stored_bytes_per_frame { return .Some(limit) }
+            return .Some(damaged)
+        }
+        if end - at > capacity.stored_bytes_per_frame { return .Some(limit) }
+        let .Whole(h) = gts.cbor.read_head(d, at) else { fail OutsideSourceView {} }
+        if h.major != 5 && h.major != 6 { return .Some(damaged) }
+        let map = legacy_map(mut w, d, at, end)?
+        let header = map.fields.contains("gts") && !map.fields.contains("t")
+        if header && layout.declared && !layout.valid_footer {
+            return .Some(SourceStop { reason: "source_damaged", offset: segment })
+        }
+        let payload = SourcePayload.Direct(0)
+        if header {
+            let .Some(v) = map.fields.get_cloned("v") else { return .Some(damaged) }
+            if d[v.from..v.to] != b"\x01" { return .Some(damaged) }
+        } else {
+            let .Some(previous) = prior else { return .Some(damaged) }
+            payload = source_payload(mut w, d, map, catalog, capacity.decoded_bytes_per_frame)?
+            let size = match payload {
+                .Limit => { return .Some(limit) }
+                .Direct(n) => n
+                .Unavailable | .MissingKey => 0
+                .Decoded(bytes) => bytes.len()
+            }
+            if size > capacity.decoded_bytes_per_frame || size > decoded { return .Some(limit) }
+            decoded -= size
+            if legacy_id(d, map, "prev")? != previous { return .Some(damaged) }
+        }
+        let id = legacy_id(d, map, "id")?
+        if legacy_digest(d, map, header, true)? != id && legacy_digest(d, map, header, false)? != id { return .Some(damaged) }
+        if header { catalog = source_catalog(mut w, d, map)? }
+        if payload is .Unavailable || payload is .MissingKey {
+            return .Some(SourceStop { reason: "source_not_decodable", offset: at })
+        }
+        if header {
+            segment = at
+            layout = FirstLayout { declared: source_string(d, legacy_field(map, "layout")) == .Some("streamable") }
+            if layout.declared && lacks_footer(mut w, d, end)? { return .Some(damaged) }
+        }
+        let rule = if payload is .Decoded(body) && source_string(d,legacy_field(map,"t")) == .Some("blob") {
+            let hash = gts.blake3.Hasher.new()
+            hash.update(body)
+            let rules = SourceRules {}
+            legacy_blob(mut w,d,map,mut rules,.Some(hash.finish()))?
+            rules.first
+        } else if payload is .Decoded(bytes) {
+            let kind = source_string(d, legacy_field(map, "t")) ?? ""
+            let .Complete { end: length } = source_extent(mut w, bytes, 0)? else {
+                return .Some(SourceStop { reason: "source_not_decodable", offset: at })
+            }
+            if length != bytes.len() { return .Some(SourceStop { reason: "source_not_decodable", offset: at }) }
+            legacy_body(mut w,bytes,gts.cbor.Span { from: 0,to: length },kind,mut terms,ids)?
+        } else { legacy_fields(mut w, d, map, header, mut terms,ids)? }
+        let kind = source_string(d,legacy_field(map,"t")) ?? ""
+        if rule < 15 {
+            if layout.declared && kind == "index" && !layout.valid_footer && lacks_footer(mut w,d,end)? {
+                return .Some(SourceStop { reason: "source_damaged", offset: segment })
+            }
+            return .Some(SourceStop { reason: source_reason(rule), offset: at })
+        }
+        if layout.declared && !header && map.fields.contains("d") {
+            if payload is .Decoded(body) {
+                observe_source_layout(mut layout,mut w,body,gts.cbor.Span { from: 0,to: body.len() },kind,terms,ids.len(),true)?
+            } else {
+                observe_source_layout(mut layout,mut w,d,legacy_field(map,"d"),kind,terms,ids.len(),false)?
+            }
+        }
+        if header { ids.clear() } else { ids.push(id) }
+        prior = .Some(id)
+        extents.push((at, end - at))
+        at = end
+    }
+    if layout.declared && !layout.valid_footer { return .Some(SourceStop { reason: "source_damaged", offset: segment }) }
+    .None
+}
+
+/// The absence of an index is a defect at the header. Inspect only
+/// item boundaries and frame types up to the next segment.
+priv fn lacks_footer(mut w: gts.cbor.Walker, d: [u8], start: u64) -> bool fails { OutsideSourceView, gts.cbor.Violation } {
+    let at = start
+    while at < d.len() {
+        let .Complete { end } = source_extent(mut w, d, at)? else { fail OutsideSourceView {} }
+        let m = legacy_map(mut w, d, at, end)?
+        if m.fields.contains("gts") && !m.fields.contains("t") { break }
+        if source_string(d, legacy_field(m, "t")) == .Some("index") { return false }
+        at = end
+    }
+    true
+}
+
+// S1 has no P1 depth limit. For definite items beyond the P1 walker,
+// count the outstanding children. Each requires at least one more byte.
+priv fn source_extent(mut w: gts.cbor.Walker, d: [u8], start: u64) -> gts.cbor.Extent fails { OutsideSourceView } {
+    let result = w.walk(d, start)
+    if !(result is .TooDeep { .. }) { return result }
+    let scan = DeepSource { at: start }
+    deep_source_extent(mut scan,d)?
+}
+
+// Resume only at the start of a head. A partial string or an impossible
+// child count can become complete when the next input slice arrives.
+priv struct DeepSource {
+    at: u64 = 0
+    pending: u64 = 1
+}
+
+priv fn deep_source_extent(mut scan: DeepSource,d: [u8]) -> gts.cbor.Extent fails { OutsideSourceView } {
+    let at = scan.at
+    let pending = scan.pending
+    while pending != 0 {
+        scan.at = at
+        scan.pending = pending
+        let h = match gts.cbor.read_head(d, at) {
+            .Whole(head) => head
+            .Cut => { return .Torn }
+            .Malformed => { return .Undelimitable }
+        }
+        if h.info == 31 { fail OutsideSourceView {} }
+        at += h.size
+        pending -= 1
+        let available = d.len() - at
+        if pending > available { return .Torn }
+        if h.major == 2 || h.major == 3 {
+            if h.arg > available - pending { return .Torn }
+            at += h.arg
+        } else if h.major == 4 || h.major == 5 {
+            let width: u64 = if h.major == 4 { 1 } else { 2 }
+            if h.arg > (available - pending) / width { return .Torn }
+            pending += h.arg * width
+        } else if h.major == 6 { pending += 1 }
+    }
+    .Complete { end: at }
+}

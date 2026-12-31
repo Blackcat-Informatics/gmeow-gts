@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn bundle_options() -> ReadOptions {
+    let checks = ProfileChecks.new()
+    let _ = checks.select(4, 5)
+    ReadOptions { profiles: checks }
+}
+
+priv fn small_file(text: str) -> Vec<u8> {
+    let w = Writer.new()
+    let _ = w.blob(std.bytes.of_str(text), .None)
+    let _ = w.commit()
+    w.finish()
+}
+
+/// A class statement for a new IRI term, whose id is returned.
+priv fn class_term(mut w: Writer, name: str, named: bool) -> u64 fails { Refused } {
+    let term = w.term_base
+    let graph: Option<u64> = if named { .Some(0) } else { .None }
+    w.iri_graph(IriGraph {
+        iris: [name.clone(), RDF_TYPE, NESTED_FILE],
+        quads: [Quad { subject: 0, predicate: 1, object: 2, graph }],
+    })?
+    term
+}
+
+/// Referent kind 1 names a blob, 2 a frame and 3 a state.
+priv fn bind_term(mut w: Writer, term: u64, kind: u8, name: [u8; 32]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x81\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x81\x82\x82\x01")
+    put_uint(mut p, term)
+    p.push_byte(0x82)
+    p.push_byte(kind)
+    if kind == 1 { p.push_bytes(b"\x82\x01") }
+    put_bytes(mut p, name)
+    let _ = emit(mut w, 6, c, p)
+}
+
+priv fn bundle_segment() -> Writer { start_segment(gts.hash.Contexts.new(), false, .None, .Some(4), false) }
+
+priv fn bundle_violations(s: SegmentReport) -> Vec<Finding> {
+    let list: Vec<Finding> = []
+    for f in s.findings { if f.code == .ProfileViolation { list.push(f.clone()) } }
+    list
+}
+
+test "PF-bundle a written nested file has one class statement, one binding and its bytes" {
+    let b = BundleWriter.new()
+    let files = [small_file("a"), small_file("b"), small_file("c")]
+    let pins: Vec<[u8; 32]> = []
+    for i in 0..3 {
+        pins.push(b.nested_file(["urn:a", "urn:b", "urn:c"][i], files[i], .Some("application/octet-stream"))?)
+    }
+    let size = b.w.out.len()
+    assert (try b.nested_file("urn:a", files[0], .None)).ok() is .None
+    let bad: Vec<Vec<u8>> = [Vec.new(), b"plain".to_vec(), b"\xa1\x61v\x01".to_vec(), files[0][..files[0].len() - 1].to_vec()]
+    for bytes in bad { assert (try b.nested_file("urn:d", bytes, .None)).ok() is .None }
+    assert b.w.out.len() == size
+    let bytes = b.finish(.Commit)?
+    let r = read(bytes, bundle_options())?
+    assert faults(r).is_empty() && r.segments[0].registry_version == .Some(3) && r.segments[0].profile == .Some(4)
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    assert nested_terms(fold).len() == 3 && fold.bindings.len() == 3
+    // One depth is read in the order of the encoded names.
+    pins.sort_by { a, b => byte_order(a, b) }
+    assert r.nested_results.len() == 3
+    for i in 0..3 { assert r.nested_results[i].name == pins[i] && r.nested_results[i].depth == 1 }
+}
+
+test "PF-bundle the worked binding and depth finding have the printed bytes" {
+    let b = BundleWriter.new()
+    b.write({ w => w.iri_graph(IriGraph {
+        iris: ["s", "p", "o"], quads: [Quad { subject: 0, predicate: 1, object: 2, graph: .None }],
+    })? })?
+    let pin = b.nested_file("urn:n", small_file("a"), .None)?
+    let record = std.bytes.Bytes.new()
+    record.push_bytes(b"\x82\x82\x01\x03\x82\x01\x82\x01\x58\x20")
+    record.push_bytes(pin)
+    assert record.len() == 42
+    let bytes = b.finish(.Commit)?
+    let seen: u64 = 0
+    for i in 0..bytes.len() - 42 { if bytes[i..i + 42] == record { seen += 1 } }
+    assert seen == 1
+    let d = small_file("deep")
+    for _ in 0..5 { d = outer_bundle(d)? }
+    let r = read(d, bundle_options())?
+    let list = bundle_violations(r.segments[0])
+    assert list.len() == 1
+    let out = std.bytes.Bytes.new()
+    list[0].encode(mut out)
+    assert out == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x04\x82\x02\x05\x81\x01\x81\x01\x81\x01\x82\x02\x01"
+}
+
+test "PF-bundle counts each term at its first failing check only" {
+    let w = bundle_segment()
+    let good = small_file("good")
+    // Check 1: no binding, two bindings, a frame referent and a state referent.
+    let _ = class_term(mut w, "urn:none", false)?
+    let pin = w.blob(good, .None)
+    let twice = class_term(mut w, "urn:twice", false)?
+    bind_term(mut w, twice, 1, pin)
+    bind_term(mut w, twice, 1, [5; 32])
+    let frame = class_term(mut w, "urn:frame", false)?
+    bind_term(mut w, frame, 2, [6; 32])
+    let state = class_term(mut w, "urn:state", false)?
+    bind_term(mut w, state, 3, [7; 32])
+    // Check 2 precedes check 3 for an external blob over the size.
+    for (name, length) in [("urn:large", 4294967297u64), ("urn:limit", 4294967296)] {
+        let digest = w.keys.unit_digest(std.bytes.of_str(name))
+        write_external(mut w, digest, length, .None)
+        let term = class_term(mut w, name, false)?
+        bind_term(mut w, term, 1, digest)
+    }
+    // Check 3: at the limit and external, undeclared, and a recipe without its unit.
+    let absent = class_term(mut w, "urn:absent", false)?
+    bind_term(mut w, absent, 1, [8; 32])
+    let body = std.bytes.Bytes.new()
+    put_array(mut body, 2)
+    let held = describe_unit(w.keys.unit_digest(b"held"), 4, mut body)
+    let _ = emit(mut w, CHUNK, held, b"held")
+    let _ = describe_unit(w.keys.unit_digest(b"gone"), 4, mut body)
+    let name = w.keys.unit_digest(b"heldgone")
+    let _ = emit(mut w, RECIPE, describe_entries(RECIPE, name, 8, 2, .None), body)
+    let part = class_term(mut w, "urn:part", false)?
+    bind_term(mut w, part, 1, name)
+    // Check 4: text, a torn file and a file whose opener has no identifier.
+    let torn = good.clone()
+    torn.push(0x81)
+    let broken = good.clone()
+    broken[4] = 0x40
+    for (iri, bytes) in [("urn:text", b"text".to_vec()), ("urn:torn", torn), ("urn:broken", broken)] {
+        let digest = w.blob(bytes, .Some("application/vnd.example"))
+        let term = class_term(mut w, iri, false)?
+        bind_term(mut w, term, 1, digest)
+    }
+    // A statement in a named graph declares nothing, and a good file passes.
+    let _ = class_term(mut w, "urn:named", true)?
+    let fine = class_term(mut w, "urn:fine", false)?
+    bind_term(mut w, fine, 1, pin)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let r = read(bytes, bundle_options())?
+    assert bundle_violations(r.segments[0]) == [
+        violation(4, 1, .None, .Some(4)), violation(4, 2, .None, .Some(1)),
+        violation(4, 3, .None, .Some(3)), violation(4, 4, .None, .Some(3)),
+    ]
+    // Each dependency that does not resolve keeps the finding of the core.
+    for reason in [Reason.Blob, .Chunk, .Frame, .GraphState] {
+        let seen = false
+        for f in faults(r) { if f.code == .MissingDependency && f.reason == .Some(reason) { seen = true } }
+        assert seen
+    }
+    // A smaller selection runs exactly its prefix of the checks.
+    for n in 1..5 {
+        let checks = ProfileChecks.new()
+        assert checks.select(4, n)
+        assert bundle_violations(read(bytes, ReadOptions { profiles: checks })?.segments[0]).len() == n
+    }
+}
+
+test "PF-bundle a nested read is separate and leaves the outer result as the core gives it" {
+    let child = small_file("child")
+    child[child.len() - 30] ^= 1
+    let b = BundleWriter.new()
+    let _ = b.nested_file("urn:child", child, .None)?
+    let bytes = b.finish(.Commit)?
+    assert !faults(read(child, ReadOptions {})?).is_empty()
+    let r = read(bytes, bundle_options())?
+    let bare = read(bytes, ReadOptions {})?
+    assert faults(r).is_empty() && bare.nested_results.is_empty() && r.nested_results.len() == 1
+    assert bare.segments[0].findings == [Finding { code: .ProfileNotChecked, subject: .Some(.Profile(4)), step: 21 }]
+    assert r.segments[0].findings.is_empty() && r.segments[0].frames.len() == bare.segments[0].frames.len()
+    assert r.content_digest == bare.content_digest && r.segments[0].integrity == bare.segments[0].integrity
+    assert r.segments[0].authenticity == bare.segments[0].authenticity && r.end == bare.end
+    let .Some(a) = r.content else { fail BadIndexFixture {} }
+    let .Some(c) = bare.content else { fail BadIndexFixture {} }
+    assert a.lines.len() == 1 && c.lines.len() == 1 && a.terms.len() == c.terms.len()
+    // The result of the child has its own faults and its own encoding.
+    let state = read(child, ReadOptions { profiles: bundle_options().profiles, capacity: r.nested_results[0].capacity.clone() })?
+    let own = std.bytes.Bytes.new()
+    state.encode(mut own)?
+    assert r.nested_results[0].result is .Ok(encoded) && encoded == own
+}
+
+test "PF-bundle a shared blob is read once at its smallest depth in name order under one allowance" {
+    let shared = small_file("shared")
+    let inner = BundleWriter.new()
+    let _ = inner.nested_file("urn:shared", shared, .None)?
+    let _ = inner.nested_file("urn:only", small_file("only"), .None)?
+    let outer = BundleWriter.new()
+    let _ = outer.nested_file("urn:inner", inner.finish(.Commit)?, .None)?
+    let pin = outer.nested_file("urn:shared", shared, .None)?
+    let _ = outer.nested_file("urn:again", shared, .None)?
+    let bytes = outer.finish(.Commit)?
+    let options = bundle_options()
+    let progress = BundleProgress {}
+    let r = provide { ReadSignal.Clear } {
+        bundle_read(bytes, options, VerificationKeys {}, SealingInput {}, mut progress)?
+    }
+    assert faults(r).is_empty() && r.nested_results.len() == 3
+    let depths: Vec<u64> = []
+    let hits: u64 = 0
+    for n in r.nested_results {
+        depths.push(n.depth)
+        if n.name == pin {
+            hits += 1
+            assert n.depth == 1
+        }
+    }
+    assert depths == [1, 1, 2] && hits == 1
+    assert byte_order(r.nested_results[0].name, r.nested_results[1].name) == .Less
+    // Each child starts with what the reads before it left.
+    let items = options.capacity.items_per_read - r.segments[0].items
+    let decoded = options.capacity.decoded_bytes_per_read
+    for n in r.nested_results {
+        assert n.capacity.items_per_read == items && n.capacity.decoded_bytes_per_read < decoded
+        assert n.capacity.stored_bytes_per_frame == options.capacity.stored_bytes_per_frame
+        assert n.capacity.decoded_bytes_per_frame == options.capacity.decoded_bytes_per_frame
+        assert n.capacity.labelled_lines == options.capacity.labelled_lines
+        decoded = n.capacity.decoded_bytes_per_read
+        items -= if n.name == pin { 3 } else if n.depth == 2 { 3 } else { 10 }
+    }
+    assert progress.remaining.items_per_read == items
+}
+
+test "PF-bundle a capacity-limited nested read judges neither check four nor check five" {
+    let w = Writer.new()
+    let _ = w.blob(Vec.filled<u8>(4096, 7), .None)
+    let _ = w.commit()
+    let d = w.finish()
+    let b = BundleWriter.new()
+    // The child reports a refused frame. Its torn end would fail check 4.
+    d.push(0x81)
+    let pin = b.w.blob(d, .None)
+    let term = class_term(mut b.w, "urn:child", false)?
+    bind_term(mut b.w, term, 1, pin)
+    let bytes = b.finish(.Commit)?
+    let options = bundle_options()
+    assert bundle_violations(read(bytes, options)?.segments[0]) == [violation(4, 4, .None, .Some(1))]
+    options.capacity.decoded_bytes_per_read = 8192
+    let limited = read(bytes, options)?
+    assert limited.nested_results.len() == 1 && bundle_violations(limited.segments[0]).is_empty()
+    // A refused rebuild leaves the bound blob unchecked, and nothing is read.
+    let c = Writer.new()
+    c.out.clear()
+    let s = bundle_segment()
+    let split = s.chunked_blob(small_file("a longer nested file"), 16, .None)?
+    let other = class_term(mut s, "urn:split", false)?
+    bind_term(mut s, other, 1, split)
+    let _ = s.commit()
+    let short = bundle_options()
+    short.capacity.rebuilt_bytes_per_read = 8
+    let r = read(s.finish(), short)?
+    assert r.nested_results.is_empty() && bundle_violations(r.segments[0]).is_empty()
+}
+
+test "PF-bundle reports once in the last readable segment that declares the profile" {
+    let file: Vec<u8> = []
+    for i in 0..3 {
+        let w = if i < 2 { bundle_segment() } else { Writer.new() }
+        let _ = class_term(mut w, ["urn:a", "urn:b", "urn:c"][i], false)?
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read(file, bundle_options())?
+    assert bundle_violations(r.segments[0]).is_empty() && bundle_violations(r.segments[2]).is_empty()
+    assert bundle_violations(r.segments[1]) == [violation(4, 1, .None, .Some(3))]
+}
+
+test "PF-bundle a canonical file differs only by its header and keeps its nested files" {
+    let b = BundleWriter.new()
+    let _ = b.nested_file("urn:a", small_file("a"), .None)?
+    let source = b.finish(.Commit)?
+    let .Written(plain) = compact(source, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+    let .Written(marked) = compact(source, ReadOptions {}, CompactOptions { profile: .Some(4) })?.result else {
+        fail BadIndexFixture {}
+    }
+    let x = read(plain, ReadOptions {})?
+    let y = read(marked, bundle_options())?
+    assert y.segments[0].profile == .Some(4) && y.segments[0].canonical_result.structure == .Verified
+    assert faults(y).is_empty() && y.nested_results.len() == 1 && x.content_digest == y.content_digest
+    assert x.segments[0].frames.len() == y.segments[0].frames.len()
+    for i in 0..x.segments[0].frames.len() {
+        assert x.segments[0].frames[i].frame_type == y.segments[0].frames[i].frame_type
+    }
+    // The nested file has no canonical claim, and the outer claim still holds.
+    let child = read(small_file("a"), ReadOptions {})?
+    assert !child.segments[0].canonical_result.claimed && y.segments[0].canonical_result.claimed
+}
+
+/// A file whose one segment rebuilds ten bytes, copies four prefix bytes and folds one row.
+priv fn charged_file(text: str) -> Vec<u8> fails { Refused } {
+    let w = Writer.new()
+    let row = Quad { subject: 0, predicate: 1, object: 0, graph: .None }
+    w.iri_graph(IriGraph { iris: ["urn:$text", "urn:p"], quads: [row] })?
+    let _ = w.chunked_blob(std.bytes.of_str("rebuilt-$text"), 5, .None)?
+    let _ = w.commit()
+    w.finish()
+}
+
+test "PF-bundle the outer and nested reads share one rebuilt, one formed and one labelled total" {
+    let b = BundleWriter.new()
+    let files = [charged_file("aa")?, charged_file("bb")?]
+    for i in 0..2 { let _ = b.nested_file(["urn:a", "urn:b"][i], files[i], .None)? }
+    let bytes = b.finish(.Commit)?
+    let free = read(bytes, bundle_options())?.nested_results
+    let first = free[0].capacity.clone()
+    let second = free[1].capacity.clone()
+    assert first.rebuilt_bytes_per_read - second.rebuilt_bytes_per_read == 10
+    for kind in 0..3 {
+        // The outer read and the first nested read leave nothing for the second.
+        let options = bundle_options()
+        if kind == 0 { options.capacity.rebuilt_bytes_per_read -= second.rebuilt_bytes_per_read }
+        if kind == 1 { options.capacity.formed_bytes_per_read -= second.formed_bytes_per_read }
+        if kind == 2 { options.capacity.labelled_bytes_per_read -= second.labelled_bytes_per_read }
+        let list = read(bytes, options)?.nested_results
+        assert list.len() == 2
+        let reasons: Vec<Option<Reason>> = []
+        for i in 0..2 {
+            let left = list[i].capacity.clone()
+            if i == 1 {
+                let rest = [left.rebuilt_bytes_per_read, left.formed_bytes_per_read, left.labelled_bytes_per_read]
+                assert rest[kind] == 0
+            }
+            let at: u64 = if gts.hash.Contexts.new().unit_digest(files[0]) == list[i].name { 0 } else { 1 }
+            let alone = read(files[at], ReadOptions { capacity: left })?
+            let reason: Option<Reason> = .None
+            for s in alone.segments {
+                for f in s.findings { if f.code == .LabellingRefused { reason = f.reason } }
+                for frame in s.frames {
+                    for f in frame.findings { if f.code == .ExceedsCapacity { reason = f.reason } }
+                }
+            }
+            reasons.push(reason)
+        }
+        assert reasons[0] == .None
+        assert reasons[1] == .Some([Reason.TotalRebuilt, .TotalFormed, .RefusalWeight][kind])
+    }
+}

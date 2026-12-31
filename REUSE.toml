@@ -10,6 +10,17 @@ SPDX-PackageDownloadLocation = "https://github.com/Blackcat-Informatics/gmeow-gt
 
 [[annotations]]
 path = [
+  "blood/line_witnesses.json",
+  "blood/editorial_lines.json",
+  "blood/author_lines.json",
+  "blood/unresolved_jobs.json",
+  "blood/evidence/p11/*.bin",
+  "blood/evidence/p11/*.cms",
+  "blood/evidence/p11/*.crl",
+  "blood/evidence/p11/*.der",
+  "blood/evidence/p11/*.gts",
+  "blood/evidence/p11/*.json",
+  "blood/evidence/p11/*.tst",
   "go/go.mod",
   "go/go.sum",
   "ts/package.json",
@@ -183,4 +194,9 @@ path = [
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>"
+SPDX-License-Identifier = "MIT OR Apache-2.0 OR MulanPSL-2.0"
+
+[[annotations]]
+path = ["publication/*.sha256", "publication/observations.tsv"]
+SPDX-FileCopyrightText = "2026 Blackcat Informatics® Inc."
 SPDX-License-Identifier = "MIT OR Apache-2.0 OR MulanPSL-2.0"

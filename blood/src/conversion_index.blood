@@ -1,0 +1,69 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn mmr_preimage(name: str, argument: u64, count: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, count)
+    out.push_byte(0x60 + std.bytes.of_str(name).len().to_u8())
+    out.push_str(name)
+    put_uint(mut out, argument)
+    move out
+}
+
+priv fn mmr_hash(data: [u8]) -> [u8; 32] {
+    let hash = gts.blake3.Hasher.new()
+    hash.update(data)
+    hash.finish()
+}
+
+priv fn source_root(ids: [[u8; 32]]) -> [u8; 32] fails { OutsideSourceView } {
+    let peaks: Vec<(u64, [u8; 32])> = []
+    for i in 0..ids.len() {
+        let leaf = mmr_preimage("gts-mmr-leaf-v1", i, 3)
+        put_bytes(mut leaf, ids[i])
+        let hash = mmr_hash(leaf)
+        let height: u64 = 0
+        while !peaks.is_empty() && peaks[peaks.len() - 1].0 == height {
+            let left = peaks.pop() catch { _ => { fail OutsideSourceView {} } }
+            height += 1
+            let parent = mmr_preimage("gts-mmr-parent-v1", height, 4)
+            put_bytes(mut parent, left.1)
+            put_bytes(mut parent, hash)
+            hash = mmr_hash(parent)
+        }
+        peaks.push((height, hash))
+    }
+    let root = mmr_preimage("gts-mmr-root-v1", ids.len(), 3)
+    put_array(mut root, peaks.len())
+    for peak in peaks {
+        put_array(mut root, 2)
+        put_uint(mut root, peak.0)
+        put_bytes(mut root, peak.1)
+    }
+    mmr_hash(root)
+}
+
+priv fn index_matches(mut w: gts.cbor.Walker, d: [u8], span: gts.cbor.Span, ids: [[u8; 32]])
+    -> bool fails { OutsideSourceView, gts.cbor.Violation } {
+    let index = legacy_map(mut w, d, span.from, span.to)?
+    let .Some(field) = index.fields.get_cloned("count") else {
+        return !index.fields.contains("head") && !index.fields.contains("mmr")
+    }
+    if source_major(d, field) != 0 { return false }
+    let at = field.from
+    let count = gts.cbor.read_uint(d, mut at)?
+    if count > ids.len() { return false }
+    if count > 0 && index.fields.contains("head") {
+        let expected: Option<[u8; 32]> = try { legacy_id(d, index, "head")? }
+        let .Some(head) = expected else { return false }
+        if head != ids[count - 1] { return false }
+    }
+    if index.fields.contains("mmr") {
+        let expected: Option<[u8; 32]> = try { legacy_id(d, index, "mmr")? }
+        let .Some(root) = expected else { return false }
+        if root != source_root(ids[..count])? { return false }
+    }
+    true
+}

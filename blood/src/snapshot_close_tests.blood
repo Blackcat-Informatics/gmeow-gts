@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn sample_close(variant: u64, back: u64) -> Vec<u8> {
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x01\x83\x01\x82\x02\x84")
+    put_bytes(mut d, [0u8; 32])
+    put_uint(mut d, variant)
+    for i in 0..2 {
+        if i == 1 { d.push_bytes(b"\x81\x01") }
+        put_array(mut d, 4)
+        put_bytes(mut d, [1u8; 32])
+        put_uint(mut d, back)
+        put_uint(mut d, 100)
+        put_uint(mut d, 12)
+    }
+    let writer = Writer.new()
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 0)
+    let _ = emit(mut writer, SNAPSHOT, content, d)
+    let _ = writer.commit()
+    let distance = writer.out.len()
+    writer.out.push_bytes(b"\x82\x06\x1b")
+    writer.out.push_u64_be(distance)
+    let bytes = Vec.filled<u8>(256, 0)
+    bytes.push_bytes(writer.finish())
+    bytes
+}
+
+test "P10 a cold publication pin needs a valid variant, extent and commit" {
+    for variant in [1u64, 2] {
+        let bytes = sample_close(variant, 267)
+        let .Some(pin) = snapshot_pin(bytes, 212, .None) else { assert false
+            return }
+        assert snapshot_pin(bytes, 212, .Some(256)) == .Some(pin)
+        assert snapshot_pin(bytes, 212, .Some(255)) == .None
+        let last = bytes.len() - 13
+        bytes[last] = bytes[last] ^ 1
+        assert snapshot_pin(bytes, 212, .None) == .None
+    }
+    assert snapshot_pin(sample_close(3, 267), 212, .None) == .None
+    assert snapshot_pin(sample_close(1, 268), 212, .None) == .None
+    assert snapshot_pin(sample_close(1, 99), 212, .None) == .None
+}
+
+test "P3 a clear snapshot is not content and leaves the state of its commit available and empty" {
+    let (d, first, pin) = publish_empty_history(2)?
+    let r = read(d, ReadOptions {})?
+    let count: u64 = 0
+    for s in r.segments {
+        for f in s.frames {
+            if f.frame_type == .Some(SNAPSHOT) {
+                assert f.fold == .NotContent
+                count += 1
+            }
+        }
+    }
+    assert count > 3
+    assert r.content is .Some(c) && c.terms.is_empty() && c.lines.is_empty() && c.bindings.is_empty()
+    let .Found(state) = graph_state(d, ReadOptions {}, pin)? else { fail BadIndexFixture {} }
+    assert state.content.lines.is_empty() && state.blobs.is_empty() && state.values.is_empty()
+}
+
+test "P10 every byte of a manifest block is checked before its records are used" {
+    let (d, _, pin) = publish_empty_history(1)?
+    let work = SnapshotWork {}
+    let manifest = provide { RangeSource.Bytes(d) } { discover_close(mut work, d.len(), false, .Some(pin))?.default_manifest(mut work)? }
+    let (start, size) = work.ranges[work.ranges.len() - 1]
+    assert size > 100 && d[start..start + 2] == b"\x8b\x02"
+    for i in start..start + size {
+        d[i] ^= 1
+        let probe = SnapshotWork {}
+        let changed = provide { RangeSource.Bytes(d) } { try {
+            let close = discover_close(mut probe, d.len(), false, .Some(pin))?
+            close.default_manifest(mut probe)?
+        } }
+        // The payload digest pins the block. The stored identifier needs the predecessor, which a
+        // range reader does not have, so its 32 bytes before the empty signature list prove nothing.
+        let named = i >= start + size - 33 && i < start + size - 1
+        assert (changed is .Ok(_)) == named
+        d[i] ^= 1
+    }
+    assert manifest.pin != pin
+}
+
+/// The closing segment with the greatest root: every optional field, and `far` in each open integer.
+priv fn greatest_close(far: u64, slack: u64) -> (Vec<u8>, u64, u64) {
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x82\x01\x83\x01\x82\x02\x84")
+    put_bytes(mut d, [0u8; 32])
+    put_uint(mut d, 2)
+    for i in 0..3 {
+        if i == 1 { d.push_bytes(b"\x82\x02") }
+        put_array(mut d, 4)
+        put_bytes(mut d, [1u8; 32])
+        put_uint(mut d, far)
+        put_uint(mut d, if i == 2 { 4096 } else { far })
+        put_uint(mut d, if i == 1 { far } else { 4096 })
+    }
+    let writer = Writer.new()
+    let opener = writer.out.len()
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 0)
+    let _ = emit(mut writer, SNAPSHOT, content, d)
+    let root = writer.out.len() - opener
+    let _ = writer.commit()
+    let distance = writer.out.len()
+    writer.out.push_bytes(b"\x82\x06\x1b")
+    writer.out.push_u64_be(distance + slack)
+    let bytes = Vec.filled<u8>(64, 0)
+    bytes.push_bytes(writer.finish())
+    (bytes, d.len(), root)
+}
+
+test "P10 the greatest closing segment has 418 bytes before its marker and one read of 429 bytes holds it" {
+    let far: u64 = 1 << 40
+    let (bytes, payload, root) = greatest_close(far, 0)
+    assert payload == 212 && root == 293
+    assert bytes.len() == 64 + 429 && bytes.len() - 64 - 11 - root - 11 == 114
+    // The locations lie before a base that this suffix does not hold.
+    let window = bytes[64..]
+    let .Some(pin) = closing_pin(window, 212, .None, far) else { fail BadIndexFixture {} }
+    assert closing_pin(bytes, 212, .Some(64), far) == .Some(pin)
+    assert closing_pin(window, 211, .None, far) == .None
+    // A distance of 419 bytes passes the bound.
+    let (past, _, _) = greatest_close(far, 1)
+    assert closing_pin(past, 212, .None, far) == .None
+}
+
+/// A complete assertion segment whose role 3 payload is `statement`.
+priv fn assertion_segment(key: SigningKey, statement: [u8]) -> (Vec<u8>, u64) fails { SignRefusal } {
+    let w = Writer.new()
+    let start = w.out.len()
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 0)
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x82\x03")
+    payload.push_bytes(statement)
+    let _ = emit(mut w, SNAPSHOT, content, payload)
+    w.sign_last_deterministic(key)?
+    let length = w.out.len() - start
+    let _ = w.commit()
+    (w.finish(), length)
+}
+
+test "P10 an authority frame of the base capabilities fits 8192 bytes and a longer list of codes does not" {
+    let key = seeded(31)
+    defer key.wipe()
+    let held = key.held_key()
+    let most: u64 = std.u64.MAX
+    let sizes: Vec<u64> = []
+    // The base revision has eleven family codes and no extension code.
+    for extensions in [0u64, 495, 496] {
+        let s = std.bytes.Bytes.new()
+        s.push_byte(0x8b)
+        source_text(mut s, "gts2 snapshot derivation")
+        put_uint(mut s, 1)
+        put_bytes(mut s, held.key_id)
+        put_bytes(mut s, [2u8; 32])
+        s.push_bytes(b"\x82\x01")
+        put_bytes(mut s, [3u8; 32])
+        s.push_bytes(b"\x82\x01\x02\x81\x01\x81\x01\x83\x01\x8b")
+        for code in 0u64..11 { put_uint(mut s, code) }
+        put_array(mut s, extensions)
+        for i in 0..extensions { put_uint(mut s, most - extensions + i) }
+        s.push_byte(0x82)
+        put_uint(mut s, most)
+        put_bytes(mut s, [4u8; 32])
+        put_bytes(mut s, [5u8; 32])
+        let (data, length) = assertion_segment(key, s)?
+        sizes.push(length)
+        let payload = assertion_payload(data, held.key_id, held.public_key)
+        assert (payload is .Some(_)) == (length <= 8192)
+        if payload is .Some(p) { assert p[2..] == s.view_of() }
+    }
+    assert sizes[0] <= 8192 && sizes[1] <= 8192 && sizes[2] > 8192
+}

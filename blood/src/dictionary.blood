@@ -1,0 +1,190 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Only a folded declaration with both fields equal can provide a value.
+@derive(Copy, Eq, Hash)
+priv struct ValuePair {
+    digest: DigestKey
+    length: u64
+}
+
+@derive(Copy)
+priv struct Candidate {
+    text: Option<u64> = .None
+    octets: Option<u64> = .None
+    segment: Option<u64> = .None
+}
+
+priv struct Values {
+    candidates: Map<ValuePair, Candidate> = Map.new()
+    lexical: Set<ValuePair> = Set.new()
+    binary: Set<ValuePair> = Set.new()
+    missing: Set<ValuePair> = Set.new()
+}
+
+/// P3 §2.6 distinguishes a missing declaration from a failed rebuild.
+/// Validate the first rebuilt value once, even if many terms name it.
+priv fn provide_values(
+    mut values: Values, mut file: Dataset, segment: u64, state: FrameState, frame: FrameReport,
+) {
+    for m in state.members {
+        if m.kind != VALUE { continue }
+        let pair = ValuePair { digest: digest_key(m.digest), length: m.length }
+        if !values.candidates.contains(pair) { values.candidates.insert(pair, Candidate {}) }
+    }
+    for v in frame.verified {
+        if v.kind != .Value { continue }
+        let pair = ValuePair { digest: digest_key(v.digest), length: v.bytes.len() }
+        let candidate = values.candidates.get_cloned(pair) ?? Candidate {}
+        if candidate.segment == .None && values.lexical.contains(pair) {
+            if (try { std.text.from_utf8_slice(v.bytes)? }) is .Ok(text) {
+                candidate.text = .Some(intern_text(mut file, move text))
+            }
+        }
+        if candidate.segment == .None && values.binary.contains(pair) {
+            candidate.octets = .Some(intern_value(mut file, TypedValue.Octets(v.bytes.clone())))
+        }
+        candidate.segment = .Some(segment)
+        values.candidates.insert(pair, candidate)
+    }
+}
+
+/// Original ids for P3 §2.8. Storage aliases do not share readability.
+priv struct TermFact {
+    id: u64
+    kind: u64
+    text: Option<str> = .None
+    typed: Option<TypedValue> = .None
+    form: u64 = 0
+    language: u64 = 0
+    /// Blank label or the original bytes of an invalid UTF-8 string.
+    raw: Vec<u8> = []
+    invalid: bool = false
+    datatype: Option<u64> = .None
+    parts: [u64; 3] = [0; 3]
+    reference: Option<ValuePair> = .None
+}
+
+@derive(Copy)
+priv struct Defined {
+    kind: u64
+    readable: bool = false
+    own: bool = false
+    indirect: bool = false
+    name: Option<u64> = .None
+}
+
+priv struct Dictionary {
+    terms: Map<u64, Defined> = Map.new()
+    reserved: Vec<Reservation> = []
+}
+
+priv fn definition(d: Dictionary, id: u64) -> Defined {
+    if d.terms.get_cloned(id) is .Some(term) { return term }
+    // An opaque frame can reserve 2^64 ids. Search the intervals
+    // without expanding even one run into its individual terms.
+    let lo: u64 = 0
+    let hi = d.reserved.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if id <= d.reserved[mid].last { hi = mid } else { lo = mid + 1 }
+    }
+    Defined { kind: if lo < d.reserved.len() { d.reserved[lo].kind } else { 0 } }
+}
+
+priv fn resource(kind: u64) -> bool { kind == 1 || kind == 3 }
+
+@derive(Copy)
+priv struct Resolution {
+    forward: bool = false
+    invalid: bool = false
+    position: bool = false
+    held: bool = false
+    missing: u64 = 0
+}
+
+priv fn report_resolution(mut frame: FrameReport, r: Resolution) {
+    let position = Option.Some(frame.position)
+    if r.forward { frame.findings.push(Finding { code: .ForwardReference, position, step: 16 }) }
+    if r.invalid { frame.findings.push(Finding { code: .IllFormedTerm, position, step: 16 }) }
+    if r.position { frame.findings.push(Finding { code: .PositionConstraint, position, step: 16 }) }
+    if r.held { frame.findings.push(Finding { code: .OpaqueTerm, position, step: 16 }) }
+    for i in 0..r.missing {
+        frame.findings.push(Finding { code: .MissingDependency, reason: .Some(.Value), position, step: 16 })
+    }
+    sort_findings(mut frame.findings)
+}
+
+/// Each access reaches a different part of the value check.
+/// Forward access needs an earlier declaration. Sparse access uses
+/// the reference directly without looking for the declaration.
+@derive(Copy, Eq)
+priv enum TermAccess {
+    Whole
+    Forward
+    Sparse
+}
+
+/// Evaluate the first applicable condition only. File findings never
+/// depend on whether a reference can also be resolved in the own fold.
+priv fn judge_term(
+    d: Dictionary, t: TermFact, segment: u64, doubt: bool, access: TermAccess, mut values: Values, mut issues: Resolution,
+) -> Defined {
+    let result = Defined { kind: t.kind, indirect: t.kind == 5 || t.kind == 7 }
+    let candidate: Option<Candidate> = .None
+    if t.reference is .Some(pair) { candidate = values.candidates.get_cloned(pair) }
+    if t.invalid || t.kind == 5 && candidate is .Some(c) && c.segment != .None && c.text == .None {
+        issues.invalid = true
+        return result
+    }
+    let own = true
+    if t.datatype is .Some(id) {
+        if id >= t.id {
+            issues.forward = true
+            return result
+        }
+        let datatype = definition(d, id)
+        if datatype.kind != 1 {
+            issues.position = true
+            return result
+        }
+        if !datatype.readable { return result }
+    }
+    if t.kind == 4 {
+        for id in t.parts {
+            if id >= t.id {
+                issues.forward = true
+                return result
+            }
+        }
+        let subject = definition(d, t.parts[0])
+        let predicate = definition(d, t.parts[1])
+        if !resource(subject.kind) || predicate.kind != 1 {
+            issues.position = true
+            return result
+        }
+        let object = definition(d, t.parts[2])
+        result.indirect = subject.indirect || predicate.indirect || object.indirect
+        if !subject.readable || !predicate.readable || !object.readable { return result }
+        own = subject.own && predicate.own && object.own
+    }
+    if access != .Sparse && t.reference is .Some(pair) {
+        let .Some(found) = candidate else {
+            if !values.missing.contains(pair) {
+                values.missing.insert(pair)
+                issues.missing += 1
+            }
+            return result
+        }
+        if access == .Whole {
+            if found.segment == .None { return result }
+            own = found.segment == .Some(segment)
+        }
+    }
+    result.readable = !doubt
+    result.own = own && !doubt
+    result
+}

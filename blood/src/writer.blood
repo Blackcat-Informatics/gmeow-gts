@@ -1,0 +1,287 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// One segment in one continuous use. Only the writer chooses the registry,
+/// hash algorithm, flags, storage record, identifiers and commit counts.
+pub struct Writer {
+    priv keys: gts.hash.Contexts
+    priv out: std.bytes.Bytes
+    priv last: [u8; 32]
+    priv peaks: Peaks
+    priv opener_id: [u8; 32]
+    priv padding: u64
+    /// The final list in a signable frame. Zero means no such frame.
+    priv signature_start: u64 = 0
+    /// The item end and predecessor for each full span in S.
+    priv boundaries: Vec<(u64, [u8; 32])> = []
+    /// The start and end of each transparent frame, which stands outside S.
+    priv transparent: Vec<(u64, u64)> = []
+    /// The total length of those frames.
+    priv outside: u64 = 0
+    priv types: Vec<(u64, u64)> = []
+    priv locations: Vec<PackLocation> = []
+    priv directory: Directory = Directory {}
+    priv term_base: u64 = 0
+    priv canonical: bool = false
+    /// Structural reconstruction needs only the successive commitments.
+    priv reconstruct: bool = false
+    priv expected: Vec<(u64, [u8; 32])> = []
+    /// The most ordinary frames between commits. Zero sets no limit.
+    priv cadence: u64 = 0
+    /// Ordinary frames written since the last commit.
+    priv open: u64 = 0
+    /// The key whose signature every commit of this segment reserves.
+    priv signer: Option<[u8; 32]> = .None
+    /// The offset of each reserved signature value and its commit.
+    priv unsigned: Vec<(u64, [u8; 32])> = []
+    priv references: bool
+    priv sources: Map<SourceKey, DirectUnit>
+}
+
+@derive(Copy, Eq, Hash)
+priv struct SourceKey {
+    kind: u64
+    digest: DigestKey
+}
+
+@derive(Copy)
+priv struct DirectUnit {
+    ordinal: u64
+    start: u64
+    length: u64
+}
+
+/// Starts a registry 3 segment with no profile, canonical claim or lineage.
+pub fn Writer.new() -> Writer { header_writer(gts.hash.Contexts.new(), false, .None) }
+
+/// Allows equal nonempty eligible payloads of the same kind to disclose their equality
+/// and distance through a direct reference in this segment (P1-124).
+pub fn Writer.with_references() -> Writer { header_writer(gts.hash.Contexts.new(), true, .None) }
+
+priv fn header_writer(move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>) -> Writer {
+    start_segment(move keys, references, predecessor, .None, false)
+}
+
+priv fn start_segment(
+    move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>, profile: Option<u64>, canonical: bool,
+) -> Writer {
+    start_version(move keys, references, predecessor, profile, canonical, REGISTRY_VERSION)
+}
+
+/// Every written segment declares `REGISTRY_VERSION` (P2-15). Only the historical canonical
+/// check passes another version, and it discards the bytes (P7 section 4.6).
+priv fn start_version(
+    move keys: gts.hash.Contexts, references: bool, predecessor: Option<Predecessor>, profile: Option<u64>, canonical: bool,
+    registry: u64,
+) -> Writer {
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, 7)
+    put_uint(mut out, HEADER)
+    put_uint(mut out, 2)
+    put_uint(mut out, registry)
+    put_uint(mut out, 1)
+    encode_option(mut out, profile)
+    encode_option(mut out, if canonical { .Some(1) } else { .None })
+    put_lineage(mut out, predecessor)
+    let last = keys.header_id(out)
+    Writer { keys, canonical, opener_id: last, padding: 0, out: move out, last, peaks: new_peaks(last), references, sources: Map.new() }
+}
+
+priv fn put_media(mut out: std.bytes.Bytes, media: Option<str>) {
+    if media is .Some(value) {
+        put_array(mut out, 2)
+        put_uint(mut out, 2)
+        put(mut out, gts.cbor.TEXT, value.len())
+        out.push_str(value)
+    } else {
+        encode_option(mut out, .None)
+    }
+}
+
+priv fn target_for(w: Writer, key: SourceKey, bytes: [u8]) -> Option<u64> {
+    let .Some(source) = w.sources.get_cloned(key) else { return .None }
+    if source.length != bytes.len() { return .None }
+    if w.out.view_of()[source.start..source.start + source.length] != bytes { return .None }
+    .Some(source.ordinal)
+}
+
+/// Commit first when n more frames would pass the cadence. A caller that
+/// records the ordinal of a frame asks for its room before it does so.
+priv fn make_room(mut w: Writer, n: u64) {
+    if w.cadence > 0 && w.open > 0 && w.open + n > w.cadence { let _ = w.commit() }
+}
+
+/// Storage is outside the identity. Retain the full payload digest at every occurrence.
+priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) -> [u8; 32] {
+    if kind != COMMIT && !is_transparent(kind) { make_room(mut w, 1) }
+    let can_refer = w.references && kind > 0 && kind <= PACK && kind != EXTERNAL && payload.len() > 0
+    let digest = w.keys.payload_digest(payload)
+    let key = SourceKey { kind, digest: digest_key(digest) }
+    let target: Option<u64> = if can_refer { target_for(w, key, payload) } else { .None }
+    let item = w.out.len()
+    put_array(mut w.out, 11)
+    put_uint(mut w.out, FRAME)
+    let start = w.out.len()
+    put_uint(mut w.out, kind)
+    put_bool(mut w.out, is_critical(kind))
+    put_bool(mut w.out, is_transparent(kind))
+    w.out.push_bytes(content)
+    put_uint(mut w.out, payload.len())
+    put_bytes(mut w.out, digest)
+    let id = w.keys.frame_id(w.last, w.out.view_of()[start..])
+    if w.reconstruct {
+        w.expected.push((kind, id))
+        w.out.clear()
+        push_leaf(mut w.peaks, id)
+        w.last = id
+        return id
+    }
+    if target is .Some(ordinal) {
+        put_array(mut w.out, 2)
+        put_uint(mut w.out, 3)
+        put_uint(mut w.out, ordinal)
+        put_bytes(mut w.out, b"")
+    } else {
+        put_array(mut w.out, 1)
+        put_uint(mut w.out, 1)
+        put_bytes(mut w.out, payload)
+        if can_refer {
+            w.sources.insert(key, DirectUnit {
+                ordinal: w.peaks.count - 1, start: w.out.len() - payload.len(), length: payload.len(),
+            })
+        }
+    }
+    put_bytes(mut w.out, id)
+    w.signature_start = if is_transparent(kind) { 0 } else { w.out.len() }
+    if kind == COMMIT && w.signer is .Some(key) { reserve_signature(mut w, key, id) }
+    else { put_array(mut w.out, 0) }
+    if !is_transparent(kind) {
+        w.open = if kind == COMMIT { 0 } else { w.open + 1 }
+        push_run(mut w.types, kind)
+        push_leaf(mut w.peaks, id)
+        w.last = id
+        record_boundaries(mut w)
+    } else {
+        w.transparent.push((item, w.out.len()))
+        w.outside += w.out.len() - item
+    }
+    id
+}
+
+priv fn record_boundaries(mut w: Writer) {
+    while w.boundaries.len() < (w.out.len() - w.padding - w.outside) / SPAN_MAX {
+        w.boundaries.push((w.out.len(), w.last))
+    }
+}
+
+/// Writes a complete blob and returns its unit digest. Preserve the media label byte for byte.
+pub fn Writer.blob(mut w: Writer, bytes: [u8], media: Option<str>) -> [u8; 32] {
+    let digest = w.keys.unit_digest(bytes)
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_bytes(mut content, digest)
+    put_media(mut content, media)
+    let _ = emit(mut w, BLOB, content, bytes)
+    digest
+}
+
+/// Declares bytes stored elsewhere. The name and length are computed from the supplied bytes.
+pub fn Writer.external(mut w: Writer, bytes: [u8], media: Option<str>) -> [u8; 32] {
+    let digest = w.keys.unit_digest(bytes)
+    write_external(mut w, digest, bytes.len(), media)
+    digest
+}
+
+priv fn write_external(mut w: Writer, digest: [u8; 32], length: u64, media: Option<str>) {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 3)
+    put_array(mut content, 2)
+    put_uint(mut content, 1)
+    put_bytes(mut content, digest)
+    put_uint(mut content, length)
+    put_media(mut content, media)
+    let _ = emit(mut w, EXTERNAL, content, b"")
+}
+
+/// Emits a blob as units of at most size bytes. A single unit uses a blob frame.
+/// A zero bound is refused before any bytes are written.
+pub fn Writer.chunked_blob(mut w: Writer, bytes: [u8], size: u64, media: Option<str>) -> [u8; 32] fails { Refused } {
+    if size == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    if bytes.len() <= size { return w.blob(bytes, media) }
+    let lengths: Vec<u64> = []
+    let left = bytes.len()
+    while left > 0 {
+        let n = std.num.min(left, size)
+        lengths.push(n)
+        left -= n
+    }
+    write_entries(mut w, RECIPE, bytes, lengths, media)
+}
+
+/// Writes a blob cut by the P4 fingerprint. Empty and single-unit blobs use a blob frame.
+pub fn Writer.content_defined_blob(mut w: Writer, bytes: [u8], media: Option<str>) -> [u8; 32] {
+    let lengths = chunk_lengths(bytes)
+    if lengths.len() < 2 { return w.blob(bytes, media) }
+    write_entries(mut w, RECIPE, bytes, lengths, media)
+}
+
+/// Declares a nonempty sequence of value octets for later terms. An empty value
+/// cannot be expressed by positive-length entries and is refused before writing.
+pub fn Writer.value(mut w: Writer, bytes: [u8]) -> [u8; 32] fails { Refused } {
+    if bytes.len() == 0 { fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } } }
+    write_entries(mut w, VALUE, bytes, chunk_lengths(bytes), .None)
+}
+
+priv fn write_entries(mut w: Writer, kind: u64, bytes: [u8], lengths: [u64], media: Option<str>) -> [u8; 32] {
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, lengths.len())
+    let at: u64 = 0
+    for n in lengths {
+        let end = at + n
+        let unit = bytes[at..end]
+        let chunk = describe_unit(w.keys.unit_digest(unit), unit.len(), mut payload)
+        let _ = emit(mut w, CHUNK, chunk, unit)
+        at = end
+    }
+    let digest = w.keys.unit_digest(bytes)
+    let content = describe_entries(kind, digest, bytes.len(), lengths.len(), media)
+    let _ = emit(mut w, kind, content, payload)
+    digest
+}
+
+priv fn describe_unit(name: [u8; 32], length: u64, mut payload: std.bytes.Bytes) -> std.bytes.Bytes {
+    let chunk = std.bytes.Bytes.new()
+    put_array(mut chunk, 1)
+    put_bytes(mut chunk, name)
+    put_array(mut payload, 2)
+    put_bytes(mut payload, name)
+    put_uint(mut payload, length)
+    chunk
+}
+
+priv fn describe_entries(
+    kind: u64, digest: [u8; 32], length: u64, count: u64, media: Option<str>,
+) -> std.bytes.Bytes {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, if kind == VALUE { 3 } else { 4 })
+    put_bytes(mut content, digest)
+    put_uint(mut content, length)
+    if kind == RECIPE { put_media(mut content, media) }
+    put_uint(mut content, count)
+    content
+}
+
+/// Commits the prefix and returns the commit identifier. Later commits include this frame.
+pub fn Writer.commit(mut w: Writer) -> [u8; 32] {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_uint(mut content, w.peaks.count - 1)
+    put_bytes(mut content, range_root(w.peaks))
+    emit(mut w, COMMIT, content, b"")
+}
+
+/// Returns the written bytes, including any filler before an appended segment.
+/// No implicit commit or closing index is added.
+pub fn Writer.finish(move w: Writer) -> Vec<u8> { std.bytes.Bytes.into_vec(move w.out) }

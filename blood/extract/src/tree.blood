@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// The identifier of the tree digest. The rules are those of tree_digest.
+pub const TREE_DIGEST: str = "gts files extraction tree 1, BLAKE3-256"
+
+/// One object of a tree on the host or in a plan.
+@derive(Eq, Show)
+priv struct TreeRow {
+    path: Vec<Vec<u8>>
+    kind: u32
+    mode: u32
+    owner: [u64; 2]
+    modified: (i64, u32)
+    /// The number of names of the object, or 0 for a directory.
+    links: u64 = 0
+    /// The first row of the same object, when this is not it.
+    first: Option<u64> = .None
+    /// The digest of a regular file, the content of a link or a device number.
+    content: Vec<u8> = []
+}
+
+priv fn put_octets(mut out: std.bytes.Bytes, b: [u8]) {
+    gts.cbor.push_head(mut out, gts.cbor.BYTES, b.len())
+    out.push_bytes(b)
+}
+
+/// Hash the rows in path order, each as one CBOR array of its fields.
+/// Extended attributes and access times are outside the digest.
+priv fn tree_digest(rows: [TreeRow]) -> str {
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key(TREE_DIGEST))
+    for r in rows {
+        let out = std.bytes.Bytes.new()
+        gts.cbor.push_head(mut out, gts.cbor.ARRAY, 10)
+        gts.cbor.push_head(mut out, gts.cbor.ARRAY, r.path.len())
+        for name in r.path { put_octets(mut out, name) }
+        for n in [r.kind.to_u64(), r.mode.to_u64(), r.owner[0], r.owner[1], r.modified.0.to_u64(), r.modified.1.to_u64(), r.links] {
+            gts.cbor.push_head(mut out, gts.cbor.UINT, n)
+        }
+        // Row 0 is the root, which no other row can share.
+        gts.cbor.push_head(mut out, gts.cbor.UINT, r.first ?? 0)
+        put_octets(mut out, r.content)
+        h.update(out)
+    }
+    std.enc.hex_str_in(h.finish(), .Lower)
+}
+
+priv fn content_hasher() -> gts.blake3.Hasher { gts.hash.Contexts.new().unit_hasher() }
+
+priv struct TreeWalk {
+    rows: Vec<TreeRow>
+    /// The row of each object that is not a directory.
+    seen: Map<str, u64>
+}
+
+priv fn file_digest(dir: i32, name: [u8], expected: str) -> Vec<u8> needs { Posix } fails { HostRefusal } {
+    let fd = Posix.openat(dir, c_name(name), read_flags(), 0) catch { e => { fail host_error("openat", e) } }
+    defer shut(fd)
+    let seen = object_at(fd, b"")?
+    if seen.identity != expected || seen.kind != KIND_REGULAR { fail HostRefusal { code: "directory_changed" } }
+    let h = content_hasher()
+    let b: Vec<u8> = Vec.filled(65536, 0)
+    while true {
+        let n = (Posix.read(fd, mut b) catch { e => { fail host_error("read", e) } }).to_u64()
+        if n == 0 { break }
+        h.update(b[0..n])
+    }
+    h.finish().to_vec()
+}
+
+priv fn link_content(dir: i32, name: [u8]) -> Vec<u8> needs { Posix } fails { HostRefusal } {
+    let b: Vec<u8> = Vec.filled(4096, 0)
+    let n = (Posix.readlinkat(dir, c_name(name), mut b) catch { e => { fail host_error("readlinkat", e) } }).to_u64()
+    if n == b.len() { fail HostRefusal { code: "link_content_too_long" } }
+    b[0..n].to_vec()
+}
+
+priv fn walk_directory(dir: i32, path: [Vec<u8>], mut w: TreeWalk) needs { Posix } fails { HostRefusal } {
+    for name in directory_names(dir)? {
+        let o = object_at(dir, name)?
+        let place = path.to_vec()
+        place.push(name.clone())
+        let row = TreeRow { path: place.clone(), kind: o.kind, mode: o.mode, owner: o.owner, modified: o.modified }
+        if o.kind == KIND_DIRECTORY {
+            w.rows.push(move row)
+            let fd = open_directory(dir, name, o.identity)?
+            defer shut(fd)
+            walk_directory(fd, place, mut w)?
+            continue
+        }
+        row.links = o.links.to_u64()
+        if w.seen.get_cloned(o.identity) is .Some(first) { row.first = .Some(first) }
+        else {
+            w.seen.insert(o.identity.clone(), w.rows.len())
+            if o.kind == KIND_REGULAR { row.content = file_digest(dir, name, o.identity)? }
+            else if o.kind == KIND_SYMLINK { row.content = link_content(dir, name)? }
+            else { row.content = std.bytes.of_str("${o.device.0}:${o.device.1}") }
+        }
+        w.rows.push(move row)
+    }
+}
+
+/// Digest the complete tree below an open handle. No link is followed.
+priv fn observe_handle(dir: i32) -> gts.TreeStamp needs { Posix } fails { HostRefusal } {
+    let o = object_at(dir, b"")?
+    let w = TreeWalk {
+        rows: [TreeRow { path: [], kind: o.kind, mode: o.mode, owner: o.owner, modified: o.modified }], seen: Map.new(),
+    }
+    walk_directory(dir, [], mut w)?
+    gts.TreeStamp { identity: o.identity.clone(), digest: tree_digest(w.rows) }
+}
+
+/// The identity and digest of the tree with this name, or nothing when no
+/// object has it. An object that is not a directory is a refusal.
+priv fn observe_name(parent: i32, name: [u8]) -> Option<gts.TreeStamp> needs { Posix } fails { HostRefusal } {
+    let .Some(o) = object_if_present(parent, name)? else { return .None }
+    if o.kind != KIND_DIRECTORY { fail HostRefusal { code: "destination_not_directory" } }
+    let fd = open_directory(parent, name, o.identity)?
+    defer shut(fd)
+    .Some(observe_handle(fd)?)
+}

@@ -1,0 +1,369 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The order key of a signature covers this many bytes of its value.
+const SIGNATURE_KEY_BYTES: u64 = 3373
+
+@derive(Copy, Eq)
+priv enum Storage {
+    Plain
+    /// `known` is whether the reader holds the codec, and `check` the place of the stored check.
+    Compressed { codec: u64, known: bool, check: gts.cbor.Span }
+    Reference(u64)
+    /// An unassigned storage tag in a foreign segment.
+    Unknown(u64)
+    /// The element is outside its grammar.
+    Invalid
+}
+
+/// The elements of a frame, as far as each is of its type, and the outcome of the field rules.
+priv struct Envelope {
+    start: u64
+    end: u64
+    /// The offsets of elements 0 to 10, and the end of the item.
+    at: [u64; 12]
+    frame_type: Option<u64> = .None
+    critical: Option<bool> = .None
+    transparent: Option<bool> = .None
+    decoded_length: Option<u64> = .None
+    digest: Option<gts.cbor.Span> = .None
+    storage: Storage = .Invalid
+    payload: Option<gts.cbor.Span> = .None
+    /// The stored identifier, whatever the form of its head.
+    identifier: Option<gts.cbor.Span> = .None
+    /// The number of signature records, when the element is an array.
+    signatures: u64 = 0
+    malformed_signatures: bool = false
+    /// P6 needs the algorithm and key ID only after the entire list passes.
+    signers: Vec<Signer> = []
+    /// Whether elements 1 to 6 are well typed.
+    typed: bool = true
+    /// Whether the content record has the shape of the frame type.
+    shaped: bool = false
+    /// Field grammar and identity still use the wire bytes when the content limit refuses values.
+    content_available: bool = true
+    /// Whether a rule on a value of element 7 or 8 damages the payload.
+    spoiled: bool = false
+    /// The first field rule of the envelope that the frame breaks.
+    fault: Option<Reason> = .None
+    /// Whether a field rule fails the framing test, which every reader judges as a reader of
+    /// registry version 1 (P1, "THE FRAMING TEST"). It implies a fault.
+    unframed: bool = false
+}
+
+/// The encoded length of an element.
+priv fn element_length(e: Envelope, element: u64) -> u64 { e.at[element + 1] - e.at[element] }
+
+/// Whether the reader holds the frame type `t`.
+priv fn holds_type(t: u64) -> bool { t > 0 && t <= LAST_FRAME_TYPE }
+
+priv fn is_parity(e: Envelope) -> bool { e.frame_type == .Some(PARITY) }
+
+/// Records the first broken field rule. A break of form or type in elements 1 to 6 also leaves the
+/// frame without a computed identifier.
+priv fn note(mut e: Envelope, element: u64, reason: Reason) {
+    if e.fault == .None { e.fault = .Some(reason) }
+    if element <= 6 && reason is .NotDeterministic | .WrongType | .WrongLength { e.typed = false }
+}
+
+priv fn read_truth(d: [u8], from: u64) -> bool fails { gts.cbor.Violation } {
+    if from >= d.len() || d[from] == 0xff || !(gts.cbor.read_head(d, from) is .Whole(_)) {
+        refuse(from, .WrongLength)?
+    }
+    if d[from] == 0xf4 || d[from] == 0xf5 { return d[from] == 0xf5 }
+    if gts.cbor.read_head(d, from) is .Whole(h) && h.major <= gts.cbor.ARRAY && !h.is_shortest() {
+        refuse(from, .NotDeterministic)?
+    }
+    fail gts.cbor.Violation { at: from, reason: .WrongType }
+}
+
+/// Checks an option for its shape. The value of its tag belongs to the part of the frame type.
+priv fn check_option_shape(d: [u8], mut at: u64, end: u64, text: bool) fails { gts.cbor.Violation } {
+    let start = at
+    let n = gts.cbor.read_array(d, mut at)?
+    if n == 0 { refuse(start, .WrongLength)? }
+    let tag = gts.cbor.read_uint(d, mut at)?
+    if tag != 1 && tag != 2 {
+        // An alternative that the reader does not hold has no field list to judge.
+        gts.cbor.check_closed(d, at, end)?
+        at = end
+        return
+    }
+    if n != tag { refuse(start, .WrongLength)? }
+    if tag == 2 {
+        if text {
+            let _ = gts.cbor.read_text(d, mut at)?
+        } else {
+            let _ = gts.cbor.read_uint(d, mut at)?
+        }
+    }
+}
+
+/// Checks the content record of a frame type for its length and the types of its fields.
+priv fn check_shape(mut w: gts.cbor.Walker, d: [u8], from: u64, shape: str) fails { gts.cbor.Violation } {
+    let at = from
+    gts.cbor.read_record(d, mut at, shape.len())?
+    for i in 0..shape.len() {
+        let field = shape.byte(i)
+        if field == 'u' {
+            let _ = gts.cbor.read_uint(d, mut at)?
+        } else if field == 'd' {
+            let _ = gts.cbor.read_fixed(d, mut at, 32)?
+        } else if field == 'q' {
+            gts.cbor.read_record(d, mut at, 2)?
+            let algorithm = gts.cbor.read_uint(d, mut at)?
+            let _ = read_digest(d, mut at, algorithm == 1)?
+        } else if field == 'r' {
+            for run in 0..gts.cbor.read_array(d, mut at)? {
+                gts.cbor.read_record(d, mut at, 2)?
+                let _ = gts.cbor.read_uint(d, mut at)?
+                let _ = gts.cbor.read_uint(d, mut at)?
+            }
+        } else if field == 'p' {
+            gts.cbor.read_record(d, mut at, 2)?
+            gts.cbor.read_record(d, mut at, 2)?
+            let algorithm = gts.cbor.read_uint(d, mut at)?
+            let _ = read_digest(d, mut at, algorithm == 1)?
+            let _ = gts.cbor.read_uint(d, mut at)?
+        } else {
+            let .Complete { end } = w.walk(d, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+            check_option_shape(d, mut at, end, field == 't')?
+        }
+    }
+}
+
+/// Checks the signature records of a frame and their order, and returns their number.
+priv fn check_signatures(
+    d: [u8], from: u64, registry: u64, reader: u64, keep: bool, mut signers: Vec<Signer>,
+) -> u64 fails { gts.cbor.Violation } {
+    let at = from
+    let n = gts.cbor.read_array(d, mut at)?
+    let previous = gts.cbor.Span { from: at, to: at }
+    for i in 0..n {
+        let start = at
+        gts.cbor.read_record(d, mut at, 3)?
+        let algorithm_at = at
+        let algorithm = gts.cbor.read_uint(d, mut at)?
+        if algorithm < 2 { refuse(algorithm_at, .UnregisteredValue)? }
+        if value_fault(if algorithm == 2 { 1 } else { 0 }, registry, reader) is .Some(why) {
+            refuse(algorithm_at, why)?
+        }
+        let key_id = gts.cbor.read_fixed(d, mut at, 32)?
+        let value = gts.cbor.read_bytes(d, mut at)?
+        let key = gts.cbor.Span { from: start, to: value.from + std.num.min(value.len(), SIGNATURE_KEY_BYTES) }
+        if i > 0 && !precedes(d[previous.from..previous.to], d[key.from..key.to]) {
+            refuse(start, .UnorderedOrRepeated)?
+        }
+        if keep { signers.push(Signer { algorithm, key_id, value }) }
+        previous = key
+    }
+    n
+}
+
+/// Reads element 7 and applies its rules.
+priv fn read_storage(d: [u8], mut e: Envelope, registry: u64, reader: u64, heads_only: bool) fails { gts.cbor.Violation } {
+    let at = e.at[7]
+    let n = gts.cbor.read_array(d, mut at)?
+    if n == 0 { refuse(at, .WrongLength)? }
+    let tag_at = at
+    let tag = gts.cbor.read_uint(d, mut at)?
+    let t = e.frame_type ?? 0
+    if tag == 0 { refuse(tag_at, .UnregisteredValue)? }
+    let first: u64 = if tag <= 2 { 1 } else if tag == 3 { 3 } else { 0 }
+    if value_fault(first, registry, reader) is .Some(why) { refuse(tag_at, why)? }
+    if tag == 1 {
+        if n != 1 { refuse(e.at[7], .WrongLength)? }
+        e.storage = .Plain
+        return
+    }
+    if tag == 2 {
+        if n != 3 { refuse(e.at[7], .WrongLength)? }
+        let codec_at = at
+        let codec = gts.cbor.read_uint(d, mut at)?
+        if codec == 0 { refuse(codec_at, .UnregisteredValue)? }
+        if value_fault(if codec == 1 { 1 } else { 0 }, registry, reader) is .Some(why) { refuse(codec_at, why)? }
+        let check = digest_field(d, mut at, 16, heads_only)?
+        e.storage = .Compressed { codec, known: codec == 1, check }
+        if e.decoded_length == .Some(0) {
+            e.spoiled = true
+            note(mut e, 7, .ForbiddenCombination)
+        }
+    } else if tag == 3 && reader >= 3 {
+        if n != 2 { refuse(e.at[7], .WrongLength)? }
+        e.storage = .Reference(gts.cbor.read_uint(d, mut at)?)
+        let refers = t > 0 && t <= PACK && t != EXTERNAL
+        // P1-40b defers outer sealed storage to P8-19. Only R11 can reject it.
+        if t != SEALED && (!refers || e.decoded_length == .Some(0)) {
+            e.spoiled = true
+            note(mut e, 7, .ForbiddenCombination)
+        }
+    } else {
+        gts.cbor.check_closed(d, at, e.at[8])?
+        e.storage = .Unknown(tag)
+        return
+    }
+    if t <= last_frame_type(reader) && (t == CERTIFICATION || t >= STATE_PAGE) {
+        e.spoiled = true
+        note(mut e, 7, .ForbiddenCombination)
+    }
+}
+
+/// R4 on elements 1 to 7. A range scan has only the heads of
+/// the two fixed-width strings outside the content record.
+priv fn envelope_head(
+    mut w: gts.cbor.Walker, d: [u8], mut e: Envelope, registry: u64, reader: u64, heads_only: bool,
+) {
+    let at = e.at[1]
+    match try { gts.cbor.read_uint(d, mut at)? } {
+        .Ok(t) => {
+            e.frame_type = .Some(t)
+            if t == 0 {
+                note(mut e, 1, .UnregisteredValue)
+            } else if value_fault(frame_type_version(t), registry, reader) is .Some(why) {
+                note(mut e, 1, why)
+            }
+        }
+        .Err(v) => { note(mut e, 1, v.reason) }
+    }
+    let t = e.frame_type ?? 0
+    let held = t > 0 && t <= last_frame_type(reader)
+    match try { read_truth(d, e.at[2])? } {
+        .Ok(v) => {
+            e.critical = .Some(v)
+            if held && v != is_critical(t) { note(mut e, 2, .ForbiddenCombination) }
+        }
+        .Err(v) => { note(mut e, 2, v.reason) }
+    }
+    match try { read_truth(d, e.at[3])? } {
+        .Ok(v) => {
+            e.transparent = .Some(v)
+            if held && v != is_transparent(t) { note(mut e, 3, .ForbiddenCombination) }
+        }
+        .Err(v) => { note(mut e, 3, v.reason) }
+    }
+    let content = try {
+        if held {
+            check_shape(mut w, d, e.at[4], CONTENT[t])?
+        } else {
+            gts.cbor.check_closed(d, e.at[4], e.at[5])?
+        }
+    }
+    e.shaped = content.is_ok()
+    if content is .Err(v) { note(mut e, 4, v.reason) }
+    at = e.at[5]
+    match try { gts.cbor.read_uint(d, mut at)? } {
+        .Ok(n) => { e.decoded_length = .Some(n) }
+        .Err(v) => { note(mut e, 5, v.reason) }
+    }
+    at = e.at[6]
+    match try { digest_field(d, mut at, 32, heads_only)? } {
+        .Ok(s) => { e.digest = .Some(s) }
+        .Err(v) => { note(mut e, 6, v.reason) }
+    }
+    if try { read_storage(d, mut e, registry, reader, heads_only)? } is .Err(v) { note(mut e, 7, v.reason) }
+}
+
+/// A skipped string has no bytes to address in the compact head.
+/// Its declared size and head form still have to pass R4.
+priv fn digest_field(
+    d: [u8], mut at: u64, size: u64, heads_only: bool,
+) -> gts.cbor.Span fails { gts.cbor.Violation } {
+    if !heads_only { return gts.cbor.read_fixed(d, mut at, size)? }
+    let .Whole(h) = gts.cbor.read_head(d, at) else { fail gts.cbor.Violation { at, reason: .WrongLength } }
+    if h.major != gts.cbor.BYTES || !h.is_shortest() || h.arg != size { refuse(at, .WrongLength)? }
+    at += h.size
+    gts.cbor.Span { from: at, to: at }
+}
+
+/// Whether an item begins with the octets of a frame: an array of 11 whose first element is the
+/// frame kind. The identifier covers neither octet, so a matching identifier does not prove them.
+priv fn begins_frame(d: [u8], start: u64, end: u64) -> bool {
+    end <= d.len() && end >= start + 2 && d[start] == 0x8b && d[start + 1] == FRAME.to_u8()
+}
+
+/// Reads the complete item `d[start..end]`, which begins with the octets of a frame, and applies
+/// the field rules of the envelope in the order of its elements. `registry` is the registry version
+/// of the segment.
+priv fn read_envelope(
+    mut w: gts.cbor.Walker, d: [u8], start: u64, end: u64, registry: u64, stored_limit: u64,
+) -> Envelope {
+    let e = Envelope { start, end, at: [0; 12] }
+    let p = start + 1
+    for i in 0..11 {
+        e.at[i] = p
+        if w.walk(d, p) is .Complete { end: next } { p = next }
+    }
+    e.at[11] = p
+
+    let places = e.at
+    envelope_head(mut w, d, mut e, registry, REGISTRY_VERSION, false)
+    envelope_body(d, mut e)
+    envelope_tail(d, mut e, registry, REGISTRY_VERSION, stored_limit)
+    if e.fault is .Some(_) {
+        let first = Envelope { start, end, at: places }
+        envelope_head(mut w, d, mut first, registry, 1, false)
+        envelope_body(d, mut first)
+        envelope_tail(d, mut first, registry, 1, 0)
+        e.unframed = first.fault is .Some(_)
+    }
+    e
+}
+
+priv fn envelope_body(d: [u8], mut e: Envelope) {
+    let at = e.at[8]
+    match try { gts.cbor.read_bytes(d, mut at)? } {
+        .Ok(s) => { set_payload(mut e, s) }
+        .Err(v) => { note(mut e, 8, v.reason) }
+    }
+}
+
+priv fn set_payload(mut e: Envelope, s: gts.cbor.Span) {
+    e.payload = .Some(s)
+    if e.frame_type != .Some(SEALED) && e.storage is .Reference(_) && s.len() > 0 {
+        e.spoiled = true
+        note(mut e, 8, .ForbiddenCombination)
+    }
+}
+
+priv fn envelope_tail(d: [u8], mut e: Envelope, registry: u64, reader: u64, stored_limit: u64) {
+    let t = e.frame_type ?? 0
+    if gts.cbor.read_head(d, e.at[9]) is .Whole(h) && h.major == gts.cbor.BYTES && h.info < 28 && h.arg == 32 {
+        e.identifier = .Some(gts.cbor.Span { from: e.at[9] + h.size, to: e.at[10] })
+    }
+    let at = e.at[9]
+    if try { gts.cbor.read_fixed(d, mut at, 32)? } is .Err(v) { note(mut e, 9, v.reason) }
+    let keep = e.transparent != .Some(true) && element_length(e, 10) <= stored_limit
+    match try { check_signatures(d, e.at[10], registry, reader, keep, mut e.signers)? } {
+        .Ok(n) => {
+            e.signatures = n
+            if t <= last_frame_type(reader) && (t == STATE_PAGE || t == CERTIFICATION) && n > 0 { note(mut e, 10, .ForbiddenCombination) }
+        }
+        .Err(v) => {
+            e.signatures = 1
+            e.malformed_signatures = true
+            e.signers.clear()
+            note(mut e, 10, v.reason)
+        }
+    }
+}
+
+/// The rule that the part of a frame type states on a field of the envelope alone. It decides the
+/// frame's finding and never framing.
+priv fn type_rule(e: Envelope) -> Option<Reason> {
+    let t = e.frame_type ?? 0
+    let .Some(n) = e.decoded_length else { return .None }
+    if t == CHUNK && n == 0 || (t == EXTERNAL || t == COMMIT) && n > 0 { .Some(.OutOfRange) } else { .None }
+}
+
+/// The identifier that the fields of a well-typed frame have over `predecessor`.
+priv fn compute_id(c: gts.hash.Contexts, d: [u8], e: Envelope, predecessor: [u8; 32]) -> Option<[u8; 32]> {
+    if e.typed { .Some(c.frame_id(predecessor, d[e.at[1]..e.at[7]])) } else { .None }
+}
+
+priv fn stored_id(d: [u8], s: gts.cbor.Span) -> [u8; 32] {
+    let id: [u8; 32] = [0; 32]
+    for i in 0..32 { id[i] = d[s.from + i] }
+    id
+}

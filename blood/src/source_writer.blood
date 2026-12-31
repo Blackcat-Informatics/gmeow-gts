@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// Choose the strictly shorter encoding before allocating any bitmap.
+/// A sparse group can span the full unsigned ordinal range.
+priv fn put_group(mut out: std.bytes.Bytes, group: [Posting], width: u64) {
+    let first = group[0]
+    put_array(mut out, 5)
+    put_bytes(mut out, first.key[..width])
+    put_uint(mut out, first.location.position)
+    let base = first.location.ordinal
+    put_uint(mut out, base)
+    let list = gts.cbor.head_size(group.len() - 1)
+    for i in 1..group.len() {
+        list += gts.cbor.head_size(group[i].location.ordinal - group[i - 1].location.ordinal)
+    }
+    let size = (group[group.len() - 1].location.ordinal - base) / 8 + 1
+    let dense = size + gts.cbor.head_size(size) < list
+    put_bool(mut out, dense)
+    if dense {
+        let bitmap = Vec.filled<u8>(size, 0)
+        for p in group {
+            let bit = p.location.ordinal - base
+            bitmap[bit / 8] |= 1u8 << (bit % 8).to_u8()
+        }
+        put_bytes(mut out, bitmap)
+    } else {
+        put_array(mut out, group.len() - 1)
+        for i in 1..group.len() { put_uint(mut out, group[i].location.ordinal - group[i - 1].location.ordinal) }
+    }
+}
+
+priv fn same_group(a: Posting, b: Posting) -> bool {
+    a.key == b.key && a.location.position == b.location.position
+}
+
+priv fn encode_postings(mut records: Vec<Posting>, family: u64) -> std.bytes.Bytes {
+    let groups: u64 = 0
+    let n: u64 = 0
+    for i in 0..records.len() {
+        let item = records[i]
+        if n > 0 && records[n - 1] == item { continue }
+        if n == 0 || !same_group(records[n - 1], item) { groups += 1 }
+        records[n] = item
+        n += 1
+    }
+    let out = std.bytes.Bytes.new()
+    put_array(mut out, groups)
+    let first: u64 = 0
+    while first < n {
+        let end = first + 1
+        while end < n && same_group(records[first], records[end]) { end += 1 }
+        put_group(mut out, records[first..end], if family == 6 { 17 } else { 32 })
+        first = end
+    }
+    out
+}
+
+priv fn source_frame(
+    s: Segment, d: Dictionary, file: Dataset, keys: SummaryKeys, index: SourceIndex,
+) -> PreparedIndex fails { IndexRefusal } {
+    let set = derive_postings(s, d, file, keys, index)
+    if !set.frames.is_empty() || !set.records.is_empty() { fail .Unavailable }
+    let header = std.bytes.Bytes.new()
+    put_array(mut header, 5)
+    put_uint(mut header, index.family)
+    put_uint(mut header, 1)
+    put_uint(mut header, if index.attested { 2 } else { 1 })
+    put_uint(mut header, index.first)
+    put_uint(mut header, index.count)
+    let payload = encode_postings(mut set.postings, index.family)
+    PreparedIndex { kind: SOURCE_INDEX, header: move header, payload: move payload }
+}

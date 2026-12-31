@@ -92,6 +92,12 @@ _REASONS = {
 
 
 def _read_results(part: str, name: str):
+    for raw, report, capacity in _read_reports(part, name):
+        yield raw, report[-1], capacity
+
+
+def _read_reports(part: str, name: str):
+    """Yield each whole-input case with its bytes, its read_result and its capacity."""
     folder = _VECTORS / part
     for case in json.loads((folder / f"{name}.json").read_text())["cases"]:
         if "read_result" not in case:
@@ -133,7 +139,7 @@ def _read_results(part: str, name: str):
             units,
             crypto,
         )
-        yield raw, report[-1], capacity
+        yield raw, report, capacity
 
 
 def _contents(part: str, name: str):
@@ -988,15 +994,16 @@ def test_stopped_index_checks_grammar_after_a_future_code(directory: list) -> No
 )
 def test_lineage_findings(name: str) -> None:
     reasons = {55: "head", 56: "ordinal"}
-    for raw, segments, capacity in _contents("P1", name):
-        result = read_content(raw, capacity)
+    for raw, report, capacity in _read_reports("P1", name):
+        # The read_result states the registry version of the reader (P7 1.1).
+        result = read_content(raw, capacity, registry_version=report[1])
         expected = [
             tuple(
                 "lineage_begins" if code == 42 else reasons[reason[1]]
                 for code, reason, *_ in segment[-1]
                 if code in (42, 43)
             )
-            for segment in segments
+            for segment in report[-1][1]
         ]
         assert [comparison.findings for comparison in result.lineages] == expected
 

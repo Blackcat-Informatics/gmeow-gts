@@ -1,0 +1,107 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn file_statement(mut c: FoldContent, subject: u64, predicate: u64, object: u64) {
+    c.visible_lines.push(c.lines.len())
+    c.lines.push(.Quad(Quad { subject, predicate, object, graph: .None }))
+}
+
+priv fn example_file_terms() -> FoldContent {
+    let c = FoldContent {}
+    for i in 0..5 { c.terms.push(.Blank { source: [i.to_u8()], position: .Some(i) }) }
+    for suffix in ["type", "first", "rest", "nil"] {
+        c.terms.push(.Iri("http://www.w3.org/1999/02/22-rdf-syntax-ns#$suffix"))
+    }
+    for suffix in ["Entry", "path", "kind", "Directory", "RegularFile", "permission", "OtherRead",
+        "GroupRead", "OwnerWrite", "OwnerRead", "modified"] {
+        c.terms.push(.Iri("https://w3id.org/gts/pf/files#$suffix"))
+    }
+    for i in 0..3 { c.terms.push(.Value(i)) }
+    // File 0 precedes its directory 1 in term order.
+    for s in [0u64, 1] {
+        file_statement(mut c, s, 5, 9)
+        file_statement(mut c, s, 10, s + 2)
+        file_statement(mut c, s, 11, 13 - s)
+        file_statement(mut c, s + 2, 6, 20)
+    }
+    file_statement(mut c, 2, 7, 4)
+    file_statement(mut c, 4, 6, 21)
+    file_statement(mut c, 4, 7, 8)
+    file_statement(mut c, 3, 7, 8)
+    for p in 15..19 { file_statement(mut c, 0, 14, p) }
+    file_statement(mut c, 0, 19, 22)
+    c.bindings.push(ContentRecord { kind: .Binding, slots: [.Term(0)], target: .Some(.Blob([1; 32])), encoded: [] })
+    c.visible_bindings.push(0)
+    c
+}
+
+priv fn example_literals() -> Vec<ValueLiteral> {
+    let data: Vec<TypedValue> = [.Octets(std.bytes.of_str("docs")), .Octets(std.bytes.of_str("a.txt")),
+        .Time { seconds: 1781121600, nanoseconds: 0 }]
+    let result: Vec<ValueLiteral> = []
+    for value in data {
+        result.push(ValueLiteral { lexical: value_lexical(value), datatype: value_datatype(value_kind(value)), value: value.clone() })
+    }
+    result
+}
+
+test "PF-files worked tree orders paths and encodes the missing parent finding" {
+    let c = example_file_terms()
+    let values = example_literals()
+    assert values[0].lexical == "646F6373" && values[1].lexical == "612E747874"
+    assert values[2].lexical == "2026-06-10T20:00:00Z"
+    let listing = c.files(values)
+    assert listing.len() == 2 && listing[0].entry == 1 && listing[1].entry == 0
+    assert listing[0].components.view_of() == [20] && listing[1].components.view_of() == [20, 21]
+    assert listing[1].permissions.view_of() == [18, 17, 16, 15]
+    let writer = Writer.new()
+    let _ = writer.commit()
+    let report = read(writer.finish(), ReadOptions {})?
+    let segments = report.segments.clone()
+    segments[0].profile = .Some(5)
+    check_files(mut segments, c, values, 11)
+    assert segments[0].findings.is_empty()
+    c.visible_lines.retain { i => i < 4 || i > 6 }
+    check_files(mut segments, c, values, 3)
+    assert segments[0].findings.is_empty()
+    check_files(mut segments, c, values, 4)
+    assert segments[0].findings.len() == 1
+    let encoded = std.bytes.Bytes.new()
+    segments[0].findings[0].encode(mut encoded)
+    assert std.enc.hex_str(encoded) == "87182e81018202830405820204810181018101820201"
+}
+
+test "PF-files listing uses missing and least keys then term place" {
+    let c = example_file_terms()
+    let values = example_literals()
+    for suffix in ["extendedAttribute", "attributeName", "archiveRecord", "recordKey"] {
+        c.terms.push(.Iri("https://w3id.org/gts/pf/files#$suffix"))
+    }
+    c.terms.push(.Iri("http://www.w3.org/2001/XMLSchema#string"))
+    for text in ["z", "aa", "a"] { c.terms.push(.Typed { lexical: text.clone(), datatype: 27 }) }
+    for i in 31..36 { c.terms.push(.Blank { source: [i.to_u8()], position: .None }) }
+    for i in [33u64, 34, 31, 32] {
+        file_statement(mut c, 0, 23, i)
+        file_statement(mut c, 0, 25, i)
+    }
+    file_statement(mut c, 31, 24, 20)
+    file_statement(mut c, 31, 24, 21)
+    file_statement(mut c, 33, 24, 21)
+    file_statement(mut c, 34, 24, 20)
+    file_statement(mut c, 31, 26, 28)
+    file_statement(mut c, 33, 26, 29)
+    file_statement(mut c, 34, 26, 28)
+    file_statement(mut c, 34, 26, 30)
+    file_statement(mut c, 35, 5, 9)
+    let listing = c.files(values)
+    assert listing.len() == 2
+    assert listing[1].attributes.view_of() == [32, 31, 33, 34]
+    assert listing[1].archives.view_of() == [32, 34, 33, 31]
+    file_statement(mut c, 35, 10, 8)
+    file_statement(mut c, 31, 5, 9)
+    file_statement(mut c, 31, 10, 8)
+    let roots = c.files(values)
+    assert roots.len() == 4 && roots[0].entry == 31 && roots[1].entry == 35
+}

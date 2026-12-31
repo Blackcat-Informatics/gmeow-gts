@@ -1,0 +1,71 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn occurrence_json(mut out: std.bytes.Bytes, f: gts.SnapshotOccurrence) {
+    out.push_str("[${f.offset},${f.length},${f.decoded},\"${std.enc.hex_str(f.previous)}\",\"${std.enc.hex_str(f.identifier)}\",${f.segment},${f.position},")
+    if f.member is .Some(i) { out.push_u64(i) } else { out.push_str("null") }
+    out.push_str("]")
+}
+
+// The fixture producer places the two halves before the loose recipe,
+// or immediately after the declaration inside one pack. Recover the
+// physical links separately from the measured range query.
+priv fn carrier_query(mut out: std.bytes.Bytes, file: [u8], object: [u8], kind: str, pin: [u8; 32])
+    -> bool needs { gts.RangeSource } fails { BadExpectation, gts.SnapshotFailure } {
+    let report = gts.read(file, gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 1 { return false }
+    let s = report.segments[0]
+    let .Some(previous) = s.header_identifier else { return false }
+    let positions: Vec<gts.SnapshotOccurrence> = []
+    for i in 0..s.frames.len() {
+        let frame = s.frames[i]
+        let .Some(id) = frame.effective_identifier else { return false }
+        if frame.link != .Linked || frame.payload != .Verified { return false }
+        let values = record(file, gts.cbor.Span { from: frame.offset, to: frame.offset + frame.length }, 11)?
+        let decoded = number(file, values[5])?
+        positions.push(gts.SnapshotOccurrence {
+            offset: frame.offset, length: frame.length, decoded, previous, identifier: id,
+            segment: s.ordinal, position: i, member: .None,
+        })
+        previous = id
+    }
+    if positions.len() != (if kind == "recipe" { 3 } else { 1 }) { return false }
+    let decl = positions[positions.len()-1].clone()
+    if kind == "pack" { decl.member = .Some(0) }
+    let keys = gts.hash.Contexts.new()
+    let carrier = gts.SnapshotCarrier.new(decl, keys.unit_digest(object), object.len())
+    out.push_str("{\"declaration\":")
+    occurrence_json(mut out, decl)
+    out.push_str(",\"units\":{")
+    if kind == "pack" || kind == "recipe" {
+        let middle = object.len()/2
+        for i in 0..2 {
+            let loc = positions[if kind == "pack" { 0 } else { i }].clone()
+            if kind == "pack" { loc.member = .Some(i + 1) }
+            let digest = if i == 0 { keys.unit_digest(object[..middle]) } else { keys.unit_digest(object[middle..]) }
+            carrier.unit(digest, loc)?
+            if i > 0 { out.push_str(",") }
+            out.push_str("\"${std.enc.hex_str(digest)}\":")
+            occurrence_json(mut out, loc)
+        }
+    }
+    if kind == "external" { carrier.external_bytes(object.to_vec())? }
+    let work = gts.SnapshotWork { carrier: .Some(move carrier) }
+    let close = gts.discover_close(mut work, object.len(), false, .Some(pin))?
+    let manifest = close.default_manifest(mut work)?
+    let page = manifest.spog_leaf(mut work)?
+    if page.rows.len() != 1 { return false }
+    let .Some(used) = work.carrier else { return false }
+    out.push_str("},\"logical_bytes\":${used.logical},\"physical_bytes\":${work.physical},\"decoded_bytes\":${work.decoded},\"requests\":${work.ranges.len()+used.external.len()},\"ranges\":")
+    range_list(mut out, work)
+    out.push_str(",\"external_ranges\":[")
+    for i in 0..used.external.len() {
+        if i != 0 { out.push_str(",") }
+        let range = used.external[i]
+        out.push_str("[${range.0},${range.1}]")
+    }
+    out.push_str("],\"row\":${std.json.encode(page.rows[0][..].to_vec())},\"dataset\":\"${std.enc.hex_str(manifest.dataset)}\"}")
+    true
+}

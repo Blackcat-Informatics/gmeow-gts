@@ -16,6 +16,10 @@ func (b *resultBuild) leftOut(segments []SegmentResult) uint64 {
 			left++
 		}
 	}
+	// No segment holds the damaged region before the first accepted resync item (P1-102).
+	if gap := b.wire.PrefixGap; gap != nil && gap.Reason == UndelimitableInput {
+		left++
+	}
 	for ordinal, s := range b.wire.Segments {
 		content := b.content.segments[ordinal]
 		if content == nil {

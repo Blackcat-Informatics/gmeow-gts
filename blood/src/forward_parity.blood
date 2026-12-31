@@ -1,0 +1,211 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Only spans ending inside the latest ordinary item can pass
+/// placement. Keep their digests and the unfinished span. Before
+/// 256 KiB the eventual shard size still depends on the next item.
+///
+/// No list here grows with the number of items. The failing ranges
+/// reach back to the span in which the latest item starts, and past
+/// 256 KiB of a span they are rounded out to its shards.
+priv struct ForwardProtection {
+    count: u64 = 0
+    last: ProtectedItem = ProtectedItem { position: 0, start: 0, end: 0, offset: 0, passes: false }
+    /// The opener passes once the first ordinary frame is linked to it.
+    opener: ProtectedItem = ProtectedItem { position: 0, start: 0, end: 0, offset: 0, passes: false }
+    /// Ascending, separate ranges of the stream whose items do not pass.
+    failing: Vec<(u64, u64)> = []
+    /// Items that reach the end of a span and wait for the profile check.
+    reaching: Vec<ProtectedItem> = []
+    /// The file offset of the first uncovered byte, when it has arrived.
+    tail: Option<u64> = .None
+    spans: Vec<ParitySpan> = []
+    length: u64 = 0
+    covered: u64 = 0
+    judged: bool = false
+    first: u64 = 0
+    hashes: Vec<[u8; 32]> = []
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    missing: bool = false
+}
+
+priv fn protect_item(
+    mut p: ForwardProtection, k: gts.hash.Contexts, item: WireItem, position: u64, passes: bool,
+) {
+    let start = p.length
+    p.length += item.end - item.offset
+    let entry = ProtectedItem { position, start, end: p.length, offset: item.offset, passes }
+    p.count += 1
+    p.last = entry
+    if position == 0 {
+        p.covered = p.length
+        p.opener = entry
+    } else {
+        if p.tail is .None { p.tail = .Some(item.offset) }
+        if !passes {
+            let n = p.failing.len()
+            if n > 0 && p.failing[n - 1].1 == start { p.failing[n - 1] = (p.failing[n - 1].0, p.length) }
+            else { p.failing.push((start, p.length)) }
+        }
+    }
+    if start / SPAN_MAX != p.length / SPAN_MAX { p.reaching.push(entry) }
+    let first = start - start % SPAN_MAX
+    round_failing(mut p, first)
+    if first > p.first {
+        let drop = (first - p.first) / 4096
+        if drop <= p.hashes.len() {
+            let n = p.hashes.len() - drop
+            for i in 0..n { p.hashes[i] = p.hashes[drop + i] }
+            p.hashes.truncate(n)
+        } else { p.hashes.clear() }
+        p.first = first
+    }
+    if !item.kept_whole() || p.missing {
+        // A spill excludes all spans ending in this item. Only an
+        // unfinished span can affect a later placement.
+        p.hashes.clear()
+        p.pending.clear()
+        p.missing = p.length % SPAN_MAX != 0
+        return
+    }
+    let at: u64 = 0
+    while at < item.prefix.len() {
+        let offset = (start + at) % SPAN_MAX
+        let need = if offset < 262144 { 262144 - offset } else { 4096 - offset % 4096 }
+        let n = std.num.min(need, item.prefix.len() - at)
+        p.pending.push_bytes(item.prefix[at..at + n])
+        at += n
+        if n == need {
+            for i in 0..p.pending.len() / 4096 {
+                p.hashes.push(k.shard_hash(p.pending.view_of()[i * 4096..i * 4096 + 4096]))
+            }
+            p.pending.clear()
+        }
+    }
+}
+
+/// Drop the ranges before the span that starts at first. Round a range out to
+/// whole shards once its span has the 256 KiB that fix the shard size, then join ranges that meet.
+priv fn round_failing(mut p: ForwardProtection, first: u64) {
+    let n: u64 = 0
+    for i in 0..p.failing.len() {
+        let (from, to) = p.failing[i]
+        if to <= first { continue }
+        if p.length - (from - from % SPAN_MAX) >= 262144 { from -= from % 4096 }
+        let end = to - 1
+        if p.length - (end - end % SPAN_MAX) >= 262144 { to = std.num.min(p.length, end - end % 4096 + 4096) }
+        if n > 0 && p.failing[n - 1].1 >= from { p.failing[n - 1] = (p.failing[n - 1].0, std.num.max(p.failing[n - 1].1, to)) }
+        else {
+            p.failing[n] = (from, to)
+            n += 1
+        }
+    }
+    p.failing.truncate(n)
+}
+
+/// Whether an item that does not pass holds a byte of the range.
+priv fn range_fails(p: ForwardProtection, from: u64, to: u64) -> bool {
+    if from < p.opener.end && !p.opener.passes { return true }
+    for (a, b) in p.failing { if a < to && from < b { return true } }
+    false
+}
+
+priv fn forward_shard(
+    p: ForwardProtection, k: gts.hash.Contexts, start: u64, size: u64,
+) -> [u8; 32] {
+    let offset = start - p.first
+    if offset < p.hashes.len() * 4096 { return p.hashes[offset / 4096] }
+    let from = offset - p.hashes.len() * 4096
+    let padded: [u8; 4096] = [0; 4096]
+    for i in 0..std.num.min(size, p.pending.len() - from) { padded[i] = p.pending.view_of()[from + i] }
+    k.shard_hash(padded[..size])
+}
+
+/// Compare only. Forward access never solves a stripe or repairs bytes.
+priv fn compare_forward_shards(
+    mut p: ForwardProtection, k: gts.hash.Contexts, span: ParitySpan, payload: [u8], limit: u64, mut f: FrameReport,
+) fails { ForwardUnavailable } {
+    if p.count == 0 || !ends_span(p.last, span) {
+        f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
+        return
+    }
+    if p.last.end - p.last.start > limit { return }
+    if p.missing { fail .Frame }
+    let layout = shards_of(span.end - span.first)
+    let at = 1 + gts.cbor.head_size(layout.data)
+    let data: u64 = 0
+    let unexplained: u64 = 0
+    for i in 0..layout.data {
+        let start = span.first + i * layout.size
+        let hash = forward_shard(p, k, start, layout.size)
+        if hash[..16] != payload[at + 1..at + 17] {
+            data += 1
+            if !range_fails(p, start, std.num.min(span.end, add(start, layout.size))) { unexplained += 1 }
+        }
+        at += 17
+    }
+    at += gts.cbor.head_size(layout.parity)
+    let parity: u64 = 0
+    for i in 0..layout.parity {
+        let start = payload.len() - (layout.parity - i) * layout.size
+        let hash = k.shard_hash(payload[start..start + layout.size])
+        if hash[..16] != payload[at + 1..at + 17] { parity += 1 }
+        at += 17
+    }
+    mismatch(mut f, .DataShard, data)
+    mismatch(mut f, .ParityShard, parity)
+    if data > 0 && unexplained == data {
+        f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
+        return
+    }
+    if unexplained > 0 {
+        f.findings.push(Finding {
+            code: .ParityUnexplained, position: .Some(f.position), count: .Some(unexplained), step: STEP_PARITY,
+        })
+    }
+    if span.end <= p.covered { return }
+    // The placement puts the end of the span inside the last item.
+    p.covered = span.end
+    p.tail = if span.end < p.last.end { .Some(p.last.offset + (span.end - p.last.start)) } else { .None }
+}
+
+priv fn protection_tail(p: ForwardProtection, mut s: SegmentReport) {
+    if !p.judged { return }
+    s.findings.retain { issue => issue.code != .UnprotectedTail }
+    let .Some(offset) = p.tail else { return }
+    s.findings.push(Finding {
+        code: .UnprotectedTail, offset: .Some(offset),
+        length: .Some(p.length - p.covered), step: 10,
+    })
+    sort_findings(mut s.findings)
+}
+
+priv fn forward_parity(
+    mut r: ForwardRead, item: WireItem, e: Envelope, p: ForwardPayload, mut f: FrameReport,
+) fails { ForwardUnavailable } {
+    let d = if item.kept_whole() { item.prefix.view_of() } else { item.spill.fields.view_of() }
+    let check = PayloadCheck { state: p.state }
+    if p.finding is .Some(issue) { check.finding = .Some(issue.clone()) }
+    let before = r.protection.spans.len()
+    let foreign = judge_parity(r.frames.links.keys, d, r.frames.links.registry, r.frames.order.stopped,
+        r.frames.links.last, r.frames.order.header, mut r.protection.spans, e, f.link, check, p.position, mut f.findings)
+    for finding in mut f.findings { finding.position = .Some(p.position) }
+    if foreign {
+        let stop = false
+        f.fold = fold_state(f, false, true, false, false, r.frames.order.stopped, mut stop)
+        r.result.left_out += 1
+    } else {
+        r.protection.judged = true
+        if r.protection.spans.len() > before && e.payload is .Some(extent) {
+            let span = r.protection.spans[before]
+            if span.usable {
+                compare_forward_shards(mut r.protection, r.frames.links.keys, span, d[extent.from..extent.to],
+                    r.frames.links.stored_limit, mut f)?
+            }
+        }
+    }
+    sort_findings(mut f.findings)
+}
