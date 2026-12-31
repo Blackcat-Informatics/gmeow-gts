@@ -123,6 +123,9 @@ def fails_before_refusal(
             if isinstance(error, WireError):
                 return error.reason, error.offset
         except FormedCapacityError:
+            # The formed length is charged after the whole payload is read (P3 1.4,
+            # step 3), so no byte before the refused item decides its refusal and
+            # the depth refusal stands (P1 6.3a, SHALLOW FINDINGS).
             pass
         return None
 
