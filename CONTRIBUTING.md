@@ -26,6 +26,31 @@ Record input, capacity and expected typed result. Consult the [fixture catalogue
 before adding a new case. The published engines use a separate corpus. For changes to those engines,
 regenerate their fixtures with `just check-vectors` and check engine agreement on the affected behavior.
 
+### Inspect ordinary locators
+
+The [locator description](scripts/v2_locator.toml) and its
+[evaluator](scripts/check_v2_locator.py) exercise [P1 §2.6](docs/v2/P1.md#26-the-locator)
+on five authenticated whole-read jobs. Run from the repository root.
+
+```sh
+uv run --project python --locked python scripts/check_v2_locator.py
+uv run --project python --locked pytest python/tests/test_v2_locator.py
+```
+
+Each JSON line identifies the specification commit, suite, input, registry, access
+and rules. Byte spans are absolute and exclude the end. Within each segment,
+`position` counts all top-level items from the opener. For a locator, `distance_span`
+includes the integer head and `argument_bytes` counts only its argument. Compare
+`target` with `selected`, the last eligible frame start in that segment. An invalid
+distance can have no target. The suffix probe returns a `candidate` or null.
+Only a forward walk can set `confirmed`. The torn sample illustrates why.
+
+The comparison checks segment extents, frame positions, spans and types, and
+ordered segment and file findings against the typed read records. The description
+supplies separate expectations for suffix probes, which the records omit.
+A mismatch exits unsuccessfully. These non-normative checks cover the selected
+locator rules only. They make no whole-reader conformance claim.
+
 ## Development
 
 Install the repository hook with `pre-commit install`. Run `just precommit` to check the staged files.
