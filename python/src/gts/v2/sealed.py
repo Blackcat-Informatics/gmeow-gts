@@ -961,8 +961,6 @@ def _inner_payload(
                 "unchecked", None, "unknown_codec", codec=codec
             )
             return "unknown_codec"
-        if length == 0:
-            return _codec_refused(frame, state)
         header = zstd_header(length)
         if payload[: len(header)] != header:
             return _codec_refused(frame, state)
@@ -1003,8 +1001,9 @@ def _too_deep(position: int, state: SegmentOpening) -> SealedReason:
 class _InnerRecord:
     """A `sealed_inner` that passes P8-32; `known` is whether the reader holds its type.
 
-    `codec` is None for `stored_plain`, and the storage tag itself where a segment above
-    the reader's version uses a tag that the reader does not hold (P2-60).
+    `storage` is the storage tag. `codec` is None for `stored_plain`, and the tag itself
+    where a segment above the reader's version uses a tag that the reader does not hold
+    (P2-60).
     """
 
     inner_type: int
@@ -1012,12 +1011,13 @@ class _InnerRecord:
     content: memoryview
     decoded_length: int
     digest: bytes
+    storage: int
     codec: int | None
     payload: bytes
 
 
-def _sealed_storage(decoder: _Decoder, state: SegmentOpening) -> int | None:
-    """Read `sealed_storage` (P8 6.6) and return its codec, judged later (step 9)."""
+def _sealed_storage(decoder: _Decoder, state: SegmentOpening) -> tuple[int, int | None]:
+    """Read `sealed_storage` (P8 6.6): its tag, and its codec for step 9."""
     start = decoder.offset
     size = decoder.array()
     if not size:
@@ -1031,12 +1031,12 @@ def _sealed_storage(decoder: _Decoder, state: SegmentOpening) -> int | None:
             raise WireError("unregistered_value", at)
         for _ in range(size - 1):
             decoder.closed_item()
-        return tag
+        return tag, tag
     if size != tag:
         raise WireError("wrong_length", start)
     if tag == _STORED_PLAIN:
-        return None
-    return _registry_code(decoder, ZSTD_CODEC, state.newer)
+        return tag, None
+    return tag, _registry_code(decoder, ZSTD_CODEC, state.newer)
 
 
 def _inner_record(plain: memoryview, state: SegmentOpening) -> _InnerRecord:
@@ -1076,7 +1076,7 @@ def _inner_record(plain: memoryview, state: SegmentOpening) -> _InnerRecord:
         content,
         decoder.uint(),
         bytes(decoder.bytes(_DIGEST)),
-        _sealed_storage(decoder, state),
+        *_sealed_storage(decoder, state),
         bytes(decoder.bytes()),
     )
 
@@ -1176,8 +1176,11 @@ def _inner(
     # P4-18: the field rule of an external frame, judged at 7.2 step 8.
     if inner.inner_type == _EXTERNAL and inner.decoded_length != 0:
         return _malformed(frame, state, "out_of_range")
-    if inner.known and inner.inner_type == _SNAPSHOT and inner.codec == ZSTD_CODEC:
-        return _malformed(frame, state, "forbidden_combination")  # P8-66
+    # P1-35 and P8-66: neither an empty payload nor a snapshot is compressed.
+    if inner.storage == _STORED_COMPRESSED and (
+        inner.decoded_length == 0 or (inner.known and inner.inner_type == _SNAPSHOT)
+    ):
+        return _malformed(frame, state, "forbidden_combination")
     decoded = _inner_payload(
         frame, state, inner.payload, inner.decoded_length, inner.digest, inner.codec
     )

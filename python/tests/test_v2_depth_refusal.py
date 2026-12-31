@@ -23,7 +23,6 @@ from gts.v2.file_result import FoldState, OpaqueFold, UncheckedPayload
 from gts.v2.findings import FINDING_CODES, REASON_CODES
 from gts.v2.frame import _identifier, _payload_digest, _stored_check
 from gts.v2.framing import (
-    CBOR_PAYLOAD_TYPES,
     NESTING_LIMIT,
     ItemFramingError,
     depth_refusal,
@@ -252,6 +251,36 @@ def test_a_summary_payload_failure_stands_after_an_admitted_interval() -> None:
     check(data, 1, "verified", "malformed", [malformed("wrong_length")])
 
 
+@pytest.mark.parametrize("tail", ("00", "a0", "f6", "1801"))
+def test_no_byte_after_the_refusal_point_decides_a_certification(tail: str) -> None:
+    """The record has four elements, so its first byte decides (P11 1.1)."""
+    data = encoded(3, Clear(20, "80", "81" * 1100 + tail))
+    check(data, 0, "verified", "malformed", [malformed("wrong_length")])
+
+
+def test_a_certification_is_judged_in_the_order_of_its_bytes() -> None:
+    # A statement of the wrong type stands before a map and before a trailing byte.
+    data = encoded(3, Clear(20, "80", "8400a0810180" + "00"))
+    check(data, 0, "verified", "malformed", [malformed("wrong_type")])
+    # The size limit is judged before the payload is parsed.
+    data = encoded(3, Clear(20, "80", "00" * ((1 << 20) + 1)))
+    check(data, 0, "verified", "malformed", [malformed("out_of_range")])
+
+
+@pytest.mark.parametrize("version", (3, 4))
+@pytest.mark.parametrize("member", ("8100", "820000", "8103", "83030000"))
+@pytest.mark.parametrize("payload", (chain(1101), "80"))
+def test_an_option_tag_of_a_string_index_is_judged_by_its_part(
+    version: int, member: str, payload: str
+) -> None:
+    """The envelope check judges the shape, so the link holds (P1 3.1 and 5.1)."""
+    content = "8600" + member + "8201" + ZERO + "010101"
+    data = encoded(version, Clear(25, content, payload))
+    check(data, 0, "verified", "malformed", [malformed("unregistered_value")])
+    for file in results(data):
+        assert file.segments[0].frames[0].result.link == "linked"
+
+
 STOP = Clear(2, "820901", ONE_QUAD)
 KEYS = Clear(17, KEYS_CONTENT, "828183" + OTHER + "014080")
 
@@ -448,6 +477,8 @@ def test_a_healed_frame_is_judged_before_its_refusal() -> None:
     check(data, 0, "verified", "malformed", want)
 
 
+# The frame types whose decoded payload is one CBOR record or list.
+_CBOR_TYPES = {1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, 17, 19, 20, 21, 22, 24, 25, 26}
 _CONTENTS = {
     1: "8400818201010101",
     2: QUADS,
@@ -493,7 +524,7 @@ def test_only_a_reader_of_version_3_refuses_and_only_a_payload_that_is_cbor(
                     for f in file.segments[0].frames[0].findings
                     if f.reason == REASON_CODES["nesting_depth"]
                 ]
-                assert len(refused) == (reader == 3 and kind in CBOR_PAYLOAD_TYPES)
+                assert len(refused) == (reader == 3 and kind in _CBOR_TYPES)
 
 
 @pytest.mark.parametrize("version", (1, 2, 3))
@@ -740,6 +771,10 @@ def test_an_inner_payload_above_the_capacity_leaves_the_segment_unchecked(
         # A compressed snapshot is refused at step 8: its bytes are no zstd frame, and
         # no decoding reports that (P8-66).
         (3, 3, "860b8001" + ZERO + "820201" + "4100", "forbidden_combination"),
+        (4, 3, "860b8001" + ZERO + "820209" + "4100", "forbidden_combination"),
+        # A compressed payload has a decoded length of at least 1 (P1-35).
+        (3, 3, "8606810100" + ZERO + "820201" + "40", "forbidden_combination"),
+        (2, 2, "8606810100" + ZERO + "820201" + "40", "forbidden_combination"),
     ],
 )
 def test_an_inner_record_is_judged_in_the_order_of_its_bytes(
@@ -748,6 +783,14 @@ def test_an_inner_record_is_judged_in_the_order_of_its_bytes(
     data = sealed(version, bytes.fromhex(record))
     want = [malformed(reason)]
     check(data, 1, "verified", "malformed", want, reader, sealing=HELD)
+
+
+def test_the_padding_is_judged_before_the_length_of_a_compressed_payload() -> None:
+    # The byte after the item is no zero, and one byte more than the padding needs.
+    record = bytes.fromhex("8606810100" + ZERO + "820201" + "40") + b"\x01" * 9
+    data = sealed(3, record)
+    want = [malformed("padding")]
+    check(data, 1, "verified", "malformed", want, sealing=HELD)
 
 
 def test_a_sealed_snapshot_is_folded_and_its_role_is_judged() -> None:

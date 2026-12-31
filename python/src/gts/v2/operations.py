@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from ._content import ContentError, UnknownContentCode, content_code
 from ._decode import _Decoder
 from .frame import Frame
-from .framing import ItemFramingError, item_end
 from .state_image import Pin
 
 _CERTIFICATION = 20
@@ -175,21 +174,17 @@ def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
         return
     if frame.storage is not None or frame.signatures:
         raise ContentError("forbidden_combination", 0)
-    try:
-        whole = item_end(bytes(payload)) == len(payload)
-    except ItemFramingError:
-        whole = False
-    if not whole:
-        raise ContentError("wrong_length", 0)
-    _Decoder(payload, 0, ContentError).closed_item()
-    cursor = _Decoder(payload, 0, ContentError)
     if len(payload) > _CERTIFICATION_BYTES:
         raise ContentError("out_of_range", 0)
+    # The record names every item, so its fields judge the payload in wire order.
+    cursor = _Decoder(payload, 0, ContentError)
     cursor.record(4)
     cursor.bytes()
     _byte_strings(cursor, 1, 2)
     cursor.option(cursor.bytes)
     _byte_strings(cursor, 0, 16)
+    if cursor.offset != len(payload):
+        raise ContentError("wrong_length", cursor.offset)
 
 
 def _byte_strings(cursor: _Decoder, minimum: int, maximum: int) -> None:
