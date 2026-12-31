@@ -459,9 +459,26 @@ private fun keysPayload(decoded: WireBytes, newer: Boolean): KeysPayload {
     return KeysPayload(keys, rows)
 }
 
-/** Checks the grammar of a `keys` payload; the first violation throws. */
-internal fun checkKeysPayload(decoded: WireBytes, newer: Boolean) {
-    keysPayload(decoded, newer)
+/** The counts that the content record of a `keys` frame states, and its payload. */
+private class KeysRecord(val entryCount: ULong, val recipientCount: ULong, val payload: KeysPayload)
+
+/**
+ * Reads a `keys` frame by the first rules of P8-59 in their order: the storage, which [plain] states, the sum of the counts of
+ * [content], then the grammar of [decoded]. The first violation throws, with its offset in the payload or `0` before it.
+ */
+private fun keysRecord(content: WireBytes, plain: Boolean, decoded: WireBytes, newer: Boolean): KeysRecord {
+    if (!plain) throw WireError(WireReason.FORBIDDEN_COMBINATION, 0) // P8-12
+    val counts = Decoder(content, 0)
+    counts.record(2)
+    val entryCount = counts.uint()
+    val recipientCount = counts.uint()
+    if (entryCount == 0uL && recipientCount == 0uL) throw WireError(WireReason.OUT_OF_RANGE, 0) // P8-10
+    return KeysRecord(entryCount, recipientCount, keysPayload(decoded, newer))
+}
+
+/** Checks a `keys` frame by the rules of [keysRecord]; the first violation throws. */
+internal fun checkKeysRecord(content: WireBytes, plain: Boolean, decoded: WireBytes, newer: Boolean) {
+    keysRecord(content, plain, decoded, newer)
 }
 
 /** Reads an array of any length; each element takes at least one byte, so a length that the bytes do not hold fails. */
@@ -487,23 +504,15 @@ private fun judgeKeys(frame: WireFrame, table: List<KeyEntry>, sealedIndexes: Se
     if (frame.transparent || envelope.critical) return refused("forbidden_combination") // P8-6
     val decoded = frame.payload.decoded
     if (frame.payload.state != PayloadState.VERIFIED || decoded == null) return null
-    if (envelope.storage != null) return refused("forbidden_combination") // P8-12
-    val payload: KeysPayload
-    val entryCount: ULong
-    val recipientCount: ULong
-    try {
-        val counts = Decoder(envelope.content.view, 0)
-        counts.record(2)
-        entryCount = counts.uint()
-        recipientCount = counts.uint()
-        if (entryCount == 0uL && recipientCount == 0uL) return refused("out_of_range") // P8-10
-        payload = keysPayload(decoded.view, newer)
-    } catch (error: WireError) {
-        return refused(error.reason.text())
-    }
-    val keys = payload.keys
-    val rows = payload.rows
-    if (entryCount != keys.size.toULong() || recipientCount != rows.size.toULong()) return refused("inconsistent_counts") // P8-9
+    val record =
+        try {
+            keysRecord(envelope.content.view, envelope.storage == null, decoded.view, newer)
+        } catch (error: WireError) {
+            return refused(error.reason.text())
+        }
+    val keys = record.payload.keys
+    val rows = record.payload.rows
+    if (record.entryCount != keys.size.toULong() || record.recipientCount != rows.size.toULong()) return refused("inconsistent_counts") // P8-9
     if (keys.any { it.context.size > MAX_KEY_CONTEXT }) return refused("wrong_length") // P8-11
     val seen = HashSet<ByteString>()
     for (entry in table) seen.add(entry.keyId)

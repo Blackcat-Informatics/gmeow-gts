@@ -19,7 +19,7 @@ import ca.blackcatinformatics.gts.v2.read.UnknownContentCode
 import ca.blackcatinformatics.gts.v2.read.WireError
 import ca.blackcatinformatics.gts.v2.read.checkCertificationPayload
 import ca.blackcatinformatics.gts.v2.read.checkCertificationPlacement
-import ca.blackcatinformatics.gts.v2.read.checkKeysPayload
+import ca.blackcatinformatics.gts.v2.read.checkKeysRecord
 import ca.blackcatinformatics.gts.v2.read.checkSummaryPayload
 import ca.blackcatinformatics.gts.v2.read.decodeFrameAt
 import ca.blackcatinformatics.gts.v2.read.isIndex
@@ -27,6 +27,7 @@ import ca.blackcatinformatics.gts.v2.read.lastFrameType
 import ca.blackcatinformatics.gts.v2.read.text
 
 private const val TERMS_TYPE = 1uL
+private const val PLAIN_STORAGE = 1uL
 private val FOLDED_TYPES = 1uL..13uL
 
 /**
@@ -107,7 +108,7 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
     private fun failure(frame: FrameEnvelope, offset: Int, deep: CborField): TypedFailure? {
         try {
             when (frame.type) {
-                KEYS_FRAME -> checkKeysPayload(deep.view(), versions.newer)
+                KEYS_FRAME -> checkKeysRecord(frame.content.view(), frame.payload.storage?.tag == PLAIN_STORAGE, deep.view(), versions.newer)
                 CERTIFICATION_FRAME -> {
                     checkCertificationPlacement(WireBytes.of(frame.content.data), openerOffset.toLong(), openerEnd.toLong(), offset.toLong())
                     checkCertificationPayload(deep.view(), openerOffset.toLong())

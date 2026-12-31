@@ -563,17 +563,6 @@ class NestingBoundReadTest {
                 "summary from a later frame" to segment(4, quad, summary.copy(content = "820201")),
                 "summary of a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary),
                 "summary after a refused one" to segment(3, quad, summary, summary),
-                // A frame whose envelope the reader refuses is not judged, so the refusal stands beside the fault of the envelope.
-                "critical summary" to segment(3, quad, summary.copy(critical = true)),
-                "critical summary of no frame" to segment(3, quad, summary.copy(content = "820000", critical = true)),
-                "transparent summary" to segment(3, quad, summary.copy(transparent = true)),
-                "summary of an empty content" to segment(3, quad, summary.copy(content = "80")),
-                "summary of a short content" to segment(3, quad, summary.copy(content = "8100")),
-                "critical certification" to segment(3, quad) + segment(3, certification.copy(critical = true)),
-                "compressed certification" to segment(3, quad) + segment(3, certification.copy(compressed = true)),
-                "certification of a long content" to segment(3, quad) + segment(3, certification.copy(content = "8100")),
-                "signed certification" to segment(3, quad) + segment(3, certification.copy(signatures = listOf(listOf(2, ByteArray(32), ByteArray(1))))),
-                "critical keys" to segment(3, Clear(17, "820100", "8281${chain(1100)}", critical = true)),
                 // The grammar of a source index is not judged, and the bound does not reach it (P2-58).
                 "source index" to segment(3, SOURCE_INDEX),
                 "summary after a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary.copy(content = "820101")),
@@ -585,6 +574,47 @@ class NestingBoundReadTest {
         // envelope of a shallow frame of this type, so only the second summary is compared.
         val refused = segment(3, quad, summary.copy(payload = "81$SEED_ENTRY", critical = true), summary)
         for (file in results(refused)) assertEquals(read(file).last(), inspected(refused).last(), "summary after a critical one")
+    }
+
+    @Test
+    fun aDeepFrameReportsTheFirstViolationOfItsRules() {
+        val quad = Clear(2, QUADS, ONE_QUAD)
+        val keys = Clear(17, "820100", "8281${chain(1100)}")
+        val certification = Clear(20, "80", chain(1100))
+        val summary = Clear(22, "820001", "8180${chain(1100)}")
+        fun summarized(frame: Clear) = segment(3, quad, frame)
+        fun certified(frame: Clear) = segment(3, quad) + segment(3, frame)
+        fun signed(algorithm: Int) = listOf(listOf(algorithm, ByteArray(32), ByteArray(1)))
+        // No rule of its part judges a frame that breaks a field rule, so the refusal stands beside the first field rule in the
+        // order of the elements (P1 3.1).
+        val refused =
+            listOf(
+                Triple("critical summary", summarized(summary.copy(critical = true)), "forbidden_combination"),
+                Triple("critical summary of no frame", summarized(summary.copy(content = "820000", critical = true)), "forbidden_combination"),
+                Triple("critical summary without a flag", summarized(summary.copy(critical = true, transparent = 0)), "forbidden_combination"),
+                Triple("transparent summary", summarized(summary.copy(transparent = true)), "forbidden_combination"),
+                Triple("summary without a flag", summarized(summary.copy(transparent = 0)), "wrong_type"),
+                Triple("summary of an empty content", summarized(summary.copy(content = "80")), "wrong_length"),
+                Triple("summary of a short content", summarized(summary.copy(content = "8100")), "wrong_length"),
+                Triple("critical certification", certified(certification.copy(critical = true)), "forbidden_combination"),
+                Triple("compressed certification", certified(certification.copy(compressed = true)), "forbidden_combination"),
+                Triple("certification of a long content", certified(certification.copy(content = "8100")), "wrong_length"),
+                Triple("signed certification", certified(certification.copy(signatures = signed(2))), "forbidden_combination"),
+                Triple("long certification of an unknown signature", certified(certification.copy(content = "8100", signatures = signed(9))), "wrong_length"),
+                Triple("critical keys", segment(3, keys.copy(critical = true)), "forbidden_combination"),
+            )
+        for ((label, data, reason) in refused) settles(label, data, listOf("unchecked", true, reason))
+        // The storage of a keys frame and the sum of its counts are judged before its payload (P8-59).
+        settles("keys", segment(3, keys), listOf("verified", false, "wrong_length"))
+        settles("keys of no entry", segment(3, keys.copy(content = "820000")), listOf("verified", false, "out_of_range"))
+        settles("compressed keys", segment(3, keys.copy(compressed = true)), listOf("verified", false, "forbidden_combination"))
+        settles("compressed keys of no entry", segment(3, keys.copy(content = "820000", compressed = true)), listOf("verified", false, "forbidden_combination"))
+    }
+
+    /** Requires [want] of the last frame of [data], from a read under both accesses and from an inspection. */
+    private fun settles(label: String, data: ByteArray, want: List<Any?>) {
+        for (file in results(data)) assertEquals(want, read(file).last(), "$label, read")
+        assertEquals(want, inspected(data).last(), "$label, inspection")
     }
 
     /** The payload state, whether the depth is refused, and the malformed reason of each frame of an inspection. */

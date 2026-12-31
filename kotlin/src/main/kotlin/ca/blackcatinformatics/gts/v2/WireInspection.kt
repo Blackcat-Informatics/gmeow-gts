@@ -255,7 +255,8 @@ private fun items(
                 val settled = settlement.settle(frame, item.offset, link, observed)
                 val payload = if (retainDecoded) settled else settled.copy(decoded = null)
                 spans.remember(frame, link.state, segmentRegistry > readerVersion)
-                val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason
+                // A settled finding beside a problem of the envelope is the first violation by the whole of the field rules (P1 3.1).
+                val problem = payload.finding?.reason ?: event.problem ?: payload.reason?.takeIf { it == "codec_constraint" }
                 val claim =
                     frame.content.takeIf { event.frameType == 14uL && problem == null && frame.payload.contentSize.toULong() <= frameCapacity }
                         ?.readCommitClaim()
