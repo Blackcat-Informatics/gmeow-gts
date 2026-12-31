@@ -865,3 +865,54 @@ def test_a_clear_frame_after_a_sealed_frame_settles_its_refusal() -> None:
                     for f in frame.findings
                     if f.reason is not None
                 ] == want
+
+
+@pytest.mark.parametrize(
+    "plain",
+    ("1c", "ff", "861c", "86ff", "bf00ff", "5f00", "8618021c", "861802"),
+)
+def test_a_sealed_plaintext_of_no_complete_item_is_of_the_wrong_length(
+    plain: str,
+) -> None:
+    """The case stands before the order of the bytes (P8 7.2, step 8)."""
+    data = sealed(3, bytes.fromhex(plain))
+    for file in results(data, sealing=HELD):
+        frame = file.segments[0].frames[1]
+        found = [(_CODES[f.code], _REASONS.get(f.reason or 0)) for f in frame.findings]
+        assert [f for f in found if f[0] == "malformed_value"] == [
+            malformed("wrong_length")
+        ]
+        assert reason_of(frame.result.fold) == "malformed"
+
+
+@pytest.mark.parametrize(
+    "frame, opaque, want",
+    [
+        (
+            Clear(99, "a0", "80", critical=True),
+            "malformed",
+            [("unsupported_critical", 4), ("malformed_value", 4)],
+        ),
+        (
+            Clear(99, "80", "80", critical=True, broken=True),
+            "chain_break",
+            [("unsupported_critical", 4), ("chain_break", 5)],
+        ),
+        (
+            Clear(99, "80", "80", critical=True, digest=bytes(32)),
+            "damaged",
+            [("unsupported_critical", 4), ("damaged_frame", 7)],
+        ),
+        # An unknown value of the content is judged at CONTENT.
+        (STOP, "unsupported_critical", [("unsupported_critical", 11)]),
+    ],
+)
+def test_an_unknown_critical_type_is_judged_at_the_items_step(
+    frame: Clear, opaque: str, want: list[tuple[str, int]]
+) -> None:
+    """The step of a finding orders the list of its frame (P7 1.4 and R4)."""
+    for file in results(encoded(4, frame)):
+        read = file.segments[0].frames[0]
+        found = [(_CODES[f.code], f.step) for f in read.findings]
+        assert [f for f in found if f[0] != "uncommitted_tail"] == want
+        assert reason_of(read.result.fold) == opaque

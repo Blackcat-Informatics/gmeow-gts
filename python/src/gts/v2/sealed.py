@@ -1157,11 +1157,8 @@ def _inner(
         end = item_end(plain, 0, NESTING_LIMIT if bounded else None)
     except ItemFramingError as error:
         if error.reason != "nesting_depth":
-            return _malformed(
-                frame,
-                state,
-                "wrong_length" if error.reason == "torn_tail" else "wrong_type",
-            )
+            # The plaintext holds no complete item (P8 7.2, step 8).
+            return _malformed(frame, state, "wrong_length")
         refusal = end = error.examined_end
     try:
         # Only the bytes before a refused item decide a violation (P1 6.3a).

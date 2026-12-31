@@ -1219,8 +1219,9 @@ def _read_segment_content(
             # registry is case (b) of P1 2.7: its values are judged as unknown (P1 3.3)
             # and a critical one stops the fold.
             if critical is True:
+                # ITEMS (R4) judges the type of the envelope, before its links.
                 findings.append(
-                    ContentFinding(ordinal, position, "unsupported_critical")
+                    ContentFinding(ordinal, position, "unsupported_critical", step=4)
                 )
                 applies.setdefault(position, set()).add("unsupported_critical")
                 stopped = True
