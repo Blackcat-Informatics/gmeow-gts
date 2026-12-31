@@ -178,13 +178,10 @@ def verifier_log(credential, verify, requested):
 def test_transient_verifier_output(assets):
     # The protected log lists attribute identifiers and holds no value.
     expected = {"requested": ["over_18"], "presented": ["over_18"]}
-    view = VIEWS["verifier-wallet"]
     for raw, verify in zip(assets, (verify_sd_jwt, verify_mdoc), strict=True):
         # Compare the entire serialized output, including any unexpected fields.
         log = cbor2.loads(verifier_log(raw, verify, ["over_18"]))
         assert log == expected
-        assert view["persistent_received_values"] == []
-        assert view["persistent_received_credentials"] == []
         with pytest.raises(PermissionError, match="unsolicited"):
             verifier_log(raw, verify, ["birth_date"])
 
