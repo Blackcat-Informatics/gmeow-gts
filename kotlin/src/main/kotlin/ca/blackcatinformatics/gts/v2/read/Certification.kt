@@ -24,17 +24,15 @@ private const val COMMIT_COUNT = 1uL
 private val CARRIER_HEADER = byteArrayOf(0x87.toByte(), 1, 2, 3, 1, 0x81.toByte(), 1, 0x81.toByte(), 1, 0x81.toByte(), 1)
 
 /**
- * Checks the placement of a certification relative to its opener (P11 1.1 step 1): the minimal header, read from a header
- * item at a nonzero boundary, and the certification as the item that follows it. Returns the offset of the header.
- * Throws [ContentError] with `forbidden_combination`.
+ * Checks the placement of a certification at the offset [at] relative to the opener of its segment, the item from [opener] to
+ * [openerEnd] (P11 1.1 step 1): the opener is the minimal header at a nonzero boundary, and the certification is the item that
+ * follows it. Throws [ContentError] with `forbidden_combination`.
  */
-internal fun certificationHeaderOffset(data: WireBytes, segment: WireSegment, position: Int): Long {
-    val opener = segment.items[0]
+internal fun checkCertificationPlacement(data: WireBytes, opener: Long, openerEnd: Long, at: Long) {
     val minimal =
-        segment.opener.kind == OpenerKind.HEADER && opener.offset > 0 && opener.end - opener.offset == CARRIER_HEADER.size.toLong() &&
-            CARRIER_HEADER.indices.all { data.octet(opener.offset + it) == CARRIER_HEADER[it].toInt() and 0xFF }
-    if (!minimal || position != 1) throw ContentError(WireReason.FORBIDDEN_COMBINATION, 0)
-    return opener.offset
+        opener > 0 && openerEnd - opener == CARRIER_HEADER.size.toLong() &&
+            CARRIER_HEADER.indices.all { data.octet(opener + it) == CARRIER_HEADER[it].toInt() and 0xFF }
+    if (!minimal || at != openerEnd) throw ContentError(WireReason.FORBIDDEN_COMBINATION, 0)
 }
 
 /**

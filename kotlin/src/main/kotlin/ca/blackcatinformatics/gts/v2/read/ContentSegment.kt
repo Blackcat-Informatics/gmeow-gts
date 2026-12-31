@@ -528,8 +528,9 @@ private class SegmentReader(
         try {
             when (kind) {
                 CERTIFICATION_FRAME -> {
-                    val headerOffset = certificationHeaderOffset(scan.data, segment, position)
-                    checkCertificationPayload(decoded.view, headerOffset)
+                    val opener = segment.items[0]
+                    checkCertificationPlacement(scan.data, opener.offset, opener.end, segment.items[position].offset)
+                    checkCertificationPayload(decoded.view, opener.offset)
                     checkCertificationClosing(segment, position)
                 }
                 SUMMARY_FRAME -> admitSummary(frame, envelope, decoded)

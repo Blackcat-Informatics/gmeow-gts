@@ -181,7 +181,7 @@ private fun items(
         var segmentOpener: ByteArray? = null
         var segmentRegistry = 0uL
         var spans = ParitySpans()
-        var settlement = InspectedPayloads(RegistryVersions(0uL, readerVersion), 0)
+        var settlement = InspectedPayloads(RegistryVersions(0uL, readerVersion), 0, 0)
         var pending: ParityCandidate? = null
         var resumed: ParityCandidate? = null
         var scannedAt = -1
@@ -230,7 +230,7 @@ private fun items(
                 segmentOpener = predecessor
                 segmentRegistry = item.opener?.registry ?: 0uL
                 spans = ParitySpans()
-                settlement = InspectedPayloads(RegistryVersions(segmentRegistry, readerVersion), item.offset)
+                settlement = InspectedPayloads(RegistryVersions(segmentRegistry, readerVersion), item.offset, item.end)
             }
             val afterLocator = if (item.kind == ItemKind.OFFSETS && (next?.event as? WireEvent.Item)?.kind == ItemKind.LOCATOR) advance() else null
             val event =
@@ -251,8 +251,8 @@ private fun items(
                 predecessor = link.effective ?: predecessor
                 val storedMatches = checkStored(frame.payload)
                 // A parity frame at which reading resumes was charged to the total in the scan, and is not charged again.
-                val observed = resumption?.payload ?: budget.check(frame.payload, retainDecoded || settlement.retains, frame.type)
-                val settled = settlement.settle(frame, link.state, observed)
+                val observed = resumption?.payload ?: budget.check(frame.payload, retainDecoded || settlement.retains(frame.type), frame.type)
+                val settled = settlement.settle(frame, item.offset, link, observed)
                 val payload = if (retainDecoded) settled else settled.copy(decoded = null)
                 spans.remember(frame, link.state, segmentRegistry > readerVersion)
                 val problem = event.problem ?: payload.reason?.takeIf { it == "codec_constraint" } ?: payload.finding?.reason

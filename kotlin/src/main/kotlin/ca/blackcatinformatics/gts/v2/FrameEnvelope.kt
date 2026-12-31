@@ -15,6 +15,7 @@ internal data class FrameEnvelope(
     val storedId: ByteArray?,
     val content: CborField,
     val payload: FramePayload,
+    /** The `critical` flag, or null when it or `transparent` is no boolean: neither decides for an unknown type then (P2-59). */
     val critical: Boolean? = null,
 )
 
@@ -90,7 +91,7 @@ internal fun readFrame(item: CborField, registry: ULong, readerVersion: ULong = 
             signatures.end - signatures.start,
             records,
         )
-    return FrameEnvelope(code, problems.first, identity, transparent == true, identifier.observedIdentifier(), content, framePayload, critical)
+    return FrameEnvelope(code, problems.first, identity, transparent == true, identifier.observedIdentifier(), content, framePayload, critical.takeIf { transparent != null })
 }
 
 private class FrameProblems {

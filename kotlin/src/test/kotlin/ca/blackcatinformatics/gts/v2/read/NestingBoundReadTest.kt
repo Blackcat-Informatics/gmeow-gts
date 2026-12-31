@@ -26,13 +26,16 @@ import org.bouncycastle.crypto.params.KeyParameter
  * declares. Each case is read with both accesses and is stated on the typed read result.
  */
 class NestingBoundReadTest {
-    /** A clear frame; the content and the payload are the hex of their CBOR. `target` is the position a stored reference names. */
+    /**
+     * A clear frame; the content and the payload are the hex of their CBOR. `target` is the position a stored reference names, and
+     * `transparent` is any value, so that a frame can hold one that is no boolean.
+     */
     private data class Clear(
         val kind: Int,
         val content: String,
         val payload: String,
         val critical: Boolean = kind < 14 || kind == 18,
-        val transparent: Boolean = kind == 16 || kind == 23,
+        val transparent: Any = kind == 16 || kind == 23,
         val target: Int? = null,
         val broken: Boolean = false,
         val digest: ByteArray? = null,
@@ -65,7 +68,7 @@ class NestingBoundReadTest {
             val named = head.copyOf()
             if (frame.broken) named[0] = (named[0].toInt() xor 1).toByte()
             data += unhex("8b02") + fields + storage + cbor(named) + cbor(emptyList<Any>())
-            if (!frame.transparent) ordinal += 1
+            if (frame.transparent != true) ordinal += 1
             return this
         }
 
@@ -325,7 +328,6 @@ class NestingBoundReadTest {
 
     @Test
     fun theKindOfASummaryEntryIsReadBeforeItsLength() {
-        val entry = "8302018408014800000000000000004100"
         val unknown = Outcome("verified", "unknown_frame_type", listOf(UNKNOWN_TYPE))
         for ((version, payload, want) in listOf(
             Triple(4, "81820900", unknown),
@@ -333,7 +335,7 @@ class NestingBoundReadTest {
             Triple(3, "81820100", malformed("wrong_length")),
             Triple(3, "8180", malformed("wrong_length")),
             Triple(3, "8183090180", malformed("unregistered_value")),
-            Triple(3, "82$entry$entry", malformed("unordered_or_repeated")),
+            Triple(3, "82$SEED_ENTRY$SEED_ENTRY", malformed("unordered_or_repeated")),
             // The size limit is that of the whole payload.
             Triple(3, "81${chain(70_000)}", malformed("out_of_range")),
         )) {
@@ -380,6 +382,19 @@ class NestingBoundReadTest {
     }
 
     @Test
+    fun anUnknownCriticalTypeIsReportedBeforeTheOtherFindingsOfItsFrame() {
+        // The item step reports the type and a malformed field, in the order of their codes; the link and the payload come later (P7 1.4).
+        val unknown = Clear(64, "80", "80", critical = true)
+        fun found(payload: String, opaque: String, finding: String) = Outcome(payload, opaque, listOf("unsupported_critical", finding))
+        val content = segment(4, unknown.copy(content = "811801", broken = true))
+        check("malformed content", content, 0, found("verified", "malformed", "malformed_value/not_deterministic"))
+        check("broken link", segment(4, unknown.copy(broken = true)), 0, found("verified", "chain_break", "chain_break"))
+        val damaged = segment(4, unknown.copy(digest = ByteArray(32)), Clear(2, QUADS, ONE_QUAD))
+        check("payload digest", damaged, 0, found("damaged", "damaged", "damaged_frame/payload_digest"))
+        check("frame after it", damaged, 1, Outcome("verified", "stopped", emptyList()))
+    }
+
+    @Test
     fun theTwoRootsOfASealedFrameAreBoundedOnTheirOwn() {
         val critical = Outcome("verified", "unsupported_critical", listOf("unsupported_critical"))
         val cases =
@@ -413,6 +428,8 @@ class NestingBoundReadTest {
                 val after = if (case.want == critical) "stopped" else null
                 assertEquals(after, outcome(file.segments[0].frames[2]).opaque, "row $row")
                 assertEquals(if (case.want == FOLDED) 0 else 1, (file.visible as? IncompleteVisibility)?.unopenedSealed ?: 0, "row $row")
+                // No frame here is a clear suppression.
+                assertEquals(0, (file.visible as? IncompleteVisibility)?.unfoldedSuppress ?: 0, "row $row")
                 if (case.want == refused()) assertEquals(IntegrityState.INTACT_UNCHECKED, file.segments[0].result.integrity, "row $row")
             }
         }
@@ -425,6 +442,16 @@ class NestingBoundReadTest {
         val bindings = "8606810101$ZERO"
         val unknownCodec = refused("unknown_codec", listOf("unknown_enumeration_value/unknown_codec"))
         for ((versions, record, want) in listOf(
+            // A plaintext that holds no complete item is of a wrong length, whatever its bytes before the fault (P8 7.2 step 8).
+            Triple(3 to 3, "ff", malformed("wrong_length")),
+            Triple(3 to 3, "1c", malformed("wrong_length")),
+            Triple(3 to 3, "86ff", malformed("wrong_length")),
+            Triple(3 to 3, "861c", malformed("wrong_length")),
+            Triple(3 to 3, "5f00", malformed("wrong_length")),
+            Triple(3 to 3, "bf00ff", malformed("wrong_length")),
+            Triple(3 to 3, "8618021c", malformed("wrong_length")),
+            Triple(2 to 2, "8618021c", malformed("wrong_length")),
+            Triple(3 to 3, "861802", malformed("wrong_length")),
             // The record is judged up to its first item too deep, so an inner payload that is an array is of a wrong type.
             Triple(3 to 3, "8606821801818181${chain(1100)}", malformed("wrong_length")),
             Triple(3 to 3, "${bindings}8101$CHAIN", malformed("wrong_type")),
@@ -508,6 +535,8 @@ class NestingBoundReadTest {
         val rows = Clear(2, QUADS, SHALLOW_ROWS)
         val deepTerms = Clear(1, NEXT_TERMS, "828180${chain(1023)}")
         val quad = Clear(2, QUADS, ONE_QUAD)
+        val certification = Clear(20, "80", chain(1100))
+        val summary = Clear(22, "820001", "8180${chain(1100)}")
         val files =
             mapOf(
                 // The term count of the frames before, which the second file contradicts.
@@ -516,12 +545,25 @@ class NestingBoundReadTest {
                 "after a stop" to segment(4, STOP, rows),
                 "after an unknown critical type" to segment(4, Clear(64, "80", "80", critical = true), rows),
                 "after an unknown noncritical type" to segment(4, Clear(64, "80", "80", critical = false), rows),
+                // A frame of an unknown type whose transparent flag is no boolean stops no fold (P2-59).
+                "after an unknown type without its flags" to segment(4, Clear(64, "80", "80", critical = true, transparent = 0), rows),
                 "broken link" to segment(3, rows.copy(broken = true)),
                 "healed link" to segment(3, rows.copy(broken = true), quad),
                 "keys" to segment(3, Clear(17, "820100", "8281${chain(1100)}")),
                 "newer value" to segment(4, Clear(2, QUADS, NEWER_ROWS)),
                 "malformed content" to segment(4, Clear(2, "820100", NEWER_ROWS)),
                 "compressed" to segment(3, rows.copy(compressed = true)),
+                // The placement of a certification is judged before its payload (P11 1.1 step 1).
+                "misplaced certification" to segment(3, certification),
+                "certification after a frame" to segment(3, quad) + segment(3, quad, certification),
+                "placed certification" to segment(3, quad) + segment(3, certification),
+                // The interval of a summary is judged before its payload (P5-23a).
+                "summary of no frame" to segment(3, quad, summary.copy(content = "820000")),
+                "summary of a later frame" to segment(3, quad, summary.copy(content = "820002")),
+                "summary from a later frame" to segment(4, quad, summary.copy(content = "820201")),
+                "summary of a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary),
+                "summary after a refused one" to segment(3, quad, summary, summary),
+                "summary after a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary.copy(content = "820101")),
             )
         for ((label, data) in files) {
             val events = (inspectWire(data, registryVersion = 3uL) as WireInspection.VersionTwo).events.toList()
@@ -532,7 +574,7 @@ class NestingBoundReadTest {
                 }
             for (file in results(data)) {
                 val read =
-                    file.segments[0].frames.map { frame ->
+                    file.segments.flatMap { it.frames }.map { frame ->
                         val found = outcome(frame)
                         val reason = found.findings.firstOrNull { it.startsWith("malformed_value/") }?.substringAfter('/')
                         listOf(found.payload, DEPTH in found.findings, reason)
@@ -590,6 +632,9 @@ class NestingBoundReadTest {
         const val NEXT_TERMS = "8401818201010101"
         const val ID_BASE = "8407818201010101"
         const val ONE_TERM = "82818401810081054575726e3a6180"
+
+        /** A summary entry of a membership filter with one zero byte. */
+        const val SEED_ENTRY = "8302018408014800000000000000004100"
 
         /** A frame with an order of a newer version, which stops the fold of a segment above the reader's version. */
         val STOP = Clear(2, "820901", ONE_QUAD)

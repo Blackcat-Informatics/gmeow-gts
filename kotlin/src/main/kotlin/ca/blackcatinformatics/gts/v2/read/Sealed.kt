@@ -976,11 +976,9 @@ private fun inner(frame: WireFrame, bytes: ByteArray, state: SealedOpening, ordi
         try {
             itemEnd(plain, 0, plain.size, limit)
         } catch (error: ItemFramingError) {
-            when (error.reason) {
-                FramingReason.TORN_TAIL -> return malformed(frame, state, "wrong_length")
-                FramingReason.UNDELIMITABLE_INPUT -> return malformed(frame, state, "wrong_type")
-                FramingReason.NESTING_DEPTH -> error.examinedEnd.also { refusal = it }
-            }
+            // A plaintext that holds no complete item is of a wrong length, whatever stands before the fault (P8 7.2 step 8).
+            if (error.reason != FramingReason.NESTING_DEPTH) return malformed(frame, state, "wrong_length")
+            error.examinedEnd.also { refusal = it }
         }
     val inner =
         try {
