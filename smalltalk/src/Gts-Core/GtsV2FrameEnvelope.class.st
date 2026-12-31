@@ -160,7 +160,7 @@ GtsV2FrameEnvelope >> check: fields registry: registry reader: reader [
 	payload := (GtsV2FramePayload length: length digest: digest storage: storage stored: stored
 		bodyStart: bodyStart contentSize: content size signaturesSize: signatures size)
 		referenceFault: referenceFault = true;
-		judgesStoredBytes: (reader >= 2 and: [ frameType = 18 ]);
+		judgesStoredBytes: (heldRegistry >= 2 and: [ frameType = 18 ]);
 		yourself
 ]
 

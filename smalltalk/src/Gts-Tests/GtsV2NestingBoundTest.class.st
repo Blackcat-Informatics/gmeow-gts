@@ -704,6 +704,22 @@ GtsV2NestingBoundTest >> testABrokenSealedFrameKeepsTheOutcomeOfItsPayloadCheck 
 ]
 
 { #category : #tests }
+GtsV2NestingBoundTest >> testACompressedSealedFrameOfAVersionOneSegmentIsDecoded [
+	"P2-57, P8-1 and P1 5.4 steps 3 to 7: in a version 1 segment the type 18 frame is no sealed frame, so its payload check follows its storage."
+	| stored frame sound bad |
+	stored := #[40 181 47 253 32 1 9 0 0 0].
+	frame := self frame: 18 content: #[131 0 1 88 32], (ByteArray new: 32) payload: stored.
+	frame := self frame: frame with: { #storage -> (#[131 2 1 80], (ByteArray new: 16), (GtsCborWriter encode: stored)) }.
+	sound := self frame: frame with: { #length -> #[1]. #digest -> (GtsBlake3 deriveWith: 'gts2 payload' bytes: #[0]) }.
+	bad := self frame: frame with: { #storage -> (#[131 2 1 80], (ByteArray new: 16), #[65 64]). #payload -> #[64] }.
+	#(2 3) do: [ :reader |
+		self assert: (self segment: 1 frames: { self keys. sound }) reader: reader limits: #() at: 2
+			gives: #(#(#(7 10) #(14 0)) 1 2) label: 'sound, reader ', reader printString.
+		self assert: (self segment: 1 frames: { self keys. bad }) reader: reader limits: #() at: 2
+			gives: #(#(#(7 10) #(14 0)) 2 2) label: 'bad, reader ', reader printString ]
+]
+
+{ #category : #tests }
 GtsV2NestingBoundTest >> testTheStorageAndSignaturesOfACertificationAreRulesOfTheEnvelope [
 	"P11 1.1 and P1-9: plain storage and the empty signature list are judged whatever the link and the payload check give."
 	| first signed compressed certified |
