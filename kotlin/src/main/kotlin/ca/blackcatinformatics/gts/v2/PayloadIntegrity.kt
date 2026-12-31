@@ -13,7 +13,10 @@ internal data class PayloadObservation(
     val reason: String? = null,
     val count: ULong? = null,
     val decoded: CborField? = null,
-    /** The typed failure of a CBOR payload that stands before a nesting refusal; the payload stays `verified` (P1 section 6.3a). */
+    /**
+     * The typed failure of a CBOR payload that stands before a nesting refusal, whose payload stays `verified` (P1 section
+     * 6.3a), or the fault of an envelope beside which the refusal stands.
+     */
     val finding: TypedFailure? = null,
     /** The decoded CBOR payload that holds an item deeper than the nesting limit, until [InspectedPayloads] settles it. */
     val refused: CborField? = null,

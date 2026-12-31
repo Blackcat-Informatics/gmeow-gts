@@ -7,6 +7,7 @@ import ca.blackcatinformatics.gts.WireBytes
 import ca.blackcatinformatics.gts.v2.read.CERTIFICATION_FRAME
 import ca.blackcatinformatics.gts.v2.read.FormedBudget
 import ca.blackcatinformatics.gts.v2.read.FormedCapacityError
+import ca.blackcatinformatics.gts.v2.read.FrameError
 import ca.blackcatinformatics.gts.v2.read.GraphContent
 import ca.blackcatinformatics.gts.v2.read.JudgedFrame
 import ca.blackcatinformatics.gts.v2.read.KEYS_FRAME
@@ -20,6 +21,7 @@ import ca.blackcatinformatics.gts.v2.read.checkCertificationPayload
 import ca.blackcatinformatics.gts.v2.read.checkCertificationPlacement
 import ca.blackcatinformatics.gts.v2.read.checkKeysPayload
 import ca.blackcatinformatics.gts.v2.read.checkSummaryPayload
+import ca.blackcatinformatics.gts.v2.read.decodeFrameAt
 import ca.blackcatinformatics.gts.v2.read.isIndex
 import ca.blackcatinformatics.gts.v2.read.lastFrameType
 import ca.blackcatinformatics.gts.v2.read.text
@@ -47,27 +49,40 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
     fun retains(type: ULong?): Boolean = versions.newer || type == SUMMARY_FRAME
 
     /**
-     * The final observation of the payload of [frame], the item at [offset] with the link [checked]. A typed failure that is decided before the item too deep keeps the
-     * payload `verified` and is its finding (P1 section 6.3a). Otherwise a reader that bounds nesting refuses the payload, and
-     * a reader that does not leaves it `verified`.
+     * The final observation of the payload of [frame], the item at [offset] with the link [checked]. A typed failure that is
+     * decided before the item too deep keeps the payload `verified` and is its finding (P1 section 6.3a). Otherwise a reader
+     * that bounds nesting refuses the payload, and a reader that does not leaves it `verified`. No rule of its part judges a
+     * frame whose envelope the reader refuses, so the fault of the envelope is the finding beside the refusal.
      */
     fun settle(frame: FrameEnvelope, offset: Int, checked: LinkObservation, observed: PayloadObservation): PayloadObservation {
         val link = checked.state
         val deep = observed.refused
+        val fault = if (deep != null || frame.type == SUMMARY_FRAME) envelopeFault(frame, offset) else null
+        val standing = fault == null && standing(frame, link)
         val settled =
             when {
                 deep == null -> observed
-                standing(frame, link) && fails(frame, deep) ->
+                standing && fails(frame, deep) ->
                     PayloadObservation(PayloadState.VERIFIED, decoded = deep, finding = failure(frame, offset, deep))
-                nestingLimitFor(versions.reader) == null -> PayloadObservation(PayloadState.VERIFIED, decoded = deep)
-                else -> observed.copy(refused = null)
+                nestingLimitFor(versions.reader) == null -> PayloadObservation(PayloadState.VERIFIED, decoded = deep, finding = fault)
+                else -> observed.copy(refused = null, finding = fault)
             }
+        if (standing && frame.type == SUMMARY_FRAME) settled.decoded?.let { admitSummary(frame, it) }
         pass(frame, link, settled)
         if (!frame.transparent && checked.effective != null) intervals.advance()
         return settled
     }
 
-    /** Whether the fold interprets the frame. */
+    /** The fault for which the reader refuses the envelope of the frame at [offset]: its flags, content shape, storage or signatures. */
+    private fun envelopeFault(frame: FrameEnvelope, offset: Int): TypedFailure? =
+        try {
+            decodeFrameAt(WireBytes.of(frame.content.data), offset.toLong(), versions.registry, versions.reader)
+            null
+        } catch (error: FrameError) {
+            TypedFailure(error.reason.text(), 0)
+        }
+
+    /** Whether the fold interprets a frame whose envelope the reader accepts. */
     private fun standing(frame: FrameEnvelope, link: FrameLink): Boolean {
         val type = frame.type ?: return false
         return frame.problem == null && link != FrameLink.BROKEN && type <= known && (!stopped || isIndex(type, versions.registry))
@@ -114,9 +129,8 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
             stopped = frame.critical == true
             return
         }
-        val decoded = payload.decoded
-        if (type == SUMMARY_FRAME && decoded != null && standing(frame, link)) admitSummary(frame, decoded)
         if (type !in FOLDED_TYPES) return
+        val decoded = payload.decoded
         if (versions.newer && frame.problem == null && link != FrameLink.BROKEN && decoded != null) {
             stopped = isUnknown(frame, decoded)
         }

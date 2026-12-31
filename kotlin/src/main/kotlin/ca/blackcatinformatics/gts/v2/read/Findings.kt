@@ -258,8 +258,9 @@ private val CAPACITY_STEPS: Map<String, Int> =
 /** Returns the step of the procedure that produces a finding of `code` and `reason`. */
 fun findingStep(code: String, reason: String?): Int {
     if (code == "exceeds_capacity") return CAPACITY_STEPS[reason.toString()] ?: 11
-    // The items step (R4) judges an envelope's frame type and an item's kind.
-    if (code == "unknown_enumeration_value" && (reason == "unknown_frame_type" || reason == "unknown_item_kind")) return 4
+    // The items step (R4) judges the kind of an item. It also judges the frame type of an envelope, whose producer states the
+    // step: the same reason for a value of a content record or of a payload is the content step's (R11).
+    if (code == "unknown_enumeration_value" && reason == "unknown_item_kind") return 4
     // R14 produces the missing chunk of a rebuild, R16 the missing value of a term, R17 the other missing dependencies.
     if (code == "missing_dependency") return when (reason) { "chunk" -> 14; "value" -> 16; else -> 17 }
     return STEPS.getValue(code)

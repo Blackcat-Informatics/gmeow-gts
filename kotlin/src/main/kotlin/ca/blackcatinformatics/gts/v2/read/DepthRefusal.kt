@@ -15,8 +15,9 @@ import ca.blackcatinformatics.gts.v2.TypedFailure
  */
 
 /**
- * The frame types whose payload grammar names every item, none as deep as the nesting limit: `keys`, `certification` and
- * `source_index`. Their payload fails before any item that a depth refusal concerns.
+ * The frame types whose content phase makes no depth refusal. The payload grammar of `keys` and `certification` names every
+ * item, none as deep as the nesting limit, so their payload fails before any item that a refusal concerns. The payload of
+ * `source_index` is not judged: a frame that the fold reaches has the unknown frame type, whatever its depth.
  */
 private val CLOSED_TYPES = setOf(KEYS_FRAME, CERTIFICATION_FRAME, SOURCE_INDEX_FRAME)
 

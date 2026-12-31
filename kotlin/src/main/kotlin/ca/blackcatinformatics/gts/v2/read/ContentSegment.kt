@@ -597,7 +597,7 @@ private class SegmentReader(
         } else {
             mark(position, OpaqueReason.UNKNOWN_FRAME_TYPE)
             if (critical == false) {
-                findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type"))
+                findings.add(ContentFinding(ordinal, position, "unknown_enumeration_value", "unknown_frame_type", step = 4))
             }
         }
     }

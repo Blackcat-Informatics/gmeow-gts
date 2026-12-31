@@ -40,6 +40,7 @@ class NestingBoundReadTest {
         val broken: Boolean = false,
         val digest: ByteArray? = null,
         val compressed: Boolean = false,
+        val signatures: List<Any> = emptyList(),
     )
 
     /** One segment of the version given, written frame by frame with its links. A broken frame stores another identifier. */
@@ -67,7 +68,7 @@ class NestingBoundReadTest {
                 }
             val named = head.copyOf()
             if (frame.broken) named[0] = (named[0].toInt() xor 1).toByte()
-            data += unhex("8b02") + fields + storage + cbor(named) + cbor(emptyList<Any>())
+            data += unhex("8b02") + fields + storage + cbor(named) + cbor(frame.signatures)
             if (frame.transparent != true) ordinal += 1
             return this
         }
@@ -217,7 +218,6 @@ class NestingBoundReadTest {
     fun aRefusalStandsWhereNoTypedFindingOfThePayloadIsMade() {
         val shallow = Clear(2, QUADS, SHALLOW_ROWS)
         val deepKeys = Clear(17, "820100", "8281${chain(1100)}")
-        val source = Clear(26, "850101010001", chain(1024))
         val index = Clear(15, "8201$ZERO", "8681821863${CHAIN}80808080")
         val broken = refused("chain_break", listOf("chain_break", DEPTH))
         val stopped = refused("stopped")
@@ -235,7 +235,7 @@ class NestingBoundReadTest {
                 Case(4, 0, broken, Clear(2, "820100", NEWER_ROWS, broken = true)),
                 Case(3, 0, broken, shallow.copy(broken = true)),
                 Case(3, 0, broken, deepKeys.copy(broken = true)),
-                Case(3, 0, broken, source.copy(broken = true)),
+                Case(3, 0, broken, SOURCE_INDEX.copy(broken = true)),
                 // Neither is that of a frame whose envelope breaks a field rule.
                 Case(3, 0, fieldRule("forbidden_combination"), shallow.copy(critical = false)),
                 Case(3, 0, fieldRule("forbidden_combination"), Clear(17, "820100", "81${chain(1024)}", critical = true)),
@@ -245,7 +245,7 @@ class NestingBoundReadTest {
                 Case(3, 0, fieldRule("wrong_length"), Clear(24, "80", "81${chain(1024)}")),
                 // After the fold has stopped only an index is judged, and not for a value of a newer version.
                 Case(4, 1, stopped, STOP, shallow),
-                Case(4, 1, stopped, STOP, source),
+                Case(4, 1, stopped, STOP, SOURCE_INDEX),
                 Case(4, 1, stopped, STOP, Clear(15, "8201$ZERO", "868081828209${CHAIN}80808080")),
                 Case(4, 1, refused("malformed", listOf(FORBIDDEN, DEPTH)), STOP, shallow.copy(critical = false)),
                 // The refusal and the rule of an index in a sealed segment (P8-28) stand together.
@@ -563,25 +563,61 @@ class NestingBoundReadTest {
                 "summary from a later frame" to segment(4, quad, summary.copy(content = "820201")),
                 "summary of a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary),
                 "summary after a refused one" to segment(3, quad, summary, summary),
+                // A frame whose envelope the reader refuses is not judged, so the refusal stands beside the fault of the envelope.
+                "critical summary" to segment(3, quad, summary.copy(critical = true)),
+                "critical summary of no frame" to segment(3, quad, summary.copy(content = "820000", critical = true)),
+                "transparent summary" to segment(3, quad, summary.copy(transparent = true)),
+                "summary of an empty content" to segment(3, quad, summary.copy(content = "80")),
+                "summary of a short content" to segment(3, quad, summary.copy(content = "8100")),
+                "critical certification" to segment(3, quad) + segment(3, certification.copy(critical = true)),
+                "compressed certification" to segment(3, quad) + segment(3, certification.copy(compressed = true)),
+                "certification of a long content" to segment(3, quad) + segment(3, certification.copy(content = "8100")),
+                "signed certification" to segment(3, quad) + segment(3, certification.copy(signatures = listOf(listOf(2, ByteArray(32), ByteArray(1))))),
+                "critical keys" to segment(3, Clear(17, "820100", "8281${chain(1100)}", critical = true)),
+                // The grammar of a source index is not judged, and the bound does not reach it (P2-58).
+                "source index" to segment(3, SOURCE_INDEX),
                 "summary after a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary.copy(content = "820101")),
             )
         for ((label, data) in files) {
-            val events = (inspectWire(data, registryVersion = 3uL) as WireInspection.VersionTwo).events.toList()
-            val inspected =
-                events.filterIsInstance<WireEvent.Item>().filter { it.kind == InspectedKind.FRAME }.map { item ->
-                    val payload = checkNotNull(item.payload)
-                    listOf(payload.state.name.lowercase(), payload.reason == "nesting_depth", item.problem)
-                }
-            for (file in results(data)) {
-                val read =
-                    file.segments.flatMap { it.frames }.map { frame ->
-                        val found = outcome(frame)
-                        val reason = found.findings.firstOrNull { it.startsWith("malformed_value/") }?.substringAfter('/')
-                        listOf(found.payload, DEPTH in found.findings, reason)
-                    }
-                assertEquals(read, inspected, label)
-            }
+            for (file in results(data)) assertEquals(read(file), inspected(data), label)
         }
+        // A summary that the reader refuses for its envelope leaves its interval open. The inspection reports no fault of the
+        // envelope of a shallow frame of this type, so only the second summary is compared.
+        val refused = segment(3, quad, summary.copy(payload = "81$SEED_ENTRY", critical = true), summary)
+        for (file in results(refused)) assertEquals(read(file).last(), inspected(refused).last(), "summary after a critical one")
+    }
+
+    /** The payload state, whether the depth is refused, and the malformed reason of each frame of an inspection. */
+    private fun inspected(data: ByteArray): List<List<Any?>> =
+        (inspectWire(data, registryVersion = 3uL) as WireInspection.VersionTwo).events.toList()
+            .filterIsInstance<WireEvent.Item>().filter { it.kind == InspectedKind.FRAME }.map { item ->
+                val payload = checkNotNull(item.payload)
+                listOf(payload.state.name.lowercase(), payload.reason == "nesting_depth", item.problem)
+            }
+
+    /** The same values of each frame of a read. */
+    private fun read(file: FileResult): List<List<Any?>> =
+        file.segments.flatMap { it.frames }.map { frame ->
+            val found = outcome(frame)
+            val reason = found.findings.firstOrNull { it.startsWith("malformed_value/") }?.substringAfter('/')
+            listOf(found.payload, DEPTH in found.findings, reason)
+        }
+
+    @Test
+    fun anUnknownValueOfAContentRecordIsReportedAfterTheLink() {
+        // The item step reports the type of an envelope, and the content step a value of a record or a payload (P7 1.4, R4 and R11).
+        fun healed(vararg findings: String) = Outcome("verified", "unknown_frame_type", findings.toList())
+        val quad = Clear(2, QUADS, ONE_QUAD)
+        val index = Clear(25, "8600" + "8103" + "8201$ZERO" + "010101", "80", broken = true)
+        check("string index", segment(4, index, quad), 0, healed("healed_link", UNKNOWN_TYPE))
+        val summary = Clear(22, "820001", "81820900", broken = true)
+        check("summary", segment(4, quad, summary, quad), 1, healed("healed_link", UNKNOWN_TYPE))
+        check("envelope", segment(4, Clear(64, "80", "80", critical = false, broken = true), quad), 0, healed(UNKNOWN_TYPE, "healed_link"))
+    }
+
+    @Test
+    fun aLinkedSourceIndexIsNotRefusedForItsDepth() {
+        check("source index", segment(3, SOURCE_INDEX), 0, Outcome("verified", "unknown_frame_type", listOf(UNKNOWN_TYPE)))
     }
 
     @Test
@@ -632,6 +668,8 @@ class NestingBoundReadTest {
         const val NEXT_TERMS = "8401818201010101"
         const val ID_BASE = "8407818201010101"
         const val ONE_TERM = "82818401810081054575726e3a6180"
+
+        val SOURCE_INDEX = Clear(26, "850101010001", chain(1024))
 
         /** A summary entry of a membership filter with one zero byte. */
         const val SEED_ENTRY = "8302018408014800000000000000004100"
