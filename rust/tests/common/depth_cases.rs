@@ -4,8 +4,6 @@
 //! Crafted segments whose payloads nest deeper than the bound (P1 6.3a, P8 7.2 DEPTH), each with
 //! its result under both accesses. The fields of a frame are written in hexadecimal.
 
-use std::fmt::Write as _;
-
 use ciborium::Value;
 use gmeow_gts::v2::{
     file_result::{encode_read_result, Claim, ResultCapacity},
@@ -13,6 +11,8 @@ use gmeow_gts::v2::{
     sealing::{associated_data, pad, SealKeys, SealingInput, SegmentKey},
     signature::KeyInputs,
 };
+
+use super::{hex_text::hex, items};
 
 /// The refusal for depth, as its finding code and reason.
 const DEPTH: (u64, u64) = (20, 100);
@@ -88,13 +88,6 @@ fn unhex(text: &str) -> Vec<u8> {
                 .expect("a hexadecimal byte")
         })
         .collect()
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        write!(text, "{byte:02x}").expect("a string takes any text");
-        text
-    })
 }
 
 /// The CBOR head of major type `major` with `argument`.
@@ -258,10 +251,6 @@ fn inner(kind: u8, content: &str, payload: &str) -> String {
 
 fn number(value: &Value) -> u64 {
     u64::try_from(value.as_integer().expect("an integer")).expect("unsigned")
-}
-
-fn items(value: &Value) -> &[Value] {
-    value.as_array().expect("an array")
 }
 
 /// The last segment of the result of reading `data` by a reader of registry version `reader`.

@@ -5,6 +5,8 @@
 
 #[path = "common/depth_cases.rs"]
 mod depth_cases;
+#[path = "common/hex_text.rs"]
+mod hex_text;
 
 use std::{fs, path::Path};
 
