@@ -231,7 +231,6 @@
   ["P5", 465, 467, "366b409afbe7e7d4b6abcea7191f22e74ea97fc2a0beddf7ff29fa2530679c02", "It interprets what a proof that holds means once the caller has taken a signed root from P6: the proof functions take roots and identifiers and no signature, so no result differs between a signed and an unsigned root."],
   ["P5", 566, 566, "dafc75556d6d492e6ba12744debc97983ff1a91dd0423289494ad9032267e7a9", "Refers to the dictionary entry that names a graph."],
   ["P5", 635, 641, "9b601f7449f6d690226faad126fa28b4d7bbbe8c326329a557f2136325bdc864", "Explains the use of offsets as hints; the reading procedure carries the rules."],
-  ["P5", 726, 730, "31176092c43ea69cec8f69b2645e0192b330085733e2300e3f6d2befb413fdca", "Says which of several indexes answers a claim. Whole and forward reads take no answer from an index, and the sparse read uses the one closing index that the locator names, so no result shows the choice."],
   ["P5", 773, 773, "6bfa8f8e5ccccbc8947dc3797fc057981de1d7f8e8c87f32bba62afdeb3dcb86", "Optional place of the frame."],
   ["P5", 789, 789, "1295715345ef732bd43e7199413b5057c5b3eb3d528ed47db940ad19388dac4e", "States what a summary discloses."],
   ["P5", 807, 807, "3de745a25adb088f9910c693d1ce83eea6dbc79650384301939128c850ccedfc", "Advice on the order of allocation."],
@@ -552,5 +551,12 @@
   ["P6", 55, 58, "777f186b035bd68f4a4e804f9099781292b9437d78adaa6888a716d45d29ea0d", "Defines the notation of this part."],
   ["P7", 362, 363, "c33d05c6cd6ba8ccea66af71b22dd3e44c8b643cd6419c79283432260da6dda7", "Points to the section that defines the field."],
   ["P7", 389, 389, "a7a4f229b8e089f61708f9dc2199fe5734776b166c683aca0e1d1ca242d38797", "Points to the section that defines the field."],
-  ["P7", 414, 414, "80cb11545c38757d1b0a970326d609baec65760bf67f3195be316a502f327c58", "Introduces the ordered list that follows."]
+  ["P7", 414, 414, "80cb11545c38757d1b0a970326d609baec65760bf67f3195be316a502f327c58", "Introduces the ordered list that follows."],
+  ["L1", 1030, 1032, "018e017cae94611dfb6acdaa5e94cf189286b3de76d007c7a7473265fb25fb09", "Compares the order of encodings with the order of an optional key; the engine orders by encodings and builds no key."],
+  ["P1", 3048, 3048, "758c1c74a3614ed482364d630938e2eb571ea3724d3d9b331b4afe4eec136cc0", "End of a derived bound on the bytes read for rejected occurrences; the engine exposes no such count."],
+  ["P1", 3055, 3056, "6947f482c0f2583ae7f5353b3f9435d961957f9cdf2ceaae954bfb28942e2dd4", "Sums the derived bounds on matcher steps and bytes read; the engine exposes neither count."],
+  ["P3", 1711, 1711, "63660e7b7adbaeb2cb023c58a7abc54ff979f044f7a7d08dc8689283daf2e634", "Says what orders two components whose identities collide; no input with a collision of the hash is known."],
+  ["P5", 726, 727, "e838f5260c22b52bd10d6a81a3e1b450c3b12f2e9c7a94b48e3f7097e98ade70", "Says which of several indexes answers a claim. Whole and forward reads take no answer from an index, and the sparse read uses the one closing index that the locator names, so no result shows the choice."],
+  ["L1", 1345, 1347, "33be4c1f74db05501b8e5f4bc87a5b67fe168d15ee2de48984a8efd4cee596e2", "Says that the walk can retain fewer children above a size and that the record does not depend on it, so no result shows it."],
+  ["P3", 1161, 1161, "a1d99d185b3012ea04c3043097a7fb80e9fd8d552b1ccbc4f2ae39166c5540e8", "Begins the count of hashes computed, which the engine does not expose; the line before it states where the digests stand."]
 ]

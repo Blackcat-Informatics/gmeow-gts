@@ -1207,3 +1207,17 @@ test "P8 a false inner length or digest behind a successful opening fails by the
         }
     }
 }
+
+test "P8 a reader without a segment key sees which key signed a sealed file" {
+    let seeds: [u8; 64] = [13; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    write_key(mut w, FIXED_ID, b"x", 0, b"")
+    seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 1, b"one")?
+    w.sign_last_deterministic(key)?
+    let _ = w.commit()
+    let s = read(w.finish(), ReadOptions {})?.segments[0]
+    assert s.frames[1].fold == .Opaque(.MissingKey)
+    assert s.frames[1].signatures.len() == 1 && s.frames[1].signatures[0].key_id == key.held_key().key_id
+}

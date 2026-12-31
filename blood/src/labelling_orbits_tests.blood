@@ -106,6 +106,7 @@ priv fn labelled_graph(mask: u64,reverse: bool,symmetries: u64) -> (str,[u64;3],
 test "L1 all three-node directed graphs agree with exhaustive isomorphism in both row orders" {
     let classes: Map<u64,str> = Map.new()
     let results: Set<str> = Set.new()
+    let digests: Map<str,str> = Map.new()
     for mask in 0..512 {
         let (key,symmetries) = graph_class(mask)
         let (result,assignment,canonical) = provide { ReadSignal.Clear } { labelled_graph(mask,false,symmetries)? }
@@ -125,6 +126,10 @@ test "L1 all three-node directed graphs agree with exhaustive isomorphism in bot
         for line in typed.lines { bytes.push_bytes(line) }
         assert std.enc.hex_str(bytes) == result
         assert typed.entries.len() == typed.statistics.blank_nodes
+        // Two graphs have one digest exactly when they have one canonical sequence.
+        let digest = std.enc.hex_str(typed.digest)
+        if digests.get_cloned(digest) is .Some(known) { assert known == result }
+        else { digests.insert(digest,result.clone()) }
         for i in 0..typed.entries.len() {
             let source = typed.entries[i].source
             assert assignment[source[0]-97] == i
@@ -138,7 +143,7 @@ test "L1 all three-node directed graphs agree with exhaustive isomorphism in bot
             classes.insert(key,move result)
         }
     }
-    assert classes.len() == 104
+    assert classes.len() == 104 && digests.len() == 104
 }
 
 priv fn run_graph(rows: [str],limit: u64) -> (OwnLabels,Map<str,u64>)
@@ -1098,5 +1103,35 @@ test "L1 a child with a greater nested entry list still attains when its nested 
         assert entry_order(best.levels[1].entries,first.levels[1].entries) == .Greater
         assert certificate_order(best,first) == .Less
         assert certificate_order(run.certificate,best) == .Equal
+    }
+}
+
+test "L1 section 10.4 a child stops on a greater E at an equal s and continues on an equal or smaller one" {
+    provide { ReadSignal.Clear } {
+        let c = walk_component(["h <p> a", "h <p> b", "a <q> c", "b <q> d", "h <r> h"], false)?
+        let found: Vec<std.bytes.Bytes> = []
+        // The best child so far has no E, the E of this child, or that E with a further entry.
+        for turn in [3u64, 0, 1, 2] {
+            let entries: Vec<std.bytes.Bytes> = []
+            if turn == 1 || turn == 2 { for e in found { entries.push(e.clone()) } }
+            if turn == 2 {
+                let further = std.bytes.Bytes.new()
+                for i in 0..32 { further.push_byte(0xff) }
+                entries.push(further)
+            }
+            let best = Certificate { bytes: 24, first: 0, levels: [Level {
+                count: 1, entries: move entries, children: 0, classes: [], split_units: 0, refine_units: 0,
+            }] }
+            let path: Map<u64, u64> = Map.new()
+            let credit = LabellingCredit { remaining: 1000 }
+            let charge: u64 = 0
+            let given: Option<Certificate> = if turn == 3 { .None } else { .Some(move best) }
+            let work = fix_singletons(c.ranks, c.lines, c.cells, mut path, given, mut credit, mut charge)?
+            assert (work is .None) == (turn == 0)
+            if turn == 3 && work is .Some(first) {
+                assert first.fixed.len() == 1 && first.entries.len() == 1
+                for e in first.entries { found.push(e.clone()) }
+            }
+        }
     }
 }

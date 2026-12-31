@@ -270,3 +270,30 @@ test "P5 an index with false claims changes no whole or forward result" {
         for i in 0..3 { assert with.frames[i].fold == without.frames[i].fold }
     }
 }
+
+test "P5 a false index neither withdraws the claims of an earlier one nor gains from a later one" {
+    for false_first in [false, true] {
+        let w = Writer.new()
+        let p = Pack.new()
+        let _ = p.blob(b"one", .None)
+        let _ = p.blob(b"two", .None)
+        let _ = w.pack(move p)?
+        let _ = w.commit()
+        let held = w.locations.clone()
+        for turn in 0..2 {
+            w.locations = held.clone()
+            if (turn == 0) == false_first { w.locations.truncate(1) }
+            write_index(mut w, .None)
+        }
+        let frames = read(w.finish(), ReadOptions {})?.segments[0].frames
+        assert frames.len() == 4
+        for turn in 0..2 {
+            let f = frames[2 + turn]
+            assert f.frame_type == .Some(STRUCTURAL_INDEX) && f.index_compared
+            if (turn == 0) == false_first {
+                assert f.findings.len() == 1 && f.findings[0].code == .IndexClaimFailed
+                assert f.findings[0].reason == .Some(.IndexMembers)
+            } else { assert f.findings.is_empty() }
+        }
+    }
+}

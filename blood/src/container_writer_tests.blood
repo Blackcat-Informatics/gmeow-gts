@@ -309,12 +309,17 @@ test "PF-container the canonical file has the same frames with and without the p
 test "PF-container the checks change nothing that the core reads" {
     let c = ContainerWriter.new()
     let _ = c.export(pod_export(1), [pod_root(["d"]), pod_document("one")])?
-    // A second root statement in a copy of the state gives a failed check.
+    // A container segment without an export gives a failed check.
     let failing = ContainerWriter.new()
     let _ = failing.w.commit()
+    let turn: u64 = 0
     for bytes in [c.finish(.Commit)?, failing.w.finish()] {
         let bare = read(bytes, ReadOptions {})?
         let judged = read(bytes, pod_checks())?
+        let violated = false
+        for s in judged.segments { for f in s.findings { if f.code == .ProfileViolation { violated = true } } }
+        assert violated == (turn == 1)
+        turn += 1
         assert bare.content_digest == judged.content_digest && bare.end == judged.end
         assert bare.visible == judged.visible && bare.segments.len() == judged.segments.len()
         for i in 0..bare.segments.len() {
