@@ -388,6 +388,10 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 				return
 			}
 		}
+		if f.Payload.Reason == NestingDepth && heldFrameType(kind, b.registry) {
+			// The reader holds the type (P2-58), and the refusal is the finding of the frame.
+			return
+		}
 		critical, known := f.Critical, f.flagsKnown
 		switch {
 		case known && critical:
@@ -541,8 +545,8 @@ func checkSnapshotFrame(content, payload []byte) *contentFailure {
 	return c.done()
 }
 
-// checkCertificationFrame checks the carrier of a certification. An explicit P11
-// verification judges the evidence.
+// checkCertificationFrame checks the carrier of a certification, its payload in the
+// order of its bytes (P11 1.1). An explicit P11 verification judges the evidence.
 func checkCertificationFrame(frame *Frame) Reason {
 	if !frame.storedPlain || len(frame.records) != 0 {
 		return ForbiddenCombination
@@ -550,51 +554,22 @@ func checkCertificationFrame(frame *Frame) Reason {
 	if reason := checkRecord(frame.Content); reason != "" {
 		return reason
 	}
-	bytes := frame.Payload.Decoded
-	end, reason := itemEnd(bytes, 0)
-	if reason != "" || end != len(bytes) {
-		return WrongLength
-	}
-	if reason := grammar(bytes); reason != "" {
-		return reason
-	}
-	if len(bytes) > 1<<20 {
+	payload := frame.Payload.Decoded
+	if len(payload) > 1<<20 {
 		return OutOfRange
 	}
-	fields, reason := array(bytes, 4)
-	if reason != "" {
-		return reason
-	}
-	if _, reason := byteValue(fields.next(), -1); reason != "" {
-		return reason
-	}
-	readList := func(raw []byte, minimum, maximum uint64) Reason {
-		head, reason := typedHead(raw, 4)
-		if reason != "" {
-			return reason
-		}
-		if head.value < minimum || head.value > maximum {
-			return OutOfRange
-		}
-		values := itemValues{remaining: raw[head.end:]}
-		for range head.value {
-			if _, reason := byteValue(values.next(), -1); reason != "" {
-				return reason
-			}
-		}
-		return ""
-	}
-	if reason := readList(fields.next(), 1, 2); reason != "" {
-		return reason
-	}
-	stamp, reason := option(fields.next())
-	if reason != "" {
-		return reason
-	}
-	if stamp != nil {
-		if _, reason := byteValue(stamp, -1); reason != "" {
-			return reason
+	c := newPayloadCursor(payload)
+	list := func(minimum, maximum uint64) {
+		count := c.list()
+		c.check(count >= minimum && count <= maximum, OutOfRange)
+		for index := uint64(0); index < count && c.reason == ""; index++ {
+			c.body(2)
 		}
 	}
-	return readList(fields.next(), 0, 16)
+	c.record(4)
+	c.body(2)
+	list(1, 2)
+	c.option(func() { c.body(2) })
+	list(0, 16)
+	return c.end()
 }

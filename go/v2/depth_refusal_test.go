@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -216,6 +217,7 @@ func TestTypedFailureBeforeTheRefusalPointStands(t *testing.T) {
 		one("executable descriptor field", 3, "1818", noncritical, "8101", "8f"+chain, WrongType),
 		one("string index scheme", 3, "1819", noncritical, scheme, "81"+chain, UnregisteredValue),
 		one("summary entry", 3, "16", noncritical, "820001", "81"+chainOf(1100), WrongType),
+		one("certification before a map", 3, "14", noncritical, "80", strings.Repeat("81", 1100)+"a0", WrongLength),
 		// P8-59 continues the judging past a cipher and a suite that the reader does not hold.
 		one("key entry past an unknown cipher", 4, "11", "f4f4", "820100", keys("8183"+zeroDigestHex+"09"+chain+"80"), WrongType),
 		one("recipient entry past an unknown suite", 4, "11", "f4f4", "820001", keys("80"+"818509"+chain+"404040"), WrongType),
@@ -258,10 +260,9 @@ func TestDepthRefusalStandsWhereNoTypedFindingIsMade(t *testing.T) {
 	for _, c := range []depthCase{
 		refused("snapshot body", 3, OpaqueExceedsCapacity, versionedFrame{"13", noncritical, "80", plainStorage, "8201" + chainOf(1023)}),
 		refused("field after a newer payload value", 4, OpaqueExceedsCapacity, quads(quadsContent, "84818281"+graphTagUnknown+"8280"+chainOf(1022)+"8080")),
-		// The reader derives nothing from a summary, so its type is unknown here as elsewhere.
+		// The reader holds the type of a summary (P2-58), and its payload is not judged.
 		refused("summary entry of a newer version", 4, OpaqueExceedsCapacity,
-			versionedFrame{"16", noncritical, "820001", plainStorage, "81830901" + chainOf(1022)},
-			codeReason{FindingUnknownEnumerationValue, ReasonUnknownFrameType}),
+			versionedFrame{"16", noncritical, "820001", plainStorage, "81830901" + chainOf(1022)}),
 		with(refused("broken link before a content value", 4, OpaqueChainBreak, quads("820100", deepRows()), broken), breakLink),
 		with(refused("broken link before a payload failure", 3, OpaqueChainBreak, quads(quadsContent, shallowRows()), broken), breakLink),
 		refused("flags of the frame", 3, OpaqueMalformed, versionedFrame{quadsKind, noncritical, quadsContent, plainStorage, shallowRows()}, forbidden),
@@ -634,6 +635,58 @@ func TestSummaryPayloadGrammar(t *testing.T) {
 		for _, access := range []Access{AccessWhole, AccessForward} {
 			if got := versionFindings(t, readVersioned(t, data, access)); !slices.Equal(got, []codeReason{want}) {
 				t.Errorf("%s, access %v: found %v, want %v", c.name, access, got, want)
+			}
+		}
+	}
+}
+
+// No byte at or after the first item too deep changes the outcome of a frame, in any
+// frame type with a CBOR payload (P1-119).
+func TestBytesFromTheRefusalPointDecideNothing(t *testing.T) {
+	scheme := "860081018201" + zeroDigestHex + "010101"
+	contents := map[string]versionedFrame{
+		"01":   {flags: quadsFlags, content: "8400818201010101"},
+		"02":   {flags: quadsFlags, content: quadsContent},
+		"03":   {flags: quadsFlags, content: quadsContent},
+		"04":   {flags: quadsFlags, content: quadsContent},
+		"05":   {flags: quadsFlags, content: "8101"},
+		"06":   {flags: quadsFlags, content: "8101"},
+		"07":   {flags: quadsFlags, content: "8101"},
+		"0a":   {flags: quadsFlags, content: "84" + zeroDigestHex + "01810101"},
+		"0b":   {flags: quadsFlags, content: "83" + zeroDigestHex + "0101"},
+		"0d":   {flags: quadsFlags, content: "820100"},
+		"0f":   {flags: noncritical, content: "8200" + zeroDigestHex},
+		"11":   {flags: noncritical, content: "820100"},
+		"13":   {flags: noncritical, content: "80"},
+		"14":   {flags: noncritical, content: "80"},
+		"15":   {flags: noncritical, content: "8200" + zeroDigestHex},
+		"16":   {flags: noncritical, content: "820001"},
+		"1818": {flags: noncritical, content: "8101"},
+		"1819": {flags: noncritical, content: scheme},
+		"181a": {flags: noncritical, content: "850000000101"},
+	}
+	prefixes := []string{"", "81", "8181", "82", "8201", "8280", "8281", "828180", "8182", "818201", "8183", "81830901",
+		"8183" + zeroDigestHex + "01", "8184", "818400", "84", "848180", "84818281", "8481828101", "84818281" + graphTagUnknown,
+		"8441004100", "8440814081014000", "85", "8501", "86", "868182", "8680818201", "868081828209", "8681821863", "8f"}
+	for kind, frame := range contents {
+		frame.kind, frame.storage = kind, plainStorage
+		for _, version := range []byte{3, 4} {
+			for _, prefix := range prefixes {
+				var want string
+				for _, tail := range []string{"00", "a0", "1801"} {
+					frame.payload = prefix + strings.Repeat("81", 1100) + tail
+					data := frame.file(t, version)
+					for _, access := range []Access{AccessWhole, AccessForward} {
+						got := readVersioned(t, data, access)
+						outcome := fmt.Sprint(versionFindings(t, got), got.File.Segments[0].Frames[0].Payload.Tag, got.File.Segments[0].Frames[0].Fold)
+						if want == "" {
+							want = outcome
+						}
+						if outcome != want {
+							t.Errorf("type %s, version %d, prefix %q, tail %q, access %v: %s, want %s", kind, version, prefix, tail, access, outcome, want)
+						}
+					}
+				}
 			}
 		}
 	}
