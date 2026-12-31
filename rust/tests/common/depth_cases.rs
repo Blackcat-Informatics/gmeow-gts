@@ -362,6 +362,7 @@ pub(crate) fn check_all() {
     references_and_healed_links();
     outcomes_of_a_reference_itself();
     stops_of_the_fold();
+    layout_of_a_keys_frame();
     transparent_frames();
     sealed_records();
     sealed_payloads();
@@ -899,6 +900,67 @@ fn order_beside_the_stop(malformed: &Frame, after: &Frame) {
         check(label, &data, 3, 0, &want);
         check(label, &data, 3, 1, &(vec![], VERIFIED, STOPPED));
     }
+}
+
+/// Only transparent frames stand between a `keys` frame and the sealed frame under its entry: any
+/// other item breaks the layout (P8-61), a damaged region and an `offsets` item included.
+fn layout_of_a_keys_frame() {
+    let opener = header(3);
+    let h0 = blake3::derive_key("gts2 header", &opener);
+    let under = sealed_frame(&h0, 1, &inner(2, QUADS, ONE_QUAD));
+
+    // Whole access resumes at the parity frame after the region, so it meets the sealed frame.
+    let mut region = segment(3, &[keys()]);
+    region.push(0xff);
+    let mut previous = [9; 32];
+    append(&mut region, &mut previous, &parity(&h0, &[9; 32]));
+    previous = [9; 32];
+    append(&mut region, &mut previous, &under);
+
+    let mut offsets = opener;
+    let mut previous = h0;
+    append(&mut offsets, &mut previous, &keys());
+    let lengths = [
+        head(0, header(3).len()),
+        head(0, offsets.len() - header(3).len()),
+    ];
+    offsets.extend([0x82, 0x04, 0x82]);
+    offsets.extend(lengths.concat());
+    append(&mut offsets, &mut previous, &under);
+
+    let page = frame(
+        23,
+        &format!("8601{0}828202{0}01000009", digest(0)),
+        &"00".repeat(9),
+    );
+    // The transparent frame is no predecessor, so the sealed frame links to the `keys` frame.
+    let mut transparent = header(3);
+    let mut keys_identifier = h0;
+    append(&mut transparent, &mut keys_identifier, &keys());
+    append(&mut transparent, &mut keys_identifier.clone(), &page);
+    append(&mut transparent, &mut keys_identifier, &under);
+
+    let refused = (vec![REPEATED], VERIFIED, MALFORMED);
+    let applied = (vec![], VERIFIED, FOLDED);
+    let mut found = Vec::new();
+    let mut want = Vec::new();
+    for (label, data, outcome) in [
+        ("damaged region", &region, &refused),
+        ("offsets", &offsets, &refused),
+        ("transparent frame", &transparent, &applied),
+    ] {
+        for access in [ReadAccess::Whole, ReadAccess::Forward] {
+            let mut frames = read(data, 3, access).frames;
+            if label == "transparent frame" {
+                assert_eq!(frames[2], applied, "the sealed frame opens, {access:?}");
+            }
+            found.push((label, access, frames.swap_remove(0)));
+            want.push((label, access, outcome.clone()));
+        }
+    }
+    assert_eq!(found, want);
+    let resumed = read(&region, 3, ReadAccess::Whole).frames;
+    assert_eq!(resumed.len(), 3, "the read resumes after the region");
 }
 
 /// A transparent frame leaves the integrity of its segment alone (P7 1.3), and the content of one

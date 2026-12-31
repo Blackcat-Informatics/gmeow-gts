@@ -299,6 +299,17 @@ enum Verdict {
     Applied { entry: KeyEntry, reasons: Vec<u64> },
 }
 
+/// The next item after the first frame of `frames` that is not a transparent frame, or `None` when
+/// there is none or when it is not a frame (P8-61). A gap in the positions is an item of another
+/// kind, a damaged region included.
+fn following_item<'f, 'a>(frames: &'f [WireFrame<'a>]) -> Option<&'f WireFrame<'a>> {
+    frames
+        .windows(2)
+        .take_while(|pair| pair[0].position + 1 == pair[1].position)
+        .map(|pair| &pair[1])
+        .find(|next| !next.transparent)
+}
+
 /// Judge one `keys` frame in the order of P8-59 and then its recipient entries (P8 9.3).
 fn judge_keys(
     frame: &WireFrame<'_>,
@@ -754,9 +765,7 @@ impl SegmentOpening {
         }
         let outcome = match frame.frame_type {
             Some(KEYS) => {
-                let following = segment.frames[at + 1..]
-                    .iter()
-                    .find(|next| !next.transparent);
+                let following = following_item(&segment.frames[at..]);
                 keys_outcome(
                     &mut self.state,
                     frame,
