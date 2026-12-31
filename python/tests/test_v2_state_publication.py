@@ -6,12 +6,14 @@ import json
 import os
 from contextlib import contextmanager
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 import cbor2
 import pytest
 
 from gts.v2.content import ContentCapacity
+from gts.v2.header import decode_header
 from gts.v2.state_file import StateFile
 from gts.v2.state_image import Field, InvalidState, Pin, UnsupportedState
 from gts.v2.state_publication import (
@@ -21,8 +23,8 @@ from gts.v2.state_publication import (
     publish,
     recover,
 )
-from gts.v2.state_recovery import admit_layout
-from gts.v2.state_slots import Meter, Protection, Resources
+from gts.v2.state_recovery import HEADER, admit_layout
+from gts.v2.state_slots import Meter, Protection, Resources, Slot
 
 ROOT = Path(__file__).resolve().parents[2] / "vectors/v2/P12"
 CASES = json.loads((ROOT / "publication.json").read_bytes())["cases"]
@@ -209,6 +211,51 @@ def test_barrier_failure_never_replays(step, generation):
     assert run(disk, layout, request, recovery_only=True) == expected
     assert recover(disk, layout, meter()).generation == generation
     assert disk.written == written
+
+
+def test_successor_slots_open_only_with_the_successor_secret():
+    """The previous secret fails authentication under the successor identifier."""
+    directory = ROOT / "working-state-handoff"
+    source, candidate = json.loads((directory / "pair.json").read_bytes())["cases"]
+    data = (directory / candidate["input_file"]).read_bytes()
+    assert sha256(data).hexdigest() == candidate["sha256"]
+    key_id, secret = map(bytes.fromhex, candidate["external_page_key"])
+    previous = bytes.fromhex(source["external_page_key"][1])
+    offset = candidate["immutable_length"]
+    assert data[offset : offset + len(HEADER)] == HEADER
+
+    def pin(value):
+        (_, digest), size = value
+        return Pin(bytes.fromhex(digest), size)
+
+    ledger = Ledger()
+    ledger.encryptions = candidate["encryptions"]
+    key = Protection(key_id, secret, ledger)
+    for i, expected in enumerate(candidate["slots"]):
+        bank, index = divmod(i, 2)
+        slot = Slot.at(
+            expected["offset"],
+            decode_header(HEADER).identifier,
+            bytes.fromhex(candidate["release"]),
+            pin(candidate["assets"]["definition"]),
+            2,
+            bank,
+            index,
+            137 if index else 8 + candidate["selected_image"][1],
+            key,
+        )
+        slot.check_shape(data)
+        assert slot.end - slot.offset == expected["length"]
+        relabelled = Protection(key_id, previous, Ledger())
+        refused = slot.open(data, relabelled, meter())
+        assert refused is None
+        assert relabelled.ledger.failures == 1
+        body, identifier = slot.open(data, key, meter())
+        assert identifier.hex() == expected["identifier"]
+        assert int.from_bytes(body[:8], "little") == expected["generation"] == 0
+        if not index:
+            assert Pin.of(body[8:]) == pin(candidate["selected_image"])
+    assert ledger.failures == 0
 
 
 def test_refuse_before_overwrite():
