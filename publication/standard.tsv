@@ -1,0 +1,200 @@
+# SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc.
+# SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+edition	https://gtsformat.org/standard/	2	GTS v2	Graph Transport Substrate · Registry 3	37361d137c7f838e7508627f7379b198ef267600	LICENSING.md
+authoring	.md	application/n-quads
+inventory	a8efbd28aca33859a57053a7bab9d19d594da2c9513f32f7424619fc67f303e6
+document	docs/v2/P1.md	Normative	P1
+document	docs/v2/P2.md	Normative	P2	registry
+document	docs/v2/P3.md	Normative	P3
+document	docs/v2/P4.md	Normative	P4
+document	docs/v2/P5.md	Normative	P5
+document	docs/v2/P6.md	Normative	P6
+document	docs/v2/P7.md	Normative	P7
+document	docs/v2/P8.md	Normative	P8
+document	docs/v2/P9.md	Normative	P9
+document	docs/v2/P10.md	Normative	QS,QSA,QE,QD,QT
+document	docs/v2/P11.md	Normative	P11
+document	docs/v2/P12.md	Normative	P12
+document	docs/v2/L1.md	Normative	L1
+document	docs/v2/PF-dist.md	Profile	PF-dist
+document	docs/v2/PF-stream.md	Profile	PF-stream
+document	docs/v2/PF-files.md	Profile	PF-files
+document	docs/v2/PF-container.md	Profile	PF-container
+document	docs/v2/PF-bundle.md	Profile	PF-bundle
+document	docs/v2/PF-evidence.md	Profile	PF-evidence
+document	docs/v2/PF-rollset.md	Profile	PF-rollset	3-the-checks
+document	docs/GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md	Guide
+document	study/	Observations
+document	docs/GTS-SPEC.md	Overview
+document	docs/GTS-ENGINE-MATRIX.md	Observations
+document	docs/i18n/	Localized
+document	docs/proposals/	Proposal
+document	docs/companion/	Companion
+document	docs/v2/FIXTURES.md	Fixtures	FX-
+document	docs/v2/GUIDE-	Guide
+document	docs/v2/README.md	Overview
+document	ietf/	Proposal
+document	vectors/	Examples
+document	DIFFERENCES_IN_v2.md	Rationale
+document		Reference
+suite	vectors/v2	docs/v2	schedule.jsonl
+evidence	blood/line_witnesses.json	witness
+evidence	blood/editorial_lines.json	editorial
+evidence	blood/author_lines.json	author
+exceptions	blood/unresolved_jobs.json
+expect	documents-Normative	13
+expect	documents-Profile	7
+expect	requirement	874
+expect	check	54
+expect	fixture	124
+expect	case	5034
+expect	description	2204
+expect	current	4397
+expect	historical	637
+expect	corpus-file	6532
+expect	witness	12119
+expect	editorial	560
+expect	author	164
+expect	discrepancy	66
+profiles
+classify	docs/v2/P1.md	1-the-typed-model-and-its-one-serialization	encoding
+classify	docs/v2/P1.md	3-the-frame-envelope	layout
+classify	docs/v2/P2.md	3-registry-versions	registry
+classify	docs/v2/P7.md	3-the-reader-procedure	procedure
+classify	docs/v2/P7.md	6-the-profile-mechanism	applicability
+page	concepts	Map	From bytes to a reading
+node	concepts	opener	concept	Opener	Start a segment. Read its generation and registry.
+node	concepts	frame	concept	Frame	Identify an envelope and check the payload it carries.
+node	concepts	commit	concept	Commit	Bind the preceding ordinary frames with a count and a range root.
+node	concepts	fold	concept	Fold	Reconstruct the graph and the set of blobs under the declared limits.
+node	concepts	report	concept	Report	Distinguish the visible data from findings about the physical file.
+link	concepts#opener	starts	concepts#frame
+link	concepts#frame	precedes	concepts#commit
+link	concepts#commit	bounds	concepts#fold
+link	concepts#fold	informs	concepts#report
+link	concepts#opener	defined-by	docs/v2/P1.md#P1-15
+link	concepts#frame	defined-by	docs/v2/P1.md#3-the-frame-envelope
+link	concepts#commit	defined-by	docs/v2/P5.md#P5-5
+link	concepts#fold	defined-by	docs/v2/P3.md#5-the-fold
+link	concepts#report	defined-by	docs/v2/P7.md#1-the-typed-result-of-reading
+link	concepts#frame	illustrated-by	docs/companion/atlas.md#top
+link	concepts#commit	explained-by	docs/companion/concepts.md#term-commit
+link	docs/v2/P5.md#P5-5	distinguish	docs/v2/P5.md#P5-3
+link	docs/v2/P5.md#P5-5	distinguish	docs/v2/P5.md#P5-8
+link	docs/v2/P2.md#3-registry-versions	rationale	DIFFERENCES_IN_v2.md#top
+link	docs/v2/P7.md#6-the-profile-mechanism	registry	docs/v2/P2.md#9-registry-3-and-profiles
+page	walk/01	Walkthrough	A minimal valid file
+page	walk/02	Walkthrough	A torn tail
+page	walk/03	Walkthrough	A locator points to the first index
+page	walk/04	Walkthrough	A locator points to the last index
+node	walk/01	top	example	Count the frames	This file has a header and one commit. Select byte 17 to compare the three counts.	vectors/v2/P7/read__minimal.bin	0	125	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#top	case	cases/P7#P7/read__minimal.json#0
+link	walk/01#top	explained-by	docs/companion/wire.md#walk-the-input
+link	walk/01#top	contrast	walk/02#top
+node	walk/01	header	field	Header	Seven fields identify generation 2, registry 1 and hash algorithm 1.	vectors/v2/P7/read__minimal.bin	0	5	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#header	example	walk/01#top
+link	walk/01#header	governed-by	docs/v2/P1.md#P1-23
+node	walk/01	options	field	Absent options	Profile, canonical form and lineage are absent. Each absent option uses two bytes.	vectors/v2/P7/read__minimal.bin	5	11	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#options	example	walk/01#top
+link	walk/01#options	governed-by	docs/v2/P1.md#P1-23
+node	walk/01	frame	field	Frame envelope	The eleven fields start with the item kind, commit type and two false flags.	vectors/v2/P7/read__minimal.bin	11	16	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#frame	example	walk/01#top
+link	walk/01#frame	governed-by	docs/v2/P5.md#P5-5
+node	walk/01	pair	field	Commit content	A pair contains an unsigned count and a 32-byte string.	vectors/v2/P7/read__minimal.bin	16	20	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#pair	example	walk/01#top
+link	walk/01#pair	governed-by	docs/v2/P5.md#P5-5
+node	walk/01	count	field	Prior ordinary frames	Zero ordinary frames precede this commit. The range has one leaf for the header. The committed prefix includes one frame, the commit itself.	vectors/v2/P7/read__minimal.bin	17	18	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#count	example	walk/01#top
+link	walk/01#count	governed-by	docs/v2/P5.md#P5-5
+link	walk/01#count	governed-by	docs/v2/P5.md#P5-3
+link	walk/01#count	governed-by	docs/v2/P5.md#P5-8
+node	walk/01	root	field	Range root	The header supplies the only leaf.	vectors/v2/P7/read__minimal.bin	20	52	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#root	example	walk/01#top
+link	walk/01#root	governed-by	docs/v2/P5.md#P5-3
+node	walk/01	length	field	Decoded length	The payload is empty.	vectors/v2/P7/read__minimal.bin	52	53	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#length	example	walk/01#top
+link	walk/01#length	governed-by	docs/v2/P1.md#P1-39
+node	walk/01	digest	field	Payload digest	A byte string head precedes the digest of the empty payload.	vectors/v2/P7/read__minimal.bin	53	87	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#digest	example	walk/01#top
+link	walk/01#digest	governed-by	docs/v2/P1.md#P1-58
+node	walk/01	storage	field	Plain storage	The empty byte string ends with 40 in hexadecimal.	vectors/v2/P7/read__minimal.bin	87	90	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#storage	example	walk/01#top
+link	walk/01#storage	governed-by	docs/v2/P1.md#P1-39
+node	walk/01	identifier	field	Frame identifier	The identity includes the header identifier and the fields at offsets 13 through 86.	vectors/v2/P7/read__minimal.bin	90	124	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#identifier	example	walk/01#top
+link	walk/01#identifier	governed-by	docs/v2/P1.md#P1-58
+node	walk/01	signatures	field	Signature list	The empty array ends the complete frame.	vectors/v2/P7/read__minimal.bin	124	125	5bd2881954b9b56a6c41fe689192dab817c45a7ff7f514d4cf63706b35799182
+link	walk/01#signatures	example	walk/01#top
+link	walk/01#signatures	governed-by	docs/v2/P1.md#P1-33
+node	walk/02	top	example	Where does reading stop?	The first 125 bytes form a complete file. Three more start an unfinished frame.	vectors/v2/P7/read__torn-tail.bin	0	128	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#top	case	cases/P7#P7/read__torn-tail.json#0
+link	walk/02#top	explained-by	docs/companion/wire.md#walk-the-input
+node	walk/02	header	field	Header	Seven fields identify generation 2, registry 1 and hash algorithm 1.	vectors/v2/P7/read__torn-tail.bin	0	5	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#header	example	walk/02#top
+link	walk/02#header	governed-by	docs/v2/P1.md#P1-23
+node	walk/02	options	field	Absent options	Profile, canonical form and lineage are absent. Each absent option uses two bytes.	vectors/v2/P7/read__torn-tail.bin	5	11	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#options	example	walk/02#top
+link	walk/02#options	governed-by	docs/v2/P1.md#P1-23
+node	walk/02	frame	field	Frame envelope	The eleven fields start with the item kind, commit type and two false flags.	vectors/v2/P7/read__torn-tail.bin	11	16	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#frame	example	walk/02#top
+link	walk/02#frame	governed-by	docs/v2/P5.md#P5-5
+node	walk/02	pair	field	Commit content	A pair contains an unsigned count and a 32-byte string.	vectors/v2/P7/read__torn-tail.bin	16	20	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#pair	example	walk/02#top
+link	walk/02#pair	governed-by	docs/v2/P5.md#P5-5
+node	walk/02	count	field	Prior ordinary frames	Zero ordinary frames precede this commit. The range has one leaf for the header. The committed prefix includes one frame, the commit itself.	vectors/v2/P7/read__torn-tail.bin	17	18	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#count	example	walk/02#top
+link	walk/02#count	governed-by	docs/v2/P5.md#P5-5
+link	walk/02#count	governed-by	docs/v2/P5.md#P5-3
+link	walk/02#count	governed-by	docs/v2/P5.md#P5-8
+node	walk/02	root	field	Range root	The header supplies the only leaf.	vectors/v2/P7/read__torn-tail.bin	20	52	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#root	example	walk/02#top
+link	walk/02#root	governed-by	docs/v2/P5.md#P5-3
+node	walk/02	length	field	Decoded length	The payload is empty.	vectors/v2/P7/read__torn-tail.bin	52	53	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#length	example	walk/02#top
+link	walk/02#length	governed-by	docs/v2/P1.md#P1-39
+node	walk/02	digest	field	Payload digest	A byte string head precedes the digest of the empty payload.	vectors/v2/P7/read__torn-tail.bin	53	87	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#digest	example	walk/02#top
+link	walk/02#digest	governed-by	docs/v2/P1.md#P1-58
+node	walk/02	storage	field	Plain storage	The empty byte string ends with 40 in hexadecimal.	vectors/v2/P7/read__torn-tail.bin	87	90	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#storage	example	walk/02#top
+link	walk/02#storage	governed-by	docs/v2/P1.md#P1-39
+node	walk/02	identifier	field	Frame identifier	The identity includes the header identifier and the fields at offsets 13 through 86.	vectors/v2/P7/read__torn-tail.bin	90	124	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#identifier	example	walk/02#top
+link	walk/02#identifier	governed-by	docs/v2/P1.md#P1-58
+node	walk/02	signatures	field	Signature list	The empty array ends the complete frame.	vectors/v2/P7/read__torn-tail.bin	124	125	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#signatures	example	walk/02#top
+link	walk/02#signatures	governed-by	docs/v2/P1.md#P1-33
+node	walk/02	tail	field	Torn suffix	Only the head, kind and type are present. Report the interruption at 125 and all three ignored bytes.	vectors/v2/P7/read__torn-tail.bin	125	128	f3b306f9a4678bc4753ee34bce4d78e77318fb18d8048c12c7b0232bfec4c464
+link	walk/02#tail	example	walk/02#top
+link	walk/02#tail	governed-by	docs/v2/P1.md#P1-68
+node	walk/03	top	example	The earlier candidate	The locator selects offset 144. A later index at offset 403 prevents confirmation.	vectors/v2/P1/locator-last-index.first.bin	0	651	33ae4114d40038d5c9dee7d0b1fadbb0a6c05815cca000ec5872da7e4c3cfedd
+link	walk/03#top	case	cases/P1#P1/locator-last-index.json#0
+link	walk/03#top	explained-by	assets#scripts/v2_locator.toml
+link	walk/03#top	contrast	walk/04#top
+node	walk/03	first	field	First index	A second eligible index follows this frame.	vectors/v2/P1/locator-last-index.first.bin	144	258	33ae4114d40038d5c9dee7d0b1fadbb0a6c05815cca000ec5872da7e4c3cfedd
+link	walk/03#first	example	walk/03#top
+link	walk/03#first	governed-by	docs/v2/P1.md#P1-30
+node	walk/03	last	field	Last index	The last eligible frame starts at 403.	vectors/v2/P1/locator-last-index.first.bin	403	517	33ae4114d40038d5c9dee7d0b1fadbb0a6c05815cca000ec5872da7e4c3cfedd
+link	walk/03#last	example	walk/03#top
+link	walk/03#last	governed-by	docs/v2/P1.md#P1-30
+node	walk/03	locator	field	Closing locator	The locator selects offset 144. A later index at offset 403 prevents confirmation.	vectors/v2/P1/locator-last-index.first.bin	640	651	33ae4114d40038d5c9dee7d0b1fadbb0a6c05815cca000ec5872da7e4c3cfedd
+link	walk/03#locator	example	walk/03#top
+link	walk/03#locator	governed-by	docs/v2/P1.md#P1-28
+link	walk/03#locator	governed-by	docs/v2/P1.md#P1-29
+link	walk/03#locator	governed-by	docs/v2/P1.md#P1-30
+link	walk/03#locator	governed-by	docs/v2/P1.md#P1-31
+node	walk/04	top	example	The last candidate	The locator selects offset 403, the last eligible index. The reader confirms it.	vectors/v2/P1/locator-last-index.second.bin	0	651	8c55f2683a4e0e34120396109c77cf0bac947e110ee54b2b105cc15aa8b08a2d
+link	walk/04#top	case	cases/P1#P1/locator-last-index.json#1
+link	walk/04#top	explained-by	assets#scripts/v2_locator.toml
+node	walk/04	first	field	First index	A second eligible index follows this frame.	vectors/v2/P1/locator-last-index.second.bin	144	258	8c55f2683a4e0e34120396109c77cf0bac947e110ee54b2b105cc15aa8b08a2d
+link	walk/04#first	example	walk/04#top
+link	walk/04#first	governed-by	docs/v2/P1.md#P1-30
+node	walk/04	last	field	Last index	The last eligible frame starts at 403.	vectors/v2/P1/locator-last-index.second.bin	403	517	8c55f2683a4e0e34120396109c77cf0bac947e110ee54b2b105cc15aa8b08a2d
+link	walk/04#last	example	walk/04#top
+link	walk/04#last	governed-by	docs/v2/P1.md#P1-30
+node	walk/04	locator	field	Closing locator	The locator selects offset 403, the last eligible index. The reader confirms it.	vectors/v2/P1/locator-last-index.second.bin	640	651	8c55f2683a4e0e34120396109c77cf0bac947e110ee54b2b105cc15aa8b08a2d
+link	walk/04#locator	example	walk/04#top
+link	walk/04#locator	governed-by	docs/v2/P1.md#P1-28
+link	walk/04#locator	governed-by	docs/v2/P1.md#P1-29
+link	walk/04#locator	governed-by	docs/v2/P1.md#P1-30
+link	walk/04#locator	governed-by	docs/v2/P1.md#P1-31

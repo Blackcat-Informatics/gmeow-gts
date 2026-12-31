@@ -1,0 +1,4 @@
+collection	https://gtsformat.org/standard/observations	1	https://gtsformat.org/	BASE_DIGEST	CC-BY-4.0	Whole reads and prefix observations
+go-frame	semantics	observation	study/study.md#findings	urn:sha256:7589a6aeaddf83c611281e9a71fe997c734b8515526d594bfa05f23167c4f520	Go locates frame five at byte 453. Type 21 occupies 182 bytes.
+python-frame	semantics	observation	study/study.md#findings	urn:sha256:c05c948870ffc58f8f3790d57cde88f1a9bb88f45c2994a3e72df0750c3495c9	Python locates frame five at byte 453. The registry determines which findings accompany it.
+locator	semantics	observation	docs/v2/P1.md#P1-30	urn:sha256:66fb5b9ff72615b78be08a3487d97680ba62129dd91b31061c3201ee2fce9c8d	The locator at byte 640 selects index 144 or 403. Only the earlier selection produces finding 18.
