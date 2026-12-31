@@ -1204,6 +1204,14 @@ def _read_segment_content(
             # The version of the segment does not hold the type, or the envelope of a
             # type that the reader holds has another fault (P2-57).
             continue
+        if (
+            kind > _LAST_FRAME
+            and frame.payload.reason == "nesting_depth"
+            and kind <= _known_frame_types(registry)
+        ):
+            # The reader holds the type (P2-58), and the refusal is the finding of the
+            # frame.
+            continue
         if kind > _LAST_FRAME:
             critical = _unknown_critical(data, segment, frame, registry, later)
             # A critical unknown type stops the fold only from registry version 2;

@@ -276,7 +276,13 @@ def test_an_option_tag_of_a_string_index_is_judged_by_its_part(
     """The envelope check judges the shape, so the link holds (P1 3.1 and 5.1)."""
     content = "8600" + member + "8201" + ZERO + "010101"
     data = encoded(version, Clear(25, content, payload))
-    check(data, 0, "verified", "malformed", [malformed("unregistered_value")])
+    if version == 3 or member in ("8100", "820000"):
+        check(data, 0, "verified", "malformed", [malformed("unregistered_value")])
+    elif payload == "80":
+        # A tag of a newer version is unknown (P1 2.7 and P2-62).
+        check(data, 0, "verified", "unknown_frame_type", [UNKNOWN_TYPE])
+    else:
+        check(data, 0, "unchecked", "exceeds_capacity", [DEPTH])
     for file in results(data):
         assert file.segments[0].frames[0].result.link == "linked"
 
@@ -333,6 +339,21 @@ KEYS = Clear(17, KEYS_CONTENT, "828183" + OTHER + "014080")
             [Clear(17, KEYS_CONTENT, "8281" + chain(1100), broken=True)],
             "chain_break",
             [BROKEN, DEPTH],
+        ),
+        # The reader holds the type of a source index (P2-58), so it is not unknown.
+        (
+            3,
+            0,
+            [Clear(26, "850101010001", chain(1024), broken=True)],
+            "chain_break",
+            [BROKEN, DEPTH],
+        ),
+        (
+            4,
+            1,
+            [STOP, Clear(26, "850101010001", chain(1024))],
+            "stopped",
+            [DEPTH],
         ),
         # Neither is that of a frame whose envelope breaks a field rule.
         (
