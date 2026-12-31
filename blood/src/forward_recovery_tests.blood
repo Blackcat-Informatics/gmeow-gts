@@ -1,0 +1,180 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn wire_bytes(offset: u64, d: [u8]) -> WireItem {
+    let prefix: Vec<u8> = []
+    append(mut prefix, d)
+    WireItem { offset, end: offset + d.len(), prefix: move prefix }
+}
+
+priv fn map_with_opener() -> WireItem {
+    let d: Vec<u8> = [0xa1, 0x61, 0x78, 0x58, 0x40]
+    append(mut d, resync_item(5))
+    wire_bytes(0, d)
+}
+
+test "P7 a complete lost item waits for the full successor and applies the distance bound before charging" {
+    let failed = map_with_opener()
+    let successor: Vec<u8> = [0x59, 0x10, 0x3d]
+    for i in 0..4157 { successor.push(0) }
+    successor.push(0)
+    for limit in [63u64, 64] {
+        for credit in [4095u64, 4096] {
+            let r = ForwardRecovery.new(Capacity { stored_bytes_per_frame: limit, decoded_bytes_per_read: credit })
+            let run = r.start(.None, failed, 1, 0)?
+            let at: u64 = 0
+            run.feed(successor[..4097], mut at)?
+            assert !run.ready() && at == 4097 && r.charged() == 0
+            run.feed(successor, mut at)?
+            assert run.ready() && at == 4160
+            let result = r.decide(move run, false)?
+            assert result.point == 4229
+            if limit == 63 {
+                assert result.opener is .None && result.refusal is .None && r.charged() == 0
+            } else if credit == 4095 {
+                assert result.opener is .None && result.refusal is .Some(f) && f.count == .Some(4096)
+                assert !r.charge(1)
+            } else {
+                assert result.opener is .Some(s) && s.from == 5 && s.to == 69
+                assert result.items == 3 && r.charged() == 4096 && result.replay.len() == 4224
+                assert result.gap is .Some(g) && g.code == .TornTail && g.length == .Some(5)
+                let resumed = ForwardWire.resume(Capacity { stored_bytes_per_frame: 64, items_per_read: 3 }, result)?
+                let p: u64 = 0
+                assert resumed.next(result.replay, mut p)? is .Some(item) && item.offset == 5 && item.end == 69
+                assert resumed.item_count() == 3
+                assert try { resumed.next(result.replay, mut p)? } is .Err(.ItemCount { offset: 69 })
+            }
+        }
+    }
+}
+
+test "P1 a scan waits for its horizon and respects item and depth stops in held bytes" {
+    let failed = map_with_opener()
+    let bytes: Vec<u8> = Vec.filled(4097, 0)
+    for count in [4097u64, 4098] {
+        let r = ForwardRecovery.new(Capacity { items_per_read: count })
+        let run = r.start(.None, failed, 1, 0)?
+        let at: u64 = 0
+        run.feed(bytes, mut at)?
+        assert at == 4096 && run.ready()
+        let result = r.decide(move run, false)?
+        assert (result.opener is .Some(_)) == (count == 4098)
+        assert result.items == count
+        assert r.charged() == (if count == 4098 { 4096 } else { 0 })
+    }
+    let r = ForwardRecovery.new(Capacity {})
+    let run = r.start(.None, failed, 1, 0)?
+    let deep: Vec<u8> = Vec.filled(1026, 0x81)
+    let at: u64 = 0
+    run.feed(deep, mut at)?
+    assert at == 1025 && run.ready()
+    let decision = r.decide(move run, false)?
+    assert decision.opener is .None && decision.items == 1 && r.charged() == 0
+}
+
+test "P1 the search crosses an item boundary and never tests an occurrence twice" {
+    let opener = resync_item(1)
+    let d: Vec<u8> = [0x4a]
+    append(mut d, opener)
+    let before = wire_bytes(0, d[..11])
+    let lost = wire_bytes(11, d[11..])
+    let r = ForwardRecovery.new(Capacity {})
+    let run = r.start(.Some(wire_bytes(0, d[..11])), lost, 2, 2)?
+    let decision = r.decide(move run, true)?
+    assert decision.opener is .Some(o) && o.from == 1 && o.to == d.len()
+    assert decision.gap is .None && r.charged() == 4096
+    let run2 = r.start(.Some(before), lost, 2, 2)?
+    assert r.decide(move run2, true)?.opener is .None && r.charged() == 4096
+}
+
+test "P7 scan a tear only when kept whole and reject a false place before charging" {
+    let d: Vec<u8> = [0x59, 0xff, 0xff]
+    append(mut d, resync_item(2))
+    let at = d.len()
+    append(mut d, resync_item(at))
+    while d.len() < 4096 { d.push(0) }
+    for n in [4096u64, 4097] {
+        let tail = wire_bytes(0, d)
+        tail.end = n
+        let r = ForwardRecovery.new(Capacity { stored_bytes_per_frame: 0 })
+        let result = r.torn(.None, tail, 0, 0)?
+        if n == 4096 {
+            assert result.opener is .Some(o) && o.from == at && r.charged() == 4096
+            assert result.items == 1
+        } else {
+            assert result.opener is .None && r.charged() == 0
+        }
+    }
+}
+
+test "P7 a damaged region charges at place and ends at the accepted identifier, independent of splits" {
+    let suffix = wire_bytes(11, b"\xff")
+    let d: Vec<u8> = Vec.filled(6000, 42)
+    let offset = 12 + d.len()
+    append(mut d, resync_item(offset))
+    let size = d.len()
+    d.push(1)
+    for cut in 6000..=size {
+        let r = ForwardRecovery.new(Capacity { stored_bytes_per_frame: 0 })
+        let s = r.damaged(.None, suffix, 1, 1)?
+        let at: u64 = 0
+        let result = r.search(mut s, d[..cut], mut at, false)?
+        assert at == cut
+        assert r.charged() == (if cut >= 6029 { 4096 } else { 0 })
+        if cut != size {
+            assert result is .None
+            result = r.search(mut s, d, mut at, false)?
+        }
+        assert at == size
+        assert result is .Some(a) && a.items == 3 && a.point == offset + 66
+        assert result is .Some(a) && a.opener is .Some(o) && o.from == offset && o.to == a.point
+        assert result is .Some(a) && a.gap is .Some(g) && g.code == .UndelimitableInput && g.length == .Some(6001)
+    }
+}
+
+test "P1 an invalid identifier consumes its charge before the next candidate and an exhausted count blocks both" {
+    let suffix = wire_bytes(0, b"\xff")
+    let d = resync_item(1).into_vec()
+    d[d.len() - 1] ^= 1
+    append(mut d, resync_item(1 + d.len()))
+    for count in [1u64, 2] {
+        let r = ForwardRecovery.new(Capacity { items_per_read: count, decoded_bytes_per_read: 8191 })
+        let s = r.damaged(.None, suffix, 0, 0)?
+        let at: u64 = 0
+        let decision = r.search(mut s, d, mut at, true)?
+        assert decision is .Some(result) && result.opener is .None
+        if count == 1 {
+            assert r.charged() == 0 && at == d.len()
+            assert decision is .Some(result) && result.refusal is .None
+        } else {
+            assert r.charged() == 4096 && at < d.len()
+            assert decision is .Some(result) && result.refusal is .Some(f) && f.count == .Some(8192)
+        }
+    }
+}
+
+test "P7 the link of a damaged identifier changes only at the next complete witness" {
+    let s = sample(2)
+    s.bytes[s.offsets[2] - 2] ^= 1
+    let opener = wire_bytes(0, PLAIN)
+    let first = wire_bytes(s.offsets[1], s.bytes[s.offsets[1]..s.offsets[2]])
+    let next = wire_bytes(s.offsets[2], s.bytes[s.offsets[2]..])
+    let chain = ForwardLinks.new(0, Capacity {})
+    let _ = chain.step(opener, false)?
+    let start = chain.step(first, false)?
+    assert start.frame is .Some(f) && f.pending && f.link == .Broken && f.debit == .Some(3)
+    let end = chain.step(next, false)?
+    assert end.prior is .Some(f) && !f.pending && f.link == .Healed && f.effective == f.computed
+    assert end.frame is .Some(f) && f.link == .Linked
+    let other = ForwardLinks.new(0, Capacity {})
+    let _ = other.step(opener, false)?
+    let _ = other.step(first, false)?
+    let opaque = other.step(wire_bytes(s.offsets[2], b"\x00"), false)?
+    assert opaque.prior is .Some(f) && !f.pending && f.link == .Broken
+    let limit = ForwardLinks.new(0, Capacity {})
+    let _ = limit.step(opener, false)?
+    assert limit.step(first, true)?.frame is .Some(f) && f.link == .Broken && !f.pending
+}

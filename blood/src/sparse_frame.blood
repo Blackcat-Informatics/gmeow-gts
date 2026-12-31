@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The only string needed from a predecessor's content is its
+/// parity anchor. Read the other fields by their heads alone.
+priv fn range_anchor(
+    mut r: Sparse, mut at: u64, end: u64, mut out: std.bytes.Bytes,
+) -> Option<[u8; 32]> needs { RangeSource } fails { RangeReason } {
+    let array = range_head(mut r, mut at, end, mut out, .Identifier)?
+    if !head_is(array, gts.cbor.ARRAY, 5) {
+        walk_range(mut r, mut at, end, mut out, false, 1, .Identifier, array)?
+        return .None
+    }
+    let anchor: Option<[u8; 32]> = .None
+    for i in 0..5 {
+        let start = out.len()
+        let h = range_field(mut r, mut at, end, mut out, i == 3, 2, .Identifier)?
+        if i == 3 && head_is(h, gts.cbor.BYTES, 32) {
+            anchor = .Some(stored_id(out, gts.cbor.Span { from: start + h.size, to: out.len() }))
+        }
+    }
+    anchor
+}
+
+/// A predecessor contributes a stored identifier or a transparent
+/// parity anchor. Its payload and its own link remain unverified.
+priv fn sparse_predecessor(mut r: Sparse, item: u64) -> [u8; 32] needs { RangeSource } fails { RangeReason } {
+    if item == 1 { return r.h0 }
+    let at = r.offsets[item - 1]
+    let end = r.offsets[item]
+    let out = std.bytes.Bytes.new()
+    let array = range_head(mut r, mut at, end, mut out, .Identifier)?
+    if !head_is(array, gts.cbor.ARRAY, 11) { fail .Identifier }
+    let frame = false
+    let parity = false
+    let transparent = false
+    let anchor: Option<[u8; 32]> = .None
+    for i in 0..8 {
+        if i == 4 && parity {
+            anchor = range_anchor(mut r, mut at, end, mut out)?
+            continue
+        }
+        let h = range_field(mut r, mut at, end, mut out, false, 1, .Identifier)?
+        if i == 0 { frame = head_is(h, gts.cbor.UINT, FRAME) }
+        if i == 1 && frame {
+            parity = head_is(h, gts.cbor.UINT, PARITY)
+            if head_is(h, gts.cbor.UINT, KEYS) || head_is(h, gts.cbor.UINT, SEALED) {
+                if item != r.index { fail .Sealed }
+                r.sealed = true
+            }
+        }
+        if i == 3 { transparent = head_is(h, gts.cbor.SIMPLE, 21) }
+    }
+    let size = range_payload(mut r, mut at, end, mut out, .Identifier)?
+    at += size
+    let tail = std.bytes.Bytes.new()
+    fetch_range(mut r, at, end - at, mut tail)?
+    if !frame { fail .Identifier }
+    let .Complete { end: sig } = r.walker.walk(tail, 0) else { fail .Identifier }
+    let .Complete { end: stop } = r.walker.walk(tail, sig) else { fail .Identifier }
+    if stop != tail.len() { fail .Identifier }
+    if transparent {
+        let .Some(id) = anchor else { fail .Identifier }
+        return id
+    }
+    let .Whole(h) = gts.cbor.read_head(tail, 0) else { fail .Identifier }
+    if h.major != gts.cbor.BYTES || h.info == 31 || h.arg != 32 { fail .Identifier }
+    stored_id(tail, gts.cbor.Span { from: h.size, to: sig })
+}
+
+/// Read only the content strings on a unit scan. For a selected
+/// frame, fill in the skipped fields before reading the payload.
+priv fn covered_head(
+    mut r: Sparse, pos: u64, mut out: std.bytes.Bytes, scan: bool, direct: bool,
+) -> Envelope needs { RangeSource } fails { RangeReason } {
+    let (item, expected) = r.placed[pos]
+    let start = r.offsets[item]
+    let end = r.offsets[item + 1]
+    let at = start
+    let array = range_head(mut r, mut at, end, mut out, .Placement)?
+    if !head_is(array, gts.cbor.ARRAY, 11) { fail .Placement }
+    let e = Envelope { start: 0, end: end - start, at: [0; 12] }
+    e.at[0] = out.len()
+    let tag = range_head(mut r, mut at, end, mut out, .Placement)?
+    if !head_is(tag, gts.cbor.UINT, FRAME) { fail .Placement }
+    e.at[1] = out.len()
+    let kind = range_head(mut r, mut at, end, mut out, .Placement)?
+    if kind.major != gts.cbor.UINT || !kind.is_shortest() { fail .Placement }
+    if !holds_type(kind.arg) { fail .FrameType }
+    if kind.arg == SEALED || kind.arg == KEYS { fail .Sealed }
+    if kind.arg != expected { fail .Placement }
+    for i in 2..8 {
+        e.at[i] = out.len()
+        let from = at
+        let _ = range_field(mut r, mut at, end, mut out, !scan || i == 4, 1, .Payload)?
+        if i == 4 && !scan { range_limits(r, at - from, 0)? }
+    }
+    e.at[8] = out.len()
+    let size = range_payload(mut r, mut at, end, mut out, .Payload)?
+    envelope_head(mut r.walker, out, mut e, r.registry, REGISTRY_VERSION, scan)
+    if e.fault is .Some(_) || type_rule(e) is .Some(_) { fail .Payload }
+    if direct && e.storage is .Reference(_) { fail .Payload }
+    if !scan { range_limits(r, size, e.decoded_length ?? 0)? }
+    e.payload = .Some(gts.cbor.Span { from: at, to: at + size })
+    e
+}
+
+/// Validate the entire envelope and the local link before any
+/// decompression, reference lookup or interpretation of content.
+priv fn local_envelope(
+    mut r: Sparse, d: [u8], previous: [u8; 32],
+) -> Envelope fails { RangeReason } {
+    let .Complete { end } = r.walker.walk(d, 0) else { fail .Payload }
+    if end != d.len() { fail .Payload }
+    let e = read_envelope(mut r.walker, d, 0, end, r.registry, 0)
+    if e.fault is .Some(_) || type_rule(e) is .Some(_) { fail .Payload }
+    let .Some(id) = e.identifier else { fail .Payload }
+    if compute_id(r.keys, d, e, previous) != .Some(stored_id(d, id)) { fail .Identifier }
+    e
+}
+
+priv fn range_bytes(d: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(d.len())
+    out.push_bytes(d)
+    out.into_vec()
+}
+
+priv fn local_payload(
+    mut r: Sparse, d: [u8], e: Envelope, pos: u64,
+) -> LocalFrame needs { RangeSource } fails { RangeReason } {
+    let .Some(payload) = e.payload else { fail .Payload }
+    let .Some(kind) = e.frame_type else { fail .Payload }
+    let .Some(n) = e.decoded_length else { fail .Payload }
+    let stored = d[payload.from..payload.to]
+    let bytes: Vec<u8> = []
+    if e.storage == .Plain {
+        bytes = range_bytes(stored)
+    } else {
+        range_charge(mut r, n)?
+        if e.storage is .Compressed { .. } {
+            if !has_codec_header(stored, n) || !inflate(stored, n, mut bytes) { fail .Payload }
+        } else if e.storage is .Reference(target) {
+            if target >= pos || r.placed[target].1 != kind { fail .Payload }
+            verify_covered(mut r, target, true)?
+            let .Some(source) = r.verified.get_view(target) else { fail .Payload }
+            bytes = range_bytes(source.decoded.view_of())
+        } else { fail .Payload }
+    }
+    if check_decoded(r.keys, d, e, bytes).state != .Verified { fail .Payload }
+    LocalFrame {
+        kind, direct: !(e.storage is .Reference(_)), content: range_bytes(d[e.at[4]..e.at[5]]), decoded: bytes,
+    }
+}
+
+/// Verify at most one dependency per reference. A dependency with
+/// indirect storage fails at its head, before reading its tail.
+priv fn verify_covered(mut r: Sparse, pos: u64, direct: bool) needs { RangeSource } fails { RangeReason } {
+    if r.verified.get_view(pos) is .Some(held) {
+        if direct && !held.direct { fail .Payload }
+        return
+    }
+    let item = r.placed[pos].0
+    let previous = sparse_predecessor(mut r, item)?
+    let out = std.bytes.Bytes.new()
+    let head = covered_head(mut r, pos, mut out, false, direct)?
+    let .Some(p) = head.payload else { fail .Payload }
+    fetch_range(mut r, p.from, p.len(), mut out)?
+    let tail = r.offsets[item + 1] - p.to
+    range_limits(r, tail - std.num.min(tail, 34), 0)?
+    fetch_range(mut r, p.to, tail, mut out)?
+    let e = local_envelope(mut r, out, previous)?
+    let frame = local_payload(mut r, out, e, pos)?
+    check_local_content(mut r, mut frame)?
+    r.verified.insert(pos, move frame)
+}
+
+priv fn check_local_content(mut r: Sparse, mut frame: LocalFrame) fails { RangeReason } {
+    let .Ok(c) = try { inspect_content(frame.content, frame.kind, false, r.base)? } else { fail .Payload }
+    if refused_head(mut r.walker, frame.decoded, frame.kind) < frame.decoded.len() { fail .Payload }
+    let check = try {
+        typed_payload(mut c, frame.content, frame.decoded, frame.kind, r.registry, mut r.formed, mut r.spellings, true)?
+    }
+    if check.is_err() { fail .Payload }
+    if c.refused is .Some(_) { fail .Capacity }
+    for m in c.members {
+        if (m.kind == CHUNK || m.kind == BLOB) && r.keys.unit_digest(m.unit) != m.digest { fail .Payload }
+    }
+    frame.members = move c.members
+    frame.facts = move c.facts
+}

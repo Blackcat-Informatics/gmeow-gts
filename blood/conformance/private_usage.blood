@@ -1,0 +1,512 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+// A single locked holder models persistent debits across fixture reads.
+priv layer TestUsage(move writes: Shared<Atomic<u64>>,move failures: Shared<Atomic<u64>>,
+    move attempts: Shared<Atomic<u64>>): gts.SecretUsage {
+    fn reserve_encryptions(count: u64) -> bool {
+        let used = writes.with { n => n.load(.Acquire) }
+        if used > 4294967296 || count > 4294967296-used { return false }
+        let _ = writes.with { n => n.fetch_add(count,.Relaxed) }
+        true
+    }
+    fn reserve_open() -> bool {
+        let used = failures.with { n => n.load(.Acquire) }
+        if used >= 1024 { return false }
+        let _ = failures.with { n => n.fetch_add(1,.Relaxed) }
+        let _ = attempts.with { n => n.fetch_add(1,.Relaxed) }
+        true
+    }
+    fn verified() {
+        let _ = failures.with { n => n.fetch_sub(1,.Relaxed) }
+    }
+}
+
+priv fn private_usage_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,
+    c: std.json.Cursor,base: std.json.Cursor)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let label = c.field("label")?.as_str()?
+    let path = "P12/${c.field("input_file")?.as_str()?}"
+    if job.field("input_file")?.as_str()? != path || job.field("references")?.field("input_file")?.as_str()? != path { fail BadExpectation {} }
+    let source = checked_load(root,m,path)?
+    if source.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let request = std.enc.hex_decode_vec(base.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let report = gts.read(source.bytes,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let d = source.bytes[report.segments[1].offset..]
+    let used = match label {
+        "encryption-limit" => 4294967296-c.field("remaining_encryptions")?.as_u64()?
+        "unknown-encryption-count" => std.u64.MAX
+        _ => 8
+    }
+    let failed = match label {
+        "exhausted-opening-count" => c.field("failed_opens")?.as_u64()?
+        "unknown-opening-count" => std.u64.MAX
+        _ => 0
+    }
+    let writes = Shared.new_atomic(used)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(failed)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":")
+    if failed == 0 {
+        let debit = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+            try { gts.reserve_private(1)? }
+        }
+        if !(debit is .Err(.Capacity)) || (writes.with { n => n.load(.Acquire) }) != used { fail BadExpectation {} }
+    }
+    for round in 0..2 {
+        let read = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+            try { gts.recover_private(d,l,[0x20;32],.Some([0x30;32]))? }
+        }
+        let count = attempts.with { n => n.load(.Acquire) }
+        if (failures.with { n => n.load(.Acquire) }) != failed { fail BadExpectation {} }
+        if failed != 0 {
+            if count != 0 || !(read is .Err(.Capacity)) { fail BadExpectation {} }
+        } else {
+            let .Ok(image) = read else { fail BadExpectation {} }
+            if count != 4*(round+1) || image.generation != (if path == "P12/private-0.gts" { 0 } else { 1 })
+                || image.image[30] != (if image.generation == 0 { 44 } else { 46 }) { fail BadExpectation {} }
+        }
+    }
+    match label {
+        "encryption-limit" => out.push_str("{\"write\":\"capacity\",\"changed\":0,\"freeze\":\"verified\"}")
+        "unknown-encryption-count" => out.push_str("{\"write\":\"capacity\",\"freeze\":\"verified\"}")
+        "unknown-opening-count" => out.push_str("{\"read\":\"capacity\",\"freeze\":\"capacity\",\"opens\":0}")
+        "exhausted-opening-count" => out.push_str("{\"read\":\"capacity\",\"opens\":0}")
+        _ => { return false }
+    }
+    true
+}
+
+priv fn private_crate_job(mut out: std.bytes.Bytes,c: std.json.Cursor,base: std.json.Cursor)
+    -> bool fails { BadExpectation,std.json.Bad,std.Malformed } {
+    let label = c.field("label")?.as_str()?
+    if c.field("input")?.as_str()? != "private-crate" { return false }
+    let request = std.enc.hex_decode_vec(base.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let (initial,next) = gts.publication_example(request,true) catch { _ => { fail BadExpectation {} } }
+    if label == "private-retry" || label == "private-present-zero" {
+        return private_second(mut out,l,request,initial.segment,next.segment,label)?
+    }
+    let fault = label == "private-padding" || label == "private-tag"
+    let stored = if fault {
+        gts.private_crate_fault(request,label == "private-padding") catch { _ => { fail BadExpectation {} } }
+    } else { next.segment.clone() }
+    let writes = Shared.new_atomic(if label == "secret-budget" { 4294967296u64 } else { 8u64 })
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let secret: Option<[u8;32]> = if label == "no-key" { .None } else { .Some([0x30;32]) }
+    let read = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { gts.recover_private(stored,l,[0x20;32],secret)? }
+    }
+    let count = attempts.with { n => n.load(.Acquire) }
+    let failed = failures.with { n => n.load(.Acquire) }
+    if fault && count == 3 && failed == 1 && read is .Err(.Invalid) {
+        // A replacement copy cannot restore a consumed allowance.
+        let copy = stored.clone()
+        let repeated = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+            try { gts.recover_private(copy,l,[0x20;32],secret)? }
+        }
+        if !(repeated is .Err(.Invalid)) || (failures.with { n => n.load(.Acquire) }) != 2
+            || (attempts.with { n => n.load(.Acquire) }) != 6 { fail BadExpectation {} }
+        out.push_str("\"invalid\"")
+        return true
+    }
+    if count == 0 && failed == 0 && read is .Err(.Opaque) {
+        out.push_str("\"opaque\"")
+        return true
+    }
+    let .Ok(state) = read else { fail BadExpectation {} }
+    if count != 4 || failed != 0 || state.banks != [1u64,0] { fail BadExpectation {} }
+    if label == "secret-budget" {
+        let debit = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+            try { gts.reserve_private(1)? }
+        }
+        if !(debit is .Err(.Capacity)) { fail BadExpectation {} }
+        out.push_str("\"capacity\"")
+        return true
+    }
+    if label != "private" || stored.len() != initial.segment.len() { fail BadExpectation {} }
+    let before = gts.read(initial.segment,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let after = gts.read(stored,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let sizes: Vec<u64> = []
+    let salts: Vec<[u8;32]> = []
+    for i in 0..6 {
+        let old = private_payload(initial.segment,before.segments[0].frames[i])?
+        salts.push(key_id(initial.segment[old.from..old.from+32])?)
+    }
+    for i in 0..6 {
+        let f = after.segments[0].frames[i]
+        let old = before.segments[0].frames[i]
+        if f.offset != old.offset || f.length != old.length { fail BadExpectation {} }
+        let span = private_payload(stored,f)?
+        if i < 3 { sizes.push(span.to-span.from) }
+        if i == 3 || i == 5 {
+            let salt = key_id(stored[span.from..span.from+32])?
+            if salts.contains(salt) { fail BadExpectation {} }
+            salts.push(salt)
+        }
+    }
+    let exposure = std.bytes.load_u16_le(state.image,30)
+    out.push_str("{\"data_slot_lengths\":[${sizes[0]},${sizes[1]}],\"decision_slot_length\":${sizes[2]},\"generation\":${state.generation},\"exposure_7\":$exposure,\"file_length\":\"unchanged\",\"salt\":\"fresh\"}")
+    true
+}
+
+priv fn private_payload(d: [u8],frame: gts.FrameReport) -> gts.cbor.Span fails { BadExpectation } {
+    let fields = record(d,gts.cbor.Span { from: frame.offset,to: frame.offset+frame.length },11)?
+    let payload = octets(d,fields[8])?
+    if payload.to-payload.from < 80 { fail BadExpectation {} }
+    payload
+}
+
+test "P12 interrupted reservations survive holder restart and consume the exact remaining allowance" {
+    let writes = Shared.new_atomic(4294967294u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(1023u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        gts.reserve_private(1)?
+        assert gts.SecretUsage.reserve_open()
+    }
+    provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        let debit = try { gts.reserve_private(0)? }
+        assert debit is .Err(.Capacity)
+        assert !gts.SecretUsage.reserve_open()
+    }
+    assert (writes.with { n => n.load(.Acquire) }) == 4294967296
+    assert (attempts.with { n => n.load(.Acquire) }) == 1
+    assert (failures.with { n => n.load(.Acquire) }) == 1024
+}
+
+priv layer ExampleSalts(move counter: Shared<Atomic<u64>>): gts.PageEntropy {
+    fn fresh() -> Option<[u8;32]> {
+        let n = counter.with { value => value.fetch_add(1,.Relaxed) }
+        if n > 255 { return .None }
+        .Some([n.to_u8();32])
+    }
+}
+
+priv fn private_second(mut out: std.bytes.Bytes,l: gts.ClearLayout,request: [u8],initial: [u8],next: [u8],label: str)
+    -> bool fails { BadExpectation } {
+    let interrupted = label == "private-retry"
+    let first = gts.read(next,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    let d = next.to_vec()
+    if interrupted {
+        let decision = first.segments[0].frames[5]
+        for i in decision.offset..decision.offset+decision.length { d[i] = initial[i] }
+    }
+    let writes = Shared.new_atomic(8u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let salts = Shared.new_atomic(9u64)
+    defer salts.release_atomic()
+    let state = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { gts.recover_private(d,l,[0x20;32],.Some([0x30;32]))? }
+    }
+    let .Ok(before) = state else { fail BadExpectation {} }
+    let edit = if interrupted { "other" } else { label }
+    let update = crate_update(l,before,request,edit)?
+    if before.generation != update.expected || update.invocation == request[77..109] { fail BadExpectation {} }
+    // Exhaust entropy between the page and decision. No candidate
+    // escapes and a fresh operation must pay for both encryptions.
+    let short = Shared.new_atomic(255u64)
+    defer short.release_atomic()
+    let refused = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        provide { ExampleSalts(short.share()) } {
+            try { gts.prepare_private(d,l,update,[0x20;32],[0x30;32])? }
+        }
+    }
+    if !(refused is .Err(.Unavailable)) || (writes.with { n => n.load(.Acquire) }) != 10 { fail BadExpectation {} }
+    let outcome = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        provide { ExampleSalts(salts.share()) } {
+            try { gts.prepare_private(d,l,update,[0x20;32],[0x30;32])? }
+        }
+    }
+    let .Ok(candidate) = outcome else { fail BadExpectation {} }
+    if candidate.segment.len() != d.len() || candidate.written != 800
+        || (writes.with { n => n.load(.Acquire) }) != 12 || (salts.with { n => n.load(.Acquire) }) != 11
+        || (failures.with { n => n.load(.Acquire) }) != 0 { fail BadExpectation {} }
+    let current = candidate.selected
+    let sizes: Vec<u64> = []
+    for i in 0..2 {
+        let index = current.banks[i]*3+i
+        let frame = first.segments[0].frames[index]
+        let payload = private_payload(candidate.segment,frame)?
+        sizes.push(payload.to-payload.from)
+        if current.banks[i] != before.banks[i] {
+            if candidate.segment[payload.from..payload.from+32] != [9u8;32]
+                || d[payload.from..payload.from+32] == candidate.segment[payload.from..payload.from+32] { fail BadExpectation {} }
+        }
+    }
+    if interrupted {
+        if current.banks != [1u64,0] || current.image[30] != 46 { fail BadExpectation {} }
+        out.push_str("{\"generation\":${current.generation},\"salt\":\"fresh\",\"nonce_derivation\":\"new\"}")
+    } else {
+        if current.banks != [1u64,1] || current.image[..128] != before.image[..128] { fail BadExpectation {} }
+        out.push_str("{\"generation\":${current.generation},\"byte_128\":${current.image[128]},\"data_slot_lengths\":${std.json.encode(sizes)},\"file_length\":\"unchanged\"}")
+    }
+    true
+}
+
+priv fn interruption(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let encrypted = index == 1
+    let name = if encrypted { "private-1.gts" } else { "clear-1.gts" }
+    let source = checked_load(root,m,"P12/$name")?
+    if job.field("input_file")?.as_str()? != "P12/$name" || job.field("input_sha256")?.as_str()? != source.hash { fail BadExpectation {} }
+    let pub_data = checked_load(root,m,"P12/publication.json")?
+    let rows = std.json.Cursor.new(pub_data.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(evidence_row(mut rows,index)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let report = gts.read(source.bytes,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let base = report.segments[1].offset
+    let page = report.segments[1].frames[0]
+    let d = source.bytes[base..]
+    let writes = Shared.new_atomic(8u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let salts = Shared.new_atomic(9u64)
+    defer salts.release_atomic()
+    let before = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { shipment_selection(d,l,encrypted)? }
+    }
+    let .Ok(start) = before else { fail BadExpectation {} }
+    let update = crate_update(l,start,request,"interrupted-page")?
+    let prepared = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        provide { ExampleSalts(salts.share()) } {
+            try {
+                if encrypted { gts.prepare_private(d,l,update,[0x20;32],[0x30;32])? }
+                else { gts.prepare_clear(d,l,update)? }
+            }
+        }
+    }
+    let .Ok(candidate) = prepared else { fail BadExpectation {} }
+    let spent = writes.with { n => n.load(.Acquire) }
+    if spent != (if encrypted { 10 } else { 8 }) || candidate.selected.banks[0] != 0 { fail BadExpectation {} }
+    let bytes = source.bytes.clone()
+    for i in page.offset..page.offset+page.length { bytes[i] = candidate.segment[i-base] }
+    let recovered = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { shipment_selection(bytes[base..],l,encrypted)? }
+    }
+    let .Ok(state) = recovered else { fail BadExpectation {} }
+    if state.generation != start.generation || state.image != start.image || state.banks != start.banks { fail BadExpectation {} }
+    let hash = std.enc.hex_str(std.crypto.sha256(bytes))
+    let file = "interrupted-$name"
+    let expected = checked_load(root,m,"P12/working-state-evidence/$file")?
+    if bytes != expected.bytes { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"output_sha256\":\"$hash\"")
+    out.push_str(",\"result\":{\"length\":${bytes.len()},\"generation\":${state.generation},\"exposure\":${std.bytes.load_u16_le(state.image,30)}")
+    out.push_str(",\"selected\":[${state.banks[0]},${state.banks[1]}],\"inactive_page_generation\":${candidate.selected.generations[0]}")
+    receipt_pin_json(mut out,"image",gts.AssetPin.of(state.image))
+    out.push_str("}")
+    true
+}
+
+priv fn shipment_selection(d: [u8],l: gts.ClearLayout,encrypted: bool)
+    -> gts.RecoveredImage needs { gts.SecretUsage } fails { gts.RecoveryError } {
+    if encrypted { gts.recover_private(d,l,[0x20;32],.Some([0x30;32]))? }
+    else { gts.recover_clear(d,l)? }
+}
+
+priv fn failed_selection(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let path = "P12/working-state-evidence/failed-open.gts"
+    let source = checked_load(root,m,path)?
+    if job.field("input_file")?.as_str()? != path || job.field("input_sha256")?.as_str()? != source.hash { fail BadExpectation {} }
+    let pub_data = checked_load(root,m,"P12/publication.json")?
+    let rows = std.json.Cursor.new(pub_data.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(evidence_row(mut rows,1)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let report = gts.read(source.bytes,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let body = private_payload(source.bytes,report.segments[1].frames[2])?
+    let bytes = source.bytes.clone()
+    if index == 4 { bytes[body.to-1] ^= 1 }
+    let d = bytes[report.segments[1].offset..]
+    let writes = Shared.new_atomic(8u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(if index == 2 { 1020u64 } else { 1023u64 })
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let recovered = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { shipment_selection(d,l,true)? }
+    }
+    if index == 2 {
+        let .Ok(state) = recovered else { fail BadExpectation {} }
+        let check = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+            try { shipment_selection(d,l,true)? }
+        }
+        let .Ok(second) = check else { fail BadExpectation {} }
+        if second.image != state.image || second.generation != state.generation || second.request != state.request { fail BadExpectation {} }
+        let (prior,_,_) = shipment_release(bytes[..report.segments[1].offset],l,true)?
+        let head = shipment_head(prior,state)
+        if head.freshness(.Some(shipment_witness(prior,l)?)) != .Current { fail BadExpectation {} }
+        let (epoch,generation,_) = new_private_epoch(request,prior,state,false)?
+        let left = 1024-(failures.with { n => n.load(.Acquire) })
+        if epoch != 1 || generation != 0 || left > 4 { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{\"generation\":${state.generation},\"warning\":${left <= 4},\"remaining\":$left,\"freeze\":\"verified\",\"rotated_secret\":\"fresh\"}")
+        return true
+    }
+    let count = attempts.with { n => n.load(.Acquire) }
+    let remaining = 1024-(failures.with { n => n.load(.Acquire) })
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{\"remaining\":$remaining")
+    if index == 3 {
+        if !(recovered is .Err(.Capacity)) || count != 1 || remaining != 0 { fail BadExpectation {} }
+        out.push_str(",\"attempts\":$count,\"status\":\"capacity\",\"image\":null}")
+    } else {
+        let .Ok(state) = recovered else { fail BadExpectation {} }
+        if count != l.pages.len()+1 || state.decision != 1 || remaining != 1 { fail BadExpectation {} }
+        out.push_str(",\"generation\":${state.generation},\"private_attempts_for_damaged_slot\":0}")
+    }
+    true
+}
+
+priv fn shipment_head(source: gts.FrozenSource,state: gts.RecoveredImage) -> gts.StateHead {
+    gts.StateHead { instance: source.instance,epoch: source.epoch,generation: state.generation,
+        manifest: gts.AssetPin.of(source.manifest(state.generation,state.image)) }
+}
+
+// The independently admitted shipment head has exactly one nonzero
+// exposure, at element seven of generation one.
+priv fn shipment_witness(source: gts.FrozenSource,l: gts.ClearLayout) -> gts.StateHead fails { BadExpectation } {
+    let image: Vec<u8> = Vec.filled(132,0)
+    gts.edit_state_number(mut image,l.pages,l.fields,2,7,.Some(46)) catch { _ => { fail BadExpectation {} } }
+    gts.StateHead { instance: source.instance,epoch: 0,generation: 1,manifest: gts.AssetPin.of(source.manifest(1,image)) }
+}
+
+priv fn private_transition(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed } {
+    let path = if index == 18 { "P12/private-0.gts" } else { "P12/private-1.gts" }
+    let source = checked_load(root,m,path)?
+    if job.field("input_file")?.as_str()? != path || job.field("input_sha256")?.as_str()? != source.hash { fail BadExpectation {} }
+    let pub_data = checked_load(root,m,"P12/publication.json")?
+    let rows = std.json.Cursor.new(pub_data.bytes).field("cases")?
+    let request = std.enc.hex_decode_vec(evidence_row(mut rows,1)?.field("request_hex")?.as_str()?)?
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    let report = gts.read(source.bytes,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+    if report.segments.len() != 2 || report.end != .AtValidCommit { fail BadExpectation {} }
+    let boundary = report.segments[1].offset
+    let (prior,_,_) = shipment_release(source.bytes[..boundary],l,true)?
+    let d = source.bytes[boundary..]
+    if index == 18 {
+        let budget = Shared.new_atomic(0u64)
+        defer budget.release_atomic()
+        let failed = Shared.new_atomic(0u64)
+        defer failed.release_atomic()
+        let opens = Shared.new_atomic(0u64)
+        defer opens.release_atomic()
+        let salts = Shared.new_atomic(1u64)
+        defer salts.release_atomic()
+        let image: Vec<u8> = Vec.filled(132,0)
+        image[30] = 44
+        let built = provide { TestUsage(budget.share(),failed.share(),opens.share()) } {
+            provide { ExampleSalts(salts.share()) } {
+                try { gts.initialize_private(l,image,[0x20;32],[0x30;32])? }
+            }
+        }
+        let .Ok(segment) = built else { fail BadExpectation {} }
+        if segment.view_of() != d || (budget.with { n => n.load(.Acquire) }) != 6 { fail BadExpectation {} }
+    }
+    let initial = if index == 18 { 6u64 } else { 8u64 }
+    let writes = Shared.new_atomic(initial)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let read = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { shipment_selection(d,l,true)? }
+    }
+    let .Ok(state) = read else { fail BadExpectation {} }
+    let head = shipment_head(prior,state)
+    let currency = head.freshness(.Some(shipment_witness(prior,l)?))
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${source.hash}\",\"result\":{")
+    if index == 18 {
+        if currency != .Stale || (writes.with { n => n.load(.Acquire) }) != initial { fail BadExpectation {} }
+        out.push_str("\"local_generation\":${state.generation},\"freshness\":\"stale\",\"writes\":0}")
+        return true
+    }
+    let check = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        try { shipment_selection(d,l,true)? }
+    }
+    let .Ok(second) = check else { fail BadExpectation {} }
+    if currency != .Current || shipment_head(prior,second).manifest != head.manifest { fail BadExpectation {} }
+    let (epoch,generation,same) = new_private_epoch(request,prior,state,index == 17)?
+    if (writes.with { n => n.load(.Acquire) }) != initial || (failures.with { n => n.load(.Acquire) }) != 0 { fail BadExpectation {} }
+    out.push_str("\"epoch\":$epoch,\"generation\":$generation")
+    if index == 17 { out.push_str(",\"new_instance\":${!same},\"new_secret\":true,\"new_counters\":true}") }
+    else { out.push_str(",\"same_instance\":$same,\"exposure_7\":${std.bytes.load_u16_le(state.image,30)}}") }
+    true
+}
+
+// Public synthetic values exercise the new key and ledger separately
+// from the original. The fixture assumes admission of the new release.
+priv fn new_private_epoch(request: [u8],source: gts.FrozenSource,state: gts.RecoveredImage,clone: bool)
+    -> (u64,u64,bool) fails { BadExpectation } {
+    let instance = if clone { [0x13u8;32] } else { source.instance }
+    let epoch = if clone { 0u64 } else { source.epoch+1 }
+    let image = gts.AssetPin.of(state.image)
+    let definition = std.bytes.Bytes.new()
+    definition.push_bytes(b"\x8a\x6agts2 state\x01\x58\x20")
+    definition.push_bytes(instance)
+    gts.cbor.push_head(mut definition,0,epoch)
+    source.schema.encode(mut definition)
+    source.layout.encode(mut definition)
+    image.encode(mut definition)
+    definition.push_bytes(b"\x82\x18\x40\x18\x44\x82\x67private\x82\x02\x58\x20")
+    definition.push_bytes([0x21u8;32])
+    if clone { definition.push_bytes(b"\x81\x01") }
+    else {
+        let migration = std.bytes.Bytes.new()
+        migration.push_byte(0x83)
+        source.definition.encode(mut migration)
+        shipment_head(source,state).manifest.encode(mut migration)
+        image.encode(mut migration)
+        definition.push_bytes(b"\x82\x02")
+        gts.AssetPin.of(migration).encode(mut definition)
+    }
+    let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+    l.initial = image.digest
+    l.definition = gts.AssetPin.of(definition).digest
+    l.definition_bytes = definition.len()
+    l.release = if clone { [0x65;32] } else { [0x66;32] }
+    let writes = Shared.new_atomic(0u64)
+    defer writes.release_atomic()
+    let failures = Shared.new_atomic(0u64)
+    defer failures.release_atomic()
+    let attempts = Shared.new_atomic(0u64)
+    defer attempts.release_atomic()
+    let salts = Shared.new_atomic(21u64)
+    defer salts.release_atomic()
+    let result = provide { TestUsage(writes.share(),failures.share(),attempts.share()) } {
+        provide { ExampleSalts(salts.share()) } {
+            try {
+                let d = gts.initialize_private(l,state.image,[0x21;32],[0x31;32])?
+                gts.recover_private(d,l,[0x21;32],.Some([0x31;32]))?
+            }
+        }
+    }
+    let .Ok(next) = result else { fail BadExpectation {} }
+    if next.image != state.image || (writes.with { n => n.load(.Acquire) }) != 6
+        || (failures.with { n => n.load(.Acquire) }) != 0 { fail BadExpectation {} }
+    (epoch,next.generation,instance == source.instance)
+}

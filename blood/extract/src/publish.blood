@@ -1,0 +1,178 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace extract
+
+/// The facts that a caller needs after publication.
+@derive(Eq)
+pub struct Published {
+    /// "publish_no_replace" or "publish_exchange_retain_displaced".
+    pub operation: str
+    pub reversible: bool
+    /// The stored and host path of each entry, with the root first.
+    pub paths: Vec<(Vec<str>, Vec<str>)>
+    pub refused: Vec<(u64, str)>
+    pub parent_identity: str
+    pub tree: gts.TreeStamp
+    /// The tree that the exchange displaced to the staging name.
+    pub displaced: Option<gts.TreeStamp> = .None
+}
+
+/// Both trees after an exchange that the host could not prove. Nothing is
+/// removed, and recovery needs new authority.
+@derive(Eq)
+pub struct Unresolved {
+    pub parent_identity: str
+    pub destination: Vec<u8>
+    pub staging: Vec<u8>
+    pub planned: gts.TreeStamp
+    pub authorized: gts.TreeStamp
+    /// The observed trees. Nothing means that the observation failed.
+    pub at_destination: Option<gts.TreeStamp>
+    pub at_staging: Option<gts.TreeStamp>
+    pub failed_operation: str
+    pub digest_rules: str = TREE_DIGEST
+}
+
+@derive(Eq)
+pub enum Outcome {
+    Published(Published)
+    /// The destination is as it was. The name is that of a remaining private tree.
+    Refused { reason: HostRefusal, staging: Option<Vec<u8>> }
+    Indeterminate(Unresolved)
+}
+
+priv fn planned_stamp(x: Extraction) -> gts.TreeStamp {
+    gts.TreeStamp { identity: x.staging_identity.clone(), digest: x.plan.digest.clone() }
+}
+
+/// A failed observation is missing evidence and never a match.
+priv fn seen_tree(x: Extraction, name: [u8]) -> Option<gts.TreeStamp> needs { Posix } {
+    (try observe_name(x.parent, name)).ok() ?? .None
+}
+
+priv fn published(x: Extraction, operation: str, displaced: Option<gts.TreeStamp>) -> Outcome {
+    let paths: Vec<(Vec<str>, Vec<str>)> = []
+    for e in x.plan.mapped { paths.push((e.stored.clone(), e.host.clone())) }
+    .Published(Published {
+        operation: operation.clone(), reversible: x.plan.reversible, paths, refused: x.plan.refused.clone(),
+        parent_identity: x.parent_identity.clone(), tree: planned_stamp(x), displaced: displaced.clone(),
+    })
+}
+
+priv fn unresolved(x: Extraction, old: gts.TreeStamp, operation: str) -> Outcome needs { Posix } {
+    .Indeterminate(Unresolved {
+        parent_identity: x.parent_identity.clone(), destination: x.destination.clone(), staging: x.staging_name.clone(),
+        planned: planned_stamp(x), authorized: old.clone(), at_destination: seen_tree(x, x.destination),
+        at_staging: seen_tree(x, x.staging_name), failed_operation: operation.clone(),
+    })
+}
+
+priv fn refused(x: Extraction, code: str) -> Outcome {
+    .Refused { reason: HostRefusal { code: code.clone() }, staging: .Some(x.staging_name.clone()) }
+}
+
+/// Exchange two names of one open directory in one operation.
+priv fn exchange(x: Extraction) -> Result<i32, std.os.Errno> needs { Posix } {
+    try Posix.renameat2(x.parent, c_name(x.staging_name), x.parent, c_name(x.destination), RENAME_EXCHANGE)
+}
+
+/// Check both names after the exchange and reverse it when a check fails.
+priv fn settle_exchange(x: Extraction, old: gts.TreeStamp) -> Outcome needs { Posix } {
+    let planned = planned_stamp(x)
+    let destination = seen_tree(x, x.destination)
+    let displaced = seen_tree(x, x.staging_name)
+    let decision = gts.verify_exchange(old, planned, destination, displaced)
+    if decision == "publish_exchange_retain_displaced" { return published(x, decision, displaced) }
+    reverse_exchange(x, old)
+}
+
+/// Reverse an exchange once, and only while both names still hold the
+/// exchanged trees.
+priv fn reverse_exchange(x: Extraction, old: gts.TreeStamp) -> Outcome needs { Posix } {
+    let planned = planned_stamp(x)
+    let front = (try object_if_present(x.parent, x.destination)).ok() ?? .None
+    let back = (try object_if_present(x.parent, x.staging_name)).ok() ?? .None
+    if !(front is .Some(f) && f.identity == planned.identity && back is .Some(b) && b.identity == old.identity) {
+        return unresolved(x, old, "verify_exchange")
+    }
+    if exchange(x) is .Err(_) { return unresolved(x, old, "reverse_exchange") }
+    let result = gts.resolve_exchange(old, planned, seen_tree(x, x.destination), seen_tree(x, x.staging_name), .Reversed)
+    if result == "refused" { refused(x, "exchange_reversed") } else { unresolved(x, old, "verify_reversal") }
+}
+
+/// Publish the staged tree with one atomic operation. The staged tree is
+/// read again first and must have the digest of the plan.
+pub fn Extraction.publish(x: Extraction) -> Outcome needs { Posix } {
+    let facts = try {
+        check_staging(x)?
+        let staged = observe_handle(x.staging)?
+        (staged, observe_name(x.parent, x.destination)?)
+    }
+    let .Ok(pair) = facts else {
+        let code = if facts is .Err(e) { e.clone() } else { HostRefusal { code: "host_error" } }
+        return .Refused { reason: code, staging: .Some(x.staging_name.clone()) }
+    }
+    let decision = gts.Publication {
+        planned: planned_stamp(x), observed: pair.0.clone(), authority: x.authority.clone(), initial: x.initial.clone(),
+        destination: pair.1.clone(), no_replace: true, exchange: true,
+    }.authorize()
+    if decision == "publish_no_replace" {
+        let moved = try Posix.renameat2(x.parent, c_name(x.staging_name), x.parent, c_name(x.destination), RENAME_NOREPLACE)
+        let there = (try object_if_present(x.parent, x.destination)).ok() ?? .None
+        let arrived = there is .Some(o) && o.identity == x.staging_identity
+        // The destination decides when an input or output error hides the result.
+        if moved is .Err(e) && !(e.code == EIO && arrived) {
+            let code = if e.code == EEXIST { "destination_changed" }
+                else if e.code == EINVAL || e.code == ENOSYS { "platform_unsupported" } else { "host_error" }
+            return .Refused {
+                reason: HostRefusal { code: code.clone(), detail: "renameat2", errno: e.code }, staging: .Some(x.staging_name.clone()),
+            }
+        }
+        return published(x, decision, .None)
+    }
+    if decision != "exchange_authorized" { return refused(x, decision) }
+    let .Some(old) = x.authority else { return refused(x, "replacement_authority_mismatch") }
+    if exchange(x) is .Err(e) {
+        // An input or output error does not show whether the exchange happened.
+        if e.code == EIO { return unresolved(x, old, "exchange") }
+        let code = if e.code == EINVAL || e.code == ENOSYS { "platform_unsupported" } else { "host_error" }
+        return .Refused {
+            reason: HostRefusal { code: code.clone(), detail: "renameat2", errno: e.code }, staging: .Some(x.staging_name.clone()),
+        }
+    }
+    settle_exchange(x, old)
+}
+
+/// Extract a planned tree to an absent name, or replace the tree that the
+/// authority names. A refusal removes the private tree or names it. An
+/// indeterminate outcome keeps both trees. The handles are in the second result until the caller closes them.
+pub fn extract(
+    move p: Plan, parent: str, name: str, authority: Option<gts.TreeStamp>,
+) -> (Outcome, Extraction) needs { Posix, std.sys.Random } fails { HostRefusal } {
+    let x = begin(move p, parent, name, authority)?
+    let built = try x.construct()
+    let outcome = if built is .Err(e) { Outcome.Refused { reason: e.clone(), staging: .Some(x.staging_name.clone()) } } else { x.publish() }
+    if outcome is .Refused { reason, .. } && (try x.discard()) is .Ok(_) {
+        outcome = .Refused { reason: reason.clone(), staging: .None }
+    }
+    (move outcome, move x)
+}
+
+/// Remove the displaced tree after a replacement. The tree must still have
+/// the authorized identity and digest.
+pub fn Extraction.commit(x: Extraction) needs { Posix } fails { HostRefusal } {
+    let .Some(old) = x.authority else { fail HostRefusal { code: "nothing_displaced" } }
+    if observe_name(x.parent, x.staging_name)? != .Some(old.clone()) { fail HostRefusal { code: "displaced_tree_changed" } }
+    remove_tree(x.parent, x.staging_name, old.identity)?
+}
+
+/// Judge an unresolved exchange again under separate authority for its
+/// identities and digests. This changes nothing on the host.
+pub fn recover(parent: str, u: Unresolved, replacement: bool) -> str needs { Posix } fails { HostRefusal } {
+    let fd = open_parent(parent)?
+    defer shut(fd)
+    if object_at(fd, b"")?.identity != u.parent_identity { fail HostRefusal { code: "directory_changed" } }
+    gts.resolve_exchange(u.authorized, u.planned, observe_name(fd, u.destination)?, observe_name(fd, u.staging)?,
+        .Recovery { replacement })
+}

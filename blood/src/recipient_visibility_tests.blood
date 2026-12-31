@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P8 local visibility pins the source and invalidates stale private admissions" {
+    let w = Writer.new()
+    let _ = w.blob(b"private", .None)
+    let commit = w.commit()
+    let bytes = w.finish()
+    let scope = RecipientScope {
+        principal: "reader", history: [1; 32], source_sha256: std.crypto.sha256(bytes), state: commit,
+        audience: [2; 32], projection: 1, variant: 1, bootstrap_sha256: [3; 32],
+        policy_generation: 1, source_key_generation: 2, publication_key_generation: 3,
+    }
+    let options = ReadOptions {}
+    let keys = VerificationKeys {}
+    let input = SealingInput {}
+    assert recipient_visibility(bytes, scope, false, options, keys, input)? is .None
+    assert recipient_visibility(bytes[1..], scope, true, options, keys, input)? is .None
+    for change in 0..6 {
+        let .Some(session) = recipient_visibility(bytes, scope, true, options, keys, input)? else {
+            assert false
+            return
+        }
+        let visits: u64 = 0
+        assert session.visit_current(scope, true, { state =>
+            assert state.name == commit && state.blobs.len() == 1
+            visits += 1
+        })
+        let next = scope.clone()
+        if change == 0 { next.projection += 1 }
+        if change == 1 { next.variant += 1 }
+        if change == 2 { next.publication_key_generation += 1 }
+        if change == 3 { next.bootstrap_sha256[0] ^= 1 }
+        if change == 4 { next.source_sha256[0] ^= 1 }
+        assert !session.visit_current(next, change != 5, { _ => visits += 1 })
+        assert !session.visit_current(scope, true, { _ => visits += 1 })
+        assert visits == 1
+    }
+}

@@ -1,0 +1,72 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn quad_records(d: [u8], count: u64, minimum: u64, upper: u64) -> NativeRead
+    fails { SnapshotFailure } {
+    let pin: [u8; 32] = [0; 32]
+    let m = SnapshotManifest { pin, dataset: pin, terms: 9, graphs: 0, quads: count }
+    let loc = LocatedBlock { pin, offset: 50, length: 10, decoded: 10 }
+    let node = NativeNode { loc, end: count, minimum: .Some(NativeKey { fields: [minimum,2,3,0] }),
+        upper: .Some(NativeKey { fields: [upper,2,3,0] }) }
+    let result = NativeRead {}
+    let at: u64 = 0
+    native_records(d, mut at, m, node, NativeInterval { family: 2 }, mut result) catch { _ => { fail .Structure } }
+    if at != d.len() { fail .Structure }
+    move result
+}
+
+test "P10 quad pages require the maximal prefix and obey inherited fences" {
+    let page = b"\x82\x84\x01\x02\x03\x00\x82\x03\x01"
+    let .Ok(read) = try { quad_records(page,2,1,2)? } else {
+        assert false
+        return
+    }
+    assert read.entries[1].key.fields == [1,2,3,1]
+    assert (try { quad_records(page,1,1,2)? }).is_err()
+    assert (try { quad_records(page,2,2,3)? }).is_err()
+    assert (try { quad_records(page,2,1,1)? }).is_err()
+    let cases: Vec<Vec<u8>> = [b"\x83\x02\x03\x01".to_vec(), b"\x82\x03\x00".to_vec(), b"\x83\x02\x01\x01".to_vec(),
+        b"\x82\x02\x04".to_vec(), b"\x81\x04".to_vec(), b"\x82\x03\x0a".to_vec()]
+    for suffix in cases {
+        let d = b"\x82\x84\x01\x02\x03\x00".to_vec()
+        d.push_bytes(suffix)
+        assert (try { quad_records(d,2,1,3)? }).is_err()
+    }
+}
+
+test "P10 a withheld block spends its reservation but a refused read spends nothing" {
+    let loc = LocatedBlock { pin: [0; 32], offset: 50, length: 10, decoded: 8 }
+    let work = SnapshotWork { limits: SnapshotLimits { decoded_bytes: 8 } }
+    provide { RangeSource.Bytes(b"") } {
+        assert try { snapshot_block(mut work,loc)? } is .Err(.Withheld)
+        assert work.decoded == 8 && work.blocks == 1 && work.physical == 10
+        assert try { snapshot_block(mut work,loc)? } is .Err(.Capacity)
+        assert work.decoded == 8 && work.blocks == 1 && work.ranges.len() == 1
+        let refused = SnapshotWork { limits: SnapshotLimits { requests: 0 } }
+        assert try { snapshot_block(mut refused,loc)? } is .Err(.Capacity)
+        assert refused.decoded == 0 && refused.blocks == 0 && refused.ranges.is_empty()
+    }
+}
+
+test "P10 catalog root level 63 is valid and level 64 fails before descent" {
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x82\x02\x83\x04\x18\x3f\x81\x82\x43\x01\x01\x01\x84")
+    put_bytes(mut body,[0u8; 32])
+    for n in [100u64,90,10] { put_uint(mut body,n) }
+    let d = body.into_vec()
+    assert try { descriptor_page(d,100,150,d.len())? } is .Ok(_)
+    d[5] = 64
+    assert try { descriptor_page(d,100,150,d.len())? } is .Err(.Level)
+}
+
+test "P10 checkpoint capacity precedes carrier reads and incomplete input cannot establish freshness" {
+    let history: [u8;32] = [0;32]
+    assert try { ReleaseSelections.open(history,7,9,8)? } is .Err(.Capacity)
+    let .Ok(set) = try { ReleaseSelections.open(history,7,8,8)? } else {
+        assert false
+        return
+    }
+    assert set.freshness(history).0 == "unavailable"
+}

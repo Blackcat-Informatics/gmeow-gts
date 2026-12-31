@@ -1,0 +1,269 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The value and coordinates of a P7 arrival of kind frame.
+/// Index zero, status folded and settled finality are implicit.
+@derive(Copy, Eq, Show)
+pub struct FrameArrival {
+    pub segment: u64
+    pub position: u64
+    pub identifier: [u8; 32]
+}
+
+/// Arrival records and values in decision order at a complete boundary.
+/// When scan is present, hold these and subsequent items until
+/// recovery decides the run starting at that offset.
+pub struct FrameBatch {
+    pub items: Vec<Arrival> = []
+    priv content: Vec<ForwardCheck> = []
+    priv openings: Vec<ForwardOpening> = []
+    priv recipient_faults: Vec<Reason> = []
+    priv key_layout: Option<(u64, bool)> = .None
+    priv terminal_key: Option<u64> = .None
+    /// Whether the fold had stopped before the frame of this boundary, and before the frame it heals.
+    priv stopped: bool = false
+    priv prior_stopped: bool = false
+    /// R19 comparisons released in delivery order. A later P8-28
+    /// finding at the same position removes the comparison from
+    /// that prefix result, while its earlier arrivals stand.
+    pub indexes: Vec<ClosingIndexComparison> = []
+    /// P8-28 findings added at this boundary, including positions
+    /// already delivered. These never retract earlier arrivals.
+    pub prohibitions: Vec<Finding> = []
+    pub scan: Option<u64> = .None
+    /// When a scan accepts an opener inside a witness, the previous
+    /// frame survives with its stored identifier. Deliver this item
+    /// alone in place of the held batch.
+    pub displaced: Option<FrameArrival> = .None
+}
+
+/// Whether this boundary decides the layout of the keys frame at `position`.
+priv fn settles_key(b: FrameBatch, position: u64) -> bool {
+    b.key_layout is .Some(decided) && decided.0 == position
+}
+
+priv struct WaitingFrame {
+    arrival: FrameArrival
+    key: Option<ForwardKey>
+    seal: Option<ForwardSeal> = .None
+    content: Option<PendingContent> = .None
+}
+
+@derive(Copy)
+priv struct IndexSite {
+    position: u64
+    offset: u64
+    length: u64
+}
+
+priv struct FrameOrder {
+    ordinal: u64 = 0
+    opened: bool = false
+    stopped: bool = false
+    /// Whether the fold had stopped before the last frame.
+    before: bool = false
+    prohibited: bool = false
+    sites: Vec<IndexSite> = []
+    witness: Option<WaitingFrame> = .None
+    layout: Option<WaitingFrame> = .None
+    assigned: Map<DigestKey, u64> = Map.new()
+    keys: Vec<ForwardKey> = []
+    header: [u8; 32] = [0; 32]
+    terms: SegmentTerms = SegmentTerms {}
+    declared: ForwardTerms = ForwardTerms {}
+    rows: [Option<Quad>; 3] = [.None; 3]
+    names: Dataset = Dataset {}
+    hashes: SummaryKeys = SummaryKeys {}
+    clear_prefix: bool = true
+    dictionary: Dictionary = Dictionary {}
+    scope: Scope = Scope { base: .Some(0), doubt: false }
+    used: Set<u64> = Set.new()
+}
+
+priv fn WaitingFrame.key_used(w: WaitingFrame) -> bool { w.key is .Some(key) && key.used }
+
+/// Only the tests before layout can make a keys frame wait.
+/// A repeated key id fails immediately. Recipient checks follow
+/// layout and cannot change the point at which the frame arrives.
+priv fn waiting_key(f: ForwardFrames, d: [u8], e: Envelope, p: ForwardPayload) -> Option<ForwardKey> {
+    if f.order.stopped || e.frame_type != .Some(KEYS) || e.fault is .Some(_)
+        || e.storage != .Plain || p.state != .Verified { return .None }
+    let foreign = foreign_registry(f.links.registry)
+    let .Ok(c) = try { inspect_content(d[e.at[4]..e.at[5]], KEYS, foreign, .None)? } else { return .None }
+    if c.count != 1 { return .None }
+    let .Direct(source) = f.current else { return .None }
+    let .Ok(record) = try { key_payload(f.direct[source].bytes, c.count, c.units, foreign)? } else { return .None }
+    if f.order.assigned.contains(digest_key(record.id)) { return .None }
+    .Some(ForwardKey { source, record: move record, used: f.order.used.contains(f.order.assigned.len()) })
+}
+
+priv fn settle_identifier(
+    mut f: ForwardFrames, mut batch: FrameBatch, prior: ForwardLink, mut recovery: ForwardRecovery,
+) needs { ReadSignal } fails { ReadStopped } {
+    if prior.link == .Broken {
+        batch.scan = .Some(prior.offset)
+        f.order.scope.broken = f.order.scope.base
+    }
+    let .Some(waiting) = std.mem.replace(mut f.order.witness, .None) else { return }
+    let frame = waiting
+    if prior.link == .Healed && batch.scan is .Some(_) { batch.displaced = .Some(frame.arrival) }
+    if prior.effective is .Some(id) { frame.arrival.identifier = id }
+    if frame.content is .Some(p) && p.cut is .Some(cut) {
+        if prior.link == .Healed {
+            deliver_refused(mut f, mut batch, frame.arrival, p.kind, p.plain, p.header, p.source, cut)
+        }
+        f.direct[p.source].bytes = []
+        return
+    }
+    if prior.link == .Healed && frame.key is .Some(_) {
+        f.order.layout = .Some(move frame)
+        return
+    }
+    deliver(mut batch, frame.arrival, 0, .Frame(frame.arrival.identifier))
+    if prior.link == .Healed && std.mem.replace(mut frame.seal, .None) is .Some(data) {
+        deliver_sealed(mut f, mut batch, frame.arrival, move data, mut recovery)?
+    }
+    if prior.link == .Healed && frame.content is .Some(p) {
+        deliver_content(mut f, mut batch, frame.arrival, p.kind, p.plain, p.header, p.source, p.basis)
+    }
+}
+
+priv fn decide_layout(mut order: FrameOrder, index: Option<u64>, mut batch: FrameBatch) {
+    if std.mem.replace(mut order.layout, .None) is .Some(frame) {
+        let next = order.assigned.len()
+        batch.key_layout = .Some((frame.arrival.position, false))
+        if index == .Some(next) && !frame.key_used() && std.mem.replace(mut frame.key, .None) is .Some(key) {
+            order.assigned.insert(digest_key(key.record.id), next)
+            key.eligible = recipient_checks(key.record, order.assigned, mut batch.recipient_faults)
+            order.keys.push(move key)
+            batch.key_layout = .Some((frame.arrival.position, true))
+        }
+        deliver(mut batch, frame.arrival, 0, .Frame(frame.arrival.identifier))
+    }
+    observe_index(mut order, index)
+}
+
+/// Every sealed frame that names an index before its key counts, whatever else is wrong with it.
+priv fn observe_index(mut order: FrameOrder, index: Option<u64>) {
+    if index is .Some(i) && i >= order.assigned.len() { let _ = order.used.insert(i) }
+}
+
+/// Recognized envelope types decide P8-28 independently of payload,
+/// link and key availability. Apply the rule before a witness can
+/// cause an earlier pending index to release any claim.
+priv fn observe_layout(mut order: FrameOrder, item: WireItem, step: FrameStep, mut batch: FrameBatch) {
+    let .Some(e) = step.links.envelope else { return }
+    let .Some(p) = step.payload else { return }
+    let t = e.frame_type ?? 0
+    if t == KEYS || t == SEALED {
+        if order.prohibited { return }
+        order.prohibited = true
+        for site in order.sites {
+            batch.prohibitions.push(index_prohibition(site.position, site.offset, site.length))
+        }
+        order.sites = []
+    } else if t == INDEX || t == STRUCTURAL_INDEX {
+        let length = item.end - item.offset
+        if order.prohibited { batch.prohibitions.push(index_prohibition(p.position, item.offset, length)) }
+        else { order.sites.push(IndexSite { position: p.position, offset: item.offset, length }) }
+    }
+}
+
+priv fn frame_arrivals(
+    mut f: ForwardFrames, item: WireItem, d: [u8], step: FrameStep, move basis: Option<IndexBasis>,
+    at_limit: bool, mut recovery: ForwardRecovery,
+) -> FrameBatch needs { ReadSignal } fails { ReadStopped } {
+    let batch = FrameBatch {}
+    if step.links.unframed || step.links.lost || step.links.frame is .Some(current)
+        && !current.pending && (current.unframed || current.link == .Broken) {
+        batch.scan = .Some(item.offset)
+    }
+    observe_layout(mut f.order, item, step, mut batch)
+    batch.prior_stopped = f.order.before
+    if step.links.prior is .Some(prior) { settle_identifier(mut f, mut batch, prior, mut recovery)? }
+    batch.stopped = f.order.stopped
+    f.order.before = f.order.stopped
+    let index: Option<u64> = .None
+    if step.links.envelope is .Some(e) && element_length(e, 4) <= f.links.stored_limit { index = seal_index(d, e) }
+    if !(step.links.frame is .Some(link) && link.transparent) { decide_layout(mut f.order, index, mut batch) }
+    else { observe_index(mut f.order, index) }
+    if step.links.opener {
+        let ordinal = if f.order.opened { f.order.ordinal + 1 } else { f.order.ordinal }
+        f.order = FrameOrder { ordinal, opened: true, header: f.links.last }
+        if step.links.canonical {
+            f.order.sites.push(IndexSite { position: 0, offset: item.offset, length: item.end - item.offset })
+        }
+    }
+    if step.links.opaque { f.order.scope.doubt = true }
+    let .Some(link) = step.links.frame else { return batch }
+    let .Some(e) = step.links.envelope else { return batch }
+    let .Some(p) = step.payload else { return batch }
+    f.order.scope.base = f.order.terms.next
+    if link.link == .Broken && !link.pending && !link.transparent { f.order.scope.broken = f.order.scope.base }
+    if e.frame_type == .Some(1) && element_length(e, 4) <= f.links.stored_limit {
+        let w = gts.cbor.Walker.new()
+        let runs = reserve_header(mut w, d[e.at[4]..e.at[5]], foreign_registry(f.links.registry), mut f.order.terms)
+        for run in runs { f.order.dictionary.reserved.push(run) }
+    }
+    if e.frame_type is .Some(t) && t > LAST_FRAME_TYPE && foreign_registry(f.links.registry)
+        && e.critical == .Some(true) && e.transparent is .Some(_) { f.order.stopped = true }
+    if p.state != .Verified {
+        if e.frame_type == .Some(1) { f.order.declared.last = .None }
+        if e.frame_type is .Some(t) && t >= 2 && t <= 4 { f.order.rows[t - 2] = .None }
+    }
+    if link.transparent { return batch }
+    let .Some(id) = link.effective else { return batch }
+    let arrival = FrameArrival { segment: f.order.ordinal, position: p.position, identifier: id }
+    if p.finding is .Some(reason) && reason.reason == .Some(.NestingDepth) {
+        let .Some(source) = f.refused else { return batch }
+        let kind = e.frame_type ?? 0
+        let plain = e.storage == .Plain
+        let .Some(cut) = f.cut else { return batch }
+        if e.fault is .Some(_) || type_rule(e) is .Some(_) { f.direct[source].bytes = [] }
+        else if link.pending {
+            f.order.witness = .Some(WaitingFrame { arrival, key: .None, content: .Some(PendingContent {
+                kind, plain, source, basis: .None, header: range_bytes(d[e.at[4]..e.at[5]]), cut: .Some(cut),
+            }) })
+        } else {
+            deliver_refused(mut f, mut batch, arrival, kind, plain, d[e.at[4]..e.at[5]], source, cut)
+            f.direct[source].bytes = []
+        }
+        return batch
+    }
+    let key = waiting_key(f, d, e, p)
+    if at_limit && key is .Some(_) {
+        batch.terminal_key = .Some(p.position)
+        key = .None
+    }
+    let kind = e.frame_type ?? 0
+    let bad_key = kind == KEYS && key is .None && batch.terminal_key != .Some(p.position)
+    let typed = (bad_key || kind >= 1 && kind <= PACK || kind == EXECUTABLE || kind == STRING_INDEX || kind == SUMMARY || kind == SOURCE_INDEX || kind == INDEX || kind == STRUCTURAL_INDEX)
+        && e.fault is .None && type_rule(e) is .None && p.state == .Verified
+    let seal: Option<ForwardSeal> = .None
+    if kind == SEALED && p.state == .Verified && e.fault is .None && f.current is .Direct(source) {
+        seal = pending_seal(f, d, e, link, p, source, index)
+    }
+    if link.pending {
+        let waiting = WaitingFrame { arrival, key: move key, seal: move seal }
+        if typed && f.current is .Direct(source) {
+            waiting.content = .Some(PendingContent {
+                kind, plain: e.storage == .Plain, source, basis: move basis, header: range_bytes(d[e.at[4]..e.at[5]]),
+            })
+        }
+        f.order.witness = .Some(move waiting)
+    } else if link.link == .Linked && key is .Some(_) {
+        f.order.layout = .Some(WaitingFrame { arrival, key: move key })
+    } else {
+        deliver(mut batch, arrival, 0, .Frame(id))
+        if link.link == .Linked && std.mem.replace(mut seal, .None) is .Some(data) {
+            deliver_sealed(mut f, mut batch, arrival, move data, mut recovery)?
+        }
+        if link.link == .Linked && typed && f.current is .Direct(source) {
+            deliver_content(mut f, mut batch, arrival, kind, e.storage == .Plain, d[e.at[4]..e.at[5]], source, basis)
+        }
+    }
+    batch
+}

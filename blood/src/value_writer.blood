@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv fn put_typed_value(mut p: std.bytes.Bytes, value: TypedValue) {
+    put_array(mut p, if value is .Time { .. } { 3 } else { 2 })
+    put_uint(mut p, value_kind(value))
+    match value {
+        .Bool(v) => put_bool(mut p, v)
+        .Uint(n) => put_uint(mut p, n)
+        .Int { negative, argument } => put(mut p, if negative { gts.cbor.NEGATIVE } else { gts.cbor.UINT }, argument)
+        .Time { seconds, nanoseconds } => {
+            if seconds < 0 { put(mut p, gts.cbor.NEGATIVE, (-1i64 - seconds).to_u64()) }
+            else { put_uint(mut p, seconds.to_u64()) }
+            put_uint(mut p, nanoseconds.to_u64())
+        }
+        .Octets(bytes) => put_bytes(mut p, bytes)
+    }
+}
+
+priv fn by_reference(value: TypedValue) -> bool {
+    value is .Octets(bytes) && bytes.len() >= VALUE_THRESHOLD
+}
+
+priv fn write_value_run(mut w: Writer, values: [TypedValue], reference: bool) fails { Refused } {
+    let kind: u64 = if reference { 7 } else { 6 }
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 4)
+    put_uint(mut c, w.term_base)
+    put_array(mut c, 1)
+    put_array(mut c, 2)
+    put_uint(mut c, kind)
+    put_uint(mut c, values.len())
+    put_uint(mut c, 2)
+    put_uint(mut c, 1)
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 2)
+    put_array(mut p, 1)
+    put_array(mut p, if reference { 3 } else { 2 })
+    put_uint(mut p, kind)
+    put_array(mut p, values.len())
+    if reference {
+        let lengths = std.bytes.Bytes.new()
+        put_array(mut lengths, values.len())
+        for value in values {
+            if value is .Octets(bytes) {
+                put_bytes(mut p, w.value(bytes)?)
+                put_uint(mut lengths, bytes.len())
+            }
+        }
+        p.push_bytes(lengths)
+    } else {
+        for value in values { put_typed_value(mut p, value) }
+    }
+    put_array(mut p, 0)
+    let _ = emit(mut w, 1, c, p)
+    w.term_base += values.len()
+}
+
+priv fn validate_values(values: [TypedValue], base: u64) fails { Refused } {
+    if values.len() > std.u64.MAX - base {
+        fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
+    }
+    for value in values {
+        if value is .Time { seconds, nanoseconds }
+            && (seconds < -62135596800 || seconds > 253402300799 || nanoseconds >= 1000000000) {
+            fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
+        }
+    }
+}
+
+/// Write typed literal terms in arrival order. Octets of at least
+/// 524288 bytes use preceding value declarations. An empty list adds
+/// nothing. An invalid time or id exhaustion fails before writing.
+pub fn Writer.literal_values(mut w: Writer, values: [TypedValue]) fails { Refused } {
+    validate_values(values, w.term_base)?
+    write_values(mut w, values)?
+}
+
+priv fn write_values(mut w: Writer, values: [TypedValue]) fails { Refused } {
+    let first: u64 = 0
+    while first < values.len() {
+        let reference = by_reference(values[first])
+        let end = first + 1
+        while end < values.len() && by_reference(values[end]) == reference { end += 1 }
+        write_value_run(mut w, values[first..end], reference)?
+        first = end
+    }
+}
+
+/// Write IRI names and typed values followed by quads. Each object
+/// indexes values. Every other id indexes iris. Return the first
+/// segment id of this block for subsequent predicate summaries.
+/// Invalid ids, times or an exhausted id range fail before writing.
+pub fn Writer.value_quads(mut w: Writer, iris: [str], values: [TypedValue], rows: [Quad]) -> u64 fails { Refused } {
+    let base = w.term_base
+    if iris.len() > std.u64.MAX - base {
+        fail Refused { finding: Finding { code: .MalformedValue, reason: .Some(.OutOfRange) } }
+    }
+    validate_values(values, base + iris.len())?
+    let graph = IriGraph {}
+    for row in rows {
+        if row.subject >= iris.len() || row.predicate >= iris.len() || row.object >= values.len()
+            || row.graph is .Some(id) && id >= iris.len() {
+            fail Refused { finding: Finding { code: .ForwardReference } }
+        }
+        let q = row
+        q.object += iris.len()
+        graph.quads.push(q)
+    }
+    if !iris.is_empty() { write_iris(mut w, iris) }
+    write_values(mut w, values)?
+    write_statements(mut w, base, graph, false, 0, rows.len())
+    base
+}

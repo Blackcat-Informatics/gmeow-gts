@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// Validate the offered keys once and charge the same verifier
+/// throughout the walk. A refused key debit starts no read.
+pub fn ForwardRead.with_keys(cap: Capacity, keys: VerificationKeys) -> ForwardRead fails { ReadStopped } {
+    let r = ForwardRead.new(cap)
+    provide { ReadSignal.Clear } {
+        r.result.verifier = verifier(keys, cap.cryptographic_units)?
+    }
+    r
+}
+
+/// A pending frame uses its stored subject until healing. Keep
+/// signer ranges into the previous item for the second subject.
+priv fn forward_signatures(
+    mut r: ForwardRead, d: [u8], signers: [Signer], mut f: FrameReport,
+) needs { ReadSignal } fails { ReadStopped } {
+    let segment = r.result.segments.len() - 1
+    let ordinal = r.ordinary
+    let eligible = f.frame_type != .Some(COMMIT) || r.result.segments[segment].committed_frames == ordinal + 1
+    if f.frame_type == .Some(COMMIT) && eligible { r.signed_commit = false }
+    if signers.is_empty() { return }
+    let .Some(id) = f.effective_identifier else { return }
+    if r.replaying {
+        let records: Vec<Signer> = []
+        for record in signers { records.push(record) }
+        let index = r.result.segments[segment].frames.len()
+        if !r.checks.is_empty() {
+            let last = r.checks.len() - 1
+            if r.checks[last].segment == segment && r.checks[last].index == index { r.checks.truncate(last) }
+        }
+        r.checks.push(RecoveredCheck {
+            segment, index, ordinal, eligible, first: r.coverage_start, id, header: r.frames.order.header,
+            offset: f.offset, records: move records,
+        })
+        return
+    }
+    verify_records(d, signers, r.frames.order.header, id, ordinal, r.coverage_start, eligible,
+        mut f, mut r.result.verifier)?
+    for signature in f.signatures {
+        if signature.authenticated {
+            f.authenticated = true
+            if f.frame_type == .Some(COMMIT) { r.signed_commit = true }
+        }
+    }
+}
+
+/// A broken predecessor ends the interval covered by a later
+/// ordinary signature. A verified commit can still cover earlier leaves.
+priv fn break_coverage(mut r: ForwardRead) {
+    r.unanchored = true
+    r.coverage_start = r.ordinary
+    r.bound = r.result.segments[r.result.segments.len() - 1].frames.len()
+}
+
+/// Each linked signature extends its authenticated interval. Visit
+/// earlier frames only once, including previously folded suppressions.
+priv fn forward_authentication(mut r: ForwardRead, f: FrameReport) {
+    let i = r.result.segments.len() - 1
+    let counted = f.frame_type != .Some(INDEX) && f.frame_type != .Some(STRUCTURAL_INDEX)
+    if counted { r.auth_count += 1 }
+    if f.authenticated {
+        let n = r.result.segments[i].frames.len()
+        let start = if f.frame_type == .Some(COMMIT) { 0 } else { r.bound }
+        if counted { r.result.segments[i].authenticated_frames += 1 }
+        for j in start..n {
+            let previous = r.result.segments[i].frames[j]
+            if previous.transparent || previous.link == .Broken || previous.authenticated || previous.effective_identifier is .None { continue }
+            if previous.frame_type != .Some(INDEX) && previous.frame_type != .Some(STRUCTURAL_INDEX) {
+                r.result.segments[i].authenticated_frames += 1
+            }
+            if previous.frame_type == .Some(SUPPRESS) && previous.fold == .Folded {
+                r.result.visible.unauthenticated_suppress -= 1
+            }
+            r.result.segments[i].frames[j].authenticated = true
+        }
+        r.bound = n + 1
+    }
+    let bound = r.result.segments[i].authenticated_frames
+    if bound > 0 {
+        r.result.segments[i].authenticity = if bound == r.auth_count { .Authenticated } else { .PartlyAuthenticated }
+    }
+}
+
+/// Retain the tag 9 and tag 5 debits of a signature-only walk,
+/// including those before a work stop. Normal walks keep no log.
+pub fn ForwardRead.traced(cap: Capacity, keys: VerificationKeys) -> ForwardRead fails { ReadStopped } {
+    let r = ForwardRead.new(cap)
+    provide { ReadSignal.Clear } {
+        check_signal()?
+        r.result.verifier = start_verifier(keys, cap.cryptographic_units, true)?
+    }
+    r
+}
+
+/// Observe the spent cryptographic units and successful verification
+/// debits. This remains available when the last boundary refused work.
+pub fn ForwardRead.verification_work(r: ForwardRead, visit: (u64, [VerificationDebit]) -> ()) {
+    visit(r.result.capacity.cryptographic_units - r.result.verifier.remaining, r.result.verifier.debits)
+}
+
+/// Hold R20 until every recovered frame at this boundary has completed R11.
+priv struct RecoveredCheck {
+    segment: u64
+    index: u64
+    ordinal: u64
+    eligible: bool
+    first: u64
+    id: [u8; 32]
+    header: [u8; 32]
+    offset: u64
+    records: Vec<Signer>
+}
+
+priv fn check_recovered(mut r: ForwardRead, replay: [u8], start_offset: u64) needs { ReadSignal } fails { ReadStopped } {
+    r.replaying = false
+    let checks = std.mem.replace(mut r.checks, [])
+    if checks.is_empty() { return }
+    let start = checks[0].segment
+    for c in checks {
+        verify_records(replay[c.offset - start_offset..], c.records, c.header, c.id, c.ordinal, c.first, c.eligible,
+            mut r.result.segments[c.segment].frames[c.index], mut r.result.verifier)?
+    }
+    for index in start..r.result.segments.len() {
+        let s = empty_segment()
+        s.report = std.mem.replace(mut r.result.segments[index], move s.report)
+        for i in 0..s.report.frames.len() {
+            let f = s.report.frames[i]
+            if f.effective_identifier is .Some(_) && !f.transparent { s.ordinals.push(i) }
+        }
+        authenticate_frames(mut s)
+        for i in s.ordinals {
+            let f = s.report.frames[i]
+            if f.authenticated && f.frame_type == .Some(SUPPRESS) && f.fold == .Folded {
+                r.result.visible.unauthenticated_suppress -= 1
+            }
+            if index + 1 == r.result.segments.len() && f.authenticated {
+                r.bound = std.num.max(r.bound, i + 1)
+            }
+        }
+        if index + 1 == r.result.segments.len() && s.report.committed_frames > 0 {
+            let last = s.ordinals[s.report.committed_frames - 1]
+            for signature in s.report.frames[last].signatures {
+                if signature.authenticated { r.signed_commit = true }
+            }
+            if r.signed_commit && r.result.end == .AtValidCommit { r.result.end = .AtAuthenticatedCommit }
+        }
+        r.result.segments[index] = move s.report
+    }
+}

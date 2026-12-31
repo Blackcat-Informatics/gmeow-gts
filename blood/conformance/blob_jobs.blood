@@ -1,0 +1,127 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+/// Preserve each occurrence, including a member whose digest fails.
+/// The outer payload is plain and has passed its independent check.
+priv fn unit_index(
+    mut out: std.bytes.Bytes, d: [u8], frame: gts.FrameReport,
+) -> bool fails { BadExpectation } {
+    if frame.frame_type != .Some(13) || frame.payload != .Verified || frame.fold != .Folded { return false }
+    let fields = record(d, gts.cbor.Span { from: frame.offset, to: frame.offset + frame.length }, 11)?
+    if number(d, record(d, fields[7], 1)?[0])? != 1 { return false }
+    let pack = record(d, octets(d, fields[8])?, 2)?
+    let directory = elements(d, pack[0])?
+    let bodies = octets(d, pack[1])?
+    let keys = gts.hash.Contexts.new()
+    let at = bodies.from
+    let first = true
+    out.push_str("\"unit_index\":[")
+    for i in 0..directory.len() {
+        let member = record(d, directory[i], 3)?
+        let length = number(d, member[2])?
+        if length > bodies.to - at { return false }
+        let tag = number(d, member[0])?
+        if tag == 1 || tag == 2 {
+            let content = record(d, member[1], tag)?
+            let span = octets(d, content[0])?
+            let digest = d[span.from..span.to]
+            let verified = keys.unit_digest(d[at..at + length])[..] == digest
+            if !first { out.push_str(",") }
+            first = false
+            out.push_str("[\"${std.enc.hex_str(digest)}\",$i,$verified]")
+        }
+        at += length
+    }
+    out.push_str("]")
+    at == bodies.to
+}
+
+priv fn blob_names(mut out: std.bytes.Bytes, d: [u8], s: gts.SegmentReport) -> bool fails { BadExpectation } {
+    let .Some(algorithm) = s.hash_algorithm else { return false }
+    let first = true
+    out.push_str("\"names\":[")
+    for f in s.frames {
+        let .Some(kind) = f.frame_type else { return false }
+        if kind != 9 && kind != 10 && kind != 12 { continue }
+        if f.fold != .Folded { return false }
+        let fields = record(d, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
+        let content = elements(d, fields[4])?
+        if content.is_empty() { return false }
+        let digest = content[0]
+        let code = algorithm
+        if kind == 12 {
+            let pair = record(d, digest, 2)?
+            code = number(d, pair[0])?
+            digest = pair[1]
+        }
+        let id = octets(d, digest)?
+        let label = if kind == 9 { "blob" } else if kind == 10 { "recipe" } else { "external" }
+        if !first { out.push_str(",") }
+        first = false
+        out.push_str("[\"$label\",[$code,\"${std.enc.hex_str(d[id.from..id.to])}\"]]")
+    }
+    out.push_str("]")
+    !first
+}
+
+priv fn rebuild_projection(mut out: std.bytes.Bytes, name: str, r: gts.Report) -> bool {
+    let frames = r.segments[0].frames
+    for frame in frames {
+        if frame.rebuilds.len() != 1 { continue }
+        let result = frame.rebuilds[0]
+        if name == "P4/rebuild-incomplete-no-output.json" {
+            let .Some(blobs) = r.blobs else { return false }
+            if blobs.len() != 1 || blobs[0].state != .Incomplete || !frame.verified.is_empty()
+                || !(result.state is .Incomplete(_)) { return false }
+            out.push_str("\"state\":\"incomplete\",\"output\":null,\"name_state\":\"incomplete\"")
+            return true
+        }
+        if result.state != .Verified { return false }
+        for item in frame.verified {
+            if item.member != result.member { continue }
+            if name == "P4/rebuild-unit-after-recipe.json" && item.kind == .Blob {
+                out.push_str("\"recipe\":\"verified\"")
+                if result.member is .Some(_) && frames.len() == 1 {
+                    out.push_str(",\"note\":\"the recipe and the units are members of one pack: the unit and the declaration may be members of one pack\"")
+                }
+                return true
+            }
+            if name == "P4/rebuild-unit-after-value.json" && item.kind == .Value && r.content is .Some(content) {
+                for term in content.terms {
+                    if term is .Typed { lexical, .. } && std.bytes.of_str(lexical).view_of() == item.bytes.view_of() {
+                        out.push_str("\"term\":\"readable\"")
+                        return true
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+priv fn blob_job(mut out: std.bytes.Bytes, name: str, d: [u8], r: gts.Report) -> bool fails { BadExpectation } {
+    if r.segments.len() != 1 { return false }
+    let s = r.segments[0]
+    out.push_str(",\"result\":{")
+    if name == "P4/pack-member-digest.json" {
+        if s.frames.is_empty() || !unit_index(mut out, d, s.frames[0])? { return false }
+    } else if name == "P4/blob-name.json" {
+        if !blob_names(mut out, d, s)? { return false }
+    } else if name == "P4/blobset-record-lines.json" {
+        let .Some(blobs) = r.blobs else { return false }
+        let lines: Vec<str> = []
+        for entry in blobs {
+            let line = std.bytes.Bytes.new()
+            entry.encode_declaration(mut line)
+            lines.push(std.enc.hex_str(line))
+        }
+        // Project the encoded records as a set. The blob list itself
+        // stays in qualified name order.
+        lines.sort_by { a, b => if a.len() == b.len() { a.cmp(b) } else { a.len().cmp(b.len()) } }
+        out.push_str("\"records\":${std.json.encode(lines)}")
+    } else if !rebuild_projection(mut out, name, r) { return false }
+    out.push_str("}")
+    true
+}

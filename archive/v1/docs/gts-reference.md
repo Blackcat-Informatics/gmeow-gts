@@ -34,14 +34,14 @@ and TypeScript engines also gate against. Tier claims and vector subsets are def
 - **COSE signing (§9.2)** — `Writer(signer=…)` COSE_Sign1-signs each frame over its
   `id` (EdDSA/Ed25519); `read(data, keys=…)` verifies and records per-frame status
   in `Graph.signatures` (`valid`/`invalid`/`unverified` under a `KeyProvider`). Plus
-  **truncation detection** via `read(data, expected_head=…)` → `TruncatedLog` (#272).
+  **truncation detection** via `read(data, expected_head=…)` → `TruncatedLog`.
 - **COSE encryption (§9.3)** — `Writer.add_frame(…, encrypt=(kid, key))` seals a
   payload as `COSE_Encrypt0` (the outermost transform) and records the recipient;
   `read(data, keys=…)` decrypts when the content key is held, else the frame folds to
   a `missing-key` **opaque node** with its recipient visible (the opacity invariant) —
-  selective disclosure (#272).
+  selective disclosure.
 
-## Not yet (follow-ups under #267)
+## Not yet (follow-ups)
 
 Multi-recipient / ECDH key-wrap (this lands single-recipient `COSE_Encrypt0`);
 the v1 trust/profile-policy contract (signatures-required, pseudonymous-`kid`,

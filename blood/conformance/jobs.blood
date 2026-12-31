@@ -1,0 +1,595 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The manifest pins descriptions as well as expanded input files.
+priv struct CorpusManifest {
+    sha: str
+    files: Map<str, str> = Map.new()
+}
+
+priv fn safe_name(name: str) -> bool {
+    if name.is_empty() || name.contains("\\") { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn manifest(root: str) -> CorpusManifest needs { std.sys.Fs } fails {
+    std.sys.IoError, std.Malformed, BadExpectation,
+} {
+    let raw = std.sys.Fs.read(std.path.join(root, "SHA256SUMS"))?
+    let m = CorpusManifest { sha: std.enc.hex_str(std.crypto.sha256(raw)) }
+    for line in std.text.from_utf8_slice(raw)?.lines() {
+        let parts = line.split_once("  ") catch { _ => { fail BadExpectation {} } }
+        let name = parts.after
+        let hash = parts.before
+        if !safe_name(name) || m.files.contains(name) || hash.len() != 64
+            || std.enc.hex_str(std.enc.hex_decode_vec(hash)?) != hash { fail BadExpectation {} }
+        m.files.insert(name.clone(), hash.clone())
+    }
+    if m.files.len() == 0 { fail BadExpectation {} }
+    m
+}
+
+priv struct CheckedFile {
+    bytes: Vec<u8>
+    hash: str
+}
+
+priv fn checked_load(root: str, m: CorpusManifest, name: str) -> CheckedFile needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, BadExpectation,
+} {
+    let .Some(hash) = m.files.get_view(name) else { fail BadExpectation {} }
+    let bytes = load(root, name)?
+    let measured = std.enc.hex_str(std.crypto.sha256(bytes))
+    if measured != hash { fail BadExpectation {} }
+    CheckedFile { bytes: move bytes, hash: move measured }
+}
+
+/// Keep only the most recent description. Large tables can contain
+/// hundreds of requests for different files.
+priv struct Cases {
+    name: str = ""
+    rows: Vec<Vec<u8>> = []
+}
+
+priv fn Cases.open(mut table: Cases, root: str, m: CorpusManifest, name: str) needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    if name == table.name { return }
+    let description = checked_load(root, m, name)?
+    let rows = std.json.Cursor.new(description.bytes).field("cases")?
+    table.name = ""
+    table.rows.clear()
+    while rows.next_elem()? is .Some(row) {
+        let copy = std.bytes.Bytes.new()
+        copy.push_bytes(row.raw()?)
+        table.rows.push(copy.into_vec())
+    }
+    table.name = name.clone()
+}
+
+priv fn fields_of(job: std.json.Cursor) -> Vec<str> fails { std.json.Bad, BadExpectation } {
+    let list = job.field("fields")?
+    let names: Vec<str> = []
+    while list.next_elem()? is .Some(field) {
+        let name = field.as_str()?
+        if names.contains(name) { fail BadExpectation {} }
+        names.push(name.clone())
+    }
+    if names.is_empty() { fail BadExpectation {} }
+    names
+}
+
+/// Resolve the first listed path in the checker’s search order.
+priv fn resolve_input(m: CorpusManifest, description: str, source: str) -> str fails { BadExpectation } {
+    let dir = std.path.parent(description) catch { _ => { fail BadExpectation {} } }
+    let part = description.split_once("/") catch { _ => { fail BadExpectation {} } }
+    let relative = std.path.normalize(std.path.join(dir, source))
+    if m.files.contains(relative) { return relative }
+    let local = std.path.normalize(std.path.join(part.before, source))
+    if m.files.contains(local) { return local }
+    let path = std.path.normalize(source)
+    if !m.files.contains(path) { fail BadExpectation {} }
+    path
+}
+
+priv fn job_row(
+    mut table: Cases, root: str, m: CorpusManifest, job: std.json.Cursor, id: str, mut out: std.bytes.Bytes,
+) -> bool needs { std.sys.Fs, std.sys.Process, gts.ReferenceEncoder } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    if job.field("suite_sha256")?.as_str()? != m.sha { fail BadExpectation {} }
+    let parts = id.split_once("#") catch { _ => { fail BadExpectation {} } }
+    if job.field("scope")?.as_str()? != "current" { return false }
+    let access = job.field("access")?.as_str()?.clone()
+    if parts.before != "P11/negative.json" && job.opt_field("recipe")? is .Some(_) {
+        if parts.before != "P10/snapshot-publication/locator.json" { return false }
+        return locator_job(mut out, root, m, job, parts.before, id, parts.after.split("/"), access)?
+    }
+    if parts.before == "PF-bundle/work.json" && access == "operation" {
+        return bundle_work(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if parts.before == "P10/paged-descriptors.json" && access == "operation" {
+        return paged_job(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if parts.before == "P10/snapshot-shards/cases.json" && access == "operation" {
+        return shard_job(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if parts.before == "P10/snapshot-release-card/cases.json" && access == "operation" {
+        return card_job(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if (parts.before == "P10/snapshot-authority/cases.json" || parts.before == "P10/snapshot-query-evidence/invocations.json") && access == "operation" {
+        return authority_jobs(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if parts.before == "P10/snapshot-descriptors/witnesses.json" && access == "operation" {
+        return unicode_jobs(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if (parts.before == "P10/snapshot-descriptors/cases.json" || parts.before == "P10/snapshot-descriptors/physical/cases.json"
+        || parts.before == "P10/snapshot-descriptors/shapes.json") && access == "operation" {
+        return descriptor_jobs(mut out,root,m,job,parts.before,id,parts.after)?
+    }
+    if parts.before == "P10/snapshot-native-layout/cases.json" && access == "operation" {
+        return native_job(mut out, root, m, job, parts.before, id, parts.after)?
+    }
+    if parts.before == "P10/snapshot-budget/cases.json" && access == "operation" {
+        return snapshot_budget_job(mut out, root, m, job, parts.before, id, parts.after)?
+    }
+    if parts.before == "P10/snapshot-publication/discovery.json" && access == "operation" {
+        return discovery_job(mut out, root, m, job, parts.before, id, parts.after)?
+    }
+    if access == "operation" && (parts.before == "P11/manifest.json" || parts.before == "P11/negative.json"
+        || parts.before == "P11/admission.json" && (parts.after == "1" || parts.after == "2" || parts.after == "3")) {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        return archive_job(mut out,root,m,job,id,parts.before,index)?
+    }
+    let names = fields_of(job)?
+    if parts.before == "P12/executables.json" && access == "operation" {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        table.open(root,m,parts.before)?
+        let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+        let c = std.json.Cursor.new(raw.view_of())
+        let name = c.field("input_file")?.as_str()?
+        let path = "P12/$name"
+        let .Some(hash) = m.files.get_view(path) else { fail BadExpectation {} }
+        if names.len() != 1 || names[0] != "result" || job.field("input_file")?.as_str()? != path
+            || job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+        return execute_crate(mut out,root,m,c)?
+    }
+    if access == "operation" && parts.before == "P12/working-state-evidence/cases.json"
+        && (parts.after == "incremental/0" || parts.after == "incremental/1") {
+        return decision_job(mut out,root,m,job,id,false,if parts.after == "incremental/0" { 2 } else { 3 })?
+    }
+    if access == "operation" && parts.before == "P12/working-state-evidence/cases.json" && (parts.after == "0" || parts.after == "1") {
+        return decision_job(mut out,root,m,job,id,false,if parts.after == "0" { 0 } else { 1 })?
+    }
+    if access == "operation" && parts.before == "P12/working-state-evidence/cases.json" && parts.after.starts_with("proofs/") {
+        let index = std.num.parse_u64(parts.after[7..parts.after.len()]) catch { _ => { fail BadExpectation {} } }
+        return pinned_job(mut out,root,m,job,id,"proof",index)?
+    }
+    if access == "operation" && (parts.before == "P12/working-state-evidence/controls.json" || parts.before == "P12/working-evidence.json") {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        let page = parts.before == "P12/working-evidence.json"
+        if !page && index >= 2 && index <= 4 { return failed_selection(mut out,root,m,job,id,index)? }
+        if !page && index < 2 { return interruption(mut out,root,m,job,id,index)? }
+        if page && index >= 6 && index <= 14 { return shipment_receipt(mut out,root,m,job,id,index)? }
+        if !page && index >= 15 && index <= 26 { return decision_job(mut out,root,m,job,id,true,index)? }
+        if page && index < 6 || !page && index >= 5 && index <= 14 {
+            return pinned_job(mut out,root,m,job,id,if page { "page" } else { "control" },index)?
+        }
+    }
+    if parts.before == "P12/working-state-evidence/boundaries.json" && access == "operation" {
+        if names.len() != 2 || !names.contains("directory_digest") || !names.contains("result") { fail BadExpectation {} }
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        table.open(root,m,parts.before)?
+        let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+        return boundary_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()))?
+    }
+    if access == "operation" && parts.before == "P12/working-state-handoff/pair.json" {
+        return handoff_job(mut out,root,m,job,id)?
+    }
+    if access == "operation" && (id == "P12/validation-delivery.json#0" || id == "P12/state-operations.json#61") {
+        return validation_time(mut out,root,m,job,id)?
+    }
+    if access == "operation" && (id == "P12/validation-delivery.json#1" || id == "P12/publication.json#44"
+        || id == "P12/state-operations.json#62") {
+        return validation_pack(mut out,root,m,job,id)?
+    }
+    if parts.before == "P12/publication.json" && access == "operation" {
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        if index == 19 {
+            let .Some(hash) = m.files.get_view(parts.before) else { fail BadExpectation {} }
+            if job.field("input_file")?.as_str()? != parts.before || job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+            out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+            return inspect_example(mut out,root,m,true)?
+        }
+        if index >= 16 && index <= 18 { return private_transition(mut out,root,m,job,id,index)? }
+        if index > 15 && (index < 20 || index > 43) { return false }
+        table.open(root,m,parts.before)?
+        let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+        if index >= 2 {
+            if names.len() != 1 || names[0] != "result" { fail BadExpectation {} }
+            if index >= 20 && index <= 37 {
+                let .Some(hash) = m.files.get_view(parts.before) else { fail BadExpectation {} }
+                if job.field("input_file")?.as_str()? != parts.before || job.field("input_sha256")?.as_str()? != hash {
+                    fail BadExpectation {}
+                }
+                out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+                if index == 24 { return equivalent_crates(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+                if index < 24 || index >= 34 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+                if index >= 31 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+                return integer_example(mut out,std.json.Cursor.new(raw.view_of()))?
+            }
+            if index >= 38 { return observation_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),std.json.Cursor.new(table.rows[0].view_of()))? }
+            if index >= 12 {
+                return private_usage_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),std.json.Cursor.new(table.rows[1].view_of()))?
+            }
+            return recovery_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),std.json.Cursor.new(table.rows[0].view_of()))?
+        }
+        if names.len() != 2 || !names.contains("result") || !names.contains("output_sha256") { fail BadExpectation {} }
+        return publication_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()))?
+    }
+    if parts.before == "P12/state-operations.json" && access == "operation" {
+        if names.len() != 1 || names[0] != "result" || job.field("input_file")?.as_str()? != parts.before { fail BadExpectation {} }
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        table.open(root,m,parts.before)?
+        let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+        let .Some(hash) = m.files.get_view(parts.before) else { fail BadExpectation {} }
+        if job.field("input_sha256")?.as_str()? != hash { fail BadExpectation {} }
+        if index >= 55 && index <= 60 {
+            let pub_cases = checked_load(root,m,"P12/publication.json")?
+            let rows = std.json.Cursor.new(pub_cases.bytes).field("cases")?
+            return observation_job(mut out,root,m,job,id,std.json.Cursor.new(raw.view_of()),next_part(mut rows)?)?
+        }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\",\"result\":")
+        if index == 35 { return inspect_example(mut out,root,m,false)? }
+        if index == 63 {
+            let member = checked_load(root,m,"P12/validation.gts")?
+            let pub_data = checked_load(root,m,"P12/publication.json")?
+            let rows = std.json.Cursor.new(pub_data.bytes).field("cases")?
+            let request = std.enc.hex_decode_vec(next_part(mut rows)?.field("request_hex")?.as_str()?)?
+            let l = gts.crate_layout(request) catch { _ => { fail BadExpectation {} } }
+            let (_,policy,_) = frozen_crate(member.bytes,l)?
+            let _ = verify_shipment(root,m,member.bytes)?
+            let status = try { gts.verify_state_asset(.FetchFailed,policy,b"")? }
+            if !(status is .Err(.Unavailable)) { fail BadExpectation {} }
+            out.push_str("{\"completeness\":\"unavailable\"}")
+            return true
+        }
+        if index == 8 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index == 1 || index >= 9 && index <= 19 || index >= 21 && index <= 27 { return page_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index >= 28 && index <= 34 {
+            let examples = checked_load(root,m,"P12/publication.json")?
+            let rows = std.json.Cursor.new(examples.bytes).field("cases")?
+            let _ = next_part(mut rows)?
+            return private_crate_job(mut out,std.json.Cursor.new(raw.view_of()),next_part(mut rows)?)?
+        }
+        if index == 37 { return descriptor_arrivals(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index >= 38 && index <= 41 || index >= 43 && index <= 47 || index >= 50 && index <= 54 { return execute_crate(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        if index == 42 || index == 48 || index == 49 { return transfer_job(mut out,root,m,std.json.Cursor.new(raw.view_of()))? }
+        return state_image_job(mut out,std.json.Cursor.new(raw.view_of()))?
+    }
+    if parts.before == "P7/admission.json" && job.field("input_file")?.as_str()? == parts.before {
+        let raw = checked_load(root,m,parts.before)?
+        if raw.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        let rows = std.json.Cursor.new(raw.bytes).field("cases")?
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        for i in 0..index { let _ = next_part(mut rows)? }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+        return admission_operation(mut out,next_part(mut rows)?,access)?
+    }
+    if parts.before == "P7/conformance__claim.json" && access == "operation" {
+        let raw = checked_load(root,m,parts.before)?
+        if job.field("input_file")?.as_str()? != parts.before || raw.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        let rows = std.json.Cursor.new(raw.bytes).field("cases")?
+        let index = std.num.parse_u64(parts.after) catch { _ => { fail BadExpectation {} } }
+        for i in 0..index { let _ = next_part(mut rows)? }
+        let doc = next_part(mut rows)?.field("record")?
+        let bytes = claim_record(doc) catch { _ => { fail BadExpectation {} } }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+        out.push_str(",\"claim_hex\":\"${std.enc.hex_str(bytes)}\",\"length\":${bytes.len()}")
+        return true
+    }
+    if parts.before == "P10/snapshot-query-evidence/cases.json" && access == "operation" {
+        let cases = checked_load(root,m,parts.before)?
+        if job.field("input_file")?.as_str()? != parts.before || cases.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${cases.hash}\"")
+        return compound_query(mut out,std.json.Cursor.new(cases.bytes),parts.after)?
+    }
+    if parts.before == "P8/snapshot-recipient/cases.json" && access == "operation" {
+        if job.field("input_file")?.as_str()? != parts.before { fail BadExpectation {} }
+        let cases = checked_load(root, m, parts.before)?
+        if cases.hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+        out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${cases.hash}\"")
+        return recipient_table(mut out, root, m, std.json.Cursor.new(cases.bytes), parts.after)?
+    }
+    let empty_rdf = access == "operation" && parts.before == "P3/project__relative-empty-graph.json"
+    let extraction = access == "operation" && (parts.before == "PF-files/safe-extraction.json" || parts.before == "PF-files/publication.json")
+    let carrier = access == "operation" && parts.before == "P11/admission.json"
+    let search = names.len() == 1 && names[0] == "result" && (
+        access == "operation" && (parts.before == "P5/collection-search.json" || parts.before == "P5/string-index.json")
+        || (access == "whole" || access == "forward") && (parts.before == "P5/source-index.json" || parts.before == "P5/segment-summary.json" || parts.before == "P5/string-index.json"))
+    let primitive = access == "operation" && (parts.before == "P8/p8-aead-kat.json"
+        || parts.before == "P8/p8-hmac-kat.json" || parts.before == "P8/p8-key-schedule.json"
+        || parts.before == "P8/xwing-kat.json" || parts.before == "P8/p8-wrap-pk-length.json")
+    let chunks = names.len() == 1 && names[0] == "result" && (
+        access == "whole" && (parts.before.starts_with("P4/chunker-") || parts.before == "P4/unit-digest.json")
+        || access == "operation" && parts.before == "P4/chunker-restart.json")
+    let wire = names.len() == 1 && names[0] == "result" && (
+        access == "whole" && (parts.before.starts_with("P1/preimage-") || parts.before.starts_with("P1/ser-") || parts.before.starts_with("P1/hctx-") || parts.before == "P1/boundary-hint-embedded.json")
+        || access == "operation" && (parts.before == "P1/resync-marker.json" || parts.before == "P1/resync-writer-fits.json"))
+    let storage = names.len() == 1 && names[0] == "result" && (
+        access == "operation" && parts.before == "P7/canonical__constants__storage-choice.json"
+        || access == "whole" && parts.before.starts_with("P7/canonical__storage__"))
+    let example = access == "operation" && parts.before == "PF-stream/pf-example-bytes.json"
+        && names.len() == 2 && names.contains("encoded_hex") && names.contains("length")
+    let stream = access == "whole" && parts.before.starts_with("PF-stream/")
+    let reasons = parts.before == "P2/registry__example__6.json" && access == "operation"
+        && names.len() == 1 && names[0] == "result"
+    let geometry = names.contains("result") && (parts.before.starts_with("P5/parity-span-")
+        || parts.before == "P5/parity-short-run.json" || parts.before == "P5/parity-matrix.json"
+        || parts.before == "P5/gf-tables.json" || parts.before == "P5/gf-toy.json")
+    let proofs = names.contains("result") && (parts.before.starts_with("P5/proof-")
+        || parts.before == "P5/range-roots-1-17.json") && (access == "operation" || access == "whole")
+    let reproduce = parts.before == "P6/sign-composite-reproduce.json"
+    let signing = if reproduce {
+        access == "operation" && names.len() == 2 && names.contains("result") && names.contains("value_sha256")
+    } else {
+        names.len() == 1 && names[0] == "result" && (
+            access == "operation" && parts.before == "P6/key-id-composite.json"
+            || access == "whole" && (parts.before == "P6/subject-composite.json"
+                || parts.before == "P6/composite-message-representative.json"))
+    }
+    let reference = parts.before == "P1/payload-reference.json"
+    let secure = parts.before == "P7/secure-acceptance.json" && access == "record"
+        && names.len() == 4 && names.contains("read_result") && names.contains("acceptance_result")
+        && names.contains("observed_length") && names.contains("observed_digest")
+    let admission = parts.before == "P7/admission.json" && (access == "forward" || access == "whole")
+    let budget = access == "forward" && (parts.before == "P7/stream-budget-fragmentation.json"
+        || parts.before == "P7/stream-pending-signature-budget.json")
+    let long_item = (access == "forward" || access == "operation") && parts.before == "P7/stream-parity-long-item.json"
+        && names.len() == 2 && names.contains("forward_end_result_sha256") && names.contains("whole_parity_findings")
+    let forward = long_item || budget || access == "forward" && names[0] == "read_result"
+        && (names.len() == 1 || parts.before == "P7/forward-zero-labelling.json" && names.len() == 2 && names[1] == "result"
+            || names[1] == "stream_points" && (names.len() == 2
+            || names.len() == 3 && (names[2] == "lengths" || names[2] == "failed_read_result"
+                || names[2] == "fold_lines" || names[2] == "whole_findings_sample" || names[2] == "whole_lines_order_positions")
+            || names.len() == 4 && names[2] == "whole_read_result" && names[3] == "whole_item_classes"))
+    let selector = parts.after.split("/")
+    if selector.len() != 1 {
+        if !reference && !search { return false }
+        if selector.len() != 2 || selector[1] != access { fail BadExpectation {} }
+    }
+    let row: Option<u64> = try { std.num.parse_u64(selector[0])? }
+    let .Some(index) = row else { return false }
+    if reference && (names.len() != 1 || names[0] != "result" || access != "whole" && access != "forward") { return false }
+    let paired = parts.before == "P9/convert__storage-two-converters.json" && access == "whole"
+        && names.len() == 2 && names.contains("proof") && names.contains("read_result")
+    let conversion = access == "whole" && envelope_example(parts.before) && names.contains("result")
+        && (names.len() == 1 || names.len() == 2 && (names.contains("result_sha256") || names.contains("recompacted")))
+    let twins = parts.before == "P10/snapshot-projection-fidelity/twins.json" && access == "operation"
+    let projection = twins || parts.before == "P10/snapshot-projection-fidelity/cases.json" && access == "whole"
+    if !projection && !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && !admission && !forward && access != "sparse" && access != "whole" && access != "record"
+        && !(access == "operation" && names.len() == 1 && names[0] == "append_outcome") { return false }
+    for name in names {
+        if parts.before.starts_with("PF-dist/") && access == "whole" && name == "distribution" { continue }
+        if parts.before == "PF-rollset/rollset-holder.json" && name == "holder" { continue }
+        if projection || paired || conversion || empty_rdf || extraction || carrier || search || primitive || secure || example || proofs || signing || admission || forward { continue }
+        if access == "whole" && name == "forward_end_result_sha256" && parts.before.starts_with("P6/") { continue }
+        if access == "whole" && (name == "first_generation_result" || name == "lines_plain" || name == "compaction_result" || name == "compaction_outcome"
+            || name == "repaired_copy_sha256" || name == "repaired_copy_read_result"
+            || name == "output_sha256" || name == "output_read_result"
+            || name == "projection" && (parts.before.starts_with("P4/") || parts.before.starts_with("P3/project__"))) { continue }
+        if access == "sparse" {
+            if name != "answer" && name != "ranges" && name != "charged" && name != "items_plain" && name != "values" { return false }
+        } else if name != "read_result" && name != "read_stopped" && name != "result"
+            && name != "append_outcome" { return false }
+    }
+    let holder = parts.before == "PF-rollset/rollset-holder.json" && access == "whole"
+        && names.len() == 2 && names.contains("holder") && names.contains("read_result")
+    let repair = access == "whole" && names.len() == 1 && names[0] == "result"
+        && (parts.before == "P5/recover-a.json" || parts.before == "P5/recover-c.json")
+    let registry = parts.before == "P2/registry__tables.json" && access == "whole" && names.len() == 1 && names[0] == "result"
+    if !conversion && !empty_rdf && !extraction && !carrier && !search && !primitive && !repair && !registry && !chunks && !wire && !example && !stream && !storage && !reasons && !geometry && !proofs && !signing && !reference && names.len() == 1 && names[0] == "result" { return false }
+    table.open(root, m, parts.before)?
+    let .Some(raw) = table.rows.get_view(index) else { fail BadExpectation {} }
+    let c = std.json.Cursor.new(raw.view_of())
+    let file = job.field("input_file")?.as_str()?.clone()
+    if (empty_rdf || extraction || carrier || search || primitive || example || reasons || proofs || geometry) && access == "operation" {
+        if file != parts.before { fail BadExpectation {} }
+    } else if reproduce {
+        if !signing || file != parts.before { fail BadExpectation {} }
+    } else {
+        let .Some(source) = c.opt_str("input_file")? else { return false }
+        if resolve_input(m, parts.before, source)? != file { fail BadExpectation {} }
+    }
+    if !search && !chunks && !wire && !reference && c.opt_field("capacity")? is .Some(cap) && cap.field("access")?.as_str()? != access { fail BadExpectation {} }
+    let primary = checked_load(root, m, file)?
+    let hash = primary.hash
+    let input = primary.bytes
+    if hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if parts.before == "P7/canonical__labels-automorphic.json" {
+        let original = checked_load(root,m,"P3/lowering-blank-inside.bin")?
+        if !whole_fields(mut out,c,input,["read_result"],parts.before,job.opt_str("readers")?)? { return false }
+        let exchanged = checked_load(root,m,"P7/canonical__check__exchanged-labels.bin")?
+        return automorphic_labels(mut out,original.bytes,input,exchanged.bytes)?
+    }
+    if projection { return fidelity(mut out,c,input,twins,names.contains("strict_visible"))? }
+    if paired {
+        let path = resolve_input(m, parts.before, c.field("source_file")?.as_str()?)?
+        if job.field("references")?.field("source_file")?.as_str()? != path { fail BadExpectation {} }
+        let original = checked_load(root, m, path)?
+        let cap = read_capacity(c.field("capacity")?)?
+        let reference_storage = c.field("converter")?.field("holds_reference_encoder")?.as_bool()?
+        let converted = if reference_storage {
+            gts.convert_graph(original.bytes, cap) catch { _ => { fail BadExpectation {} } }
+        } else {
+            provide { NoEncoder } {
+                gts.convert_graph(original.bytes, cap) catch { _ => { fail BadExpectation {} } }
+            }
+        }
+        let .Converted { file: bytes, proof } = converted else { fail BadExpectation {} }
+        if reference_storage {
+            if bytes != input { fail BadExpectation {} }
+        } else if !same_conversion_head(bytes, input, cap)? { fail BadExpectation {} }
+        out.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"")
+        return whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)?
+    }
+    if conversion { return envelope_results(mut out, input, c, names.contains("result_sha256"), names.contains("recompacted"))? }
+    if parts.before == "P3/bindings-leaf-deep.json" {
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
+        return leaf_fields(mut out, root, m, c, input)?
+    }
+    if empty_rdf { return empty_projection(mut out, c)? }
+    if extraction { return extraction_case(mut out, c, names)? }
+    if names.len() == 2 && names.contains("result") && names.contains("read_result")
+        && (parts.before == "P1/continue-close.json" || parts.before == "P1/equal-heads-different-bytes.json") {
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
+        return segment_comparison(mut out, root, m, parts.before, input)?
+    }
+    if holder { return rollset_fields(mut out, root, m, job, c, input)? }
+    if repair {
+        if index != 1 || c.field("label")?.as_str()? != "repaired-copy" { fail BadExpectation {} }
+        let original = std.json.Cursor.new(table.rows[0].view_of())
+        let damaged = checked_load(root, m, resolve_input(m, parts.before, original.field("input_file")?.as_str()?)?)?
+        let capacity = read_capacity(original.field("capacity")?)?
+        if capacity != read_capacity(c.field("capacity")?)? { fail BadExpectation {} }
+        let report = gts.read(damaged.bytes, gts.ReadOptions { capacity }) catch { _ => { fail BadExpectation {} } }
+        let .Some(copy) = report.repaired_copy else { return false }
+        if parts.before == "P5/recover-a.json" {
+            let same = copy.view_of() == input.view_of()
+            out.push_str(",\"result\":{\"repaired_copy_equals_original\":${std.json.encode(same)}}")
+        } else {
+            if copy.view_of() != input.view_of() || report.segments.is_empty() || report.segments[0].frames.len() < 3 { return false }
+            let positions: Vec<u64> = []
+            for frame in report.segments[0].frames[..3] { positions.push(frame.position) }
+            out.push_str(",\"result\":{\"f3_position\":${std.json.encode(positions)}}")
+        }
+        return true
+    }
+    if carrier { return carrier_fields(mut out, root, m, c, names)? }
+    if search { return search_fields(mut out, root, m, parts.before, c, input, access)? }
+    if primitive { return sealing_fields(mut out, parts.before[3..], c)? }
+    if parts.before == "P8/p8-wrap-kat.json" && access == "whole"
+        && names.len() == 2 && names.contains("read_result") && names.contains("result") {
+        return wrap_fields(mut out, c, input, job.opt_str("readers")? == .Some("first_and_second"))?
+    }
+    if parts.before == "P8/p8-state-sealed-blob.json" && access == "whole"
+        && names.len() == 2 && names.contains("read_result") && names.contains("result") {
+        return sealed_state_fields(mut out, c, input, job.opt_str("readers")? == .Some("first_and_second"))?
+    }
+    if secure { return secure_job(mut out, root, m, job, c, input)? }
+    if chunks { return chunk_projection(mut out, parts.before, c, input)? }
+    if access == "whole" && names.len() == 2 && names.contains("read_result") && names.contains("result")
+        && (parts.before == "P2/registry__fields__all.json" || parts.before == "P2/registry__frame_type__columns.json") {
+        if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
+        if parts.before == "P2/registry__fields__all.json" { return finding_columns(mut out, root, m, input)? }
+        return frame_columns(mut out, input)?
+    }
+    if registry {
+        return registry_tables(mut out, input)?
+    }
+    if wire { return wire_projection(mut out, parts.before, c, input)? }
+    if example { return profile_example(mut out, c)? }
+    if storage { return storage_job(mut out, root, m, parts.before, c, input)? }
+    if reasons { return registry_reasons(mut out) }
+    if geometry {
+        if names.contains("read_result") {
+            if !whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)? { return false }
+            if parts.before == "P5/parity-short-run.json" {
+                let intact = checked_load(root, m, "P5/parity-short-run.intact.bin")?
+                return short_run(mut out, input, intact.bytes, c)?
+            }
+            return span_geometry(mut out, input)
+        }
+        return geometry_fields(mut out, parts.before, c)?
+    }
+    if proofs {
+        return proof_fields(mut out, root, m, job, parts.before, c, input, names) catch {
+            _ => { fail BadExpectation {} }
+        }
+    }
+    if signing { return signing_operation(mut out, root, m, job, parts.before, c, input)? }
+    if long_item { return oversized_parity(mut out, c, input)? }
+    if budget { return signed_budget(mut out, c, input)? }
+    if forward { return forward_fields(mut out, c, input, names, parts.before == "P7/forward-zero-labelling.json")? }
+    if admission {
+        if c.field("mode")?.as_str()? != access { fail BadExpectation {} }
+        if access == "forward" { return admission_claims(mut out, input, names) }
+        return admission_snapshot(mut out, root, m, job, c, input, names)?
+    }
+    if reference {
+        if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
+        let cap = reference_capacity(c, access, selector.len() == 2)?
+        return reference_result(mut out, input, cap, access, c.field("result")?)?
+    }
+    if access == "sparse" {
+        if c.field("read")?.field("registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
+        return sparse_fields(mut out, invoke_range(c, input)?, names)
+    }
+    if c.opt_field("compaction")? is .Some(request) && request.opt_str("source_file")? is .Some(path) {
+        if access != "whole" || names.len() != 2 || !names.contains("read_result")
+            || !names.contains("compaction_outcome") { return false }
+        let source_file = resolve_input(m, parts.before, path)?
+        if job.field("references")?.field("compaction/source_file")?.as_str()? != source_file {
+            fail BadExpectation {}
+        }
+        let original = checked_load(root, m, source_file)?
+        if original.hash != request.field("source_sha256")?.as_str()? { fail BadExpectation {} }
+        if !separate_compaction(mut out, c, original.bytes)? { return false }
+        return whole_fields(mut out, c, input, ["read_result"], parts.before, job.opt_str("readers")?)?
+    }
+    whole_fields(mut out, c, input, names, parts.before, job.opt_str("readers")?)?
+}
+
+priv fn observations(root: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, gts.ReferenceEncoder } fails {
+    std.sys.IoError, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let m = manifest(root)?
+    let jobs = std.sys.Fs.read_text(path)?
+    let seen: Set<str> = Set.new()
+    let table = Cases {}
+    let status: u8 = 0
+    for line in jobs.lines() {
+        let bytes = std.bytes.of_str(line)
+        let job = std.json.Cursor.new(bytes)
+        let id = job.field("id")?.as_str()?.clone()
+        if !seen.insert(id.clone()) {
+            std.sys.Stdio.eprintln("$id repeated job")
+            return 2
+        }
+        let out = std.bytes.Bytes.new()
+        let result: Option<bool> = try { job_row(mut table, root, m, job, id, mut out)? }
+        match result {
+            .Some(true) => {
+                out.push_str("}\n")
+                if job.opt_str("readers")? is .Some(choice) {
+                    if job.field("access")?.as_str()? != "whole" { fail BadExpectation {} }
+                    let result = hex_field(std.json.Cursor.new(out),"read_result")?
+                    let fields = record(result,gts.cbor.Span { from: 0,to: result.len() },7)?
+                    let claim = number(result,fields[0])?
+                    if !((choice == "second_only" && claim == 1) || (choice == "first_and_second" && claim == 2)) {
+                        fail BadExpectation {}
+                    }
+                }
+                std.sys.Stdio.write_out(out)?
+            }
+            .Some(false) => {
+                std.sys.Stdio.eprintln("$id omitted, unsupported operation or incomplete result")
+                if status == 0 { status = 1 }
+            }
+            .None => {
+                std.sys.Stdio.eprintln("$id invalid job, corpus bytes or invocation")
+                status = 2
+            }
+        }
+    }
+    if seen.len() == 0 { fail BadExpectation {} }
+    status
+}

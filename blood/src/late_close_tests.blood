@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A segment of one blob and its commit, which its writer left without closing items.
+priv fn unclosed_file() -> Vec<u8> {
+    let w = Writer.new()
+    let _ = w.blob(b"abc", .None)
+    let _ = w.commit()
+    w.finish()
+}
+
+priv fn refusal(d: [u8], options: ReadOptions) -> Option<CloseRefusal> fails { ReadStopped } {
+    let _ = closing_suffix(d, options) catch {
+        CloseRefusal.IncompleteRead => { return .Some(.IncompleteRead) }
+        CloseRefusal.OtherVersion => { return .Some(.OtherVersion) }
+        CloseRefusal.AlreadyClosed => { return .Some(.AlreadyClosed) }
+        CloseRefusal.OtherClosingForm => { return .Some(.OtherClosingForm) }
+        CloseRefusal.UnverifiedClaim => { return .Some(.UnverifiedClaim) }
+        _ => ?
+    }
+    .None
+}
+
+test "P1-86a a later writer closes a verified segment with the bytes of the closing index, offsets and locator" {
+    let file = unclosed_file()
+    let suffix = closing_suffix(file, ReadOptions {})?
+    let opened = file.len()
+    let joined = file.clone()
+    for b in suffix { joined.push(b) }
+    let before = read(file, ReadOptions {})?
+    let r = read(joined, ReadOptions {})?
+    assert r.end == .AtValidCommit && r.segments.len() == 1
+    let s = r.segments[0]
+    assert s.integrity == .Intact && s.content_digest == before.segments[0].content_digest
+    let last = s.frames[s.frames.len() - 1]
+    assert last.frame_type == .Some(INDEX) && last.index_compared && last.findings.is_empty()
+    assert s.findings.is_empty() && s.items == before.segments[0].items + 3
+    // One locator of eleven bytes ends the file and names the first byte of the index.
+    let distance: u64 = 0
+    for b in joined[joined.len() - 8..] { distance = (distance << 8) | b.to_u64() }
+    assert joined.len() - 11 - distance == opened
+    assert refusal(joined, ReadOptions {})? == .Some(.AlreadyClosed)
+}
+
+test "P1-86a no closing item follows a read that verifies less than the whole segment" {
+    let file = unclosed_file()
+    assert refusal(b"", ReadOptions {})? == .Some(.IncompleteRead)
+    assert refusal(file[..file.len() - 1], ReadOptions {})? == .Some(.IncompleteRead)
+    let short = ReadOptions { capacity: Capacity { items_per_read: 2 } }
+    assert refusal(file, short)? == .Some(.IncompleteRead)
+    let failed = ReadOptions { failure: .Some(ReadFailure { offset: file.len() - 1, length: 1 }) }
+    assert refusal(file, failed)? == .Some(.IncompleteRead)
+    let damaged = file.clone()
+    damaged[damaged.len() - 2] = damaged[damaged.len() - 2] ^ 1
+    assert refusal(damaged, ReadOptions {})? == .Some(.UnverifiedClaim)
+
+    let old = start_version(gts.hash.Contexts.new(), false, .None, .None, false, 2)
+    let _ = old.commit()
+    assert refusal(old.finish(), ReadOptions {})? == .Some(.OtherVersion)
+
+    let sk: [u8; 32] = [7; 32]
+    let keyed = Writer.new()
+    write_key(mut keyed, [1; 32], b"", 0, sk)
+    let _ = keyed.commit()
+    assert refusal(keyed.finish(), ReadOptions {})? == .Some(.OtherClosingForm)
+
+    // The structural index makes no claim about a digest that the labelling refuses.
+    let refused = ReadOptions { capacity: Capacity { labelled_lines: 0 } }
+    let suffix = closing_suffix(file, refused)?
+    assert suffix.view_of()[..3] == b"\x8b\x02\x15"
+}
+
+test "P1-86a the segment of the shared example is closed with the shared bytes" {
+    let file = b"\x87\x01\x02\x03\x01\x81\x01\x81\x01\x81\x01\x8b\x02\x01\xf5\xf4\x84\x00\x81\x82\x01\x08\x02\x18\x40\x18\x24\x58\x20\x5a\x14\xde\x5b\xda\x40\x21\x7f\xdf\x98\x19\xdc\xf1\x90\x4d\x53\xff\x1e\xe7\xd2\x34\x9b\x4c\x5a\x05\x06\x4d\xa6\xfe\x8e\x13\xc1\x81\x01\x58\x24\x82\x81\x84\x01\x88\x00\x04\x04\x04\x04\x04\x04\x04\x88\x05\x01\x01\x01\x01\x01\x01\x01\x4c\x75\x72\x6e\x3a\x30\x31\x32\x33\x34\x35\x36\x37\x80\x58\x20\xf0\x32\xf6\xcf\x7b\xca\xde\xb1\x40\x74\x41\x03\xe9\xc1\x93\x1e\x5e\xad\x84\x1c\xfc\xda\xd4\x40\xfa\x8f\xaa\x6e\xde\xdf\xc2\xf0\x80\x8b\x02\x02\xf5\xf4\x82\x02\x02\x18\x18\x58\x20\xca\xb2\x53\x77\x4e\x33\x17\x18\x01\x98\x09\x8b\x9b\xd7\x93\x19\x71\x66\x5f\x86\x11\xd5\x9e\x85\xd6\xcf\x02\x4c\xd1\x24\x7e\x58\x81\x01\x58\x18\x84\x82\x82\x81\x01\x01\x82\x82\x02\x07\x01\x82\x82\x04\x01\x82\x05\x01\x82\x02\x00\x82\x01\x00\x58\x20\xba\x97\xcf\x2f\x85\xd3\x7c\x8c\x09\x35\x5a\x1c\x69\xbf\xb8\xb1\xf8\x9d\x92\x37\xa2\x1b\xbe\x8a\x87\xa9\xdd\xc0\x7d\x52\xb8\x60\x80\x8b\x02\x02\xf5\xf4\x82\x02\x01\x0f\x58\x20\x1a\x6b\xc0\x10\xa5\x1d\x3b\x58\xa2\xaa\x20\x16\xe5\x6c\x73\x7d\x6e\xdb\x25\x80\x14\x22\xdb\x16\xda\x66\x9e\x1a\x26\x19\x81\xd9\x81\x01\x4f\x84\x81\x82\x82\x02\x07\x01\x81\x82\x04\x01\x81\x01\x81\x02\x58\x20\x29\x6b\x6b\xad\x49\xff\xa3\x9e\xfd\x57\xd7\x24\x16\x04\xd9\xd5\x0c\x48\x25\xf1\x2d\xf9\xb8\x43\x6b\x25\x9c\xc1\x4c\x9d\x7c\x91\x80\x8b\x02\x0e\xf4\xf4\x82\x03\x58\x20\xeb\xd8\x87\xa7\xda\x6e\x18\xe3\x20\x95\x0a\x2d\x86\x92\x3d\xcd\x89\xa0\xd0\x35\xfe\x34\x83\x89\x41\xaf\x8c\x16\x28\xae\x7e\x6b\x00\x58\x20\x35\x09\xb2\x35\x4c\xcb\x23\x07\x71\x93\xaa\x8d\x11\xf5\x79\xa6\xd3\x1f\x84\x90\x06\x8c\xb9\x66\x3d\x80\x1d\x44\x92\x37\x92\x51\x81\x01\x40\x58\x20\x52\x74\xdd\x93\xfb\x5e\xda\xdc\x74\x6d\x09\x8c\x52\x73\x36\x16\x12\x9d\x61\x3f\x64\x76\xe0\x1e\xf1\x79\x97\x57\xf8\x96\x07\xe2\x80"
+    let suffix = closing_suffix(file, ReadOptions {})?
+    assert std.enc.hex_str(suffix) == "8b020ff4f4820458205274dd93fb5edadc746d098c52733616129d613f6476e01ef1799757f89607e218715820d3eef1bd30ba672d3e286cf8c232bc36be4857776fd11e4b6710c07a07d33ebb810158718683820101820202820e01828281018184020100018282020781840201010284030000828204028205015820c5aaa1cd50c38b7c2ce15291ae38ca1a402d14ef54808b0309279b14ca4efd59820258209b7c95293e2409e52720d66afbc6136bdc4bd757da514732a52df138f2507649805820a51d75667f49ab2ae82246f902a89ae3c64a7411b789a6b08918fc6c0cd60120808204860b187d186b1860187218e582031b00000000000000f3"
+}
+
+test "P1 a header with a canonical claim takes 12 bytes and one with a lineage takes 48" {
+    let keys = gts.hash.Contexts.new()
+    let plain = start_segment(move keys, false, .None, .None, true)
+    assert std.enc.hex_str(plain.out) == "870102030181018202018101"
+    let head: [u8; 32] = [0; 32]
+    for i in 0..32 { head[i] = i.to_u8() }
+    let named = start_segment(gts.hash.Contexts.new(), false, .Some(Predecessor { head, ordinal: 0 }), .None, true)
+    assert std.enc.hex_str(named.out) == "870102030181018202018202825820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f01"
+    assert named.out.len() == 48
+}
+
+test "P1 no capacity decides whether a file ends at an item boundary" {
+    let file = unclosed_file()
+    let small = ReadOptions { capacity: Capacity { stored_bytes_per_frame: 1, decoded_bytes_per_read: 1 } }
+    let r = read(file, small)?
+    assert r.segments[0].frames[0].payload == .Unchecked(.ExceedsCapacity)
+    assert check_append(file, .None) == .Appended
+    let signed = Writer.for_cosign(file)?.finish()
+    assert signed.view_of()[..3] == b"\x8b\x02\x0e"
+}
+
+test "P1 a segment appended to a canonical file leaves the claim of its first segment as it was" {
+    let file = IriGraph {}.canonical(Capacity {})?
+    let before = read(file, ReadOptions {})?.segments[0].clone()
+    let next = Writer.for_append(mut file, ReadOptions {})?
+    let _ = next.blob(b"abc", .None)
+    let _ = next.commit()
+    for b in next.finish() { file.push(b) }
+    let r = read(file, ReadOptions {})?
+    assert r.segments.len() == 2 && r.segments[1].integrity == .Intact
+    let first = r.segments[0]
+    assert first.canonical_result.structure == .Verified && first.canonical_result == before.canonical_result
+    assert first.content_digest == before.content_digest && first.findings == before.findings
+    assert !r.segments[1].canonical_result.claimed
+}

@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The deterministic octets of a token: hexadecimal pairs, with `D` for a digest.
+priv fn token_octets(token: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i = 0
+    while i < token.len() {
+        if token.byte(i) == 'D' {
+            append(mut out, b"\x58\x20")
+            for n in 0..32 { out.push(0x11) }
+            i += 1
+        } else {
+            append(mut out, std.enc.hex_decode_vec(token[i..i + 2]) ?? [])
+            i += 2
+        }
+    }
+    out
+}
+
+/// Read one frame after a header. Its payload has another digest than the frame states.
+priv fn read_row(
+    kind: u64, critical: bool, transparent: bool, fields: [Vec<u8>], storage: [u8],
+) -> FrameReport fails { ReadStopped } {
+    let w = Writer.new()
+    put_array(mut w.out, 11)
+    put_uint(mut w.out, FRAME)
+    let start = w.out.len()
+    put_uint(mut w.out, kind)
+    put_bool(mut w.out, critical)
+    put_bool(mut w.out, transparent)
+    put_array(mut w.out, fields.len())
+    for f in fields { w.out.push_bytes(f) }
+    // An external declaration and a commit have an empty payload.
+    let payload: Vec<u8> = if kind == 12 || kind == 14 { [] } else { [0x00] }
+    put_uint(mut w.out, payload.len())
+    put_bytes(mut w.out, [0x11u8; 32])
+    let id = w.keys.frame_id(w.last, w.out.view_of()[start..])
+    w.out.push_bytes(storage)
+    put_bytes(mut w.out, payload)
+    put_bytes(mut w.out, id)
+    put_array(mut w.out, 0)
+    let r = read(w.out.view_of(), ReadOptions {})?
+    r.segments[0].frames[0].clone()
+}
+
+/// Whether the frame has the one finding of a field that breaks its row.
+priv fn refused(f: FrameReport, kind: u64, reason: Reason) -> bool {
+    // A parity frame reports every damage alone and stays outside the fold.
+    let parity = kind == 16
+    let found: u64 = 0
+    for x in f.findings {
+        // The file has no commit, and the payload and stored checks still report the wrong digests.
+        if x.code == .UncommittedTail || x.code == .StoredCheckMismatch || x.code == .DamagedFrame && !parity { continue }
+        let expected = if parity { x.code == .ParityDamaged } else { x.code == .MalformedValue && x.reason == .Some(reason) }
+        found += if expected { 1 } else { 100 }
+    }
+    found == 1 && f.fold == (if parity { .NotContent } else { .Opaque(.Malformed) })
+}
+
+test "P1 every frame type has the flags and the content record of section 3.2" {
+    // Type, critical, transparent and the fields in order, each with a valid value of its type.
+    let rows: Vec<(u64, bool, bool, str)> = [
+        (1, true, false, "00 81820101 01 00"),
+        (2, true, false, "01 01"),
+        (3, true, false, "01 01"),
+        (4, true, false, "01 01"),
+        (5, true, false, "01"),
+        (6, true, false, "01"),
+        (7, true, false, "01"),
+        (8, true, false, "D"),
+        (9, true, false, "D 8101"),
+        (10, true, false, "D 05 8101 01"),
+        (11, true, false, "D 05 01"),
+        (12, true, false, "8201D 05 8101"),
+        (13, true, false, "01 01"),
+        (14, false, false, "00 D"),
+        (15, false, false, "00 D"),
+        (16, false, true, "01 00 00 D D"),
+        (19, false, false, ""),
+        (20, false, false, ""),
+        (21, false, false, "00 D"),
+        (22, false, false, "00 01"),
+        (23, false, true, "02 D 828201D05 00 00 01"),
+        (24, false, false, "01"),
+        (25, false, false, "01 8101 8201D 05 01 01"),
+        (26, false, false, "01 01 01 00 01"),
+    ]
+    let plain = b"\x81\x01"
+    // The code is type * 100 + the check, so a failure names its row.
+    let wrong: Vec<u64> = []
+    for (kind, critical, transparent, text) in rows {
+        let fields: Vec<Vec<u8>> = []
+        for token in text.split(" ") {
+            if token.len() > 0 { fields.push(token_octets(token)) }
+        }
+        let good = read_row(kind, critical, transparent, fields, plain)?
+        for x in good.findings {
+            if x.code == .MalformedValue || x.code == .ParityDamaged && kind != 16 { wrong.push(kind * 100) }
+        }
+        if good.transparent != transparent { wrong.push(kind * 100 + 1) }
+        if !refused(read_row(kind, !critical, transparent, fields, plain)?, kind, .ForbiddenCombination) {
+            wrong.push(kind * 100 + 2)
+        }
+        if !refused(read_row(kind, critical, !transparent, fields, plain)?, kind, .ForbiddenCombination) {
+            wrong.push(kind * 100 + 3)
+        }
+        for i in 0..fields.len() {
+            let changed = fields.clone()
+            changed[i] = [0xf5]
+            if !refused(read_row(kind, critical, transparent, changed, plain)?, kind, .WrongType) {
+                wrong.push(kind * 100 + 10 + i)
+            }
+        }
+        let longer = fields.clone()
+        longer.push([0x00])
+        if !refused(read_row(kind, critical, transparent, longer, plain)?, kind, .WrongLength) {
+            wrong.push(kind * 100 + 4)
+        }
+        if fields.len() > 0 {
+            let shorter = fields.clone()
+            let _ = shorter.pop()?
+            if !refused(read_row(kind, critical, transparent, shorter, plain)?, kind, .WrongLength) {
+                wrong.push(kind * 100 + 5)
+            }
+        }
+        if kind >= 23 {
+            // Zstandard storage with its check, then a stored reference.
+            for storage in [b"\x83\x02\x01\x50\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"[..], b"\x82\x03\x00"[..]] {
+                let f = read_row(kind, critical, transparent, fields, storage)?
+                if !refused(f, kind, .ForbiddenCombination) { wrong.push(kind * 100 + 6) }
+                if f.payload != .Damaged { wrong.push(kind * 100 + 7) }
+            }
+        }
+    }
+    let first = if wrong.len() > 0 { wrong[0] } else { 0 }
+    assert first == 0
+    assert wrong.len() == 0
+}

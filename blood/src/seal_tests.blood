@@ -1,0 +1,1223 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "RFC 8452 C.2 empty and partial blocks with AES-256-GCM-SIV" {
+    let key: [u8; 32] = [0; 32]
+    key[0] = 1
+    let nonce: [u8; 12] = [0; 12]
+    nonce[0] = 3
+    let empty = siv_seal(key, nonce, b"", b"")
+    assert std.enc.hex_str(empty) == "07f5f4169bbf55a8400cd47ea6fd400f"
+    let input: [u8; 8] = [0; 8]
+    input[0] = 1
+    let short = siv_seal(key, nonce, b"", input)
+    assert std.enc.hex_str(short) == "c2ef328e5c71c83b843122130f7364b761e0b97427e3df28"
+    assert siv_open(key, nonce, b"", short) is .Some(p) && p.view_of() == input[..]
+    assert siv_open(key, nonce, b"x", short) is .None
+}
+
+priv fn example_pack() -> Pack {
+    let p = Pack.new()
+    let result = try { p.chunk(b"abc")? }
+    assert result is .Ok(_)
+    p
+}
+
+test "P8 section 13 example is rebuilt byte for byte and opens with its one finding" {
+    // The example segment declares registry version 2, which a reader reads and a writer no
+    // longer starts (P8-1). Its bytes come from the sealing primitives over the printed header.
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let w = Writer.new()
+    w.out.clear()
+    w.out.push_bytes(b"\x87\x01\x02\x02\x01\x81\x01\x81\x01\x81\x01")
+    let hashes = gts.hash.Contexts.new()
+    let h0 = hashes.header_id(w.out.view_of())
+    assert std.enc.hex_str(h0) == "3cf2458070a868d293d9daf5266129e819988dd9d36f2f615c87e58a03b63735"
+    w.opener_id = h0
+    w.last = h0
+    write_key(mut w, id, b"file-1", 0, b"")
+    assert std.enc.hex_str(w.last) == "9d0594814026d674acdd7e6d6b5129eeaadf2731760ce8a30eb6eca8735f94ef"
+    let unit = hashes.unit_digest(b"abc")
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(b"\x82\x81\x83\x01\x81")
+    put_bytes(mut body, unit)
+    body.push_bytes(b"\x03\x43abc")
+    let inner = sealed_record(hashes, 9, b"\x82\x01\x03", body)?
+    assert inner.len() == 96
+    assert std.enc.hex_str(inner) == "8609820103182c58206866ca18c1bb3dede76969e9116f7feb78cd87e31d0758c71b8f6e30499a34568101582c82818301815820fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab034361626300000000000000"
+    let ad = seal_ad(h0, id, b"file-1", 0, 1)
+    assert ad.len() == 78
+    let commit: [u8; 32] = [0; 32]
+    let aead: [u8; 32] = [0; 32]
+    seal_keys(sk, mut aead, mut commit)
+    let sv = synthetic_value(commit, ad, inner)
+    assert std.enc.hex_str(sv) == "8d39c97fe3fff6d6cb75694d77b81f56e4d349e61fd9b29c6d2c16aaa070688d"
+    let start = w.out.len()
+    write_seal(mut w, sk, id, b"file-1", move inner)
+    assert w.out.len() - start == 229
+    assert std.enc.hex_str(w.out.view_of()[start..]) == "8b0212f5f483000158208d39c97fe3fff6d6cb75694d77b81f56e4d349e61fd9b29c6d2c16aaa070688d18705820d3aa94964f04ea99f62798c31cd26bc22273f5cef87739535c14b22babc81dd3810158704d8061d22b2b99f41f372d1b76b9ac35d78ed7a428de87ca60a3efd5294631492d6d8b77b6ffccaad9fb802cafd620537c482c99b53ca5178a7c1685f7f6d41ff09f38d67913b4c782b91320718c5d92d927069d6bee5b02e50569a0ebed3b4d6f9df0b7c28ecb19c1a99a1f6d2a754b582086ca2d5f6fbaf2a4735be3437568880f490e0752c8463386a8d12cbf2b9d923080"
+    assert std.enc.hex_str(w.last) == "86ca2d5f6fbaf2a4735be3437568880f490e0752c8463386a8d12cbf2b9d9230"
+    let entry = std.bytes.Bytes.new()
+    entry.push_bytes(b"\x81\x83")
+    put_bytes(mut entry, unit)
+    entry.push_bytes(b"\x01\x00")
+    let index = sealed_record(hashes, 10, b"\x82\x00\x01", entry)?
+    write_seal(mut w, sk, id, b"file-1", move index)
+    let file = w.finish()
+
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let opened = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    let s = opened.segments[0]
+    assert s.integrity == .Intact && s.frames[1].fold == .Folded
+    assert s.frames[1].findings.len() == 1
+    assert s.frames[1].findings[0].code == .UnreferencedUnit
+    assert s.frames[2].findings.is_empty()
+
+    let closed = read(file, ReadOptions {})?
+    assert closed.segments[0].frames[1].fold != .Folded
+    assert closed.visible.unopened_sealed == 2
+    let findings = closed.segments[0].frames[1].findings.clone()
+    assert findings.len() == 1 && findings[0].code == .SegmentKeyNotHeld
+    assert findings[0].count is .Some(n) && n == 2
+}
+
+test "P8 a sealed pack under registry 3 has the recorded bytes, member index and commit" {
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let p = example_pack()
+    let file = p.finish_sealed(sk, id, b"file-1", 4294967294)?
+    assert file.len() == 704
+    assert std.enc.hex_str(file[..11]) == "8701020301810181018101"
+    assert std.enc.hex_str(file[11..140]) == "8b0211f4f4820100182e5820f47e626a75d7c6ff7be0efedf98ad934be4919272ddbf7eb0af92dae44da37848101582e82818358201111111111111111111111111111111111111111111111111111111111111111014666696c652d31805820dfe3820bead8408ce255c6997a7396c9604f1d019534e9994085a3521f07324b80"
+    assert std.enc.hex_str(file[140..369]) == "8b0212f5f4830001582042a1901f08921cd749c484664c36ce960d25662df4471ba6d929bc40b407312e18705820cfdeac95ad59a28c24fe55ca7f7594638e11ef8df2aed9bff612f1ac9b83d998810158702117a6b2220355fd3ce692058212f3f108584646ec6405e51d29efe08336daac438b8840ad4bc7ff81fd09f3ec1b67fb8076a675d64f5e3524489c6327dbeb0fa2a600ef43bcd63bb98ad62d955b7a5593253f2b42d38a251321379785fbb9dee737ac4d796f8b16254ce2ac6c90fce7582070971dac53dea737b8461aa1610e518db7bf6a7e0fc5db0c6d04889be5b319c480"
+    let aead: [u8;32] = [0;32]
+    let commit: [u8;32] = [0;32]
+    seal_keys(sk,mut aead,mut commit)
+    let salt: [u8;32] = [0;32]
+    assert std.enc.hex_str(std.crypto.hmac_sha256(salt,sk)) == "46bd320605c5a6b6163ab70bc6345b92a5f908e79fe58979c23ebb47d1a5e307"
+    assert std.enc.hex_str(aead) == "da2d6ab179deb700f11d6eb37ce9d9d0edf01cd46ca20f81d16975092e93e73f"
+    assert std.enc.hex_str(commit) == "0369b8f733f62e5debdac14665f5faa8530d24e5de5abdac5e8c40db2e909c89"
+    assert std.enc.hex_str(file[150..162]) == "42a1901f08921cd749c48466"
+    assert std.enc.hex_str(std.crypto.sha256(file)) == "7f84f27b10307e0947cece9aece29ed819e256392cecfd8a6655938094e8cb69"
+    let ad = seal_ad(gts.hash.Contexts.new().header_id(PLAIN), id, b"file-1", 0, 1)
+    let sv = stored_id(file, gts.cbor.Span { from: 150, to: 182 })
+    let opened = open_ciphertext(sk, ad, sv, file[222..334])?
+    let hashes = gts.hash.Contexts.new()
+    let header = hashes.header_id(file[..11])
+    assert std.enc.hex_str(header) == "5c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d"
+    assert std.enc.hex_str(ad) == "8558205c2216fae2b497ee150b791298d8f05a44da828ce01bbef50ef0de41e730068d582011111111111111111111111111111111111111111111111111111111111111114666696c652d310001"
+    let context: [u8;64] = [0;64]
+    assert seal_ad(header,id,context,std.u64.MAX,std.u64.MAX).len() == 153
+    assert std.enc.hex_str(opened) == "8609820103182c58206866ca18c1bb3dede76969e9116f7feb78cd87e31d0758c71b8f6e30499a34568101582c82818301815820fd333553fcd5a9a21f2f02d8975a121d076261ab21681b642bd99ce82fb597ab034361626300000000000000"
+    assert synthetic_value(commit,ad,opened) == sv
+    let index_sv = stored_id(file,gts.cbor.Span { from: 379,to: 411 })
+    let index_ad = seal_ad(header,id,b"file-1",0,2)
+    let index = open_ciphertext(sk,index_ad,index_sv,file[451..555])?
+    assert index.view_of()[..7] == b"\x86\x0a\x82\x00\x01\x18\x26"
+    assert index.view_of()[43..49] == b"\x58\x26\x81\x83\x58\x20"
+    assert index.view_of()[49..81] == hashes.unit_digest(b"abc")[..]
+    assert index.view_of()[81..83] == b"\x01\x00"
+    assert hashes.unit_digest(b"abc")[..] == opened.view_of()[52..84]
+    assert hashes.payload_digest(opened.view_of()[45..89])[..] == opened.view_of()[9..41]
+    assert hashes.payload_digest(file[222..334])[..] == file[186..218]
+    for pair in [(44u64,44u64),(82,88),(89,96),(100,104),(129,144),(1000,1024),(1025,1088),(134217728,134217728)] {
+        assert padded_length(pair.0) == pair.1
+    }
+    assert opened.len() == 96 && opened.view_of()[86..89] == b"abc"
+    sv[31] = sv[31] ^ 1
+    assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Commitment)
+    sv[0] = sv[0] ^ 1
+    assert try { open_ciphertext(sk, ad, sv, file[222..334])? } is .Err(.Aead)
+    let public = read(file, ReadOptions {})?
+    assert public.visible.unopened_sealed == 2 && public.end == .AtValidCommit
+    assert public.segments[0].integrity == .Intact
+}
+
+test "P8 reserves two uses before sealing a pack and rejects an oversized context" {
+    let sk: [u8; 32] = [0; 32]
+    let id: [u8; 32] = [1; 32]
+    let context: [u8; 65] = [0; 65]
+    let p = example_pack()
+    assert try { p.finish_sealed(sk, id, b"", 4294967295)? } is .Err(.KeyExhausted)
+    let q = example_pack()
+    assert try { q.finish_sealed(sk, id, context, 0)? } is .Err(.ContextTooLong)
+}
+
+test "P8 direct keys admit sealed units, the index and the exact tag 2 budget" {
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let file = example_pack().finish_sealed(sk, id, b"file-1", 0)?
+    // Tag 9 costs 10. The two ciphertexts of 112 and 104 bytes cost 22 and 21.
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 53 } }
+    let report = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    let s = report.segments[0]
+    assert s.integrity == .Intact && report.visible.complete()
+    assert s.frames[1].fold == .Folded && s.frames[1].findings.len() == 1
+    assert s.frames[1].findings[0].code == .UnreferencedUnit
+    assert s.frames[1].findings[0].code.severity() == .Information
+    assert s.frames[2].fold == .Folded && s.frames[2].findings.is_empty()
+    options.capacity.cryptographic_units = 52
+    let _ = read_with_sealing(file, options, VerificationKeys {}, keys) catch {
+        ReadStopped.FrameOpening => { return }
+        _ => ?
+    }
+    assert false
+}
+
+test "P8 a wrong direct key releases no blob and leaves the outer commit valid" {
+    let sk: [u8; 32] = [1; 32]
+    let id: [u8; 32] = [2; 32]
+    let pack = Pack.new()
+    let digest = pack.blob(b"sealed", .None)
+    let bytes = pack.finish_sealed(sk, id, b"file-2", 0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let opened = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    assert opened.blobs is .Some(list) && list.len() == 1 && list[0].digest == digest
+    assert opened.segments[0].frames[1].verified[0].bytes == b"sealed"
+    let .Some(name) = opened.segments[0].frames[3].effective_identifier else { fail BadIndexFixture {} }
+    assert graph_state(bytes, ReadOptions {}, name)? is .Unavailable
+    let .Found(state) = graph_state_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys, name)? else {
+        fail BadIndexFixture {}
+    }
+    assert state.blobs.len() == 1 && state.verified[0].declaration.bytes == b"sealed"
+    keys.segment_keys[0].segment_key[0] = 3
+    let rejected = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    assert rejected.end == .AtValidCommit && rejected.visible.unopened_sealed == 2
+    assert rejected.blobs is .Some(list) && list.is_empty()
+    let frame = rejected.segments[0].frames[1]
+    assert frame.payload == .Damaged && frame.verified.is_empty()
+    assert frame.findings[0].code == .SealFailed && frame.findings[0].reason == .Some(.Aead)
+}
+
+priv fn direct_key_stop(options: ReadOptions, keys: SealingInput) fails { ReadStopped } {
+    let _ = read_with_sealing(b"", options, VerificationKeys {}, keys) catch {
+        SealingInputRefused { reason, index } => { return }
+        _ => ?
+    }
+}
+
+test "P8 charges the complete direct key list before refusing its first repeated id" {
+    let id: [u8; 32] = [7; 32]
+    let keys = SealingInput { segment_keys: [
+        SegmentKey { key_id: id, segment_key: [3; 32] },
+        SegmentKey { key_id: id, segment_key: [4; 32] },
+        SegmentKey { key_id: id, segment_key: [3; 32] },
+    ] }
+    // Three 10-unit entries, followed by two ordering rounds.
+    let options = ReadOptions { capacity: Capacity { cryptographic_units: 89 } }
+    let result = try { direct_key_stop(options, keys)? }
+    assert result is .Err(.KeyInputValidation)
+    options.capacity.cryptographic_units = 90
+    let _ = read_with_sealing(b"", options, VerificationKeys {}, keys) catch {
+        SealingInputRefused { reason, index } => {
+            assert reason == .DuplicateSegmentKey && index == 1
+            return
+        }
+        _ => ?
+    }
+    assert false
+}
+
+test "P8 an opened malformed inner dictionary reserves ids between two clear dictionaries" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let w = Writer.new()
+    write_iris(mut w, ["first"])
+    write_key(mut w, id, b"terms", 0, b"")
+    // Base one, one IRI and no blocks in the payload.
+    let padded = sealed_record(w.keys, 1, b"\x84\x01\x81\x82\x01\x01\x02\x01", b"\x82\x80\x80")?
+    write_seal(mut w, sk, id, b"terms", move padded)
+    w.term_base = 2
+    write_iris(mut w, ["last"])
+    write_empty_graphs(mut w, 2, [0])
+    let _ = w.commit()
+    let bytes = w.finish()
+    let held = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    let frames = held.segments[0].frames
+    assert frames[2].fold == .Opaque(.Malformed) && frames[2].findings[0].reason == .Some(.InconsistentCounts)
+    assert frames[3].fold == .Folded && frames[4].findings.is_empty()
+    assert held.iri_graph is .Some(g) && g.iris.len() == 1 && g.iris[0] == "last"
+    let public = read(bytes, ReadOptions {})?
+    assert public.segments[0].frames[2].fold == .Opaque(.MissingKey)
+    assert public.segments[0].frames[3].fold == .Opaque(.Malformed)
+}
+
+test "P8 a refused clear rebuild still discloses a sealed digest once until a clear unit arrives" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let w = Writer.new()
+    write_key(mut w, id, b"scope", 0, b"")
+    let pack = example_pack()
+    let fields = pack_fields(pack)
+    let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
+    write_seal(mut w, sk, id, b"scope", move padded)
+    let locations: Vec<PackLocation> = [PackLocation { digest: pack.locations[0].digest, frame: 1, member: 0 }]
+    let index = member_index(w.keys, 0, mut locations)?
+    write_seal(mut w, sk, id, b"scope", move index)
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 2)
+    let digest = w.keys.unit_digest(b"abc")
+    let chunk = describe_unit(digest, 3, mut p)
+    let _ = describe_unit(digest, 3, mut p)
+    let c = describe_entries(VALUE, w.keys.unit_digest(b"abcabc"), 6, 2, .None)
+    let _ = emit(mut w, VALUE, c, p)
+    let _ = emit(mut w, CHUNK, chunk, b"abc")
+    let _ = emit(mut w, VALUE, c, p)
+    let _ = w.commit()
+    let options = ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 0 } }
+    let report = read_with_sealing(w.finish(), options, VerificationKeys {}, keys)?
+    let frames = report.segments[0].frames
+    assert frames[3].fold == .Folded && frames[3].rebuilds[0].state == .Refused
+    assert frames[3].findings.len() == 2 && frames[3].findings[1].code == .SealScopeViolated
+    assert frames[5].findings.len() == 1 && frames[5].findings[0].reason == .Some(.TotalRebuilt)
+}
+
+test "P8 sealed pack read_result matches the complete keyed fixture and omits opening inputs" {
+    let sk: [u8; 32] = [0; 32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8; 32] = [17; 32]
+    let file = example_pack().finish_sealed(sk, id, b"file-1", 0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let options = ReadOptions { capacity: Capacity {
+        decoded_bytes_per_read: 68719476736, items_per_read: 67108864,
+        rebuilt_bytes_per_read: 137438953472, formed_bytes_per_read: 137438953472,
+    } }
+    let report = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    let bytes = std.bytes.Bytes.new()
+    report.encode(mut bytes)?
+    // SHA-256 of the complete read_result from p8-seal-kat.
+    assert std.enc.hex_str(std.crypto.sha256(bytes)) == "79f5e658b2434b8ac0efc4cf8ff6d85b1407e332e736d0428232ff603394a9e8"
+    keys.segment_keys.push(SegmentKey { key_id: [2; 32], segment_key: [3; 32] })
+    let again = read_with_sealing(file, options, VerificationKeys {}, keys)?
+    let other = std.bytes.Bytes.new()
+    again.encode(mut other)?
+    assert other.view_of() == bytes.view_of()
+}
+
+priv fn mixed_writer() -> Writer fails { Refused } {
+    let w = Writer.with_references()
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    w.iri_graph(IriGraph {
+        iris: ["s", "p", "o", "g"], quads: [q], empty_graphs: [3], annotations: [Annotation { row: q, count: 7 }],
+    })?
+    let _ = w.blob(b"abc", .None)
+    let _ = w.blob(b"abc", .Some("text/plain"))
+    let _ = w.chunked_blob(b"abcdef", 3, .None)?
+    let _ = w.value_quads(["s", "p"], [.Int { negative: true, argument: std.u64.MAX }],
+        [Quad { subject: 0, predicate: 1, object: 0, graph: .None }])?
+    for i in 0..2 {
+        let p = Pack.new()
+        let _ = p.blob(b"abc", .None)
+        let _ = p.value(b"def")?
+        let _ = w.pack(move p)?
+    }
+    let _ = w.external(b"remote", .None)
+    move w
+}
+
+test "P8 seal mixed terms and units, expand references and cover repeated pack occurrences" {
+    let id: [u8; 32] = [8; 32]
+    let sk: [u8; 32] = [5; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let source = mixed_writer()?
+    let n = source.ordinary_count()
+    let _ = source.commit()
+    let clear = read(source.finish(), ReadOptions {})?
+    assert clear.content_digest is .Present(_)
+    let plan = mixed_writer()?.prepare_sealed()?
+    assert plan.count() == n + 1
+    let file = plan.finish(sk, id, b"content", 4294967296 - n - 1)?
+    let public = read(file, ReadOptions {})?
+    assert public.visible.unopened_sealed == n + 1 && public.end == .AtValidCommit
+    assert public.blobs is .Some(names) && names.is_empty()
+    let opened = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    assert opened.visible.complete() && opened.end == .AtValidCommit
+    assert opened.content_digest == clear.content_digest
+    assert opened.blobs is .Some(names) && names.len() == 3
+    let s = opened.segments[0]
+    assert s.integrity == .Intact && s.committed_frames == n + 3
+    assert s.frames.len() == n + 3
+    for i in 1..n + 2 {
+        assert s.frames[i].frame_type == .Some(SEALED) && s.frames[i].fold == .Folded
+        for finding in s.frames[i].findings { assert finding.code != .IndexClaimFailed }
+    }
+    assert s.frames[9].verified[0].bytes == b"abcdef"
+    assert s.frames[n].findings.is_empty()
+}
+
+test "P8 reserve one seal for an external declaration and refuse empty or committed writers" {
+    let id: [u8; 32] = [4; 32]
+    let sk: [u8; 32] = [2; 32]
+    let empty = Writer.new()
+    assert try { empty.prepare_sealed()? } is .Err(.EmptySegment)
+    let committed = Writer.new()
+    let _ = committed.commit()
+    assert try { committed.prepare_sealed()? } is .Err(.IneligibleFrame)
+    let w = Writer.new()
+    let _ = w.external(b"separate", .None)
+    let plan = w.prepare_sealed()?
+    assert plan.count() == 1
+    assert try { plan.finish(sk, id, b"separate", std.u64.MAX)? } is .Err(.KeyExhausted)
+}
+
+test "P8 append seals bind the resync opener and survive recipient unwrapping" {
+    let seed: [u8; 32] = [7; 32]
+    let pk = recipient_public_key(seed)
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let prefix = Writer.new()
+    let _ = prefix.commit()
+    let file = prefix.finish()
+    file.push(0x81)
+    let w = Writer.for_append(mut file, ReadOptions {})?
+    let digest = w.blob(b"append", .None)
+    let plan = w.prepare_sealed()?
+    assert plan.count() == 2
+    let suffix = provide { std.sys.Random.Fixed } {
+        plan.finish_for_recipients(sk, id, b"append", 0, [WrapRecipient.new(pk)?])?
+    }
+    assert suffix[0] == 0 && suffix[1..21] == gts.hash.SCAN_PATTERN[..]
+    for b in suffix { file.push(b) }
+    let keys = SealingInput { recipient_keys: [RecipientKey { recipient_key_id: recipient_key_id(pk), seed }] }
+    defer keys.wipe()
+    let report = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    assert report.end == .AtValidCommit && report.visible.complete()
+    assert report.blobs is .Some(names) && names.len() == 1 && names[0].digest == digest
+    assert report.segments[1].frames[1].verified[0].bytes == b"append"
+}
+
+test "P8 a pack stays whole at the member run boundary" {
+    assert !starts_run(SEALED_RUN - 1, 1) && starts_run(SEALED_RUN - 1, 2)
+    assert !starts_run(SEALED_RUN, 0) && starts_run(SEALED_RUN + 1, 0)
+}
+
+test "P8 worked pack distinguishes outer damage and failed openings from inner padding and count errors" {
+    let sk: [u8;32] = [0;32]
+    for i in 0..32 { sk[i] = i.to_u8() }
+    let id: [u8;32] = [17;32]
+    let source = example_pack().finish_sealed(sk,id,b"file-1",0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id,segment_key: sk }] }
+    defer keys.wipe()
+    let reasons = [Reason.Aead,.Commitment,.Commitment,.SealedOrdinal,.PayloadDigest,.Aead,.Aead,.Padding,.InconsistentCounts,.PayloadDigest,.Aead,.Aead]
+    for i in 0..reasons.len() {
+        let prior = Predecessor { head: [8;32],ordinal: 0 }
+        let w = header_writer(gts.hash.Contexts.new(),false,if i == 11 { .Some(prior) } else { .None })
+        write_key(mut w,id,if i == 6 { b"file-2" } else { b"file-1" },0,b"")
+        let sv = stored_id(source,gts.cbor.Span { from: 150,to: 182 })
+        let ad = seal_ad(w.opener_id,id,b"file-1",0,1)
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(source[222..334])
+        if i == 0 { sv[0] ^= 1 }
+        if i == 1 { sv[12] ^= 1 }
+        if i == 2 { sv[31] ^= 1 }
+        if i == 5 { bytes.set(0,bytes.byte(0)^1) }
+        if i == 10 { write_seal(mut w,sk,id,b"file-1",open_ciphertext(sk,ad,sv,bytes)?) }
+        if i >= 7 && i <= 9 {
+            let plain = open_ciphertext(sk,ad,sv,bytes)?
+            if i == 7 { plain.push_byte(0) }
+            else { plain.set(3,2) }
+            if i == 9 { plain.set(9,plain.byte(9)^1) }
+            bytes = seal_plaintext(sk,ad,plain,mut sv)
+        }
+        let fields = std.bytes.Bytes.new()
+        fields.push_bytes(b"\x83\x00")
+        put_uint(mut fields,if i == 3 || i == 10 { 2 } else { 1 })
+        put_bytes(mut fields,sv)
+        let _ = emit(mut w,SEALED,fields,bytes)
+        let _ = w.commit()
+        let file = w.finish()
+        if i == 4 { file[222] ^= 1 }
+        let ordinary = read_with_sealing(file,ReadOptions {},VerificationKeys {},keys)?
+        let live = ForwardRead.with_sealing(Capacity {},VerificationKeys {},keys.clone())?
+        let at: u64 = 0
+        while at < file.len() { let _ = live.next(file,mut at)? }
+        let failed = i < 3 || i == 5 || i == 6 || i >= 10
+        let failures: u64 = 0
+        for bucket in live.frames.sealing.openings.buckets { failures += bucket.failures }
+        assert failures == (if failed { 1 } else { 0 })
+        let incremental = live.finish()?
+        if i == 3 {
+            let public = read(file,ReadOptions {})?
+            let findings = public.segments[0].frames[1].findings
+            assert findings.len() == 1 && findings[0].code == .MalformedValue
+            assert findings[0].reason == .Some(.SealedOrdinal)
+        }
+        let pos: u64 = if i == 10 { 2 } else { 1 }
+        let frame = ordinary.segments[0].frames[pos]
+        let expected: FindingCode = if failed { FindingCode.SealFailed } else if i == 4 || i == 9 { .DamagedFrame } else { .MalformedValue }
+        assert frame.findings.len() == 1
+        assert frame.findings[0].code == expected && frame.findings[0].reason == .Some(reasons[i])
+        assert frame.fold is .Opaque(_)
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        frame.encode(mut a)
+        incremental.segments[0].frames[pos].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
+}
+
+/// One bindings payload with n triples nested in its first leaf. The integers of the innermost
+/// leaf stand at depth 2n + 4, so 510 reaches depth 1024 and 511 reaches an item at depth 1025.
+priv fn nested_bindings(n: u64) -> Vec<u8> {
+    let p: Vec<u8> = []
+    append(mut p, b"\x81\x82")
+    for i in 0..n { append(mut p, b"\x82\x03\x83\x82\x01\x00\x82\x01\x00") }
+    append(mut p, b"\x82\x01\x00\x82\x02\x58\x20")
+    for i in 0..32 { p.push(5) }
+    p
+}
+
+test "P8 an opened frame is refused for depth in either root only where no typed error comes first" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let arrays: Vec<u8> = Vec.filled(1030, 0x81)
+    let empty_map: Vec<u8> = b"\x82\xa0".to_vec()
+    append(mut empty_map, arrays)
+    let long_record: Vec<u8> = b"\x81\x8a\x02".to_vec()
+    append(mut long_record, arrays)
+    let foreign_content: Vec<u8> = Vec.filled(1030, 0x81)
+    foreign_content.push(1)
+    // Registry, inner type, content, payload, then the reason of a refusal or of a typed error.
+    let cases: [(u8, u64, Vec<u8>, Vec<u8>, Option<Reason>, Option<Reason>)] = [
+        // The payload root at the bound is judged whole: a triple leaf without a leaf of tag 2 (P3 7.1).
+        // One level more is refused, although the same error stands behind the refused head.
+        (3, 6, b"\x81\x01".to_vec(), nested_bindings(510), .None, .Some(.ForbiddenCombination)),
+        (3, 6, b"\x81\x01".to_vec(), nested_bindings(511), .Some(.NestingDepth), .None),
+        (2, 6, b"\x81\x01".to_vec(), nested_bindings(511), .Some(.NestingDepth), .None),
+        // The two typed errors that P1 6.3a names, each before the refused head.
+        (3, 6, b"\x81\x01".to_vec(), empty_map.clone(), .None, .Some(.WrongType)),
+        (3, 6, b"\x81\x01".to_vec(), long_record.clone(), .None, .Some(.WrongLength)),
+        // The inner record is a root of its own. An assigned type fixes the shape of its content.
+        (3, 6, foreign_content.clone(), b"\x80".to_vec(), .None, .Some(.WrongType)),
+        // A foreign type leaves the content open, so nothing decides before depth 1025.
+        (4, 99, foreign_content.clone(), b"\x80".to_vec(), .Some(.NestingDepth), .None),
+    ]
+    // Bit i is set when case i has another outcome.
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i].clone()
+        let w = Writer.new()
+        w.out.set(3, c.0)
+        w.last = w.keys.header_id(w.out)
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        write_key(mut w, id, b"depth", 0, b"")
+        let padded = sealed_record(w.keys, c.1, c.2, c.3)?
+        write_seal(mut w, sk, id, b"depth", move padded)
+        let _ = w.blob(b"after", .None)
+        let _ = w.commit()
+        let bytes = w.finish()
+        let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        let whole = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input)?
+        let live = ForwardRead.with_sealing(Capacity {}, VerificationKeys {}, move input)?
+        let at: u64 = 0
+        while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+        let forward = live.finish()?
+        for f in [whole.segments[0].frames[1].clone(), forward.segments[0].frames[1].clone()] {
+            let depth: u64 = 0
+            let typed: Option<Reason> = .None
+            for x in f.findings {
+                if x.reason == .Some(.NestingDepth) {
+                    depth += 1
+                    assert x.code == .ExceedsCapacity && x.count == .Some(1025) && x.position == .Some(2)
+                    assert x.offset == .Some(f.offset) && x.length == .Some(f.length)
+                }
+                if x.code == .MalformedValue { typed = x.reason }
+            }
+            let fold: Fold = if depth == 1 { .Opaque(.ExceedsCapacity) } else { .Opaque(.Malformed) }
+            let refused = depth == 1 && f.payload == .Unchecked(.ExceedsCapacity) && f.fold == fold
+            let decided = depth == 0 && f.payload == .Verified && (typed is .None || f.fold == fold)
+            let right = if c.4 is .Some(_) { refused && typed is .None } else { decided && typed == c.5 }
+            if !right { wrong |= 1 << i }
+        }
+        // The read goes on after the frame.
+        assert whole.segments[0].frames[2].fold == .Folded && forward.segments[0].frames[2].fold == .Folded
+        assert whole.end == .AtValidCommit && forward.end == .AtValidCommit
+    }
+    assert wrong == 0
+}
+
+/// The n-th draw holds n in every byte, starting from 1.
+priv layer NumberedDraw: std.sys.Random {
+    let drawn: Atomic<u64> = Atomic.new(1u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        assert n == 64
+        Vec.filled(n, drawn.fetch_add(1, .Relaxed).to_u8())
+    }
+}
+
+priv fn wrap_outcome(recipients: [WrapRecipient]) -> str needs { std.sys.Random } fails { SealRefusal, std.os.Errno } {
+    let _ = example_pack().finish_for_recipients([3; 32], [9; 32], b"file", 0, recipients) catch {
+        SealRefusal.DuplicateRecipient => { return "repeated" }
+        SealRefusal.NoRecipients => { return "empty" }
+        std.os.Errno { code } if code == 5 => { return "entropy" }
+        _ => ?
+    }
+    "written"
+}
+
+test "P8 each wrap draws 64 bytes from the random service and a refused recipient list writes nothing" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let a = recipient_public_key([7; 32])
+    let b = recipient_public_key([8; 32])
+    provide { FailedDraw } { assert wrap_outcome([WrapRecipient.new(a)?])? == "entropy" }
+    provide { std.sys.Random.Fixed } {
+        assert wrap_outcome([WrapRecipient.new(a)?, WrapRecipient.new(a)?])? == "repeated"
+        assert wrap_outcome([])? == "empty"
+        assert wrap_outcome([WrapRecipient.new(a)?])? == "written"
+    }
+    assert try { WrapRecipient.new(a[..1215])? } is .Err(.InvalidRecipientKey)
+    let file = provide { NumberedDraw } {
+        example_pack().finish_for_recipients(sk, id, b"file", 0, [WrapRecipient.new(a)?, WrapRecipient.new(b)?])?
+    }
+    // Entries stand in the order of the recipient identifiers and take the draws in that order.
+    let order = if byte_order(recipient_key_id(a), recipient_key_id(b)) == .Less { [a, b] } else { [b, a] }
+    let at: u64 = 0
+    for i in 0..2 {
+        let coins: [u8; 64] = [(i + 1).to_u8(); 64]
+        let enc: [u8; 1120] = [0; 1120]
+        let shared: [u8; 32] = [0; 32]
+        assert xwing_encap(order[i], coins, mut enc, mut shared)
+        let found = false
+        while !found && at + 1120 <= file.len() {
+            if file[at..at + 1120] == enc[..] { found = true } else { at += 1 }
+        }
+        assert found
+    }
+}
+
+test "P8 a writer derives no search index from sealed bytes and stores every sealed payload plain" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    let graph = IriGraph {
+        iris: ["https://example.org/a", "https://example.org/p"],
+        quads: [Quad { subject: 0, predicate: 1, object: 0, graph: .None }], empty_graphs: [],
+    }
+    for sealed in [false, true] {
+        let w = Writer.new()
+        w.iri_graph(graph)?
+        if sealed {
+            write_key(mut w, id, b"index", 0, b"")
+            let unit = sealed_record(w.keys, 3, b"\x81\x01", b"clear only to key holders")?
+            write_seal(mut w, sk, id, b"index", move unit)
+        }
+        let size = w.out.len()
+        let count = w.ordinary_count()
+        for plan in [
+            IndexPlan { first: 0, count: 2, families: [1, 2, 3, 4, 5, 6] },
+            IndexPlan { first: 0, count, families: [1] }, IndexPlan { first: 0, count: 2, predicate: .Some(2) },
+        ] {
+            let result = try { w.index_interval(plan, Capacity {})? }
+            if sealed {
+                assert result is .Err(e) && e == .Unavailable
+                assert w.out.len() == size
+            } else {
+                assert result is .Ok(_)
+                break
+            }
+        }
+    }
+    // A content segment that holds an index of its clear units is not sealed.
+    let w = Writer.new()
+    let _ = w.searchable_blob(b"searchable text", .None, .Candidate)?
+    assert try { w.prepare_sealed()? } is .Err(.IneligibleFrame)
+    // Six thousand equal bytes stay one stored payload of that length.
+    let long: Vec<u8> = Vec.filled(6000, 97)
+    let q = Writer.new()
+    let _ = q.blob(long, .None)
+    let bytes = q.prepare_sealed()?.finish(sk, id, b"plain", 0)?
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    defer keys.wipe()
+    let r = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, keys)?
+    assert r.segments[0].frames[1].length > 6000 && r.segments[0].frames[1].fold == .Folded
+    assert r.blobs is .Some(names) && names.len() == 1
+}
+
+priv fn raw_key(mut w: Writer, id: [u8; 32], cipher: u8, recipients: u64, entries: [u8]) {
+    let content = std.bytes.Bytes.new()
+    content.push_bytes(b"\x82\x01")
+    put_uint(mut content, recipients)
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x82\x81\x83")
+    put_bytes(mut payload, id)
+    payload.push_byte(cipher)
+    payload.push_bytes(b"\x41\x78")
+    put_array(mut payload, recipients)
+    payload.push_bytes(entries)
+    let _ = emit(mut w, KEYS, content, payload)
+}
+
+test "P8 a foreign registry leaves an unknown cipher, suite or sealed storage without a violation" {
+    let id: [u8; 32] = [9; 32]
+    let sk: [u8; 32] = [3; 32]
+    // An entry of suite 9 with lengths that suite 1 refuses.
+    let entry = std.bytes.Bytes.new()
+    entry.push_bytes(b"\x85\x09")
+    put_bytes(mut entry, id)
+    put_bytes(mut entry, id)
+    entry.push_bytes(b"\x40\x40")
+    // Cases: a known file, an unknown cipher, an unknown suite, an unknown storage tag and an unknown codec.
+    for registry in [4u8, 3] {
+        for case in 0..5 {
+            let w = Writer.new()
+            w.out.set(3, registry)
+            w.last = w.keys.header_id(w.out)
+            w.opener_id = w.last
+            w.peaks = new_peaks(w.last)
+            if case == 2 { raw_key(mut w, id, 1, 1, entry) } else { raw_key(mut w, id, if case == 1 { 9 } else { 1 }, 0, b"") }
+            let fields = pack_fields(example_pack())
+            let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
+            // The record ends in 81 01 (plain storage) and the 44 payload bytes with their head, then zeros.
+            if case > 2 {
+                let whole = std.bytes.Bytes.new()
+                let mark: u64 = 0
+                while padded.view_of()[mark..mark + 4] != b"\x81\x01\x58\x2c" { mark += 1 }
+                whole.push_bytes(padded.view_of()[..mark])
+                if case == 3 { whole.push_bytes(b"\x81\x09") } else { whole.push_bytes(b"\x82\x02\x18\x63") }
+                whole.push_bytes(padded.view_of()[mark + 2..mark + 48])
+                whole.resize(padded_length(whole.len()), 0)
+                padded = move whole
+            }
+            write_seal(mut w, sk, id, b"x", move padded)
+            let _ = w.commit()
+            let bytes = w.finish()
+            let input = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+            defer input.wipe()
+            let r = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input)?
+            let key = r.segments[0].frames[0].clone()
+            let seal = r.segments[0].frames[1].clone()
+            assert key.payload == .Verified
+            // The opened pack holds one chunk that no recipe names, and no member index follows it (P8-45).
+            let opened = seal.fold == .Folded && seal.findings.len() == 2 && seal.findings[0].code == .UnreferencedUnit
+                && seal.findings[1].code == .IndexClaimFailed && seal.findings[1].reason == .Some(.SealedMembers)
+            if registry == 4 {
+                assert key.findings.is_empty() && key.fold == .Folded
+                if case == 1 {
+                    assert seal.fold == .Opaque(.MissingKey) && seal.findings.len() == 1
+                    let f = seal.findings[0]
+                    assert f.code == .SegmentKeyNotHeld && f.count == .Some(1) && f.position == .Some(2)
+                } else if case > 2 {
+                    assert seal.fold == .Opaque(.UnknownCodec) && seal.payload == .Unchecked(.UnknownCodec)
+                    assert seal.findings.len() == 1 && seal.findings[0].code == .UnknownEnumerationValue
+                    assert seal.findings[0].reason == .Some(.UnknownCodec)
+                } else { assert opened }
+            } else if case == 0 {
+                assert key.fold == .Folded && opened
+            } else if case < 3 {
+                assert key.fold == .Opaque(.Malformed) && key.findings.len() == 1
+                assert key.findings[0].code == .MalformedValue && key.findings[0].reason == .Some(.UnregisteredValue)
+            } else {
+                assert seal.fold == .Opaque(.Malformed) && seal.findings.len() == 1
+                assert seal.findings[0].code == .MalformedValue && seal.findings[0].reason == .Some(.UnregisteredValue)
+            }
+        }
+    }
+}
+
+/// Append a frame of any type. A wrong predecessor breaks its link and a wrong digest damages its payload.
+priv fn raw_frame(
+    mut w: Writer, kind: u64, critical: bool, content: [u8], payload: [u8], unknown_codec: bool, linked: bool, intact: bool,
+) {
+    let digest = w.keys.payload_digest(payload)
+    if !intact { digest[0] ^= 1 }
+    put_array(mut w.out, 11)
+    put_uint(mut w.out, FRAME)
+    let start = w.out.len()
+    put_uint(mut w.out, kind)
+    put_bool(mut w.out, critical)
+    put_bool(mut w.out, false)
+    w.out.push_bytes(content)
+    put_uint(mut w.out, payload.len())
+    put_bytes(mut w.out, digest)
+    let other: [u8; 32] = [1; 32]
+    let id = w.keys.frame_id(if linked { w.last } else { other }, w.out.view_of()[start..])
+    if unknown_codec {
+        w.out.push_bytes(b"\x83\x02\x18\x63")
+        put_bytes(mut w.out, [0u8; 16])
+    } else { w.out.push_bytes(b"\x81\x01") }
+    put_bytes(mut w.out, payload)
+    put_bytes(mut w.out, id)
+    put_array(mut w.out, 0)
+    push_leaf(mut w.peaks, id)
+    w.last = id
+}
+
+test "P8 a frame to which several opaque reasons apply takes the first in the stated order" {
+    // The frame may follow a fold stop. Its type is unassigned (99), a blob whose flags break its row, a blob or a seal.
+    // Fields: after a stop, type, critical (for a blob: flags of its row), unknown codec, linked, intact, decoded limit, expected reason.
+    let cases: [(bool, u64, bool, bool, bool, bool, u64, Opaque)] = [
+        (true, 9, false, false, false, false, 1000, .Malformed),
+        (false, 9, false, false, false, false, 1000, .Malformed),
+        (false, 9, false, false, true, true, 3, .Malformed),
+        (true, 9, true, false, false, false, 1000, .ChainBreak),
+        (false, 99, true, true, false, true, 1000, .ChainBreak),
+        (true, 9, true, false, true, false, 1000, .Stopped),
+        (true, 99, true, true, true, true, 1000, .Stopped),
+        (false, 99, true, false, true, false, 1000, .Damaged),
+        (false, 18, true, false, true, false, 1000, .Damaged),
+        (false, 99, true, true, true, true, 1000, .UnsupportedCritical),
+        (false, 99, true, false, true, true, 3, .UnsupportedCritical),
+        (false, 99, false, true, true, true, 1000, .UnknownCodec),
+        (false, 99, false, false, true, true, 3, .ExceedsCapacity),
+        (false, 18, true, false, true, true, 100, .ExceedsCapacity),
+        (false, 18, true, false, true, true, 1000, .MissingKey),
+        (false, 99, false, false, true, true, 1000, .UnknownFrameType),
+    ]
+    let id: [u8; 32] = [9; 32]
+    // Bit i is set when case i has another outcome.
+    let wrong: u64 = 0
+    for i in 0..cases.len() {
+        let c = cases[i]
+        let w = Writer.new()
+        w.out.set(3, 4)
+        w.last = w.keys.header_id(w.out)
+        w.opener_id = w.last
+        w.peaks = new_peaks(w.last)
+        if c.0 { raw_frame(mut w, 98, true, b"\x80", b"", false, true, true) }
+        if c.1 == SEALED { write_key(mut w, id, b"order", 0, b"") }
+        let at = w.ordinary_count()
+        let content = std.bytes.Bytes.new()
+        let payload: Vec<u8> = b"unit".to_vec()
+        if c.1 == SEALED {
+            content.push_bytes(b"\x83\x00\x01")
+            put_bytes(mut content, [5u8; 32])
+            payload = Vec.filled(112, 5)
+        } else if c.1 == 99 { content.push_byte(0x80) } else {
+            content.push_bytes(b"\x82")
+            put_bytes(mut content, w.keys.unit_digest(payload))
+            put_media(mut content, .None)
+        }
+        raw_frame(mut w, c.1, if c.1 == BLOB { c.2 == is_critical(BLOB) } else { c.2 }, content, payload, c.3, c.4, c.5)
+        let r = read(w.finish(), ReadOptions { capacity: Capacity { decoded_bytes_per_frame: c.6 } })?
+        if r.segments[0].frames[at].fold != .Opaque(c.7) { wrong |= 1 << i }
+    }
+    assert wrong == 0
+}
+
+test "P7 the total decoded length counts a sealed frame for itself and again for its inner frame" {
+    let sk: [u8; 32] = [0; 32]
+    let id: [u8; 32] = [17; 32]
+    let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+    let file = example_pack().finish_sealed(sk, id, b"file-1", 0)?
+    // The keys frame decodes to 46 bytes. The sealed pack states 112 with 44 inside, the sealed index 104 with 38 inside.
+    // Every stored frame is counted before the first inner frame, and one refusal refuses each later frame.
+    let pack: u64 = 46 + 112 + 104 + 44
+    let index: u64 = pack + 38
+    for (total, first, second) in [(pack - 1, false, false), (pack, true, false), (index - 1, true, false), (index, true, true)] {
+        let options = ReadOptions { capacity: Capacity { decoded_bytes_per_read: total } }
+        let frames = read_with_sealing(file, options, VerificationKeys {}, keys)?.segments[0].frames.clone()
+        for (frame, admitted) in [(frames[1].clone(), first), (frames[2].clone(), second)] {
+            assert (frame.fold == .Folded) == admitted
+            let refused = false
+            for f in frame.findings { if f.reason == .Some(.TotalDecoded) { refused = true } }
+            assert refused != admitted
+        }
+    }
+}
+
+test "P8-33 an inner type of a later version stops the fold after its payload has verified" {
+    let sk: [u8; 32] = [5; 32]
+    let id: [u8; 32] = [6; 32]
+    for fault in [false, true] {
+        let w = start_version(gts.hash.Contexts.new(), false, .None, .None, false, 4)
+        write_key(mut w, id, b"", 0, b"")
+        let inner = sealed_record(w.keys, 12, b"\x80", b"\x01")?
+        // The digest of the inner payload stands after the type, the content and the length.
+        if fault { inner.set(6, inner.byte(6) ^ 1) }
+        write_seal(mut w, sk, id, b"", move inner)
+        let _ = w.blob(b"late", .None)
+        let _ = w.commit()
+        let keys = SealingInput { segment_keys: [SegmentKey { key_id: id, segment_key: sk }] }
+        let r = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, keys)?
+        let frames = r.segments[0].frames.clone()
+        assert r.visible.unopened_sealed == 1
+        assert frames[1].findings.len() == 1
+        if fault {
+            assert frames[1].findings[0].code == .DamagedFrame && frames[1].fold == .Opaque(.Damaged)
+            assert frames[2].fold == .Folded
+        } else {
+            let f = frames[1].findings[0]
+            assert f.code == .UnsupportedCritical && f.subject == .Some(.FrameType(SEALED))
+            assert frames[1].fold == .Opaque(.UnsupportedCritical) && frames[1].payload == .Verified
+            assert frames[2].fold == .Opaque(.Stopped) && frames[2].link == .Linked
+        }
+    }
+}
+
+priv struct MissingTestFrame {}
+
+test "P3 7.2 and P8 a commit over sealed frames names its state only to a reader that opens them" {
+    let id: [u8; 32] = [5; 32]
+    let sk: [u8; 32] = [6; 32]
+    let seed: [u8; 32] = [8; 32]
+    let recipient = RecipientKey { recipient_key_id: recipient_key_id(recipient_public_key(seed)), seed }
+    let recipients: Vec<WrapRecipient> = [WrapRecipient.new(recipient_public_key(seed))?]
+    let w = Writer.new()
+    let _ = w.blob(b"seventeen octets.", .None)
+    let bytes = provide { std.sys.Random.Fixed } {
+        w.prepare_sealed()?.finish_for_recipients(sk, id, b"state", 0, recipients)?
+    }
+    // The commit is the last frame of the finished file.
+    let closed = read(bytes, ReadOptions {})?.segments[0]
+    assert closed.integrity == .Intact
+    let .Some(state) = closed.frames[closed.frames.len() - 1].effective_identifier else { fail MissingTestFrame {} }
+    assert graph_state(bytes, ReadOptions {}, state)? is .Unavailable
+    let direct = SegmentKey { key_id: id, segment_key: sk }
+    let other = SegmentKey { key_id: id, segment_key: [7; 32] }
+    // A held key, a key from a recipient entry, a wrong key alone, and two sources that differ.
+    let inputs: Vec<(SealingInput, Option<FindingCode>)> = [
+        (SealingInput { segment_keys: [direct] }, .None),
+        (SealingInput { recipient_keys: [recipient.clone()] }, .None),
+        (SealingInput { segment_keys: [other.clone()] }, .Some(.SealFailed)),
+        (SealingInput { segment_keys: [other], recipient_keys: [recipient] }, .Some(.KeyConflict)),
+    ]
+    for (input, failure) in inputs {
+        let selected = graph_state_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input, state)?
+        let s = read_with_sealing(bytes, ReadOptions {}, VerificationKeys {}, input)?.segments[0]
+        // A refused opening damages the payload. A conflict opens nothing.
+        assert s.integrity == (if failure == .Some(.SealFailed) { Integrity.Damaged } else { .Intact })
+        let .Some(code) = failure else {
+            let .Found(found) = selected else { fail MissingTestFrame {} }
+            assert found.name == state && found.blobs.len() == 1 && found.blobs[0].length == 17
+            continue
+        }
+        assert selected is .Unavailable
+        let seen = false
+        for frame in s.frames {
+            assert frame.frame_type == .Some(KEYS) || frame.fold != .Folded
+            for f in frame.findings { if f.code == code { seen = true } }
+        }
+        assert seen
+    }
+}
+
+const FIXED_ID: [u8; 32] = [9; 32]
+const FIXED_KEY: [u8; 32] = [3; 32]
+
+priv fn fixed_input() -> SealingInput {
+    SealingInput { segment_keys: [SegmentKey { key_id: FIXED_ID, segment_key: FIXED_KEY }] }
+}
+
+/// Seal one external declaration under a stated key index and ordinal.
+priv fn seal_external(mut w: Writer, sk: [u8; 32], id: [u8; 32], index: u64, ordinal: u64, bytes: [u8]) fails { SealRefusal } {
+    let inner = std.bytes.Bytes.new()
+    inner.push_bytes(b"\x83\x82\x01")
+    put_bytes(mut inner, w.keys.unit_digest(bytes))
+    put_uint(mut inner, bytes.len())
+    put_media(mut inner, .None)
+    let padded = sealed_record(w.keys, 8, inner, b"")?
+    let sv: [u8; 32] = [0; 32]
+    let ciphertext = seal_plaintext(sk, seal_ad(w.opener_id, id, b"x", index, ordinal), padded, mut sv)
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 3)
+    put_uint(mut content, index)
+    put_uint(mut content, ordinal)
+    put_bytes(mut content, sv)
+    let _ = emit(mut w, SEALED, content, ciphertext)
+}
+
+/// Write the type, content and payload of a frame again. The chain is computed anew and no key is used.
+priv fn rechain(mut w: Writer, d: [u8], f: FrameReport) {
+    let walk = gts.cbor.Walker.new()
+    let e = read_envelope(mut walk, d, f.offset, f.offset + f.length, 3, std.u64.MAX)
+    let content = std.bytes.Bytes.new()
+    content.push_bytes(d[e.at[4]..e.at[5]])
+    let payload: [u8] = if e.payload is .Some(p) { d[p.from..p.to] } else { b"" }
+    let _ = emit(mut w, f.frame_type ?? 0, content, payload)
+}
+
+/// Whether the blobs of a read are the external declarations of exactly these bytes.
+priv fn declares(r: Report, expected: [str]) -> bool {
+    let .Some(blobs) = r.blobs else { return false }
+    let hashes = gts.hash.Contexts.new()
+    if blobs.len() != expected.len() { return false }
+    for text in expected {
+        let found = false
+        for b in blobs { if b.digest == hashes.unit_digest(std.bytes.of_str(text)) { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+test "P8 a key identifier or synthetic value of another length than 32 bytes is malformed with wrong_length" {
+    for size in [31u64, 32, 33] {
+        let field: Vec<u8> = Vec.filled(size, 9)
+        let sealed: Vec<u8> = Vec.filled(112, 5)
+        for table in [true, false] {
+            let w = Writer.new()
+            if table {
+                let content = std.bytes.Bytes.new()
+                content.push_bytes(b"\x82\x01\x00")
+                let payload = std.bytes.Bytes.new()
+                payload.push_bytes(b"\x82\x81\x83")
+                put_bytes(mut payload, field)
+                payload.push_bytes(b"\x01\x41x\x80")
+                let _ = emit(mut w, KEYS, content, payload)
+                seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 1, b"one")?
+            } else {
+                write_key(mut w, FIXED_ID, b"x", 0, b"")
+                let content = std.bytes.Bytes.new()
+                content.push_bytes(b"\x83\x00\x01")
+                put_bytes(mut content, field)
+                let _ = emit(mut w, SEALED, content, sealed)
+            }
+            let _ = w.commit()
+            // The reader holds no key.
+            let frame = read(w.finish(), ReadOptions {})?.segments[0].frames[if table { 0 } else { 1 }].clone()
+            let malformed = false
+            for f in frame.findings { if f.code == .MalformedValue && f.reason == .Some(.WrongLength) { malformed = true } }
+            assert malformed == (size != 32) && (frame.fold == .Opaque(.Malformed)) == (size != 32)
+        }
+    }
+}
+
+test "P8 an ordinal counts neither a transparent frame nor a frame without an effective identifier" {
+    // The ordinals that the two sealed frames state, and which of them is right.
+    for (first, second) in [(2u64, 3u64), (3, 3), (2, 4), (2, 5)] {
+        let w = Writer.new()
+        let _ = w.blob(b"clear", .None)
+        write_key(mut w, FIXED_ID, b"x", 0, b"")
+        let _ = emit(mut w, STATE_PAGE, example_page(2, 0, 0, 72), [0u8; 72])
+        seal_external(mut w, FIXED_KEY, FIXED_ID, 0, first, b"one")?
+        // A frame whose payload digest is a uint and whose identifier is a text. It has no effective identifier.
+        w.out.push_bytes(b"\x8b\x02\x0c\xf5\xf4\x80\x00\x01\x81\x01\x40\x61x\x80")
+        seal_external(mut w, FIXED_KEY, FIXED_ID, 0, second, b"two")?
+        let _ = w.commit()
+        let s = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, fixed_input())?.segments[0]
+        assert s.frames[2].transparent && s.frames[4].effective_identifier == .None && !s.frames[4].transparent
+        for (at, right) in [(3u64, first == 2), (5, second == 3)] {
+            let f = s.frames[at].clone()
+            assert f.link == .Linked && (f.fold == .Folded) == right
+            if right { assert f.findings.is_empty() }
+            else { assert f.findings.len() == 1 && f.findings[0].reason == .Some(.SealedOrdinal) }
+        }
+    }
+}
+
+test "P8 a replaced clear frame under a recomputed chain reads as intact and never as authentic" {
+    let w = Writer.new()
+    let _ = w.blob(b"yes", .None)
+    write_key(mut w, FIXED_ID, b"x", 0, b"")
+    seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 2, b"one")?
+    let _ = w.commit()
+    let file = w.finish()
+    let source = read(file, ReadOptions {})?.segments[0]
+    let forger = Writer.new()
+    let _ = forger.blob(b"not", .None)
+    for i in 1..3 { rechain(mut forger, file, source.frames[i]) }
+    let _ = forger.commit()
+    let forged = forger.finish()
+    let closed = read(forged, ReadOptions {})?
+    let opened = read_with_sealing(forged, ReadOptions {}, VerificationKeys {}, fixed_input())?
+    assert closed.end == .AtValidCommit && opened.end == .AtValidCommit
+    let a = closed.segments[0]
+    let b = opened.segments[0]
+    for s in [a.clone(), b.clone()] {
+        assert s.integrity == .Intact && s.findings.is_empty()
+        assert s.authenticity == .Unauthenticated && s.authenticated_frames == 0
+        for f in s.frames { assert f.link == .Linked && !f.authenticated && f.payload == .Verified }
+        assert s.frames[0].verified[0].bytes == b"not"
+        assert s.frames[3].effective_identifier != source.frames[3].effective_identifier
+    }
+    assert b.frames[2].fold == .Folded && a.frames[2].fold == .Opaque(.MissingKey)
+    // The items, their fields and the header identifier depend on no key (assumption A-3).
+    assert a.header_identifier == b.header_identifier && a.items == b.items && a.length == b.length
+    assert a.frames.len() == 4 && b.frames.len() == 4
+    for i in 0..4 {
+        let x = a.frames[i]
+        let y = b.frames[i]
+        assert x.position == y.position && x.offset == y.offset && x.length == y.length
+        assert x.frame_type == y.frame_type && x.effective_identifier == y.effective_identifier && x.link == y.link
+    }
+}
+
+test "P8 a member entry with a false digest fails as a claim and neither hides nor renames the unit" {
+    let w = Writer.new()
+    write_key(mut w, FIXED_ID, b"x", 0, b"")
+    let pack = Pack.new()
+    let digest = pack.blob(b"unit", .None)
+    let fields = pack_fields(pack)
+    let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
+    write_seal(mut w, FIXED_KEY, FIXED_ID, b"x", move padded)
+    let locations: Vec<PackLocation> = [PackLocation { digest: w.keys.unit_digest(b"false"), frame: 1, member: 0 }]
+    let index = member_index(w.keys, 0, mut locations)?
+    write_seal(mut w, FIXED_KEY, FIXED_ID, b"x", move index)
+    let _ = w.commit()
+    let r = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, fixed_input())?
+    let frames = r.segments[0].frames
+    // One finding for the entry that the pack does not bear out and one for the member that no entry lists.
+    assert frames[2].findings.len() == 2
+    for f in frames[2].findings {
+        assert f.code == .IndexClaimFailed && f.reason == .Some(.SealedMembers) && f.position == .Some(3)
+    }
+    assert frames[1].findings.is_empty() && frames[1].fold == .Folded
+    assert frames[1].verified.len() == 1 && frames[1].verified[0].bytes == b"unit"
+    assert r.blobs is .Some(blobs) && blobs.len() == 1 && blobs[0].digest == digest && blobs[0].state == .Complete
+}
+
+test "P8 a sealed frame of an earlier rendering opens at the same ordinal of a later one" {
+    let files: Vec<Vec<u8>> = []
+    for texts in [["one", "old"], ["two", "new"]] {
+        let w = Writer.new()
+        write_key(mut w, FIXED_ID, b"x", 0, b"")
+        for i in 0..2 { seal_external(mut w, FIXED_KEY, FIXED_ID, 0, i + 1, std.bytes.of_str(texts[i]))? }
+        let _ = w.commit()
+        files.push(w.finish())
+    }
+    let old = read(files[0], ReadOptions {})?.segments[0]
+    let new = read(files[1], ReadOptions {})?.segments[0]
+    assert old.header_identifier == new.header_identifier
+    assert old.frames[0].effective_identifier == new.frames[0].effective_identifier
+    let w = Writer.new()
+    for i in 0..2 { rechain(mut w, files[1], new.frames[i]) }
+    rechain(mut w, files[0], old.frames[2])
+    let _ = w.commit()
+    let r = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, fixed_input())?
+    assert r.end == .AtValidCommit && r.segments[0].integrity == .Intact && r.segments[0].findings.is_empty()
+    for f in r.segments[0].frames { assert f.findings.is_empty() && f.link == .Linked }
+    assert r.segments[0].frames[2].fold == .Folded && declares(r, ["two", "old"])
+}
+
+test "P8 a recipient opens and folds frames that a stranger appends under a key wrapped to its public key" {
+    let seed: [u8; 32] = [7; 32]
+    let recipient = WrapRecipient.new(recipient_public_key(seed))?
+    let w = Writer.new()
+    let starts: Vec<u64> = []
+    // Each round has a key entry and a key of its own. The second round uses only the public key and the header.
+    for i in 0..2 {
+        let id: [u8; 32] = [20 + i.to_u8(); 32]
+        let sk: [u8; 32] = [30 + i.to_u8(); 32]
+        let coins: [u8; 64] = [40 + i.to_u8(); 64]
+        let entries = std.bytes.Bytes.new()
+        recipient_entry(mut entries, recipient, w.opener_id, id, sk, coins)?
+        starts.push(w.out.len())
+        write_key(mut w, id, b"x", 1, entries)
+        seal_external(mut w, sk, id, i, w.peaks.count - 1, std.bytes.of_str(["writer", "stranger"][i]))?
+        let _ = w.commit()
+    }
+    let file = w.finish()
+    let keys = SealingInput { recipient_keys: [RecipientKey { recipient_key_id: recipient.id, seed }] }
+    defer keys.wipe()
+    let own = read_with_sealing(file[..starts[1]], ReadOptions {}, VerificationKeys {}, keys)?
+    assert own.end == .AtValidCommit && declares(own, ["writer"])
+    let r = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, keys)?
+    let s = r.segments[0]
+    assert r.end == .AtValidCommit && s.integrity == .Intact && s.findings.is_empty() && s.frames.len() == 6
+    assert s.authenticity == .Unauthenticated && s.authenticated_frames == 0 && declares(r, ["writer", "stranger"])
+    for i in 0..3 {
+        assert s.frames[i].fold == s.frames[i + 3].fold
+        assert s.frames[i].findings.is_empty() && s.frames[i + 3].findings.is_empty()
+    }
+    assert s.frames[4].fold == .Folded
+}
+
+test "P8 sealed frames open without a seal finding after the frames behind them are deleted" {
+    let w = Writer.new()
+    write_key(mut w, FIXED_ID, b"x", 0, b"")
+    seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 1, b"one")?
+    let cut = w.out.len()
+    seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 2, b"two")?
+    let _ = w.commit()
+    let file = w.finish()
+    let whole = read_with_sealing(file, ReadOptions {}, VerificationKeys {}, fixed_input())?
+    assert whole.end == .AtValidCommit && declares(whole, ["one", "two"])
+    let r = read_with_sealing(file[..cut], ReadOptions {}, VerificationKeys {}, fixed_input())?
+    let s = r.segments[0]
+    assert s.frames.len() == 2 && s.frames[1].fold == .Folded && declares(r, ["one"])
+    // The tail without a commit is the one thing reported.
+    assert r.end == .NoCommit
+    let tails: u64 = 0
+    for f in r.findings { assert f.code == .UncommittedTail }
+    for f in s.findings { assert f.code == .UncommittedTail }
+    for frame in s.frames { for f in frame.findings {
+        assert f.code == .UncommittedTail && f.count == .Some(2)
+        tails += 1
+    } }
+    assert tails == 1
+}
+
+test "P8 a recipient of a wrapped key seals a frame that the holder of the direct key accepts" {
+    let seed: [u8; 32] = [7; 32]
+    let recipient = WrapRecipient.new(recipient_public_key(seed))?
+    let w = Writer.new()
+    let entries = std.bytes.Bytes.new()
+    recipient_entry(mut entries, recipient, w.opener_id, FIXED_ID, FIXED_KEY, [5u8; 64])?
+    write_key(mut w, FIXED_ID, b"x", 1, entries)
+    seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 1, b"writer")?
+    let _ = w.commit()
+    // The recipient takes the key from its entry: suite, two identifiers, encapsulation and wrapped key.
+    let at: u64 = 1 + 1 + 34 + 34 + 3
+    let raw = entries.view_of()
+    let expanded = XWingKey {}
+    expand_xwing(seed, mut expanded)
+    let sk: [u8; 32] = [0; 32]
+    let info = wrap_info(w.opener_id, recipient.id, FIXED_ID)
+    assert unwrap_key(expanded, info, raw[at..at + 1120], raw[at + 1122..], mut sk)
+    seal_external(mut w, sk, FIXED_ID, 0, 3, b"recipient")?
+    let _ = w.commit()
+    let r = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, fixed_input())?
+    let s = r.segments[0]
+    assert r.end == .AtValidCommit && s.integrity == .Intact && s.frames[3].frame_type == .Some(SEALED)
+    for i in [1u64, 3] { assert s.frames[i].fold == .Folded && s.frames[i].findings.is_empty() }
+    assert s.authenticity == .Unauthenticated && declares(r, ["writer", "recipient"])
+}
+
+test "P8 a false inner length or digest behind a successful opening fails by the check of the inner record" {
+    for change in 0..3 {
+        let w = Writer.new()
+        write_key(mut w, FIXED_ID, b"x", 0, b"")
+        let pack = Pack.new()
+        let unit = pack.blob(b"unit", .None)
+        let fields = pack_fields(pack)
+        let size = fields.1.len()
+        assert size > 23 && size < 256
+        let padded = sealed_record(w.keys, 9, fields.0, fields.1)?
+        // The digest follows the one-byte length, whose head is 18.
+        let digest = w.keys.payload_digest(fields.1)
+        let at: u64 = 0
+        while padded.view_of()[at..at + 32] != digest[..] { at += 1 }
+        assert padded.view_of()[at - 4..at] == [0x18u8, size.to_u8(), 0x58, 0x20][..]
+        if change == 1 { padded.set(at - 3, padded.byte(at - 3) + 1) }
+        if change == 2 { padded.set(at, padded.byte(at) ^ 1) }
+        write_seal(mut w, FIXED_KEY, FIXED_ID, b"x", move padded)
+        let locations: Vec<PackLocation> = [PackLocation { digest: unit, frame: 1, member: 0 }]
+        let index = member_index(w.keys, 0, mut locations)?
+        write_seal(mut w, FIXED_KEY, FIXED_ID, b"x", move index)
+        let _ = w.commit()
+        let r = read_with_sealing(w.finish(), ReadOptions {}, VerificationKeys {}, fixed_input())?
+        let f = r.segments[0].frames[1]
+        assert f.link == .Linked && r.segments[0].frames[3].link == .Linked
+        if change == 0 { assert f.findings.is_empty() && f.fold == .Folded }
+        else {
+            assert f.findings.len() == 1 && f.findings[0].code == .DamagedFrame
+            assert f.findings[0].reason == .Some(if change == 1 { Reason.DecodedLength } else { Reason.PayloadDigest })
+            assert f.fold == .Opaque(.Damaged) && f.payload == .Damaged
+        }
+    }
+}
+
+test "P8 a reader without a segment key sees which key signed a sealed file" {
+    let seeds: [u8; 64] = [13; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let w = Writer.new()
+    write_key(mut w, FIXED_ID, b"x", 0, b"")
+    seal_external(mut w, FIXED_KEY, FIXED_ID, 0, 1, b"one")?
+    w.sign_last_deterministic(key)?
+    let _ = w.commit()
+    let s = read(w.finish(), ReadOptions {})?.segments[0]
+    assert s.frames[1].fold == .Opaque(.MissingKey)
+    assert s.frames[1].signatures.len() == 1 && s.frames[1].signatures[0].key_id == key.held_key().key_id
+}

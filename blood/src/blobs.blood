@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// One contribution to a blob or a value, in logical order.
+@derive(Copy)
+priv struct Entry {
+    digest: [u8; 32]
+    length: u64
+}
+
+/// A unit or declaration, held until the scan has settled the segment boundaries.
+priv struct Member {
+    kind: u64
+    index: Option<u64> = .None
+    digest: [u8; 32]
+    media: Option<str> = .None
+    length: u64 = 0
+    count: u64 = 0
+    body_length: u64 = 0
+    body_start: u64 = 0
+    entries: Vec<Entry> = []
+    unit: Vec<u8> = []
+    verified: bool = false
+}
+
+priv fn read_member(c: [u8], mut at: u64, kind: u64, foreign: bool) -> Member fails { gts.cbor.Violation } {
+    let fields: u64 = if kind == CHUNK { 1 } else if kind == BLOB { 2 } else if kind == RECIPE { 4 } else { 3 }
+    gts.cbor.read_record(c, mut at, fields)?
+    if kind == EXTERNAL {
+        gts.cbor.read_record(c, mut at, 2)?
+        let _ = enumeration(c, mut at, 1, foreign)?
+    }
+    let digest = gts.cbor.read_fixed(c, mut at, 32)?
+    let m = Member { kind, digest: stored_id(c, digest) }
+    if kind >= RECIPE { m.length = gts.cbor.read_uint(c, mut at)? }
+    if kind != CHUNK && kind != VALUE && read_optional(c, mut at, foreign)? {
+        let span = gts.cbor.read_text(c, mut at)?
+        let media = std.bytes.to_str(c[span.from..span.to]) catch {
+            _ => { fail gts.cbor.Violation { at: span.from, reason: .WrongType } }
+        }
+        m.media = .Some(move media)
+    }
+    if kind == RECIPE || kind == VALUE { m.count = gts.cbor.read_uint(c, mut at)? }
+    m
+}
+
+priv fn member_count(m: Member) fails { gts.cbor.Violation } {
+    if m.kind == RECIPE && m.count < 2 || m.kind == VALUE && m.count == 0 { refuse(0, .OutOfRange)? }
+}
+
+/// Validate the entire entry grammar before testing counts and sums (P4-16).
+priv fn read_body(mut m: Member, p: [u8]) fails { gts.cbor.Violation } {
+    if m.kind == EXTERNAL { return }
+    if m.kind == CHUNK || m.kind == BLOB {
+        if m.kind == CHUNK && p.len() == 0 { refuse(0, .OutOfRange)? }
+        m.length = p.len()
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_bytes(p)
+        m.unit = bytes.into_vec()
+        return
+    }
+    member_count(m)?
+    let at: u64 = 0
+    let n = gts.cbor.read_array(p, mut at)?
+    let total: u64 = 0
+    let invalid = false
+    for i in 0..n {
+        gts.cbor.read_record(p, mut at, 2)?
+        let digest = gts.cbor.read_fixed(p, mut at, 32)?
+        let size = gts.cbor.read_uint(p, mut at)?
+        if size == 0 || size > std.u64.MAX - total { invalid = true } else { total += size }
+        m.entries.push(Entry { digest: stored_id(p, digest), length: size })
+    }
+    exact_end(p, at)?
+    if m.count != n { refuse(at, .InconsistentCounts)? }
+    if invalid { refuse(at, .OutOfRange)? }
+    if m.length != total { refuse(at, .InconsistentCounts)? }
+}
+
+/// A malformed directory or body invalidates the entire pack. No member enters the
+/// unit index until all the checks of P4-21 and P4-22 have succeeded.
+priv fn read_pack(p: [u8], count: u64, units: u64, foreign: bool) -> Vec<Member> fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(p, mut at, 2)?
+    let n = gts.cbor.read_array(p, mut at)?
+    let members: Vec<Member> = []
+    for i in 0..n {
+        let start = at
+        let size = gts.cbor.read_array(p, mut at)?
+        if size == 0 { refuse(start, .WrongLength)? }
+        let tag = enumeration(p, mut at, 4, foreign)?
+        if size != 3 { refuse(start, .WrongLength)? }
+        let m = read_member(p, mut at, CHUNK + tag - 1, foreign)?
+        m.body_length = gts.cbor.read_uint(p, mut at)?
+        m.index = .Some(i)
+        members.push(move m)
+    }
+    let bodies = gts.cbor.read_bytes(p, mut at)?
+    exact_end(p, at)?
+    if count != n { refuse(at, .InconsistentCounts)? }
+    let left = bodies.len()
+    let unit_length: u64 = 0
+    for m in members {
+        if m.body_length > left { refuse(at, .InconsistentCounts)? }
+        left -= m.body_length
+        if m.kind == CHUNK || m.kind == BLOB { unit_length += m.body_length }
+    }
+    if left != 0 || units != unit_length { refuse(at, .InconsistentCounts)? }
+    let offset = bodies.from
+    for m in mut members {
+        let end = offset + m.body_length
+        m.body_start = offset
+        read_body(mut m, p[offset..end])?
+        offset = end
+    }
+    members
+}

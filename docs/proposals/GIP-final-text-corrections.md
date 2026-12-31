@@ -399,7 +399,7 @@ THE TEARS NO FILLER COMPLETES).
 
 **C1-10. The closure of registry version 3** (P2-14; P2 section 8 introduction; section 9 first
 paragraph and its paragraphs on X-Wing; section 9a CONCURRENT PROPOSALS, REGISTRY CLOSURE, AN
-ERRONEOUS ASSIGNMENT, RETIREMENT OF AN ALGORITHM, EMERGENCY; P2-91, P2-92, P2-95, P2-96; P8
+ERRONEOUS ASSIGNMENT, RETIREMENT OF AN ALGORITHM, EMERGENCY; P2-89 to P2-92, P2-95, P2-96; P6 section 7.2; P7-10 and section 5; P8
 section 0).
 
 - Defect: the text closes versions `1` to `3` and sends every later assignment, withdrawal and
@@ -413,8 +413,10 @@ section 0).
   writer and every reader from the specification revision whose log holds the `retired` row, and a
   conformance claim names that revision (P7 section 5); no record of a read changes. The section 8
   introduction, the paragraphs on X-Wing and P8 section 0 state a later addition, withdrawal or
-  retirement as a row of version `3`. EMERGENCY, CONCURRENT PROPOSALS and the paragraph grouping
-  later proposals under a next version are deleted.
+  retirement as a row of version `3`. Keep allocation in landing order and resolve collisions in the later change (P2-90).
+  Update the tables and append the log entries in the same change (P2-89). An action takes effect on
+  publication of the first revision containing its entry. Emergency retirement follows the same rule.
+  Remove the rule grouping later proposals under another registry version.
 - New identifiers: none. Corpus: none. Engines: none.
 
 **C1-11. The citation in P2-100** (P2-100).

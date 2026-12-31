@@ -1,0 +1,185 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// LOCATE does not inspect any earlier segment, including when the
+/// locator is damaged or names an invalid index.
+priv fn sparse_locator(mut r: Sparse, length: u64) -> u64 needs { RangeSource } fails { RangeReason } {
+    let end = r.result.query.segment_end
+    if end < 11 || end > length { fail .Locator }
+    let p = end - 11
+    let tail = std.bytes.Bytes.new()
+    fetch_range(mut r, p, 11, mut tail)?
+    if tail.view_of()[..3] != b"\x82\x03\x1b" { fail .Locator }
+    let .Ok(d) = try { read_distance(tail, 0)? } else { fail .Locator }
+    if d == 0 || d > p { fail .Locator }
+    p - d
+}
+
+/// INDEX needs the entire envelope. Its tail is walked as fields
+/// because the end of the item is still unknown.
+priv fn sparse_index(mut r: Sparse, mut at: u64, end: u64) -> Vec<u8> needs { RangeSource } fails { RangeReason } {
+    let out = std.bytes.Bytes.new()
+    let array = range_head(mut r, mut at, end, mut out, .IndexItem)?
+    if !head_is(array, gts.cbor.ARRAY, 11) { fail .IndexItem }
+    let tag = range_head(mut r, mut at, end, mut out, .IndexItem)?
+    if !head_is(tag, gts.cbor.UINT, FRAME) { fail .IndexItem }
+    let kind = range_head(mut r, mut at, end, mut out, .IndexItem)?
+    if !head_is(kind, gts.cbor.UINT, INDEX) && !head_is(kind, gts.cbor.UINT, STRUCTURAL_INDEX) { fail .IndexItem }
+    r.structural = head_is(kind, gts.cbor.UINT, STRUCTURAL_INDEX)
+    let decoded: u64 = 0
+    for field in 2..8 {
+        let start = at
+        let h = range_field(mut r, mut at, end, mut out, true, 1, .IndexItem)?
+        if field == 4 { range_limits(r, at - start, 0)? }
+        if field == 5 && h.major == gts.cbor.UINT && h.is_shortest() { decoded = h.arg }
+    }
+    let size = range_payload(mut r, mut at, end, mut out, .IndexItem)?
+    range_limits(r, size, decoded)?
+    fetch_range(mut r, at, size, mut out)?
+    at += size
+    let _ = range_field(mut r, mut at, end, mut out, true, 1, .IndexItem)?
+    let start = at
+    let _ = range_field(mut r, mut at, end, mut out, true, 1, .IndexItem)?
+    range_limits(r, at - start, 0)?
+    out.into_vec()
+}
+
+/// Walk the items after the index. Skip even large payloads and
+/// signatures. Only the last item supplies the offsets.
+priv fn after_index(
+    mut r: Sparse, mut at: u64, end: u64, mut walked: Vec<u64>,
+) -> Vec<u8> needs { RangeSource } fails { RangeReason } {
+    while at < end {
+        let out = std.bytes.Bytes.new()
+        let array = range_head(mut r, mut at, end, mut out, .IndexItem)?
+        if array.major != gts.cbor.ARRAY || array.info == 31 || array.arg == 0 {
+            walk_range(mut r, mut at, end, mut out, false, 0, .IndexItem, array)?
+        } else {
+            let tag = range_field(mut r, mut at, end, mut out, false, 1, .IndexItem)?
+            let frame = head_is(array, gts.cbor.ARRAY, 11) && head_is(tag, gts.cbor.UINT, FRAME)
+            let offsets = head_is(tag, gts.cbor.UINT, OFFSETS)
+            for i in 1..array.arg {
+                if frame && i == 8 {
+                    let n = range_payload(mut r, mut at, end, mut out, .IndexItem)?
+                    at += n
+                } else {
+                    let h = range_field(mut r, mut at, end, mut out, offsets, 1, .IndexItem)?
+                    if frame && i == 1 && (head_is(h, gts.cbor.UINT, KEYS) || head_is(h, gts.cbor.UINT, SEALED)) {
+                        r.sealed = true
+                    }
+                }
+            }
+            if at == end && offsets { return out.into_vec() }
+        }
+        walked.push(at)
+    }
+    fail .IndexItem
+}
+
+priv fn offset_lengths(d: [u8]) -> Vec<u64> fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 2)?
+    let _ = gts.cbor.read_uint(d, mut at)?
+    let lengths: Vec<u64> = []
+    for i in 0..gts.cbor.read_array(d, mut at)? {
+        lengths.push(positive(d, mut at)?)
+    }
+    exact_end(d, at)?
+    lengths
+}
+
+/// Check the item capacity before doing arithmetic with the lengths.
+/// Work backwards so an impossible sum cannot wrap.
+priv fn sparse_offsets(mut r: Sparse, d: [u8], walked: [u64]) fails { RangeReason } {
+    let .Ok(lengths) = try { offset_lengths(d)? } else { fail .Offsets }
+    let n = lengths.len()
+    if n >= r.result.capacity.items_per_read { fail .Capacity }
+    if n < walked.len() - 1 { fail .Offsets }
+    r.index = n - (walked.len() - 1)
+    r.offsets = Vec.filled(n + 1, 0)
+    let at = walked[walked.len() - 1]
+    r.offsets[n] = at
+    let i = n
+    while i > 0 {
+        i -= 1
+        if lengths[i] > at { fail .Offsets }
+        at -= lengths[i]
+        r.offsets[i] = at
+        if i >= r.index && at != walked[i - r.index] { fail .Offsets }
+    }
+}
+
+/// P7 3.9 step HEADER. The opener may declare any version up to the reader's. A segment below
+/// version 3 holds no structural index, which is a failure of the index and not of the header.
+priv fn sparse_opener(mut r: Sparse, q: u64) needs { RangeSource } fails { RangeReason } {
+    if r.index == 0 { fail .Header }
+    let h = r.offsets[0]
+    let opener = std.bytes.Bytes.new()
+    fetch_range(mut r, h, r.offsets[1] - h, mut opener)?
+    let d = opener.view_of()
+    let .Complete { end } = r.walker.walk(d, 0) else { fail .Header }
+    if end != d.len() || end < 2 { fail .Header }
+    let resync = d[1].to_u64() == RESYNC
+    if !resync && d[1].to_u64() != HEADER { fail .Header }
+    let j = judge_opener(mut r.walker, d, 0, end, resync)
+    if j.outcome != .Readable || foreign_registry(j.fields.registry_version) { fail .Header }
+    r.registry = j.fields.registry_version
+    if r.structural && value_fault(frame_type_version(STRUCTURAL_INDEX), r.registry, REGISTRY_VERSION) is .Some(_) {
+        fail .IndexItem
+    }
+    r.h0 = if resync { r.keys.resync_id(d[1..j.fields.body_end]) } else { r.keys.header_id(d) }
+    r.result.scope = .Some(RangeScope { header_offset: h, index_offset: q })
+}
+
+/// Check only properties internal to the index, in advance of
+/// placement. No run count can allocate memory or drive a read.
+priv fn sparse_claims(mut r: Sparse, c: Claims) fails { RangeReason } {
+    let left = c.count
+    let last: u64 = 0
+    for run in c.types {
+        if run.1 == 0 || run.1 > left || run.0 == last { fail .IndexClaims }
+        if run.0 == SEALED || run.0 == KEYS { r.sealed = true }
+        left -= run.1
+        last = run.0
+    }
+    if left != 0 || !c.ordered { fail .IndexClaims }
+    for i in 0..c.graphs.len() {
+        let g = c.graphs[i]
+        if g.kind < 2 || g.kind > 5 || g.count == 0 { fail .IndexClaims }
+        if i > 0 {
+            let prev = c.graphs[i - 1]
+            if prev.graph == g.graph && (g.frame < prev.frame || g.frame == prev.frame && g.row <= prev.row) {
+                fail .IndexClaims
+            }
+        }
+    }
+    for i in 1..c.packs.len() {
+        if location_order(c.packs[i - 1], c.packs[i]) != .Less { fail .IndexClaims }
+    }
+    if r.sealed { fail .Sealed }
+}
+
+priv fn sparse_place(mut r: Sparse, c: Claims) fails { RangeReason } {
+    let interleaved = r.index - 1 != c.count
+    let stream = r.offsets[1] - r.offsets[0]
+    let run: u64 = 0
+    let used: u64 = 0
+    for item in 1..r.index {
+        if interleaved && stream >= SPAN_MAX {
+            stream -= SPAN_MAX
+            continue
+        }
+        if run >= c.types.len() { fail .Placement }
+        r.placed.push((item, c.types[run].0))
+        stream += r.offsets[item + 1] - r.offsets[item]
+        used += 1
+        if used == c.types[run].1 {
+            run += 1
+            used = 0
+        }
+    }
+    if r.placed.len() != c.count { fail .Placement }
+}

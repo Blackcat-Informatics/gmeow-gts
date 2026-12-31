@@ -1,0 +1,59 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn plain_triple(mut line: std.bytes.Bytes, content: gts.FoldContent, id: u64) -> str fails { BadExpectation } {
+    let .Triple { subject, predicate, object } = content.terms[id] else { fail BadExpectation {} }
+    line.push_byte(3)
+    let s = simple_iri(mut line, content.terms[subject])?
+    let p = simple_iri(mut line, content.terms[predicate])?
+    let o = simple_iri(mut line, content.terms[object])?
+    "<<$s $p $o>>"
+}
+
+/// The example has one blank and no nested component. The three
+/// distinct tags already put the lines in canonical byte order.
+priv fn flat_result(mut out: std.bytes.Bytes, r: gts.Report, input: [u8]) -> bool fails { BadExpectation } {
+    let .Some(content) = r.content else { return false }
+    let .Some(stats) = r.labelling else { return false }
+    let .Present(digest) = r.content_digest else { return false }
+    if r.segments.len() != 1 || content.lines.len() != 3 || !content.nested_positions.is_empty() { return false }
+    let .Some(size) = r.segments[0].fold_size else { return false }
+    if size != 3 || stats.lines != size || stats.blank_nodes != 1 || !stats.guaranteed { return false }
+    let .Quad(q) = content.lines[0] else { return false }
+    let .Reifier { reifier, triple, graph } = content.lines[1] else { return false }
+    let .Annotation(a) = content.lines[2] else { return false }
+    if q.graph != .None || graph != .None || a.row.graph != .None || a.row.subject != reifier { return false }
+    let .Blank { source, position: .Some(0) } = content.terms[reifier] else { return false }
+    if source.view_of() != b"\x82\x00\x41r" { return false }
+    let seq = std.bytes.Bytes.new()
+    seq.push_u64_be(3)
+    seq.push_byte(0x40)
+    let s = simple_iri(mut seq, content.terms[q.subject])?
+    let p = simple_iri(mut seq, content.terms[q.predicate])?
+    let t = plain_triple(mut seq, content, q.object)?
+    seq.push_bytes(b"\x20\x41")
+    oracle_fixed(mut seq)
+    let u = plain_triple(mut seq, content, triple)?
+    seq.push_bytes(b"\x20\x42")
+    seq.push_u64_be(a.count)
+    oracle_fixed(mut seq)
+    let b = simple_iri(mut seq, content.terms[a.row.predicate])?
+    let c = simple_iri(mut seq, content.terms[a.row.object])?
+    seq.push_byte(0x20)
+    let oracle = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
+    oracle.update(seq)
+    let hex = std.enc.hex_str(digest)
+    let direct = std.enc.hex_str(oracle.finish())
+    if hex != direct || stats.weight + 8 != seq.len() { return false }
+    out.push_str(",\"result\":{\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"bytes\":${input.len()},\"size\":$size")
+    out.push_str(",\"refusal\":null,\"lines\":3,\"records\":0,\"nested_terms\":0,\"labelled\":${stats.lines},\"term_nodes\":[]")
+    out.push_str(",\"max_depth_of_a_triple_term\":1,\"weight\":${stats.weight},\"content_digest\":\"$hex\",\"guaranteed\":true")
+    out.push_str(",\"labelled_set\":[\"quad($s, $p, $t, -)\",\"reifier_binding(_:(0,r), $u, -)\",\"annotation(${a.count}, _:(0,r), $b, $c, -)\"]")
+    out.push_str(",\"blank_positions\":{\"_:(0,r)\":0},\"nested_candidates\":[0,0],\"oracle_guaranteed\":true")
+    out.push_str(",\"oracle_digest\":\"$direct\",\"Dnone\":\"$hex\",\"digest_without_6_2a\":\"$direct\"")
+    if !simple_walk(mut out, stats) { return false }
+    out.push_str("}")
+    true
+}

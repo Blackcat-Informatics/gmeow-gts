@@ -26,6 +26,31 @@ Record input, capacity and expected typed result. Consult the [fixture catalogue
 before adding a new case. The published engines use a separate corpus. For changes to those engines,
 regenerate their fixtures with `just check-vectors` and check engine agreement on the affected behavior.
 
+### Inspect ordinary locators
+
+The [locator description](scripts/v2_locator.toml) and its
+[evaluator](scripts/check_v2_locator.py) exercise [P1 §2.6](docs/v2/P1.md#26-the-locator)
+on five authenticated whole-read jobs. Run from the repository root.
+
+```sh
+uv run --project python --locked python scripts/check_v2_locator.py
+uv run --project python --locked pytest python/tests/test_v2_locator.py
+```
+
+Each JSON line identifies the specification commit, suite, input, registry, access
+and rules. Byte spans are absolute and exclude the end. Within each segment,
+`position` counts all top-level items from the opener. For a locator, `distance_span`
+includes the integer head and `argument_bytes` counts only its argument. Compare
+`target` with `selected`, the last eligible frame start in that segment. An invalid
+distance can have no target. The suffix probe returns a `candidate` or null.
+Only a forward walk can set `confirmed`. The torn sample illustrates why.
+
+The comparison checks segment extents, frame positions, spans and types, and
+ordered segment and file findings against the typed read records. The description
+supplies separate expectations for suffix probes, which the records omit.
+A mismatch exits unsuccessfully. These non-normative checks cover the selected
+locator rules only. They make no whole-reader conformance claim.
+
 ## Development
 
 Install the repository hook with `pre-commit install`. Run `just precommit` to check the staged files.
@@ -41,6 +66,44 @@ Install the DuckDB CLI for the Rust database cases and put an OpenSSL executable
 both P11 signature algorithms on `PATH`. CI provisions OpenSSL 4.1.1. To use the same provider,
 run `pixi exec --channel conda-forge --spec "openssl=4.1.1" -- just merge-check`.
 A failing command stops the gate and returns a nonzero exit status.
+
+### Dependency guidance for coding agents
+
+Crates can ship guidance that coding agents read. The `raf-skills.ttl` files in `rust` and
+`rust/fuzz` record the client directories and every approved guide by package, name and digest.
+Neither workspace has a direct locked dependency that offers guidance, so both files hold the
+client directories only.
+
+Use cargo-raf-census 0.12.0 for this setup, installed in a directory of its own. The version on
+`PATH` stays the one pinned in `rust/Cargo.toml`, which has no `discovery-skills` command and runs
+the checks, hooks and receipts. Run the following on Linux from the repository root.
+
+```bash
+cargo install --locked --version '=0.12.0' --root "$PWD/.stage/raf-setup" cargo-raf-census
+census="$PWD/.stage/raf-setup/bin/cargo-raf-census"
+parent="gmeow-gts=$PWD/rust"
+cargo fetch --locked --manifest-path rust/Cargo.toml
+cargo fetch --locked --manifest-path rust/fuzz/Cargo.toml
+"$census" discovery-skills --workspace rust
+"$census" discovery-skills --workspace rust/fuzz --local "$parent"
+"$census" discovery-skills --workspace rust --sync
+"$census" discovery-skills --workspace rust/fuzz --local "$parent" --sync
+```
+
+The first two `discovery-skills` commands list the guidance of the direct locked dependencies. The
+fuzz workspace depends on the parent crate by path and needs the `--local` grant. The `--sync`
+commands write `.agents/skills` and `.claude/skills` in each workspace. Git ignores these copies.
+A second sync changes no file.
+
+Repeat the discovery after a change to either `Cargo.lock`. Before approving a guide, read it and
+each of its references with `--dependency PACKAGE --open DIGEST`, then record the exact package,
+name and digest in that workspace's `raf-skills.ttl`. Remove the approval of a guide that is no
+longer offered. Sync refuses an approval that matches no offer.
+
+Sync always installs `raf-discovery`, which is part of Census and explains how to search for
+guidance. It is not guidance from a dependency and needs no approval. Its command names
+`cargo raf-census`; run the setup executable in its place. Installed files show only that the copies
+exist. Reload the client and check its skill list to see whether it uses them.
 
 ### Language coverage
 

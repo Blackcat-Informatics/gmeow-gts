@@ -164,7 +164,7 @@ serde_json = { workspace = true }
 # Match the development gates to the release of cargo-raf-census that captures
 # the Linux production Clippy receipt.
 raf-census = "=0.10.1"
-raf-workplan = "=0.10.0"
+raf-workplan = "=0.10.1"
 
 # Versions shared by more than one member are declared once, here.
 [workspace.dependencies]

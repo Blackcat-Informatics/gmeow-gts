@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// A candidate can affect scan order. An attested exclusion needs
+/// an authenticated covering signature and a verified comparison.
+@derive(Copy, Eq, Show)
+pub enum IndexLaw {
+    Candidate
+    ExclusionAttested
+}
+
+/// Filter construction leaves the writer unchanged on failure.
+@derive(Copy, Eq, Show)
+pub enum FilterRefusal {
+    EmptyPack
+    TooManyKeys
+    NoAssignment
+}
+
+priv fn put_target_fields(mut out: std.bytes.Bytes, t: UnitTarget) {
+    put_uint(mut out, t.position)
+    encode_option(mut out, t.member)
+    put_array(mut out, 2)
+    put_uint(mut out, 1)
+    put_bytes(mut out, t.digest)
+    put_uint(mut out, t.length)
+}
+
+priv fn write_filter(mut w: Writer, target: UnitTarget, f: UnitFilter, law: IndexLaw) {
+    let header = std.bytes.Bytes.new()
+    put_array(mut header, 6)
+    put_target_fields(mut header, target)
+    put_uint(mut header, 1)
+    put_uint(mut header, if law == .Candidate { 1 } else { 2 })
+    let payload = std.bytes.Bytes.new()
+    put_array(mut payload, 4)
+    put_uint(mut payload, f.seed)
+    put_uint(mut payload, f.length)
+    put_uint(mut payload, f.count)
+    put_bytes(mut payload, f.slots)
+    let _ = emit(mut w, STRING_INDEX, header, payload)
+}
+
+/// A slot of degree one determines the hash of its only remaining
+/// gram. Remove that gram from all three slots. Reverse removal order
+/// leaves the chosen slot free when its equation is solved.
+priv fn assign_slots(mut f: UnitFilter, keys: [u64]) -> bool {
+    let size = (f.count + 2) * f.length
+    let degree = Vec.filled<u64>(size, 0)
+    let hashes = Vec.filled<u64>(size, 0)
+    for key in keys {
+        let h = gram_hash(key, f.seed)
+        for i in gram_slots(f, h) {
+            degree[i] += 1
+            hashes[i] ^= h
+        }
+    }
+    let queue: Vec<u64> = []
+    for i in 0..size { if degree[i] == 1 { queue.push(i) } }
+    let order: Vec<(u64, u64)> = []
+    while (try queue.pop()).ok() is .Some(i) {
+        if degree[i] == 0 { continue }
+        let h = hashes[i]
+        order.push((i, h))
+        for j in gram_slots(f, h) {
+            degree[j] -= 1
+            hashes[j] ^= h
+            if degree[j] == 1 { queue.push(j) }
+        }
+    }
+    if order.len() != keys.len() { return false }
+    f.slots = Vec.filled<u8>(2 * size, 0)
+    while (try order.pop()).ok() is .Some(pair) {
+        let (i, h) = pair
+        let value = fingerprint_difference(f, h)
+        f.slots[2 * i] = (value & 255).to_u8()
+        f.slots[2 * i + 1] = (value >> 8).to_u8()
+    }
+    true
+}
+
+/// Size for at least four slots per three distinct keys, plus the two
+/// trailing segments. Retry cyclic assignments with a different seed.
+priv fn make_filter(d: [u8]) -> UnitFilter fails { FilterRefusal } {
+    let keys = substring_keys(d)
+    let n = keys.len()
+    if n > 4294967295 { fail .TooManyKeys }
+    let length: u64 = 4
+    while length * length < n { length *= 2 }
+    let size = n + (n + 2) / 3
+    let count = std.num.max(1u64, (size + length - 1) / length)
+    if count > 4294967295 / length - 2 { fail .TooManyKeys }
+    for seed in 0..16 {
+        let f = UnitFilter { seed, length, count, slots: [] }
+        if assign_slots(mut f, keys) && all_present(f, d) { return f }
+    }
+    fail .NoAssignment
+}
+
+/// Write a clear blob followed by a verified plain substring filter.
+/// Return its target tuple. A filter refusal writes neither frame.
+/// The filter permits tests of guessed bytes.
+pub fn Writer.searchable_blob(
+    mut w: Writer, bytes: [u8], media: Option<str>, law: IndexLaw,
+) -> UnitTarget fails { FilterRefusal } {
+    let filter = make_filter(bytes)?
+    make_room(mut w, 1)
+    let position = w.peaks.count - 1
+    let digest = w.blob(bytes, media)
+    let target = UnitTarget { position, digest, length: bytes.len() }
+    write_filter(mut w, target, filter, law)
+    target
+}
+
+/// Write a clear pack with a verified plain filter for every chunk
+/// and blob in directory order. An empty pack or a filter refusal
+/// writes no frame. The filters permit tests of guessed bytes.
+pub fn Writer.searchable_pack(
+    mut w: Writer, move p: Pack, law: IndexLaw,
+) -> Vec<UnitTarget> fails { FilterRefusal } {
+    if p.count == 0 { fail .EmptyPack }
+    let filters: Vec<UnitFilter> = []
+    for unit in p.locations {
+        filters.push(make_filter(p.bodies.view_of()[unit.start..unit.start + unit.length])?)
+    }
+    make_room(mut w, 1)
+    let position = w.peaks.count - 1
+    let targets: Vec<UnitTarget> = []
+    for unit in p.locations {
+        targets.push(UnitTarget {
+            position, member: .Some(unit.member), digest: unit.digest, length: unit.length,
+        })
+    }
+    let _ = write_pack(mut w, p)
+    for i in 0..targets.len() { write_filter(mut w, targets[i], filters[i], law) }
+    targets
+}

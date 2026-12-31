@@ -61,15 +61,15 @@ Classify every finding against the blocker and non-blocker lists in
 These items are useful for adoption, but do not delay rc1 when baseline
 conformance is ready unless they reveal one of the blockers above.
 
-| Deliverable | Tracking issue | Status | Release note |
-|---|---|---|---|
-| Third-party implementation guide | `#104` | | |
-| Benchmark suite and release report | `#105` | `just bench-release` and [`GTS-BENCHMARK-RELEASE-REPORT.md`](./GTS-BENCHMARK-RELEASE-REPORT.md) | |
-| GTS paper draft | `#106` | [`GTS-PAPER-DRAFT.md`](./GTS-PAPER-DRAFT.md) | Informative paper narrative; not normative spec text. |
-| Optional-standard profile completion | | | |
-| Database, Parquet, browser, object-store, range-fetch, MMR, replication, or advanced proof tooling | | | |
-| Future key-management or multi-recipient encryption envelopes | | | |
-| Neutral package aliases or standards-body submission | | | |
+| Deliverable | Status | Release note |
+|---|---|---|
+| Third-party implementation guide | | |
+| Benchmark suite and release report | `just bench-release` and [`GTS-BENCHMARK-RELEASE-REPORT.md`](./GTS-BENCHMARK-RELEASE-REPORT.md) | |
+| GTS paper draft | [`GTS-PAPER-DRAFT.md`](./GTS-PAPER-DRAFT.md) | Informative paper narrative; not normative spec text. |
+| Optional-standard profile completion | | |
+| Database, Parquet, browser, object-store, range-fetch, MMR, replication, or advanced proof tooling | | |
+| Future key-management or multi-recipient encryption envelopes | | |
+| Neutral package aliases or standards-body submission | | |
 
 ## 3. Instantané de l'environnement local
 

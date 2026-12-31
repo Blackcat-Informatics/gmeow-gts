@@ -1,0 +1,197 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// One item of the stream S of P5 §6.3, with both coordinate systems.
+@derive(Copy)
+priv struct ProtectedItem {
+    position: u64
+    start: u64
+    end: u64
+    offset: u64
+    passes: bool
+}
+
+/// Find the first item that contains a byte at or beyond the requested S-position.
+priv fn item_at(items: [ProtectedItem], start: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = items.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if items[mid].end <= start { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+priv fn passes_wire(f: FrameReport, e: Envelope) -> bool {
+    if f.link != .Linked { return false }
+    for issue in f.findings {
+        if issue.code == .MalformedValue && issue.step <= STEP_PAYLOAD { return false }
+    }
+    if e.storage is .Compressed { codec, known, check } { return f.stored == .Some(.Matches) }
+    f.payload == .Verified
+}
+
+priv fn placement(items: [ProtectedItem], span: ParitySpan) -> bool {
+    !items.is_empty() && ends_span(items[items.len() - 1], span)
+}
+
+/// A parity frame stands directly after the item that reaches the end of its span.
+priv fn ends_span(last: ProtectedItem, span: ParitySpan) -> bool {
+    last.start < span.end && span.end <= last.end && (span.end - span.first == SPAN_MAX || last.end == span.end)
+}
+
+priv fn mismatch(mut f: FrameReport, reason: Reason, count: u64) {
+    if count == 0 { return }
+    f.findings.push(Finding {
+        code: .ParityMismatch, position: .Some(f.position), reason: .Some(reason), count: .Some(count), step: STEP_PARITY,
+    })
+}
+
+priv fn repair_failed(mut f: FrameReport, reason: Reason) {
+    f.findings.push(Finding {
+        code: .RepairFailed, position: .Some(f.position), reason: .Some(reason), step: 9,
+    })
+}
+
+/// The table has passed the deterministic layout checks. Each entry consists of
+/// the one-byte head of a 16-byte string followed by the digest prefix.
+priv fn check_shards(
+    k: gts.hash.Contexts, d: [u8], items: [ProtectedItem], span: ParitySpan, extent: gts.cbor.Span,
+    frame: u64, mut repairs: Vec<Repair>, mut f: FrameReport,
+) -> bool {
+    if !placement(items, span) {
+        f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
+        return false
+    }
+    let payload = d[extent.from..extent.to]
+    let layout = shards_of(span.end - span.first)
+    let damaged: [u8; 1024] = [0; 1024]
+    let depth = layout.parity / 4
+    let unknowns: [u8; 16] = [0; 16]
+    let pos = span.first
+    let item = item_at(items, pos)
+    let data: u64 = 0
+    let unexplained: u64 = 0
+    let at = 1 + gts.cbor.head_size(layout.data)
+    let shard: [u8; 4096] = [0; 4096]
+    for i in 0..layout.data {
+        let passing = true
+        let used: u64 = 0
+        while used < layout.size && pos < span.end {
+            let part = items[item]
+            let n = std.num.min(std.num.min(part.end, span.end) - pos, layout.size - used)
+            let from = part.offset + (pos - part.start)
+            for j in 0..n { shard[used + j] = d[from + j] }
+            if !part.passes { passing = false }
+            used += n
+            pos += n
+            if pos == part.end { item += 1 }
+        }
+        for j in used..layout.size { shard[j] = 0 }
+        let hash = k.shard_hash(shard[..layout.size])
+        if hash[..16] != payload[at + 1..at + 17] {
+            damaged[i] = if passing { 2 } else { 1 }
+            unknowns[i % depth] += 1
+            data += 1
+            if passing { unexplained += 1 }
+        }
+        at += 17
+    }
+    let parity: Vec<u64> = []
+    at += gts.cbor.head_size(layout.parity)
+    let start = payload.len() - layout.parity * layout.size
+    for i in 0..layout.parity {
+        let p = start + i * layout.size
+        let hash = k.shard_hash(payload[p..p + layout.size])
+        if hash[..16] != payload[at + 1..at + 17] {
+            unknowns[i / 4] += 1
+            parity.push(i)
+        }
+        at += 17
+    }
+    mismatch(mut f, .DataShard, data)
+    mismatch(mut f, .ParityShard, parity.len())
+    if data > 0 && unexplained == data {
+        f.findings.push(Finding { code: .ParityStale, position: .Some(f.position), step: STEP_PARITY })
+        return false
+    }
+    if unexplained > 0 {
+        f.findings.push(Finding {
+            code: .ParityUnexplained, position: .Some(f.position), count: .Some(unexplained), step: STEP_PARITY,
+        })
+    }
+    if data == 0 && parity.is_empty() { return true }
+    for count in unknowns {
+        if count > 4 {
+            repair_failed(mut f, .TooManyErasures)
+            return true
+        }
+    }
+    repairs.push(solve_span(k, d, items, span, layout, damaged, parity, unknowns, extent, frame))
+    true
+}
+
+/// P5 §§6.6 and 6.7 use the final framing and P1 checks, before content and authentication.
+/// Retain item boundaries so transparent frames cost no stream bytes or extra data copies.
+priv fn check_protection(mut r: State, d: [u8], mut s: Segment) {
+    let repairs: Vec<Repair> = []
+    let judged = false
+    let first_passes = false
+    let ordinary = false
+    for i in 0..s.states.len() {
+        let state = s.states[i]
+        if is_parity(state.envelope) && !state.foreign_parity { judged = true }
+        if !ordinary && state.ordinary {
+            ordinary = true
+            first_passes = s.report.frames[i].link != .Broken
+        }
+    }
+    if !judged { return }
+    let items: Vec<ProtectedItem> = []
+    let length: u64 = 0
+    let covered = s.lengths[0]
+    let offset = s.report.offset
+    let frame: u64 = 0
+    let closing: u64 = 0
+    let span: u64 = 0
+    for pos in 0..s.lengths.len() {
+        let size = s.lengths[pos]
+        let include = true
+        let passes = pos == 0 && first_passes
+        if closing < s.closing.len() && s.closing[closing].position == pos {
+            include = false
+            closing += 1
+        } else if frame < s.states.len() && s.report.frames[frame].position == pos {
+            let state = s.states[frame]
+            include = state.ordinary
+            passes = passes_wire(s.report.frames[frame], state.envelope)
+            if span < s.spans.len() && s.spans[span].position == pos {
+                let range = s.spans[span]
+                if range.usable && state.envelope.payload is .Some(p) {
+                    if check_shards(r.keys, d, items, range, p, frame, mut repairs, mut s.report.frames[frame]) {
+                        covered = std.num.max(covered, range.end)
+                    }
+                    sort_findings(mut s.report.frames[frame].findings)
+                }
+                span += 1
+            }
+            frame += 1
+        }
+        if include {
+            items.push(ProtectedItem { position: pos, start: length, end: length + size, offset, passes })
+            length += size
+        }
+        offset += size
+    }
+    if !repairs.is_empty() { check_repairs(mut r, d, mut s, mut repairs) }
+    if length > covered {
+        let part = items[item_at(items, covered)]
+        s.report.findings.push(Finding {
+            code: .UnprotectedTail, offset: .Some(part.offset + (covered - part.start)), length: .Some(length - covered),
+            step: 10,
+        })
+        sort_findings(mut s.report.findings)
+    }
+}

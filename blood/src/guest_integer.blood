@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P12 integer evaluation. Wasm operands and results use the low
+/// bits of their declared width. Lua operands are signed 64-bit words.
+@derive(Copy,Eq)
+pub enum GuestWord { Wasm32, Wasm64, Lua }
+
+/// The integer operations that both guest languages share.
+@derive(Copy,Eq)
+pub enum IntegerOp { Add, Subtract, Negate, Multiply, Divide, Remainder, Left, Right }
+
+/// Evaluate one integer operation on bit patterns. The unsigned flag
+/// selects Wasm unsigned division, remainder and logical right shift.
+/// Lua always uses floor division and a logical right shift. None is a
+/// guest trap. Negate ignores the second operand. A trapping quotient does not prevent a separate remainder.
+pub fn GuestWord.eval(w: GuestWord,op: IntegerOp,x: u64,y: u64,unsigned: bool) -> Option<u64> {
+    let width: u64 = if w == .Wasm32 { 32 } else { 64 }
+    let mask = std.u64.MAX >> (64-width)
+    let a = x & mask
+    let b = y & mask
+    let sign = 1u64 << (width-1)
+    let lhs = (a ^ sign).wrapping_sub(sign).cast_signed()
+    let rhs = (b ^ sign).wrapping_sub(sign).cast_signed()
+    if op == .Left || op == .Right {
+        let left = op == .Left
+        let count = b % width
+        if w == .Lua {
+            count = rhs.unsigned_abs()
+            if count >= width { return .Some(0) }
+            if rhs < 0 { left = !left }
+        }
+        if left { return .Some((a << count) & mask) }
+        if w == .Lua || unsigned { return .Some(a >> count) }
+        return .Some((lhs >> count.to_i64()).cast_unsigned() & mask)
+    }
+    if op == .Add { return .Some(a.wrapping_add(b) & mask) }
+    if op == .Negate { return .Some(0u64.wrapping_sub(a) & mask) }
+    if op == .Subtract { return .Some(a.wrapping_sub(b) & mask) }
+    if op == .Multiply { return .Some(a.wrapping_mul(b) & mask) }
+    if b == 0 { return .None }
+    if w != .Lua && unsigned {
+        return .Some(if op == .Divide { a/b } else { a%b })
+    }
+    if a == sign && rhs == -1 {
+        if op == .Remainder { return .Some(0) }
+        return if w == .Lua { .Some(sign) } else { .None }
+    }
+    let value = if w == .Lua {
+        if op == .Divide { lhs.div_floor(rhs) } else { lhs.rem_floor(rhs) }
+    } else if op == .Divide { lhs/rhs } else { lhs%rhs }
+    .Some(value.cast_unsigned() & mask)
+}
+
+test "P12 guest words separate signed traps from remainders and handle negative shifts at both widths" {
+    let wasm = GuestWord.Wasm32
+    let lua = GuestWord.Lua
+    let top: u64 = 0x80000000
+    let minus = std.u64.MAX
+    assert wasm.eval(.Divide,top,minus,false) == .None
+    assert wasm.eval(.Remainder,top,minus,false) == .Some(0)
+    assert wasm.eval(.Divide,minus,2,true) == .Some(0x7fffffff)
+    assert wasm.eval(.Right,top,33,false) == .Some(0xc0000000)
+    assert wasm.eval(.Right,top,33,true) == .Some(0x40000000)
+    assert wasm.eval(.Negate,top,0,false) == .Some(top)
+    assert wasm.eval(.Multiply,top,2,false) == .Some(0)
+    assert wasm.eval(.Subtract,0,1,false) == .Some(0xffffffff)
+    assert lua.eval(.Right,minus,1,false) == .Some(std.i64.MAX.cast_unsigned())
+    assert lua.eval(.Right,1,minus,false) == .Some(2)
+    assert lua.eval(.Left,1,1u64 << 63,false) == .Some(0)
+    assert lua.eval(.Remainder,7,(-3i64).cast_unsigned(),false) == .Some((-2i64).cast_unsigned())
+    assert lua.eval(.Divide,7,(-3i64).cast_unsigned(),false) == .Some((-3i64).cast_unsigned())
+    for w in [wasm,GuestWord.Wasm64,lua] {
+        assert w.eval(.Divide,7,0,false) == .None && w.eval(.Remainder,7,0,false) == .None
+    }
+}

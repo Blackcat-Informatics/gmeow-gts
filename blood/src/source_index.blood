@@ -1,0 +1,173 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// A P5 §4.7 index in the final framing. Position counts items.
+/// The interval and ordinal count only ordinary frames.
+pub struct SourceIndex {
+    pub position: u64 = 0
+    pub ordinal: u64
+    pub first: u64
+    pub count: u64
+    pub family: u64
+    pub revision: u64
+    pub attested: bool
+    pub comparison: IndexComparison = .Unverified
+    priv frame: u64 = 0
+    priv payload: Vec<u8> = []
+    priv signer: Option<[u8; 32]> = .None
+}
+
+/// The ordinal counts records within a single ordinary frame.
+@derive(Copy, Eq, Hash, Show)
+pub struct SourceLocation {
+    pub position: u64
+    pub ordinal: u64
+}
+
+priv fn source_header(
+    d: [u8], ordinal: u64, ends: [u64; 6], foreign: bool,
+) -> SourceIndex fails { gts.cbor.Violation } {
+    let at: u64 = 0
+    gts.cbor.read_record(d, mut at, 5)?
+    let family = enumeration(d, mut at, 6, foreign)?
+    let revision = enumeration(d, mut at, 1, foreign)?
+    let attested = enumeration(d, mut at, 2, foreign)? == 2
+    let first = gts.cbor.read_uint(d, mut at)?
+    let count = positive(d, mut at)?
+    if first > ordinal || count > ordinal - first { refuse(0, .OutOfRange)? }
+    if first < ends[family - 1] { refuse(0, .UnorderedOrRepeated)? }
+    SourceIndex { first, count, family, revision, attested, ordinal }
+}
+
+@derive(Copy, Eq)
+priv struct Posting {
+    // Ordered keys occupy the first 17 bytes. The remaining bytes
+    // stay zero for the comparison of keys of the same family.
+    key: [u8; 32] = [0; 32]
+    location: SourceLocation = SourceLocation { position: 0, ordinal: 0 }
+}
+
+priv fn source_location_order(a: SourceLocation, b: SourceLocation) -> Ordering {
+    if a.position != b.position { return a.position.cmp(b.position) }
+    a.ordinal.cmp(b.ordinal)
+}
+
+priv fn posting_order(a: Posting, b: Posting) -> Ordering {
+    if a.key != b.key { return byte_order(a.key, b.key) }
+    source_location_order(a.location, b.location)
+}
+
+/// One pass over a posting stream, retaining only the current group.
+/// Neither the base nor the number of differences sizes a buffer.
+priv struct PostingCursor {
+    at: u64 = 0
+    groups: u64 = 0
+    active: bool = false
+    posting: Posting = Posting {}
+    base: u64 = 0
+    start: u64 = 0
+    left: u64 = 0
+    bitmap: Option<gts.cbor.Span> = .None
+    bit: u64 = 0
+    list_bytes: u64 = 0
+    differences: u64 = 0
+}
+
+priv fn start_group(
+    mut c: PostingCursor, claim: SourceIndex, p: [u8],
+) fails { gts.cbor.Violation } {
+    gts.cbor.read_record(p, mut c.at, 5)?
+    let start = c.at
+    let raw = gts.cbor.read_fixed(p, mut c.at, if claim.family == 6 { 17 } else { 32 })?
+    let key: [u8; 32] = [0; 32]
+    for i in 0..raw.len() { key[i] = p[raw.from + i] }
+    if c.active && precedes(key, c.posting.key) { refuse(start, .UnorderedOrRepeated)? }
+    let place = c.at
+    let position = gts.cbor.read_uint(p, mut c.at)?
+    if position < claim.first || position - claim.first >= claim.count { refuse(place, .OutOfRange)? }
+    if c.active && key == c.posting.key && position <= c.posting.location.position {
+        refuse(place, .UnorderedOrRepeated)?
+    }
+    c.base = gts.cbor.read_uint(p, mut c.at)?
+    c.posting = Posting { key, location: SourceLocation { position, ordinal: c.base } }
+    let dense = read_truth(p, c.at)?
+    c.at += 1
+    c.active = true
+    c.start = c.at
+    c.groups -= 1
+    c.bitmap = .None
+    if dense {
+        let span = gts.cbor.read_bytes(p, mut c.at)?
+        if span.len() == 0 || (p[span.from] & 1) == 0 || p[span.to - 1] == 0 {
+            refuse(c.start, .NotDeterministic)?
+        }
+        c.bitmap = .Some(span)
+        c.bit = 1
+        c.differences = 0
+        c.list_bytes = 0
+    } else {
+        c.left = gts.cbor.read_array(p, mut c.at)?
+    }
+}
+
+/// Yield one posting. At the end of each group compare the two
+/// deterministic lengths, including both possible CBOR heads.
+priv fn next_posting(
+    mut c: PostingCursor, claim: SourceIndex, p: [u8],
+) -> bool fails { gts.cbor.Violation } {
+    if !c.active {
+        c.groups = gts.cbor.read_array(p, mut c.at)?
+    } else if c.bitmap is .Some(span) {
+        while c.bit / 8 < span.len() {
+            let j = c.bit
+            c.bit += 1
+            if (p[span.from + j / 8] & (1u8 << (j % 8).to_u8())) == 0 { continue }
+            if j > std.u64.MAX - c.base { refuse(c.start, .OutOfRange)? }
+            let value = c.base + j
+            c.list_bytes += gts.cbor.head_size(value - c.posting.location.ordinal)
+            c.differences += 1
+            c.posting.location.ordinal = value
+            return true
+        }
+        if c.at - c.start >= c.list_bytes + gts.cbor.head_size(c.differences) {
+            refuse(c.start, .NotDeterministic)?
+        }
+    } else if c.left != 0 {
+        let start = c.at
+        let delta = gts.cbor.read_uint(p, mut c.at)?
+        if delta == 0 { refuse(start, .UnorderedOrRepeated)? }
+        if delta > std.u64.MAX - c.posting.location.ordinal { refuse(start, .OutOfRange)? }
+        c.posting.location.ordinal += delta
+        c.left -= 1
+        return true
+    } else {
+        let size = (c.posting.location.ordinal - c.base) / 8 + 1
+        if size + gts.cbor.head_size(size) < c.at - c.start { refuse(c.start, .NotDeterministic)? }
+    }
+    if c.groups == 0 {
+        exact_end(p, c.at)?
+        return false
+    }
+    start_group(mut c, claim, p)?
+    true
+}
+
+priv fn read_postings(mut claim: SourceIndex, p: [u8]) fails { gts.cbor.Violation } {
+    let cursor = PostingCursor {}
+    while next_posting(mut cursor, claim, p)? {}
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(p)
+    claim.payload = bytes.into_vec()
+}
+
+/// Reuse the R11 grammar for both R19 and selection. Only a completely
+/// admitted immutable payload can reach this path.
+priv fn advance_posting(mut cursor: PostingCursor, index: SourceIndex) -> bool {
+    let result = try { next_posting(mut cursor, index, index.payload)? }
+    assert result is .Ok(_)
+    result.ok() ?? false
+}

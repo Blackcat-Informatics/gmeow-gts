@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""`nquads → gts` inverse-of-fold transform (#14)."""
+"""`nquads → gts` inverse-of-fold transform."""
 
 from __future__ import annotations
 

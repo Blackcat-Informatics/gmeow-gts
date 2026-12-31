@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn endpoint(item: std.json.Cursor) -> gts.TypedValue fails { std.json.Bad, BadExpectation } {
+    let pair = item
+    if next_part(mut pair)?.as_u64()? != 2 { fail BadExpectation {} }
+    .Uint(next_part(mut pair)?.as_u64()?)
+}
+
+priv fn summary_test(selection: std.json.Cursor) -> gts.SummaryTest fails { std.json.Bad, BadExpectation } {
+    let fields = selection.field("test")?
+    let kind = selection.field("kind")?.as_u64()?
+    if kind == 1 {
+        let predicate = next_part(mut fields)?.as_str()?.clone()
+        let low = endpoint(next_part(mut fields)?)?
+        let high = endpoint(next_part(mut fields)?)?
+        return .Range { predicate, low, high }
+    }
+    if kind != 2 || next_part(mut fields)?.as_u64()? != 1 { fail BadExpectation {} }
+    .Member(gts.SummaryTerm.iri(next_part(mut fields)?.as_str()?))
+}

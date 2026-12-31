@@ -1,0 +1,147 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn opaque_name(reason: gts.Opaque) -> str {
+    match reason {
+        .Damaged => "damaged"
+        .Malformed => "malformed"
+        .UnknownFrameType => "unknown_frame_type"
+        .UnsupportedCritical => "unsupported_critical"
+        .Stopped => "stopped"
+        .ChainBreak => "chain_break"
+        .ExceedsCapacity => "exceeds_capacity"
+        .UnknownCodec => "unknown_codec"
+        .MissingKey => "missing_key"
+    }
+}
+
+priv fn fold_text(fold: gts.Fold) -> str {
+    match fold {
+        .Folded => "[\"folded\"]"
+        .NotContent => "[\"not_content\"]"
+        .Opaque(reason) => "[\"opaque\",\"${opaque_name(reason)}\"]"
+    }
+}
+
+priv fn link_word(link: gts.Link) -> str {
+    match link { .Linked => "linked", .Healed => "healed", .Broken => "broken" }
+}
+
+priv fn payload_word(state: gts.Payload) -> str {
+    match state { .Verified => "verified", .Damaged => "damaged", .Unchecked(_) => "unchecked" }
+}
+
+priv fn frame_list(mut out: std.bytes.Bytes, frames: [gts.FrameReport]) {
+    out.push_str("[")
+    for i in 0..frames.len() {
+        if i > 0 { out.push_str(",") }
+        let f = frames[i]
+        out.push_str("[${f.position},\"${link_word(f.link)}\",[\"${payload_word(f.payload)}\"")
+        if f.payload is .Unchecked(reason) {
+            let word = if reason == .UnknownCodec { "unknown_codec" } else { "exceeds_capacity" }
+            out.push_str(",\"$word\"")
+        }
+        out.push_str("],${fold_text(f.fold)}]")
+    }
+    out.push_str("]")
+}
+
+priv fn depth_finding(f: gts.FrameReport) -> bool {
+    for issue in f.findings {
+        if issue.reason == .Some(.NestingDepth) { return true }
+    }
+    false
+}
+
+/// P1 describes the first payload. A P3 leaf refusal instead
+/// identifies the frame in which the depth walk stops.
+priv fn frame_detail(
+    mut out: std.bytes.Bytes, report: gts.Report, shape: std.json.Cursor,
+) -> bool fails { std.json.Bad, std.Malformed } {
+    let segmented = shape.opt_field("segment")? is .Some(_)
+    for s in report.segments {
+        for f in s.frames {
+            if segmented && !depth_finding(f) { continue }
+            out.push_str("{\"position\":${f.position},\"payload_state\":\"${payload_word(f.payload)}\"")
+            if segmented { out.push_str(",\"segment\":${s.ordinal}") }
+            if shape.opt_field("opaque")? is .Some(_) {
+                if f.fold is .Opaque(reason) { out.push_str(",\"opaque\":\"${opaque_name(reason)}\"") }
+                else { out.push_str(",\"opaque\":null") }
+            }
+            if shape.opt_field("finding")? is .Some(row) {
+                out.push_str(",\"finding\":")
+                let found = for issue in f.findings {
+                    if !(issue.code is .MalformedValue | .UnsupportedCritical | .UnknownEnumerationValue)
+                        && issue.reason != .Some(.NestingDepth) { continue }
+                    out.push_str("[\"${issue.code.label()}\",")
+                    if issue.reason is .Some(r) { out.push_str("\"${r.label()}\"") }
+                    else { out.push_str("null") }
+                    out.push_str(",")
+                    if !file_members(mut out, issue, .Some(row))? { return false }
+                    out.push_str("]")
+                    break true
+                } else { false }
+                if !found { out.push_str("null") }
+            }
+            if shape.opt_field("no_depth_finding")? is .Some(_) {
+                out.push_str(",\"no_depth_finding\":${!depth_finding(f)}")
+            }
+            out.push_str("}")
+            return true
+        }
+    }
+    false
+}
+
+/// Measure the first decoded payload in a fresh CBOR root. The
+/// wire walk includes storage wrappers and has a separate depth.
+priv fn payload_depth(input: [u8], cap: gts.Capacity) -> Option<u64> {
+    let wire = gts.ForwardWire.new(cap)
+    let frames = gts.ForwardFrames.new(0, cap)
+    let credit = gts.ForwardRecovery.new(cap)
+    let at: u64 = 0
+    while at < input.len() {
+        let .Ok(.Some(item)) = try { wire.next(input, mut at)? } else { return .None }
+        let result: Option<gts.FrameStep> = try { frames.step(item, wire.item_count() == cap.items_per_read, mut credit)? }
+        let .Some(step) = result else { return .None }
+        if step.arrivals.scan is .Some(_) { return .None }
+        if step.payload is .None { continue }
+        let depth: Option<u64> = .None
+        let _ = frames.with_verified({ bytes =>
+            let walk = gts.cbor.Framer.new()
+            let pos: u64 = 0
+            if walk.consume(bytes, mut pos) == .Complete && pos == bytes.len() {
+                depth = .Some(walk.greatest_depth())
+            }
+        })
+        return depth
+    }
+    .None
+}
+
+priv fn item_list(mut out: std.bytes.Bytes, input: [u8], cap: gts.Capacity) -> bool {
+    let wire = gts.ForwardWire.new(cap)
+    let at: u64 = 0
+    out.push_str("[")
+    while at < input.len() {
+        let .Ok(.Some(item)) = try { wire.next(input, mut at)? } else { return false }
+        let p: u64 = 0
+        if try { gts.cbor.read_array(item.prefix, mut p)? } is .Err(_) { return false }
+        let .Ok(kind) = try { gts.cbor.read_uint(item.prefix, mut p)? } else { return false }
+        let name = match kind {
+            1 => "header"
+            2 => "frame"
+            3 => "locator"
+            4 => "offsets"
+            5 => "resync"
+            _ => { return false }
+        }
+        if item.offset > 0 { out.push_str(",") }
+        out.push_str("\"$name\"")
+    }
+    out.push_str("]")
+    true
+}

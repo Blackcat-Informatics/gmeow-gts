@@ -1,0 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+Package {
+    name: "extract"
+    deps: [Dep { name: "gts", source: .Path { path: ".." }, caps: [] }]
+    caps: [.Random]
+    test_caps: [.Env, .Fs]
+    ffi: Ffi { symbols: [
+        "openat", "mkdirat", "unlinkat", "renameat2", "linkat", "symlinkat", "readlinkat", "mknodat", "statx",
+        "getdents64", "read", "write", "fsync", "close", "fchmod", "fchown", "fchownat", "futimens", "utimensat",
+        "geteuid", "getegid",
+    ] }
+}

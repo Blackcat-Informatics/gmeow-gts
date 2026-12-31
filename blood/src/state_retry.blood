@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A locked working segment. Recheck authorization against the complete
+/// request before flushing. Reread the dedicated segment from storage
+/// after the barrier succeeds. Keep the exclusive lock through verification.
+pub service RetryStorage {
+    fn authorized(release: [u8;32],definition: AssetPin,request: [u8;32]) -> bool
+    fn barrier() -> bool
+    fn reread() -> Option<Vec<u8>>
+}
+
+/// The step that left a retry without an answer.
+@derive(Copy,Eq,Show)
+pub enum RetryDiagnostic { Authority,Barrier,Read,Recovery(RecoveryError),Unmatched }
+
+/// The outcome of an uncertain publication. `Committed` holds the generation that the request
+/// produced.
+@derive(Copy,Eq,Show)
+pub enum RetryResult { Committed(u64),Conflict,Indeterminate(RetryDiagnostic) }
+
+/// Read the complete locked segment. A device failure prevents selection
+/// even when one intact decision was already read.
+pub fn read_clear(l: ClearLayout) -> RecoveredImage needs { RetryStorage } fails { RecoveryError } {
+    let .Some(bytes) = RetryStorage.reread() else { fail .Unavailable }
+    recover_clear(bytes,l)?
+}
+
+/// Resolve an uncertain clear publication without the ability to write,
+/// execute guest code or release effects. Supply the admitted layout and
+/// the original request identity. Only a verified match proves commitment.
+pub fn retry_clear(l: ClearLayout,expected: u64,invocation: [u8;32],request: [u8;32]) -> RetryResult needs { RetryStorage } {
+    let pin = AssetPin { digest: l.definition,length: l.definition_bytes }
+    if !RetryStorage.authorized(l.release,pin,request) { return .Indeterminate(.Authority) }
+    if !RetryStorage.barrier() { return .Indeterminate(.Barrier) }
+    let state = read_clear(l) catch {
+        RecoveryError.Unavailable => { return .Indeterminate(.Read) }
+        e => { return .Indeterminate(.Recovery(e)) }
+    }
+    if invocation == [0u8;32] || state.invocation != invocation { return .Indeterminate(.Unmatched) }
+    if state.request != request { return .Conflict }
+    if state.generation == 0 || state.generation-1 != expected { return .Indeterminate(.Unmatched) }
+    .Committed(state.generation)
+}
+
+/// A new candidate, or the outcome of a request that was already submitted.
+pub enum ClearSubmission { Prepared(ClearCandidate),Retry(RetryResult) }
+
+/// Submit an ordinary authorized update under the exclusive lock.
+/// Only a fresh request can return a candidate. A matching retry must
+/// cross the same barrier as recovery after an uncertain publication.
+pub fn submit_clear(d: [u8],l: ClearLayout,u: ClearUpdate) -> ClearSubmission needs { RetryStorage } fails { RecoveryError } {
+    let candidate = prepare_clear(d,l,u) catch {
+        RecoveryError.RetryRequired => { return .Retry(retry_clear(l,u.expected,u.invocation,u.request)) }
+        e => { fail e }
+    }
+    .Prepared(move candidate)
+}
+
+priv layer Restart(bytes: [u8],grant: bool,flush: bool,readable: bool): RetryStorage {
+    let calls: Atomic<u64> = Atomic.new(0u64)
+    fn authorized(release: [u8;32],definition: AssetPin,request: [u8;32]) -> bool {
+        let _ = calls.fetch_add(1,.Relaxed)
+        grant && release == [1u8;32] && definition.digest == [2u8;32] && request != [0u8;32]
+    }
+    fn barrier() -> bool { calls.fetch_add(1,.Relaxed) == 1 && flush }
+    fn reread() -> Option<Vec<u8>> {
+        if calls.fetch_add(1,.Relaxed) != 2 || !readable { return .None }
+        let copy: Vec<u8> = []
+        for byte in bytes { copy.push(byte) }
+        .Some(move copy)
+    }
+}
+
+test "P12 recovery only requires a barrier and a matching decision after restart" {
+    let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 37,
+        initial: AssetPin.of(b"\x00").digest,pages: [1],
+        fields: [StateField { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
+    let d = initialize_clear(l,b"\x00")?
+    let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: [1] }
+    let next = prepare_clear(d,l,u)?
+    let bytes = next.segment
+    for item in [(false,false,false,RetryDiagnostic.Authority),(true,false,false,.Barrier),(true,true,false,.Read)] {
+        let result = provide { Restart(bytes,item.0,item.1,item.2) } { retry_clear(l,0,u.invocation,u.request) }
+        assert result == .Indeterminate(item.3)
+        let ordinary = provide { Restart(bytes,item.0,item.1,item.2) } { submit_clear(bytes,l,u)? }
+        assert ordinary is .Retry(status) && status == result
+    }
+    let good = provide { Restart(bytes,true,true,true) } { retry_clear(l,0,u.invocation,u.request) }
+    assert good == .Committed(1)
+    let stale = provide { Restart(bytes,true,true,true) } { retry_clear(l,1,u.invocation,u.request) }
+    assert stale == .Indeterminate(.Unmatched)
+    let conflict = provide { Restart(bytes,true,true,true) } { retry_clear(l,0,u.invocation,[5;32]) }
+    assert conflict == .Conflict
+    let zero = provide { Restart(bytes,true,true,true) } { retry_clear(l,0,[0;32],u.request) }
+    assert zero == .Indeterminate(.Unmatched)
+    let lost = provide { Restart(d,true,true,true) } { retry_clear(l,0,u.invocation,u.request) }
+    assert lost == .Indeterminate(.Unmatched)
+    let f = clear_file(bytes,l)?
+    bytes[f.slots[2].payload+8] ^= 1
+    let corrupt = provide { Restart(bytes,true,true,true) } { retry_clear(l,0,u.invocation,u.request) }
+    assert corrupt == .Indeterminate(.Recovery(.Invalid))
+}

@@ -1,0 +1,78 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The corpus supplies post-substitution digests. Resolve them to
+/// the probe vocabulary, including the absent IRI and quoted triple,
+/// so every probe uses the public term path.
+priv fn probe_term(mut request: gts.SourceRequest, word: str) fails { BadExpectation } {
+    let n = request.terms.len()
+    for text in ["urn:s", "urn:p", "urn:r", "urn:a", "urn:absent"] {
+        if std.enc.hex_str(gts.SummaryTerm.iri(text).key()) == word {
+            request.terms.push(.Iri(text.clone()))
+            request.slots.push(n)
+            return
+        }
+    }
+    let dt = "http://www.w3.org/2001/XMLSchema#integer"
+    let .Some(seven) = gts.SummaryTerm.literal("7", 1, dt) else { fail BadExpectation {} }
+    request.terms.push(.Literal { lexical: "7", form: 1, qualifier: dt })
+    if std.enc.hex_str(seven.key()) == word {
+        request.slots.push(n)
+        return
+    }
+    let .Some(triple) = gts.SummaryTerm.triple(gts.SummaryTerm.iri("urn:s"), gts.SummaryTerm.iri("urn:p"), seven)
+        else { fail BadExpectation {} }
+    if std.enc.hex_str(triple.key()) != word { fail BadExpectation {} }
+    request.terms.push(.Iri("urn:s"))
+    request.terms.push(.Iri("urn:p"))
+    request.terms.push(.Triple { subject: n + 1, predicate: n + 2, object: n })
+    request.slots.push(n + 3)
+}
+
+priv fn source_endpoint(item: std.json.Cursor) -> gts.TypedValue fails { std.json.Bad, BadExpectation } {
+    let fields = item
+    if next_part(mut fields)?.as_u64()? != 3 { fail BadExpectation {} }
+    let n = next_part(mut fields)?.as_i64()?
+    .Int { negative: n < 0, argument: if n < 0 { (-1i64 - n).to_u64() } else { n.to_u64() } }
+}
+
+priv fn source_request(c: std.json.Cursor, result: std.json.Cursor) -> gts.SourceRequest fails {
+    std.json.Bad, BadExpectation,
+} {
+    let position = if c.opt_field("item")? is .Some(item) { item.as_u64()? } else { result.field("item")?.as_u64()? }
+    let request = gts.SourceRequest { segment: 0, position, byte_limit: 65536, location_limit: 65536, query: .Term }
+    if c.opt_field("location_limit")? is .Some(value) { request.location_limit = value.as_u64()? }
+    if c.opt_field("byte_limit")? is .Some(value) { request.byte_limit = value.as_u64()? }
+    let fields = c.field("test")?
+    let tag = next_part(mut fields)?
+    if tag.kind()? == .Array {
+        request.query = .Range { low: source_endpoint(tag)?, high: source_endpoint(next_part(mut fields)?)? }
+        return move request
+    }
+    let word = tag.as_str()?
+    if word == "hide" {
+        let pair = next_part(mut fields)?
+        let kind = next_part(mut pair)?.as_u64()?
+        request.query = .Hide { kind, target: .None }
+        let body = next_part(mut pair)?
+        if kind == 7 {
+            for i in 0..3 { probe_term(mut request, next_part(mut body)?.as_str()?)? }
+            let graph = next_part(mut body)?
+            if next_part(mut graph)?.as_u64()? != 1 { fail BadExpectation {} }
+        } else if kind == 3 { probe_term(mut request, body.as_str()?)? }
+        else { fail BadExpectation {} }
+    } else {
+        if word == "part" { request.query = .Part(next_part(mut fields)?.as_u64()?) }
+        else if word == "def" { request.query = .Definition }
+        else if word == "in" || word == "out" {
+            if word == "in" { request.query = .Incoming } else { request.query = .Outgoing }
+            let graph = next_part(mut fields)?.as_str()?
+            if graph != "" { probe_term(mut request, graph)? }
+        } else if word != "term" { fail BadExpectation {} }
+        while fields.next_elem()? is .Some(slot) { probe_term(mut request, slot.as_str()?)? }
+    }
+    move request
+}

@@ -1,0 +1,652 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn seeded(byte: u8) -> SigningKey {
+    let seeds: [u8; 64] = [0; 64]
+    for i in 0..64 { seeds[i] = byte }
+    SigningKey.from_seeds(mut seeds)
+}
+
+/// Every check of the evidence and stream profiles, with one trusted key.
+priv fn custody_read(d: [u8], held: [HeldKey]) -> Report fails { ReadStopped } {
+    let checks = ProfileChecks.new()
+    let _ = checks.select(2, 8)
+    let _ = checks.select(3, 2)
+    let keys = VerificationKeys {}
+    for key in held {
+        keys.trusted_keys.push(key.key_id)
+        keys.held_keys.push(key.clone())
+    }
+    read_with_keys(d, ReadOptions { profiles: checks, capacity: Capacity { cryptographic_units: 65536 } }, keys)?
+}
+
+/// Findings above information, over the whole report.
+priv fn faults(r: Report) -> Vec<Finding> {
+    let list: Vec<Finding> = []
+    for f in r.findings { if !f.is_information() { list.push(f.clone()) } }
+    for s in r.segments {
+        for f in s.findings { if !f.is_information() { list.push(f.clone()) } }
+        for frame in s.frames {
+            for f in frame.findings { if !f.is_information() { list.push(f.clone()) } }
+        }
+    }
+    list
+}
+
+priv fn commit_positions(s: SegmentReport) -> Vec<u64> {
+    let list: Vec<u64> = []
+    for f in s.frames { if f.frame_type == .Some(COMMIT) { list.push(f.position) } }
+    list
+}
+
+priv fn blobs(mut w: Writer, n: u64) { for _ in 0..n { let _ = w.blob(b"x", .None) } }
+
+test "PF-evidence every commit of a written segment stands within the cadence and authenticates" {
+    let key = seeded(12)
+    defer key.wipe()
+    let held = [key.held_key()]
+    for n in [0u64, 1, 1024, 1025, 2049] {
+        let e = EvidenceWriter.new(key)
+        e.write({ w => blobs(mut w, n) })
+        let bytes = e.finish_deterministic(key, .Commit)?
+        assert bytes[3] == 3
+        let r = custody_read(bytes, held)?
+        assert faults(r).is_empty() && r.end == .AtAuthenticatedCommit
+        let s = r.segments[0]
+        assert s.profile == .Some(2) && s.registry_version == .Some(3) && s.authenticity == .Authenticated
+        let expected: Vec<u64> = []
+        let left = n
+        let at: u64 = 0
+        while left > 1024 {
+            at += 1025
+            expected.push(at)
+            left -= 1024
+        }
+        expected.push(at + left + 1)
+        assert commit_positions(s) == expected
+        for f in s.frames {
+            assert f.signatures.len() == (if f.frame_type == .Some(COMMIT) { 1 } else { 0 })
+            for sig in f.signatures { assert sig.algorithm == 2 && sig.authenticated }
+        }
+    }
+}
+
+test "PF-evidence closes on a signed commit followed only by the closing items" {
+    let key = seeded(12)
+    defer key.wipe()
+    let held = [key.held_key()]
+    for closing in [SegmentClose.Commit, .Index, .IndexParity] {
+        let e = EvidenceWriter.new(key)
+        e.write({ w => blobs(mut w, 3) })
+        let r = custody_read(e.finish_deterministic(key, closing)?, held)?
+        assert faults(r).is_empty()
+        let frames = r.segments[0].frames
+        assert frames[3].frame_type == .Some(COMMIT) && frames[3].authenticated
+        let kinds: Vec<u64> = []
+        for i in 4..frames.len() {
+            if frames[i].frame_type is .Some(kind) { kinds.push(kind) }
+        }
+        let expected: Vec<u64> = match closing {
+            .Commit => []
+            .Index => [STRUCTURAL_INDEX]
+            .IndexParity => [STRUCTURAL_INDEX, PARITY]
+        }
+        assert kinds == expected
+        // The offsets item and the locator are the only items that are not frames.
+        let others = r.segments[0].items - 1 - frames.len()
+        assert others == (if closing == .Commit { 0 } else { 2 })
+    }
+}
+
+test "PF-evidence a second signer keeps every reserved signature in key order" {
+    let a = seeded(12)
+    defer a.wipe()
+    let b = seeded(13)
+    defer b.wipe()
+    let held = [a.held_key(), b.held_key()]
+    for swapped in [false, true] {
+        let e = if swapped { EvidenceWriter.new(b) } else { EvidenceWriter.new(a) }
+        e.write({ w =>
+            let _ = w.blob(b"x", .None)
+            let _ = w.commit()
+            if swapped { w.sign_last_deterministic(a)? } else { w.sign_last_deterministic(b)? }
+            let _ = w.blob(b"y", .None)
+        })?
+        let bytes = if swapped { e.finish_deterministic(b, .Commit)? } else { e.finish_deterministic(a, .Commit)? }
+        let r = custody_read(bytes, held)?
+        assert faults(r).is_empty()
+        let frames = r.segments[0].frames
+        assert frames[1].signatures.len() == 2 && frames[3].signatures.len() == 1
+        for sig in frames[1].signatures { assert sig.authenticated && sig.algorithm == 2 }
+    }
+}
+
+test "PF-evidence releases no bytes under another key and signs hedged by default" {
+    let a = seeded(12)
+    defer a.wipe()
+    let b = seeded(13)
+    defer b.wipe()
+    let refused = EvidenceWriter.new(a)
+    let wrong = false
+    let none = refused.finish_deterministic(b, .Commit) catch {
+        SignRefusal.WrongKey => {
+            wrong = true
+            []
+        }
+        e => { fail e }
+    }
+    assert wrong && none.is_empty()
+    let plain = EvidenceWriter.new(a).finish_deterministic(a, .Commit)?
+    let hedged = provide { std.sys.Random.Fixed } { EvidenceWriter.new(a).finish(a, .Commit)? }
+    assert hedged.len() == plain.len() && hedged != plain
+    assert faults(custody_read(hedged, [a.held_key()])?).is_empty()
+}
+
+test "PF-evidence an appended segment names the head and successor ordinal of the segment before it" {
+    let key = seeded(12)
+    defer key.wipe()
+    let held = [key.held_key()]
+    let file = EvidenceWriter.new(key).finish_deterministic(key, .Commit)?
+    for n in 1..4 {
+        let head = read(file, ReadOptions {})?.predecessor
+        let e = EvidenceWriter.for_append(mut file, ReadOptions {}, [], key)?
+        e.write({ w => blobs(mut w, 1) })
+        let suffix = e.finish_deterministic(key, .Commit)?
+        let expected = std.bytes.Bytes.new()
+        expected.push_bytes(b"\x87\x01\x02\x03\x01\x82\x02\x02\x81\x01\x82\x02\x82")
+        let .Some(p) = head else { fail BadIndexFixture {} }
+        put_bytes(mut expected, p.head)
+        put_uint(mut expected, n)
+        assert suffix[..expected.len()] == expected
+        append(mut file, suffix)
+        let r = custody_read(file, held)?
+        assert r.segments.len() == n + 1 && faults(r).is_empty()
+    }
+}
+
+test "PF-evidence a writer that fills a torn item marks the item and exactly its filler" {
+    let key = seeded(12)
+    defer key.wipe()
+    let held = [key.held_key()]
+    let e = EvidenceWriter.new(key)
+    e.write({ w => blobs(mut w, 1) })
+    let file = e.finish_deterministic(key, .Commit)?
+    let start = file.len()
+    let other = Writer.new()
+    let at = other.out.len()
+    let _ = other.blob(b"torn body", .None)
+    let item = other.finish()
+    append(mut file, item[at..item.len() - 4])
+    let length = file.len()
+    let pad = read(file, ReadOptions {})?.filler
+    assert pad > 0
+    // Advice that has to be dropped to fit the item never displaces the two marks.
+    let advice = Vec.filled(64, HostileMark { strains: 2, target: .Bytes { offset: 0, length: 1 } })
+    let next = EvidenceWriter.for_append(mut file, ReadOptions {}, advice, key)?
+    let suffix = next.finish_deterministic(key, .Commit)?
+    for i in 0..pad { assert suffix[i] == 0 }
+    let filler = std.bytes.Bytes.new()
+    filler.push_bytes(b"\x82\x03")
+    put_target(mut filler, length, pad)
+    let defect = std.bytes.Bytes.new()
+    defect.push_bytes(b"\x85\x02")
+    put_target(mut defect, start, length - start)
+    put_uint(mut defect, FindingCode.TornTail.code())
+    defect.push_bytes(b"\x81\x01\x01")
+    for mark in [filler, defect] {
+        let seen: u64 = 0
+        for i in 0..suffix.len() - mark.len() {
+            if suffix[i..i + mark.len()] == mark { seen += 1 }
+        }
+        assert seen == 1
+    }
+    append(mut file, suffix)
+    let r = custody_read(file, held)?
+    assert r.segments.len() == 2 && r.segments[1].profile == .Some(2) && r.segments[1].opener is .Resync { .. }
+    let own = violation(2, 1, .None, .None)
+    assert !r.segments[1].findings.contains(own)
+    for f in r.segments[1].frames { assert f.authenticated }
+}
+
+test "PF-evidence every written suppress frame stands under a signed commit" {
+    let key = seeded(12)
+    defer key.wipe()
+    let held = [key.held_key()]
+    let e = EvidenceWriter.new(key)
+    e.write({ w =>
+        w.iri_graph(IriGraph {
+            iris: ["s", "p", "o"], quads: [Quad { subject: 0, predicate: 1, object: 2, graph: .None }],
+        })?
+        suppress_term(mut w, b"\x82\x01\x00")
+    })?
+    let bytes = e.finish_deterministic(key, .Index)?
+    let r = custody_read(bytes, held)?
+    assert faults(r).is_empty()
+    assert r.segments[0].frames[2].frame_type == .Some(7) && r.segments[0].frames[2].authenticated
+    // Without trust the same file has a suppression that nothing authenticates.
+    let stranger = custody_read(bytes, [])?
+    assert stranger.segments[0].findings.contains(violation(2, 7, .None, .Some(1)))
+}
+
+test "PF-evidence and PF-stream change only the header of a canonical file and refuse no long fold" {
+    for (profile, check, cadence) in [(2u64, 2u64, 1024u64), (3, 1, 200)] {
+        for over in [false, true] {
+            let w = Writer.new()
+            for i in 0..cadence + (if over { 1 } else { 0 }) {
+                let name = std.bytes.Bytes.new()
+                put_uint(mut name, i)
+                let _ = w.external(name, .None)
+            }
+            let _ = w.commit()
+            let source = w.finish()
+            let .Written(a) = compact(source, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+            let .Written(b) = compact(source, ReadOptions {}, CompactOptions { profile: .Some(profile) })?.result else {
+                fail BadIndexFixture {}
+            }
+            let x = read(a, ReadOptions {})?
+            let y = custody_read(b, [])?
+            assert y.segments[0].profile == .Some(profile) && x.content_digest == y.content_digest
+            assert y.segments[0].canonical_result.structure == .Verified
+            let kinds: Vec<Option<u64>> = []
+            let others: Vec<Option<u64>> = []
+            for f in x.segments[0].frames { if !f.transparent { kinds.push(f.frame_type) } }
+            for f in y.segments[0].frames { if !f.transparent { others.push(f.frame_type) } }
+            assert kinds == others && commit_positions(y.segments[0]).len() == 1
+            let long = false
+            for f in y.segments[0].frames {
+                for g in f.findings {
+                    if g.subject == .Some(.ProfileCheck { profile, check }) && g.code == .ProfileViolation { long = true }
+                }
+            }
+            let ordinary = commit_positions(y.segments[0])[0] - 1
+            assert long == (ordinary > cadence) && ordinary >= cadence
+            if over { assert long }
+        }
+    }
+}
+
+test "PF-evidence the worked findings have the printed 22 and 27 bytes" {
+    let a = std.bytes.Bytes.new()
+    violation(2, 5, .Some(7), .None).encode(mut a)
+    assert a == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x02\x82\x02\x05\x82\x02\x07\x81\x01\x81\x01\x81\x01"
+    let b = std.bytes.Bytes.new()
+    violation(2, 2, .Some(1025), .Some(1030)).encode(mut b)
+    assert b == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x02\x82\x02\x02\x82\x02\x19\x04\x01\x81\x01\x81\x01\x82\x02\x19\x04\x06"
+    assert a.len() == 22 && b.len() == 27
+    let w = evidence_writer()
+    for _ in 0..1030 { let _ = w.external(b"source", .None) }
+    let _ = w.commit()
+    let r = custody_read(w.finish(), [])?
+    assert r.segments[0].frames[1024].findings.contains(violation(2, 2, .Some(1025), .Some(1030)))
+}
+
+test "PF-stream every written commit stands within the cadence and every full span has its parity" {
+    for n in [0u64, 200, 201, 401] {
+        for indexed in [false, true] {
+            let s = StreamWriter.new()
+            s.write({ w => blobs(mut w, n) })
+            let r = custody_read(s.finish(indexed)?, [])?
+            assert faults(r).is_empty()
+            assert r.segments[0].profile == .Some(3) && r.segments[0].registry_version == .Some(3)
+            let list = commit_positions(r.segments[0])
+            assert list[0] == std.num.min(n, 200) + 1
+            assert list.len() == (if n <= 200 { 1 } else { (n + 199) / 200 })
+        }
+    }
+    let s = StreamWriter.new()
+    s.write({ w =>
+        let _ = w.blob(Vec.filled<u8>(2 * SPAN_MAX, 71), .None)
+        let _ = w.blob(b"after", .None)
+    })
+    let r = custody_read(s.finish(true)?, [])?
+    assert faults(r).is_empty()
+    let kinds: Vec<u64> = []
+    for f in r.segments[0].frames { if f.frame_type is .Some(kind) { kinds.push(kind) } }
+    // Two full spans follow the item that reaches them. The short span follows the index.
+    assert kinds == [BLOB, PARITY, PARITY, BLOB, COMMIT, STRUCTURAL_INDEX, PARITY]
+}
+
+test "PF-stream a cadence commit before a recorded frame leaves its ordinal exact" {
+    for before in 197..202 {
+        let s = StreamWriter.new()
+        s.write({ w =>
+            for _ in 0..before { let _ = w.external(b"x", .None) }
+            let _ = w.searchable_blob(b"searchable", .None, .Candidate)?
+            w.iri_graph(IriGraph {
+                iris: ["urn:a"], quads: [Quad { subject: 0, predicate: 0, object: 0, graph: .None }],
+            })?
+        })?
+        let r = custody_read(s.finish(true)?, [])?
+        assert faults(r).is_empty() && r.segments[0].unit_indexes.len() == 1
+    }
+}
+
+test "PF-stream an appended segment keeps the lineage and the cadence" {
+    let file = StreamWriter.new().finish(false)?
+    let s = StreamWriter.for_append(mut file, ReadOptions {}, [])?
+    s.write({ w => blobs(mut w, 201) })
+    append(mut file, s.finish(true)?)
+    let r = custody_read(file, [])?
+    assert r.segments.len() == 2 && r.segments[1].profile == .Some(3) && faults(r).is_empty()
+    assert commit_positions(r.segments[1]).len() == 2
+}
+
+/// A linked commit whose count or root is false. No writer method produces one.
+priv fn false_commit(mut w: Writer, count: bool) {
+    let content = std.bytes.Bytes.new()
+    put_array(mut content, 2)
+    put_uint(mut content, w.peaks.count - (if count { 0 } else { 1 }))
+    let root = range_root(w.peaks)
+    if !count { root[0] ^= 1 }
+    put_bytes(mut content, root)
+    let _ = emit(mut w, COMMIT, content, b"")
+}
+
+priv fn has_code(findings: [Finding], code: FindingCode) -> bool {
+    for f in findings { if f.code == code { return true } }
+    false
+}
+
+test "PF-evidence a trusted signature on a commit with a false count or root authenticates nothing" {
+    let key = seeded(12)
+    defer key.wipe()
+    let held = [key.held_key()]
+    for count in [false, true] {
+        let w = evidence_writer()
+        for _ in 0..1024 { let _ = w.external(b"source", .None) }
+        false_commit(mut w, count)
+        w.sign_last_deterministic(key)?
+        let _ = w.external(b"source", .None)
+        let _ = w.commit()
+        w.sign_last_deterministic(key)?
+        let frames = custody_read(w.finish(), held)?.segments[0].frames
+        let bad = frames[1024]
+        assert has_code(bad.findings, if count { .CommitCountMismatch } else { .CommitRootMismatch })
+        assert bad.findings.contains(violation(2, 5, .Some(1025), .None)) && !bad.signatures[0].authenticated
+        // The interval runs through the false commit, which is its 1025th frame.
+        assert bad.findings.contains(violation(2, 2, .Some(1025), .Some(1026)))
+        assert frames[1026].authenticated
+    }
+}
+
+test "PF-evidence an untrusted, unverified or invalid pinned signature stands beside its own check" {
+    let key = seeded(12)
+    defer key.wipe()
+    let e = EvidenceWriter.new(key)
+    e.write({ w => blobs(mut w, 6) })
+    let bytes = e.finish_deterministic(key, .Commit)?
+    let own = violation(2, 5, .Some(7), .None)
+    let checks = ProfileChecks.new()
+    assert checks.select(2, 8)
+    let options = ReadOptions { profiles: checks }
+    // The worked example: the key is held and not trusted.
+    let f = read_with_keys(bytes, options, VerificationKeys { held_keys: [key.held_key()] })?.segments[0].frames[6]
+    assert f.position == 7 && f.signatures[0].status == .Valid && !f.signatures[0].authenticated
+    assert f.findings == [own.clone()]
+    let unknown = read(bytes, options)?.segments[0].frames[6]
+    assert has_code(unknown.findings, .SignatureUnverified) && unknown.findings.contains(own)
+    bytes[bytes.len() - 1] ^= 1
+    let broken = custody_read(bytes, [key.held_key()])?.segments[0].frames[6]
+    assert has_code(broken.findings, .SignatureInvalid) && broken.findings.contains(own)
+}
+
+test "PF-evidence a suppression in a long tail gives each overlapping finding" {
+    let w = evidence_writer()
+    w.iri_graph(IriGraph {
+        iris: ["s", "p", "o"], quads: [Quad { subject: 0, predicate: 1, object: 2, graph: .None }],
+    })?
+    suppress_term(mut w, b"\x82\x01\x00")
+    for _ in 0..1022 { let _ = w.external(b"source", .None) }
+    let s = custody_read(w.finish(), [])?.segments[0]
+    assert s.findings.contains(violation(2, 7, .None, .Some(1)))
+    assert has_code(s.frames[0].findings, .UncommittedTail)
+    assert s.frames[0].findings.contains(violation(2, 3, .Some(1), .Some(1025)))
+    assert s.frames[1024].findings.contains(violation(2, 2, .Some(1025), .Some(1025)))
+}
+
+test "PF-evidence the lineage check stands beside the core finding or alone after an unjudged opener" {
+    let key = seeded(12)
+    defer key.wipe()
+    let own = violation(2, 1, .None, .None)
+    let first = EvidenceWriter.new(key).finish_deterministic(key, .Commit)?
+    let begins = first.clone()
+    append(mut begins, EvidenceWriter.new(key).finish_deterministic(key, .Commit)?)
+    let a = custody_read(begins, [])?.segments[1].findings
+    assert a.contains(own) && has_code(a, .LineageBegins)
+    let e = EvidenceWriter.for_append(mut first, ReadOptions {}, [], key)?
+    let next = e.finish_deterministic(key, .Commit)?
+    // The lineage head begins after eleven header bytes and its two-byte head.
+    let wrong = next.clone()
+    wrong[15] ^= 1
+    let other = first.clone()
+    append(mut other, wrong)
+    let b = custody_read(other, [])?.segments[1].findings
+    assert b.contains(own) && has_code(b, .LineageMismatch)
+    // Algorithm 2 is foreign under a later registry and out of range under this one.
+    for (registry, outcome) in [(4u8, Outcome.LinksUnavailable), (3, Outcome.Unreadable)] {
+        let file = first.clone()
+        assert file[3] == 3 && file[4] == 1
+        file[3] = registry
+        file[4] = 2
+        append(mut file, next)
+        let r = custody_read(file, [])?
+        assert r.segments[0].outcome == outcome
+        let c = r.segments[1].findings
+        assert c.contains(own) && !has_code(c, .LineageBegins) && !has_code(c, .LineageMismatch)
+    }
+}
+
+test "PF-evidence and PF-stream a reader without the profile reads all and adds one information finding" {
+    let key = seeded(12)
+    defer key.wipe()
+    let e = EvidenceWriter.new(key)
+    e.write({ w => blobs(mut w, 2) })
+    let s = StreamWriter.new()
+    s.write({ w => blobs(mut w, 2) })
+    for (profile, bytes) in [(2u64, e.finish_deterministic(key, .Index)?), (3, s.finish(true)?)] {
+        let bare = read(bytes, ReadOptions {})?
+        let full = custody_read(bytes, [])?
+        assert bare.segments[0].findings == [Finding { code: .ProfileNotChecked, subject: .Some(.Profile(profile)), step: 21 }]
+        assert !has_code(full.segments[0].findings, .ProfileNotChecked)
+        assert bare.content_digest == full.content_digest && bare.end == full.end && bare.left_out == full.left_out
+        for i in 0..bare.segments[0].frames.len() {
+            let x = bare.segments[0].frames[i]
+            let y = full.segments[0].frames[i]
+            assert x.effective_identifier == y.effective_identifier && x.fold == y.fold && x.payload == y.payload
+            let core: Vec<Finding> = []
+            for f in y.findings { if f.code != .ProfileViolation { core.push(f.clone()) } }
+            assert x.findings == core
+        }
+    }
+}
+
+test "PF-stream a due span needs an undamaged parity frame at its own place" {
+    let s = StreamWriter.new()
+    s.write({ w =>
+        let _ = w.blob(Vec.filled<u8>(2 * SPAN_MAX, 71), .None)
+        let _ = w.blob(b"after", .None)
+    })
+    let good = s.finish(false)?
+    let frames = read(good, ReadOptions {})?.segments[0].frames
+    let one = frames[1].offset
+    let two = frames[2].offset
+    let blob = frames[3].offset
+    let commit = frames[4].offset
+    assert faults(custody_read(good, [])?).is_empty()
+    // The second parity frame stands before the first.
+    let swapped = good[..one].to_vec()
+    append(mut swapped, good[two..blob])
+    append(mut swapped, good[one..two])
+    append(mut swapped, good[blob..])
+    // The second parity frame stands after the next ordinary frame.
+    let late = good[..two].to_vec()
+    append(mut late, good[blob..commit])
+    append(mut late, good[two..blob])
+    append(mut late, good[commit..])
+    let damaged = good.clone()
+    damaged[blob - 40] ^= 1
+    for (bytes, missing) in [(swapped, 2u64), (late, 1), (damaged.clone(), 1)] {
+        let r = custody_read(bytes, [])?
+        assert r.segments[0].frames[0].findings.contains(violation(3, 2, .Some(1), .Some(missing)))
+    }
+    assert has_code(custody_read(damaged, [])?.segments[0].frames[2].findings, .ParityDamaged)
+}
+
+test "PF-stream a false commit continues its interval and a long tail gives both findings" {
+    for count in [false, true] {
+        let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+        blobs(mut w, 200)
+        false_commit(mut w, count)
+        blobs(mut w, 1)
+        let _ = w.commit()
+        let bad = custody_read(w.finish_with_parity(), [])?.segments[0].frames[200].findings
+        assert has_code(bad, if count { .CommitCountMismatch } else { .CommitRootMismatch })
+        assert bad.contains(violation(3, 1, .Some(201), .Some(202)))
+    }
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+    let _ = w.commit()
+    blobs(mut w, 201)
+    let s = custody_read(w.finish_with_parity(), [])?.segments[0]
+    assert has_code(s.frames[1].findings, .UncommittedTail)
+    assert s.frames[201].findings.contains(violation(3, 1, .Some(202), .Some(201)))
+}
+
+test "PF-stream a forward read of a written segment has no violation at any item boundary" {
+    let s = StreamWriter.new()
+    s.write({ w =>
+        blobs(mut w, 201)
+        let _ = w.blob(Vec.filled<u8>(SPAN_MAX, 71), .None)
+        let _ = w.blob(b"after", .None)
+    })
+    let bytes = s.finish(true)?
+    let checks = ProfileChecks.new()
+    assert checks.select(3, 2)
+    let walk = ForwardRead.new(Capacity {})
+    walk.select_profiles(checks)?
+    let at: u64 = 0
+    let points: u64 = 0
+    while at < bytes.len() {
+        let _ = walk.next(bytes, mut at)?
+        walk.visit({ point =>
+            for f in point.segments[0].findings { assert f.code != .ProfileViolation }
+            for frame in point.segments[0].frames {
+                for f in frame.findings { assert f.code != .ProfileViolation }
+            }
+        })?
+        points += 1
+    }
+    assert points > 205
+}
+
+test "PF-stream the worked example at position 40 gives the printed 24 bytes" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(3), false)
+    blobs(mut w, 37)
+    let _ = w.blob(Vec.filled<u8>(SPAN_MAX, 71), .None)
+    let _ = w.blob(Vec.filled<u8>(SPAN_MAX, 72), .None)
+    let _ = w.blob(b"after", .None)
+    let whole = w.finish_with_parity()
+    let frames = read(whole, ReadOptions {})?.segments[0].frames
+    assert frames[38].frame_type == .Some(PARITY) && frames[40].frame_type == .Some(PARITY)
+    let bytes = whole[..frames[40].offset].to_vec()
+    append(mut bytes, whole[frames[41].offset..])
+    let found: Vec<Finding> = []
+    for frame in custody_read(bytes, [])?.segments[0].frames {
+        for f in frame.findings { if f.code == .ProfileViolation { found.push(f.clone()) } }
+    }
+    assert found.len() == 1
+    let out = std.bytes.Bytes.new()
+    found[0].encode(mut out)
+    assert out == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x03\x82\x02\x02\x82\x02\x18\x28\x81\x01\x81\x01\x82\x02\x01"
+}
+
+test "PF-evidence a filler that no mark names gives the findings of a marked one" {
+    let key = seeded(12)
+    defer key.wipe()
+    let e = EvidenceWriter.new(key)
+    e.write({ w => blobs(mut w, 1) })
+    let file = e.finish_deterministic(key, .Commit)?
+    let other = Writer.new()
+    let at = other.out.len()
+    let _ = other.blob(b"torn body", .None)
+    let item = other.finish()
+    append(mut file, item[at..item.len() - 4])
+    let report = read(file, ReadOptions {})?
+    assert report.filler > 0
+    let marked = file.clone()
+    let named = EvidenceWriter.for_append(mut marked, ReadOptions {}, [], key)?
+    named.write({ w => blobs(mut w, 1) })
+    append(mut marked, named.finish_deterministic(key, .Commit)?)
+    for _ in 0..report.filler { file.push(0) }
+    let previous = read(file, ReadOptions {})?.predecessor
+    // The resync item of the profile states an empty list of marks.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(gts.hash.SCAN_PATTERN)
+    put_uint(mut out, REGISTRY_VERSION)
+    put_uint(mut out, 1)
+    encode_option(mut out, .Some(2))
+    put_lineage(mut out, previous)
+    put_uint(mut out, file.len())
+    let keys = gts.hash.Contexts.new()
+    put_array(mut out, 2)
+    put_uint(mut out, 2)
+    put_bytes(mut out, keys.unit_digest(file))
+    put_array(mut out, 0)
+    let last = keys.resync_id(out.view_of()[1..])
+    put_bytes(mut out, last)
+    let w = Writer {
+        keys, opener_id: last, padding: 0, out: move out, last, peaks: new_peaks(last),
+        references: false, sources: Map.new(),
+    }
+    let next = evidence_segment(move w, key)
+    next.write({ w => blobs(mut w, 1) })
+    append(mut file, next.finish_deterministic(key, .Commit)?)
+    let r = custody_read(file, [key.held_key()])?
+    assert r.segments.len() == 2 && r.segments[1].opener is .Resync { .. } && r.segments[1].profile == .Some(2)
+    // The marks are the only difference, and no check judges it.
+    let other_read = custody_read(marked, [key.held_key()])?
+    assert marked.len() > file.len() && other_read.segments[1].opener is .Resync { .. }
+    assert r.segments[1].findings == other_read.segments[1].findings
+    assert r.segments[0].findings == other_read.segments[0].findings
+    assert !has_code(r.segments[1].findings, .ProfileViolation) && r.segments[1].frames[1].authenticated
+}
+
+/// Two composite commits of one segment, each signed by `key` and, when `both` holds, by `other`.
+priv fn cosigned(key: SigningKey, other: SigningKey, both: bool) -> (Vec<u8>, u64) fails { SignRefusal } {
+    let w = evidence_writer()
+    let first: u64 = 0
+    for round in 0..2 {
+        blobs(mut w, 1)
+        let _ = w.commit()
+        w.sign_last_deterministic(key)?
+        if both { w.sign_last_deterministic(other)? }
+        if round == 0 { first = w.out.len() }
+    }
+    (w.finish(), first)
+}
+
+test "PF-evidence no check shows that a signature was removed or that a later round was lost" {
+    let a = seeded(12)
+    defer a.wipe()
+    let b = seeded(13)
+    defer b.wipe()
+    let held = [a.held_key(), b.held_key()]
+    let (both, _) = cosigned(b, a, true)?
+    let (only, first) = cosigned(b, a, false)?
+    let full = custody_read(both, held)?
+    let stripped = custody_read(only, held)?
+    // The second file is the first without the signatures of one trusted key.
+    assert faults(full).is_empty() && faults(stripped).is_empty() && both.len() > only.len()
+    assert full.end == .AtAuthenticatedCommit && stripped.end == full.end
+    for i in 0..4 {
+        let f = full.segments[0].frames[i].clone()
+        let g = stripped.segments[0].frames[i].clone()
+        assert f.effective_identifier == g.effective_identifier && f.authenticated && g.authenticated
+        if i % 2 == 1 { assert f.signatures.len() == 2 && g.signatures.len() == 1 }
+    }
+    // A cut after the first signed commit is a complete file with no finding.
+    let cut = custody_read(only[..first], held)?
+    assert faults(cut).is_empty() && cut.end == .AtAuthenticatedCommit && cut.segments[0].frames.len() == 2
+}

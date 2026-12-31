@@ -1,0 +1,266 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// The caller keeps earlier handovers. Only a pending predecessor
+/// can change its link when another complete item arrives.
+@derive(Copy)
+priv struct SeenFrame {
+    position: u64
+    link: gts.Link
+}
+
+priv struct SeenSegment {
+    position: u64 = 0
+    frames: Vec<SeenFrame> = []
+}
+
+priv struct LinkHistory {
+    segments: Vec<SeenSegment> = []
+    pending: bool = false
+    arrivals: Vec<gts.ArrivalRecord> = []
+    delivery: FrameQueue = FrameQueue {}
+}
+
+priv fn LinkHistory.apply(mut h: LinkHistory, item: gts.WireItem, step: gts.LinkStep) -> bool {
+    if step.prior is .Some(link) {
+        if !h.pending || h.segments.is_empty() { return false }
+        let last = h.segments.len() - 1
+        let count = h.segments[last].frames.len()
+        if count == 0 { return false }
+        h.segments[last].frames[count - 1].link = link.link
+        h.pending = false
+    } else if h.pending { return false }
+    if item.opens_readable() is .Some(_) {
+        h.segments.push(SeenSegment {})
+        return true
+    }
+    if h.segments.is_empty() { return step.frame is .None }
+    let index = h.segments.len() - 1
+    h.segments[index].position += 1
+    if step.frame is .Some(f) {
+        let pos = h.segments[index].position
+        h.segments[index].frames.push(SeenFrame { position: pos, link: f.link })
+        h.pending = f.pending
+    }
+    true
+}
+
+priv fn LinkHistory.matches(h: LinkHistory, expected: std.json.Cursor, mut checked: u64) -> bool fails { std.json.Bad } {
+    let segments = expected
+    for i in 0..h.segments.len() {
+        let .Some(s) = segments.next_elem()? else { return false }
+        if s.field("ordinal")?.as_u64()? != i { return false }
+        let frames = s.field("frames")?
+        for actual in h.segments[i].frames {
+            let .Some(f) = frames.next_elem()? else { return false }
+            let name = match actual.link {
+                .Linked => "linked"
+                .Broken => "broken"
+                .Healed => "healed"
+            }
+            if f.field("position")?.as_u64()? != actual.position || f.field("link")?.as_str()? != name { return false }
+            checked += 1
+        }
+        if frames.next_elem()? is .Some(_) { return false }
+    }
+    segments.next_elem()? is .None
+}
+
+/// Compare all kinds together, preserving their order across
+/// frames, including the two items a verified blob contributes.
+priv fn arrival_listing(
+    history: LinkHistory, listing: std.json.Cursor, mut checked: u64,
+) -> bool fails { std.json.Bad, BadExpectation } {
+    let rows = listing
+    while rows.next_elem()? is .Some(row) {
+        let values = row
+        let kind = next_part(mut values)?.as_u64()?
+        if checked >= history.arrivals.len() { return false }
+        let a = history.arrivals[checked]
+        if kind != a.kind || next_part(mut values)?.as_u64()? != a.segment
+            || next_part(mut values)?.as_u64()? != a.position || next_part(mut values)?.as_u64()? != a.index
+            || next_part(mut values)?.as_u64()? != a.status { return false }
+        let finality = next_part(mut values)?
+        let tag = next_part(mut finality)?.as_u64()?
+        if a.open.is_empty() {
+            if tag != 1 { return false }
+        } else {
+            if tag != 2 { return false }
+            let codes = next_part(mut finality)?
+            for code in a.open { if next_part(mut codes)?.as_u64()? != code { return false } }
+            if codes.next_elem()? is .Some(_) { return false }
+        }
+        if finality.next_elem()? is .Some(_) || values.next_elem()? is .Some(_) { return false }
+        checked += 1
+    }
+    checked == history.arrivals.len()
+}
+
+/// Feed the exact bytes of a completed item to the scan observer.
+/// The payload step uses the wire reader's retained fields.
+priv fn observe_boundary(
+    mut h: LinkHistory, mut chain: gts.ForwardFrames, mut recovery: gts.ForwardRecovery,
+    mut ledger: gts.ForwardRecovery, move item: gts.WireItem, count: u64, cap: gts.Capacity, bytes: [u8],
+) fails { BadExpectation } {
+    let step = chain.step(item, count == cap.items_per_read, mut recovery) catch {
+        gts.LinkError.NotKept => {
+            h.delivery.unavailable = true
+            return
+        }
+        _ => { fail BadExpectation {} }
+    }
+    let segments = h.segments.len()
+    if !h.apply(item, step.links) { fail BadExpectation {} }
+    update_listing(mut h.delivery, mut ledger, bytes, move item, count, segments, step, mut h.arrivals) catch {
+        _ => { fail BadExpectation {} }
+    }
+}
+
+/// The replay buffer starts at the accepted opener. Consume it before
+/// the next input byte, with the count and charges at acceptance.
+priv fn replay_decision(
+    mut history: LinkHistory, mut wire: gts.ForwardWire, mut chain: gts.ForwardFrames,
+    mut recovery: gts.ForwardRecovery, mut ledger: gts.ForwardRecovery, cap: gts.Capacity,
+    decision: gts.ForwardDecision, survivors: u64,
+) fails { BadExpectation } {
+    let .Some(opener) = decision.opener else { fail BadExpectation {} }
+    wire = gts.ForwardWire.resume(cap, decision) catch { _ => { fail BadExpectation {} } }
+    chain.resume(opener.from, survivors)
+    history.segments.truncate(survivors)
+    history.pending = false
+    history.delivery = FrameQueue {}
+    let at: u64 = 0
+    while at < decision.replay.len() {
+        let start = at
+        let next = try { wire.next(decision.replay, mut at)? }
+        if next is .Err(.ItemCount { .. }) { return }
+        let .Ok(.Some(item)) = next else {
+            history.delivery.unavailable = true
+            return
+        }
+        observe_boundary(mut history, mut chain, mut recovery, mut ledger, move item, wire.item_count(), cap,
+            decision.replay[start..at])?
+        if history.delivery.accepted is .Some(_) || history.delivery.unavailable {
+            history.delivery.unavailable = true
+            return
+        }
+    }
+}
+
+/// Stop at each supplied input point. Do not read the next item
+/// to settle a pending link. A repeated point consumes no bytes.
+/// A case that names no registry 3 reader is reported and is not an error.
+priv fn link_points(
+    mut run: Run, c: std.json.Cursor, input: [u8], cap: gts.Capacity, name: str, compare_links: bool,
+) fails { std.json.Bad, BadExpectation } {
+    let .Some(list) = c.opt_field("stream_points")? else { return }
+    let points = list
+    let current = if c.opt_field("read")? is .Some(read) && read.opt_field("registry_version")? is .Some(version) {
+        version.as_u64()? == 3
+    } else { false }
+    let group = if current { "current" } else { "historical" }
+    let wire = gts.ForwardWire.new(cap)
+    let keys = gts.SealingInput {}
+    sealing_input(c, mut keys) catch {
+        _ => {
+            keys.wipe()
+            fail BadExpectation {}
+        }
+    }
+    let chain = gts.ForwardFrames.with_sealing(cap, move keys) catch { _ => { fail BadExpectation {} } }
+    defer chain.wipe()
+    let recovery = gts.ForwardRecovery.new(cap)
+    let history = LinkHistory {}
+    let ledger = gts.ForwardRecovery.new(cap)
+    let at: u64 = 0
+    let stopped = false
+    let damage_search: Option<gts.ForwardRegion> = .None
+    let damaged_at: u64 = 0
+    while points.next_elem()? is .Some(point) {
+        if point.kind()? != .Object { continue }
+        if point.opt_field("segments")? is .None && point.opt_field("listing")? is .None { continue }
+        let target = point.field("at")?.as_u64()?
+        if target > input.len() || target < at { fail BadExpectation {} }
+        while !stopped && at < target {
+            if std.mem.replace(mut damage_search, .None) is .Some(search) {
+                let result = recovery.search(mut search, input[..target], mut at, false) catch {
+                    _ => { fail BadExpectation {} }
+                }
+                let .Some(decision) = move result else {
+                    damage_search = .Some(move search)
+                    break
+                }
+                let .Some(opener) = decision.opener else {
+                    stopped = true
+                    break
+                }
+                if opener.from < damaged_at || opener.to != decision.point || history.pending {
+                    skip(mut run, "resumption displaces an earlier item")
+                    return
+                }
+                ledger = recovery.clone()
+                let survivors = history.segments.len()
+                replay_decision(mut history, mut wire, mut chain, mut recovery, mut ledger, cap, decision, survivors)?
+                if history.delivery.unavailable {
+                    skip(mut run, "stream replay needs another recovery decision")
+                    return
+                }
+                continue
+            }
+            let next = try { wire.next(input[..target], mut at)? }
+            if next is .Err(.Undelimitable { offset, decided }) && history.delivery.run is .None {
+                damaged_at = offset
+                let count = wire.item_count()
+                let halted = std.mem.replace(mut wire, gts.ForwardWire.new(cap))
+                let .Some(suffix) = halted.finish() else { fail BadExpectation {} }
+                let n = history.segments.len()
+                let pos = if n == 0 { 0 } else { history.segments[n - 1].position + 1 }
+                let search = recovery.damaged(history.delivery.previous, suffix, count, pos) catch {
+                    _ => { fail BadExpectation {} }
+                }
+                damage_search = .Some(move search)
+                continue
+            }
+            if next is .Err(_) {
+                stopped = true
+                break
+            }
+            let .Ok(.Some(item)) = next else { break }
+            let from = item.offset
+            observe_boundary(mut history, mut chain, mut recovery, mut ledger, move item, wire.item_count(), cap,
+                input[from..at])?
+            if std.mem.replace(mut history.delivery.accepted, .None) is .Some(decision) {
+                let survivors = history.delivery.surviving
+                recovery = ledger.clone()
+                replay_decision(mut history, mut wire, mut chain, mut recovery, mut ledger, cap, decision, survivors)?
+            }
+            if history.delivery.unavailable {
+                skip(mut run, "stream points need further recovery or fields beyond the retained bytes")
+                return
+            }
+        }
+        if compare_links && point.opt_field("segments")? is .Some(segments) {
+            let checked: u64 = 0
+            run.link_points += 1
+            if !history.matches(segments, mut checked)? {
+                let label = c.str_or("label", "")?
+                run.lines.push_str("$group stream links differ $name [$label] at $target after $checked frames\n")
+                if current { run.link_errors += 1 }
+            }
+            run.point_links += checked
+        }
+        if !history.delivery.unavailable && point.opt_field("listing")? is .Some(listing) {
+            let count: u64 = 0
+            run.arrival_points += 1
+            if !arrival_listing(history, listing, mut count)? {
+                let label = c.str_or("label", "")?
+                run.lines.push_str("$group arrivals differ $name [$label] at $target after $count arrivals\n")
+                if current { run.arrival_errors += 1 }
+            }
+            run.arrival_items += count
+        }
+    }
+}

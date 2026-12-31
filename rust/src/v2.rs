@@ -456,7 +456,7 @@ impl<'a> Decoder<'a> {
 ///
 /// The first malformed field determines the error. A readable header's identifier
 /// uses the original bytes. The header is judged at registry version 1, so a higher registry
-/// with an unknown hash retains its fields.
+/// with an unknown hash retains its fields. [`decode_header_for_reader`] takes the version.
 ///
 /// # Errors
 ///
@@ -467,7 +467,17 @@ pub fn decode_header(data: &[u8], offset: usize) -> Result<DecodedHeader<'_>, He
 }
 
 /// Decode a header as a reader of registry version `reader_version` does.
-fn decode_header_for_reader(
+///
+/// A header of a version above `reader_version` with an unknown hash algorithm retains its
+/// fields and has no identifier. At or below it the unknown algorithm is
+/// [`MalformedReason::UnregisteredValue`] (P2-57). An unknown `canonical` code follows the same
+/// rule: it is kept above `reader_version` and is unregistered at or below it.
+///
+/// # Errors
+///
+/// Returns [`HeaderError`] at the first malformed field, carrying its
+/// [`MalformedReason`] and absolute input offset.
+pub fn decode_header_for_reader(
     data: &[u8],
     offset: usize,
     reader_version: u64,

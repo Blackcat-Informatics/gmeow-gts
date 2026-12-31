@@ -1,0 +1,463 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+test "P7 canonical IRI writing collapses aliases and carries exactly the folded names and rows" {
+    let q = Quad { subject: 2, predicate: 1, object: 0, graph: .Some(3) }
+    let alias = Quad { subject: 4, predicate: 1, object: 0, graph: .Some(3) }
+    let g = IriGraph {
+        iris: ["urn:o", "urn:p", "urn:s", "urn:g", "urn:s", "unused", "urn:e"],
+        quads: [q, alias], annotations: [Annotation { row: alias, count: 11 }], empty_graphs: [6, 3, 6],
+    }
+    let copy = Quad { subject: 4, predicate: 3, object: 2, graph: .Some(1) }
+    let sorted = IriGraph {
+        iris: ["urn:e", "urn:g", "urn:o", "urn:p", "urn:s"],
+        quads: [copy], annotations: [Annotation { row: copy, count: 11 }], empty_graphs: [0],
+    }
+    let bytes = g.canonical(Capacity {})?
+    assert bytes == sorted.canonical(Capacity {})?
+    assert bytes[..12] == b"\x87\x01\x02\x03\x01\x81\x01\x82\x02\x01\x81\x01"
+    let r = read_sound(bytes, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.committed_frames == 5 && s.items == 10
+    assert s.frames[5].frame_type == .Some(INDEX) && s.frames[6].frame_type == .Some(PARITY)
+    assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    let encoded = std.bytes.Bytes.new()
+    put_canonical(mut encoded, s.canonical_result)
+    assert std.enc.hex_str(encoded) == "85f5810181018202048101"
+    let ordinary = Writer.new()
+    ordinary.iri_graph(g)?
+    let _ = ordinary.commit()
+    assert read_sound(ordinary.finish(), ReadOptions {})?.content_digest == r.content_digest
+    let limited: Option<Vec<u8>> = try { g.canonical(Capacity { labelled_lines: 2 })? }
+    let stopped: Option<Vec<u8>> = try { g.canonical(Capacity { labelling_units: 0 })? }
+    assert limited == .None && stopped == .None
+}
+
+test "P7 parity state and accelerator bytes do not enter the canonical head claim" {
+    let bytes = IriGraph {}.canonical(Capacity {})?
+    let original = read_sound(bytes, ReadOptions {})?
+    let s = original.segments[0]
+    assert s.items == 6 && s.canonical_result.structure == .Verified
+    let parity = s.frames[2]
+    let missing: Vec<u8> = []
+    append(mut missing, bytes[..parity.offset])
+    append(mut missing, bytes[parity.offset + parity.length..])
+    let stripped = read(missing, ReadOptions {})?
+    assert stripped.segments[0].canonical_result.first_difference() == .Some(Difference { check: .FrameSequence, position: 3 })
+    bytes[parity.offset + parity.length - 40] ^= 1
+    bytes[bytes.len() - 1] ^= 1
+    let damaged = read(bytes, ReadOptions {})?
+    assert !damaged.segments[0].frames[2].findings.is_empty()
+    assert damaged.segments[0].canonical_result.structure == .Verified
+    assert damaged.segments[0].canonical_result.first_difference() == .None
+}
+
+test "P7 an index with another digest differs only in labelling" {
+    let w = claimed_writer()
+    let _ = w.commit()
+    write_index(mut w, .Some(graph_index(IriGraph {}, 0, [0; 32])))
+    let r = read(finish_directory(move w, true, INDEX)?, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.canonical_result.structure == .Verified
+    assert s.canonical_result.labelling == .Failed(Difference { check: .ContentDigest, position: 2 })
+    assert s.frames[1].findings[0].reason == .Some(.IndexDigest)
+    assert s.frames[1].findings[1].reason == .Some(.Canonical(.ContentDigest))
+}
+
+test "P7 well formed extra dictionary terms differ at the cut, before the missing index" {
+    let w = start_segment(gts.hash.Contexts.new(), false, .None, .Some(99), true)
+    write_iris(mut w, ["o", "p", "s", "unused"])
+    quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x00\x81\x02")
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    assert r.segments[0].canonical_result.first_difference() == .Some(Difference { check: .Terms, position: 1 })
+}
+
+test "P4 a shared unit remains a blob and both references survive in the recipe" {
+    let unit: Vec<u8> = []
+    for i in 0..262144 { unit.push(0) }
+    let pair = unit.clone()
+    append(mut pair, unit)
+    let digest = gts.hash.Contexts.new().unit_digest(unit)
+    let sources: Vec<BlobSource> = [
+        .Present { bytes: pair.clone(), media: .None },
+        .External { digest, length: unit.len(), media: .Some("b") },
+        .Present { bytes: unit.clone(), media: .Some("aa") },
+        .Present { bytes: unit.clone(), media: .Some("aa") },
+    ]
+    let bytes = IriGraph {}.canonical_with_blobs(sources, Capacity {})?
+    let r = read_sound(bytes, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    assert s.frames[0].frame_type == .Some(PACK)
+    assert s.frames[0].verified.len() == 2
+    assert s.frames[0].verified[0].member == .Some(0) && s.frames[0].verified[0].bytes == unit
+    assert s.frames[0].verified[1].member == .Some(1) && s.frames[0].verified[1].bytes == pair
+    assert s.frames[1].frame_type == .Some(EXTERNAL)
+    assert s.frames[2].frame_type == .Some(COMMIT)
+    let .Some(blobs) = r.blobs else { fail BadIndexFixture {} }
+    assert blobs.len() == 2
+    for entry in blobs {
+        if entry.digest == digest {
+            assert entry.media_types.len() == 2 && entry.media_types[0] == "b" && entry.media_types[1] == "aa"
+        }
+    }
+}
+
+test "P4 external names stay distinct from the present empty blob and reject conflicting lengths" {
+    let key = gts.hash.Contexts.new().unit_digest(b"absent")
+    let sources: Vec<BlobSource> = [
+        .External { digest: key, length: 6, media: .None },
+        .Present { bytes: [], media: .None },
+    ]
+    let bytes = IriGraph {}.canonical_with_blobs(sources, Capacity {})?
+    let r = read_sound(bytes, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.canonical_result.structure == .Verified
+    assert s.frames[0].verified[0].bytes.is_empty()
+    assert s.frames[1].frame_type == .Some(EXTERNAL)
+    sources.push(.External { digest: key, length: 5, media: .Some("x") })
+    let rejected: Option<Vec<u8>> = try { IriGraph {}.canonical_with_blobs(sources, Capacity {})? }
+    assert rejected == .None
+}
+
+priv fn worked_segment(label: u8) -> Vec<u8> fails { Refused, ReadStopped, BadIndexFixture } {
+    let w = claimed_writer()
+    let pack = Pack.new()
+    let blob = pack.blob(b"abc", .Some("text/plain"))
+    let _ = w.pack(move pack)?
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x83\x82\x01\x06\x82\x02\x01\x82\x03\x01\x01\x18\x40")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x83\x84\x01")
+    put_front(mut p, [
+        "http://e/a", "http://e/b", "http://e/g", "http://e/p", "http://e/q", "http://www.w3.org/2001/XMLSchema#string",
+    ], 64)
+    p.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41v\x81\x01\x81\x05\x80\x82\x03\x81\x41")
+    p.push_byte(label)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    c.clear()
+    c.push_bytes(b"\x82\x01\x03")
+    let _ = emit(mut w, 2, c, b"\x84\x82\x82\x81\x01\x02\x82\x82\x02\x02\x01\x82\x82\x03\x02\x82\x04\x01\x83\x06\x01\x25\x83\x07\x26\x00")
+    cover_rows(mut w.directory, 2, 2, [GraphRun { graph: .None, count: 2 }, GraphRun { graph: .Some(2), count: 1 }])
+    c.clear()
+    c.push_bytes(b"\x81\x01")
+    p.clear()
+    p.push_bytes(b"\x81\x82\x82\x01\x00\x82\x01\x82\x01")
+    put_bytes(mut p, blob)
+    let _ = emit(mut w, 6, c, p)
+    let _ = w.commit()
+    let report = read(w.out, ReadOptions {})?
+    let .Present(digest) = report.content_digest else { fail BadIndexFixture {} }
+    write_index(mut w, .Some(FoldIndex { lines: 3, records: 2, blanks: 1, predicates: [(3, 2), (4, 1)], digest }))
+    finish_directory(move w, true, INDEX)?
+}
+
+test "P7 section 7.5 has three lines and two records and judges the blank label independently" {
+    let good = read_sound(worked_segment(0)?, ReadOptions {})?
+    let s = good.segments[0]
+    assert s.items == 10 && s.committed_frames == 5
+    assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+    let .Some(content) = good.content else { fail BadIndexFixture {} }
+    assert content.terms.len() == 8 && content.lines.len() == 3
+    assert content.terms[6] == .Typed { lexical: "v", datatype: 5 }
+    assert content.terms[7] is .Blank { position: .Some(0), .. }
+    assert content.lines[0] == .Quad(Quad { subject: 7, predicate: 3, object: 6, graph: .None })
+    assert content.visible_named_graphs.len() == 2 && content.visible_named_graphs[1] == .Some(2)
+    assert content.bindings[0].kind == .Binding && content.bindings[0].slots[0] == .Term(0)
+    assert content.bindings[0].target == .Some(.Blob(gts.hash.Contexts.new().unit_digest(b"abc")))
+    let other = read(worked_segment(1)?, ReadOptions {})?
+    assert other.content_digest == good.content_digest
+    let claim = other.segments[0].canonical_result
+    assert claim.structure == .Verified
+    assert claim.first_difference() == .Some(Difference { check: .Labelling, position: 2 })
+}
+
+priv layer BrokenEncoder: ReferenceEncoder {
+    fn held() -> bool { true }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+test "P7 storage comparison and compaction propagate encoder failure" {
+    let bytes = IriGraph {}.canonical(Capacity {})?
+    let report = read(bytes, ReadOptions {})?
+    let result = CompactionResult.Written(move bytes)
+    provide { BrokenEncoder } {
+        let .Written(input) = result else { fail EncoderFailed {} }
+        assert try { report.check_storage(input)? } is .Err(_)
+        assert report.segments[0].canonical_result.storage == .EncoderNotHeld
+        assert try { result.reference_storage()? } is .Err(_)
+    }
+}
+
+/// A terms frame in the canonical order, of the IRIs `urn:` with one letter each.
+priv fn canonical_letters(mut w: Writer, base: u8, letters: [u8]) {
+    let n = letters.len().to_u8()
+    let c = std.bytes.Bytes.new()
+    c.push_byte(0x84)
+    c.push_byte(base)
+    c.push_bytes(b"\x81\x82\x01")
+    c.push_byte(n)
+    c.push_bytes(b"\x01\x18\x40")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x01")
+    p.push_byte(0x80 + n)
+    for i in 0..letters.len() { p.push_byte(if i == 0 { 0 } else { 4 }) }
+    p.push_byte(0x80 + n)
+    for i in 0..letters.len() { p.push_byte(if i == 0 { 5 } else { 1 }) }
+    p.push_byte(0x44 + n)
+    p.push_bytes(b"urn:")
+    p.push_bytes(letters)
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+/// One claimed segment for each shape. The last frame of shapes 0 to 8 cannot be folded.
+priv fn claimed_shape(shape: u64) -> Vec<u8> {
+    let w = if shape == 8 {
+        start_segment(gts.hash.Contexts.new(), false, .Some(Predecessor { head: [1; 32], ordinal: 0 }), .None, true)
+    } else { claimed_writer() }
+    let count = std.bytes.Bytes.new()
+    count.push_bytes(b"\x81\x01")
+    let bad = b"\x81\x00"
+    match shape {
+        0 | 8 => {}
+        1 => { let _ = emit(mut w, SUPPRESS, count, bad); return w.finish() }
+        2 => { let _ = emit(mut w, 200, count, bad); return w.finish() }
+        3 => { let _ = w.commit() }
+        4 => { write_iris(mut w, ["o"]); let _ = w.commit(); write_empty_graphs(mut w, 0, [0]) }
+        5 => { let _ = w.commit(); let _ = w.commit() }
+        6 => { let _ = w.blob(b"abc", .None) }
+        7 => { let _ = emit(mut w, VALUE, count, bad); return w.finish() }
+        9 | 10 => {
+            canonical_letters(mut w, 0, b"ops")
+            if shape == 9 { write_empty_graphs(mut w, 0, [0]) }
+            let sorted = std.bytes.Bytes.new()
+            sorted.push_bytes(b"\x82\x01\x01")
+            let _ = emit(mut w, 2, sorted, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+            if shape == 10 { write_empty_graphs(mut w, 0, [0]) }
+            let _ = w.commit()
+            return w.finish()
+        }
+        _ => {
+            for i in 0..2 {
+                canonical_letters(mut w, i.to_u8(), if i == 0 { b"o" } else { b"p" })
+                write_empty_graphs(mut w, i, [0])
+            }
+            let _ = w.commit()
+            return w.finish()
+        }
+    }
+    let _ = emit(mut w, 6, count, bad)
+    w.finish()
+}
+
+test "P7 section 4.6 a difference stands at the first item out of place and takes the check of its kind" {
+    let cases: [(CanonicalCheck, u64)] = [
+        (.Bindings, 1), (.Suppression, 1), (.FrameSequence, 1), (.Bindings, 2),
+        // An item before the unreadable one: a kind out of order, a second commit, a unit outside a pack. A value alone.
+        (.FrameSequence, 3), (.FrameSequence, 2), (.BlobRegion, 1), (.ValueRegion, 1), (.Header, 0),
+        // The late kind stands after the last item of a kind before its own, or in the item whose cut has room for it.
+        // In the canonical order nothing differs until the index that is missing.
+        (.FrameSequence, 2), (.FrameSequence, 5), (.Terms, 1),
+    ]
+    for i in 0..cases.len() {
+        let result = read(claimed_shape(i), ReadOptions {})?.segments[0].canonical_result
+        let (check, position) = cases[i]
+        assert (i, result.structure) == (i, .Failed(Difference { check, position }))
+    }
+}
+
+test "P4 a pack takes the region of the first later pack that declares a value or a blob" {
+    // For each later pack, 0 holds a chunk, 1 a value, 2 a blob, 3 a blob before a value.
+    let cases: [([u64; 2], CanonicalCheck)] = [
+        ([0, 0], .BlobRegion), ([1, 2], .ValueRegion), ([2, 1], .BlobRegion), ([0, 1], .ValueRegion), ([3, 1], .BlobRegion),
+    ]
+    for (later, area) in cases {
+        for damaged in [false, true] {
+            let w = claimed_writer()
+            let first = Pack.new()
+            let _ = first.chunk(b"unit")?
+            let _ = w.pack(move first)?
+            let end = w.out.len()
+            for kind in later {
+                let p = Pack.new()
+                if kind == 0 { let _ = p.chunk(b"other")? }
+                if kind >= 2 { let _ = p.blob(b"blob", .None) }
+                if kind == 1 || kind == 3 { let _ = p.value(b"text")? }
+                let _ = w.pack(move p)?
+            }
+            let bytes = w.finish()
+            // An intact chunk that nothing names is counted against its frame as well.
+            if damaged { bytes[end - 36] ^= 1 }
+            let s = read(bytes, ReadOptions {})?.segments[0]
+            assert (s.frames[0].payload == .Verified) != damaged
+            assert s.canonical_result.structure == .Failed(Difference { check: area, position: 1 })
+        }
+    }
+}
+
+test "P7 a declaration of another segment is no structure difference" {
+    let bytes = IriGraph {}.canonical_with_blobs([.External { digest: [7; 32], length: 5, media: .None }], Capacity {})?
+    append(mut bytes, IriGraph {}.canonical_with_blobs([.External { digest: [7; 32], length: 6, media: .None }], Capacity {})?)
+    let r = read(bytes, ReadOptions {})?
+    let conflicts: u64 = 0
+    for s in r.segments {
+        assert s.canonical_result.structure == .Verified && s.canonical_result.labelling == .Verified
+        for f in s.frames { conflicts += finding_count(f.findings, .ConflictingDeclaration) }
+    }
+    assert r.segments.len() == 2 && conflicts == 1
+}
+
+test "P7 a missing, repeated or unusable index leaves the labelling to the labels alone" {
+    let missing = read(claimed_shape(10), ReadOptions {})?.segments[0].canonical_result
+    assert missing.labelling == .Verified
+    assert missing.structure == .Failed(Difference { check: .FrameSequence, position: 5 })
+    let lines: Vec<std.bytes.Bytes> = []
+    let digest = canonical_line_digest(mut lines)
+    // Two sound indexes, and one damaged index whose digest is wrong too.
+    for case in 0..2 {
+        let w = claimed_writer()
+        let _ = w.commit()
+        let start = w.out.len()
+        write_index(mut w, .Some(graph_index(IriGraph {}, 0, if case == 0 { digest } else { [0; 32] })))
+        if case == 0 { write_index(mut w, .Some(graph_index(IriGraph {}, 0, digest))) }
+        let d = w.finish()
+        if case == 1 { d[d.len() - 36] ^= 1 }
+        let s = read(d, ReadOptions {})?.segments[0]
+        assert s.frames[1].offset == start && s.frames[1].frame_type == .Some(INDEX)
+        assert s.frames[1].payload == (if case == 0 { Payload.Verified } else { Payload.Damaged })
+        assert s.canonical_result.labelling == .Verified
+        assert s.canonical_result.structure is .Failed(_)
+    }
+}
+
+test "P7 consequence findings leave a canonical claim standing and only the head levels reach PF-dist" {
+    let w = Writer.new()
+    let _ = w.term_quads([.Iri("urn:a")], [])?
+    write_blob_bindings(mut w, [(0, [7u8; 32])])
+    let leaf = std.bytes.Bytes.new()
+    leaf.push_bytes(b"\x82\x02\x82")
+    put_bytes(mut leaf, [5u8; 32])
+    leaf.push_bytes(b"\x41u")
+    suppress_term(mut w, leaf)
+    let _ = w.commit()
+    let .Written(copy) = compact(w.finish(), ReadOptions {}, CompactOptions { profile: .Some(1) })?.result else {
+        fail BadIndexFixture {}
+    }
+    let checks = ProfileChecks.new()
+    let _ = checks.select(1, 5)
+    let r = read(copy, ReadOptions { profiles: checks })?
+    let blob = false
+    let unmatched = false
+    for f in r.segments[0].findings {
+        assert f.code != .CanonicalViolated && f.code != .ProfileViolation
+        if f.code == .MissingDependency && f.reason == .Some(.Blob) { blob = true }
+        if f.code == .SuppressionUnmatched { unmatched = true }
+    }
+    for frame in r.segments[0].frames {
+        for f in frame.findings {
+            if f.code == .MissingDependency && f.reason == .Some(.Blob) { blob = true }
+            if f.code == .SuppressionUnmatched { unmatched = true }
+        }
+    }
+    assert blob && unmatched
+    let levels = r.segments[0].canonical_result
+    assert levels.claimed && levels.structure == .Verified && levels.labelling == .Verified
+    // This reader holds no reference encoder, so the storage level is open.
+    assert levels.storage == .EncoderNotHeld
+}
+
+/// The labels of the blank terms in the stored dictionary of a canonical file, in term order.
+priv fn stored_blanks(bytes: [u8]) -> Vec<Vec<u8>> fails { ReadStopped, BadIndexFixture } {
+    let .Some(content) = read(bytes, ReadOptions {})?.content else { fail BadIndexFixture {} }
+    let labels: Vec<Vec<u8>> = []
+    for t in content.terms {
+        if t is .Blank { source, .. } {
+            // The source is E([0, label]) and each label here is shorter than 24 bytes.
+            assert source[..2] == b"\x82\x00" && source[2].to_u64() == 0x40 + source.len() - 3
+            labels.push(source[3..].to_vec())
+        }
+    }
+    labels
+}
+
+test "P3 a canonical file labels its blank nodes by position and stores no position of a term node" {
+    // The lines quad(a, p, <<a p <<_:u q c>>>>) and quad(a, p, <<a p <<_:w q c>>>>).
+    let w = Writer.new()
+    let _ = w.term_quads([
+        .Iri("http://e/a"), .Iri("http://e/p"), .Iri("http://e/q"), .Iri("http://e/c"), .Blank(b"u".to_vec()), .Blank(b"w".to_vec()),
+    ], [])?
+    triple_frame(mut w, 6, [b"\x04\x05\x00\x00", b"\x02\x02\x01\x01", b"\x03\x03\x06\x07"])
+    plain_rows(mut w, [
+        Quad { subject: 0, predicate: 1, object: 8, graph: .None }, Quad { subject: 0, predicate: 1, object: 9, graph: .None },
+    ])
+    let _ = w.commit()
+    let file = w.finish()
+    let r = read_sound(file, ReadOptions {})?
+    let .Present(digest) = r.content_digest else { fail BadIndexFixture {} }
+    assert std.enc.hex_str(digest) == "6cc3e4f3d1a873cc8f25d2a152edaca42f85bba9cf3f8e6687f4b4b88724fa6c"
+    // The final positions of u, w and their two term nodes are 2, 0, 3 and 1.
+    let .Some(content) = r.content else { fail BadIndexFixture {} }
+    let seen: u64 = 0
+    for t in content.terms {
+        if t is .Blank { source, position } {
+            assert position == .Some(if source == b"\x82\x00\x41u" { 2 } else { 0 })
+            seen += 1
+        }
+    }
+    assert seen == 2
+    let .Written(bytes) = compact(file, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+    let again = read_sound(bytes, ReadOptions {})?
+    assert again.content_digest == r.content_digest
+    assert again.segments[0].canonical_result.structure == .Verified && again.segments[0].canonical_result.labelling == .Verified
+    let labels = stored_blanks(bytes)?
+    assert labels.len() == 2 && labels.contains(b"\x00".to_vec()) && labels.contains(b"\x02".to_vec())
+}
+
+test "P3 blank labels that spell numbers are no positions and a canonical label is never decimal text" {
+    let files: Vec<Vec<u8>> = []
+    let digests: Vec<ContentDigest> = []
+    for (first, second) in [("2", "10"), ("10", "2")] {
+        let w = Writer.new()
+        let _ = w.term_quads([
+            .Iri("http://e/a"), .Iri("http://e/p"), .Iri("http://e/q"),
+            .Blank(std.bytes.of_str(first)), .Blank(std.bytes.of_str(second)),
+        ], [
+            Quad { subject: 3, predicate: 1, object: 0, graph: .None }, Quad { subject: 4, predicate: 2, object: 0, graph: .None },
+        ])?
+        let _ = w.commit()
+        let file = w.finish()
+        digests.push(read_sound(file, ReadOptions {})?.content_digest)
+        let .Written(bytes) = compact(file, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+        files.push(move bytes)
+    }
+    assert digests[0] is .Present(_) && digests[0] == digests[1] && files[0] == files[1]
+    // Two blank nodes take the positions 0 and 1, stored as E(0) and E(1).
+    let labels = stored_blanks(files[0])?
+    assert labels.len() == 2 && labels.contains(b"\x00".to_vec()) && labels.contains(b"\x01".to_vec())
+}
+
+test "P7 a frame of a codec without a meaning in a claimed segment is a structure difference at its position" {
+    let stored = b"\x83\x02\x02\x50\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
+    for storage in [stored, b"\x81\x04".to_vec()] {
+        let w = claimed_writer()
+        canonical_letters(mut w, 0, b"o")
+        let content = std.bytes.Bytes.new()
+        put_array(mut content, 2)
+        put_bytes(mut content, w.keys.unit_digest(b""))
+        put_media(mut content, .None)
+        bare_frame(mut w, BLOB, true, false, content, storage, 1)
+        let _ = w.commit()
+        let s = read(w.finish(), ReadOptions {})?.segments[0]
+        assert s.frames[1].position == 2 && s.frames[1].link == .Linked && s.frames[1].payload != .Verified
+        // The level is judged and failed. It is never unchecked for the codec.
+        assert s.canonical_result.structure is .Failed(d) && d.position == 2
+        assert s.canonical_result.available()
+    }
+}

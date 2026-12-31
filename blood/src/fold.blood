@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The frame-level state of P7 §1.3, independent of the later graph fold.
+@derive(Copy, Eq, Show)
+pub enum Fold {
+    Folded
+    NotContent
+    Opaque(Opaque)
+}
+
+/// The P2 reasons for which a frame contributes nothing to the fold.
+@derive(Copy, Eq, Show)
+pub enum Opaque {
+    Damaged
+    Malformed
+    UnknownFrameType
+    UnsupportedCritical
+    Stopped
+    ChainBreak
+    ExceedsCapacity
+    UnknownCodec
+    MissingKey
+}
+
+/// Append the P7 `fold_state`.
+pub fn Fold.encode(value: Fold, mut out: std.bytes.Bytes) {
+    match value {
+        .Folded => out.push_bytes(b"\x81\x01")
+        .NotContent => out.push_bytes(b"\x81\x02")
+        .Opaque(reason) => {
+            out.push_bytes(b"\x82\x03")
+            put_uint(mut out, match reason {
+                .Damaged => 1
+                .Malformed => 2
+                .UnknownFrameType => 3
+                .UnsupportedCritical => 4
+                .Stopped => 5
+                .ChainBreak => 6
+                .ExceedsCapacity => 7
+                .UnknownCodec => 8
+                .MissingKey => 9
+            })
+        }
+    }
+}
+
+/// Apply P8-64 after the segment-wide checks. A refused rebuild or bad unit
+/// does not make a declaration opaque. Only R7 determines payload damage.
+priv fn fold_state(f: FrameReport, ordinary: bool, foreign_parity: bool, admitted: bool, opened: bool, stopped: bool, mut stop: bool) -> Fold {
+    let t = f.frame_type ?? 0
+    if t == PARITY && !foreign_parity { return .NotContent }
+    let malformed = false
+    let unknown = foreign_parity
+    let capacity = false
+    for finding in f.findings {
+        if finding.code == .MalformedValue && !(t == KEYS && admitted) { malformed = true }
+        if finding.code == .UnsupportedCritical { stop = true }
+        if finding.reason == .Some(.UnknownFrameType) { unknown = true }
+        if finding.reason == .Some(.TotalFormed) || finding.reason == .Some(.FailedOpenings) { capacity = true }
+    }
+    if malformed { return .Opaque(.Malformed) }
+    if ordinary && f.link == .Broken { return .Opaque(.ChainBreak) }
+    if stopped { return .Opaque(.Stopped) }
+    if f.payload == .Damaged { return .Opaque(.Damaged) }
+    if stop { return .Opaque(.UnsupportedCritical) }
+    if f.payload == .Unchecked(.UnknownCodec) { return .Opaque(.UnknownCodec) }
+    if capacity || f.payload == .Unchecked(.ExceedsCapacity) { return .Opaque(.ExceedsCapacity) }
+    if t == SEALED && !opened { return .Opaque(.MissingKey) }
+    if unknown { return .Opaque(.UnknownFrameType) }
+    if t == COMMIT || t == INDEX || t >= 19 && t <= LAST_FRAME_TYPE { return .NotContent }
+    .Folded
+}
+
+priv fn fold_frames(mut s: Segment) {
+    let stopped = false
+    for i in 0..s.states.len() {
+        let stop = false
+        let state = s.states[i]
+        let fold = fold_state(s.report.frames[i],state.ordinary,state.foreign_parity,state.admitted,
+            state.inner is .Some(_),stopped,mut stop)
+        s.report.frames[i].fold = fold
+        if fold != .Folded { s.states[i].members.clear() }
+        if stop { stopped = true }
+    }
+}

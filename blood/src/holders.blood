@@ -1,0 +1,116 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The file can resolve an entry against a later segment's dictionary.
+/// In the segment fold every pair remains unnamed.
+priv struct PendingRecord {
+    segment: u64
+    frame: u64
+    foreign: bool
+    record: FoldRecord
+}
+
+/// Resolution findings belong to their frames even when equal entries
+/// collapse in the file fold.
+@derive(Copy)
+priv struct RecordOrigin {
+    segment: u64
+    frame: u64
+    record: u64
+}
+
+priv fn blank_symbol(segment: u64, label: [u8]) -> Symbol {
+    let source = std.bytes.Bytes.new()
+    put_array(mut source, 2)
+    put_uint(mut source, segment)
+    put_bytes(mut source, label)
+    Symbol { source: source.into_vec() }
+}
+
+/// Excluding the entry's own segment can only promote the second
+/// distinct holder. A missing label never promotes another holder.
+@derive(Copy)
+priv struct Holders {
+    first: u64
+    second: Option<u64> = .None
+}
+
+priv fn frame_holders(segments: [Segment]) -> Map<DigestKey, Holders> {
+    let holders: Map<DigestKey, Holders> = Map.new()
+    for i in 0..segments.len() {
+        let s = segments[i]
+        if s.report.outcome != .Readable { continue }
+        for j in 0..s.states.len() {
+            let f = s.report.frames[j]
+            if !s.states[j].ordinary || f.link == .Broken { continue }
+            let .Some(id) = f.effective_identifier else { continue }
+            let key = digest_key(id)
+            if holders.get_cloned(key) is .Some(h) {
+                if h.first != i && h.second == .None {
+                    holders.insert(key, Holders { first: h.first, second: .Some(i) })
+                }
+            } else { holders.insert(key, Holders { first: i }) }
+        }
+    }
+    holders
+}
+
+priv fn pair_id(
+    file: Dataset, holders: Map<DigestKey, Holders>, segment: u64, frame: [u8; 32], label: [u8],
+) -> Option<u64> {
+    let .Some(h) = holders.get_cloned(digest_key(frame)) else { return .None }
+    let holder: Option<u64> = if h.first == segment { h.second } else { .Some(h.first) }
+    let .Some(ordinal) = holder else { return .None }
+    file.names.get_cloned(blank_symbol(ordinal, label))
+}
+
+/// Walk backwards so a triple's three children are already resolved.
+/// If any child is unnamed, leave the subtree intact as preorder slots.
+priv fn resolve_record(
+    mut file: Dataset, holders: Map<DigestKey, Holders>, segment: u64, move record: FoldRecord,
+) -> FoldRecord {
+    let slots: Vec<RecordSlot> = []
+    let i = record.slots.len()
+    while i > 0 {
+        i -= 1
+        let slot = record.slots[i]
+        if slot is .Blank { frame, label } && pair_id(file, holders, segment, frame, label) is .Some(id) {
+            slots.push(.Term(id))
+            continue
+        }
+        let n = slots.len()
+        if slot is .Triple && n >= 3 && slots[n - 1] is .Term(subject)
+            && slots[n - 2] is .Term(predicate) && slots[n - 3] is .Term(object) {
+            let triple = Triple { subject, predicate, object }
+            let id = intern_symbol(mut file, Symbol { triple: .Some(triple) })
+            slots.truncate(n - 3)
+            slots.push(.Term(id))
+            continue
+        }
+        slots.push(slot.clone())
+    }
+    slots.reverse()
+    FoldRecord { suppression: record.suppression, slots: move slots, target: move record.target }
+}
+
+priv fn resolve_pairs(mut file: Dataset, segments: [Segment]) {
+    if file.pending.is_empty() { return }
+    let holders: Map<DigestKey, Holders> = Map.new()
+    for item in file.pending {
+        if item.foreign {
+            holders = frame_holders(segments)
+            break
+        }
+    }
+    let pending = std.mem.replace(mut file.pending, [])
+    for item in move pending {
+        let record = if item.foreign {
+            resolve_record(mut file, holders, item.segment, move item.record)
+        } else { move item.record }
+        let id = file.graph.records.get_cloned(record) ?? file.graph.records.len()
+        if id == file.graph.records.len() { file.graph.records.insert(move record, id) }
+        file.origins.push(RecordOrigin { segment: item.segment, frame: item.frame, record: id })
+    }
+}

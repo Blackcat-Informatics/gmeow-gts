@@ -1,0 +1,414 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The statements of one RDF resource as one observation found them. Each
+/// id of a row indexes terms, and no row names a graph. A blank node belongs
+/// to this graph alone, whatever labels another graph uses.
+@derive(Eq, Show)
+pub struct ResourceGraph {
+    /// A graph name that no other graph of the file has, or a new blank node.
+    pub name: Option<str> = .None
+    pub terms: Vec<WriteTerm> = []
+    pub rows: Vec<Quad> = []
+}
+
+/// What a retrieval gave, with exactly the content of PF-container §3.5.
+@derive(Eq, Show)
+pub enum Observed {
+    RdfResource(ResourceGraph)
+    /// The media type label that the server sent stands in media_type.
+    NonRdfResource { bytes: Vec<u8>, media: Option<str> }
+    ContainerResource { contains: Vec<str>, graph: Option<ResourceGraph> }
+    /// The status is absent when the retrieval received no response.
+    Unreadable { status: Option<u64> }
+    /// A tombstone for a resource that is gone.
+    Absent
+}
+
+/// One retrieval of one resource. Octets stand as the server sent them.
+@derive(Eq, Show)
+pub struct Observation {
+    pub resource: str
+    pub content: Observed
+    /// Seconds from 1970-01-01T00:00:00Z and nanoseconds.
+    pub retrieved_at: (i64, u32)
+    pub retrieved_iri: Option<str> = .None
+    pub last_modified: Option<(i64, u32)> = .None
+    pub media_type: Option<Vec<u8>> = .None
+    pub entity_tag: Option<Vec<u8>> = .None
+    /// The subject resource and the link relation type.
+    pub auxiliary_for: Option<(str, Vec<u8>)> = .None
+    pub parent: Option<str> = .None
+    pub managed_predicates: Vec<str> = []
+}
+
+/// The properties of an export node.
+@derive(Eq, Show)
+pub struct ExportNode {
+    pub name: str
+    pub root: str
+    pub retrieved_by: str
+    pub exported_at: (i64, u32)
+    /// True when every page and every listed resource was retrieved.
+    pub complete: bool
+}
+
+/// An export refused before any byte of the segment changes.
+@derive(Copy, Eq, Show)
+pub enum ExportRefusal {
+    /// The IRI already names an export or belongs to the vocabulary.
+    RepeatedExport
+    RepeatedResource
+    RepeatedGraph
+    /// A row names a graph, an id or position is wrong, or a time is out of range.
+    InvalidGraph
+    InvalidTime
+    /// A media type, entity tag or link relation type is empty.
+    EmptyValue
+    /// A resource of bytes has no media type label.
+    MissingMediaType
+    /// A tombstone has a media type, an entity tag or a modification time.
+    TombstoneProperty
+    /// The declaration would change the blob set entry of an earlier export.
+    ChangedBlob
+    /// The file would hold no export.
+    NoExport
+}
+
+/// One PF-container segment. An export is one call, so its observations,
+/// commits and export node always stand in the required sequence.
+pub struct ContainerWriter {
+    priv w: Writer
+    priv terms: Vec<WriteTerm>
+    priv rows: Vec<Quad>
+    priv labels: u64
+    /// The term of each IRI of this segment.
+    priv iris: Map<str, u64>
+    priv exports: Set<str>
+    priv graphs: Set<str>
+    /// The media types of each blob, or none for a blob without its bytes.
+    priv blobs: Map<DigestKey, Option<Vec<str>>>
+    /// The blobs declared in this segment.
+    priv declared: Set<DigestKey>
+    priv latest: Option<str>
+}
+
+/// The IRI of each code of container_word from code 1, then rdf:type.
+priv fn container_vocabulary() -> Vec<str> {
+    let list: Vec<str> = []
+    for name in ["previousExport", "root", "retrievedBy", "exportedAt", "complete", "export", "resource",
+        "retrievedIri", "kind", "retrievedAt", "lastModified", "mediaType", "entityTag", "graph", "status",
+        "auxiliaryFor", "relationType", "contains", "parent", "managedPredicate", "Export", "Observation",
+        "RdfResource", "NonRdfResource", "ContainerResource", "Unreadable", "Absent"] {
+        list.push("https://w3id.org/gts/pf/container#$name")
+    }
+    list.push("http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+    list
+}
+
+/// Start the first segment of a file.
+pub fn ContainerWriter.new() -> ContainerWriter {
+    container_segment(start_segment(gts.hash.Contexts.new(), false, .None, .Some(6), false))
+}
+
+priv fn container_segment(move w: Writer) -> ContainerWriter {
+    let c = ContainerWriter {
+        w: move w, terms: [], rows: [], labels: 0, iris: Map.new(), exports: Set.new(), graphs: Set.new(),
+        blobs: Map.new(), declared: Set.new(), latest: .None,
+    }
+    for iri in container_vocabulary() { let _ = container_iri(mut c, iri) }
+    c
+}
+
+priv fn container_term(mut c: ContainerWriter, move t: WriteTerm) -> u64 {
+    c.terms.push(move t)
+    c.w.term_base + c.terms.len() - 1
+}
+
+priv fn container_iri(mut c: ContainerWriter, text: str) -> u64 {
+    if c.iris.get_cloned(text) is .Some(id) { return id }
+    let id = container_term(mut c, .Iri(text.clone()))
+    c.iris.insert(text.clone(), id)
+    id
+}
+
+/// A new blank node. A label of a resource graph follows its number.
+priv fn container_blank(mut c: ContainerWriter) -> u64 {
+    let label = std.bytes.Bytes.new()
+    put_uint(mut label, c.labels)
+    c.labels += 1
+    container_term(mut c, .Blank(label.into_vec()))
+}
+
+/// State a property by its code.
+priv fn container_state_row(mut c: ContainerWriter, subject: u64, code: u64, object: u64) {
+    c.rows.push(Quad { subject, predicate: code - 1, object, graph: .None })
+}
+
+priv fn container_value(mut c: ContainerWriter, subject: u64, code: u64, move value: TypedValue) {
+    let object = container_term(mut c, .Value(move value))
+    container_state_row(mut c, subject, code, object)
+}
+
+priv fn container_link(mut c: ContainerWriter, subject: u64, code: u64, iri: str) {
+    let object = container_iri(mut c, iri)
+    container_state_row(mut c, subject, code, object)
+}
+
+priv fn container_flush(mut c: ContainerWriter) fails { Refused } {
+    write_terms(mut c.w, c.terms, 0)?
+    c.terms.clear()
+    write_statements(mut c.w, 0, IriGraph { quads: c.rows.clone() }, false, 0, c.rows.len())
+    c.rows.clear()
+}
+
+priv fn check_time(time: (i64, u32)) fails { ExportRefusal } {
+    let value = TypedValue.Time { seconds: time.0, nanoseconds: time.1 }
+    if (try validate_values([value], 0)).ok() is .None { fail .InvalidTime }
+}
+
+priv fn check_resource_graph(g: ResourceGraph) fails { Refused } {
+    validate_terms(g.terms, 0)?
+    for q in g.rows {
+        if q.graph != .None { fail Refused { finding: Finding { code: .PositionConstraint } } }
+        check_positions(q, g.terms)?
+    }
+}
+
+priv fn observed_graph(o: Observed) -> Option<ResourceGraph> {
+    match o {
+        .RdfResource(g) => .Some(g.clone())
+        .ContainerResource { graph, .. } => graph.clone()
+        _ => .None
+    }
+}
+
+priv fn check_export(c: ContainerWriter, node: ExportNode, observations: [Observation]) fails { ExportRefusal } {
+    if c.exports.contains(node.name) || container_vocabulary().contains(node.name) { fail .RepeatedExport }
+    check_time(node.exported_at)?
+    let resources: Set<str> = Set.new()
+    let graphs: Set<str> = Set.new()
+    for o in observations {
+        if !resources.insert(o.resource.clone()) { fail .RepeatedResource }
+        check_time(o.retrieved_at)?
+        if o.last_modified is .Some(time) { check_time(time)? }
+        if o.media_type is .Some(text) && text.is_empty() { fail .EmptyValue }
+        if o.entity_tag is .Some(text) && text.is_empty() { fail .EmptyValue }
+        if o.auxiliary_for is .Some(pair) && pair.1.is_empty() { fail .EmptyValue }
+        if o.content is .NonRdfResource { bytes, media } {
+            if o.media_type == .None { fail .MissingMediaType }
+            if c.blobs.get_cloned(digest_key(c.w.keys.unit_digest(bytes))) is .Some(entry) {
+                let .Some(types) = entry else { fail .ChangedBlob }
+                if media is .Some(name) && !types.contains(name) { fail .ChangedBlob }
+            }
+        }
+        if o.content == .Absent && (o.media_type != .None || o.entity_tag != .None || o.last_modified != .None) {
+            fail .TombstoneProperty
+        }
+        if observed_graph(o.content) is .Some(g) {
+            if (try check_resource_graph(g)).ok() is .None { fail .InvalidGraph }
+            if g.name is .Some(name) && (c.graphs.contains(name) || !graphs.insert(name.clone())) { fail .RepeatedGraph }
+        }
+    }
+}
+
+/// The class and properties of one observation. Return its term.
+priv fn write_observation(mut c: ContainerWriter, o: Observation, export: u64) -> u64 {
+    let s = container_blank(mut c)
+    container_state_row(mut c, s, 28, 21)
+    container_state_row(mut c, s, 6, export)
+    container_link(mut c, s, 7, o.resource)
+    if o.retrieved_iri is .Some(iri) { container_link(mut c, s, 8, iri) }
+    let kind: u64 = match o.content {
+        .RdfResource(_) => 23
+        .NonRdfResource { .. } => 24
+        .ContainerResource { .. } => 25
+        .Unreadable { .. } => 26
+        .Absent => 27
+    }
+    container_state_row(mut c, s, 9, kind - 1)
+    container_value(mut c, s, 10, .Time { seconds: o.retrieved_at.0, nanoseconds: o.retrieved_at.1 })
+    if o.last_modified is .Some(time) {
+        container_value(mut c, s, 11, .Time { seconds: time.0, nanoseconds: time.1 })
+    }
+    if o.media_type is .Some(text) { container_value(mut c, s, 12, .Octets(text.clone())) }
+    if o.entity_tag is .Some(text) { container_value(mut c, s, 13, .Octets(text.clone())) }
+    if o.content is .Unreadable { status } && status is .Some(code) { container_value(mut c, s, 15, .Uint(code)) }
+    if o.auxiliary_for is .Some(pair) {
+        container_link(mut c, s, 16, pair.0)
+        container_value(mut c, s, 17, .Octets(pair.1.clone()))
+    }
+    if o.content is .ContainerResource { contains, .. } { container_links(mut c, s, 18, contains) }
+    if o.parent is .Some(iri) { container_link(mut c, s, 19, iri) }
+    container_links(mut c, s, 20, o.managed_predicates)
+    s
+}
+
+/// A set of IRIs. Repetition has no effect.
+priv fn container_links(mut c: ContainerWriter, subject: u64, code: u64, iris: [str]) {
+    let seen: Set<str> = Set.new()
+    for iri in iris { if seen.insert(iri.clone()) { container_link(mut c, subject, code, iri) } }
+}
+
+/// The graph follows the statements of its observation.
+priv fn write_resource_graph(mut c: ContainerWriter, subject: u64, g: ResourceGraph) fails { Refused } {
+    let graph: u64 = 0
+    if g.name is .Some(name) {
+        let _ = c.graphs.insert(name.clone())
+        graph = container_iri(mut c, name)
+    } else { graph = container_blank(mut c) }
+    container_state_row(mut c, subject, 14, graph)
+    let scope = c.labels
+    c.labels += 1
+    let ids: Vec<u64> = []
+    for t in g.terms {
+        let id = match t {
+            .Iri(text) => container_iri(mut c, text)
+            .Blank(label) => {
+                let scoped = std.bytes.Bytes.new()
+                put_uint(mut scoped, scope)
+                scoped.push_bytes(label)
+                container_term(mut c, .Blank(scoped.into_vec()))
+            }
+            .Value(value) => container_term(mut c, .Value(value.clone()))
+            .Text { lexical, datatype } => container_term(mut c, .Text { lexical: lexical.clone(), datatype: ids[datatype] })
+        }
+        ids.push(id)
+    }
+    for q in g.rows {
+        c.rows.push(Quad { subject: ids[q.subject], predicate: ids[q.predicate], object: ids[q.object], graph: .Some(graph) })
+    }
+    if g.rows.is_empty() {
+        container_flush(mut c)?
+        write_empty_graphs(mut c.w, 0, [graph])
+    }
+}
+
+/// Declare a blob once in a segment. A new segment states every media type
+/// that the file already gives the blob, because an unjoined state holds
+/// only the declarations of its own segment.
+priv fn declare_blob(mut c: ContainerWriter, bytes: [u8], media: Option<str>) -> [u8; 32] {
+    let digest = c.w.keys.unit_digest(bytes)
+    let types: Vec<str> = []
+    if c.blobs.get_cloned(digest_key(digest)) is .Some(entry) && entry is .Some(known) { types = known.clone() }
+    if !c.declared.contains(digest_key(digest)) {
+        let first = media.clone()
+        if first == .None && !types.is_empty() { first = .Some(types[0].clone()) }
+        let _ = c.w.blob(bytes, first)
+        for name in types { if first != .Some(name.clone()) { write_external(mut c.w, digest, bytes.len(), .Some(name.clone())) } }
+        let _ = c.declared.insert(digest_key(digest))
+        if first is .Some(name) && !types.contains(name) { types.push(name.clone()) }
+    } else if media is .Some(name) && !types.contains(name) {
+        write_external(mut c.w, digest, bytes.len(), media)
+        types.push(name.clone())
+    }
+    c.blobs.insert(digest_key(digest), .Some(move types))
+    digest
+}
+
+/// Write one export: its observations in ascending order of the resource,
+/// each before its graph or blob, a commit, the export node with its state
+/// binding, and a second commit. Return the name of the state. A refused
+/// export changes nothing.
+pub fn ContainerWriter.export(
+    mut c: ContainerWriter, node: ExportNode, observations: [Observation],
+) -> [u8; 32] fails { ExportRefusal, Refused } {
+    check_export(c, node, observations)?
+    let order: Vec<u64> = []
+    for i in 0..observations.len() { order.push(i) }
+    order.sort_by { a, b => observations[a].resource.cmp(observations[b].resource) }
+    let export = container_iri(mut c, node.name)
+    for i in order {
+        let o = observations[i]
+        let s = write_observation(mut c, o, export)
+        if observed_graph(o.content) is .Some(g) { write_resource_graph(mut c, s, g)? }
+        if o.content is .NonRdfResource { bytes, media } {
+            container_flush(mut c)?
+            let digest = declare_blob(mut c, bytes, media)
+            write_blob_bindings(mut c.w, [(s, digest)])
+        }
+    }
+    container_flush(mut c)?
+    let state = c.w.commit()
+    container_state_row(mut c, export, 28, 20)
+    if c.latest is .Some(previous) { container_link(mut c, export, 1, previous) }
+    container_link(mut c, export, 2, node.root)
+    container_link(mut c, export, 3, node.retrieved_by)
+    container_value(mut c, export, 4, .Time { seconds: node.exported_at.0, nanoseconds: node.exported_at.1 })
+    container_value(mut c, export, 5, .Bool(node.complete))
+    container_flush(mut c)?
+    write_state_binding(mut c.w, export, state)
+    let _ = c.w.commit()
+    let _ = c.exports.insert(node.name.clone())
+    c.latest = .Some(node.name.clone())
+    state
+}
+
+priv fn write_state_binding(mut w: Writer, term: u64, state: [u8; 32]) {
+    let count = std.bytes.Bytes.new()
+    put_array(mut count, 1)
+    put_uint(mut count, 1)
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 1)
+    put_array(mut p, 2)
+    put_array(mut p, 2)
+    put_uint(mut p, 1)
+    put_uint(mut p, term)
+    put_array(mut p, 2)
+    put_uint(mut p, 3)
+    put_bytes(mut p, state)
+    let _ = emit(mut w, 6, count, p)
+}
+
+/// Close the segment. An archive holds at least one export.
+pub fn ContainerWriter.finish(move c: ContainerWriter, closing: SegmentClose) -> Vec<u8> fails { ExportRefusal, Refused } {
+    if c.latest == .None { fail .NoExport }
+    let w = move c.w
+    close_prefix(mut w)
+    close_writer(move w, closing)?
+}
+
+/// Start a segment that adds exports to an existing archive. Its next
+/// export names the latest one. The conditions of Writer.for_marked_append
+/// apply, and an archive that fails a check of the profile is refused.
+pub fn ContainerWriter.for_append(
+    mut file: Vec<u8>, options: ReadOptions, marks: [HostileMark],
+) -> ContainerWriter fails { AppendError, ReadStopped, ContinueRefusal } {
+    let w = append_segment(mut file, options, marks, .Some(6))?
+    let checks = ProfileChecks.new()
+    let _ = checks.select(6, 17)
+    let r = read(file, ReadOptions { profiles: checks, capacity: options.capacity.clone(), marks: options.marks })?
+    let c = container_segment(move w)
+    load_archive(mut c, r)?
+    c
+}
+
+priv fn load_archive(mut c: ContainerWriter, r: Report) fails { ContinueRefusal } {
+    if !fully_folded(r) { fail .Unavailable }
+    let .Some(fold) = r.content else { fail .Unavailable }
+    let .Some(blobs) = r.blobs else { fail .Unavailable }
+    let declared = false
+    for s in r.segments {
+        if s.profile == .Some(6) { declared = true }
+        for f in s.findings { if f.code == .ProfileViolation { fail .Invalid } }
+    }
+    if !declared { fail .Invalid }
+    let nodes = container_nodes(fold)
+    let counts = [0u64; 18]
+    let .Some(latest) = container_chain(mut nodes, mut counts) else { fail .Invalid }
+    for i in 0..nodes.len() {
+        if fold.terms[i] is .Iri(name) {
+            if nodes[i].export_node { let _ = c.exports.insert(name.clone()) }
+            if i == latest { c.latest = .Some(name.clone()) }
+        }
+    }
+    for graph in fold.visible_named_graphs {
+        if graph is .Some(id) && fold.terms[id] is .Iri(name) { let _ = c.graphs.insert(name.clone()) }
+    }
+    for b in blobs {
+        c.blobs.insert(digest_key(b.digest), if b.state == .Complete { .Some(b.media_types.clone()) } else { .None })
+    }
+}

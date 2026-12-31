@@ -1,0 +1,221 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn envelope_example(name: str) -> bool {
+    name.starts_with("P9/convert__") || name.starts_with("P9/proof__")
+}
+
+priv fn map_member(d: [u8], start: u64, key: [u8]) -> u64 fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Whole(h) = gts.cbor.read_head(d, start) else { fail BadExpectation {} }
+    if h.major != 5 { fail BadExpectation {} }
+    let at = start + h.size
+    for i in 0..h.arg {
+        let text = gts.cbor.read_text(d, mut at) catch { _ => { fail BadExpectation {} } }
+        if d[text.from..text.to] == key { return at }
+        let .Complete { end } = w.walk(d, at) else { fail BadExpectation {} }
+        at = end
+    }
+    fail BadExpectation {}
+}
+
+priv fn metadata_depth(d: [u8]) -> u64 fails { BadExpectation } {
+    let w = gts.cbor.Walker.new()
+    let .Complete { end } = w.walk(d, 0) else { fail BadExpectation {} }
+    let at = map_member(d, map_member(d, end, b"d")?, b"deep")?
+    let depth: u64 = 0
+    while at < d.len() {
+        let .Whole(h) = gts.cbor.read_head(d, at) else { fail BadExpectation {} }
+        if h.major != 4 { return depth }
+        if h.arg != 1 { fail BadExpectation {} }
+        at += h.size
+        depth += 1
+    }
+    fail BadExpectation {}
+}
+
+priv fn conversion_bytes(mut out: std.bytes.Bytes, bytes: [u8], compact: bool) {
+    if compact {
+        let h = gts.blake3.Hasher.new()
+        h.update(bytes)
+        out.push_str("{\"length\":${bytes.len()},\"blake3\":\"${std.enc.hex_str(h.finish())}\"}")
+    } else { out.push_str("{\"hex\":\"${std.enc.hex_str(bytes)}\"}") }
+}
+
+priv fn envelope_results(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor, hash: bool, recompact: bool) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let .Some(summary) = c.opt_field("result")? else { return false }
+    let .Some(rows) = summary.opt_field("conversions")? else { return false }
+    let multiple = c.opt_field("capacities_read")? is .Some(_)
+    let list = if multiple { c.field("capacities_read")? } else { c.field("result")? }
+    let count: u64 = 0
+    let sha: Option<str> = .None
+    let repeated: Option<str> = .None
+    let details = std.bytes.Bytes.new()
+    if c.opt_field("proof_checks")? is .Some(listed) {
+        let checks = listed
+        details.push_str(",\"first_failed_checks\":[")
+        let first = true
+        while checks.next_elem()? is .Some(check) {
+            let source = hex_field(check, "source")?
+            let result = hex_field(check, "result")?
+            let proof = hex_field(check, "proof")?
+            let capacity = read_capacity(c.field("capacity")?)?
+            let failure = gts.check_conversion(source, result, proof, capacity) catch { _ => { fail BadExpectation {} } }
+            if !first { details.push_str(",") }
+            details.push_str("$failure")
+            first = false
+        }
+        if first { fail BadExpectation {} }
+        details.push_str("]")
+    }
+    out.push_str(",\"result\":{\"conversions\":[")
+    while rows.next_elem()? is .Some(row) {
+        let .Some(original) = row.opt_field("source")? else { return false }
+        let compact = original.opt_field("blake3")? is .Some(_)
+        let source = if compact { input.to_vec() } else { hex_field(original, "hex")? }
+        if count == 0 && source.view_of() != input { return false }
+        let capacity = read_capacity(c.field("capacity")?)?
+        if multiple {
+            let .Some(cap) = list.next_elem()? else { fail BadExpectation {} }
+            let current = read_capacity(cap)?
+            if count == 0 && current != capacity { fail BadExpectation {} }
+            capacity = move current
+        }
+        else if summary.opt_field("size")? is .Some(size) {
+            // The note places the first limit one below the size and the second at it.
+            capacity.labelled_lines = size.as_u64()? + count - 1
+        } else if summary.opt_field("T")? is .Some(rebuilt) {
+            capacity.rebuilt_bytes_per_read = rebuilt.as_u64()? + count - 1
+        } else if count == 1 && summary.opt_field("index_decoded_length")? is .Some(index) {
+            // The second converter cannot hold the index frame and holds every other frame.
+            capacity.decoded_bytes_per_frame = index.as_u64()? - 1
+        }
+        let answer = gts.convert_graph(source, capacity) catch {
+            gts.OutsideSourceView {} => { return false }
+            gts.cbor.Violation { .. } => { return false }
+            gts.EncoderFailed {} => { fail BadExpectation {} }
+        }
+        if summary.opt_field("depth_of_the_conversion")? is .Some(_) {
+            if count != 0 { fail BadExpectation {} }
+            let depth = metadata_depth(source)?
+            let stopped = !(answer is .Converted { .. })
+            details.push_str(",\"depth_of_the_conversion\":$depth,\"source_bytes\":${source.len()},\"stopped\":$stopped")
+        }
+        if count > 0 { out.push_str(",") }
+        count += 1
+        out.push_str("{\"source\":")
+        conversion_bytes(mut out, source, compact)
+        match answer {
+            .Stopped(stop) => out.push_str(",\"stopped\":{\"reason\":\"${stop.reason}\",\"offset\":${stop.offset}}}")
+            .Converted { file, proof } => {
+                if summary.opt_field("proof")? is .Some(_) {
+                    details.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"")
+                }
+                if count == 1 && summary.opt_field("same_bytes_without_encoder")? is .Some(_) {
+                    let plain = provide { NoEncoder } {
+                        gts.convert_graph(source, capacity) catch { _ => { fail BadExpectation {} } }
+                    }
+                    let .Converted { file: bytes, proof: other } = plain else { fail BadExpectation {} }
+                    if other != proof || !same_conversion_head(bytes, file, capacity)? { fail BadExpectation {} }
+                    details.push_str(",\"same_bytes_without_encoder\":${bytes == file}")
+                }
+                if hash { sha = .Some(std.enc.hex_str(std.crypto.sha256(file))) }
+                if recompact {
+                    if count != 1 || !gts.ReferenceEncoder.held() { fail BadExpectation {} }
+                    let options = gts.ReadOptions { capacity: capacity.clone() }
+                    let again = gts.compact(file,options,gts.CompactOptions {}) catch { _ => { fail BadExpectation {} } }
+                    let result = again.result.reference_storage() catch { _ => { fail BadExpectation {} } }
+                    let .Written(bytes) = result else { fail BadExpectation {} }
+                    repeated = .Some(std.enc.hex_str(bytes))
+                }
+                let size = summary.opt_field("size")? is .Some(_)
+                let extent = summary.opt_field("index_decoded_length")? is .Some(_)
+                let rebuilt = summary.opt_field("T")? is .Some(_)
+                if size || extent || rebuilt {
+                    let .Ok(report) = try { gts.read(file, gts.ReadOptions {})? } else { return false }
+                    if report.segments.len() != 1 { return false }
+                    let segment = report.segments[0]
+                    if rebuilt {
+                        let total: u64 = 0
+                        for f in segment.frames {
+                            for r in f.rebuilds {
+                                if r.state != .Verified { fail BadExpectation {} }
+                                for v in f.verified {
+                                    if v.member == r.member { total += v.bytes.len() }
+                                }
+                            }
+                        }
+                        details.push_str(",\"T\":$total")
+                    }
+                    if size {
+                        let .Some(n) = segment.fold_size else { return false }
+                        details.push_str(",\"size\":$n")
+                    }
+                    if extent {
+                        let index: u64 = 0
+                        let largest: u64 = 0
+                        for f in segment.frames {
+                            let spans = record(file, gts.cbor.Span { from: f.offset, to: f.offset + f.length }, 11)?
+                            let length = number(file, spans[5])?
+                            if f.frame_type == .Some(15) { index = length }
+                            else { largest = std.num.max(largest, length) }
+                        }
+                        details.push_str(",\"index_decoded_length\":$index,\"largest_other\":$largest")
+                    }
+                }
+                out.push_str(",\"result\":")
+                let result_compact = if row.opt_field("result")? is .Some(fmt) { fmt.opt_field("blake3")? is .Some(_) } else { compact }
+                conversion_bytes(mut out, file, result_compact)
+                out.push_str(",\"proof\":\"${std.enc.hex_str(proof)}\"}")
+            }
+            .Interrupted(stop) => {
+                let encoded = std.bytes.Bytes.new()
+                stop.encode(mut encoded)
+                out.push_str(",\"read_stopped\":\"${std.enc.hex_str(encoded)}\"}")
+            }
+        }
+    }
+    if multiple && list.next_elem()? is .Some(_) { fail BadExpectation {} }
+    out.push_str("]")
+    out.push_bytes(details)
+    out.push_str("}")
+    if recompact {
+        let .Some(bytes) = repeated else { fail BadExpectation {} }
+        if count != 1 { fail BadExpectation {} }
+        out.push_str(",\"recompacted\":\"$bytes\"")
+    }
+    if hash {
+        let .Some(value) = sha else { return false }
+        if count != 1 { return false }
+        out.push_str(",\"result_sha256\":\"$value\"")
+    }
+    count > 0
+}
+
+priv layer NoEncoder: gts.ReferenceEncoder {
+    fn held() -> bool { false }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+// P9 §2 reserves exact storage equality for the reference encoder.
+// Compare each ordinary frame in order, including transparent frames.
+priv fn same_conversion_head(a: [u8], b: [u8], cap: gts.Capacity) -> bool fails { BadExpectation } {
+    let options = gts.ReadOptions { capacity: cap.clone() }
+    let left = gts.read(a, options) catch { _ => { fail BadExpectation {} } }
+    let right = gts.read(b, options) catch { _ => { fail BadExpectation {} } }
+    if left.segments.len() != 1 || right.segments.len() != 1 { return false }
+    let x = left.segments[0]
+    let y = right.segments[0]
+    if x.header_identifier != y.header_identifier || x.frames.len() != y.frames.len() { return false }
+    for i in 0..x.frames.len() {
+        let f = x.frames[i]
+        let g = y.frames[i]
+        if f.frame_type != g.frame_type || f.transparent != g.transparent { return false }
+        // P7 §4.2 commits to parity placement only. Parity protects stored bytes.
+        if f.frame_type == .Some(16) { continue }
+        if f.effective_identifier is .None || f.effective_identifier != g.effective_identifier { return false }
+    }
+    true
+}

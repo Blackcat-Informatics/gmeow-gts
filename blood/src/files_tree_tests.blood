@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "PF-files a verified read gives back every entry that the writer took" {
+    let f = FilesWriter.new()
+    let root = tree_entry("d", .Directory)
+    root.path = []
+    root.permissions = [.OwnerRead, .Sticky]
+    let a = tree_entry("d/a", plain_file("bytes"))
+    a.name = .Some("urn:a")
+    a.permissions = [.OwnerRead, .GroupWrite, .SetUserId]
+    a.modified = .Some((-7, 9))
+    a.owner_id = .Some(5)
+    a.group_id = .Some(6)
+    a.owner_name = .Some(b"o".to_vec())
+    a.group_name = .Some(b"g".to_vec())
+    a.attributes = [(b"user.x".to_vec(), b"1".to_vec())]
+    a.records = [("k", b"2".to_vec())]
+    let list: Vec<TreeEntry> = [move root, tree_entry("b", .BlockDevice { major: 8, minor: 1 }),
+        tree_entry("c", .CharacterDevice { major: 1, minor: 3 }), tree_entry("d", .Directory), move a,
+        tree_entry("d/l", .SymbolicLink(b"a".to_vec())), tree_entry("h", .HardLink(tree_path("d/a"))),
+        tree_entry("p", .Fifo), tree_entry("s", .Socket)]
+    for e in list { f.entry(e)? }
+    let bytes = f.finish(.Commit)?
+    let back = read(bytes, ReadOptions {})?.file_tree()?
+    assert back == list
+}
+
+test "PF-files no tree comes from a file that lacks the verified bytes of an entry" {
+    let f = FilesWriter.new()
+    f.entry(tree_entry("a", plain_file("x")))?
+    let bytes = f.finish(.Commit)?
+    let r = read(bytes, ReadOptions {})?
+    for s in mut r.segments { for frame in mut s.frames { frame.verified.clear() } }
+    assert (try r.file_tree()) is .Err(e) && e == .Unavailable
+}

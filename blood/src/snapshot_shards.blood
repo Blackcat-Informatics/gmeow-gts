@@ -1,0 +1,281 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A member is identified by its publication and the exact local binding.
+/// Its half-open interval uses the global rank order.
+pub struct ShardMember {
+    pub publication: [u8;32]
+    pub state: [u8;32]
+    pub manifest: [u8;32]
+    pub dataset: [u8;32]
+    pub extent: u64
+    pub count: u64
+    priv low: [u64;5]
+    priv high: [u64;5]
+    priv mapping: Option<LocatedBlock> = .None
+    priv inverse: Option<LocatedBlock> = .None
+    priv blanks: u64 = 0
+}
+
+/// The directory covers the whole key space. Certify individual members
+/// against the same projected dictionary before using their rows.
+pub struct ShardSet {
+    pub members: Vec<ShardMember> = []
+    pub order: u64
+    priv layout: SnapshotManifest
+    priv directory: LocatedBlock
+}
+
+priv fn shard_digest(d: [u8],mut at: u64) -> [u8;32] fails { gts.cbor.Violation } {
+    stored_id(d,gts.cbor.read_fixed(d,mut at,32)?)
+}
+
+priv fn shard_root(d: [u8],loc: LocatedBlock) -> ShardSet fails { SnapshotFailure,gts.cbor.Violation } {
+    let at: u64 = 2
+    gts.cbor.read_record(d,mut at,7)?
+    if gts.cbor.read_uint(d,mut at)? != 0 || gts.cbor.read_uint(d,mut at)? != 2 { fail .Unsupported }
+    let dataset = shard_digest(d,mut at)?
+    let terms = gts.cbor.read_uint(d,mut at)?
+    let quads = gts.cbor.read_uint(d,mut at)?
+    let graphs = gts.cbor.read_uint(d,mut at)?
+    let layout = SnapshotManifest { pin: loc.pin,dataset,terms,quads,graphs }
+    gts.cbor.read_record(d,mut at,4)?
+    let order = gts.cbor.read_uint(d,mut at)?
+    if order == 0 || order > 9 { fail .Unsupported }
+    for i in 0..2 { layout.families.insert(i,snapshot_location(d,mut at,loc.offset)?) }
+    let directory = snapshot_location(d,mut at,loc.offset)?
+    if at != d.len() { fail .Structure }
+    ShardSet { order,layout: move layout,directory }
+}
+
+priv fn shard_bound(d: [u8],mut at: u64,set: ShardSet) -> [u64;5] fails { SnapshotFailure,gts.cbor.Violation } {
+    let n = gts.cbor.read_array(d,mut at)?
+    let tag = gts.cbor.read_uint(d,mut at)?
+    let key: [u64;5] = [tag,0,0,0,0]
+    if n == 1 && (tag == 0 || tag == 2) { return key }
+    if n != 5 || tag != 1 { fail .Structure }
+    let slots = permutation(set.order+1)?
+    for i in 0..4 {
+        let rank = gts.cbor.read_uint(d,mut at)?
+        if rank > set.layout.terms || rank == 0 && slots[i] != 3 { fail .Structure }
+        key[i+1] = rank
+    }
+    key
+}
+
+priv fn shard_member(d: [u8],mut at: u64,origin: u64,low: [u64;5],high: [u64;5])
+    -> ShardMember fails { SnapshotFailure,gts.cbor.Violation } {
+    gts.cbor.read_record(d,mut at,7)?
+    let publication = shard_digest(d,mut at)?
+    let state = shard_digest(d,mut at)?
+    let manifest = shard_digest(d,mut at)?
+    let dataset = shard_digest(d,mut at)?
+    let extent = gts.cbor.read_uint(d,mut at)?
+    let count = gts.cbor.read_uint(d,mut at)?
+    let item = ShardMember { publication,state,manifest,dataset,extent,count,low,high }
+    let n = gts.cbor.read_array(d,mut at)?
+    let tag = gts.cbor.read_uint(d,mut at)?
+    if tag == 1 && n == 1 { return item }
+    if (tag != 2 && tag != 3) || n != tag+1 { fail .Unsupported }
+    item.blanks = gts.cbor.read_uint(d,mut at)?
+    if item.blanks == 0 { fail .Structure }
+    item.mapping = .Some(snapshot_location(d,mut at,origin)?)
+    if tag == 3 { item.inverse = .Some(snapshot_location(d,mut at,origin)?) }
+    item
+}
+
+priv fn shard_page(mut set: ShardSet,mut work: SnapshotWork,loc: LocatedBlock,level: Option<u64>,lo: [u64;5],hi: [u64;5])
+    needs { RangeSource } fails { SnapshotFailure,gts.cbor.Violation } {
+    let d = snapshot_block(mut work,loc)?
+    let at: u64 = 2
+    gts.cbor.read_record(d,mut at,3)?
+    let label = gts.cbor.read_text(d,mut at)?
+    if d[label.from..label.to] != b"shards" { fail .Structure }
+    let height = gts.cbor.read_uint(d,mut at)?
+    if height > 64 || level is .Some(h) && height != h { fail .Structure }
+    let n = gts.cbor.read_array(d,mut at)?
+    if n == 0 && (level is .Some(_) || height != 0 || set.layout.quads != 0) { fail .Structure }
+    let next = lo
+    let children: Vec<(LocatedBlock,[u64;5],[u64;5])> = []
+    for i in 0..n {
+        gts.cbor.read_record(d,mut at,3)?
+        let lower = shard_bound(d,mut at,set)?
+        let upper = shard_bound(d,mut at,set)?
+        if lower != next || key_order(lower,upper) != .Less || key_order(upper,hi) == .Greater { fail .Structure }
+        next = upper
+        if height == 0 { set.members.push(shard_member(d,mut at,loc.offset,lower,upper)?) }
+        else { children.push((snapshot_location(d,mut at,loc.offset)?,lower,upper)) }
+    }
+    if at != d.len() || n != 0 && next != hi { fail .Structure }
+    for child in children { shard_page(mut set,mut work,child.0,.Some(height-1),child.1,child.2)? }
+}
+
+/// Validate directory boundaries, global dictionary and graph inventory.
+pub fn SnapshotClose.shards(close: SnapshotClose,mut work: SnapshotWork,source: SnapshotProjection)
+    -> ShardSet needs { RangeSource } fails { SnapshotFailure } {
+    if close.variant != .Some(1) { fail .Unsupported }
+    let .Some(loc) = close.manifest else { fail .Absent }
+    if loc.decoded > 4096 { fail .Structure }
+    let d = snapshot_block(mut work,loc)?
+    let set = shard_root(d,loc) catch { gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+    if !set.layout.certify_families(mut work,source)? { fail .Identity }
+    let root = set.directory
+    shard_page(mut set,mut work,root,.None,[0;5],[2,0,0,0,0]) catch { gts.cbor.Violation { .. } => { fail .Structure }
+        _ => ?
+    }
+    let remaining = set.layout.quads
+    for member in set.members {
+        if member.count > remaining { fail .Structure }
+        remaining -= member.count
+    }
+    if remaining != 0 { fail .Structure }
+    move set
+}
+
+/// Ordered inverse of an injective blank mapping. Reject missing order
+/// or repeated positions on either side before any lookup.
+pub fn inverse_blanks(pairs: [(u64,u64)]) -> Vec<(u64,u64)> fails { SnapshotFailure } {
+    let result: Vec<(u64,u64)> = []
+    for i in 0..pairs.len() {
+        if i > 0 && pairs[i-1].0 >= pairs[i].0 { fail .Structure }
+        result.push((pairs[i].1,pairs[i].0))
+    }
+    result.sort_by { a,b => a.0.cmp(b.0) }
+    for i in 1..result.len() { if result[i-1].0 == result[i].0 { fail .Structure } }
+    move result
+}
+
+priv fn shard_map(set: ShardSet,member: ShardMember,mut work: SnapshotWork)
+    -> Map<u64,u64> needs { RangeSource } fails { SnapshotFailure } {
+    let result: Map<u64,u64> = Map.new()
+    let .Some(loc) = member.mapping else { return move result }
+    let query = NativeInterval { family: 0,blank_map: true }
+    let rows = read_native_tree(set.layout,mut work,query,loc,member.blanks)?
+    if !rows.missing.is_empty() { fail .Withheld }
+    let pairs: Vec<(u64,u64)> = []
+    for row in rows.entries {
+        pairs.push((row.key.fields[0],row.count))
+        result.insert(row.key.fields[0],row.count)
+    }
+    let inverse = inverse_blanks(pairs)?
+    if member.inverse is .Some(back) {
+        let reverse = read_native_tree(set.layout,mut work,query,back,member.blanks)?
+        if !reverse.missing.is_empty() { fail .Withheld }
+        if reverse.entries.len() != inverse.len() { fail .Structure }
+        for i in 0..inverse.len() {
+            if inverse[i] != (reverse.entries[i].key.fields[0],reverse.entries[i].count) { fail .Structure }
+        }
+    }
+    move result
+}
+
+priv fn global_rank(global: SnapshotProjection,key: NativeKey) -> u64 fails { SnapshotFailure } {
+    let low: u64 = 0
+    let high = global.terms.len()
+    while low < high {
+        let mid = low+(high-low)/2
+        match native_order(global.terms[mid],key) {
+            .Equal => { return mid+1 }
+            .Less => { low = mid+1 }
+            .Greater => { high = mid }
+        }
+    }
+    fail .Identity
+}
+
+priv fn global_ranks(global: SnapshotProjection,local: SnapshotProjection,positions: Map<u64,u64>)
+    -> Vec<u64> fails { SnapshotFailure } {
+    let ids: Vec<u64> = [0]
+    let blanks: u64 = 0
+    for term in local.terms {
+        let key = duplicate_key(term)
+        if key.tag == 3 {
+            let at: u64 = 0
+            let position = gts.cbor.read_uint(key.lexical,mut at) catch { _ => { fail .Structure } }
+            let .Some(mapped) = positions.get_cloned(position) else { fail .Structure }
+            let encoded = std.bytes.Bytes.new()
+            put_uint(mut encoded,mapped)
+            key.lexical = encoded.into_vec()
+            blanks += 1
+        } else if key.tag == 4 {
+            for i in 1..4 {
+                if key.fields[i] >= ids.len() { fail .Structure }
+                key.fields[i] = ids[key.fields[i]]
+            }
+        }
+        ids.push(global_rank(global,key)?)
+    }
+    if blanks != positions.len() { fail .Structure }
+    move ids
+}
+
+/// Verify one member against its pinned source and return its translated
+/// rows only if they equal the entire interval in the selected projection.
+/// The surrounding range source supplies the set's blank mapping pages.
+pub fn ShardSet.certify_member(set: ShardSet,mut work: SnapshotWork,index: u64,global: SnapshotProjection,
+    data: [u8],source: GraphState) -> Vec<[u64;4]> needs { RangeSource } fails { SnapshotFailure } {
+    if index >= set.members.len() { fail .Structure }
+    let member = set.members[index]
+    if data.len() != member.extent || source.name != member.state || global.digest != set.layout.dataset { fail .Identity }
+    let local = snapshot_projection(source,.Visible,Capacity {})?
+    provide { RangeSource.Bytes(data) } {
+        let layout = member.verify_publication(mut work,data.len())?
+        if !layout.certify(mut work,local)? { fail .Identity }
+    }
+    let positions = shard_map(set,member,mut work)?
+    let ids = global_ranks(global,local,positions)?
+    let rows: Vec<[u64;4]> = []
+    for row in local.rows { rows.push([ids[row[0]],ids[row[1]],ids[row[2]],ids[row[3]]]) }
+    rows.sort_by { a,b => key_order(a,b) }
+    let slots = permutation(set.order+1)?
+    let i: u64 = 0
+    for row in global.rows {
+        let key: [u64;5] = [1,row[slots[0]],row[slots[1]],row[slots[2]],row[slots[3]]]
+        if key_order(key,member.low) == .Less || key_order(key,member.high) != .Less { continue }
+        if i >= rows.len() || rows[i] != row { fail .Identity }
+        i += 1
+    }
+    if i != rows.len() { fail .Identity }
+    move rows
+}
+
+/// Resolve a blank object directly or inside a triple object.
+/// Return its dictionary rank and canonical position in this projection.
+pub fn SnapshotProjection.object_blank(p: SnapshotProjection,subject: str) -> Option<(u64,u64)> {
+    for row in p.rows {
+        let s = p.terms[row[0]-1]
+        if s.tag != 1 || s.lexical != std.bytes.of_str(subject).view_of() { continue }
+        let id = row[2]
+        while p.terms[id-1].tag == 4 { id = p.terms[id-1].fields[3] }
+        let term = p.terms[id-1]
+        if term.tag == 3 {
+            let at: u64 = 0
+            let .Ok(pos) = try { gts.cbor.read_uint(term.lexical,mut at)? } else { return .None }
+            return .Some((id,pos))
+        }
+    }
+    .None
+}
+
+/// Look up the IRI at a one-based dictionary rank.
+pub fn SnapshotProjection.iri(p: SnapshotProjection,rank: u64) -> Option<str> {
+    if rank == 0 || rank > p.terms.len() || p.terms[rank-1].tag != 1 { return .None }
+    let .Ok(text) = try { std.text.from_utf8_slice(p.terms[rank-1].lexical)? } else { return .None }
+    .Some(text.clone())
+}
+
+/// Check a resolved publication before consulting previously certified
+/// rows. Reject a stale object even when its length still matches.
+pub fn ShardMember.verify_publication(member: ShardMember,mut work: SnapshotWork,total: u64)
+    -> SnapshotManifest needs { RangeSource } fails { SnapshotFailure } {
+    if total != member.extent { fail .Identity }
+    let close = discover_close(mut work,total,false,.None)?
+    if close.pin != member.publication || close.variant != .Some(1) || close.state != .Some(member.state) { fail .Identity }
+    let layout = close.default_manifest(mut work)?
+    if layout.pin != member.manifest || layout.dataset != member.dataset || layout.quads != member.count { fail .Identity }
+    move layout
+}

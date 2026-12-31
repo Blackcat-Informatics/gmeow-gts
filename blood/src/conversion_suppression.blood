@@ -1,0 +1,114 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct DeferredTarget {
+    frame: bool
+    text: str
+    node: Option<u64>
+}
+
+priv struct FrameRows {
+    id: str
+    rows: Vec<FoldRecord> = []
+    blobs: Vec<(str, bool)> = []
+}
+
+priv fn row_selector(kind: u64, ids: [u64]) -> FoldRecord {
+    let record = FoldRecord { suppression: kind, slots: [], target: [] }
+    for id in ids { record.slots.push(.Term(id)) }
+    move record
+}
+
+priv fn directive(mut w: gts.cbor.Walker, mut s: SourceGraph, d: [u8], span: gts.cbor.Span)
+    fails { OutsideSourceView, gts.cbor.Violation } {
+    let m = legacy_map(mut w, d, span.from, span.to)?
+    let ext = carried_map(mut s, d, m.fields, ["targets", "reason", "by"])?
+    let describe = ext is .Some(_) || m.fields.contains("reason") || m.fields.contains("by")
+    let targets: Vec<(LegacyMap, Option<u64>)> = []
+    for entry in source_array(mut w, d, legacy_field(m, "targets"))? {
+        let t = legacy_map(mut w, d, entry.from, entry.to)?
+        let kind = source_string(d, legacy_field(t, "kind")) ?? ""
+        let key = if kind == "blob" { "digest" } else if kind == "quad" { "q" } else { "id" }
+        let extra = carried_map(mut s, d, t.fields, ["kind", key])?
+        if extra is .Some(_) { describe = true }
+        targets.push((move t, extra))
+    }
+    let y: u64 = 0
+    if describe {
+        y = instance(mut s, "SuppressDirective")
+        property(mut s, y, "inSegment", s.segment)
+        let ordinal = integer_term(mut s, s.ordinal)
+        property(mut s, y, "frameOrdinal", ordinal)
+        if ext is .Some(map) { property(mut s, y, "extension", map) }
+        if m.fields.get_cloned("reason") is .Some(r) {
+            let .Some(text) = source_string(d, r) else { fail OutsideSourceView {} }
+            let value = text_term(mut s, text, XSD_STRING)
+            property(mut s, y, "reason", value)
+        }
+        if m.fields.get_cloned("by") is .Some(b) {
+            let author = mapped_id(d, b, s.terms)?
+            property(mut s, y, "by", author)
+        }
+    }
+    for i in 0..targets.len() {
+        let t = targets[i].0
+        let kind = source_string(d, legacy_field(t, "kind")) ?? ""
+        let node: u64 = 0
+        if describe {
+            node = instance(mut s, "SuppressTarget")
+            property(mut s, y, "target", node)
+            let ordinal = integer_term(mut s, i)
+            property(mut s, node, "targetOrdinal", ordinal)
+            let name = text_term(mut s, kind, XSD_STRING)
+            property(mut s, node, "targetKind", name)
+            if targets[i].1 is .Some(map) { property(mut s, node, "extension", map) }
+        }
+        if kind == "term" || kind == "reifier" {
+            let id = mapped_id(d, legacy_field(t, "id"), s.terms)?
+            s.file.graph.records.insert(row_selector(if kind == "term" { 1 } else { 3 }, [id]), 0)
+            if describe { property(mut s, node, "targetTerm", id) }
+        } else if kind == "quad" {
+            let ids: Vec<u64> = []
+            for part in source_array(mut w, d, legacy_field(t, "q"))? { ids.push(mapped_id(d, part, s.terms)?) }
+            if ids.len() != 3 && ids.len() != 4 { fail OutsideSourceView {} }
+            s.file.graph.records.insert(row_selector(2, ids), 0)
+            if describe {
+                let triple = Triple { subject: ids[0], predicate: ids[1], object: ids[2] }
+                let term = intern_symbol(mut s.file, Symbol { triple: .Some(triple) })
+                property(mut s, node, "targetTerm", term)
+                if ids.len() == 4 { property(mut s, node, "targetGraph", ids[3]) }
+            }
+        } else if kind == "blob" || kind == "frame" {
+            let key = if kind == "blob" { "digest" } else { "id" }
+            let text = digest_position(mut s.blobs, d, legacy_field(t, key))?
+            let target: Option<u64> = if describe { .Some(node) } else { .None }
+            s.deferred.push(DeferredTarget { frame: kind == "frame", text, node: target })
+        } else { fail OutsideSourceView {} }
+    }
+}
+
+priv fn suppress_blob(mut file: Dataset, blobs: BlobMapping, text: str, inline: bool) {
+    let .Some(i) = blobs.positions.get_cloned(text) else { return }
+    if inline && blobs.entries[i].name is .Some(digest) {
+        let target = qualified_source(digest)
+        file.graph.records.insert(FoldRecord { suppression: 5, slots: [], target: target.into_vec() }, 0)
+    }
+    if blobs.entries[i].node is .Some(node) { file.graph.records.insert(row_selector(1, [node]), 0) }
+}
+
+priv fn resolve_directives(mut s: SourceGraph) {
+    let targets = std.mem.replace(mut s.deferred, [])
+    let covered: Set<str> = Set.new()
+    for target in targets {
+        if target.node is .Some(node) { digest_property(mut s, node, "targetDigest", target.text) }
+        if target.frame { covered.insert(target.text.clone()) }
+        else { suppress_blob(mut s.file, s.blobs, target.text, true) }
+    }
+    for frame in s.history {
+        if !covered.contains(frame.id) { continue }
+        for row in frame.rows { s.file.graph.records.insert(row.clone(), 0) }
+        for blob in frame.blobs { suppress_blob(mut s.file, s.blobs, blob.0, blob.1) }
+    }
+}

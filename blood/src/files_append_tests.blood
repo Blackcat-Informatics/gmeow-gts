@@ -1,0 +1,111 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn refused_removal(f: FilesWriter, path: [Vec<u8>]) -> Option<EntryRefusal> {
+    if try { check_hidden(f, path)? } is .Err(reason) { return .Some(reason) }
+    .None
+}
+
+priv fn refused_entry(f: FilesWriter, e: TreeEntry, replace: bool) -> Option<EntryRefusal> {
+    if try { check_entry(f, e, replace)? } is .Err(reason) { return .Some(reason) }
+    .None
+}
+
+/// A directory, a named file with records, a blank file and a hard link.
+priv fn first_tree() -> Vec<u8> fails { EntryRefusal, Refused } {
+    let f = FilesWriter.new()
+    f.entry(tree_entry("d", .Directory))?
+    let file = tree_entry("d/f", plain_file("old"))
+    file.name = .Some("urn:f")
+    file.attributes = [(b"a".to_vec(), b"1".to_vec())]
+    file.records = [("k", b"2".to_vec())]
+    f.entry(file)?
+    let blank = tree_entry("d/b", plain_file("blank"))
+    blank.attributes = [(b"a".to_vec(), b"3".to_vec())]
+    f.entry(blank)?
+    f.entry(tree_entry("h", .HardLink(tree_path("d/f"))))?
+    f.finish(.Commit)?
+}
+
+test "PF-files a later segment removes and changes entries with their records and links" {
+    let bytes = first_tree()?
+    let f = FilesWriter.for_append(mut bytes, ReadOptions {}, [])?
+    let size = f.terms.len()
+    assert refused_removal(f, tree_path("gone")) == .Some(.MissingEntry)
+    assert refused_removal(f, []) == .Some(.MissingEntry)
+    assert refused_removal(f, tree_path("d/f")) == .Some(.Linked)
+    assert (try f.remove(tree_path("d"))).ok() is .None
+    assert (try f.replace(tree_entry("d", .Fifo))).ok() is .None
+    assert (try f.replace(tree_entry("d/f", .Fifo))).ok() is .None
+    assert refused_entry(f, tree_entry("d/b", .Fifo), false) == .Some(.RepeatedPath)
+    // A blank node of another segment cannot be the object of a statement.
+    assert refused_entry(f, tree_entry("n", .HardLink(tree_path("d/b"))), false) == .Some(.LinkTarget)
+    assert f.terms.len() == size && f.hidden.is_empty() && f.rows.is_empty()
+    // An earlier file with an IRI can have a new link.
+    f.entry(tree_entry("d/link", .HardLink(tree_path("d/f"))))?
+    f.remove(tree_path("d/link"))?
+    f.remove(tree_path("h"))?
+    let changed = tree_entry("d/f", plain_file("new"))
+    changed.name = .Some("urn:f")
+    assert refused_entry(f, changed, true) == .Some(.RepeatedName)
+    changed.name = .Some("urn:f:2")
+    f.replace(changed)?
+    f.entry(tree_entry("h", .HardLink(tree_path("d/f"))))?
+    f.remove(tree_path("d/b"))?
+    let directory = tree_entry("d", .Directory)
+    directory.permissions = [.OwnerRead]
+    f.replace(directory)?
+    append(mut bytes, f.finish(.Commit)?)
+    let r = read(bytes, tree_options(11))?
+    assert faults(r).is_empty()
+    assert tree_listing(r)? == [(21, tree_path("d")), (20, tree_path("d/f")), (23, tree_path("h"))]
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let rows = fold.files(values)
+    assert rows[0].permissions.len() == 1 && fold.terms[rows[1].entry] == .Iri("urn:f:2") && rows[1].attributes.is_empty()
+    // The history keeps every binding, and one file is visible.
+    assert fold.bindings.len() == 3 && fold.visible_bindings.len() == 1
+    // A hidden name is refused in a third segment, which can empty the tree.
+    let last = FilesWriter.for_append(mut bytes, ReadOptions {}, [])?
+    let again = tree_entry("x", .Fifo)
+    again.name = .Some("urn:f")
+    assert refused_entry(last, again, false) == .Some(.RepeatedName)
+    for name in ["h", "d/f", "d"] { last.remove(tree_path(name))? }
+    last.entry(tree_entry("d", .Fifo))?
+    append(mut bytes, last.finish(.Commit)?)
+    let end = read(bytes, tree_options(11))?
+    assert faults(end).is_empty() && tree_listing(end)? == [(24, tree_path("d"))]
+}
+
+test "PF-files entries written and hidden in one segment leave a valid tree" {
+    let f = FilesWriter.new()
+    f.entry(TreeEntry { path: [], kind: .Directory })?
+    f.entry(tree_entry("a", plain_file("x")))?
+    f.entry(tree_entry("b", .HardLink(tree_path("a"))))?
+    assert refused_removal(f, tree_path("a")) == .Some(.Linked)
+    let itself = tree_entry("a", .HardLink(tree_path("a")))
+    assert refused_entry(f, itself, true) == .Some(.LinkTarget)
+    f.remove(tree_path("b"))?
+    f.replace(tree_entry("a", .Directory))?
+    f.entry(tree_entry("a/c", .Socket))?
+    f.remove([])?
+    let r = read(f.finish(.Commit)?, tree_options(11))?
+    assert faults(r).is_empty() && tree_listing(r)? == [(21, tree_path("a")), (27, tree_path("a/c"))]
+}
+
+test "PF-files an append refuses a tree that is invalid or not fully read" {
+    let f = FilesWriter.new()
+    let _ = raw_place(mut f, 0, "a")
+    let invalid = f.finish(.Commit)?
+    assert (try FilesWriter.for_append(mut invalid, ReadOptions {}, [])).ok() is .None
+    let r = read(invalid, ReadOptions {})?
+    let g = FilesWriter.new()
+    assert try { load_tree(mut g, r)? } is .Err(reason) && reason == .Invalid
+    let limited = ReadOptions {}
+    limited.capacity.decoded_bytes_per_read = 8
+    let partial = read(first_tree()?, limited)?
+    assert try { load_tree(mut g, partial)? } is .Err(other) && other == .Unavailable
+}

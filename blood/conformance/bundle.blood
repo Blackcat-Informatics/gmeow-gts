@@ -1,0 +1,118 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn bundle_projection(mut out: std.bytes.Bytes,r: gts.Report) -> bool {
+    out.push_str(",\"result\":{\"profile\":[")
+    let comma = false
+    let core: Vec<Vec<str>> = []
+    for s in r.segments {
+        for issue in s.findings {
+            if issue.code != .ProfileViolation { continue }
+            let .Some(.ProfileCheck { profile,check }) = issue.subject else { return false }
+            if profile != 4 { return false }
+            let .Some(n) = issue.count else { return false }
+            if comma { out.push_str(",") }
+            out.push_str("[$check,$n]")
+            comma = true
+        }
+        for frame in s.frames {
+            for f in frame.findings {
+                if f.code == .MissingDependency && f.reason is .Some(reason) {
+                    core.push([f.code.label().clone(),reason.label().clone()])
+                }
+            }
+        }
+    }
+    out.push_str("],\"core\":${std.json.encode(core)}}")
+    true
+}
+
+priv layer BundleCancellation(signal: str,move observed: Shared<Atomic<u64>>): gts.ReadSignal {
+    let schedules: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<gts.ReadStopped>,entry: bool) -> bool {
+        if entry {
+            let child = schedules.fetch_add(1,.Relaxed)
+            if signal == "at child 1 key schedule entry" && child == 1 && stage == .Some(.KeyInputValidation) {
+                observed.with { value => value.store(9,.Release) }
+                return true
+            }
+        }
+        if signal == "before first debit at child 2 tag 3" && schedules.load(.Relaxed) == 3 && stage == .Some(.OwnFoldLabelling) {
+            observed.with { value => value.store(3,.Release) }
+            return true
+        }
+        false
+    }
+}
+
+priv fn run_bundle(d: [u8],options: gts.ReadOptions,keys: gts.VerificationKeys,mut progress: gts.BundleProgress)
+    -> Result<gts.Report,gts.ReadStopped> needs { gts.ReadSignal } fails { BadExpectation } {
+    let result = gts.bundle_read(d,options,keys,gts.SealingInput {},mut progress) catch {
+        gts.SealingInputRefused { .. } => { fail BadExpectation {} }
+        stop => { return .Err(stop) }
+    }
+    .Ok(move result)
+}
+
+priv fn bundle_work(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,name: str,id: str,number: str)
+    -> bool needs { std.sys.Fs } fails { std.sys.IoError,std.compress.zstd.Error,std.json.Bad,std.Malformed,BadExpectation } {
+    let raw = checked_load(root,m,name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let index = std.num.parse_u64(number) catch { _ => { fail BadExpectation {} } }
+    let rows = std.json.Cursor.new(raw.bytes).field("cases")?
+    for j in 0..index { let _ = next_part(mut rows)? }
+    let case = next_part(mut rows)?
+    let base = case.field("base")?.as_str()?
+    let original = checked_load(root,m,"PF-bundle/$base.json")?
+    let cases = std.json.Cursor.new(original.bytes).field("cases")?
+    let first = next_part(mut cases)?
+    let data = checked_load(root,m,resolve_input(m,name,first.field("input_file")?.as_str()?)?)?
+    let options = gts.ReadOptions { capacity: read_capacity(first.field("capacity")?)? }
+    if !options.profiles.select(4,5) { return false }
+    let keys = offered_keys(first)? ?? gts.VerificationKeys {}
+    let labels = case.opt_field("labelling_units")? is .Some(_)
+    if labels { options.capacity.labelling_units = case.field("labelling_units")?.as_u64()? }
+    else { options.capacity.cryptographic_units = case.field("cryptographic_units")?.as_u64()? }
+    let signal = case.str_or("signal","")?
+    let observed = Shared.new_atomic(0u64)
+    defer observed.release_atomic()
+    let progress = gts.BundleProgress {}
+    let result = provide { BundleCancellation(signal,observed.share()) } {
+        run_bundle(data.bytes,options,keys,mut progress)?
+    }
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    match result {
+        .Err(stop) => {
+            let encoded = std.bytes.Bytes.new()
+            stop.encode(mut encoded)
+            if stop == .Cancelled {
+                let stage = observed.with { value => value.load(.Acquire) }
+                out.push_str(",\"stop\":[2],\"diagnostic_stage\":[2,$stage]")
+            } else {
+                let d = encoded.view_of()
+                if d.len() != 4 { return false }
+                out.push_str(",\"stop\":[1,${d[2]},${d[3]}]")
+            }
+            if progress.child == 0 { out.push_str(",\"child\":null") }
+            else {
+                if progress.depth != 1 || progress.name is .None { return false }
+                out.push_str(",\"child\":${progress.child}")
+            }
+        }
+        .Ok(report) => {
+            let credits: Vec<u64> = []
+            for child in report.nested_results {
+                if child.result is .Err(_) { return false }
+                credits.push(if labels { child.capacity.labelling_units } else { child.capacity.cryptographic_units })
+            }
+            if labels {
+                out.push_str(",\"child_labelling_credits\":${std.json.encode(credits)},\"distinct_reads\":${credits.len()},\"remaining\":${progress.remaining.labelling_units}")
+            } else {
+                out.push_str(",\"child_cryptographic_credits\":${std.json.encode(credits)},\"remaining\":${progress.remaining.cryptographic_units}")
+            }
+        }
+    }
+    true
+}

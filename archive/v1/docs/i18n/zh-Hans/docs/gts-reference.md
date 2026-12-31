@@ -27,14 +27,14 @@
 - **转换输出** — `gts → nquads` (§14) 和 `gts → {sqlite,duckdb}` (整数 ID、字典编码的关系加载；引擎通过 join 解析 ID)。
 - **COSE 签名 (§9.2)** — `Writer(signer=…)` 对每帧的
   `id` (EdDSA/Ed25519) 进行 COSE_Sign1 签名；`read(data, keys=…)` 验证并在 `Graph.signatures`
-  中记录每帧状态 (`KeyProvider` 下的 `valid`/`invalid`/`unverified`)。此外还包括通过 `read(data, expected_head=…)` → `TruncatedLog` 进行的**截断检测** (#272)。
+  中记录每帧状态 (`KeyProvider` 下的 `valid`/`invalid`/`unverified`)。此外还包括通过 `read(data, expected_head=…)` → `TruncatedLog` 进行的**截断检测**。
 - **COSE 加密 (§9.3)** — `Writer.add_frame(…, encrypt=(kid, key))` 将
   负载封装为 `COSE_Encrypt0` (最外层转换) 并记录接收者；
   `read(data, keys=…)` 在持有内容密钥时进行解密，否则帧将折叠为
   `missing-key` **不透明节点**，且其接收者可见（不透明度不变性）——
-  选择性披露 (#272)。
+  选择性披露。
 
-## 尚未实现（#267 下的后续工作）
+## 尚未实现（后续工作）
 
 多接收者 / ECDH 密钥封装（本次交付单接收者 `COSE_Encrypt0`）；
 v1 信任/配置文件策略合约（要求签名、伪名-`kid`

@@ -1,0 +1,159 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// The third observation is the second scan debit when the caller
+/// offers two trusted key ids. The first debit spends all six units.
+priv layer ReadSignal.AtSecondKey: ReadSignal {
+    let count: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool { count.fetch_add(1, .Relaxed) == 2 }
+}
+
+test "P7 cancellation at a failed key debit precedes a budget stop" {
+    let keys = VerificationKeys { trusted_keys: [[1; 32], [2; 32]] }
+    let cap = Capacity { cryptographic_units: 6 }
+    let options = ReadOptions { capacity: cap.clone() }
+    assert try { read_with_keys(PLAIN, options, keys)? } is .Err(.KeyInputValidation)
+    provide { ReadSignal.AtSecondKey } {
+        assert ({
+            let _ = read_cancellable(PLAIN, options, keys, SealingInput {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+    }
+    let flag = Shared.new_atomic(false)
+    defer flag.release_atomic()
+    provide { ReadSignal.Flag(flag.share()) } {
+        let read = read_cancellable(PLAIN, options, VerificationKeys {}, SealingInput {})?
+        assert read.content_digest is .Present(_)
+        flag.with { value => value.store(true, .Release) }
+        assert ({
+            let _ = observe_cancellable(PLAIN, cap, keys, SealingInput {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        assert ({
+            let _ = graph_state_cancellable(PLAIN, options, keys, SealingInput {}, [0; 32])?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        assert ({
+            let _ = compact_cancellable(PLAIN, options, keys, SealingInput {}, CompactOptions {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+    }
+}
+
+test "P7 cancellation spends no credit and returns the fieldless stop" {
+    provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+        let credit = LabellingCredit { remaining: 1, stage: .CanonicalLabelling }
+        let v = Verifier { remaining: 11 }
+        assert try { debit_product(mut credit, 1, 2)? } is .Err(.Cancelled)
+        assert try { debit(mut credit, 1)? } is .Err(.Cancelled)
+        assert credit.remaining == 1
+        assert try { crypto_debit(mut v, 68, .SignatureVerification)? } is .Err(.Cancelled)
+        assert v.remaining == 11
+        let bytes = std.bytes.Bytes.new()
+        ReadStopped.Cancelled.encode(mut bytes)
+        assert bytes.view_of() == b"\x81\x02"
+    }
+}
+
+test "P7 forward cancellation stops at key entry, a complete item and declared end" {
+    provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+        let keys = VerificationKeys { trusted_keys: [[1;32]] }
+        assert ({
+            let _ = ForwardRead.start_cancellable(Capacity { cryptographic_units: 0 },keys,SealingInput {})?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        assert walk.next_cancellable(PLAIN[..1],mut at)? is .None
+        assert ({
+            let _ = walk.next_cancellable(PLAIN,mut at)?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+        assert at == PLAIN.len() && walk.failed
+        let empty = ForwardRead.new(Capacity {})
+        assert ({
+            let _ = empty.finish_cancellable()?
+            false
+        } catch {
+            ReadStopped.Cancelled => true
+            _ => ?
+        })
+    }
+}
+
+test "P7 cancellation at the first framing refusal hides the terminal point" {
+    provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+        for limit in [0u64,2] {
+            let live = ForwardRead.new(Capacity { items_per_read: limit })
+            let at: u64 = 0
+            assert ({
+                let _ = live.next_cancellable(b"\xff",mut at)?
+                false
+            } catch {
+                ReadStopped.Cancelled => true
+                _ => ?
+            })
+            assert at == 1 && live.failed
+            assert try { live.visit({ _ => assert false })? } is .Err(.Terminated)
+        }
+    }
+}
+
+test "P7 cancellation at a held successor preserves the prior point and withholds the next one" {
+    let outer = Writer.new()
+    put_bytes(mut outer.out, resync_item(outer.out.len() + 2))
+    let bytes = outer.finish()
+    let cut = bytes.len()
+    append(mut bytes,b"\x42ab")
+    for split in [false,true] {
+        let walk = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < cut { let _ = walk.next(bytes[..cut],mut at)? }
+        assert walk.held_run is .Some(_) && !walk.projection.is_empty()
+        let prior = walk.projection[0].result.clone()
+        walk.visit({ point => assert point.segments.len() == 2 })?
+        provide { ReadSignal.Flag(Shared.new_atomic(true)) } {
+            if split {
+                assert walk.next_cancellable(bytes[..cut + 2],mut at)? is .None
+                walk.visit({ point => assert point.segments.len() == 2 })?
+            }
+            assert ({
+                let _ = walk.next_cancellable(bytes,mut at)?
+                false
+            } catch {
+                ReadStopped.Cancelled => true
+                _ => ?
+            })
+        }
+        assert at == bytes.len() && walk.projection.is_empty()
+        assert try { walk.visit({ _ => assert false })? } is .Err(.Terminated)
+        assert ({ let _ = walk.finish()?
+            false
+        } catch {
+            ForwardUnavailable.Terminated => true
+            _ => ?
+        })
+        assert prior.segments.len() == 2 && prior.segments[1].length == cut - prior.segments[1].offset
+    }
+}

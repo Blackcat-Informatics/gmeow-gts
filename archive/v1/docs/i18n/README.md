@@ -28,7 +28,7 @@ source paths. For example:
 
 ## Current Coverage
 
-The #368 governance/security/release tranche adds paired `translated`
+The governance/security/release tranche adds paired `translated`
 counterparts for project policy, security, release, licensing, contribution,
 conduct, and changelog documents. These translations are informative; the
 English sources remain authoritative for legal, security, release,
@@ -46,7 +46,7 @@ contribution, conduct, and disclosure meaning.
 | `CODE_OF_CONDUCT.md` | [`fr-CA/CODE_OF_CONDUCT.md`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/i18n/fr-CA/CODE_OF_CONDUCT.md) | [`zh-Hans/CODE_OF_CONDUCT.md`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/i18n/zh-Hans/CODE_OF_CONDUCT.md) |
 | `LICENSING.md` | [`fr-CA/LICENSING.md`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/i18n/fr-CA/LICENSING.md) | [`zh-Hans/LICENSING.md`](https://github.com/Blackcat-Informatics/gmeow-gts/blob/c646f9d98be7ff31ceb0cb96695ee5ccc75db04a/docs/i18n/zh-Hans/LICENSING.md) |
 
-The #367 ecosystem/advanced tranche adds paired `translated` counterparts for
+The ecosystem/advanced tranche adds paired `translated` counterparts for
 ecosystem integrations, advanced primitives, OKF interoperability, dump
 directories, the paper draft, and the benchmark release report template. These
 translations are informative; the English sources remain authoritative for
@@ -62,7 +62,7 @@ feature status.
 | `docs/GTS-PAPER-DRAFT.md` | [`fr-CA/docs/GTS-PAPER-DRAFT.md`](./fr-CA/docs/GTS-PAPER-DRAFT.md) | [`zh-Hans/docs/GTS-PAPER-DRAFT.md`](./zh-Hans/docs/GTS-PAPER-DRAFT.md) |
 | `docs/GTS-BENCHMARK-RELEASE-REPORT.md` | [`fr-CA/docs/GTS-BENCHMARK-RELEASE-REPORT.md`](./fr-CA/docs/GTS-BENCHMARK-RELEASE-REPORT.md) | [`zh-Hans/docs/GTS-BENCHMARK-RELEASE-REPORT.md`](./zh-Hans/docs/GTS-BENCHMARK-RELEASE-REPORT.md) |
 
-The #366 conformance/reference tranche adds paired `translated` counterparts
+The conformance/reference tranche adds paired `translated` counterparts
 for the compatibility, conformance, and implementer reference documents. These
 translations are informative; the English sources remain authoritative for
 conformance claims and API/CLI compatibility.
@@ -74,7 +74,7 @@ conformance claims and API/CLI compatibility.
 | `docs/GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md` | [`fr-CA/docs/GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md`](./fr-CA/docs/GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md) | [`zh-Hans/docs/GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md`](./zh-Hans/docs/GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md) |
 | `docs/gts-reference.md` | [`fr-CA/docs/gts-reference.md`](./fr-CA/docs/gts-reference.md) | [`zh-Hans/docs/gts-reference.md`](./zh-Hans/docs/gts-reference.md) |
 
-The #365 specification tranche adds paired `translated` counterparts for the
+The specification tranche adds paired `translated` counterparts for the
 authoritative GTS specification. These translations are informative; the
 English source remains normative for protocol requirements.
 
@@ -82,7 +82,7 @@ English source remains normative for protocol requirements.
 |---|---|---|
 | `docs/GTS-SPEC.md` | [`fr-CA/docs/GTS-SPEC.md`](./fr-CA/docs/GTS-SPEC.md) | [`zh-Hans/docs/GTS-SPEC.md`](./zh-Hans/docs/GTS-SPEC.md) |
 
-The #364 public-entrypoint tranche adds paired `draft` counterparts for these
+The public-entrypoint tranche adds paired `draft` counterparts for these
 existing source documents:
 
 | English source | `fr-CA` | `zh-Hans` |
@@ -106,7 +106,7 @@ existing source documents:
 | `julia/README.md` | [`fr-CA/julia/README.md`](./fr-CA/julia/README.md) | [`zh-Hans/julia/README.md`](./zh-Hans/julia/README.md) |
 | `python/examples/README.md` | [`fr-CA/python/examples/README.md`](./fr-CA/python/examples/README.md) | [`zh-Hans/python/examples/README.md`](./zh-Hans/python/examples/README.md) |
 
-Issue #364 also named `visual-hashing/README.md`, but that source file is not
+The tranche also named `visual-hashing/README.md`, but that source file is not
 present in this repository on current `main`; the standalone `visual-hashing`
 crate is referenced from the root README instead.
 

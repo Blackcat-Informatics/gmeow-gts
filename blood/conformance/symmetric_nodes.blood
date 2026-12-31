@@ -1,0 +1,102 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn twin_limits(mut out: std.bytes.Bytes, input: [u8], c: std.json.Cursor, digest: gts.ContentDigest) -> bool fails { std.json.Bad } {
+    let caps = c.field("capacities_read")?
+    let count: u64 = 0
+    out.push_str(",\"reads_by_labelling_units\":{")
+    while caps.next_elem()? is .Some(item) {
+        let capacity = read_capacity(item)?
+        let limit = capacity.labelling_units
+        let outcome = match try { gts.read(input, gts.ReadOptions { capacity })? } {
+            .Ok(r) => {
+                if r.content_digest != digest { return false }
+                "labelled"
+            }
+            .Err(.FileLabelling) => "budget labelling stage 4"
+            _ => { return false }
+        }
+        if count > 0 { out.push_str(",") }
+        out.push_str("\"$limit\":\"$outcome\"")
+        count += 1
+    }
+    out.push_str("}")
+    count == 3
+}
+
+/// In this four-line graph the two links are mutual inverses.
+/// Swapping the blanks carries one outer triple to the other. After
+/// lowering, a swap of the blanks alone leaves each term node fixed
+/// and sends its unique record to a record absent from the set.
+priv fn symmetric_result(mut out: std.bytes.Bytes, r: gts.Report, input: [u8], c: std.json.Cursor) -> bool fails { BadExpectation, std.json.Bad } {
+    let .Some(content) = r.content else { return false }
+    let .Some(stats) = r.labelling else { return false }
+    let .Present(digest) = r.content_digest else { return false }
+    if r.segments.len() != 1 || content.lines.len() != 4 || content.nested_positions.len() != 2 { return false }
+    let .Some(size) = r.segments[0].fold_size else { return false }
+    let nodes: Vec<BlankNodeExample> = []
+    let links: Vec<str> = []
+    let lines: Vec<std.bytes.Bytes> = []
+    for row in content.lines {
+        let .Quad(q) = row else { return false }
+        if q.graph != .None { return false }
+        if content.terms[q.object] is .Triple { .. } {
+            nodes.push(derive_blank(content, row)?)
+        } else {
+            let .Blank { position: .Some(a), .. } = content.terms[q.subject] else { return false }
+            let .Blank { position: .Some(b), .. } = content.terms[q.object] else { return false }
+            let left = example_term(content.terms[q.subject])?.replace(", ", ",")
+            let right = example_term(content.terms[q.object])?.replace(", ", ",")
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_byte(0x40)
+            fixed_at(mut bytes, a)
+            let p = simple_iri(mut bytes, content.terms[q.predicate])?
+            fixed_at(mut bytes, b)
+            bytes.push_byte(0x20)
+            links.push("quad($left, $p, $right, -)")
+            lines.push(move bytes)
+        }
+    }
+    if nodes.len() != 2 || links.len() != 2 { return false }
+    nodes.sort_by { a, b => a.label.cmp(b.label) }
+    links.sort()
+    for node in nodes {
+        for bytes in node.lines { lines.push(bytes.clone()) }
+    }
+    let u = nodes[0]
+    let w = nodes[1]
+    if u.label != "_:(0,u)" || w.label != "_:(0,w)" || u.tag == w.tag { return false }
+    if links[0] != "quad(${u.label}, <r>, ${w.label}, -)" || links[1] != "quad(${w.label}, <r>, ${u.label}, -)" { return false }
+    if u.quad.replace(u.tag, w.tag) != w.quad || u.record.replace(u.tag, w.tag).replace(u.label, w.label) != w.record { return false }
+    lines.sort_by { a, b => std.enc.hex_str(a).cmp(std.enc.hex_str(b)) }
+    let seq = std.bytes.Bytes.new()
+    seq.push_u64_be(lines.len())
+    for line in lines { seq.push_bytes(line) }
+    let oracle = gts.blake3.Hasher.derive(gts.blake3.context_key("nested-refinement-labelling 1 lines"))
+    oracle.update(seq)
+    let checked = oracle.finish()
+    if checked != digest || stats.weight + 8 != seq.len() { return false }
+    if stats.top_components != 1 || stats.blank_nodes != 4 || stats.unsettled != 4 || stats.guaranteed { return false }
+    if stats.components[0].largest_cell != .Some(2) || stats.broken_by.len() != 1 { return false }
+    let f = stats.broken_by[0]
+    let failure = "[[${f.path_position},${f.tied_cell},${f.component_nodes},${f.component_lines}]]"
+    let hex = std.enc.hex_str(digest)
+    let tags = [u.tag, w.tag]
+    tags.sort()
+    out.push_str(",\"result\":{\"sha256\":\"${std.enc.hex_str(std.crypto.sha256(input))}\",\"bytes\":${input.len()},\"size\":$size")
+    out.push_str(",\"refusal\":null,\"lines\":4,\"records\":0,\"nested_terms\":2,\"labelled\":${stats.lines},\"blank_positions\":{\"${u.label}\":${u.blank},\"${w.label}\":${w.blank}}")
+    out.push_str(",\"max_depth_of_a_triple_term\":1,\"weight\":${stats.weight},\"content_digest\":\"$hex\",\"guaranteed\":false")
+    out.push_str(",\"labelled_set\":[\"${u.quad}\",\"${w.quad}\",\"${links[0]}\",\"${links[1]}\",\"${u.record}\",\"${w.record}\"]")
+    out.push_str(",\"term_nodes\":[${u.detail},${w.detail}],\"fresh_refine_cells\":[[\"${u.label}\",\"${w.label}\"],[\"${tags[0]}\",\"${tags[1]}\"]]")
+    out.push_str(",\"oracle_digest\":\"${std.enc.hex_str(checked)}\",\"oracle_guaranteed\":false,\"Dtwin1\":\"$hex\",\"Gtwin1\":false")
+    out.push_str(",\"Ptwin1\":{\"u\":${u.blank},\"w\":${w.blank},\"n_u\":${u.position},\"n_w\":${w.position}}")
+    out.push_str(",\"transposition_before_lowering_maps_the_lines_onto_themselves\":true,\"u_and_w_are_twins_in_the_lowered_set_by_the_twin_test\":false")
+    out.push_str(",\"top_components\":${stats.top_components},\"rule_3_calls\":${stats.calls[2]},\"twin_test_failure_broken_by\":$failure")
+    if !walk_fields(mut out, stats) { return false }
+    out.push_str(",\"outcome\":\"labelled\",\"broken_by\":$failure}")
+    if !twin_limits(mut out, input, c, r.content_digest)? { return false }
+    out.push_str("}")
+    true
+}

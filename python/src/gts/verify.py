@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""Embedded-key signature verification for GTS files (issue #434).
+"""Embedded-key signature verification for GTS files.
 
 The default verification path resolves the transport key embedded in the first
 ``meta`` frame of the file itself.  That key is an armored OpenPGP Ed25519

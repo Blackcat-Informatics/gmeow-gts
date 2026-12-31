@@ -1,0 +1,85 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P7 refuses duplicate signers, malformed checkpoints and changed observations before evaluation" {
+    let id: [u8; 32] = [1; 32]
+    let other: [u8; 32] = [2; 32]
+    let o = observe(PLAIN, Capacity {})?
+    let invalid = SecurePolicy { required_key_ids: [id, id] }
+    let refusal = o.accept(PLAIN, invalid, other)
+    assert refusal.decision == .Refused && refusal.findings[0].code == .PolicyInvalid
+    assert refusal.integrity == .NotEvaluated && refusal.checkpoint == .NotEvaluated
+    let disordered = SecurePolicy { required_key_ids: [other, id] }
+    assert o.accept(PLAIN, disordered, other).findings[0].code == .PolicyInvalid
+    let policy = SecurePolicy { required_key_ids: [id] }
+    assert o.accept(PLAIN, policy, other[..31]).findings[0].code == .CheckpointInvalid
+    let changed = PLAIN
+    changed[3] = 2
+    let result = o.accept(changed, policy, other)
+    assert result.findings.len() == 1 && result.findings[0].code == .ObservationNotBound
+    assert result.cryptographic_validity == .NotEvaluated && result.deployment_trust == .NotEvaluated
+}
+
+test "P7 empty input fails integrity with vacuous signer coverage and a matching external checkpoint" {
+    let id = std.enc.hex_decode_vec("25a804f84e01a6b1bd43de2e983e0ea0a0dd3ef7cca20ee51d63c40617aec1b8") ?? []
+    let checkpoint = std.enc.hex_decode_vec("db307fa0194fc4d5555a7b3de40cbb03c3c343a25a7d6541c2649bb5fa6361b8") ?? []
+    let key: [u8; 32] = [0; 32]
+    for i in 0..32 { key[i] = id[i] }
+    let o = observe(b"", Capacity {})?
+    let result = o.accept(b"", SecurePolicy { required_key_ids: [key] }, checkpoint)
+    assert result.decision == .Rejected && result.integrity == .DoesNotMeet
+    assert result.checkpoint == .Matches && result.cryptographic_validity == .Meets
+    assert result.deployment_trust == .Meets && result.visibility == .Meets && result.sealed_content == .Meets
+    assert result.findings.len() == 2 && result.findings[0].code == .SegmentRequired
+    assert result.findings[1].code == .EndNotAuthenticatedCommit
+}
+
+test "P7 forward acceptance requires finality, bound bytes and a matching checkpoint" {
+    let seeds: [u8; 64] = [7; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held.clone()] }
+    let policy = SecurePolicy { required_key_ids: [held.key_id] }
+    let w = Writer.new()
+    let _ = w.blob(b"proof", .None)
+    let _ = w.commit()
+    w.sign_last_deterministic(key)?
+    let bytes = w.finish_with_parity()
+    let checkpoint = policy_checkpoint(policy, exact_digest(bytes))
+    let live = observe_forward(bytes, Capacity {}, ProfileChecks.new(), keys, false)?
+    let refusal = live.accept(bytes, policy, checkpoint)
+    assert refusal.decision == .Refused && refusal.checkpoint == .NotEvaluated
+    assert refusal.findings[0].code == .InputNotComplete
+    let final = observe_forward(bytes, Capacity {}, ProfileChecks.new(), keys, true)?
+    assert final.digest() == exact_digest(bytes) && final.length() == bytes.len()
+    assert final.accept(bytes, policy, checkpoint).decision == .Accepted
+    let wrong = checkpoint
+    wrong[0] ^= 1
+    assert final.accept(bytes, policy, wrong).decision == .Rejected
+    assert final.accept(bytes[1..], policy, checkpoint).findings[0].code == .InputNotComplete
+    bytes[0] ^= 1
+    assert final.accept(bytes, policy, checkpoint).findings[0].code == .ObservationNotBound
+}
+
+test "P7 a whole observation counts every byte of its input and binds no longer or shorter candidate" {
+    let policy = SecurePolicy { required_key_ids: [[1; 32]] }
+    let checkpoint: [u8; 32] = [2; 32]
+    let w = Writer.new()
+    let _ = w.blob(b"proof", .None)
+    let _ = w.commit()
+    let bytes = w.finish()
+    let cut = bytes.len()
+    bytes.push(0xff)
+    for n in [0u64, PLAIN.len(), cut, bytes.len()] {
+        let o = observe(bytes[..n], Capacity {})?
+        assert o.length() == n
+        // The last byte begins no item, so the segment ends before it.
+        let bound = try { o.check_binding(bytes[..n])? }
+        assert if n <= cut { bound is .Ok(_) } else { bound is .Err(.InputNotComplete) }
+        if n > 0 { assert o.accept(bytes[..n - 1], policy, checkpoint).findings[0].code == .InputNotComplete }
+        if n < bytes.len() { assert o.accept(bytes[..n + 1], policy, checkpoint).findings[0].code == .InputNotComplete }
+    }
+}

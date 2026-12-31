@@ -1,0 +1,154 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv struct ContainerState {
+    content: FoldContent
+    values: Vec<ValueLiteral>
+    blobs: Vec<BlobEntry>
+}
+
+/// Borrow the already opened run up to its commit. Preserve ordinal
+/// slots and restore every frame before looking up another export.
+priv fn container_state(mut segments: Vec<Segment>,a: FrameAddress,keys: gts.hash.Contexts) -> ContainerState {
+    let prefix: Vec<Segment> = []
+    for i in 0..a.first { prefix.push(empty_segment()) }
+    for i in a.first..a.segment+1 { prefix.push(std.mem.replace(mut segments[i],empty_segment())) }
+    let end = a.segment
+    let states: Vec<FrameState> = []
+    let frames: Vec<FrameReport> = []
+    while prefix[end].states.len() > a.frame+1 {
+        if (try prefix[end].states.pop()).ok() is .Some(s) { states.push(move s) }
+        if (try prefix[end].report.frames.pop()).ok() is .Some(f) { frames.push(move f) }
+    }
+    let last = prefix[end].last_commit
+    prefix[end].last_commit = .Some(prefix[end].report.frames[a.frame].position)
+    let file = collect_dataset(mut prefix,false)
+    let by_name: Map<DigestKey,u64> = Map.new()
+    let blobs = collect_blobs(prefix,mut by_name)
+    let content = deliver_fold(keys,file,OwnLabels { capture: true },Selection {})
+    let values = deliver_values(mut file,keys)
+    prefix[end].last_commit = last
+    while (try states.pop()).ok() is .Some(s) { prefix[end].states.push(move s) }
+    while (try frames.pop()).ok() is .Some(f) { prefix[end].report.frames.push(move f) }
+    for i in a.first..end+1 { segments[i] = std.mem.replace(mut prefix[i],empty_segment()) }
+    ContainerState { content: move content,values: move values,blobs: move blobs }
+}
+
+/// Use source labels for blanks and the generated literal for each
+/// value. Children precede their triple in both term dictionaries.
+priv fn container_ids(c: FoldContent,v: [ValueLiteral],mut names: Map<Vec<u8>,u64>) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for t in c.terms {
+        let b = std.bytes.Bytes.new()
+        match t {
+            .Iri(s) => source_text(mut b,s)
+            .Blank { source,.. } => put_bytes(mut b,source)
+            .Value(i) => {
+                put_uint(mut b,1)
+                source_text(mut b,v[i].lexical)
+                source_text(mut b,v[i].datatype)
+            }
+            .Typed { lexical,datatype } => {
+                put_uint(mut b,1)
+                source_text(mut b,lexical)
+                if c.terms[datatype] is .Iri(s) { source_text(mut b,s) }
+            }
+            .Language { lexical,language,direction } => {
+                put_uint(mut b,2)
+                source_text(mut b,lexical)
+                source_text(mut b,language)
+                put_uint(mut b,match direction { .None => 0, .Some(.LeftToRight) => 1, _ => 2 })
+            }
+            .Triple { subject,predicate,object } => {
+                put_uint(mut b,3)
+                put_uint(mut b,ids[subject])
+                put_uint(mut b,ids[predicate])
+                put_uint(mut b,ids[object])
+            }
+        }
+        let key = b.into_vec()
+        let id = names.get_cloned(key) ?? names.len()
+        if id == names.len() { names.insert(move key,id) }
+        ids.push(id)
+    }
+    ids
+}
+
+/// The entries of a blob set by digest.
+priv fn entry_map(blobs: [BlobEntry]) -> Map<DigestKey,u64> {
+    let map: Map<DigestKey,u64> = Map.new()
+    for i in 0..blobs.len() { map.insert(digest_key(blobs[i].digest),i) }
+    map
+}
+
+/// A blob bound to an observation stands in its state when the state holds
+/// the binding and an entry that the file later leaves unchanged. An
+/// incomplete entry fails. An unchecked one is not judged by this condition.
+priv fn container_blob(old: BlobEntry,entry: BlobEntry) -> bool {
+    old.state != .Incomplete && old.length == entry.length && old.media_types == entry.media_types
+        && (old.state == .External) == (entry.state == .External)
+}
+
+priv fn container_history(mut segments: Vec<Segment>,c: FoldContent,v: [ValueLiteral],blobs: [BlobEntry],
+    keys: gts.hash.Contexts,nodes: [ContainerNode],mut counts: [u64;18]) {
+    let targets = referents(segments,[])
+    let names: Map<Vec<u8>,u64> = Map.new()
+    let whole = container_ids(c,v,mut names)
+    let current = entry_map(blobs)
+    let late: Set<u64> = Set.new()
+    let graphs: Set<u64> = Set.new()
+    let binary: Set<u64> = Set.new()
+    for x in 0..nodes.len() {
+        if !nodes[x].export_node { continue }
+        for binding in nodes[x].bindings {
+        let .State(name) = binding else { continue }
+        let .Some(a) = targets.states.get_cloned(digest_key(name)) else { continue }
+        let state = container_state(mut segments,a,keys)
+        let ids = container_ids(state.content,state.values,mut names)
+        let prior: Set<ContentLine> = Set.new()
+        for line in state.content.lines { let _ = prior.insert(renumber_line(line,ids)) }
+        let earlier = entry_map(state.blobs)
+        let bound: Set<(u64,DigestKey)> = Set.new()
+        for b in state.content.bindings {
+            if b.slots.len() == 1 && b.slots[0] is .Term(id) && b.target is .Some(.Blob(digest)) {
+                let _ = bound.insert((ids[id],digest_key(digest)))
+            }
+        }
+        let subjects: Set<u64> = Set.new()
+        let added: Set<u64> = Set.new()
+        let annotations: Set<u64> = Set.new()
+        for i in c.visible_lines {
+            let line = c.lines[i]
+            if prior.contains(renumber_line(line,whole)) { continue }
+            if container_graph(line) is .Some(g) {
+                added.insert(g)
+            } else if line is .Quad(q) { subjects.insert(q.subject) }
+            else if line is .Annotation(row) { annotations.insert(row.row.subject) }
+            else if line is .Reifier { triple,.. } && c.terms[triple] is .Triple { subject,.. } { subjects.insert(subject) }
+        }
+        for i in c.visible_lines {
+            if c.lines[i] is .Reifier { reifier,triple,graph } && graph == .None && annotations.contains(reifier)
+                && c.terms[triple] is .Triple { subject,.. } { subjects.insert(subject) }
+        }
+        for i in 0..nodes.len() {
+            let member = false
+            for p in nodes[i].fields { if p.0 == 6 && p.1 == x { member = true } }
+            if !member { continue }
+            if subjects.contains(i) { late.insert(i) }
+            for p in nodes[i].fields { if p.0 == 14 && added.contains(p.1) { graphs.insert(i) } }
+            for b in nodes[i].bindings {
+                let .Blob(digest) = b else { continue }
+                let key = digest_key(digest)
+                let kept = bound.contains((whole[i],key)) && earlier.get_cloned(key) is .Some(old)
+                    && current.get_cloned(key) is .Some(new) && container_blob(state.blobs[old],blobs[new])
+                if !kept { binary.insert(i) }
+            }
+        }
+        }
+    }
+    counts[15] = late.len()
+    counts[16] = graphs.len()
+    counts[17] = binary.len()
+}

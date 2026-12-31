@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+test "P3 a mixed terms frame holds one block for each run in arrival order" {
+    let w = Writer.new()
+    let start = w.out.len()
+    let base = w.term_quads([
+        .Iri("urn:p"), .Iri("urn:q"), .Blank(b"a".to_vec()), .Text { lexical: "x", datatype: 1 },
+        .Value(.Uint(7)), .Blank(b"b".to_vec()), .Blank(b"a".to_vec()),
+    ], [
+        Quad { subject: 2, predicate: 0, object: 5, graph: .None },
+        Quad { subject: 6, predicate: 0, object: 3, graph: .None },
+        Quad { subject: 5, predicate: 0, object: 4, graph: .Some(2) },
+    ])?
+    assert base == 0 && w.term_base == 7
+    let wire = w.out.view_of()[start..].to_vec()
+    // Runs iri 2, blank 1, literal 1, literal_value 1, blank 2.
+    let content = b"\x84\x00\x85\x82\x01\x02\x82\x03\x01\x82\x02\x01\x82\x06\x01\x82\x03\x02\x02\x18\x40"
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes(b"\x82\x85\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:pq")
+    payload.push_bytes(b"\x82\x03\x81\x41a")
+    payload.push_bytes(b"\x87\x02\x81\x00\x81\x01\x41x\x81\x01\x81\x01\x80")
+    payload.push_bytes(b"\x82\x06\x81\x82\x02\x07\x82\x03\x82\x41b\x41a\x80")
+    for part in [content.to_vec(), std.bytes.Bytes.into_vec(move payload)] {
+        let seen = false
+        for i in 0..wire.len() - part.len() { if wire[i..i + part.len()] == part { seen = true } }
+        assert seen
+    }
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    assert faults(r).is_empty()
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let blanks: u64 = 0
+    for t in fold.terms { if t is .Blank { .. } { blanks += 1 } }
+    // Two equal labels are one node.
+    assert blanks == 2 && fold.lines.len() == 3
+}
+
+test "P3 a refused term list or row leaves the segment unchanged" {
+    let w = Writer.new()
+    let size = w.out.len()
+    let q = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    let terms: Vec<WriteTerm> = [.Blank(b"a".to_vec()), .Iri("urn:p"), .Value(.Bool(true))]
+    let rows: Vec<Quad> = [
+        Quad { subject: 2, predicate: 1, object: 0, graph: .None },
+        Quad { subject: 0, predicate: 0, object: 2, graph: .None },
+        Quad { subject: 0, predicate: 2, object: 2, graph: .None },
+        Quad { subject: 0, predicate: 1, object: 2, graph: .Some(2) },
+        Quad { subject: 0, predicate: 1, object: 3, graph: .None },
+    ]
+    for row in rows { assert (try w.term_quads(terms, [q, row])).ok() is .None }
+    let lists: Vec<Vec<WriteTerm>> = [
+        [.Text { lexical: "x", datatype: 1 }, .Iri("urn:d")],
+        [.Text { lexical: "x", datatype: 0 }],
+        [.Blank(b"a".to_vec()), .Text { lexical: "x", datatype: 0 }],
+        [.Value(.Time { seconds: 0, nanoseconds: 1000000000 })],
+    ]
+    for list in lists { assert (try w.term_quads(list, [])).ok() is .None }
+    assert w.out.len() == size && w.term_base == 0
+    assert w.term_quads(terms, [q])? == 0 && w.term_quads(terms, [q])? == 3
+}
+
+test "P3 large octets in a mixed term list follow their value declaration" {
+    let w = Writer.new()
+    let large = Vec.filled<u8>(VALUE_THRESHOLD, 9)
+    let _ = w.term_quads([.Blank(b"a".to_vec()), .Iri("urn:p"), .Value(.Octets(large.clone())), .Value(.Octets([9]))], [
+        Quad { subject: 0, predicate: 1, object: 2, graph: .None },
+        Quad { subject: 0, predicate: 1, object: 3, graph: .None },
+    ])?
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    assert faults(r).is_empty()
+    let order: Vec<u64> = []
+    for frame in r.segments[0].frames {
+        if frame.frame_type is .Some(kind) && (kind == VALUE || kind == 1) { order.push(kind) }
+    }
+    assert order == [VALUE, 1]
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    assert values.len() == 2
+    let found = false
+    for v in values { if v.value is .Octets(bytes) && bytes == large { found = true } }
+    assert found
+}
+
+test "P3 names over several restart groups read back in a second frame" {
+    let w = Writer.new()
+    let first = w.term_quads([.Iri("urn:p"), .Iri("urn:q")], [])?
+    let names: Vec<WriteTerm> = []
+    for i in 0..130 { names.push(.Iri("urn:name:$i")) }
+    let base = w.term_quads(names, [Quad { subject: 129, predicate: 64, object: 65, graph: .None }])?
+    assert first == 0 && base == 2
+    let _ = w.commit()
+    let r = read(w.finish(), ReadOptions {})?
+    assert faults(r).is_empty()
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    assert fold.lines.len() == 1 && fold.lines[0] is .Quad(q) && fold.terms[q.subject] == .Iri("urn:name:129")
+        && fold.terms[q.predicate] == .Iri("urn:name:64") && fold.terms[q.object] == .Iri("urn:name:65")
+}

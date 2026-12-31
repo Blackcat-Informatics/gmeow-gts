@@ -1,0 +1,143 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// The P12 record types whose encoded length has the definition ceiling.
+/// Data covers images, code and other application bytes.
+@derive(Copy,Eq,Show)
+pub enum StateAssetKind {
+    Definition
+    Descriptor
+    Statement
+    Manifest
+    Schema
+    Layout
+    Dictionary
+    Migration
+    Data
+}
+
+/// One asset of the admitted view and the pins that its bytes hold, in
+/// their encoded order. The caller has checked the bytes against the pin.
+pub struct StateAsset {
+    pub kind: StateAssetKind
+    pub pin: AssetPin
+    pub references: Vec<AssetPin> = []
+}
+
+/// The assets on the current path and the longest path below each
+/// asset whose references have all been followed.
+priv struct ReferenceWalk {
+    open: Vec<u64> = []
+    height: Map<u64,u64> = Map.new()
+    count: u64 = 0
+}
+
+priv fn find_asset(assets: [StateAsset],pin: AssetPin) -> u64 fails { RecoveryError } {
+    for i in 0..assets.len() { if assets[i].pin == pin { return i } }
+    fail .Incomplete
+}
+
+priv fn follow_asset(assets: [StateAsset],at: u64,mut walk: ReferenceWalk) -> u64 fails { RecoveryError } {
+    if walk.open.contains(at) { fail .Invalid }
+    let depth = walk.open.len()
+    if walk.height.get_cloned(at) is .Some(below) {
+        if depth+below > 32 { fail .Capacity }
+        return below
+    }
+    if depth > 32 { fail .Capacity }
+    walk.open.push(at)
+    let height: u64 = 0
+    for pin in assets[at].references {
+        walk.count += 1
+        let below = follow_asset(assets,find_asset(assets,pin)?,mut walk)?
+        if below+1 > height { height = below+1 }
+    }
+    walk.open.truncate(depth)
+    walk.height.insert(at,height)
+    height
+}
+
+/// Follow every pin from the root asset through the admitted view and
+/// return the number of references followed, each asset's list once.
+/// Admit at most 1024 observations and 1024 references per record,
+/// and 1 MiB for each record type, before following any reference.
+/// These bounds and a path of more than 32 references fail with
+/// Capacity, a cycle with Invalid and an absent asset with Incomplete.
+pub fn check_state_references(assets: [StateAsset],root: AssetPin,observations: u64) -> u64
+    fails { RecoveryError } {
+    if observations > 1024 { fail .Capacity }
+    for a in assets {
+        if a.references.len() > 1024 || a.kind != .Data && a.pin.length > 1048576 { fail .Capacity }
+    }
+    let walk = ReferenceWalk {}
+    let _ = follow_asset(assets,find_asset(assets,root)?,mut walk)?
+    walk.count
+}
+
+priv fn numbered_pin(n: u64) -> AssetPin {
+    let digest: [u8;32] = [0;32]
+    for i in 0..8 { digest[i] = ((n >> (8*i)) & 255).to_u8() }
+    AssetPin { digest,length: 1 }
+}
+
+/// Asset i refers to asset i+1, and the last one to no other asset.
+priv fn reference_chain(count: u64) -> Vec<StateAsset> {
+    let assets: Vec<StateAsset> = []
+    for i in 0..count {
+        let a = StateAsset { kind: .Data,pin: numbered_pin(i) }
+        if i+1 < count { a.references.push(numbered_pin(i+1)) }
+        assets.push(a)
+    }
+    assets
+}
+
+test "P12 references form no cycle, no path of more than 32 and no list of more than 1024" {
+    // A chain of n assets has a path of n-1 references.
+    assert check_state_references(reference_chain(33),numbered_pin(0),0)? == 32
+    assert try { check_state_references(reference_chain(34),numbered_pin(0),0)? } is .Err(.Capacity)
+    // The longer path stands behind a reference that a shorter one shares.
+    let shared = reference_chain(33)
+    shared.push(StateAsset { kind: .Data,pin: numbered_pin(99),references: [numbered_pin(1),numbered_pin(0)] })
+    assert try { check_state_references(shared,numbered_pin(99),0)? } is .Err(.Capacity)
+    shared[33].references = [numbered_pin(1),numbered_pin(1)]
+    assert check_state_references(shared,numbered_pin(99),0)? == 33
+    for target in [0u64,2,4] {
+        let cycle = reference_chain(5)
+        cycle[4].references.push(numbered_pin(target))
+        assert try { check_state_references(cycle,numbered_pin(0),0)? } is .Err(.Invalid)
+    }
+    let absent = reference_chain(3)
+    absent[2].references.push(numbered_pin(3))
+    assert try { check_state_references(absent,numbered_pin(0),0)? } is .Err(.Incomplete)
+    assert try { check_state_references(absent,numbered_pin(7),0)? } is .Err(.Incomplete)
+    let wide = reference_chain(2)
+    while wide[0].references.len() < 1024 { wide[0].references.push(numbered_pin(1)) }
+    assert check_state_references(wide,numbered_pin(0),0)? == 1024
+    wide[0].references.push(numbered_pin(1))
+    assert try { check_state_references(wide,numbered_pin(0),0)? } is .Err(.Capacity)
+    assert check_state_references(reference_chain(1),numbered_pin(0),1024)? == 0
+    assert try { check_state_references(reference_chain(1),numbered_pin(0),1025)? } is .Err(.Capacity)
+}
+
+test "P12 each record type has the ceiling of one mebibyte and an image has its own" {
+    let kinds: [StateAssetKind] = [.Definition,.Descriptor,.Statement,.Manifest,.Schema,.Layout,.Dictionary,.Migration,.Data]
+    for kind in kinds {
+        for length in [1048576u64,1048577] {
+            let pin = numbered_pin(5)
+            pin.length = length
+            let result = try { check_state_references([StateAsset { kind,pin }],pin,0)? }
+            if length == 1048576 || kind == .Data { assert result is .Ok(0) }
+            else { assert result is .Err(.Capacity) }
+        }
+    }
+    // The definition ceiling of a working file stands before its image.
+    for length in [1048576u64,1048577] {
+        let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: length,
+            initial: AssetPin.of(b"\x00").digest,pages: [1],
+            fields: [StateField { id: 1,count: 1,first: 0,width: 8,stride: 8,maximum: 255 }] }
+        let result = try { initialize_clear(l,b"\x00")? }
+        assert if length == 1048576 { result is .Ok(_) } else { result is .Err(.Capacity) }
+    }
+}

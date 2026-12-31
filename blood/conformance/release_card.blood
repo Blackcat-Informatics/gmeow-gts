@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn card_range(c: std.json.Cursor) -> (u64,u64) fails { std.json.Bad,BadExpectation } {
+    let pair = c
+    let low = next_part(mut pair)?.as_u64()?
+    let high = next_part(mut pair)?.as_u64()?
+    if high <= low || pair.next_elem()? is .Some(_) { fail BadExpectation {} }
+    (low,high)
+}
+
+priv layer MetadataSource(data: [u8],assets: [(u64,u64)]): gts.RangeSource {
+    fn fetch(offset: u64,length: u64) -> Option<Vec<u8>> {
+        if offset > data.len() || length > data.len()-offset { return .None }
+        for asset in assets {
+            if offset < asset.1 && offset+length > asset.0 { return .None }
+        }
+        .Some(data[offset..offset+length].to_vec())
+    }
+}
+
+priv fn card_fields(mut out: std.bytes.Bytes,doc: std.json.Cursor,state: gts.GraphState) -> bool fails { std.json.Bad } {
+    let fold = state.content
+    if fold.visible_bindings.len() != 1 || state.visible_content.blobs.len() != 1 || state.blobs.len() != 1 { return false }
+    let asset = fold.bindings[fold.visible_bindings[0]]
+    if asset.slots.len() != 1 { return false }
+    let .Term(id) = asset.slots[0] else { return false }
+    let .Iri(module) = fold.terms[id] else { return false }
+    let .Some(.Blob(pin)) = asset.target else { return false }
+    let blob = state.blobs[0]
+    if pin != blob.digest || pin != state.visible_content.blobs[0] || blob.media_types.len() != 1 { return false }
+    out.push_str(",\"module\":{\"iri\":${std.json.encode(module)},\"digest\":\"${std.enc.hex_str(pin)}\",\"length\":${blob.length},\"media_type\":${std.json.encode(blob.media_types[0])}}")
+    out.push_str(",\"properties\":{")
+    let seen: Set<u64> = Set.new()
+    for index in fold.visible_lines {
+        let .Quad(q) = fold.lines[index] else { return false }
+        let .Some(graph) = q.graph else { return false }
+        let .Iri(g) = fold.terms[graph] else { return false }
+        let .Iri(s) = fold.terms[q.subject] else { return false }
+        let .Iri(p) = fold.terms[q.predicate] else { return false }
+        let .Iri(o) = fold.terms[q.object] else { return false }
+        if g != doc.field("graph")?.as_str()? || s != doc.field("operation")?.as_str()? || seen.contains(q.predicate) { return false }
+        if seen.len() != 0 { out.push_str(",") }
+        seen.insert(q.predicate)
+        out.push_str("${std.json.encode(p)}:${std.json.encode(o)}")
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn card_job(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, number: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let raw = checked_load(root,m,name)?
+    let doc = std.json.Cursor.new(raw.bytes)
+    let file = resolve_input(m,name,doc.field("input_file")?.as_str()?)?
+    let data = checked_load(root,m,file)?
+    if job.field("input_file")?.as_str()? != file || job.field("input_sha256")?.as_str()? != data.hash { fail BadExpectation {} }
+    let cases = doc.field("cases")?
+    let assets: Vec<(u64,u64)> = []
+    while cases.next_elem()? is .Some(item) { assets.push(card_range(item.field("asset_range")?)?) }
+    let index = std.num.parse_u64(number) catch { _ => { fail BadExpectation {} } }
+    if index >= assets.len() { fail BadExpectation {} }
+    let rows = doc.field("cases")?
+    let declarations: Vec<([u8;32],u64,str)> = []
+    for i in 0..assets.len() {
+        let c = next_part(mut rows)?
+        let result = std.bytes.Bytes.new()
+        if !discover_card(mut result,mut declarations,doc,c,data.bytes,assets)? { return false }
+        if i == index {
+            out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${data.hash}\"")
+            out.push_bytes(result.view_of())
+        }
+    }
+    for i in 0..assets.len() {
+        let span = assets[i]
+        if span.1 > data.bytes.len() { return false }
+        let .Ok(report) = try { gts.read(data.bytes[span.0..span.1],gts.ReadOptions {})? } else { return false }
+        let .Some(blobs) = report.blobs else { return false }
+        let .Some(visible) = report.visible_content else { return false }
+        let expected = declarations[i]
+        if !report.findings.is_empty() || blobs.len() != 1 || visible.blobs.len() != 1 || visible.blobs[0] != expected.0 { return false }
+        let blob = blobs[0]
+        if blob.state != .Complete || blob.digest != expected.0 || blob.length != expected.1
+            || blob.media_types.len() != 1 || blob.media_types[0] != expected.2 { return false }
+    }
+    true
+}
+
+priv fn discover_card(mut out: std.bytes.Bytes,mut declarations: Vec<([u8;32],u64,str)>,doc: std.json.Cursor,
+    c: std.json.Cursor,bytes: [u8],assets: [(u64,u64)]) -> bool fails { std.json.Bad,std.Malformed,BadExpectation } {
+    let state = proof_digest(c.field("state")?)?
+    let pin = proof_digest(doc.field("publication")?)?
+    let (low,high) = card_range(c.field("metadata_range")?)?
+    let work = gts.SnapshotWork { limits: query_budget(doc.field("bounds")?)? }
+    if work.limits.requests == 0 || high-low > work.limits.bytes_per_request || high-low > work.limits.physical_bytes { return false }
+    work.ranges.push((low,high-low))
+    work.physical = high-low
+    provide { MetadataSource(bytes,assets) } {
+        let .Some(metadata) = gts.RangeSource.fetch(low,high-low) else { return false }
+        let .Ok(.Found(selected)) = try { gts.graph_state(metadata,gts.ReadOptions {},state)? } else { return false }
+        let .Ok(projected) = try { gts.snapshot_projection(selected,.Visible,gts.Capacity {})? } else { return false }
+        let .Ok(close) = try { gts.discover_close(mut work,bytes.len(),false,.Some(pin))? } else { return false }
+        let .Ok(found) = try { close.select_manifest(mut work,.State(state),1)? } else { return false }
+        let .Ok(layout) = try { found.reopen(mut work)? } else { return false }
+        let .Ok(true) = try { layout.certify(mut work,projected)? } else { return false }
+        if !card_fields(mut out,doc,selected)? { return false }
+        let declaration = selected.blobs[0]
+        if declaration.state != .External { return false }
+        declarations.push((declaration.digest,declaration.length,declaration.media_types[0].clone()))
+        out.push_str(",\"manifest\":\"${std.enc.hex_str(layout.pin)}\",\"dataset\":\"${std.enc.hex_str(layout.dataset)}\"")
+        out.push_str(",\"reference_bytes\":${work.physical},\"reference_ranges\":[")
+        for i in 0..work.ranges.len() {
+            if i != 0 { out.push_str(",") }
+            let r = work.ranges[i]
+            out.push_str("[${r.0},${r.0+r.1}]")
+        }
+        out.push_str("]")
+        true
+    }
+}

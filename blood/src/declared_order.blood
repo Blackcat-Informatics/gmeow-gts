@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// P3 §§2.9 and 3.4. A frame has at most one order finding, even
+/// when it breaks both a junction and an internal comparison.
+priv fn order_finding(mut frame: FrameReport) {
+    for finding in frame.findings { if finding.code == .DeclaredOrderViolated { return } }
+    frame.findings.push(Finding { code: .DeclaredOrderViolated, position: .Some(frame.position), step: 11 })
+    sort_findings(mut frame.findings)
+}
+
+priv fn row_order(a: Quad, b: Quad, annotations: bool) -> Ordering {
+    if a.graph != b.graph { return graph_order(a.graph, b.graph) }
+    if annotations && a.subject != b.subject { return a.subject.cmp(b.subject) }
+    if a.predicate != b.predicate { return a.predicate.cmp(b.predicate) }
+    if a.object != b.object { return a.object.cmp(b.object) }
+    a.subject.cmp(b.subject)
+}
+
+priv fn rows_ascend(facts: FrameFacts, kind: u64, mut last: Option<Quad>) -> bool {
+    let good = true
+    if kind == 3 {
+        let at: u64 = 0
+        for run in facts.rows {
+            for i in 0..run.count {
+                let (reifier, triple) = facts.reifiers[at]
+                let row = Quad { graph: run.graph, subject: reifier, predicate: triple, object: 0 }
+                if last is .Some(prev) && row_order(prev, row, true) != .Less { good = false }
+                last = .Some(row)
+                at += 1
+            }
+        }
+    } else {
+        for row in facts.quads {
+            if last is .Some(prev) && row_order(prev, row, kind == 4) != .Less { good = false }
+            last = .Some(row)
+        }
+    }
+    good
+}
+
+@derive(Copy)
+priv struct TermSlot {
+    frame: u64
+    index: u64
+    depth: u64 = 0
+}
+
+/// Keep locations for datatype text and depths for triples. Opaque
+/// reservations stay as intervals even for a run of 2^64 ids.
+priv struct OrderIndex {
+    iris: Map<u64, TermSlot> = Map.new()
+    depths: Map<u64, u64> = Map.new()
+    last: Option<TermSlot> = .None
+}
+
+priv fn order_slot(mut index: OrderIndex, runs: Dictionary, t: TermFact, frame: u64, i: u64) -> Option<TermSlot> {
+    let loc = TermSlot { frame, index: i }
+    if t.kind == 1 { index.iris.insert(t.id, loc) }
+    if t.datatype is .Some(id) && (id >= t.id || !index.iris.contains(id)) { return .None }
+    if t.kind == 4 {
+        for id in t.parts {
+            if id >= t.id { return .None }
+            if definition(runs, id).kind == 4 {
+                let .Some(depth) = index.depths.get_cloned(id) else { return .None }
+                loc.depth = std.num.max(loc.depth, depth)
+            }
+        }
+        loc.depth += 1
+        index.depths.insert(t.id, loc.depth)
+    }
+    .Some(loc)
+}
+
+priv fn spelling_order(a: TermFact, b: TermFact) -> Ordering {
+    if a.text is .Some(left) && b.text is .Some(right) { return left.cmp(right) }
+    // An ill-formed text still participates by its original bytes.
+    let first = std.bytes.Bytes.new()
+    let second = std.bytes.Bytes.new()
+    if a.text is .Some(text) { first.push_str(text) } else { first.push_bytes(a.raw) }
+    if b.text is .Some(text) { second.push_str(text) } else { second.push_bytes(b.raw) }
+    byte_order(first, second)
+}
+
+priv fn pair_order(a: ValuePair, b: ValuePair) -> Ordering {
+    let x = a.digest
+    let y = b.digest
+    if x.a != y.a { return x.a.cmp(y.a) }
+    if x.b != y.b { return x.b.cmp(y.b) }
+    if x.c != y.c { return x.c.cmp(y.c) }
+    if x.d != y.d { return x.d.cmp(y.d) }
+    a.length.cmp(b.length)
+}
+
+priv fn term_rank(kind: u64) -> u64 {
+    if kind < 3 { return kind }
+    if kind <= 4 { return kind + 3 }
+    kind - 2
+}
+
+/// None leaves a tie that the datatype spelling or language decides.
+priv fn term_key_order(a: TermFact, b: TermFact, left: u64, right: u64) -> Option<Ordering> {
+    if a.kind != b.kind { return .Some(term_rank(a.kind).cmp(term_rank(b.kind))) }
+    if a.kind == 3 { return .Some(byte_order(a.raw, b.raw)) }
+    if a.kind == 4 {
+        if left != right { return .Some(left.cmp(right)) }
+        for i in 0..3 {
+            if a.parts[i] != b.parts[i] { return .Some(a.parts[i].cmp(b.parts[i])) }
+        }
+        return .Some(.Equal)
+    }
+    if a.typed is .Some(v) && b.typed is .Some(w) { return .Some(byte_order(inline_value_key(v), inline_value_key(w))) }
+    let value = if a.reference is .Some(u) && b.reference is .Some(v) { pair_order(u, v) }
+        else { spelling_order(a, b) }
+    if value != .Equal || a.kind == 1 || a.kind == 7 { return .Some(value) }
+    if a.form != b.form { return .Some(a.form.cmp(b.form)) }
+    .None
+}
+
+priv fn term_order(s: Segment, index: OrderIndex, x: TermSlot, y: TermSlot) -> Ordering fails { NotFound } {
+    let .Some(left) = s.facts.get_view(x.frame) else { fail NotFound {} }
+    let .Some(right) = s.facts.get_view(y.frame) else { fail NotFound {} }
+    let a = left.terms[x.index]
+    let b = right.terms[y.index]
+    if term_key_order(a, b, x.depth, y.depth) is .Some(order) { return order }
+    if a.datatype is .Some(p) && b.datatype is .Some(q) {
+        let u = index.iris.get(p)?
+        let v = index.iris.get(q)?
+        let .Some(first) = s.facts.get_view(u.frame) else { fail NotFound {} }
+        let .Some(second) = s.facts.get_view(v.frame) else { fail NotFound {} }
+        return spelling_order(first.terms[u.index], second.terms[v.index])
+    }
+    left.languages[a.language].cmp(right.languages[b.language])
+}
+
+priv fn terms_ascend(s: Segment, frame: u64, facts: FrameFacts, mut index: OrderIndex, mut runs: Dictionary) -> bool {
+    for run in facts.reserved { runs.reserved.push(run) }
+    let good = true
+    let last: Option<TermSlot> = .None
+    for i in 0..facts.terms.len() {
+        let .Some(slot) = order_slot(mut index, runs, facts.terms[i], frame, i) else { continue }
+        if facts.ordered && index.last is .Some(prev) {
+            // Both slots and every required datatype are already indexed.
+            let comparison = try { term_order(s, index, prev, slot)? }
+            assert comparison is .Ok(_)
+            if !(comparison is .Ok(.Less)) { good = false }
+        }
+        index.last = .Some(slot)
+        if facts.ordered { last = .Some(slot) }
+    }
+    index.last = last
+    good
+}
+
+/// Compare ids before the fold merges aliases. Clear and opened frames
+/// share one predecessor per type. An undecoded frame breaks that chain.
+priv fn check_declared_order(mut s: Segment) {
+    let need_terms = for i in s.facts.keys_view() {
+        if s.facts.get_view(i) is .Some(facts) && facts.ordered && !facts.terms.is_empty() {
+            break true
+        }
+    } else { false }
+    let terms = OrderIndex {}
+    let runs = Dictionary {}
+    let rows: [Option<Quad>; 3] = [.None; 3]
+    for i in 0..s.states.len() {
+        let kind = s.states[i].inner ?? (s.report.frames[i].frame_type ?? 0)
+        if kind < 1 || kind > 4 { continue }
+        let good = true
+        if kind == 1 {
+            if !need_terms { continue }
+            if s.facts.get_view(i) is .Some(facts) { good = terms_ascend(s, i, facts, mut terms, mut runs) }
+            else { terms.last = .None }
+        } else if s.facts.get_view(i) is .Some(facts) && facts.ordered {
+            good = rows_ascend(facts, kind, mut rows[kind - 2])
+        } else { rows[kind - 2] = .None }
+        if !good { order_finding(mut s.report.frames[i]) }
+    }
+}

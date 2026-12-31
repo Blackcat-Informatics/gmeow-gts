@@ -1,0 +1,20 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P1 the frame identifier and the stored check hash the worked preimages exactly" {
+    let hashes = gts.hash.Contexts.new()
+    let preimage = std.enc.hex_decode_vec("8758200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200ef4f482035820000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f0058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d4492379251")?
+    let empty = hashes.payload_digest(b"")
+    assert empty == preimage[preimage.len() - 32..]
+    assert preimage[..3] == b"\x87\x58\x20"
+    let identifier = std.enc.hex_decode_vec("7143179f69be5666031da17b07d0196c22d7a380654861394df706ad66fd90cf")?
+    assert hashes.frame_id(preimage[3..35], preimage[35..]) == identifier
+    let check = std.enc.hex_decode_vec("119ae850c2ff0c274be864af6e145c21")?
+    let stored = hashes.stored_hash(1, b"stored bytes of a payload")
+    assert stored[..16] == check
+    // The codec is part of the preimage, so equal bytes under another codec have another check.
+    let other = hashes.stored_hash(2, b"stored bytes of a payload")
+    assert other[..16] != check
+}

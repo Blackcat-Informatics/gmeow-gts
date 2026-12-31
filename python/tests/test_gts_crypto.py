@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 # SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
-"""COSE signing tests for GTS (§9.2, issue #272) + the COSE_Encrypt0 crypto core."""
+"""COSE signing tests for GTS (§9.2) + the COSE_Encrypt0 crypto core."""
 
 from __future__ import annotations
 
@@ -168,7 +168,7 @@ def test_decrypt_with_wrong_key_is_opaque() -> None:
     assert g.opaque[0].reason == "missing-key"
 
 
-# -- input hardening on untrusted CBOR (PR #289 review) -----------------------
+# -- input hardening on untrusted CBOR ----------------------------------------
 
 
 def test_verify_sig_rejects_non_bytes_signature() -> None:

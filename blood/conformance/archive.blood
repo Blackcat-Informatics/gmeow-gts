@@ -1,0 +1,200 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn archive_example(mut rows: std.json.Cursor,name: str) -> std.json.Cursor fails { BadExpectation,std.json.Bad } {
+    while rows.next_elem()? is .Some(c) {
+        if c.field("name")?.as_str()? == name { return c }
+    }
+    fail BadExpectation {}
+}
+
+priv fn archive_digest(c: std.json.Cursor) -> [u8;64] fails { BadExpectation,std.json.Bad,std.Malformed } {
+    let d = std.enc.hex_decode_vec(c.as_str()?)?
+    if d.len() != 64 { fail BadExpectation {} }
+    let out = [0u8;64]
+    for i in 0..64 { out[i] = d[i] }
+    out
+}
+
+priv fn archive_checkpoint(row: std.json.Cursor) -> gts.ArchiveHead fails { BadExpectation,std.json.Bad,std.Malformed } {
+    let h = row.field("head")?
+    gts.ArchiveHead { sequence: row.field("seq")?.as_u64()?,offset: next_part(mut h)?.as_u64()?,
+        length: next_part(mut h)?.as_u64()?,sha: archive_digest(next_part(mut h)?)?,sha3: archive_digest(next_part(mut h)?)? }
+}
+
+priv fn archive_policy(root: str,m: CorpusManifest,doc: std.json.Cursor,c: std.json.Cursor,mode: u64)
+    -> gts.ArchivePolicy needs { std.sys.Fs } fails { BadExpectation,std.json.Bad,std.Malformed,std.sys.IoError,std.compress.zstd.Error } {
+    let ca = checked_load(root,m,"P11/${doc.field("root")?.as_str()?}")?
+    let clock = c.opt_str("verification_time")? ?? "2027-01-01T00:00:00+00:00"
+    let now = std.time.parse_rfc3339(clock)?
+    if doc.field("timestamp_policy")?.as_str()? != "1.3.6.1.4.1.32473.1" { fail BadExpectation {} }
+    let policy = gts.ArchivePolicy { mode,archive: proof_digest(doc.field("archive")?)?,purpose: doc.field("purpose")?.as_str()?.clone(),
+        now,grants: [],external: [],allowed: [],max_age: doc.field("max_crl_age_seconds")?.as_i64()?,
+        timestamp_policy: b"\x2b\x06\x01\x04\x01\x81\xfd\x59\x01".to_vec() }
+    let omit = c.opt_str("omit_infrastructure_oid")? ?? ""
+    let oids = doc.field("infrastructure_algorithms")?
+    while oids.next_elem()? is .Some(item) {
+        let oid = item.as_str()?
+        if oid != omit { policy.allowed.push(oid.clone()) }
+    }
+    if c.opt_field("max_crl_age_seconds")? is .Some(age) { policy.max_age = age.as_i64()? }
+    if c.opt_str("checkpoint")? is .Some(name) {
+        let options = doc.field("cases")?
+        policy.checkpoint = .Some(archive_checkpoint(archive_example(mut options,name)?)?)
+    }
+    if c.opt_field("limits")? is .Some(limits) {
+        if limits.opt_field("links")? is .Some(v) { policy.links = v.as_u64()? }
+        if limits.opt_field("crypto_operations")? is .Some(v) { policy.operations = v.as_u64()? }
+        if limits.opt_field("crls")? is .Some(v) { policy.lists = v.as_u64()? }
+        if limits.opt_field("evidence_bytes")? is .Some(v) { policy.evidence = v.as_u64()? }
+        if limits.opt_field("scan_bytes")? is .Some(v) { policy.scan = v.as_u64()? }
+    }
+    if mode == 1 {
+        let list = c.opt_field("aligned_crls")? ?? doc.field("aligned_crls")?
+        if list.next_elem()? is .Some(file) {
+            let crl = checked_load(root,m,"P11/${file.as_str()?}")?
+            policy.external.push(move crl.bytes)
+        }
+    }
+    let omitted = c.opt_str("omit_grant")? ?? ""
+    let names: Vec<str> = ["ml-1"]
+    if mode == 2 {
+        names.push("slh-1")
+        names.push("ml-2")
+        names.push("slh-2")
+        names.push(c.opt_str("tsa_grant")? ?? "tsa")
+    }
+    if c.opt_str("extra_ml_grant")? is .Some(extra) { names.push(extra.clone()) }
+    for name in names {
+        if name == omitted { continue }
+        let role: u64 = if name.starts_with("ml-") { 1 } else if name.starts_with("slh-") { 2 } else { 3 }
+        let row = doc.field("certificates")?.field(name)?
+        let file = checked_load(root,m,"P11/${row.field("certificate_file")?.as_str()?}")?
+        if std.crypto.sha512(file.bytes) != archive_digest(row.field("cert_sha512")?)? { fail BadExpectation {} }
+        let bounds = doc.field("grant_sequences")?.field(name)?
+        let first = next_part(mut bounds)?.as_u64()?
+        let last = next_part(mut bounds)?.as_u64()?
+        if c.opt_field("grant_bounds")? is .Some(raw_replace) {
+            let replace = raw_replace
+            if next_part(mut replace)?.as_str()? == name {
+                first = next_part(mut replace)?.as_u64()?
+                last = next_part(mut replace)?.as_u64()?
+            }
+        }
+        policy.grants.push(gts.ArchiveGrant { name: name.clone(),role,sequences: .Some((first,last)),leaf: move file.bytes,
+            issuer: ca.bytes.clone() })
+    }
+    move policy
+}
+
+priv fn archive_head_json(mut out: std.bytes.Bytes,h: gts.ArchiveHead) {
+    out.push_str("[${h.offset},${h.length},\"${std.enc.hex_str(h.sha)}\",\"${std.enc.hex_str(h.sha3)}\"]")
+}
+
+priv fn archive_positive(mut out: std.bytes.Bytes,r: gts.ArchiveResult,p: gts.ArchivePolicy,doc: std.json.Cursor)
+    -> bool fails { BadExpectation,std.json.Bad } {
+    if r.status != .Certified || r.chain.is_empty() { fail BadExpectation {} }
+    let last = r.chain[r.chain.len()-1]
+    out.push_str(",\"seq\":${last.head.sequence},\"head\":")
+    archive_head_json(mut out,last.head)
+    out.push_str(",\"parent\":")
+    if r.chain.len() == 1 { out.push_str("null") }
+    else { archive_head_json(mut out,r.chain[r.chain.len()-2].head) }
+    // The published usage of the suite is one object identifier for each purpose.
+    let usage = doc.field("infrastructure_usage")?.field(if p.mode == 1 { "aligned" } else { "archival" })?
+    let used = r.algorithms()
+    if used.len() != (if p.mode == 1 { 5 } else { 8 }) { fail BadExpectation {} }
+    for row in used { if usage.field(row.0)?.as_str()? != row.1 { fail BadExpectation {} } }
+    let hashes: Vec<str> = []
+    let names: Vec<str> = []
+    let pins: Vec<str> = []
+    for i in 0..p.mode {
+        hashes.push(std.enc.hex_str(last.prefix[i]))
+        names.push(p.grants[last.roles[i]].name.clone())
+        pins.push(std.enc.hex_str(last.authorities[i]))
+    }
+    out.push_str(",\"hashes\":${std.json.encode(hashes)},\"signer_names\":${std.json.encode(names)},\"signer_cert_sha512\":${std.json.encode(pins)},\"valid\":true")
+    if p.mode == 1 { out.push_str(",\"timestamp_imprint_sha512\":null,\"timestamp\":null") }
+    else {
+        let date = std.time.format_rfc3339(last.evaluated)
+        let month = std.num.parse_u64(date[5..7]) catch { _ => { fail BadExpectation {} } }
+        let months = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+        out.push_str(",\"timestamp_imprint_sha512\":\"${std.enc.hex_str(last.imprint)}\",\"timestamp\":\"Time stamp: ${months[month-1]} ${date[8..10]} ${date[11..19]} ${date[..4]} GMT\"")
+    }
+    true
+}
+
+priv fn archive_job(mut out: std.bytes.Bytes,root: str,m: CorpusManifest,job: std.json.Cursor,id: str,path: str,index: u64)
+    -> bool needs { std.sys.Fs } fails { BadExpectation,std.json.Bad,std.Malformed,std.sys.IoError,std.compress.zstd.Error } {
+    let catalog = checked_load(root,m,"P11/manifest.json")?
+    let negative = checked_load(root,m,"P11/negative.json")?
+    let admission = checked_load(root,m,"P11/admission.json")?
+    let doc = std.json.Cursor.new(catalog.bytes)
+    let controls = std.json.Cursor.new(negative.bytes)
+    let positive = path == "P11/manifest.json"
+    let generic = path == "P11/admission.json"
+    let rows = if positive { doc.field("cases")? } else { controls.field("cases")? }
+    let checks = std.json.Cursor.new(admission.bytes).field("cases")?
+    let c = if generic {
+        let name = evidence_row(mut checks,index)?.field("negative_case")?.as_str()?
+        archive_example(mut rows,name)?
+    } else { evidence_row(mut rows,index)? }
+    let options = doc.field("cases")?
+    let base = if positive { c } else { archive_example(mut options,c.field("source")?.as_str()?)? }
+    let mode = if c.opt_field("mode")? is .Some(value) { value.as_u64()? } else { controls.field("mode")?.as_u64()? }
+    let policy = archive_policy(root,m,doc,c,mode)?
+    let source = checked_load(root,m,"P11/${base.field("wire")?.as_str()?}")?
+    let d = move source.bytes
+    if c.opt_str("replace_carrier")? is .Some(file) {
+        let replacement = checked_load(root,m,"P11/$file")?
+        d.truncate(base.field("source_extent")?.as_u64()?)
+        for byte in replacement.bytes { d.push(byte) }
+    }
+    if c.opt_field("patches")? is .Some(raw_patches) {
+        let patches = raw_patches
+        while patches.next_elem()? is .Some(raw_pair) {
+            let pair = raw_pair
+            let at = next_part(mut pair)?.as_u64()?
+            let data = std.enc.hex_decode_vec(next_part(mut pair)?.as_str()?)?
+            if at > d.len() || data.len() > d.len()-at { fail BadExpectation {} }
+            for i in 0..data.len() { d[at+i] = data[i] }
+        }
+    }
+    if c.opt_field("truncate")? is .Some(length) { d.truncate(length.as_u64()?) }
+    let digest = std.enc.hex_str(std.crypto.sha256(d))
+    let hash = if generic { admission.hash.clone() } else { digest.clone() }
+    if !positive && digest != c.field("sha256")?.as_str()? || hash != job.field("input_sha256")?.as_str()? { fail BadExpectation {} }
+    let r = gts.verify_archive(d,policy)
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"$hash\"")
+    if positive { return archive_positive(mut out,r,policy,doc)? }
+    if generic {
+        let read = gts.read(d,gts.ReadOptions {}) catch { _ => { fail BadExpectation {} } }
+        if read.end != .AtValidCommit || read.segments.is_empty() { fail BadExpectation {} }
+        let segment = read.segments[read.segments.len()-1]
+        if segment.frames.len() != 2 || !segment.frames[0].findings.is_empty() { fail BadExpectation {} }
+        out.push_str(",\"finding\":null,\"explicit_status\":\"${r.status.label()}\"")
+        return true
+    }
+    out.push_str(",\"expect\":{\"status\":\"${r.status.label()}\",\"head\":")
+    if r.chain.is_empty() { out.push_str("null") }
+    else {
+        let h = r.chain[r.chain.len()-1].head
+        let list = doc.field("cases")?
+        let found = false
+        while list.next_elem()? is .Some(entry) {
+            if archive_checkpoint(entry)? == h {
+                out.push_str(std.json.encode(entry.field("name")?.as_str()?))
+                found = true
+                break
+            }
+        }
+        if !found { fail BadExpectation {} }
+    }
+    if r.relation != .NotSupplied {
+        out.push_str(",\"checkpoint_relation\":\"${r.relation.label()}\"")
+    }
+    out.push_str("}")
+    true
+}

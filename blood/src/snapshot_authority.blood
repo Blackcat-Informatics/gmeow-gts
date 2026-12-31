@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Verify one standalone assertion against a caller-trusted composite key.
+/// The returned role 3 payload still requires purpose and scope checks.
+pub fn assertion_payload(data: [u8], issuer: [u8;32], public: [u8]) -> Option<Vec<u8>> {
+    if verification_key_id(2,public) != issuer { return .None }
+    let writer = gts.Writer.new()
+    let opener = writer.finish()
+    if data.len() <= opener.len() || data[..opener.len()] != opener.view_of() { return .None }
+    let walker = gts.cbor.Walker.new()
+    let limit = std.num.min(data.len(), opener.len() + 8192)
+    let .Complete { end } = walker.walk(data[..limit], opener.len()) else { return .None }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(public)
+    let held = gts.HeldKey { key_id: issuer, algorithm: 2, public_key: bytes.into_vec() }
+    let keys = gts.VerificationKeys { held_keys: [held], trusted_keys: [issuer] }
+    let .Ok(r) = try { gts.read_with_keys(data, gts.ReadOptions {}, keys)? } else { return .None }
+    if r.segments.len() != 1 { return .None }
+    let s = r.segments[0]
+    if s.frames.len() != 2 || s.integrity != .Intact || s.frames[1].frame_type != .Some(14)
+        || s.committed_frames != 2 { return .None }
+    let f = s.frames[0]
+    if f.frame_type != .Some(19) || f.signatures.len() != 1 || !f.signatures[0].authenticated { return .None }
+    if f.offset != opener.len() || f.offset + f.length != end || f.link != .Linked
+        || f.signatures[0].key_id != issuer || f.signatures[0].algorithm != 2
+        || s.frames[1].link != .Linked || !s.frames[1].signatures.is_empty() || s.items != 3 { return .None }
+    let frame = read_envelope(mut walker,data,f.offset,end,REGISTRY_VERSION,0)
+    if f.payload != .Verified || frame.fault != .None || frame.storage != .Plain
+        || data[frame.at[2]..frame.at[5]] != b"\xf4\xf4\x80" { return .None }
+    let .Some(span) = frame.payload else { return .None }
+    let payload = data[span.from..span.to]
+    if payload.len() < 3 || payload[..2] != b"\x82\x03" { return .None }
+    .Some(payload.to_vec())
+}
+
+/// Authorized selections for a single public history and release selector.
+pub struct ReleaseSelections {
+    priv selected: u64
+    priv history: [u8;32]
+    priv states: Map<u64,[u8;32]> = Map.new()
+    priv conflicts: Map<u64,bool> = Map.new()
+    priv superseded: bool = false
+    priv remaining: u64
+}
+
+/// Admit the entire input count before inspecting any carrier.
+pub fn ReleaseSelections.open(history: [u8;32], selected: u64,count: u64,limit: u64)
+    -> ReleaseSelections fails { SnapshotFailure } {
+    if count > limit { fail .Capacity }
+    ReleaseSelections { history,selected,remaining: count }
+}
+
+/// Supply one segment and a key with its checkpoint grant decision for this
+/// history. Invalid signatures and out-of-scope claims supply no selection.
+pub fn ReleaseSelections.accept(mut set: ReleaseSelections,data: [u8],issuer: [u8;32],public: [u8],granted: bool)
+    fails { SnapshotFailure } {
+    if set.remaining == 0 { fail .Capacity }
+    set.remaining -= 1
+    if !granted { return }
+    let .Some(d) = assertion_payload(data,issuer,public) else { return }
+    let prefix = std.bytes.Bytes.new()
+    prefix.push_bytes(b"\x82\x03\x87")
+    source_text(mut prefix,"gts2 snapshot checkpoint")
+    put_uint(mut prefix,1)
+    put_bytes(mut prefix,issuer)
+    put_bytes(mut prefix,set.history)
+    let at = prefix.len()
+    if d.len() <= at || d[..at] != prefix.view_of() { return }
+    let .Ok(release) = try { gts.cbor.read_uint(d,mut at)? } else { return }
+    if d.len()-at != 38 || d[at..at+4] != b"\x81\x01\x82\x01" { return }
+    at += 4
+    let .Ok(span) = try { gts.cbor.read_fixed(d,mut at,32)? } else { return }
+    let state = stored_id(d,span)
+    if release > set.selected { set.superseded = true }
+    if set.states.get_cloned(release) is .Some(old) && old != state { set.conflicts.insert(release,true) }
+    set.states.insert(release,state)
+}
+
+/// Compare a requested state with the current and earlier releases.
+pub fn ReleaseSelections.freshness(set: ReleaseSelections,state: [u8;32]) -> (str,str) {
+    if set.remaining != 0 { return ("unavailable","missing_records") }
+    if set.superseded { return ("conflict","superseded_selector") }
+    let .Some(current) = set.states.get_cloned(set.selected) else { return ("unavailable","no_authorized_checkpoint") }
+    if set.conflicts.contains(set.selected) { return ("conflict","conflicting_checkpoints") }
+    if current == state { return ("current","selected_state") }
+    for release in set.states.keys_view() {
+        if release < set.selected && !set.conflicts.contains(release) && set.states.get_cloned(release) == .Some(state) {
+            return ("historical","earlier_release")
+        }
+    }
+    ("different_state","different_selected_state")
+}
+
+/// Families in the verified manifest, including inline families.
+pub fn SnapshotManifest.family_codes(m: SnapshotManifest) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for i in 0..11 {
+        if m.families.contains(i) || m.embedded.contains(i) { result.push(i) }
+    }
+    move result
+}
+
+/// Verify an assertion for a public revision 1 snapshot. The grant must
+/// cover this history, variant and exact ordered capability list.
+pub fn SnapshotManifest.derivation(m: SnapshotManifest,history: [u8;32],state: [u8;32],scope: ProjectionScope,
+    data: [u8],issuer: [u8;32],public: [u8],granted: bool) -> (str,str) {
+    let .Some(payload) = assertion_payload(data,issuer,public) else { return ("unestablished","invalid_assertion") }
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes(b"\x82\x03\x8b")
+    source_text(mut expected,"gts2 snapshot derivation")
+    put_uint(mut expected,1)
+    put_bytes(mut expected,issuer)
+    put_bytes(mut expected,history)
+    expected.push_bytes(b"\x82\x01")
+    put_bytes(mut expected,state)
+    expected.push_bytes(b"\x82\x01")
+    put_uint(mut expected,if scope is .Visible { 1 } else { 2 })
+    expected.push_bytes(b"\x81\x01\x81\x01\x83\x01")
+    let codes = m.family_codes()
+    put_array(mut expected,codes.len())
+    for code in codes { put_uint(mut expected,code) }
+    expected.push_bytes(b"\x80\x82")
+    put_uint(mut expected,m.quads)
+    put_bytes(mut expected,m.dataset)
+    put_bytes(mut expected,m.pin)
+    if expected.view_of() != payload.view_of() { return ("unestablished","statement_mismatch") }
+    if !granted { return ("unestablished","unauthorized_certifier") }
+    ("attested","delegated")
+}

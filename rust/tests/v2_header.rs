@@ -6,7 +6,10 @@
 use std::{fs, path::PathBuf};
 
 use ciborium::value::Value;
-use gmeow_gts::v2::{decode_header, encode_header, Header, HeaderWriteError, MalformedReason};
+use gmeow_gts::v2::{
+    decode_header, decode_header_for_reader, encode_header, Header, HeaderWriteError,
+    MalformedReason,
+};
 
 fn array(value: &Value) -> &[Value] {
     value.as_array().expect("corpus array")
@@ -75,6 +78,8 @@ fn header_outcomes_and_identifiers_match_p1() {
                 .expect("fixture bytes");
             let expected = unhex(case["read_result"].as_str().expect("typed read result"));
             let report: Value = ciborium::de::from_reader(expected.as_slice()).expect("P7 CBOR");
+            // The result states the registry version of the reader that it records (P7).
+            let reader_version = uint(&array(&report)[1]);
             let segments = array(
                 &array(&report)
                     .last()
@@ -86,7 +91,7 @@ fn header_outcomes_and_identifiers_match_p1() {
                 let fields = array(segment);
                 let start = usize::try_from(uint(&fields[1])).expect("header offset");
                 let registry = array(&fields[5]);
-                let decoded = decode_header(&data, start);
+                let decoded = decode_header_for_reader(&data, start, reader_version);
                 if uint(&registry[0]) == 1 {
                     let finding = array(fields.last().expect("segment findings"))
                         .iter()

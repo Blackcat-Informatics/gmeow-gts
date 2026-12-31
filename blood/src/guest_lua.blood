@@ -1,0 +1,357 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+@derive(Copy,Eq)
+priv enum LuaOp {
+    Number(u64)
+    Local(u64)
+    Save
+    Drop
+    Binary(IntegerOp)
+    Byte
+    Char(u64)
+    Read
+    Write
+    Input
+    Output
+    Return
+}
+
+/// Validated instructions for one straight-line Lua entry.
+/// Execution uses fresh locals and an opaque handle scoped to this call.
+pub struct LuaEntry {
+    priv ops: Vec<LuaOp>
+}
+
+priv struct LuaParser {
+    tokens: Vec<str> = []
+    pos: u64 = 0
+    slots: Map<str,u64> = Map.new()
+    ops: Vec<LuaOp> = []
+}
+
+priv fn lua_letter(b: u8) -> bool {
+    b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+priv fn lua_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+priv fn lua_tokens(d: [u8]) -> Vec<str> fails { GuestFailure } {
+    let tokens: Vec<str> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d[i]
+        let start = i
+        i += 1
+        if b == 32 || b >= 9 && b <= 13 { continue }
+        if lua_letter(b) {
+            while i < d.len() && (lua_letter(d[i]) || lua_digit(d[i])) { i += 1 }
+        } else if lua_digit(b) {
+            while i < d.len() && lua_digit(d[i]) { i += 1 }
+            if i < d.len() && (d[i] == 46 || lua_letter(d[i])) { fail .Unsupported }
+        } else if b == 47 {
+            if i >= d.len() || d[i] != 47 { fail .Unsupported }
+            i += 1
+        } else if b != 123 && b != 125 && b != 40 && b != 41 && b != 61 && b != 44 && b != 46 && b != 43 && b != 37 {
+            fail .Unsupported
+        }
+        let token = std.text.from_utf8_slice(d[start..i]) catch { _ => { fail GuestFailure.Invalid } }
+        tokens.push(move token)
+    }
+    tokens.push("")
+    move tokens
+}
+
+priv fn LuaParser.take(mut p: LuaParser) -> str fails { GuestFailure } {
+    if p.tokens[p.pos] == "" { fail .Invalid }
+    p.pos += 1
+    p.tokens[p.pos-1].clone()
+}
+
+priv fn LuaParser.expect(mut p: LuaParser,s: str) fails { GuestFailure } {
+    if p.take()? != s { fail .Invalid }
+}
+
+priv fn lua_name(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    if b.is_empty() || !lua_letter(b[0]) { return false }
+    match s {
+        "and" | "break" | "do" | "else" | "elseif" | "end" | "false" | "for" | "function"
+        | "goto" | "if" | "in" | "local" | "nil" | "not" | "or" | "repeat" | "return"
+        | "then" | "true" | "until" | "while" => false
+        _ => true
+    }
+}
+
+priv fn LuaParser.expression(mut p: LuaParser,allowed: [str],depth: u64,min_prec: u64) fails { GuestFailure } {
+    if depth > 1024 { fail .Unsupported }
+    let word = p.take()?
+    if lua_digit(std.bytes.of_str(word)[0]) {
+        let n = std.num.parse_u64(word) catch { _ => { fail GuestFailure.Unsupported } }
+        if n > std.i64.MAX.cast_unsigned() { fail .Unsupported }
+        p.ops.push(.Number(n))
+    } else if p.slots.get_cloned(word) is .Some(slot) {
+        p.ops.push(.Local(slot))
+    } else {
+        let host = word == "gts"
+        let name = word.clone()
+        if host {
+            p.expect(".")?
+            name = p.take()?
+            let declared = false
+            for s in allowed { if name == s { declared = true } }
+            if !declared { fail .Unsupported }
+        } else if word != "byte" && word != "char" { fail .Unsupported }
+        p.expect("(")?
+        let count: u64 = 0
+        if p.tokens[p.pos] != ")" {
+            loop {
+                p.expression(allowed,depth+1,1)?
+                count += 1
+                if p.tokens[p.pos] != "," { break }
+                p.pos += 1
+            }
+        }
+        p.expect(")")?
+        if !host {
+            if word == "byte" {
+                if count != 2 { fail .Trap }
+                p.ops.push(.Byte)
+            } else {
+                if count == 0 || count > 255 { fail .Trap }
+                p.ops.push(.Char(count))
+            }
+        } else {
+            let arity = numeric_arity(name)?
+            let write = name == "write" || name == "output"
+            if count != arity + (if write { 1 } else { 0 }) { fail .Trap }
+            let op: LuaOp = match name {
+                "read" => .Read
+                "write" => .Write
+                "input" => .Input
+                _ => .Output
+            }
+            p.ops.push(op)
+        }
+    }
+    loop {
+        let next = p.tokens[p.pos]
+        let prec: u64 = if next == "+" { 1 } else if next == "//" || next == "%" { 2 } else { 0 }
+        if prec < min_prec { break }
+        let op: IntegerOp = if next == "+" { .Add } else if next == "%" { .Remainder } else { .Divide }
+        p.pos += 1
+        p.expression(allowed,depth+1,prec+1)?
+        p.ops.push(.Binary(op))
+    }
+}
+
+/// Compile the P12 Lua subset with one table entry, locals, binary strings,
+/// integer addition, floor division, remainder and declared numeric calls.
+pub fn compile_lua(mut meter: GuestMeter,d: [u8],pin: AssetPin,entry: str,allowed: [str]) -> LuaEntry fails { GuestFailure } {
+    meter.program(d.len())?
+    if AssetPin.of(d) != pin { fail .Invalid }
+    if !lua_name(entry) { fail .Unsupported }
+    for label in allowed { let _ = numeric_arity(label)? }
+    let p = LuaParser { tokens: lua_tokens(d)? }
+    for expected in ["return","{",entry.clone(),"=","function","("] { p.expect(expected)? }
+    let handle = p.take()?
+    if !lua_name(handle) { fail .Invalid }
+    p.slots.insert(move handle,0)
+    p.expect(")")?
+    while p.tokens[p.pos] != "return" {
+        if p.tokens[p.pos] == "local" {
+            p.pos += 1
+            let label = p.take()?
+            if !lua_name(label) || p.slots.get_cloned(label) is .Some(_) || p.slots.len() >= 200 { fail .Unsupported }
+            p.expect("=")?
+            p.expression(allowed,1,1)?
+            let slot = p.slots.len()
+            p.slots.insert(move label,slot)
+            p.ops.push(.Save)
+        } else {
+            if p.tokens[p.pos] != "gts" { fail .Unsupported }
+            p.expression(allowed,1,1)?
+            let op = p.ops[p.ops.len()-1]
+            if op != .Read && op != .Write && op != .Input && op != .Output { fail .Invalid }
+            p.ops.push(.Drop)
+        }
+    }
+    p.pos += 1
+    p.expression(allowed,1,1)?
+    p.expect("end")?
+    p.expect("}")?
+    if p.tokens[p.pos] != "" { fail .Unsupported }
+    p.ops.push(.Return)
+    LuaEntry { ops: move p.ops }
+}
+
+@derive(Copy)
+priv enum LuaValue {
+    Handle
+    Word(u64)
+    Bytes(u64)
+}
+
+priv fn lua_word(v: LuaValue) -> u64 fails { GuestFailure } {
+    if v is .Word(n) { return n }
+    fail .Trap
+}
+
+priv fn lua_index(v: LuaValue) -> u64 fails { GuestFailure } {
+    let n = lua_word(v)?
+    if n > 0xffffffff { fail .Trap }
+    n
+}
+
+priv fn lua_host(mut meter: GuestMeter,mut staged: GuestResult,l: ClearLayout,g: NumericGrant,
+    mut strings: Vec<Vec<u8>>,op: LuaOp,args: [LuaValue]) -> LuaValue fails { GuestFailure } {
+    meter.debit(.Call,1)?
+    if !(args[0] is .Handle) { fail .Trap }
+    let id = lua_index(args[1])?
+    if op == .Input || op == .Output {
+        if id != 0 { fail .Trap }
+        if op == .Input {
+            meter.debit(.Memory,strings[0].len())?
+            return .Bytes(0)
+        }
+        let .Bytes(i) = args[2] else { fail .Trap }
+        if !staged.output.is_empty() || strings[i].len() != 2 { fail .Trap }
+        meter.debit(.Output,2)?
+        meter.debit(.Memory,2)?
+        staged.output = strings[i].clone()
+        return .Word(2)
+    }
+    let start = lua_index(args[2])?
+    let count = lua_index(args[3])?
+    let field = check_grant(g,l.fields,id,start,count,op == .Write) catch { e => { fail host_failure(e) } }
+    meter.debit(.Memory,staged.image.len()+8*l.pages.len()+count*9)?
+    if op == .Read {
+        let data = numeric_read(staged.image,l.pages,l.fields,g,id,start,count) catch { e => { fail host_failure(e) } }
+        strings.push(move data)
+        return .Bytes(strings.len()-1)
+    }
+    let .Bytes(i) = args[4] else { fail .Trap }
+    meter.touch(l.fields[field],start,count)?
+    numeric_write(mut staged.image,l.pages,l.fields,g,id,start,count,strings[i]) catch { e => { fail host_failure(e) } }
+    .Word(strings[i].len())
+}
+
+/// Invoke a validated Lua entry using a fresh stack and string pool.
+/// Supply a validated image and admitted two-byte input and output contract.
+pub fn invoke_lua(mut meter: GuestMeter,program: LuaEntry,l: ClearLayout,g: NumericGrant,
+    image: [u8],input: [u8]) -> GuestResult fails { GuestFailure } {
+    if input.len() != 2 { fail .Invalid }
+    meter.initialize(input.len(),0,32)?
+    // Create the closure and table, then return the table from the chunk.
+    for i in 0..3 { meter.debit(.Instruction,1)? }
+    meter.debit(.Memory,program.ops.len()*64+image.len()+16)?
+    let staged = GuestResult { image: image.to_vec(),output: [] }
+    let locals: Vec<LuaValue> = [.Handle]
+    let stack: Vec<LuaValue> = []
+    let strings: Vec<Vec<u8>> = [input.to_vec()]
+    for op in program.ops {
+        meter.debit(.Instruction,1)?
+        let h = stack.len()
+        match op {
+            .Number(n) => stack.push(.Word(n))
+            .Local(i) => stack.push(locals[i])
+            .Save => {
+                locals.push(stack[h-1])
+                stack.truncate(h-1)
+            }
+            .Drop => stack.truncate(h-1)
+            .Binary(kind) => {
+                let a = lua_word(stack[h-2])?
+                let b = lua_word(stack[h-1])?
+                let .Some(value) = GuestWord.Lua.eval(kind,a,b,false) else { fail .Trap }
+                stack.truncate(h-2)
+                stack.push(.Word(value))
+            }
+            .Char(count) => {
+                meter.debit(.Call,1)?
+                meter.debit(.Memory,count*9)?
+                let args: Vec<i64> = []
+                for i in h-count..h { args.push(lua_word(stack[i])?.cast_signed()) }
+                let bytes = lua_char(args) catch { _ => { fail GuestFailure.Trap } }
+                strings.push(move bytes)
+                stack.truncate(h-count)
+                stack.push(.Bytes(strings.len()-1))
+            }
+            .Byte => {
+                meter.debit(.Call,1)?
+                let .Bytes(i) = stack[h-2] else { fail .Trap }
+                let index = lua_word(stack[h-1])?
+                if index == 0 || index > strings[i].len() { fail .Trap }
+                meter.debit(.Memory,1)?
+                stack.truncate(h-2)
+                stack.push(.Word(strings[i][index-1].to_u64()))
+            }
+            .Input | .Output | .Read | .Write => {
+                let count: u64 = match op { .Input => 2, .Output => 3, .Read => 4, _ => 5 }
+                let v = lua_host(mut meter,mut staged,l,g,mut strings,op,stack[h-count..h])?
+                stack.truncate(h-count)
+                stack.push(v)
+            }
+            .Return => {
+                if !(stack[h-1] is .Word(0)) || staged.output.len() != 2 { fail .InvalidResult }
+                return move staged
+            }
+        }
+    }
+    fail .Invalid
+}
+
+test "P12 Lua refuses implicit conversions and checks byte indexes and handles" {
+    let limits = [100u64,65536,8,2,2]
+    let l = ClearLayout { release: [0;32],definition: [0;32],definition_bytes: 1,initial: [0;32],pages: [1],
+        fields: [StateField { id: 1,count: 1,first: 0,stride: 8,width: 8,maximum: 255 }] }
+    let g = NumericGrant { id: 1,first: 0,count: 1,readable: true }
+    for arg in ["byte(x,0)","byte(x,3)","byte(x,1)","byte(2,1)","byte(x,2)"] {
+        let source = "return {f=function(h) local x=gts.input(h,0) gts.output(h,0,char(0,$arg)) return 0 end}"
+        let d = std.bytes.of_str(source)
+        let meter = guest_meter(limits,limits,10000,65536,1,true)?
+        let p = compile_lua(mut meter,d,AssetPin.of(d),"f",["input","output"])?
+        let result = try { invoke_lua(mut meter,p,l,g,[0],[1,255])? }
+        if arg == "byte(x,1)" || arg == "byte(x,2)" {
+            let .Ok(ok) = result else { assert false }
+            assert ok.output[0] == 0 && ok.output[1] == (if arg == "byte(x,1)" { 1 } else { 255 })
+        } else { assert result is .Err(.Trap) }
+    }
+    for arg in ["gts.input(1,0)","gts.input(h,4294967296)","gts.input(h,0)+1","1//0"] {
+        let source = "return {f=function(h) local x=$arg return 0 end}"
+        let d = std.bytes.of_str(source)
+        let meter = guest_meter(limits,limits,10000,65536,1,true)?
+        let p = compile_lua(mut meter,d,AssetPin.of(d),"f",["input"])?
+        let result = try { invoke_lua(mut meter,p,l,g,[0],[1,255])? }
+        assert result is .Err(.Trap)
+    }
+}
+
+test "P12 Lua rejects unsupported expressions before dispatch" {
+    for expr in ["1/2","3^4","1.0","require(1)","gts.read(h,1,0,1)"] {
+        let source = "return {f=function(h) return $expr end}"
+        let d = std.bytes.of_str(source)
+        let meter = guest_meter([1;5],[1;5],10000,65536,1,true)?
+        let r = try { compile_lua(mut meter,d,AssetPin.of(d),"f",[])? }
+        assert r is .Err(.Unsupported) && meter.charges()[0] == 0 && meter.charges()[2] == 0
+    }
+}
+
+test "P12 Lua accepts 1024 nested expression levels and refuses the next" {
+    for depth in [1024u64,1025] {
+        // The first argument list opens level one inside the outermost call.
+        let text = std.bytes.Bytes.new()
+        text.push_str("return {f=function(h) return ")
+        for i in 1..depth { text.push_str("byte(1,") }
+        text.push_str("1")
+        for i in 1..depth { text.push_str(")") }
+        text.push_str(" end}")
+        let d = text.view_of()
+        let meter = guest_meter([1;5],[1;5],1000000,10000000,1,true)?
+        let r = try { compile_lua(mut meter,d,AssetPin.of(d),"f",[])? }
+        assert if depth == 1024 { r is .Ok(_) } else { r is .Err(.Unsupported) }
+        assert meter.charges()[0] == 0
+    }
+}

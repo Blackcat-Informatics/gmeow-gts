@@ -1,0 +1,297 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// PF-rollset uses only visible default-graph statements. An absent
+/// property and a repeated property both fail an exactly-one test.
+@derive(Copy, Eq, Hash)
+priv struct RollProperty {
+    node: u64
+    field: u64
+}
+
+priv struct RollRows {
+    catalogues: Set<u64> = Set.new()
+    members: Set<u64> = Set.new()
+    attached: Set<u64> = Set.new()
+    properties: Map<RollProperty, u64> = Map.new()
+}
+
+priv fn roll_code(t: ContentTerm) -> u64 {
+    let .Iri(text) = t else { return 0 }
+    if text == "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" { return 1 }
+    let ns = "https://w3id.org/gts/pf/rollset#"
+    if !text.starts_with(ns) { return 0 }
+    match text[ns.len()..] {
+        "Catalogue" => 2
+        "Member" => 3
+        "member" => 4
+        "orderPredicate" => 5
+        "orderDatatype" => 6
+        "ordinal" => 7
+        "predecessor" => 8
+        "head" => 9
+        "fileDigest" => 10
+        "entryCount" => 11
+        "orderMin" => 12
+        "orderMax" => 13
+        "binds" => 14
+        "contentDigest" => 15
+        "content" => 16
+        "bytes" => 17
+        _ => 0
+    }
+}
+
+priv fn roll_rows(c: FoldContent) -> RollRows {
+    let rows = RollRows {}
+    let codes: Vec<u64> = []
+    for term in c.terms { codes.push(roll_code(term)) }
+    for i in c.visible_lines {
+        let .Quad(q) = c.lines[i] else { continue }
+        if q.graph != .None || !(c.terms[q.subject] is .Iri(_) | .Blank { .. }) { continue }
+        let field = codes[q.predicate]
+        if field == 1 {
+            if codes[q.object] == 2 { let _ = rows.catalogues.insert(q.subject) }
+            if codes[q.object] == 3 { let _ = rows.members.insert(q.subject) }
+        } else if field >= 5 && field <= 15 {
+            let key = RollProperty { node: q.subject, field }
+            let duplicate = rows.properties.contains(key)
+            rows.properties.insert(key, if duplicate { std.u64.MAX } else { q.object })
+        }
+    }
+    if rows.catalogues.len() == 1 {
+        let catalogue = rows.catalogues.items_view()[0]
+        for i in c.visible_lines {
+            if c.lines[i] is .Quad(q) && q.graph == .None && q.subject == catalogue && codes[q.predicate] == 4 {
+                let _ = rows.attached.insert(q.object)
+            }
+        }
+    }
+    rows
+}
+
+priv fn RollRows.one(rows: RollRows, node: u64, field: u64) -> Option<u64> {
+    let value = rows.properties.get_cloned(RollProperty { node, field })
+    if value == .Some(std.u64.MAX) { .None } else { value }
+}
+
+priv fn roll_uint(rows: RollRows, c: FoldContent, values: [ValueLiteral], node: u64, field: u64) -> Option<u64> {
+    if rows.one(node, field) is .Some(i) && c.terms[i] is .Value(j) && values[j].value is .Uint(n) { return .Some(n) }
+    .None
+}
+
+priv fn roll_octets(rows: RollRows, c: FoldContent, values: [ValueLiteral], node: u64, field: u64) -> Option<u64> {
+    if rows.one(node, field) is .Some(i) && c.terms[i] is .Value(j) && values[j].value is .Octets(_) { return .Some(j) }
+    .None
+}
+
+priv fn roll_member(rows: RollRows, c: FoldContent, values: [ValueLiteral], node: u64) -> Option<u64> {
+    if !rows.attached.contains(node) || roll_uint(rows, c, values, node, 11) == .None { return .None }
+    for field in [9u64, 10] {
+        if roll_octets(rows, c, values, node, field) == .None { return .None }
+    }
+    for field in [12u64, 13] {
+        let .Some(id) = rows.one(node, field) else { return .None }
+        if !(c.terms[id] is .Typed { .. } | .Language { .. } | .Value(_)) { return .None }
+    }
+    let .Some(binding) = rows.one(node, 14) else { return .None }
+    let code = roll_code(c.terms[binding])
+    if code != 9 && code != 16 && code != 17 { return .None }
+    roll_uint(rows, c, values, node, 7)
+}
+
+priv fn roll_datatype(t: ContentTerm, datatype: u64, c: FoldContent, values: [ValueLiteral]) -> bool {
+    let .Iri(iri) = c.terms[datatype] else { return false }
+    match t {
+        .Typed { datatype: id, .. } => id == datatype
+        .Value(i) => values[i].datatype == iri
+        .Language { direction, .. } => if direction is .Some(_) {
+            iri == "http://www.w3.org/1999/02/22-rdf-syntax-ns#dirLangString"
+        } else { iri == "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" }
+        _ => false
+    }
+}
+
+priv fn roll_failures(rows: RollRows, c: FoldContent, values: [ValueLiteral], count: u64) -> [u64; 6] {
+    let failures: [u64; 6] = [1, 0, 0, 0, 0, 0]
+    if rows.catalogues.len() != 1 { return failures }
+    let cat = rows.catalogues.items_view()[0]
+    let .Some(predicate) = rows.one(cat, 5) else { return failures }
+    let .Some(datatype) = rows.one(cat, 6) else { return failures }
+    if !(c.terms[predicate] is .Iri(_)) || !(c.terms[datatype] is .Iri(_)) { return failures }
+    failures[0] = 0
+    if count < 2 { return failures }
+    let candidates: Vec<(u64, u64)> = []
+    let counts: Map<u64, u64> = Map.new()
+    for node in rows.members.items_view() {
+        if roll_member(rows, c, values, node) is .Some(n) {
+            let prior = counts.get_cloned(n) ?? 0
+            counts.insert(n, prior + 1)
+            candidates.push((node, n))
+        } else { failures[1] += 1 }
+    }
+    for pair in candidates {
+        if count < 3 { break }
+        let (node, n) = pair
+        if n == 0 || n > rows.members.len() || counts.get_cloned(n) != .Some(1) {
+            failures[2] += 1
+            continue
+        }
+        if count < 4 { continue }
+        let valid = false
+        if n == 1 { valid = !rows.properties.contains(RollProperty { node, field: 8 }) }
+        else if rows.one(node, 8) is .Some(prior) && rows.members.contains(prior) {
+            valid = roll_uint(rows, c, values, prior, 7) == .Some(n - 1)
+        }
+        if !valid {
+            failures[3] += 1
+            continue
+        }
+        if count < 5 { continue }
+        let binding = rows.one(node, 14) ?? 0
+        let content = roll_code(c.terms[binding]) == 16
+        if content && roll_octets(rows, c, values, node, 15) == .None
+            || !content && rows.properties.contains(RollProperty { node, field: 15 }) {
+            failures[4] += 1
+            continue
+        }
+        if count < 6 { continue }
+        for field in [12u64, 13] {
+            let id = rows.one(node, field) ?? 0
+            if !roll_datatype(c.terms[id], datatype, c, values) {
+                failures[5] += 1
+                break
+            }
+        }
+    }
+    failures
+}
+
+priv fn check_rollset(mut segments: Vec<SegmentReport>, c: FoldContent, values: [ValueLiteral], count: u64) {
+    let i = segments.len()
+    while i > 0 {
+        i -= 1
+        if segments[i].outcome != .Readable || segments[i].profile != .Some(7) { continue }
+        let failures = roll_failures(roll_rows(c), c, values, count)
+        for check in 0..count {
+            if failures[check] > 0 { segments[i].findings.push(violation(7, check + 1, .None, .Some(failures[check]))) }
+        }
+        sort_findings(mut segments[i].findings)
+        return
+    }
+}
+
+/// Holder outcomes never become reader findings.
+@derive(Copy, Eq, Show)
+pub enum MemberAgreement {
+    Complete
+    Missing
+    Replaced
+    Rewritten
+}
+
+priv struct RollEntry {
+    binding: u64
+    file: Option<[u8; 32]>
+    identity: Option<[u8; 32]>
+    minimum: u64
+    maximum: u64
+}
+
+/// Checked catalogue entries indexed by ordinal, starting at one.
+pub struct RollCatalogue {
+    priv entries: Map<u64, RollEntry> = Map.new()
+}
+
+priv fn roll_bytes(rows: RollRows, c: FoldContent, values: [ValueLiteral], node: u64, field: u64) -> Option<[u8; 32]> {
+    let .Some(i) = roll_octets(rows, c, values, node, field) else { return .None }
+    let .Octets(bytes) = values[i].value else { return .None }
+    if bytes.len() != 32 { return .None }
+    .Some(stored_id(bytes, gts.cbor.Span { from: 0, to: 32 }))
+}
+
+/// Check all six conditions of PF-rollset against the visible fold.
+/// Return no catalogue for an unavailable fold, unsupported hash or failed check.
+pub fn Report.rollset(r: Report) -> Option<RollCatalogue> {
+    if r.segments.is_empty() || r.segments[0].hash_algorithm != .Some(1) { return .None }
+    let .Some(c) = r.content else { return .None }
+    let .Some(values) = r.values else { return .None }
+    let rows = roll_rows(c)
+    if roll_failures(rows, c, values, 6) != [0; 6] { return .None }
+    let result = RollCatalogue {}
+    for node in rows.members.items_view() {
+        let .Some(n) = roll_uint(rows, c, values, node, 7) else { return .None }
+        let .Some(id) = rows.one(node, 14) else { return .None }
+        let binding = roll_code(c.terms[id])
+        let field: u64 = if binding == 16 { 15 } else if binding == 9 { 9 } else { 10 }
+        let file = roll_bytes(rows, c, values, node, 10)
+        let identity = roll_bytes(rows, c, values, node, field)
+        let .Some(low) = rows.one(node, 12) else { return .None }
+        let .Some(high) = rows.one(node, 13) else { return .None }
+        result.entries.insert(n, RollEntry {
+            binding, file, identity, minimum: low, maximum: high,
+        })
+    }
+    .Some(move result)
+}
+
+/// Number of ordinal entries, including those without a supplied file.
+pub fn RollCatalogue.count(c: RollCatalogue) -> u64 { c.entries.len() }
+
+/// Return the ordinals whose maximum exceeds the next minimum.
+/// Compare term indexes in the original FoldContent under orderDatatype.
+/// All entries remain available, including both sides of each inversion.
+pub fn RollCatalogue.inversions(c: RollCatalogue, compare: (u64, u64) -> Ordering) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for i in 1..c.entries.len() {
+        let left = c.entries.get_view(i)
+        let right = c.entries.get_view(i + 1)
+        if left is .Some(a) && right is .Some(b) && compare(a.maximum, b.minimum) == .Greater { result.push(i) }
+    }
+    result
+}
+
+priv fn member_limits(findings: [Finding], mut limited: bool, mut permanent: bool) {
+    for f in findings {
+        if f.code == .LabellingRefused { limited = true }
+        if f.code != .ExceedsCapacity { continue }
+        if f.reason == .Some(.NestingDepth) { permanent = true } else { limited = true }
+    }
+}
+
+/// Compare an existing entry with a completed whole observation or
+/// an absent file. Return no judgement for unknown ordinals or limits
+/// that more resources can lift. Propagate a stopped read separately.
+pub fn RollCatalogue.agreement(c: RollCatalogue, ordinal: u64, member: Option<WholeObservation>) -> Option<MemberAgreement> {
+    let .Some(entry) = c.entries.get_view(ordinal) else { return .None }
+    let .Some(o) = member else { return .Some(.Missing) }
+    let r = o.report
+    let limited = false
+    let permanent = false
+    member_limits(r.findings, mut limited, mut permanent)
+    for s in r.segments {
+        member_limits(s.findings, mut limited, mut permanent)
+        for f in s.frames { member_limits(f.findings, mut limited, mut permanent) }
+    }
+    if permanent { return .Some(.Replaced) }
+    if limited { return .None }
+    if r.segments.is_empty() { return .Some(.Replaced) }
+    for s in r.segments {
+        if s.hash_algorithm != .Some(1) { return .Some(.Replaced) }
+    }
+    let identity = o.digest
+    if entry.binding == 16 {
+        if r.content_digest == .Absent { return .None }
+        let .Present(digest) = r.content_digest else { return .Some(.Replaced) }
+        identity = digest
+    } else if entry.binding == 9 {
+        let .Some(last) = r.predecessor else { return .Some(.Replaced) }
+        identity = last.head
+    }
+    if entry.identity != .Some(identity) { return .Some(.Replaced) }
+    if entry.binding == 16 && entry.file != .Some(o.digest) { return .Some(.Rewritten) }
+    .Some(.Complete)
+}

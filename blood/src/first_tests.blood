@@ -1,0 +1,349 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P9 S1 tagged genesis resolves a local zstd dictionary and gzip before folding" {
+    let header = std.enc.hex_decode_vec("d9d9f7a66176016269645820809e87d69341022eabcae303a7b9b5c24f3ba99ae8bd22710126632fd3e42b6a63636174a206a46170a2656c6576656c036677696e646f770a63636c7368636f6d707265737363646374656c6f63616c646e616d65647a73746407a36170a1656c6576656c0163636c7368636f6d7072657373646e616d6564677a697063646374a1656c6f63616c581d75726e3a72657065617465643a6c6f6e673a6964656e7469666965723a6367747364475453316470726f666767656e65726963")?
+    let terms = std.enc.hex_decode_vec("a56164581c28b52ffd204d9d00005882a2616b006176781e73700200c023d2ad8e6174657465726d73617881066269645820f7b8071efbe5f7ad7003332df7d246a5f6ad4ceb996338ebe389da9cf741388264707265765820809e87d69341022eabcae303a7b9b5c24f3ba99ae8bd22710126632fd3e42b6a")?
+    let rows = std.enc.hex_decode_vec("a5616458191f8b08000000000004ff6b6c6660640000ab4653ac050000006174657175616473617881076269645820cd8b10e406ee5f3ae44df19b4e996fa4fe9774d5d44f3c42d00295103e3f58dc64707265765820f7b8071efbe5f7ad7003332df7d246a5f6ad4ceb996338ebe389da9cf7413882")?
+    let file = header.clone()
+    append(mut file,terms)
+    append(mut file,rows)
+    let .Some(first) = offer_first(file,Capacity {}) else { assert false
+        return }
+    assert first.diagnostics.is_empty() && first.segments.len() == 1
+    assert first.segments[0].terms.len() == 2 && first.segments[0].quads.len() == 1
+    assert std.enc.hex_str(first.segments[0].quads[0]) == "83000100"
+    let walk = ForwardRead.new(Capacity {})
+    walk.include_first()?
+    for i in 0..file.len() {
+        let pos: u64 = 0
+        let chunk = file[i..i+1]
+        let batch = walk.next(chunk,mut pos)?
+        assert pos == 1 && batch is .None
+        walk.visit({ view =>
+            assert view.delegated is .None && view.findings.is_empty() && view.segments.is_empty()
+        })?
+    }
+    let end = walk.finish()?
+    let .Some(delegated) = end.delegated else { assert false
+        return }
+    assert delegated.encode() == first.encode()
+    assert delegated.segments[0].quads == first.segments[0].quads
+    let cut = read_first(file[..file.len()-1],Capacity {})
+    assert cut.torn == .Some(header.len()+terms.len()) && cut.segments[0].quads.is_empty()
+    let limit = read_first(file,Capacity { decoded_bytes_per_frame: 4 })
+    assert limit.diagnostics[0].0 == "RecursionLimit" && limit.segments[0].terms.is_empty()
+    append(mut file,header)
+    let joined = read_first(file,Capacity {})
+    assert joined.segments.len() == 2 && joined.segments[1].terms.is_empty()
+    let stream = new_first_stream(Capacity {})
+    feed_first(mut stream,file)
+    assert stream.offset == file.len() && stream.item.is_empty()
+    assert stream.header == header && stream.walk.result.segments[0].quads == first.segments[0].quads
+    feed_first(mut stream,terms)
+    feed_first(mut stream,rows[..rows.len()-1])
+    assert stream.item.len() == rows.len()-1
+    let torn = finish_first_stream(move stream)
+    assert torn.torn == .Some(file.len()+terms.len())
+    assert torn.segments[1].offset == file.len()-header.len()
+    assert torn.segments[1].terms == first.segments[0].terms && torn.segments[1].quads.is_empty()
+    file[header.len()+terms.len()-1] ^= 1
+    let bad = read_first(file,Capacity {})
+    assert bad.diagnostics[0].0 == "DamagedFrame" && bad.diagnostics[0].1 == header.len()
+    assert bad.segments[0].opaque[0].offset == header.len()
+    for cap in [Capacity {},Capacity { items_per_read: 2 },Capacity { decoded_bytes_per_frame: 4 }] {
+        let damaged = new_first_stream(cap)
+        feed_first(mut damaged,file)
+        let outcome = finish_first_stream(move damaged)
+        assert outcome.encode() == read_first(file,cap).encode()
+    }
+    assert offer_first(b"\xa1\x61v\x02",Capacity {}) is .None
+}
+
+test "P9 the first version pair controls both claims and preserves the entire delegated input" {
+    let options = ReadOptions {}
+    let keys = VerificationKeys {}
+    let suffix = Writer.new()
+    let _ = suffix.commit()
+    let tail = suffix.finish()
+    for hex in ["a1617601","d9d9f7a1617601","da0000d9f7bf7f606176ff01ff","a2617601617602","bf61780061761801ff"] {
+        let file = std.enc.hex_decode_vec(hex)?
+        append(mut file,tail)
+        let single = read(file,options)?
+        assert single.segments.is_empty() && single.findings.len() == 1
+        assert single.findings[0].code == .UnsupportedGeneration
+        let both = provide { ReadSignal.Clear } { read_generations(file,options,keys,SealingInput {})? }
+        let .First(first) = both else { fail BadExample {} }
+        let direct = read_first(file,options.capacity)
+        assert first.encode() == direct.encode()
+        let wrapped = first.whole(options,keys)
+        assert wrapped[..2] == b"\x87\x02"
+        let walker = gts.cbor.Walker.new()
+        let at: u64 = 1
+        for i in 0..6 {
+            let .Complete { end } = walker.walk(wrapped,at) else { fail BadExample {} }
+            at = end
+        }
+        assert wrapped[at..at+2] == b"\x82\x01"
+        at += 2
+        let body = gts.cbor.read_bytes(wrapped,mut at)?
+        assert at == wrapped.len() && wrapped[body.from..body.to] == direct.encode()
+    }
+    for hex in ["a26176f4617601","a1617801","820101","a2617602617601","a1617602","8701030101810181018101"] {
+        let file = std.enc.hex_decode_vec(hex)?
+        append(mut file,tail)
+        let code: FindingCode = if hex == "a26176f4617601" || hex == "a1617801" || hex == "820101" {
+            .NotThisFormat
+        } else { .UnsupportedGeneration }
+        let single = read(file,options)?
+        let both = provide { ReadSignal.Clear } { read_generations(file,options,keys,SealingInput {})? }
+        let .Current(dual) = both else { fail BadExample {} }
+        assert single.segments.is_empty() && dual.segments.is_empty()
+        assert single.findings.len() == 1 && single.findings[0].code == code
+        assert single.findings == dual.findings
+    }
+}
+test "P9 streaming resumes a deep definite item and distinguishes cuts from invalid heads" {
+    let file: Vec<u8> = Vec.filled(4096,0x81)
+    file.push_bytes(b"\xa1\x61k\xc2\x59\x20\x00")
+    for i in 0..8192 { file.push(0x41) }
+    file.push_bytes(b"\xa1\x61t\x61x\x1c\x81")
+    for end in [4095u64,4101,4102,4103,12294,12295,12300,file.len()] {
+        let expected = read_first(file[..end],Capacity {})
+        for size in [1u64,13,4096,file.len()] {
+            let stream = new_first_stream(Capacity {})
+            let at: u64 = 0
+            while at < end {
+                let limit = std.num.min(end,at+size)
+                feed_first(mut stream,file[at..limit])
+                at = limit
+            }
+            let actual = finish_first_stream(move stream)
+            assert actual.encode() == expected.encode()
+            if end == file.len() {
+                assert actual.items.len() == 2 && actual.items[1].0 == 12295
+                assert actual.torn == .None
+            }
+        }
+    }
+}
+test "P9 opaque nodes preserve clear fields and metadata merges only after local folding" {
+    let bytes: Vec<u8> = []
+    // Two independent segments. The first declares encryption and an unknown
+    // transform, then an explicit placeholder and a readable metadata frame.
+    for item in [
+        "a561760162696458209d038804160e96977b7d86d7211a2dfa247ea62affa2bddadf65919c7be018d263636174a208a263636c7367656e6372797074646e616d656c636f73652d656e637279707409a263636c7366656e636f6465646e616d65656f746865726367747364475453316470726f666767656e65726963",
+        "a8616446636c6f7365646174646d65746161788108626964582008e74193d516207f5c94f6b64ef95c0da52850d94871d0224b410ec39913dfd162746f81a1636b6964647465737463707562a161700163736967466f7061717565647072657658209d038804160e96977b7d86d7211a2dfa247ea62affa2bddadf65919c7be018d2",
+        "a56164456f74686572617465717561647361788109626964582040fcbd0aac97c51a61b5d27627109fd057d00f77f821a98c9a5c8bf5434255246470726576582008e74193d516207f5c94f6b64ef95c0da52850d94871d0224b410ec39913dfd1",
+        "a46164a46269645820070707070707070707070707070707070707070707070707070707070707070763707562f4647479706565717561647366726561736f6e6764616d616765646174666f70617175656269645820bc1166c45e4537bae441302a7a9c6d2c2752388e58cb08cb508f883e47493e276470726576582040fcbd0aac97c51a61b5d27627109fd057d00f77f821a98c9a5c8bf543425524",
+        "a46164a2616102616b016174646d6574616269645820c24f157ef9a90311cda8ee0def30f2f3c967fa9ffa892d1dbe2cf4907049659b64707265765820bc1166c45e4537bae441302a7a9c6d2c2752388e58cb08cb508f883e47493e27",
+        "a56176016269645820266a95e5b523947d162b3f098ad7c08a3acf6bd2a496f9e79865327563ad2b1763636174a06367747364475453316470726f666767656e65726963",
+        "a46164a1616b036174646d6574616269645820679e226a76fabfdb9ecbf56703859ed2e078b6b121285aaa6ec4e48ebd4ffb0864707265765820266a95e5b523947d162b3f098ad7c08a3acf6bd2a496f9e79865327563ad2b17",
+    ] { bytes.push_bytes(std.enc.hex_decode_vec(item)?) }
+    let whole = read_first(bytes,Capacity {})
+    assert source_envelope_stop(bytes,Capacity {})? == .Some(SourceStop { reason: "source_not_decodable",offset: 124 })
+    assert whole.diagnostics == [("MissingKey",124),("UnknownCodec",254)]
+    assert whole.segments.len() == 2 && whole.segments[0].opaque.len() == 3
+    let stream = new_first_stream(Capacity {})
+    for byte in bytes { feed_first(mut stream,[byte]) }
+    let forward = finish_first_stream(move stream)
+    assert forward.encode() == whole.encode()
+    for result in [whole,forward] {
+        let nodes = result.segments[0].opaque
+        assert nodes[0].offset == 124 && nodes[0].reason == "missing-key" && nodes[0].kind == "meta"
+        assert nodes[0].signature == "unverified"
+        assert nodes[0].public_data == b"\xa1\x61p\x01"
+        assert nodes[0].recipients == b"\x81\xa1\x63kid\x64test"
+        assert nodes[1].reason == "unknown-codec" && nodes[1].signature == "none"
+        assert nodes[2].reason == "damaged" && nodes[2].kind == "quads"
+        assert nodes[2].id == .Some([7u8;32]) && nodes[2].public_data == b"\xf4"
+        assert result.segments[0].metadata.get_cloned("k") == .Some([1])
+        assert result.segments[1].metadata.get_cloned("k") == .Some([3])
+        assert result.metadata.get_cloned("k") == .Some([3]) && result.metadata.get_cloned("a") == .Some([2])
+    }
+    let missing = bytes.len()
+    bytes.push_bytes(b"\xa2\x61d\xa0\x61t\x64meta")
+    let damaged = read_first(bytes,Capacity {})
+    assert damaged.diagnostics[2] == ("DamagedFrame",missing)
+    let node = damaged.segments[1].opaque[0]
+    assert node.id == .None && node.offset == missing && node.reason == "damaged"
+    assert node.signature == "unverified" && node.kind == "meta"
+}
+priv layer PlainConversion: ReferenceEncoder {
+    fn held() -> bool { false }
+    fn compress(bytes: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+test "P9 decoded blob octets bypass CBOR and retain their digest and merged metadata" {
+    let name = "b296181d842e1e3a9cfab654955638a4fc0d15dae9cea536eda90f4c000bc6c7"
+    let raw = b"\xff\x00\x81opaque"
+    let header = std.enc.hex_decode_vec("a5617601626964582049cfa95e9d8565914452b84fec8986e36b00b94b443d4ddaad0c2f7a4ef4745363636174a103a263636c7368636f6d7072657373646e616d6564677a69706367747364475453316470726f666767656e65726963")?
+    let file = header.clone()
+    file.push_bytes(std.enc.hex_decode_vec("a66164581d1f8b08000000000002fffbcfd0985f9058589a0a00862e6e3809000000617464626c6f62617881036269645820d7934d292d988374b30c292e7d84a3dcf48887ab95e9b4fd3b5b1b11d483ad2863707562a2626d746a746578742f706c61696e666469676573745820b296181d842e1e3a9cfab654955638a4fc0d15dae9cea536eda90f4c000bc6c76470726576582049cfa95e9d8565914452b84fec8986e36b00b94b443d4ddaad0c2f7a4ef47453")?)
+    let original = read_first(file,Capacity {})
+    assert original.diagnostics.is_empty()
+    assert original.segments[0].blobs.get_cloned(name) == .Some(raw[..].to_vec())
+    let mapped = converted_graph(file,Capacity {})?
+    assert mapped.blobs.sources.len() == 1
+    let .Present { bytes,media } = mapped.blobs.sources[0] else { fail BadExample {} }
+    assert bytes == raw && media == .Some("text/plain")
+    provide { PlainConversion } {
+        let result = convert_graph(file,Capacity {})?
+        let .Converted { file: output,proof } = result else { fail BadExample {} }
+        let r = read(output,ReadOptions {})?
+        let .Some(blobs) = r.blobs else { fail BadExample {} }
+        assert blobs.len() == 1 && blobs[0].state == .Complete
+        assert blobs[0].digest == gts.hash.Contexts.new().unit_digest(raw)
+        assert check_conversion(file,output,proof,Capacity {})? == 0
+    }
+    let mismatch = header.clone()
+    mismatch.push_bytes(std.enc.hex_decode_vec("a66164581d1f8b08000000000002fffbcfd0985f9058589a0a00862e6e3809000000617464626c6f626178810362696458206c9e45609bb0b8c8a9fe502d428de0de8f603b032f30f2f13b9d2ff3515837c963707562a2626d746a746578742f706c61696e66646967657374582000000000000000000000000000000000000000000000000000000000000000006470726576582049cfa95e9d8565914452b84fec8986e36b00b94b443d4ddaad0c2f7a4ef47453")?)
+    assert source_envelope_stop(mismatch,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset: header.len() })
+    file.push_bytes(std.enc.hex_decode_vec("a56176016269645820266a95e5b523947d162b3f098ad7c08a3acf6bd2a496f9e79865327563ad2b1763636174a06367747364475453316470726f666767656e65726963")?)
+    file.push_bytes(std.enc.hex_decode_vec("a5616449ff00816f7061717565617464626c6f6262696458207c7f32d2a0a4eb1f7238d2eced13e4f00a3cad76063f464dfaab4fd376e2a08b63707562a16372657064636f707964707265765820266a95e5b523947d162b3f098ad7c08a3acf6bd2a496f9e79865327563ad2b17")?)
+    let stream = new_first_stream(Capacity {})
+    for byte in file { feed_first(mut stream,[byte]) }
+    let joined = finish_first_stream(move stream)
+    assert joined.diagnostics.is_empty()
+    let .Some(fields) = joined.blob_metadata.get_cloned(name) else { fail BadExample {} }
+    assert fields.get_cloned("mt") == .Some(b"\x6atext/plain"[..].to_vec())
+    assert fields.get_cloned("rep") == .Some(b"\x64copy"[..].to_vec())
+    let .Some(local) = joined.segments[0].blob_metadata.get_cloned(name) else { fail BadExample {} }
+    assert !local.contains("rep")
+}
+test "P9 compressed structural frames produce the direct mapping and reject extra items and false heads" {
+    // The same S1 snapshot, reification, annotation, metadata, suppression
+    // and closing index are carried directly and through gzip.
+    let header = std.enc.hex_decode_vec("a561760162696458201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd63636174a108a263636c7368636f6d7072657373646e616d6564677a69706367747364475453316470726f666767656e65726963")?
+    let direct = header.clone()
+    let compressed = header.clone()
+    for (a,b) in [
+        ("a46164a3646d657461a16161f56571756164738183000102657465726d7384a2616b0061766575726e3a73a2616b0061766575726e3a70a2616b0061766575726e3a6fa2616b0061766575726e3a72617468736e617073686f7462696458203966eb796d3d3d8f0fd22cdf43a77c4dece1424029e411ed2dd234c78fdab039647072657658201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd",
+            "a5616458451f8b08000000000002ff5b9c929b5a92b83031f16b6a6169624a7163330323536a496a516e71cba2c46c86c4b2d4d2a23cab62247601123b1f895d04002653e1234c000000617468736e617073686f7461788108626964582040d53193c7d9e25d1efffe3e66362c5094e5037d86415e4929fac0b2dc512ff3647072657658201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd"),
+        ("a46164818403000102617467726569666965736269645820bfec1f14551454a28f335d06c08dabbf283604804586c065342582a1714c0096647072657658203966eb796d3d3d8f0fd22cdf43a77c4dece1424029e411ed2dd234c78fdab039",
+            "a56164581a1f8b08000000000002ff6b6c6166606402000f8fe8c50600000061746772656966696573617881086269645820885e2280afac483373e30ca07ec6992bf8af4f58d152c4c617029e69facd95906470726576582040d53193c7d9e25d1efffe3e66362c5094e5037d86415e4929fac0b2dc512ff3"),
+        ("a461648183030102617465616e6e6f746269645820113315cef539dbc8f6dd998c99e302aed53bbcfc275a8d266a11c4901637807364707265765820bfec1f14551454a28f335d06c08dabbf283604804586c065342582a1714c0096",
+            "a5616458191f8b08000000000002ff6b6c6666640200de991b4005000000617465616e6e6f746178810862696458208b790ae5b52a9f4eb9c43e0b6fab6e9db59658df8532477d4c2be88f3a024d4364707265765820885e2280afac483373e30ca07ec6992bf8af4f58d152c4c617029e69facd9590"),
+        ("a46164a1616b8201026174646d6574616269645820f564e07dc9ec053d18ff94a10eadc1a3ccb2304d982584803e93eba14045ca7464707265765820113315cef539dbc8f6dd998c99e302aed53bbcfc275a8d266a11c49016378073",
+            "a56164581a1f8b08000000000002ff5b9898ddc4c8040094d2533e060000006174646d65746161788108626964582072141afa2b789814cf70e568a41a60b0f203473ac57c29e5654c3d65fffdf0c2647072657658208b790ae5b52a9f4eb9c43e0b6fab6e9db59658df8532477d4c2be88f3a024d43"),
+        ("a46164a1677461726765747381a262696400646b696e64647465726d617468737570707265737362696458205cdddf1c82bcefd7dc8c1d3309846bfa1b8c6d0f973a6a134741ae6e4b6b30f864707265765820f564e07dc9ec053d18ff94a10eadc1a3ccb2304d982584803e93eba14045ca74",
+            "a56164582d1f8b08000000000002ff5b985e9258949e5a52dcb82829338521253b332f25a524b5281700738550731900000061746873757070726573736178810862696458203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f81146470726576582072141afa2b789814cf70e568a41a60b0f203473ac57c29e5654c3d65fffdf0c2"),
+        ("a46164a2646865616458205cdddf1c82bcefd7dc8c1d3309846bfa1b8c6d0f973a6a134741ae6e4b6b30f865636f756e7405617465696e6465786269645820a5eccbeccc3467dc8340894fe4893c9a6c928aff114c5274e107f34cfc362c6e647072657658205cdddf1c82bcefd7dc8c1d3309846bfa1b8c6d0f973a6a134741ae6e4b6b30f8",
+            "a5616458461f8b08000000000002ff012f00d0ffa2646865616458203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f811465636f756e7405a5129a452f000000617465696e6465786178810862696458208dd2ae1c0a5ae2cce879a701f0c21a43205105f99cf9b9e089c142db0dfa36be647072657658203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f8114"),
+    ] {
+        direct.push_bytes(std.enc.hex_decode_vec(a)?)
+        compressed.push_bytes(std.enc.hex_decode_vec(b)?)
+    }
+    let fold = read_first(compressed,Capacity {})
+    assert fold.diagnostics.is_empty() && fold.segments[0].terms.len() == 4
+    assert fold.segments[0].quads.len() == 1 && fold.segments[0].reifies.len() == 1
+    assert fold.segments[0].annotations.len() == 1 && fold.segments[0].suppressions.len() == 1
+    assert fold.metadata.get_cloned("a") == .Some([0xf5])
+    assert fold.metadata.get_cloned("k") == .Some([0x82,1,2])
+    provide { PlainConversion } {
+        let .Converted { file,proof } = convert_graph(direct,Capacity {})? else { fail BadExample {} }
+        let .Converted { file: other,proof: second } = convert_graph(compressed,Capacity {})? else { fail BadExample {} }
+        assert file == other && proof != second
+        assert proof.len() == 71 && second.len() == 71
+        assert proof[..3] == b"\x84\x58\x20" && proof[35..] == second[35..]
+        assert proof[35..37] == b"\x58\x20" && proof[69..] == b"\x01\x00"
+        let report = read(other,ReadOptions {})?
+        assert report.segments.len() == 1 && report.segments[0].content_digest == report.content_digest
+        let .Present(digest) = report.content_digest else { fail BadExample {} }
+        assert digest[..] == proof[37..69]
+        let .Some(content) = report.content else { fail BadExample {} }
+        assert content.suppression.len() == 1 && content.suppression[0].kind == .SuppressTerm
+        let .Term(subject) = content.suppression[0].slots[0] else { fail BadExample {} }
+        assert content.terms[subject] == .Iri("urn:s")
+        let seen: [bool;3] = [false;3]
+        for i in 0..content.lines.len() {
+            let line = content.lines[i]
+            if line is .Quad(q) && q.subject == subject {
+                assert q.graph == .None && !content.visible_lines.contains(i)
+                assert content.terms[q.predicate] == .Iri("urn:p") && content.terms[q.object] == .Iri("urn:o")
+                seen[0] = true
+            }
+            if line is .Reifier { reifier,triple,graph } {
+                assert graph == .None && content.terms[reifier] == .Iri("urn:r")
+                let .Triple { subject: s,predicate,object } = content.terms[triple] else { fail BadExample {} }
+                assert s == subject && content.terms[predicate] == .Iri("urn:p") && content.terms[object] == .Iri("urn:o")
+                seen[1] = true
+            }
+            if line is .Annotation(a) {
+                assert a.count == 1 && a.row.graph == .None && content.terms[a.row.subject] == .Iri("urn:r")
+                assert content.terms[a.row.predicate] == .Iri("urn:p") && content.terms[a.row.object] == .Iri("urn:o")
+                seen[2] = true
+            }
+        }
+        assert seen == [true;3]
+        assert check_conversion(direct,file,proof,Capacity {})? == 0
+        assert check_conversion(compressed,other,second,Capacity {})? == 0
+    }
+    let malformed = header.clone()
+    malformed.push_bytes(std.enc.hex_decode_vec("a5616458461f8b08000000000002ff5b9c929b5a92b83031f16b6a6169624a7163330323536a496a516e71cba2c46c86c4b2d4d2a23cab62247601123b1f895dc40000238b2c004d000000617468736e617073686f74617881086269645820d80643e2af9576e68ad47540e612961970ac7530c10743f38b8943cda6a7a718647072657658201fee8d53601441a2ba0b09c2cc80bc5e560fa0f20e3c9e0354de9278f4ca16cd")?)
+    assert source_envelope_stop(malformed,Capacity {})? == .Some(SourceStop { reason: "source_not_decodable",offset: header.len() })
+    compressed.truncate(compressed.len()-163)
+    let offset = compressed.len()
+    compressed.push_bytes(std.enc.hex_decode_vec("a5616458261f8b08000000000002ff5b9492919a9812a1c04000a426e797e695b00200a2ad89852f000000617465696e6465786178810862696458209f3019553352f724fbaf3416463f838b3f14b8919e537742196881486deb5262647072657658203425a442b9440b984cc2d7298545c3c7f25abcf8b8f33c4a61bdad0a673f8114")?)
+    assert source_envelope_stop(compressed,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset })
+}
+
+test "P9 streamable source coverage ends at the last adjacent index and respects digest order" {
+    let header = std.enc.hex_decode_vec("a661760162696458203f0e832408263fef2fcfebae3e70cc8b2872016fcdc3eb49c9ff1c37dfb8d0e863636174a06367747364475453316470726f666767656e65726963666c61796f75746a73747265616d61626c65")?
+    let terms = std.enc.hex_decode_vec("a4616483a2616b0061766575726e3a61a2616b006176782268747470733a2f2f773369642e6f72672f6774732f73747265616d23646967657374a2616b0161767847626c616b65333a336165376438303566363738396136343032616362373061643430393661383561353662663638303465616632356330343933616336393735343864333062356174657465726d736269645820bd6e366935616d298213369bb133a97c407497a38240a03239ad43c13bb40ff7647072657658203f0e832408263fef2fcfebae3e70cc8b2872016fcdc3eb49c9ff1c37dfb8d0e8")?
+    let description = std.enc.hex_decode_vec("a46164818300010261746571756164736269645820e261e2b07c761a16e41e266f38db9a9b133442aba4f0d9cf27236275a58c678f64707265765820bd6e366935616d298213369bb133a97c407497a38240a03239ad43c13bb40ff7")?
+    let announced = std.enc.hex_decode_vec("a461644178617464626c6f6262696458207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d364707265765820e261e2b07c761a16e41e266f38db9a9b133442aba4f0d9cf27236275a58c678f")?
+    let footer = std.enc.hex_decode_vec("a46164a2646865616458207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d365636f756e7403617465696e6465786269645820b87474f318eee263da409665e0cdd40697c71591180322856b9e4e7972c56fd8647072657658207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d3")?
+    let tail = std.enc.hex_decode_vec("a461644179617464626c6f6262696458206c90842af9a0cabd67fe1d681d4f4bfe882bfe5d76809778ea9b0508729a180364707265765820b87474f318eee263da409665e0cdd40697c71591180322856b9e4e7972c56fd8")?
+    let extended = std.enc.hex_decode_vec("a46164a2646865616458206c90842af9a0cabd67fe1d681d4f4bfe882bfe5d76809778ea9b0508729a180365636f756e7405617465696e6465786269645820b528704c32eb52b1cfbbb8a48d7bd2b7585e9779e67d38f5a1174fd407b04838647072657658206c90842af9a0cabd67fe1d681d4f4bfe882bfe5d76809778ea9b0508729a1803")?
+    let gap = std.enc.hex_decode_vec("a46164a264686561645820e261e2b07c761a16e41e266f38db9a9b133442aba4f0d9cf27236275a58c678f65636f756e7402617465696e646578626964582053e2776d47453d771b502c5eabfb8dbd6f1f967d7c939fa395642e54c17c1cfe647072657658207e74980dc748bbc65aa8fbb4b090bcbafc4b248be23d79819e94f819b6d7f2d3")?
+    let early = std.enc.hex_decode_vec("a461644178617464626c6f6262696458207bb20c3d8320fe70073cc55f5ab81863707e834a6d9d126711f4f2807feefb1464707265765820bd6e366935616d298213369bb133a97c407497a38240a03239ad43c13bb40ff7")?
+    let late = std.enc.hex_decode_vec("a46164818300010261746571756164736269645820aa4f7ac4d804d33c9af1d9f248beb962f7861498ba5aead15c8c506999788d40647072657658207bb20c3d8320fe70073cc55f5ab81863707e834a6d9d126711f4f2807feefb14")?
+    let last = std.enc.hex_decode_vec("a46164a264686561645820aa4f7ac4d804d33c9af1d9f248beb962f7861498ba5aead15c8c506999788d4065636f756e7403617465696e6465786269645820b9a2a485b1987ffd28ff23de2e7a83af950bbe1b444a05af16d45b1d469511a064707265765820aa4f7ac4d804d33c9af1d9f248beb962f7861498ba5aead15c8c506999788d40")?
+    for mode in 0..6 {
+        let file = header.clone()
+        append(mut file,terms)
+        if mode == 5 {
+            append(mut file,early)
+            append(mut file,late)
+            append(mut file,last)
+        } else {
+            append(mut file,description)
+            append(mut file,announced)
+            if mode == 4 { append(mut file,gap) }
+            else if mode != 0 {
+                append(mut file,footer)
+                if mode >= 2 { append(mut file,tail) }
+                if mode == 3 { append(mut file,extended) }
+            }
+        }
+        let whole = read_first(file,Capacity {})
+        let stream = new_first_stream(Capacity {})
+        for i in 0..file.len() { feed_first(mut stream,file[i..i+1]) }
+        assert stream.walk.result.diagnostics.is_empty()
+        let live = finish_first_stream(move stream)
+        assert live.diagnostics == whole.diagnostics
+        assert live.segments[0].blobs.len() == (if mode == 2 || mode == 3 { 2 } else { 1 })
+        assert live.segments[0].quads.len() == 1
+        if mode == 1 || mode == 2 {
+            assert whole.diagnostics.is_empty()
+            assert source_envelope_stop(file,Capacity {})? == .None
+        }
+        else {
+            assert whole.diagnostics.len() == 1
+            assert whole.diagnostics[0] == ("StreamableLayoutError",0)
+            assert source_envelope_stop(file,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset: 0 })
+            let joined = header.clone()
+            append(mut joined,terms)
+            append(mut joined,description)
+            append(mut joined,announced)
+            append(mut joined,footer)
+            let offset = joined.len()
+            append(mut joined,file)
+            assert source_envelope_stop(joined,Capacity {})? == .Some(SourceStop { reason: "source_damaged",offset })
+            assert read_first(joined,Capacity {}).diagnostics[0] == ("StreamableLayoutError",offset)
+        }
+    }
+}

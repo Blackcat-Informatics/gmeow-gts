@@ -1,0 +1,156 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// A frame referent can name any ordinary frame with an effective
+/// identifier, even a broken or opaque one. The first occurrence wins.
+@derive(Copy)
+priv struct FrameAddress {
+    first: u64
+    segment: u64
+    frame: u64
+}
+
+priv struct Referents {
+    blobs: Set<DigestKey> = Set.new()
+    frames: Map<DigestKey, FrameAddress> = Map.new()
+    commits: Set<DigestKey> = Set.new()
+    states: Map<DigestKey, FrameAddress> = Map.new()
+}
+
+priv fn referents(segments: [Segment], blobs: [BlobEntry]) -> Referents {
+    let targets = Referents {}
+    for blob in blobs { targets.blobs.insert(digest_key(blob.digest)) }
+    let run = StateRun {}
+    for i in 0..segments.len() {
+        let s = segments[i]
+        if s.report.outcome != .Readable {
+            run.available = false
+            continue
+        }
+        if s.lineage == .None || s.report.opener is .Resync { .. } {
+            run = StateRun { available: true, first: i }
+        } else {
+            for finding in s.report.findings {
+                if finding.code == .LineageMismatch { run.available = false }
+            }
+        }
+        for j in 0..s.states.len() {
+            if !s.states[j].ordinary { continue }
+            let frame = s.report.frames[j]
+            let address = FrameAddress { first: run.first, segment: i, frame: j }
+            if frame.effective_identifier is .Some(id) {
+                let key = digest_key(id)
+                if !targets.frames.contains(key) { targets.frames.insert(key, address) }
+            }
+            if frame.frame_type == .Some(COMMIT) && frame.effective_identifier is .Some(id) {
+                let key = digest_key(id)
+                targets.commits.insert(key)
+                if run.available && s.states[j].valid_commit && frame.fold == .NotContent && !targets.states.contains(key) {
+                    targets.states.insert(key, address)
+                }
+            }
+            if frame.link == .Broken || frame.fold is .Opaque(_) { run.available = false }
+            if run.available && frame.fold == .Folded { state_values(mut run, s, j) }
+        }
+    }
+    targets
+}
+
+/// A checked referent ends with its 32-byte digest. The qualified
+/// blob name includes its algorithm, fixed to BLAKE3-256 by the grammar.
+priv fn missing_target(targets: Referents, target: [u8]) -> Option<Reason> {
+    let id = stored_id(target, gts.cbor.Span { from: target.len() - 32, to: target.len() })
+    let key = digest_key(id)
+    if target[1] == 1 && !targets.blobs.contains(key) { return .Some(.Blob) }
+    if target[1] == 2 && !targets.frames.contains(key) { return .Some(.Frame) }
+    if target[1] == 3 {
+        if !targets.commits.contains(key) { return .Some(.GraphState) }
+        if !targets.states.contains(key) { return .Some(.StateUnavailable) }
+    }
+    .None
+}
+
+/// R17 judges each accepted occurrence in file order. A referent is
+/// reported once in the file, an unnamed binding once per frame and
+/// unmatched suppression once per kind per frame.
+priv fn resolve_content(
+    mut segments: Vec<Segment>, file: Dataset, blobs: [BlobEntry], mut selection: Selection,
+) -> VisibleContent {
+    let matched: Set<u64> = Set.new()
+    let visible = visible_content(file, blobs, mut matched, mut selection)
+    if file.origins.is_empty() { return visible }
+    let targets = referents(segments, blobs)
+    let checked: Set<Vec<u8>> = Set.new()
+    let i: u64 = 0
+    while i < file.origins.len() {
+        let segment = file.origins[i].segment
+        let frame = file.origins[i].frame
+        let position = Option.Some(segments[segment].report.frames[frame].position)
+        let reported: [bool; 9] = [false; 9]
+        while i < file.origins.len() && file.origins[i].segment == segment && file.origins[i].frame == frame {
+            let index = file.origins[i].record
+            let record = file.graph.records.keys_view()[index]
+            let kind = record.suppression
+            i += 1
+            if kind == 0 {
+                if !reported[0] && !(record.slots[0] is .Term(_)) {
+                    reported[0] = true
+                    segments[segment].report.frames[frame].findings.push(Finding {
+                        code: .BindingUnanchored, position, step: 17,
+                    })
+                }
+                if checked.insert(record.target.clone()) && missing_target(targets, record.target) is .Some(reason) {
+                    segments[segment].report.frames[frame].findings.push(Finding {
+                        code: .MissingDependency, reason: .Some(reason), position, step: 17,
+                    })
+                }
+            } else if !reported[kind] && !matched.contains(index) {
+                reported[kind] = true
+                segments[segment].report.frames[frame].findings.push(Finding {
+                    code: .SuppressionUnmatched, reason: .Some(suppression_reason(kind)), position, step: 17,
+                })
+            }
+        }
+        sort_findings(mut segments[segment].report.frames[frame].findings)
+    }
+    visible
+}
+
+/// The first unavailable prefix disqualifies later commits in the
+/// same run. Resync and absent lineage each start an independent run.
+priv struct StateRun {
+    first: u64 = 0
+    available: bool = false
+    verified: Set<ValuePair> = Set.new()
+    refused: Set<ValuePair> = Set.new()
+}
+
+/// P3-91 applies to a refused candidate only where a term is
+/// unreadable. An earlier rebuild can serve that term only in the
+/// same run. Units after a declaration never change its outcome.
+priv fn state_values(mut run: StateRun, s: Segment, i: u64) {
+    let state = s.states[i]
+    let index: u64 = 0
+    for member in state.members {
+        if member.kind != RECIPE && member.kind != VALUE { continue }
+        let outcome = s.report.frames[i].rebuilds[index].state
+        index += 1
+        if member.kind != VALUE { continue }
+        let pair = ValuePair { digest: digest_key(member.digest), length: member.length }
+        if outcome == .Verified { run.verified.insert(pair) }
+        if outcome == .Refused { run.refused.insert(pair) }
+    }
+    if run.refused.is_empty() { return }
+    for pair in state.unreadable_refs {
+        if run.refused.contains(pair) { run.available = false }
+    }
+    if s.facts.get_view(i) is .Some(facts) {
+        for t in facts.terms {
+            if t.reference is .Some(pair) && run.refused.contains(pair) && !run.verified.contains(pair) {
+                run.available = false
+            }
+        }
+    }
+}

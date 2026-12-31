@@ -1,0 +1,216 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// Project only the requested members. The report still supplies
+/// the complete encoded result, including any additional finding.
+priv fn read_projection(c: std.json.Cursor) -> Vec<str> fails { std.json.Bad, std.Malformed } {
+    let fields: Vec<str> = []
+    let result = c.field("result")?
+    if result.kind()? != .Object { return [] }
+    while result.next_field()? is .Some(field) {
+        let name = std.text.from_utf8_slice(field.key_raw)?
+        if name != "result_hex" && name != "filler" && name != "file" && name != "end" && name != "greatest_depth"
+            && name != "landing_offset" && name != "outcome" && name != "fold" && name != "frames"
+            && name != "frame" && name != "header_outcome" && name != "suppress_frames"
+            && name != "marks_in_item" && name != "marks_applicable" && name != "marks_ignored" && name != "identifier"
+            && name != "length_expected" && name != "lineage_previous_head" && name != "lineage_ordinal"
+            && name != "no_depth_finding" && name != "items" {
+            return []
+        }
+        if fields.contains(name) { return [] }
+        fields.push(move name)
+    }
+    // The depth of a decoded payload has a different root.
+    if fields.contains("greatest_depth") && !fields.contains("file") && !fields.contains("frame") { return [] }
+    fields
+}
+
+priv fn end_name(end: gts.FileEnd) -> str {
+    match end {
+        .AtAuthenticatedCommit => "at_authenticated_commit"
+        .AtValidCommit => "at_valid_commit"
+        .AfterCommit => "after_commit"
+        .NoCommit => "no_commit"
+        .Torn => "torn"
+        .Undelimitable => "undelimitable"
+        .NotRead => "not_read"
+    }
+}
+
+/// The compact file lists name only selected coordinates. When an
+/// unexpected finding has no corresponding shape, emit all of them.
+priv fn file_members(
+    mut out: std.bytes.Bytes, f: gts.Finding, shape: Option<std.json.Cursor>,
+) -> bool fails { std.json.Bad, std.Malformed } {
+    let keys: Vec<str> = []
+    if shape is .Some(row) {
+        let parts = row
+        if parts.next_elem()? is .None || parts.next_elem()? is .None { return false }
+        let .Some(members) = parts.next_elem()? else { return false }
+        let fields = members
+        while fields.next_field()? is .Some(field) {
+            let name = std.text.from_utf8_slice(field.key_raw)?
+            if name != "offset" && name != "length" && name != "count" && name != "position" { return false }
+            keys.push(move name)
+        }
+        if parts.next_elem()? is .Some(_) { return false }
+    } else {
+        if f.offset is .Some(_) { keys.push("offset") }
+        if f.length is .Some(_) { keys.push("length") }
+        if f.count is .Some(_) { keys.push("count") }
+    }
+    out.push_str("{")
+    for i in 0..keys.len() {
+        if i > 0 { out.push_str(",") }
+        let key = keys[i]
+        out.push_str("\"$key\":")
+        let value = if key == "offset" { f.offset } else if key == "length" { f.length }
+            else if key == "position" { f.position } else { f.count }
+        if value is .Some(n) { out.push_u64(n) } else { out.push_str("null") }
+    }
+    out.push_str("}")
+    true
+}
+
+priv fn file_list(
+    mut out: std.bytes.Bytes, list: std.json.Cursor, findings: [gts.Finding],
+) -> bool fails { std.json.Bad, std.Malformed } {
+    let rows = list
+    out.push_str("[")
+    for i in 0..findings.len() {
+        if i > 0 { out.push_str(",") }
+        let f = findings[i]
+        let code = f.code.label()
+        let expected = rows.next_elem()?
+        if expected is .Some(row) && row.kind()? != .Array {
+            let _ = row.as_str()?
+            out.push_str("\"$code\"")
+            continue
+        }
+        out.push_str("[\"$code\",")
+        if f.reason is .Some(reason) { out.push_str(std.json.encode(reason.label())) }
+        else { out.push_str("null") }
+        out.push_str(",")
+        if !file_members(mut out, f, expected)? { return false }
+        out.push_str("]")
+    }
+    out.push_str("]")
+    true
+}
+
+priv fn project_read(
+    mut out: std.bytes.Bytes, fields: Vec<str>, c: std.json.Cursor, report: gts.Report, input: [u8],
+    hex: str, options: gts.ReadOptions,
+) -> bool fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let filler = report.filler
+    let original = input.len()
+    if !report.segments.is_empty() {
+        let last = report.segments[report.segments.len() - 1]
+        if fields.contains("filler") && last.opener is .Resync { scanned: false, .. } {
+            let (cut, _, _) = filler_cut(input, last.offset)?
+            let suffix = regenerate(input, cut, options)?
+            original = cut
+            filler = 0
+            while filler < suffix.len() && suffix[filler] == 0 { filler += 1 }
+            if suffix.len() - filler < 20 || suffix[filler..filler + 20] != gts.hash.SCAN_PATTERN[..] {
+                fail BadExpectation {}
+            }
+        } else if fields.contains("outcome") && last.opener is .Resync { scanned: true, .. } {
+            original = last.offset
+        }
+    }
+    out.push_str(",\"result\":{")
+    for i in 0..fields.len() {
+        if i > 0 { out.push_str(",") }
+        let key = fields[i]
+        out.push_str("\"$key\":")
+        if key == "result_hex" { out.push_str("\"$hex\"") }
+        else if key == "filler" { out.push_u64(filler) }
+        else if key == "marks_in_item" || key == "marks_applicable" || key == "marks_ignored" || key == "identifier"
+            || key == "length_expected" || key == "lineage_previous_head" || key == "lineage_ordinal" {
+            if report.segments.is_empty() { return false }
+            let last = report.segments[report.segments.len() - 1]
+            let walker = gts.cbor.Walker.new()
+            let .Complete { end } = walker.walk(input, last.offset) else { return false }
+            let span = gts.cbor.Span { from: last.offset, to: end }
+            if key == "lineage_previous_head" || key == "lineage_ordinal" {
+                let opener = record(input, span, 7)?
+                let option = record(input, opener[6], 2)?
+                if number(input, option[0])? != 2 { return false }
+                let lineage = record(input, option[1], 2)?
+                if key == "lineage_ordinal" { out.push_u64(number(input, lineage[1])?) }
+                else {
+                    let bytes = octets(input, lineage[0])?
+                    out.push_str("\"${std.enc.hex_str(input[bytes.from..bytes.to])}\"")
+                }
+            } else {
+                let .Resync { marks_ignored, .. } = last.opener else { return false }
+                if key == "identifier" {
+                    let .Some(id) = last.header_identifier else { return false }
+                    out.push_str("\"${std.enc.hex_str(id)}\"")
+                } else if key == "length_expected" { out.push_u64(span.len()) }
+                else if key == "marks_ignored" { out.push_u64(marks_ignored) }
+                else {
+                    let opener = record(input, span, 11)?
+                    let marks = elements(input, opener[9])?
+                    if marks_ignored > marks.len() { fail BadExpectation {} }
+                    out.push_u64(if key == "marks_in_item" { marks.len() } else { marks.len() - marks_ignored })
+                }
+            }
+        }
+        else if key == "landing_offset" { out.push_u64(original + filler) }
+        else if key == "outcome" {
+            let outcome = gts.check_append(input[..original], options.failure)
+            out.push_str(std.json.encode(append_word(outcome)))
+        }
+        else if key == "end" { out.push_str("\"${end_name(report.end)}\"") }
+        else if key == "items" {
+            if !item_list(mut out, input, options.capacity) { return false }
+        } else if key == "header_outcome" {
+            if report.segments.len() != 1 { return false }
+            let word = match report.segments[0].outcome {
+                .Readable => "readable"
+                .Unreadable => "unreadable"
+                .LinksUnavailable => "links_unavailable"
+            }
+            out.push_str("\"$word\"")
+        } else if key == "suppress_frames" {
+            let count: u64 = 0
+            for segment in report.segments {
+                for f in segment.frames {
+                    if f.frame_type == .Some(7) { count += 1 }
+                }
+            }
+            out.push_u64(count)
+        } else if key == "frames" {
+            if report.segments.len() != 1 { return false }
+            frame_list(mut out, report.segments[0].frames)
+        } else if key == "fold" || key == "no_depth_finding" {
+            if report.segments.len() != 1 || report.segments[0].frames.is_empty() { return false }
+            let f = report.segments[0].frames[0]
+            if key == "fold" {
+                if report.segments[0].frames.len() != 1 { return false }
+                out.push_str(fold_text(f.fold))
+            } else { out.push_str(std.json.encode(!depth_finding(f))) }
+        } else if key == "frame" {
+            if !frame_detail(mut out, report, c.field("result")?.field("frame")?)? { return false }
+        } else if key == "file" {
+            if !file_list(mut out, c.field("result")?.field("file")?, report.findings)? { return false }
+        } else if key == "greatest_depth" && fields.contains("frame") {
+            let .Some(depth) = payload_depth(input, options.capacity) else { return false }
+            out.push_u64(depth)
+        } else if key == "greatest_depth" {
+            let wire = gts.ForwardWire.new(options.capacity)
+            let at: u64 = 0
+            while at < input.len() {
+                if try { wire.next(input, mut at)? } is .Err(_) { break }
+            }
+            out.push_u64(wire.greatest_depth())
+        } else { return false }
+    }
+    out.push_str("}")
+    true
+}

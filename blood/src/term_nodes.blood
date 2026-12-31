@@ -1,0 +1,106 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// P3 §6.2a uses these identifiers only for source ordering in L1.
+/// A nested term and an ordinary blank have disjoint symbol ids.
+priv struct TermNodes {
+    sources: Map<u64, Vec<u8>> = Map.new()
+}
+
+priv fn source_order(names: [Symbol], nodes: TermNodes, a: u64, b: u64) -> Ordering {
+    if nodes.sources.get_view(a) is .Some(left) {
+        if nodes.sources.get_view(b) is .Some(right) { return byte_order(left.view_of(), right.view_of()) }
+        return .Less
+    }
+    if nodes.sources.contains(b) { return .Greater }
+    byte_order(names[a].source, names[b].source)
+}
+
+priv fn source_text(mut out: std.bytes.Bytes, text: str) {
+    put(mut out, gts.cbor.TEXT, text.len())
+    out.push_str(text)
+}
+
+/// For an IRI or literal the source is itself the encoding of a
+/// byte string containing the complete encoded term source.
+priv fn constant_source(file: Dataset, name: Symbol) -> std.bytes.Bytes {
+    let v = std.bytes.Bytes.new()
+    if name.literal is .Some(t) {
+        put_array(mut v, 4)
+        put_uint(mut v, 2)
+        source_text(mut v, file.texts.keys_view()[t.lexical])
+        put_uint(mut v, t.form)
+        if t.form == 1 { source_text(mut v, file.names.keys_view()[t.qualifier].text) }
+        else { source_text(mut v, file.texts.keys_view()[t.qualifier]) }
+    } else {
+        put_array(mut v, 2)
+        put_uint(mut v, 1)
+        source_text(mut v, name.text)
+    }
+    let k = std.bytes.Bytes.new()
+    put_bytes(mut k, v)
+    k
+}
+
+priv fn nested_hash(key: [u32; 8], message: [u8]) -> [u8; 32] {
+    let h = gts.blake3.Hasher.derive(key)
+    h.update(message)
+    h.finish()
+}
+
+priv fn put_source(
+    mut out: std.bytes.Bytes, file: Dataset, id: u64, nodes: TermNodes,
+    mut blanks: Map<u64, [u8; 32]>, key: [u32; 8],
+) {
+    let name = file.names.keys_view()[id]
+    if nodes.sources.get_view(id) is .Some(bytes) {
+        put_bytes(mut out, bytes.view_of())
+    } else if !name.source.is_empty() {
+        let k = std.bytes.Bytes.new()
+        put_array(mut k, 2)
+        put_uint(mut k, 0)
+        if blanks.get_cloned(id) is .Some(h) {
+            put_bytes(mut k, h)
+        } else {
+            let h = nested_hash(key, name.source)
+            blanks.insert(id, h)
+            put_bytes(mut k, h)
+        }
+        put_bytes(mut out, k)
+    } else {
+        assert name.triple == .None
+        put_bytes(mut out, constant_source(file, name))
+    }
+}
+
+/// Interner order puts each child before its parent. Hash just the
+/// nested terms of this fold, once each, after admission by weight.
+priv fn build_nodes(file: Dataset, uses: TermUses) -> Option<TermNodes> {
+    let nodes = TermNodes {}
+    if uses.nested.is_empty() { return .Some(move nodes) }
+    let order: Vec<u64> = []
+    for id in uses.nested.items_view() { order.push(id) }
+    order.sort()
+    let key = gts.blake3.context_key("gts2 nested term")
+    let blanks: Map<u64, [u8; 32]> = Map.new()
+    let seen: Set<DigestKey> = Set.new()
+    for id in order {
+        if file.names.keys_view()[id].triple is .Some(t) {
+            let message = std.bytes.Bytes.new()
+            put_array(mut message, 3)
+            for part in [t.subject, t.predicate, t.object] {
+                put_source(mut message, file, part, nodes, mut blanks, key)
+            }
+            let digest = nested_hash(key, message)
+            if !seen.insert(digest_key(digest)) { return .None }
+            let source = std.bytes.Bytes.new()
+            put_array(mut source, 1)
+            put_bytes(mut source, digest)
+            nodes.sources.insert(id, source.into_vec())
+        }
+    }
+    assert nodes.sources.len() == order.len()
+    .Some(move nodes)
+}

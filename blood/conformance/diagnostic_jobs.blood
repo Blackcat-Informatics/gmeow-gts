@@ -1,0 +1,204 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+priv fn severity_word(value: gts.Severity) -> str {
+    match value {
+        .Fatal => "fatal"
+        .Error => "error"
+        .Warning => "warning"
+        .Information => "information"
+    }
+}
+
+priv fn write_diagnostic(mut out: std.bytes.Bytes, f: gts.Finding) {
+    out.push_str("{\"code\":\"${f.code.label()}\"")
+    if f.reason is .Some(reason) { out.push_str(",\"reason\":\"${reason.label()}\"") }
+    if f.subject is .Some(s) {
+        out.push_str(",\"subject\":")
+        match s {
+            .Codec(value) => out.push_str("[1,$value]")
+            .FrameType(value) => out.push_str("[2,$value]")
+            .SignatureAlgorithm(value) => out.push_str("[3,$value]")
+            .ProfileCheck { profile, check } => out.push_str("[4,$profile,[2,$check]]")
+            .Profile(value) => out.push_str("[4,$value,[1]]")
+            .ItemKind(value) => out.push_str("[5,$value]")
+        }
+    }
+    if f.position is .Some(n) { out.push_str(",\"position\":$n") }
+    if f.offset is .Some(n) { out.push_str(",\"offset\":$n") }
+    if f.length is .Some(n) { out.push_str(",\"length\":$n") }
+    if f.count is .Some(n) { out.push_str(",\"count\":$n") }
+    out.push_str("}")
+}
+
+@derive(Copy)
+priv struct Diagnostic {
+    code: gts.FindingCode
+    reason: Option<gts.Reason>
+}
+
+/// A finding description names the code to project. Registry
+/// exercises have a single diagnostic besides the version and
+/// parity coverage notices. Keep every notice in the full list.
+priv fn registry_reading(
+    mut out: std.bytes.Bytes, report: gts.Report, input: [u8], target: str, mut selected: Option<Diagnostic>,
+) -> bool {
+    if !registered_report(report) { return false }
+    let list: Vec<gts.Finding> = []
+    for f in report.findings { list.push(f.clone()) }
+    for s in report.segments {
+        for f in s.findings { list.push(f.clone()) }
+        for frame in s.frames {
+            for f in frame.findings { list.push(f.clone()) }
+        }
+    }
+    let version = gts.REGISTRY_VERSION
+    let hex = std.enc.hex_str(input)
+    out.push_str("{\"input_hex\":\"$hex\",\"input_length\":${input.len()},\"reader_registry_version\":$version,\"findings\":[")
+    for i in 0..list.len() {
+        if i > 0 { out.push_str(",") }
+        let f = list[i]
+        write_diagnostic(mut out, f)
+        if target.is_empty() {
+            if f.code is .UnsupportedRegistryVersion | .UnprotectedTail { continue }
+        } else if f.code.label() != target { continue }
+        if selected is .Some(previous) {
+            if previous.code != f.code || previous.reason != f.reason { return false }
+        } else { selected = .Some(Diagnostic { code: f.code, reason: f.reason }) }
+    }
+    let .Some(key) = selected else { return false }
+    out.push_str("],\"expected_finding_bytes\":[")
+    let first = true
+    for f in list {
+        if f.code != key.code || f.reason != key.reason { continue }
+        if !first { out.push_str(",") }
+        first = false
+        let bytes = std.bytes.Bytes.new()
+        f.encode(mut bytes)
+        out.push_str("\"${std.enc.hex_str(bytes)}\"")
+    }
+    out.push_str("]}")
+    true
+}
+
+/// Each inline byte string is an invocation. Bind the primary file
+/// by equality and run every companion through a fresh whole read.
+/// Derive code, severity and finding bytes from the reports.
+priv fn registry_fields(
+    mut out: std.bytes.Bytes, c: std.json.Cursor, input: [u8], description: str, options: gts.ReadOptions,
+    keys: gts.VerificationKeys, sealing: gts.SealingInput,both: bool,
+) -> bool needs { gts.ReferenceEncoder } fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let target = ""
+    if description.starts_with("P2/finding__") {
+        let fields = description.split("__")
+        target = fields[1].split(".")[0].clone()
+    } else if !description.starts_with("P2/registry__") { return false }
+    let selected: Option<Diagnostic> = .None
+    let matched = false
+    let first = true
+    let readings = c.field("result")?.field("readings")?
+    let row = std.bytes.Bytes.new()
+    row.push_str(",\"result\":{\"readings\":[")
+    while readings.next_elem()? is .Some(reading) {
+        if reading.field("reader_registry_version")?.as_u64()? != gts.REGISTRY_VERSION { return false }
+        let bytes = hex_field(reading, "input_hex")?
+        let report = if both {
+            let result = provide { gts.ReadSignal.Clear } { generation_read(bytes,options,keys,sealing)? }
+            let .Ok(.Current(current)) = result else { return false }
+            move current
+        } else {
+            let .Ok(current) = sealed_read(bytes,options,keys,sealing)? else { return false }
+            move current
+        }
+        if bytes.view_of() == input && !matched {
+            check_storage(mut report, input, c, "read")?
+            if !report_field(mut out, "read_result", report) { return false }
+            matched = true
+        }
+        if !first { row.push_str(",") }
+        first = false
+        if !registry_reading(mut row, report, bytes, target, mut selected) { return false }
+    }
+    if !matched { fail BadExpectation {} }
+    let .Some(key) = selected else { return false }
+    let severity = severity_word(key.code.severity())
+    row.push_str("],\"code\":${key.code.code()},\"severity\":\"$severity\",\"reason\":")
+    if key.reason is .Some(reason) { row.push_u64(reason.code()) } else { row.push_str("null") }
+    row.push_str("}")
+    out.push_bytes(row)
+    true
+}
+
+priv fn registry_reasons(mut out: std.bytes.Bytes) -> bool {
+    let reasons: Vec<gts.Reason> = [
+        .UnknownCodec, .UnknownFrameType, .NotDeterministic, .WrongType, .WrongLength,
+        .OutOfRange, .UnregisteredValue, .UnorderedOrRepeated, .InconsistentCounts,
+        .ForbiddenCombination, .CodecConstraint, .PayloadDigest, .DecodeFailed, .UnknownSignatureAlgorithm,
+    ]
+    out.push_str(",\"result\":{\"reasons\":[")
+    for i in 0..reasons.len() {
+        let r = reasons[i]
+        let code: gts.FindingCode = match r {
+            .UnknownCodec | .UnknownFrameType => .UnknownEnumerationValue
+            .PayloadDigest | .DecodeFailed => .DamagedFrame
+            .UnknownSignatureAlgorithm => .SignatureUnverified
+            _ => .MalformedValue
+        }
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"label\":\"${r.label()}\",\"code\":${r.code()},")
+        out.push_str("\"qualifies\":[${code.code()},\"${code.label()}\"]}")
+    }
+    out.push_str("]}")
+    true
+}
+
+/// Encode the record specified by P2 §10 independently of the
+/// matching finding from the read. The line checker compares the
+/// rendered bytes with the actual hexadecimal text of the examples.
+priv fn registry_example(mut out: std.bytes.Bytes, name: str, report: gts.Report) -> bool {
+    let bytes = std.bytes.Bytes.new()
+    if name == "P2/registry__example__7.json" {
+        report.visible.encode(mut bytes)
+        let hex = std.enc.hex_str(bytes)
+        out.push_str(",\"result\":{\"printed\":\"$hex\",\"encoded\":\"$hex\"}")
+        return true
+    }
+    let record = match name {
+        "P2/registry__example__1.json" => gts.Finding {
+            code: .UncommittedTail, position: .Some(5), count: .Some(3),
+        }
+        "P2/registry__example__2.json" => gts.Finding {
+            code: .UnknownEnumerationValue, reason: .Some(.UnknownCodec), subject: .Some(.Codec(2)), position: .Some(7),
+        }
+        "P2/registry__example__3.json" => gts.Finding { code: .UnsupportedRegistryVersion }
+        "P2/registry__example__4.json" => gts.Finding {
+            code: .SignatureUnverified, reason: .Some(.KeyNotHeld), subject: .Some(.SignatureAlgorithm(2)), position: .Some(3),
+        }
+        "P2/registry__example__5.json" => gts.Finding { code: .ConflictingDeclaration, position: .Some(9) }
+        "P2/registry__example__8.json" => gts.Finding {
+            code: .SuppressionUnmatched, reason: .Some(.Quad), position: .Some(12),
+        }
+        _ => { return false }
+    }
+    record.encode(mut bytes)
+    let observed = std.bytes.Bytes.new()
+    for f in report.findings {
+        if f.code == record.code { f.encode(mut observed) }
+    }
+    for segment in report.segments {
+        for f in segment.findings {
+            if f.code == record.code { f.encode(mut observed) }
+        }
+        for frame in segment.frames {
+            for f in frame.findings {
+                if f.code == record.code { f.encode(mut observed) }
+            }
+        }
+    }
+    let hex = std.enc.hex_str(bytes)
+    out.push_str(",\"result\":{\"printed\":\"$hex\",\"encoded\":\"$hex\",\"read\":\"${std.enc.hex_str(observed)}\"}")
+    true
+}

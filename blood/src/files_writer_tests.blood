@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv const FILES_NS: str = "https://w3id.org/gts/pf/files#"
+
+priv fn tree_options(count: u64) -> ReadOptions {
+    let checks = ProfileChecks.new()
+    let _ = checks.select(5, count)
+    ReadOptions { profiles: checks }
+}
+
+priv fn tree_path(text: str) -> Vec<Vec<u8>> {
+    let path: Vec<Vec<u8>> = []
+    for name in text.split("/") { path.push(std.bytes.of_str(name)) }
+    path
+}
+
+priv fn tree_entry(text: str, move kind: EntryKind) -> TreeEntry {
+    TreeEntry { path: tree_path(text), kind: move kind }
+}
+
+priv fn plain_file(text: str) -> EntryKind { .RegularFile { bytes: std.bytes.of_str(text), media: .None } }
+
+/// The kind code and the components of each listed entry.
+priv fn tree_listing(r: Report) -> Vec<(u64, Vec<Vec<u8>>)> fails { BadIndexFixture } {
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let nodes = file_nodes(fold)
+    let list: Vec<(u64, Vec<Vec<u8>>)> = []
+    for row in fold.files(values) {
+        let path: Vec<Vec<u8>> = []
+        for id in row.components {
+            if fold.terms[id] is .Value(i) && values[i].value is .Octets(bytes) { path.push(bytes.clone()) }
+        }
+        list.push((nodes[row.entry].kind, path))
+    }
+    list
+}
+
+/// The values of one property over the whole tree.
+priv fn tree_values(r: Report, code: u64) -> Vec<TypedValue> fails { BadIndexFixture } {
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let list: Vec<TypedValue> = []
+    for node in file_nodes(fold) {
+        for pair in node.statements {
+            if pair.0 == code && fold.terms[pair.1] is .Value(i) { list.push(values[i].value.clone()) }
+        }
+    }
+    list
+}
+
+test "PF-files the writer vocabulary has the code of every reader term" {
+    let list = files_vocabulary()
+    assert list.len() == 44
+    for i in 0..44 { assert files_code(.Iri(list[i].clone())) == i + 1 }
+    assert files_code(.Iri("${FILES_NS}Other")) == 0 && files_code(.Iri("${FILES_NS}entry")) == 0
+}
+
+test "PF-files a written tree holds every kind and property and passes every check" {
+    let f = FilesWriter.new()
+    let root = TreeEntry { path: [], kind: .Directory, permissions: [.OwnerRead], owner_id: .Some(0) }
+    f.entry(root)?
+    f.entry(tree_entry("d", .Directory))?
+    let file = tree_entry("d/f", plain_file("body"))
+    file.name = .Some("urn:f")
+    file.permissions = [.Sticky, .OwnerRead, .OtherRead, .OwnerRead]
+    file.modified = .Some((1781121600, 5))
+    file.owner_id = .Some(1000)
+    file.group_id = .Some(100)
+    file.owner_name = .Some(b"\xff\x41".to_vec())
+    file.group_name = .Some(b"users".to_vec())
+    file.attributes = [(b"user.b".to_vec(), Vec.new()), (b"user.a".to_vec(), b"1".to_vec())]
+    file.records = [("z", b"1".to_vec()), ("comment", Vec.new())]
+    f.entry(file)?
+    f.entry(tree_entry("d/again", plain_file("body")))?
+    f.entry(tree_entry("d/hard", .HardLink(tree_path("d/f"))))?
+    f.entry(tree_entry("d/soft", .SymbolicLink(b"../x//y".to_vec())))?
+    f.entry(tree_entry("d/pipe", .Fifo))?
+    f.entry(tree_entry("d/char", .CharacterDevice { major: 1, minor: 3 }))?
+    f.entry(tree_entry("d/block", .BlockDevice { major: 8, minor: 0 }))?
+    f.entry(tree_entry("d/sock", .Socket))?
+    // A name is one value whatever bytes it holds.
+    f.entry(TreeEntry { path: [b"\xff\x41".to_vec()], kind: .Directory })?
+    f.entry(TreeEntry { path: [b"d/../f\x00".to_vec()], kind: .Directory })?
+    f.entry(TreeEntry { path: [b"\xff\x41".to_vec(), b"d".to_vec()], kind: .Directory })?
+    let bytes = f.finish(.IndexParity)?
+    let r = read(bytes, tree_options(11))?
+    assert faults(r).is_empty()
+    assert r.segments[0].registry_version == .Some(3) && r.segments[0].profile == .Some(5)
+    let list = tree_listing(r)?
+    let kinds: Vec<u64> = []
+    for row in list { kinds.push(row.0) }
+    assert kinds == [21, 21, 20, 26, 25, 20, 23, 24, 27, 22, 21, 21, 21]
+    assert list[0].1.is_empty() && list[2].1 == tree_path("d/again") && list[10].1 == [b"d/../f\x00".to_vec()]
+    assert list[11].1 == [b"\xff\x41".to_vec()] && list[12].1 == [b"\xff\x41".to_vec(), b"d".to_vec()]
+    // Counts, times and octets are typed values of their kinds.
+    assert tree_values(r, 4)? == [TypedValue.Time { seconds: 1781121600, nanoseconds: 5 }]
+    assert tree_values(r, 6)? == [TypedValue.Uint(100)]
+    assert tree_values(r, 7)? == [TypedValue.Octets([0xff, 0x41])]
+    assert tree_values(r, 11)? == [TypedValue.Octets(b"../x//y".to_vec())]
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let nodes = file_nodes(fold)
+    let row = fold.files(values)[5]
+    assert fold.terms[row.entry] == .Iri("urn:f") && row.permissions.len() == 3
+    assert row.attributes.len() == 2 && row.archives.len() == 2
+    // One binding for each regular file and no other.
+    assert fold.bindings.len() == 2
+    for node in nodes { assert node.bindings == (if node.kind == 20 { 1 } else { 0 }) }
+}
+
+test "PF-files a refused entry changes nothing and leaves the tree valid" {
+    let f = FilesWriter.new()
+    f.entry(tree_entry("d", .Directory))?
+    f.entry(tree_entry("f", plain_file("x")))?
+    let named = tree_entry("n", .Fifo)
+    named.name = .Some("urn:n")
+    f.entry(named)?
+    let state = [f.terms.len(), f.rows.len(), f.w.out.len(), f.places.len(), f.labels]
+    let bad: Vec<(TreeEntry, EntryRefusal)> = [
+        (tree_entry("d/", .Directory), .InvalidComponent),
+        (tree_entry("d/.", .Directory), .InvalidComponent),
+        (tree_entry("../d", .Directory), .InvalidComponent),
+        (TreeEntry { path: [], kind: .Fifo }, .RootKind),
+        (tree_entry("d", .Directory), .RepeatedPath),
+        (tree_entry("gone/x", .Fifo), .MissingParent),
+        (tree_entry("f/x", .Fifo), .MissingParent),
+        (tree_entry("s", .SymbolicLink(Vec.new())), .EmptyValue),
+        (tree_entry("h", .HardLink(tree_path("d"))), .LinkTarget),
+        (tree_entry("h", .HardLink(tree_path("gone"))), .LinkTarget),
+        (tree_entry("h", .HardLink([])), .LinkTarget),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, name: .Some("urn:n") }, .RepeatedName),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, name: .Some("${FILES_NS}Entry") }, .RepeatedName),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, owner_name: .Some(Vec.new()) }, .EmptyValue),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, group_name: .Some(Vec.new()) }, .EmptyValue),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, attributes: [(Vec.new(), Vec.new())] }, .EmptyValue),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, records: [("", Vec.new())] }, .EmptyValue),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, attributes: [([1], [2]), ([1], [3])] }, .RepeatedRecord),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, records: [("k", [2]), ("k", [2])] }, .RepeatedRecord),
+        (TreeEntry { path: tree_path("a"), kind: .Fifo, modified: .Some((253402300800, 0)) }, .InvalidTime),
+    ]
+    for (e, reason) in bad {
+        assert try { check_entry(f, e, false)? } is .Err(seen) && seen == reason
+        assert (try f.entry(e)).ok() is .None
+    }
+    assert [f.terms.len(), f.rows.len(), f.w.out.len(), f.places.len(), f.labels] == state
+    f.entry(TreeEntry { path: [], kind: .Directory })?
+    let again = try { check_entry(f, TreeEntry { path: [], kind: .Directory }, false)? }
+    assert again is .Err(reason) && reason == .RepeatedPath
+    let r = read(f.finish(.Commit)?, tree_options(11))?
+    assert faults(r).is_empty() && tree_listing(r)?.len() == 4
+}
+
+test "PF-files a tree over many frames keeps its ids and list nodes" {
+    let f = FilesWriter.new()
+    f.entry(tree_entry("d", .Directory))?
+    for i in 0..1500 { f.entry(tree_entry("d/$i", .Fifo))? }
+    f.entry(tree_entry("d/f", plain_file("x")))?
+    f.entry(tree_entry("d/h", .HardLink(tree_path("d/f"))))?
+    let r = read(f.finish(.Commit)?, tree_options(11))?
+    let frames: u64 = 0
+    for frame in r.segments[0].frames { if frame.frame_type == .Some(1) { frames += 1 } }
+    assert frames > 1 && faults(r).is_empty() && tree_listing(r)?.len() == 1503
+}
+
+test "PF-files a canonical file changes only its header and the profile adds only its findings" {
+    let f = FilesWriter.new()
+    f.entry(tree_entry("d", .Directory))?
+    f.entry(tree_entry("d/f", plain_file("x")))?
+    let source = f.finish(.Commit)?
+    let .Written(plain) = compact(source, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+    let .Written(marked) = compact(source, ReadOptions {}, CompactOptions { profile: .Some(5) })?.result else {
+        fail BadIndexFixture {}
+    }
+    let x = read(plain, ReadOptions {})?
+    let y = read(marked, tree_options(11))?
+    let bare = read(marked, ReadOptions {})?
+    assert y.segments[0].profile == .Some(5) && y.segments[0].canonical_result.structure == .Verified
+    assert faults(y).is_empty() && x.content_digest == y.content_digest && tree_listing(y)?.len() == 2
+    assert x.segments[0].frames.len() == y.segments[0].frames.len()
+    for i in 0..x.segments[0].frames.len() {
+        assert x.segments[0].frames[i].frame_type == y.segments[0].frames[i].frame_type
+    }
+    assert bare.segments[0].findings == [Finding { code: .ProfileNotChecked, subject: .Some(.Profile(5)), step: 21 }]
+    assert y.segments[0].findings.is_empty() && bare.content_digest == y.content_digest
+    assert bare.segments[0].integrity == y.segments[0].integrity && bare.end == y.end
+}
+
+test "PF-files names of text and of other octets take one form" {
+    let f = FilesWriter.new()
+    f.entry(TreeEntry { path: [b"\xff\x41".to_vec()], kind: .Fifo })?
+    f.entry(tree_entry("A1", .Fifo))?
+    let r = read(f.finish(.Commit)?, tree_options(11))?
+    assert faults(r).is_empty()
+    assert tree_listing(r)? == [(24, [b"A1".to_vec()]), (24, [b"\xff\x41".to_vec()])]
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let texts: Vec<str> = []
+    for v in values {
+        assert v.datatype == "http://www.w3.org/2001/XMLSchema#hexBinary"
+        texts.push(v.lexical.clone())
+    }
+    texts.sort_by { a, b => a.cmp(b) }
+    assert texts == ["4131", "FF41"]
+}

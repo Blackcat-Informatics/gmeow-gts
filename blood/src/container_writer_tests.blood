@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv const POD: str = "https://pod.example/"
+
+priv fn pod_checks() -> ReadOptions {
+    let checks = ProfileChecks.new()
+    let _ = checks.select(6, 17)
+    ReadOptions { profiles: checks }
+}
+
+priv fn pod_export(n: u64) -> ExportNode {
+    ExportNode {
+        name: "https://agent.example/x/$n", root: POD, retrieved_by: "https://agent.example/a",
+        exported_at: (1794736802, 0), complete: true,
+    }
+}
+
+priv fn pod_observation(name: str, move content: Observed) -> Observation {
+    Observation { resource: "$POD$name", content: move content, retrieved_at: (1794736800, 0), parent: .Some(POD) }
+}
+
+priv fn pod_root(names: [str]) -> Observation {
+    let contains: Vec<str> = []
+    for name in names { contains.push("$POD$name") }
+    let o = pod_observation("", .ContainerResource { contains: move contains, graph: .None })
+    o.parent = .None
+    o
+}
+
+/// One statement whose subject is the blank node of a fixed label.
+priv fn pod_graph(object: str) -> ResourceGraph {
+    ResourceGraph {
+        terms: [.Blank(b"b".to_vec()), .Iri("urn:p"), .Iri("urn:text"), .Text { lexical: object.clone(), datatype: 2 }],
+        rows: [Quad { subject: 0, predicate: 1, object: 3, graph: .None }],
+    }
+}
+
+priv fn pod_document(text: str) -> Observation {
+    let o = pod_observation("d", .RdfResource(pod_graph(text)))
+    o.media_type = .Some(b"text/turtle".to_vec())
+    o
+}
+
+priv fn pod_bytes(name: str, media: Option<str>) -> Observation {
+    let o = pod_observation(name, .NonRdfResource { bytes: b"image".to_vec(), media: media.clone() })
+    o.media_type = .Some(b"\xffimage".to_vec())
+    o
+}
+
+priv fn refused_export(c: ContainerWriter, node: ExportNode, list: [Observation]) -> Option<ExportRefusal> {
+    if try { check_export(c, node, list)? } is .Err(reason) { return .Some(reason) }
+    .None
+}
+
+test "PF-container the writer vocabulary has the code of every reader word" {
+    let list = container_vocabulary()
+    assert list.len() == 28 && container_word(.Iri(list[27].clone())) == 30
+    for i in 0..27 { assert container_word(.Iri(list[i].clone())) == i + 1 }
+    assert container_word(.Iri("https://w3id.org/gts/pf/container#Other")) == 0
+}
+
+test "PF-container the worked exports pass every check and keep their states" {
+    let c = ContainerWriter.new()
+    let first = c.export(pod_export(1), [pod_document("one"), pod_root(["d"])])?
+    let start = c.w.out.len()
+    let gone = pod_observation("d", .Absent)
+    let failed = pod_observation("e", .Unreadable { status: .Some(503) })
+    failed.auxiliary_for = .Some((POD, b"acl".to_vec()))
+    let silent = pod_observation("f", .Unreadable { status: .None })
+    let second = c.export(pod_export(2), [silent, pod_root(["d", "e", "f"]), failed, gone])?
+    assert first != second
+    let bytes = c.finish(.Commit)?
+    let r = read(bytes, pod_checks())?
+    assert faults(r).is_empty() && r.segments[0].registry_version == .Some(3) && r.segments[0].profile == .Some(6)
+    assert !r.segments[0].canonical_result.claimed
+    // Each state binding has the printed form: leaf, then a state referent.
+    let seen: u64 = 0
+    for state in [first, second] {
+        for i in 0..bytes.len() - 36 {
+            if bytes[i..i + 4] == b"\x82\x03\x58\x20" && bytes[i + 4..i + 36] == state { seen += 1 }
+        }
+    }
+    assert seen == 2
+    let types: Vec<u64> = []
+    for f in r.segments[0].frames {
+        assert f.frame_type != .Some(SUPPRESS)
+        if f.offset < start && f.frame_type is .Some(kind) { types.push(kind) }
+    }
+    // Content, commit, export node with its binding, commit.
+    assert types == [1, 2, COMMIT, 1, 2, 6, COMMIT]
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let nodes = container_nodes(fold)
+    let statuses: Vec<TypedValue> = []
+    let kinds: Vec<u64> = []
+    for n in nodes {
+        if n.observation { kinds.push(n.kind) }
+        for p in n.fields { if p.0 == 15 && fold.terms[p.1] is .Value(i) { statuses.push(values[i].value.clone()) } }
+    }
+    kinds.sort()
+    assert kinds == [23, 25, 25, 26, 26, 27] && statuses == [TypedValue.Uint(503)]
+}
+
+test "PF-container equal labels in two graphs are two nodes and an empty graph is written" {
+    let c = ContainerWriter.new()
+    let named = pod_observation("n", .RdfResource(ResourceGraph { name: .Some("urn:g") }))
+    let other = pod_observation("o", .RdfResource(pod_graph("two")))
+    let root = pod_root(["d", "n", "o"])
+    root.content = .ContainerResource { contains: ["${POD}d", "${POD}n", "${POD}o", "${POD}d"], graph: .Some(pod_graph("root")) }
+    let _ = c.export(pod_export(1), [other, pod_document("one"), root, named])?
+    let r = read(c.finish(.IndexParity)?, pod_checks())?
+    assert faults(r).is_empty()
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let subjects: Set<u64> = Set.new()
+    for line in fold.lines { if line is .Quad(q) && q.graph != .None { let _ = subjects.insert(q.subject) } }
+    // The default graph and four resource graphs.
+    assert subjects.len() == 3 && fold.visible_named_graphs.len() == 5
+}
+
+test "PF-container a repeated blob keeps its entry in every export and segment" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_root(["a", "b"]), pod_bytes("a", .Some("image/png")), pod_bytes("b", .Some("image/x"))])?
+    assert refused_export(c, pod_export(2), [pod_bytes("a", .Some("image/new"))]) == .Some(.ChangedBlob)
+    let size = c.w.out.len()
+    let _ = c.export(pod_export(2), [pod_root(["a"]), pod_bytes("a", .Some("image/x"))])?
+    assert c.w.out.len() > size
+    let file = c.finish(.Commit)?
+    let next = ContainerWriter.for_append(mut file, ReadOptions {}, [])?
+    assert refused_export(next, pod_export(2), []) == .Some(.RepeatedExport)
+    assert refused_export(next, pod_export(3), [pod_bytes("a", .Some("image/new"))]) == .Some(.ChangedBlob)
+    let _ = next.export(pod_export(3), [pod_root(["a"]), pod_bytes("a", .None)])?
+    let old = file.len()
+    let before = file.clone()
+    append(mut file, next.finish(.Commit)?)
+    // A torn end needs a resync opener, whose state joins no earlier segment.
+    file.push(0x82)
+    let last = ContainerWriter.for_append(mut file, ReadOptions {}, [])?
+    let _ = last.export(pod_export(4), [pod_root(["a"]), pod_bytes("a", .Some("image/x"))])?
+    append(mut file, last.finish(.Commit)?)
+    assert file[..old] == before
+    let r = read(file, pod_checks())?
+    for s in r.segments { for f in s.findings { assert f.code != .ProfileViolation && f.code != .MissingDependency } }
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let nodes = container_nodes(fold)
+    let counts = [0u64; 18]
+    let .Some(latest) = container_chain(mut nodes, mut counts) else { fail BadIndexFixture {} }
+    assert fold.terms[latest] == .Iri("https://agent.example/x/4") && nodes[latest].place == .Some(3)
+}
+
+test "PF-container a refused export changes nothing" {
+    let c = ContainerWriter.new()
+    let named = pod_observation("n", .RdfResource(ResourceGraph { name: .Some("urn:g") }))
+    let _ = c.export(pod_export(1), [pod_root(["n"]), named])?
+    let state = [c.terms.len(), c.rows.len(), c.w.out.len(), c.labels, c.iris.len()]
+    let bad: Vec<(Observation, ExportRefusal)> = []
+    bad.push((pod_root([]), .RepeatedResource))
+    let again = pod_observation("m", .RdfResource(ResourceGraph { name: .Some("urn:g") }))
+    bad.push((again, .RepeatedGraph))
+    let crossed = pod_graph("x")
+    crossed.rows[0].graph = .Some(1)
+    bad.push((pod_observation("m", .RdfResource(crossed)), .InvalidGraph))
+    let position = pod_graph("x")
+    position.rows[0].predicate = 0
+    bad.push((pod_observation("m", .RdfResource(position)), .InvalidGraph))
+    let time = pod_observation("m", .Absent)
+    time.retrieved_at = (0, 1000000000)
+    bad.push((time, .InvalidTime))
+    let label = pod_observation("m", .Unreadable { status: .None })
+    label.media_type = .Some(Vec.new())
+    bad.push((label, .EmptyValue))
+    let tag = pod_observation("m", .Unreadable { status: .None })
+    tag.entity_tag = .Some(Vec.new())
+    bad.push((tag, .EmptyValue))
+    let relation = pod_observation("m", .Unreadable { status: .None })
+    relation.auxiliary_for = .Some((POD, Vec.new()))
+    bad.push((relation, .EmptyValue))
+    let plain = pod_bytes("m", .None)
+    plain.media_type = .None
+    bad.push((plain, .MissingMediaType))
+    let tombstone = pod_observation("m", .Absent)
+    tombstone.last_modified = .Some((0, 0))
+    bad.push((tombstone, .TombstoneProperty))
+    for (o, reason) in bad {
+        assert refused_export(c, pod_export(2), [pod_root([]), o.clone()]) == .Some(reason)
+        assert (try c.export(pod_export(2), [pod_root([]), o.clone()])).ok() is .None
+    }
+    assert refused_export(c, pod_export(1), []) == .Some(.RepeatedExport)
+    assert [c.terms.len(), c.rows.len(), c.w.out.len(), c.labels, c.iris.len()] == state
+    assert (try ContainerWriter.new().finish(.Commit)).ok() is .None
+    // A file that is no archive, and one with a failed check, cannot grow.
+    let plain_file = small_file("x")
+    assert (try ContainerWriter.for_append(mut plain_file, ReadOptions {}, [])).ok() is .None
+    let empty = start_segment(gts.hash.Contexts.new(), false, .None, .Some(6), false)
+    let _ = empty.blob(b"x", .None)
+    let _ = empty.commit()
+    let broken = empty.finish()
+    assert (try ContainerWriter.for_append(mut broken, ReadOptions {}, [])).ok() is .None
+}
+
+test "PF-container a canonical copy of the archive is no longer an archive" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_root(["d"]), pod_document("one")])?
+    let source = c.finish(.Commit)?
+    let .Written(copy) = compact(source, ReadOptions {}, CompactOptions { profile: .Some(6) })?.result else {
+        fail BadIndexFixture {}
+    }
+    let r = read(copy, pod_checks())?
+    let state = false
+    let claim = false
+    for f in faults(r) {
+        if f.code == .MissingDependency && f.reason == .Some(.GraphState) { state = true }
+        if f == violation(6, 14, .None, .None) { claim = true }
+    }
+    assert state && claim && r.content_digest == read(source, ReadOptions {})?.content_digest
+}
+
+test "PF-container every property keeps its typed value and server bytes" {
+    let c = ContainerWriter.new()
+    let o = pod_bytes("a", .Some("image/png"))
+    o.retrieved_at = (1794736801, 0)
+    o.retrieved_iri = .Some("https://cdn.example/a")
+    o.last_modified = .Some((1794736800, 0))
+    o.entity_tag = .Some(b"W/\"\xfe\"".to_vec())
+    o.auxiliary_for = .Some((POD, b"describedby".to_vec()))
+    o.managed_predicates = ["urn:z", "urn:a", "urn:z"]
+    let d = pod_document("one")
+    let _ = c.export(pod_export(1), [o, d, pod_root(["a", "d"])])?
+    let bytes = c.finish(.Commit)?
+    let r = read(bytes, pod_checks())?
+    let bare = read(bytes, ReadOptions {})?
+    assert faults(r).is_empty() && r.segments[0].findings.is_empty()
+    assert bare.segments[0].findings == [Finding { code: .ProfileNotChecked, subject: .Some(.Profile(6)), step: 21 }]
+    assert bare.content_digest == r.content_digest && bare.segments[0].integrity == r.segments[0].integrity
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    let .Some(values) = r.values else { fail BadIndexFixture {} }
+    let texts: Map<u64, Vec<str>> = Map.new()
+    for n in container_nodes(fold) {
+        for p in n.fields {
+            let text = ""
+            if fold.terms[p.1] is .Value(i) { text = values[i].lexical.clone() }
+            if fold.terms[p.1] is .Iri(iri) { text = iri.clone() }
+            let list = texts.get_cloned(p.0) ?? []
+            list.push(text)
+            list.sort_by { a, b => a.cmp(b) }
+            texts.insert(p.0, list)
+        }
+    }
+    let expected: Vec<(u64, Vec<str>)> = [
+        (2, [POD]), (3, ["https://agent.example/a"]), (4, ["2026-11-15T10:00:02Z"]), (5, ["true"]),
+        (8, ["https://cdn.example/a"]),
+        (10, ["2026-11-15T10:00:00Z", "2026-11-15T10:00:00Z", "2026-11-15T10:00:01Z"]),
+        (11, ["2026-11-15T10:00:00Z"]), (12, ["746578742F747572746C65", "FF696D616765"]), (13, ["572F22FE22"]),
+        (16, [POD]), (17, ["6465736372696265646279"]), (18, ["${POD}a", "${POD}d"]), (19, [POD, POD]),
+        (20, ["urn:a", "urn:z"]),
+    ]
+    for (code, list) in expected { assert texts.get_cloned(code) == .Some(list.clone()) }
+    assert texts.get_cloned(1) == .None && texts.get_cloned(15) == .None
+    // The binding stands on the one observation of bytes and on the export.
+    assert fold.bindings.len() == 2
+}
+
+test "PF-container an auxiliary resource of a tombstone is dangling" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_document("one"), pod_root(["d"])])?
+    let acl = pod_observation("d.acl", .Unreadable { status: .Some(503) })
+    acl.auxiliary_for = .Some(("${POD}d", b"acl".to_vec()))
+    let _ = c.export(pod_export(2), [pod_observation("d", .Absent), acl, pod_root([])])?
+    let r = read(c.finish(.Commit)?, pod_checks())?
+    let list = faults(r)
+    assert list == [violation(6, 11, .None, .Some(1))]
+    let out = std.bytes.Bytes.new()
+    list[0].encode(mut out)
+    assert std.enc.hex_str(out) == "87182e8101820283040682020b810181018101820201"
+    // The graph of the document stays as history.
+    let .Some(fold) = r.content else { fail BadIndexFixture {} }
+    assert fold.visible_named_graphs.len() == 2
+}
+
+test "PF-container the canonical file has the same frames with and without the profile" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_root(["d"]), pod_document("one")])?
+    let source = c.finish(.Commit)?
+    let frames: Vec<Vec<(Option<u64>, Vec<u8>)>> = []
+    let headers: Vec<Vec<u8>> = []
+    for profile in [Option.Some(6u64), .None] {
+        let .Written(copy) = compact(source, ReadOptions {}, CompactOptions { profile })?.result else {
+            fail BadIndexFixture {}
+        }
+        let s = read(copy, ReadOptions {})?.segments[0]
+        headers.push(copy[..s.frames[0].offset].to_vec())
+        let list: Vec<(Option<u64>, Vec<u8>)> = []
+        for f in s.frames {
+            if f.transparent { continue }
+            let walker = gts.cbor.Walker.new()
+            let e = read_envelope(mut walker, copy, f.offset, f.offset + f.length, REGISTRY_VERSION, 0)
+            // The commit root and the index head follow the header identifier.
+            let named = f.frame_type == .Some(COMMIT) || f.frame_type == .Some(INDEX)
+            list.push((f.frame_type, if named { Vec.new() } else { copy[e.at[2]..e.at[9]].to_vec() }))
+        }
+        frames.push(move list)
+    }
+    assert headers[0] != headers[1] && frames[0].len() > 4 && frames[0] == frames[1]
+}
+
+test "PF-container the checks change nothing that the core reads" {
+    let c = ContainerWriter.new()
+    let _ = c.export(pod_export(1), [pod_root(["d"]), pod_document("one")])?
+    // A container segment without an export gives a failed check.
+    let failing = ContainerWriter.new()
+    let _ = failing.w.commit()
+    let turn: u64 = 0
+    for bytes in [c.finish(.Commit)?, failing.w.finish()] {
+        let bare = read(bytes, ReadOptions {})?
+        let judged = read(bytes, pod_checks())?
+        let violated = false
+        for s in judged.segments { for f in s.findings { if f.code == .ProfileViolation { violated = true } } }
+        assert violated == (turn == 1)
+        turn += 1
+        assert bare.content_digest == judged.content_digest && bare.end == judged.end
+        assert bare.visible == judged.visible && bare.segments.len() == judged.segments.len()
+        for i in 0..bare.segments.len() {
+            let a = bare.segments[i].clone()
+            let b = judged.segments[i].clone()
+            assert a.integrity == b.integrity && a.content_digest == b.content_digest
+            assert a.canonical_result == b.canonical_result && a.committed_frames == b.committed_frames
+            assert a.frames.len() == b.frames.len()
+            for j in 0..a.frames.len() {
+                assert a.frames[j].effective_identifier == b.frames[j].effective_identifier
+                assert a.frames[j].link == b.frames[j].link && a.frames[j].payload == b.frames[j].payload
+                assert a.frames[j].fold == b.frames[j].fold && a.frames[j].findings == b.frames[j].findings
+            }
+            // Only the findings of the profile step differ.
+            let rest: Vec<Vec<Finding>> = []
+            for list in [a.findings.clone(), b.findings.clone()] {
+                let kept: Vec<Finding> = []
+                for f in list { if f.step != 21 { kept.push(f.clone()) } }
+                rest.push(kept)
+            }
+            assert rest[0] == rest[1]
+        }
+    }
+}

@@ -1,0 +1,282 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+test "P7 minimal file reproduces all 125 bytes and commits only the first leaf" {
+    let w = Writer.new()
+    let _ = w.commit()
+    let file = w.finish()
+    let expected = std.enc.hex_decode_vec("87010203018101810181018b020ef4f4820058208d37357c084dc716a504878c48f8115e9ac8345479d814875405b2b5e0b4948e0058203509b2354ccb23077193aa8d11f579a6d31f8490068cb9663d801d44923792518101405820b87027cca1ffa5d87fccd5e0b5cb03a277a852b204fa530f94ab8092f405541480")?
+    assert file == expected
+    let result = read_sound(file, ReadOptions {})?
+    assert result.segments[0].committed_frames == 1
+    // Alter both claims, preserving the lengths. Both checks run on a broken link.
+    file[17] = 1
+    file[20] ^= 1
+    let r = read(file, ReadOptions {})?
+    let frame = r.segments[0].frames[0]
+    assert r.segments[0].committed_frames == 0
+    assert frame.findings[1].code == .CommitCountMismatch
+    assert frame.findings[1].count == .Some(0)
+    assert frame.findings[2].code == .CommitRootMismatch
+    assert frame.findings[3].code == .UncommittedTail
+}
+
+test "storage election keeps every identity and commit through a repeated chunk" {
+    let a = Writer.new()
+    let b = Writer.with_references()
+    let data = b"repeat-repeat-repeat-"
+    let first = a.chunked_blob(data, 7, .Some("text/plain"))?
+    assert b.chunked_blob(data, 7, .Some("text/plain"))? == first
+    assert a.commit() == b.commit()
+    assert a.blob(b"", .None) == b.blob(b"", .None)
+    assert a.commit() == b.commit()
+    assert a.external(data, .None) == b.external(data, .None)
+    let direct = a.finish()
+    let refs = b.finish()
+    assert refs.len() < direct.len()
+    assert refs[..PLAIN.len()] == direct[..PLAIN.len()]
+    let walker = gts.cbor.Walker.new()
+    let i = PLAIN.len()
+    let j = PLAIN.len()
+    for ordinal in 0..8 {
+        let .Complete { end: left } = walker.walk(direct,i) else { fail BadIndexFixture {} }
+        let .Complete { end: right } = walker.walk(refs,j) else { fail BadIndexFixture {} }
+        let original = read_envelope(mut walker,direct,i,left,REGISTRY_VERSION,0)
+        let written = read_envelope(mut walker,refs,j,right,REGISTRY_VERSION,0)
+        if ordinal == 1 || ordinal == 2 {
+            assert direct[i..original.at[7]] == refs[j..written.at[7]]
+            assert refs[written.at[7]..written.at[9]] == b"\x82\x03\x00\x40"
+            assert direct[original.at[9]..left] == refs[written.at[9]..right]
+        } else {
+            assert direct[i..left] == refs[j..right]
+        }
+        i = left
+        j = right
+    }
+    assert i == direct.len() && j == refs.len()
+    let r = read_sound(refs, ReadOptions {})?
+    assert r.segments[0].committed_frames == 7
+    assert r.segments[0].frames[7].findings[0].code == .UncommittedTail
+    assert r.segments[0].frames[7].findings[0].count == .Some(1)
+}
+
+test "one packed payload can be referenced and rebuilt twice with occurrence-specific charges" {
+    let w = Writer.with_references()
+    let empty = Pack.new()
+    assert try { w.pack(move empty)? } is .Err(_)
+    for i in 0..2 {
+        let p = Pack.new()
+        let _ = p.blob(b"", .None)
+        let _ = p.blob(b"media", .Some("A"))
+        let _ = p.value(b"word")?
+        let _ = w.pack(move p)?
+    }
+    let _ = w.commit()
+    let d = w.finish()
+    let ok = read_sound(d, ReadOptions {})?
+    assert ok.blobs is .Some(blobs) && blobs.len() == 2
+    let frames = ok.segments[0].frames
+    assert frames[1].length < frames[0].length
+    assert frames[1].rebuilds[0].member == .Some(3)
+    assert frames[1].verified[2].bytes == b"word"
+    let r = read(d, ReadOptions { capacity: Capacity { rebuilt_bytes_per_read: 4 } })?
+    assert r.segments[0].integrity == .IntactUnchecked
+    let second = r.segments[0].frames[1]
+    assert second.fold == .Folded && second.verified.len() == 2
+    assert second.rebuilds[0].state == .Refused && second.findings[0].count == .Some(8)
+}
+
+test "a checked append binds the padded head and writes parity over the new segment alone" {
+    let first = Writer.new()
+    let _ = first.blob(b"before", .None)
+    let file = first.finish()
+    file.truncate(file.len() - 5)
+    let original = file.clone()
+    let second = Writer.for_append(mut file, ReadOptions {})?
+    assert file == original
+    let _ = second.blob(b"after", .None)
+    let _ = second.commit()
+    let suffix = second.finish_with_parity()
+    assert suffix[..5] == b"\x00\x00\x00\x00\x00"
+    assert suffix[5..25] == gts.hash.SCAN_PATTERN[..]
+    append(mut file, suffix)
+    let result = read(file, ReadOptions {})?
+    assert result.end == .AtValidCommit && result.segments.len() == 2
+    let s = result.segments[1]
+    assert s.offset == original.len() + 5
+    assert s.opener == .Resync { scanned: false, displaced: false, past: .Matches, marks_ignored: 0 }
+    assert s.findings.is_empty() && s.integrity == .Intact
+    assert s.frames.len() == 3 && s.frames[2].frame_type == .Some(PARITY)
+    assert s.frames[2].findings.is_empty()
+    assert s.frames[0].verified[0].bytes == b"after"
+}
+
+test "checked appends increment lineage and refuse an unrepresentable next ordinal" {
+    let file: Vec<u8> = []
+    for i in 0..3 {
+        let w = Writer.for_append(mut file, ReadOptions {})?
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read_sound(file, ReadOptions {})?
+    assert r.segments.len() == 3 && r.end == .AtValidCommit
+    let start = r.segments[2].offset
+    let length = r.segments[2].frames[0].offset
+    assert file[length - 1] == 2 && file[start] == 0x87
+    file.truncate(length - 1)
+    append(mut file, b"\x1b\xff\xff\xff\xff\xff\xff\xff\xff")
+    let before = file.clone()
+    let _ = Writer.for_append(mut file, ReadOptions {}) catch {
+        AppendError.OrdinalOverflow => {
+            assert file == before
+            return
+        }
+        _ => ?
+    }
+    assert false
+}
+
+test "invalid chunk size writes nothing" {
+    let w = Writer.new()
+    let result = try { w.chunked_blob(b"x", 0, .None)? }
+    assert result is .Err(_)
+    assert w.finish().len() == 11
+}
+
+test "IRI graphs round trip through references, multibyte prefixes, a structural index and parity" {
+    let w = Writer.with_references()
+    let a = Quad { subject: 0, predicate: 1, object: 2, graph: .Some(3) }
+    let b = Quad { subject: 2, predicate: 0, object: 1, graph: .None }
+    let graph = IriGraph {
+        iris: ["é", "ê", "a", "g", "empty", "unused"],
+        quads: [a, a, b],
+        annotations: [Annotation { row: b, count: 5 }, Annotation { row: a, count: 1 }],
+        empty_graphs: [4, 3, 4],
+    }
+    w.iri_graph(graph)?
+    w.iri_graph(graph)?
+    let _ = w.commit()
+    let encoded = w.finish_indexed(true)?
+    let r = read_sound(encoded, ReadOptions {})?
+    assert r.content_digest is .Present(_) && r.end == .AtValidCommit
+    assert r.segments[0].frames[4].length < r.segments[0].frames[0].length
+    let .Some(g) = r.iri_graph else { fail BadIndexFixture {} }
+    assert g.iris.len() == 5 && g.quads.len() == 2 && g.quads[0].graph == .None
+    assert g.quads[1].graph is .Some(id) && g.iris[id] == "g"
+    assert g.iris[g.quads[1].subject] == "é" && g.iris[g.quads[1].predicate] == "ê"
+    assert g.iris[g.quads[0].object] == "ê" && g.iris[g.quads[0].subject] == "a"
+    assert g.empty_graphs.len() == 1 && g.iris[g.empty_graphs[0]] == "empty"
+    assert g.annotations.len() == 2 && g.annotations[0].count == 10 && g.annotations[1].count == 2
+    let direct = Writer.new()
+    direct.iri_graph(g)?
+    let _ = direct.commit()
+    assert read_sound(direct.finish(), ReadOptions {})?.content_digest == r.content_digest
+}
+
+test "writer rejects undefined ids and repeated annotation aliases before emitting the dictionary" {
+    let w = Writer.new()
+    let a = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    let b = Quad { subject: 0, predicate: 3, object: 2, graph: .None }
+    let g = IriGraph { iris: ["s", "p", "o"], quads: [b] }
+    assert try { w.iri_graph(g)? } is .Err(_)
+    g.iris.push("p")
+    g.annotations.push(Annotation { row: a, count: 1 })
+    g.annotations.push(Annotation { row: b, count: 2 })
+    assert try { w.iri_graph(g)? } is .Err(_)
+    assert w.finish() == PLAIN
+}
+
+test "P7 minimal and torn reads encode every field with the second only reader claim" {
+    let w = Writer.new()
+    let _ = w.commit()
+    let file = w.finish()
+    let opts = ReadOptions { capacity: Capacity {
+        decoded_bytes_per_read: 68719476736, items_per_read: 67108864,
+        rebuilt_bytes_per_read: 137438953472, formed_bytes_per_read: 137438953472,
+    } }
+    let expected = std.bytes.Bytes.new()
+    expected.push_bytes(std.enc.hex_decode_vec("870103808b1a040000001a040000001bffffffffffffffff1bffffffffffffffff1a040000001b00000010000000001a040000001b00000020000000001b00000020000000001b0000002000000000018101828080")?)
+    assert expected.len() == 85
+    expected.push_bytes(std.enc.hex_decode_vec("870281920000187d810182025820")?)
+    expected.push_bytes(gts.hash.Contexts.new().header_id(PLAIN))
+    expected.push_bytes(std.enc.hex_decode_vec("820203820201810101030101008085f4820205820205820205810182025820")?)
+    let empty = std.enc.hex_decode_vec("bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e")?
+    expected.push_bytes(empty)
+    expected.push_bytes(std.enc.hex_decode_vec("818b010b187282020e0181018101808102808080")?)
+    assert expected.len() == 85 + 3 + 126
+    for torn in [false,true] {
+        let record = std.bytes.Bytes.new()
+        record.push_bytes(expected)
+        if torn {
+            append(mut file,b"\x8b\x02\x0e")
+            record.push_bytes(std.enc.hex_decode_vec("8187098101810181018202187d8202038101")?)
+        } else { record.push_byte(0x80) }
+        record.push_bytes(b"\x82\x02\x58\x20")
+        record.push_bytes(empty)
+        record.push_bytes(b"\x82\x01\x00")
+        if torn { record.push_bytes(b"\x05\x01") } else { record.push_bytes(b"\x02\x00") }
+        let actual = std.bytes.Bytes.new()
+        let r = read(file,opts)?
+        r.encode(mut actual)?
+        assert actual.len() == (if torn { 273 } else { 256 })
+        assert actual.view_of() == record.view_of()
+    }
+}
+
+test "P7 payload damage and a healed commit preserve the empty fold and leave one frame out" {
+    let w = Writer.new()
+    let entries = std.bytes.Bytes.new()
+    let c = describe_unit(w.keys.unit_digest(b"x"),1,mut entries)
+    let _ = emit(mut w,CHUNK,c,b"x")
+    let first = w.out.len()
+    let _ = w.commit()
+    let second = w.out.len()
+    let _ = w.commit()
+    let bytes = w.finish()
+    bytes[first-36] ^= 1
+    bytes[second-2] ^= 1
+    let r = read(bytes,ReadOptions {})?
+    let s = r.segments[0]
+    assert s.anchored_frames == 3 && s.committed_frames == 3 && s.integrity == .Damaged
+    assert r.end == .AtValidCommit && r.left_out == 1 && r.visible.complete()
+    assert s.frames[0].link == .Linked && s.frames[0].fold == .Opaque(.Damaged)
+    assert s.frames[1].link == .Healed && s.frames[2].link == .Linked
+    for i in 0..3 {
+        let f = s.frames[i]
+        if i > 0 { assert f.payload == .Verified && f.fold == .NotContent }
+        if i == 2 { assert f.findings.is_empty() }
+        else {
+            assert f.findings.len() == 1
+            let finding = f.findings[0]
+            assert finding.position == .Some(i+1) && finding.offset == .Some(f.offset) && finding.length == .Some(f.length)
+            if i == 0 { assert finding.code == .DamagedFrame && finding.reason == .Some(.PayloadDigest) }
+            else { assert finding.code == .HealedLink && finding.reason == .None }
+        }
+    }
+    let .Present(digest) = r.content_digest else {
+        assert false
+        return
+    }
+    assert std.enc.hex_str(digest) == "bf4b40a613c1cc97ababeccefc1c1c810dde52818d8928603f2180376f06fb5e"
+}
+
+test "P1 a full parity span before a direct target consumes no reference ordinal" {
+    let w = Writer.with_references()
+    let _ = w.blob(Vec.filled(SPAN_MAX,0x5au8),.None)
+    let _ = w.blob(b"target",.None)
+    let _ = w.blob(b"target",.None)
+    let _ = w.commit()
+    let bytes = w.finish_with_parity()
+    let report = read_sound(bytes,ReadOptions {})?
+    let frames = report.segments[0].frames
+    assert frames[1].frame_type == .Some(PARITY) && frames[1].transparent
+    assert frames[2].verified[0].bytes == b"target"
+    let ref = frames[3]
+    assert ref.payload == .Verified && ref.verified[0].bytes == b"target"
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker,bytes,ref.offset,ref.offset+ref.length,REGISTRY_VERSION,0)
+    assert bytes[e.at[7]..e.at[9]] == b"\x82\x03\x01\x40"
+    assert report.segments[0].committed_frames == 4
+}

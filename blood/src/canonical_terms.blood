@@ -1,0 +1,123 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+priv fn literal_fields(
+    mut out: std.bytes.Bytes, file: Dataset, ids: [u64], terms: [OrderedTerm], mut table: Map<u64, u64>,
+) {
+    let datatypes: Vec<u64> = []
+    let languages: Vec<u64> = []
+    put_array(mut out, terms.len())
+    for term in terms {
+        if file.names.keys_view()[term.symbol].literal is .Some(t) {
+            put_uint(mut out, t.form)
+            if t.form == 1 {
+                datatypes.push(ids[t.qualifier])
+            } else {
+                let index = table.get_cloned(t.qualifier) ?? table.len()
+                if index == table.len() { table.insert(t.qualifier, index) }
+                languages.push(index)
+            }
+        } else { assert false }
+    }
+    put_array(mut out, datatypes.len())
+    for id in datatypes { put_uint(mut out, id) }
+    put_array(mut out, languages.len())
+    for id in languages { put_uint(mut out, id) }
+}
+
+/// One run starts a fresh front coding group. The language table
+/// instead spans all the runs in a terms frame in first-use order.
+priv fn put_term_run(
+    mut out: std.bytes.Bytes, file: Dataset, ids: [u64], terms: [OrderedTerm], mut table: Map<u64, u64>,
+) {
+    let kind = terms[0].kind
+    let widths: [u64; 8] = [0, 4, 7, 2, 4, 6, 2, 3]
+    put_array(mut out, widths[kind])
+    put_uint(mut out, kind)
+    let names = file.names.keys_view()
+    if kind == 1 || kind == 2 {
+        let text: Vec<str> = []
+        for term in terms {
+            let name = names[term.symbol]
+            if name.literal is .Some(t) { text.push(file.texts.keys_view()[t.lexical].clone()) }
+            else { text.push(name.text.clone()) }
+        }
+        put_front(mut out, text, 64)
+    } else if kind == 3 {
+        put_array(mut out, terms.len())
+        for term in terms { put_bytes(mut out, term.key) }
+    } else if kind == 4 {
+        for column in 0..3 {
+            put_array(mut out, terms.len())
+            for term in terms {
+                if names[term.symbol].triple is .Some(t) {
+                    let slots = [t.subject, t.predicate, t.object]
+                    put_uint(mut out, ids[slots[column]])
+                } else { assert false }
+            }
+        }
+    } else if kind == 6 {
+        put_array(mut out, terms.len())
+        for term in terms {
+            if file.typed.get_view(term.symbol) is .Some(t) { put_typed_value(mut out, t) }
+            else { assert false }
+        }
+    } else {
+        put_array(mut out, terms.len())
+        for term in terms { put_bytes(mut out, term.key) }
+        put_array(mut out, terms.len())
+        for term in terms { put_uint(mut out, term.length) }
+    }
+    if kind == 2 || kind == 5 { literal_fields(mut out, file, ids, terms, mut table) }
+}
+
+priv fn dictionary_frame(mut w: Writer, file: Dataset, ids: [u64], terms: [OrderedTerm]) {
+    let runs: Vec<(u64, u64)> = []
+    for term in terms { push_run(mut runs, term.kind) }
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 4)
+    put_uint(mut c, w.term_base)
+    put_array(mut c, runs.len())
+    let p = std.bytes.Bytes.new()
+    put_array(mut p, 2)
+    put_array(mut p, runs.len())
+    let table: Map<u64, u64> = Map.new()
+    let start: u64 = 0
+    for run in runs {
+        put_array(mut c, 2)
+        put_uint(mut c, run.0)
+        put_uint(mut c, run.1)
+        let end = start + run.1
+        put_term_run(mut p, file, ids, terms[start..end], mut table)
+        start = end
+    }
+    put_uint(mut c, 1)
+    put_uint(mut c, 64)
+    put_array(mut p, table.len())
+    for id in table.keys_view() {
+        let language = file.texts.keys_view()[id]
+        put(mut p, gts.cbor.TEXT, language.len())
+        p.push_str(language)
+    }
+    let _ = emit(mut w, 1, c, p)
+    w.term_base += terms.len()
+}
+
+priv fn write_dictionary(mut w: Writer, file: Dataset, dict: CanonicalDictionary) {
+    let start: u64 = 0
+    let size: u64 = 0
+    for i in 0..dict.terms.len() {
+        let cost = dict.terms[i].cost
+        if i > start && size + cost > TERM_BUDGET {
+            dictionary_frame(mut w, file, dict.ids, dict.terms[start..i])
+            start = i
+            size = 0
+        }
+        size += cost
+    }
+    if start < dict.terms.len() { dictionary_frame(mut w, file, dict.ids, dict.terms[start..]) }
+}

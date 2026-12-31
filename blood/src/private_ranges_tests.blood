@@ -1,0 +1,345 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+priv layer RangeSource.Unasked: RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> {
+        assert false
+        .None
+    }
+}
+
+/// Answers every request with one byte less than it names.
+priv layer RangeSource.Short(data: [u8]): RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> { .Some(data[offset..offset + length - 1].to_vec()) }
+}
+
+/// Holds back every range that starts at one offset.
+priv layer RangeSource.Without(data: [u8], held: u64): RangeSource {
+    fn fetch(offset: u64, length: u64) -> Option<Vec<u8>> {
+        if offset == held { return .None }
+        .Some(data[offset..offset + length].to_vec())
+    }
+}
+
+priv struct SealedExample {
+    file: Vec<u8>
+    refs: Vec<PrivateExtent>
+    boot: PrivateBootstrap
+    selection: PrivateSelection
+    bodies: Vec<Vec<u8>>
+}
+
+priv fn put_extent(mut b: std.bytes.Bytes, e: PrivateExtent) {
+    put_array(mut b, 6)
+    put_bytes(mut b, e.name)
+    for n in [e.place, e.encoded, e.decoded, e.ordinal] { put_uint(mut b, n) }
+    put_bytes(mut b, e.predecessor)
+}
+
+priv fn put_choice(mut b: std.bytes.Bytes, id: [u8; 32]) {
+    b.push_bytes(b"\x82\x01")
+    put_bytes(mut b, id)
+}
+
+/// A keys frame, the manifest, the authority, the root and a commit. `change` alters
+/// one field that the root gives: 1 the ordinal of the manifest, 2 its distance,
+/// 3 its pin, 4 its predecessor, 5 its length and 6 the role of the authority.
+priv fn publication(change: u64) -> SealedExample fails { SealRefusal } {
+    let sk: [u8; 32] = [3; 32]
+    let id: [u8; 32] = [9; 32]
+    let w = Writer.new()
+    let hashes = gts.hash.Contexts.new()
+    let refs: Vec<PrivateExtent> = []
+    let bodies: Vec<Vec<u8>> = [b"\x82\x02\x81\x05".to_vec(), b"\x82\x03\x41\x07".to_vec()]
+    if change == 6 { bodies[1][1] = 2 }
+    let opener = w.last
+    let start = w.out.len()
+    write_key(mut w, id, b"private", 0, b"")
+    refs.push(PrivateExtent {
+        name: w.last, place: start, encoded: w.out.len() - start, decoded: 47, ordinal: 0, predecessor: opener,
+    })
+    let first = refs[0]
+    for i in 0..3 {
+        if i == 2 {
+            let body = std.bytes.Bytes.new()
+            body.push_bytes(b"\x82\x01\x89\x01")
+            put_bytes(mut body, [6u8; 32])
+            put_bytes(mut body, [7u8; 32])
+            put_choice(mut body, [8; 32])
+            body.push_bytes(b"\x82\x01\x01\x82\x01")
+            put_bytes(mut body, [5u8; 32])
+            body.push_bytes(b"\x83\x01\x81\x00\x80")
+            for j in 1..3 {
+                let e = refs[j]
+                e.place = w.out.len() - e.place
+                if j == 1 {
+                    if change == 1 { e.ordinal = 3 }
+                    if change == 2 { e.place = e.encoded - 1 }
+                    if change == 3 { e.name[0] ^= 1 }
+                    if change == 4 { e.predecessor[0] ^= 1 }
+                    if change == 5 { e.decoded += 1 }
+                } else { body.push_bytes(b"\x82\x02") }
+                put_extent(mut body, e)
+            }
+            bodies.push(body.into_vec())
+        }
+        let body = bodies[i].clone()
+        let previous = w.last
+        let from = w.out.len()
+        let record = sealed_record(hashes, 11, b"\x80", body)?
+        let stored = record.len() + 16
+        write_seal(mut w, sk, id, b"private", move record)
+        refs.push(PrivateExtent {
+            name: hashes.payload_digest(body), place: from, encoded: w.out.len() - from, decoded: body.len(),
+            ordinal: i + 1, predecessor: previous,
+        })
+        // The setup names the first sealed frame by its identifier and its ciphertext length.
+        if i == 0 { first = PrivateExtent { name: w.last, decoded: stored, ..refs[1] } }
+    }
+    let commit = w.commit()
+    let file = w.finish()
+    let boot = PrivateBootstrap {
+        representation: b"one".to_vec(), opener, key_id: id, context: b"private".to_vec(), audience: [6; 32],
+        publication_commit: commit, root: refs[3], keys: refs[0], first_use: first,
+    }
+    let selection = PrivateSelection {
+        history: [7; 32], state: [8; 32], variant: 1, quad_count: 1, dataset_digest: [5; 32],
+        capabilities: b"\x83\x01\x81\x00\x80".to_vec(),
+    }
+    SealedExample { file: move file, refs: move refs, boot: move boot, selection: move selection, bodies: move bodies }
+}
+
+priv fn encoded_bootstrap(b: PrivateBootstrap) -> std.bytes.Bytes {
+    let d = std.bytes.Bytes.new()
+    d.push_bytes(b"\x89\x01")
+    put_bytes(mut d, b.representation)
+    put_bytes(mut d, b.opener)
+    put_bytes(mut d, b.key_id)
+    put_bytes(mut d, b.context)
+    put_bytes(mut d, b.audience)
+    put_bytes(mut d, b.publication_commit)
+    put_extent(mut d, b.root)
+    put_array(mut d, 2)
+    put_extent(mut d, b.keys)
+    put_extent(mut d, b.first_use)
+    d
+}
+
+priv fn cold_failure(p: SealedExample, b: PrivateBootstrap, opener: [u8; 32], limits: SnapshotLimits) -> Option<SnapshotFailure> {
+    provide { RangeSource.Bytes(p.file) } {
+        let _ = PrivateRead.cold(b.clone(), p.file.len(), opener, limits) catch { e => { return .Some(e) } }
+    }
+    .None
+}
+
+test "P8 a cold delegated query reads four ranges and a warm one three without the keys frame" {
+    let p = publication(0)?
+    let boot = PrivateBootstrap.parse(encoded_bootstrap(p.boot), 8)?
+    assert boot == p.boot
+    let access = PrivateAccess { principal: "reader", policy_generation: 4, key_generation: 5 }
+    let span: Vec<(u64, u64)> = []
+    for e in p.refs { span.push((e.place, e.encoded)) }
+    provide { RangeSource.Bytes(p.file) } {
+        let r = PrivateRead.cold(boot.clone(), p.file.len(), boot.opener, SnapshotLimits {})?
+        assert r.work.ranges == [span[0], span[1]]
+        let setup = r.setup(access)
+        let blocks = r.delegated([3; 32], p.selection)?
+        defer blocks.wipe()
+        assert blocks.root == p.bodies[2] && blocks.authority == p.bodies[1] && blocks.manifest == p.bodies[0]
+        // The first use holds the manifest and is read once.
+        assert r.work.ranges == [span[0], span[1], span[3], span[2]]
+        assert r.work.decoded == p.bodies[0].len() + p.bodies[1].len() + p.bodies[2].len()
+        let warm = setup.reuse(boot.clone(), p.file.len(), access, true, SnapshotLimits {})?
+        let again = warm.delegated([3; 32], p.selection)?
+        defer again.wipe()
+        assert warm.work.ranges == [span[3], span[2], span[1]]
+        assert again.manifest == p.bodies[0] && r.work.physical - warm.work.physical == p.refs[0].encoded
+        // The located extent of the manifest is admitted although its frame was read for the setup.
+        let small = SnapshotLimits { decoded_bytes: r.work.decoded - 1 }
+        let q = PrivateRead.cold(boot.clone(), p.file.len(), boot.opener, small)?
+        assert try { q.delegated([3; 32], p.selection)? } is .Err(.Capacity)
+        assert q.work.ranges.len() == 4
+    }
+}
+
+test "P8 an admitted setup serves only the same access, representation, key table and references" {
+    let p = publication(0)?
+    let access = PrivateAccess { principal: "reader", policy_generation: 4, key_generation: 5 }
+    let size = p.file.len()
+    let r = provide { RangeSource.Bytes(p.file) } { PrivateRead.cold(p.boot.clone(), size, p.boot.opener, SnapshotLimits {})? }
+    let setup = r.setup(access)
+    let wrong: u64 = 0
+    for i in 0..14 {
+        let b = p.boot.clone()
+        let a = access.clone()
+        match i {
+            1 => { b.representation = b"two".to_vec() }
+            2 => { b.opener[0] ^= 1 }
+            3 => { b.key_id[0] ^= 1 }
+            4 => { b.context = b"other".to_vec() }
+            5 => { b.audience[0] ^= 1 }
+            6 => { b.keys.name[0] ^= 1 }
+            7 => { b.keys.decoded += 1 }
+            8 => { b.first_use.ordinal += 1 }
+            9 => { b.first_use.predecessor[0] ^= 1 }
+            10 => { a.principal = "other" }
+            11 => { a.policy_generation += 1 }
+            12 => { a.key_generation += 1 }
+            _ => {}
+        }
+        let result = try { setup.reuse(b, size, a, i != 13, SnapshotLimits {})? }
+        let right = if i == 0 { result is .Ok(_) } else { result is .Err(.Selector) }
+        if !right { wrong |= 1 << i }
+    }
+    assert wrong == 0
+}
+
+test "P8 a private reference outside its schema or extent is refused before any request" {
+    let p = publication(0)?
+    let good = encoded_bootstrap(p.boot)
+    assert try { PrivateBootstrap.parse(good, 2)? } is .Err(.Structure)
+    assert try { PrivateBootstrap.parse(good.view_of()[..good.len() - 1], 8)? } is .Err(.Structure)
+    let long = good.clone()
+    long.push_byte(0)
+    assert try { PrivateBootstrap.parse(long, 8)? } is .Err(.Structure)
+    let empty = p.boot.clone()
+    empty.representation = []
+    assert try { PrivateBootstrap.parse(encoded_bootstrap(empty), 8)? } is .Err(.Structure)
+    // The ordinal of the last reference stands before its 34 digest bytes: a bool, a negative
+    // number and a half are no unsigned integer, and a digest of 31 bytes is no digest.
+    let at = good.len() - 35
+    assert good.byte(at) == 1
+    for value in [b"\xf5".to_vec(), b"\x20".to_vec(), b"\xf9\x38\x00".to_vec()] {
+        let d = std.bytes.Bytes.new()
+        d.push_bytes(good.view_of()[..at])
+        d.push_bytes(value)
+        d.push_bytes(good.view_of()[at + 1..])
+        assert try { PrivateBootstrap.parse(d, 8)? } is .Err(.Structure)
+    }
+    let short = std.bytes.Bytes.new()
+    short.push_bytes(good.view_of()[..at + 1])
+    put_bytes(mut short, [0u8; 31])
+    assert try { PrivateBootstrap.parse(short, 8)? } is .Err(.Structure)
+    let size = p.file.len()
+    let wrong: u64 = 0
+    provide { RangeSource.Unasked } {
+        for i in 0..8 {
+            let b = p.boot.clone()
+            let limits = SnapshotLimits {}
+            match i {
+                0 => { b.root.encoded = 0 }
+                1 => { b.root.place = std.u64.MAX }
+                2 => { b.root.encoded = std.u64.MAX }
+                3 => { b.root.encoded = size - b.root.place + 1 }
+                4 => { b.keys.place = size + 1 }
+                5 => { b.first_use.encoded = 0 }
+                6 => { limits.encoded_per_frame = b.root.encoded - 1 }
+                _ => { limits.decoded_per_frame = b.root.decoded - 1 }
+            }
+            let result = try { PrivateRead.cold(b, size, p.boot.opener, limits)? }
+            let right = if i < 6 { result is .Err(.Extent) } else { result is .Err(.Capacity) }
+            if !right { wrong |= 1 << i }
+        }
+    }
+    assert wrong == 0
+}
+
+test "P8 a cold setup checks the chain from the opener, the key table and both frames" {
+    let p = publication(0)?
+    assert cold_failure(p, p.boot, p.boot.opener, SnapshotLimits {}) == .None
+    assert cold_failure(p, p.boot, [0; 32], SnapshotLimits {}) == .Some(.Identity)
+    let wrong: u64 = 0
+    for i in 0..12 {
+        let b = p.boot.clone()
+        match i {
+            0 => { b.keys.name[0] ^= 1 }
+            1 => { b.keys.predecessor[0] ^= 1 }
+            2 => { b.keys.decoded += 1 }
+            3 => { b.keys.ordinal = 1 }
+            4 => { b.first_use.name[0] ^= 1 }
+            5 => { b.first_use.predecessor[0] ^= 1 }
+            6 => { b.first_use.decoded += 1 }
+            7 => { b.first_use.ordinal = 2 }
+            8 => { b.first_use.place += 1 }
+            9 => { b.key_id[0] ^= 1 }
+            10 => { b.context = b"privatf".to_vec() }
+            _ => { b.keys.encoded -= 1 }
+        }
+        if cold_failure(p, b, p.boot.opener, SnapshotLimits {}) != .Some(.Identity) { wrong |= 1 << i }
+    }
+    assert wrong == 0
+    // A damaged ciphertext is found without a key, and a short response is no evidence.
+    let q = publication(0)?
+    q.file[q.refs[1].place + q.refs[1].encoded - 60] ^= 1
+    assert cold_failure(q, q.boot, q.boot.opener, SnapshotLimits {}) == .Some(.Identity)
+    provide { RangeSource.Short(p.file) } {
+        assert try { PrivateRead.cold(p.boot.clone(), p.file.len(), p.boot.opener, SnapshotLimits {})? } is .Err(.Identity)
+    }
+}
+
+test "P8 a located block must match its place, predecessor, ordinal, length, pin, role and key" {
+    let outcomes: [Option<SnapshotFailure>] = [
+        .None, .Some(.Structure), .Some(.Extent), .Some(.Identity), .Some(.Identity), .Some(.Identity), .Some(.Structure),
+    ]
+    let wrong: u64 = 0
+    for change in 0..7 {
+        let p = publication(change)?
+        provide { RangeSource.Bytes(p.file) } {
+            let r = PrivateRead.cold(p.boot.clone(), p.file.len(), p.boot.opener, SnapshotLimits {})?
+            let found: Option<SnapshotFailure> = match try { r.delegated([3; 32], p.selection)? } {
+                .Ok(_) => .None
+                .Err(e) => .Some(e)
+            }
+            if found != outcomes[change] { wrong |= 1 << change }
+        }
+    }
+    assert wrong == 0
+    let p = publication(0)?
+    // A block that cannot be read is no failure of the block.
+    provide { RangeSource.Without(p.file, p.refs[2].place) } {
+        let r = PrivateRead.cold(p.boot.clone(), p.file.len(), p.boot.opener, SnapshotLimits {})?
+        assert try { r.delegated([3; 32], p.selection)? } is .Err(.Withheld)
+        assert r.work.withheld == 1 && r.work.ranges.len() == 4
+    }
+    provide { RangeSource.Bytes(p.file) } {
+        for i in 0..8 {
+            let r = PrivateRead.cold(p.boot.clone(), p.file.len(), p.boot.opener, SnapshotLimits {})?
+            let s = PrivateSelection { capabilities: p.selection.capabilities.clone(), ..p.selection }
+            match i {
+                0 => { s.history[0] ^= 1 }
+                1 => { s.state[0] ^= 1 }
+                2 => { s.variant = 2 }
+                3 => { s.quad_count = 2 }
+                4 => { s.dataset_digest[0] ^= 1 }
+                5 => { s.capabilities[1] = 2 }
+                6 => { r.bootstrap.audience[0] ^= 1 }
+                _ => {}
+            }
+            let result = try { r.delegated(if i == 7 { [4; 32] } else { [3; 32] }, s)? }
+            assert r.work.ranges.len() == 3
+            if i == 7 { assert result is .Err(.Identity) } else { assert result is .Err(.Selector) }
+        }
+    }
+}
+
+test "P8 every byte of a private frame is checked before its block is used" {
+    let p = publication(0)?
+    let accepted: Vec<u64> = []
+    for e in p.refs {
+        for i in e.place..e.place + e.encoded {
+            p.file[i] ^= 1
+            provide { RangeSource.Bytes(p.file) } {
+                let result = try {
+                    let r = PrivateRead.cold(p.boot.clone(), p.file.len(), p.boot.opener, SnapshotLimits {})?
+                    let blocks = r.delegated([3; 32], p.selection)?
+                    blocks.wipe()
+                }
+                if result is .Ok(_) { accepted.push(i) }
+            }
+            p.file[i] ^= 1
+        }
+    }
+    assert accepted.is_empty()
+}

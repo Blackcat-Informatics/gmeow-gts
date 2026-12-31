@@ -14,6 +14,12 @@ from gts.v2.header import _reencode_header
 P1 = Path(__file__).resolve().parents[2] / "vectors" / "v2" / "P1"
 
 
+def _reader_version(name: str) -> int:
+    """The registry version of the reader that the record states (P7 1.1)."""
+    case = json.loads((P1 / f"{name}.json").read_text())["cases"][0]
+    return cbor2.loads(bytes.fromhex(case["read_result"]))[1]
+
+
 @pytest.mark.parametrize("name, index", [("header-minimal", 0), ("header-lineage", 1)])
 def test_header_round_trip_matches_corpus(name: str, index: int) -> None:
     case = json.loads((P1 / f"{name}.json").read_text())["cases"][0]
@@ -21,7 +27,7 @@ def test_header_round_trip_matches_corpus(name: str, index: int) -> None:
     read_result = cbor2.loads(bytes.fromhex(case["read_result"]))
     segment = read_result[-1][1][index]
     _, offset, length, _, (_, identifier), *_ = segment
-    decoded = decode_header(data, offset)
+    decoded = decode_header(data, offset, reader_version=read_result[1])
     assert decoded.identifier == identifier
     assert decoded.next_offset == offset + length
     # The stored opener declares registry version 1: reader input that only the
@@ -51,14 +57,18 @@ def test_malformed_header_reports_first_violation(
     name: str, item_offset: int, reason: str, byte_offset: int
 ) -> None:
     with pytest.raises(HeaderError) as error:
-        decode_header((P1 / f"{name}.bin").read_bytes(), item_offset)
+        decode_header(
+            (P1 / f"{name}.bin").read_bytes(),
+            item_offset,
+            reader_version=_reader_version(name),
+        )
     assert error.value.reason == reason
     assert error.value.offset == byte_offset
 
 
 def test_unknown_hash_in_newer_registry_preserves_header_fields() -> None:
     data = (P1 / "header-hash-newer.bin").read_bytes()
-    decoded = decode_header(data)
+    decoded = decode_header(data, reader_version=_reader_version("header-hash-newer"))
     assert decoded.identifier is None
     assert decoded.header.registry_version == 2
     assert decoded.header.hash_algorithm == 9

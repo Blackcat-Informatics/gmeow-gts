@@ -1,0 +1,208 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Retain offsets into the source without copying the signature value.
+@derive(Copy)
+priv struct Signer {
+    algorithm: u64
+    key_id: gts.cbor.Span
+    value: gts.cbor.Span
+}
+
+/// The first decisive outcome of P6 §6.2, independent of trust and links.
+@derive(Copy, Eq, Show)
+pub enum SignatureStatus {
+    Valid
+    UnknownAlgorithm
+    KeyNotHeld
+    KeyMismatch
+    ValueLength
+    ClassicalFailed
+    PostQuantumFailed
+}
+
+/// The P2 reason that accompanies the status. A valid signature has none.
+pub fn SignatureStatus.reason(s: SignatureStatus) -> Option<Reason> {
+    match s {
+        .Valid => .None
+        .UnknownAlgorithm => .Some(.UnknownSignatureAlgorithm)
+        .KeyNotHeld => .Some(.KeyNotHeld)
+        .KeyMismatch => .Some(.KeyMismatch)
+        .ValueLength => .Some(.ValueLength)
+        .ClassicalFailed => .Some(.CompositeClassicalFailed)
+        .PostQuantumFailed => .Some(.CompositePostQuantumFailed)
+    }
+}
+
+/// The P2 `signature_status` code, namely valid, invalid or unverified.
+pub fn SignatureStatus.code(s: SignatureStatus) -> u64 {
+    match s {
+        .Valid => 1
+        .UnknownAlgorithm | .KeyNotHeld => 3
+        _ => 2
+    }
+}
+
+/// How many of the counted frames of a segment a trusted signature covers.
+@derive(Copy, Eq, Show)
+pub enum Authenticity {
+    Authenticated
+    PartlyAuthenticated
+    Unauthenticated
+}
+
+/// The P2 `authenticity_state` code.
+pub fn Authenticity.code(a: Authenticity) -> u64 {
+    match a {
+        .Authenticated => 1
+        .PartlyAuthenticated => 2
+        .Unauthenticated => 3
+    }
+}
+
+/// Coverage is a half-open interval of ordinary positions. Even a valid
+/// signature can have empty coverage or authenticate no frame.
+@derive(Eq, Show)
+pub struct SignatureResult {
+    pub status: SignatureStatus
+    pub algorithm: u64
+    pub key_id: [u8; 32]
+    pub ordinary_position: u64
+    pub coverage_first: u64
+    pub coverage_end: u64
+    pub authenticated: bool
+}
+
+/// Append the seven fields of a P6 signature_result in wire order.
+pub fn SignatureResult.encode(s: SignatureResult, mut out: std.bytes.Bytes) {
+    put_array(mut out, 7)
+    put_uint(mut out, s.status.code())
+    encode_option(mut out, match s.status.reason() { .Some(r) => Option.Some(r.code()), .None => .None })
+    put_uint(mut out, s.algorithm)
+    put_bytes(mut out, s.key_id)
+    put_uint(mut out, s.coverage_first)
+    put_uint(mut out, s.coverage_end)
+    put_bool(mut out, s.authenticated)
+}
+
+const COMPOSITE_LABEL: [u8; 30] = b"COMPSIG-MLDSA65-Ed25519-SHA512"
+
+/// P6 §2 subject for algorithm 2. The effective frame identifier can
+/// differ from the stored identifier after healing.
+pub fn signature_subject(id: [u8; 32], header: [u8; 32], frame: [u8; 32]) -> std.bytes.Bytes {
+    let subject = std.bytes.Bytes.new()
+    put_array(mut subject, 4)
+    put_uint(mut subject, 2)
+    put_bytes(mut subject, id)
+    put_bytes(mut subject, header)
+    put_bytes(mut subject, frame)
+    subject
+}
+
+/// The P6 message for a composite key, opener and effective frame.
+pub fn signature_message(id: [u8; 32], header: [u8; 32], frame: [u8; 32]) -> [u8; 32] {
+    let subject = signature_subject(id, header, frame)
+    let hash = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 signature subject"))
+    hash.update(subject)
+    hash.finish()
+}
+
+/// RFC 10073 §2.2, with an empty application context.
+pub fn composite_representative(message: [u8; 32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"CompositeAlgorithmSignatures2025")
+    out.push_bytes(COMPOSITE_LABEL)
+    out.push_byte(0)
+    out.push_bytes(std.crypto.sha512(message))
+    out
+}
+
+priv fn verify_signature(
+    mut v: Verifier, algorithm: u64, id: [u8; 32], header: [u8; 32], frame: [u8; 32], sig: [u8],
+) -> SignatureStatus needs { ReadSignal } fails { ReadStopped } {
+    if algorithm != 2 { return .UnknownAlgorithm }
+    let .Some(held) = v.held.get_cloned(digest_key(id)) else { return .KeyNotHeld }
+    let .Some(index) = held else { return .KeyMismatch }
+    if v.keys.held_keys[index].public_key.len() != 1984 || sig.len() != 3373 { return .ValueLength }
+    check_signal()?
+    crypto_debit(mut v, 68, .SignatureVerification)?
+    let message = signature_message(id, header, frame)
+    let input = composite_representative(message)
+    let key = v.keys.held_keys[index].public_key
+    if ed_strict(key[1952..], input, sig[3309..]) != .Valid { return .ClassicalFailed }
+    if !ml_verify(key[..1952], input, sig[..3309], COMPOSITE_LABEL) { return .PostQuantumFailed }
+    .Valid
+}
+
+/// A reverse pass takes the union of authenticating intervals. A signed
+/// valid commit binds all earlier linked identifiers through its root,
+/// including those across a break. A broken frame itself never qualifies.
+priv fn authenticate_frames(mut s: Segment) {
+    let through_root = false
+    let first = s.ordinals.len()
+    let counted: u64 = 0
+    for j in 0..s.ordinals.len() {
+        let ordinal = s.ordinals.len() - 1 - j
+        let i = s.ordinals[ordinal]
+        let kind = s.report.frames[i].frame_type
+        for result in s.report.frames[i].signatures {
+            if !result.authenticated { continue }
+            first = std.num.min(first, result.coverage_first)
+            if kind == .Some(COMMIT) { through_root = true }
+        }
+        let bound = s.report.frames[i].link != .Broken && (through_root || ordinal >= first)
+        s.report.frames[i].authenticated = bound
+        if kind == .Some(INDEX) || kind == .Some(STRUCTURAL_INDEX) { continue }
+        counted += 1
+        if bound { s.report.authenticated_frames += 1 }
+    }
+    if s.report.authenticated_frames > 0 {
+        s.report.authenticity = if counted == s.report.authenticated_frames { .Authenticated } else { .PartlyAuthenticated }
+    }
+}
+
+priv fn verify_records(
+    d: [u8], signers: [Signer], header: [u8; 32], frame: [u8; 32], ordinal: u64, first: u64,
+    eligible: bool, mut f: FrameReport, mut v: Verifier,
+) needs { ReadSignal } fails { ReadStopped } {
+    let linked = f.link != .Broken
+    for signer in signers {
+        let id = stored_id(d, signer.key_id)
+        let value = d[signer.value.from..signer.value.to]
+        let status = verify_signature(mut v, signer.algorithm, id, header, frame, value)?
+        let covered = linked && status == .Valid
+        f.signatures.push(SignatureResult {
+            status, algorithm: signer.algorithm, key_id: id, ordinary_position: ordinal,
+            coverage_first: if covered { first } else { ordinal },
+            coverage_end: if covered { ordinal + 1 } else { ordinal },
+            authenticated: covered && eligible && v.trusted.get_cloned(digest_key(id)) == .Some(true),
+        })
+        if status == .Valid { continue }
+        let position = f.position
+        f.findings.push(Finding {
+            code: if status.code() == 3 { .SignatureUnverified } else { .SignatureInvalid },
+            reason: status.reason(), subject: .Some(.SignatureAlgorithm(signer.algorithm)),
+            position: .Some(position), step: 20,
+        })
+    }
+    sort_findings(mut f.findings)
+}
+
+/// R20 follows recovery. Neither algorithm used here is retired in registry 3.
+priv fn check_signatures_of_segment(d: [u8], mut s: Segment, mut v: Verifier) needs { ReadSignal } fails { ReadStopped } {
+    let first: u64 = 0
+    for ordinal in 0..s.ordinals.len() {
+        let i = s.ordinals[ordinal]
+        let linked = s.report.frames[i].link != .Broken
+        if !linked { first = ordinal + 1 }
+        else if s.states[i].detached { first = ordinal }
+        if s.states[i].envelope.signers.is_empty() { continue }
+        let .Some(frame) = s.report.frames[i].effective_identifier else { continue }
+        let eligible = s.report.frames[i].frame_type != .Some(COMMIT) || s.states[i].valid_commit
+        verify_records(d, s.states[i].envelope.signers, s.id, frame, ordinal, first, eligible,
+            mut s.report.frames[i], mut v)?
+    }
+    authenticate_frames(mut s)
+}

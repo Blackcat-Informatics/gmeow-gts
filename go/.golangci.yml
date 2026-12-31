@@ -23,7 +23,7 @@ linters:
     - staticcheck
     - unconvert
 
-  # Evaluated during issue #142 but intentionally not enabled:
+  # Evaluated but intentionally not enabled:
   # - contextcheck/noctx: current public APIs accept nil contexts and normalize
   #   to context.Background(); changing that needs an API/behavior decision.
   # - errorlint: flags existing tests and codec error assertions that should be

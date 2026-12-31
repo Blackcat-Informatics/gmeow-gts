@@ -1,0 +1,109 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+/// Persist exactly the supplied mutable ranges of the locked segment,
+/// in order. Flush the writes durably and return a fresh storage read.
+/// Any write, barrier or read failure returns None.
+/// Enforce the same live grant atomically with every write. On revocation
+/// reject delayed writes and fence publication until reconciliation.
+pub service ClearStorage {
+    fn exclusive() -> bool
+    fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>>
+}
+
+/// The outcome of a publication. After `Indeterminate` the caller must resolve the request with
+/// `retry_clear`.
+pub enum ClearPublication {
+    Committed(RecoveredImage)
+    Indeterminate
+}
+
+priv fn install_slot(mut image: Vec<u8>,source: [u8],slot: ClearSlot,mut changes: Vec<gts.cbor.Span>) {
+    for part in [gts.cbor.Span { from: slot.payload,to: slot.payload+slot.length },
+        gts.cbor.Span { from: slot.digest,to: slot.digest+32 },gts.cbor.Span { from: slot.id,to: slot.id+32 }] {
+        for i in part.from..part.to { image[i] = source[i] }
+        changes.push(part)
+    }
+}
+
+/// Authority held constant by the exclusive file lock. The protected
+/// prefix is the number of certified bytes within the working segment.
+@derive(Copy)
+pub struct ClearGrant {
+    pub release: [u8;32]
+    pub protected: u64
+    pub pages: u64
+}
+
+/// Publish a fresh authorized request while the caller holds the exclusive
+/// lock. Supply the verified post-barrier storage image and reserve the
+/// complete verification budget first. Resolve uncertain writes by retry_clear.
+/// Preflight errors precede all writes. No failure exposes tentative bytes.
+pub fn publish_clear(d: [u8],l: ClearLayout,u: ClearUpdate,grant: ClearGrant)
+    -> ClearPublication needs { ClearStorage } fails { RecoveryError } {
+    if !ClearStorage.exclusive() { fail .Unsupported }
+    if grant.release != l.release { fail .Denied }
+    if grant.pages < l.pages.len() { fail .Capacity }
+    let candidate = prepare_clear(d,l,u)?
+    let f = clear_file(d,l)?
+    let n = l.pages.len()
+    let pending = d.to_vec()
+    let changes: Vec<gts.cbor.Span> = []
+    let next = candidate.selected
+    for i in 0..n {
+        if next.generations[i] != next.generation { continue }
+        let slot = f.slots[next.banks[i]*(n+1)+i]
+        allow_mutation(slot.digest,grant.protected)?
+        install_slot(mut pending,candidate.segment,slot,mut changes)
+    }
+    let decision = f.slots[next.decision*(n+1)+n]
+    allow_mutation(decision.digest,grant.protected)?
+    if !changes.is_empty() {
+        let .Some(pages) = ClearStorage.persist(pending,changes,false) else { return .Indeterminate }
+        if !ClearStorage.exclusive() || pages != pending { return .Indeterminate }
+        changes.clear()
+    }
+    install_slot(mut pending,candidate.segment,decision,mut changes)
+    if pending != candidate.segment { return .Indeterminate }
+    let .Some(bytes) = ClearStorage.persist(pending,changes,true) else { return .Indeterminate }
+    let .Ok(state) = try { recover_clear(bytes,l)? } else { return .Indeterminate }
+    if !ClearStorage.exclusive() { return .Indeterminate }
+    if state.generation != next.generation || state.image != next.image || state.invocation != next.invocation
+        || state.request != next.request || state.decision != next.decision || state.banks != next.banks { return .Indeterminate }
+    .Committed(move state)
+}
+
+priv layer PageReadback(failure: u64,move writes: Shared<Atomic<u64>>): ClearStorage {
+    fn exclusive() -> bool { true }
+    fn persist(image: [u8],changes: [gts.cbor.Span],decision: bool) -> Option<Vec<u8>> {
+        let _ = writes.with { n => n.fetch_add(1,.Relaxed) }
+        if decision && failure == 3 || !decision && failure == 1 { return .None }
+        let stored = image.to_vec()
+        if decision && failure == 4 || !decision && failure == 2 { stored[changes[0].from] ^= 1 }
+        .Some(move stored)
+    }
+}
+
+test "P12 page verification gates decision writes and a no-op still publishes" {
+    let l = ClearLayout { release: [1;32],definition: [2;32],definition_bytes: 1,
+        initial: AssetPin.of([0u8,0]).digest,pages: [1,1],
+        fields: [StateField { id: 1,count: 2,first: 0,width: 8,stride: 8,maximum: 255 }] }
+    let initial = initialize_clear(l,[0,0])?
+    for i in 0..6 {
+        let writes = Shared.new_atomic(0u64)
+        defer writes.release_atomic()
+        let image: Vec<u8> = if i == 5 { [0,0] } else { [3,4] }
+        let u = ClearUpdate { expected: 0,invocation: [3;32],request: [4;32],image: move image }
+        let result = provide { PageReadback(i,writes.share()) } { publish_clear(initial,l,u,ClearGrant { release: l.release,protected: 0,pages: 2 })? }
+        let count = writes.with { n => n.load(.Acquire) }
+        assert count == (if i == 1 || i == 2 || i == 5 { 1 } else { 2 })
+        if i == 0 || i == 5 {
+            let .Committed(state) = result else { assert false }
+            assert state.generation == 1 && state.image == u.image
+            if i == 5 { assert state.banks == [0u64,0] }
+            else { assert state.banks == [1u64,1] }
+        } else { assert result is .Indeterminate }
+    }
+}

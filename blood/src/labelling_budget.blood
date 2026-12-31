@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+/// P7 §2.2. The credit travels through every fold of the read.
+/// The walk limit in L1 §8.3 is a separate quantity.
+priv struct LabellingCredit {
+    remaining: u64
+    weight: u64 = 0
+    file_units: u64 = 0
+    own_units: u64 = 0
+    stage: ReadStopped = .OwnFoldLabelling
+}
+
+priv fn debit(mut credit: LabellingCredit, n: u64) needs { ReadSignal } fails { ReadStopped } {
+    if n == 0 { return }
+    if ReadSignal.cancelled(.Some(credit.stage),false) { fail .Cancelled }
+    if n > credit.remaining { fail credit.stage }
+    credit.remaining -= n
+}
+
+priv fn debit_product(mut credit: LabellingCredit, a: u64, b: u64) needs { ReadSignal } fails { ReadStopped } {
+    if a == 0 || b == 0 { return }
+    if ReadSignal.cancelled(.Some(credit.stage),false) { fail .Cancelled }
+    charge_product(mut credit, a, b)?
+}
+
+priv fn charge_product(mut credit: LabellingCredit, a: u64, b: u64) fails { ReadStopped } {
+    if a != 0 && b > credit.remaining / a { fail credit.stage }
+    credit.remaining -= a * b
+}
+
+priv fn rounds(n: u64) -> u64 {
+    let count: u64 = 0
+    let remaining = n
+    while remaining > 1 {
+        count += 1
+        remaining = remaining / 2 + remaining % 2
+    }
+    count
+}
+
+/// Start cost of one line with every blank leaf free.
+priv fn start_cost(line: MaskedLine) -> u64 { 1 + blocks_of_eight(line.bytes.len()) }
+
+/// Per-item comparison terms for the one global final line sort.
+@derive(Copy)
+priv struct LineCost {
+    count: u64 = 0
+    scan: u64 = 0
+    weight: u64 = 0
+}
+
+priv fn include_line(mut cost: LineCost, size: u64) {
+    cost.weight = add(cost.weight, size)
+    cost.count += 1
+    cost.scan += 1 + blocks_of_eight(size)
+}
+
+priv fn final_debit(mut credit: LabellingCredit, cost: LineCost) needs { ReadSignal } fails { ReadStopped } {
+    debit_product(mut credit, 1 + rounds(cost.count), cost.scan)?
+}
+
+/// L1 §8.3 refusal. The source and node count identify the top component
+/// containing the first charge above both the allowance and the limit.
+pub struct LabellingLimit {
+    pub broken_by: Vec<FirstFailure>
+    pub source: Vec<u8>
+    pub nodes: u64
+    pub units: u64
+}
+
+/// The walk and the work credit have different schedules. Only the
+/// second pass makes walk charges. Each charge saturates before testing.
+@derive(Copy)
+priv struct Walk {
+    // The guarantee pass has its own bound, outside the limited walk.
+    guarantee_twins: u64 = 0
+    charges: WalkCharges = WalkCharges {}
+    limit: u64 = std.u64.MAX
+    units: u64 = 0
+}
+
+priv fn walk_charge(mut walk: Walk, n: u64) -> bool {
+    walk.units = add(walk.units, n)
+    walk.units <= walk.limit
+}

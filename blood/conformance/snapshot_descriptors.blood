@@ -1,0 +1,93 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn same_scope(a: std.json.Cursor,b: std.json.Cursor) -> bool fails { std.json.Bad } {
+    for key in ["source","variant","audience","dataset"] {
+        if a.field(key)?.raw()? != b.field(key)?.raw()? { return false }
+    }
+    true
+}
+
+priv fn read_offers(mut request: gts.DescriptorRequest, descriptors: std.json.Cursor, disabled: Vec<str>,
+    bindings: std.json.Cursor, selected: std.json.Cursor) fails { std.json.Bad } {
+    let items = descriptors
+    while items.next_elem()? is .Some(d) {
+        let name = d.field("id")?.as_str()?.clone()
+        if disabled.contains(name) { continue }
+        let requirement = d.field("requirement")?.as_u64()?
+        if request.invocation == "accelerator" && requirement == 1 { continue }
+        let binding = bindings.field(d.field("binding")?.as_str()?)?
+        let same = same_scope(binding,selected)?
+        let pin = binding.field("manifest")?.as_str()? == selected.field("manifest")?.as_str()?
+        let classes = d.field("serves")?
+        let serves: Vec<u64> = []
+        while classes.next_elem()? is .Some(v) { serves.push(v.as_u64()?) }
+        let bound: Option<u64> = if d.opt_field("bound")? is .Some(n) { .Some(n.as_u64()?) } else { .None }
+        let withheld = if d.opt_field("withheld")? is .Some(w) { w.as_bool()? } else { false }
+        let verified = d.field("verified")?.as_bool()? || d.field("attested")?.as_bool()?
+        request.offers.push(gts.DescriptorOffer { name: move name, kind: d.field("kind")?.as_u64()?,
+            revision: d.field("revision")?.as_u64()?, requirement, coverage: d.field("coverage")?.as_u64()?,
+            serves: move serves, same_binding: same && pin, trusted: verified, withheld,
+            valid_payload: d.field("payload")?.as_str()? == "ok", candidates: !query_slots(d.field("candidates")?)?.is_empty(),
+            witness: !query_slots(d.field("witnesses")?)?.is_empty(),
+            exclusion: d.field("covers_query")?.as_bool()?, bound })
+    }
+}
+
+priv fn logical_descriptors(mut out: std.bytes.Bytes, doc: std.json.Cursor, c: std.json.Cursor)
+    -> bool fails { std.json.Bad, BadExpectation } {
+    let bindings = doc.field("bindings")?
+    let selected = bindings.field(c.field("binding")?.as_str()?)?
+    let class: u64 = match c.field("query")?.field("class")?.as_str()? {
+        "pattern_scan" => 1
+        "label_lookup" => 2
+        "text_search" => 3
+        "count" => 4
+        "graph_summary" => 5
+        "ask" => 6
+        _ => { fail BadExpectation {} }
+    }
+    let request = gts.DescriptorRequest { invocation: c.field("invocation")?.as_str()?.clone(), class,
+        complete: c.field("core")?.as_str()? == "complete", rows: query_slots(c.field("core_rows")?)? }
+    if c.opt_field("discovery")? is .Some(d) { request.discovery = d.as_str()?.clone() }
+    if request.invocation != "core_only" {
+        let disabled = query_slots(c.field("disabled")?)?
+        read_offers(mut request,c.field("descriptors")?,disabled,bindings,selected)?
+        if c.opt_field("card")? is .Some(card) {
+            let b = bindings.field(card.field("binding")?.as_str()?)?
+            if same_scope(b,selected)? && b.field("manifest")?.as_str()? == selected.field("manifest")?.as_str()? {
+                read_offers(mut request,card.field("descriptors")?,disabled,bindings,selected)?
+            } else { request.foreign_card = true }
+        }
+    }
+    let .Ok(answer) = try { gts.decide_descriptors(request)? } else { return false }
+    out.push_str(",\"expected\":{\"outcome\":\"${answer.outcome}\",\"findings\":${std.json.encode(answer.findings)},\"used\":${std.json.encode(answer.used)}")
+    out.push_str(",\"rows\":${std.json.encode(answer.rows)},\"value\":${std.json.encode(answer.value)}")
+    out.push_str(",\"lower_bound\":${std.json.encode(answer.lower)},\"upper_bound\":${std.json.encode(answer.upper)}}")
+    true
+}
+
+priv fn descriptor_jobs(mut out: std.bytes.Bytes, root: str, m: CorpusManifest, job: std.json.Cursor, name: str,
+    id: str, number: str) -> bool needs { std.sys.Fs } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, std.Malformed, BadExpectation,
+} {
+    let raw = checked_load(root, m, name)?
+    if job.field("input_file")?.as_str()? != name || job.field("input_sha256")?.as_str()? != raw.hash { fail BadExpectation {} }
+    let desc = std.json.Cursor.new(raw.bytes)
+    let i = std.num.parse_u64(number) catch { _ => { fail BadExpectation {} } }
+    let cases = desc.field("cases")?
+    for j in 0..i { let _ = next_part(mut cases)? }
+    let c = next_part(mut cases)?
+    out.push_str("{\"id\":${std.json.encode(id)},\"suite_sha256\":\"${m.sha}\",\"input_sha256\":\"${raw.hash}\"")
+    if name.ends_with("physical/cases.json") {
+        return physical_descriptors(mut out,root,m,name,desc,c,fields_of(job)?)?
+    }
+    if name.ends_with("shapes.json") {
+        let result = descriptor_shape(c)?
+        out.push_str(",\"expected\":\"$result\"")
+        return true
+    }
+    logical_descriptors(mut out,desc,c)?
+}

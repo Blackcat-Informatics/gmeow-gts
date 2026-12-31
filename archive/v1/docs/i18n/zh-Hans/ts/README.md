@@ -12,7 +12,7 @@
 
 TypeScript/JavaScript 包、Node 与浏览器导出、CLI 以及 RDF 原语的指南。
 
-本页是 #364 批次的第一版读者入口翻译。术语遵循 [`docs/i18n/GLOSSARY.md`](../../GLOSSARY.md)，并将在 #369 的最终 QA 中检查后再升级为可执行漂移保护的翻译状态。
+本页是首批翻译的第一版读者入口翻译。术语遵循 [`docs/i18n/GLOSSARY.md`](../../GLOSSARY.md)，并将在最终 QA 中检查后再升级为可执行漂移保护的翻译状态。
 
 ## 必须保持字面不变的内容
 

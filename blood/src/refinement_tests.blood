@@ -1,0 +1,419 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+priv fn path_dictionary(mut w: Writer, labels: [u8]) {
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x04\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x84")
+    for label in labels {
+        p.push_byte(0x41)
+        p.push_byte(label)
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+test "L1 section 12.1 path digest is independent of blank labels and row order" {
+    let expected = std.enc.hex_decode_vec("15da0b8d7fc3f8829c516a8dc98fdf387a0854eae0c72b9041ff443a18fb27f8")?
+    for reverse in [true, false] {
+        let w = Writer.new()
+        if reverse {
+            path_dictionary(mut w, b"bcad")
+            quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x04\x20\x20\x83\x03\x20\x20")
+        } else {
+            path_dictionary(mut w, b"abcd")
+            quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x02\x01\x01\x83\x01\x01\x01")
+        }
+        let _ = w.commit()
+        let bytes = w.finish()
+        let report = read_sound(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 180 } })?
+        assert report.content_digest is .Present(digest) && digest[..] == expected
+        assert report.iri_graph is .None
+        let short = read(bytes, ReadOptions { capacity: Capacity { labelled_bytes_per_read: 179 } })?
+        assert short.segments[0].content_digest == report.content_digest
+        assert short.findings[0].reason == .Some(.RefusalWeight)
+        assert short.labelling is .None && short.segments[0].labelling is .Some(_)
+        let .Some(stats) = report.labelling else { fail BadIndexFixture {} }
+        assert stats.guaranteed && stats.top_components == 1 && stats.units == [9, 20, 13, 15]
+        let c = stats.components[0]
+        assert c.forest && c.singled_out == 4 && c.largest_cell is .None && c.allowance == 159
+        assert c.calls == [1, 0, 0] && c.chosen_children == [0, 0] && c.group_order.is_empty()
+        let .Some(ordered) = report.content else { fail BadIndexFixture {} }
+        let .Some(fallback) = short.content else { fail BadIndexFixture {} }
+        for i in 0..4 {
+            assert ordered.terms[i + 1] is .Blank { position: .Some(pos), .. } && pos == i
+            assert fallback.terms[i + 1] is .Blank { source, position: .None } && source[3] == b"abcd"[i]
+        }
+    }
+}
+
+test "L1 blank identities are local to each segment and equal components get distinct offsets" {
+    let file: Vec<u8> = []
+    for i in 0..2 {
+        let w = Writer.for_append(mut file, ReadOptions {})?
+        path_dictionary(mut w, b"abcd")
+        quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x00\x01\x81\x01\x81\x01")
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read_sound(file, ReadOptions {})?
+    assert r.segments[0].content_digest == r.segments[1].content_digest
+    assert r.content_digest is .Present(_) && r.content_digest != r.segments[0].content_digest
+    let single = Writer.new()
+    path_dictionary(mut single, b"acbd")
+    quad_frame(mut single, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x00\x02\x82\x01\x01\x82\x01\x01")
+    let _ = single.commit()
+    assert read_sound(single.finish(), ReadOptions {})?.content_digest == r.content_digest
+}
+
+test "L1 section 12.2 directed cycles choose attaining children and independent copy offsets" {
+    let file: Vec<u8> = []
+    for i in 0..2 {
+        let w = Writer.for_append(mut file, ReadOptions {})?
+        path_dictionary(mut w, b"abcd")
+        quad_frame(mut w, 3, b"\x84\x81\x82\x81\x01\x03\x81\x82\x00\x03\x83\x02\x01\x21\x83\x01\x01\x01")
+        let _ = w.commit()
+        append(mut file, w.finish())
+    }
+    let r = read_sound(file, ReadOptions {})?
+    let expected = std.enc.hex_decode_vec("aad8fba9f3f9b55f69d2d2d7bdbc48f43f5164eaec2b947ce5870077c50501fd")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+    let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+    assert !stats.guaranteed && stats.top_components == 2 && stats.top_multiplicities == [2]
+    assert stats.size_histogram == [(1u64, 2u64)] && stats.single_node_components == 0
+    assert stats.blank_nodes == 6 && stats.label_elements == 12 && stats.incidences == 12
+    assert stats.unsettled == 6 && stats.blank_bearing_lines == 6 && stats.blank_bearing_bytes == 84
+    assert stats.units == [18, 40, 30, 30] && stats.allowance == 318
+    assert stats.group_order.len() == 2
+    assert stats.group_order[0] == GroupFactor { kind: .Attain, value: 3, exponent: 2 }
+    assert stats.group_order[1] == GroupFactor { kind: .Sym, value: 2, exponent: 1 }
+    assert stats.broken_by.len() == 2 && stats.diagnostic.len() == 2
+    for i in 0..2 {
+        let .Some(own) = r.segments[i].labelling else { fail BadIndexFixture {} }
+        assert own.units == [9, 20, 12, 15] && own.allowance == 156
+        assert own.components[0].attaining == [3] && own.components[0].branching_depth == 1
+        assert stats.broken_by[i] == FirstFailure { path_position: 0, tied_cell: 3, component_nodes: 3, component_lines: 3 }
+        let d = stats.diagnostic[i]
+        assert d.failure == stats.broken_by[i] && d.component_source == d.cell_source
+        assert d.component_source == [0x82, i.to_u8(), 0x41, 0x61]
+    }
+}
+
+test "L1 section 12.4 twins split into two nested components with equal certificates" {
+    let w = Writer.new()
+    path_dictionary(mut w, b"abcd")
+    quad_frame(mut w, 4, b"\x84\x81\x82\x81\x01\x04\x81\x82\x00\x04\x84\x03\x01\x20\x01\x84\x01\x00\x01\x00")
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    let expected = std.enc.hex_decode_vec("c43f6553b89c4b7f1b23be4d94203d0d1571f0a197e373aeb413af87c1b2953b")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+    let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+    assert stats.guaranteed && stats.broken_by.is_empty()
+    let c = stats.components[0]
+    assert !c.forest && c.largest_cell == .Some(2)
+    assert c.calls == [2, 0, 1] && c.chosen_children == [0, 1]
+    assert c.target_sizes == [2] && c.attaining == [2]
+    assert c.nestings.len() == 1 && c.nestings[0] == [2]
+    assert c.nesting_depth == 1 && c.branching_depth == 1
+    assert c.units == [12, 26, 19, 20] && c.allowance == 232
+}
+
+test "L1 section 12.6 the singleton counts in nested certificates order the two components" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x09\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x89")
+    for ch in b"abcdefghi" {
+        p.push_byte(0x41)
+        p.push_byte(ch)
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    quad_frame(mut w, 8, b"\x84\x81\x82\x81\x01\x08\x81\x82\x00\x08\x88\x03\x01\x20\x01\x04\x00\x01\x00\x88\x01\x00\x01\x00\x03\x01\x20\x02")
+    let _ = w.commit()
+    let r = read_sound(w.finish(), ReadOptions {})?
+    let expected = std.enc.hex_decode_vec("05ba28bf4bce28c3e4113f8de9adf8cbf549e6de2550db47de69ddbd9bc652f6")?
+    assert r.content_digest is .Present(digest) && digest[..] == expected
+    let .Some(stats) = r.labelling else { fail BadIndexFixture {} }
+    assert stats.guaranteed && stats.calls == [4, 1, 1] && stats.chosen_children == [0, 1]
+    assert stats.units == [24, 52, 48, 40] && stats.allowance == 476
+    assert stats.top_multiplicities == [1, 1] && stats.components[1].forest
+    assert stats.group_order[1] == GroupFactor { kind: .Sym, value: 2, exponent: 2 }
+}
+
+test "L1 K4PAIR skips the first source when its certificate does not attain" {
+    let file = Dataset {}
+    // a2 has the smallest source. Of the attaining nodes a0, a1,
+    // b0 and b1, b1 has the smallest source.
+    for label in b"cdafebgh" {
+        let _ = intern_symbol(mut file, blank_symbol(0, [label]))
+    }
+    let p = intern_symbol(mut file, Symbol { text: "p" })
+    let edges = [
+        (0u64, 1u64), (0, 2), (0, 3), (1, 2), (1, 3),
+        (4, 5), (4, 6), (4, 7), (5, 6), (5, 7), (2, 6), (3, 7),
+    ]
+    let lines: Vec<MaskedLine> = []
+    let selected: Vec<u64> = []
+    for (a, b) in edges {
+        for (s, o) in [(a, b), (b, a)] {
+            selected.push(lines.len())
+            lines.push(statement_line(file, Quad { subject: s, predicate: p, object: o, graph: .None }, 0))
+        }
+    }
+    provide { ReadSignal.Clear } {
+        let credit = LabellingCredit { remaining: std.u64.MAX }
+        let ranks = source_ranks(file.names.keys_view(), TermNodes {}, lines, mut credit)?
+        let cells = fresh(lines, mut selected, mut credit)?
+        let failures: Vec<FailureSite> = []
+        let walk = Walk {}
+        let result = search_component(ranks, lines, move cells, false, mut failures, mut credit, mut walk)?
+        assert result is .Some(c) && c.order[0] == 5 && c.order.len() == 8 && c.levels[0].attaining == 4
+    }
+}
+
+test "L1 section 8.6 charges 55 units per fold and returns only the first failed stage" {
+    let writer = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x03\x01\x82\x01\x02\x02\x18\x40")
+    let _ = emit(mut writer, 1, c, b"\x82\x82\x82\x03\x81\x41a\x84\x01\x82\x00\x04\x82\x05\x01\x46urn:po\x80")
+    quad_frame(mut writer, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    let bytes = writer.finish()
+    for units in [0u64, 54, 55, 109] {
+        let options = ReadOptions { capacity: Capacity { labelling_units: units } }
+        let result = try { read(bytes, options)? }
+        let out = std.bytes.Bytes.new()
+        if result is .Err(stop) { stop.encode(mut out) }
+        if units < 55 { assert out.view_of() == b"\x83\x01\x00\x03" }
+        else { assert out.view_of() == b"\x83\x01\x00\x04" }
+    }
+    let exact = read(bytes, ReadOptions { capacity: Capacity { labelling_units: 110 } })?
+    assert exact.content_digest is .Present(_) && exact.content_digest == exact.segments[0].content_digest
+}
+
+test "L1 one global sort charges ground quads and a weight refusal spends no labelling units" {
+    let cap = Capacity { labelling_units: 0 }
+    assert read(PLAIN, ReadOptions { capacity: cap.clone() })?.content_digest is .Present(_)
+    let w = Writer.new()
+    three_iris(mut w, b"spo")
+    quad_frame(mut w, 2, b"\x84\x81\x82\x81\x01\x02\x81\x82\x01\x02\x82\x02\x00\x82\x00\x02")
+    let bytes = w.finish()
+    cap.labelled_bytes_per_read = 63
+    assert read(bytes, ReadOptions { capacity: cap.clone() })?.content_digest == .Absent
+    cap.labelled_bytes_per_read = 128
+    // Two distinct 32-byte lines, five units each for formation and
+    // five for the single merge round. Repeat in the file fold.
+    cap.labelling_units = 39
+    assert try { observe(bytes, cap)? } is .Err(.FileLabelling)
+    cap.labelling_units = 40
+    assert observe(bytes, cap)?.into_report().content_digest is .Present(_)
+}
+
+test "L1 the 13-node Paley graph walks checked maps at the exact two-fold credit" {
+    let w = Writer.new()
+    let c = std.bytes.Bytes.new()
+    c.push_bytes(b"\x84\x00\x82\x82\x01\x01\x82\x03\x0d\x02\x10")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x82\x84\x01\x81\x00\x81\x01\x41p\x82\x03\x8d")
+    for i in 0..13 {
+        p.push_byte(0x43)
+        p.push_str(if i < 10 { "b0$i" } else { "b$i" })
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+    let rows = std.bytes.Bytes.new()
+    rows.push_bytes(b"\x84\x81\x82\x81\x01\x18\x4e\x81\x82\x00\x18\x4e\x98\x4e")
+    let subjects = std.bytes.Bytes.new()
+    subjects.push_bytes(b"\x98\x4e")
+    let subject: u64 = 0
+    let object: u64 = 0
+    for i in 0..13 {
+        for step in [1u64, 3, 4, 9, 10, 12] {
+            put_delta(mut rows, (i + step) % 13 + 1, mut object)
+            put_delta(mut subjects, i + 1, mut subject)
+        }
+    }
+    rows.push_bytes(subjects)
+    quad_frame(mut w, 78, rows)
+    let file = w.finish()
+    let options = ReadOptions { capacity: Capacity { labelling_units: 151317 } }
+    assert try { read(file, options)? } is .Err(.FileLabelling)
+    options.capacity.labelling_units += 1
+    let report = read(file, options)?
+    assert report.content_digest is .Present(_) && report.content_digest == report.segments[0].content_digest
+}
+
+priv layer ReadSignal.AtKeySort: ReadSignal {
+    let count: Atomic<u64> = Atomic.new(0u64)
+    fn cancelled(stage: Option<ReadStopped>,entry: bool) -> bool { count.fetch_add(1,.Relaxed) == 3 }
+}
+
+test "L1 five unequal split keys spend 90 sort units and charge an untouched bucket once" {
+    // The three lines induce the five key shapes of L1 §8.6.
+    // Extra untouched vertices share the empty key with vertex zero.
+    for extra in [0u64, 3] {
+        let n = 5 + extra
+        let edges: Vec<Vec<Incidence>> = []
+        for i in 0..n+3 { edges.push([]) }
+        connect_line(mut edges, n, [1,2,2,2,3,4,4])
+        connect_line(mut edges, n+1, [3,4])
+        connect_line(mut edges, n+2, [4,4,4,4])
+        let occurrences: Vec<u64> = [0,1,3,2,7]
+        for i in 0..extra { occurrences.push(0) }
+        occurrences.push(7)
+        occurrences.push(2)
+        occurrences.push(4)
+        for units in [12u64,44,74,164,165] {
+            let p = Partition {}
+            start_cell(mut p, n, false)
+            start_cell(mut p, 3, true)
+            // 13 occurrences, label sorts of 6 and 26, key allocation of 30.
+            let credit = LabellingCredit { remaining: units }
+            let result = provide { ReadSignal.Clear } {
+                try { refine(mut p, edges, occurrences, mut credit, Cells {}, { _, _, _ => () })? }
+            }
+            // Exact credit permits the split but cannot pop the next cell.
+            assert result is .Err(.OwnFoldLabelling)
+            if units < 165 {
+                assert p.size[0] == n
+                if units == 12 { assert credit.remaining == 12 }
+                if units == 44 { assert credit.remaining == 31 }
+                if units == 74 { assert credit.remaining == 29 }
+                if units == 164 { assert credit.remaining == 89 }
+            } else {
+                assert p.size[0] == 1 + extra
+                for i in 1..5 { assert p.size[extra+i] == 1 }
+                assert credit.remaining == 0
+            }
+        }
+        let unmodified = Partition {}
+        start_cell(mut unmodified,n,false)
+        start_cell(mut unmodified,3,true)
+        let short = LabellingCredit { remaining: 164 }
+        provide { ReadSignal.AtKeySort } {
+            assert try { refine(mut unmodified,edges,occurrences,mut short,Cells {},{ _,_,_ => () })? } is .Err(.Cancelled)
+        }
+        assert short.remaining == 89 && unmodified.size[0] == n
+    }
+}
+
+test "L1 equal components pay for source ranks and one final sort with ground lines" {
+    let names: Vec<Symbol> = []
+    let ids: Map<str,u64> = Map.new()
+    let free: Vec<MaskedLine> = []
+    let ground: Vec<std.bytes.Bytes> = []
+    let cost = LineCost {}
+    for row in ["abcdefghijklmnopq <urn:p> <urn:o>", "a <urn:p> <urn:o>",
+                "<urn:s> <urn:p> <urn:o>", "abcdefghi <urn:p> <urn:o>"] {
+        let line = example_line(mut names, mut ids, row)
+        include_line(mut cost, line.bytes.len() + 8 * line.nodes.len())
+        partition_line(mut ground, mut free, move line)
+    }
+    // Three copies of the one-quad example before the final sort cost
+    // 3 * 49. Rank the 1, 9 and 17 byte names for 18, order the three
+    // components for 36, then form and sort all four lines for 75.
+    for available in [17u64,18,164,165,200,201,275,276] {
+        let credit = LabellingCredit { remaining: available }
+        let labels = OwnLabels { capture: true }
+        let lines = ground.clone()
+        let result = provide { ReadSignal.Clear } {
+            try { fix_components(names, TermNodes {}, free, mut lines, cost, mut credit, mut labels)? }
+        }
+        if available < 276 {
+            assert result is .Err(.OwnFoldLabelling)
+            assert lines.len() == 1 && labels.positions.is_empty()
+            if available == 17 { assert credit.remaining == 17 }
+            if available == 200 { assert credit.remaining == 35 }
+            if available == 275 { assert credit.remaining == 74 }
+        } else {
+            assert result is .Ok(true) && credit.remaining == 0
+            assert labels.positions.get_cloned(1) == .Some(0)
+            assert labels.positions.get_cloned(2) == .Some(1)
+            assert labels.positions.get_cloned(0) == .Some(2)
+            assert lines.len() == 4
+        }
+    }
+}
+
+test "L1 masks occurrences in slot order without rewriting tag bytes in counts or IRIs" {
+    let file = Dataset {}
+    let a = intern_symbol(mut file, Symbol { source: [1] })
+    let b = intern_symbol(mut file, Symbol { source: [2] })
+    let p = intern_symbol(mut file, Symbol { text: "p" })
+    let raw = intern_symbol(mut file, Symbol { text: "\x04" })
+    let line = statement_line(file,Quad { subject: a, predicate: p, object: b, graph: .None },0)
+    assert std.enc.hex_str(line.bytes) == "4004010000000000000001700420"
+    let triple = Triple { subject: b, predicate: raw, object: a }
+    let id = intern_symbol(mut file, Symbol { triple: .Some(triple) })
+    let r = reifier_line(file,ReifierBinding { reifier: a, triple: id, graph: .Some(b) })
+    assert r.nodes == [a,b,a,b] && r.offsets == [1,3,14,16]
+    assert std.enc.hex_str(r.bytes) == "4104030401000000000000000104042104"
+    let row = statement_line(file,Quad { subject: a, predicate: raw, object: b, graph: .Some(a) },4)
+    assert row.nodes == [a,b,a] && row.offsets == [9,20,22]
+    let positions: Map<u64,u64> = Map.new()
+    positions.insert(a,0)
+    let largest: u64 = 0
+    assert fixed_line(row,positions,256,mut largest) is .None
+    positions.insert(b,1)
+    let .Some(fixed) = fixed_line(row,positions,256,mut largest) else {
+        assert false
+        return
+    }
+    assert largest == 1
+    assert std.enc.hex_str(fixed) == "4200000000000000040500000000000001000100000000000000010405000000000000010121050000000000000100"
+    let record = nested_line(file,id,triple)
+    assert record.nodes == [id,b,a]
+    assert std.enc.hex_str(record.bytes) == "44000000000000000b8205848101810181018101000000000000000404040100000000000000010404"
+}
+
+test "P3 two nested terms with one digest refuse the labelling after size and weight" {
+    // The interner separates symbols by every field and the digest covers
+    // only the source of a blank node, so these twins stand for a collision.
+    let file = Dataset {}
+    let p = mapped_iri(mut file, "urn:p")
+    let o = mapped_iri(mut file, "urn:o")
+    let g = mapped_iri(mut file, "urn:g")
+    let subjects: Vec<u64> = []
+    for text in ["", "twin"] {
+        let blank = intern_symbol(mut file, Symbol { text: text.clone(), source: b"\x82\x00\x41a"[..].to_vec() })
+        let inner = intern_symbol(mut file, Symbol { triple: .Some(Triple { subject: blank, predicate: p, object: o }) })
+        let outer = intern_symbol(mut file, Symbol { triple: .Some(Triple { subject: o, predicate: p, object: inner }) })
+        subjects.push(outer)
+    }
+    for i in 0..2 {
+        let graph = GraphFold {}
+        add_row(mut graph, Quad { subject: o, predicate: p, object: subjects[i], graph: .Some(g) }, 0)
+        if i == 1 { add_row(mut graph, Quad { subject: o, predicate: p, object: subjects[0], graph: .Some(g) }, 0) }
+        graph.uses = term_uses(file.names.keys_view(), graph)
+        assert graph.uses.nested.len() == i + 1
+        let findings: Vec<Finding> = []
+        let credit = LabellingCredit { remaining: 1000000 }
+        let budget = Budget { limit: 1000000 }
+        let digest = provide { ReadSignal.Clear } { label_set([], file, graph, mut budget, 15, mut findings, mut credit, mut OwnLabels {})? }
+        if i == 0 {
+            assert digest is .Present(_) && findings.is_empty() && credit.remaining < 1000000
+            continue
+        }
+        assert digest == .Absent && findings.len() == 1
+        assert findings[0].code == .LabellingRefused && findings[0].reason == .Some(.RefusalTermNode)
+        assert findings[0].position is .None
+        // No unit of the labelling was debited, and the weight was admitted.
+        assert credit.remaining == 1000000 && budget.total > 0 && !budget.refused
+        let short = Budget { limit: budget.total - 1 }
+        findings.clear()
+        let none = provide { ReadSignal.Clear } { label_set([], file, graph, mut short, 15, mut findings, mut credit, mut OwnLabels {})? }
+        assert none == .Absent && findings.len() == 1 && findings[0].reason == .Some(.RefusalWeight)
+        // The converter's labelling of such a fold gives no digest.
+        file.graph = move graph
+        let converted = provide { ReadSignal.Clear } { mapped_label(file, [], Capacity {}, mut OwnLabels {}, mut credit)? }
+        assert converted == .Absent
+        let .Stopped(stop) = conversion_limit() else { fail BadExample {} }
+        assert stop == SourceStop { reason: "source_exceeds_capacity", offset: 0 }
+        break
+    }
+}

@@ -48,10 +48,11 @@ links the [implementer handbook](GTS-THIRD-PARTY-IMPLEMENTER-GUIDE.md),
 | Which text governs the comparison? | Document version 2.0 covers P1–P12 and the seven profiles. L1 has its own version 1. Pin the specification commit. |
 | Which reader opens these bytes? | P1 identifies the format generation. P9 defines delegation and conversion for first-generation data. |
 | Which values can this segment use? | Every new opener declares registry 3 under P2-15. Check each segment separately, including the rule for elected [payload references](v2/P1.md#31a-same-segment-payload-references). |
-| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, registry 3, profile checks, capacity, canonical writing and reference encoder availability. Only registry 3 qualifies. Read historical segments under their own headers, including in mixed files. |
+| What does the reader implement? | [P7 §5](v2/P7.md#5-conformance) records generation support, registry 3, profile checks, capacity, canonical writing and reference encoder availability. Only registry 3 qualifies. Identify the published specification revision and corpus alongside the claim. |
 | Which operations have separate evidence? | P7 §§5.2–5.3 distinguish snapshot and working state assertions. P11 defines verification of an exact prefix and archival renewal. |
 
-The complete assignment list for registry 3 is fixed under [P2 §§9–9b](v2/P2.md#9b-registry-version-3).
+[P2 §9a](v2/P2.md#9a-allocation-the-record-withdrawal-and-retirement) requires each accepted change to
+update the registry 3 tables and log together. The change takes effect when that revision is published.
 The [registry decision](proposals/GIP-registry-closure.md) identifies the assignments
 and the qualification required for publication. A profile adds checks independently of
 the registry. Readers report the checks they perform under the selected access.

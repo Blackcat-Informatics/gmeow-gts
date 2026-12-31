@@ -57,9 +57,9 @@ fun fileCoverage(wire: WireRead, observations: Map<Int, SegmentCoverage>): ReadC
     val decision = wire.opening.decision
     if (decision == Dispatch.FIRST_GENERATION) return null
     val prefix = wire.opening.damagedPrefix
-    // Before the first opener there is no segment to contain a damaged region. A torn prefix
-    // counts by its framing finding.
-    var leftOut = if (decision == Dispatch.TORN_TAIL || (prefix != null && prefix.failure == FramingReason.TORN_TAIL)) 1 else 0
+    // The bytes before an accepted resync item count once: as a torn tail or as a damaged
+    // region that no segment holds (P1-102, P7-79).
+    var leftOut = if (decision == Dispatch.TORN_TAIL || prefix != null) 1 else 0
     for ((ordinal, segment) in wire.segments.withIndex()) {
         val observation = observations[ordinal]
         leftOut +=

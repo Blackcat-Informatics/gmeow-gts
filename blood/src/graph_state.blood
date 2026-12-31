@@ -1,0 +1,119 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+
+
+/// One verified declaration within a selected run. Both positions
+/// refer to the source file, including any segments before the run.
+pub struct StateBytes {
+    pub segment: u64
+    pub position: u64
+    pub declaration: VerifiedBytes
+}
+
+/// A commit's unlabelled fold. Blank nodes retain their original
+/// segment ordinals. No state has a content digest or final positions.
+pub struct GraphState {
+    pub name: [u8; 32]
+    pub first_segment: u64
+    pub segment: u64
+    pub position: u64
+    pub content: FoldContent
+    pub visible_content: VisibleContent
+    pub blobs: Vec<BlobEntry>
+    pub values: Vec<ValueLiteral>
+    pub verified: Vec<StateBytes>
+}
+
+/// Missing means no commit has the name. Unavailable means one or
+/// more have it but none qualifies under P3 §7.2. Neither supplies
+/// a partial state. NoFold and UnsupportedFold describe the reader.
+pub enum StateSelection {
+    Found(GraphState)
+    Missing
+    Unavailable
+    NoFold
+    UnsupportedFold
+}
+
+priv fn select_state(move pending: PendingRead, name: [u8; 32]) -> StateSelection {
+    if pending.unavailable { return .NoFold }
+    let r = move pending.state
+    let segments = move r.segments
+    let targets = referents(segments, [])
+    let key = digest_key(name)
+    let .Some(address) = targets.states.get_cloned(key) else {
+        if targets.commits.contains(key) { return .Unavailable }
+        return .Missing
+    }
+    // Keep the original indexes for blank identity and holder lookup.
+    // R14 has already charged each rebuild and verified its units.
+    let end = address.segment
+    let position = segments[end].report.frames[address.frame].position
+    segments.truncate(end + 1)
+    for i in 0..address.first { segments[i] = empty_segment() }
+    segments[end].states.truncate(address.frame + 1)
+    segments[end].report.frames.truncate(address.frame + 1)
+    segments[end].last_commit = .Some(position)
+    let file = collect_dataset(mut segments, false)
+    if !file.graph.complete { return .UnsupportedFold }
+    let by_name: Map<DigestKey, u64> = Map.new()
+    let blobs = collect_blobs(segments, mut by_name)
+    sort_blobs(mut blobs)
+    let matched: Set<u64> = Set.new()
+    let selection = Selection {}
+    let visible = visible_content(file, blobs, mut matched, mut selection)
+    let content = deliver_fold(r.keys, file, OwnLabels { capture: true }, selection)
+    let values = deliver_values(mut file, r.keys)
+    let verified: Vec<StateBytes> = []
+    for s in move segments {
+        let ordinal = s.report.ordinal
+        for frame in move s.report.frames {
+            for declaration in move frame.verified {
+                verified.push(StateBytes { segment: ordinal, position: frame.position, declaration: move declaration })
+            }
+        }
+    }
+    .Found(GraphState {
+        name, first_segment: address.first, segment: end, position, content: move content,
+        visible_content: move visible, blobs: move blobs, values: move values, verified: move verified,
+    })
+}
+
+/// Select the first commit that names this graph state in a whole
+/// read without keys. An exhausted work budget returns ReadStopped.
+pub fn graph_state(d: [u8], options: ReadOptions, name: [u8; 32]) -> StateSelection fails { ReadStopped } {
+    provide { ReadSignal.Clear } {
+        let v = verifier(VerificationKeys {}, options.capacity.cryptographic_units)?
+        let o = Openings {}
+        let pending = validated_input(d, options, mut v, [], mut o, .None)?
+        select_state(move pending, name)
+    }
+}
+
+/// Select a graph state with the indicated verification and opening
+/// keys. A refused sealing input or exhausted work budget fails the read.
+/// Opened declarations and their verified bytes may appear in the state.
+pub fn graph_state_with_sealing(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, name: [u8; 32],
+) -> StateSelection fails { ReadStopped, SealingInputRefused } {
+    provide { ReadSignal.Clear } {
+        graph_state_cancellable(d, options, verification, input, name)?
+    }
+}
+
+/// Select a graph state with caller cancellation and optional keys.
+/// The other outcomes are those of graph_state_with_sealing. Observing
+/// the signal returns ReadStopped.Cancelled without a partial result.
+pub fn graph_state_cancellable(
+    d: [u8], options: ReadOptions, verification: VerificationKeys, input: SealingInput, name: [u8; 32],
+) -> StateSelection needs { ReadSignal } fails { ReadStopped, SealingInputRefused } {
+    let v = verifier(verification, options.capacity.cryptographic_units)?
+    let o = Openings {}
+    defer wipe_openings(mut o)
+    validate_sealing(mut v, input, mut o)?
+    let pending = validated_input(d, options, mut v, input.segment_keys, mut o, .None)?
+    select_state(move pending, name)
+}

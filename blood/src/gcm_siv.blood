@@ -1,0 +1,140 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+// AES-256-GCM-SIV, RFC 8452 §§4–5 and Appendix A.
+// All lengths here are bounded by P8 before encryption or decryption.
+
+@derive(Copy)
+priv struct PolyBlock {
+    low: u64
+    high: u64
+}
+
+/// In the byte-reversed GHASH representation of POLYVAL, multiplication
+/// by x shifts toward the low bit and reduces with the high byte 0xe1.
+priv fn ghash_x(v: PolyBlock) -> PolyBlock {
+    let reduction = (v.low & 1) * 0xe100000000000000
+    PolyBlock { low: (v.low >> 1) | (v.high << 63), high: (v.high >> 1) ^ reduction }
+}
+
+priv fn poly_block(block: [u8]) -> PolyBlock {
+    PolyBlock { low: std.bytes.load_u64_le(block, 0), high: std.bytes.load_u64_le(block, 8) }
+}
+
+priv fn poly_update(mut state: PolyBlock, h: PolyBlock, block: PolyBlock) {
+    let v = h
+    let result = PolyBlock { low: 0, high: 0 }
+    let halves: [u64; 2] = [state.high ^ block.high, state.low ^ block.low]
+    for word in halves {
+        for bit in 0..64 {
+            let mask = 0u64.wrapping_sub((word >> (63 - bit)) & 1)
+            result.low = result.low ^ (mask & v.low)
+            result.high = result.high ^ (mask & v.high)
+            v = ghash_x(v)
+        }
+    }
+    state = result
+}
+
+priv fn poly_padded(mut state: PolyBlock, h: PolyBlock, bytes: [u8]) {
+    let end = bytes.len() - bytes.len() % 16
+    for i in 0..(end / 16) { poly_update(mut state, h, poly_block(bytes[16 * i..])) }
+    if end != bytes.len() {
+        let tail: [u8; 16] = [0; 16]
+        for i in end..bytes.len() { tail[i - end] = bytes[i] }
+        poly_update(mut state, h, poly_block(tail))
+        std.mem.volatile_zero(mut tail)
+    }
+}
+
+/// One authentication key and one encryption key per nonce. Only the
+/// first eight bytes of each derived block enter either key.
+priv fn siv_keys(
+    key: [u8; 32], nonce: [u8], mut auth: [u8; 16], mut rounds: [u8; 240],
+) {
+    let derived: [u8; 32] = [0; 32]
+    let block: [u8; 16] = [0; 16]
+    aes_schedule(key, mut rounds)
+    for i in 0..6 {
+        std.bytes.store_u32_le_slice(mut block, 0, i.to_u32())
+        for j in 0..12 { block[4 + j] = nonce[j] }
+        aes_block(rounds, mut block)
+        for j in 0..8 {
+            if i < 2 { auth[8 * i + j] = block[j] }
+            else { derived[8 * (i - 2) + j] = block[j] }
+        }
+    }
+    aes_schedule(derived, mut rounds)
+    std.mem.volatile_zero(mut derived)
+    std.mem.volatile_zero(mut block)
+}
+
+priv fn siv_tag(
+    auth: [u8; 16], rounds: [u8; 240], nonce: [u8], ad: [u8], plaintext: [u8],
+) -> [u8; 16] {
+    let state = PolyBlock { low: 0, high: 0 }
+    let h = ghash_x(poly_block(auth))
+    poly_padded(mut state, h, ad)
+    poly_padded(mut state, h, plaintext)
+    poly_update(mut state, h, PolyBlock { low: ad.len() * 8, high: plaintext.len() * 8 })
+    let tag: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le_slice(mut tag, 0, state.low)
+    std.bytes.store_u64_le_slice(mut tag, 8, state.high)
+    for j in 0..12 { tag[j] = tag[j] ^ nonce[j] }
+    tag[15] = tag[15] & 127
+    aes_block(rounds, mut tag)
+    tag
+}
+
+/// RFC 8452 counts in the first four octets, little endian, modulo 2^32.
+priv fn siv_ctr(rounds: [u8; 240], tag: [u8], input: [u8]) -> std.bytes.Bytes {
+    let output = std.bytes.Bytes.with_capacity(input.len() + 16)
+    let counter = std.bytes.load_u32_le(tag, 0).to_u64()
+    let block: [u8; 16] = [0; 16]
+    let at: u64 = 0
+    while at < input.len() {
+        std.bytes.store_u32_le_slice(mut block, 0, counter.to_u32())
+        for j in 4..16 { block[j] = tag[j] }
+        block[15] = block[15] | 128
+        aes_block(rounds, mut block)
+        let n = std.num.min(16, input.len() - at)
+        for j in 0..n { output.push_byte(input[at + j] ^ block[j]) }
+        at += n
+        counter = (counter + 1) & 0xffffffff
+    }
+    std.mem.volatile_zero(mut block)
+    output
+}
+
+priv fn siv_seal(key: [u8; 32], nonce: [u8], ad: [u8], plaintext: [u8]) -> std.bytes.Bytes {
+    let auth: [u8; 16] = [0; 16]
+    let rounds: [u8; 240] = [0; 240]
+    siv_keys(key, nonce, mut auth, mut rounds)
+    let tag = siv_tag(auth, rounds, nonce, ad, plaintext)
+    let output = siv_ctr(rounds, tag, plaintext)
+    std.mem.volatile_zero(mut auth)
+    std.mem.volatile_zero(mut rounds)
+    output.push_bytes(tag)
+    output
+}
+
+/// Never release unauthenticated bytes. The caller checks the independent
+/// P8 commitment before inspecting even the first byte of the inner item.
+priv fn siv_open(key: [u8; 32], nonce: [u8], ad: [u8], ciphertext: [u8]) -> Option<std.bytes.Bytes> {
+    if ciphertext.len() < 16 { return .None }
+    let auth: [u8; 16] = [0; 16]
+    let rounds: [u8; 240] = [0; 240]
+    siv_keys(key, nonce, mut auth, mut rounds)
+    let end = ciphertext.len() - 16
+    let plaintext = siv_ctr(rounds, ciphertext[end..], ciphertext[..end])
+    let tag = siv_tag(auth, rounds, nonce, ad, plaintext)
+    std.mem.volatile_zero(mut auth)
+    std.mem.volatile_zero(mut rounds)
+    if !std.crypto.ct_eq_fixed(tag, ciphertext[end..]) {
+        plaintext.zeroize()
+        return .None
+    }
+    .Some(move plaintext)
+}

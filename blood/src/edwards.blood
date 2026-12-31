@@ -1,0 +1,243 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace gts
+
+// P6 §4.1, RFC 8032 §5.1. All inputs to the following variable-time
+// operations are public. Never use these routines with secret scalars.
+// The standard verifier requires prime-order keys. P6 also accepts
+// mixed-order keys that meet the exact equation with k reduced modulo L.
+
+const ED_ORDER: [u8; 32] = [237, 211, 245, 92, 26, 99, 18, 88, 214, 156, 247, 162, 222, 249, 222, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16]
+
+priv fn ed_below_order(x: [u8]) -> bool {
+    for i in 0..32 {
+        let j = 31 - i
+        if x[j] != ED_ORDER[j] { return x[j] < ED_ORDER[j] }
+    }
+    false
+}
+
+/// Each next bit takes the residue below 2L. One subtraction suffices.
+priv fn ed_challenge(digest: [u8; 64]) -> [u8; 32] {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..512 {
+        let bit = 511 - i
+        let carry = (digest[bit / 8] >> (bit % 8).to_u8()) & 1
+        for j in 0..32 {
+            let next = k[j] >> 7
+            k[j] = (k[j] << 1) | carry
+            carry = next
+        }
+        if !ed_below_order(k) {
+            let borrow: u64 = 0
+            for j in 0..32 {
+                let v = 256 + k[j].to_u64() - ED_ORDER[j].to_u64() - borrow
+                k[j] = (v & 255).to_u8()
+                borrow = 1 - (v >> 8)
+            }
+        }
+    }
+    k
+}
+
+// Radix 2^15, least significant limb first. These constants are d,
+// sqrt(-1) = 2^((p-1)/4), Bx and By from RFC 8032 §5.1.
+const ED_ZERO: [u64; 17] = [0; 17]
+const ED_ONE: [u64; 17] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+const ED_D: [u64; 17] = [30883, 9906, 14120, 12122, 2743, 10299, 4944, 14341, 6144, 29649, 26077, 14851, 14540, 32718, 2779, 13943, 20995]
+const ED_SQRT_M1: [u64; 17] = [8368, 5149, 27805, 10096, 18316, 9724, 427, 8588, 10031, 30639, 25847, 26628, 12980, 15329, 5104, 4672, 11139]
+const ED_BX: [u64; 17] = [21786, 7755, 13698, 19121, 31532, 9396, 22565, 5731, 23657, 11704, 18423, 10001, 27658, 19071, 29531, 7017, 8553]
+const ED_BY: [u64; 17] = [26200, 19660, 6553, 13107, 26214, 19660, 6553, 13107, 26214, 19660, 6553, 13107, 26214, 19660, 6553, 13107, 26214]
+
+priv fn ed_below_prime(a: [u64; 17]) -> bool {
+    if a[0] < 32749 { return true }
+    for i in 1..17 { if a[i] < 32767 { return true } }
+    false
+}
+
+/// Carry across the limbs, using 2^255 = 19 mod p. After the first
+/// pass the only outstanding carry is at limb zero.
+priv fn ed_reduce(mut a: [u64; 17]) {
+    loop {
+        for j in 1..17 {
+            a[j] += a[j - 1] >> 15
+            a[j - 1] = a[j - 1] & 32767
+        }
+        let carry = a[16] >> 15
+        a[16] = a[16] & 32767
+        if carry == 0 { break }
+        a[0] += carry * 19
+    }
+    if !ed_below_prime(a) {
+        a[0] -= 32749
+        for i in 1..17 { a[i] = 0 }
+    }
+}
+
+priv fn ed_add(a: [u64; 17], b: [u64; 17]) -> [u64; 17] {
+    let c = ED_ZERO
+    for i in 0..17 { c[i] = a[i] + b[i] }
+    ed_reduce(mut c)
+    c
+}
+
+priv fn ed_sub(a: [u64; 17], b: [u64; 17]) -> [u64; 17] {
+    let c = ED_ZERO
+    for i in 0..17 { c[i] = a[i] + 65534 - b[i] }
+    c[0] -= 36 // The low limb of 2p is 2 * (32768 - 19).
+    ed_reduce(mut c)
+    c
+}
+
+priv fn ed_mul(a: [u64; 17], b: [u64; 17]) -> [u64; 17] {
+    // At most 17 products of two 15-bit limbs, each scaled by at most 19.
+    let c = ED_ZERO
+    for i in 0..17 {
+        for j in 0..(17 - i) { c[i + j] += a[i] * b[j] }
+        for j in (17 - i)..17 { c[i + j - 17] += 19 * a[i] * b[j] }
+    }
+    ed_reduce(mut c)
+    c
+}
+
+priv struct Edwards {
+    x: [u64; 17]
+    y: [u64; 17]
+    z: [u64; 17]
+    t: [u64; 17]
+}
+
+priv fn ed_point(x: [u64; 17], y: [u64; 17]) -> Edwards {
+    Edwards { x, y, z: ED_ONE, t: ed_mul(x, y) }
+}
+
+/// Complete addition in extended coordinates, RFC 8032 §5.1.4.
+priv fn ed_sum(p: Edwards, q: Edwards) -> Edwards {
+    let a = ed_mul(ed_sub(p.y, p.x), ed_sub(q.y, q.x))
+    let b = ed_mul(ed_add(p.y, p.x), ed_add(q.y, q.x))
+    let c = ed_mul(ed_mul(p.t, q.t), ed_add(ED_D, ED_D))
+    let d = ed_mul(ed_add(p.z, p.z), q.z)
+    let e = ed_sub(b, a)
+    let f = ed_sub(d, c)
+    let g = ed_add(d, c)
+    let h = ed_add(b, a)
+    Edwards { x: ed_mul(e, f), y: ed_mul(g, h), z: ed_mul(f, g), t: ed_mul(e, h) }
+}
+
+/// Decode a point by RFC 8032 section 5.1.3. An alias with `y` at or above the prime is no encoding.
+priv fn ed_decode(encoded: [u8]) -> Option<Edwards> {
+    let y = ED_ZERO
+    for i in 0..255 {
+        let bit = (encoded[i / 8] >> (i % 8).to_u8()) & 1
+        y[i / 15] = y[i / 15] | (bit.to_u64() << (i % 15))
+    }
+    if !ed_below_prime(y) { return .None }
+    let yy = ed_mul(y, y)
+    let u = ed_sub(yy, ED_ONE)
+    let v = ed_add(ed_mul(ED_D, yy), ED_ONE)
+    let vv = ed_mul(v, v)
+    let uv3 = ed_mul(u, ed_mul(vv, v))
+    let uv7 = ed_mul(uv3, ed_mul(vv, vv))
+    // x = u v^3 (u v^7)^((p-5)/8), with exponent 2^252 - 3.
+    let power = uv7
+    for i in 0..251 {
+        power = ed_mul(power, power)
+        if i != 249 { power = ed_mul(power, uv7) }
+    }
+    let x = ed_mul(uv3, power)
+    let check = ed_mul(v, ed_mul(x, x))
+    if check != u {
+        if check != ed_sub(ED_ZERO, u) { return .None }
+        x = ed_mul(x, ED_SQRT_M1)
+    }
+    let sign = (encoded[31] >> 7).to_u64()
+    if x == ED_ZERO && sign != 0 { return .None }
+    if (x[0] & 1) != sign { x = ed_sub(ED_ZERO, x) }
+    .Some(ed_point(x, y))
+}
+
+// The y coordinates of the eight points whose order divides 8, without the sign of x (P6 section 4.1).
+const ED_SMALL_Y: [[u8; 32]; 5] = [
+    [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [236, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+        255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 127],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    [38, 232, 149, 143, 194, 178, 39, 176, 69, 195, 244, 137, 242, 239, 152, 240,
+        213, 223, 172, 5, 211, 198, 51, 57, 177, 56, 2, 136, 109, 83, 252, 5],
+    [199, 23, 106, 112, 61, 77, 216, 79, 186, 60, 11, 118, 13, 16, 103, 15,
+        42, 32, 83, 250, 44, 57, 204, 198, 78, 199, 253, 119, 146, 172, 3, 122],
+]
+
+/// Whether 32 bytes are one of the eight encodings of P6 section 4.1. The first two points have
+/// x = 0, so the sign bit makes their bytes no encoding, and check 4 judges them.
+priv fn ed_small_order(encoded: [u8]) -> bool {
+    for i in 0..5 {
+        let y = ED_SMALL_Y[i]
+        if encoded[..31] == y[..31] && (encoded[31] == y[31] || i > 1 && encoded[31] == (y[31] | 128)) { return true }
+    }
+    false
+}
+
+/// The outcome of `Ed25519-Strict` (P6 section 4.1): the first check that fails, in the order
+/// scalar, key, nonce and equation. It is a component of a composite signature. A frame reports
+/// `composite_classical_failed` for each of the four failures.
+@derive(Copy, Eq, Show)
+pub enum StrictOutcome {
+    Valid
+    /// The integer S is not below the order of the group.
+    NonCanonicalScalar
+    /// The public key is one of the eight encodings of small order.
+    SmallOrderKey
+    /// The first half of the signature is one of the eight encodings of small order.
+    SmallOrderNonce
+    /// The key is no point encoding, or `[S]B - [k]A` does not encode to the nonce.
+    EquationFailed
+}
+
+/// The registry reason of a failure (P2 section 6.1), absent for a valid signature.
+pub fn StrictOutcome.reason(o: StrictOutcome) -> Option<str> {
+    match o {
+        .Valid => .None
+        .NonCanonicalScalar => .Some("non_canonical_scalar")
+        .SmallOrderKey => .Some("small_order_key")
+        .SmallOrderNonce => .Some("small_order_nonce")
+        .EquationFailed => .Some("equation_failed")
+    }
+}
+
+/// Verify one Ed25519 signature under the strict policy of P6 section 4.1. Every conforming reader
+/// gives the same outcome for the same bytes, including keys and nonces of small or mixed order.
+pub fn verify_ed25519_strict(key: [u8; 32], message: [u8], signature: [u8; 64]) -> StrictOutcome {
+    ed_strict(key, message, signature)
+}
+
+// The caller has checked the two lengths (P6 section 6, step 4).
+priv fn ed_strict(key: [u8], message: [u8], signature: [u8]) -> StrictOutcome {
+    if !ed_below_order(signature[32..]) { return .NonCanonicalScalar }
+    if ed_small_order(key) { return .SmallOrderKey }
+    if ed_small_order(signature[..32]) { return .SmallOrderNonce }
+    let .Some(a) = ed_decode(key) else { return .EquationFailed }
+    // A nonce that decodes to R' has the one encoding of R', so this compares the encodings.
+    let .Some(r) = ed_decode(signature[..32]) else { return .EquationFailed }
+    let h = std.crypto.Sha512.new()
+    h.update(signature[..32])
+    h.update(key)
+    h.update(message)
+    let k = ed_challenge(h.finish())
+    let base = ed_point(ED_BX, ED_BY)
+    let negative = Edwards { x: ed_sub(ED_ZERO, a.x), y: a.y, z: a.z, t: ed_sub(ED_ZERO, a.t) }
+    let both = ed_sum(base, negative)
+    let p = ed_point(ED_ZERO, ED_ONE)
+    for i in 0..253 {
+        let bit = 252 - i
+        let shift = (bit % 8).to_u8()
+        let b = ((signature[32 + bit / 8] >> shift) & 1) != 0
+        let n = ((k[bit / 8] >> shift) & 1) != 0
+        p = ed_sum(p, p)
+        if b && n { p = ed_sum(p, both) }
+        else if b { p = ed_sum(p, base) }
+        else if n { p = ed_sum(p, negative) }
+    }
+    if ed_mul(r.x, p.z) == p.x && ed_mul(r.y, p.z) == p.y { .Valid } else { .EquationFailed }
+}

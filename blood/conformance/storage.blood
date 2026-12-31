@@ -1,0 +1,115 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+
+/// MT19937 init_by_array with one word, for the P7 letter payload.
+/// Each output contributes four octets in little-endian order.
+priv fn letters(mut payload: std.bytes.Bytes, seed: u32, words: u64) {
+    let state: [u32; 624] = [0; 624]
+    state[0] = 19650218
+    for j in 1..624 {
+        let prev = state[j - 1]
+        state[j] = (prev ^ (prev >> 30)).wrapping_mul(1812433253).wrapping_add(j.to_u32())
+    }
+    let i: u64 = 1
+    for j in 0..1247 {
+        let prev = state[i - 1]
+        let k: u32 = if j < 624 { 1664525 } else { 1566083941 }
+        let mixed = state[i] ^ (prev ^ (prev >> 30)).wrapping_mul(k)
+        state[i] = if j < 624 { mixed.wrapping_add(seed) } else { mixed.wrapping_sub(i.to_u32()) }
+        i += 1
+        if i == 624 {
+            state[0] = state[623]
+            i = 1
+        }
+    }
+    state[0] = 0x80000000
+    for j in 0..words {
+        let pos = j % 624
+        let x = (state[pos] & 0x80000000) | (state[(pos + 1) % 624] & 0x7fffffff)
+        let n = state[(pos + 397) % 624] ^ (x >> 1)
+        if (x & 1) != 0 { n ^= 0x9908b0df }
+        state[pos] = n
+        n ^= n >> 11
+        n ^= (n << 7) & 0x9d2c5680
+        n ^= (n << 15) & 0xefc60000
+        n ^= n >> 18
+        for b in 0..4 { payload.push_byte(65 + ((n >> (b * 8).to_u32()) & 255).to_u8() % 26) }
+    }
+}
+
+priv fn large_terms(mut out: std.bytes.Bytes, random: bool) -> Vec<u8> {
+    let payload = std.bytes.Bytes.with_capacity(67108864)
+    payload.push_bytes(b"\x82\x81\x84\x01\x81\x00\x81")
+    gts.cbor.push_head(mut payload, gts.cbor.UINT, 67108846)
+    gts.cbor.push_head(mut payload, gts.cbor.BYTES, 67108846)
+    payload.push_str("http://e/a")
+    let recipe = if random {
+        letters(mut payload, 11, 67108836 / 4)
+        "an IRI of 67108836 letters, so that the decoded length is 2^26: the generator MT19937 initialised by init_by_array with the key [11], each 32-bit output written as four bytes in little-endian order, and each byte b taken as the letter chr(65 + b % 26)"
+    } else {
+        for j in 0..67108836 { payload.push_byte(97) }
+        "an IRI of the byte 'a' repeated, 67108836 bytes of body, so that the decoded length is 2^26"
+    }
+    payload.push_byte(0x80)
+    let construction = "the payload of one terms frame (order canonical, restart_group 64) of the one IRI http://e/a followed by $recipe"
+    out.push_str("\"construction\":${std.json.encode(construction)},")
+    payload.into_vec()
+}
+
+priv fn storage_job(
+    mut out: std.bytes.Bytes, root: str, m: CorpusManifest, name: str, c: std.json.Cursor, input: [u8],
+) -> bool needs { std.sys.Fs, gts.ReferenceEncoder } fails {
+    std.sys.IoError, std.compress.zstd.Error, std.json.Bad, BadExpectation,
+} {
+    if !gts.ReferenceEncoder.held() { return false }
+    out.push_str(",\"result\":{")
+    let choice = name == "P7/canonical__constants__storage-choice.json"
+    let large = name.starts_with("P7/canonical__storage__2^26-")
+    let kind = ""
+    let source: Vec<u8> = []
+    let stored_case = false
+    if large {
+        kind = "terms"
+        source = large_terms(mut out, name.ends_with("letters.json"))
+        stored_case = !input.is_empty()
+    } else if !choice {
+        let stem = name.split(".")[0]
+        let position = std.num.parse_u64(stem.split("__")[2]) catch { _ => { fail BadExpectation {} } }
+        let sequence = ["pack", "pack", "external", "terms", "quads", "reifier_bindings",
+            "annotations", "empty_graphs", "bindings", "suppress", "commit", "index", "parity"]
+        if position == 0 || position > sequence.len() { fail BadExpectation {} }
+        kind = sequence[position - 1].clone()
+        out.push_str("\"position\":$position,")
+        stored_case = c.field("label")?.as_str()? == "stored"
+        if stored_case {
+            let decoded = checked_load(root, m, "$stem.decoded.bin")?
+            source = move decoded.bytes
+        }
+    }
+    let plain = if large || stored_case { source.view_of() } else { input }
+    let .Some(encoded) = gts.ReferenceEncoder.compress(plain) else { fail BadExpectation {} }
+    let use_codec = kind != "parity" && gts.prefer_compressed(plain.len(), encoded.len())
+    let storage = if use_codec { "compressed" } else { "plain" }
+    let stored = if use_codec { encoded.view_of() } else { plain }
+    if stored_case && input != stored { fail BadExpectation {} }
+    let before = std.enc.hex_str(std.crypto.sha256(plain))
+    let after = std.enc.hex_str(std.crypto.sha256(stored))
+    out.push_str("\"decoded_length\":${plain.len()},\"decoded_sha256\":\"$before\",\"storage\":\"$storage\",")
+    out.push_str("\"stored_length\":${stored.len()},\"stored_sha256\":\"$after\",")
+    if choice {
+        let delta = plain.len().to_i64() - encoded.len().to_i64() - 16
+        out.push_str("\"encoder_output_length\":${encoded.len()},\"saving_with_stored_check\":$delta,")
+        out.push_str("\"encoder\":\"reference encoder of P7 4.4 (libzstd level 12, window_log 26)\"")
+    } else {
+        if large {
+            let kept = if stored.len() <= 20000000 { "kept" } else { "removed: above 20 MB; the digest and the length are the vector" }
+            out.push_str("\"stored_file\":${std.json.encode(kept)},")
+        }
+        out.push_str("\"frame_type\":\"$kind\",\"encoder\":\"libzstd 1.5.7\",\"level\":12,\"window_log\":26")
+    }
+    out.push_str("}")
+    true
+}

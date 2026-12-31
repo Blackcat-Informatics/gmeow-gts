@@ -7,7 +7,7 @@ Each :class:`VectorCase` is the *input bytes* of one conformance vector. The
 ``vectors`` generator (registered, drift-gated) writes every case to
 ``generated/gts-vectors/`` as a ``.gts`` file beside an ``.expected.json``
 computed by running the Python reference oracle — committing both freezes the
-corpus, and every implementation (the oracle itself, the Rust core #277) is
+corpus, and every implementation (the oracle itself, the Rust core) is
 then gated against the same frozen truth. The richer Python-level assertions
 stay in ``tests/test_gts.py``; this module owns only byte construction.
 """
@@ -982,7 +982,7 @@ def corpus() -> list[VectorCase]:
 # The registered corpus generator: writes each case's bytes beside an
 # .expected.json computed by the Python reference oracle. Committing both
 # freezes the corpus; the drift gate keeps it honest; every implementation
-# (this oracle, the Rust core #277) tests against the same frozen truth.
+# (this oracle, the Rust core) tests against the same frozen truth.
 # --------------------------------------------------------------------------- #
 
 

@@ -1,0 +1,38 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+namespace conformance
+
+priv fn next_part(mut fields: std.json.Cursor) -> std.json.Cursor fails { std.json.Bad, BadExpectation } {
+    let .Some(item) = fields.next_elem()? else { fail BadExpectation {} }
+    item
+}
+
+/// Take the target from the request tuple independently of the
+/// expected P7 encoding, including absent versus pack member zero.
+priv fn plan_target(p: std.json.Cursor) -> gts.UnitTarget fails { std.json.Bad, std.Malformed, BadExpectation } {
+    let plan = p.field("plan")?
+    let _ = next_part(mut plan)?
+    let target = next_part(mut plan)?
+    let position = next_part(mut target)?.as_u64()?
+    let member = next_part(mut target)?
+    let index: Option<u64> = .None
+    let tag = next_part(mut member)?.as_u64()?
+    if tag == 2 { index = .Some(next_part(mut member)?.as_u64()?) }
+    else if tag != 1 { fail BadExpectation {} }
+    let name = next_part(mut target)?
+    if next_part(mut name)?.as_u64()? != 1 { fail BadExpectation {} }
+    let digest = key_id(std.enc.hex_decode_vec(next_part(mut name)?.as_str()?)?)?
+    let length = next_part(mut target)?.as_u64()?
+    gts.UnitTarget { position, member: index, digest, length }
+}
+
+priv fn scan_matches(scan: gts.ScanResult, expected: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !scan.complete { return false }
+    let list = expected
+    for offset in scan.offsets {
+        let .Some(item) = list.next_elem()? else { return false }
+        if item.as_u64()? != offset { return false }
+    }
+    list.next_elem()? is .None
+}
