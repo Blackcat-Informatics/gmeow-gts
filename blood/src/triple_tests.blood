@@ -106,3 +106,71 @@ test "P3 section 12.8 lowers one nested term to a record of weight 94 and stores
         assert (own.segments[0].content_digest is .Present(_)) == (limit == 182)
     }
 }
+
+/// A terms frame of triple terms, each column holding ids below 24.
+priv fn triple_frame(mut w: Writer, base: u64, columns: [[u8]; 3]) {
+    let n = columns[0].len()
+    let c = std.bytes.Bytes.new()
+    put_array(mut c, 4)
+    put_uint(mut c, base)
+    c.push_bytes(b"\x81\x82\x04")
+    put_uint(mut c, n)
+    c.push_bytes(b"\x02\x01")
+    let p = std.bytes.Bytes.new()
+    p.push_bytes(b"\x82\x81\x84\x04")
+    for column in columns {
+        put_array(mut p, n)
+        p.push_bytes(column)
+    }
+    p.push_byte(0x80)
+    let _ = emit(mut w, 1, c, p)
+}
+
+priv fn plain_rows(mut w: Writer, rows: [Quad]) {
+    write_statements(mut w, 0, IriGraph { quads: rows.to_vec() }, false, 0, rows.len())
+}
+
+test "P3 the statistics of an index count neither a term node nor its nested term record" {
+    // The fold of section 12.8 holds one line, no record and no blank node of its own.
+    for (records, blanks) in [(0u64, 0u64), (1, 0), (0, 1), (1, 1)] {
+        let w = Writer.new()
+        w.iri_graph(IriGraph { iris: ["http://e/a", "http://e/p", "http://e/b", "http://e/q", "http://e/c"] })?
+        triple_frame(mut w, 5, [b"\x02\x00", b"\x03\x01", b"\x04\x05"])
+        plain_rows(mut w, [Quad { subject: 0, predicate: 1, object: 6, graph: .None }])
+        let _ = w.commit()
+        let .Present(digest) = read(w.out, ReadOptions {})?.content_digest else { fail BadIndexFixture {} }
+        assert std.enc.hex_str(digest) == "58f87244a0384c2a186972fe7760d3c01813103e64c5c26eee6cf7d9a622f641"
+        write_index(mut w, .Some(FoldIndex { lines: 1, records, blanks, predicates: [(1, 1)], digest }))
+        let s = read(w.finish(), ReadOptions {})?.segments[0]
+        let findings = s.frames[4].findings
+        assert s.frames[4].frame_type == .Some(INDEX) && s.frames[4].index_compared
+        if records == 0 && blanks == 0 { assert findings.is_empty() }
+        else {
+            assert findings.len() == 1 && findings[0].code == .IndexClaimFailed
+            assert findings[0].reason == .Some(.IndexDirectory)
+        }
+    }
+}
+
+test "P3 a renamed blank inside a nested term keeps the content digest and a separated one changes it" {
+    let digests: Vec<ContentDigest> = []
+    // The label inside the nested term, then the label that is a subject. The third fold holds two blank nodes.
+    for (inner, outer) in [("u", "u"), ("w", "w"), ("u", "w")] {
+        let w = Writer.new()
+        let terms: Vec<WriteTerm> = [
+            .Iri("http://e/a"), .Iri("http://e/p"), .Iri("http://e/q"), .Iri("http://e/c"), .Iri("http://e/r"),
+            .Blank(std.bytes.of_str(inner)), .Blank(std.bytes.of_str(outer)),
+        ]
+        let _ = w.term_quads(terms, [])?
+        triple_frame(mut w, 7, [b"\x05\x00", b"\x02\x01", b"\x03\x07"])
+        plain_rows(mut w, [
+            Quad { subject: 0, predicate: 1, object: 8, graph: .None },
+            Quad { subject: 6, predicate: 4, object: 0, graph: .None },
+        ])
+        let _ = w.commit()
+        let r = read_sound(w.finish(), ReadOptions {})?
+        assert r.content_digest is .Present(_)
+        digests.push(r.content_digest)
+    }
+    assert digests[0] == digests[1] && digests[0] != digests[2]
+}

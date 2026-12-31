@@ -933,3 +933,60 @@ test "P3 an unknown code under a later registry ends the judgment of its frame" 
         }
     }
 }
+
+test "P1 a header with a field beyond its seven is unreadable with wrong_length" {
+    for extra in [b"\x80".to_vec(), b"\xa0".to_vec(), b"\x81\x01".to_vec()] {
+        let bytes: Vec<u8> = [0x88]
+        append(mut bytes, PLAIN[1..])
+        append(mut bytes, extra)
+        let r = read(bytes, ReadOptions {})?
+        assert PLAIN[0] == 0x87 && PLAIN.len() == 11 && r.segments.len() == 1
+        let s = r.segments[0]
+        assert s.outcome == .Unreadable && s.items == 1 && s.length == bytes.len()
+        assert s.findings.len() == 1 && s.findings[0].code == .MalformedValue && s.findings[0].reason == .Some(.WrongLength)
+    }
+}
+
+test "P7 no finding of a read names the fold, state or visibility step or the code of a proof or a conversion" {
+    let inputs: Vec<Vec<u8>> = [Vec.new(), claimed_writer().finish(), sample(3).bytes, protected_blob(3500)]
+    // A row held by an unread name, a hidden line and a commit with a false count.
+    let w = Writer.new()
+    three_iris(mut w, b"\xffpo")
+    quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x02\x81\x00")
+    suppress_term(mut w, b"\x82\x01\x01")
+    false_commit(mut w, true)
+    inputs.push(w.finish())
+    // An unread suppress frame leaves the visible dataset incomplete.
+    let unread = Writer.new()
+    suppress_term(mut unread, b"\x80")
+    let _ = unread.commit()
+    inputs.push(unread.finish())
+    let broken = sample(4)
+    broken.bytes[broken.offsets[1] + 20] ^= 1
+    inputs.push(broken.bytes.clone())
+    let count: u64 = 0
+    let held = false
+    let hidden = false
+    for d in inputs {
+        let r = read(d, ReadOptions {})?
+        if r.visible.unfolded_suppress > 0 { hidden = true }
+        let lists: Vec<Vec<Finding>> = [r.findings.clone()]
+        for s in r.segments {
+            lists.push(s.findings.clone())
+            for f in s.frames {
+                if f.fold is .Opaque(_) { held = true }
+                lists.push(f.findings.clone())
+            }
+        }
+        for list in lists {
+            for f in list {
+                count += 1
+                assert f.step >= 1 && f.step <= 22 && f.step != 12
+                assert f.code != .ProofMalformed && f.code != .ProofFailed && f.code != .ProofHolds
+                assert f.code != .ConversionStopped
+            }
+        }
+    }
+    // The inputs reach the three steps: an opaque frame, a state and an incomplete view.
+    assert count > 8 && held && hidden
+}

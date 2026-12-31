@@ -63,3 +63,21 @@ test "P5 proofs use the first valid covering commit and distinguish a missing ta
     assert report.segments[0].commit_roots[0].count == 2
     assert report.segments[0].commit_roots[1].count == 3
 }
+
+test "P1 the domain string of a page proof is the literal text and any other text is refused" {
+    // One selection octet and one identifier. The proof is a record of five fields.
+    let d: Vec<u8> = [1]
+    let id: [u8; 32] = [4; 32]
+    for b in id { d.push(b) }
+    let digest = gts.hash.Contexts.new().unit_digest(d)
+    let proof = directory_proof(d,1,0)?
+    let domain: [u8; 15] = [0x67,0x74,0x73,0x32,0x20,0x70,0x61,0x67,0x65,0x20,0x70,0x72,0x6f,0x6f,0x66]
+    assert proof[..2] == b"\x85\x6f" && proof[2..17] == domain[..]
+    let cost = verify_directory(proof,1,0,d[..1],id,digest,4096)?
+    assert cost.siblings == 0
+    for i in 0..15 {
+        let changed = proof.clone()
+        changed[2+i] ^= 1
+        assert try { verify_directory(changed,1,0,d[..1],id,digest,4096)? } is .Err(.Invalid)
+    }
+}

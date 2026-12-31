@@ -63,6 +63,7 @@ payloads of the same eligible type. This discloses equality and distance within 
 - `finish_with_parity` writes the same ordinary bytes with P5 parity. Each item
   that reaches a full span is followed by its parity frames in span order.
   The final frame protects any remaining bytes, including the opener.
+  Transparent frames keep their places. The parity does not cover them.
 - `finish_indexed(parity)` adds a structural index, then writes parity if requested.
   It closes the segment with item lengths and a locator. The lengths include
   transparent frames. The index counts ordinary frames and records the position

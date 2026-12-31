@@ -231,3 +231,46 @@ test "P11 a certificate date is UTCTime through 2049 and GeneralizedTime from 20
     assert token_digest(shake,0,13,.Ml87)?.shake
     for key in [InfraSignature.Slh256s,.Rsa256] { assert try { token_digest(shake,0,13,key)? } is .Err(_) }
 }
+
+test "P6 a retained checkpoint detects a changed signature list that signature checks accept" {
+    provide { std.sys.SystemFs } {
+        let file = p11_first()?
+        let p = p11_policy()?
+        let sound = verify_archive(file, p)
+        assert sound.status == .Certified
+        let head = sound.chain[0].head
+        p.checkpoint = .Some(head)
+        assert verify_archive(file, p).status == .Certified
+        // Add one signature to the last frame of the certified prefix.
+        let prefix = p11_file("source.gts")?
+        let segments = read(prefix, ReadOptions {})?.segments
+        let source = segments[segments.len() - 1].clone()
+        let last = source.frames[source.frames.len() - 1]
+        assert last.signatures.is_empty()
+        let .Some(opener) = source.header_identifier else { fail BadIndexFixture {} }
+        let .Some(id) = last.effective_identifier else { fail BadIndexFixture {} }
+        let seeds: [u8; 64] = [11; 64]
+        let key = SigningKey.from_seeds(mut seeds)
+        defer key.wipe()
+        let sig = key.sign_deterministic(opener, id)?
+        // The list is the last element of the frame: one record replaces the empty array.
+        assert prefix[prefix.len() - 1] == 0x80
+        let signed = prefix[..prefix.len() - 1].to_vec()
+        append(mut signed, b"\x81\x83\x02\x58\x20")
+        append(mut signed, sig.key_id)
+        append(mut signed, b"\x59\x0d\x2d")
+        append(mut signed, sig.value)
+        assert file.view_of()[..prefix.len()] == prefix.view_of()
+        let changed = signed.clone()
+        append(mut changed, file.view_of()[prefix.len()..])
+        // The signature check of the file alone finds nothing.
+        let held = key.held_key()
+        let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+        let report = read_with_keys(signed, ReadOptions {}, keys)?
+        assert report.findings.is_empty() && report.segments[0].findings.is_empty()
+        for f in report.segments[0].frames { assert f.findings.is_empty() }
+        let frames = report.segments[0].frames
+        assert frames[frames.len() - 1].signatures[0].status == .Valid
+        assert verify_archive(changed, p).status == .Invalid
+    }
+}

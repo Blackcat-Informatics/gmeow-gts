@@ -16,6 +16,10 @@ pub struct Writer {
     priv signature_start: u64 = 0
     /// The item end and predecessor for each full span in S.
     priv boundaries: Vec<(u64, [u8; 32])> = []
+    /// The start and end of each transparent frame, which stands outside S.
+    priv transparent: Vec<(u64, u64)> = []
+    /// The total length of those frames.
+    priv outside: u64 = 0
     priv types: Vec<(u64, u64)> = []
     priv locations: Vec<PackLocation> = []
     priv directory: Directory = Directory {}
@@ -116,6 +120,7 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
     let digest = w.keys.payload_digest(payload)
     let key = SourceKey { kind, digest: digest_key(digest) }
     let target: Option<u64> = if can_refer { target_for(w, key, payload) } else { .None }
+    let item = w.out.len()
     put_array(mut w.out, 11)
     put_uint(mut w.out, FRAME)
     let start = w.out.len()
@@ -158,12 +163,15 @@ priv fn emit(mut w: Writer, kind: u64, content: std.bytes.Bytes, payload: [u8]) 
         push_leaf(mut w.peaks, id)
         w.last = id
         record_boundaries(mut w)
+    } else {
+        w.transparent.push((item, w.out.len()))
+        w.outside += w.out.len() - item
     }
     id
 }
 
 priv fn record_boundaries(mut w: Writer) {
-    while w.boundaries.len() < (w.out.len() - w.padding) / SPAN_MAX {
+    while w.boundaries.len() < (w.out.len() - w.padding - w.outside) / SPAN_MAX {
         w.boundaries.push((w.out.len(), w.last))
     }
 }

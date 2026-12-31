@@ -372,3 +372,92 @@ test "P7 consequence findings leave a canonical claim standing and only the head
     // This reader holds no reference encoder, so the storage level is open.
     assert levels.storage == .EncoderNotHeld
 }
+
+/// The labels of the blank terms in the stored dictionary of a canonical file, in term order.
+priv fn stored_blanks(bytes: [u8]) -> Vec<Vec<u8>> fails { ReadStopped, BadIndexFixture } {
+    let .Some(content) = read(bytes, ReadOptions {})?.content else { fail BadIndexFixture {} }
+    let labels: Vec<Vec<u8>> = []
+    for t in content.terms {
+        if t is .Blank { source, .. } {
+            // The source is E([0, label]) and each label here is shorter than 24 bytes.
+            assert source[..2] == b"\x82\x00" && source[2].to_u64() == 0x40 + source.len() - 3
+            labels.push(source[3..].to_vec())
+        }
+    }
+    labels
+}
+
+test "P3 a canonical file labels its blank nodes by position and stores no position of a term node" {
+    // The lines quad(a, p, <<a p <<_:u q c>>>>) and quad(a, p, <<a p <<_:w q c>>>>).
+    let w = Writer.new()
+    let _ = w.term_quads([
+        .Iri("http://e/a"), .Iri("http://e/p"), .Iri("http://e/q"), .Iri("http://e/c"), .Blank(b"u".to_vec()), .Blank(b"w".to_vec()),
+    ], [])?
+    triple_frame(mut w, 6, [b"\x04\x05\x00\x00", b"\x02\x02\x01\x01", b"\x03\x03\x06\x07"])
+    plain_rows(mut w, [
+        Quad { subject: 0, predicate: 1, object: 8, graph: .None }, Quad { subject: 0, predicate: 1, object: 9, graph: .None },
+    ])
+    let _ = w.commit()
+    let file = w.finish()
+    let r = read_sound(file, ReadOptions {})?
+    let .Present(digest) = r.content_digest else { fail BadIndexFixture {} }
+    assert std.enc.hex_str(digest) == "6cc3e4f3d1a873cc8f25d2a152edaca42f85bba9cf3f8e6687f4b4b88724fa6c"
+    // The final positions of u, w and their two term nodes are 2, 0, 3 and 1.
+    let .Some(content) = r.content else { fail BadIndexFixture {} }
+    let seen: u64 = 0
+    for t in content.terms {
+        if t is .Blank { source, position } {
+            assert position == .Some(if source == b"\x82\x00\x41u" { 2 } else { 0 })
+            seen += 1
+        }
+    }
+    assert seen == 2
+    let .Written(bytes) = compact(file, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+    let again = read_sound(bytes, ReadOptions {})?
+    assert again.content_digest == r.content_digest
+    assert again.segments[0].canonical_result.structure == .Verified && again.segments[0].canonical_result.labelling == .Verified
+    let labels = stored_blanks(bytes)?
+    assert labels.len() == 2 && labels.contains(b"\x00".to_vec()) && labels.contains(b"\x02".to_vec())
+}
+
+test "P3 blank labels that spell numbers are no positions and a canonical label is never decimal text" {
+    let files: Vec<Vec<u8>> = []
+    let digests: Vec<ContentDigest> = []
+    for (first, second) in [("2", "10"), ("10", "2")] {
+        let w = Writer.new()
+        let _ = w.term_quads([
+            .Iri("http://e/a"), .Iri("http://e/p"), .Iri("http://e/q"),
+            .Blank(std.bytes.of_str(first)), .Blank(std.bytes.of_str(second)),
+        ], [
+            Quad { subject: 3, predicate: 1, object: 0, graph: .None }, Quad { subject: 4, predicate: 2, object: 0, graph: .None },
+        ])?
+        let _ = w.commit()
+        let file = w.finish()
+        digests.push(read_sound(file, ReadOptions {})?.content_digest)
+        let .Written(bytes) = compact(file, ReadOptions {}, CompactOptions {})?.result else { fail BadIndexFixture {} }
+        files.push(move bytes)
+    }
+    assert digests[0] is .Present(_) && digests[0] == digests[1] && files[0] == files[1]
+    // Two blank nodes take the positions 0 and 1, stored as E(0) and E(1).
+    let labels = stored_blanks(files[0])?
+    assert labels.len() == 2 && labels.contains(b"\x00".to_vec()) && labels.contains(b"\x01".to_vec())
+}
+
+test "P7 a frame of a codec without a meaning in a claimed segment is a structure difference at its position" {
+    let stored = b"\x83\x02\x02\x50\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00".to_vec()
+    for storage in [stored, b"\x81\x04".to_vec()] {
+        let w = claimed_writer()
+        canonical_letters(mut w, 0, b"o")
+        let content = std.bytes.Bytes.new()
+        put_array(mut content, 2)
+        put_bytes(mut content, w.keys.unit_digest(b""))
+        put_media(mut content, .None)
+        bare_frame(mut w, BLOB, true, false, content, storage, 1)
+        let _ = w.commit()
+        let s = read(w.finish(), ReadOptions {})?.segments[0]
+        assert s.frames[1].position == 2 && s.frames[1].link == .Linked && s.frames[1].payload != .Verified
+        // The level is judged and failed. It is never unchecked for the codec.
+        assert s.canonical_result.structure is .Failed(d) && d.position == 2
+        assert s.canonical_result.available()
+    }
+}

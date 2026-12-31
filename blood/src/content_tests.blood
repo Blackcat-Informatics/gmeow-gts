@@ -722,3 +722,85 @@ test "P7 refused labelling sorts by source before filtering the hidden wire row"
         } else { assert fold.visible_lines == [0,1] && fold.suppression.is_empty() }
     }
 }
+
+test "P3 a value member of a pack serves a term after the pack and none before it" {
+    for before in [true, false] {
+        let w = Writer.new()
+        three_iris(mut w, b"spo")
+        let digest = w.keys.unit_digest(b"abc")
+        let pack = Pack.new()
+        assert pack.value(b"abc")? == digest
+        if before {
+            let _ = w.pack(move pack)?
+            reference_text(mut w, 3, digest, 3)
+        } else {
+            reference_text(mut w, 3, digest, 3)
+            let _ = w.pack(move pack)?
+        }
+        quad_frame(mut w, 1, b"\x84\x81\x82\x81\x01\x01\x81\x82\x01\x01\x81\x03\x81\x00")
+        let _ = w.commit()
+        let r = read(w.finish(), ReadOptions {})?
+        let frames = r.segments[0].frames
+        let source = frames[if before { 1 } else { 2 }].clone()
+        let terms = frames[if before { 2 } else { 1 }].clone()
+        assert source.frame_type == .Some(PACK) && source.findings.is_empty()
+        assert source.rebuilds.len() == 1 && source.rebuilds[0].state == .Verified
+        let .Some(content) = r.content else { fail BadExample {} }
+        if before {
+            assert terms.findings.is_empty() && frames[3].findings.is_empty()
+            assert r.content_digest is .Present(_) && content.lines.len() == 1
+            assert content.terms.contains(ContentTerm.Language { lexical: "abc", language: "en", direction: .None })
+        } else {
+            assert terms.findings.len() == 1 && terms.findings[0].code == .MissingDependency
+            assert terms.findings[0].reason == .Some(.Value)
+            assert frames[3].findings.len() == 1 && frames[3].findings[0].code == .OpaqueTerm
+            assert r.content_digest == .Absent && content.lines.is_empty()
+        }
+    }
+}
+
+test "P3 a term that spells the digest of a blob is no reference to it" {
+    let lines: Vec<u64> = []
+    let digest = gts.hash.Contexts.new().unit_digest(b"abc")
+    let spelling = "blake3:${std.enc.hex_str(digest)}"
+    for (name, held) in [(spelling.clone(), true), (spelling.clone(), false), ("http://e/o", true)] {
+        let w = Writer.new()
+        if held { let _ = w.blob(b"abc", .None) }
+        w.iri_graph(IriGraph {
+            iris: ["http://e/s", "http://e/p", name.clone()],
+            quads: [Quad { subject: 0, predicate: 1, object: 2, graph: .None }],
+        })?
+        let _ = w.commit()
+        let r = read(w.finish(), ReadOptions {})?
+        assert r.findings.is_empty() && r.segments[0].findings.is_empty()
+        for f in r.segments[0].frames { assert f.findings.is_empty() }
+        let .Some(content) = r.content else { fail BadExample {} }
+        assert content.bindings.is_empty() && content.visible_bindings.is_empty() && content.lines.len() == 1
+        assert content.terms.len() == 3 && content.terms.contains(ContentTerm.Iri(name.clone()))
+        let .Some(stats) = r.labelling else { fail BadExample {} }
+        lines.push(stats.lines)
+    }
+    // The labelled set holds the quad and the declaration of a held blob, and no binding.
+    assert lines[0] == lines[2] && lines[0] == lines[1] + 1
+}
+
+test "P1 bytewise order compares each byte as an unsigned integer up to 255" {
+    for swapped in [false, true] {
+        // Two IRIs of one length whose first difference is 7a against c3, the first byte of a two-byte letter.
+        let w = Writer.new()
+        w.canonical = true
+        if swapped { write_iris(mut w, ["http://e/é", "http://e/zz"]) } else { write_iris(mut w, ["http://e/zz", "http://e/é"]) }
+        // Two typed values of one octet each, 7f and 80.
+        let header = std.bytes.Bytes.new()
+        header.push_bytes(b"\x84\x02\x81\x82\x06\x02\x01\x10")
+        let octets = if swapped { b"\x82\x81\x82\x06\x82\x82\x05\x41\x80\x82\x05\x41\x7f\x80" }
+            else { b"\x82\x81\x82\x06\x82\x82\x05\x41\x7f\x82\x05\x41\x80\x80" }
+        let _ = emit(mut w, 1, header, octets)
+        let _ = w.commit()
+        let frames = read(w.finish(), ReadOptions {})?.segments[0].frames.clone()
+        for f in frames[..2] {
+            assert f.fold == .Folded && f.findings.len() == (if swapped { 1 } else { 0 })
+            if swapped { assert f.findings[0].code == .DeclaredOrderViolated }
+        }
+    }
+}

@@ -217,3 +217,83 @@ priv fn index_start(file: [u8], end: u64) -> u64 {
     }
     start
 }
+
+test "P5 a member list that omits an entry fails the members claim of the index" {
+    let w = Writer.new()
+    let p = Pack.new()
+    let _ = p.blob(b"one", .None)
+    let _ = p.blob(b"two", .None)
+    let _ = w.pack(move p)?
+    let _ = w.commit()
+    assert w.locations.len() == 2
+    w.locations.truncate(1)
+    write_index(mut w, .None)
+    let f = read(w.finish(), ReadOptions {})?.segments[0].frames[2]
+    assert f.findings.len() == 1 && f.findings[0].code == .IndexClaimFailed
+    assert f.findings[0].reason == .Some(.IndexMembers) && f.findings[0].position == .Some(3)
+}
+
+/// Two blobs and a commit, then perhaps a closing index whose claims are false.
+priv fn claimed_file(index: bool) -> Vec<u8> {
+    let w = Writer.new()
+    let _ = w.blob(b"one", .None)
+    let _ = w.blob(b"two", .None)
+    let _ = w.commit()
+    if index {
+        w.types.push((9, 1))
+        let fold = FoldIndex { lines: 9, records: 9, blanks: 9, predicates: [], digest: [7; 32] }
+        write_index(mut w, .Some(fold))
+    }
+    w.finish()
+}
+
+test "P5 an index with false claims changes no whole or forward result" {
+    let indexed = claimed_file(true)
+    let plain = claimed_file(false)
+    let base = read(plain, ReadOptions {})?
+    let want = base.segments[0]
+    let whole = read(indexed, ReadOptions {})?
+    assert whole.segments[0].frames[3].findings.len() > 0
+    let folds: Vec<SegmentReport> = []
+    for bytes in [indexed.view_of(), plain.view_of()] {
+        let live = ForwardRead.new(Capacity {})
+        let at: u64 = 0
+        while at < bytes.len() { let _ = live.next(bytes, mut at)? }
+        folds.push(live.finish()?.segments[0].clone())
+    }
+    // Each access compares the file with the index to the file without it.
+    for pair in [(whole.segments[0].clone(), want.clone()), (folds[0].clone(), folds[1].clone())] {
+        let (with, without) = pair
+        assert with.content_digest == without.content_digest
+        assert with.integrity == without.integrity
+        assert with.committed_frames == 3 && without.committed_frames == 3
+        for i in 0..3 { assert with.frames[i].fold == without.frames[i].fold }
+    }
+}
+
+test "P5 a false index neither withdraws the claims of an earlier one nor gains from a later one" {
+    for false_first in [false, true] {
+        let w = Writer.new()
+        let p = Pack.new()
+        let _ = p.blob(b"one", .None)
+        let _ = p.blob(b"two", .None)
+        let _ = w.pack(move p)?
+        let _ = w.commit()
+        let held = w.locations.clone()
+        for turn in 0..2 {
+            w.locations = held.clone()
+            if (turn == 0) == false_first { w.locations.truncate(1) }
+            write_index(mut w, .None)
+        }
+        let frames = read(w.finish(), ReadOptions {})?.segments[0].frames
+        assert frames.len() == 4
+        for turn in 0..2 {
+            let f = frames[2 + turn]
+            assert f.frame_type == .Some(STRUCTURAL_INDEX) && f.index_compared
+            if (turn == 0) == false_first {
+                assert f.findings.len() == 1 && f.findings[0].code == .IndexClaimFailed
+                assert f.findings[0].reason == .Some(.IndexMembers)
+            } else { assert f.findings.is_empty() }
+        }
+    }
+}

@@ -88,7 +88,7 @@
   ["P11", 50, 50, "b5fa38c73f40e1af795911adda00c3d8c9d50988436a4606b03fe06ce640ff7b", "Caller that keeps the clock and the checkpoint."],
   ["P11", 134, 136, "35960579a86ecb33f431bf43d62e4da1b31f13ba74ef09c01e04fd810ad0389d", "Binds whoever deploys the policy: approval, validation and trust infrastructure."],
   ["P11", 195, 195, "1762afaea9e829dbc99afc6fbb0b6fb6a467559b70ebd201eeff1ebb37cfacae", "Binds the archive's owner: which certificates to keep for offline checks."],
-  ["P11", 221, 222, "118f2f999044e71d9eb8b4ab5d307e33c89ec9d2d0eb6ee34f2adda5ffc62645", "Binds the authors of a successor revision and the operator's renewal schedule."],
+  ["P11", 221, 222, "118f2f999044e71d9eb8b4ab5d307e33c89ec9d2d0eb6ee34f2adda5ffc62645", "Binds the authors of a successor revision and the schedule of renewals."],
   ["P11", 234, 236, "790a0a5ab0a41a936877dbd1afe7fa6a060c58f1841312d0aaa59bc654b64200", "Binds the archive's operator: infrastructure choice and rehashing before retirement."],
   ["P12", 31, 31, "15ea90e01eb8cfd3c1b88e2a366ad1ab75dce6ab4bce57bbbcfb82481e0f3234", "The publisher places a record about a commit after that commit. A digest of the commit covers the object, so no object can hold the reference that this line excludes."],
   ["P12", 41, 41, "36d416b57c733e62f919babf1c92aee7195551d7366cd5b9283e435834ccc62a", "Caller that authorizes the work of a write."],
@@ -150,5 +150,17 @@
   ["P8", 1285, 1286, "2d48c72e9fc27bc2ef2b41a11bcb33eaa02c513d4c37a9ef53b641c19f347cae", "The writer judges the origin of its input before it compresses, which no bytes of the file state."],
   ["P12", 954, 956, "f7d993d2b85b06abe218ae3da100cc196583f286b9122fc55fd976074b7785a0", "Verifier that runs the checks below in their order and reports each apart."],
   ["P12", 960, 963, "02310563e819b197a4faf960c2d62b2613221060b93ca4f12474a94dfc313a25", "Verifier that admits both releases by independent evidence and ordinary P1 to P6 reads."],
-  ["P12", 980, 980, "d6d007d83b7b9bd783d3e58821a0bd5ae03546b2da4801fc36c6a84249206f32", "Verifier that retains the signed originals of external identities."]
+  ["P12", 980, 980, "d6d007d83b7b9bd783d3e58821a0bd5ae03546b2da4801fc36c6a84249206f32", "Verifier that retains the signed originals of external identities."],
+  ["P8", 1466, 1468, "2b1888c05a67d1f6751caaf8650cf012b8ba32f46ad5dbd55cae47214af00a54", "Holders of one key, who keep its total use within the limits together."],
+  ["P1", 31, 34, "25876c007fabb59d6fdb2321d1896d10eba10e25abb10eb13bbd0af3eb84cbc3", "Rule for whoever compares two readers; the suite performs the comparison."],
+  ["P1", 36, 39, "074f32efba86fb57c969c12c065e3e458c9fa4f60c4d4863157385435a5150b1", "Rule for whoever compares two readers; each order is judged at the rule that states it."],
+  ["P1", 585, 585, "862c14058f3704f09593992262ecb9c8d13d2dfe0dd24e8e1d9ff55dac7e54c8", "Writer that has not hashed the bytes before its item; the append writers of this engine always hash them."],
+  ["P1", 2046, 2047, "5fc51edf0bce507377f8507b9f70a915d6194f577b7b4e2397a58c7529079eb2", "Binds whoever assigns a hash context: the code of its entry is its one identity."],
+  ["P2", 1439, 1439, "b0b1601f28795d4ba4196ce792463acd57d6e2e8167d3eb010da6a7b96ffc7b9", "Rule for whoever compares two readers; the suite performs the comparison."],
+  ["P2", 1597, 1597, "409c4a0ec0edbcf943eaf6adcc8ca0cf8bf9451172a3fa22fb0a190d67be6703", "Reader of archived draft files, which applies the contract of that draft."],
+  ["P3", 1233, 1233, "2b308fb89313e13fe3e55a7aace7e8704fe434f6b33294b631e16debeb585b85", "Writer that chooses the labels of a file that is not canonical; no reader can tell a position from another label."],
+  ["P6", 374, 374, "57c3df333aeb37c9299279130c309ac827a02e163de247229e15bd1e1458b6a2", "Signer whose reduced nonce is zero, which no input of this engine can force."],
+  ["P6", 776, 777, "8493514df26732e4e815518750a85af849e6e77b17c0d41025dc6253305d8ddc", "Signer that needs an audit trail of its configuration outside the file."],
+  ["P10", 773, 773, "05295e7f5d742e0e54e6427860e7da6ddd1ed4faa9ca244ffece1d2cfe289fc1", "Query evaluator that orders and slices solutions; this engine has no such operator."],
+  ["P7", 1967, 1968, "b15e915779098aef68a078b151724d97ce1c5a5050e2645ea2116d0a36b05297", "Reader that keeps a keyed store outside memory; this engine keeps its stores in memory."]
 ]

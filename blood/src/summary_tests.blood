@@ -132,3 +132,28 @@ test "P5 a membership key encodes a language literal, a blank label and a triple
     assert keys.digests.len() == 2 && keys.language.len() == 1 && keys.datatype.is_empty()
     assert keys.digests.get_cloned(0) == .Some(literal)
 }
+
+test "P5 a membership filter with extra bits is verified and never excludes a term" {
+    let w = Writer.new()
+    let quad = Quad { subject: 1, predicate: 0, object: 1, graph: .None }
+    w.iri_graph(IriGraph { iris: ["urn:p", "urn:s"], quads: [quad] })?
+    // A clear filter over the terms frame, which has no row, and a full one over the quads.
+    summary_frame(mut w, 0, b"\x81\x83\x02\x02\x84\x08\x01\x48abcdefgh\x41\x00")
+    summary_frame(mut w, 1, b"\x81\x83\x02\x02\x84\x08\x01\x48abcdefgh\x41\xff")
+    let _ = w.commit()
+    let seeds: [u8; 64] = [5; 64]
+    let key = SigningKey.from_seeds(mut seeds)
+    defer key.wipe()
+    w.sign_last_deterministic(key)?
+    let held = key.held_key()
+    let keys = VerificationKeys { trusted_keys: [held.key_id], held_keys: [held] }
+    let o = observe_with_sealing(w.finish(), Capacity {}, keys, SealingInput {})?
+    let absent = SummaryTest.Member(SummaryTerm.iri("urn:absent"))
+    let present = SummaryTest.Member(SummaryTerm.iri("urn:s"))
+    // The signature can carry an exclusion, as the clear filter shows.
+    assert o.select_summary(o.digest(), 0, 3, absent).decision == .Exclude
+    assert o.select_summary(o.digest(), 0, 4, present).decision == .Possible
+    assert o.select_summary(o.digest(), 0, 4, absent).decision == .Possible
+    let s = o.into_report().segments[0]
+    assert s.summaries[1].membership == .Some(.Verified) && s.frames[3].findings.is_empty()
+}

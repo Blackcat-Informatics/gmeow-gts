@@ -561,3 +561,92 @@ test "PF-stream the worked example at position 40 gives the printed 24 bytes" {
     found[0].encode(mut out)
     assert out == b"\x87\x18\x2e\x81\x01\x82\x02\x83\x04\x03\x82\x02\x02\x82\x02\x18\x28\x81\x01\x81\x01\x82\x02\x01"
 }
+
+test "PF-evidence a filler that no mark names gives the findings of a marked one" {
+    let key = seeded(12)
+    defer key.wipe()
+    let e = EvidenceWriter.new(key)
+    e.write({ w => blobs(mut w, 1) })
+    let file = e.finish_deterministic(key, .Commit)?
+    let other = Writer.new()
+    let at = other.out.len()
+    let _ = other.blob(b"torn body", .None)
+    let item = other.finish()
+    append(mut file, item[at..item.len() - 4])
+    let report = read(file, ReadOptions {})?
+    assert report.filler > 0
+    let marked = file.clone()
+    let named = EvidenceWriter.for_append(mut marked, ReadOptions {}, [], key)?
+    named.write({ w => blobs(mut w, 1) })
+    append(mut marked, named.finish_deterministic(key, .Commit)?)
+    for _ in 0..report.filler { file.push(0) }
+    let previous = read(file, ReadOptions {})?.predecessor
+    // The resync item of the profile states an empty list of marks.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(gts.hash.SCAN_PATTERN)
+    put_uint(mut out, REGISTRY_VERSION)
+    put_uint(mut out, 1)
+    encode_option(mut out, .Some(2))
+    put_lineage(mut out, previous)
+    put_uint(mut out, file.len())
+    let keys = gts.hash.Contexts.new()
+    put_array(mut out, 2)
+    put_uint(mut out, 2)
+    put_bytes(mut out, keys.unit_digest(file))
+    put_array(mut out, 0)
+    let last = keys.resync_id(out.view_of()[1..])
+    put_bytes(mut out, last)
+    let w = Writer {
+        keys, opener_id: last, padding: 0, out: move out, last, peaks: new_peaks(last),
+        references: false, sources: Map.new(),
+    }
+    let next = evidence_segment(move w, key)
+    next.write({ w => blobs(mut w, 1) })
+    append(mut file, next.finish_deterministic(key, .Commit)?)
+    let r = custody_read(file, [key.held_key()])?
+    assert r.segments.len() == 2 && r.segments[1].opener is .Resync { .. } && r.segments[1].profile == .Some(2)
+    // The marks are the only difference, and no check judges it.
+    let other_read = custody_read(marked, [key.held_key()])?
+    assert marked.len() > file.len() && other_read.segments[1].opener is .Resync { .. }
+    assert r.segments[1].findings == other_read.segments[1].findings
+    assert r.segments[0].findings == other_read.segments[0].findings
+    assert !has_code(r.segments[1].findings, .ProfileViolation) && r.segments[1].frames[1].authenticated
+}
+
+/// Two composite commits of one segment, each signed by `key` and, when `both` holds, by `other`.
+priv fn cosigned(key: SigningKey, other: SigningKey, both: bool) -> (Vec<u8>, u64) fails { SignRefusal } {
+    let w = evidence_writer()
+    let first: u64 = 0
+    for round in 0..2 {
+        blobs(mut w, 1)
+        let _ = w.commit()
+        w.sign_last_deterministic(key)?
+        if both { w.sign_last_deterministic(other)? }
+        if round == 0 { first = w.out.len() }
+    }
+    (w.finish(), first)
+}
+
+test "PF-evidence no check shows that a signature was removed or that a later round was lost" {
+    let a = seeded(12)
+    defer a.wipe()
+    let b = seeded(13)
+    defer b.wipe()
+    let held = [a.held_key(), b.held_key()]
+    let (both, _) = cosigned(b, a, true)?
+    let (only, first) = cosigned(b, a, false)?
+    let full = custody_read(both, held)?
+    let stripped = custody_read(only, held)?
+    // The second file is the first without the signatures of one trusted key.
+    assert faults(full).is_empty() && faults(stripped).is_empty() && both.len() > only.len()
+    assert full.end == .AtAuthenticatedCommit && stripped.end == full.end
+    for i in 0..4 {
+        let f = full.segments[0].frames[i].clone()
+        let g = stripped.segments[0].frames[i].clone()
+        assert f.effective_identifier == g.effective_identifier && f.authenticated && g.authenticated
+        if i % 2 == 1 { assert f.signatures.len() == 2 && g.signatures.len() == 1 }
+    }
+    // A cut after the first signed commit is a complete file with no finding.
+    let cut = custody_read(only[..first], held)?
+    assert faults(cut).is_empty() && cut.end == .AtAuthenticatedCommit && cut.segments[0].frames.len() == 2
+}

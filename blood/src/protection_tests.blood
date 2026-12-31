@@ -321,3 +321,184 @@ test "P5 section 6.10 places the parity frame of each span after the item that r
     assert kinds.view_of() == [9u64, 9, PARITY, 9, PARITY, 9, PARITY]
     for f in s.frames { assert f.findings.is_empty() || !f.transparent }
 }
+
+test "P5 a file cut back to an earlier commit reads as if the later round never was" {
+    let w = Writer.new()
+    let _ = w.blob(b"a", .None)
+    let _ = w.commit()
+    let n = w.out.len()
+    let _ = w.blob(b"b", .None)
+    let _ = w.commit()
+    let longer = w.finish()
+    let s = Writer.new()
+    let _ = s.blob(b"a", .None)
+    let _ = s.commit()
+    let short = s.finish()
+    let cut = read(longer[..n], ReadOptions {})?
+    let never = read(short, ReadOptions {})?
+    assert cut.end == .AtValidCommit && never.end == .AtValidCommit && cut.findings.is_empty()
+    let c = cut.segments[0]
+    assert c.integrity == .Intact && c.committed_frames == 2 && c.findings.is_empty() && c.frames.len() == 2
+    for f in c.frames { assert f.findings.is_empty() }
+    assert cut.content_digest == never.content_digest
+    for i in 0..2 {
+        let a = std.bytes.Bytes.new()
+        let b = std.bytes.Bytes.new()
+        c.frames[i].encode(mut a)
+        never.segments[0].frames[i].encode(mut b)
+        assert a.view_of() == b.view_of()
+    }
+}
+
+test "P5 reordered frames of a segment without a commit fail the link at the next frame" {
+    let w = Writer.new()
+    let at: Vec<u64> = []
+    for body in [b"a", b"b", b"c"] {
+        at.push(w.out.len())
+        let _ = w.blob(body, .None)
+    }
+    let d = w.finish()
+    let swapped = d[..at[1]].to_vec()
+    append(mut swapped, d[at[2]..])
+    append(mut swapped, d[at[1]..at[2]])
+    let r = read(swapped, ReadOptions {})?
+    let s = r.segments[0]
+    assert r.end == .NoCommit && s.integrity == .Damaged && s.frames.len() == 3
+    assert s.frames[0].link == .Linked && s.frames[1].link == .Broken
+    assert s.frames[1].findings[0].code == .ChainBreak
+}
+
+test "P5 equal data shards have equal digests and a changed digest table damages the parity frame" {
+    let w = Writer.new()
+    let _ = w.blob(Vec.filled(8192, 71u8), .None)
+    let end = w.out.len()
+    let plain = w.out.clone().into_vec()
+    let file = w.finish_with_parity()
+    let parity = read_sound(file, ReadOptions {})?.segments[0].frames[1]
+    let walker = gts.cbor.Walker.new()
+    let e = read_envelope(mut walker, file, parity.offset, file.len(), REGISTRY_VERSION, 0)
+    let .Some(body) = e.payload else { fail BadIndexFixture {} }
+    let payload = file[body.from..body.to].to_vec()
+    // The span runs over S from the opener to the end of the blob. Its
+    // length is above 8192 and below 16384, so the shards have 256 bytes.
+    let n = end
+    assert n > 8192 && n <= 16384
+    let count = (n + 255) / 256
+    assert payload[0] == 0x83 && payload[1] == 0x98 && payload[2].to_u64() == count
+    let h = gts.blake3.Hasher.derive(gts.blake3.context_key("gts2 shard"))
+    let same: Vec<u8> = Vec.filled(256, 71u8)
+    h.update(same)
+    let digest = h.finish()
+    // Each entry is the head 50 and 16 bytes. Shards 2 and 3 lie inside the blob.
+    for g in [2u64, 3] {
+        let from = 3 + 17 * g
+        assert payload[from] == 0x50 && payload[from + 1..from + 17] == digest[..16]
+    }
+    for i in 0..16 {
+        let a = 3 + 1 + i
+        let b = 3 + 17 * 2 + 1 + i
+        let held = payload[a]
+        payload[a] = payload[b]
+        payload[b] = held
+    }
+    assert payload != file[body.from..body.to].to_vec()
+    // The frame is framed again, so that only the table digest fails.
+    for swapped in [false, true] {
+        let again = Writer.new()
+        let _ = again.blob(Vec.filled(8192, 71u8), .None)
+        assert again.out.view_of() == plain.view_of()
+        let content = std.bytes.Bytes.new()
+        content.push_bytes(file[e.at[4]..e.at[5]])
+        let original = file[body.from..body.to]
+        let _ = emit(mut again, PARITY, content, if swapped { payload.view_of() } else { original })
+        let bytes = again.finish()
+        let f = read(bytes, ReadOptions {})?.segments[0].frames[1]
+        if swapped { assert f.findings.len() > 0 && f.findings[0].code == .ParityDamaged }
+        else { assert f.findings.is_empty() }
+    }
+}
+
+test "P5 a missing or capacity refused parity frame before the largest used end leaves no unprotected tail" {
+    let original = protected_blob(SPAN_MAX)
+    let frames = read_sound(original, ReadOptions {})?.segments[0].frames
+    assert frames.len() == 4 && frames[1].frame_type == .Some(PARITY) && frames[3].frame_type == .Some(PARITY)
+    let cut = original[..frames[1].offset].to_vec()
+    append(mut cut, original[frames[2].offset..])
+    let r = read(cut, ReadOptions {})?
+    let s = r.segments[0]
+    assert s.frames.len() == 3 && s.findings.is_empty()
+    for f in s.frames { assert f.findings.is_empty() }
+    // Only the parity payload of the full span, beside the blob, is above this limit.
+    let limited = read(original, ReadOptions { capacity: Capacity { decoded_bytes_per_frame: 100000 } })?
+    let l = limited.segments[0]
+    assert l.frames[1].findings[0].code == .ExceedsCapacity && l.frames[3].findings.is_empty()
+    for f in l.findings { assert f.code != .UnprotectedTail }
+}
+
+test "P5 reading resumes at the parity frame of a nested file with an equal opener and authenticates nothing by it" {
+    let first = Writer.new()
+    let _ = first.blob(b"a", .None)
+    let _ = first.blob(b"b", .None)
+    let _ = first.commit()
+    let n = first.out.len()
+    let nested = first.finish_with_parity()
+    let parity_at = read_sound(nested, ReadOptions {})?.segments[0].frames[3].offset
+    // The same segment continues behind its parity frame.
+    let more = Writer.new()
+    let _ = more.blob(b"a", .None)
+    let _ = more.blob(b"b", .None)
+    let _ = more.commit()
+    let _ = more.blob(b"c", .None)
+    let _ = more.commit()
+    append(mut nested, more.finish().view_of()[n..])
+    let w = Writer.new()
+    let start = w.out.len()
+    let _ = w.blob(nested, .None)
+    let _ = w.commit()
+    let d = w.finish_with_parity()
+    let inside: u64 = 0
+    for at in start..d.len() - nested.len() {
+        if d[at..at + nested.len()] == nested.view_of() {
+            inside = at
+            break
+        }
+    }
+    assert inside > start
+    d[start] = 0xff
+    let r = read(d, ReadOptions {})?
+    let s = r.segments[0]
+    assert r.segments.len() == 1
+    assert s.frames[0].frame_type == .Some(PARITY)
+    assert s.frames[0].offset == inside + parity_at
+    // The next ordinary frame is the nested one, linked to the anchor.
+    assert s.frames[1].frame_type == .Some(9) && s.frames[1].link == .Linked
+    // It is detached, so no ordinary frame counts as anchored.
+    assert s.anchored_frames == 0
+    let mismatch = false
+    for f in s.frames[2].findings {
+        if f.code == .CommitCountMismatch || f.code == .CommitRootMismatch { mismatch = true }
+    }
+    assert mismatch && s.committed_frames == 0 && s.authenticated_frames == 0
+    for f in s.frames { assert !f.authenticated }
+    assert r.repaired_copy == .None
+}
+
+test "P5 recovery scans past more than 64 MiB to the next parity frame" {
+    let w = Writer.new()
+    let _ = w.blob(b"before", .None)
+    let start = w.out.len()
+    let _ = w.blob(Vec.filled(1 << 26, 71u8), .None)
+    let _ = w.commit()
+    let d = w.finish_with_parity()
+    d[start] = 0xff
+    let r = read(d, ReadOptions {})?
+    let s = r.segments[0]
+    let lost: u64 = 0
+    for f in r.findings { if f.code == .UndelimitableInput && f.offset == .Some(start) { lost = f.length ?? 0 } }
+    assert lost > 1 << 26
+    assert s.frames[1].frame_type == .Some(PARITY) && s.anchored_frames == 1
+    // The frame behind the parity frames links against their anchor.
+    let linked = false
+    for f in s.frames { if f.frame_type == .Some(COMMIT) { linked = f.link == .Linked } }
+    assert linked
+}

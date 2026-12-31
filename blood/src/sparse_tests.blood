@@ -375,3 +375,70 @@ test "P7 a changed byte never makes a range read deliver another value" {
     }
     assert refused > 0 && ask_unit(d, digest, Capacity {})?.items.len() == 1
 }
+
+test "P7 a sparse read applies no rebuilt and no labelled limit" {
+    let w = Writer.new()
+    let row = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    w.iri_graph(IriGraph { iris: ["urn:s", "urn:p", "urn:o"], quads: [row] })?
+    let _ = w.chunked_blob(b"0123456789", 4, .None)?
+    let d = w.finish_indexed(false)?
+    let none = Capacity { rebuilt_bytes_per_read: 0, labelled_bytes_per_read: 0 }
+    // The same limits refuse the rebuild and the labelling of a whole read.
+    let whole = read(d, ReadOptions { capacity: none.clone() })?
+    assert whole.content_digest == .Absent
+    let refused = false
+    for f in whole.segments[0].frames {
+        for state in f.rebuilds { if state.state == .Refused { refused = true } }
+    }
+    assert refused
+    let graph = ask_graph(d, .None, false, none.clone())?
+    let free = ask_graph(d, .None, false, Capacity {})?
+    assert graph.reason == .None && graph.items.len() == 1
+    assert graph.ranges == free.ranges && graph.charged == free.charged
+    let unit = ask_unit(d, w_unit(b"0123"), none)?
+    assert unit.reason == .None && unit.items.len() == 1
+}
+
+priv fn w_unit(bytes: [u8]) -> [u8; 32] { gts.hash.Contexts.new().unit_digest(bytes) }
+
+test "P7 a source selection changes no answer, range, charge, finding or visibility" {
+    let w = Writer.new()
+    let row = Quad { subject: 0, predicate: 1, object: 2, graph: .None }
+    let other = Quad { subject: 2, predicate: 1, object: 0, graph: .None }
+    w.iri_graph(IriGraph { iris: ["urn:s", "urn:p", "urn:o"], quads: [row, other] })?
+    w.index_interval(IndexPlan { first: 0, count: w.ordinary_count(), families: [1, 4, 5] }, Capacity {})?
+    // The families stand in order in the last three frames, and outgoing rows are the second.
+    let position = w.ordinary_count() - 1
+    let d = w.finish_indexed(false)?
+    let before = ask_graph(d, .None, false, Capacity {})?
+    let scope = selection_scope(d, [2; 32])
+    let evidence = observe(d, Capacity {})?.unit_evidence(scope.audience)
+    let chosen: u64 = 0
+    for iri in ["urn:s", "urn:absent"] {
+        let request = SourceRequest {
+            segment: 0, position, byte_limit: 1024, location_limit: 8, query: .Outgoing,
+            terms: [.Iri("urn:p"), .Iri(iri.clone())], slots: [0, 1],
+        }
+        for _ in 0..2 {
+            let found = evidence.select_source(scope, request)
+            assert found.decision != .Scan
+            chosen += found.locations.len()
+        }
+    }
+    assert chosen == 2
+    let after = ask_graph(d, .None, false, Capacity {})?
+    assert after.items.len() == 2 && after.ranges == before.ranges && after.charged == before.charged
+    let encoded: Vec<Vec<u8>> = []
+    for answer in [before, after] {
+        let out = std.bytes.Bytes.new()
+        answer.encode(mut out)
+        encoded.push(out.into_vec())
+    }
+    assert encoded[0] == encoded[1]
+    let selected = std.bytes.Bytes.new()
+    let report = evidence.into_observation().into_report()
+    report.encode(mut selected)?
+    let plain = std.bytes.Bytes.new()
+    read(d, ReadOptions {})?.encode(mut plain)?
+    assert selected.view_of() == plain.view_of() && report.visible.complete()
+}

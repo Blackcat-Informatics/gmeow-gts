@@ -78,10 +78,27 @@ priv fn write_span(mut w: Writer, field: ParityField, header: [u8; 32], data: [u
 
 /// Finish with P5 parity after each item that reaches one or more full spans,
 /// followed by a short span for any remainder. Preserve ordinary bytes and references.
+/// Transparent frames keep their places and stand outside the stream that parity covers.
 pub fn Writer.finish_with_parity(move w: Writer) -> Vec<u8> {
     let field = ParityField.new()
     let stream = std.mem.replace(mut w.out, std.bytes.Bytes.new())
     let data = stream.view_of()
+    let transparent = std.mem.replace(mut w.transparent, [])
+    let joined = std.bytes.Bytes.new()
+    // The end of the last item that is not transparent. A short span ends there.
+    let end = w.padding
+    if transparent.is_empty() { end = data.len() }
+    else {
+        let from: u64 = 0
+        for frame in transparent {
+            if frame.0 > from { end = frame.0 }
+            joined.push_bytes(data[from..frame.0])
+            from = frame.1
+        }
+        if data.len() > from { end = data.len() }
+        joined.push_bytes(data[from..])
+    }
+    let covered: [u8] = if transparent.is_empty() { data } else { joined.view_of() }
     let header = w.opener_id
     let last = w.last
     let first: u64 = 0
@@ -92,14 +109,15 @@ pub fn Writer.finish_with_parity(move w: Writer) -> Vec<u8> {
         w.out.push_bytes(data[copied..item.0])
         copied = item.0
         w.last = item.1
-        write_span(mut w, field, header, data[pad + first..pad + first + SPAN_MAX], first)
+        write_span(mut w, field, header, covered[pad + first..pad + first + SPAN_MAX], first)
         first += SPAN_MAX
     }
-    w.out.push_bytes(data[copied..])
-    if pad + first < data.len() {
+    w.out.push_bytes(data[copied..end])
+    if pad + first < covered.len() {
         w.last = last
-        write_span(mut w, field, header, data[pad + first..], first)
+        write_span(mut w, field, header, covered[pad + first..], first)
     }
+    w.out.push_bytes(data[end..])
     w.finish()
 }
 

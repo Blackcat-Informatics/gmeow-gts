@@ -209,3 +209,32 @@ test "P12-22 a receipt keeps its source coordinates and a rebound one names anot
     let purpose = long.to_str()?
     assert try { source.receipt(state,decision,purpose,[3;32],[4;32])? } is .Err(.Capacity)
 }
+
+test "P5 a working segment that holds parity or an index is refused" {
+    let image = b"the working image of the source".to_vec()
+    let l = handoff_layout(image)
+    let d = initialize_clear(l,image)?
+    assert recover_clear(d,l)?.image == image
+    let last = read(d,ReadOptions {})?.segments[0]
+    let terminal = last.frames[last.frames.len()-1]
+    assert terminal.frame_type == .Some(COMMIT) && terminal.offset + terminal.length == d.len()
+    // The writer of the general format adds each kind of frame behind the same terminal commit.
+    let extras: Vec<Vec<u8>> = []
+    for parity in [true,false] {
+        let w = Writer.new()
+        let _ = w.commit()
+        let from = w.out.len()
+        if !parity { write_index(mut w,.None) }
+        let bytes = if parity { w.finish_with_parity() } else { w.finish() }
+        assert bytes[from+2] == (if parity { PARITY } else { STRUCTURAL_INDEX }).to_u8()
+        extras.push(bytes[from..].to_vec())
+    }
+    for extra in extras {
+        for at in [terminal.offset,d.len()] {
+            let changed = d[..at].to_vec()
+            append(mut changed,extra)
+            append(mut changed,d[at..])
+            assert try { recover_clear(changed,l)? } is .Err(.Invalid)
+        }
+    }
+}
