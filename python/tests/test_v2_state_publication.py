@@ -247,7 +247,8 @@ def test_successor_slots_open_only_with_the_successor_secret():
         slot.check_shape(data)
         assert slot.end - slot.offset == expected["length"]
         relabelled = Protection(key_id, previous, Ledger())
-        assert slot.open(data, relabelled, meter()) is None
+        refused = slot.open(data, relabelled, meter())
+        assert refused is None
         assert relabelled.ledger.failures == 1
         body, identifier = slot.open(data, key, meter())
         assert identifier.hex() == expected["identifier"]
