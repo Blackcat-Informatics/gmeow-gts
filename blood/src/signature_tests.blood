@@ -675,11 +675,11 @@ test "P6 a trusted signature gives no state over a frame that is not folded" {
     w.sign_last_deterministic(key)?
     let d = w.finish()
     let keys = seeded_keys(key)
-    let sound = graph_state_with_sealing(d, ReadOptions {}, keys.clone(), SealingInput {}, name)?
+    let sound = graph_state_with_sealing(d, ReadOptions {}, keys, SealingInput {}, name)?
     assert !(sound is .Unavailable)
     // The last payload byte stands before the identifier and the empty signature list.
     d[end - 36] ^= 1
-    let r = read_with_keys(d, ReadOptions {}, keys.clone())?
+    let r = read_with_keys(d, ReadOptions {}, keys)?
     let s = r.segments[0]
     assert s.frames[0].payload == .Damaged && s.frames[1].authenticated && s.committed_frames == 2
     let state = graph_state_with_sealing(d, ReadOptions {}, keys, SealingInput {}, name)?

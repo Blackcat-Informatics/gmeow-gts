@@ -328,8 +328,8 @@ test "PF-bundle the outer and nested reads share one rebuilt, one formed and one
                 let rest = [left.rebuilt_bytes_per_read, left.formed_bytes_per_read, left.labelled_bytes_per_read]
                 assert rest[kind] == 0
             }
-            let file = if gts.hash.Contexts.new().unit_digest(files[0]) == list[i].name { files[0].clone() } else { files[1].clone() }
-            let alone = read(file, ReadOptions { capacity: left })?
+            let at: u64 = if gts.hash.Contexts.new().unit_digest(files[0]) == list[i].name { 0 } else { 1 }
+            let alone = read(files[at], ReadOptions { capacity: left })?
             let reason: Option<Reason> = .None
             for s in alone.segments {
                 for f in s.findings { if f.code == .LabellingRefused { reason = f.reason } }
