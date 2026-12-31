@@ -794,23 +794,66 @@ func TestProjectionNamesTheFailureOfADeepSummary(t *testing.T) {
 // A forward read has the findings of a whole read, each with the bytes of its item, in
 // the order of P7 1.4.
 func TestForwardFindingsOfAnEarlierIndexAndClaim(t *testing.T) {
-	header := versionedHeader(3, 1, 0x82, 2, 1)
-	index, head := versionedFrame{"0f", noncritical, "8200" + zeroDigestHex, plainStorage, "8680808400000080" + zeroDigestHex + "810180"}.after(t, hash("gts2 header", header))
-	keys, _ := versionedFrame{"11", "f4f4", "820100", plainStorage, "828183" + "5820" + strings.Repeat("11", 32) + "014080"}.after(t, head)
+	forbidden, chainBreak := malformedFor(ForbiddenCombination), codeReason{FindingChainBreak, 0}
+	refusal := codeReason{FindingExceedsCapacity, ReasonNestingDepth}
+	sound := "8680808400000080" + zeroDigestHex + "810180"
 	unreadable := []byte{0x81, 0}
-	data := slices.Concat(header, unreadable, index, keys, unreadable)
-	whole, forward := readVersioned(t, data, AccessWhole).File.Segments[0], readVersioned(t, data, AccessForward).File.Segments[0]
-	// Only a whole read decides the canonical form.
-	whole.Findings = slices.DeleteFunc(whole.Findings, func(f Finding) bool { return f.Code == FindingCanonicalViolated })
-	if !reflect.DeepEqual(whole.Findings, forward.Findings) {
-		t.Errorf("segment findings %x, want %x", encodedFindings(forward.Findings), encodedFindings(whole.Findings))
-	}
-	if !reflect.DeepEqual(whole.Frames[0].Findings, forward.Frames[0].Findings) {
-		t.Errorf("index findings %x, want %x", encodedFindings(forward.Frames[0].Findings), encodedFindings(whole.Frames[0].Findings))
-	}
-	last := whole.Findings[len(whole.Findings)-1]
-	if last.Reason != ReasonForbiddenCombination || *last.Position != 0 || *last.Offset != 0 || *last.Length != uint64(len(header)) {
-		t.Errorf("claim finding %+v, want that of the header", last)
+	none, claimed, unknownClaim := []byte{0x81, 1}, []byte{0x82, 2, 1}, []byte{0x82, 2, 7}
+	for _, c := range []struct {
+		name           string
+		version        byte
+		canonical      []byte
+		flags, payload string
+		broken         bool
+		want           []codeReason // The findings of the index.
+	}{
+		{"sound index", 3, claimed, noncritical, sound, false, []codeReason{forbidden}},
+		{"no claim", 3, none, noncritical, sound, false, []codeReason{forbidden}},
+		{"claim of a newer form", 4, unknownClaim, noncritical, sound, false, []codeReason{forbidden}},
+		{"payload outside the grammar", 3, none, noncritical, "80", false, []codeReason{forbidden}},
+		{"unknown value in the payload", 4, none, noncritical, "868182186301" + sound[4:], false, []codeReason{forbidden}},
+		{"broken link", 3, none, noncritical, "80", true, []codeReason{chainBreak, forbidden}},
+		{"depth refusal", 4, none, noncritical, "8681821863" + chainOf(1023) + "80808080", false, []codeReason{refusal, forbidden}},
+		// The text leaves open whether the finding of the envelope stands too. Both accesses agree.
+		{"envelope outside its rules", 3, none, quadsFlags, sound, false, []codeReason{forbidden}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			header := versionedHeader(c.version, 1, c.canonical...)
+			index, head := versionedFrame{"0f", c.flags, "8200" + zeroDigestHex, plainStorage, c.payload}.after(t, hash("gts2 header", header))
+			if c.broken {
+				index[len(index)-2] ^= 1
+				head[len(head)-1] ^= 1
+			}
+			keys, _ := versionedFrame{"11", "f4f4", "820100", plainStorage, "828183" + "5820" + strings.Repeat("11", 32) + "014080"}.after(t, head)
+			data := slices.Concat(header, unreadable, index, keys, unreadable)
+			wholeFile, forwardFile := readVersioned(t, data, AccessWhole).File, readVersioned(t, data, AccessForward).File
+			whole, forward := wholeFile.Segments[0], forwardFile.Segments[0]
+			// Only a whole read decides the canonical form.
+			whole.Findings = slices.DeleteFunc(whole.Findings, func(f Finding) bool { return f.Code == FindingCanonicalViolated })
+			if !reflect.DeepEqual(whole.Findings, forward.Findings) {
+				t.Errorf("segment findings %x, want %x", encodedFindings(forward.Findings), encodedFindings(whole.Findings))
+			}
+			if !reflect.DeepEqual(whole.Frames[0], forward.Frames[0]) || whole.Integrity != forward.Integrity || wholeFile.LeftOut != forwardFile.LeftOut {
+				t.Errorf("forward index %+v, integrity %v, left out %d; want %+v, %v, %d",
+					forward.Frames[0], forward.Integrity, forwardFile.LeftOut, whole.Frames[0], whole.Integrity, wholeFile.LeftOut)
+			}
+			for _, frame := range []FrameResult{whole.Frames[0], forward.Frames[0]} {
+				var got []codeReason
+				for _, f := range frame.Findings {
+					got = append(got, codeReason{f.Code, f.Reason})
+				}
+				if !slices.Equal(got, c.want) || frame.Fold.Reason != OpaqueMalformed {
+					t.Errorf("index findings %v, fold %+v, want %v", got, frame.Fold, c.want)
+				}
+			}
+			at := slices.IndexFunc(whole.Findings, func(f Finding) bool { return f.Reason == ReasonForbiddenCombination })
+			if (at >= 0) != (c.canonical[0] == 0x82) {
+				t.Fatalf("segment findings %+v", whole.Findings)
+			}
+			if at >= 0 && (at != len(whole.Findings)-1 || *whole.Findings[at].Position != 0 || *whole.Findings[at].Offset != 0 || *whole.Findings[at].Length != uint64(len(header))) {
+				t.Errorf("claim finding %+v, want that of the header", whole.Findings[at])
+			}
+		})
 	}
 }
 

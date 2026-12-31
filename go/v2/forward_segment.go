@@ -180,11 +180,11 @@ func (r *forwardResults) receive(batch forwardBatch) {
 }
 
 // Malformed physical items belong to the opener or item step. Content-level
-// findings at segment scope use R11. One is the canonical claim that sealing forbids: only
-// a readable opener makes that claim, so its item has no malformed value of its own.
+// findings at segment scope use R11. One is the canonical claim that sealing forbids: the
+// header that makes it is readable, so its item has no malformed value of its own.
 func segmentStepped(s *SegmentResult, f Finding) stepFinding {
 	note := stepped(f)
-	claim := s.Canonical.Claimed && f.Reason == ReasonForbiddenCombination && f.Position != nil && *f.Position == 0
+	claim := s.HeaderIdentifier != nil && s.Opener.Tag == OpenerTagHeader && f.Reason == ReasonForbiddenCombination && f.Position != nil && *f.Position == 0
 	if f.Code == FindingMalformedValue && f.Position != nil && f.Offset != nil && !claim {
 		note.step = 4
 		if *f.Position == 0 {

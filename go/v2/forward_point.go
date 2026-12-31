@@ -21,7 +21,7 @@ type StreamPoint struct {
 // counters. The uncommitted-tail finding can move or disappear at a later
 // boundary, so it travels separately from the permanent findings of the frame.
 type forwardFrameDelta struct {
-	firstSealing                       bool
+	firstSealing, sealedClaim          bool
 	unfoldedSuppress, unopenedSealed   bool
 	unauthenticatedSuppress            uint64
 	integrity                          IntegrityState
@@ -115,7 +115,7 @@ func (p *forwardProgress) describe(h frameHandover, segment int, reader uint64, 
 		}
 	}
 	_, foldedRecord := content.foldedRecords[pos]
-	return forwardFrameDelta{firstSealing: h.checks.firstSealing, position: pos, frame: frame, arrivals: h.blobArrivals(segment), transparency: wire.Transparent,
+	return forwardFrameDelta{firstSealing: h.checks.firstSealing, sealedClaim: h.checks.sealedClaim, position: pos, frame: frame, arrivals: h.blobArrivals(segment), transparency: wire.Transparent,
 		integrity: integrity, unfoldedSuppress: wire.Type == suppressType && !foldedRecord, unopenedSealed: h.checks.sealing && wire.Type == sealedType && fold.Tag == FoldTagOpaque,
 		unauthenticatedSuppress: p.eligible.suppress - p.authenticated.suppress, resolution: h.checks.resolution, resolutionAt: h.checks.resolutionAt,
 		tailStart: p.commits.tailStart, tailCount: p.commits.tailCount, anchored: p.anchored, committed: p.commits.committed,
@@ -224,7 +224,7 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 		})
 	}
 	if delta.firstSealing {
-		if s.Canonical.Claimed {
+		if delta.sealedClaim {
 			r.noteSegment(s, at(FindingMalformedValue, ReasonForbiddenCombination, 0, int(s.Offset), int(s.Offset+r.openerLength), 11))
 			s.Integrity = IntegrityDamaged
 		}
@@ -241,7 +241,11 @@ func (r *forwardResults) accept(delta forwardFrameDelta) {
 				file.LeftOut++
 			}
 			index.Fold = FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
-			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool { return f.Code == FindingIndexClaimFailed })
+			// The index has the one malformed_value of P8-28 (P1-36), and its payload is not judged.
+			index.Findings = slices.DeleteFunc(slices.Clone(index.Findings), func(f Finding) bool {
+				return f.Code == FindingIndexClaimFailed || f.Code == FindingMalformedValue ||
+					f.Code == FindingUnknownEnumerationValue && f.Reason == ReasonUnknownFrameType
+			})
 			index.Findings = insertFindings([]stepFinding{at(FindingMalformedValue, ReasonForbiddenCombination, int(index.Position), int(index.Offset), int(index.Offset+index.Length), 11)}, index.Findings)
 			s.Integrity = IntegrityDamaged
 		}

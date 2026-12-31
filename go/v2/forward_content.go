@@ -44,6 +44,8 @@ func (r *forwardContent) segment(ordinal int, item Item, opener Opener) {
 type decidedContent struct {
 	indexRoot    *Digest
 	firstSealing bool
+	// sealedClaim is true for the first sealing of a segment whose header claims a canonical form.
+	sealedClaim  bool
 	arrivals     []ArrivalItem
 	sealing      bool
 	content      *segmentContent
@@ -63,6 +65,7 @@ func (r *forwardContent) decide(item Item, declaration *keyDeclaration, position
 	opened := newSealedOpening()
 	if r.crypto.table != nil && (wire.Type == keysType || wire.Type == sealedType) {
 		out.firstSealing = !fold.sealedSegment
+		out.sealedClaim = out.firstSealing && fold.segment.Opener.Canonical != 0
 		fold.sealedSegment = true
 	}
 	var previous int
