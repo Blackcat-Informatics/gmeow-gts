@@ -916,3 +916,41 @@ def test_an_unknown_critical_type_is_judged_at_the_items_step(
         found = [(_CODES[f.code], f.step) for f in read.findings]
         assert [f for f in found if f[0] != "uncommitted_tail"] == want
         assert reason_of(read.result.fold) == opaque
+
+
+GOOD = Clear(2, QUADS, ONE_QUAD)
+
+
+@pytest.mark.parametrize(
+    "at, frames, step",
+    [
+        # A string index with an option tag of a newer version.
+        (
+            0,
+            [Clear(25, "860081038201" + ZERO + "010101", "80", broken=True), GOOD],
+            11,
+        ),
+        (1, [GOOD, Clear(22, "820001", "81820900", broken=True), GOOD], 11),
+        (0, [Clear(24, "8102", "80", broken=True), GOOD], 11),
+        (
+            0,
+            [Clear(15, "8200" + ZERO, "8680818282090080808080", broken=True), GOOD],
+            11,
+        ),
+        # The type of an envelope is judged at ITEMS.
+        (0, [Clear(99, "80", "80", critical=False, broken=True), GOOD], 4),
+    ],
+)
+def test_an_unknown_value_is_ordered_by_the_step_that_judges_it(
+    at: int, frames: list[Clear], step: int
+) -> None:
+    """A healing stands at LINKS, between ITEMS and CONTENT (P7 1.4)."""
+    for file in results(encoded(4, *frames)):
+        read = file.segments[0].frames[at]
+        found = [(_CODES[f.code], f.step) for f in read.findings]
+        unknown = ("unknown_enumeration_value", step)
+        assert [f for f in found if f[0] != "uncommitted_tail"] == sorted(
+            [("healed_link", 5), unknown], key=lambda f: f[1]
+        )
+        assert read.result.link == "healed"
+        assert reason_of(read.result.fold) == "unknown_frame_type"

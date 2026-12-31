@@ -1235,6 +1235,7 @@ def _read_segment_content(
                             position,
                             "unknown_enumeration_value",
                             "unknown_frame_type",
+                            step=4,
                         )
                     )
             continue

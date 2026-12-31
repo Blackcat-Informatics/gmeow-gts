@@ -273,11 +273,9 @@ _CAPACITY_STEPS = {
 def _step(code: str, reason: str | None) -> int:
     if code == "exceeds_capacity":
         return _CAPACITY_STEPS.get(str(reason), 11)
-    if code == "unknown_enumeration_value" and reason in (
-        "unknown_frame_type",
-        "unknown_item_kind",
-    ):
-        # The items step (R4) judges an envelope's frame type and an item's kind.
+    if code == "unknown_enumeration_value" and reason == "unknown_item_kind":
+        # The items step (R4) judges an item's kind. An unknown frame type of an
+        # envelope states that step where it is found.
         return 4
     if code == "missing_dependency" and reason == "chunk":
         return 11
