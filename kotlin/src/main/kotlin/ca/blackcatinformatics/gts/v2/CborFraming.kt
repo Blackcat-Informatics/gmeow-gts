@@ -24,6 +24,12 @@ internal const val NESTING_BOUND_REGISTRY = 3uL
 /** The nesting bound of a reader that declares [registry], or null when that reader applies none. */
 internal fun nestingLimitFor(registry: ULong): Int? = if (registry >= NESTING_BOUND_REGISTRY) NESTING_LIMIT else null
 
+/** The registry version of a segment and the registry version that a reader implements (P1 section 2.7). */
+internal data class RegistryVersions(val registry: ULong, val reader: ULong) {
+    /** Whether the segment is above the reader's version, so that a value the reader does not hold is unknown. */
+    val newer: Boolean get() = registry > reader
+}
+
 /** A framing failure; [offset] is set for [StopReason.NESTING_DEPTH] to the first byte of the refused item, else -1. */
 internal class FramingException(val reason: StopReason, val offset: Int = -1) : RuntimeException(reason.name)
 

@@ -30,8 +30,6 @@ val ERROR_FINDINGS: Set<String> =
 val UNCHECKED_ERROR_CODES: Set<String> =
     setOf("chain_break", "proof_malformed", "proof_failed", "signature_invalid", "profile_violation")
 
-private val CAPACITY_REASONS = setOf(PayloadReason.STORED_SIZE, PayloadReason.DECODED_SIZE, PayloadReason.TOTAL_DECODED)
-
 /** The conversion refused by the work budget: the refusal that the debit order gives. */
 data class ConversionRefused(val refusal: BudgetRefusal) : ConversionResult
 
@@ -44,9 +42,9 @@ private fun rebuilds(read: ContentRead, ordinal: Int): List<Pair<BlobLocation, R
     read.blobSegments[ordinal]?.rebuilds ?: emptyList()
 
 private fun capacityRefused(read: ContentRead): Boolean =
-    read.wire.itemLimitOffset != null ||
+    read.wire.itemLimitOffset != null || read.wire.depthRefusal != null ||
         read.wire.segments.any { segment ->
-            segment.frames.any { it.payload.state == PayloadState.UNCHECKED && it.payload.reason in CAPACITY_REASONS }
+            segment.frames.any { payloadRefused(it) }
         } ||
         read.findings.any { it.code == "labelling_refused" || (it.code == "exceeds_capacity" && it.reason == "total_formed") } ||
         read.wire.segments.indices.any { ordinal -> rebuilds(read, ordinal).any { (_, outcome) -> outcome is RefusedRebuild } }

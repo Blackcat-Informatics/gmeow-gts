@@ -253,8 +253,7 @@ internal class ForwardWork(
         scan: SegmentScan, lastCommit: Int, progress: SegmentProgress,
     ): SegmentContent {
         val segment = scan.segment
-        val opening = progress.opening
-        val content = readForwardSegment(scan, formed, lastCommit, opening?.result ?: OpenedSegment()) { at, frame, stopped ->
+        val content = readForwardSegment(scan, formed, lastCommit, progress.opening) { at, frame, admit ->
             if (at < progress.frames) return@readForwardSegment
             val span = segment.items[frame.position]
             val subject = frame.link.effectiveIdentifier
@@ -267,7 +266,7 @@ internal class ForwardWork(
             }
             through(decided)
             frame.finishPayload()
-            opening?.frame(at, frame, stopped)
+            admit()
             if (subject != null) verify(segment, frame, subject) { progress.outcomes[frame.position] = it }
             progress.frames++
         }
@@ -290,9 +289,9 @@ internal class ForwardWork(
             val commits = commits(segment, ordinal, checkNotNull(segment.opener.identifier).bytes, capacity.storedBytesPerFrame, findings)
             localFormed.scope = marks?.takeIf { scopeMarked(segment.opener) }?.let { FormedBudget(it.formedBytesPerRead) }
             val scan = SegmentScan(data, segment, ordinal, capacity, findings, registry)
-            readForwardSegment(scan, localFormed, commits.lastCommit, opening?.result ?: OpenedSegment()) { at, frame, stopped ->
+            readForwardSegment(scan, localFormed, commits.lastCommit, opening) { _, frame, admit ->
                 budget.boundary()
-                opening?.frame(at, frame, stopped)
+                admit()
                 frame.link.effectiveIdentifier?.let { verify(segment, frame, it) }
             }
         }

@@ -5,6 +5,7 @@ package ca.blackcatinformatics.gts.v2.read
 
 import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.NESTING_REFUSED_DEPTH
 
 /** Whole-input graph and blob content reading for GTS v2. */
 
@@ -185,15 +186,15 @@ private class ContentReader(
         val deferred = wire.payloadBudget.forwardTrace != null
         val early = if (deferred) null else commits(segment, ordinal, identifier.bytes, capacity.storedBytesPerFrame, findings)
         val foldFindings = ArrayList<ContentFinding>()
-        val opening = progress.opening
-        val opened = if (forwardWork == null) openSegment(segment, sealedRead) else opening?.result ?: OpenedSegment()
+        val opening = if (forwardWork == null) SegmentOpening.create(segment, sealedRead) else progress.opening
+        val opened = opening?.result ?: OpenedSegment()
         // An honoured `hostile` mark of the scope this segment opens judges its terms frames and declarations by the totals of its limits (P7 2.1).
         val scoped = options.marks?.takeIf { scopeMarked(segment.opener) }
         formed.scope = scoped?.let { FormedBudget(it.formedBytesPerRead) }
         val segmentScan = SegmentScan(data, segment, ordinal, capacity, foldFindings, options.registryVersion.toULong())
         val outcomes = progress.outcomes
         val content = forwardWork?.readSegment(segmentScan, early?.lastCommit ?: 0, progress)
-            ?: readSegmentContent(segmentScan, formed, checkNotNull(early).lastCommit, opened)
+            ?: readSegmentContent(segmentScan, formed, checkNotNull(early).lastCommit, opening)
         if (deferred) segment.parity = checkParity(data, segment, wire.payloadBudget, true, options.registryVersion.toULong()).first
         val scan = early ?: commits(segment, ordinal, identifier.bytes, capacity.storedBytesPerFrame, findings)
         if (scan.lastCommit != 0) {
@@ -253,14 +254,13 @@ private class ContentReader(
     private fun observeVisibility(ordinal: Int, segment: WireSegment, content: SegmentContent, registry: ULong, opened: OpenedSegment) {
         val folded = content.records.mapTo(HashSet()) { it.location.position }
         for (frame in segment.frames) {
-            if ((opened.inner[frame.position] ?: frame).frameType == 7uL) {
-                if (frame.position !in folded) {
-                    unfolded += 1
-                } else {
-                    foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(frame.position)
-                }
+            val suppress = (opened.inner[frame.position] ?: frame).frameType == 7uL
+            if (suppress && frame.position in folded) {
+                foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(frame.position)
+            } else if (frame.frameType == 7uL) {
+                unfolded += 1
             } else if (registry >= 2uL && frame.frameType == SEALED_FRAME && frame.position in content.opaquePositions) {
-                // A sealed frame that the fold does not fold is not opened (P8 7.2).
+                // A sealed frame that the fold does not fold is not opened, whatever its inner type (P7 1.3, P8 7.2).
                 unopened += 1
             }
         }
@@ -358,10 +358,15 @@ private class ContentReader(
             // the limit and gives the bytes left.
             findings.add(ContentFinding(null, null, "exceeds_capacity", "item_count", capacity.itemsPerRead + 1uL, limit, data.size - limit))
         }
+        // A refusal in the wire framing is the terminal finding of the file: one byte at the refused item, count 1025
+        // (P1 6.3a, form 1), found by framing (R2).
+        wire.depthRefusal?.let {
+            findings.add(ContentFinding(null, null, "exceeds_capacity", "nesting_depth", NESTING_REFUSED_DEPTH.toULong(), it, 1, step = 2))
+        }
         // The failed read stands in the file's list with the range asked for (P1 P1-73).
         wire.readFailure?.let { findings.add(ContentFinding(null, null, "read_failed", offset = it.offset, length = it.length)) }
         val firstItem = wire.opening.firstItem
-        if (firstItem != null && decision is Dispatch) {
+        if (firstItem != null && decision is Dispatch && decision != Dispatch.NESTING_DEPTH) {
             // P2 `not_this_format` and `unsupported_generation`: the first item is the finding's subject, at offset 0
             // with its byte length.
             findings.add(ContentFinding(null, null, decision.text, offset = firstItem.offset, length = firstItem.end - firstItem.offset))

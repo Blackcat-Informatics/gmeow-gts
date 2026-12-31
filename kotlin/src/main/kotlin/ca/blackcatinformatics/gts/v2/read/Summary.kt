@@ -104,10 +104,10 @@ private fun readRange(decoder: Decoder, law: ULong): ValueRange {
 /**
  * Checks the decoded payload of a `summary` frame (P5 4.5): at most 65536 bytes, one or two entries in strictly increasing
  * kind order, and the field constraints of each entry. Throws [ContentError], or [UnknownContentCode] for a kind or law
- * of a later registry version.
+ * of a later registry version. [length] is that of the whole payload where [payload] is its first bytes.
  */
-internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, MembershipFilter?> {
-    if (payload.size > PAYLOAD_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, 0)
+internal fun checkSummaryPayload(payload: WireBytes, length: ULong = payload.size.toULong()): Pair<ValueRange?, MembershipFilter?> {
+    if (length > PAYLOAD_LIMIT.toULong()) throw ContentError(WireReason.OUT_OF_RANGE, 0)
     val decoder = Decoder(payload, 0, ::ContentError)
     val size = decoder.array()
     if (size != 1uL && size != 2uL) throw ContentError(WireReason.WRONG_LENGTH, 0)
@@ -115,9 +115,13 @@ internal fun checkSummaryPayload(payload: WireBytes): Pair<ValueRange?, Membersh
     var membership: MembershipFilter? = null
     var previous = 0uL
     repeat(size.toInt()) {
-        decoder.record(3)
+        val entry = decoder.offset
+        val fields = decoder.array()
+        if (fields == 0uL) decoder.fail(WireReason.WRONG_LENGTH, entry)
+        // An entry is a variant: its kind is read before its length is judged (P1-9).
         val start = decoder.offset
         val kind = contentCode(decoder, LAST_SUMMARY_CODE, newer = true)
+        if (fields != 3uL) decoder.fail(WireReason.WRONG_LENGTH, entry)
         if (kind <= previous) decoder.fail(WireReason.UNORDERED_OR_REPEATED, start)
         previous = kind
         val law = contentCode(decoder, LAST_SUMMARY_CODE, newer = true)
@@ -228,18 +232,24 @@ internal class SummaryStore(private val segment: Int) {
     /** Whether the segment defines a term id of an opaque frame (P5-23c: a missing definition leaves the range unverified). */
     private fun reservedId(id: Int): Boolean = reserved.floorEntry(id.toLong())?.let { it.value > id } ?: false
 
-    /**
-     * Admits the interval of a summary after the grammar checks and compares its claims. Throws [ContentError] or
-     * [UnknownContentCode] for a fault; the interval then stays open for a later summary (P5-23a).
-     */
-    @Suppress("CyclomaticComplexMethod", "LongMethod")
-    fun admit(position: Int, identifier: ByteString, content: WireBytes, payload: WireBytes, hiddenBefore: ULong): Summary {
+    /** The first position and the count that the content record of a summary covers (P5-23a). Throws [ContentError]. */
+    fun interval(content: WireBytes): Pair<ULong, ULong> {
         val reader = Decoder(content, 0, ::ContentError)
         reader.record(2)
         val first = reader.uint()
         val count = reader.uint(minimum = 1uL)
         if (first > ordinary.toULong() || count > ordinary.toULong() - first) throw ContentError(WireReason.OUT_OF_RANGE, 0)
         if (first < end) throw ContentError(WireReason.UNORDERED_OR_REPEATED, 0)
+        return first to count
+    }
+
+    /**
+     * Admits the interval of a summary after the grammar checks and compares its claims. Throws [ContentError] or
+     * [UnknownContentCode] for a fault; the interval then stays open for a later summary (P5-23a).
+     */
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    fun admit(position: Int, identifier: ByteString, content: WireBytes, payload: WireBytes, hiddenBefore: ULong): Summary {
+        val (first, count) = interval(content)
         val (bounds, membership) = checkSummaryPayload(payload)
         end = first + count
         val predicate =
