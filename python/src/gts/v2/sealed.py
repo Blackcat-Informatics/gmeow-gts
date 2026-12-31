@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import io
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Literal
@@ -56,14 +55,26 @@ from .budget import (
     WorkBudget,
     primitive_charge,
 )
-from .frame import Frame, _payload_digest, _registry_code
-from .payload import PayloadBudget, PayloadCheck
+from .frame import Frame, _content, _payload_digest, _registry_code
+from .framing import (
+    CBOR_PAYLOAD_TYPES,
+    NESTING_LIMIT,
+    ItemFramingError,
+    depth_refusal,
+    item_end,
+)
+from .payload import PayloadBudget, PayloadCheck, depth_refused
 from .reader import WireFrame, WireSegment
 from .sealed_members import MemberIndex
 from .signatures import _head_length, _scan, _Schedule
 
 type SealedReason = Literal[
-    "malformed", "damaged", "missing_key", "exceeds_capacity", "unknown_codec"
+    "malformed",
+    "damaged",
+    "missing_key",
+    "exceeds_capacity",
+    "unknown_codec",
+    "unsupported_critical",
 ]
 
 # The subject kind of a codec (P2, `subject_kind` tag 1), of `unknown_codec`.
@@ -72,12 +83,22 @@ KEYS_FRAME = 17
 SEALED_FRAME = 18
 # The frame type of each `sealed_inner_type` that this reader folds as a frame (P8 3.2,
 # P1 3.1). Inner types 1 to 7 are frame types of the same number; `external` (8) is
-# frame type 12 and `pack` (9) is frame type 13. `sealed_members` (10) is judged by 8.3.
-_INNER_FRAME_TYPES = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 12, 9: 13}
+# frame type 12, `pack` (9) is frame type 13 and `snapshot` (11) is frame type 19.
+# `sealed_members` (10) is judged by 8.3.
+_INNER_FRAME_TYPES = {
+    **{kind: kind for kind in range(1, 8)},
+    8: 12,
+    9: 13,
+    11: 19,
+}
 _EXTERNAL = 8
+# The last `sealed_inner_type` code of registry version 2 (P8 3.2).
 _SEALED_MEMBERS = 10
-# The `sealed_inner_type` codes that registry version 2 holds (P8 3.2).
-_SEALED_INNER_TYPES = frozenset((*_INNER_FRAME_TYPES, _SEALED_MEMBERS))
+# Registry version 3 adds the inner type `snapshot` (P8 6.8).
+_SNAPSHOT = 11
+_STORED_PLAIN = 1
+_STORED_COMPRESSED = 2
+_STORED_REFERENCE = 3
 _AES256_GCM_SIV = 1
 _HPKE_BASE_XWING = 1
 _SEAL_PURPOSE_AEAD = 1
@@ -305,10 +326,6 @@ def _padme(length: int) -> int:
     return -(-length // quantum) * quantum
 
 
-def _uint(value: object) -> bool:
-    return type(value) is int and value >= 0
-
-
 _Row = tuple[int, bytes, bytes, memoryview, memoryview]
 
 
@@ -402,11 +419,16 @@ def _judge_keys(
     envelope = frame.envelope
     if not isinstance(envelope, Frame) or frame.link.state == "broken":
         return None
-    if frame.payload.state != "verified":
+    # The grammar of a keys payload names every item, so a payload that the wire phase
+    # refuses for its depth fails here (P1 6.3a).
+    decoded = frame.payload.decoded
+    if frame.payload.refused is not None:
+        decoded = frame.payload.refused
+    elif frame.payload.state != "verified":
         return None
     if envelope.storage is not None:  # P8-12
         return _refused("forbidden_combination")
-    if frame.payload.decoded is None:
+    if decoded is None:
         return None
     decoder = _Decoder(envelope.content, 0, WireError)
     try:
@@ -414,7 +436,7 @@ def _judge_keys(
         entry_count, recipient_count = decoder.uint(), decoder.uint()
         if entry_count + recipient_count < 1:  # P8-10
             return _refused("out_of_range")
-        keys, rows = _keys_payload(frame.payload.decoded, newer)
+        keys, rows = _keys_payload(decoded, newer)
     except WireError as error:
         return _refused(error.reason)
     if entry_count != len(keys) or recipient_count != len(rows):  # P8-9
@@ -483,7 +505,9 @@ class SegmentOpening:
     decoded_limit: int
     payload_budget: PayloadBudget
     segment: WireSegment
-    newer: bool
+    # The registry versions that the segment declares and the reader implements.
+    registry_version: int
+    reader_version: int
     # The first sealed frame under each key index and the number of those frames.
     under: dict[int, tuple[int, int]]
     replay: SealingReplay | None = None
@@ -501,6 +525,11 @@ class SegmentOpening:
     members: dict[int, MemberIndex | None] = field(default_factory=dict)
     reasons: dict[int, SealedReason] = field(default_factory=dict)
 
+    @property
+    def newer(self) -> bool:
+        """Whether the segment declares a version above the reader's (P1 2.7)."""
+        return self.registry_version > self.reader_version
+
     def refresh(self, segment: WireSegment) -> None:
         self.segment = segment
         self.under = _under_each_entry(segment.frames)
@@ -513,6 +542,11 @@ class SegmentOpening:
         """Return the offset and the length of the item at `position`."""
         item = self.segment.items[position]
         return item.offset, item.end - item.offset
+
+    def refuse_depth(self, position: int) -> None:
+        """Refuse an opened frame for the depth of its inner payload (P8 7.2, DEPTH)."""
+        del self.inner[position]
+        self.reasons[position] = _too_deep(position, self)
 
     def judge(self, at: int, frame: WireFrame, ordinal: int) -> None:
         """Apply P8 to one frame admitted by the content fold (P7 R11)."""
@@ -625,7 +659,8 @@ def begin_opening(
         decoded_limit=decoded_bytes_per_frame,
         payload_budget=payload_budget,
         segment=segment,
-        newer=opener.header.registry_version > reader_registry,
+        registry_version=opener.header.registry_version,
+        reader_version=reader_registry,
         under=_under_each_entry(segment.frames)
         if min(opener.header.registry_version, reader_registry) >= 2
         else {},
@@ -949,26 +984,101 @@ def _inner_payload(
     return decoded
 
 
-def _sealed_storage(storage: object) -> tuple[int | None, str | None]:
-    """
-    Judge `sealed_storage` (P8 6.6) and return its codec, or the reason it is malformed.
+def _too_deep(position: int, state: SegmentOpening) -> SealedReason:
+    """Refuse a sealed frame for the depth of one of its inner roots (P8 7.2, DEPTH)."""
+    state.payloads[position] = depth_refused(None)
+    state.findings.append(
+        SealedFinding(
+            position,
+            "exceeds_capacity",
+            "nesting_depth",
+            NESTING_LIMIT + 1,
+            *state.span(position),
+        )
+    )
+    return "exceeds_capacity"
 
-    The result is `(None, None)` for `stored_plain`, `(codec, None)` for
-    `stored_compressed` and `(None, reason)` for a violation of P8-32. A codec is judged
-    later (7.2 step 9).
+
+@dataclass(frozen=True, slots=True)
+class _InnerRecord:
+    """A `sealed_inner` that passes P8-32; `known` is whether the reader holds its type.
+
+    `codec` is None for `stored_plain`, and the storage tag itself where a segment above
+    the reader's version uses a tag that the reader does not hold (P2-60).
     """
-    if not isinstance(storage, list) or not storage or not _uint(storage[0]):
-        return None, "wrong_type"
-    tag = storage[0]
-    if tag == 1:
-        return (None, None) if len(storage) == 1 else (None, "wrong_length")
-    if tag == 2:
-        if len(storage) != 2:
-            return None, "wrong_length"
-        if not _uint(storage[1]):
-            return None, "wrong_type"
-        return storage[1], None
-    return None, "unregistered_value"
+
+    inner_type: int
+    known: bool
+    content: memoryview
+    decoded_length: int
+    digest: bytes
+    codec: int | None
+    payload: bytes
+
+
+def _sealed_storage(decoder: _Decoder, state: SegmentOpening) -> int | None:
+    """Read `sealed_storage` (P8 6.6) and return its codec, judged later (step 9)."""
+    start = decoder.offset
+    size = decoder.array()
+    if not size:
+        raise WireError("wrong_length", start)
+    at = decoder.offset
+    tag = decoder.uint(minimum=1, reason="unregistered_value")
+    if tag == _STORED_REFERENCE and state.reader_version >= 3:  # P8-32
+        raise WireError("forbidden_combination", at)
+    if tag > _STORED_COMPRESSED:
+        if not state.newer:
+            raise WireError("unregistered_value", at)
+        for _ in range(size - 1):
+            decoder.closed_item()
+        return tag
+    if size != tag:
+        raise WireError("wrong_length", start)
+    if tag == _STORED_PLAIN:
+        return None
+    return _registry_code(decoder, ZSTD_CODEC, state.newer)
+
+
+def _inner_record(plain: memoryview, state: SegmentOpening) -> _InnerRecord:
+    """Read `sealed_inner` in the order of its bytes; the first violation raises.
+
+    The shape of the content record is judged here and its values at step 10, as for a
+    clear frame. A segment above the reader's version may hold an inner type that the
+    reader does not know: its content is any item, and the type is judged at step 10
+    (P8-33).
+    """
+    decoder = _Decoder(plain, 0, WireError)
+    decoder.record(6)
+    at = decoder.offset
+    inner_type = decoder.uint(minimum=1, reason="unregistered_value")
+    known = inner_type <= _SEALED_MEMBERS or (
+        inner_type == _SNAPSHOT and state.reader_version >= 3
+    )
+    if known and inner_type == _SNAPSHOT and state.registry_version < 3:
+        raise WireError("forbidden_combination", at)  # P2-57
+    if not known and not state.newer:
+        raise WireError("unregistered_value", at)
+    start = decoder.offset
+    if inner_type == _SEALED_MEMBERS:
+        decoder.record(2)
+        decoder.uint()
+        decoder.uint()
+    elif known:
+        kind = _INNER_FRAME_TYPES[inner_type]
+        _content(decoder, kind, kind)
+    else:
+        decoder.closed_item()
+    # A copy: the view of the content must not retain the whole plaintext.
+    content = memoryview(bytes(plain[start : decoder.offset]))
+    return _InnerRecord(
+        inner_type,
+        known,
+        content,
+        decoder.uint(),
+        bytes(decoder.bytes(_DIGEST)),
+        _sealed_storage(decoder, state),
+        bytes(decoder.bytes()),
+    )
 
 
 def _member_malformed(
@@ -984,52 +1094,32 @@ def _member_index(
     state: SegmentOpening,
     ordinal: int,
     key_index: int,
-    content: object,
+    content: memoryview,
     decoded: bytes,
 ) -> _MemberOpened:
     """
-    Judge the content and the decoded payload of a sealed member index (P8 8.3, P8-43).
+    Judge the values and the decoded payload of a sealed member index (P8 8.3, P8-43).
 
     The payload is the list of member entries, `E` of it. The layout and the claims of
     the index are judged after the fold, from the frames of the segment (P8-62, P8-44).
     """
-    if not isinstance(content, list) or len(content) != 2:
-        return _member_malformed(
-            frame,
-            state,
-            "wrong_type" if not isinstance(content, list) else "wrong_length",
-        )
-    first, count = content
-    if not (_uint(first) and _uint(count)):
-        return _member_malformed(frame, state, "wrong_type")
-    stream = io.BytesIO(decoded)
-    try:
-        items = cbor2.CBORDecoder(stream).decode()
-    except cbor2.CBORDecodeEOF:
-        return _member_malformed(frame, state, "wrong_length")
-    except cbor2.CBORError:
-        return _member_malformed(frame, state, "wrong_type")
-    end = stream.tell()
-    if cbor2.dumps(items, canonical=True) != decoded[:end]:
-        return _member_malformed(frame, state, "not_deterministic")
-    if end != len(decoded):
-        return _member_malformed(frame, state, "wrong_length")
-    if not isinstance(items, list):
-        return _member_malformed(frame, state, "wrong_type")
+    record = _Decoder(content, 0, WireError)
+    record.record(2)
+    first, count = record.uint(), record.uint()
+    # The grammar fails on bytes before any item that stands at depth 4, so no payload
+    # of this type reaches the nesting bound (P1 6.3a, SHALLOW FINDINGS).
+    decoder = _Decoder(decoded, 0, WireError)
     entries: list[tuple[bytes, int, int]] = []
-    for item in items:
-        if not isinstance(item, list):
-            return _member_malformed(frame, state, "wrong_type")
-        if len(item) != 3:
-            return _member_malformed(frame, state, "wrong_length")
-        digest, pack_ordinal, member_index = item
-        if not isinstance(digest, bytes):
-            return _member_malformed(frame, state, "wrong_type")
-        if len(digest) != _DIGEST:
-            return _member_malformed(frame, state, "wrong_length")
-        if not (_uint(pack_ordinal) and _uint(member_index)):
-            return _member_malformed(frame, state, "wrong_type")
-        entries.append((digest, pack_ordinal, member_index))
+    try:
+        for _ in range(decoder.array()):
+            decoder.record(3)
+            entries.append(
+                (bytes(decoder.bytes(_DIGEST)), decoder.uint(), decoder.uint())
+            )
+    except WireError as error:
+        return _member_malformed(frame, state, error.reason)
+    if decoder.offset != len(decoded):
+        return _member_malformed(frame, state, "wrong_length")
     if count != len(entries):  # P8-43: entry_count is the length of the list
         return _member_malformed(frame, state, "inconsistent_counts")
     if first >= ordinal:  # P8-43: first names an earlier frame
@@ -1061,52 +1151,52 @@ def _inner(
     Judge the padded plaintext (P8 6.5, 6.6, 7.2 steps 8 and 9) and make the inner
     frame. Each violation is the frame's `malformed_value` with the reason P1 gives.
     """
-    stream = io.BytesIO(plain)
+    bounded = state.reader_version >= 3
+    refusal = None
     try:
-        item = cbor2.CBORDecoder(stream).decode()
-    except cbor2.CBORDecodeEOF:
-        return _malformed(frame, state, "wrong_length")
-    except cbor2.CBORError:
-        return _malformed(frame, state, "wrong_type")
-    end = stream.tell()
-    if cbor2.dumps(item, canonical=True) != plain[:end]:  # P8-32: deterministic
-        return _malformed(frame, state, "not_deterministic")
+        end = item_end(plain, 0, NESTING_LIMIT if bounded else None)
+    except ItemFramingError as error:
+        if error.reason != "nesting_depth":
+            return _malformed(
+                frame,
+                state,
+                "wrong_length" if error.reason == "torn_tail" else "wrong_type",
+            )
+        refusal = end = error.examined_end
+    try:
+        # Only the bytes before a refused item decide a violation (P1 6.3a).
+        inner = _inner_record(memoryview(plain)[:end], state)
+    except WireError as error:
+        if refusal is None or error.offset < refusal:
+            return _malformed(frame, state, error.reason)
+        return _too_deep(frame.position, state)
     # P8-32 judges the item before P8-31 judges the bytes after it (7.2 step 8).
-    if not isinstance(item, list):
-        return _malformed(frame, state, "wrong_type")
-    if len(item) != 6:
-        return _malformed(frame, state, "wrong_length")
-    inner_type, _content, decoded_length, digest, storage, payload = item
-    if not _uint(inner_type):
-        return _malformed(frame, state, "wrong_type")
-    if inner_type not in _SEALED_INNER_TYPES:  # 11 is registry version 3 (P8 6.8)
-        return _malformed(frame, state, "unregistered_value")
-    if not _uint(decoded_length) or not isinstance(digest, bytes):
-        return _malformed(frame, state, "wrong_type")
-    if len(digest) != _DIGEST or not isinstance(payload, bytes):
-        return _malformed(frame, state, "wrong_length")
-    codec, reason = _sealed_storage(storage)
-    if reason is not None:
-        return _malformed(frame, state, reason)
-    if len(plain) - end != _padme(end) - end or any(plain[end:]):  # P8-31
+    if len(plain) != _padme(end) or any(plain[end:]):  # P8-31
         return _malformed(frame, state, "padding")
     # P4-18: the field rule of an external frame, judged at 7.2 step 8.
-    if inner_type == _EXTERNAL and decoded_length != 0:
+    if inner.inner_type == _EXTERNAL and inner.decoded_length != 0:
         return _malformed(frame, state, "out_of_range")
-    decoded = _inner_payload(frame, state, payload, decoded_length, digest, codec)
+    if inner.known and inner.inner_type == _SNAPSHOT and inner.codec == ZSTD_CODEC:
+        return _malformed(frame, state, "forbidden_combination")  # P8-66
+    decoded = _inner_payload(
+        frame, state, inner.payload, inner.decoded_length, inner.digest, inner.codec
+    )
     if not isinstance(decoded, bytes):
         return decoded
-    if inner_type == _SEALED_MEMBERS:
-        return _member_index(frame, state, ordinal, key_index, _content, decoded)
+    if not inner.known:  # P8-33: judged at step 10, and every inner type is critical
+        return "unsupported_critical"
+    if inner.inner_type == _SEALED_MEMBERS:
+        return _member_index(frame, state, ordinal, key_index, inner.content, decoded)
+    frame_type = _INNER_FRAME_TYPES[inner.inner_type]
     envelope = frame.envelope
     assert isinstance(envelope, Frame)
     opened = Frame(
-        frame_type=_INNER_FRAME_TYPES[inner_type],
+        frame_type=frame_type,
         critical=True,  # every inner type is critical (P8-33)
         transparent=False,
-        content=memoryview(cbor2.dumps(_content, canonical=True)),
-        decoded_length=decoded_length,
-        payload_digest=digest,
+        content=inner.content,
+        decoded_length=inner.decoded_length,
+        payload_digest=inner.digest,
         storage=None,
         stored_payload=memoryview(decoded),
         identifier=envelope.identifier,
@@ -1115,12 +1205,19 @@ def _inner(
         identity_fields=envelope.identity_fields,
         next_offset=envelope.next_offset,
     )
+    deep = (
+        bounded
+        and frame_type in CBOR_PAYLOAD_TYPES
+        and depth_refusal(decoded) is not None
+    )
     return WireFrame(
         frame.position,
-        _INNER_FRAME_TYPES[inner_type],
+        frame_type,
         False,
         opened,
         frame.link,
-        PayloadCheck("verified", True, decoded=decoded),
+        depth_refused(True, decoded)
+        if deep
+        else PayloadCheck("verified", True, decoded=decoded),
         frame.detached,
     )

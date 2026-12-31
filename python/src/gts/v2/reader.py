@@ -1034,7 +1034,9 @@ def _resolve_reference(
         return ReferenceTarget("damaged")
     payload = entry.payload.finish()
     if payload.state == "unchecked":
-        return ReferenceTarget("unchecked", None, payload.reason, payload.count)
+        return ReferenceTarget(
+            "unchecked", payload.refused, payload.reason, payload.count
+        )
     if payload.state == "damaged" or payload.decoded is None:
         return ReferenceTarget("damaged")
     return ReferenceTarget("verified", payload.decoded)
@@ -1232,7 +1234,8 @@ def read_wire(
     ``registry_version`` is the registry version the reader declares. From
     version 3 it applies the nesting bound of P1 6.3a: the first item at depth
     ``NESTING_LIMIT + 1`` ends the read in the wire framing, or refuses its frame
-    when it stands in a decoded payload.
+    when it stands in a decoded payload. The refusal of a frame is provisional here:
+    the content phase judges whether a typed failure before that item stands instead.
     """
     if type(items_per_read) is not int or not 0 <= items_per_read < 1 << 64:
         raise ValueError("item limit must be a uint")
@@ -1390,7 +1393,10 @@ def _read_segments(
                         # plain and refer to the source window. Other payload
                         # bytes have met their capacity and integrity checks.
                         frame = replace(
-                            frame, payload=replace(frame.payload, decoded=None)
+                            frame,
+                            payload=replace(
+                                frame.payload, decoded=None, refused=None, resolved=None
+                            ),
                         )
                 if item.kind == "frame":
                     failed, framing_link = _judge_framing(

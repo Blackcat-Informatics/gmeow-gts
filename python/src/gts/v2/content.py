@@ -25,6 +25,7 @@ from ._files_profile import violations as files_violations
 from ._fold_record_lines import record_bodies
 from ._labelling_result import ComponentStatistics, InputStatistics
 from ._labelling_structure import Diagnostic
+from ._nesting_probe import fails_before_refusal
 from ._parity_verify import check_parity
 from ._read_coverage import SegmentCoverage, file_coverage
 from ._replay import ReplayCache
@@ -90,6 +91,7 @@ from .fold_labelling import (
 from .frame import (
     Frame,
     FrameError,
+    ReferenceStorage,
     Signature,
     _frame_field_offsets,
     _is_index_accelerator,
@@ -165,6 +167,7 @@ from .terms import (
 _LAST_FRAME = 16
 _STRUCTURAL_FRAME = 21
 _STRING_INDEX_FRAME = 25
+_SUMMARY_FRAME = 22
 # The frame types of registry version 2 that the sealed frames of P8 introduce.
 _KEYS_FRAME = 17
 _SEALED_FRAME = 18
@@ -470,6 +473,8 @@ class _SegmentContent:
     index_digests: dict[int, bytes | None]
     closing_index: ClosingIndex | None
     opaque_reasons: dict[int, OpaqueReason]
+    # The payloads of the frames whose depth refusal the fold settled (P1 6.3a).
+    settled: dict[int, PayloadCheck]
     # The positions of the index frames that were checked (P5), in ascending order.
     checked: tuple[int, ...] = ()
     summaries: tuple[Summary, ...] = ()
@@ -790,6 +795,10 @@ def _read_segment_content(
     hidden_before = 0
     first_ineligible = None
     opaque_positions: set[int] = set()
+    # The payloads whose depth refusal the fold settled, by position, and the payloads
+    # of the ordinary frames with an identifier, which a stored reference names.
+    settled: dict[int, PayloadCheck] = {}
+    ordinary_payloads: list[PayloadCheck] = []
     # The reasons each frame's own decision sites give, before the segment-level ones.
     applies: dict[int, set[OpaqueReason]] = {}
     stopped_at: int | None = None
@@ -807,6 +816,44 @@ def _read_segment_content(
         findings.append(
             ContentFinding(ordinal, 0, "malformed_value", "forbidden_combination")
         )
+
+    def refusal_stands(frame: WireFrame) -> bool:
+        # P1 6.3a: a typed failure decided before the refused item stands in place of
+        # the refusal, where the fold interprets the frame.
+        envelope, decoded = frame.envelope, frame.payload.refused
+        assert decoded is not None
+        if not isinstance(envelope, Frame) or frame.link.state == "broken":
+            return True
+        if stopped and not _is_index_accelerator(envelope.frame_type, registry):
+            return True
+        if envelope.frame_type == _SUMMARY_FRAME and summaries is not None:
+            try:
+                summaries.interval(envelope.content)
+            except ContentError:
+                return False
+        return not fails_before_refusal(
+            envelope,
+            decoded,
+            segment_version=opener.header.registry_version,
+            reader_version=reader_registry,
+            expected_base=graph.next_id,
+            stopped=stopped,
+        )
+
+    def settle(frame: WireFrame) -> PayloadCheck:
+        payload = frame.payload
+        if payload.resolved is not None:
+            assert isinstance(frame.envelope, Frame)
+            assert isinstance(frame.envelope.storage, ReferenceStorage)
+            if ordinary_payloads[frame.envelope.storage.target].state == "unchecked":
+                return replace(payload, resolved=None)
+            payload = payload.resolved
+            frame = replace(frame, payload=payload)
+        if payload.refused is None:
+            return payload
+        if refusal_stands(frame):
+            return replace(payload, refused=None)
+        return PayloadCheck("verified", payload.stored_matches, decoded=payload.refused)
 
     def frames_in_order() -> Iterator[WireFrame]:
         # R11 admission sees the outcome of folding the previous clear or inner frame.
@@ -839,6 +886,12 @@ def _read_segment_content(
             listed = segment.frames[at]
             if listed.payload.pending is not None:
                 listed = replace(listed, payload=listed.payload.finish())
+            if (
+                listed.payload.refused is not None
+                or listed.payload.resolved is not None
+            ):
+                listed = replace(listed, payload=settle(listed))
+                settled[listed.position] = listed.payload
             item = segment.items[listed.position]
             offset = item.offset
             if advance_projections is not None:
@@ -864,6 +917,12 @@ def _read_segment_content(
                 pending_check(listed, offset, listed.pending_subject)
             if registry >= 2 and not stopped:
                 opened.judge(at, listed, ordinary)
+                inner = opened.inner.get(listed.position)
+                if inner is not None and inner.payload.refused is not None:
+                    inner = replace(inner, payload=settle(inner))
+                    opened.inner[listed.position] = inner
+                    if inner.payload.state == "unchecked":
+                        opened.refuse_depth(listed.position)
             if waiting is not None and after_frame is not None:
                 after_frame(waiting)
                 waiting = None
@@ -910,6 +969,7 @@ def _read_segment_content(
                         pending_check(listed, offset, listed.displaced_healing)
             if not listed.transparent and listed.link.effective_identifier is not None:
                 ordinary += 1
+                ordinary_payloads.append(listed.payload)
         if waiting is not None and after_frame is not None:
             after_frame(waiting)
         if segment.displaced_signatures is not None and pending_check is not None:
@@ -1106,7 +1166,7 @@ def _read_segment_content(
                 arrival.layout_keys.add((ordinal, position))
             if position in opened.applied_keys:
                 opaque_positions.discard(position)
-            else:
+            elif decoded is not None:
                 applies.setdefault(position, set()).add("malformed")
             continue
         if registry >= 2 and kind == _SEALED_FRAME:
@@ -1117,6 +1177,13 @@ def _read_segment_content(
                 opaque_positions.discard(position)
             if position in opened.reasons:
                 applies.setdefault(position, set()).add(opened.reasons[position])
+                if opened.reasons[position] == "unsupported_critical":
+                    # P8-33: an inner type that only a later version holds is critical.
+                    findings.append(
+                        ContentFinding(ordinal, position, "unsupported_critical")
+                    )
+                    stopped = True
+                    stopped_at = position if stopped_at is None else stopped_at
             continue
         if kind in (19, 20) and registry >= 3:
             if decoded is not None and not stopped:
@@ -1254,7 +1321,7 @@ def _read_segment_content(
             ContentFinding(ordinal, position, "index_claim_failed", reason)
             for position, reason in prefix_findings
         )
-    frames = {frame.position: frame for frame in segment.frames}
+    frames = {frame.position: frame for frame in _settled(segment, settled).frames}
     opaque_reasons: dict[int, OpaqueReason] = {}
     for position in sorted(opaque_positions):
         frame = frames[position]
@@ -1276,6 +1343,11 @@ def _read_segment_content(
         reason: OpaqueReason | None = next(
             (r for r in _OPAQUE_PRECEDENCE if r in found), None
         )
+        if reason is None and frame.transparent and frame.link.state == "broken":
+            # `chain_break` is a reason of an ordinary frame alone, so a transparent
+            # frame of a held type with a broken link is `not_content` (P7 1.3).
+            opaque_positions.discard(position)
+            continue
         if reason is None:
             raise ValueError(f"opaque frame at position {position} gives no P2 reason")
         opaque_reasons[position] = reason
@@ -1288,6 +1360,7 @@ def _read_segment_content(
         index_digests,
         closing_index,
         opaque_reasons,
+        settled=settled,
         checked=tuple(sorted(checked_indexes)),
         summaries=tuple(summaries.summaries) if summaries is not None else (),
         string_indexes=tuple(string_indexes.indexes)
@@ -1693,6 +1766,21 @@ def _depth_finding(offset: int) -> ContentFinding:
     """The terminal finding of a refusal in the wire framing: one byte, count 1025."""
     return ContentFinding(
         None, None, "exceeds_capacity", "nesting_depth", NESTING_LIMIT + 1, offset, 1
+    )
+
+
+def _settled(segment: WireSegment, settled: Mapping[int, PayloadCheck]) -> WireSegment:
+    """Return the segment with the payloads whose depth refusal the fold settled."""
+    if not settled:
+        return segment
+    return replace(
+        segment,
+        frames=tuple(
+            replace(frame, payload=settled[frame.position])
+            if frame.position in settled
+            else frame
+            for frame in segment.frames
+        ),
     )
 
 
@@ -2618,7 +2706,11 @@ class _RecoveryWork:
                 state.inner_totals.append(previous + charged)
             state.inner_refused |= payload_budget.total_refused
             inner = opened.inner.pop(frame.position, frame)
-            if _unknown_critical(self.data, segment, inner, registry, opened.newer):
+            if opened.reasons.get(
+                frame.position
+            ) == "unsupported_critical" or _unknown_critical(
+                self.data, segment, inner, registry, opened.newer
+            ):
                 state.stopped.add(ordinal)
             opened.members.pop(frame.position, None)
 
@@ -3048,7 +3140,7 @@ def _fold_file(
         return file_coverage(wire, coverage_observations)
 
     def read_segment(ordinal: int) -> None:
-        nonlocal run_is_usable, inner_suppress
+        nonlocal run_is_usable, inner_suppress, wire
         segment = wire.segments[ordinal]
         if recovery is not None:
             recovery.begin_segment(ordinal, segment)
@@ -3198,6 +3290,22 @@ def _fold_file(
             prepare=prepare if timing is not None else None,
         )
         formed.scope = None
+        if segment_content.settled:
+            # Every later consumer and the result see the outcome of the content phase.
+            segment = _settled(segment, segment_content.settled)
+            if ordinal in definitive:
+                definitive[ordinal] = segment
+            else:
+                wire = replace(
+                    wire,
+                    segments=(
+                        *wire.segments[:ordinal],
+                        segment,
+                        *wire.segments[ordinal + 1 :],
+                    ),
+                )
+                if arrival is not None:
+                    arrival.segments = wire.segments
         findings.extend(
             ContentFinding(
                 ordinal,

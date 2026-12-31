@@ -25,6 +25,8 @@ _KEYS = 17
 _SEALED = 18
 _REGISTRY_2_LAST_FRAME_TYPE = _SEALED
 _REGISTRY_3_LAST_FRAME_TYPE = 26
+_SNAPSHOT = 19
+_CERTIFICATION = 20
 _STATE_PAGE = 23
 _EXECUTABLE = 24
 _SUMMARY = 22
@@ -90,6 +92,8 @@ class _PayloadFields:
     storage: CompressedStorage | UnknownStorage | ReferenceStorage | None
     stored_payload: memoryview
     encoded_signatures_size: int
+    # None where the type is not a `uint`.
+    frame_type: int | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,12 +199,19 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
         decoder.bytes(32)
         decoder.record(2)
         decoder.record(2)
-        decoder.uint()
-        decoder.bytes(32)
-        decoder.uint()
-        decoder.uint()
+        algorithm = decoder.uint()
+        decoder.bytes(32 if algorithm == 1 else None)
         decoder.uint()
         decoder.uint()
+        decoder.uint()
+        decoder.uint()
+        return
+    if (
+        frame_type in (_SNAPSHOT, _CERTIFICATION)
+        and known is not None
+        and known >= frame_type
+    ):
+        decoder.record(0)
         return
     if frame_type == _EXECUTABLE and known is not None and known >= frame_type:
         decoder.record(1)
@@ -390,6 +401,8 @@ def _identity(
         newer is not None
         and frame_type
         in (
+            _SNAPSHOT,
+            _CERTIFICATION,
             _STRUCTURAL_INDEX,
             _SUMMARY,
             _STATE_PAGE,
@@ -557,6 +570,10 @@ def _read_payload_fields(
     segment_version: int = 1,
 ) -> tuple[_PayloadFields | None, bool | None]:
     """Read the payload inputs independently of earlier envelope errors."""
+    try:
+        frame_type = _Decoder(data, starts[0], FrameError).uint()
+    except FrameError:
+        frame_type = None
     decoded = _Decoder(data, starts[4], FrameError)
     stored = _Decoder(data, starts[6], FrameError)
     try:
@@ -592,6 +609,7 @@ def _read_payload_fields(
         storage,
         payload,
         starts[10] - starts[9],
+        frame_type,
     ), None
 
 
