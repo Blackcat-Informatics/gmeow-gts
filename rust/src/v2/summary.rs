@@ -20,6 +20,8 @@ const SEED_BYTES: usize = 8;
 /// The `summary_kind` codes `value_range` and `membership`, and the last `summary_law` code.
 const VALUE_RANGE: u64 = 1;
 const LAST_KIND: u64 = 2;
+/// The number of fields of an entry: its kind, its law and its body.
+const ENTRY_FIELDS: u64 = 3;
 const LAST_LAW: u64 = 2;
 /// The last `value_kind` that a range bounds: `bool`, `uint`, `int` and `time` (P5 4.5).
 const LAST_RANGE_KIND: u8 = 4;
@@ -148,7 +150,17 @@ fn filter<'a>(cursor: &mut Decoder<'a>) -> Result<Filter<'a>, HeaderError> {
 /// of the kinds, `forbidden_combination` for a kind or a datatype that a range excludes, and
 /// `unregistered_value` for a kind or a law outside the registry.
 pub(super) fn check_payload(payload: &[u8]) -> Result<Payload<'_>, HeaderError> {
-    if payload.len() > PAYLOAD_LIMIT {
+    check_prefix(payload, payload.len())
+}
+
+/// Check `payload`, the first bytes of a decoded payload of `length` bytes, as [`check_payload`]
+/// does. The size limit is that of the whole payload.
+///
+/// # Errors
+///
+/// Returns the first violation, whose offset is the end of `payload` when it needs a later byte.
+pub(super) fn check_prefix(payload: &[u8], length: usize) -> Result<Payload<'_>, HeaderError> {
+    if length > PAYLOAD_LIMIT {
         return Err(HeaderError {
             reason: MalformedReason::OutOfRange,
             offset: 0,
@@ -163,9 +175,17 @@ pub(super) fn check_payload(payload: &[u8]) -> Result<Payload<'_>, HeaderError> 
     let mut found = Payload::default();
     let mut previous = 0;
     for _ in 0..entries {
-        cursor.record(3)?;
+        // The kind is the tag of the entry, so it is read before the length is judged (P1-9).
+        let wrong_length = cursor.error(MalformedReason::WrongLength);
+        let fields = cursor.head(4)?;
+        if fields == 0 {
+            return Err(wrong_length);
+        }
         let unordered = cursor.error(MalformedReason::UnorderedOrRepeated);
         let kind = cursor.code(LAST_KIND)?;
+        if fields != ENTRY_FIELDS {
+            return Err(wrong_length);
+        }
         if kind <= previous {
             return Err(unordered);
         }

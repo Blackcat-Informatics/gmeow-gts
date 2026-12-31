@@ -132,6 +132,18 @@ impl Context {
         if let Some(fold) = self.unregistered(error, frame, records)? {
             return Ok(fold);
         }
+        self.malformed(error, frame, item, records)
+    }
+
+    /// The outcome of a failure that no registry version changes: `malformed_value` with its
+    /// reason, and the frame is `opaque` with `malformed`.
+    pub(super) fn malformed(
+        &mut self,
+        error: HeaderError,
+        frame: &WireFrame<'_>,
+        item: &WireItem,
+        records: &mut Records,
+    ) -> Result<FoldState, ResultError> {
         records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
         self.integrity = 3;
         Ok(FoldState::Opaque(2))
@@ -148,6 +160,9 @@ impl Context {
         item: &WireItem,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
+        if let Some(error) = frame.payload.typed_failure {
+            return self.malformed(error, frame, item, records);
+        }
         let reader = self.reader_registry;
         let outcomes = self.summaries.strings.get_or_insert_with(|| {
             let read = segment.string_indexes(reader);
@@ -209,6 +224,20 @@ impl Context {
         }
     }
 
+    /// Check that the interval of the content record of a `summary` covers earlier ordinary frames
+    /// after the last admitted interval (P5-23a).
+    pub(super) fn summary_interval(&self, content: &[u8]) -> Result<(), HeaderError> {
+        let (first, length) = check_content(content)?;
+        let ordinary = self.summaries.ordinary;
+        if length == 0 || first > ordinary || length > ordinary - first {
+            Err(refused(MalformedReason::OutOfRange))
+        } else if first < self.summaries.end {
+            Err(refused(MalformedReason::UnorderedOrRepeated))
+        } else {
+            Ok(())
+        }
+    }
+
     /// The admission at `R11` of a `summary` whose payload has verified, and the comparison of its
     /// claims at `R19` (P5-23a to P5-23c). An interval or a payload that fails a check gives
     /// `malformed_value` and the frame is `opaque` with `malformed`, and the interval stays open;
@@ -231,15 +260,13 @@ impl Context {
         let (first, length) = check_content(envelope.content).map_err(|_error| {
             ResultError::Unsupported("a summary whose content the envelope check did not judge")
         })?;
-        let ordinary = self.summaries.ordinary;
-        let interval = if length == 0 || first > ordinary || length > ordinary - first {
-            Err(refused(MalformedReason::OutOfRange))
-        } else if first < self.summaries.end {
-            Err(refused(MalformedReason::UnorderedOrRepeated))
-        } else {
-            Ok(())
-        };
-        let entries = match interval.and_then(|()| check_payload(payload)) {
+        if let Err(error) = self.summary_interval(envelope.content) {
+            return self.refuse(error, frame, item, records);
+        }
+        if let Some(error) = frame.payload.typed_failure {
+            return self.malformed(error, frame, item, records);
+        }
+        let entries = match check_payload(payload) {
             Ok(entries) => entries,
             Err(error) => return self.refuse(error, frame, item, records),
         };

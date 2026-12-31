@@ -454,7 +454,7 @@ mod tests {
     #[test]
     fn the_typed_judge_accepts_the_structural_index_type_in_a_version_3_type_run() {
         let short = payload(21, 21, 31);
-        let failure = typed_failure(STRUCTURAL_INDEX, &short, None, short.len(), 3, 3)
+        let failure = typed_failure(STRUCTURAL_INDEX, &short, &[0x80], short.len(), 3, 3)
             .expect("a failure at the range root");
         assert_eq!(failure.reason, MalformedReason::WrongLength);
         assert_eq!(failure.offset, 15);
@@ -487,7 +487,7 @@ mod tests {
                 Err(reason),
                 "the index checker, segment {segment}, reader {reader}, code {code}"
             );
-            let judged = typed_failure(INDEX, &bytes, None, bytes.len(), segment, reader)
+            let judged = typed_failure(INDEX, &bytes, &[0x80], bytes.len(), segment, reader)
                 .expect("a typed failure");
             assert_eq!(judged.reason, reason, "the typed judge, code {code}");
             assert_eq!(judged.offset, 3, "the offset of the code {code}");

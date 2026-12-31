@@ -3,6 +3,9 @@
 
 //! The v2 wire reader: dispatch, framing tails, link repair and resync against the published vectors.
 
+#[path = "common/depth_cases.rs"]
+mod depth_cases;
+
 use std::{fs, path::Path};
 
 use ciborium::Value;
@@ -2132,10 +2135,6 @@ fn corpus_cases(entry: &str) -> Vec<serde_json::Value> {
     entry["cases"].as_array().expect("entry has cases").clone()
 }
 
-/// P1 6.3a: a reader that declares registry version 3 refuses the first item at depth 1025 at its
-/// first byte, whatever the bytes of the item and whatever follows, and a reader of an earlier
-/// version applies no bound, even at depth 1,000,000. The payload of a frame with a CBOR payload
-/// is a root of its own: depth 1025 makes the frame unchecked, depth 1024 verifies it.
 /// The payload byte at which a typed failure of the corpus vector `entry` stands (P1 section 6.3a).
 fn payload_failure_byte(entry: &str) -> usize {
     // The payload byte of the failure: byte 1 for the bindings and suppression
@@ -2163,6 +2162,11 @@ fn payload_failure_byte(entry: &str) -> usize {
     }
 }
 
+/// P1 6.3a: a reader that declares registry version 3 refuses the first item at depth 1025 at its
+/// first byte, whatever the bytes of the item and whatever follows, and a reader of an earlier
+/// version applies no bound, even at depth 1,000,000. The payload of a frame with a CBOR payload
+/// is a root of its own: depth 1025 makes the frame unchecked, depth 1024 verifies it.
+/// The crafted segments state the results that no corpus case holds.
 #[test]
 fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads() {
     let mut judged = 0;
@@ -2249,6 +2253,7 @@ fn the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads
         judged >= 30,
         "the corpus cases were not all judged: {judged}"
     );
+    depth_cases::check_all();
 }
 
 fn assert_payload_state(

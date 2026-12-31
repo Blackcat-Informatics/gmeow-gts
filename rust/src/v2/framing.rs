@@ -94,20 +94,30 @@ enum Open {
     String(u8),
 }
 
-/// The greatest depth of an item in any root, for a reader of registry version 3 or later (P1
-/// 1.1 and 6.3a). The top-level items of a root stand at depth 1.
+/// The greatest depth of an item in any root, for a reader of registry version 3 or later, in a
+/// segment of any registry version (P1 1.1 and 6.3a). The top-level items of a root stand at
+/// depth 1.
 pub(super) const NESTING_LIMIT: usize = 1024;
 
 /// The `count` of a nesting refusal: the depth of the first refused item.
 pub(super) const NESTING_REFUSED_DEPTH: u64 = NESTING_LIMIT as u64 + 1;
 
-/// The frame types whose decoded payload is a CBOR root of its own (P1 6.3a): the `terms` to
-/// `suppress` frames, `recipe`, `value`, `pack`, `index`, `snapshot`, `structural_index` and
-/// `string_index`. A chunk, a blob and an external payload are not CBOR.
-pub(super) const CBOR_PAYLOAD_TYPES: [u64; 14] = [1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, 19, 21, 25];
+/// The frame types whose payload is CBOR. The decoded payload of one is a root of its own where
+/// the registry version of the reader holds the type (P1 6.3a): the `terms` to `suppress` frames,
+/// `recipe`, `value`, `pack`, `index`, `keys`, `snapshot`, `certification`, `structural_index`,
+/// `summary`, `executable`, `string_index` and `source_index`. A chunk, a blob and an external
+/// payload are not CBOR.
+pub(super) const CBOR_PAYLOAD_TYPES: [u64; 19] = [
+    1, 2, 3, 4, 5, 6, 7, 10, 11, 13, 15, 17, 19, 20, 21, 22, 24, 25, 26,
+];
 
 /// The first registry version whose readers apply the nesting bound.
 pub(super) const NESTING_REGISTRY_VERSION: u64 = 3;
+
+/// The CBOR payloads whose grammar names no item as deep as the bound, those of `keys`,
+/// `certification` and `source_index`: a part that judges one of them fails on a shallower item
+/// first, so only a frame that no part judges is refused for depth.
+pub(super) const SHALLOW_PAYLOAD_TYPES: [u64; 3] = [17, 20, 26];
 
 /// Why the walk of one item stopped before the item's end.
 pub(super) enum Stop {

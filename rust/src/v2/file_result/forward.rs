@@ -9,29 +9,30 @@ mod summary;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use super::{
-    count, fold_state, framing, index, positioned_finding,
+    base_fold, count, framing, index, interpret, positioned_finding,
     units::{self, Rebuilt, Units, Values, UNITS_STEP},
     FoldState, Place, ReadAccess, ResultError, SealedFinding, WireFrame, WireItem, WireSegment,
-    Writer, CERTIFICATION, COMMIT, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, SNAPSHOT,
-    STRUCTURAL_INDEX,
+    Writer, CERTIFICATION, INDEX, KEYS, MALFORMED_VALUE, PARITY, SEALED, STRUCTURAL_INDEX,
 };
 use crate::v2::{
     attachments::{
-        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, CHUNK, PACK,
-        RECIPE, VALUE,
+        decode_attachment, decode_pack, unit_digest, Attachment, Reference, BLOB, CHUNK, EXTERNAL,
+        PACK, RECIPE, VALUE,
     },
     certification,
     frame::{
         last_frame_type, Storage, EXECUTABLE, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, SUMMARY,
     },
+    framing::CBOR_PAYLOAD_TYPES,
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
-    reader::{LinkState, PayloadDamage, PayloadRefusal, PayloadState},
+    reader::{FlagFields, LinkState, PayloadDamage, PayloadRefusal, PayloadState},
     sealing::{malformed_code, SealedOutcome},
     signature::SignatureReason,
     source_index::SourceIndexClaim,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
     summary::SummaryClaims,
+    typed_judge::{id_base_differs, is_below_lower_bound, is_option_tag},
     HeaderError, MalformedReason,
 };
 
@@ -48,9 +49,41 @@ const CONFLICTING_DECLARATION: u64 = 45;
 /// The code of the finding `seal_scope_violated` (P8 3.4).
 const SEAL_SCOPE_VIOLATED: u64 = 53;
 
+/// The frame that a `stored_reference` names, when it stands before `frame` (P1 3.1a).
+fn reference_target<'s, 'a>(
+    segment: &'s WireSegment<'a>,
+    frame: &WireFrame<'a>,
+) -> Option<&'s WireFrame<'a>> {
+    let Storage::Reference { target } = frame.envelope.as_ref().ok()?.storage else {
+        return None;
+    };
+    let at = *segment.ordinary.get(usize::try_from(target).ok()?)?;
+    segment
+        .frames
+        .get(at)
+        .filter(|target| target.position < frame.position)
+}
+
+/// Whether a reader of `reader` reads `segment` as one that holds a `keys` or `sealed` frame,
+/// which it knows from registry version 2 (P8-28).
+pub(super) fn is_sealed_segment(segment: &WireSegment<'_>, reader: u64) -> bool {
+    reader >= 2
+        && segment.opener.state().0 >= 2
+        && segment
+            .frames
+            .iter()
+            .any(|frame| matches!(frame.frame_type, Some(KEYS | SEALED)))
+}
+
 #[derive(Default)]
 pub(super) struct Context {
+    /// The positions of the frames whose payload is refused for its depth in the end.
+    depth_refused: BTreeSet<usize>,
+    /// The positions of the `keys` and `sealed` frames after the end of the fold.
+    passed_over: BTreeSet<usize>,
     pub(super) stopped: bool,
+    /// The position of the opened sealed frame whose inner frame is judged (P8 6.7).
+    pub(super) opened: Option<usize>,
     pub(super) integrity: u8,
     dictionary: Dictionary,
     hidden_before: u64,
@@ -386,6 +419,139 @@ impl Context {
             || self.dictionary.resolved_id(id).is_none()
     }
 
+    /// The view of a frame whose decoded payload holds an item deeper than the nesting bound, or
+    /// `None` when the frame is judged as read. The payload check has judged the typed failures
+    /// that the frame alone decides. This settles its result with what only the fold of the
+    /// segment knows: the running count of terms, the last summary interval and the end of the
+    /// fold (P1 6.3a, "Shallow findings"). A value of a newer registry version is no failure
+    /// (P1 2.7), so the refusal stands over it.
+    pub(super) fn settle_depth<'a>(
+        &mut self,
+        segment: &WireSegment<'a>,
+        frame: &WireFrame<'a>,
+        reader: u64,
+    ) -> Option<WireFrame<'a>> {
+        let target = reference_target(segment, frame);
+        let mut view = None;
+        // P1-40c: a stored reference has the outcome that its target has in the end.
+        if let Some(target) = target {
+            if self.depth_refused.contains(&target.position) {
+                let mut inherited = frame.clone();
+                inherited.payload.refuse_depth();
+                self.refuse_depth(&inherited);
+                return Some(inherited);
+            }
+            if let (PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)), Ok(envelope)) =
+                (&frame.payload.state, &frame.envelope)
+            {
+                let registry = segment.opener.state().0;
+                let resolved = frame
+                    .payload
+                    .resolved(envelope, &target.payload, registry, reader);
+                if let Some(payload) = resolved {
+                    let mut own = frame.clone();
+                    own.payload = payload;
+                    if own.link.state == LinkState::Broken
+                        && own.payload.holds_too_deep(own.frame_type, reader)
+                    {
+                        own.payload.refuse_depth();
+                    }
+                    view = Some(own);
+                }
+            }
+        }
+        let judged = view.as_ref().unwrap_or(frame);
+        let refused = match &judged.payload.state {
+            // The wire read refuses a frame whose content no rule of a part judges.
+            PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)) => true,
+            PayloadState::Deep { .. } => self.stopped || !self.content_fails(judged),
+            // After the fold of the segment stopped, no rule of a part judges a frame, except those
+            // of an index.
+            PayloadState::Verified(_) => {
+                self.stopped
+                    && !matches!(judged.frame_type, Some(INDEX | STRUCTURAL_INDEX))
+                    && judged.payload.holds_too_deep(judged.frame_type, reader)
+            }
+            _ => false,
+        };
+        if refused {
+            let mut stands = view.unwrap_or_else(|| frame.clone());
+            stands.payload.refuse_depth();
+            self.refuse_depth(&stands);
+            return Some(stands);
+        }
+        if let PayloadState::Deep { payload, .. } = &judged.payload.state {
+            let payload = payload.clone();
+            let mut verified = view.unwrap_or_else(|| frame.clone());
+            verified.payload.state = PayloadState::Verified(payload);
+            return Some(verified);
+        }
+        view
+    }
+
+    /// The view of a `keys` or `sealed` frame after the end of the fold, or `None` for any other
+    /// frame. The content phase does not judge it (P7 `R11`), so what the key table or its opening
+    /// decided gives no finding.
+    pub(super) fn pass_over<'a>(&mut self, frame: &WireFrame<'a>) -> Option<WireFrame<'a>> {
+        if !self.stopped || !matches!(frame.frame_type, Some(KEYS | SEALED)) {
+            return None;
+        }
+        self.passed_over.insert(frame.position);
+        Some(WireFrame {
+            sealed: None,
+            ..frame.clone()
+        })
+    }
+
+    /// Whether the frame at `position` is a `keys` or `sealed` frame after the end of the fold.
+    pub(super) fn passed_over(&self, position: usize) -> bool {
+        self.passed_over.contains(&position)
+    }
+
+    /// Whether `frame` is a `stored_reference` whose target is refused for its depth (P1-40c).
+    pub(super) fn inherits_depth_refusal(
+        &self,
+        segment: &WireSegment<'_>,
+        frame: &WireFrame<'_>,
+    ) -> bool {
+        self.depth_refused.contains(&frame.position)
+            && reference_target(segment, frame)
+                .is_some_and(|target| self.depth_refused.contains(&target.position))
+    }
+
+    /// Record that the payload of `frame` is refused for its depth.
+    fn refuse_depth(&mut self, frame: &WireFrame<'_>) {
+        self.depth_refused.insert(frame.position);
+        if !frame.transparent {
+            self.integrity = self.integrity.max(2);
+        }
+    }
+
+    /// Whether the content record of a deep frame fails a rule that only the fold can judge: the
+    /// id base of a `terms` frame and the interval of a `summary`.
+    fn content_fails(&self, frame: &WireFrame<'_>) -> bool {
+        let Ok(envelope) = &frame.envelope else {
+            return false;
+        };
+        match frame.frame_type {
+            Some(1) => id_base_differs(envelope.content, self.dictionary.next()),
+            Some(SUMMARY) => self.summary_interval(envelope.content).is_err(),
+            _ => false,
+        }
+    }
+
+    /// The typed failure that the wire read found in `frame`, unless the frame is a `terms` frame
+    /// whose id base is not the expected one. That is the first rule on its content record, which
+    /// only the fold can judge, so the decoding of the terms gives the finding (P3 1.4 step 1).
+    fn typed_failure(&self, frame: &WireFrame<'_>) -> Option<HeaderError> {
+        let base_refused = frame.frame_type == Some(1)
+            && frame
+                .envelope
+                .as_ref()
+                .is_ok_and(|envelope| id_base_differs(envelope.content, self.dictionary.next()));
+        frame.payload.typed_failure.filter(|_| !base_refused)
+    }
+
     /// A broken link hides the terms that precede the frame from the rows that follow it.
     pub(super) fn break_chain(&mut self, frame: &WireFrame<'_>) {
         if frame.link.state == LinkState::Broken && !frame.transparent {
@@ -416,12 +582,15 @@ impl Context {
                 Some(malformed_code(error.reason)),
                 None,
             )?;
-        } else if frame.link.state != LinkState::Linked {
-            let code = if frame.link.state == LinkState::Healed {
-                12
-            } else {
-                11
-            };
+        }
+        // A healed link is reported whatever the envelope holds; a broken one has no finding
+        // beside the `malformed_value` of the envelope.
+        let link = match frame.link.state {
+            LinkState::Linked => None,
+            LinkState::Healed => Some(12),
+            LinkState::Broken => malformed.is_none().then_some(11),
+        };
+        if let Some(code) = link {
             records.item(frame, item, 5, code, None, None)?;
         }
         let payload = records.payload(frame, item)?;
@@ -429,8 +598,12 @@ impl Context {
         let unknown = frame
             .frame_type
             .filter(|&kind| kind > last_frame_type(place.registry));
-        if let Some(kind) = unknown.filter(|_| malformed.is_none()) {
-            let (code, reason) = if frame.unknown_type_stops_fold {
+        // In a segment above the reader's version, a type that the reader does not hold, whose flags
+        // are well typed, is judged at element 1 whatever else is malformed (P1 3.3).
+        let judged_type =
+            |_: &u64| malformed.is_none() || self.newer && frame.flags == FlagFields::Typed;
+        if let Some(kind) = unknown.filter(judged_type) {
+            let (code, reason) = if frame.unknown_type_stops_fold && malformed.is_none() {
                 self.stopped = true;
                 (6, None)
             } else {
@@ -442,12 +615,24 @@ impl Context {
         }
         // P2-29 gives the precedence of applicable reasons, independently of
         // the findings reported for the stored and decoded bytes.
-        if malformed.is_some() || payload == Some(2) {
+        let keys_refused = matches!(frame.sealed, Some(SealedOutcome::KeysRefused));
+        if malformed.is_some() || payload == Some(2) || keys_refused && !stopped {
             self.reserve_malformed(frame);
             return Ok(FoldState::Opaque(2));
         }
         if !frame.transparent && frame.link.state == LinkState::Broken {
+            if !stopped {
+                self.reserve_terms(frame);
+            }
             return Ok(FoldState::Opaque(6));
+        }
+        // P8-28 reads no byte of the payload, so it stands beside a refusal for depth.
+        if self.depth_refused.contains(&frame.position)
+            && matches!(frame.frame_type, Some(INDEX | STRUCTURAL_INDEX))
+            && unknown.is_none()
+            && is_sealed_segment(segment, place.registry)
+        {
+            return index::refuse_in_sealed_segment(frame, item, &mut records.findings);
         }
         if stopped {
             // An index after the stop whose payload has verified is checked like any other: its
@@ -464,44 +649,39 @@ impl Context {
             return Ok(FoldState::Opaque(5));
         }
         if payload == Some(1) {
+            self.reserve_terms(frame);
             return Ok(FoldState::Opaque(1));
         }
         if frame.unknown_type_stops_fold {
-            return Ok(FoldState::Opaque(4));
+            // A sealed frame whose inner type the reader does not hold stops the fold as a
+            // critical frame of an unknown type does (P8-33).
+            return match unknown {
+                Some(_) => Ok(FoldState::Opaque(4)),
+                None => self.stop(frame, records),
+            };
         }
         if let Some(reason) = payload {
+            self.reserve_terms(frame);
             return Ok(FoldState::Opaque(reason));
         }
         if unknown.is_some() {
             return Ok(FoldState::Opaque(3));
         }
-        if let Some(error) = frame.payload.typed_failure {
-            records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
-            self.integrity = 3;
-            return Ok(FoldState::Opaque(2));
+        // Only a parity frame with a geometry of a later version has no judgement (P5 6.6).
+        if frame.frame_type == Some(PARITY) {
+            records
+                .findings
+                .push((11, subject(frame.position, 5, Some(2), 2, PARITY)?));
+            return Ok(FoldState::Opaque(3));
         }
-        match frame.frame_type {
-            Some(INDEX | STRUCTURAL_INDEX) => {
-                index::judge(segment, frame, item, place, &mut records.findings, self)
-            }
-            Some(COMMIT | KEYS | SEALED) => fold_state(frame),
-            Some(
-                SNAPSHOT | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
-                | STRING_INDEX,
-            ) => self.carrier(segment, frame, item, records),
-            Some(kind @ (CHUNK..=VALUE | PACK)) => self.attachment(kind, frame, item, records),
-            Some(kind @ 1..=5) => self.graph(kind, frame, item, records),
-            Some(6 | 7 | 12) => Ok(FoldState::Folded),
-            // Only a parity frame with a geometry of a later version has no judgement (P5 6.6).
-            Some(PARITY) => {
-                records
-                    .findings
-                    .push((11, subject(frame.position, 5, Some(2), 2, PARITY)?));
-                Ok(FoldState::Opaque(3))
-            }
-            _ => Err(ResultError::Unsupported(
-                "a frame whose content is undecided",
-            )),
+        let fold = base_fold(segment, frame, item, place, &mut records.findings, self)?;
+        interpret(segment, frame, item, place, self, records, fold)
+    }
+
+    /// Reserve the ids of a `terms` frame that the fold leaves out (P3 2.1).
+    fn reserve_terms(&mut self, frame: &WireFrame<'_>) {
+        if let (Some(1), Ok(envelope)) = (frame.frame_type, &frame.envelope) {
+            self.reserve(envelope.content);
         }
     }
 
@@ -562,6 +742,16 @@ impl Context {
                 "a value of a newer registry version in a frame without a type",
             ));
         };
+        // The payload check finds a code below its lower bound in a CBOR frame (P2-63). The codes
+        // of any other frame stand in its content record.
+        if !CBOR_PAYLOAD_TYPES.contains(&kind)
+            && (is_below_lower_bound(error, envelope.content)
+                || is_option_tag(kind, envelope.content, error.offset))
+        {
+            return Ok(None);
+        }
+        // The finding of an inner value names the type of the outer envelope (P8-33).
+        let kind = if self.opened.is_some() { SEALED } else { kind };
         if frame.link.state == LinkState::Broken {
             return Err(ResultError::Unsupported(
                 "a value of a newer registry version in a frame whose link is broken",
@@ -607,6 +797,11 @@ impl Context {
         item: &WireItem,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
+        // Only a transparent frame with a broken link comes here, and its content is not
+        // interpreted (P1 3.1).
+        if frame.link.state == LinkState::Broken {
+            return Ok(FoldState::NotContent);
+        }
         match frame.frame_type {
             Some(SUMMARY) => return self.summary(segment, frame, item, records),
             Some(SOURCE_INDEX) => return self.source_index(segment, frame, item, records),
@@ -623,13 +818,10 @@ impl Context {
                 ));
             };
             certification::carrier_failure(segment, frame, payload)
-        } else if let Some(error) = frame.payload.typed_failure {
-            if let Some(fold) = self.unregistered(error, frame, records)? {
-                return Ok(fold);
-            }
-            Some(error.reason)
         } else {
-            None
+            // A snapshot payload holds no registry enumeration: its part fixes the roles
+            // (P10 4.1), so a role outside them is malformed in every registry version.
+            frame.payload.typed_failure.map(|error| error.reason)
         };
         let Some(reason) = reason else {
             return Ok(FoldState::NotContent);
@@ -648,10 +840,7 @@ impl Context {
         item: &WireItem,
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
-        if let Some(error) = frame.payload.typed_failure {
-            if let Some(fold) = self.unregistered(error, frame, records)? {
-                return Ok(fold);
-            }
+        if let Some(error) = self.typed_failure(frame) {
             records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
             self.integrity = 3;
             if let (1, Ok(envelope)) = (kind, &frame.envelope) {
@@ -672,14 +861,15 @@ impl Context {
         records: &mut Records,
     ) -> Result<FoldState, ResultError> {
         if let Some(error) = frame.payload.typed_failure {
-            if let Some(fold) = self.unregistered(error, frame, records)? {
-                return Ok(fold);
-            }
             records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
             self.integrity = 3;
             return Ok(FoldState::Opaque(2));
         }
-        self.attachment(kind, frame, item, records)
+        match (kind, self.access) {
+            // Whole access takes the units of these in `unit`; an external declaration has none.
+            (EXTERNAL, _) | (CHUNK, ReadAccess::Whole) => Ok(FoldState::Folded),
+            _ => self.attachment(kind, frame, item, records),
+        }
     }
 
     /// The judgement of a `bindings` or `suppress` frame of a whole read (P3 7.1 and 9.1): a frame
@@ -707,12 +897,18 @@ impl Context {
             decode_suppression(envelope.content, bytes).map(|_| ())
         };
         if let Some(error) = frame.payload.typed_failure.or(decoded.err()) {
-            if let Some(fold) = self.unregistered(error, frame, records)? {
-                return Ok(fold);
+            if frame.payload.typed_failure.is_none() {
+                if let Some(fold) = self.unregistered(error, frame, records)? {
+                    return Ok(fold);
+                }
             }
             records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
             self.integrity = 3;
             return Ok(FoldState::Opaque(2));
+        }
+        // Forward access resolves no referent (P7 3.7, `R17`).
+        if place.access == ReadAccess::Forward {
+            return Ok(FoldState::Folded);
         }
         let (ordinal, findings) = place.records;
         // A `state` referent resolves when a commit of that identifier names a state, and is
@@ -953,6 +1149,21 @@ impl Context {
         let members = decode_pack(&inner.content, &inner.payload).map_err(|_error| {
             ResultError::Unsupported("a sealed pack whose members do not decode")
         })?;
+        // Forward access rebuilds nothing (P7 3.7, `R14`).
+        if self.access == ReadAccess::Forward {
+            for (at, member) in members.iter().enumerate() {
+                if member.kind == VALUE {
+                    self.declarations.insert(member.reference);
+                }
+                if member.kind > BLOB {
+                    records
+                        .rebuilds
+                        .push((Some(count(at)?), units::Rebuilt::NotRun));
+                    self.integrity = self.integrity.max(2);
+                }
+            }
+            return Ok(());
+        }
         self.units.sealed(frame.position, &members);
         for unit in &members {
             self.blob_unit(
@@ -984,8 +1195,10 @@ impl Context {
         ) {
             (None, Ok(members)) => members,
             (Some(error), _) | (None, Err(error)) => {
-                if let Some(fold) = self.unregistered(error, frame, records)? {
-                    return Ok(fold);
+                if frame.payload.typed_failure.is_none() {
+                    if let Some(fold) = self.unregistered(error, frame, records)? {
+                        return Ok(fold);
+                    }
                 }
                 records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                 self.integrity = 3;
@@ -1228,6 +1441,9 @@ impl Context {
         let members = match members {
             Ok(members) => members,
             Err(error) => {
+                if let Some(fold) = self.unregistered(error, frame, records)? {
+                    return Ok(fold);
+                }
                 records.item(frame, item, 11, 7, Some(malformed_code(error.reason)), None)?;
                 self.integrity = 3;
                 return Ok(FoldState::Opaque(2));

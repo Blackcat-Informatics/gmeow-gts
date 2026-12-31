@@ -1,0 +1,806 @@
+// SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
+// SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
+
+//! Crafted segments whose payloads nest deeper than the bound (P1 6.3a, P8 7.2 DEPTH), each with
+//! its result under both accesses. The fields of a frame are written in hexadecimal.
+
+use ciborium::Value;
+use gmeow_gts::v2::{
+    file_result::{encode_read_result, Claim, ResultCapacity},
+    reader::{read_wire_with_inputs, ReadAccess, ReadCapacity},
+    sealing::{associated_data, pad, SealKeys, SealingInput, SegmentKey},
+    signature::KeyInputs,
+};
+
+/// The refusal for depth, as its finding code and reason.
+const DEPTH: (u64, u64) = (20, 100);
+const BROKEN: (u64, u64) = (11, 0);
+/// `unknown_enumeration_value` with `unknown_frame_type`.
+const UNKNOWN_TYPE: (u64, u64) = (5, 2);
+const UNSUPPORTED: (u64, u64) = (6, 0);
+/// The reasons of `malformed_value`.
+const WRONG_TYPE: (u64, u64) = (7, 4);
+const WRONG_LENGTH: (u64, u64) = (7, 5);
+const OUT_OF_RANGE: (u64, u64) = (7, 6);
+const UNREGISTERED: (u64, u64) = (7, 7);
+const REPEATED: (u64, u64) = (7, 8);
+const INCONSISTENT: (u64, u64) = (7, 9);
+const FORBIDDEN: (u64, u64) = (7, 10);
+const PADDING: (u64, u64) = (7, 93);
+
+/// The payload state, and the fold state as `0` or its opaque reason.
+const VERIFIED: u64 = 1;
+const UNCHECKED: u64 = 3;
+const FOLDED: u64 = 0;
+const DAMAGED: u64 = 1;
+const MALFORMED: u64 = 2;
+const UNKNOWN_FRAME: u64 = 3;
+const CRITICAL: u64 = 4;
+const STOPPED: u64 = 5;
+const CHAIN_BREAK: u64 = 6;
+const CAPACITY: u64 = 7;
+const UNKNOWN_CODEC: u64 = 8;
+
+const KEY: SegmentKey = SegmentKey {
+    key_id: [1; 32],
+    segment_key: [2; 32],
+};
+const QUADS: &str = "820101";
+const ONE_QUAD: &str = "8481828101018182020181018101";
+
+/// One frame; a flag of `None` is the one that its type requires.
+#[derive(Clone)]
+struct Frame {
+    kind: u64,
+    content: String,
+    payload: String,
+    critical: Option<bool>,
+    transparent: Option<bool>,
+    /// The target of a `stored_reference`, which stores no bytes of its own.
+    target: Option<u8>,
+    /// Whether another identifier than the computed one is stored.
+    broken: bool,
+}
+
+/// The findings, the payload state and the fold state of a frame.
+type Outcome = (Vec<(u64, u64)>, u64, u64);
+
+/// The parts of a read result that the cases state.
+struct Read {
+    links: Vec<u64>,
+    frames: Vec<Outcome>,
+    integrity: u64,
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(text.len() % 2 == 0, "whole bytes: {text}");
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("a hexadecimal byte"))
+        .collect()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The CBOR head of major type `major` with `argument`.
+fn head(major: u8, argument: usize) -> Vec<u8> {
+    let major = major << 5;
+    let argument = u32::try_from(argument).expect("a short item");
+    match argument {
+        0..=23 => vec![major | argument.to_le_bytes()[0]],
+        24..=0xff => vec![major | 0x18, argument.to_le_bytes()[0]],
+        0x100..=0xffff => [&[major | 0x19][..], &argument.to_be_bytes()[2..]].concat(),
+        _ => [&[major | 0x1a][..], &argument.to_be_bytes()].concat(),
+    }
+}
+
+/// `levels` arrays around a scalar, which stands `levels` below the first item.
+fn chain(levels: usize) -> String {
+    format!("{}00", "81".repeat(levels))
+}
+
+fn digest(byte: u8) -> String {
+    format!("5820{}", format!("{byte:02x}").repeat(32))
+}
+
+/// One binding of a triple nested through its objects, whose deepest item stands at depth 1025.
+fn deep_bindings() -> String {
+    let zero = digest(0);
+    format!(
+        "8182{}820282{zero}41628202{zero}",
+        "820383820100820100".repeat(510)
+    )
+}
+
+fn frame(kind: u64, content: &str, payload: &str) -> Frame {
+    Frame {
+        kind,
+        content: content.to_owned(),
+        payload: payload.to_owned(),
+        critical: None,
+        transparent: None,
+        target: None,
+        broken: false,
+    }
+}
+
+/// A critical `quads` frame with a value of registry version 4, which stops the fold of a reader
+/// of version 3.
+fn stop() -> Frame {
+    frame(2, "820901", ONE_QUAD)
+}
+
+fn keys() -> Frame {
+    frame(
+        17,
+        "820100",
+        &format!("828183{}014080", hex_digest_of_key()),
+    )
+}
+
+fn hex_digest_of_key() -> String {
+    format!("5820{}", hex(&KEY.key_id))
+}
+
+fn header(version: u8) -> Vec<u8> {
+    unhex(&format!("870102{version:02x}01810181018101"))
+}
+
+/// Append `frame` after the frame of identifier `previous`, which becomes its own.
+fn append(data: &mut Vec<u8>, previous: &mut [u8; 32], frame: &Frame) {
+    let flag = |set| if set { 0xf5 } else { 0xf4 };
+    let payload = unhex(&frame.payload);
+    let mut fields = head(0, usize::try_from(frame.kind).expect("a small code"));
+    fields.push(flag(
+        frame
+            .critical
+            .unwrap_or(frame.kind < 14 || frame.kind == 18),
+    ));
+    fields.push(flag(
+        frame.transparent.unwrap_or(matches!(frame.kind, 16 | 23)),
+    ));
+    fields.extend(unhex(&frame.content));
+    fields.extend(head(0, payload.len()));
+    fields.extend([0x58, 0x20]);
+    fields.extend(blake3::derive_key("gts2 payload", &payload));
+    let preimage = [&[0x87, 0x58, 0x20][..], &previous[..], &fields].concat();
+    *previous = blake3::derive_key("gts2 frame", &preimage);
+    data.extend([0x8b, 0x02]);
+    data.extend(fields);
+    if let Some(target) = frame.target {
+        data.extend([0x82, 0x03, target, 0x40]);
+    } else {
+        data.extend([0x81, 0x01]);
+        data.extend(head(2, payload.len()));
+        data.extend(payload);
+    }
+    data.extend([0x58, 0x20]);
+    data.push(previous[0] ^ u8::from(frame.broken));
+    data.extend(&previous[1..]);
+    data.push(0x80);
+}
+
+/// A segment of registry version `version` with `frames`, each linked to the one before it.
+fn segment(version: u8, frames: &[Frame]) -> Vec<u8> {
+    let mut data = header(version);
+    let mut previous = blake3::derive_key("gts2 header", &data);
+    for frame in frames {
+        append(&mut data, &mut previous, frame);
+    }
+    data
+}
+
+/// A `keys` frame, a sealed frame of each inner record of `inner` and the frames of `after`.
+fn sealed(version: u8, inner: &[String], after: &[Frame]) -> Vec<u8> {
+    let mut data = header(version);
+    let h0 = blake3::derive_key("gts2 header", &data);
+    let mut previous = h0;
+    append(&mut data, &mut previous, &keys());
+    for (at, record) in inner.iter().enumerate() {
+        let ordinal = u64::try_from(at + 1).expect("a small ordinal");
+        let ad = associated_data(&h0, &KEY.key_id, &[], 0, ordinal);
+        let (sv, ciphertext) = SealKeys::derive(&KEY.segment_key)
+            .seal(&ad, &pad(unhex(record)))
+            .expect("a short plaintext");
+        let content = format!("8300{ordinal:02x}5820{}", hex(&sv));
+        append(
+            &mut data,
+            &mut previous,
+            &frame(18, &content, &hex(&ciphertext)),
+        );
+    }
+    for frame in after {
+        append(&mut data, &mut previous, frame);
+    }
+    data
+}
+
+/// The record of an inner frame with plain storage.
+fn inner(kind: u8, content: &str, payload: &str) -> String {
+    let decoded = unhex(payload);
+    format!(
+        "86{kind:02x}{content}{}5820{}8101{}{payload}",
+        hex(&head(0, decoded.len())),
+        hex(&blake3::derive_key("gts2 payload", &decoded)),
+        hex(&head(2, decoded.len())),
+    )
+}
+
+fn number(value: &Value) -> u64 {
+    u64::try_from(value.as_integer().expect("an integer")).expect("unsigned")
+}
+
+fn items(value: &Value) -> &[Value] {
+    value.as_array().expect("an array")
+}
+
+/// The last segment of the result of reading `data` by a reader of registry version `reader`.
+fn read(data: &[u8], reader: u64, access: ReadAccess) -> Read {
+    let capacity = ReadCapacity {
+        registry_version: reader,
+        access,
+        ..ReadCapacity::default()
+    };
+    let held = [KEY];
+    let inputs = KeyInputs {
+        sealing: SealingInput {
+            segment_keys: if reader > 1 { &held } else { &[] },
+            recipient_keys: &[],
+        },
+        ..KeyInputs::default()
+    };
+    let read =
+        read_wire_with_inputs(data, capacity, &inputs, u64::MAX, None).expect("a completed read");
+    let claim = Claim {
+        readers: 2,
+        registry_version: reader,
+        profiles: Vec::new(),
+        holds_reference_encoder: false,
+    };
+    let record = ResultCapacity {
+        read: capacity,
+        cryptographic_units: u64::MAX,
+        rebuilt_bytes_per_read: 1 << 37,
+        formed_bytes_per_read: 1 << 37,
+    };
+    let encoded = encode_read_result(&read, &claim, &record, &inputs).expect("a read result");
+    let result: Value = ciborium::from_reader(encoded.as_slice()).expect("CBOR");
+    let segments = items(&items(&items(&result)[6])[1]);
+    let segment = items(&segments[segments.len() - 1]);
+    let frames = items(&segment[16]);
+    Read {
+        links: frames
+            .iter()
+            .map(|frame| number(&items(frame)[4]))
+            .collect(),
+        frames: frames.iter().map(|frame| outcome(items(frame))).collect(),
+        integrity: number(&segment[8]),
+    }
+}
+
+fn outcome(frame: &[Value]) -> Outcome {
+    let findings = items(&frame[frame.len() - 1])
+        .iter()
+        .map(|finding| {
+            let finding = items(finding);
+            let reason = items(&finding[1]).get(1).map_or(0, number);
+            if (number(&finding[0]), reason) == DEPTH {
+                // The finding states the extent of the item of the frame and the refused depth.
+                assert_eq!(number(&items(&finding[4])[1]), number(&frame[1]));
+                assert_eq!(number(&items(&finding[5])[1]), number(&frame[2]));
+                assert_eq!(number(&items(&finding[6])[1]), 1025);
+            }
+            (number(&finding[0]), reason)
+        })
+        // Each frame stands past the last commit, and a row may name a term of no frame.
+        .filter(|&(code, _)| !matches!(code, 17 | 22 | 23))
+        .collect();
+    let fold = items(&frame[8]);
+    (
+        findings,
+        number(&items(&frame[5])[0]),
+        fold.get(1).map_or(FOLDED, number),
+    )
+}
+
+/// Require `want` of the frame at `at` of the last segment, under both accesses.
+fn check(label: &str, data: &[u8], reader: u64, at: usize, want: &Outcome) {
+    for access in [ReadAccess::Whole, ReadAccess::Forward] {
+        let found = read(data, reader, access);
+        assert_eq!(&found.frames[at], want, "{label}, {access:?}");
+    }
+}
+
+/// Check every case against a reader of registry version 3.
+pub(crate) fn check_all() {
+    clear_failures_before_the_refusal();
+    clear_refusals();
+    certifications_and_summaries();
+    string_index_options();
+    references_and_healed_links();
+    transparent_frames();
+    sealed_records();
+    sealed_payloads();
+}
+
+/// A typed failure that the bytes before the first too deep item decide stands without a refusal.
+fn clear_failures_before_the_refusal() {
+    let zero = digest(0);
+    let deep = chain(1023);
+    let base = "8407818201010101";
+    let recipe = format!("84{zero}0582030001");
+    let scheme = format!("860081018201{zero}010901");
+    let cases = [
+        // The id base is judged against the terms before the frame, before any payload byte.
+        (3, 1, base, format!("828180{deep}"), INCONSISTENT),
+        (4, 1, base, format!("82818209{deep}80"), INCONSISTENT),
+        (3, 3, QUADS, format!("838180{deep}80"), WRONG_LENGTH),
+        (3, 5, "8101", format!("818260{deep}"), WRONG_TYPE),
+        (3, 10, &recipe, format!("81{deep}"), UNREGISTERED),
+        (3, 13, "820100", format!("828180{deep}"), WRONG_LENGTH),
+        // The role of a snapshot is judged before its body, whose map stands before the chain.
+        (4, 19, "80", format!("8204{deep}"), UNREGISTERED),
+        (3, 19, "80", format!("820182a0{deep}"), WRONG_TYPE),
+        // The interval of a summary, the revision of an executable and the scheme of a string
+        // index are values of the content record.
+        (3, 22, "820001", format!("81{}", chain(1100)), OUT_OF_RANGE),
+        (3, 24, "8102", format!("81{deep}"), OUT_OF_RANGE),
+        (3, 24, "8101", format!("8f{deep}"), WRONG_TYPE),
+        (3, 25, &scheme, format!("81{deep}"), UNREGISTERED),
+        // The key table is read past a cipher that the reader does not hold.
+        (
+            3,
+            17,
+            "820100",
+            format!("8281{}", chain(1100)),
+            WRONG_LENGTH,
+        ),
+        (
+            4,
+            17,
+            "820100",
+            format!("828183{zero}09{deep}80"),
+            WRONG_TYPE,
+        ),
+        // A byte after the one item of the payload.
+        (
+            3,
+            2,
+            QUADS,
+            format!("{ONE_QUAD}{}", chain(1024)),
+            WRONG_LENGTH,
+        ),
+    ];
+    for (version, kind, content, payload, reason) in cases {
+        let data = segment(version, &[frame(kind, content, &payload)]);
+        let want = (vec![reason], VERIFIED, MALFORMED);
+        check(&format!("type {kind} {content}"), &data, 3, 0, &want);
+    }
+    // The ids of a `terms` frame that is not folded stay reserved.
+    let terms = [
+        frame(1, "8400818201010101", &format!("828180{}", chain(1100))),
+        frame(1, "8401818201010101", ONE_TERM),
+    ];
+    check(
+        "ids",
+        &segment(3, &terms),
+        3,
+        1,
+        &(vec![], VERIFIED, FOLDED),
+    );
+    // After the fold has stopped an index is still judged.
+    let index = frame(15, &format!("8201{zero}"), &format!("86818180{deep}"));
+    let want = (vec![WRONG_LENGTH], VERIFIED, MALFORMED);
+    check("index", &segment(4, &[stop(), index]), 3, 1, &want);
+}
+
+/// The content record and the payload of a `terms` frame of one term.
+const ONE_TERM: &str = "82818401810081054575726e3a6180";
+
+/// The refusal stands where no typed failure of the payload is made.
+fn clear_refusals() {
+    let zero = digest(0);
+    let deep = chain(1023);
+    let newer_rows = format!("8481828109{deep}8080");
+    let shallow_rows = format!("848180{deep}8080");
+    let newer_index = format!("8681821863{deep}80808080");
+    let index = |content: &str| frame(15, &format!("82{content}{zero}"), &newer_index);
+    let quad = || frame(2, QUADS, ONE_QUAD);
+    let cases = [
+        // The version of the reader decides, whatever that of the segment.
+        (
+            1,
+            0,
+            vec![frame(6, "8101", &deep_bindings())],
+            vec![DEPTH],
+            CAPACITY,
+        ),
+        (
+            3,
+            0,
+            vec![frame(19, "80", &format!("8201{deep}"))],
+            vec![DEPTH],
+            CAPACITY,
+        ),
+        // A value of a newer version is no failure, and the refusal adds no unknown type.
+        (
+            4,
+            0,
+            vec![frame(2, QUADS, &newer_rows)],
+            vec![DEPTH],
+            CAPACITY,
+        ),
+        (
+            4,
+            1,
+            vec![
+                quad(),
+                frame(22, "820001", &format!("81830901{}", chain(1022))),
+            ],
+            vec![DEPTH],
+            CAPACITY,
+        ),
+        // The content of a frame with a broken link or a malformed envelope is not judged.
+        (
+            3,
+            0,
+            vec![Frame {
+                broken: true,
+                ..frame(17, "820100", &format!("8281{}", chain(1100)))
+            }],
+            vec![BROKEN, DEPTH],
+            CHAIN_BREAK,
+        ),
+        (
+            3,
+            0,
+            vec![Frame {
+                critical: Some(false),
+                ..frame(2, QUADS, &shallow_rows)
+            }],
+            vec![FORBIDDEN, DEPTH],
+            MALFORMED,
+        ),
+        (
+            3,
+            0,
+            vec![Frame {
+                critical: Some(true),
+                ..frame(17, "820100", &format!("81{}", chain(1024)))
+            }],
+            vec![FORBIDDEN, DEPTH],
+            MALFORMED,
+        ),
+        // After the fold has stopped no part judges the frame, and a `keys` frame has no finding.
+        (
+            4,
+            1,
+            vec![stop(), frame(2, QUADS, &shallow_rows)],
+            vec![DEPTH],
+            STOPPED,
+        ),
+        (
+            4,
+            1,
+            vec![stop(), frame(17, "820000", &format!("8281{}", chain(1100)))],
+            vec![DEPTH],
+            STOPPED,
+        ),
+        // The refusal and the rule of an index in a sealed segment (P8-28) stand together.
+        (
+            4,
+            1,
+            vec![keys(), index("01")],
+            vec![DEPTH, FORBIDDEN],
+            MALFORMED,
+        ),
+        (
+            4,
+            0,
+            vec![index("00"), keys()],
+            vec![DEPTH, FORBIDDEN],
+            MALFORMED,
+        ),
+    ];
+    for (row, (version, at, frames, mut findings, fold)) in cases.into_iter().enumerate() {
+        let label = format!("refusal {row}");
+        let data = segment(version, &frames);
+        for access in [ReadAccess::Whole, ReadAccess::Forward] {
+            let mut found = read(&data, 3, access).frames.swap_remove(at);
+            found.0.sort_unstable();
+            findings.sort_unstable();
+            assert_eq!(
+                found,
+                (findings.clone(), UNCHECKED, fold),
+                "{label}, {access:?}"
+            );
+            // A reader of an earlier version applies no bound.
+            let earlier = read(
+                &segment(2, &[frame(6, "8101", &deep_bindings())]),
+                2,
+                access,
+            );
+            assert_eq!(earlier.frames[0], (vec![], VERIFIED, FOLDED), "{access:?}");
+        }
+    }
+}
+
+/// A certification and a summary are judged in the order of their bytes (P11 1.1 and P5 4.5).
+fn certifications_and_summaries() {
+    let deep = "81".repeat(1100);
+    let entry = "830201840801480000000000000000".to_owned() + "4100";
+    // A certification follows a header of its own, so it stands in a second segment.
+    let certified = |payload: &str| {
+        let first = segment(3, &[frame(2, QUADS, ONE_QUAD)]);
+        [first, segment(3, &[frame(20, "80", payload)])].concat()
+    };
+    for tail in ["00", "a0", "f6", "1801"] {
+        let want = (vec![WRONG_LENGTH], VERIFIED, MALFORMED);
+        check(
+            "certification",
+            &certified(&format!("{deep}{tail}")),
+            3,
+            0,
+            &want,
+        );
+    }
+    // The statement of the wrong type stands before the map and before the trailing byte.
+    let want = (vec![WRONG_TYPE], VERIFIED, MALFORMED);
+    check("statement", &certified("8400a081018000"), 3, 0, &want);
+
+    let repeated = format!("82{entry}{entry}");
+    for (version, payload, finding, fold) in [
+        // The kind is judged before the length of the entry.
+        (4, "81820900", UNKNOWN_TYPE, UNKNOWN_FRAME),
+        (3, "81820900", UNREGISTERED, MALFORMED),
+        (3, "8183090180", UNREGISTERED, MALFORMED),
+        (3, "81820100", WRONG_LENGTH, MALFORMED),
+        (3, "8180", WRONG_LENGTH, MALFORMED),
+        (3, repeated.as_str(), REPEATED, MALFORMED),
+    ] {
+        let frames = [frame(2, QUADS, ONE_QUAD), frame(22, "820001", payload)];
+        let want = (vec![finding], VERIFIED, fold);
+        check(payload, &segment(version, &frames), 3, 1, &want);
+    }
+}
+
+/// The envelope check reads the shape of an option, so the link holds; its tag is a value of the
+/// content record, judged by its part in every registry version (P1 5.1, P2-66).
+fn string_index_options() {
+    for version in [3, 4] {
+        for tag in ["8100", "820000", "8103", "83030000"] {
+            for payload in [chain(1101), "80".to_owned()] {
+                let content = format!("8600{tag}8201{}010101", digest(0));
+                let data = segment(version, &[frame(25, &content, &payload)]);
+                let want = (vec![UNREGISTERED], VERIFIED, MALFORMED);
+                check(tag, &data, 3, 0, &want);
+                assert_eq!(read(&data, 3, ReadAccess::Whole).links, [1], "{tag}");
+            }
+        }
+    }
+}
+
+/// A `stored_reference` has the outcome that its target has in the end (P1-40c).
+fn references_and_healed_links() {
+    let shallow = format!("848180{}8080", chain(1023));
+    let pair = |target: Frame| {
+        let reference = Frame {
+            target: Some(0),
+            ..target.clone()
+        };
+        segment(3, &[target, reference])
+    };
+    let data = pair(frame(6, "8101", &deep_bindings()));
+    check("target", &data, 3, 0, &(vec![DEPTH], UNCHECKED, CAPACITY));
+    check("reference", &data, 3, 1, &(vec![], UNCHECKED, CAPACITY));
+    let data = pair(frame(2, QUADS, &shallow));
+    for at in [0, 1] {
+        let want = (vec![WRONG_LENGTH], VERIFIED, MALFORMED);
+        check("malformed target", &data, 3, at, &want);
+    }
+    let healed = Frame {
+        broken: true,
+        ..frame(2, QUADS, &shallow)
+    };
+    let data = segment(3, &[healed, frame(2, QUADS, ONE_QUAD)]);
+    let want = (vec![(12, 0), WRONG_LENGTH], VERIFIED, MALFORMED);
+    check("healed", &data, 3, 0, &want);
+}
+
+/// A transparent frame leaves the integrity of its segment alone (P7 1.3), and the content of one
+/// with a broken link is not judged.
+fn transparent_frames() {
+    let zero = digest(0);
+    let refused = Frame {
+        transparent: Some(true),
+        ..frame(17, "820100", &format!("81{}", chain(1024)))
+    };
+    let data = segment(3, &[refused]);
+    let page = frame(
+        23,
+        &format!("8601{zero}828202{zero}01000009"),
+        &"00".repeat(9),
+    );
+    let broken = segment(
+        3,
+        &[Frame {
+            broken: true,
+            ..page.clone()
+        }],
+    );
+    check("page", &broken, 3, 0, &(vec![BROKEN], VERIFIED, FOLDED));
+    let page = segment(3, &[page]);
+    check(
+        "page pin",
+        &page,
+        3,
+        0,
+        &(vec![UNREGISTERED], VERIFIED, MALFORMED),
+    );
+    for access in [ReadAccess::Whole, ReadAccess::Forward] {
+        for data in [&data, &page] {
+            assert_eq!(read(data, 3, access).integrity, 1, "{access:?}");
+        }
+    }
+}
+
+/// An inner record is judged in the order of its bytes, then its padding and the rules of its type
+/// (P8 7.2 step 8).
+fn sealed_records() {
+    let zero = digest(0);
+    let deep = chain(1100);
+    let bindings = format!("8606810101{zero}");
+    let malformed = |finding| (vec![finding], VERIFIED, MALFORMED);
+    for (version, reader, record, want) in [
+        (
+            3,
+            3,
+            format!("8606821801818181{deep}"),
+            malformed(WRONG_LENGTH),
+        ),
+        (
+            4,
+            3,
+            format!("{bindings}820900{deep}"),
+            malformed(WRONG_TYPE),
+        ),
+        // No sealed frame has a `stored_reference`, which registry version 3 adds (P1-40b).
+        (3, 3, format!("{bindings}82030040"), malformed(FORBIDDEN)),
+        (2, 2, format!("{bindings}82030040"), malformed(UNREGISTERED)),
+        // The inner type 11 belongs to registry version 3, and it is stored plain (P8-66).
+        (2, 3, format!("860b8000{zero}810140"), malformed(FORBIDDEN)),
+        (
+            2,
+            2,
+            format!("860b8000{zero}810140"),
+            malformed(UNREGISTERED),
+        ),
+        (
+            3,
+            3,
+            format!("860b8001{zero}8202014100"),
+            malformed(FORBIDDEN),
+        ),
+        // A compressed payload has a decoded length of at least 1 (P1-35), after the padding.
+        (
+            3,
+            3,
+            format!("8606810100{zero}82020140"),
+            malformed(FORBIDDEN),
+        ),
+        (
+            2,
+            2,
+            format!("8606810100{zero}82020140"),
+            malformed(FORBIDDEN),
+        ),
+        (
+            3,
+            3,
+            format!("8606810100{zero}82020140{}", "01".repeat(9)),
+            malformed(PADDING),
+        ),
+        // A codec that the reader does not hold leaves the payload unchecked (P8-32).
+        (
+            4,
+            3,
+            format!("{bindings}82020940"),
+            (vec![(5, 1)], UNCHECKED, UNKNOWN_CODEC),
+        ),
+        (
+            4,
+            3,
+            format!("{bindings}82090040"),
+            (vec![(5, 1)], UNCHECKED, UNKNOWN_CODEC),
+        ),
+        // A newer type stops the fold, and a too deep content refuses the record.
+        (
+            4,
+            3,
+            inner(12, &chain(1022), "80"),
+            (vec![UNSUPPORTED], VERIFIED, CRITICAL),
+        ),
+        (
+            4,
+            3,
+            inner(12, &chain(1023), "80"),
+            (vec![DEPTH], UNCHECKED, CAPACITY),
+        ),
+        (3, 3, inner(6, &deep, "80"), malformed(WRONG_TYPE)),
+    ] {
+        check(
+            &record,
+            &sealed(version, &[record.clone()], &[]),
+            reader,
+            1,
+            &want,
+        );
+    }
+}
+
+/// The decoded inner payload is a root of its own (P8 7.2 step 10).
+fn sealed_payloads() {
+    let deep = chain(1100);
+    let limit = chain(1023);
+    let terms = "8400818201010101";
+    let malformed = |finding| (vec![finding], VERIFIED, MALFORMED);
+    let refused = (vec![DEPTH], UNCHECKED, CAPACITY);
+    let newer_rows = format!("8481828109{limit}8080");
+    for (version, record, want) in [
+        (2, inner(6, "8101", &deep_bindings()), refused.clone()),
+        (3, inner(11, "80", &format!("8201{limit}")), refused.clone()),
+        (4, inner(2, QUADS, &newer_rows), refused),
+        (
+            3,
+            inner(6, "8102", &format!("8280{deep}")),
+            malformed(WRONG_LENGTH),
+        ),
+        (4, inner(2, "820100", &newer_rows), malformed(OUT_OF_RANGE)),
+        (
+            4,
+            inner(1, "8407818201010101", &format!("828180{deep}")),
+            malformed(INCONSISTENT),
+        ),
+        (
+            3,
+            inner(10, "820001", &format!("81{deep}")),
+            malformed(WRONG_LENGTH),
+        ),
+        (3, inner(11, "80", "820180"), (vec![], VERIFIED, FOLDED)),
+        (
+            3,
+            inner(11, "80", &format!("8204{limit}")),
+            malformed(UNREGISTERED),
+        ),
+    ] {
+        let data = sealed(version, &[record], &[]);
+        check(&format!("sealed {want:?}"), &data, 3, 1, &want);
+        let integrity = match want.1 {
+            UNCHECKED => 2,
+            _ if want.2 == MALFORMED => 3,
+            _ => 1,
+        };
+        let found = read(&data, 3, ReadAccess::Whole).integrity;
+        assert_eq!(found, integrity, "sealed {want:?}");
+    }
+    // A damaged inner payload is not judged for its depth.
+    let plain = inner(6, "8101", &deep_bindings());
+    let digest_of = hex(&blake3::derive_key(
+        "gts2 payload",
+        &unhex(&deep_bindings()),
+    ));
+    let damaged = plain.replace(&digest_of, &"01".repeat(32));
+    let want = (vec![(13, 12)], 2, DAMAGED);
+    check("damaged", &sealed(3, &[damaged], &[]), 3, 1, &want);
+    // The ids of an inner `terms` frame that is not folded stay reserved, for a sealed frame and
+    // for a clear one.
+    let failed = inner(1, terms, &format!("828180{deep}"));
+    let next = "8401818201010101";
+    let folded = (vec![], VERIFIED, FOLDED);
+    let data = sealed(3, &[failed.clone(), inner(1, next, ONE_TERM)], &[]);
+    check("sealed ids", &data, 3, 2, &folded);
+    let data = sealed(3, &[failed], &[frame(1, next, ONE_TERM)]);
+    check("clear ids", &data, 3, 2, &folded);
+}
