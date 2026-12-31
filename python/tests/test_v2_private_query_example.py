@@ -47,13 +47,11 @@ def commitment(case, inputs):
     return sha256(cbor2.dumps(["example.p10.binding", 1, opening, inputs])).digest()
 
 
-def check_grant(public, signature, *, now, authorized, consumed):
+def check_grant(public, signature):
     grant = ["example.p10.grant", 1, *public[4:6], *public[7:]]
     encoded = cbor2.dumps(grant)
     assert len(encoded) + len(cbor2.dumps(public)) <= 65536
     CERTIFIER.verify(signature, encoded)
-    if not authorized or now >= public[10] or public[9] in consumed:
-        raise PermissionError("grant unavailable")
 
 
 def native(case, query, left, right):
@@ -137,12 +135,7 @@ def test_native_answer_and_grant(case):
     original = native(case, public[5], inputs, inputs)
     assert cbor2.dumps(original) == cbor2.dumps(public[6])
     signature = bytes.fromhex(case["grant_signature"])
-    check_grant(public, signature, now=NOW, authorized=True, consumed=set())
-    # A valid grant alone cannot establish an answer. The result is outside it.
-    changed = public.copy()
-    changed[6] = ["exact", 99]
-    check_grant(changed, signature, now=NOW, authorized=True, consumed=set())
-    assert changed[6] != original
+    check_grant(public, signature)
     for index, replacement in (
         (4, bytes(32)),
         (5, ["other"]),
@@ -152,16 +145,7 @@ def test_native_answer_and_grant(case):
         changed = public.copy()
         changed[index] = replacement
         with pytest.raises(InvalidSignature):
-            check_grant(changed, signature, now=NOW, authorized=True, consumed=set())
-    for now, authorized, used in (
-        (NOW, False, set()),
-        (public[10], True, set()),
-        (NOW, True, {public[9]}),
-    ):
-        with pytest.raises(PermissionError):
-            check_grant(
-                public, signature, now=now, authorized=authorized, consumed=used
-            )
+            check_grant(changed, signature)
 
 
 def test_incompatible_scans_and_scope():

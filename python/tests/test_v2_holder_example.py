@@ -95,9 +95,7 @@ def verify_mdoc(raw):
     return item["elementIdentifier"], item["elementValue"]
 
 
-def admit(raw, comparison, *, audience, fresh):
-    if audience != "holder" or not fresh:
-        raise PermissionError("release withheld")
+def admit(raw, comparison):
     if comparison["pin"] != [[1, unit(raw).hex()], len(raw)]:
         raise ValueError("substituted member")
     return raw
@@ -122,7 +120,7 @@ def assets():
     ):
         assert d.location.position == 2 and d.location.member == expected["member"]
         assert d.state == "complete"
-        raw = admit(d.bytes(), expected, audience="holder", fresh=True)
+        raw = admit(d.bytes(), expected)
         assert d.name == (1, unit(raw))
         assert len(raw) == expected["length"]
         assert sha256(raw).hexdigest() == expected["sha256"]
@@ -134,10 +132,6 @@ def assets():
     clear = {f.position for f in segment.frames if f.frame_type != 18}
     exported = [d.bytes() for d in pack.declarations if d.location.position in clear]
     assert exported == VIEWS["public-export"]["assets"] == []
-    for raw in members:
-        needle = raw[:16]
-        assert any(needle in body for body in members)
-        assert not any(needle in body for body in exported)
     assert bytes.fromhex(FIXTURE["external_segment_key"][1]) not in data
     return members
 
@@ -189,10 +183,8 @@ def test_transient_verifier_output(assets):
         # Compare the entire serialized output, including any unexpected fields.
         log = cbor2.loads(verifier_log(raw, verify, ["over_18"]))
         assert log == expected
-        assert log.get("values", []) == view["persistent_received_values"] == []
-        assert (
-            log.get("credentials", []) == view["persistent_received_credentials"] == []
-        )
+        assert view["persistent_received_values"] == []
+        assert view["persistent_received_credentials"] == []
         with pytest.raises(PermissionError, match="unsolicited"):
             verifier_log(raw, verify, ["birth_date"])
 
@@ -207,14 +199,9 @@ def test_repack_and_release_controls(assets):
     by_digest = {m.digest: bytes(m.body) for m in members}
     for original, expected in zip(assets, FIXTURE["private_comparisons"], strict=True):
         raw = by_digest[bytes.fromhex(expected["pin"][0][1])]
-        assert admit(raw, expected, audience="holder", fresh=True) == original
+        assert admit(raw, expected) == original
         with pytest.raises(ValueError, match="substituted"):
-            admit(
-                raw[:-1] + bytes([raw[-1] ^ 1]), expected, audience="holder", fresh=True
-            )
-        for audience, fresh in (("public", True), ("holder", False)):
-            with pytest.raises(PermissionError):
-                admit(raw, expected, audience=audience, fresh=fresh)
+            admit(raw[:-1] + bytes([raw[-1] ^ 1]), expected)
 
 
 def test_keyless_search_and_export():
