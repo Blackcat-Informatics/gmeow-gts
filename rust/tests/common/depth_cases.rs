@@ -4,6 +4,8 @@
 //! Crafted segments whose payloads nest deeper than the bound (P1 6.3a, P8 7.2 DEPTH), each with
 //! its result under both accesses. The fields of a frame are written in hexadecimal.
 
+use std::fmt::Write as _;
+
 use ciborium::Value;
 use gmeow_gts::v2::{
     file_result::{encode_read_result, Claim, ResultCapacity},
@@ -80,12 +82,19 @@ fn unhex(text: &str) -> Vec<u8> {
     assert!(text.len() % 2 == 0, "whole bytes: {text}");
     (0..text.len())
         .step_by(2)
-        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).expect("a hexadecimal byte"))
+        .map(|at| {
+            text.get(at..at + 2)
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .expect("a hexadecimal byte")
+        })
         .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    bytes.iter().fold(String::new(), |mut text, byte| {
+        write!(text, "{byte:02x}").expect("a string takes any text");
+        text
+    })
 }
 
 /// The CBOR head of major type `major` with `argument`.
@@ -443,16 +452,16 @@ fn clear_failures_before_the_refusal() {
 /// The content record and the payload of a `terms` frame of one term.
 const ONE_TERM: &str = "82818401810081054575726e3a6180";
 
-/// The refusal stands where no typed failure of the payload is made.
-fn clear_refusals() {
-    let zero = digest(0);
+/// One refused frame: the registry version of the segment, the position of the frame, the frames,
+/// the findings of the frame and its fold state.
+type Refusal = (u8, usize, Vec<Frame>, Vec<(u64, u64)>, u64);
+
+/// The refusals that the version of the reader alone decides.
+fn refusals_by_the_reader() -> Vec<Refusal> {
     let deep = chain(1023);
     let newer_rows = format!("8481828109{deep}8080");
-    let shallow_rows = format!("848180{deep}8080");
-    let newer_index = format!("8681821863{deep}80808080");
-    let index = |content: &str| frame(15, &format!("82{content}{zero}"), &newer_index);
     let quad = || frame(2, QUADS, ONE_QUAD);
-    let cases = [
+    vec![
         // The version of the reader decides, whatever that of the segment.
         (
             1,
@@ -486,6 +495,18 @@ fn clear_refusals() {
             vec![DEPTH],
             CAPACITY,
         ),
+    ]
+}
+
+/// The refusals of frames that no rule of a part judges, and those beside a rule that reads no
+/// byte of the payload.
+fn refusals_without_a_part() -> Vec<Refusal> {
+    let zero = digest(0);
+    let deep = chain(1023);
+    let shallow_rows = format!("848180{deep}8080");
+    let newer_index = format!("8681821863{deep}80808080");
+    let index = |content: &str| frame(15, &format!("82{content}{zero}"), &newer_index);
+    vec![
         // The content of a frame with a broken link or a malformed envelope is not judged.
         (
             3,
@@ -547,8 +568,15 @@ fn clear_refusals() {
             vec![DEPTH, FORBIDDEN],
             MALFORMED,
         ),
-    ];
-    for (row, (version, at, frames, mut findings, fold)) in cases.into_iter().enumerate() {
+    ]
+}
+
+/// The refusal stands where no typed failure of the payload is made.
+fn clear_refusals() {
+    let cases = refusals_by_the_reader()
+        .into_iter()
+        .chain(refusals_without_a_part());
+    for (row, (version, at, frames, mut findings, fold)) in cases.enumerate() {
         let label = format!("refusal {row}");
         let data = segment(version, &frames);
         for access in [ReadAccess::Whole, ReadAccess::Forward] {
@@ -665,18 +693,29 @@ fn references_and_healed_links() {
     check("healed", &data, 3, 0, &want);
 }
 
+/// A `stored_reference` to the frame at `target`, with the other fields of `of`.
+fn to(target: u8, of: &Frame) -> Frame {
+    Frame {
+        target: Some(target),
+        ..of.clone()
+    }
+}
+
 /// A reference runs the steps before the lookup itself, and a failed lookup is its own damage: the
 /// refusal of its target for depth replaces neither (P1-40c, P1 5.4).
 fn outcomes_of_a_reference_itself() {
     let deep = frame(6, "8101", &deep_bindings());
     let size = u64::try_from(unhex(&deep.payload).len()).expect("a short payload");
-    let to = |target, of: &Frame| Frame {
-        target: Some(target),
-        ..of.clone()
-    };
-    let missing = (vec![(13, 103)], 2, DAMAGED);
+    total_of_a_reference(&deep, size);
+    failed_lookups(&deep);
+    references_to_refused_rows();
+    references_to_a_refused_codec();
+    stored_size_of_a_reference(&deep, size);
+}
 
-    let data = segment(3, &[deep.clone(), to(0, &deep)]);
+/// The total of decoded bytes is charged before the lookup.
+fn total_of_a_reference(deep: &Frame, size: u64) {
+    let data = segment(3, &[deep.clone(), to(0, deep)]);
     let limits = ReadCapacity {
         decoded_bytes_per_read: size + 1,
         ..ReadCapacity::default()
@@ -695,10 +734,14 @@ fn outcomes_of_a_reference_itself() {
         1,
         &(vec![(20, 86)], UNCHECKED, CAPACITY),
     );
+}
 
+/// A lookup that fails is the damage of the reference itself.
+fn failed_lookups(deep: &Frame) {
+    let missing = (vec![(13, 103)], 2, DAMAGED);
     let other = Frame {
         kind: 7,
-        ..to(0, &deep)
+        ..to(0, deep)
     };
     check(
         "target of another type",
@@ -711,13 +754,15 @@ fn outcomes_of_a_reference_itself() {
         critical: Some(false),
         ..deep.clone()
     };
-    let data = segment(3, &[refused, to(0, &deep)]);
+    let data = segment(3, &[refused, to(0, deep)]);
     check("malformed target", &data, 3, 1, &missing);
-    let data = segment(3, &[deep.clone(), to(0, &deep), to(1, &deep)]);
+    let data = segment(3, &[deep.clone(), to(0, deep), to(1, deep)]);
     check("target that is a reference", &data, 3, 2, &missing);
+}
 
-    // The refusal of the target comes before the length and the digest of the reference, also
-    // when only the end of the fold decides it.
+/// The refusal of the target comes before the length and the digest of the reference, also when
+/// only the end of the fold decides it.
+fn references_to_refused_rows() {
     let rows = frame(2, QUADS, &format!("848180{}8080", chain(1023)));
     for (label, payload) in [
         ("length", format!("{}00", rows.payload)),
@@ -733,8 +778,10 @@ fn outcomes_of_a_reference_itself() {
             assert_eq!(read(&data, 3, access).integrity, 2, "{label}, {access:?}");
         }
     }
+}
 
-    // Any other refusal of the target gives the reference its state and no finding.
+/// Any other refusal of the target gives the reference its state and no finding.
+fn references_to_a_refused_codec() {
     let newer = Frame {
         storage: Some("82090040"),
         ..frame(2, QUADS, ONE_QUAD)
@@ -763,7 +810,11 @@ fn outcomes_of_a_reference_itself() {
         1,
         &(vec![], UNCHECKED, UNKNOWN_CODEC),
     );
-    let data = segment(3, &[deep.clone(), to(0, &deep)]);
+}
+
+/// The stored size of a frame is that of its own bytes, which a reference does not have.
+fn stored_size_of_a_reference(deep: &Frame, size: u64) {
+    let data = segment(3, &[deep.clone(), to(0, deep)]);
     let limits = ReadCapacity {
         stored_bytes_per_frame: size - 1,
         ..ReadCapacity::default()
@@ -828,7 +879,7 @@ fn stops_of_the_fold() {
     let newer = sealed_frame(&h0, 1, &inner(12, "80", "80"));
     let healed = Frame {
         broken: true,
-        ..newer.clone()
+        ..newer
     };
     let data = segment(4, &[keys(), healed, quad.clone()]);
     check(
@@ -1087,7 +1138,7 @@ fn sealed_records() {
     ] {
         check(
             &record,
-            &sealed(version, &[record.clone()], &[]),
+            &sealed(version, std::slice::from_ref(&record), &[]),
             reader,
             1,
             &want,
