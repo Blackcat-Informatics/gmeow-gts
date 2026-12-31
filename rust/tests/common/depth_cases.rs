@@ -60,6 +60,10 @@ struct Frame {
     target: Option<u8>,
     /// Whether another identifier than the computed one is stored.
     broken: bool,
+    /// The bytes of `decoded_length` in place of the length of the payload.
+    length: Option<&'static str>,
+    /// The bytes of `storage` and `payload` in place of plain storage.
+    storage: Option<&'static str>,
 }
 
 /// The findings, the payload state and the fold state of a frame.
@@ -123,6 +127,8 @@ fn frame(kind: u64, content: &str, payload: &str) -> Frame {
         transparent: None,
         target: None,
         broken: false,
+        length: None,
+        storage: None,
     }
 }
 
@@ -162,7 +168,7 @@ fn append(data: &mut Vec<u8>, previous: &mut [u8; 32], frame: &Frame) {
         frame.transparent.unwrap_or(matches!(frame.kind, 16 | 23)),
     ));
     fields.extend(unhex(&frame.content));
-    fields.extend(head(0, payload.len()));
+    fields.extend(frame.length.map_or_else(|| head(0, payload.len()), unhex));
     fields.extend([0x58, 0x20]);
     fields.extend(blake3::derive_key("gts2 payload", &payload));
     let preimage = [&[0x87, 0x58, 0x20][..], &previous[..], &fields].concat();
@@ -171,6 +177,8 @@ fn append(data: &mut Vec<u8>, previous: &mut [u8; 32], frame: &Frame) {
     data.extend(fields);
     if let Some(target) = frame.target {
         data.extend([0x82, 0x03, target, 0x40]);
+    } else if let Some(storage) = frame.storage {
+        data.extend(unhex(storage));
     } else {
         data.extend([0x81, 0x01]);
         data.extend(head(2, payload.len()));
@@ -192,29 +200,40 @@ fn segment(version: u8, frames: &[Frame]) -> Vec<u8> {
     data
 }
 
+/// The sealed frame of ordinal `ordinal` that holds the inner record `record`.
+fn sealed_frame(h0: &[u8; 32], ordinal: u8, record: &str) -> Frame {
+    let ad = associated_data(h0, &KEY.key_id, &[], 0, u64::from(ordinal));
+    let (sv, ciphertext) = SealKeys::derive(&KEY.segment_key)
+        .seal(&ad, &pad(unhex(record)))
+        .expect("a short plaintext");
+    let content = format!("8300{ordinal:02x}5820{}", hex(&sv));
+    frame(18, &content, &hex(&ciphertext))
+}
+
 /// A `keys` frame, a sealed frame of each inner record of `inner` and the frames of `after`.
 fn sealed(version: u8, inner: &[String], after: &[Frame]) -> Vec<u8> {
-    let mut data = header(version);
-    let h0 = blake3::derive_key("gts2 header", &data);
-    let mut previous = h0;
-    append(&mut data, &mut previous, &keys());
-    for (at, record) in inner.iter().enumerate() {
-        let ordinal = u64::try_from(at + 1).expect("a small ordinal");
-        let ad = associated_data(&h0, &KEY.key_id, &[], 0, ordinal);
-        let (sv, ciphertext) = SealKeys::derive(&KEY.segment_key)
-            .seal(&ad, &pad(unhex(record)))
-            .expect("a short plaintext");
-        let content = format!("8300{ordinal:02x}5820{}", hex(&sv));
-        append(
-            &mut data,
-            &mut previous,
-            &frame(18, &content, &hex(&ciphertext)),
-        );
+    let h0 = blake3::derive_key("gts2 header", &header(version));
+    let mut frames = vec![keys()];
+    for (ordinal, record) in (1..).zip(inner) {
+        frames.push(sealed_frame(&h0, ordinal, record));
     }
-    for frame in after {
-        append(&mut data, &mut previous, frame);
-    }
-    data
+    frames.extend_from_slice(after);
+    segment(version, &frames)
+}
+
+/// A parity frame of the first byte of a segment of identifier `h0`, whose predecessor is `anchor`.
+/// Its table holds, which is what a read needs to resume at it (P5 7.2, step 6).
+fn parity(h0: &[u8; 32], anchor: &[u8; 32]) -> Frame {
+    let shard = format!("50{}", "00".repeat(16));
+    let lists = format!("81{shard}84{}", shard.repeat(4));
+    let table = unhex(&format!("835820{}{lists}", hex(h0)));
+    let content = format!(
+        "850100015820{}5820{}",
+        hex(anchor),
+        hex(&blake3::derive_key("gts2 parity table", &table)),
+    );
+    let payload = format!("83{lists}590100{}", "00".repeat(256));
+    frame(16, &content, &payload)
 }
 
 /// The record of an inner frame with plain storage.
@@ -238,11 +257,19 @@ fn items(value: &Value) -> &[Value] {
 
 /// The last segment of the result of reading `data` by a reader of registry version `reader`.
 fn read(data: &[u8], reader: u64, access: ReadAccess) -> Read {
-    let capacity = ReadCapacity {
-        registry_version: reader,
-        access,
-        ..ReadCapacity::default()
-    };
+    read_within(
+        data,
+        ReadCapacity {
+            registry_version: reader,
+            access,
+            ..ReadCapacity::default()
+        },
+    )
+}
+
+/// The last segment of the result of reading `data` within `capacity`.
+fn read_within(data: &[u8], capacity: ReadCapacity) -> Read {
+    let reader = capacity.registry_version;
     let held = [KEY];
     let inputs = KeyInputs {
         sealing: SealingInput {
@@ -313,6 +340,19 @@ fn check(label: &str, data: &[u8], reader: u64, at: usize, want: &Outcome) {
     }
 }
 
+/// `check` by a reader of registry version 3 with the limits of `limits`.
+fn check_within(label: &str, data: &[u8], limits: ReadCapacity, at: usize, want: &Outcome) {
+    for access in [ReadAccess::Whole, ReadAccess::Forward] {
+        let capacity = ReadCapacity {
+            registry_version: 3,
+            access,
+            ..limits
+        };
+        let found = read_within(data, capacity);
+        assert_eq!(&found.frames[at], want, "{label}, {access:?}");
+    }
+}
+
 /// Check every case against a reader of registry version 3.
 pub(crate) fn check_all() {
     clear_failures_before_the_refusal();
@@ -320,6 +360,8 @@ pub(crate) fn check_all() {
     certifications_and_summaries();
     string_index_options();
     references_and_healed_links();
+    outcomes_of_a_reference_itself();
+    stops_of_the_fold();
     transparent_frames();
     sealed_records();
     sealed_payloads();
@@ -516,15 +558,11 @@ fn clear_refusals() {
                 (findings.clone(), UNCHECKED, fold),
                 "{label}, {access:?}"
             );
-            // A reader of an earlier version applies no bound.
-            let earlier = read(
-                &segment(2, &[frame(6, "8101", &deep_bindings())]),
-                2,
-                access,
-            );
-            assert_eq!(earlier.frames[0], (vec![], VERIFIED, FOLDED), "{access:?}");
         }
     }
+    // A reader of an earlier version applies no bound.
+    let data = segment(2, &[frame(6, "8101", &deep_bindings())]);
+    check("earlier reader", &data, 2, 0, &(vec![], VERIFIED, FOLDED));
 }
 
 /// A certification and a summary are judged in the order of their bytes (P11 1.1 and P5 4.5).
@@ -567,15 +605,31 @@ fn certifications_and_summaries() {
 }
 
 /// The envelope check reads the shape of an option, so the link holds; its tag is a value of the
-/// content record, judged by its part in every registry version (P1 5.1, P2-66).
+/// content record, judged by its part (P1 5.1). A tag that only a later version may hold makes the
+/// frame one of unknown type (P2-62), and a refusal for depth stands over it.
 fn string_index_options() {
     for version in [3, 4] {
-        for tag in ["8100", "820000", "8103", "83030000"] {
-            for payload in [chain(1101), "80".to_owned()] {
+        for (tag, zero) in [
+            ("8100", true),
+            ("820000", true),
+            ("8103", false),
+            ("83030000", false),
+        ] {
+            for (payload, deep) in [(chain(1101), true), ("80".to_owned(), false)] {
                 let content = format!("8600{tag}8201{}010101", digest(0));
                 let data = segment(version, &[frame(25, &content, &payload)]);
-                let want = (vec![UNREGISTERED], VERIFIED, MALFORMED);
-                check(tag, &data, 3, 0, &want);
+                let want = match (version == 3 || zero, deep) {
+                    (true, _) => (vec![UNREGISTERED], VERIFIED, MALFORMED),
+                    (false, true) => (vec![DEPTH], UNCHECKED, CAPACITY),
+                    (false, false) => (vec![UNKNOWN_TYPE], VERIFIED, UNKNOWN_FRAME),
+                };
+                check(
+                    &format!("tag {tag} version {version} deep {deep}"),
+                    &data,
+                    3,
+                    0,
+                    &want,
+                );
                 assert_eq!(read(&data, 3, ReadAccess::Whole).links, [1], "{tag}");
             }
         }
@@ -607,6 +661,244 @@ fn references_and_healed_links() {
     let data = segment(3, &[healed, frame(2, QUADS, ONE_QUAD)]);
     let want = (vec![(12, 0), WRONG_LENGTH], VERIFIED, MALFORMED);
     check("healed", &data, 3, 0, &want);
+}
+
+/// A reference runs the steps before the lookup itself, and a failed lookup is its own damage: the
+/// refusal of its target for depth replaces neither (P1-40c, P1 5.4).
+fn outcomes_of_a_reference_itself() {
+    let deep = frame(6, "8101", &deep_bindings());
+    let size = u64::try_from(unhex(&deep.payload).len()).expect("a short payload");
+    let to = |target, of: &Frame| Frame {
+        target: Some(target),
+        ..of.clone()
+    };
+    let missing = (vec![(13, 103)], 2, DAMAGED);
+
+    let data = segment(3, &[deep.clone(), to(0, &deep)]);
+    let limits = ReadCapacity {
+        decoded_bytes_per_read: size + 1,
+        ..ReadCapacity::default()
+    };
+    check_within(
+        "target before the total",
+        &data,
+        limits,
+        0,
+        &(vec![DEPTH], UNCHECKED, CAPACITY),
+    );
+    check_within(
+        "total of the reference",
+        &data,
+        limits,
+        1,
+        &(vec![(20, 86)], UNCHECKED, CAPACITY),
+    );
+
+    let other = Frame {
+        kind: 7,
+        ..to(0, &deep)
+    };
+    check(
+        "target of another type",
+        &segment(3, &[deep.clone(), other]),
+        3,
+        1,
+        &missing,
+    );
+    let refused = Frame {
+        critical: Some(false),
+        ..deep.clone()
+    };
+    let data = segment(3, &[refused, to(0, &deep)]);
+    check("malformed target", &data, 3, 1, &missing);
+    let data = segment(3, &[deep.clone(), to(0, &deep), to(1, &deep)]);
+    check("target that is a reference", &data, 3, 2, &missing);
+
+    // The refusal of the target comes before the length and the digest of the reference, also
+    // when only the end of the fold decides it.
+    let rows = frame(2, QUADS, &format!("848180{}8080", chain(1023)));
+    for (label, payload) in [
+        ("length", format!("{}00", rows.payload)),
+        ("digest", rows.payload.replace("8080", "8081")),
+    ] {
+        let reference = Frame {
+            payload,
+            ..to(1, &rows)
+        };
+        let data = segment(4, &[stop(), rows.clone(), reference]);
+        check(label, &data, 3, 2, &(vec![], UNCHECKED, STOPPED));
+        for access in [ReadAccess::Whole, ReadAccess::Forward] {
+            assert_eq!(read(&data, 3, access).integrity, 2, "{label}, {access:?}");
+        }
+    }
+
+    // Any other refusal of the target gives the reference its state and no finding.
+    let newer = Frame {
+        storage: Some("82090040"),
+        ..frame(2, QUADS, ONE_QUAD)
+    };
+    let data = segment(
+        4,
+        &[
+            newer.clone(),
+            Frame {
+                storage: None,
+                ..to(0, &newer)
+            },
+        ],
+    );
+    check(
+        "codec of the target",
+        &data,
+        3,
+        0,
+        &(vec![(5, 1)], UNCHECKED, UNKNOWN_CODEC),
+    );
+    check(
+        "codec of the reference",
+        &data,
+        3,
+        1,
+        &(vec![], UNCHECKED, UNKNOWN_CODEC),
+    );
+    let data = segment(3, &[deep.clone(), to(0, &deep)]);
+    let limits = ReadCapacity {
+        stored_bytes_per_frame: size - 1,
+        ..ReadCapacity::default()
+    };
+    check_within(
+        "size of the target",
+        &data,
+        limits,
+        0,
+        &(vec![(20, 31)], UNCHECKED, CAPACITY),
+    );
+    check_within(
+        "size of the reference",
+        &data,
+        limits,
+        1,
+        &(vec![], UNCHECKED, CAPACITY),
+    );
+}
+
+/// A critical frame of an unknown type stops the fold whatever else its envelope breaks (P1 3.3,
+/// P2-59), and a newer inner type stops it at any sealed frame that opens (P8-33).
+fn stops_of_the_fold() {
+    let quad = frame(2, QUADS, ONE_QUAD);
+    let stopped = (vec![], VERIFIED, STOPPED);
+    let unknown = Frame {
+        critical: Some(true),
+        length: Some("60"),
+        ..frame(30, "80", "")
+    };
+    let data = segment(4, &[unknown.clone(), quad.clone()]);
+    check(
+        "malformed unknown",
+        &data,
+        3,
+        0,
+        &(vec![UNSUPPORTED, WRONG_TYPE], 2, MALFORMED),
+    );
+    check("after a malformed unknown", &data, 3, 1, &stopped);
+    order_beside_the_stop(&unknown, &quad);
+    let ancillary = Frame {
+        critical: Some(false),
+        ..unknown
+    };
+    let data = segment(4, &[ancillary, quad.clone()]);
+    check(
+        "malformed ancillary",
+        &data,
+        3,
+        0,
+        &(vec![UNKNOWN_TYPE, WRONG_TYPE], 2, MALFORMED),
+    );
+    check(
+        "after a malformed ancillary",
+        &data,
+        3,
+        1,
+        &(vec![], VERIFIED, FOLDED),
+    );
+
+    let h0 = blake3::derive_key("gts2 header", &header(4));
+    let newer = sealed_frame(&h0, 1, &inner(12, "80", "80"));
+    let healed = Frame {
+        broken: true,
+        ..newer.clone()
+    };
+    let data = segment(4, &[keys(), healed, quad.clone()]);
+    check(
+        "healed sealed",
+        &data,
+        3,
+        1,
+        &(vec![(12, 0), UNSUPPORTED], VERIFIED, CRITICAL),
+    );
+    check("after a healed sealed", &data, 3, 2, &stopped);
+
+    // The read resumes at a parity frame after a byte that begins no item, so the next frame is
+    // detached. A forward read does not resume there.
+    let first = sealed_frame(&h0, 1, &inner(2, QUADS, ONE_QUAD));
+    let mut data = segment(4, &[keys(), first]);
+    data.push(0xff);
+    let mut previous = [9; 32];
+    append(&mut data, &mut previous, &parity(&h0, &[9; 32]));
+    previous = [9; 32];
+    let newer = sealed_frame(&h0, 2, &inner(12, "80", "80"));
+    append(&mut data, &mut previous, &newer);
+    append(&mut data, &mut previous, &quad);
+    let frames = read(&data, 3, ReadAccess::Whole).frames;
+    assert_eq!(frames.len(), 5, "the read resumes");
+    assert_eq!(
+        frames[3],
+        (vec![UNSUPPORTED], VERIFIED, CRITICAL),
+        "detached"
+    );
+    assert_eq!(frames[4], stopped, "after a detached frame");
+}
+
+/// `unsupported_critical` stands at the step ITEMS, before the `malformed_value` of the same step by
+/// its encoding, and before the findings of the steps LINKS and PAYLOAD CHECK (P7 1.4).
+fn order_beside_the_stop(malformed: &Frame, after: &Frame) {
+    let sound = frame(30, "80", "80");
+    let broken = |frame: &Frame| Frame {
+        broken: true,
+        critical: Some(true),
+        ..frame.clone()
+    };
+    let other_bytes = Frame {
+        critical: Some(true),
+        storage: Some("81014100"),
+        ..sound.clone()
+    };
+    for (label, frame, want) in [
+        (
+            "malformed and broken",
+            broken(malformed),
+            (vec![UNSUPPORTED, WRONG_TYPE], 2, MALFORMED),
+        ),
+        (
+            "broken",
+            broken(&sound),
+            (vec![UNSUPPORTED, BROKEN], VERIFIED, CHAIN_BREAK),
+        ),
+        (
+            "another payload digest",
+            other_bytes,
+            (vec![UNSUPPORTED, (13, 12)], 2, DAMAGED),
+        ),
+    ] {
+        let mut data = segment(4, &[]);
+        let mut previous = blake3::derive_key("gts2 header", &data);
+        append(&mut data, &mut previous, &frame);
+        // The next frame links to the stored identifier, so a broken link does not heal.
+        previous[0] ^= u8::from(frame.broken);
+        append(&mut data, &mut previous, after);
+        check(label, &data, 3, 0, &want);
+        check(label, &data, 3, 1, &(vec![], VERIFIED, STOPPED));
+    }
 }
 
 /// A transparent frame leaves the integrity of its segment alone (P7 1.3), and the content of one

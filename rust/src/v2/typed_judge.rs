@@ -148,23 +148,15 @@ pub(super) fn is_below_lower_bound(failure: HeaderError, data: &[u8]) -> bool {
     data.get(failure.offset) == Some(&0)
 }
 
-/// Whether the byte `offset` of the content record of a frame of `frame_type` is the tag of an
-/// option, the enumeration to which no registry version adds a value (P2-66).
-pub(super) fn is_option_tag(frame_type: u64, content: &[u8], offset: usize) -> bool {
+/// Whether the byte `offset` of the content record of a frame of `frame_type` is the tag of a media
+/// type, an option to which no registry version adds a tag (P2-66). The member of a string index is
+/// judged as any other enumeration (P2-62).
+pub(super) fn is_option_tag(frame_type: u64, offset: usize) -> bool {
     match frame_type {
         // The media type is the one enumeration of these records.
         BLOB | RECIPE => true,
         // The algorithm of the name stands first, after the heads of the record and of the name.
         EXTERNAL => offset > 2,
-        // The member stands after the position of the target.
-        STRING_INDEX => {
-            let mut record = Decoder::new(content, 0);
-            record
-                .record(6)
-                .and_then(|()| record.uint())
-                .and_then(|_| record.head(4))
-                .is_ok_and(|_| record.offset == offset)
-        }
         _ => false,
     }
 }
@@ -179,7 +171,7 @@ fn content_stop(
     reader: u64,
 ) -> WalkStop {
     if is_newer_value(failure, content, registry, reader)
-        && !is_option_tag(frame_type, content, failure.offset)
+        && !is_option_tag(frame_type, failure.offset)
     {
         WalkStop::Silent
     } else {

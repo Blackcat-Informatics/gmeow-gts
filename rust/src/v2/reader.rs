@@ -1281,6 +1281,7 @@ fn read_frame<'a>(
                 stored_matches,
                 state: PayloadState::Damaged(PayloadDamage::MalformedFields),
                 typed_failure: None,
+                inherited: false,
             },
         }
     };

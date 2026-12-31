@@ -352,10 +352,21 @@ impl Records {
                 let reason = match damage {
                     PayloadDamage::PayloadDigest => 12,
                     PayloadDamage::DecodedLength => 13,
-                    _ => 16,
+                    PayloadDamage::ReferenceTarget => 103,
+                    PayloadDamage::DecodeFailed
+                    | PayloadDamage::MalformedFields
+                    | PayloadDamage::CodecConstraint => 16,
                 };
                 self.item(frame, item, 7, 13, Some(reason), None)?;
                 Ok(Some(1))
+            }
+            // The finding of the target identifies the refusal (P1-40c rule 2).
+            PayloadState::Unchecked(refusal) if frame.payload.inherited => {
+                Ok(Some(if refusal == PayloadRefusal::UnknownCodec {
+                    8
+                } else {
+                    7
+                }))
             }
             PayloadState::Unchecked(PayloadRefusal::UnknownCodec) => {
                 let Ok(Storage::Compressed { codec, .. } | Storage::Unknown { tag: codec, .. }) =
@@ -433,11 +444,13 @@ impl Context {
     ) -> Option<WireFrame<'a>> {
         let target = reference_target(segment, frame);
         let mut view = None;
-        // P1-40c: a stored reference has the outcome that its target has in the end.
+        // P1-40c: a reference that finds its target has the refusal that the target has in the end.
         if let Some(target) = target {
             if self.depth_refused.contains(&target.position) {
                 let mut inherited = frame.clone();
-                inherited.payload.refuse_depth();
+                if !inherited.payload.inherit_depth() {
+                    return None;
+                }
                 self.refuse_depth(&inherited);
                 return Some(inherited);
             }
@@ -508,15 +521,9 @@ impl Context {
         self.passed_over.contains(&position)
     }
 
-    /// Whether `frame` is a `stored_reference` whose target is refused for its depth (P1-40c).
-    pub(super) fn inherits_depth_refusal(
-        &self,
-        segment: &WireSegment<'_>,
-        frame: &WireFrame<'_>,
-    ) -> bool {
-        self.depth_refused.contains(&frame.position)
-            && reference_target(segment, frame)
-                .is_some_and(|target| self.depth_refused.contains(&target.position))
+    /// Whether the payload of the frame at `position` is refused for its depth in the end.
+    pub(super) fn refused_for_depth(&self, position: usize) -> bool {
+        self.depth_refused.contains(&position)
     }
 
     /// Record that the payload of `frame` is refused for its depth.
@@ -603,7 +610,7 @@ impl Context {
         let judged_type =
             |_: &u64| malformed.is_none() || self.newer && frame.flags == FlagFields::Typed;
         if let Some(kind) = unknown.filter(judged_type) {
-            let (code, reason) = if frame.unknown_type_stops_fold && malformed.is_none() {
+            let (code, reason) = if frame.unknown_type_stops_fold {
                 self.stopped = true;
                 (6, None)
             } else {
@@ -655,10 +662,13 @@ impl Context {
         if frame.unknown_type_stops_fold {
             // A sealed frame whose inner type the reader does not hold stops the fold as a
             // critical frame of an unknown type does (P8-33).
-            return match unknown {
-                Some(_) => Ok(FoldState::Opaque(4)),
-                None => self.stop(frame, records),
-            };
+            if unknown.is_none() {
+                self.stopped = true;
+                records
+                    .findings
+                    .push((11, subject(frame.position, 6, None, 2, SEALED)?));
+            }
+            return Ok(FoldState::Opaque(4));
         }
         if let Some(reason) = payload {
             self.reserve_terms(frame);
@@ -683,29 +693,6 @@ impl Context {
         if let (Some(1), Ok(envelope)) = (frame.frame_type, &frame.envelope) {
             self.reserve(envelope.content);
         }
-    }
-
-    /// A critical frame of a type that the reader does not hold, a sealed frame met by a reader of
-    /// registry version `1` (P7 3.6): `unsupported_critical`, and the fold of the segment stops at
-    /// it. The caller judges a later frame of the stopped segment with `judge`.
-    pub(super) fn stop(
-        &mut self,
-        frame: &WireFrame<'_>,
-        records: &mut Records,
-    ) -> Result<FoldState, ResultError> {
-        let (Some(kind), false) = (frame.frame_type, self.stopped) else {
-            return Err(ResultError::Unsupported(
-                "a whole read that stops twice or at a frame without a type",
-            ));
-        };
-        if frame.link.state != LinkState::Linked || frame.detached || frame.transparent {
-            return Err(ResultError::Unsupported("a frame that is not plain"));
-        }
-        self.stopped = true;
-        records
-            .findings
-            .push((4, subject(frame.position, 6, None, 2, kind)?));
-        Ok(FoldState::Opaque(4))
     }
 
     /// The check of a declared `canonical` order of a `terms` or row frame (P3 2.9 and 3.4).
@@ -745,8 +732,7 @@ impl Context {
         // The payload check finds a code below its lower bound in a CBOR frame (P2-63). The codes
         // of any other frame stand in its content record.
         if !CBOR_PAYLOAD_TYPES.contains(&kind)
-            && (is_below_lower_bound(error, envelope.content)
-                || is_option_tag(kind, envelope.content, error.offset))
+            && (is_below_lower_bound(error, envelope.content) || is_option_tag(kind, error.offset))
         {
             return Ok(None);
         }

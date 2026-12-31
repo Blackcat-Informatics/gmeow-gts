@@ -849,9 +849,9 @@ fn too_deep(read: Result<(), FrameIssue>, refused: usize) -> FrameIssue {
 /// there is one.
 type Readable<'f> = (&'f [u8], Option<usize>);
 
-/// What a projection reads of a payload in the state `state`, or `None` when a lenient fold gets nothing from the frame:
-/// a payload that is damaged, not checked or holds an item too deep leaves its frame opaque
-/// (P7 1.3, FOLD).
+/// What a projection reads of a payload in the state `state`, or `None` when a lenient fold gets
+/// nothing from the frame: a payload that is damaged, not checked or holds an item too deep leaves
+/// its frame opaque (P7 1.3, FOLD).
 ///
 /// # Errors
 ///

@@ -158,6 +158,9 @@ pub struct PayloadCheck<'a> {
     /// payload, and also when a deeper item follows the failure (P1 6.3a, "Shallow findings"):
     /// the frame is then malformed, not refused for its depth.
     pub typed_failure: Option<HeaderError>,
+    /// Whether the refusal in `state` is that of the target of a `stored_reference`. The finding
+    /// of the target identifies it, so the referring frame has none (P1-40c rule 2).
+    pub(super) inherited: bool,
 }
 
 /// What the lookup of the target of a `stored_reference` found (P1 3.1a).
@@ -365,7 +368,11 @@ impl PayloadBudget {
         stored_matches: Option<bool>,
         registry: u64,
     ) -> PayloadCheck<'a> {
-        let (state, typed_failure) = match self.admit(fields) {
+        let admitted = self.admit(fields);
+        let inherited = admitted.is_ok()
+            && matches!(fields.storage, Storage::Reference { .. })
+            && matches!(fields.target, Some(ReferenceTarget::Unchecked(_)));
+        let (state, typed_failure) = match admitted {
             Ok(()) => check_payload(fields, registry, self.capacity.registry_version),
             Err(reason) => (PayloadState::Unchecked(reason), None),
         };
@@ -373,6 +380,7 @@ impl PayloadBudget {
             stored_matches,
             state,
             typed_failure,
+            inherited,
         }
     }
 }
@@ -399,6 +407,7 @@ impl<'a> PayloadCheck<'a> {
             stored_matches: self.stored_matches,
             state,
             typed_failure,
+            inherited: false,
         })
     }
 
@@ -421,6 +430,28 @@ impl<'a> PayloadCheck<'a> {
     pub(super) fn refuse_depth(&mut self) {
         self.state = PayloadState::Unchecked(PayloadRefusal::TOO_DEEP);
         self.typed_failure = None;
+        self.inherited = false;
+    }
+
+    /// Give a `stored_reference` the refusal of its target for depth, unless the steps before the
+    /// lookup or the lookup itself decide its outcome (P1-40c). The checks of its length and its
+    /// digest come after the state of the target, so they decide nothing here. Returns whether the
+    /// refusal is inherited.
+    pub(super) fn inherit_depth(&mut self) -> bool {
+        let looked_up = matches!(
+            self.state,
+            PayloadState::Verified(_)
+                | PayloadState::Deep { .. }
+                | PayloadState::Unchecked(PayloadRefusal::NestingDepth(_))
+                | PayloadState::Damaged(
+                    PayloadDamage::DecodedLength | PayloadDamage::PayloadDigest
+                )
+        );
+        if looked_up {
+            self.refuse_depth();
+            self.inherited = true;
+        }
+        looked_up
     }
 }
 

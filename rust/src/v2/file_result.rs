@@ -529,6 +529,7 @@ fn inner_view<'f>(frame: &'f WireFrame<'_>) -> Option<WireFrame<'f>> {
             stored_matches: frame.payload.stored_matches,
             state: PayloadState::Verified(Cow::Borrowed(&inner.payload)),
             typed_failure: None,
+            inherited: false,
         },
         judgement: None,
         unknown_type_stops_fold: false,
@@ -909,9 +910,6 @@ fn interpret(
     Ok(fold)
 }
 
-/// The step of R11 at which a payload check reports.
-const PAYLOAD_STEP: u8 = 7;
-
 /// One frame result, including independent observations of damaged or refused bytes.
 fn frame(
     writer: &mut Writer,
@@ -939,10 +937,6 @@ fn frame(
     // A malformed transparent frame leaves the integrity of its segment alone (P7 1.3).
     if frame.transparent && fold == FoldState::Opaque(OPAQUE_MALFORMED) {
         context.integrity = before;
-    }
-    // P1-40c: the target's finding identifies the refusal that a reference inherits.
-    if context.inherits_depth_refusal(segment, frame) {
-        records.findings.retain(|(step, _)| *step != PAYLOAD_STEP);
     }
     let valid = segment
         .commits
@@ -1139,7 +1133,8 @@ fn integrity(segment: &WireSegment<'_>, context: &forward::Context) -> u64 {
             !frame.transparent
                 && (frame.link.state == LinkState::Broken
                     || frame.envelope.is_err()
-                    || matches!(frame.payload.state, PayloadState::Damaged(_)))
+                    || matches!(frame.payload.state, PayloadState::Damaged(_))
+                        && !context.refused_for_depth(frame.position))
         })
         || segment
             .closing_findings
