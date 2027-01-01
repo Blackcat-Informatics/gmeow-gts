@@ -365,6 +365,9 @@ pub(crate) fn check_all() {
     sealed_records();
     sealed_payloads();
     failures_that_a_clear_frame_shares();
+    indexes_after_the_end_of_the_fold();
+    flags_after_the_end_of_the_fold();
+    openings_after_the_end_of_the_fold();
 }
 
 /// A typed failure that the bytes before the first too deep item decide stands without a refusal.
@@ -1319,4 +1322,86 @@ fn failures_that_a_clear_frame_shares() {
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A critical frame of a type that no registry version holds, which stops the fold by its envelope.
+fn unknown_type() -> Frame {
+    Frame {
+        critical: Some(true),
+        ..frame(30, "80", "")
+    }
+}
+
+/// The failure of an index payload before its first too deep item stands after the end of the fold,
+/// where a code of a later registry version is read past (P5 4.3).
+fn indexes_after_the_end_of_the_fold() {
+    let (zero, deep) = (digest(0), chain(1023));
+    // A type run of code 99, then a graph directory entry without a field, then the deep item.
+    let start = "81821863018180";
+    let want = (vec![WRONG_LENGTH], VERIFIED, MALFORMED);
+    for (kind, payload) in [
+        (15, format!("86{start}{deep}808080")),
+        (21, format!("84{start}{deep}80")),
+    ] {
+        let index = frame(kind, &format!("8201{zero}"), &payload);
+        let data = segment(4, &[unknown_type(), index]);
+        check(&format!("index {kind}"), &data, 3, 1, &want);
+    }
+}
+
+/// The flags of a `keys` and a `sealed` frame are judged at ITEMS, whatever ended the fold (P8-6).
+fn flags_after_the_end_of_the_fold() {
+    let h0 = blake3::derive_key("gts2 header", &header(4));
+    let want = (vec![FORBIDDEN], VERIFIED, MALFORMED);
+    for (name, stop) in [("type", unknown_type()), ("value", stop())] {
+        let wrong = Frame {
+            critical: Some(true),
+            ..keys()
+        };
+        let data = segment(4, &[stop.clone(), wrong]);
+        check(&format!("keys after a {name}"), &data, 3, 1, &want);
+        let wrong = Frame {
+            critical: Some(false),
+            ..sealed_frame(&h0, 2, &inner(2, QUADS, ONE_QUAD))
+        };
+        let data = segment(4, &[keys(), stop, wrong]);
+        check(&format!("sealed after a {name}"), &data, 3, 2, &want);
+    }
+}
+
+/// A critical frame of an unknown type, clear or inner, ends the admission of keys and the opening
+/// of frames, so a read debits nothing for them (P7-135). The offered key takes 10 units and each
+/// opening 18.
+fn openings_after_the_end_of_the_fold() {
+    let h0 = blake3::derive_key("gts2 header", &header(4));
+    let pack = |ordinal| sealed_frame(&h0, ordinal, &inner(2, QUADS, ONE_QUAD));
+    let unknown = sealed_frame(&h0, 2, &inner(23, QUADS, ONE_QUAD));
+    for (label, want, frames) in [
+        ("no later frame", 28, vec![keys(), pack(1), unknown_type()]),
+        ("sealed", 28, vec![keys(), pack(1), unknown_type(), pack(3)]),
+        ("keys and sealed", 10, vec![unknown_type(), keys(), pack(2)]),
+        ("inner type", 46, vec![keys(), pack(1), unknown, pack(3)]),
+    ] {
+        let data = segment(4, &frames);
+        for access in [ReadAccess::Whole, ReadAccess::Forward] {
+            assert_eq!(units_of(&data, access), Some(want), "{label}, {access:?}");
+        }
+    }
+}
+
+/// The least cryptographic credit that completes the read of `data` by a reader of version 3.
+fn units_of(data: &[u8], access: ReadAccess) -> Option<u64> {
+    let capacity = ReadCapacity {
+        registry_version: 3,
+        access,
+        ..ReadCapacity::default()
+    };
+    let inputs = KeyInputs {
+        sealing: SealingInput {
+            segment_keys: &[KEY],
+            recipient_keys: &[],
+        },
+        ..KeyInputs::default()
+    };
+    (0..100).find(|&units| read_wire_with_inputs(data, capacity, &inputs, units, None).is_ok())
 }

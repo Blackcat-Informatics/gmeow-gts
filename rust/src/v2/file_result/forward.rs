@@ -24,10 +24,11 @@ use crate::v2::{
         last_frame_type, Storage, EXECUTABLE, SOURCE_INDEX, STATE_PAGE, STRING_INDEX, SUMMARY,
     },
     framing::CBOR_PAYLOAD_TYPES,
+    index::IndexOutcome,
     rdf::{decode_terms, reserved_ids, LiteralShape, TermsFault, WireTerm},
     read_result,
     reader::{FlagFields, LinkState, PayloadDamage, PayloadRefusal, PayloadState},
-    sealing::{malformed_code, SealedOutcome},
+    sealing::{malformed_code, open::wrong_keys_flags, SealedOutcome},
     signature::SignatureReason,
     source_index::SourceIndexClaim,
     sparse::{decode_bindings, decode_rows, decode_suppression, Dictionary},
@@ -90,6 +91,24 @@ pub(super) fn is_sealed_segment(segment: &WireSegment<'_>, reader: u64) -> bool 
             .frames
             .iter()
             .any(|frame| matches!(frame.frame_type, Some(KEYS | SEALED)))
+}
+
+/// Whether the check of the index `frame` recorded a failure of its payload. The check records one
+/// only where it stands before an item deeper than the nesting bound, and it knows whether a frame
+/// of an unknown critical type stopped the fold, which decides how a later code reads (P5 4.3). A
+/// segment that holds a `keys` or `sealed` frame has no index to check (P8-28).
+fn index_fails(segment: &WireSegment<'_>, frame: &WireFrame<'_>, reader: u64) -> bool {
+    !is_sealed_segment(segment, reader)
+        && segment.indexes.iter().any(|check| {
+            check.position == frame.position
+                && matches!(check.outcome, IndexOutcome::MalformedPayload(_))
+        })
+}
+
+/// Whether the flags of the `keys` frame `frame` refuse it (P8-6).
+fn refused_by_flags(frame: &WireFrame<'_>) -> bool {
+    matches!(frame.sealed, Some(SealedOutcome::KeysRefused))
+        && frame.envelope.as_ref().is_ok_and(wrong_keys_flags)
 }
 
 #[derive(Default)]
@@ -494,7 +513,10 @@ impl Context {
         let refused = match &judged.payload.state {
             // The wire read refuses a frame whose content no rule of a part judges.
             PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)) => true,
-            PayloadState::Deep { .. } => self.stopped || !self.content_fails(judged),
+            PayloadState::Deep { .. } => {
+                !index_fails(segment, judged, reader)
+                    && (self.stopped || !self.content_fails(judged))
+            }
             // After the fold of the segment stopped, no rule of a part judges a frame, except those
             // of an index.
             PayloadState::Verified(_) => {
@@ -521,9 +543,13 @@ impl Context {
 
     /// The view of a `keys` or `sealed` frame after the end of the fold, or `None` for any other
     /// frame. The content phase does not judge it (P7 `R11`), so what the key table or its opening
-    /// decided gives no finding.
+    /// decided gives no finding. The flags of a `keys` frame are judged at the step ITEMS (P8-6),
+    /// so a frame that they refuse keeps its outcome.
     pub(super) fn pass_over<'a>(&mut self, frame: &WireFrame<'a>) -> Option<WireFrame<'a>> {
-        if !self.stopped || !matches!(frame.frame_type, Some(KEYS | SEALED)) {
+        if !self.stopped
+            || !matches!(frame.frame_type, Some(KEYS | SEALED))
+            || refused_by_flags(frame)
+        {
             return None;
         }
         self.passed_over.insert(frame.position);
@@ -633,7 +659,7 @@ impl Context {
         // P2-29 gives the precedence of applicable reasons, independently of
         // the findings reported for the stored and decoded bytes.
         let keys_refused = matches!(frame.sealed, Some(SealedOutcome::KeysRefused));
-        if malformed.is_some() || payload == Some(2) || keys_refused && !stopped {
+        if malformed.is_some() || payload == Some(2) || keys_refused {
             self.reserve_malformed(frame);
             return Ok(FoldState::Opaque(2));
         }

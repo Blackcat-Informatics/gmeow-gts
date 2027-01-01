@@ -328,7 +328,7 @@ fn judge_keys(
     if frame.link.state == LinkState::Broken {
         return Verdict::Unjudged;
     }
-    if frame.transparent || envelope.critical {
+    if wrong_keys_flags(envelope) {
         return Verdict::Refused(FORBIDDEN_COMBINATION);
     }
     let PayloadState::Verified(decoded) = &frame.payload.state else {
@@ -726,6 +726,9 @@ pub(in crate::v2) struct SegmentOpening {
     state: SegmentState,
     sealed_indexes: Vec<u64>,
     ordinal: u64,
+    /// Whether a critical frame of a type that the reader does not hold, clear or inner, stopped the
+    /// fold. No key is admitted and no frame is opened after it (P7 `R11`).
+    stopped: bool,
 }
 
 impl SegmentOpening {
@@ -752,6 +755,7 @@ impl SegmentOpening {
             },
             sealed_indexes: Vec::new(),
             ordinal: 0,
+            stopped: false,
         })
     }
 
@@ -768,6 +772,11 @@ impl SegmentOpening {
             self.ordinal += 1;
         }
         let outcome = match frame.frame_type {
+            Some(KEYS) if self.stopped => {
+                let refused = frame.link.state != LinkState::Broken
+                    && frame.envelope.as_ref().is_ok_and(wrong_keys_flags);
+                refused.then(|| refuse_keys(&mut self.state, frame, FORBIDDEN_COMBINATION))
+            }
             Some(KEYS) => {
                 let following = following_item(&segment.frames[at..]);
                 keys_outcome(
@@ -780,7 +789,7 @@ impl SegmentOpening {
             }
             Some(SEALED) => {
                 self.sealed_indexes.extend(sealed_key_index(frame));
-                if frame.transparent || frame.link.state == LinkState::Broken {
+                if self.stopped || frame.transparent || frame.link.state == LinkState::Broken {
                     None
                 } else {
                     Some(opening.open(&mut self.state, frame, this_ordinal)?)
@@ -793,6 +802,7 @@ impl SegmentOpening {
             outcome,
             Some(SealedOutcome::NotOpened(NotOpened::UnsupportedCritical))
         );
+        self.stopped |= segment.frames[at].unknown_type_stops_fold;
         self.state.reserve(&segment.frames[at], outcome.as_ref());
         segment.frames[at].sealed = outcome;
         Ok(())
@@ -887,6 +897,24 @@ fn judge_units(state: &mut SegmentState, segment: &mut WireSegment<'_>) {
         }));
 }
 
+/// Whether the flags of a `keys` frame are not those that its type fixes (P8-6).
+pub(in crate::v2) fn wrong_keys_flags(envelope: &Frame<'_>) -> bool {
+    envelope.transparent || envelope.critical
+}
+
+/// Refuse the `keys` frame `frame` for `reason` and record the finding.
+fn refuse_keys(state: &mut SegmentState, frame: &WireFrame<'_>, reason: u64) -> SealedOutcome {
+    let finding = SealedFinding::at_item(frame.position, MALFORMED_VALUE, reason);
+    // The flags of the type are judged at the step ITEMS of reading (P7 3.2; P8-19).
+    let flags = frame.envelope.as_ref().is_ok_and(wrong_keys_flags);
+    state.findings.push(if flags {
+        finding.at_step(ITEMS_STEP)
+    } else {
+        finding
+    });
+    SealedOutcome::KeysRefused
+}
+
 /// The outcome of one `keys` frame; an applied frame adds its entry to the table.
 fn keys_outcome(
     state: &mut SegmentState,
@@ -898,20 +926,7 @@ fn keys_outcome(
     let newer = state.registry > reader;
     match judge_keys(frame, &state.table, sealed_indexes, following, newer) {
         Verdict::Unjudged => None,
-        Verdict::Refused(reason) => {
-            let finding = SealedFinding::at_item(frame.position, MALFORMED_VALUE, reason);
-            // The flags of the type are judged at the step ITEMS of reading (P7 3.2; P8-19).
-            let flags = frame
-                .envelope
-                .as_ref()
-                .is_ok_and(|envelope| envelope.transparent || envelope.critical);
-            state.findings.push(if flags {
-                finding.at_step(ITEMS_STEP)
-            } else {
-                finding
-            });
-            Some(SealedOutcome::KeysRefused)
-        }
+        Verdict::Refused(reason) => Some(refuse_keys(state, frame, reason)),
         Verdict::Applied { entry, reasons } => {
             state.table.push(entry);
             state.findings.extend(
