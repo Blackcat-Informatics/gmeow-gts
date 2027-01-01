@@ -59,6 +59,7 @@ import {
     judgeMemberLayout,
     type MemberPassOutcome,
 } from "./v2_sealed_members.js";
+import { unknownType } from "./v2_scope.js";
 
 /** The frame type of a `keys` frame (P8 3.1). */
 const KEYS_FRAME = 17n;
@@ -68,7 +69,7 @@ const TERMS_FRAME = 1n;
 /** First registry assigning keys and sealed frames (P8 3.1). */
 const FIRST_SEALED_REGISTRY = 2n;
 /** The step ITEMS of reading, which judges the flags of a type (P7 3.2, P8-6). */
-const ITEMS_STEP = 4;
+export const ITEMS_STEP = 4;
 /** The inner type of a pack (P8 3.2). */
 const PACK_INNER = 9n;
 
@@ -321,6 +322,13 @@ export function openSealedSegment(
     // `terms` frames so far (P3 2.1).
     let nextId = 0n;
     for (const frame of segment.frames) {
+        // A critical frame of a type that this reader does not hold stops the fold. The wire read may
+        // declare an earlier version than this reader, so the type is compared again.
+        stopped ||=
+            newer &&
+            frame.unknownTypeStopsFold &&
+            frame.frameType !== undefined &&
+            unknownType(frame.frameType, input.readerRegistry);
         const thisOrdinal = ordinal;
         if (
             !frame.transparent &&
@@ -349,6 +357,8 @@ export function openSealedSegment(
                 });
                 continue;
             }
+            // No key is admitted after the end of the fold (P7 R11).
+            if (stopped) continue;
             if (frame.payload.state.kind !== "verified") {
                 keys.push({ position: frame.position, applied: false });
                 continue;
@@ -392,8 +402,9 @@ export function openSealedSegment(
             nextId += reservedIds(frame.content, nextId) ?? 0n;
         }
         if (frame.frameType !== SEALED_FRAME) continue;
-        // A critical inner type that this reader does not hold stops the fold: a later frame stays unopened (P8-33).
-        if (stopped) {
+        // A frame after the end of the fold stays unopened (P7 R11, P8-33). The opening judges the
+        // flags of the type first, and wrong ones end it there.
+        if (stopped && (envelope === undefined || flagsOf(envelope, true))) {
             outcomes.push({
                 position: frame.position,
                 fold: { state: "opaque", reason: "stopped" },

@@ -226,6 +226,7 @@ function parity(h0: Uint8Array, anchor: Uint8Array): Frame {
 }
 
 interface Limits {
+    cryptographicUnits?: bigint;
     storedBytesPerFrame?: bigint;
     decodedBytesPerRead?: bigint;
 }
@@ -936,4 +937,45 @@ test("a sealed frame shares the failures of the clear frame of its type", () => 
     const within = sealed(4, [inner(9, "820100", pack)], [QUAD]);
     check("sealed pack", within, 1, CRITICAL);
     check("after a sealed pack", within, 2, STOPPED);
+});
+
+/** A critical frame of a type that no version holds, which stops the fold by its envelope alone. */
+const UNKNOWN = { ...frame(30, "80", ""), critical: true };
+
+test("an index after the end of the fold keeps its failure before a too deep item", () => {
+    // A type run of code 99, which is read past after a stop, then a graph directory entry without
+    // a field, then the deep item.
+    const start = "81821863018180";
+    const deep = chain(1023);
+    for (const [label, index] of [
+        ["index", frame(15, `8201${ZERO}`, `86${start}${deep}808080`)],
+        ["structural", frame(21, `8201${ZERO}`, `84${start}${deep}80`)],
+    ] as const) {
+        check(label, segment(4, [UNKNOWN, index]), 1, malformed(WRONG_LENGTH));
+    }
+});
+
+test("the flags of a keys or sealed frame are judged after the end of the fold", () => {
+    const pack = sealedFrame(4, 2, inner(2, QUADS, ONE_QUAD));
+    for (const stop of [UNKNOWN, STOP]) {
+        const keys = segment(4, [stop, { ...KEYS, critical: true }]);
+        check("keys", keys, 1, malformed(FORBIDDEN));
+        const sealed = segment(4, [KEYS, stop, { ...pack, critical: false }]);
+        check("sealed", sealed, 2, malformed(FORBIDDEN));
+    }
+});
+
+test("no key is admitted and no frame opened after a critical frame of an unknown type", () => {
+    const pack = (ordinal: number): Frame =>
+        sealedFrame(4, ordinal, inner(2, QUADS, ONE_QUAD));
+    // The offered key takes 10 units and each opening 18, so the credit covers only what stands
+    // before the stop.
+    const opened = { cryptographicUnits: 28n };
+    const first = [KEYS, pack(1), UNKNOWN];
+    check("before the stop", segment(4, first), 1, FOLDED, 3, opened);
+    const after = segment(4, [...first, pack(3)]);
+    check("sealed", after, 3, STOPPED, 3, opened);
+    const offered = { cryptographicUnits: 10n };
+    const late = segment(4, [UNKNOWN, KEYS, pack(2)]);
+    check("keys and sealed", late, 2, STOPPED, 3, offered);
 });

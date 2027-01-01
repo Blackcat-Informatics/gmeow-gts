@@ -34,6 +34,7 @@ import {
     decodeEnvelope,
     FrameError,
     COMMIT,
+    lastFrameType,
     PARITY,
     STRUCTURAL_INDEX,
     type Frame,
@@ -570,7 +571,7 @@ function observeFrame(
     const unknownTypeStopsFold =
         newer &&
         frameType !== undefined &&
-        frameType > PARITY &&
+        frameType > lastFrameType(budget.readerVersion) &&
         (decoded !== undefined
             ? decoded.frame.critical
             : data[(offsets ?? [])[1]] === 0xf5 &&

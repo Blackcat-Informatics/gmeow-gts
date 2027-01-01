@@ -56,7 +56,11 @@ import {
     type Usage,
 } from "./v2_nested.js";
 import { forwardFields } from "./v2_stream.js";
-import { openSealedSegment, type InnerFrame } from "./v2_sealed_segment.js";
+import {
+    ITEMS_STEP,
+    openSealedSegment,
+    type InnerFrame,
+} from "./v2_sealed_segment.js";
 import type { SealFinding } from "./v2_keys.js";
 import {
     BudgetExhausted,
@@ -1620,7 +1624,8 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         ),
     );
     // The content phase does not judge a `keys` or `sealed` frame after the end of the fold, so what
-    // the key table or its opening decided gives no finding (P7 R11).
+    // the key table or its opening decided gives no finding (P7 R11). The flags of the frame are
+    // judged at the step ITEMS (P8-6), so their finding and the state `malformed` stand.
     segments.forEach((segment, ordinal) => {
         const content = contents[ordinal];
         if (content.tag !== "folded") return;
@@ -1629,6 +1634,13 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                 (frameType === KEYS || frameType === SEALED) &&
                 content.fold.applies.get(position)?.has("stopped")
             ) {
+                const flags = (
+                    openings[ordinal].findings.get(position) ?? []
+                ).filter(({ step }) => step === ITEMS_STEP);
+                if (flags.length > 0) {
+                    openings[ordinal].findings.set(position, flags);
+                    continue;
+                }
                 openings[ordinal].findings.delete(position);
                 openings[ordinal].opaque.delete(position);
                 openings[ordinal].payloads.delete(position);

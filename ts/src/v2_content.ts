@@ -32,6 +32,7 @@ import {
 } from "./v2_labelling.js";
 import { RdfCursor, RdfProjectionError, requireRdf } from "./v2_rdf_cursor.js";
 import { notImplemented, unknownType } from "./v2_scope.js";
+import type { HeaderError } from "./v2_decoder.js";
 import { decodedOf } from "./v2_result_opaque.js";
 import {
     compareSummary,
@@ -2700,6 +2701,36 @@ export function idBaseDiffers(content: Uint8Array, expected: bigint): boolean {
     }
 }
 
+/** Whether `segment` holds a `keys` or `sealed` frame, so that it has no index (P8-28). */
+function isSealedSegment(
+    segment: WireSegment,
+    context: ContentContext,
+): boolean {
+    return (
+        context.registry >= 2n &&
+        (context.segmentRegistry ?? 0n) >= 2n &&
+        segment.frames.some(
+            ({ frameType }) =>
+                frameType === KEYS_FRAME || frameType === SEALED_FRAME,
+        )
+    );
+}
+
+/** The failure that the check of the index `frame` recorded for its payload (P5 4.3). */
+function indexFailure(
+    segment: WireSegment,
+    frame: WireFrame,
+    context: ContentContext,
+): HeaderError | undefined {
+    const outcome = segment.indexes.find(
+        (index) => index.position === frame.position,
+    )?.outcome;
+    return outcome?.kind === "malformed_payload" &&
+        !isSealedSegment(segment, context)
+        ? outcome.error
+        : undefined;
+}
+
 /**
  * Settles `frame.payload` when it holds an item deeper than the nesting limit (P1 6.3a, "Shallow
  * findings"). The payload check has judged the typed failures that the frame alone decides; this
@@ -2763,12 +2794,14 @@ function settleDepth(
     const state = payload.state;
     if (state.kind === "unchecked" && state.refusal.kind === "nesting_depth") {
         // The rules of the content record that only the fold can judge come before the payload.
+        // The check of an index records a failure only where it stands before the refused item.
         const fails =
-            !stopped &&
-            (frame.frameType === TERMS_FRAME
-                ? idBaseDiffers(content, dictionary.reserved)
-                : frame.frameType === SUMMARY_FRAME &&
-                  context.admitted.has(frame.position));
+            indexFailure(segment, frame, context) !== undefined ||
+            (!stopped &&
+                (frame.frameType === TERMS_FRAME
+                    ? idBaseDiffers(content, dictionary.reserved)
+                    : frame.frameType === SUMMARY_FRAME &&
+                      context.admitted.has(frame.position)));
         if (fails && state.decoded !== undefined) {
             payload.state = { kind: "verified", decoded: state.decoded };
         }
@@ -2800,13 +2833,7 @@ function judgeFrames(
     let stopped = false;
     const trail: TrailFrame[] = [];
     let ordinary = 0;
-    const sealedSegment =
-        context.registry >= 2n &&
-        (context.segmentRegistry ?? 0n) >= 2n &&
-        segment.frames.some(
-            ({ frameType }) =>
-                frameType === KEYS_FRAME || frameType === SEALED_FRAME,
-        );
+    const sealedSegment = isSealedSegment(segment, context);
     for (const frame of segment.frames) {
         const type = frame.frameType;
         const entry: TrailFrame = {
@@ -2862,15 +2889,16 @@ function judgeFrames(
             applies.set(frame.position, new Set(["malformed"]));
             continue;
         }
-        const check = segment.indexes.find(
-            (index) => index.position === frame.position,
-        );
-        if (check?.outcome.kind === "malformed_payload") {
+        const failure =
+            state.kind === "verified"
+                ? indexFailure(segment, frame, context)
+                : undefined;
+        if (failure !== undefined) {
             // An index whose payload is outside its grammar is opaque as malformed (P5 4.3).
             findings.push({
                 position: frame.position,
                 code: "malformed_value",
-                reason: check.outcome.error.reason,
+                reason: failure.reason,
             });
             applies.set(frame.position, new Set(["malformed"]));
             continue;
