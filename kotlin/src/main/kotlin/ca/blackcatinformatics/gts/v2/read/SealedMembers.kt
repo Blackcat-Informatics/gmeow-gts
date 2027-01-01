@@ -111,16 +111,16 @@ private fun judgeLayout(frame: FrameView, neighbour: FrameView?, unattributed: I
     val ordinal = frame.ordinal!!
     val first = member.first
     val admitted = state.admittedOrdinal
-    // C: the later of U and L when L is above A, or none.
-    val candidate = if (unattributed != null && unattributed > admitted) listOfNotNull(state.unresolvedOrdinal, unattributed).max() else null
+    // C (P8-62): the later of U and of L, where L counts only above A; none when neither is present.
+    val candidate = listOfNotNull(state.unresolvedOrdinal, unattributed?.takeIf { it > admitted }).maxOrNull()
     val threshold = candidate ?: admitted
     val counted = state.packs.filter { it.packUnits != null && it.ordinal != null && it.ordinal > threshold }
     val n = minOf(counted.size, 2)
     val s = minOf(counted.sumOf { (it.packUnits ?: emptyMap()).size.toLong() }, RUN_MEMBERS + 1L)
     val neighbourOk =
         when {
-            neighbour == null -> false
-            neighbour.sealed && neighbour.keyIndex == null -> neighbour.ordinal != null // an unattributed sealed frame
+            neighbour?.ordinal == null -> false // P8-62: a frame without an effective identifier breaks the layout
+            neighbour.sealed && neighbour.keyIndex == null -> true // an unattributed sealed frame
             neighbour.sealed && neighbour.keyIndex == member.keyIndex -> neighbour.isPack || !neighbour.resolved
             else -> false
         }

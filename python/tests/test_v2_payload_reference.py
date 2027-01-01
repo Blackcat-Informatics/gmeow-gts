@@ -123,6 +123,43 @@ def test_reference_repair_replaces_the_damaged_target(case):
     assert payload_state(_frame(fresh, 0, 2).payload) == expected["fresh_payload"]
 
 
+@pytest.mark.parametrize("access", ["whole", "forward"])
+def test_a_reference_beside_another_fault_is_looked_up(access):
+    """A fault of the flags leaves the payload check to its own steps (P1-65)."""
+    case = next(c for c in _CASES if c["label"] == "reference-whole-and-forward")
+    limits = case["capacity"] | {"access": access}
+    data = bytearray((_FOLDER / case["input_file"]).read_bytes())
+    storage = data.index(b"\x82\x03\x00\x40")
+    critical = data.rindex(b"\x8b\x02\x08\xf5\xf4", 0, storage) + 3
+    data[critical] = 0xF4
+    malformed = (
+        FINDING_CODES["malformed_value"],
+        REASON_CODES["forbidden_combination"],
+    )
+    unresolved = (FINDING_CODES["damaged_frame"], REASON_CODES["reference_target"])
+    for target, state, damage in ((0, "verified", []), (9, "damaged", [unresolved])):
+        data[storage + 2] = target
+        read = _read(bytes(data), limits, 3)
+        frame = _frame(read, 0, 2)
+        assert payload_state(frame.payload) == state
+        found = [(r.code, r.reason) for r in frame_findings(read, 0, frame)]
+        assert found == [malformed, *damage]
+
+
+@pytest.mark.parametrize("access", ["whole", "forward"])
+def test_a_reference_to_a_refused_target_repeats_no_finding(access):
+    """The finding of the target identifies the refusal (P1-40c, item 2)."""
+    case = next(c for c in _CASES if c["label"] == "reference-whole-and-forward")
+    limits = case["capacity"] | {"access": access, "stored_bytes_per_frame": 100}
+    read = _read((_FOLDER / case["input_file"]).read_bytes(), limits, 3)
+    refusal = (FINDING_CODES["exceeds_capacity"], REASON_CODES["stored_size"])
+    for item, expected in ((1, [refusal]), (2, [])):
+        frame = _frame(read, 0, item)
+        assert payload_state(frame.payload) == UncheckedPayload("exceeds_capacity")
+        found = [(r.code, r.reason) for r in frame_findings(read, 0, frame)]
+        assert found == expected
+
+
 @pytest.mark.parametrize("version", [1, 2])
 def test_reference_storage_under_an_older_opener_is_forbidden(version):
     """A reader that knows tag 3 reports it forbidden below version 3 (P1-40b)."""

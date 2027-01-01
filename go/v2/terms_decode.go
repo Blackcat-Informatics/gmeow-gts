@@ -52,6 +52,8 @@ type decodedTerms struct {
 	restart   uint64
 	canonical bool
 	terms     []wireTerm
+	// sealed is true for the terms of the inner frame of a sealed frame.
+	sealed bool
 }
 
 // termRun is a run of terms of one kind.

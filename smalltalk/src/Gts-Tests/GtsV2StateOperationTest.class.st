@@ -783,9 +783,20 @@ GtsV2StateOperationTest >> testPageEnvelopeIsPlainAndUnsigned [
 
 { #category : #private }
 GtsV2StateOperationTest >> envelopeOfType: type registry: registry storage: storage [
-	"The envelope of a noncritical frame with zero digests, one stored byte and an empty content record, for a reader of registry 3."
-	| frame |
-	frame := #[139 2], (GtsCborWriter encode: type), (GtsCborWriter encode: false), (GtsCborWriter encode: type = 23), #[128 1 88 32], (ByteArray new: 32),
+	"The envelope of a noncritical frame of a type from 19 to 26 with zero digests, one stored byte and a content record of its shape, for a reader of registry 3."
+	| frame digest name content |
+	digest := ByteArray new: 32.
+	name := { 1. digest }.
+	content := {
+		#().
+		#().
+		{ 0. digest }.
+		#(0 1).
+		{ 1. digest. { name. 1 }. 0. 0. 9 }.
+		#(1).
+		{ 0. #(1). name. 1. 1. 1 }.
+		#(1 1 1 0 1) } at: type - 18.
+	frame := #[139 2], (GtsCborWriter encode: type), (GtsCborWriter encode: false), (GtsCborWriter encode: type = 23), (GtsCborWriter encode: content), #[1 88 32], digest,
 		(GtsCborWriter encode: storage), #[65 0 88 32], (ByteArray new: 32), #[128].
 	^ GtsV2FrameEnvelope read: (GtsV2Field walker: (GtsV2CborWalker on: frame) from: 1 to: frame size + 1) registry: registry reader: 3
 ]
@@ -809,11 +820,14 @@ GtsV2StateOperationTest >> testDescriptorAndSourceIndexAreStoredPlain [
 	self assert: descriptor problem equals: 'forbidden_combination'.
 	self assert: index problem equals: 'forbidden_combination'.
 	self assert: (index instVarNamed: 'referenceFault').
-	"A later segment can name a form that the reader does not hold (P2-60), with the finding of the same frame stored plain."
-	#(23 24 25 26) do: [ :type | | plain |
-		plain := (self envelopeOfType: type registry: 4 storage: #(1)) problem.
-		{ #(4). { 2. 9. ByteArray new: 16 } } do: [ :unknown |
-			self assert: (self envelopeOfType: type registry: 4 storage: unknown) problem equals: plain ] ].
+	"A later segment can name a form that the reader does not hold (P2-60), with the finding of the same frame stored plain. The compressed form is one that the reader holds, whatever its codec."
+	#(23 24 25 26) do: [ :type |
+		self
+			assert: (self envelopeOfType: type registry: 4 storage: #(4)) problem
+			equals: (self envelopeOfType: type registry: 4 storage: #(1)) problem.
+		self
+			assert: (self envelopeOfType: type registry: 4 storage: { 2. 9. ByteArray new: 16 }) problem
+			equals: 'forbidden_combination' ].
 	self deny: (descriptor instVarNamed: 'referenceFault') = true
 ]
 

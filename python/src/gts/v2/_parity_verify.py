@@ -245,7 +245,7 @@ def check_parity(
         if (
             frame is not None
             and frame.transparent
-            or item.kind in ("offsets", "locator")
+            or item.kind in ("offsets", "locator", "snapshot_locator")
         ):
             continue
         starts.append(stream_end)

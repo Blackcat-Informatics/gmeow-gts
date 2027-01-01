@@ -15,7 +15,7 @@ GTS_WORK_TSV and GTS_OBSERVATIONS_JSONL in the environment:
 
 The --quit option is required: without it the image stays running after the script finishes."
 
-| tab present violation collect profileReport firstGeneration read splitTabs observe workPath outPath lines observations |
+| tab present violation collect profileReport firstGeneration sealing read splitTabs observe workPath outPath lines observations |
 
 tab := Character tab.
 
@@ -78,7 +78,18 @@ profileReport := [ :readResult |
 	'{"profile":', (STONJSON toString: (checks collect: [ :check | { check. failed at: check } ])),
 		',"core":[]}' ].
 
-"The bytes of one whole read of the input under its declaration."
+"Gives a read the sealing input of its declaration, in the form of the read vectors: segment_keys of key_id and
+segment_key, and recipient_keys of suite, recipient_key_id and seed. A read without one has no key."
+sealing := [ :keys :contentRead |
+	contentRead
+		sealingSegmentKeys: (keys ifNil: [ #() ] ifNotNil: [
+			((keys at: 'segment_keys' ifAbsent: [ #() ]) collect: [ :entry |
+				{ GtsHex decode: (entry at: 'key_id'). GtsHex decode: (entry at: 'segment_key') } ]) asArray ])
+		recipientKeys: (keys ifNil: [ #() ] ifNotNil: [
+			((keys at: 'recipient_keys' ifAbsent: [ #() ]) collect: [ :entry |
+				{ entry at: 'suite'. GtsHex decode: (entry at: 'recipient_key_id'). GtsHex decode: (entry at: 'seed') } ]) asArray ]) ].
+
+"The bytes of one read of the input under its declaration."
 read := [ :data :declaration |
 	| contentRead capacity |
 	contentRead := GtsV2ContentRead on: data.
@@ -89,7 +100,7 @@ read := [ :data :declaration |
 	contentRead capacity: (GtsV2ReadCapacity fromDictionary: capacity).
 	contentRead holdsReferenceEncoder: (declaration at: 'holds_reference_encoder').
 	contentRead trusted: #() held: #().
-	contentRead sealingSegmentKeys: #() recipientKeys: #().
+	sealing value: (declaration at: 'sealing_input' ifAbsent: [ nil ]) value: contentRead.
 	contentRead readers: (declaration at: 'readers') registryVersion: (declaration at: 'registry_version').
 	contentRead profiles: (declaration at: 'profiles') marks: #(1).
 	contentRead encoding ].

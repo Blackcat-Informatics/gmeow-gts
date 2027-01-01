@@ -55,6 +55,7 @@ def check_index_payload(
     payload: bytes | memoryview,
     *,
     registry_version: int = 1,
+    newer: bool = False,
     after_stop: bool = False,
     structural: bool = False,
 ) -> IndexPayload:
@@ -62,7 +63,11 @@ def check_index_payload(
 
     A structural index (P5 4.1a) states no statistics and no content digest, so its
     payload has four fields and a payload that carries either is malformed.
+    `registry_version` is the version the segment is read at. In a segment of a `newer`
+    version than the reader's, a code above it is unknown (P2-62).
     """
+    # Every code above version 1 is unknown to `content_code` (P1 2.7).
+    judged_at = max(registry_version, 2) if newer else registry_version
     view = memoryview(payload)
     reader = _Decoder(view, 0, ContentError)
 
@@ -72,7 +77,7 @@ def check_index_payload(
         # Registry version 2 adds the types `keys` and `sealed` (P8-5, P2-57). A code
         # above the last type of the version is judged by P1 2.7.
         last = last_indexed_frame_type(registry_version)
-        return content_code(reader, last, registry_version, _FRAME_TYPE_INTRODUCED)
+        return content_code(reader, last, judged_at, _FRAME_TYPE_INTRODUCED)
 
     reader.record(4 if structural else 6)
     runs = []
@@ -87,7 +92,7 @@ def check_index_payload(
         reader.record(2)
         graph_at = reader.offset
         try:
-            _graph(reader, registry_version)
+            _graph(reader, judged_at)
         except UnknownContentCode:
             if not after_stop:
                 raise
@@ -178,8 +183,14 @@ def check_prefix_claims(
     rows: Mapping[int, tuple[Row, ...]],
     packs: Mapping[int, tuple[PackMember, ...]],
     opaque: Set[int],
+    *,
+    forward: bool = False,
 ) -> tuple[list[tuple[int, IndexReason]], ClosingIndex | None]:
-    """Check structural claims wherever an index stands and locate its own fold."""
+    """Check structural claims wherever an index stands and locate its own fold.
+
+    A `forward` read compares `frame_count`, `head` and `range_root` alone and has no
+    closing index to judge (P7 3.7, R19).
+    """
     findings: list[tuple[int, IndexReason]] = []
     if not indexes:
         return findings, None
@@ -206,7 +217,7 @@ def check_prefix_claims(
                 findings.append((position, "index_head"))
             if payload.range_root != root.digest:
                 findings.append((position, "index_root"))
-            directory_failed = (
+            directory_failed = not forward and (
                 claims.type_runs != list(payload.type_runs)
                 or graph_available
                 and (
@@ -216,12 +227,21 @@ def check_prefix_claims(
             )
             if directory_failed:
                 findings.append((position, "index_directory"))
-            if packs_available and (
-                payload.pack_member_count != claims.pack_member_count
-                or payload.pack_members != cbor2.dumps(claims.pack_members())
+            if (
+                not forward
+                and packs_available
+                and (
+                    payload.pack_member_count != claims.pack_member_count
+                    or payload.pack_members != cbor2.dumps(claims.pack_members())
+                )
             ):
                 findings.append((position, "index_members"))
-            if position == last and fold_available and not payload.structural:
+            if (
+                not forward
+                and position == last
+                and fold_available
+                and not payload.structural
+            ):
                 closing = ClosingIndex(position, payload, directory_failed)
             if position == last_index:
                 break
@@ -230,6 +250,8 @@ def check_prefix_claims(
         if (identifier := frame.link.effective_identifier) is not None:
             head = identifier
             history.append(identifier)
+            if forward:
+                continue
             kind = frame.frame_type
             if kind in _PAYLOAD_SIZES and position not in rows:
                 graph_available = False

@@ -145,7 +145,7 @@ def _uint(value: int) -> None:
 
 
 def _read_runs(
-    decoder: _Decoder, base: int, registry_version: int, *, reserve: bool = False
+    decoder: _Decoder, base: int, registry_version: int, *, unknown: bool = False
 ) -> list[tuple[int, int]]:
     start = decoder.offset
     size = decoder.array()
@@ -155,7 +155,7 @@ def _read_runs(
     for _ in range(size):
         decoder.record(2)
         offset = decoder.offset
-        if reserve and registry_version > 1:
+        if unknown:
             kind = decoder.uint(minimum=1, reason="unregistered_value")
         else:
             kind = content_code(decoder, 7, registry_version)
@@ -168,9 +168,13 @@ def _read_runs(
 
 
 def reserved_term_runs(
-    content: bytes | memoryview, *, expected_base: int, registry_version: int = 1
+    content: bytes | memoryview, *, expected_base: int, newer: bool = False
 ) -> tuple[tuple[int, int], ...]:
-    """Read the runs for ID reservation even when other frame fields fail."""
+    """Read the runs for ID reservation even when other frame fields fail.
+
+    A kind outside the registry leaves the field well formed only in a segment of a
+    `newer` version than the reader's (P3-5); a field that is not adds no ID.
+    """
     data = bytes(content)
     try:
         major, count, base_at = _head(data, 0, 0)
@@ -178,13 +182,13 @@ def reserved_term_runs(
             return ()
         runs_at = item_end(data, base_at)
         decoder = _Decoder(data, runs_at, ContentError)
-        return tuple(_read_runs(decoder, expected_base, registry_version, reserve=True))
+        return tuple(_read_runs(decoder, expected_base, 1, unknown=newer))
     except (ContentError, ItemFramingError):
         return ()
 
 
 def reserved_term_count(
-    content: bytes | memoryview, *, expected_base: int, registry_version: int = 1
+    content: bytes | memoryview, *, expected_base: int, newer: bool = False
 ) -> int:
     """Count the IDs reserved by the runs field."""
     return sum(
@@ -192,7 +196,7 @@ def reserved_term_count(
         for _, count in reserved_term_runs(
             content,
             expected_base=expected_base,
-            registry_version=registry_version,
+            newer=newer,
         )
     )
 

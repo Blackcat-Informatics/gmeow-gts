@@ -261,8 +261,8 @@ impl Projector {
         kind: u64,
         (content, payload): (&[u8], &[u8]),
     ) -> Result<(), HeaderError> {
-        if frame.payload.typed_failure.is_some() {
-            return Ok(());
+        if let Some(failure) = frame.typed_failure() {
+            return Err(failure);
         }
         if kind == BINDINGS {
             self.read_binding_records(dictionary, segment, frame.position, content, payload)

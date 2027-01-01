@@ -457,7 +457,8 @@ fn structure(segment: &Segment<'_, '_>) -> Result<Option<Difference>, ResultErro
 }
 
 /// The first item other than a `parity` frame that is not folded or has a counted finding (P7 4.6):
-/// a frame that [`Failures`] counts, or an item that is malformed, whose `malformed_value` counts.
+/// a frame that [`Failures`] counts, an item that is malformed, whose `malformed_value` counts, or a
+/// snapshot locator whose claim fails.
 fn first_failure(segment: &Segment<'_, '_>) -> Option<usize> {
     let malformed = segment
         .wire
@@ -469,7 +470,8 @@ fn first_failure(segment: &Segment<'_, '_>) -> Option<usize> {
         .closing_findings
         .iter()
         .filter_map(|finding| match finding {
-            ClosingFinding::Malformed { position, .. } => Some(*position),
+            ClosingFinding::Malformed { position, .. }
+            | ClosingFinding::SnapshotLocator { position } => Some(*position),
             ClosingFinding::IndexOffsets { .. } | ClosingFinding::IndexLocator { .. } => None,
         })
         .min();

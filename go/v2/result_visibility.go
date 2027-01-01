@@ -15,31 +15,20 @@ const (
 
 // visibility is the visibility state of the fold of the whole file (P7 section 1.3,
 // VISIBILITY; P3 "The visible dataset and visibility"; python/src/gts/v2/content.py):
-// `complete` when every suppress frame that passes the envelope test is folded and no
-// sealed frame is unopened, otherwise `incomplete` with unfolded_suppress and
-// unopened_sealed; in both tags unauthenticated_suppress counts the folded suppress
-// frames that are not authenticated. A read that stopped at items_per_read, or that has
-// no segment, makes no count: the state is `complete` with no unauthenticated frame.
+// `complete` when every suppress frame is folded and no sealed frame is unopened, otherwise
+// `incomplete` with unfolded_suppress and unopened_sealed; in both tags
+// unauthenticated_suppress counts the folded suppress frames that are not authenticated. A
+// frame counts by its type alone, in a segment of every version and under every opener. A
+// read that stopped counts the items before the stop, which it judges in full (P7 section 3.1).
 func (b *resultBuild) visibility() Visibility {
-	if len(b.wire.Segments) == 0 || b.wire.Stop == ItemLimit || b.wire.Stop == NestingDepth {
-		return Visibility{Complete: true}
-	}
 	var out Visibility
 	for ordinal, s := range b.wire.Segments {
 		if s.headerOutcome() != openerReadable {
-			// Nothing else of such a segment is judged, but the items that pass the
-			// envelope test as a suppress frame, or as a sealed frame for a reader of
-			// registry version 2, are frames that are not folded (P7 section 3.3).
+			// No frame of such a segment is folded, so each item that has one of the two
+			// types counts (P7 section 3.3).
 			for _, item := range s.Items {
-				kind, ok := b.envelopeType(item)
-				if !ok {
-					continue
-				}
-				switch {
-				case kind == suppressVisibilityType:
-					out.UnfoldedSuppress++
-				case b.registry >= 2 && kind == sealedVisibilityType:
-					out.UnopenedSealed++
+				if item.Kind == UncheckedItem {
+					out.countUnfolded(envelopedType(b.wire.data[item.Offset:item.End]), b.registry)
 				}
 			}
 			continue
@@ -76,23 +65,24 @@ func (b *resultBuild) visibility() Visibility {
 	return out
 }
 
-// envelopeType returns the frame_type of an item of a segment whose opener is not
-// readable, and whether the item is a frame whose envelope holds with a known type: the
-// segment's items are kept unchecked and carry no frame, so the item is classified and
-// its envelope read again (P1 "The frame envelope").
-func (b *resultBuild) envelopeType(item Item) (uint64, bool) {
-	if item.Kind != UncheckedItem {
-		return 0, false
+// countUnfolded counts a frame of the given type that the fold does not fold. A reader of
+// registry version 1 counts no sealed frame.
+func (v *Visibility) countUnfolded(frameType, reader uint64) {
+	switch {
+	case frameType == suppressVisibilityType:
+		v.UnfoldedSuppress++
+	case reader >= 2 && frameType == sealedVisibilityType:
+		v.UnopenedSealed++
 	}
-	body := b.wire.data[item.Offset:item.End]
-	if classifyItem(body, true, snapshotUnregistered).Kind != FrameItem {
-		return 0, false
+	v.Complete = v.UnfoldedSuppress == 0 && v.UnopenedSealed == 0
+}
+
+// envelopedType is the type of a complete item that is a frame, or 0. A frame has its type
+// by the value of element 1 alone (P1 section 2.6), so no other field is read. Every type
+// that the visibility counts takes one byte.
+func envelopedType(body []byte) uint64 {
+	if len(body) < 3 || body[0] != 0x8b || body[1] != 2 || body[2] > 0x17 {
+		return 0
 	}
-	// With no readable opener, apply the permissive envelope test for a
-	// segment newer than the registry 1 framing grammar (P1 §2.7).
-	fields := decodeFrame(body, 2, 1, 0)
-	if !envelopeHolds(&fields.Frame) || !fields.typeKnown {
-		return 0, false
-	}
-	return fields.Type, true
+	return uint64(body[2])
 }

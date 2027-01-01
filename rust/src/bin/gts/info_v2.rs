@@ -364,6 +364,7 @@ fn print_items(segment: &WireSegment<'_>) -> bool {
             | ItemKind::Resync
             | ItemKind::Frame
             | ItemKind::Locator
+            | ItemKind::SnapshotLocator
             | ItemKind::Offsets
             | ItemKind::Unchecked => {}
         }

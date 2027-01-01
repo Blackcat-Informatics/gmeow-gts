@@ -157,60 +157,59 @@ GtsV2StringIndexTest >> foldNamed: expected [
 
 { #category : #private }
 GtsV2StringIndexTest >> failuresOfCase: aCase [
-	"The differences between a read of a case, under its whole-access capacity, and its expected result."
+	"The differences between a read of a case, under each of its capacities, and its expected result."
 	| expected failures read result bytes item frame findings |
 	failures := OrderedCollection new.
 	expected := aCase at: 'result'.
 	bytes := self bytesOf: (aCase at: 'input_file').
 	(aCase at: 'capacities_read') do: [ :limits |
-		(limits at: 'access') = 'whole' ifTrue: [
-			read := self readOf: aCase bytes: bytes capacity: limits.
-			result := read result.
-			item := expected at: 'item' ifAbsent: [ nil ].
-			item ifNotNil: [
-				frame := self frameAt: item in: result.
-				(expected includesKey: 'claim') ifTrue: [
-					((read stringIndexesAt: 0) detect: [ :index | (index at: #position) = item ] ifNone: [ nil ])
-						ifNil: [ failures add: 'no claim at ', item printString ]
-						ifNotNil: [ :index |
-							(index at: #status) asString = (expected at: 'claim')
-								ifFalse: [ failures add: 'claim ', (index at: #status) asString ] ] ].
-				(expected includesKey: 'fold') ifTrue: [
-					(frame at: 9) = (self foldNamed: (expected at: 'fold'))
-						ifFalse: [ failures add: 'fold ', (frame at: 9) printString ] ].
-				(expected includesKey: 'signature') ifTrue: [
-					((frame at: 8) first first = 1) = ((expected at: 'signature') = 'valid')
-						ifFalse: [ failures add: 'signature ', (frame at: 8) printString ] ].
-				findings := self findingsOf: frame.
-				(expected includesKey: 'finding')
-					ifTrue: [
-						| names want |
-						names := expected at: 'finding'.
-						want := (self findingNamed: names) , { names size > 2 ifTrue: [ names third ] }.
-						(findings size = 1 and: [ findings first first = want first and: [ findings first second = want second
-							and: [ want third isNil or: [ findings first third = want third ] ] ] ])
-							ifFalse: [ failures add: 'findings ', findings printString ] ]
-					ifFalse: [ findings isEmpty ifFalse: [ failures add: 'findings ', findings printString ] ] ].
-			(self planFailuresOfCase: aCase limits: limits data: bytes) do: [ :failure | failures add: failure ].
-			(expected includesKey: 'verified_items') ifTrue: [
-				(((read stringIndexesAt: 0) select: [ :index | (index at: #status) = #verified ])
-					collect: [ :index | index at: #position ]) asArray = (expected at: 'verified_items') asArray
-					ifFalse: [ failures add: 'verified_items' ] ].
-			(expected includesKey: 'findings_by_item') ifTrue: [
-				| actual |
-				actual := OrderedCollection new.
-				((result seventh at: 2) first at: 17) do: [ :each |
-					(self findingsOf: each) do: [ :found |
-						(#(7 18) includes: found first) ifTrue: [ actual add: { each first. found first. found second } ] ] ].
-				actual asArray = ((expected at: 'findings_by_item') collect: [ :row |
-					{ row first } , (self findingNamed: row allButFirst) ])
-					ifFalse: [ failures add: 'findings_by_item ', actual asArray printString ] ] ] ].
+		read := self readOf: aCase bytes: bytes capacity: limits.
+		result := read result.
+		item := expected at: 'item' ifAbsent: [ nil ].
+		item ifNotNil: [
+			frame := self frameAt: item in: result.
+			(expected includesKey: 'claim') ifTrue: [
+				((read stringIndexesAt: 0) detect: [ :index | (index at: #position) = item ] ifNone: [ nil ])
+					ifNil: [ failures add: 'no claim at ', item printString ]
+					ifNotNil: [ :index |
+						(index at: #status) asString = (expected at: 'claim')
+							ifFalse: [ failures add: 'claim ', (index at: #status) asString ] ] ].
+			(expected includesKey: 'fold') ifTrue: [
+				(frame at: 9) = (self foldNamed: (expected at: 'fold'))
+					ifFalse: [ failures add: 'fold ', (frame at: 9) printString ] ].
+			(expected includesKey: 'signature') ifTrue: [
+				((frame at: 8) first first = 1) = ((expected at: 'signature') = 'valid')
+					ifFalse: [ failures add: 'signature ', (frame at: 8) printString ] ].
+			findings := self findingsOf: frame.
+			(expected includesKey: 'finding')
+				ifTrue: [
+					| names want |
+					names := expected at: 'finding'.
+					want := (self findingNamed: names) , { names size > 2 ifTrue: [ names third ] }.
+					(findings size = 1 and: [ findings first first = want first and: [ findings first second = want second
+						and: [ want third isNil or: [ findings first third = want third ] ] ] ])
+						ifFalse: [ failures add: 'findings ', findings printString ] ]
+				ifFalse: [ findings isEmpty ifFalse: [ failures add: 'findings ', findings printString ] ] ].
+		(self planFailuresOfCase: aCase limits: limits data: bytes) do: [ :failure | failures add: failure ].
+		(expected includesKey: 'verified_items') ifTrue: [
+			(((read stringIndexesAt: 0) select: [ :index | (index at: #status) = #verified ])
+				collect: [ :index | index at: #position ]) asArray = (expected at: 'verified_items') asArray
+				ifFalse: [ failures add: 'verified_items' ] ].
+		(expected includesKey: 'findings_by_item') ifTrue: [
+			| actual |
+			actual := OrderedCollection new.
+			((result seventh at: 2) first at: 17) do: [ :each |
+				(self findingsOf: each) do: [ :found |
+					(#(7 18) includes: found first) ifTrue: [ actual add: { each first. found first. found second } ] ] ].
+			actual asArray = ((expected at: 'findings_by_item') collect: [ :row |
+				{ row first } , (self findingNamed: row allButFirst) ])
+				ifFalse: [ failures add: 'findings_by_item ', actual asArray printString ] ] ].
 	^ failures
 ]
 
 { #category : #tests }
 GtsV2StringIndexTest >> testReadCasesGiveTheRecordedClaimsFoldsAndFindings [
-	"P5-23d to P5-23f: every read case of the string-index vector, read whole, verifies, contradicts or leaves unverified each index as recorded. The forward access is not implemented by this engine."
+	"P5-23d to P5-23f: every read case of the string-index vector, read whole and forward, verifies, contradicts or leaves unverified each index as recorded."
 	| failures |
 	failures := OrderedCollection new.
 	(self cases select: [ :aCase | aCase includesKey: 'read' ]) do: [ :aCase |

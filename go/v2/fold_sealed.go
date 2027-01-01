@@ -3,8 +3,6 @@
 
 package v2
 
-import "slices"
-
 // futureGeometry reports whether the parity frame at position of the segment has a
 // geometry that this reader does not know.
 func futureGeometry(frame *Frame, newer bool) bool {
@@ -16,7 +14,7 @@ func futureGeometry(frame *Frame, newer bool) bool {
 		return false
 	}
 	geometry, reason := uintValue(fields.next())
-	return reason == "" && geometry > 1 && newer && frame.cleanParity && frame.Link != Broken
+	return reason == "" && geometry > 1 && newer && frame.cleanParity && envelopeHolds(frame) && frame.Link != Broken
 }
 
 // openedSealed is what the opening of segment index gave to the content phase (seal_open.go):
@@ -29,17 +27,14 @@ func (b *resultBuild) openedSealed(index int) *sealedOpening {
 	return newSealedOpening()
 }
 
-// judgeMemberIndexes judges the layout, claims and runs of the sealed member indexes of
-// segment ordinal after its fold (P8 section 8.3), which counts the members of a pack
-// only when its inner frame passes the fold. A refused member index becomes opaque with
-// malformed; each failed claim or run is one index_claim_failed with the reason
-// sealed_members (P8-44 and P8-45).
-func (b *resultBuild) judgeMemberIndexes(ordinal int, content *segmentContent, findings *[]contentFinding) {
+// judgeMemberClaims judges the claims and the runs of the sealed member indexes of segment
+// ordinal after its fold (P8 section 8.3). Each failed claim or run is one index_claim_failed
+// with the reason sealed_members (P8-44 and P8-45).
+func (b *resultBuild) judgeMemberClaims(ordinal int, content *segmentContent, findings *[]contentFinding) {
 	opened := b.openedSealed(ordinal)
-	if len(opened.members) == 0 && len(opened.inner) == 0 {
+	if len(opened.innerTypes) == 0 {
 		return
 	}
-	s := b.wire.Segments[ordinal]
 	packs := make(map[int]*blobContent)
 	for _, blob := range content.blobs {
 		if blob.content.isPack {
@@ -48,13 +43,16 @@ func (b *resultBuild) judgeMemberIndexes(ordinal int, content *segmentContent, f
 	}
 	var views []*memberView
 	var counted uint64
-	for position, item := range s.Items {
+	for position, item := range b.wire.Segments[ordinal].Items {
 		frame := item.Frame
-		if frame == nil {
+		if frame == nil || frame.Transparent {
 			continue
 		}
-		view := &memberView{position: position, transparent: frame.Transparent, sealed: frame.Type == sealedType}
-		if !frame.Transparent && frame.EffectiveID != nil {
+		view := &memberView{
+			position: position, sealed: frame.Type == sealedType,
+			innerType: opened.innerTypes[position], member: opened.members[position],
+		}
+		if frame.EffectiveID != nil {
 			ordinal := counted
 			view.ordinal = &ordinal
 			counted++
@@ -62,34 +60,17 @@ func (b *resultBuild) judgeMemberIndexes(ordinal int, content *segmentContent, f
 		if index, ok := sealedKeyIndex(item); ok {
 			view.keyIndex = &index
 		}
-		inner := opened.inner[position]
-		member, isMember := opened.members[position]
-		view.resolved = inner != nil || isMember
-		view.isPack = inner != nil && inner.Type == 13
-		if pack, held := packs[position]; view.isPack && held {
+		if pack := packs[position]; view.innerType == sealedPack && pack != nil {
 			view.packUnits = make(map[int][32]byte)
 			for index, m := range pack.pack {
-				if m.kind == memberChunk || m.kind == memberBlob {
+				if m.isUnit() {
 					view.packUnits[index] = m.digest
 				}
 			}
 		}
-		view.isMemberIndex, view.member = isMember, member
 		views = append(views, view)
 	}
-	judgement := judgeMemberIndexes(views)
-	broken := make([]int, 0, len(judgement.broken))
-	for position := range judgement.broken {
-		broken = append(broken, position)
-	}
-	slices.Sort(broken)
-	for _, position := range broken {
-		reason := judgement.broken[position]
-		content.opaque[position] = struct{}{}
-		content.reasons[position] = OpaqueMalformed
-		*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
-	}
-	for _, position := range judgement.claims {
+	for _, position := range judgeMemberClaims(views) {
 		*findings = append(*findings, b.frameFinding(ordinal, position, FindingIndexClaimFailed, ReasonSealedMembers))
 	}
 }

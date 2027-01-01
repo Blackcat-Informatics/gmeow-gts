@@ -22,10 +22,23 @@ from .dictionary import (
 )
 from .graph import GraphContribution, TermReservation
 from .rows import AnnotationRow, DecodedRows, QuadRow, _row_parts
-from .terms import DecodedTerms, TimeValue, TypedValue, TypedValueTerm, _read_value
+from .terms import (
+    DecodedTerms,
+    TimeValue,
+    TripleTerm,
+    TypedValue,
+    TypedValueTerm,
+    _kind,
+    _read_value,
+)
 
 type Verdict = Literal["verified", "unverified", "contradicted"]
 type Bound = tuple[int, int]
+
+# The term kinds that name a value by reference (P3, tags 5 and 7).
+_BY_REFERENCE = (5, 7)
+# A kind outside the registry, for the IDs that an opened frame reserves.
+_SEALED_TERM = 8
 
 
 def _bound(value: TypedValue) -> Bound:
@@ -161,6 +174,8 @@ class SummaryStore:
         self.ordinary = 0
         self.end = 0
         self.blocked = False
+        self.frozen = False
+        self.residuals: set[int] = set()
         self.rows: deque[_Rows] = deque()
         self.pool = TermPool()
         self.dictionary = TermDictionary(self.pool, segment)
@@ -177,14 +192,32 @@ class SummaryStore:
         doubt: bool,
     ) -> None:
         """Advance one ordinary position, using only definitions known on arrival."""
-        if kind is None or kind == 18 or (kind > 24 and kind != 25) or doubt:
+        if kind is None or kind == 18 or kind > 26 or doubt:
             self.blocked = True
-        if not self.blocked:
-            if isinstance(contribution, TermReservation):
+        # A dictionary in doubt stays as it was; the claims after it name no term of it.
+        self.frozen = self.frozen or doubt
+        if not self.frozen:
+            if kind == 18:
+                # The definitions of an opened frame reserve their IDs and give no term.
+                if isinstance(contribution, DecodedTerms) and contribution.terms:
+                    self.dictionary.reserve(((_SEALED_TERM, len(contribution.terms)),))
+                elif isinstance(contribution, TermReservation):
+                    self.dictionary.reserve(
+                        tuple((_SEALED_TERM, count) for _, count in contribution.runs)
+                    )
+            elif isinstance(contribution, TermReservation):
                 self.dictionary.reserve(contribution.runs)
             elif isinstance(contribution, DecodedTerms):
                 self.dictionary.add(contribution)
                 for i, wire in enumerate(contribution.terms, contribution.id_base):
+                    if _kind(wire) in _BY_REFERENCE or (
+                        isinstance(wire, TripleTerm)
+                        and any(
+                            part < i and self.residual(part)
+                            for part in (wire.subject, wire.predicate, wire.object)
+                        )
+                    ):
+                        self.residuals.add(i)
                     if isinstance(wire, TypedValueTerm) and isinstance(
                         wire.value, TypedValue
                     ):
@@ -192,7 +225,7 @@ class SummaryStore:
                     ref = self.dictionary.resolved_id(i)
                     if ref is not None and ref not in self.digests:
                         self.digests[ref] = self._source(ref)
-            elif kind is not None and 2 <= kind <= 5:
+            elif kind is not None and 2 <= kind <= 5 and not self.blocked:
                 self.rows.append(
                     _Rows(
                         self.ordinary,
@@ -203,6 +236,13 @@ class SummaryStore:
                     )
                 )
         self.ordinary += 1
+
+    def residual(self, term_id: int) -> bool:
+        """Return whether a term depends on a definition by value reference (P5 4.7)."""
+        return (
+            term_id in self.residuals
+            or self.dictionary._kind_at(term_id) in _BY_REFERENCE
+        )
 
     def _source(self, ref: int) -> bytes:
         # Components are earlier definitions. External values never resolve here.
@@ -240,7 +280,15 @@ class SummaryStore:
         content: memoryview,
         payload: bytes | memoryview,
         hidden_before: int,
+        *,
+        doubt: bool = False,
     ) -> Summary:
+        """Check and compare one summary; raise `ContentError` on a fault.
+
+        `doubt` states that a lost item stands before it, which can have held terms or
+        rows and leaves both claims unverified.
+        """
+        self.blocked = self.blocked or doubt
         first, count = self.interval(content)
         bounds, membership = check_summary_payload(payload)
         self.end = first + count

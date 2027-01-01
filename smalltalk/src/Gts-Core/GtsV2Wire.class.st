@@ -5,7 +5,7 @@ Class {
 	#superclass : #Object,
 	#instVars : [ 'bytes', 'walker', 'format', 'generation', 'stopReason',
 		'initialBudget', 'firstOpener', 'initialGap', 'initialItemCount', 'initialResyncRefusal', 'firstScanEnd',
-		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references', 'delimitedItems' ],
+		'initialLookahead', 'initialHeldItems', 'dispatchEnd', 'framingWalker', 'depthRefusals', 'references', 'delimitedItems', 'undelimitableEnds' ],
 	#category : #'Gts-Core'
 }
 
@@ -33,6 +33,7 @@ GtsV2Wire >> initializeOn: aByteArray budget: budget [
 		ifTrue: [ GtsV2CborWalker on: bytes depthLimit: GtsV2CborWalker nestingLimit ]
 		ifFalse: [ walker ].
 	depthRefusals := Dictionary new.
+	undelimitableEnds := Dictionary new.
 	initialBudget itemLimit = 0 ifTrue: [
 		format := #framingError.
 		stopReason := 'items_per_read'.
@@ -83,7 +84,8 @@ GtsV2Wire >> recoverFirstBefore: limit [
 		held: initialHeldItems
 		itemLimit: initialBudget itemLimit.
 	initialLookahead second >= initialBudget itemLimit ifTrue: [ ^ self ].
-	recovery := GtsV2ResyncScan on: walker from: 1 to: limit budget: initialBudget.
+	recovery := (self keepsRunFrom: 1 to: limit region: stopReason = 'undelimitable_input' held: initialHeldItems)
+		ifTrue: [ GtsV2ResyncScan on: walker from: 1 to: limit budget: initialBudget ].
 	recovery ifNil: [ firstScanEnd := limit. ^ self ].
 	recovery kind = #resyncRefused ifTrue: [ initialResyncRefusal := recovery. ^ self ].
 	recovery offset > 0 ifTrue: [ initialGap := self framingGapFrom: 1 to: recovery offset + 1 ].
@@ -113,6 +115,29 @@ GtsV2Wire >> scanDecisionFrom: start lookahead: frontier held: held itemLimit: i
 		offset := finish.
 		count := count + 1 ].
 	^ { offset. count }
+]
+
+{ #category : #private }
+GtsV2Wire >> keptWhole: previous [
+	"The item before a lost item, or nil where a read with the access forward does not keep every byte of it, so that no candidate begins in it (P7 3.8)."
+	| kept |
+	kept := initialBudget keptPrefix.
+	^ (kept notNil and: [ previous notNil and: [ previous end - previous offset > kept ] ]) ifFalse: [ previous ]
+]
+
+{ #category : #private }
+GtsV2Wire >> keepsRunFrom: start to: finish region: isRegion held: held [
+	"Whether the read keeps the bytes that the candidates of a lost item need. The access forward keeps a prefix of each item: the lost item must be kept whole, and the end of the item after it, or the byte that proves that item undelimitable, must lie within one kept prefix of its end (P1 6.7, THE ORDER, step 3). A region is scanned as it arrives."
+	| kept end |
+	kept := initialBudget keptPrefix ifNil: [ ^ true ].
+	isRegion ifTrue: [ ^ true ].
+	finish - start > kept ifTrue: [ ^ false ].
+	finish > bytes size ifTrue: [ ^ true ].
+	end := self heldEndAt: finish limit: bytes size + 1 held: held.
+	end isInteger ifFalse: [
+		end := undelimitableEnds at: finish ifAbsent: [
+			(depthRefusals at: finish ifAbsent: [ bytes size ]) + 1 ] ].
+	^ end - finish <= kept
 ]
 
 { #category : #accessing }
@@ -382,7 +407,7 @@ GtsV2Wire >> eventsDo: aBlock decodedWhen: predicate unprotectedTailsDo: report 
 				ifTrue: [ previous offset + 2 ]
 				ifFalse: [ offset ].
 			start := start max: scannedThrough.
-			(incomplete and: [ parity hasReadableOpener ])
+			(incomplete and: [ budget resumesAtParity and: [ parity hasReadableOpener ] ])
 				ifTrue: [
 					GtsV2ParityCandidate scan: walker resyncFrom: start parityFrom: offset
 						checks: parity previous: previous budget: budget ]
@@ -436,12 +461,13 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 			do: [ :error |
 				error messageText = 'nesting_depth' ifTrue: [
 					"The first item at depth 1025 ends the read at its first byte: no recovery scan."
-					aBlock value: (self stopAt: error refusedAt + 1 reason: error messageText).
+					aBlock value: ((self stopAt: error refusedAt + 1 reason: error messageText) itemOffset: offset - 1; yourself).
 					^ self ].
 				(error messageText = 'undelimitable_input' and: [ count + 1 = itemLimit ]) ifTrue: [
 					aBlock value: (self stopAt: offset reason: error messageText).
 					^ self ].
-				event := recover valueWithArguments: { offset. previous. limit. scannedThrough. count + 1 < itemLimit }.
+				event := (self keepsRunFrom: offset to: limit region: error messageText = 'undelimitable_input' held: held) ifTrue: [
+					recover valueWithArguments: { offset. self keptWhole: previous. limit. scannedThrough. count + 1 < itemLimit } ].
 				(event isNil or: [ #(resyncRefused parityRefused) includes: event kind ]) ifTrue: [
 					event ifNotNil: [ aBlock value: event ].
 					aBlock value: (self stopAt: offset reason: error messageText).
@@ -464,17 +490,18 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 				event segmentRegistry: registry.
 				used := prepare value: event value: [
 					count + 1 < itemLimit ifTrue: [
-						self frameWitnessAt: finish registry: registry held: held ] ] ].
+						self frameWitnessAt: finish registry: registry reader: initialBudget registryVersion held: held ] ] ].
 			event framingFrame ifNotNil: [
 				self judge: event linkedTo: used framingPredecessor: predecessor witness: [
 					count + 1 < itemLimit ifTrue: [
-						self frameWitnessAt: finish registry: framing held: held ] ] ].
+						self frameWitnessAt: finish registry: framing reader: 1 held: held ] ] ].
 			event failsFraming ifTrue: [
 				| recovery |
 				(frontier isNil or: [ frontier first <= finish ]) ifTrue: [ frontier := { finish. count + 1 } ].
 				frontier := self scanDecisionFrom: finish lookahead: frontier held: held itemLimit: itemLimit.
 				frontier second < itemLimit ifTrue: [
-					recovery := recover valueWithArguments: { offset. previous. finish. scannedThrough. false }.
+					recovery := (self keepsRunFrom: offset to: finish region: false held: held) ifTrue: [
+						recover valueWithArguments: { offset. self keptWhole: previous. finish. scannedThrough. false } ].
 					(recovery notNil and: [ recovery scanned ])
 						ifTrue: [
 							recovery offset > event offset ifTrue: [
@@ -509,7 +536,8 @@ GtsV2Wire >> scanEventsDo: aBlock limitItems: itemLimit prepareFrame: prepare on
 ]
 
 { #category : #enumerating }
-GtsV2Wire >> frameWitnessAt: offset registry: registry held: held [
+GtsV2Wire >> frameWitnessAt: offset registry: registry reader: reader held: held [
+	"The frame that can witness the frame before it, as a reader of the given version judges its fields (P1 5.1)."
 	| limit finish array code item |
 	limit := bytes size + 1.
 	offset >= limit ifTrue: [ ^ nil ].
@@ -520,7 +548,7 @@ GtsV2Wire >> frameWitnessAt: offset registry: registry held: held [
 	(array isShortest and: [ array argument = 11 and: [
 		code notNil and: [ code isShortest and: [ code argument = 2 ] ] ] ]) ifFalse: [ ^ nil ].
 	item := GtsV2Field walker: walker from: offset to: finish.
-	^ GtsV2FrameEnvelope read: item registry: registry
+	^ GtsV2FrameEnvelope read: item registry: registry reader: reader
 ]
 
 { #category : #validation }
@@ -563,6 +591,7 @@ GtsV2Wire >> heldEndAt: offset limit: limit held: held [
 		on: GtsV2FramingError
 		do: [ :error |
 			error refusedAt ifNotNil: [ :at | depthRefusals at: offset put: at ].
+			error messageText = 'undelimitable_input' ifTrue: [ undelimitableEnds at: offset put: state examinedEnd ].
 			error messageText ].
 	finish ifNotNil: [ held at: offset put: finish ].
 	^ finish
@@ -608,7 +637,7 @@ GtsV2Wire >> linkOf: frame witness: peek predecessor: predecessor [
 { #category : #classifying }
 GtsV2Wire >> classifyAt: offset limit: limit registry: registry framing: framing [
 	"The item at offset. registry is the version of a segment that this reader reads, and framing that of a segment whose links a reader of registry version 1 checks. Each is nil in any other segment. Framing is judged as the reader of version 1 judges it, for every reader (P1 6.7)."
-	| array code kind problem field opener frame framingOpener framingFrame framingFailure unreadableOpenerOffset suppressItem framedSuppress reader |
+	| array code kind problem field opener frame framingOpener framingFrame framingFailure unreadableOpenerOffset suppressItem framedType reader |
 	reader := initialBudget registryVersion.
 	array := walker headAt: offset limit: limit.
 	code := self recordKind: array limit: limit.
@@ -616,7 +645,7 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry framing: framing
 	code ifNotNil: [
 		kind := #(header frame locator offsets resync) at: code argument ifAbsent: [ #opaque ] ].
 	field := GtsV2Field walker: walker from: offset to: limit.
-	framedSuppress := kind = #frame and: [ self isSuppress: field ].
+	framedType := kind = #frame ifTrue: [ self frameTypeOf: field ].
 	(kind = #header or: [ kind = #resync ])
 		ifTrue: [
 			opener := GtsV2Opener new.
@@ -640,15 +669,17 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry framing: framing
 					framingFrame := (frame notNil and: [ frame problem isNil ])
 						ifTrue: [ frame ]
 						ifFalse: [ GtsV2FrameEnvelope read: field registry: framing ].
-					framingFailure := framingFrame problem notNil ] ].
+					framingFailure := framingFrame failsFraming ] ].
 			registry
 				ifNil: [
-					suppressItem := kind = #frame and: [ problem isNil and: [ self isSuppress: field ] ].
+					suppressItem := problem isNil and: [ framedType = 7 ].
 					kind := #unchecked.
 					problem := nil ]
 				ifNotNil: [
 					problem := self itemProblemFor: array code: code kind: kind registry: registry reader: reader.
-					problem ifNotNil: [ kind := #opaque ].
+					problem
+						ifNotNil: [ kind := #opaque ]
+						ifNil: [ kind = #opaque ifTrue: [ kind := #snapshotLocator ] ].
 					frame ifNotNil: [ problem := frame problem ] ] ].
 	^ (GtsV2WireEvent kind: kind from: offset - 1 to: limit - 1 problem: problem)
 		opener: opener frame: frame;
@@ -656,17 +687,17 @@ GtsV2Wire >> classifyAt: offset limit: limit registry: registry framing: framing
 		unreadableOpenerOffset: unreadableOpenerOffset;
 		unknownItemKind: (problem = 'unknown_item_kind' ifTrue: [ code argument ]);
 		suppressItem: suppressItem == true;
-		framedSuppress: framedSuppress;
+		framedType: framedType;
 		framingFailure: framingFailure
 ]
 
 { #category : #classifying }
-GtsV2Wire >> isSuppress: item [
-	"Whether the frame type of a frame item is the uint 7, suppress: a frame type is a value only in its one uint form (P1, the locator)."
+GtsV2Wire >> frameTypeOf: item [
+	"The frame type of a frame item, or nil: a frame type is a value only in its one uint form (P1 2.6)."
 	^ [ | fields |
 		fields := item fields: 11.
 		fields next uint.
-		fields next uint = 7 ] on: GtsV2EnvelopeError do: [ :error | false ]
+		fields next uint ] on: GtsV2EnvelopeError do: [ :error | nil ]
 ]
 
 { #category : #classifying }
@@ -678,7 +709,7 @@ GtsV2Wire >> framingOpenerFrom: field resync: isResync [
 
 { #category : #parsing }
 GtsV2Wire >> itemProblemFor: array code: code kind: kind registry: registry reader: reader [
-	"The problem of an item in a segment of registry version registry. A kind that the reader does not hold is unknown only in a segment above its version. This engine does not read kind 6, the snapshot_locator of registry version 3."
+	"The problem of an item in a segment of registry version registry. A kind that the reader does not hold is unknown only in a segment above its version. A reader of registry version 3 holds the kind 6, snapshot_locator (P1 2.6a)."
 	| locator |
 	code ifNil: [ ^ 'wrong_type' ].
 	(array isShortest and: [ code isShortest ]) ifFalse: [ ^ 'not_deterministic' ].
@@ -686,7 +717,8 @@ GtsV2Wire >> itemProblemFor: array code: code kind: kind registry: registry read
 	code argument = 0 ifTrue: [ ^ 'unregistered_value' ].
 	kind = #opaque ifTrue: [
 		locator := code argument = 6 and: [ reader >= 3 ].
-		(registry > reader or: [ locator and: [ registry >= 3 ] ]) ifTrue: [ ^ 'unknown_item_kind' ].
+		(locator and: [ registry >= 3 ]) ifTrue: [ ^ nil ].
+		registry > reader ifTrue: [ ^ 'unknown_item_kind' ].
 		^ locator ifTrue: [ 'forbidden_combination' ] ifFalse: [ 'unregistered_value' ] ].
 	^ nil
 ]

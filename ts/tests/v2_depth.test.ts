@@ -655,6 +655,34 @@ test("a reference with a broken link has its own checks when its target is not r
 });
 
 /**
+ * A flag that the type does not allow leaves a reference to its lookup (P1 5.4), so the state that
+ * its target has in the end decides its payload as it does for a sound envelope (P1-40c).
+ */
+test("a reference with a malformed envelope takes the refusal that its target has in the end", () => {
+    const flag = "malformed_value forbidden_combination";
+    const own: readonly Outcome[] = [
+        [[flag, DEPTH], "unchecked", "malformed"],
+        [[flag, "damaged_frame decoded_length"], "damaged", "malformed"],
+        [[flag, DIGEST], "damaged", "malformed"],
+    ];
+    REFERENCED.forEach(([label, payload], index) => {
+        const reference = { ...DEEP_ROWS, payload, critical: false };
+        const stopped = segment(4, [
+            STOP,
+            DEEP_ROWS,
+            { ...reference, target: 1 },
+        ]);
+        check(`${label}, refused target`, stopped, 2, [
+            [flag],
+            "unchecked",
+            "malformed",
+        ]);
+        const sound = segment(3, [DEEP_ROWS, { ...reference, target: 0 }]);
+        check(`${label}, verified target`, sound, 1, own[index]);
+    });
+});
+
+/**
  * A critical frame of an unknown type stops the fold whatever else its envelope breaks (P1 3.3,
  * P2-59), and a newer inner type stops it at any sealed frame that opens (P8-33).
  */

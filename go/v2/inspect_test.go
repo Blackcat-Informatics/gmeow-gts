@@ -154,7 +154,11 @@ func TestDescriptorLocalConstraints(t *testing.T) {
 	} {
 		previous := fields[tc.index]
 		fields[tc.index] = tc.value
-		if _, why := parseDescriptor(encArray(fields...)); why != tc.why {
+		var why Reason
+		if _, failure := parseDescriptor(encArray(fields...), false); failure != nil {
+			why = failure.reason
+		}
+		if why != tc.why {
 			t.Fatalf("field %d got %s want %s", tc.index, why, tc.why)
 		}
 		fields[tc.index] = previous

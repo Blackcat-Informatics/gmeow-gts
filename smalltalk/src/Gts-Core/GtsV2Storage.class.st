@@ -13,6 +13,34 @@ GtsV2Storage class >> read: field registry: registry reader: reader [
 	^ self new read: field registry: registry reader: reader
 ]
 
+{ #category : #testing }
+GtsV2Storage class >> isShaped: field reader: reader [
+	"Whether the storage form is inside its grammar for a reader of version reader, whatever its tag and codec are worth. A form that the reader does not hold is one item of the closed grammar."
+	^ [
+		| head fields tag |
+		head := field typedHead: 4.
+		head argument = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+		fields := field list.
+		tag := fields next uint.
+		tag caseOf: {
+			[ 1 ] -> [ head argument = 1 ].
+			[ 2 ] -> [
+				head argument = 3 and: [
+					fields next uint.
+					fields next byteBodyOfSize: 16.
+					true ] ] }
+			otherwise: [
+				(tag = 3 and: [ reader >= 3 ])
+					ifTrue: [
+						head argument = 2 and: [
+							fields next uint.
+							true ] ]
+					ifFalse: [
+						field checkGrammarUpTo: field end.
+						true ] ] ]
+		on: GtsV2EnvelopeError do: [ :error | false ]
+]
+
 { #category : #parsing }
 GtsV2Storage >> read: field registry: registry reader: reader [
 	| head fields check newer reference |

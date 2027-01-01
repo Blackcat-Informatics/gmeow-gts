@@ -3,80 +3,77 @@
 
 package v2
 
-// The bounds of a summary payload (P5 4.5).
+// The bounds of a summary payload and the last codes of registry version 3 (P5 4.5).
 const (
-	summaryPayloadLimit = 65536
-	summaryFilterBits   = 524288
-	summaryRangeKinds   = 4 // The value kinds from bool to time.
+	summaryLimit     = 65536
+	lastSummaryKind  = 2
+	lastSummaryLaw   = 2
+	maxMembershipBit = 524288
 )
 
-// checkSummary judges a summary at its ordinary position: the covered interval, a value of
-// the content record, and then the payload (P1 3.1, P5-23a). It returns the end of the
-// interval, which the caller records when the summary has no failure.
-func (r *segmentFold) checkSummary(f *Frame, payload []byte) (uint64, *contentFailure) {
-	c := newFoldCursor(f.Content)
-	c.record(2)
-	first, count := c.uint(), c.uint()
-	c.check(count > 0 && first <= r.ordinary && count <= r.ordinary-first, OutOfRange)
-	c.check(first >= r.covered, UnorderedOrRepeated)
-	if failure := c.done(); failure != nil {
-		return 0, failure
+// checkSummary checks a summary at the ordinary position ordinary, admits its interval when the
+// whole frame holds (P5-23a) and returns its claims. The interval is a value of the content
+// record, so it is judged before the payload (P1 3.1). The payload has size bytes, of which
+// payload holds all or the first.
+func (v *coveredIntervals) checkSummary(content, payload []byte, size, ordinary uint64, newer bool) (summaryClaims, *contentFailure) {
+	record := newFoldCursor(content)
+	record.record(2)
+	claims := summaryClaims{first: record.uint(), count: record.uint()}
+	record.interval(claims.first, claims.count, ordinary)
+	record.check(claims.first >= v[0], UnorderedOrRepeated)
+	if failure := record.done(); failure != nil {
+		return claims, failure
 	}
-	return first + count, checkSummaryPayload(payload, f.DecodedLength, r.segment.Opener.Registry > r.build.registry)
-}
-
-// checkSummaryPayload judges the payload of a summary against its grammar (P5 4.5).
-// length is that of the whole payload, of which payload can be a prefix. The claims are
-// not judged: this reader derives nothing from a summary.
-func checkSummaryPayload(payload []byte, length uint64, newer bool) *contentFailure {
-	if length > summaryPayloadLimit {
-		return &contentFailure{reason: OutOfRange}
+	if size > summaryLimit {
+		return claims, &contentFailure{reason: OutOfRange}
 	}
 	c := newPayloadCursor(payload)
 	entries := c.list()
-	c.check(entries >= 1 && entries <= 2, WrongLength)
-	previous := uint64(0)
-	for entry := uint64(0); entry < entries && c.reason == ""; entry++ {
+	c.check(entries == 1 || entries == 2, WrongLength)
+	for previous := uint64(0); entries > 0 && c.reason == ""; entries-- {
 		// The entry is a variant: its kind is read before its length is judged (P1-9).
-		size := c.list()
-		c.check(size > 0, WrongLength)
-		kind := c.contentCode(2, newer)
-		c.check(size == 3, WrongLength)
+		length := c.list()
+		c.check(length > 0, WrongLength)
+		kind := c.contentCode(lastSummaryKind, newer)
+		c.check(length == 3, WrongLength)
 		c.check(kind > previous, UnorderedOrRepeated)
 		previous = kind
-		c.contentCode(2, newer)
+		c.contentCode(lastSummaryLaw, newer)
 		c.record(4)
 		if kind == 1 {
-			c.summaryRange(newer)
+			claims.bounds = c.valueRange(newer)
 		} else {
-			c.summaryFilter()
+			claims.filter = c.membership()
 		}
 	}
-	return c.done()
+	if failure := c.done(); failure != nil {
+		return claims, failure
+	}
+	v[0] = claims.first + claims.count
+	return claims, nil
 }
 
-// summaryRange reads a predicate, a datatype and two endpoints of one kind.
-func (c *foldCursor) summaryRange(newer bool) {
-	c.uint()
-	datatype := c.textValue()
+// valueRange reads the claim of a value_range entry: the endpoints share one kind of bool,
+// uint, int and time, which the datatype names, and do not decrease (P5-23a, 1).
+func (c *foldCursor) valueRange(newer bool) *rangeClaim {
+	claim := &rangeClaim{predicate: c.uint()}
+	datatype := c.text()
 	low := readTypedValue(c, newer)
-	if c.reason != "" {
-		return
+	if c.reason == "" {
+		c.check(low.kind <= 4 && datatype == xsdNamespace+typedValueDatatypes[low.kind-1], ForbiddenCombination)
 	}
-	_, stated := low.literal()
-	c.check(low.kind <= summaryRangeKinds && stated == datatype, ForbiddenCombination)
 	high := readTypedValue(c, newer)
 	c.check(high.kind == low.kind, ForbiddenCombination)
-	c.check(c.reason != "" || compareTypedValues(low, high) <= 0, OutOfRange)
+	if c.reason == "" {
+		c.check(compareTypedValues(low, high) <= 0, OutOfRange)
+	}
+	claim.low, claim.high = low, high
+	return claim
 }
 
-// summaryFilter reads the bit count, the hash count, the seed and the filter.
-func (c *foldCursor) summaryFilter() {
-	bits := c.uintBetween(8, summaryFilterBits, OutOfRange)
+// membership reads the claim of a membership entry (P5-23a, 2).
+func (c *foldCursor) membership() *filterClaim {
+	bits := c.uintBetween(8, maxMembershipBit, OutOfRange)
 	c.check(bits%8 == 0, OutOfRange)
-	c.uintBetween(1, 8, OutOfRange)
-	c.bytesOf(8)
-	if c.reason == "" {
-		c.bytesOf(int(bits / 8))
-	}
+	return &filterClaim{hashes: c.uintBetween(1, 8, OutOfRange), seed: c.bytesOf(8), bits: c.bytesOf(int(bits / 8))}
 }

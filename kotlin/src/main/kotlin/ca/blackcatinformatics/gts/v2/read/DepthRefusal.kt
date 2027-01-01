@@ -16,10 +16,20 @@ import ca.blackcatinformatics.gts.v2.TypedFailure
 
 /**
  * The frame types whose content phase makes no depth refusal. The payload grammar of `keys` and `certification` names every
- * item, none as deep as the nesting limit, so their payload fails before any item that a refusal concerns. The payload of
- * `source_index` is not judged: a frame that the fold reaches has the unknown frame type, whatever its depth.
+ * item, none as deep as the nesting limit, so their payload fails before any item that a refusal concerns.
  */
-private val CLOSED_TYPES = setOf(KEYS_FRAME, CERTIFICATION_FRAME, SOURCE_INDEX_FRAME)
+private val CLOSED_TYPES = setOf(KEYS_FRAME, CERTIFICATION_FRAME)
+
+/** Whether the grammar of the snapshot payload [decoded] fails before its first item deeper than the limit. */
+internal fun snapshotFails(decoded: WireBytes): Boolean {
+    val refusal = checkNotNull(nestingRefusal(decoded)) { "a refused payload holds an item deeper than the limit" }
+    return try {
+        checkSnapshotPayload(decoded.slice(0, refusal))
+        false
+    } catch (error: WireError) {
+        error.offset < refusal
+    }
+}
 
 /** The fields of a frame that its content rules read. `decodedLength` is that of the whole payload. */
 internal class JudgedFrame(val frameType: ULong, val content: WireBytes, val decodedLength: ULong)
@@ -69,13 +79,15 @@ internal class PayloadJudge(private val versions: RegistryVersions, private val 
         val kind = frame.frameType
         val content = frame.content
         when {
-            isIndex(kind, registry) -> checkIndexPayload(payload, versions.registry, versions.reader, stopped, kind == STRUCTURAL_INDEX)
+            isIndex(kind, registry) -> checkIndexPayload(payload, versions, stopped, kind == STRUCTURAL_INDEX)
             kind in 1uL..5uL -> graph.check(kind.toInt(), content, payload)
             kind == 6uL -> decodeBindings(content, payload, versions.newer)
             kind == 7uL -> decodeSuppression(content, payload, versions.newer)
             kind == SNAPSHOT_FRAME -> checkSnapshotPayload(payload)
             kind == SUMMARY_FRAME -> checkSummaryPayload(payload, frame.decodedLength)
             kind == EXECUTABLE_FRAME -> checkOperationFrame(kind, content, payload, versions.newer, frame.decodedLength)
+            // The caller judges the interval against the frames before the index, as it does that of a summary.
+            kind == SOURCE_INDEX_FRAME -> admitSourceIndex(content, payload, ULong.MAX_VALUE, HashMap(), versions.newer)
             kind == STRING_INDEX_FRAME -> {
                 checkStringIndexContent(content)
                 checkStringIndexPayload(payload)

@@ -134,8 +134,9 @@ export class Decoder {
 
     /** A record of `arity` fields: the head of an array of that length. */
     record(arity: number): void {
-        const error = this.error("wrong_length");
-        if (this.head(4) !== BigInt(arity)) throw error;
+        const start = this.offset;
+        if (this.head(4) !== BigInt(arity))
+            throw new HeaderError("wrong_length", start);
     }
 
     /** An unsigned integer. */
@@ -145,9 +146,10 @@ export class Decoder {
 
     /** A code of an enumeration of `last` codes, from 1 to `last`. */
     code(last: number | bigint): bigint {
-        const error = this.error("unregistered_value");
+        const start = this.offset;
         const value = this.uint();
-        if (value < 1n || value > BigInt(last)) throw error;
+        if (value < 1n || value > BigInt(last))
+            throw new HeaderError("unregistered_value", start);
         return value;
     }
 
@@ -156,11 +158,11 @@ export class Decoder {
      * of P2). Any other array is refused.
      */
     option<T>(read: (decoder: Decoder) => T): T | undefined {
-        const error = this.error("wrong_length");
+        const start = this.offset;
         const arity = this.head(4);
-        if (arity === 0n) throw error;
+        if (arity === 0n) throw new HeaderError("wrong_length", start);
         const tag = this.code(2);
-        if (tag !== arity) throw error;
+        if (tag !== arity) throw new HeaderError("wrong_length", start);
         return tag === 2n ? read(this) : undefined;
     }
 
@@ -173,37 +175,37 @@ export class Decoder {
 
     /** A positive unsigned integer. */
     positive(): bigint {
-        const error = this.error("out_of_range");
+        const start = this.offset;
         const value = this.uint();
-        if (value === 0n) throw error;
+        if (value === 0n) throw new HeaderError("out_of_range", start);
         return value;
     }
 
     /** A text string; invalid UTF-8 is a wrong type. */
     text(): string {
-        const lengthError = this.error("wrong_length");
-        const typeError = this.error("wrong_type");
+        const start = this.offset;
         const length = this.head(3);
-        if (length > BigInt(Number.MAX_SAFE_INTEGER)) throw lengthError;
+        if (length > BigInt(Number.MAX_SAFE_INTEGER))
+            throw new HeaderError("wrong_length", start);
         try {
             return new TextDecoder("utf-8", { fatal: true }).decode(
                 this.take(Number(length)),
             );
         } catch (error) {
             if (error instanceof HeaderError) throw error;
-            throw typeError;
+            throw new HeaderError("wrong_type", start);
         }
     }
 
     /** A boolean: the one-byte simple values false and true. */
     boolean(): boolean {
-        const error = this.error("wrong_type");
+        const start = this.offset;
         const code = this.head(7);
-        if (this.offset - error.offset === 1) {
+        if (this.offset - start === 1) {
             if (code === 20n) return false;
             if (code === 21n) return true;
         }
-        throw error;
+        throw new HeaderError("wrong_type", start);
     }
 
     /** One complete item of any shape built from the closed set of types the headers use. */
@@ -264,11 +266,13 @@ export class Decoder {
 
     /** A byte string, whose length must be `expected` when that is given. */
     byteString(expected?: number): Uint8Array {
-        const error = this.error("wrong_length");
+        const start = this.offset;
         const length = this.head(2);
-        if (length > BigInt(Number.MAX_SAFE_INTEGER)) throw error;
+        if (length > BigInt(Number.MAX_SAFE_INTEGER))
+            throw new HeaderError("wrong_length", start);
         const size = Number(length);
-        if (expected !== undefined && expected !== size) throw error;
+        if (expected !== undefined && expected !== size)
+            throw new HeaderError("wrong_length", start);
         return this.take(size);
     }
 }

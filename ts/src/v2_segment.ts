@@ -26,6 +26,7 @@ import {
     type ClosingFinding,
     type ClosingItem,
 } from "./v2_closing.js";
+import { snapshotClaim } from "./v2_snapshot_close.js";
 import {
     asFrameError,
     readSignatures,
@@ -36,6 +37,10 @@ import {
     COMMIT,
     lastFrameType,
     PARITY,
+    SEALED,
+    SOURCE_INDEX,
+    referenceEligible,
+    STRING_INDEX,
     STRUCTURAL_INDEX,
     type Frame,
 } from "./v2_frame.js";
@@ -69,6 +74,7 @@ import {
     DEFAULT_CAPACITY,
     PayloadBudget,
     type PayloadCheck,
+    type PayloadFields,
     type ReadCapacity,
     type ReferenceTarget,
     refuseDeep,
@@ -127,6 +133,8 @@ export interface WireFrame {
     stored: Uint8Array | undefined;
     link: FrameLink;
     payload: PayloadCheck;
+    /** The payload fields of a frame stored by `stored_reference` whose target was looked up. */
+    referring?: PayloadFields | undefined;
     /** The decoded bytes charged to the read when this frame was, absent when the total refused it. */
     decodedTotal: bigint | undefined;
     /**
@@ -506,10 +514,17 @@ function observeFrame(
         followingConfirms(data, walk, candidate, budget.readerVersion),
     );
     let payload: PayloadCheck;
+    let referring: PayloadFields | undefined;
     if (decoded !== undefined) {
         const reference = decoded.frame.storage;
+        if (reference.kind === "reference" && frameType !== SEALED) {
+            referring = decoded.frame;
+        }
         payload = budget.check(
-            decoded.frame,
+            // The bytes of a sealed frame are checked as they stand (P8 7.2 step 1).
+            decoded.frame.frameType === SEALED && budget.readerVersion >= 2n
+                ? { ...decoded.frame, storage: { kind: "plain" } }
+                : decoded.frame,
             storedMatches(decoded.frame.storage, [decoded.frame.storedPayload]),
             registryVersion,
             reference.kind === "reference"
@@ -521,19 +536,59 @@ function observeFrame(
                 : undefined,
         );
     } else {
-        const raw = malformedPayload(
-            data,
-            offsets ?? fieldOffsets(data, boundary.offset),
-            registryVersion > budget.readerVersion,
-            budget.readerVersion >= 3n,
-        );
+        // The payload of a sealed frame is checked as its own bytes, whatever storage it names
+        // (P8 7.2 step 1, P1 3.1a), so a value of the storage that it may not have is no bar.
+        const sealed = frameType === SEALED && budget.readerVersion >= 2n;
+        const at = offsets ?? fieldOffsets(data, boundary.offset);
+        const reference = budget.readerVersion >= 3n;
+        const newer = registryVersion > budget.readerVersion;
+        const raw = malformedPayload(data, at, newer, reference);
+        if (sealed) {
+            // A codec outside the grammar of the version has no stored check (P1 5.3), which is
+            // the strict read above; the payload check holds no value of the storage. Tag 0 is
+            // a fault of the value alone, so the stored bytes are checked (P8 7.2 step 1).
+            const tagZero =
+                data[at[6]] > 0x80 &&
+                data[at[6]] < 0x98 &&
+                data[at[6] + 1] === 0x00;
+            const fields = malformedPayload(
+                data,
+                at,
+                true,
+                reference,
+                tagZero,
+            ).fields;
+            raw.fields = fields && { ...fields, storage: { kind: "plain" } };
+        }
+        const storage = raw.fields?.storage;
+        // Only a storage rule or a field outside its grammar damages the payload at step 0
+        // (P1 5.4); another fault of the frame leaves a stored reference to its lookup.
+        const target =
+            storage?.kind === "reference" &&
+            frameType !== undefined &&
+            registryVersion >= 3n &&
+            referenceEligible(frameType) &&
+            raw.fields?.decodedLength !== 0n &&
+            raw.fields?.storedPayload.length === 0
+                ? resolveReference(ordinary, storage.target, frameType)
+                : undefined;
+        if (target !== undefined) referring = raw.fields;
         payload =
-            raw.fields === undefined || raw.fields.storage.kind === "reference"
+            raw.fields === undefined ||
+            (storage?.kind === "reference" && target === undefined) ||
+            (storage?.kind === "compressed" &&
+                budget.readerVersion >= 3n &&
+                (frameType === STRING_INDEX || frameType === SOURCE_INDEX))
                 ? {
                       storedMatches: raw.storedMatches,
                       state: { kind: "damaged", damage: "malformed_fields" },
                   }
-                : budget.check(raw.fields, raw.storedMatches, registryVersion);
+                : budget.check(
+                      raw.fields,
+                      raw.storedMatches,
+                      registryVersion,
+                      target,
+                  );
     }
     let envelope: WireFrame["envelope"];
     if (decoded === undefined) {
@@ -612,6 +667,7 @@ function observeFrame(
             stored: fields.stored,
             link,
             payload,
+            referring,
             decodedTotal: budget.totalRefused ? undefined : budget.total,
             typedFailure,
         },
@@ -872,7 +928,9 @@ function finish(
     if (identifier === undefined) return;
     const items: ClosingItem[] = segment.items.map((item) => ({
         kind:
-            item.kind === "offsets" || item.kind === "locator"
+            item.kind === "offsets" ||
+            item.kind === "locator" ||
+            item.kind === "snapshot_locator"
                 ? item.kind
                 : "other",
         offset: item.offset,
@@ -882,14 +940,6 @@ function finish(
         position: frame.position,
         frameType: frame.frameType,
     }));
-    segment.closing = checkClosing(
-        data,
-        items,
-        frames,
-        registryVersion < budget.readerVersion
-            ? registryVersion
-            : budget.readerVersion,
-    );
     verifier.boundary();
     const checked = checkPrefixes(
         identifier,
@@ -901,6 +951,19 @@ function finish(
     if (checked.ok) {
         segment.commits = checked.report;
         segment.indexes = checked.indexes;
+    } else {
+        segment.commits = checked.error;
+    }
+    segment.closing = checkClosing(
+        data,
+        items,
+        frames,
+        registryVersion < budget.readerVersion
+            ? registryVersion
+            : budget.readerVersion,
+        (distance) => snapshotClaim(segment, distance),
+    );
+    if (checked.ok) {
         // A malformed commit is reported as its own finding, in item order (P5 2.2, P1 6.3a).
         segment.closing = [
             ...segment.closing,
@@ -912,8 +975,6 @@ function finish(
                 }),
             ),
         ].sort((left, right) => left.position - right.position);
-    } else {
-        segment.commits = checked.error;
     }
     segment.stringIndexes = readStringIndexes(
         segment,
@@ -1216,7 +1277,11 @@ export function readWireStructure(
         decoded: budget.total,
     });
     const first = walk.take();
-    if (first === undefined) return result;
+    if (first === undefined) {
+        // An item limit of 0 stops the read before the first item (P7 3.1).
+        if (data.length > 0) result.stop = { kind: "item_limit", offset: 0 };
+        return result;
+    }
     if (first.failure === "nesting_depth") {
         result.stop = { kind: "nesting_depth", offset: first.end };
         return result;

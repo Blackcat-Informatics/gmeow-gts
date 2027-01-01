@@ -153,9 +153,9 @@ func (c *frameCapture) feed(piece forwardPiece) {
 		if c.framingShape != nil {
 			c.framingShape.feed(data)
 		}
-		// The largest structural index content has an array head,
-		// a nine-byte count and a 32-byte head with two length bytes.
-		c.small = keepPrefix(c.small, data, max(44, c.capacity))
+		// A sealed frame states its key index in the 18 bytes after the envelope of
+		// its record, whatever the capacity keeps of the rest.
+		c.small = keepPrefix(c.small, data, max(18, c.capacity))
 	case storagePart:
 		c.shape.feed(data)
 		c.small = keepPrefix(c.small, data, 64)
@@ -215,7 +215,8 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 			r.framingContent = c.framingShape.verdict()
 		}
 		f.contentSize = c.size
-		if c.size <= c.capacity || (f.Type == structuralIndexType || f.Type == stringIndexType) && min(c.segment, c.reader) >= 3 {
+		f.countsOne = f.Type == commitType && commitCountsOne(c.small)
+		if c.size <= c.capacity {
 			f.Content = c.small
 		}
 		if f.Type == sealedType {
@@ -239,7 +240,7 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 			}
 		}
 	case storagePart:
-		f.storage, r.storage = storagePrefix(c.small, c.segment > 1, c.reader >= 3)
+		f.storage, r.storage = storagePrefix(c.small, f.judgesNewerStorage(c.segment, c.reader), c.reader >= 3)
 		if r.storage == "" && f.storage.tag > 2 && !f.storage.reference {
 			r.storage = c.shape.verdict()
 		}
@@ -277,8 +278,5 @@ func (c *frameCapture) finishField(part wirePart, emptyList bool) {
 		}
 		r.signatures = list.verdict()
 		f.completeEnvelope(c.segment, c.reader, !emptyList, list.sawUnassigned, *r)
-		if f.contentSize > c.capacity {
-			f.Content = nil
-		}
 	}
 }

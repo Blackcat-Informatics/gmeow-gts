@@ -794,6 +794,23 @@ class ReadConformanceTest : ProfileReadCorpus() {
         }
     }
 
+    /** P1 6.3a: the nesting limit on the wire and in decoded payloads, with the typed failures that come before it. */
+    @Test
+    fun theNestingVectorsMatchTheirRecordedReads() {
+        val shallow =
+            listOf(
+                "typed", "index-typed", "rows-typed", "suppression-typed", "terms-typed", "unregistered-typed", "v2-content-order-typed",
+                "v2-frame-type-typed", "v2-graph-tag-typed", "v2-later-frame-type-typed", "v2-term-kind-typed", "v3-graph-tag-typed",
+            ).map { "P1/nesting-precedence-shallow-$it-failure.json" }
+        val files =
+            shallow + "P1/nesting-precedence-shallow-unsupported-version-depth-refusal.json" +
+                listOf("nesting-wire", "nesting-payload", "delimited-deep", "torn-deep", "torn-nested", "undelimitable-deep", "undelimitable-nested")
+                    .map { "P1/$it.json" }
+        for (file in files) {
+            for (index in cases(file).indices) assertEquals(null, judge("$file#$index"), "$file#$index")
+        }
+    }
+
     @Test
     fun matchesEveryRecordedProfileRead() {
         val part = System.getenv("READ_CONFORMANCE_PART").orEmpty()

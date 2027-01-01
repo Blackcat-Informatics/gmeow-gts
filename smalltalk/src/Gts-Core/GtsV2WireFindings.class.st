@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2WireFindings,
 	#superclass : #Object,
-	#instVars : [ 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward', 'profileClaims', 'profileItems', 'loneHeaderEnd', 'summaryEnd' ],
+	#instVars : [ 'sealingBreach', 'fileFindings', 'segmentFindings', 'frameFindings', 'segment', 'positions', 'position', 'currentItem', 'previousItem', 'inputLength', 'itemLimit', 'fileEnd', 'leftOut', 'head', 'lineageOrdinal', 'newerRegistry', 'claimChecks', 'claimSteps', 'committedCounts', 'inputs', 'signatureChecks', 'signatureResults', 'endCommitOffset', 'segmentAuthentication', 'headerIdentifier', 'segmentFrameResults', 'frames', 'anchoredCount', 'anchorLost', 'transparentPositions', 'openers', 'segmentRanges', 'segmentStart', 'segmentCut', 'frameFoldStates', 'foldStopped', 'termChecks', 'termBudget', 'dictionaryInDoubt', 'hiddenTermsBefore', 'work', 'segmentFacts', 'blobFold', 'blobFrames', 'rebuildRecords', 'declarations', 'graphFold', 'graphFrames', 'graphCommitted', 'valueIndex', 'recordFrames', 'identifierLists', 'blobNames', 'unitBodies', 'validCommits', 'segmentOrdinal', 'contents', 'sealedReader', 'readerRegistry', 'admission', 'indexClaims', 'refusedValues', 'refusedTerms', 'commitLocations', 'legacy', 'stringIndexes', 'allStringIndexes', 'forward', 'profileClaims', 'profileItems', 'blobFindings', 'blobLengths', 'sources', 'claimVerdicts' ],
 	#category : #'Gts-Core'
 }
 
@@ -30,6 +30,7 @@ GtsV2WireFindings >> initializeOn: bytes budget: budget held: held trusted: trus
 	blobFrames := OrderedCollection new.
 	declarations := OrderedCollection new.
 	rebuildRecords := Dictionary new.
+	blobFindings := Dictionary new.
 	graphFold := GtsV2GraphFold new.
 	indexClaims := Dictionary new.
 	graphFrames := OrderedCollection new.
@@ -164,7 +165,7 @@ GtsV2WireFindings >> segmentFindingsAt: ordinal [
 
 { #category : #accessing }
 GtsV2WireFindings >> frameFindingsAt: offset [
-	^ self ordered: (frameFindings at: offset ifAbsent: [ #() ]) parity: (positions includesKey: offset)
+	^ self ordered: (self reported: (frameFindings at: offset ifAbsent: [ #() ]))
 ]
 
 { #category : #accessing }
@@ -184,14 +185,32 @@ GtsV2WireFindings >> unopenedSealedCount [
 ]
 
 { #category : #ordering }
-GtsV2WireFindings >> orderedSealed: sealed with: findings [
-	"The findings of the sealing layer for a frame with those of the wire read, in order. The sealing layer judges a frame where the fold reaches it, at step 11 or later; an index claim sits at the step of the index checks, and a violation of the envelope at the step of the items."
-	| judged |
-	judged := sealed typedFindings asArray.
-	judged do: [ :finding |
-		finding first = 18 ifTrue: [ claimSteps at: finding put: 19 ].
-		(sealed hasEnvelopeFault not and: [ (self stepOf: finding parity: false) < 11 ]) ifTrue: [ claimSteps at: finding put: 11 ] ].
-	^ self ordered: findings , judged
+GtsV2WireFindings >> orderedFindings: findings sealed: sealed [
+	"The findings of a keys or sealed frame in order: those of the wire read and those of the sealing layer, each at the step that P7 3.6 gives it."
+	| typed |
+	typed := sealed typedFindings asArray.
+	typed do: [ :finding | claimSteps at: finding put: (sealed stepOf: finding) ].
+	^ self ordered: findings , (self reported: typed)
+]
+
+{ #category : #ordering }
+GtsV2WireFindings >> reported: findings [
+	"The findings of a frame without those of the steps FOLD and RESOLUTION in a read with the access whole that stops: it forms no fold of the file (P7 section 1, THE SIGN, 3.4 and 3.7)."
+	(fileEnd = 7 and: [ forward not ]) ifFalse: [ ^ findings ].
+	^ findings reject: [ :finding | (self stepOf: finding) between: 16 and: 17 ]
+]
+
+{ #category : #ordering }
+GtsV2WireFindings >> orderedFindings: findings ownFold: added [
+	"The findings of a segment in order with those that the labelling of its own fold adds: a refusal of that labelling is of the step OWN FOLD, and one of the file of the step LABELLING."
+	added do: [ :finding | finding first = 26 ifTrue: [ claimSteps at: finding put: 15 ] ].
+	^ self ordered: findings , added
+]
+
+{ #category : #testing }
+GtsV2WireFindings >> isFoldStopped [
+	"Whether a frame observed so far stops the fold of the segment (P7 3.3, R11)."
+	^ foldStopped == true
 ]
 
 { #category : #accessing }
@@ -338,17 +357,26 @@ GtsV2WireFindings >> finishOpeners [
 
 { #category : #private }
 GtsV2WireFindings >> addDeclarationConflicts [
-	"A blob name that two declarations give different lengths: each declaration longer than the shortest is a conflict (P4)."
+	"A blob name that two declarations give different lengths: each declaration longer than the shortest is a conflict (P4-30). The declarations of the opened sealed packs count with those of the clear frames (P8 6.7), and a read with the access forward judges none (P7 3.7, R16)."
 	| shortest |
-	shortest := Dictionary new.
-	declarations do: [ :each |
-		shortest at: each first put: ((shortest at: each first ifAbsent: [ each second ]) min: each second) ].
+	forward ifTrue: [ ^ self ].
+	shortest := self labellingSubject blobLengths ifNil: [
+		blobLengths := Dictionary new.
+		declarations do: [ :each |
+			blobLengths at: each first put: ((blobLengths at: each first ifAbsent: [ each second ]) min: each second) ].
+		blobLengths ].
 	declarations do: [ :each |
 		each second = (shortest at: each first) ifFalse: [
 			| record |
 			record := self positionalCode: 45 reason: nil position: each third count: nil.
 			(frameFindings at: each fourth ifAbsentPut: [ OrderedCollection new ]) add: record ] ].
 	declarations := OrderedCollection new
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> blobLengths [
+	"The smallest length that the declarations of each blob name state (P4-29), once the conflicts are judged, or nil."
+	^ blobLengths
 ]
 
 { #category : #accessing }
@@ -385,7 +413,7 @@ GtsV2WireFindings >> framingStoppedAt: offset reason: reason [
 
 { #category : #observing }
 GtsV2WireFindings >> observe: event [
-	| validCommit depthFailure |
+	| validCommit judged depthFailure |
 	event startsSegment ifTrue: [
 		self finishSegmentAt: event offset.
 		segmentStart := event offset.
@@ -393,15 +421,13 @@ GtsV2WireFindings >> observe: event [
 		fileEnd := 4.
 		foldStopped := false.
 		profileItems := nil.
-		summaryEnd := 0.
-		loneHeaderEnd := (event kind = #header and: [ event offset > 0 and: [ event effectiveIdentifier notNil
-			and: [ event end - event offset = 11 and: [ event opener registry = 3 ] ] ] ]) ifTrue: [ event end ].
 		termChecks := GtsV2TermChecks new.
 		dictionaryInDoubt := false.
 		hiddenTermsBefore := 0.
 		position := 0.
 		segment := OrderedCollection new.
 		segmentFindings add: segment.
+		sealingBreach := GtsV2SealingBreach opener: event.
 		segmentFacts add: (Dictionary new
 			at: #claimsCanonical put: (event kind = #header and: [ event opener notNil and: [
 				event effectiveIdentifier notNil and: [ event opener claimsCanonical ] ] ]);
@@ -419,7 +445,10 @@ GtsV2WireFindings >> observe: event [
 		segmentOrdinal := segmentFacts size - 1.
 		stringIndexes := (event opener notNil and: [ event effectiveIdentifier notNil and: [
 			event opener registry >= 3 and: [ self readerRegistry >= 3 ] ] ])
-			ifTrue: [ GtsV2StringIndexStore segment: segmentOrdinal ].
+			ifTrue: [ (GtsV2StringIndexStore segment: segmentOrdinal) registry: event opener registry reader: self readerRegistry; yourself ].
+		admission := GtsV2MetadataAdmission openedBy: event reader: self readerRegistry.
+		sources := admission ifNotNil: [ GtsV2SourceRecords segment: segmentOrdinal ].
+		(claimVerdicts ifNil: [ claimVerdicts := OrderedCollection new ]) add: OrderedCollection new.
 		stringIndexes ifNotNil: [ (allStringIndexes ifNil: [ allStringIndexes := OrderedCollection new ]) add: stringIndexes ].
 		graphFrames := OrderedCollection new.
 		contents add: (Dictionary new at: #graph put: graphFrames; at: #blobs put: blobFrames; at: #values put: #(); at: #rebuilds put: Dictionary new; yourself).
@@ -436,7 +465,11 @@ GtsV2WireFindings >> observe: event [
 		work boundary.
 		self remember: event.
 		^ self recordOpener: event ].
-	event kind = #stop ifTrue: [ ^ self framingStoppedAt: event offset reason: event problem ].
+	event kind = #stop ifTrue: [
+		self framingStoppedAt: event offset reason: event problem.
+		"The length of a segment excludes the bytes that are not read, those of the item that holds the stop included (P7 1.2)."
+		segmentCut := event itemOffset.
+		^ self ].
 	(#(parityRefused resyncRefused) includes: event kind) ifTrue: [ ^ self recordRefusal: event ].
 	event kind = #framingGap ifTrue: [
 		(event problem = 'undelimitable_input' and: [ segmentFacts notEmpty ])
@@ -464,16 +497,19 @@ GtsV2WireFindings >> observe: event [
 	(event frame notNil and: [ event link = #broken and: [ event frame isTransparent not ] ])
 		ifTrue: [ hiddenTermsBefore := termChecks nextId ].
 	event frameType = 15 ifTrue: [ self recordIndexClaimOf: event ].
+	sealingBreach observe: event at: position reader: self readerRegistry.
+	judged := self judgeContentOf: event.
+	self compareClaimsOf: event.
+	admission ifNotNil: [ admission observe: event ].
 	event frameType = 1 ifTrue: [
 		self recordTermsOf: event.
 		termChecks markReservedUnreadable ].
-	event frameType = 18 ifTrue: [ self recordInnerTermsOf: event ].
-	(event frameType notNil and: [ event frameType between: 8 and: 13 ]) ifTrue: [ self recordBlobOf: event ].
+	event frameType = 18 ifTrue: [ self recordSealedTermsOf: event ].
+	(event frameType notNil and: [ event frameType between: 8 and: 13 ]) ifTrue: [ self recordBlobOf: judged ].
 	self recordStringIndexOf: event.
-	self recordStatePageOf: event.
-	self recordMetadataOf: event.
-	(event frameType = 6 or: [ event frameType = 7 ]) ifTrue: [ self recordRecordsOf: event ].
-	validCommit := claimChecks ifNil: [ false ] ifNotNil: [ self checkClaimsOf: event ].
+	(event frameType = 6 or: [ event frameType = 7 ]) ifTrue: [ self recordRecordsOf: judged ].
+	validCommit := claimChecks ifNil: [ false ] ifNotNil: [ self checkClaimsOf: judged ].
+	self recordSourceOf: event.
 	validCommit ifTrue: [
 		self markGraphFramesCommitted: event ].
 	event isSuppressItem ifTrue: [
@@ -511,79 +547,22 @@ GtsV2WireFindings >> settleDepthOf: event [
 
 { #category : #'nesting bound' }
 GtsV2WireFindings >> typedFailureBeforeDepthOf: event [
-	"The typed failure that stands before the refusal of a deep item, #closed, or nil. A payload whose typed content is not judged keeps its refusal: a broken link, a malformed envelope, or a stopped fold, which an index frame is judged after."
-	(event link = #broken or: [ event problem notNil or: [ foldStopped and: [ event isIndex not ] ] ]) ifTrue: [ ^ nil ].
-	(self metadataContentFailureOf: event) ifNotNil: [ :reason | ^ reason ].
+	"The typed failure that stands before the refusal of a deep item, #closed for a payload that stands verified without a finding of its own here, or nil. A payload whose typed content is not judged keeps its refusal: a malformed envelope, a broken link, or a stopped fold, which an index is judged after (P5 4.3). A rule that needs the items before the frame stands where its part puts it, before the grammar of the payload."
+	| bytes position outcome |
+	(event problem notNil or: [ event link = #broken or: [ foldStopped and: [ event isIndex not ] ] ]) ifTrue: [ ^ nil ].
+	bytes := event payload deepBytes.
+	position := GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: bytes.
+	(admission notNil and: [ admission judges: event ]) ifTrue: [
+		outcome := admission outcomeOf: event payload: bytes refusedAt: position.
+		^ outcome == #unknown ifFalse: [ outcome ] ].
 	event afterStop: foldStopped.
-	^ event typedFailureIn: event payload deepBytes
-		before: (GtsV2CborWalker positionOfFirstItemDeeperThan: GtsV2CborWalker nestingLimit in: event payload deepBytes)
-		reader: self readerRegistry base: termChecks nextId headerOffset: segmentStart
+	^ event typedFailureIn: bytes before: position reader: self readerRegistry base: termChecks nextId
 ]
 
 { #category : #private }
 GtsV2WireFindings >> addMalformed: reason to: event [
+	"A violation of the content record or the payload of a frame, which the part that defines its type judges."
 	self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil) to: event
-]
-
-{ #category : #private }
-GtsV2WireFindings >> refusedContentFinding: reason of: event base: base [
-	"The finding of a frame whose content record or payload a decoder of the fold refused with the reason. The grammar in the order of the bytes gives the reason that stands (P1 3.1, ORDER OF THE FIELD CHECKS), and a value that only a later registry version can hold gives unsupported_critical (P1 2.7); a rule that the grammar does not judge keeps the reason of the decoder."
-	| outcome |
-	outcome := (event outcomeIn: event payload decoded before: nil reader: self readerRegistry base: base headerOffset: segmentStart)
-		ifNil: [ reason ].
-	^ outcome asSymbol = #unsupported_critical
-		ifTrue: [ self unsupportedCritical: event frameType ]
-		ifFalse: [ self rangedCode: 7 reason: (self malformedReason: outcome) event: event count: nil ]
-]
-
-{ #category : #private }
-GtsV2WireFindings >> metadataContentFailureOf: event [
-	"The rules of a certification or summary frame that need the frame or the segment and come before the payload, or nil: a certification is the item after a header that states registry version 3 and no option (P11 1.1); the interval of a summary lies among the ordinary frames before it and after the interval of the summary admitted last (P5 4.5)."
-	event frameType = 20 ifTrue: [
-		(position = 1 and: [ event offset = loneHeaderEnd ]) ifFalse: [ ^ 'forbidden_combination' ] ].
-	event frameType = 22 ifTrue: [
-		^ [ | interval |
-			interval := self summaryIntervalOf: event.
-			interval first < summaryEnd ifTrue: [ 'unordered_or_repeated' ] ifFalse: [ nil ] ]
-			on: GtsV2EnvelopeError do: [ :error | error messageText ] ].
-	^ nil
-]
-
-{ #category : #private }
-GtsV2WireFindings >> summaryIntervalOf: event [
-	"{ first. count } of the content record of a summary, whose frames stand among the ordinary frames before it."
-	| fields first count ordinary |
-	fields := event frame content fields: 2.
-	first := fields next uint.
-	count := fields next uint.
-	ordinary := identifierLists last size - 1.
-	(count < 1 or: [ first > ordinary or: [ count > (ordinary - first) ] ]) ifTrue: [ GtsV2EnvelopeError signal: 'out_of_range' ].
-	^ { first. count }
-]
-
-{ #category : #private }
-GtsV2WireFindings >> recordMetadataOf: event [
-	"The content record and the payload of a snapshot, certification, summary or executable frame that the checks before leave readable. A frame with a value that only a later registry version can name is a frame of unknown type (P2-62)."
-	| reason |
-	((#(19 20 22 24) includes: event frameType) and: [ event frame isRegistry3Metadata and: [ foldStopped not ] ]) ifFalse: [ ^ self ].
-	(event problem isNil and: [ event link ~= #broken and: [ event payload state = #verified and: [ event payload decoded notNil ] ] ])
-		ifFalse: [ ^ self ].
-	reason := (self metadataContentFailureOf: event) ifNil: [
-		[ [ [ GtsV2MetadataGrammar check: event frameType content: event frame content bytes: event payload decoded refusedAt: nil
-				registry: event segmentRegistry reader: self readerRegistry headerOffset: segmentStart.
-			nil ]
-			on: GtsV2UnknownContentCode do: [ :unknown |
-				^ self addContentFinding: (self unknown: 2 subject: { 2. event frameType }) to: event ] ]
-			on: GtsV2FramingError do: [ :error | 'wrong_length' ] ]
-			on: GtsV2EnvelopeError do: [ :error | error messageText ] ].
-	reason ifNotNil: [ ^ self addMalformed: reason to: event ].
-	event frameType = 22 ifTrue: [ summaryEnd := (self summaryIntervalOf: event) sum ]
-]
-
-{ #category : #testing }
-GtsV2WireFindings >> isFoldStopped [
-	"Whether the fold of the current segment has stopped before the next frame."
-	^ foldStopped = true
 ]
 
 { #category : #observing }
@@ -597,6 +576,8 @@ GtsV2WireFindings >> finishSegmentAt: boundary [
 	segment ifNil: [ ^ self ].
 	self foldBlobFrames.
 	self resolveGraphFrames.
+	self judgeCarrierPlacement.
+	self judgeSealingBreach.
 	segmentEnd := segmentCut ifNil: [ boundary ].
 	segmentRanges add: { segmentStart. segmentEnd - segmentStart }.
 	segmentFrameResults add: { frames asArray. anchoredCount. transparentPositions asArray }.
@@ -607,6 +588,99 @@ GtsV2WireFindings >> finishSegmentAt: boundary [
 			(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
 				(self positionalCode: 17 reason: nil position: claimChecks tailPosition count: claimChecks tailFrames) ] ].
 	segment := nil
+]
+
+{ #category : #private }
+GtsV2WireFindings >> judgeCarrierPlacement [
+	"P11 1.1, step 4: a certification whose closing commit is not the one item after it is malformed and left out."
+	| carrier |
+	carrier := admission ifNotNil: [ admission misplacedCertification ].
+	carrier ifNil: [ ^ self ].
+	self
+		addContentFinding: (self code: 7 reason: (self malformedReason: 'forbidden_combination') position: 1
+			offset: carrier offset length: carrier end - carrier offset count: nil)
+		to: carrier.
+	((frameFoldStates at: carrier offset ifAbsent: [ #(1) ]) first = 3) ifFalse: [ leftOut := leftOut + 1 ].
+	frameFoldStates at: carrier offset put: #(3 2)
+]
+
+{ #category : #private }
+GtsV2WireFindings >> judgeSealingBreach [
+	"P8-28: a segment that holds a keys or sealed frame states no canonical form and holds no clear closing index. A prohibited index has no finding of its own content or claims, and an earlier malformed value of its envelope stays its only one (P1-9)."
+	sealingBreach headerDo: [ :event |
+		| record |
+		record := self code: 7 reason: (self malformedReason: 'forbidden_combination') position: 0
+			offset: event offset length: event end - event offset count: nil.
+		claimSteps at: record put: 11.
+		segment add: record ].
+	sealingBreach indexesDo: [ :event :at |
+		frameFindings at: event offset ifPresent: [ :found |
+			frameFindings at: event offset put: (found reject: [ :finding |
+				#(11 19) includes: (claimSteps at: finding ifAbsent: [ 0 ]) ]) ].
+		indexClaims removeKey: event offset ifAbsent: [  ].
+		((frameFindings at: event offset ifAbsent: [ #() ]) anySatisfy: [ :finding | finding first = 7 ]) ifFalse: [
+			self
+				addContentFinding: (self code: 7 reason: (self malformedReason: 'forbidden_combination') position: at
+					offset: event offset length: event end - event offset count: nil)
+				to: event ].
+		((frameFoldStates at: event offset ifAbsent: [ #(1) ]) first = 3) ifFalse: [ leftOut := leftOut + 1 ].
+		frameFoldStates at: event offset put: #(3 2) ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> judgeContentOf: event [
+	"The first two rules of the part that defines a frame type (P1 3.1): the values of the content record in the order of its fields, then the grammar of the decoded payload in the order of its bytes, for a linked or healed frame whose payload has verified. A violation is a malformed value; a value of a later registry version makes the frame one of unknown type, by its own critical flag (P1 3.3). Answers the event, or a copy that carries the outcome as its problem, by which the later checks take the frame as malformed. The frames that need a running state are judged where that state is held."
+	| outcome |
+	(event frame isNil or: [ foldStopped or: [ event problem notNil or: [
+		event link = #broken or: [ event payload state ~= #verified or: [ event payload decoded isNil ] ] ] ] ])
+		ifTrue: [ ^ event ].
+	outcome := self contentOutcomeOf: event.
+	outcome ifNil: [ ^ event ].
+	self addContentOutcome: outcome to: event.
+	^ event copy closingProblem: outcome; yourself
+]
+
+{ #category : #private }
+GtsV2WireFindings >> contentOutcomeOf: event [
+	| type |
+	type := event frameType.
+	((type between: 2 and: 7) or: [ type = 13 ])
+		ifTrue: [ ^ event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry ].
+	type = 12 ifTrue: [
+		^ GtsV2WireEvent outcomeOf: [
+			| algorithm |
+			algorithm := ((event frame content fields: 3) next fields: 2) next uint.
+			algorithm = 1 ifFalse: [
+				GtsV2UnknownContentCode signalCode: algorithm segment: event segmentRegistry reader: self readerRegistry introduced: 0 ].
+			nil ] before: nil ].
+	(event isIndex and: [ event segmentRegistry > self readerRegistry ]) ifTrue: [
+		"The checks of the claims report every violation of the payload of an index; a frame type that the reader does not know leaves no claim to check (P2-62)."
+		(event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry) == #unknown ifFalse: [ ^ nil ].
+		indexClaims removeKey: event offset ifAbsent: [  ].
+		^ #unknown ].
+	admission ifNil: [ ^ nil ].
+	type = 19 ifTrue: [ ^ event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry ].
+	type = GtsV2StatePageFrame frameType ifTrue: [
+		^ GtsV2WireEvent outcomeOf: [
+			GtsV2StatePageFrame check: event frame content length: event frame payload sealedDecodedLength
+				registry: event segmentRegistry reader: self readerRegistry.
+			nil ] before: nil ].
+	^ (admission judges: event) ifTrue: [ admission outcomeOf: event ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> addContentOutcome: outcome to: event [
+	"The finding of a frame that a value or a grammar rule of its part refuses."
+	| type |
+	type := event frameType.
+	self
+		addContentFinding: (outcome == #unknown
+			ifFalse: [ self rangedCode: 7 reason: (self malformedReason: outcome) event: event count: nil ]
+			ifTrue: [
+				event frame sealedCritical
+					ifTrue: [ self unsupportedCritical: type ]
+					ifFalse: [ self unknown: 2 subject: { 2. type } ] ])
+		to: event
 ]
 
 { #category : #private }
@@ -638,32 +712,44 @@ GtsV2WireFindings >> recordWireFoldStateOf: event [
 ]
 
 { #category : #private }
-GtsV2WireFindings >> recordInnerTermsOf: event [
-	"The inner terms frame of an opened sealed frame defines its terms, or reserves their ids when it is not folded, for the clear frames after it (P8 6.7). The sealing layer has its findings."
-	| sealed inner content |
+GtsV2WireFindings >> recordSealedTermsOf: event [
+	"The terms frame that a sealed frame opened to stands at its position (P8 6.7): it reserves its ids for the frames after it (P3 2.1) and, when it is folded, defines them. Its own findings are those of the sealing layer."
+	| sealed inner newer base terms payload |
 	sealed := self sealedFrameAt: segmentOrdinal position: position.
-	(sealed notNil and: [ sealed isResolved and: [ sealed inner frameType = 1 ] ]) ifFalse: [ ^ self ].
-	inner := event sealedInnerFrame: (event frame sealedInnerType: 1 content: sealed inner content critical: true) decoded: sealed inner payload.
-	sealed isFolded ifTrue: [ ^ self recordTermsOf: inner ].
-	content := GtsV2TermsContent read: inner frame content expecting: termChecks nextId newer: newerRegistry.
-	termChecks reserve: content.
-	foldStopped ifFalse: [ graphFrames add: { #reserve. position. (content runs ifNil: [ #() ]) } ]
+	(sealed notNil and: [ sealed isResolved and: [ sealed inner innerType = 1 ] ]) ifFalse: [ ^ self ].
+	inner := event frame sealedInnerType: 1 content: sealed inner content critical: true.
+	newer := event segmentRegistry > self readerRegistry.
+	base := termChecks nextId.
+	terms := GtsV2TermsContent read: inner content expecting: base newer: newer.
+	termChecks reserve: terms.
+	sealed isFolded
+		ifTrue: [
+			payload := GtsV2TermsPayload read: sealed inner payload content: terms newer: newer.
+			termChecks findingsOf: payload from: base.
+			graphFrames add: { #terms. position. nil. payload. dictionaryInDoubt. terms isCanonical } ]
+		ifFalse: [ graphFrames add: { #reserve. position. (terms runs ifNil: [ #() ]) } ].
+	termChecks markReservedUnreadable
 ]
 
 { #category : #private }
 GtsV2WireFindings >> recordTermsOf: event [
-	| base terms reason refused termFindings payloadRead |
+	| base terms reason refused termFindings payloadRead newer |
 	base := termChecks nextId.
-	terms := GtsV2TermsContent read: event frame content expecting: base newer: newerRegistry.
+	newer := event segmentRegistry > self readerRegistry.
+	terms := GtsV2TermsContent read: event frame content expecting: base newer: newer.
 	termChecks reserve: terms.
 	foldStopped ifFalse: [ graphFrames add: { #reserve. position. (terms runs ifNil: [ #() ]) } ].
 	(foldStopped or: [ event problem notNil or: [ event link = #broken or: [
 		event payload state ~= #verified ] ] ]) ifTrue: [ ^ self ].
 	reason := terms problem.
 	reason ifNil: [
+		"The grammar of the payload in the order of its bytes comes before the counts."
+		reason := event typedOutcomeIn: event payload decoded before: nil reader: self readerRegistry base: base.
+		reason == #unknown ifTrue: [ reason := #unsupported_critical ] ].
+	reason ifNil: [
 		[
 			| payload |
-			payload := GtsV2TermsPayload read: event payload decoded content: terms newer: newerRegistry.
+			payload := GtsV2TermsPayload read: event payload decoded content: terms newer: newer.
 			payloadRead := payload.
 			refused := termBudget admitFormed: payload formedCost.
 			refused ifNil: [ termFindings := termChecks findingsOf: payload from: base ]
@@ -679,7 +765,9 @@ GtsV2WireFindings >> recordTermsOf: event [
 			(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ]) add:
 				(self positionalCode: code reason: nil position: position count: nil) ].
 		^ self ].
-	self addContentFinding: (self refusedContentFinding: reason of: event base: base) to: event
+	reason asSymbol = #unsupported_critical
+		ifTrue: [ self addContentFinding: (self unsupportedCritical: 1) to: event ]
+		ifFalse: [ self addMalformed: reason to: event ]
 ]
 
 { #category : #private }
@@ -694,11 +782,11 @@ GtsV2WireFindings >> recordBlobOf: event [
 		do: [ :error |
 			(error isKindOf: GtsV2UnknownContentCode) ifTrue: [
 				^ self addContentFinding: (self unsupportedCritical: event frameType) to: event ].
-			reason := error messageText ].
+			reason := (error isKindOf: GtsV2FramingError) ifTrue: [ 'wrong_length' ] ifFalse: [ error messageText ] ].
 	reason ifNotNil: [
 		"The commit checks report a malformed pack."
 		(event frameType = 13 and: [ claimChecks notNil ]) ifTrue: [ ^ self ].
-		^ self addContentFinding: (self refusedContentFinding: reason of: event base: nil) to: event ].
+		^ self addMalformed: reason to: event ].
 	members do: [ :member |
 		(member first between: 1 and: 2) ifTrue: [
 			| shared |
@@ -708,7 +796,44 @@ GtsV2WireFindings >> recordBlobOf: event [
 		(#(0 2 3) includes: member first) ifTrue: [
 			declarations add: { member second. member third. position. event offset }.
 			blobNames add: member second ] ].
-	blobFrames add: { position. members. event frameType = 13. event offset. event end - event offset }
+	blobFrames add: { position. members. event frameType = 13. event offset. event end - event offset. event isOpenedSealed }
+]
+
+{ #category : #private }
+GtsV2WireFindings >> recordSourceOf: event [
+	"Advance the source records of the segment over an ordinary frame, by whose positions the claims of a summary and of a source index are stated."
+	(sources notNil and: [ event frame notNil and: [ event frame isTransparent not and: [ event effectiveIdentifier notNil ] ] ])
+		ifTrue: [
+			dictionaryInDoubt ifTrue: [ sources observeLostItem ].
+			sources observeType: event frameType at: position linked: event link ~= #broken ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> compareClaimsOf: event [
+	"P5-23c and P5-23h: compare the claims that a summary or a source index states with the clear records before it, under every access that reads the segment. A contradicted claim is one finding at the frame."
+	| claims verdicts |
+	claims := admission ifNotNil: [ admission takeClaims ].
+	claims ifNil: [ ^ self ].
+	dictionaryInDoubt ifTrue: [ sources observeLostItem ].
+	sources replay: graphFrames.
+	verdicts := claims first == #summary
+		ifTrue: [
+			GtsV2SummaryComparison compare: claims fourth from: claims second to: claims third
+				hiddenBefore: hiddenTermsBefore over: sources ]
+		ifFalse: [
+			{ GtsV2SourceComparison compare: claims fifth family: claims fourth from: claims second to: claims third
+				members: (Dictionary newFrom: (blobFrames collect: [ :frame | frame first -> frame second ])) over: sources } ].
+	claimVerdicts last add: { position. claims first. verdicts }.
+	verdicts with: (claims first == #summary ifTrue: [ #(101 102) ] ifFalse: [ #(105) ]) do: [ :verdict :reason |
+		verdict == #contradicted ifTrue: [
+			(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ])
+				add: (self indexClaimFinding: reason at: position) ] ]
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> claimVerdictsAt: ordinal [
+	"The admitted summaries and source indexes of a segment in item order, each as { position. #summary or #source. verdicts }: the verdicts #verified, #unverified or #contradicted of the range and the membership of a summary, nil for a claim that it does not make, or the one of a source index."
+	^ claimVerdicts at: ordinal + 1
 ]
 
 { #category : #private }
@@ -717,43 +842,26 @@ GtsV2WireFindings >> recordStringIndexOf: event [
 	| unit blob |
 	stringIndexes ifNil: [ ^ self ].
 	(event frame notNil and: [ event frame isTransparent not and: [ event effectiveIdentifier notNil ] ]) ifFalse: [ ^ self ].
+	dictionaryInDoubt ifTrue: [ stringIndexes observeLostItem ].
 	(event frame isStringIndex and: [ foldStopped not and: [ event problem isNil and: [
 		event link ~= #broken and: [ event payload state = #verified and: [ event payload decoded notNil ] ] ] ] ])
 		ifTrue: [ self admitStringIndex: event ].
 	blob := blobFrames isEmpty ifFalse: [ blobFrames last ].
 	unit := (blob notNil and: [ blob first = position ]) ifTrue: [ { blob third. blob second } ].
-	stringIndexes observeType: event frameType unit: unit doubt: dictionaryInDoubt
+	stringIndexes observeType: event frameType unit: unit
 ]
 
 { #category : #private }
 GtsV2WireFindings >> admitStringIndex: event [
-	| index |
-	index := [ stringIndexes admitAt: position identifier: event effectiveIdentifier
-		content: event frame content payload: event payload decoded newer: newerRegistry ]
-		on: GtsV2UnknownContentCode, GtsV2EnvelopeError
-		do: [ :error |
-			(error isKindOf: GtsV2UnknownContentCode)
-				ifTrue: [ self addContentFinding: (self unknown: 2 subject: { 2. event frameType }) to: event ]
-				ifFalse: [ self addMalformed: error messageText to: event ].
-			^ self ].
+	| index outcome |
+	outcome := GtsV2WireEvent outcomeOf: [
+		index := stringIndexes admitAt: position identifier: event effectiveIdentifier
+			content: event frame content payload: event payload decoded.
+		nil ] before: nil.
+	outcome ifNotNil: [ ^ self addContentOutcome: outcome to: event ].
 	(index at: #status) = #contradicted ifTrue: [
 		(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ])
 			add: (self indexClaimFinding: 104 at: position) ]
-]
-
-{ #category : #private }
-GtsV2WireFindings >> recordStatePageOf: event [
-	"P7 R11 over a page frame of registry 3 that the checks before it leave readable. A page of a revision that only a later registry version can name is a frame of unknown type (P2-62)."
-	| known finding |
-	(event frameType = GtsV2StatePageFrame frameType and: [ event frame heldRegistry >= 3 and: [ foldStopped not ] ]) ifFalse: [ ^ self ].
-	(event problem isNil and: [ (#(linked healed) includes: event link) and: [ event payload state = #verified ] ]) ifFalse: [ ^ self ].
-	known := [ GtsV2StatePageFrame check: event frame content length: event frame payload sealedDecodedLength newer: newerRegistry ]
-		on: GtsV2EnvelopeError
-		do: [ :error |
-			^ self addContentFinding: (self rangedCode: 7 reason: (self malformedReason: error messageText) event: event count: nil) to: event ].
-	known ifFalse: [
-		finding := self unknown: 2 subject: { 2. event frameType }.
-		self addContentFinding: finding to: event ]
 ]
 
 { #category : #accessing }
@@ -778,7 +886,7 @@ GtsV2WireFindings >> indexClaimAt: offset [
 
 { #category : #accessing }
 GtsV2WireFindings >> indexClaimFinding: reason at: position [
-	"An index_claim_failed finding of the closing index, at the step of the index checks."
+	"An index_claim_failed finding of an index or a summary, at the step of the index checks."
 	| record |
 	record := self positionalCode: 18 reason: reason position: position count: nil.
 	claimSteps at: record put: 19.
@@ -796,10 +904,10 @@ GtsV2WireFindings >> recordRecordsOf: event [
 		on: GtsV2EnvelopeError, GtsV2FramingError
 		do: [ :error | reason := (error isKindOf: GtsV2FramingError) ifTrue: [ 'wrong_length' ] ifFalse: [ error messageText ] ].
 	reason ifNotNil: [
-		^ self addContentFinding: (self refusedContentFinding: reason of: event base: nil) to: event ].
+		^ self addMalformed: reason to: event ].
 	headerIdentifier ifNil: [ ^ self ].
 	graphFrames add: { #records. (recordFrames add: { segmentOrdinal. position. entries. termChecks nextId.
-		hiddenTermsBefore. dictionaryInDoubt. event offset }) }
+		hiddenTermsBefore. dictionaryInDoubt. event offset. hiddenTermsBefore }) }
 ]
 
 { #category : #private }
@@ -881,15 +989,18 @@ GtsV2WireFindings >> resolveTermsFrame: entry in: terms [
 	result := terms addPayload: (entry at: 4) values: [ :digest :length |
 			| octets |
 			octets := block value: digest value: length.
-			octets ifNil: [ unrebuilt add: { digest. length } ].
+			octets ifNil: [
+				unrebuilt add: { digest. length }.
+				forward ifTrue: [ octets := #unread ] ].
 			octets ]
 		inDoubt: (entry at: 5) canonical: (entry at: 6).
 	(unrebuilt anySatisfy: [ :reference | refusedValues includes: reference ])
 		ifTrue: [ refusedTerms add: { segmentOrdinal. entry second } ].
 	result second do: [ :reference |
-		(graphFold noteMissingValue: reference) ifTrue: [
+		((graphFold noteMissingValue: reference) and: [ (entry at: 3) notNil ]) ifTrue: [
 			(frameFindings at: (entry at: 3) ifAbsentPut: [ OrderedCollection new ]) add:
 				(self positionalCode: 19 reason: 26 position: (entry at: 2) count: nil) ] ].
+	(entry at: 3) ifNil: [ "The sealing layer reports the terms of a sealed frame." ^ self ].
 	result first do: [ :problem |
 		(frameFindings at: (entry at: 3) ifAbsentPut: [ OrderedCollection new ]) add:
 			(self positionalCode: (problem caseOf: { [ #ill ] -> [ 24 ]. [ #forward ] -> [ 22 ]. [ #position ] -> [ 23 ] })
@@ -919,14 +1030,15 @@ GtsV2WireFindings >> isEligibleCommit: commit [
 
 { #category : #private }
 GtsV2WireFindings >> firstOpaqueFrameAt: ordinal [
-	"The position of the first frame of a segment, transparent frames apart, whose fold state is opaque (P7, the fold state of a frame), or nil."
+	"The position of the first ordinary frame of a segment that leaves the states after it unavailable, or nil: one whose fold state is opaque or whose link is neither linked nor healed (P3 7.2, clause 3). A parity frame that is not transparent is ordinary and not_content whatever its link."
 	| facts |
 	facts := segmentFacts at: ordinal + 1.
 	^ facts at: #firstOpaque ifAbsent: [
 		| found transparent |
 		transparent := (self transparentFramesAt: ordinal) asSet.
 		found := ((self frameWireFieldsAt: ordinal) detect: [ :fields |
-			(transparent includes: fields first) not and: [ (self foldStateOfFrame: fields at: ordinal) first = 3 ] ] ifNone: [ nil ])
+			(transparent includes: fields first) not and: [
+				(fields fifth between: 1 and: 2) not or: [ (self foldStateOfFrame: fields at: ordinal) first = 3 ] ] ] ifNone: [ nil ])
 			ifNotNil: [ :fields | fields first ].
 		facts at: #firstOpaque put: found.
 		found ]
@@ -934,12 +1046,11 @@ GtsV2WireFindings >> firstOpaqueFrameAt: ordinal [
 
 { #category : #private }
 GtsV2WireFindings >> foldStateOfFrame: fields at: ordinal [
-	"The fold state of a frame of the P7 result, a sealed or keys frame as the sealing layer judged it."
+	"The fold state of a frame of the P7 result, a sealed or keys frame as the sealing layer judged it. One that its link or payload check ended has the state of the wire read."
 	| sealed |
 	sealed := self sealedFrameAt: ordinal position: fields first.
-	sealed ifNil: [ ^ (self wireFoldStateAt: fields second) ifNil: [ #(1) ] ].
-	(sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ]) ifTrue: [
-		^ (self wireFoldStateAt: fields second) ifNil: [ #(1) ] ].
+	(sealed isNil or: [ sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ] ])
+		ifTrue: [ ^ (self wireFoldStateAt: fields second) ifNil: [ #(1) ] ].
 	^ (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ]
 ]
 
@@ -990,18 +1101,33 @@ GtsV2WireFindings >> foldRecords [
 	| subject |
 	subject := self labellingSubject.
 	subject recordFoldFound do: [ :each |
-		| frame offset |
+		| frame offset finding |
 		frame := subject retainedRecordFrames detect: [ :candidate | candidate first = each first and: [ candidate second = each second ] ].
 		offset := frame seventh.
-		(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add:
-			(self positionalCode: each third reason: each fourth position: each second count: nil) ]
+		finding := self positionalCode: each third reason: each fourth position: each second count: nil.
+		"A read with the access forward resolves no referent and anchors no binding (P7 3.7, R17)."
+		(forward and: [ (self stepOf: finding) = 17 ]) ifFalse: [
+			(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add: finding ] ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> adoptBlobFramesOf: replay [
+	"The units and declarations of an opened sealed pack stand with those of the clear frames of the segment (P8-40, P8-63), so where the read opened sealed frames the rebuilds, their findings and the values are those of the replay."
+	self indexValues: ((replay retainedContentAt: segmentOrdinal) at: #values).
+	blobFrames do: [ :frame |
+		| offset |
+		offset := frame fourth.
+		(replay rebuildsAt: offset) ifNotEmpty: [ :records | rebuildRecords at: offset put: records ].
+		(replay blobFindingsAt: offset) do: [ :record | self addUnitFinding: record at: offset ] ].
+	blobFrames := OrderedCollection new
 ]
 
 { #category : #private }
 GtsV2WireFindings >> foldBlobFrames [
 	| result |
+	self labellingSubject == self ifFalse: [ ^ self adoptBlobFramesOf: self labellingSubject ].
 	blobFrames isEmpty ifTrue: [ ^ self ].
-	result := blobFold foldSegment: (blobFrames collect: [ :frame | { frame first. frame second. frame third } ]).
+	result := blobFold foldSegment: (blobFrames collect: [ :frame | { frame first. frame second. frame third. frame sixth } ]).
 	self indexValues: (result at: #values).
 	contents last at: #values put: (result at: #values); at: #rebuilds put: result.
 	blobFrames do: [ :frame |
@@ -1018,24 +1144,34 @@ GtsV2WireFindings >> foldBlobFrames [
 								ifFalse: [ record second = 4 ifTrue: [ #(4) ] ifFalse: [ { 2. record third } ] ] ] } ]) asArray.
 			entry second do: [ :found | self addBlobFinding: found of: frame ] ] ].
 	(result at: #unreferenced) do: [ :at |
-		| frame record |
+		| frame |
 		frame := blobFrames detect: [ :each | each first = at ].
-		record := self positionalCode: 44 reason: nil position: at count: nil.
-		claimSteps at: record put: 14.
-		(frameFindings at: frame fourth ifAbsentPut: [ OrderedCollection new ]) add: record ].
+		self addUnitFinding: (self positionalCode: 44 reason: nil position: at count: nil) at: frame fourth ].
 	blobFrames := OrderedCollection new
 ]
 
 { #category : #private }
 GtsV2WireFindings >> addBlobFinding: found of: frame [
-	"found is { code. reason. count } of a blob rebuild or unit; frame is { position. members. pack. offset. length }."
+	"found is { code. reason. count } of a blob rebuild or unit, a finding of the step UNITS AND VALUES; frame is { position. members. pack. offset. length }."
 	| record |
 	record := (#(13 20) includes: found first)
 		ifTrue: [ self code: found first reason: found second position: frame first offset: frame fourth length: frame fifth count: found third ]
 		ifFalse: [ self positionalCode: found first reason: found second position: frame first count: nil ].
-	found first = 20 ifTrue: [ claimSteps at: record put: 14 ].
-	(found first = 19) ifTrue: [ claimSteps at: record put: 11 ].
-	(frameFindings at: frame fourth ifAbsentPut: [ OrderedCollection new ]) add: record
+	self addUnitFinding: record at: frame fourth
+]
+
+{ #category : #private }
+GtsV2WireFindings >> addUnitFinding: record at: offset [
+	"A finding of the step UNITS AND VALUES at the frame at an offset."
+	claimSteps at: record put: 14.
+	(blobFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add: record.
+	(frameFindings at: offset ifAbsentPut: [ OrderedCollection new ]) add: record
+]
+
+{ #category : #accessing }
+GtsV2WireFindings >> blobFindingsAt: offset [
+	"The findings that the unit index and the rebuilds of the segment gave the frame at an offset."
+	^ blobFindings at: offset ifAbsent: [ #() ]
 ]
 
 { #category : #accessing }
@@ -1078,35 +1214,43 @@ GtsV2WireFindings >> checkClaimsOf: event [
 	claimChecks foldStopped: foldStopped.
 	^ claimChecks observe: event rowsDo: [ :columns | self recordRowsOf: event columns: columns ]
 		classifiedFindingsDo: [ :code :reason :at :count |
-		| record |
-		record := code caseOf: {
-			[ #commit_count_mismatch ] -> [ self positionalCode: 15 reason: nil position: at count: count ].
-			[ #commit_root_mismatch ] -> [ self positionalCode: 16 reason: nil position: at count: nil ].
-			[ #index_claim_failed ] -> [
-				| reasonCode |
-				reasonCode := #('index_head' 'index_root' 'index_offsets' 'index_digest'
-					'index_members' 'index_directory' 'index_locator') indexOf: reason.
-				self positionalCode: 18 reason: reasonCode + 16 position: at count: nil ].
-			[ #malformed_value ] -> [
-				event isIndex
-					ifTrue: [ self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil ]
-					ifFalse: [ self refusedContentFinding: reason of: event base: nil ] ].
-			[ #declared_order_violated ] -> [
-				self positionalCode: 21 reason: nil position: at count: nil ].
-			[ #unsupported_critical ] -> [ self unsupportedCritical: event frameType ].
-			[ #damaged_frame ] -> [
-				self rangedCode: 13 reason: 12 event: event count: nil ] }.
-		(code = #malformed_value or: [ code = #unsupported_critical ]) ifTrue: [ claimSteps at: record put: 11 ].
-		code = #damaged_frame ifTrue: [ claimSteps at: record put: 14 ].
-		code = #index_claim_failed ifTrue: [ claimSteps at: record put: 19 ].
-		(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ]) add: record ]
+		"P7 3.7, R19: the access forward compares the head, the frame count and the range root of a closing index. The unit of a pack member is judged once, by the blob fold (R14)."
+		(code = #damaged_frame or: [
+			forward and: [ code = #index_claim_failed and: [ (#('index_head' 'index_root') includes: reason) not ] ] ])
+			ifFalse: [ self addCommitFinding: code reason: reason position: at count: count to: event ] ]
+]
+
+{ #category : #private }
+GtsV2WireFindings >> addCommitFinding: code reason: reason position: at count: count to: event [
+	"A finding of the checks of the commits and the closing indexes, at the step that produces it."
+	| record |
+	record := code caseOf: {
+		[ #commit_count_mismatch ] -> [ self positionalCode: 15 reason: nil position: at count: count ].
+		[ #commit_root_mismatch ] -> [ self positionalCode: 16 reason: nil position: at count: nil ].
+		[ #index_claim_failed ] -> [
+			| reasonCode |
+			reasonCode := #('index_head' 'index_root' 'index_offsets' 'index_digest'
+				'index_members' 'index_directory' 'index_locator') indexOf: reason.
+			self positionalCode: 18 reason: reasonCode + 16 position: at count: nil ].
+		[ #malformed_value ] -> [
+			self rangedCode: 7 reason: (self malformedReason: reason) event: event count: nil ].
+		[ #declared_order_violated ] -> [
+			self positionalCode: 21 reason: nil position: at count: nil ].
+		[ #unsupported_critical ] -> [ self unsupportedCritical: event frameType ] }.
+	code = #unsupported_critical ifTrue: [ claimSteps at: record put: 11 ].
+	code = #malformed_value ifTrue: [
+		claimSteps at: record put: 11.
+		"An index whose payload is not of its type is not checked, so no later step compares its claims (P5 4.3)."
+		indexClaims removeKey: event offset ifAbsent: [  ] ].
+	code = #index_claim_failed ifTrue: [ claimSteps at: record put: 19 ].
+	(frameFindings at: event offset ifAbsentPut: [ OrderedCollection new ]) add: record
 ]
 
 { #category : #private }
 GtsV2WireFindings >> recordRowsOf: event columns: columns [
 	"The rows of a frame are resolved when the segment ends, against its dictionary, with the hidden prefix a later valid commit lifts."
 	foldStopped ifTrue: [ ^ self ].
-	graphFrames add: { #rows. event frameType. columns. position. event offset. hiddenTermsBefore. dictionaryInDoubt }
+	graphFrames add: { #rows. event frameType. columns. position. event offset. hiddenTermsBefore. dictionaryInDoubt. hiddenTermsBefore }
 ]
 
 { #category : #private }
@@ -1275,8 +1419,10 @@ GtsV2WireFindings >> recordNonFrame: event [
 		ifNil: [ self recordProblem: event into: segment ]
 		ifNotNil: [ :kind | segment add: (self unknown: 84 subject: { 5. kind }) ].
 	event closingClaimFailure ifNotNil: [ :reason |
-		segment add: (self positionalCode: 18 reason: (reason = 'index_offsets' ifTrue: [ 19 ] ifFalse: [ 23 ])
-			position: position count: nil) ]
+		segment add: (self positionalCode: 18 reason: (reason = 'index_offsets' ifTrue: [ 19 ] ifFalse: [ reason = 'snapshot_locator' ifTrue: [ 99 ] ifFalse: [ 23 ] ])
+			position: position count: nil).
+		"P7, STEPS: the claim of a snapshot locator stands at the step of the commits."
+		reason = 'snapshot_locator' ifTrue: [ claimSteps at: segment last put: 13 ] ]
 ]
 
 { #category : #private }
@@ -1326,7 +1472,6 @@ GtsV2WireFindings >> typedPayload: result [
 { #category : #private }
 GtsV2WireFindings >> recordUnknownFrame: event into: records [
 	(newerRegistry and: [ event frame hasUnknownType ]) ifFalse: [ ^ self ].
-	(self readerRegistry >= 2 and: [ #(17 18) includes: event frameType ]) ifTrue: [ ^ self ].
 	event frame hasUnknownCriticalType
 		ifTrue: [ records add: (self unsupportedCritical: event frameType) ]
 		ifFalse: [ records add: (self unknown: 2 subject: { 2. event frameType }) ]
@@ -1419,7 +1564,8 @@ GtsV2WireFindings >> recordParity: event into: records [
 		ifFalse: [
 			self recordPayload: event into: records.
 			(event parityFinding = 'unknown_frame_type' and: [ foldStopped not ]) ifTrue: [
-				records add: (self unknown: 2 subject: #(2 16)) ] ].
+				records add: (self unknown: 2 subject: #(2 16)).
+				claimSteps at: records last put: 11 ] ].
 	event parityShardFindings do: [ :finding |
 		| mismatch reason |
 		mismatch := finding first = 'parity_mismatch'.
@@ -1470,16 +1616,11 @@ GtsV2WireFindings >> option: value [
 
 { #category : #private }
 GtsV2WireFindings >> ordered: findings [
-	^ self ordered: findings parity: false
-]
-
-{ #category : #private }
-GtsV2WireFindings >> ordered: findings parity: parity [
 	| keyed |
 	keyed := findings asArray collect: [ :finding |
 		| at |
 		at := finding fourth.
-		{ self stepOf: finding parity: parity. (at size = 1 ifTrue: [ -1 ] ifFalse: [ at second ]).
+		{ self stepOf: finding. (at size = 1 ifTrue: [ -1 ] ifFalse: [ at second ]).
 			GtsCborWriter encode: finding. finding } ].
 	keyed sort: [ :left :right |
 		left first = right first
@@ -1491,37 +1632,46 @@ GtsV2WireFindings >> ordered: findings parity: parity [
 	^ keyed collect: [ :entry | entry fourth ]
 ]
 
-{ #category : #private }
-GtsV2WireFindings >> stepOf: finding parity: parity [
-	| code |
+{ #category : #ordering }
+GtsV2WireFindings >> stepOf: finding [
+	"The number of the step that produces a finding (P7 3, the steps and the findings each produces). Where the code and the reason do not decide, the check that made the finding has noted its step."
+	| code reason |
 	claimSteps at: finding ifPresent: [ :step | ^ step ].
 	code := finding first.
+	reason := finding second size = 2 ifTrue: [ finding second second ].
 	code <= 3 ifTrue: [ ^ 1 ].
-	(#(8 9) includes: code) ifTrue: [ ^ 2 ].
+	(code between: 8 and: 10) ifTrue: [ ^ 2 ].
 	(#(4 42 43) includes: code) ifTrue: [ ^ 3 ].
 	code = 7 ifTrue: [
-		finding second second = 11 ifTrue: [ ^ 7 ].
+		reason = 11 ifTrue: [ ^ 7 ].
 		^ finding fourth second = 0 ifTrue: [ 3 ] ifFalse: [ 4 ] ].
-	code = 5 ifTrue: [
-		finding second second = 1 ifTrue: [ ^ 7 ].
-		^ parity ifTrue: [ 11 ] ifFalse: [ 4 ] ].
+	code = 5 ifTrue: [ ^ reason = 1 ifTrue: [ 7 ] ifFalse: [ 4 ] ].
 	(#(6 18) includes: code) ifTrue: [ ^ 4 ].
 	(#(11 12) includes: code) ifTrue: [ ^ 5 ].
 	code = 14 ifTrue: [ ^ 6 ].
 	code = 13 ifTrue: [ ^ 7 ].
+	code = 20 ifTrue: [
+		reason = 87 ifTrue: [ ^ 2 ].
+		"An item refused for its depth in the wire framing has no position (P7 1.4)."
+		reason = 100 ifTrue: [ ^ finding fourth size = 1 ifTrue: [ 2 ] ifFalse: [ 7 ] ].
+		reason = 90 ifTrue: [ ^ 11 ].
+		^ reason = 89 ifTrue: [ 14 ] ifFalse: [ 7 ] ].
+	(code between: 30 and: 33) ifTrue: [ ^ 8 ].
+	(#(34 35) includes: code) ifTrue: [ ^ 9 ].
+	code = 36 ifTrue: [ ^ 10 ].
 	code = 21 ifTrue: [ ^ 11 ].
-	(code between: 22 and: 25) ifTrue: [ ^ 16 ].
 	(code between: 15 and: 17) ifTrue: [ ^ 13 ].
+	(#(44 53) includes: code) ifTrue: [ ^ 14 ].
+	((code between: 22 and: 25) or: [ code = 45 ]) ifTrue: [ ^ 16 ].
+	code = 19 ifTrue: [
+		reason = 24 ifTrue: [ ^ 14 ].
+		^ reason = 26 ifTrue: [ 16 ] ifFalse: [ 17 ] ].
+	(#(28 29) includes: code) ifTrue: [ ^ 17 ].
+	code = 26 ifTrue: [ ^ 18 ].
 	(#(40 41) includes: code) ifTrue: [ ^ 20 ].
 	(#(46 48) includes: code) ifTrue: [ ^ 21 ].
-	code = 20 ifTrue: [ ^ finding second second = 87 ifTrue: [ 2 ] ifFalse: [ 7 ] ].
-	(#(44 45) includes: code) ifTrue: [ ^ 14 ].
-	(#(19 28 29) includes: code) ifTrue: [ ^ 17 ].
-	code = 26 ifTrue: [ ^ 18 ].
 	code = 27 ifTrue: [ ^ 22 ].
-	code <= 33 ifTrue: [ ^ 8 ].
-	code <= 35 ifTrue: [ ^ 9 ].
-	^ 10
+	^ GtsV2EnvelopeError signal: 'no step of a read produces the finding ', code printString
 ]
 
 { #category : #accessing }

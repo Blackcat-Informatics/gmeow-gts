@@ -816,3 +816,13 @@ GtsV2NestingBoundTest >> testSoundMetadataFramesPassTheirGrammar [
 			detect: [ :each | each fourth = { 2. row third } ].
 		self assert: (self outcomeOf: frame) equals: self folded ]
 ]
+
+{ #category : #tests }
+GtsV2NestingBoundTest >> testAPinOfAnExecutableNamesAHashAlgorithmOfTheRegistry [
+	"P1 2.7 and P2-62: a pin of an unknown hash algorithm is an unregistered value in a segment that the reader implements, and makes the frame one of an unknown type in a segment of a later version."
+	| payload |
+	payload := #[143 97 97 130 97 97 130 130 9 88 32], (ByteArray new: 32 withAll: 1), (ByteArray new: 14).
+	{ 3 -> (self malformed: 7). 4 -> #(#(#(5 2)) 1 3) } do: [ :row |
+		self assert: (self segment: row key frames: { self frame: 24 content: #[129 1] payload: payload })
+			at: 1 gives: row value label: 'version ', row key printString ]
+]

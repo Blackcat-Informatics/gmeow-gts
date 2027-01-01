@@ -139,33 +139,43 @@ GtsV2PayloadCursor >> readByteStringOfSize: size [
 
 { #category : #parsing }
 GtsV2PayloadCursor >> readText [
-	"Reads a text and answers its UTF-8 bytes."
+	"Reads one text and answers the position of its first octet."
 	| length start |
 	length := self readHead: 3.
 	start := offset.
 	self skip: length.
 	(GtsCborText isValidUtf8: walker bytes from: start to: offset) ifFalse: [
 		GtsV2EnvelopeError signal: 'wrong_type' ].
-	^ walker bytes copyFrom: start to: offset - 1
+	^ start
+]
+
+{ #category : #parsing }
+GtsV2PayloadCursor >> readFlag [
+	| start |
+	start := offset.
+	self readHead: 7.
+	(walker bytes at: start) = 244 ifTrue: [ ^ false ].
+	(walker bytes at: start) = 245 ifTrue: [ ^ true ].
+	^ GtsV2EnvelopeError signal: 'wrong_type'
 ]
 
 { #category : #parsing }
 GtsV2PayloadCursor >> readClosedItem [
-	"Reads one item of the closed grammar of P1 1.4: integers, byte strings, texts, arrays and the two flags."
-	| pending head start |
+	"Reads one item of the closed grammar of P1-10, in the order of its bytes."
+	| pending start head |
 	pending := 1.
 	[ pending > 0 ] whileTrue: [
 		pending := pending - 1.
 		start := offset.
 		head := self nextHead.
-		((head major between: 5 and: 6) or: [
-			head major = 7 and: [ ((walker bytes at: start) between: 244 and: 245) not ] ])
+		(head major between: 5 and: 6) ifTrue: [ GtsV2EnvelopeError signal: 'wrong_type' ].
+		(head major = 7 and: [ ((walker bytes at: start) between: 244 and: 245) not ])
 			ifTrue: [ GtsV2EnvelopeError signal: 'wrong_type' ].
+		head major = 4 ifTrue: [ pending := pending + head argument ].
 		head major = 2 ifTrue: [ self skip: head argument ].
 		head major = 3 ifTrue: [
 			offset := start.
-			self readText ].
-		head major = 4 ifTrue: [ pending := pending + head argument ] ]
+			self readText ] ]
 ]
 
 { #category : #parsing }

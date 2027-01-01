@@ -225,7 +225,7 @@ func (b *resultBuild) readContent() error {
 		if err != nil {
 			return err
 		}
-		b.judgeMemberIndexes(ordinal, content, &out.findings)
+		b.judgeMemberClaims(ordinal, content, &out.findings)
 		out.segments[ordinal] = content
 		runStart := runStarts[ordinal]
 		switch {

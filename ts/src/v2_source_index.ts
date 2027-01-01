@@ -25,6 +25,7 @@ import {
     type TypedKey,
 } from "./v2_summary.js";
 import { contentCode } from "./v2_typed_judge.js";
+import { LAST_KNOWN_TYPE } from "./v2_scope.js";
 
 /** The families of revision 1 (P5-23g). */
 const BINDING = 1;
@@ -43,6 +44,27 @@ const BINDINGS = 6n;
 const SUPPRESS = 7n;
 const FIRST_BLOB = 9n;
 const LAST_BLOB = 13n;
+const SEALED = 18n;
+
+/** Whether a record of the frame type can give a key to the family (P5-23g). */
+function contributes(family: number, type: bigint): boolean {
+    switch (family) {
+        case BINDING:
+            // A value frame declares no blob.
+            return (
+                type === BINDINGS ||
+                (type >= FIRST_BLOB && type <= LAST_BLOB && type !== 11n)
+            );
+        case STATEMENT:
+            return type === REIFIER_BINDINGS || type === ANNOTATIONS;
+        case SUPPRESSION:
+            return type === SUPPRESS;
+        case ADJACENCY:
+            return type >= QUADS && type <= EMPTY_GRAPHS;
+        default:
+            return type === TERMS;
+    }
+}
 
 const REIFIES = "http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies";
 const TWO_64 = 1n << 64n;
@@ -132,8 +154,8 @@ export interface CoveredFrame {
     readonly terms:
         { readonly start: number; readonly end: number } | undefined;
     readonly record: RecordFrame | undefined;
-    /** Whether the content phase left the frame opaque. */
-    readonly opaque: boolean;
+    /** Whether the frame is not folded or stands after a lost item: it gives no key (P5-23h). */
+    readonly unavailable: boolean;
 }
 
 /** What the derivation reads of the segment. */
@@ -253,7 +275,7 @@ export function deriveFrame(
     const type = frame.type;
     const state = (id: bigint, readable = true): TermState => {
         if (id >= frame.reserved) return "unavailable";
-        const kind = dictionary.kinds[dictionary.slot(id)];
+        const kind = dictionary.kindOf(id);
         if (kind === 5 || kind === 7) return "residual";
         return readable ? digests.of(id) : "unavailable";
     };
@@ -285,7 +307,7 @@ export function deriveFrame(
         }
         for (let slot = frame.terms.start; slot < frame.terms.end; slot++) {
             const ordinal = BigInt(slot - frame.terms.start);
-            const id = dictionary.base + BigInt(slot);
+            const id = dictionary.idOf(slot);
             const kind = dictionary.kinds[slot];
             if (family === TYPED_VALUE) {
                 if (kind === 7) emit(ordinal, RESIDUAL_ORDERED);
@@ -352,7 +374,6 @@ export function deriveFrame(
         type <= LAST_BLOB &&
         family === BINDING
     ) {
-        if (frame.opaque) out.complete = false;
         for (const one of inputs.declarations.get(frame.position) ?? []) {
             emit(
                 BigInt(one.member ?? 0),
@@ -454,6 +475,23 @@ export function compareSource(
     const complete = new Set<number>();
     let all = !blocked;
     for (const frame of covered) {
+        const type = frame.type;
+        if (
+            type !== undefined &&
+            type !== SEALED &&
+            type <= LAST_KNOWN_TYPE &&
+            !contributes(claims.family, type)
+        ) {
+            // No record of the frame gives a key, whatever its state: a posting claimed at
+            // its position is false.
+            complete.add(frame.ordinary);
+            continue;
+        }
+        // Such a frame is unavailable as a whole: no posting at it, or missing from it, is judged.
+        if (frame.unavailable) {
+            all = false;
+            continue;
+        }
         const one = deriveFrame(claims.family, frame, inputs);
         for (const [ordinal, derivedKey] of one.keys) {
             derived.add(triple(derivedKey, frame.ordinary, ordinal));

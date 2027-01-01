@@ -136,7 +136,7 @@ GtsV2CanonicalCheck >> decodedOf: spans [
 
 { #category : #items }
 GtsV2CanonicalCheck >> countedPositions [
-	"The positions of the ordinary frames that are opaque or carry a finding that P7 4.6 counts."
+	"The positions of the ordinary frames that are opaque or carry a finding that P7 4.6 counts. A finding of the header is no finding of a frame: at position 0 only the check of the header finds a difference (P7-41)."
 	| counted position |
 	counted := Set new.
 	position := 0.
@@ -149,7 +149,7 @@ GtsV2CanonicalCheck >> countedPositions [
 			event link == #healed ifTrue: [ counted add: position ] ].
 		position := position + 1 ].
 	(report segmentFindingsAt: ordinal) do: [ :record |
-		((record fourth size = 2) and: [ self counts: record ]) ifTrue: [ counted add: record fourth second ] ].
+		((record fourth size = 2) and: [ record fourth second > 0 and: [ self counts: record ] ]) ifTrue: [ counted add: record fourth second ] ].
 	^ counted
 ]
 

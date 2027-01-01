@@ -29,7 +29,7 @@ Suite revision `69f79ebf549811809264768272f4689260a785bd7cfba571a32832b45499e443
 | rust (core through the C ABI) | PF-rollset | 15 | 9 | 6 | not run 6 |
 | rust (core through the C ABI) | PF-stream | 63 | 0 | 63 | not run 63 |
 | python | P1 | 1902 | 1458 | 444 | not run 441; read_result 3 |
-| python | P10 | 336 | 289 | 47 | not run 32; closing_item_findings 14; expected 1 |
+| python | P10 | 336 | 303 | 33 | not run 32; expected 1 |
 | python | P11 | 61 | 44 | 17 | not run 17 |
 | python | P12 | 194 | 73 | 121 | not run 121 |
 | python | P2 | 233 | 28 | 205 | not run 205 |

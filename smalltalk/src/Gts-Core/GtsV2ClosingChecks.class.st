@@ -3,7 +3,7 @@
 Class {
 	#name : #GtsV2ClosingChecks,
 	#superclass : #Object,
-	#instVars : [ 'walker', 'segmentStart', 'indexOffset', 'offsetsSeen', 'locatorSeen', 'damagedRegions' ],
+	#instVars : [ 'walker', 'segmentStart', 'indexOffset', 'offsetsSeen', 'locatorSeen', 'snapshotSeen', 'damagedRegions', 'firstItems', 'itemCount' ],
 	#category : #'Gts-Core'
 }
 
@@ -47,22 +47,29 @@ GtsV2ClosingChecks >> observe: event following: next afterLocator: afterLocator 
 		indexOffset := nil.
 		offsetsSeen := false.
 		locatorSeen := false.
+		snapshotSeen := false.
 		damagedRegions := Dictionary new.
+		firstItems := OrderedCollection with: event.
+		itemCount := 1.
 		^ self ].
+	segmentStart ifNotNil: [
+		itemCount := itemCount + 1.
+		itemCount <= 3 ifTrue: [ firstItems add: event ] ].
 	(segmentStart notNil and: [ event kind = #framingGap and: [ event problem = 'undelimitable_input' ] ]) ifTrue: [
 		damagedRegions at: event offset + 1 put: event end + 1 ].
 	event isIndex ifTrue: [ indexOffset := event offset ].
 	event kind = #offsets ifTrue: [
 		^ self checkOffsets: event following: next afterLocator: afterLocator ].
-	event kind = #locator ifTrue: [ self checkLocator: event following: next ]
+	event kind = #locator ifTrue: [ self checkLocator: event following: next ].
+	event kind = #snapshotLocator ifTrue: [ self checkSnapshotLocator: event following: next ]
 ]
 
 { #category : #validation }
 GtsV2ClosingChecks >> checkOffsets: event following: next afterLocator: afterLocator [
 	| misplaced |
-	misplaced := offsetsSeen or: [ locatorSeen or: [
+	misplaced := offsetsSeen or: [ locatorSeen or: [ snapshotSeen or: [
 		(self endsSegment: next) not and: [
-			next kind ~= #locator or: [ (self endsSegment: afterLocator) not ] ] ] ].
+			next kind ~= #locator or: [ (self endsSegment: afterLocator) not ] ] ] ] ].
 	offsetsSeen := true.
 	misplaced ifTrue: [ ^ event closingProblem: 'unordered_or_repeated' ].
 	self check: event reason: 'index_offsets' if: [ :field |
@@ -72,13 +79,25 @@ GtsV2ClosingChecks >> checkOffsets: event following: next afterLocator: afterLoc
 { #category : #validation }
 GtsV2ClosingChecks >> checkLocator: event following: next [
 	| misplaced |
-	misplaced := locatorSeen or: [ (self endsSegment: next) not ].
+	misplaced := locatorSeen or: [ snapshotSeen or: [ (self endsSegment: next) not ] ].
 	locatorSeen := true.
 	misplaced ifTrue: [ ^ event closingProblem: 'unordered_or_repeated' ].
 	self check: event reason: 'index_locator' if: [ :field |
 		| distance |
 		distance := field locatorDistance.
 		indexOffset isNotNil and: [ distance = (event offset - indexOffset) ] ]
+]
+
+{ #category : #validation }
+GtsV2ClosingChecks >> checkSnapshotLocator: event following: next [
+	"P1 2.6a, in order: the place as the fourth and last item with no closing item before it, the record with its eight-octet distance, then the claim against the observed opener and the dedicated close of P10 QD-3."
+	| misplaced |
+	misplaced := itemCount ~= 4 or: [ offsetsSeen or: [ locatorSeen or: [ (self endsSegment: next) not ] ] ].
+	snapshotSeen := true.
+	misplaced ifTrue: [ ^ event closingProblem: 'unordered_or_repeated' ].
+	self check: event reason: 'snapshot_locator' if: [ :field |
+		field locatorDistance = (event offset + 1 - segmentStart)
+			and: [ GtsV2PublicationClose holdsFor: firstItems before: event offset ] ]
 ]
 
 { #category : #private }

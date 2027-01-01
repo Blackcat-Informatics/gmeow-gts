@@ -21,6 +21,7 @@ enum class ItemKind {
     FRAME,
     OFFSETS,
     LOCATOR,
+    SNAPSHOT_LOCATOR,
     OPAQUE,
     ;
 
@@ -51,6 +52,7 @@ enum class ClosingReason {
     INCONSISTENT_COUNTS,
     INDEX_OFFSETS,
     INDEX_LOCATOR,
+    SNAPSHOT_LOCATOR,
     ;
 
     val text: String get() = name.lowercase()
@@ -84,7 +86,7 @@ private fun startsWith(data: WireBytes, prefix: ByteArray, offset: Long): Boolea
     return prefix.indices.all { data[offset + it] == prefix[it] }
 }
 
-private fun shortestHeadSize(count: ULong?): Int {
+internal fun shortestHeadSize(count: ULong?): Int {
     if (count == null) return 0
     if (count < 24uL) return 1
     for (width in intArrayOf(1, 2, 4)) {
@@ -122,13 +124,14 @@ fun classifyItemAt(data: WireBytes, offset: Long, end: Long, registryVersion: UL
     if (tag == 3uL) return Item(ItemKind.LOCATOR, offset, end)
     if (tag == 4uL) return Item(ItemKind.OFFSETS, offset, end)
     if (tag == 0uL) return Item(ItemKind.OPAQUE, offset, end, ItemReason.UNREGISTERED_VALUE)
+    if (tag == SNAPSHOT_LOCATOR && readerRegistry >= 3uL && registryVersion >= 3uL) return Item(ItemKind.SNAPSHOT_LOCATOR, offset, end)
     return Item(ItemKind.OPAQUE, offset, end, unreadKind(tag, registryVersion, readerRegistry), tag)
 }
 
-/** The item kind `snapshot_locator` of registry version 3, which this reader does not read. */
+/** The item kind `snapshot_locator` of registry version 3 (P1 2.6a). */
 private const val SNAPSHOT_LOCATOR = 6uL
 
-/** The reason of an item whose kind this reader does not read, in a segment of `registryVersion` (P2-57, P2-64). */
+/** The reason of an opaque item of a kind, in a segment of `registryVersion` (P2-57, P2-64). */
 internal fun unreadKind(tag: ULong, registryVersion: ULong, readerRegistry: ULong): ItemReason {
     val known = tag == SNAPSHOT_LOCATOR && readerRegistry >= 3uL
     return when {
@@ -193,10 +196,11 @@ private fun offsetsHold(data: WireBytes, items: List<Span>, position: Int): Bool
     return holds && count == position
 }
 
+/** The distance of a `locator` or a `snapshot_locator`, both written in the eight-byte form (P1 2.6, 2.6a). */
 private fun locatorDistance(data: WireBytes, item: Item): ULong {
     val decoder = Decoder(data, item.offset)
     decoder.record(2)
-    decoder.uint(minimum = 3uL, maximum = 3uL)
+    decoder.uint()
     val offset = decoder.offset
     if (data.octet(offset) != 0x1B) {
         decoder.uint()
@@ -225,11 +229,16 @@ fun checkClosingGrammar(data: WireBytes, item: Item) {
 fun checkClosingItems(data: WireBytes, items: List<Span>): List<ClosingFinding> =
     checkClosingItems(data, items, DEFAULT_READER_REGISTRY)
 
-fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong): List<ClosingFinding> {
+fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong): List<ClosingFinding> =
+    checkClosingItems(data, items, registry, emptyList())
+
+/** As above, with the payload observations of `frames`, by which a capacity refusal withholds a publication check (P1 2.6a). */
+internal fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong, frames: List<WireFrame>): List<ClosingFinding> {
     var lastIndex: Long? = null
     val results = ArrayList<ClosingFinding>()
     var offsetsSeen = false
     var locatorSeen = false
+    var snapshotSeen = false
     for ((position, item) in items.withIndex()) {
         val final = position == items.size - 1
         val kind = (item as? Item)?.kind
@@ -237,7 +246,7 @@ fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong): List
             lastIndex = item.offset
         } else if (kind == ItemKind.OFFSETS) {
             val followedOnlyByLocator = position == items.size - 2 && (items.last() as? Item)?.kind == ItemKind.LOCATOR
-            val misplaced = offsetsSeen || locatorSeen || !(final || followedOnlyByLocator)
+            val misplaced = offsetsSeen || locatorSeen || snapshotSeen || !(final || followedOnlyByLocator)
             offsetsSeen = true
             if (misplaced) {
                 results.add(ClosingFinding(position, ClosingReason.UNORDERED_OR_REPEATED))
@@ -249,7 +258,7 @@ fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong): List
                 results.add(ClosingFinding(position, ClosingReason.of(error.reason)))
             }
         } else if (kind == ItemKind.LOCATOR) {
-            val misplaced = locatorSeen || !final
+            val misplaced = locatorSeen || snapshotSeen || !final
             locatorSeen = true
             if (misplaced) {
                 results.add(ClosingFinding(position, ClosingReason.UNORDERED_OR_REPEATED))
@@ -259,6 +268,23 @@ fun checkClosingItems(data: WireBytes, items: List<Span>, registry: ULong): List
                 val distance = locatorDistance(data, item)
                 if (distance == 0uL || lastIndex == null || distance > item.offset.toULong() || item.offset - distance.toLong() != lastIndex) {
                     results.add(ClosingFinding(position, ClosingReason.INDEX_LOCATOR))
+                }
+            } catch (error: WireError) {
+                results.add(ClosingFinding(position, ClosingReason.of(error.reason)))
+            }
+        } else if (kind == ItemKind.SNAPSHOT_LOCATOR) {
+            // P1 2.6a: the fourth and last item of its segment, with no earlier closing item.
+            val misplaced = position != SNAPSHOT_POSITION || !final || offsetsSeen || locatorSeen || snapshotSeen
+            snapshotSeen = true
+            if (misplaced) {
+                results.add(ClosingFinding(position, ClosingReason.UNORDERED_OR_REPEATED))
+                continue
+            }
+            try {
+                // The refusal of a root for its depth is not settled here; one that its grammar overrules refuses nothing.
+                val refused = frames.any { it.position == 1 && payloadRefused(it) && it.payload.refused?.let { deep -> snapshotFails(deep.view) } != true }
+                if (!publicationHolds(data, items, locatorDistance(data, item as Item), refused)) {
+                    results.add(ClosingFinding(position, ClosingReason.SNAPSHOT_LOCATOR))
                 }
             } catch (error: WireError) {
                 results.add(ClosingFinding(position, ClosingReason.of(error.reason)))

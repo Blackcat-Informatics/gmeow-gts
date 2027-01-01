@@ -352,7 +352,7 @@ export type InnerReason =
 /**
  * A sealed inner record of P8 6.6, judged by its grammar: the inner type, the content record,
  * the decoded length, the payload digest, the storage and the payload. `codec` is `undefined`
- * for `stored_plain`.
+ * for `stored_plain`, and the tag itself for a storage that the reader does not hold.
  */
 export interface InnerRecord {
     innerType: bigint;
@@ -373,13 +373,13 @@ export interface InnerRecord {
  * is `unknown` and gives no violation (P8-32); its content is skipped as an item. A storage tag
  * that the reader does not hold is then the `codec` of the record, which step 9 does not hold
  * either. A reader of registry version 3 or later refuses a record whose first item deeper than
- * the nesting limit is not preceded by a violation (`nesting_depth`; P8 7.2, DEPTH).
+ * the nesting limit is not preceded by a violation (`too_deep`; P8 7.2, DEPTH).
  */
 export type InnerParse =
     | { tag: "record"; record: InnerRecord }
     | { tag: "unknown"; record: InnerRecord }
     | { tag: "malformed"; reason: InnerReason }
-    | { tag: "nesting_depth" };
+    | { tag: "too_deep" };
 
 /** The inner record at the start of `bytes`, and whether the reader holds its type and storage. */
 function innerFields(
@@ -490,10 +490,11 @@ export function parseSealedInner(
             );
         } catch (failure) {
             if (!(failure instanceof HeaderError)) throw failure;
+            // A violation that the bytes before the refused item decide stands.
             if (failure.offset < refused)
                 return { tag: "malformed", reason: failure.reason };
         }
-        return { tag: "nesting_depth" };
+        return { tag: "too_deep" };
     }
     let parsed: ReturnType<typeof innerFields>;
     try {

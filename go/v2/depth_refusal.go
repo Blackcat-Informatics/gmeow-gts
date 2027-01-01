@@ -104,13 +104,13 @@ func (s *Segment) settleInspected(reader uint64) {
 	}
 	retained := make(map[*Frame][]byte)
 	if s.Opener.Registry >= 3 {
-		// The payloads that decide the state of the fold are a summary and, in a newer
-		// segment, a content frame. Both stand in segments that keep them.
+		// The payloads that decide the state of the fold are a summary, a source index and, in
+		// a newer segment, a content frame. They all stand in segments that keep them.
 		for _, entry := range s.ordinary {
 			retained[entry.frame] = entry.decoded
 		}
 	}
-	for _, item := range s.Items {
+	for position, item := range s.Items {
 		f := item.Frame
 		if f == nil {
 			continue
@@ -118,7 +118,7 @@ func (s *Segment) settleInspected(reader uint64) {
 		if f.depth != nil {
 			r.settle(f)
 			if f.Payload.State == Verified {
-				f.Malformed = r.inspectedFailure(f)
+				f.Malformed = r.inspectedFailure(f, position)
 			}
 			f.Payload.Decoded = nil
 		}
@@ -129,8 +129,9 @@ func (s *Segment) settleInspected(reader uint64) {
 	}
 }
 
-// inspectedFailure is the first typed failure of a frame whose refusal does not stand.
-func (r *segmentFold) inspectedFailure(f *Frame) Reason {
+// inspectedFailure is the first typed failure of the frame at position, whose refusal does not
+// stand.
+func (r *segmentFold) inspectedFailure(f *Frame, position int) Reason {
 	switch f.Type {
 	case keysType:
 		if declared := newSegmentKeyTable(r.graph.newer).declaration(f); declared != nil {
@@ -138,7 +139,10 @@ func (r *segmentFold) inspectedFailure(f *Frame) Reason {
 		}
 		return ""
 	case certificationType:
-		return checkCertificationFrame(f)
+		if failure := checkCertification(r.segment.Items[0], r.segment.Opener, position, f.Payload.Decoded); failure != nil {
+			return failure.reason
+		}
+		return ""
 	}
 	if failure := r.judgePayload(f, f.Payload.Decoded); failure != nil {
 		return failure.reason
@@ -147,19 +151,16 @@ func (r *segmentFold) inspectedFailure(f *Frame) Reason {
 }
 
 // pass advances the state on which a later refusal depends past a frame: the count of
-// the terms defined, the interval that a summary admits, and the end of the fold at a
-// critical value of a newer version.
+// the terms defined, the interval that a summary or a source index admits, and the end of
+// the fold at a critical value of a newer version.
 func (r *segmentFold) pass(f *Frame, decoded []byte) {
 	newer := r.graph.newer
 	judged := envelopeHolds(f) && f.Link != Broken && f.Payload.State == Verified
 	switch {
 	case r.stopped || !f.typeKnown || f.Type == 0:
-	case f.Type == summaryType && min(r.segment.Opener.Registry, r.build.registry) >= 3:
-		if !judged {
-			return
-		}
-		if end, failure := r.checkSummary(f, decoded); failure == nil {
-			r.covered = end
+	case (f.Type == summaryType || f.Type == sourceIndexType) && heldFrameType(f.Type, min(r.segment.Opener.Registry, r.build.registry)):
+		if judged {
+			r.judgeCovering(f, decoded, &r.covered)
 		}
 	case f.Type > lastRegisteredFrame:
 		r.stopped = newer && f.flagsKnown && f.Critical && !heldFrameType(f.Type, r.build.registry)
@@ -186,7 +187,7 @@ func (r *segmentFold) failsBefore(f *Frame, prefix []byte) bool {
 		return false
 	}
 	switch f.Type {
-	case keysType, certificationType, sourceIndexType:
+	case keysType, certificationType:
 		// The grammar names every item, none as deep as the limit.
 		return true
 	}
@@ -203,21 +204,19 @@ func (r *segmentFold) judgePayload(f *Frame, payload []byte) *contentFailure {
 	switch {
 	case f.isIndex():
 		return checkIndexPayload(payload, registry, reader, f.structural, r.stopped)
-	case f.stringIndex:
+	case kind > lastRegisteredFrame && !heldFrameType(kind, min(registry, reader)):
+	case kind == snapshotType:
+		return checkSnapshot(payload)
+	case kind == summaryType || kind == sourceIndexType:
+		covered := r.covered
+		return r.judgeCovering(f, payload, &covered)
+	case kind == executableType:
+		return checkExecutable(f.Content, payload, f.DecodedLength, newer)
+	case kind == stringIndexType:
 		if _, failure = checkStringIndexRecord(f.Content, newer); failure == nil {
 			_, failure = checkStringIndexPayload(payload)
 		}
 	case kind > lastRegisteredFrame:
-		switch {
-		case min(registry, reader) < 3:
-		case kind == snapshotType:
-			return checkSnapshotFrame(f.Content, payload)
-		case kind == summaryType:
-			_, failure = r.checkSummary(f, payload)
-			return failure
-		case kind == executableType:
-			return checkP12Frame(kind, f.Content, payload, f.DecodedLength, newer)
-		}
 	case !f.contentWithinCapacity:
 	case kind == 1:
 		_, failure = decodeTerms(f.Content, payload, r.graph.next, r.graph.budget, newer)
@@ -231,15 +230,33 @@ func (r *segmentFold) judgePayload(f *Frame, payload []byte) *contentFailure {
 	return failure
 }
 
+// judgeCovering returns the first failure of a summary or a source index, and admits its
+// interval to covered when it has none (P5-23a, P5-23g).
+func (r *segmentFold) judgeCovering(f *Frame, payload []byte, covered *coveredIntervals) *contentFailure {
+	newer := r.segment.Opener.Registry > r.build.registry
+	if f.Type == summaryType {
+		_, failure := covered.checkSummary(f.Content, payload, f.DecodedLength, r.ordinary, newer)
+		return failure
+	}
+	_, failure := covered.checkSourceIndex(f.Content, payload, r.ordinary, newer)
+	return failure
+}
+
 // settleSealed settles the refusal of the inner frame of a sealed frame. One that
-// stands is the outcome of the sealed frame (P8 section 7.2, DEPTH).
+// stands is the outcome of the sealed frame (P8 section 7.2, DEPTH). The inner frame keeps its
+// type, and an inner terms frame the ids of its runs.
 func (r *segmentFold) settleSealed(out sealedFrameOutcome) sealedFrameOutcome {
 	if out.frame == nil || out.frame.depth == nil {
 		return out
 	}
 	r.settle(out.frame)
 	if out.frame.Payload.State == Unchecked {
-		return depthRefusedSealed()
+		refused := depthRefusedSealed()
+		refused.innerType = out.innerType
+		if out.frame.Type == 1 {
+			refused.terms = out.frame.Content
+		}
+		return refused
 	}
 	return out
 }

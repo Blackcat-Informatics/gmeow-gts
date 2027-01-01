@@ -153,7 +153,7 @@ def stream_point(
             # Its frames enter the file result. Arrivals end at the open boundary.
             wire = admitted.wire(prefix)
         collector = ArrivalCollector(data=boundary_bytes)
-        read = _fold_content(prefix, admitted, wire, collector)
+        read = _fold_content(prefix, admitted, wire, collector, open_end=not end)
         file = file_result(read, prefix, capacity)
         if boundary and boundary < len(prefix):
             # Only items decided by the last completed boundary enter the listing.

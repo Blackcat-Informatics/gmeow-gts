@@ -11,9 +11,8 @@ package v2
 // and the fields of every variant, of which only the fields that its tag names are
 // meaningful.
 //
-// Encode (readresult_encode.go) and DecodeReadResult (readresult_decode.go) are the
-// two directions of the deterministic encoding of these records, which the corpus
-// records as the hexadecimal of each `read_result`.
+// Encode (readresult_encode.go) gives the deterministic encoding of these records, which
+// the corpus records as the hexadecimal of each `read_result`.
 
 // ReadersClaim is a value of readers_claim: the generations the reader reads.
 type ReadersClaim uint64
@@ -424,4 +423,7 @@ type FrameResult struct {
 	Fold       FoldRecord
 	Rebuilds   []RebuildResult
 	Findings   []Finding
+	// refusedBeforeContent is true when a check before the content phase gave the frame its
+	// malformed_value. The result of a forward read withdraws any later one at P8-28.
+	refusedBeforeContent bool
 }

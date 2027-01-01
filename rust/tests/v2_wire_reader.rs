@@ -1911,6 +1911,18 @@ fn an_incomplete_item_before_a_parity_frame_is_a_damaged_region_and_not_a_torn_t
         segment.framing_failure.map(|failure| failure.reason),
         Some(FramingReason::TornTail)
     );
+    // The region and the parity frame count two items, which the limit must admit (P1 6.7).
+    let counted = u64::try_from(read.segments[0].items.len() + 3).unwrap();
+    for (items_per_read, resumptions) in [(counted, 1), (counted - 1, 0)] {
+        let limited = read_wire(
+            &input,
+            ReadCapacity {
+                items_per_read,
+                ..ReadCapacity::default()
+            },
+        );
+        assert_eq!(limited.segments[1].resumptions.len(), resumptions);
+    }
 }
 
 /// The stage 1 judgement of the in-order frame at `position` in the first segment of `name`.

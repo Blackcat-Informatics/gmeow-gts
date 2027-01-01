@@ -6,17 +6,20 @@
 //! the grammar of one decoded payload.
 
 use super::{
-    attachments::{check_content, BLOB, EXTERNAL},
+    attachments::{check_content, decode_external, BLOB, EXTERNAL},
     frame::{
         holds_string_index, holds_structural_index, last_frame_type, EXECUTABLE, SNAPSHOT,
-        STRING_INDEX, STRUCTURAL_INDEX, SUMMARY,
+        SOURCE_INDEX, STATE_PAGE, STRING_INDEX, STRUCTURAL_INDEX, STRUCTURAL_REGISTRY_VERSION,
+        SUMMARY,
     },
-    operations, string_index, summary, Decoder, HeaderError, MalformedReason,
+    operations,
+    rdf::terms_content,
+    string_index, summary, Decoder, HeaderError, MalformedReason,
 };
 
-const BINDINGS: u64 = 6;
-const SUPPRESSION: u64 = 7;
-const TERMS: u64 = 1;
+pub(super) const BINDINGS: u64 = 6;
+pub(super) const SUPPRESSION: u64 = 7;
+pub(super) const TERMS: u64 = 1;
 const ROWS: u64 = 2;
 const EMPTY_GRAPHS: u64 = 5;
 const RECIPE: u64 = 10;
@@ -36,6 +39,11 @@ const BLOCK_SIZES: [u64; 7] = [4, 7, 2, 4, 6, 2, 3];
 /// (see [`unknown_code`]). `content` is the content record of the frame: a failure of its values is
 /// decided before any payload byte and is reported at offset 0. The checks that need the whole
 /// payload (the count of records, the pairs of triple leaves) are not part of it.
+///
+/// In a segment above the reader's version, a value that the reader does not know is returned at its
+/// place as `unregistered_value`, and [`later_value`] tells it from a malformed one (P2-62). Such a
+/// value is no failure of its own, so it does not replace the refusal of a payload that is cut off
+/// (P1 6.3a), and the checker of the index judges the one of an index.
 pub(super) fn typed_failure(
     frame_type: u64,
     decoded: &[u8],
@@ -44,162 +52,135 @@ pub(super) fn typed_failure(
     registry: u64,
     reader: u64,
 ) -> Option<HeaderError> {
-    match content_walk(frame_type, content, registry, reader) {
-        Err(WalkStop::Failure(failure)) => {
-            return Some(HeaderError {
-                reason: failure.reason,
-                offset: 0,
-            })
-        }
-        Err(WalkStop::Silent) => return None,
-        Ok(()) => {}
+    let undecided = registry > reader
+        && (cutoff < decoded.len() || matches!(frame_type, INDEX | STRUCTURAL_INDEX));
+    first_failure(frame_type, decoded, content, cutoff, registry, reader)
+        .filter(|&failure| !(undecided && later_value(frame_type, content, decoded, failure)))
+}
+
+/// The first failure of the walk of [`typed_failure`], an unknown value of a later version included.
+fn first_failure(
+    frame_type: u64,
+    decoded: &[u8],
+    content: &[u8],
+    cutoff: usize,
+    registry: u64,
+    reader: u64,
+) -> Option<HeaderError> {
+    if let Some(failure) = content_failure(frame_type, content, registry, reader) {
+        return Some(HeaderError {
+            offset: 0,
+            ..failure
+        });
     }
     let prefix = &decoded[..cutoff.min(decoded.len())];
-    let mut walk = RecordWalk {
-        data: prefix,
-        offset: 0,
-        registry,
-        reader,
-    };
+    let complete = cutoff >= decoded.len();
+    // INVARIANT: each item before `cutoff` is complete up to it, so a judge of the cut payload runs
+    // out of bytes only at `cutoff` itself, and a failure at an earlier offset is decided.
+    let stands = |failure: &HeaderError| complete || failure.offset < cutoff;
+    let mut walk = RecordWalk::new(prefix, registry, reader);
     let walked = match frame_type {
-        BINDINGS => walk.bindings(),
-        SUPPRESSION => walk.suppressions(),
-        TERMS => walk.terms(),
-        ROWS..=EMPTY_GRAPHS => walk.rows(frame_type),
-        RECIPE | VALUE => walk.entries(),
-        PACK => walk.pack(),
-        INDEX => walk.index(false),
-        STRUCTURAL_INDEX if holds_structural_index(registry, reader) => walk.index(true),
         SUMMARY if holds_structural_index(registry, reader) => {
             return summary::check_prefix(prefix, decoded.len())
                 .err()
-                .filter(|failure| {
-                    failure.offset < cutoff && !is_newer_value(*failure, prefix, registry, reader)
-                });
+                .filter(stands)
         }
         STRING_INDEX if holds_string_index(registry, reader) => {
-            return string_index::check_payload(prefix)
-                .err()
-                .filter(|failure| failure.offset < cutoff);
+            return string_index::check_payload(prefix).err().filter(stands)
         }
         // A descriptor that holds no too-deep item is judged whole in the content phase.
-        EXECUTABLE if holds_structural_index(registry, reader) && cutoff < decoded.len() => {
-            return operations::shallow_descriptor_failure(decoded, cutoff);
+        EXECUTABLE if holds_structural_index(registry, reader) && !complete => {
+            return operations::shallow_descriptor_failure(decoded, cutoff)
         }
         SNAPSHOT if holds_structural_index(registry, reader) => {
-            return snapshot_failure(decoded, cutoff);
+            return snapshot_failure(prefix).filter(stands)
         }
-        _ => return None,
+        _ => walk.payload(frame_type)?,
     };
     match walked {
         Err(WalkStop::Failure(failure)) => Some(failure),
         // A byte after the one item of the payload stands before the too-deep item, and before the
         // counts, which need the whole payload.
-        Ok(()) if cutoff < decoded.len() => Some(walk.trailing()),
+        Ok(()) if !complete => Some(walk.trailing()),
         Err(WalkStop::Silent) | Ok(()) => None,
     }
 }
 
-/// The walk of the content record of a frame of `frame_type`; a type without a rule on the values
-/// of its record passes.
-fn content_walk(
+/// Whether the count of a content record is below its least value, which is judged before the
+/// payload: `entry_count` of a recipe (P4-16) and of a value (P4-17).
+fn short_count(frame_type: u64, content: &[u8]) -> bool {
+    let (arity, least) = if frame_type == RECIPE { (4, 2) } else { (3, 1) };
+    let mut fields = Decoder::new(content, 0);
+    let mut count = || {
+        fields.record(arity)?;
+        for _ in 1..arity {
+            fields.closed_item()?;
+        }
+        fields.uint()
+    };
+    count().is_ok_and(|count| count < least)
+}
+
+/// The first failure of a value of the content record of a frame of `frame_type`, with its offset in
+/// the record; a type without a rule on the values of its record has none. The `id_base` of a
+/// `terms` record is compared with the expected base by the caller that knows it (P3-6).
+fn content_failure(
     frame_type: u64,
     content: &[u8],
     registry: u64,
     reader: u64,
-) -> Result<(), WalkStop> {
-    let mut record = RecordWalk {
-        data: content,
-        offset: 0,
-        registry,
-        reader,
-    };
-    match frame_type {
-        TERMS => record.terms_content(),
+) -> Option<HeaderError> {
+    let mut record = RecordWalk::new(content, registry, reader);
+    let walked = match frame_type {
+        TERMS => {
+            let base = stated_base(content)?;
+            return terms_content(content, u128::from(base)).err();
+        }
         ROWS..=EMPTY_GRAPHS => record.rows_content(frame_type),
         PACK => record.pack_content(),
-        RECIPE | VALUE => check_content(frame_type, content)
-            .map_err(|failure| content_stop(failure, frame_type, content, registry, reader)),
+        RECIPE | VALUE => {
+            return check_content(frame_type, content).err().or_else(|| {
+                short_count(frame_type, content).then_some(HeaderError {
+                    reason: MalformedReason::OutOfRange,
+                    offset: 0,
+                })
+            })
+        }
+        BLOB => return check_content(frame_type, content).err(),
+        EXTERNAL => return decode_external(content).err(),
         STRING_INDEX if holds_string_index(registry, reader) => {
-            string_index::check_content(content)
-                .map(drop)
-                .map_err(|failure| content_stop(failure, frame_type, content, registry, reader))
+            return string_index::check_content(content).err()
         }
         EXECUTABLE if holds_structural_index(registry, reader) => {
-            operations::check_executable_revision(content, registry > reader)
-                .map_err(|failure| content_stop(failure, frame_type, content, registry, reader))
+            return operations::check_executable_revision(content, registry > reader).err()
         }
-        _ => Ok(()),
+        _ => return None,
+    };
+    match walked {
+        Err(WalkStop::Failure(failure)) => Some(failure),
+        Err(WalkStop::Silent) | Ok(()) => None,
     }
 }
 
-/// Whether `failure` of the bytes `data` is that of a code that only a registry version above the
-/// reader's may hold. A code below the lower bound of its enumeration is malformed in every
-/// version (P2-62, P2-63).
-fn is_newer_value(failure: HeaderError, data: &[u8], registry: u64, reader: u64) -> bool {
-    registry > reader
-        && failure.reason == MalformedReason::UnregisteredValue
-        && !is_below_lower_bound(failure, data)
-}
-
-/// Whether the code of `data` that `failure` names is 0, which is below the lower bound of every
-/// enumeration (P2-63).
-pub(super) fn is_below_lower_bound(failure: HeaderError, data: &[u8]) -> bool {
-    data.get(failure.offset) == Some(&0)
-}
-
-/// Whether the byte `offset` of the content record of a frame of `frame_type` is the tag of a media
-/// type, an option to which no registry version adds a tag (P2-66). The member of a string index is
-/// judged as any other enumeration (P2-62).
-pub(super) fn is_option_tag(frame_type: u64, offset: usize) -> bool {
-    match frame_type {
-        // The media type is the one enumeration of these records.
-        BLOB | RECIPE => true,
-        // The algorithm of the name stands first, after the heads of the record and of the name.
-        EXTERNAL => offset > 2,
-        _ => false,
-    }
-}
-
-/// How a failure of a value of the content record of a frame of `frame_type` ends the walk. A code
-/// that only a later registry version may hold is not judged (P1 2.7).
-fn content_stop(
-    failure: HeaderError,
-    frame_type: u64,
-    content: &[u8],
-    registry: u64,
-    reader: u64,
-) -> WalkStop {
-    if is_newer_value(failure, content, registry, reader)
-        && !is_option_tag(frame_type, failure.offset)
-    {
-        WalkStop::Silent
-    } else {
-        WalkStop::Failure(HeaderError {
-            offset: 0,
-            ..failure
-        })
-    }
+/// The `id_base` that the content record of a `terms` frame states.
+fn stated_base(content: &[u8]) -> Option<u64> {
+    let mut record = Decoder::new(content, 0);
+    record.record(4).and_then(|()| record.uint()).ok()
 }
 
 /// Whether the content record of a `terms` frame states an id base other than `expected_base`
 /// (P3-6).
-pub(super) fn id_base_differs(content: &[u8], expected_base: u64) -> bool {
-    let mut record = Decoder::new(content, 0);
-    record
-        .record(4)
-        .and_then(|()| record.uint())
-        .is_ok_and(|base| base != expected_base)
+pub(super) fn id_base_differs(content: &[u8], expected_base: u128) -> bool {
+    stated_base(content).is_some_and(|base| u128::from(base) != expected_base)
 }
 
 /// The first failure of the decoded payload of a `snapshot`, `E([role, body])` (P10 4.1): exactly
 /// one two-element record, a role from 1 to 3 (`unregistered_value` otherwise) and one item of the
-/// closed grammar of P1 1.1 as its body, with nothing after it (`wrong_length`). The body nests to
-/// the bound (P1 1.1): when an item of it is too deep (`cutoff` before the end), the walk covers
-/// the bytes before that item, and a failure that they decide stands (P1 6.3a).
-fn snapshot_failure(decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
-    let complete = cutoff >= decoded.len();
-    let mut walk = Decoder::new(&decoded[..cutoff.min(decoded.len())], 0);
+/// closed grammar of P1 1.1 as its body, with nothing after it (`wrong_length`). When an item is too
+/// deep, `prefix` ends at its first byte, and the caller keeps each violation that the bytes before
+/// it decide (P1 6.3a).
+fn snapshot_failure(prefix: &[u8]) -> Option<HeaderError> {
+    let mut walk = Decoder::new(prefix, 0);
     let mut judge = || {
         walk.record(2)?;
         let unregistered = walk.error(MalformedReason::UnregisteredValue);
@@ -209,9 +190,7 @@ fn snapshot_failure(decoded: &[u8], cutoff: usize) -> Option<HeaderError> {
         walk.closed_item()?;
         walk.end()
     };
-    judge()
-        .err()
-        .filter(|failure| complete || failure.offset < cutoff)
+    judge().err()
 }
 
 /// How the walk of a payload ends early.
@@ -229,6 +208,8 @@ struct RecordWalk<'a> {
     registry: u64,
     /// The registry version that the reader implements.
     reader: u64,
+    /// The offset of the option tag that ended the walk as an unknown one.
+    option_tag: Option<usize>,
 }
 
 /// Registry versions for frame types added after version 1 (P2 §9b).
@@ -242,16 +223,19 @@ pub(super) const fn frame_type_since(code: u64) -> u64 {
 
 /// Judges a code above the last code of registry version 1 in a segment of registry version
 /// `segment`, for a reader that implements `reader` (P1 2.7). `introduced` is the version that
-/// registers the code, or 0 when none does. A segment above the reader's version decides nothing,
-/// and neither does a code that the segment's own version registers and the grammar does not read
-/// (`None`). Otherwise the code is `forbidden_combination` when a later version that the reader
-/// implements registers it, and `unregistered_value` when none does.
+/// registers the code, or 0 when none does. In a segment above the reader's version the code is
+/// `unregistered_value`, which [`later_value`] reads as a value of a later version. A code that the
+/// segment's own version registers and the grammar does not read decides nothing (`None`).
+/// Otherwise the code is `forbidden_combination` when a later version that the reader implements
+/// registers it, and `unregistered_value` when none does.
 pub(super) const fn unknown_code(
     segment: u64,
     reader: u64,
     introduced: u64,
 ) -> Option<MalformedReason> {
-    if segment > reader || (introduced != 0 && introduced <= segment) {
+    if segment > reader {
+        Some(MalformedReason::UnregisteredValue)
+    } else if introduced != 0 && introduced <= segment {
         None
     } else if introduced != 0 && introduced <= reader {
         Some(MalformedReason::ForbiddenCombination)
@@ -265,7 +249,70 @@ fn stop(reason: MalformedReason, offset: usize) -> WalkStop {
     WalkStop::Failure(HeaderError { reason, offset })
 }
 
-impl RecordWalk<'_> {
+/// Whether the failure `error` of a value of the record `content` or of the decoded `payload` of a
+/// frame of type `kind` is a value that a later registry version may register, so that a segment
+/// above the reader's version makes the frame one of unknown type (P2-62). A code below the lower
+/// bound of its enumeration is none (P2-63), and neither is the role of a snapshot (P10 4.1) or an
+/// option tag, to which no version adds one (P2-66). The option of the member of a `string_index` is
+/// judged as any other enumeration.
+pub(super) fn later_value(kind: u64, content: &[u8], payload: &[u8], error: HeaderError) -> bool {
+    if error.reason != MalformedReason::UnregisteredValue || kind == SNAPSHOT {
+        return false;
+    }
+    // INVARIANT: the question arises only in a segment above the reader's version, so each walk
+    // below reads the record as one of such a segment.
+    let (registry, reader) = (u64::MAX, STRUCTURAL_REGISTRY_VERSION);
+    // The content record is judged before the payload, so its unregistered code is the failure.
+    if let Some(record) = content_failure(kind, content, registry, reader) {
+        let option = match kind {
+            // The media type is the one enumeration of these records.
+            BLOB | RECIPE => true,
+            // The algorithm of the name stands first, after the heads of the record and the name.
+            EXTERNAL => record.offset > 2,
+            _ => false,
+        };
+        return record.reason == MalformedReason::UnregisteredValue
+            && !option
+            && content.get(record.offset) != Some(&0);
+    }
+    if matches!(kind, STATE_PAGE | SOURCE_INDEX) {
+        return content.get(error.offset) != Some(&0);
+    }
+    let mut walk = RecordWalk::new(payload, registry, reader);
+    let _ended = walk.payload(kind);
+    walk.option_tag != Some(error.offset) && payload.get(error.offset) != Some(&0)
+}
+
+impl<'a> RecordWalk<'a> {
+    /// A walk from the first byte of `data`, in a segment of version `registry`.
+    fn new(data: &'a [u8], registry: u64, reader: u64) -> Self {
+        Self {
+            data,
+            offset: 0,
+            registry,
+            reader,
+            option_tag: None,
+        }
+    }
+
+    /// The walk of the decoded payload of a frame of `frame_type`, or `None` for a type whose payload
+    /// this walk does not read.
+    fn payload(&mut self, frame_type: u64) -> Option<Result<(), WalkStop>> {
+        Some(match frame_type {
+            BINDINGS => self.bindings(),
+            SUPPRESSION => self.suppressions(),
+            TERMS => self.terms(),
+            ROWS..=EMPTY_GRAPHS => self.rows(frame_type),
+            RECIPE | VALUE => self.entries(),
+            PACK => self.pack(),
+            INDEX => self.index(false),
+            STRUCTURAL_INDEX if holds_structural_index(self.registry, self.reader) => {
+                self.index(true)
+            }
+            _ => return None,
+        })
+    }
+
     /// The argument of the head at the cursor, which must have major type `expected`; the
     /// deterministic head rules of P1 1.1 with the reasons and offsets of the reference reader.
     fn head(&mut self, expected: u8) -> Result<u64, WalkStop> {
@@ -562,6 +609,7 @@ impl RecordWalk<'_> {
         let at = self.offset;
         let tag = self.head(0)?;
         if !(1..=2).contains(&tag) {
+            self.option_tag = Some(at);
             return Err(stop(MalformedReason::UnregisteredValue, at));
         }
         if tag != arity {
@@ -602,34 +650,6 @@ impl RecordWalk<'_> {
         } else {
             Err(stop(MalformedReason::WrongLength, self.offset))
         }
-    }
-
-    /// The content record of a terms frame: its id base, runs, order code and restart group
-    /// (P3-5 and P3-113).
-    fn terms_content(&mut self) -> Result<(), WalkStop> {
-        self.record(4)?;
-        let base = self.head(0)?;
-        let start = self.offset;
-        let length = self.head(4)?;
-        if length == 0 {
-            return Err(stop(MalformedReason::OutOfRange, start));
-        }
-        let mut total = u128::from(base);
-        let mut previous = None;
-        for _ in 0..length {
-            self.record(2)?;
-            let at = self.offset;
-            let kind = self.code(7)?;
-            if previous.replace(kind) == Some(kind) {
-                return Err(stop(MalformedReason::NotDeterministic, at));
-            }
-            total = total.saturating_add(u128::from(self.positive()?));
-        }
-        if total > 1_u128 << 64 {
-            return Err(stop(MalformedReason::OutOfRange, start));
-        }
-        self.code(2)?;
-        self.positive().map(|_| ())
     }
 
     /// The content record of a pack frame: its member count, which is not zero, and its unit
@@ -878,12 +898,18 @@ mod tests {
     /// The first failure of a snapshot payload, read by a reader of registry version 3 in a
     /// segment of that version.
     fn snapshot(payload: &[u8]) -> Option<(MalformedReason, usize)> {
-        typed_failure(SNAPSHOT, payload, &[0x80], payload.len(), 3, 3)
+        cut(payload, payload.len())
+    }
+
+    /// The first failure of a snapshot payload whose item at `cutoff` is too deep.
+    fn cut(payload: &[u8], cutoff: usize) -> Option<(MalformedReason, usize)> {
+        typed_failure(SNAPSHOT, payload, &[0x80], cutoff, 3, 3)
             .map(|failure| (failure.reason, failure.offset))
     }
 
     /// INVARIANT: a snapshot payload is one record `[role, body]` with a role from 1 to 3 and one
-    /// item of the closed grammar as its body, and nothing after it (P10 4.1; P1 1.4).
+    /// item of the closed grammar as its body, and nothing after it (P10 4.1; P1 1.4). A violation
+    /// that the bytes before a too-deep item decide stands, and none after them does (P1 6.3a).
     #[test]
     fn a_snapshot_payload_is_one_role_tagged_pair() {
         assert_eq!(
@@ -917,6 +943,16 @@ mod tests {
             snapshot(&[0x82, 0x01, 0xa0]),
             Some((MalformedReason::WrongType, 2)),
             "a map as the body"
+        );
+        assert_eq!(
+            cut(&[0x82, 0x02, 0xa1, 0x00, 0x81], 4),
+            Some((MalformedReason::WrongType, 2)),
+            "a map before a too-deep item"
+        );
+        assert_eq!(
+            cut(&[0x82, 0x02, 0x82, 0x81, 0xa0, 0xf6], 4),
+            None,
+            "a map as the too-deep item, and a null after it"
         );
     }
 }

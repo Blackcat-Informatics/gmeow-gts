@@ -17,6 +17,7 @@ import ca.blackcatinformatics.gts.v2.read.SUMMARY_FRAME
 import ca.blackcatinformatics.gts.v2.read.SummaryIntervals
 import ca.blackcatinformatics.gts.v2.read.UnknownContentCode
 import ca.blackcatinformatics.gts.v2.read.WireError
+import ca.blackcatinformatics.gts.v2.read.admitSourceIndex
 import ca.blackcatinformatics.gts.v2.read.checkCertificationPayload
 import ca.blackcatinformatics.gts.v2.read.checkCertificationPlacement
 import ca.blackcatinformatics.gts.v2.read.checkKeysRecord
@@ -30,10 +31,13 @@ private const val TERMS_TYPE = 1uL
 private const val PLAIN_STORAGE = 1uL
 private val FOLDED_TYPES = 1uL..13uL
 
+/** The types whose content record names an interval of the frames before it. */
+private val INTERVAL_TYPES = setOf(SUMMARY_FRAME, SOURCE_INDEX_FRAME)
+
 /**
  * Settles the payloads of one inspected segment that hold an item deeper than the nesting limit, in frame order. An
  * inspection has no content phase, so this keeps the state on which a refusal depends: the count of the terms defined, the
- * intervals of the summaries and the end of the fold at a critical value of a later registry version. The opener of the segment
+ * intervals of the summaries and of the source indexes, and the end of the fold at a critical value of a later registry version. The opener of the segment
  * is the item from [openerOffset] to [openerEnd].
  */
 internal class InspectedPayloads(private val versions: RegistryVersions, private val openerOffset: Int, private val openerEnd: Int) {
@@ -41,13 +45,14 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
     private val judge = PayloadJudge(versions, graph)
     private val known = lastFrameType(minOf(versions.registry, versions.reader))
     private val intervals = SummaryIntervals()
+    private val sourceEnds = HashMap<ULong, ULong>()
     private var stopped = false
 
     /**
      * Whether a later refusal can depend on the decoded payload of a frame of [type]: only a newer segment holds a value that
-     * stops the fold, and only an admitted summary closes its interval.
+     * stops the fold, and only an admitted summary or source index closes its interval.
      */
-    fun retains(type: ULong?): Boolean = versions.newer || type == SUMMARY_FRAME
+    fun retains(type: ULong?): Boolean = versions.newer || type in INTERVAL_TYPES
 
     /**
      * The final observation of the payload of [frame], the item at [offset] with the link [checked]. A typed failure that is
@@ -58,7 +63,7 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
     fun settle(frame: FrameEnvelope, offset: Int, checked: LinkObservation, observed: PayloadObservation): PayloadObservation {
         val link = checked.state
         val deep = observed.refused
-        val fault = if (deep != null || frame.type == SUMMARY_FRAME) envelopeFault(frame, offset) else null
+        val fault = if (deep != null || frame.type in INTERVAL_TYPES) envelopeFault(frame, offset) else null
         val standing = fault == null && standing(frame, link)
         val settled =
             when {
@@ -69,6 +74,7 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
                 else -> observed.copy(refused = null, finding = fault)
             }
         if (standing && frame.type == SUMMARY_FRAME) settled.decoded?.let { admitSummary(frame, it) }
+        if (standing && frame.type == SOURCE_INDEX_FRAME) settled.decoded?.let { admitSource(frame, it) }
         pass(frame, link, settled)
         if (!frame.transparent && checked.effective != null) intervals.advance()
         return settled
@@ -113,7 +119,7 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
                     checkCertificationPlacement(WireBytes.of(frame.content.data), openerOffset.toLong(), openerEnd.toLong(), offset.toLong())
                     checkCertificationPayload(deep.view(), openerOffset.toLong())
                 }
-                SOURCE_INDEX_FRAME -> Unit
+                SOURCE_INDEX_FRAME -> admitSourceIndex(frame.content.view(), deep.view(), intervals.ordinary.toULong(), sourceEnds, versions.newer)
                 else -> return intervalFailure(frame) ?: judge.beforeRefusal(judged(frame), deep.view(), stopped)
             }
         } catch (error: WireError) {
@@ -144,6 +150,17 @@ internal class InspectedPayloads(private val versions: RegistryVersions, private
             val interval = intervals.check(frame.content.view())
             checkSummaryPayload(decoded.view())
             intervals.admit(interval)
+        } catch (_: WireError) {
+            return
+        } catch (_: UnknownContentCode) {
+            return
+        }
+    }
+
+    /** Closes the interval of a source index that the reader admits, in its family (P5-23g). */
+    private fun admitSource(frame: FrameEnvelope, decoded: CborField) {
+        try {
+            admitSourceIndex(frame.content.view(), decoded.view(), intervals.ordinary.toULong(), sourceEnds, versions.newer)
         } catch (_: WireError) {
             return
         } catch (_: UnknownContentCode) {

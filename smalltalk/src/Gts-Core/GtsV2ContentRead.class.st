@@ -108,7 +108,7 @@ GtsV2ContentRead >> result [
 	report sealedReader: (GtsV2SealedReader read: bytes
 		segmentKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys first ])
 		recipientKeys: (sealingKeys ifNil: [ #() ] ifNotNil: [ :keys | keys second ])
-		work: self workBudget payloadBudget: budget copy registry: registryVersion).
+		work: self workBudget payloadBudget: budget copy registry: registryVersion forward: capacity access = 'forward').
 	payload := budget.
 	wire := GtsV2Wire inspect: bytes budget: budget.
 	wire readerGenerations: readers.
@@ -192,7 +192,7 @@ GtsV2ContentRead >> usage [
 	| spent |
 	"The wire pass charges its own copy of the payload budget, so the totals come from the budget that a pass over the events leaves."
 	spent := wire payloadBudgetAfterEventsDo: [ :event | ] decodedWhen: [ :event | false ].
-	^ { wire delimitedItems. spent decodedTotal. report blobFold rebuiltTotal. report formedTotal. (labelling ifNil: [ 0 ] ifNotNil: [ :source | source usedWeight ]) }
+	^ { wire delimitedItems. spent decodedTotal. report labellingSubject blobFold rebuiltTotal. report formedTotal. (labelling ifNil: [ 0 ] ifNotNil: [ :source | source usedWeight ]) }
 ]
 
 { #category : #'nested reads' }

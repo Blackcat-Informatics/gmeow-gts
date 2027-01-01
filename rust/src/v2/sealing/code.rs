@@ -67,12 +67,13 @@ pub(super) const SEALED_ORDINAL: u64 = 94;
 pub(super) const SEALED_MEMBERS: u64 = 95;
 /// The reason `failed_openings`.
 pub(super) const FAILED_OPENINGS: u64 = 96;
-/// The reason `nesting_depth`.
-pub(super) const NESTING_DEPTH: u64 = 100;
 /// The reason `aead`.
 pub(super) const AEAD: u64 = 97;
 /// The reason `commitment`.
 pub(super) const COMMITMENT: u64 = 98;
+
+/// The reason `nesting_depth`.
+pub(super) const NESTING_DEPTH: u64 = 100;
 
 /// The code of a P1 malformed-value reason (P2 6.1).
 #[must_use]

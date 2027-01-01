@@ -73,7 +73,7 @@ GtsV2FileResult >> fileFindingsWith: outcome [
 GtsV2FileResult >> visibilityOf: segments [
 	"P3, the visible dataset and visibility: the suppress frames that the fold does not fold or that no authenticating signature covers, and the sealed frames that stay unopened."
 	| unfolded unopened unauthenticated |
-	unfolded := unopened := unauthenticated := 0.
+	unfolded := unauthenticated := 0.
 	segments do: [ :segment |
 		| ordinal authenticated |
 		ordinal := segment first.
@@ -86,12 +86,11 @@ GtsV2FileResult >> visibilityOf: segments [
 			type = 7 ifTrue: [
 				opaque
 					ifTrue: [ unfolded := unfolded + 1 ]
-					ifFalse: [ (authenticated includes: frame second) ifFalse: [ unauthenticated := unauthenticated + 1 ] ] ].
-			(type = 18 and: [ opaque and: [ segment sixth second >= 2 ] ]) ifTrue: [ unopened := unopened + 1 ] ] ].
+					ifFalse: [ (authenticated includes: frame second) ifFalse: [ unauthenticated := unauthenticated + 1 ] ] ] ] ].
 	report openedSuppressFrames do: [ :found |
 		((report segmentFact: #authenticatedOffsets at: found first) includes: found second offset)
 			ifFalse: [ unauthenticated := unauthenticated + 1 ] ].
-	unopened := report unopenedSealedCount ifNil: [ unopened ].
+	unopened := report unopenedSealedCount.
 	^ (unfolded = 0 and: [ unopened = 0 ])
 		ifTrue: [ { 1. unauthenticated } ]
 		ifFalse: [ { 2. unfolded. unopened. unauthenticated } ]
@@ -121,7 +120,7 @@ GtsV2FileResult >> segmentAt: ordinal outcome: labelled [
 		ifTrue: [ self framesAt: ordinal outcome: outcome profile: profileFindings second ]
 		ifFalse: [ #() ].
 	findings := report segmentFindingsAt: ordinal.
-	outcome ifNotNil: [ findings := report orderedFindings: findings , outcome findings ].
+	outcome ifNotNil: [ findings := report orderedFindings: findings ownFold: outcome findings ].
 	profileFindings first isEmpty ifFalse: [ findings := report orderedFindings: findings , profileFindings first ].
 	^ { ordinal. range first. range second. opener first. opener second. opener third. opener fourth. opener fifth.
 		(self integrityAt: ordinal opener: opener frames: frames findings: findings).
@@ -198,7 +197,7 @@ GtsV2FileResult >> statistics: statistics matches: claimed [
 
 { #category : #private }
 GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures findings: wireFindings [
-	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its findings, fold state, payload state and rebuilds replace those of the wire read. The findings that the wire read makes whatever the fold stay: the uncommitted tail, the link (chain_break unless the frame is malformed, P1 5.1), the stored check (P8-19), and the outcome of the payload check of a frame that is not opened. A frame with a broken link has the payload state of that check. A keys frame that is not judged keeps the result of the wire read."
+	"A keys or sealed frame as the sealing layer judged it (P8 7.2): its malformed value, fold state, payload state and rebuilds replace those of the wire read. The findings of the link, stored and payload checks of the container, of the tail and of the profile stay (P7 R5 to R7). A frame with a broken link has the payload state of the payload check, and a keys frame that is not judged keeps the result of the wire read."
 	| typedPayload state resultFields kept |
 	(sealed opaqueReason isNil and: [ sealed isResolved not and: [ sealed isApplied not ] ]) ifTrue: [
 		^ fields , { signatures. (report wireFoldStateAt: fields second) ifNil: [ #(1) ]. #(). wireFindings } ].
@@ -209,14 +208,14 @@ GtsV2FileResult >> sealedFrame: sealed fields: fields signatures: signatures fin
 				ifTrue: [ { 3. payloadState second isInteger ifTrue: [ payloadState second ] ifFalse: [ 2 ] } ]
 				ifFalse: [ payloadState == #damaged ifTrue: [ #(2) ] ifFalse: [ #(1) ] ] ].
 	state := (sealed isFolded or: [ sealed isApplied ]) ifTrue: [ #(1) ] ifFalse: [ { 3. sealed opaqueReason } ].
-	kept := wireFindings select: [ :finding |
-		(#(12 14 17 46) includes: finding first) or: [
-			(finding first = 11 and: [ sealed opaqueReason ~= 2 ]) or: [
-				(#(13 20) includes: finding first) and: [ typedPayload first ~= 1 ] ] ] ].
+	"A frame that the sealing layer finds malformed has no chain_break (P1 5.2)."
+	kept := wireFindings reject: [ :finding |
+		(finding first = 7 and: [ finding second ~= #(2 11) ])
+			or: [ finding first = 11 and: [ sealed opaqueReason = 2 ] ] ].
 	resultFields := fields copy.
 	resultFields at: 6 put: typedPayload.
 	^ resultFields , { signatures. state. sealed rebuilds asArray.
-		(report orderedSealed: sealed with: kept) }
+		(report orderedFindings: kept sealed: sealed) }
 ]
 
 { #category : #private }
@@ -309,7 +308,7 @@ GtsV2FileResult >> canonicalAt: ordinal outcome: outcome [
 
 { #category : #private }
 GtsV2FileResult >> integrityAt: ordinal opener: opener frames: frames findings: segmentFindings [
-	"P7 1.3, INTEGRITY: 1 intact, 2 intact_unchecked, 3 damaged, 4 not_checked."
+	"P7 1.3, INTEGRITY: 1 intact, 2 intact_unchecked, 3 damaged, 4 not_checked. A rebuild that the access forward does not run leaves the segment unchecked at best."
 	| transparent damagedCodes damaged unchecked |
 	opener second size = 2 ifFalse: [
 		^ opener third size = 1 ifTrue: [ 3 ] ifFalse: [ 4 ] ].
@@ -324,7 +323,7 @@ GtsV2FileResult >> integrityAt: ordinal opener: opener frames: frames findings: 
 	damaged ifTrue: [ ^ 3 ].
 	unchecked := frames anySatisfy: [ :frame |
 		(transparent includes: frame first) not and: [
-			frame sixth first = 3 or: [ frame last anySatisfy: [ :finding |
-				finding first = 20 and: [ #(30 89 90) includes: finding second second ] ] ] ] ].
+			frame sixth first = 3 or: [ ((frame at: 10) anySatisfy: [ :rebuild | rebuild second first = 4 ]) or: [ frame last anySatisfy: [ :finding |
+				finding first = 20 and: [ #(30 89 90) includes: finding second second ] ] ] ] ] ].
 	^ unchecked ifTrue: [ 2 ] ifFalse: [ 1 ]
 ]

@@ -412,7 +412,8 @@ export function checkStructure(
     }
     const comparison = new Comparison(items);
     for (const [position, item] of items.entries()) {
-        if (item.counted && item.frameType !== PARITY) {
+        // A finding of the header is no finding of a frame (P7-41).
+        if (position > 0 && item.counted && item.frameType !== PARITY) {
             return firstWithIncompleteFold(comparison, position);
         }
     }

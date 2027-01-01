@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
+import { checkStructure } from "../src/v2_canonical_structure.js";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -128,7 +129,7 @@ function inputOf(c: Case): CallerKeyInput {
     };
 }
 
-function readOf(c: Case): WholeRead {
+function readOf(c: Case, base = P7): WholeRead {
     const capacity = capacityOf(c);
     // A recorded signal is set from the start, so it is observed at the first observation point.
     const signalled = c.read?.signal !== undefined;
@@ -136,7 +137,7 @@ function readOf(c: Case): WholeRead {
         readers: c.read_result
             ? decodeReadResult(hex(c.read_result)).readers
             : "second_only",
-        data: Uint8Array.from(readFileSync(new URL(c.input_file, P7))),
+        data: Uint8Array.from(readFileSync(new URL(c.input_file, base))),
         capacity,
         input: inputOf(c),
         budget: new WorkBudget(
@@ -214,6 +215,8 @@ for (const file of [
     "ser-deep-list.json",
     "torn-deep.json",
     "undelimitable-deep.json",
+    // A block of the wrong length stands before the refused item, at a reader of version 2 too.
+    "nesting-precedence-shallow-terms-typed-failure.json",
 ]) {
     const entry = JSON.parse(
         readFileSync(new URL(`../P1/${file}`, P7), "utf8"),
@@ -240,6 +243,80 @@ for (const file of [
         );
     }
 }
+
+test("a reader older than an index value gives a result, and a stopped whole read no R16 finding", () => {
+    const codes = (
+        file: string,
+        registryVersion: bigint,
+        items?: bigint,
+        input?: string,
+    ) => {
+        const entry = JSON.parse(
+            readFileSync(new URL(`../P1/${file}.json`, P7), "utf8"),
+        );
+        const c = (entry.cases as Case[]).find(
+            (one) => input === undefined || one.input_file === input,
+        ) as Case;
+        const base = readOf({ ...c, input_file: `../P1/${c.input_file}` });
+        const outcome = readWhole({
+            ...base,
+            registryVersion,
+            capacity: {
+                ...base.capacity,
+                itemsPerRead: items ?? base.capacity.itemsPerRead,
+            },
+        });
+        assert.equal(outcome.tag, "read_result", file);
+        if (outcome.tag !== "read_result") return [];
+        const result = outcome.result.file;
+        if (result.tag !== "second_generation") return [];
+        return result.segments.flatMap((segment) =>
+            segment.frames.flatMap((frame) =>
+                frame.findings.map((finding) => finding.code),
+            ),
+        );
+    };
+    // The frame of type 15 holds a value that version 1 does not (P2-62).
+    assert.ok(
+        codes(
+            "nesting-precedence-shallow-v2-frame-type-typed-failure",
+            1n,
+        ).includes("unknown_enumeration_value"),
+    );
+    // The item limit leaves no fold, so no forward reference is reported (P7 3.7).
+    const terms = "nesting-payload.plain-1023-accepted.bin";
+    assert.ok(
+        codes("nesting-payload", 3n, undefined, terms).includes(
+            "forward_reference",
+        ),
+    );
+    assert.ok(
+        !codes("nesting-payload", 3n, 2n, terms).includes("forward_reference"),
+    );
+});
+
+test("a finding of the header is no difference of a frame (P7-41)", () => {
+    const item = (kind: string, frameType: number | undefined) => ({
+        kind,
+        size: 1,
+        frameType,
+        content: undefined,
+        identifier: undefined,
+        decoded: undefined,
+        region: undefined,
+        counted: true,
+    });
+    // A header that matches and has its own finding, then an unopened `keys` frame.
+    assert.deepEqual(
+        checkStructure(
+            true,
+            new Uint8Array(32),
+            [item("header", undefined), item("frame", 17)],
+            () => assert.fail("no fold is formed"),
+        ),
+        { position: 1, check: "frame_sequence" },
+    );
+});
 
 test("an access other than whole is refused by name", () => {
     const [{ c }] = casesOf("read__budget__signature.json");
@@ -483,4 +560,41 @@ test("a read that claims the reference encoder without holding it is refused (P7
     } finally {
         if (saved !== undefined) process.env.GTS_ZSTD_REFERENCE = saved;
     }
+});
+
+// An inner `suppress` frame is authenticated exactly when its sealed frame is (P3 9.4). The
+// recorded case opens every frame and trusts every signer.
+test("an opened suppress frame counts as unauthenticated without a trusted signer", () => {
+    const P8 = new URL("../../../vectors/v2/P8/", import.meta.url);
+    const entry = JSON.parse(
+        readFileSync(new URL("p8-audiences-suppress.json", P8), "utf8"),
+    );
+    const recorded = (entry.cases as Case[]).find(
+        (c) => c.label === "every-key",
+    );
+    assert.ok(recorded !== undefined);
+    // This part records its held keys as named fields.
+    const held = (
+        recorded.read?.held_keys as unknown as {
+            key_id: string;
+            algorithm: number;
+            public_key: string;
+        }[]
+    ).map((key): [string, number, string] => [
+        key.key_id,
+        key.algorithm,
+        key.public_key,
+    ]);
+    const unauthenticated = (trusted: string[]): bigint => {
+        const c = {
+            ...recorded,
+            read: { ...recorded.read, trusted_keys: trusted, held_keys: held },
+        };
+        const outcome = readWhole(readOf(c, P8));
+        assert.ok(outcome.tag === "read_result");
+        assert.ok(outcome.result.file.tag === "second_generation");
+        return outcome.result.file.visible.unauthenticatedSuppress;
+    };
+    assert.equal(unauthenticated(recorded.read?.trusted_keys ?? []), 0n);
+    assert.ok(unauthenticated([]) > 0n);
 });

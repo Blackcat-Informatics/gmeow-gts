@@ -99,7 +99,7 @@ export function inspectLink(
         identity = frameIdentity(
             new Decoder(data, offsets[0]),
             undefined,
-            1n,
+            readerVersion,
             1n,
             readerVersion,
         ).encoded;
@@ -126,6 +126,7 @@ export function malformedPayload(
     offsets: FieldOffsets,
     newer: boolean,
     reference = false,
+    sealed = false,
 ): MalformedPayload {
     const attempt = <T>(read: () => T): T | undefined => {
         try {
@@ -135,9 +136,13 @@ export function malformedPayload(
             throw error;
         }
     };
-    const storage = attempt(() =>
-        readStorage(new Decoder(data, offsets[6]), newer, 1n, reference),
-    );
+    // The payload check of a sealed frame takes the stored bytes whatever its storage holds
+    // (P8 7.2 step 1).
+    const storage = sealed
+        ? ({ kind: "plain" } as const)
+        : attempt(() =>
+              readStorage(new Decoder(data, offsets[6]), newer, 1n, reference),
+          );
     const stored = attempt(() => new Decoder(data, offsets[7]).byteString());
     const chunks = byteChunks(data, offsets[7]);
     const matches =

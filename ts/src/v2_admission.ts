@@ -314,16 +314,8 @@ function summaryPayload(payload: Uint8Array, length = payload.length): void {
 
 // ---- P12-4: state_page and executable ----
 
+/** A pin, whose hash algorithm is a registry code (P2-62). */
 function pin(decoder: Decoder): void {
-    decoder.record(2);
-    decoder.record(2);
-    uintFrom(decoder, 1n, 1n);
-    decoder.byteString(32);
-    decoder.uint();
-}
-
-/** The pin of the content record of a `state_page`, whose algorithm is a registry code (P2-62). */
-function pagePin(decoder: Decoder): void {
     decoder.record(2);
     decoder.record(2);
     contentCode(decoder, 1);
@@ -458,7 +450,7 @@ function operationFrame(
         return;
     }
     decoder.byteString(32);
-    pagePin(decoder);
+    pin(decoder);
     uintFrom(decoder, 0n, 1n);
     uintFrom(decoder, 0n, 4096n);
     const lengthAt = decoder.offset;
@@ -648,7 +640,8 @@ const ADMITTED = new Set<bigint>([
 /**
  * The first violation of each admitted frame of `segment`, by position, under a header of registry
  * version `headerVersion` read by a reader of `readerVersion`. A frame whose link is broken or
- * whose payload did not verify is not judged. The ordinary position and the admitted intervals advance
+ * whose payload did not verify is not judged. A segment above the reader's version is judged too, with
+ * an unknown value given as `newer` (P2-62). The ordinary position and the admitted intervals advance
  * in item order (P5-23a, P5-23g).
  */
 export function admissionFailures(

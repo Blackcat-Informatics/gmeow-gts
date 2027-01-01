@@ -28,7 +28,7 @@ data object NotContentFrame : FoldState
 /** The `fold_state` variant `opaque`, carrying its P2 reason. */
 data class OpaqueFold(val reason: OpaqueReason) : FoldState
 
-private val NOT_CONTENT_TYPES = setOf(COMMIT, PARITY, SNAPSHOT_FRAME, CERTIFICATION_FRAME, SUMMARY_FRAME, STATE_PAGE_FRAME, EXECUTABLE_FRAME, STRING_INDEX_FRAME)
+private val NOT_CONTENT_TYPES = setOf(COMMIT, PARITY, SNAPSHOT_FRAME, CERTIFICATION_FRAME, SUMMARY_FRAME, STATE_PAGE_FRAME, EXECUTABLE_FRAME, STRING_INDEX_FRAME, SOURCE_INDEX_FRAME)
 
 /** Returns the P7 `payload_state` of a payload check; requires a P2 reason for an unchecked payload. */
 fun payloadState(check: PayloadCheck): TypedPayloadState =

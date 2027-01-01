@@ -8,13 +8,17 @@ use std::{borrow::Cow, io::Read};
 use structured_zstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::{
-    frame::{check_stored_chunks, last_frame_type, payload_digest, Frame, Storage},
+    frame::{
+        check_stored_chunks, holds_string_index, last_frame_type, payload_digest,
+        reference_eligible, reference_storage, Frame, Storage, SOURCE_INDEX, STRING_INDEX,
+    },
     framing::{
         byte_chunks, nesting_refusal, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REFUSED_DEPTH,
         NESTING_REGISTRY_VERSION, SHALLOW_PAYLOAD_TYPES,
     },
+    sealing::open::SEALED,
     typed_judge::typed_failure,
-    Decoder, HeaderError, MalformedReason,
+    Decoder, HeaderError, MalformedReason, SEALED_REGISTRY,
 };
 
 /// How a read obtains its bytes, which selects the steps and the debits it makes (P7 3.7 and 2.2)
@@ -158,9 +162,10 @@ pub struct PayloadCheck<'a> {
     /// payload, and also when a deeper item follows the failure (P1 6.3a, "Shallow findings"):
     /// the frame is then malformed, not refused for its depth.
     pub typed_failure: Option<HeaderError>,
-    /// Whether the refusal in `state` is that of the target of a `stored_reference`. The finding
-    /// of the target identifies it, so the referring frame has none (P1-40c rule 2).
-    pub(super) inherited: bool,
+    /// Whether a [`PayloadState::Unchecked`] payload is that of the target of a stored reference.
+    /// The finding of the target identifies the refusal, so the referring frame has none (P1-40c
+    /// rule 2).
+    pub from_target: bool,
 }
 
 /// What the lookup of the target of a `stored_reference` found (P1 3.1a).
@@ -168,7 +173,7 @@ pub struct PayloadCheck<'a> {
 pub(super) enum ReferenceTarget<'a> {
     /// The target payload is verified; holds its decoded bytes.
     Verified(Cow<'a, [u8]>),
-    /// The target payload is unchecked; the referring frame repeats its refusal.
+    /// The target payload is unchecked, and so is that of the referring frame, for the same reason.
     Unchecked(PayloadRefusal),
     /// The lookup failed or the target payload is damaged.
     Damaged,
@@ -190,6 +195,14 @@ pub(super) struct PayloadFields<'a> {
 }
 
 impl<'a> PayloadFields<'a> {
+    /// The target that a `stored_reference` names.
+    pub(super) const fn reference(&self) -> Option<u64> {
+        match self.storage {
+            Storage::Reference { target } => Some(target),
+            _ => None,
+        }
+    }
+
     /// Check a `stored_reference` against the lookup `target` that the caller made in its segment.
     pub(super) fn with_target(mut self, target: ReferenceTarget<'a>) -> Self {
         self.target = Some(target);
@@ -198,6 +211,11 @@ impl<'a> PayloadFields<'a> {
 }
 
 impl PayloadFields<'_> {
+    /// The code of the storage that the reader does not hold ([`Storage::unknown_codec`]).
+    pub(super) fn unknown_codec(&self) -> Option<u64> {
+        self.storage.unknown_codec()
+    }
+
     /// Check the stored bytes as the payload, whatever the `storage` field holds: the payload
     /// check of a sealed frame decodes nothing (P8 7.2 step 1).
     pub(super) fn stored_plain(mut self) -> Self {
@@ -224,25 +242,57 @@ impl<'a> From<&Frame<'a>> for PayloadFields<'a> {
     }
 }
 
+/// The stored check and the payload fields of a frame of `frame_type` whose envelope is malformed,
+/// in a segment of `segment` read at `reader`. A payload field outside its grammar is an error, as is
+/// a recognized form other than `stored_plain` on a `string_index` or a `source_index` and a
+/// reference that P1-40b refuses: each leaves the payload damaged (P1 5.4, step 0). A fault of
+/// another field does not stop the payload check. That of a sealed frame reads the stored bytes as
+/// the payload when its storage has a violation of value or none, in a segment of every version that
+/// a reader of the type meets (P8 7.2, step 1).
 pub(super) fn malformed_payload<'a>(
     data: &'a [u8],
     fields: &[usize; 11],
-    newer: bool,
-    reference: Option<bool>,
+    frame_type: Option<u64>,
+    (segment, reader): (u64, u64),
 ) -> (Option<bool>, Result<PayloadFields<'a>, HeaderError>) {
+    let sealed = reader >= SEALED_REGISTRY && frame_type == Some(SEALED);
+    let reference = reference_storage(segment, reader).map(|held| held || sealed);
     let decoded = || Decoder::new(data, fields[4]).uint();
     let mut storage = Decoder::new(data, fields[6]);
     let mut stored = Decoder::new(data, fields[7]);
-    let storage = storage.storage(newer, 1, reference);
+    let storage = storage.storage(segment > reader, 1, reference);
     let stored = stored.byte_string(None);
     let matches = storage
         .as_ref()
         .ok()
         .and_then(|storage| check_stored_chunks(*storage, byte_chunks(data, fields[7])?));
     let parse = || {
-        let storage = storage?;
-        // P1-40b: an envelope fault on a reference leaves its payload damaged.
-        if matches!(storage, Storage::Reference { .. }) {
+        let storage = match storage {
+            Ok(_) if sealed => Storage::Plain,
+            Err(error)
+                if sealed
+                    && matches!(
+                        error.reason,
+                        MalformedReason::UnregisteredValue | MalformedReason::ForbiddenCombination
+                    ) =>
+            {
+                Storage::Plain
+            }
+            storage => storage?,
+        };
+        let refused = match storage {
+            Storage::Plain | Storage::Unknown { .. } => false,
+            Storage::Reference { .. } => {
+                !frame_type.is_some_and(reference_eligible)
+                    || decoded()? == 0
+                    || !stored.as_ref().is_ok_and(|bytes| bytes.is_empty())
+            }
+            Storage::Compressed { .. } => {
+                holds_string_index(segment, reader)
+                    && matches!(frame_type, Some(STRING_INDEX | SOURCE_INDEX))
+            }
+        };
+        if refused {
             return Err(Decoder::new(data, fields[6]).error(MalformedReason::ForbiddenCombination));
         }
         let stored = stored?;
@@ -369,7 +419,7 @@ impl PayloadBudget {
         registry: u64,
     ) -> PayloadCheck<'a> {
         let admitted = self.admit(fields);
-        let inherited = admitted.is_ok()
+        let from_target = admitted.is_ok()
             && matches!(fields.storage, Storage::Reference { .. })
             && matches!(fields.target, Some(ReferenceTarget::Unchecked(_)));
         let (state, typed_failure) = match admitted {
@@ -380,7 +430,7 @@ impl PayloadBudget {
             stored_matches,
             state,
             typed_failure,
-            inherited,
+            from_target,
         }
     }
 }
@@ -407,7 +457,7 @@ impl<'a> PayloadCheck<'a> {
             stored_matches: self.stored_matches,
             state,
             typed_failure,
-            inherited: false,
+            from_target: false,
         })
     }
 
@@ -430,7 +480,7 @@ impl<'a> PayloadCheck<'a> {
     pub(super) fn refuse_depth(&mut self) {
         self.state = PayloadState::Unchecked(PayloadRefusal::TOO_DEEP);
         self.typed_failure = None;
-        self.inherited = false;
+        self.from_target = false;
     }
 
     /// Give a `stored_reference` the refusal of its target for depth, unless the steps before the
@@ -449,7 +499,7 @@ impl<'a> PayloadCheck<'a> {
         );
         if looked_up {
             self.refuse_depth();
-            self.inherited = true;
+            self.from_target = true;
         }
         looked_up
     }

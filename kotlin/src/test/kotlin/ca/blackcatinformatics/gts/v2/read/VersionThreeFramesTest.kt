@@ -22,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
  */
 class VersionThreeFramesTest : ProfileReadCorpus() {
     private val summaries = "P5/segment-summary.json"
+    private val sourceIndexes = "P5/source-index.json"
     private val admission = "P11/admission.json"
 
     private fun read(data: ByteArray, capacity: ContentCapacity = ContentCapacity(), inputs: ReadInputs = ReadInputs(registryVersion = 3)): ContentRead =
@@ -206,6 +207,44 @@ class VersionThreeFramesTest : ProfileReadCorpus() {
         val single = read(alone)
         val frame = single.wire.segments.single().frames[0]
         assertEquals(listOf("malformed_value" to "forbidden_combination"), findingsAt(single, 0, frame))
+    }
+
+    /** The verdict and findings of each recorded read of a source index match under both accesses (P5 4.7, P7 R19). */
+    @Test
+    fun everySourceIndexCaseMatchesItsRecordedRead() {
+        var judged = 0
+        for (item in cases(sourceIndexes)) {
+            val case = item.jsonObject
+            val declared = case.getValue("read").jsonObject
+            val inputs = ReadInputs(registryVersion = declared.getValue("registry_version").jsonPrimitive.content.toInt())
+            val expected = case.getValue("result").jsonObject
+            val verified = expected["verified_items"]?.jsonArray?.map { it.jsonPrimitive.content.toInt() }
+            val found = expected["findings_by_item"]?.jsonArray?.map { row -> row.jsonArray.map { it.jsonPrimitive.content } }
+            val claim = expected["claim"]?.jsonPrimitive?.content
+            if (verified == null && found == null && claim == null) continue
+            val data = inputBytes(sourceIndexes, case.getValue("input_file").jsonPrimitive.content)
+            for (limit in case.getValue("capacities_read").jsonArray) {
+                val capacity = capacity(JsonObject(mapOf("capacity" to limit)), null)
+                val label = "${case.getValue("label").jsonPrimitive.content}/${capacity.access}"
+                val read = read(data, capacity, inputs)
+                if (verified != null) {
+                    assertEquals(verified, read.sourceIndexes.filter { it.status == SummaryVerdict.VERIFIED }.map { it.position }, label)
+                }
+                if (claim != null) {
+                    val position = expected.getValue("item").jsonPrimitive.content.toInt()
+                    assertEquals(claim, read.sourceIndexes.single { it.position == position }.status.text, label)
+                }
+                if (found != null) {
+                    val frames = read.wire.segments[0].frames.associateBy { it.position }
+                    val actual = found.map { it[0].toInt() }.distinct().flatMap { position ->
+                        findingsAt(read, 0, frames.getValue(position)).map { listOf("$position", it.first, it.second.orEmpty()) }
+                    }
+                    assertEquals(found, actual, label)
+                }
+                judged += 1
+            }
+        }
+        assertTrue(judged > 0)
     }
 
     /** A generic read admits each `state_page` and `executable` of the P12 files and selects, opens and runs nothing (P12-4). */

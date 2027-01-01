@@ -31,9 +31,15 @@ _STATE_PAGE = 23
 _EXECUTABLE = 24
 _SUMMARY = 22
 _STRING_INDEX = 25
-# Its envelope is judged here; no reader of its content exists, so the frame stays an
-# unknown type.
 _SOURCE_INDEX = 26
+# The types that require stored_plain (P11 1.1, P1 3.2), parity aside.
+_PLAIN_TYPES = (
+    _CERTIFICATION,
+    _STATE_PAGE,
+    _EXECUTABLE,
+    _STRING_INDEX,
+    _SOURCE_INDEX,
+)
 _STORED_REFERENCE = 3
 _STRUCTURAL_INDEX = 21
 _CHUNK = 8
@@ -92,8 +98,8 @@ class _PayloadFields:
     storage: CompressedStorage | UnknownStorage | ReferenceStorage | None
     stored_payload: memoryview
     encoded_signatures_size: int
-    # None where the type is not a `uint`.
-    frame_type: int | None
+    # Element 1, or None when it is no value.
+    frame_type: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,9 +244,19 @@ def _content(decoder: _Decoder, frame_type: int, known: int | None) -> None:
         for _ in range(5):
             decoder.uint()
         return
-    # The keys record (P8 4.2) is known to a reader of registry version 2 or later,
-    # whatever the segment's version (P1 3.1). The content of a sealed frame is judged
-    # by P8 7.2 step 2, not here, so the envelope stays whatever the content holds.
+    if frame_type in (_SNAPSHOT, _CERTIFICATION) and (
+        known is not None and known >= frame_type
+    ):
+        decoder.record(0)
+        return
+    # The keys and sealed records (P8 4.2, 6.1) are known to a reader of registry
+    # version 2 or later, whatever the segment's version (P1 3.1).
+    if frame_type == _SEALED and known is not None and known >= frame_type:
+        decoder.record(3)
+        decoder.uint()
+        decoder.uint()
+        decoder.bytes(32)
+        return
     if frame_type == _KEYS and known is not None and known >= frame_type:
         decoder.record(2)
         decoder.uint()
@@ -318,28 +334,38 @@ def _option_shape(decoder: _Decoder, value: Callable[[], object]) -> None:
 
 
 def _storage(
-    decoder: _Decoder, *, newer: bool, reference: bool = False, segment_version: int = 1
+    decoder: _Decoder,
+    *,
+    newer: bool,
+    reference: bool = False,
+    segment_version: int = 1,
+    values: bool = True,
 ) -> CompressedStorage | UnknownStorage | ReferenceStorage | None:
     """Decode `storage_form`; `reference` is whether the reader holds tag 3.
 
     `newer` is whether the segment's version is above the reader's. Otherwise the tag
-    and the codec are judged against `segment_version` (P2-57).
+    and the codec are judged against `segment_version` (P2-57). Without `values` only
+    the shape is judged, and any tag or codec is read.
     """
     start = decoder.offset
     size = decoder.array()
     if size == 0:
         raise FrameError("wrong_length", start)
-    tag = _registry_code(
-        decoder,
-        _STORED_REFERENCE if segment_version >= 3 else 2,
-        newer,
-        _STORED_REFERENCE if reference else None,
+    tag = (
+        _registry_code(
+            decoder,
+            _STORED_REFERENCE if segment_version >= 3 else 2,
+            newer,
+            _STORED_REFERENCE if reference else None,
+        )
+        if values
+        else decoder.uint()
     )
     if tag == _STORED_REFERENCE and reference:
         if size != 2:
             raise FrameError("wrong_length", start)
         return ReferenceStorage(decoder.uint())
-    if tag > 2:
+    if tag not in (1, 2):
         for _ in range(size - 1):
             decoder.closed_item()
         return UnknownStorage(tag, memoryview(decoder.data)[start : decoder.offset])
@@ -348,7 +374,7 @@ def _storage(
         raise FrameError("wrong_length", start)
     if tag == 1:
         return None
-    codec = _registry_code(decoder, 1, newer)
+    codec = _registry_code(decoder, 1, newer) if values else decoder.uint()
     check = bytes(decoder.bytes(16))
     return CompressedStorage(codec, check)
 
@@ -396,7 +422,7 @@ def _identity(
     check_flags = newer is not None and frame_type <= min(
         known or _LAST_FRAME_TYPE, _REGISTRY_2_LAST_FRAME_TYPE
     )
-    # P5 accelerators and P12 frames are noncritical.
+    # Snapshots, certifications, P5 accelerators and P12 frames are noncritical.
     version_three = (
         newer is not None
         and frame_type
@@ -482,7 +508,13 @@ def _decode_frame_at(
     newer: bool,
     known: int | None = None,
     segment_version: int | None = None,
+    part_rules: bool = True,
 ) -> Frame:
+    """Decode a complete frame item.
+
+    Without `part_rules`, leave out the `decoded_length` rules of the parts that define
+    `chunk`, `external` and `commit`, which are no term of the framing test (P1 6.7).
+    """
     decoder = _Decoder(data, offset, FrameError)
     decoder.record(11)
     decoder.uint(minimum=2, maximum=2, reason="unregistered_value")
@@ -506,34 +538,41 @@ def _decode_frame_at(
         reference=reference,
         segment_version=segment_version or 1,
     )
-    if isinstance(storage, ReferenceStorage) and (
-        not _reference_eligible(frame_type) or not decoded_length
-    ):
+    # P8 7.2 judges the storage of a sealed frame, after its payload check (P1-40b).
+    referring = isinstance(storage, ReferenceStorage) and frame_type != _SEALED
+    if referring and (not _reference_eligible(frame_type) or not decoded_length):
         raise FrameError("forbidden_combination", offset)
+    # A tag that the reader does not hold is no field failure (P1 3.3), parity excepted.
     if storage is not None and (
         frame_type == _PARITY
         or (
-            frame_type in (_STATE_PAGE, _EXECUTABLE, _STRING_INDEX, _SOURCE_INDEX)
+            frame_type in _PLAIN_TYPES
             and known is not None
             and known >= frame_type
+            and not isinstance(storage, UnknownStorage)
         )
         or (isinstance(storage, CompressedStorage) and decoded_length == 0)
     ):
         raise FrameError("forbidden_combination", offset)
     payload_offset = decoder.offset
     payload = decoder.bytes()
-    if isinstance(storage, ReferenceStorage) and len(payload):
+    if referring and len(payload):
         raise FrameError("forbidden_combination", payload_offset)
     identifier = bytes(decoder.bytes(32))
     offset = decoder.offset
     signatures = _signatures(decoder, newer=newer)
     if signatures and (
         frame_type == _PARITY
-        or (frame_type == _STATE_PAGE and known is not None and known >= frame_type)
+        or (
+            frame_type in (_CERTIFICATION, _STATE_PAGE)
+            and known is not None
+            and known >= frame_type
+        )
     ):
         raise FrameError("forbidden_combination", offset)
-    if (frame_type in (_COMMIT, _EXTERNAL) and decoded_length) or (
-        frame_type == _CHUNK and not decoded_length
+    if part_rules and (
+        (frame_type in (_COMMIT, _EXTERNAL) and decoded_length)
+        or (frame_type == _CHUNK and not decoded_length)
     ):
         raise FrameError("out_of_range", decoded_length_offset)
     return Frame(
@@ -561,30 +600,63 @@ def _frame_field_offsets(data: bytes, offset: int) -> tuple[int, ...]:
     return tuple(starts)
 
 
+def _compressed_index(data: bytes, starts: tuple[int, ...], known: int) -> bool:
+    """Return whether a string or source index is compressed (P1 3.2, 5.4 step 0)."""
+    try:
+        frame_type = _Decoder(data, starts[0], FrameError).uint()
+        storage = _Decoder(data, starts[6], FrameError)
+        storage.array()
+        tag = storage.uint()
+    except FrameError:
+        return False
+    return (
+        frame_type in (_STRING_INDEX, _SOURCE_INDEX)
+        and frame_type <= known
+        and tag == 2
+    )
+
+
 def _read_payload_fields(
     data: bytes,
     starts: tuple[int, ...],
     *,
     newer: bool,
-    reference: bool = False,
+    known: int = _LAST_FRAME_TYPE,
     segment_version: int = 1,
 ) -> tuple[_PayloadFields | None, bool | None]:
-    """Read the payload inputs independently of earlier envelope errors."""
+    """Read the payload inputs independently of earlier envelope errors.
+
+    `known` is the last frame type that the reader holds. For a reader that holds type
+    18, the payload check of a sealed frame takes the stored bytes whatever value its
+    storage holds (P8 7.2 step 1). A tag or codec outside the grammar of the segment's
+    version gives that frame no stored check (P1 5.3).
+
+    The first result is None when the payload is damaged at step 0 of P1 5.4: a field
+    is outside its grammar, or a reference breaks a rule of P1-40b.
+    """
     try:
         frame_type = _Decoder(data, starts[0], FrameError).uint()
     except FrameError:
         frame_type = None
+    sealed = frame_type == _SEALED and known >= _SEALED
     decoded = _Decoder(data, starts[4], FrameError)
     stored = _Decoder(data, starts[6], FrameError)
     try:
         storage = _storage(
             stored,
             newer=newer,
-            reference=reference,
+            reference=known >= _REGISTRY_3_LAST_FRAME_TYPE,
             segment_version=segment_version,
         )
     except FrameError:
-        return None, None
+        if not sealed:
+            return None, None
+        stored = _Decoder(data, starts[6], FrameError)
+        try:
+            _storage(stored, newer=newer, reference=True, values=False)
+        except FrameError:
+            return None, None
+        storage = None
     try:
         payload = stored.bytes()
     except FrameError:
@@ -602,6 +674,17 @@ def _read_payload_fields(
         digest = bytes(decoded.bytes(32))
     except FrameError:
         return None, _storage_matches(storage, payload)
+    if (
+        isinstance(storage, ReferenceStorage)
+        and not sealed
+        and (
+            frame_type is None
+            or not _reference_eligible(frame_type)
+            or not length
+            or len(payload)
+        )
+    ):
+        return None, None
     return _PayloadFields(
         memoryview(data)[starts[3] : starts[4]],
         length,
@@ -687,8 +770,7 @@ def _encode_frame(
     stored = (
         compressed_payload(payload, compressor)
         if compressor is not None
-        and frame_type
-        not in (_PARITY, _SUMMARY, _STATE_PAGE, _EXECUTABLE, _STRING_INDEX)
+        and frame_type not in (_PARITY, _SUMMARY, *_PLAIN_TYPES)
         else None
     )
     storage = (

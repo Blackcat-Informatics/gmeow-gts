@@ -16,6 +16,7 @@ from pathlib import Path
 import cbor2
 import pytest
 
+from gts.v2._certification_wire import HEADER
 from gts.v2._zstd import zstd_header
 from gts.v2.access import Access
 from gts.v2.content import ContentCapacity, read_content
@@ -167,11 +168,12 @@ def check(
     opaque: str | None,
     want: list[tuple[str, str | None]],
     reader: int = 3,
+    segment: int = 0,
     **reading: object,
 ) -> None:
     """Require the payload state, the opaque reason and the findings of one frame."""
     for file in results(data, reader, **reading):  # type: ignore[arg-type]
-        frame = file.segments[0].frames[at]
+        frame = file.segments[segment].frames[at]
         listed = [
             (_CODES[f.code], None if f.reason is None else _REASONS[f.reason])
             for f in frame.findings
@@ -212,7 +214,6 @@ _ID_BASE = "8407818201010101"
         (3, 19, "80", "8200" + _CHAIN, "unregistered_value"),
         (4, 19, "80", "8204" + _CHAIN, "unregistered_value"),
         (3, 19, "80", "820182a0" + _CHAIN, "wrong_type"),
-        (3, 20, "80", chain(1100), "wrong_length"),
         # A summary of no frame, of a later one, and one of a wrong payload.
         (3, 22, "820000", "81" + chain(1100), "out_of_range"),
         (3, 22, "820001", "81" + chain(1100), "out_of_range"),
@@ -251,20 +252,42 @@ def test_a_summary_payload_failure_stands_after_an_admitted_interval() -> None:
     check(data, 1, "verified", "malformed", [malformed("wrong_length")])
 
 
-@pytest.mark.parametrize("tail", ("00", "a0", "f6", "1801"))
+def carrier(payload: str) -> bytes:
+    """A certification in its place: after the minimal header of a second segment."""
+    previous = decode_header(HEADER).identifier
+    assert previous is not None
+    item, _ = Clear(20, "80", payload).after(previous)
+    return header(3) + HEADER + item
+
+
+def check_carrier(payload: str, reason: str) -> None:
+    check(
+        carrier(payload),
+        0,
+        "verified",
+        "malformed",
+        [malformed(reason)],
+        segment=1,
+    )
+
+
+def test_the_placement_of_a_certification_is_judged_before_its_payload() -> None:
+    """No payload byte decides the placement, the first check of P11 1.1."""
+    data = encoded(3, Clear(20, "80", chain(1100)))
+    check(data, 0, "verified", "malformed", [malformed("forbidden_combination")])
+
+
+@pytest.mark.parametrize("tail", ("", "00", "a0", "f6", "1801"))
 def test_no_byte_after_the_refusal_point_decides_a_certification(tail: str) -> None:
     """The record has four elements, so its first byte decides (P11 1.1)."""
-    data = encoded(3, Clear(20, "80", "81" * 1100 + tail))
-    check(data, 0, "verified", "malformed", [malformed("wrong_length")])
+    check_carrier("81" * 1100 + (tail or "00"), "wrong_length")
 
 
 def test_a_certification_is_judged_in_the_order_of_its_bytes() -> None:
     # A statement of the wrong type stands before a map and before a trailing byte.
-    data = encoded(3, Clear(20, "80", "8400a0810180" + "00"))
-    check(data, 0, "verified", "malformed", [malformed("wrong_type")])
+    check_carrier("8400a0810180" + "00", "wrong_type")
     # The size limit is judged before the payload is parsed.
-    data = encoded(3, Clear(20, "80", "00" * ((1 << 20) + 1)))
-    check(data, 0, "verified", "malformed", [malformed("out_of_range")])
+    check_carrier("00" * ((1 << 20) + 1), "out_of_range")
 
 
 @pytest.mark.parametrize("version", (3, 4))

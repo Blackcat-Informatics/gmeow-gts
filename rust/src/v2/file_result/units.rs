@@ -14,6 +14,7 @@ use crate::v2::{
         decode_attachment, decode_pack, named_units, unit_digest, Attachment, Reference, BLOB,
         CHUNK, PACK, UNIT_CONTEXT, VALUE,
     },
+    index::before_stop,
     rdf::valid_utf8,
     reader::{LinkState, PayloadState},
     sealing::{InnerDetail, InnerFrame, SealedOutcome},
@@ -128,8 +129,8 @@ pub(super) type Location = (usize, std::ops::Range<usize>);
 pub(super) struct Units {
     /// The location of the first verified unit of each digest.
     verified: HashMap<[u8; 32], Location>,
-    /// The digests that the entries of the recipes and values of the segment name, and the units
-    /// of its `blob` frames and members (P4-41).
+    /// The digests that the entries of the folded recipes and values of the segment name, and the
+    /// units of its folded `blob` frames and members (P4-41).
     referenced: Option<HashSet<[u8; 32]>>,
     /// The pairs that a verified declaration of the segment provides, for its own fold.
     own: HashSet<Reference>,
@@ -155,11 +156,12 @@ impl Units {
 
     /// Take in the unit of a folded `chunk` or `blob` frame at `position`, or of such a member of
     /// a folded pack there: it is verified when its bytes hash to its digest (P4-5, P4-24), and a `chunk` whose
-    /// digest nothing in the segment names is `unreferenced_unit` (P4-41). Returns the findings,
+    /// digest nothing folded in the segment names is `unreferenced_unit` (P4-41). Returns the findings,
     /// with the integrity they give.
     pub(super) fn unit(
         &mut self,
         segment: &WireSegment<'_>,
+        newer: bool,
         position: usize,
         unit: &Attachment<'_>,
     ) -> UnitFindings {
@@ -170,16 +172,16 @@ impl Units {
                 .entry(digest)
                 .or_insert((position, unit.offset..unit.offset + unit.bytes.len()));
         }
-        let unreferenced = unit.kind != BLOB && !self.referenced(segment).contains(&digest);
+        let unreferenced = unit.kind != BLOB && !self.referenced(segment, newer).contains(&digest);
         UnitFindings {
             damaged,
             unreferenced,
         }
     }
 
-    fn referenced(&mut self, segment: &WireSegment<'_>) -> &HashSet<[u8; 32]> {
+    fn referenced(&mut self, segment: &WireSegment<'_>, newer: bool) -> &HashSet<[u8; 32]> {
         self.referenced
-            .get_or_insert_with(|| named_units(&segment.frames))
+            .get_or_insert_with(|| named_units(&segment.frames, newer))
     }
 
     /// Take in the verified `chunk` and `blob` members of the sealed pack that an opened sealed
@@ -201,11 +203,12 @@ impl Units {
     pub(super) fn names_sealed_only(
         &mut self,
         segment: &WireSegment<'_>,
+        newer: bool,
         declaration: &Attachment<'_>,
     ) -> bool {
         let sealed_only = self
             .sealed_only
-            .get_or_insert_with(|| sealed_only(&segment.frames));
+            .get_or_insert_with(|| sealed_only(before_stop(&segment.frames, newer)));
         declaration
             .entries
             .iter()
@@ -213,7 +216,8 @@ impl Units {
     }
 }
 
-/// The unit digests that the members of the opened sealed packs of a segment hold and that no clear
+/// The unit digests that the members of the opened sealed packs among `frames`, the folded frames of
+/// a segment (P4-34), hold and that no clear
 /// `chunk` or `blob` frame and no member of a clear pack holds (P8 8.2).
 fn sealed_only(frames: &[WireFrame<'_>]) -> HashSet<[u8; 32]> {
     let mut clear = HashSet::new();

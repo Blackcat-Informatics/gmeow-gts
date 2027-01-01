@@ -10,9 +10,12 @@ const (
 	parityType = 16
 	// stringIndexType is the unit substring index frame of registry version 3.
 	stringIndexType = 25
-	// sourceIndexType is the source index frame of registry version 3. Its envelope is
-	// judged here; no reader of its content exists, so the frame stays an unknown type.
+	// sourceIndexType is the source index frame of registry version 3.
 	sourceIndexType = 26
+	// summaryType is the segment summary frame of registry version 3.
+	summaryType = 22
+	// certificationType is the certification frame of registry version 3.
+	certificationType = 20
 )
 
 // Digest is a GTS v2 BLAKE3 identifier.
@@ -42,7 +45,6 @@ const (
 type Frame struct {
 	typeKnown, flagsKnown bool
 	structural            bool // The segment and the reader both register this structural index.
-	stringIndex           bool // The segment and the reader both register this string index.
 	// reference is true for a stored_reference payload; referenceTarget is its
 	// ordinary position and inherited is true when its unchecked state is the target's.
 	reference       bool
@@ -100,6 +102,8 @@ type Frame struct {
 	// element, the stored payload and the signatures element as the envelope reads
 	// them; the profile checks of PF-dist read them from the envelope of an item.
 	contentSize, storedSize, signaturesSize uint64
+	// countsOne is true for a commit whose content states the count one.
+	countsOne bool
 }
 
 type frameFields struct {
@@ -136,6 +140,7 @@ func (f *frameFields) readIdentity(v *itemValues, reader uint64) frameReasons {
 	f.typeKnown, f.flagsKnown = r.kind == "", r.critical == "" && r.transparent == ""
 	f.Content = v.next()
 	f.contentSize = uint64(len(f.Content))
+	f.countsOne = f.Type == commitType && commitCountsOne(f.Content)
 	shape := shapeFor(f.Type, reader)
 	shape.feed(f.Content)
 	r.content = shape.verdict()
@@ -158,7 +163,7 @@ func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameField
 	v := itemValues{remaining: item[2:]}
 	r := f.readIdentity(&v, reader)
 	record := v.next()
-	f.storage, r.storage = decodeStorage(record, segment > 1, reader >= 3)
+	f.storage, r.storage = decodeStorage(record, f.judgesNewerStorage(segment, reader), reader >= 3)
 	r.framingStorage = f.storage.framingReason(r.storage, grammar(record), segment > 1)
 	f.storedPlain = r.storage == "" && f.storage.tag == 1
 	f.encodedPayload = v.next()
@@ -175,6 +180,13 @@ func decodeFrame(item []byte, segment, reader, signatureLimit uint64) frameField
 	return f
 }
 
+// judgesNewerStorage reports whether the grammar of the storage record is read past a tag or
+// codec that registry version 1 does not hold. The payload check of a sealed frame rests on
+// that grammar in a segment of every version, and storageReason judges the value.
+func (f *frameFields) judgesNewerStorage(segment, reader uint64) bool {
+	return segment > 1 || f.Type == sealedType && reader >= 2
+}
+
 // frameReasons holds the first violation of each element of the envelope.
 type frameReasons struct {
 	kind, critical, transparent, content, length, digest, storage, payload, id, signatures Reason
@@ -189,141 +201,132 @@ func (r *frameReasons) identity(content Reason) Reason {
 }
 
 func (f *frameFields) completeEnvelope(segment, reader uint64, hasSignatures, sawUnassigned bool, r frameReasons) {
-	newer := segment > 1
-	framingPayload := r.payload
-	if reader >= 3 && f.storage.tag == 3 {
-		// P1-40b: a registry 3 segment, an eligible type and a positive length. The tag
-		// is judged against the version of the segment before the rest of its record.
-		if segment < 3 || f.storage.reference && (!referenceEligible(f.Type) || f.DecodedLength == 0 && r.length == "") {
-			r.storage = ForbiddenCombination
-		}
+	unknown := newerSegment(segment, reader)
+	// P1-100: the framing test judges the flags, the storage and the signatures as a reader of
+	// registry version 1 does, whatever this reader holds.
+	framing := r
+	framing.kind = firstReason(r.kind, f.typeReason(segment, 1))
+	framing.critical, framing.transparent = f.flagReasons(r, 1)
+	if hasSignatures && f.Type == parityType {
+		framing.signatures = firstReason(r.signatures, ForbiddenCombination)
 	}
-	if f.storage.reference {
-		f.reference, f.referenceTarget = true, f.storage.target
-		if r.payload == "" && f.storedSize != 0 {
-			r.payload = ForbiddenCombination
-		}
+	if f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "" || f.Type == parityType && f.storage.tag != 1 {
+		framing.framingStorage = firstReason(r.framingStorage, ForbiddenCombination)
+	}
+	f.framingFailed = firstReason(framing.identity(r.framingContent), framing.framingStorage, r.payload, r.id, framing.signatures) != ""
+
+	r.kind = firstReason(r.kind, f.typeReason(segment, reader))
+	r.critical, r.transparent = f.flagReasons(r, reader)
+	f.reference, f.referenceTarget = f.storage.reference, f.storage.target
+	sealed := f.Type == sealedType && reader >= 2
+	if f.storage.reference && !sealed && r.payload == "" && f.storedSize != 0 {
+		r.payload = ForbiddenCombination
 	}
 	f.codecSubject = f.storage.codec
 	if f.storage.tag > 2 {
 		f.codecSubject = f.storage.tag
 	}
-	if r.kind == "" && (f.Type == 0 || (!newer && f.Type > parityType)) {
-		r.kind = UnregisteredValue
-		// A type that a later version the reader implements registers is a forbidden
-		// combination in this segment (P1 section 2.7).
-		if since := frameTypeSince(f.Type); f.Type != 0 && since > segment && since <= reader {
-			r.kind = ForbiddenCombination
-		}
-	}
-	if f.Type > 0 && f.Type <= parityType {
-		if r.critical == "" && f.Critical != (f.Type < commitType) {
-			r.critical = ForbiddenCombination
-		}
-		if r.transparent == "" && f.Transparent != (f.Type == parityType) {
-			r.transparent = ForbiddenCombination
-		}
-	}
 	f.cleanParity = f.Type == parityType && !f.Critical && f.Transparent && f.storedPlain && !hasSignatures
-	f.payloadTyped = firstReason(r.length, r.digest, r.storage, r.payload) == ""
-	if f.storage.tag == 2 && f.DecodedLength == 0 && r.length == "" || f.Type == parityType && f.storage.tag != 1 {
-		r.storage = firstReason(r.storage, ForbiddenCombination)
-		r.framingStorage = firstReason(r.framingStorage, ForbiddenCombination)
+	written := r.storage
+	r.storage = f.storageReason(segment, reader, r)
+	unusable := r.storage
+	if sealed && (written == "" || written == UnregisteredValue) {
+		// The payload of a sealed frame is checked against its length and digest whatever
+		// form its storage names (P8 section 7.2, step 1), in a segment of every version, since
+		// its type is the value of element 1 alone (P1 section 2.6). Only an ill typed storage stops it.
+		unusable = ""
 	}
+	f.payloadTyped = firstReason(r.length, r.digest, unusable, r.payload) == ""
+	r.storage = firstReason(r.storage, f.storageCombination(reader, r))
 	f.signaturesTyped = r.signatures == ""
-	if r.signatures == "" && f.Type == parityType && hasSignatures {
-		r.signatures = ForbiddenCombination
-	}
-	tailReason := firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
-	// P1-100 uses the grammar of registry version 1 even when the declared reader
-	// rejects a P8 flag, a content record, a stored reference or an unassigned algorithm.
-	f.framingFailed = firstReason(r.identity(r.framingContent), r.framingStorage, framingPayload, r.id, r.signatures) != ""
-	if segment <= reader {
-		// P2-57: the type, the storage tag and the codec are judged against the
-		// version of the segment. A tag or a codec precedes the rest of its record.
-		if since := frameTypeSince(f.Type); r.kind == "" && f.Type > parityType {
-			r.kind, _ = unknownCode(segment, reader, since)
-		}
-		if f.storage.tag > 2 && (f.storage.tag != 3 || reader < 3) || f.storage.codec > 1 {
-			r.storage = UnregisteredValue
-			f.storage.check, f.StoredMatches, f.payloadTyped = nil, nil, false
-			tailReason = firstReason(r.content, r.length, r.digest, r.storage, r.payload, r.id)
-		}
-	}
-	// An unassigned algorithm can be the first invalid field for this reader
-	// even when later bytes also violate the common list grammar.
-	if segment <= reader && sawUnassigned {
+	switch {
+	case !unknown && sawUnassigned:
+		// An unassigned algorithm can be the first invalid field for this reader
+		// even when later bytes also violate the common list grammar.
 		r.signatures = UnregisteredValue
 		f.signaturesTyped = false
 		f.records = nil
-	}
-	if (f.Type == 19 || f.Type == 20 || f.Type == executableType || f.Type == sourceIndexType) && min(segment, reader) >= 3 {
-		if r.critical == "" && f.Critical {
-			r.critical = ForbiddenCombination
-		}
-		if r.transparent == "" && f.Transparent {
-			r.transparent = ForbiddenCombination
-		}
-	}
-	if f.Type == statePageType && min(segment, reader) >= 3 {
-		if r.critical == "" && f.Critical {
-			r.critical = ForbiddenCombination
-		}
-		if r.transparent == "" && !f.Transparent {
-			r.transparent = ForbiddenCombination
-		}
-		storage := r.storage
-		if storage == "" && !f.storedPlain {
-			storage = ForbiddenCombination
-		}
-		if r.signatures == "" && hasSignatures {
-			r.signatures = ForbiddenCombination
-		}
-		tailReason = firstReason(r.content, r.length, r.digest, storage, r.payload, r.id)
-	}
-	if f.Type == sourceIndexType && min(segment, reader) >= 3 {
-		storage, content := r.storage, r.content
-		if storage == "" && !f.storedPlain {
-			storage = ForbiddenCombination
-		}
-		if content == "" && f.Content != nil {
-			content = checkSourceIndexContent(f.Content)
-		}
-		tailReason = firstReason(content, r.length, r.digest, storage, r.payload, r.id)
+	case r.signatures == "" && hasSignatures && unsignedType(f.Type, reader):
+		r.signatures = ForbiddenCombination
 	}
 	f.structural = f.Type == structuralIndexType && min(segment, reader) >= 3
-	if (f.Type == structuralIndexType || f.Type == stringIndexType) && segment < 3 && segment <= reader {
-		r.kind, _ = unknownCode(segment, reader, 3)
-	}
-	f.stringIndex = f.Type == stringIndexType && min(segment, reader) >= 3
-	if f.stringIndex {
-		if r.critical == "" && f.Critical {
-			r.critical = ForbiddenCombination
-		}
-		if r.transparent == "" && f.Transparent {
-			r.transparent = ForbiddenCombination
-		}
-		storage := r.storage
-		if storage == "" && !f.storedPlain {
-			storage = ForbiddenCombination
-		}
-		tailReason = firstReason(r.content, r.length, r.digest, storage, r.payload, r.id)
-	}
-	if f.structural && f.Content != nil {
-		tailReason = firstReason(r.content, checkContent(indexType, f.Content), tailReason)
-	}
-	if f.structural || newer && reader >= 2 && (f.Type == keysType || f.Type == sealedType) {
-		if r.critical == "" && f.Critical != (f.Type == sealedType) {
-			r.critical = ForbiddenCombination
-		}
-		if r.transparent == "" && f.Transparent {
-			r.transparent = ForbiddenCombination
-		}
-	}
-	f.Malformed = firstReason(r.kind, r.critical, r.transparent, tailReason, r.signatures)
+	f.Malformed = firstReason(r.identity(r.content), r.storage, r.payload, r.id, r.signatures)
 	if f.Malformed == "" {
 		f.Malformed = checkPayloadLength(f.Type, f.DecodedLength)
 	}
+}
+
+// typeReason judges the value of element 1 by the version of the segment (P1 sections 2.7 and
+// 3.3). A type above the version of the reader is no violation in a segment above it.
+func (f *frameFields) typeReason(segment, reader uint64) Reason {
+	switch {
+	case !f.typeKnown:
+		return ""
+	case f.Type == 0:
+		return UnregisteredValue
+	case f.Type > parityType:
+		reason, _ := unknownCode(segment, max(1, reader), frameTypeSince(f.Type))
+		return reason
+	}
+	return ""
+}
+
+// flagReasons judges critical and transparent, which equal the registry columns of a type that
+// the reader holds, whatever version the segment states (P1-35).
+func (f *frameFields) flagReasons(r frameReasons, reader uint64) (critical, transparent Reason) {
+	critical, transparent = r.critical, r.transparent
+	if f.Type == 0 || f.Type > parityType && !heldFrameType(f.Type, reader) {
+		return critical, transparent
+	}
+	if critical == "" && f.Critical != (f.Type < commitType || f.Type == sealedType) {
+		critical = ForbiddenCombination
+	}
+	if transparent == "" && f.Transparent != (f.Type == parityType || f.Type == statePageType) {
+		transparent = ForbiddenCombination
+	}
+	return critical, transparent
+}
+
+// storageReason is the violation of element 7 that leaves the payload damaged (P1 section 5.4,
+// step 0) in a frame that is not sealed: of its grammar, of the rules of stored_reference (P1-40b), of its values in a segment
+// that the reader holds (P2-57), or a string or source index in another recognized form than
+// stored_plain (P1 section 3.2). It takes the reason of the grammar from r.
+func (f *frameFields) storageReason(segment, reader uint64, r frameReasons) Reason {
+	tag := f.storage.tag
+	unheld := tag > 3 || tag == 3 && reader < 3
+	switch {
+	case tag == 3 && reader >= 3 && segment < 3:
+		// The tag is judged against the version of the segment before the rest of its record.
+		return ForbiddenCombination
+	case f.storage.reference && f.Type != sealedType && (!referenceEligible(f.Type) || f.DecodedLength == 0 && r.length == ""):
+		// The container checks of a sealed frame come before its rule on storage (P8-19).
+		return ForbiddenCombination
+	case !newerSegment(segment, reader) && (unheld || f.storage.codec > 1):
+		f.storage.check, f.StoredMatches = nil, nil
+		return UnregisteredValue
+	case r.storage == "" && tag == 2 && reader >= 3 && (f.Type == stringIndexType || f.Type == sourceIndexType):
+		return ForbiddenCombination
+	}
+	return r.storage
+}
+
+// storageCombination is the violation of a well formed element 7 that leaves its checks running:
+// a compressed payload of no bytes, and a recognized form on a type that requires stored_plain.
+// An unknown tag is an unknown codec (P1 section 3.3) and breaks the rule of parity alone.
+func (f *frameFields) storageCombination(reader uint64, r frameReasons) Reason {
+	plain := f.Type == certificationType || f.Type == statePageType || f.Type == executableType
+	switch {
+	case f.storage.tag == 2 && (f.DecodedLength == 0 && r.length == "" || plain && reader >= 3),
+		f.Type == parityType && f.storage.tag != 1:
+		return ForbiddenCombination
+	}
+	return ""
+}
+
+// unsignedType reports whether the part of a type that the reader holds requires an empty
+// signature list (P1 sections 3.1 and 3.2, P11 section 1.1).
+func unsignedType(frameType, reader uint64) bool {
+	return frameType == parityType || reader >= 3 && (frameType == certificationType || frameType == statePageType)
 }
 
 // referenceEligible reports whether a frame type may refer to an earlier payload (P1-40a).
@@ -480,14 +483,6 @@ func readWitness(item []byte, reader uint64) *frameFields {
 	v.next() // stored payload
 	witness.StoredID = storedID(v.next())
 	return &witness
-}
-
-// checkSourceIndexContent judges the record of a source index: its family, revision, law, first
-// position and count (P1 section 3.2).
-func checkSourceIndexContent(item []byte) Reason {
-	shape := contentShape{fields: []shapeField{shapeArray5, shapeUint, shapeUint, shapeUint, shapeUint, shapeUint}}
-	shape.feed(item)
-	return shape.verdict()
 }
 
 func checkContent(frameType uint64, item []byte) Reason {

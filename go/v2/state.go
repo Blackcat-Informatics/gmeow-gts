@@ -13,18 +13,16 @@ import (
 
 const statePageType = 23
 
-func checkStatePage(content []byte, length uint64, future bool) *contentFailure {
+// checkStatePage checks the content record of a state page of length decoded bytes in field
+// order (P12-4): the algorithm of the definition pin comes before the slot fields.
+func checkStatePage(content []byte, length uint64, newer bool) *contentFailure {
 	c := newFoldCursor(content)
 	c.record(6)
-	revision := c.uint()
-	if future && revision > 2 {
-		return &contentFailure{reason: UnregisteredValue, unknown: true}
-	}
-	c.check(revision > 0 && revision <= 2, OutOfRange)
+	c.revision(2, newer)
 	c.bytesOf(32)
 	c.record(2)
 	c.record(2)
-	c.contentCode(1, future)
+	c.contentCode(1, newer)
 	c.bytesOf(32)
 	c.uint()
 	c.uintBetween(0, 1, OutOfRange)

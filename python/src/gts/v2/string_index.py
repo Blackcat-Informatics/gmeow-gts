@@ -24,6 +24,7 @@ _WINDOW = 16
 _WINDOW_GRAMS = 11
 _BLOB_FRAMES = (8, 9)
 _PACK_FRAME = 13
+_LAST_KNOWN = 26
 
 
 def _mix(x: int, a: int, b: int, c: int, m: int, n: int) -> int:
@@ -176,7 +177,8 @@ class StringIndex:
 
 @dataclass(frozen=True, slots=True)
 class _Occurrence:
-    frame_type: int
+    # None for a type outside the registry, and for any frame after a lost item.
+    frame_type: int | None
     unit: BlobContent | None
 
 
@@ -190,7 +192,6 @@ class StringIndexStore:
     def __init__(self, segment: int) -> None:
         self.segment = segment
         self.ordinary = 0
-        self.blocked = False
         self.last: tuple[int, int] | None = None
         self.occurrences: list[_Occurrence] = []
         self.indexes: list[StringIndex] = []
@@ -198,10 +199,12 @@ class StringIndexStore:
     def observe(
         self, frame_type: int | None, unit: BlobContent | None, doubt: bool
     ) -> None:
-        """Advance one ordinary position, retaining a decoded blob, chunk or pack."""
-        if frame_type is None or frame_type > 26 or doubt:
-            self.blocked = True
-        self.occurrences.append(_Occurrence(frame_type or 0, unit))
+        """Advance one ordinary position, retaining a decoded blob, chunk or pack.
+
+        A frame is in `doubt` when a lost item stands before it.
+        """
+        known = frame_type is not None and 0 < frame_type <= _LAST_KNOWN and not doubt
+        self.occurrences.append(_Occurrence(frame_type if known else None, unit))
         self.ordinary += 1
 
     def admit(
@@ -210,8 +213,13 @@ class StringIndexStore:
         identifier: bytes,
         content: bytes | memoryview,
         payload: bytes | memoryview,
+        *,
+        doubt: bool = False,
     ) -> StringIndex:
-        """Check, order and compare one index; raise `ContentError` on a fault."""
+        """Check, order and compare one index; raise `ContentError` on a fault.
+
+        `doubt` states that a lost item stands before the index.
+        """
         binding = check_string_index_content(content)
         unit_filter = check_string_index_payload(payload)
         if self.last is not None and binding.order <= self.last:
@@ -224,18 +232,21 @@ class StringIndexStore:
             identifier,
             binding,
             unit_filter,
-            self._compare(binding, unit_filter),
+            self._compare(binding, unit_filter, doubt),
         )
         self.indexes.append(index)
         return index
 
-    def _compare(self, binding: StringIndexContent, unit_filter: UnitFilter) -> Verdict:
-        if self.blocked:
-            return "unverified"
+    def _compare(
+        self, binding: StringIndexContent, unit_filter: UnitFilter, doubt: bool
+    ) -> Verdict:
         if binding.target_position >= self.ordinary:
-            return "contradicted"
+            # A lost frame can have held the target.
+            return "unverified" if doubt else "contradicted"
         occurrence = self.occurrences[binding.target_position]
         kind = occurrence.frame_type
+        if kind is None:
+            return "unverified"
         if kind in _BLOB_FRAMES:
             if binding.member is not None:
                 return "contradicted"

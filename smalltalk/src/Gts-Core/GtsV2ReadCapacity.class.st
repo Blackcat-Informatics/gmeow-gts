@@ -84,12 +84,15 @@ GtsV2ReadCapacity >> record [
 
 { #category : #accessing }
 GtsV2ReadCapacity >> payloadBudget [
-	^ (GtsV2PayloadBudget withReadLimit: (values at: 'decoded_bytes_per_read'))
+	| budget |
+	budget := (GtsV2PayloadBudget withReadLimit: (values at: 'decoded_bytes_per_read'))
 		itemLimit: (values at: 'items_per_read');
 		storedLimit: (values at: 'stored_bytes_per_frame') frameLimit: (values at: 'decoded_bytes_per_frame');
 		formedLimit: (values at: 'formed_bytes_per_read');
 		rebuiltLimit: (values at: 'rebuilt_bytes_per_read');
-		yourself
+		yourself.
+	access = 'forward' ifTrue: [ budget resumeAtResyncOnly ].
+	^ budget
 ]
 
 { #category : #accessing }

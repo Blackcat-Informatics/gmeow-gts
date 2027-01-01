@@ -114,7 +114,7 @@ func (g *forwardGraph) observe(content *decidedContent, segment, position int) {
 	for _, event := range content.content.graph {
 		f := event.frame
 		if f.terms == nil && f.hasReservation {
-			g.dictionary.reserve(f.reservation)
+			g.dictionary.reserve(f.reservation, f.sealed)
 		}
 		if f.terms != nil {
 			res := g.dictionary.add(f.terms, g.values, event.inDoubt)

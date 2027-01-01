@@ -575,8 +575,10 @@ class NestingBoundReadTest {
                 "summary from a later frame" to segment(4, quad, summary.copy(content = "820201")),
                 "summary of a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary),
                 "summary after a refused one" to segment(3, quad, summary, summary),
-                // The grammar of a source index is not judged, and the bound does not reach it (P2-58).
-                "source index" to segment(3, SOURCE_INDEX),
+                // The interval of a source index is judged before its payload (P5-23g).
+                "source index of no frame" to segment(3, SOURCE_INDEX),
+                "source index" to segment(3, quad, SOURCE_INDEX),
+                "source index of a newer family" to segment(4, quad, SOURCE_INDEX.copy(content = "850901010001")),
                 "summary after a covered frame" to segment(3, quad, summary.copy(payload = "81$SEED_ENTRY"), summary.copy(content = "820101")),
             )
         for ((label, data) in files) {
@@ -658,8 +660,13 @@ class NestingBoundReadTest {
     }
 
     @Test
-    fun aLinkedSourceIndexIsNotRefusedForItsDepth() {
-        check("source index", segment(3, SOURCE_INDEX), 0, Outcome("verified", "unknown_frame_type", listOf(UNKNOWN_TYPE)))
+    fun aLinkedSourceIndexIsJudgedBeforeItsDepth() {
+        val quad = Clear(2, QUADS, ONE_QUAD)
+        // The interval is judged before the payload, and the arity of the first group before the refused depth (P5-23g).
+        check("interval", segment(3, SOURCE_INDEX), 0, malformed("out_of_range"))
+        check("group", segment(3, quad, SOURCE_INDEX), 1, malformed("wrong_length"))
+        // A family of a newer version is no failure, so the refusal stands.
+        check("newer family", segment(4, quad, SOURCE_INDEX.copy(content = "850901010001")), 1, refused())
     }
 
     @Test

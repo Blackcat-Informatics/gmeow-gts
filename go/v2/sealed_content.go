@@ -33,25 +33,35 @@ type sealedOpening struct {
 	// payloads is the payload check of each sealed frame whose opening changed its
 	// payload state (P8 section 7.2, steps 6, 7 and 9); a frame not listed keeps its own.
 	payloads map[int]Payload
-	// members is each sealed member index that opened (P8 section 8.3), keyed by
-	// position; the value is nil when its content or payload fails P8-43, so that its
-	// layout is not judged.
+	// innerTypes is the inner type of each resolved sealed frame (P8-62), keyed by position.
+	innerTypes map[int]uint64
+	// members is each sealed member index that passes P8-43 and P8-62, keyed by position. An
+	// index has its layout judged as its frame is folded, and is then removed when it breaks it.
 	members map[int]*memberIndex
+	// terms is the content of each inner terms frame that is refused for the depth of its
+	// payload, keyed by the position of the sealed frame.
+	terms map[int][]byte
 }
 
 func newSealedOpening() *sealedOpening {
 	return &sealedOpening{
 		inner: make(map[int]*Frame), applied: make(map[int]bool), reasons: make(map[int]OpaqueReason),
-		payloads: make(map[int]Payload), members: make(map[int]*memberIndex),
+		payloads: make(map[int]Payload), innerTypes: make(map[int]uint64), members: make(map[int]*memberIndex), terms: make(map[int][]byte),
 	}
 }
 
-// record keeps the successful inner frame or the refusal at the outer frame.
-func (o *sealedOpening) record(s *Segment, i int, out sealedFrameOutcome) {
+// hold keeps what the opening of the sealed frame at position i gives to the fold.
+func (o *sealedOpening) hold(i int, out sealedFrameOutcome) {
+	if out.innerType != 0 {
+		o.innerTypes[i] = out.innerType
+	}
 	if out.frame != nil {
 		o.inner[i] = out.frame
 	}
-	if out.isMember {
+	if out.terms != nil {
+		o.terms[i] = out.terms
+	}
+	if out.member != nil {
 		o.members[i] = out.member
 	}
 	if out.reason != 0 {
@@ -60,6 +70,11 @@ func (o *sealedOpening) record(s *Segment, i int, out sealedFrameOutcome) {
 	if out.payload != nil {
 		o.payloads[i] = *out.payload
 	}
+}
+
+// record keeps the successful inner frame or the refusal at the outer frame.
+func (o *sealedOpening) record(s *Segment, i int, out sealedFrameOutcome) {
+	o.hold(i, out)
 	if out.finding.Code != 0 {
 		s.Items[i].Frame.Findings = append(s.Items[i].Frame.Findings, out.findingAt(s.Items[i], i))
 	}
@@ -70,10 +85,9 @@ func (out sealedFrameOutcome) findingAt(item Item, position int) Finding {
 	found := out.finding
 	found.Position = uintPointer(uint64(position))
 	switch found.Code {
-	case FindingUnsupportedCritical:
-		// The finding names the type of the outer envelope (P8 6.6, P8-33).
-		found.Subject = &Subject{Kind: SubjectFrameType, Value: sealedType}
-	case FindingUnknownEnumerationValue:
+	case FindingUnknownEnumerationValue, FindingUnsupportedCritical:
+		// A finding of a value that the reader does not hold states its position alone (P2
+		// section 5.2).
 	default:
 		found.Offset, found.Length = uintPointer(uint64(item.Offset)), uintPointer(uint64(item.End-item.Offset))
 	}

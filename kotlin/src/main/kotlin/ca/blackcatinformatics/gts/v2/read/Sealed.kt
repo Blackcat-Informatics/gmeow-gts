@@ -66,6 +66,7 @@ const val SEALED_FRAME = 18uL
 // registry version 3 adds, is frame type 19.
 private val INNER_FRAME_TYPES: Map<ULong, ULong> =
     (1uL..7uL).associateWith { it } + mapOf(8uL to 12uL, 9uL to 13uL, SEALED_SNAPSHOT to SNAPSHOT_FRAME)
+private const val TERMS_FRAME = 1uL
 private const val EXTERNAL_INNER = 8uL
 private const val SEALED_MEMBERS = 10uL
 private const val SEALED_SNAPSHOT = 11uL
@@ -250,7 +251,9 @@ data class SealedFinding(
  * the order that the steps produced them; `payloads` the payload check of each sealed frame whose opening changed
  * its payload state (P8 7.2 steps 6, 7 and 9), keyed by position (a frame not listed keeps its own); `members` each
  * sealed member index that opened (P8 8.3), keyed by position, null when its content or payload fails P8-43 so that
- * its layout is not judged.
+ * its layout is not judged; `reservations` the content of each opened `terms` frame refused for its depth, whose
+ * well-formed runs still reserve their ids; `openedTypes` the inner type of each sealed frame whose steps 8 and 9 passed,
+ * which is resolved whatever the depth of its payload or step 10 then decides (P8-62, P8 6.7).
  */
 data class OpenedSegment(
     val inner: Map<Int, WireFrame> = emptyMap(),
@@ -260,6 +263,8 @@ data class OpenedSegment(
     val findings: List<SealedFinding> = emptyList(),
     val payloads: Map<Int, PayloadCheck> = emptyMap(),
     val members: Map<Int, MemberIndex?> = emptyMap(),
+    val reservations: Map<Int, WireBytes> = emptyMap(),
+    val openedTypes: Map<Int, ULong> = emptyMap(),
 )
 
 /**
@@ -368,17 +373,17 @@ private fun openerOf(segment: WireSegment, readerRegistry: ULong): ByteString? {
     return if (minOf(header.registryVersion, readerRegistry) < 2uL) null else identifier
 }
 
-/** Returns the `key_index` of a sealed frame, read from its envelope alone (P8 6.1). */
+/**
+ * Returns the `key_index` of a sealed frame, read from its envelope alone (P8 6.1, P8-49): the first element of its content
+ * where that is a `uint`, whatever fault the envelope has after it.
+ */
 fun sealedKeyIndex(frame: WireFrame): Int? {
-    val envelope = frame.envelope
-    if (frame.frameType != SEALED_FRAME || envelope !is Frame) return null
-    val content = Decoder(envelope.content.view, 0)
-    return try {
-        content.record(3)
-        content.uint().toIndex()
-    } catch (_: WireError) {
-        null
-    }
+    val content = (frame.envelope as? Frame)?.content?.view ?: frame.failedContent
+    if (frame.frameType != SEALED_FRAME || content == null) return null
+    val record = readHead(content, 0, 0)
+    if (record.major != 4 || record.argument == 0uL) return null
+    val index = readHead(content, record.end, 0)
+    return if (index.major == 0) checkNotNull(index.argument).toIndex() else null
 }
 
 /** A table index; one that no table holds is cut to `Int.MAX_VALUE`. */
@@ -413,6 +418,8 @@ private fun judgeRecipients(
                     it > 0 || (it == 0 && java.util.Arrays.compareUnsigned(row.target, before.target) > 0)
                 } // P8-57
         previous = row
+        // P8-59: only a newer segment holds another suite here; its entry is not tried and no rule of 9.3 is judged on it.
+        if (row.suite != HPKE_BASE_XWING) continue
         val target = known[ByteString(row.target)]
         if (row.encapsulation.size != WRAP_ENCAPSULATION.toLong() || row.wrapped.size != WRAP_WRAPPED.toLong()) {
             reasons.add("wrong_length") // P8-48
@@ -422,8 +429,6 @@ private fun judgeRecipients(
             reasons.add("unordered_or_repeated") // P8-49, second clause
         } else if (!inOrder) {
             reasons.add("unordered_or_repeated") // P8-57
-        } else if (row.suite != HPKE_BASE_XWING) {
-            reasons.add("out_of_range") // not a value of key_wrap_suite (P8 9.1)
         } else {
             admitted.add(AdmittedRecipient(row.suite, ByteString(row.recipientKeyId), ByteString(row.target), ByteString(row.encapsulation), ByteString(row.wrapped)).also { it.sourceRow = sourceRow })
         }
@@ -558,6 +563,8 @@ private class SealedOpening(
     val keySources = ArrayList<Long>()
     val findings = ArrayList<SealedFinding>()
     val payloads = LinkedHashMap<Int, PayloadCheck>()
+    val reservations = LinkedHashMap<Int, WireBytes>()
+    val openedTypes = LinkedHashMap<Int, ULong>()
 
     /** Returns the offset and the length of the item at `position`. */
     fun span(position: Int): Pair<Long, Long> {
@@ -597,7 +604,8 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
     private val reasons = LinkedHashMap<Int, SealedReason>()
     private val members = LinkedHashMap<Int, MemberIndex?>()
     private var ordinal = 0
-    val result = OpenedSegment(inner, applied, malformedKeys, reasons, state.findings, state.payloads, members)
+    val result =
+        OpenedSegment(inner, applied, malformedKeys, reasons, state.findings, state.payloads, members, state.reservations, state.openedTypes)
 
     /** Keep decided openings and their table when the decoded total changes the remaining wire. */
     fun continueWith(segment: WireSegment) {
@@ -614,7 +622,8 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
 
     /** Refuses an opened frame for the depth of its decoded inner payload (P8 7.2, DEPTH), once the fold has settled it. */
     fun refuseDepth(position: Int) {
-        inner.remove(position)
+        val refused = inner.remove(position)?.envelope as? Frame
+        if (refused?.frameType == TERMS_FRAME) state.reservations[position] = refused.content.view
         reasons[position] = tooDeep(position, state).reason!!
     }
 
@@ -645,8 +654,8 @@ internal class SegmentOpening private constructor(opener: ByteString, segment: W
         val index = sealedKeyIndex(frame)
         if (index != null) sealedIndexes.add(index)
         if (frame.transparent || frame.link.state == LinkState.BROKEN) return // P8 7.2 step 1: not judged, not opened
-        if (index == null) { // P8-19: the content names no key index
-            reasons[position] = SealedReason.MALFORMED
+        if (index == null || frame.envelope !is Frame) { // P8-19: no key index, or an envelope that is not read
+            reasons[position] = if (frame.endsAtPayload) SealedReason.DAMAGED else SealedReason.MALFORMED
             return
         }
         val opened = openSealed(frame, thisOrdinal, state)
@@ -1006,6 +1015,7 @@ private fun inner(frame: WireFrame, bytes: ByteArray, state: SealedOpening, ordi
     if (inner.compressed && (length == 0uL || inner.snapshot)) return malformed(frame, state, "forbidden_combination")
     val opened = innerPayload(frame, state, inner.fields)
     val decoded = opened.bytes ?: return opened.refusal!!
+    state.openedTypes[frame.position] = inner.type
     // P8-33 at step 10: every inner type is critical, and the fold of the segment stops at the frame.
     if (!inner.known) return SealedOutcome(SealedReason.UNSUPPORTED_CRITICAL)
     if (inner.type == SEALED_MEMBERS) return memberIndex(frame, state, MemberFrame(ordinal, keyIndex), inner.content, decoded)

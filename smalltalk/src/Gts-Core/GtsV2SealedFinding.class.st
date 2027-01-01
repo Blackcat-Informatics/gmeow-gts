@@ -3,13 +3,21 @@
 Class {
 	#name : #GtsV2SealedFinding,
 	#superclass : #Object,
-	#instVars : [ 'code', 'reason', 'position', 'offset', 'length', 'count' ],
+	#instVars : [ 'code', 'reason', 'position', 'offset', 'length', 'count', 'subject' ],
 	#category : #'Gts-Core'
 }
 
 { #category : #'instance creation' }
 GtsV2SealedFinding class >> code: code reason: reason position: position offset: offset length: length count: count [
 	^ self new setCode: code reason: reason position: position offset: offset length: length count: count
+]
+
+{ #category : #'instance creation' }
+GtsV2SealedFinding class >> unknownCodec: codec position: position [
+	"The finding of a storage tag or a codec that the reader does not hold: the code is its subject, and it has no offset and no length (P2-46)."
+	^ (self code: 5 reason: (self reasonCodeOf: 'unknown_codec') position: position offset: nil length: nil count: nil)
+		subject: { 1. codec };
+		yourself
 ]
 
 { #category : #constants }
@@ -31,6 +39,11 @@ GtsV2SealedFinding >> setCode: aCode reason: aReason position: aPosition offset:
 	offset := anOffset.
 	length := aLength.
 	count := aTotal
+]
+
+{ #category : #accessing }
+GtsV2SealedFinding >> subject: aSubject [
+	subject := aSubject
 ]
 
 { #category : #accessing }
@@ -70,8 +83,8 @@ GtsV2SealedFinding >> option: value [
 
 { #category : #converting }
 GtsV2SealedFinding >> asTyped [
-	"The finding record of P7 1.1 with its subject absent: code, reason, subject, position, offset, length, count."
-	^ { code. self option: reason. #(1). self option: position. self option: offset. self option: length. self option: count }
+	"The finding record of P7 1.1: code, reason, subject, position, offset, length, count."
+	^ { code. self option: reason. self option: subject. self option: position. self option: offset. self option: length. self option: count }
 ]
 
 { #category : #converting }

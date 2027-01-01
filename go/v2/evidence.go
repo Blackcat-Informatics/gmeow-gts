@@ -74,8 +74,7 @@ type EvidenceFinding struct {
 //
 // The reader opens direct segment keys and charges inner payload sizes to the
 // read's decoded-byte budget. Recipient keys are outside this reader's
-// implementation. An unknown value in a non-suppress content
-// record does not stop its suppress fold.
+// implementation.
 func (r WireResult) CheckEvidence() ([]EvidenceFinding, error) {
 	if r.Stopped != nil {
 		return nil, r.Stopped

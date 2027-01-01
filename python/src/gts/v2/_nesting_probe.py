@@ -16,7 +16,7 @@ from .blobs import decode_blob_content
 from .frame import Frame, _is_index_accelerator
 from .framing import depth_refusal
 from .index import check_index_payload
-from .operations import check_operation, check_snapshot_payload
+from .operations import check_operation, check_snapshot
 from .records import decode_bindings, decode_suppression
 from .rows import _PAYLOAD_SIZES, decode_rows
 from .string_index import check_string_index_content, check_string_index_payload
@@ -44,10 +44,13 @@ def _check(
 ) -> None:
     """Judge the content record and `payload`, the first bytes of `size` bytes."""
     kind, content = frame.frame_type, frame.content
+    # The lower version `registry` holds the frame types; the segment's own version
+    # decides whether a code above version 1 is unknown (P1 2.7).
     if _is_index_accelerator(kind, registry):
         check_index_payload(
             payload,
             registry_version=registry,
+            newer=segment_version > registry,
             after_stop=stopped,
             structural=kind == _STRUCTURAL_INDEX,
         )
@@ -63,11 +66,11 @@ def _check(
     elif kind in _PAYLOAD_SIZES:
         decode_rows(kind, content, payload, registry_version=segment_version)
     elif kind == 6:
-        decode_bindings(content, payload, registry_version=registry)
+        decode_bindings(content, payload, registry_version=segment_version)
     elif kind == 7:
-        decode_suppression(content, payload, registry_version=registry)
+        decode_suppression(content, payload, registry_version=segment_version)
     elif kind == _SNAPSHOT:
-        check_snapshot_payload(payload)
+        check_snapshot(payload)
     elif kind == _SUMMARY:
         check_summary_payload(payload, size)
     elif kind == _EXECUTABLE:
@@ -78,7 +81,7 @@ def _check(
         check_string_index_content(content)
         check_string_index_payload(payload)
     else:
-        decode_blob_content(frame, payload, registry_version=registry)
+        decode_blob_content(frame, payload, registry_version=segment_version)
 
 
 def fails_before_refusal(

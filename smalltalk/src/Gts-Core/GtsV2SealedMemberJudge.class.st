@@ -86,22 +86,19 @@ GtsV2SealedMemberJudge >> judgeLayoutOf: view after: neighbour state: state [
 	first := member first.
 	admitted := state at: #admitted.
 	limit := self class runMembers.
-	candidate := (unattributed notNil and: [ unattributed > admitted ])
-		ifTrue: [ ({ state at: #unresolved. unattributed } reject: #isNil) max ].
+	"The candidate is the later of the last unresolved frame of the key and the last unattributed frame, one above the last admitted index; there is none only when neither is present."
+	candidate := state at: #unresolved.
+	(unattributed notNil and: [ unattributed > admitted ])
+		ifTrue: [ candidate := candidate ifNil: [ unattributed ] ifNotNil: [ :ordinal | ordinal max: unattributed ] ].
 	threshold := candidate ifNil: [ admitted ].
 	counted := (state at: #packs) select: [ :pack |
 		pack packUnits notNil and: [ pack ordinal > threshold ] ].
 	n := counted size min: 2.
 	s := (counted inject: 0 into: [ :sum :pack | sum + pack packUnits size ]) min: limit + 1.
-	neighbourOk := neighbour notNil and: [
-		neighbour isSealed
-			ifFalse: [ false ]
-			ifTrue: [
-				neighbour keyIndex isNil
-					ifTrue: [ neighbour ordinal notNil ]
-					ifFalse: [
-						neighbour keyIndex = member keyIndex
-							and: [ neighbour isPack or: [ neighbour isResolved not ] ] ] ] ].
+	"A frame with no effective identifier has no ordinal and is as a neighbour none of the three kinds."
+	neighbourOk := neighbour notNil and: [ neighbour isSealed and: [ neighbour ordinal notNil and: [
+		neighbour keyIndex isNil or: [
+			neighbour keyIndex = member keyIndex and: [ neighbour isPack or: [ neighbour isResolved not ] ] ] ] ] ].
 	breaks := (first > 0 and: [ neighbour notNil and: [ neighbour ordinal = first ] ])
 		or: [ (candidate isNil and: [ first ~= admitted ])
 		or: [ (candidate notNil and: [ first < admitted or: [ first > candidate ] ])

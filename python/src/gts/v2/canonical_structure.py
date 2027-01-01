@@ -350,8 +350,9 @@ def check_structure(
         return StructureDifference(0, "header")
     assert opener is not None
     comparison = _Comparison(items)
+    # A finding of the header is no finding of a frame (P7-41).
     for position, item in enumerate(items):
-        if item.counted_failure and item.frame_type != _PARITY:
+        if position and item.counted_failure and item.frame_type != _PARITY:
             return _first_with_incomplete_fold(comparison, position)
     if source is None:
         raise ValueError("structure check requires the segment's own fold")

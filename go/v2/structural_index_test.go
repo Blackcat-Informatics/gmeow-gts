@@ -247,3 +247,35 @@ func TestStructuralIndexDirectoryAndMembers(t *testing.T) {
 		}
 	}
 }
+
+// TestIndexFrameTypeBound reads one type run at the last frame type of each registry version and at
+// the code after it: a type of a later version is forbidden_combination where the reader implements
+// that version (P2-57), and unknown where the segment is above the reader (P2-62).
+func TestIndexFrameTypeBound(t *testing.T) {
+	const held, unknown = Reason(""), Reason("unknown")
+	for _, c := range []struct {
+		segment, reader, code uint64
+		want                  Reason
+	}{
+		{1, 3, 16, held}, {1, 3, 17, ForbiddenCombination},
+		{2, 3, 18, held}, {2, 3, 19, ForbiddenCombination}, {2, 2, 19, UnregisteredValue},
+		{3, 3, 26, held}, {3, 3, 27, UnregisteredValue}, {3, 2, 26, unknown},
+		{4, 3, 26, held}, {4, 3, 27, unknown},
+	} {
+		payload := append([]byte{0x86, 0x81, 0x82, 0x18, byte(c.code), 0x01, 0x80, 0x84, 0, 0, 0, 0x80, 0x58, 0x20}, make([]byte, 32)...)
+		if c.code < 24 {
+			payload = append(payload[:3:3], append([]byte{byte(c.code)}, payload[5:]...)...)
+		}
+		payload = append(payload, 0x81, 0x01, 0x80)
+		got := held
+		if failure := checkIndexPayload(payload, c.segment, c.reader, false, false); failure != nil {
+			got = failure.reason
+			if failure.unknown {
+				got = unknown
+			}
+		}
+		if got != c.want {
+			t.Errorf("type %d in a segment of version %d read at %d is %q, want %q", c.code, c.segment, c.reader, got, c.want)
+		}
+	}
+}

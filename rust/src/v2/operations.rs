@@ -20,7 +20,7 @@ const IRI_BYTES: usize = 4096;
 /// The last revision of a `state_page` and of an `executable` that a reader of registry version 3
 /// reads.
 const LAST_PAGE_REVISION: u64 = 2;
-const LAST_EXECUTABLE_REVISION: u64 = 1;
+pub(super) const LAST_EXECUTABLE_REVISION: u64 = 1;
 const LAST_BANK: u64 = 1;
 const LAST_COORDINATE: u64 = 4096;
 const MIN_SLOT: u64 = 9;
@@ -35,10 +35,7 @@ const INTEGER_WIDTHS: [u64; 4] = [1, 2, 4, 8];
 fn pin(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
     cursor.record(2)?;
     cursor.record(2)?;
-    let refused = cursor.error(MalformedReason::OutOfRange);
-    if cursor.uint()? != 1 {
-        return Err(refused);
-    }
+    cursor.code(1)?;
     cursor.fixed::<32>()?;
     cursor.uint()?;
     Ok(())
@@ -84,17 +81,6 @@ fn labels(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
         }
         previous = Some(encoded);
     }
-    Ok(())
-}
-
-/// The definition pin of a state page. Its algorithm is a code of the registry, judged as the one
-/// of any qualified name is, before the digest whose length the algorithm fixes.
-fn page_pin(cursor: &mut Decoder<'_>) -> Result<(), HeaderError> {
-    cursor.record(2)?;
-    cursor.record(2)?;
-    cursor.code(1)?;
-    cursor.fixed::<32>()?;
-    cursor.uint()?;
     Ok(())
 }
 
@@ -224,7 +210,8 @@ fn revision(cursor: &mut Decoder<'_>, last: u64, newer: bool) -> Result<(), Head
 /// # Errors
 ///
 /// Returns the first violation: `out_of_range` for a bound or a revision, `inconsistent_counts`
-/// for a slot length that is not the decoded length, `unordered_or_repeated` for an order or a
+/// for a slot length that is not the decoded length, `unregistered_value` for a name algorithm
+/// that the reader does not hold, `unordered_or_repeated` for an order or a
 /// repeat and `forbidden_combination` for any other local violation.
 pub(super) fn check(
     frame_type: u64,
@@ -245,7 +232,7 @@ pub(super) fn check(
         return descriptor(payload);
     }
     cursor.fixed::<32>()?;
-    page_pin(&mut cursor)?;
+    pin(&mut cursor)?;
     let bounded = |cursor: &mut Decoder<'_>, least: u64, greatest: u64| {
         let refused = cursor.error(MalformedReason::OutOfRange);
         let value = cursor.uint()?;

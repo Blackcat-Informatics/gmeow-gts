@@ -26,10 +26,11 @@ private const val OBJECT_WIDTH = 32uL
 private val PARAMETER_TYPES = setOf("int", "uint", "bytes", "object")
 private val INTEGER_WIDTHS = setOf(1uL, 2uL, 4uL, 8uL)
 
-private fun pin(decoder: Decoder) {
+/** A definition pin. Its algorithm is a registry value (P1 2.7), judged before the digest and what follows it. */
+private fun pin(decoder: Decoder, newer: Boolean) {
     decoder.record(2)
     decoder.record(2)
-    decoder.uint(minimum = 1uL, maximum = 1uL)
+    contentCode(decoder, 1uL, newer)
     decoder.bytes(DIGEST_WIDTH)
     decoder.uint()
 }
@@ -41,10 +42,10 @@ private fun label(decoder: Decoder, limit: Int = LABEL_BYTES): ByteArray {
     return text
 }
 
-private fun asset(decoder: Decoder) {
+private fun asset(decoder: Decoder, newer: Boolean) {
     decoder.record(2)
     label(decoder, ASSET_BYTES)
-    pin(decoder)
+    pin(decoder, newer)
 }
 
 private fun members(decoder: Decoder): ULong {
@@ -99,18 +100,18 @@ private fun grants(decoder: Decoder) {
     }
 }
 
-private fun descriptor(payload: WireBytes, length: ULong) {
+private fun descriptor(payload: WireBytes, newer: Boolean, length: ULong) {
     if (length > OPERATION_LIMIT) throw ContentError(WireReason.OUT_OF_RANGE, 0)
     val decoder = Decoder(payload, 0, ::ContentError)
     decoder.record(15)
     label(decoder, ASSET_BYTES)
-    asset(decoder)
+    asset(decoder, newer)
     label(decoder)
     label(decoder)
     decoder.uint(minimum = 1uL)
-    asset(decoder)
-    pin(decoder)
-    pin(decoder)
+    asset(decoder, newer)
+    pin(decoder, newer)
+    pin(decoder, newer)
     parameters(decoder)
     parameters(decoder)
     labels(decoder)
@@ -139,15 +140,11 @@ internal fun checkOperationFrame(type: ULong, content: WireBytes, payload: WireB
         throw ContentError(WireReason.OUT_OF_RANGE, revisionAt)
     }
     if (type == EXECUTABLE_FRAME) {
-        descriptor(payload, length)
+        descriptor(payload, newer, length)
         return
     }
     decoder.bytes(DIGEST_WIDTH)
-    decoder.record(2)
-    decoder.record(2)
-    contentCode(decoder, 1uL, newer = true)
-    decoder.bytes(DIGEST_WIDTH)
-    decoder.uint()
+    pin(decoder, newer)
     decoder.uint(maximum = 1uL)
     decoder.uint(maximum = MAX_COORDINATE)
     val lengthAt = decoder.offset

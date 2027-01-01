@@ -1,11 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Blackcat Informatics® Inc. <paudley@blackcatinformatics.ca>
 // SPDX-License-Identifier: MIT OR Apache-2.0 OR MulanPSL-2.0
 
-//! The two roots inside a seal: the inner record and the decoded inner payload (P8 7.2, DEPTH).
+//! The reading of the inner record of a seal and of its member index (P8 6.6, 7.2 and 8.3).
 //!
-//! Each root is judged in the order of its bytes. For a reader of registry version 3 or later, an
-//! item deeper than the bound in either refuses the sealed frame for its depth, unless a typed
-//! failure is decided by the bytes before that item (P1 6.3a, "Shallow findings").
+//! The record is a root of its own for the nesting bound (P8 7.2, DEPTH) and is judged in the order
+//! of its bytes. For a reader of registry version 3 or later, an item deeper than the bound refuses
+//! the sealed frame for its depth, unless a typed failure is decided by the bytes before that item
+//! (P1 6.3a, "Shallow findings").
 
 use super::{
     code::{malformed_code, FORBIDDEN_COMBINATION, OUT_OF_RANGE, PADDING, WRONG_LENGTH},
@@ -13,12 +14,9 @@ use super::{
     inner::{InnerStop, MemberEntry},
 };
 use crate::v2::{
-    attachments::{decode_external, EXTERNAL, PACK},
+    attachments::{EXTERNAL, PACK},
     frame::{reference_storage, SNAPSHOT, STORED_REFERENCE, STRUCTURAL_REGISTRY_VERSION},
-    framing::{walk_item, Stop, CBOR_PAYLOAD_TYPES, NESTING_LIMIT, NESTING_REGISTRY_VERSION},
-    payload::judge_cbor,
-    sparse::{decode_bindings, decode_suppression},
-    typed_judge::id_base_differs,
+    framing::{walk_item, Stop, NESTING_LIMIT, NESTING_REGISTRY_VERSION},
     Decoder, HeaderError, MalformedReason,
 };
 
@@ -30,7 +28,6 @@ const INNER_SEALED_MEMBERS: u64 = 10;
 const INNER_SNAPSHOT: u64 = 11;
 /// The frame types that a rule of this module names.
 const FRAME_TERMS: u64 = 1;
-const FRAME_BINDINGS: u64 = 6;
 const FRAME_SUPPRESS: u64 = 7;
 /// The one codec of `sealed_storage` that this reader holds.
 const LAST_CODEC: u64 = 1;
@@ -216,75 +213,6 @@ fn sealed_storage(
             Ok((Some(tag), false))
         }
         _ => Err(unregistered),
-    }
-}
-
-/// What step 10 makes of the decoded payload of an inner record before the fold judges it.
-pub(super) enum Judged {
-    /// No failure is decided here.
-    Passed,
-    /// A typed failure, with its reason.
-    Failure(u64),
-    /// No typed failure precedes the first item that is too deep.
-    Refused,
-    /// The first failure is a value that only a later registry version holds (P8-33).
-    Newer,
-}
-
-/// Judge the depth and the grammar of the decoded payload of an inner frame. `next_id` is the id
-/// base that a `terms` frame at this position has to state: a frame with another base is left to
-/// the fold, which gives that failure before any other.
-pub(super) fn judge_payload(
-    record: &Record<'_>,
-    payload: &[u8],
-    next_id: u128,
-    versions: Versions,
-) -> Judged {
-    let failure = |error: HeaderError| Judged::Failure(malformed_code(error.reason));
-    let kind = match record.inner_type {
-        InnerType::Unknown => return Judged::Newer,
-        // The grammar of a member index names every item and none as deep as the bound, so a deep
-        // payload fails the rules of the index.
-        InnerType::Members => return Judged::Passed,
-        InnerType::Frame(kind) => kind,
-    };
-    if kind == EXTERNAL {
-        // No registry version adds a tag to the option of its media type (P2-66).
-        return decode_external(record.content).map_or_else(failure, |_| Judged::Passed);
-    }
-    if !CBOR_PAYLOAD_TYPES.contains(&kind) {
-        return Judged::Passed;
-    }
-    let base = u64::try_from(next_id).unwrap_or(u64::MAX);
-    if kind == FRAME_TERMS && id_base_differs(record.content, base) {
-        return Judged::Passed;
-    }
-    let (nesting, typed) = judge_cbor(
-        kind,
-        payload,
-        record.content,
-        versions.segment,
-        versions.reader,
-    );
-    // The typed failure of a clear frame comes before every rule of its fold.
-    if let Some(error) = typed {
-        return failure(error);
-    }
-    if nesting.is_some() {
-        return Judged::Refused;
-    }
-    let decoded = match kind {
-        FRAME_BINDINGS => decode_bindings(record.content, payload).err(),
-        FRAME_SUPPRESS => decode_suppression(record.content, payload).err(),
-        _ => None,
-    };
-    match decoded {
-        // The typed grammar has judged every code below its lower bound (P2-63).
-        Some(error) if versions.newer() && error.reason == MalformedReason::UnregisteredValue => {
-            Judged::Newer
-        }
-        Some(error) => failure(error),
-        None => Judged::Passed,
     }
 }
 

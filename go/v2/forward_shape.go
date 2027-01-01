@@ -50,12 +50,10 @@ var shapeByType = [...][]shapeField{
 	14: {shapeArray2, shapeUint, shapeDigest},
 	15: {shapeArray2, shapeUint, shapeDigest},
 	16: {shapeArray5, shapeUint, shapeUint, shapeUint, shapeDigest, shapeDigest},
-}
-
-// laterShapes are the shapes of the types that a version after the first registers.
-var laterShapes = map[uint64][]shapeField{
-	keysType:            {shapeArray2, shapeUint, shapeUint},
-	sealedType:          {shapeArray3, shapeUint, shapeUint, shapeDigest},
+	// Registry version 2 (P8 sections 4.2 and 6.1).
+	keysType:   {shapeArray2, shapeUint, shapeUint},
+	sealedType: {shapeArray3, shapeUint, shapeUint, shapeDigest},
+	// Registry version 3 (P1 section 3.2).
 	snapshotType:        {shapeArray0},
 	certificationType:   {shapeArray0},
 	structuralIndexType: {shapeArray2, shapeUint, shapeDigest},
@@ -63,7 +61,6 @@ var laterShapes = map[uint64][]shapeField{
 	statePageType: {shapeArray6, shapeUint, shapeDigest, shapeArray2, shapeArray2, shapeNameAlgorithm, shapeNameDigest, shapeUint,
 		shapeUint, shapeUint, shapeUint},
 	executableType: {shapeArray1, shapeUint},
-	// The position, option(member), name, length, scheme and law.
 	stringIndexType: {shapeArray6, shapeUint, shapeOptionU, shapeOptionTag, shapeArray2, shapeNameAlgorithm, shapeNameDigest,
 		shapeUint, shapeUint, shapeUint},
 	sourceIndexType: {shapeArray5, shapeUint, shapeUint, shapeUint, shapeUint, shapeUint},
@@ -87,18 +84,17 @@ type contentShape struct {
 	reason          Reason
 }
 
+// shapeOf is the envelope shape that a reader of registry version 1 judges.
 func shapeOf(kind uint64) contentShape {
 	return shapeFor(kind, 1)
 }
 
 // shapeFor is the envelope shape of the content record of a frame type for a
-// reader of registry version reader, which judges at element 4 the record of every
-// type it holds, whatever the segment's version (P1 3.1).
+// reader of registry version reader. The reader judges the record of every type
+// that it holds at element 4, whatever version the segment states (P1-42), and
+// takes one item of the closed grammar for any other type (P1-45).
 func shapeFor(kind, reader uint64) contentShape {
-	if fields := laterShapes[kind]; fields != nil && heldFrameType(kind, reader) {
-		return contentShape{fields: fields}
-	}
-	if kind < uint64(len(shapeByType)) && shapeByType[kind] != nil {
+	if kind >= 1 && kind <= parityType || heldFrameType(kind, reader) {
 		return contentShape{fields: shapeByType[kind]}
 	}
 	return contentShape{anyLow: 1}

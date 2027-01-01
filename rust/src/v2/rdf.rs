@@ -14,7 +14,8 @@ pub(crate) use rebuild::valid_utf8;
 pub(crate) use records::RecordFindings;
 pub(super) use rows::{delta_column, expand_runs, one_item, run_values};
 pub(super) use terms::{
-    decode_terms, reserved_ids, Gaps, LiteralShape, Located, TermsFault, WireTerm,
+    decode_terms, reserved_ids, reserved_runs, terms_content, Gaps, LiteralShape, Located,
+    TermsFault, WireTerm,
 };
 pub(crate) use values::value_kind;
 pub(super) use values::{read_value, ValueKey};
@@ -41,6 +42,7 @@ use super::{
     },
     sealing::{InnerFrame, SealedOutcome, KEYS, SEALED},
     sparse::Referent,
+    typed_judge::later_value,
     wire, HeaderError, DEFAULT_VALUE_TEXT_LIMIT, REGISTRY_VERSION,
 };
 use crate::model::{Quad, Triple3};
@@ -620,6 +622,47 @@ impl Projector {
         })
     }
 
+    /// Read the content record and the decoded payload of the frame `observed`, whose type, content
+    /// and payload are those given. A `terms` frame in doubt defines nothing (P3 2.8).
+    fn read_content<'a>(
+        &mut self,
+        dictionary: &mut terms::Dictionary,
+        rebuild: &mut rebuild::Rebuild<'a>,
+        (algorithm, segment): (u64, usize),
+        observed: &WireFrame<'_>,
+        in_doubt: bool,
+        (kind, content, payload): (u64, &[u8], &'a [u8]),
+    ) -> Result<(), FrameIssue> {
+        match kind {
+            1 if in_doubt => {
+                dictionary.reserve_unread(kind, content);
+                Ok(())
+            }
+            1 => self.read_terms(dictionary, segment, content, payload, rebuild),
+            2..=5 => self
+                .read_rows(dictionary, kind, content, payload)
+                .map_err(FrameIssue::from),
+            CHUNK..=PACK => self.read_attachment(
+                rebuild,
+                (algorithm, segment),
+                observed,
+                (kind, content, payload),
+            ),
+            6 | 7 if self.lenient => self
+                .read_record_frame(dictionary, segment, observed, kind, (content, payload))
+                .map_err(FrameIssue::from),
+            6 => self
+                .read_bindings(dictionary, payload)
+                .map_err(FrameIssue::from),
+            // These types add nothing to the fold (P10 4.1; P11 1; P5 4.5 to 4.7; P12-4).
+            COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED | SNAPSHOT
+            | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX | STRING_INDEX => {
+                Ok(())
+            }
+            kind => Err(FrameIssue::UnsupportedFrameType(kind)),
+        }
+    }
+
     /// Take in an attachment frame `observed` of the segment at `segment`, whose type, content and
     /// payload are those given, and each declaration of a blob that it makes in the blob set.
     fn read_attachment<'a>(
@@ -635,9 +678,8 @@ impl Projector {
         }
         // A recipe or a pack whose payload fails its typed checks is malformed (P4-16, P4-21).
         if let Some(error) = observed
-            .payload
-            .typed_failure
-            .filter(|_| observed.sealed.is_none() && matches!(kind, RECIPE | PACK))
+            .typed_failure()
+            .filter(|_| matches!(kind, RECIPE | PACK))
         {
             return Err(FrameIssue::Content(error));
         }
@@ -652,15 +694,12 @@ impl Projector {
         Ok(())
     }
 
-    /// Take in the declaration of a folded `external` frame at `at` (P4-18). A name whose digest
-    /// is not of the length of `blake3_256` names an algorithm that this reader does not hold,
-    /// and its fold is not formed.
+    /// Take in the declaration of a folded `external` frame at `at` (P4-18). A name of an algorithm
+    /// that this reader does not hold fails the content record.
     fn read_external(&mut self, at: (usize, usize), content: &[u8]) -> Result<(), FrameIssue> {
         let external = decode_external(content)?;
-        let digest = <[u8; 32]>::try_from(external.digest.as_slice())
-            .map_err(|_error| FrameIssue::UnsupportedFrameType(EXTERNAL))?;
         self.declare_blob(
-            (external.algorithm, digest),
+            (1, external.digest),
             at,
             (false, external.length),
             external.media_type.as_deref(),
@@ -812,7 +851,11 @@ fn check_segment_shape(
     // item that is not a frame or a damaged region puts in doubt; `project_segments` applies the
     // doubt (P1 2.2, P3 2.8, THE DICTIONARY IN DOUBT).
     if let Some(item) = wire.items.iter().find(|item| match item.kind {
-        ItemKind::Header | ItemKind::Frame | ItemKind::Locator | ItemKind::Offsets => false,
+        ItemKind::Header
+        | ItemKind::Frame
+        | ItemKind::Locator
+        | ItemKind::SnapshotLocator
+        | ItemKind::Offsets => false,
         ItemKind::Resync => !lenient,
         kind if doubts(kind) => !lenient,
         _ => true,
@@ -962,13 +1005,13 @@ impl Hiding {
     }
 }
 
-/// The number of frames of `wire` that a lenient fold reads: a frame that gives
-/// `unsupported_critical` stops the fold of its segment, and it and every later frame of the segment
-/// give the fold nothing (P7 1.3, FOLD, rule 1). A strict projection reads every frame.
+/// The number of frames of `wire` that a lenient fold reads by their types: a frame of an unknown
+/// type that gives `unsupported_critical` stops the fold of its segment, and it and every later frame
+/// of the segment give the fold nothing (P7 1.3, FOLD, rule 1). A strict projection reads every frame.
 fn fold_end(wire: &WireSegment<'_>, lenient: bool) -> usize {
     wire.frames
         .iter()
-        .position(|frame| lenient && frame.unknown_type_stops_fold)
+        .position(|frame| lenient && frame.stops_by_type())
         .unwrap_or(wire.frames.len())
 }
 
@@ -997,10 +1040,11 @@ pub(crate) fn project_segments<'w>(
     let mut rebuild = rebuild::Rebuild::new(value_text_bytes);
     for (segment, wire) in segments {
         let algorithm = check_segment_shape(segment, wire, lenient)?;
-        let mut dictionary = terms::Dictionary::default();
+        let newer = wire.opener.state().0 > reader_registry;
+        let mut dictionary = terms::Dictionary::new(newer);
         rebuild.start_segment();
         let mut hiding = Hiding::new(wire, lenient);
-        let stop = fold_end(wire, lenient);
+        let mut stop = fold_end(wire, lenient);
         for (index, observed) in wire.frames.iter().enumerate() {
             projector.projection.records.frame(segment, observed);
             hiding.before(observed.position, &mut dictionary);
@@ -1043,6 +1087,7 @@ pub(crate) fn project_segments<'w>(
                 dictionary.reserve_unread(frame.frame_type, frame.content);
                 continue;
             };
+            dictionary.reserve_inner(observed);
             let Some((kind, content, payload)) = folded_view(observed, frame, bytes) else {
                 // The ids of an inner `terms` frame that is not folded stay reserved (P3 2.1).
                 if let Some(SealedOutcome::Opened(InnerFrame {
@@ -1055,45 +1100,40 @@ pub(crate) fn project_segments<'w>(
                 }
                 continue;
             };
-            let read = match kind {
-                1 if hiding.in_doubt => {
-                    dictionary.reserve_unread(kind, content);
-                    Ok(())
-                }
-                1 => projector.read_terms(&mut dictionary, segment, content, payload, &mut rebuild),
-                2..=5 => projector
-                    .read_rows(&dictionary, kind, content, payload)
-                    .map_err(FrameIssue::from),
-                CHUNK..=PACK => projector.read_attachment(
-                    &mut rebuild,
-                    (algorithm, segment),
-                    observed,
-                    (kind, content, payload),
-                ),
-                6 | 7 if lenient => projector
-                    .read_record_frame(&dictionary, segment, observed, kind, (content, payload))
-                    .map_err(FrameIssue::from),
-                6 => projector
-                    .read_bindings(&dictionary, payload)
-                    .map_err(FrameIssue::from),
-                // These types add nothing to the fold (P10 4.1; P11 1; P5 4.5 to 4.7; P12-4).
-                COMMIT | INDEX | STRUCTURAL_INDEX | PARITY | KEYS | SEALED | SNAPSHOT
-                | CERTIFICATION | SUMMARY | STATE_PAGE | EXECUTABLE | SOURCE_INDEX
-                | STRING_INDEX => Ok(()),
-                kind => Err(FrameIssue::UnsupportedFrameType(kind)),
-            };
+            let read = projector.read_content(
+                &mut dictionary,
+                &mut rebuild,
+                (algorithm, segment),
+                observed,
+                hiding.in_doubt,
+                (kind, content, payload),
+            );
             if let Some(refused) = refused_at {
                 return Err(at(too_deep(read, refused)));
             }
             match read {
-                Err(FrameIssue::Content(_) | FrameIssue::UnsupportedTermKind(_))
-                    if lenient && matches!(kind, 1..=7) =>
+                // A term, row, record, unit or declaration frame that fails its checks is malformed
+                // and opaque, and gives the fold nothing; the ids of a `terms` frame stay reserved
+                // (P3 2.1, P4 3, P7 1.3, FOLD). A value of a later registry version makes it a frame
+                // of unknown type, and a critical one stops the fold of its segment (P2-62).
+                Err(issue @ (FrameIssue::Content(_) | FrameIssue::UnsupportedTermKind(_)))
+                    if lenient && matches!(kind, 1..=PACK) =>
                 {
+                    let record = (kind == 1)
+                        .then(|| terms_content(content, dictionary.next()).err())
+                        .flatten();
                     dictionary.reserve_unread(kind, content);
+                    let later = match issue {
+                        FrameIssue::Content(error) => {
+                            let error = record.or(observed.typed_failure()).unwrap_or(error);
+                            later_value(kind, content, payload, error)
+                        }
+                        _ => true,
+                    };
+                    if newer && frame.critical && later {
+                        stop = index;
+                    }
                 }
-                // A unit or a declaration that fails its checks is malformed and opaque, and gives
-                // the fold nothing (P4 3, P7 1.3, FOLD).
-                Err(FrameIssue::Content(_)) if lenient && matches!(kind, CHUNK..=PACK) => {}
                 read => read.map_err(at)?,
             }
         }

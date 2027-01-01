@@ -611,6 +611,11 @@ fn certifications_and_summaries() {
     let want = (vec![WRONG_TYPE], VERIFIED, MALFORMED);
     check("statement", &certified("8400a081018000"), 3, 0, &want);
 
+    // The place of a certification is judged before its payload.
+    let want = (vec![FORBIDDEN], VERIFIED, MALFORMED);
+    let misplaced = [frame(2, QUADS, ONE_QUAD), frame(20, "80", &deep)];
+    check("misplaced", &segment(3, &misplaced), 3, 1, &want);
+
     let repeated = format!("82{entry}{entry}");
     for (version, payload, finding, fold) in [
         // The kind is judged before the length of the entry.

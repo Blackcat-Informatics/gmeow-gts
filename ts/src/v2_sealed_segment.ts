@@ -15,10 +15,11 @@ import {
     primitiveCharge,
     type WorkBudget,
 } from "./v2_budget.js";
-import { judgeBlobFrame, PACK_FRAME } from "./v2_blobs.js";
+import { isBlobFrame, judgeBlobFrame, PACK_FRAME } from "./v2_blobs.js";
+import { decodePack } from "./v2_rdf_rebuild.js";
 import { RdfProjectionError } from "./v2_rdf_cursor.js";
-import { snapshotPayload } from "./v2_admission.js";
-import { idBaseDiffers, reservedIds } from "./v2_content.js";
+import { admissionFailures, snapshotPayload } from "./v2_admission.js";
+import { idBaseDiffers, reservedAfter } from "./v2_content.js";
 import { Decoder, HeaderError } from "./v2_decoder.js";
 import {
     CBOR_PAYLOAD_TYPES,
@@ -39,7 +40,7 @@ import {
     type ValidatedSealing,
 } from "./v2_keys.js";
 import { contextHash } from "./v2_integrity.js";
-import { SNAPSHOT, type Frame } from "./v2_frame.js";
+import { lastFrameType, SNAPSHOT, type Frame } from "./v2_frame.js";
 import {
     checkInnerPayload,
     decodeSealedContent,
@@ -59,7 +60,6 @@ import {
     judgeMemberLayout,
     type MemberPassOutcome,
 } from "./v2_sealed_members.js";
-import { unknownType } from "./v2_scope.js";
 
 /** The frame type of a `keys` frame (P8 3.1). */
 const KEYS_FRAME = 17n;
@@ -111,6 +111,8 @@ export interface SealedFrameOutcome extends MemberPassOutcome {
     payload?: "verified" | "damaged" | "unchecked";
     /** The inner frame, when the frame opened and passed steps 8 and 9 (P8 6.7). */
     inner?: InnerFrame;
+    /** The content of a `terms` inner frame refused for depth, whose runs still reserve (P3 2.1). */
+    reserves?: Uint8Array;
 }
 
 /** The outcome of one `keys` frame: whether the table applies it (P8 4.3, P8-13). */
@@ -155,6 +157,8 @@ export interface SealedSegmentInput {
     decodedTotalLimit: bigint;
     /** The decoded length of the inner payloads charged so far in the read, in item order (P7-44). */
     innerDecoded: { total: bigint };
+    /** Whether the read is a forward read, which makes no member claim (P7 R19). */
+    forward?: boolean;
 }
 
 /** The outcome of a sealed frame's opening before the member pass has set its state. */
@@ -317,18 +321,54 @@ export function openSealedSegment(
     };
 
     let ordinal = 0n;
+    // The frame that stops the fold is found in item order, so no `keys` or `sealed` frame
+    // after it is judged, applied or opened (P7 3.3, P8-33). Only a segment above the reader's
+    // version holds a type or a value that stops it (P2-59, P2-62).
     let stopped = false;
-    // The id base that the next `terms` frame has to state: the ids of the clear and the opened
-    // `terms` frames so far (P3 2.1).
-    let nextId = 0n;
+    // The first id that no `terms` frame passed so far reserves (P3 2.1).
+    let reserved = 0n;
+    const admitted = newer
+        ? admissionFailures(
+              segment,
+              opener.header.registryVersion,
+              input.readerRegistry,
+          )
+        : undefined;
+    const holdsLaterValue = (
+        type: bigint,
+        content: Uint8Array,
+        payload: Uint8Array,
+    ): boolean => {
+        // An `id_base` other than the expected one comes before any value of the frame (P3-6).
+        if (type === TERMS_FRAME && idBaseDiffers(content, reserved)) {
+            return false;
+        }
+        if (isBlobFrame(type)) {
+            try {
+                judgeBlobFrame(type, content, payload);
+                return false;
+            } catch (error) {
+                if (!(error instanceof RdfProjectionError)) throw error;
+                return error.unknown;
+            }
+        }
+        // A violation of the grammar stands at any version; a later value is a failure only for
+        // a segment at the reader's version.
+        const failureAt = (version: bigint) =>
+            firstTypedFailure(
+                type,
+                payload,
+                payload.length,
+                content,
+                version,
+                input.readerRegistry,
+            );
+        return (
+            failureAt(opener.header.registryVersion) === undefined &&
+            failureAt(input.readerRegistry) !== undefined
+        );
+    };
     for (const frame of segment.frames) {
-        // A critical frame of a type that this reader does not hold stops the fold. The wire read may
-        // declare an earlier version than this reader, so the type is compared again.
-        stopped ||=
-            newer &&
-            frame.unknownTypeStopsFold &&
-            frame.frameType !== undefined &&
-            unknownType(frame.frameType, input.readerRegistry);
         const thisOrdinal = ordinal;
         if (
             !frame.transparent &&
@@ -398,10 +438,27 @@ export function openSealedSegment(
             keys.push({ position: frame.position, applied: true });
             continue;
         }
-        if (frame.frameType === TERMS_FRAME) {
-            nextId += reservedIds(frame.content, nextId) ?? 0n;
+        if (frame.frameType !== SEALED_FRAME) {
+            const type = frame.frameType;
+            if (type === undefined) continue;
+            if (!stopped && newer && frame.critical === true) {
+                stopped =
+                    type > lastFrameType(input.readerRegistry) ||
+                    (envelope !== undefined &&
+                        frame.link.state !== "broken" &&
+                        frame.payload.state.kind === "verified" &&
+                        (admitted?.get(frame.position)?.newer === true ||
+                            holdsLaterValue(
+                                type,
+                                envelope.content,
+                                frame.payload.state.decoded,
+                            )));
+            }
+            if (type === TERMS_FRAME) {
+                reserved = reservedAfter(frame.content, reserved, newer);
+            }
+            continue;
         }
-        if (frame.frameType !== SEALED_FRAME) continue;
         // A frame after the end of the fold stays unopened (P7 R11, P8-33). The opening judges the
         // flags of the type first, and wrong ones end it there.
         if (stopped && (envelope === undefined || flagsOf(envelope, true))) {
@@ -424,17 +481,23 @@ export function openSealedSegment(
             resolve,
             findings,
             state,
-            nextId,
+            // Every inner type is critical (P8-33).
+            laterValue: newer ? holdsLaterValue : () => false,
+            reserved,
         });
         outcomes.push({ ...outcome, ...state });
-        if (outcome.inner?.frameType === TERMS_FRAME) {
-            nextId += reservedIds(outcome.inner.content, nextId) ?? 0n;
-        }
         if (
             outcome.fold.state === "opaque" &&
             outcome.fold.reason === "unsupported_critical"
         ) {
             stopped = true;
+        }
+        const terms =
+            outcome.inner?.frameType === TERMS_FRAME
+                ? outcome.inner.content
+                : outcome.reserves;
+        if (terms !== undefined) {
+            reserved = reservedAfter(terms, reserved, newer);
         }
         const index = keyIndexOf(frame);
         if (index !== undefined) sealedBefore.add(index);
@@ -445,6 +508,7 @@ export function openSealedSegment(
         outcomes: new Map(outcomes.map((o) => [o.position, o])),
         keyIndexOf,
         spanOf,
+        forward: input.forward,
     });
     findings.push(...layout.findings);
     for (const position of layout.broken) {
@@ -469,8 +533,14 @@ interface OpenFrameArgs {
     findings: SealFinding[];
     /** The opening state that the member pass reads (P8 6.7, 8.3); this function sets it. */
     state: MemberPassOutcome;
+    /** Whether the first violation of an opened frame is a value of a later version (P2-62). */
+    laterValue: (
+        type: bigint,
+        content: Uint8Array,
+        payload: Uint8Array,
+    ) => boolean;
     /** The id base that a `terms` frame at this position has to state (P3-6). */
-    nextId: bigint;
+    reserved: bigint;
 }
 
 /**
@@ -518,7 +588,12 @@ function openFrame(args: OpenFrameArgs): FrameResult {
     }
     if (frame.link.state === "broken") return opaque("chain_break");
     if (frame.payload.state.kind === "unchecked") {
-        return opaque("exceeds_capacity", "unchecked");
+        return opaque(
+            frame.payload.state.refusal.kind === "unknown_codec"
+                ? "unknown_codec"
+                : "exceeds_capacity",
+            "unchecked",
+        );
     }
     const damage = sealedPayloadDamage(envelope);
     if (damage !== undefined) {
@@ -611,7 +686,7 @@ function openFrame(args: OpenFrameArgs): FrameResult {
             span,
             opaque,
         );
-    if (parsed.tag === "nesting_depth") return refused();
+    if (parsed.tag === "too_deep") return refused();
 
     // Step 9: the inner payload (P1 5.4, steps 1, 5 and 7).
     const payload = checkInnerPayload(parsed.record, args.input.decodedLimit, {
@@ -651,7 +726,7 @@ function openFrame(args: OpenFrameArgs): FrameResult {
         CBOR_PAYLOAD_TYPES.has(frameType) &&
         !(
             frameType === TERMS_FRAME &&
-            idBaseDiffers(parsed.record.content, args.nextId)
+            idBaseDiffers(parsed.record.content, args.reserved)
         )
     ) {
         const deep = depthRefusal(payload.decoded, NESTING_LIMIT);
@@ -664,7 +739,12 @@ function openFrame(args: OpenFrameArgs): FrameResult {
                 args.registryVersion,
                 args.input.readerRegistry,
             );
-            if (typedFailure === undefined) return refused();
+            if (typedFailure === undefined) {
+                // The frame passed steps 8 and 9, so its runs still reserve (P8 6.7, P3 2.1).
+                return frameType === TERMS_FRAME
+                    ? { ...refused(), reserves: parsed.record.content }
+                    : refused();
+            }
             // The fold gives the failure of a content frame, as it does for a clear one.
             if (frameType > SUPPRESSION) {
                 findings.push({
@@ -679,10 +759,11 @@ function openFrame(args: OpenFrameArgs): FrameResult {
     }
 
     // Step 10: the rules of the inner type that its fold judges.
+    // A value of the content or the payload that this reader does not hold makes a critical frame
+    // of unknown type, which gives no fold and stops it (P8-33).
     if (
-        parsed.record.innerType === PACK_INNER &&
-        args.registryVersion > args.input.readerRegistry &&
-        holdsNewerMember(parsed.record.content, payload.decoded)
+        parsed.record.innerType !== INNER_SEALED_MEMBERS &&
+        args.laterValue(frameType, parsed.record.content, payload.decoded)
     ) {
         return unsupported();
     }
@@ -710,17 +791,6 @@ function openFrame(args: OpenFrameArgs): FrameResult {
         args.state,
         typedFailure,
     );
-}
-
-/** Whether the first violation of a pack is a member kind that only a later registry version may hold (P2-62). */
-function holdsNewerMember(content: Uint8Array, payload: Uint8Array): boolean {
-    try {
-        judgeBlobFrame(PACK_FRAME, content, payload);
-        return false;
-    } catch (error) {
-        if (error instanceof RdfProjectionError) return error.unknown;
-        throw error;
-    }
 }
 
 /** The findings and the state of a step 9 that does not verify, in the reasons of P1. */
@@ -819,7 +889,8 @@ function foldInner(
             };
         }
         try {
-            judgeBlobFrame(PACK_FRAME, record.content, decoded);
+            // The rules of P4 for the pack; no member of this judgment is kept.
+            decodePack(record.content, decoded);
         } catch (error) {
             if (!(error instanceof RdfProjectionError)) throw error;
             findings.push({

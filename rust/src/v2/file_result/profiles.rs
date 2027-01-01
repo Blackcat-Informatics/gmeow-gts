@@ -451,7 +451,10 @@ fn parity_missing(
                 continue;
             }
         }
-        if matches!(item.kind, ItemKind::Offsets | ItemKind::Locator) {
+        if matches!(
+            item.kind,
+            ItemKind::Offsets | ItemKind::Locator | ItemKind::SnapshotLocator
+        ) {
             continue;
         }
         let first_span = size / SPAN;

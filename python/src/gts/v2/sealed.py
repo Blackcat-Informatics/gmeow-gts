@@ -55,7 +55,13 @@ from .budget import (
     WorkBudget,
     primitive_charge,
 )
-from .frame import Frame, _content, _payload_digest, _registry_code
+from .frame import (
+    Frame,
+    _content,
+    _known_frame_types,
+    _payload_digest,
+    _registry_code,
+)
 from .framing import (
     CBOR_PAYLOAD_TYPES,
     NESTING_LIMIT,
@@ -84,21 +90,24 @@ SEALED_FRAME = 18
 # The frame type of each `sealed_inner_type` that this reader folds as a frame (P8 3.2,
 # P1 3.1). Inner types 1 to 7 are frame types of the same number; `external` (8) is
 # frame type 12, `pack` (9) is frame type 13 and `snapshot` (11) is frame type 19.
-# `sealed_members` (10) is judged by 8.3.
-_INNER_FRAME_TYPES = {
-    **{kind: kind for kind in range(1, 8)},
-    8: 12,
-    9: 13,
-    11: 19,
-}
+# `sealed_members` (10) is no frame type and is judged by 8.3.
+_INNER_FRAME_TYPES = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 12, 9: 13, 11: 19}
+_TERMS = 1
 _EXTERNAL = 8
+INNER_PACK = 9
 # The last `sealed_inner_type` code of registry version 2 (P8 3.2).
 _SEALED_MEMBERS = 10
-# Registry version 3 adds the inner type `snapshot` (P8 6.8).
 _SNAPSHOT = 11
 _STORED_PLAIN = 1
 _STORED_COMPRESSED = 2
 _STORED_REFERENCE = 3
+
+
+def _last_inner_type(registry: int) -> int:
+    """Return the last `sealed_inner_type` that a registry version holds (P8 3.2)."""
+    return _SNAPSHOT if registry >= 3 else _SEALED_MEMBERS
+
+
 _AES256_GCM_SIV = 1
 _HPKE_BASE_XWING = 1
 _SEAL_PURPOSE_AEAD = 1
@@ -522,7 +531,12 @@ class SegmentOpening:
     applied_keys: set[int] = field(default_factory=set)
     layout_keys: set[int] = field(default_factory=set)
     inner: dict[int, WireFrame] = field(default_factory=dict)
+    # The type of each inner frame. It exists once steps 8 and 9 of the opening passed,
+    # whatever step 10 gives (P8 6.7), and the sealed frame is resolved (P8-62).
+    inner_types: dict[int, int] = field(default_factory=dict)
     members: dict[int, MemberIndex | None] = field(default_factory=dict)
+    # The content of each inner `terms` frame whose payload is refused for its depth.
+    refused_terms: dict[int, memoryview] = field(default_factory=dict)
     reasons: dict[int, SealedReason] = field(default_factory=dict)
 
     @property
@@ -545,7 +559,11 @@ class SegmentOpening:
 
     def refuse_depth(self, position: int) -> None:
         """Refuse an opened frame for the depth of its inner payload (P8 7.2, DEPTH)."""
-        del self.inner[position]
+        inner = self.inner.pop(position)
+        if inner.frame_type == _TERMS:
+            # Its ids stay reserved, as for a clear frame (P3 2.1).
+            assert isinstance(inner.envelope, Frame)
+            self.refused_terms[position] = inner.envelope.content
         self.reasons[position] = _too_deep(position, self)
 
     def judge(self, at: int, frame: WireFrame, ordinal: int) -> None:
@@ -906,7 +924,7 @@ def _inner_payload(
     payload: bytes,
     length: int,
     digest: bytes,
-    codec: int | None,
+    storage: _SealedStorage,
 ) -> bytes | SealedReason:
     """
     Check the inner payload by steps 1 to 7 of the payload check of P1 (P8 7.2 step 9).
@@ -914,7 +932,7 @@ def _inner_payload(
     The decoded size is judged against the reader's per-frame limit and the decoded
     length is charged to the read's total before any decoding. A `zstd` payload is
     decoded and checked as the container checks a clear compressed payload; any other
-    codec is `unknown_codec` with payload state `unchecked`.
+    codec or storage tag is `unknown_codec` with payload state `unchecked`.
     """
     if length > state.decoded_limit:  # P1 5.4, step 1: decoded_size
         state.findings.append(
@@ -943,22 +961,23 @@ def _inner_payload(
             "unchecked", None, "total_decoded", refused
         )
         return "exceeds_capacity"
-    if codec is None:
+    if storage.tag == _STORED_PLAIN:
         if len(payload) != length:  # P1 5.4, step 5
             return _damaged(frame, state, "decoded_length")
         decoded = payload
     else:
-        if codec != ZSTD_CODEC:
+        if storage.codec != ZSTD_CODEC:
+            unknown = storage.tag if storage.codec is None else storage.codec
             state.findings.append(
                 SealedFinding(
                     frame.position,
                     "unknown_enumeration_value",
                     "unknown_codec",
-                    subject=(SUBJECT_KIND_CODEC, codec),
+                    subject=(SUBJECT_KIND_CODEC, unknown),
                 )
             )
             state.payloads[frame.position] = PayloadCheck(
-                "unchecked", None, "unknown_codec", codec=codec
+                "unchecked", None, "unknown_codec", codec=unknown
             )
             return "unknown_codec"
         header = zstd_header(length)
@@ -998,87 +1017,42 @@ def _too_deep(position: int, state: SegmentOpening) -> SealedReason:
 
 
 @dataclass(frozen=True, slots=True)
-class _InnerRecord:
-    """A `sealed_inner` that passes P8-32; `known` is whether the reader holds its type.
+class _SealedStorage:
+    """The `sealed_storage` of an inner record (P8 6.6).
 
-    `storage` is the storage tag. `codec` is None for `stored_plain`, and the tag itself
-    where a segment above the reader's version uses a tag that the reader does not hold
-    (P2-60).
+    `codec` is None for `stored_plain` and for a tag that the reader does not hold,
+    which step 9 of 7.2 refuses as `unknown_codec`.
     """
 
-    inner_type: int
-    known: bool
-    content: memoryview
-    decoded_length: int
-    digest: bytes
-    storage: int
-    codec: int | None
-    payload: bytes
+    tag: int
+    codec: int | None = None
 
 
-def _sealed_storage(decoder: _Decoder, state: SegmentOpening) -> tuple[int, int | None]:
-    """Read `sealed_storage` (P8 6.6): its tag, and its codec for step 9."""
+def _sealed_storage(decoder: _Decoder, state: SegmentOpening) -> _SealedStorage:
+    """Judge `sealed_storage` in byte order (P8-32, P1-40b).
+
+    A tag or a codec that the reader does not hold is admitted only in a segment whose
+    registry version is above the reader's; the rest of such a list is a closed item.
+    """
     start = decoder.offset
     size = decoder.array()
-    if not size:
+    if size == 0:
         raise WireError("wrong_length", start)
     at = decoder.offset
     tag = decoder.uint(minimum=1, reason="unregistered_value")
-    if tag == _STORED_REFERENCE and state.reader_version >= 3:  # P8-32
+    if tag == _STORED_REFERENCE and state.reader_version >= 3:
         raise WireError("forbidden_combination", at)
     if tag > _STORED_COMPRESSED:
         if not state.newer:
             raise WireError("unregistered_value", at)
         for _ in range(size - 1):
             decoder.closed_item()
-        return tag, tag
+        return _SealedStorage(tag)
     if size != tag:
         raise WireError("wrong_length", start)
     if tag == _STORED_PLAIN:
-        return tag, None
-    return tag, _registry_code(decoder, ZSTD_CODEC, state.newer)
-
-
-def _inner_record(plain: memoryview, state: SegmentOpening) -> _InnerRecord:
-    """Read `sealed_inner` in the order of its bytes; the first violation raises.
-
-    The shape of the content record is judged here and its values at step 10, as for a
-    clear frame. A segment above the reader's version may hold an inner type that the
-    reader does not know: its content is any item, and the type is judged at step 10
-    (P8-33).
-    """
-    decoder = _Decoder(plain, 0, WireError)
-    decoder.record(6)
-    at = decoder.offset
-    inner_type = decoder.uint(minimum=1, reason="unregistered_value")
-    known = inner_type <= _SEALED_MEMBERS or (
-        inner_type == _SNAPSHOT and state.reader_version >= 3
-    )
-    if known and inner_type == _SNAPSHOT and state.registry_version < 3:
-        raise WireError("forbidden_combination", at)  # P2-57
-    if not known and not state.newer:
-        raise WireError("unregistered_value", at)
-    start = decoder.offset
-    if inner_type == _SEALED_MEMBERS:
-        decoder.record(2)
-        decoder.uint()
-        decoder.uint()
-    elif known:
-        kind = _INNER_FRAME_TYPES[inner_type]
-        _content(decoder, kind, kind)
-    else:
-        decoder.closed_item()
-    # A copy: the view of the content must not retain the whole plaintext.
-    content = memoryview(bytes(plain[start : decoder.offset]))
-    return _InnerRecord(
-        inner_type,
-        known,
-        content,
-        decoder.uint(),
-        bytes(decoder.bytes(_DIGEST)),
-        *_sealed_storage(decoder, state),
-        bytes(decoder.bytes()),
-    )
+        return _SealedStorage(tag)
+    return _SealedStorage(tag, _registry_code(decoder, ZSTD_CODEC, state.newer))
 
 
 def _member_malformed(
@@ -1140,6 +1114,59 @@ class _MemberOpened:
     index: MemberIndex | None
 
 
+@dataclass(frozen=True, slots=True)
+class _InnerRecord:
+    """A value of `sealed_inner` (P8 6.6); `known`: the reader holds its type."""
+
+    inner_type: int
+    known: bool
+    content: memoryview
+    decoded_length: int
+    payload_digest: bytes
+    storage: _SealedStorage
+    payload: bytes
+
+
+def _inner_record(plain: memoryview, state: SegmentOpening) -> _InnerRecord:
+    """Decode the first item of `plain` as `sealed_inner` (P8-32).
+
+    Raise `WireError` for the first violation in the order of the bytes. Of the content
+    of an inner type that the reader holds, only the shape is judged here and its values
+    at step 10, as for a clear frame; the content of any other type is one item.
+    """
+    decoder = _Decoder(plain, 0, WireError)
+    decoder.record(6)
+    last = _last_inner_type(state.reader_version)
+    inner_type = _registry_code(
+        decoder, _last_inner_type(state.registry_version), state.newer, last
+    )
+    known = inner_type <= last
+    start = decoder.offset
+    if not known:
+        decoder.closed_item()
+    elif inner_type == _SEALED_MEMBERS:
+        decoder.record(2)
+        decoder.uint()
+        decoder.uint()
+    else:
+        _content(
+            decoder,
+            _INNER_FRAME_TYPES[inner_type],
+            _known_frame_types(state.reader_version),
+        )
+    # A copy: the view of the content must not retain the whole plaintext.
+    content = memoryview(bytes(plain[start : decoder.offset]))
+    return _InnerRecord(
+        inner_type,
+        known,
+        content,
+        decoder.uint(),
+        bytes(decoder.bytes(_DIGEST)),
+        _sealed_storage(decoder, state),
+        bytes(decoder.bytes()),
+    )
+
+
 def _inner(
     frame: WireFrame,
     plain: bytes,
@@ -1174,29 +1201,36 @@ def _inner(
     if inner.inner_type == _EXTERNAL and inner.decoded_length != 0:
         return _malformed(frame, state, "out_of_range")
     # P1-35 and P8-66: neither an empty payload nor a snapshot is compressed.
-    if inner.storage == _STORED_COMPRESSED and (
+    if inner.storage.tag == _STORED_COMPRESSED and (
         inner.decoded_length == 0 or (inner.known and inner.inner_type == _SNAPSHOT)
     ):
         return _malformed(frame, state, "forbidden_combination")
     decoded = _inner_payload(
-        frame, state, inner.payload, inner.decoded_length, inner.digest, inner.codec
+        frame,
+        state,
+        inner.payload,
+        inner.decoded_length,
+        inner.payload_digest,
+        inner.storage,
     )
     if not isinstance(decoded, bytes):
         return decoded
-    if not inner.known:  # P8-33: judged at step 10, and every inner type is critical
+    state.inner_types[frame.position] = inner.inner_type
+    if not inner.known:  # P8-33, P2-62
+        state.findings.append(SealedFinding(frame.position, "unsupported_critical"))
         return "unsupported_critical"
     if inner.inner_type == _SEALED_MEMBERS:
         return _member_index(frame, state, ordinal, key_index, inner.content, decoded)
-    frame_type = _INNER_FRAME_TYPES[inner.inner_type]
     envelope = frame.envelope
     assert isinstance(envelope, Frame)
+    frame_type = _INNER_FRAME_TYPES[inner.inner_type]
     opened = Frame(
         frame_type=frame_type,
         critical=True,  # every inner type is critical (P8-33)
         transparent=False,
         content=inner.content,
         decoded_length=inner.decoded_length,
-        payload_digest=inner.digest,
+        payload_digest=inner.payload_digest,
         storage=None,
         stored_payload=memoryview(decoded),
         identifier=envelope.identifier,

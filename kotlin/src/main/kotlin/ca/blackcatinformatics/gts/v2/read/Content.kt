@@ -47,6 +47,8 @@ private fun differenceCheck(difference: Difference): String =
         is LabellingDifference -> difference.check.text
     }
 
+private data class FrameFold(val graph: GraphResult, val blobs: BlobSet, val records: RecordFold)
+
 private class ContentReader(
     private val data: WireBytes,
     private val capacity: ContentCapacity,
@@ -74,9 +76,10 @@ private class ContentReader(
     private val canonicalChecks = HashMap<Int, () -> CanonicalResult>()
     private val ownReports = ArrayList<LabellingReport?>(wire.segments.map { null })
     private val canonicalReports = ArrayList<CanonicalResult>(wire.segments.map { NOT_CLAIMED })
-    private var unfolded = 0
+    // The offsets of the clear `suppress` and `sealed` frames that the fold folds.
+    private val foldedSuppressItems = HashSet<Long>()
+    private val foldedSealedItems = HashSet<Long>()
     private var suppressFrames = 0
-    private var unopened = 0
     private var unauthenticated = 0
     private var runIsUsable = false
     private val opaqueReasons = LinkedHashMap<Pair<Int, Int>, OpaqueReason>()
@@ -96,6 +99,7 @@ private class ContentReader(
             admittedKeys = verifier.inputs,
             stringIndexes = segments.values.flatMap { it.stringIndexes },
             summaries = segments.values.flatMap { it.summaries },
+            sourceIndexes = segments.values.flatMap { it.sourceIndexes },
             evidence = ReadEvidence(data, capacity, options, verifier.inputs),
         )
     }
@@ -110,6 +114,7 @@ private class ContentReader(
         forwardWork?.flush()
         wholeReadFindings()
         if (wire.segments.isEmpty() || wire.stopped) {
+            if (capacity.forward) foldFrames(blobSegments.filterNotNull().flatMap { it.declarations })
             val coverage = closeFile()
             return ContentRead(
                 wire,
@@ -125,6 +130,7 @@ private class ContentReader(
                 lastCommits = lastCommits,
                 validCommits = validCommits,
                 suppressFrames = suppressFrames,
+                visibility = visibility(),
             )
         }
         return fileFold()
@@ -179,8 +185,6 @@ private class ContentReader(
             forwardWork?.through(segment.resolvedAt)
             blobSegments.add(null)
             forwardWork?.afterChecks { closeSegment(ordinal, segment) }
-            // A `suppress` frame item of a segment whose opener is not readable is delimited and never folded (P7 1.3 VISIBILITY).
-            unfolded += segment.items.count { it is Item && it.kind == ItemKind.FRAME && suppressItem(it) }
             return
         }
         val deferred = wire.payloadBudget.forwardTrace != null
@@ -214,8 +218,7 @@ private class ContentReader(
         for ((position, check) in opened.payloads) sealedPayloads[ordinal to position] = check
         findings.addAll(judgeSegmentMemberIndexes(ordinal, segment, opened, content).filterNot { capacity.forward && it.code == "index_claim_failed" })
         for ((position, reason) in content.opaqueReasons) opaqueReasons[ordinal to position] = reason
-        val registry = minOf(header.registryVersion, options.registryVersion.toULong())
-        observeVisibility(ordinal, segment, content, registry, opened)
+        observeVisibility(ordinal, segment, content, opened)
         segments[ordinal] = content
         forwardWork?.afterChecks { closeSegment(ordinal, segment, outcomes) }
         eligibleStates(ordinal, content, scan)
@@ -244,27 +247,30 @@ private class ContentReader(
             )
         }.asIterable()
 
-    private fun suppressItem(item: Item): Boolean =
-        try {
-            Decoder(data, item.offset + 2, ::FrameError).uint() == 7uL
-        } catch (_: FrameError) {
-            false
-        }
-
-    private fun observeVisibility(ordinal: Int, segment: WireSegment, content: SegmentContent, registry: ULong, opened: OpenedSegment) {
+    private fun observeVisibility(ordinal: Int, segment: WireSegment, content: SegmentContent, opened: OpenedSegment) {
         val folded = content.records.mapTo(HashSet()) { it.location.position }
         for (frame in segment.frames) {
-            val suppress = (opened.inner[frame.position] ?: frame).frameType == 7uL
-            if (suppress && frame.position in folded) {
-                foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(frame.position)
-            } else if (frame.frameType == 7uL) {
-                unfolded += 1
-            } else if (registry >= 2uL && frame.frameType == SEALED_FRAME && frame.position in content.opaquePositions) {
-                // A sealed frame that the fold does not fold is not opened, whatever its inner type (P7 1.3, P8 7.2).
-                unopened += 1
+            val position = frame.position
+            val offset = segment.items[position].offset
+            val inner = opened.inner[position]
+            if ((inner ?: frame).frameType == 7uL && position in folded) {
+                foldedSuppress.getOrPut(ordinal) { ArrayList() }.add(position)
+                if (inner == null) foldedSuppressItems.add(offset)
+            }
+            // A sealed frame is folded, whatever its inner type, when it is opened and the fold does not leave it opaque (P8 7.2).
+            if (frame.frameType == SEALED_FRAME && position !in content.opaquePositions && (inner != null || position in opened.members)) {
+                foldedSealedItems.add(offset)
             }
         }
     }
+
+    /** P7 1.3 VISIBILITY, over the items of the whole file; `unopened_sealed` is 0 for a reader of version 1. */
+    private fun visibility(): Visibility =
+        Visibility(
+            wire.suppressItems.count { it !in foldedSuppressItems },
+            if (options.registryVersion.toULong() >= 2uL) wire.sealedItems.count { it !in foldedSealedItems } else 0,
+            unauthenticated,
+        )
 
     private fun eligibleStates(ordinal: Int, content: SegmentContent, scan: CommitScan) {
         val runStart = lineages[ordinal].runStart
@@ -391,6 +397,33 @@ private class ContentReader(
                 fileSizeAdmitted = false
             }
         }
+        val (graph, blobs, records) = foldFrames(declarations)
+        budget.boundary(if (fileSizeAdmitted) FOLD_LABELLING else null)
+        val labelled = if (fileSizeAdmitted) labelFold(labellingBudget, fileSize, graph.foldContent(records, blobs), findings, null) else null
+        labellingBudget.judge = null
+        val coverage = closeFile()
+        return ContentRead(
+            wire,
+            lineages,
+            blobSegments,
+            findings,
+            graph.withRecords(blobs, records, declarations, labelled),
+            states.values.filterNotNull(),
+            authentication,
+            visibility(),
+            ownReports,
+            coverage,
+            canonicalReports,
+            opaqueReasons,
+            sealedPayloads,
+            lastCommits,
+            validCommits,
+            suppressFrames,
+        )
+    }
+
+    /** R16: folds the frames read into the graph, the blob set and the records, and reports their findings. */
+    private fun foldFrames(declarations: List<BlobDeclaration>): FrameFold {
         val graph = checkNotNull(foldGraph(segments.map { (ordinal, segment) -> ordinal to segment.graph }, state.source, findings))
         val blobs = blobSet(declarations)
         if (!capacity.forward) {
@@ -407,28 +440,7 @@ private class ContentReader(
         for (note in records.findings) {
             findings.add(ContentFinding(note.location.segment, note.location.position, note.code.text, note.reason))
         }
-        budget.boundary(if (fileSizeAdmitted) FOLD_LABELLING else null)
-        val labelled = if (fileSizeAdmitted) labelFold(labellingBudget, fileSize, graph.foldContent(records, blobs), findings, null) else null
-        labellingBudget.judge = null
-        val coverage = closeFile()
-        return ContentRead(
-            wire,
-            lineages,
-            blobSegments,
-            findings,
-            graph.withRecords(blobs, records, declarations, labelled),
-            states.values.filterNotNull(),
-            authentication,
-            Visibility(unfolded, unopened, unauthenticated),
-            ownReports,
-            coverage,
-            canonicalReports,
-            opaqueReasons,
-            sealedPayloads,
-            lastCommits,
-            validCommits,
-            suppressFrames,
-        )
+        return FrameFold(graph, blobs, records)
     }
 
     /** Resolves the graph state that a commit names at its first eligible occurrence (P3 run, P5 commit). */

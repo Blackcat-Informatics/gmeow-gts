@@ -248,7 +248,10 @@ func TestTypedFailureBeforeTheRefusalPointStands(t *testing.T) {
 		one("string index scheme", 3, "1819", noncritical, scheme, "81"+chain, UnregisteredValue),
 		{name: "summary entry", version: 3, at: 1, opaque: OpaqueMalformed, state: PayloadTagVerified, want: []codeReason{malformedFor(WrongType)},
 			frames: []versionedFrame{ordinaryBlob(), {"16", noncritical, "820001", plainStorage, "81" + chainOf(1100)}}},
-		one("certification before a map", 3, "14", noncritical, "80", strings.Repeat("81", 1100)+"a0", WrongLength),
+		// The place of a certification is judged before its payload (P11 1.1, step 1).
+		{name: "source index group", version: 3, at: 1, opaque: OpaqueMalformed, state: PayloadTagVerified, want: []codeReason{malformedFor(WrongLength)},
+			frames: []versionedFrame{ordinaryBlob(), {"181a", noncritical, "850101010001", plainStorage, "81" + chainOf(1100)}}},
+		one("certification after the first header", 3, "14", noncritical, "80", strings.Repeat("81", 1100)+"a0", ForbiddenCombination),
 		// P8-59 continues the judging past a cipher and a suite that the reader does not hold.
 		one("key entry past an unknown cipher", 4, "11", "f4f4", "820100", keys("8183"+zeroDigestHex+"09"+chain+"80"), WrongType),
 		one("recipient entry past an unknown suite", 4, "11", "f4f4", "820001", keys("80"+"818509"+chain+"404040"), WrongType),
@@ -256,6 +259,29 @@ func TestTypedFailureBeforeTheRefusalPointStands(t *testing.T) {
 		one("bytes after the item", 3, quadsKind, quadsFlags, quadsContent, "8481828101018182020181018101"+chainOf(1024), WrongLength),
 	} {
 		t.Run(c.name, c.run)
+	}
+}
+
+// A certification at its place has the first failure of its payload, and no byte at or after
+// the first item too deep changes it (P11 1.1, step 2, and P1-119).
+func TestDeepCertificationAtItsPlaceHasItsFirstFailure(t *testing.T) {
+	header := versionedHeader(3, 1, 0x81, 1)
+	for _, tail := range []string{"00", "a0"} {
+		payload := strings.Repeat("81", 1100) + tail
+		certification, _ := versionedFrame{"14", noncritical, "80", plainStorage, payload}.after(t, hash("gts2 header", header))
+		data := slices.Concat(header, header, certification)
+		for _, access := range []Access{AccessWhole, AccessForward} {
+			frame := readVersioned(t, data, access).File.Segments[1].Frames[0]
+			malformed := slices.ContainsFunc(frame.Findings, func(f Finding) bool {
+				return codeReason{f.Code, f.Reason} == malformedFor(WrongLength)
+			})
+			if !malformed || frame.Payload.Tag != PayloadTagVerified || frame.Fold.Reason != OpaqueMalformed {
+				t.Errorf("tail %s, access %v: %+v, want wrong_length", tail, access, frame)
+			}
+		}
+		if got := InspectWire(data, ReaderCapacity()).Segments[1].Items[1].Frame.Malformed; got != WrongLength {
+			t.Errorf("tail %s: inspected as malformed by %q, want wrong_length", tail, got)
+		}
 	}
 }
 
@@ -294,12 +320,15 @@ func TestDepthRefusalStandsWhereNoTypedFindingIsMade(t *testing.T) {
 		// The reader holds the type of a summary (P2-58), and its payload is not judged.
 		{name: "summary entry of a newer version", version: 4, at: 1, opaque: OpaqueExceedsCapacity, state: PayloadTagUnchecked, want: []codeReason{refusal},
 			frames: []versionedFrame{ordinaryBlob(), {"16", noncritical, "820001", plainStorage, "81830901" + chainOf(1022)}}},
+		{name: "source index of a newer family", version: 4, at: 1, opaque: OpaqueExceedsCapacity, state: PayloadTagUnchecked, want: []codeReason{refusal},
+			frames: []versionedFrame{ordinaryBlob(), {"181a", noncritical, "850701010001", plainStorage, "81" + chainOf(1100)}}},
 		with(refused("broken link before a content value", 4, OpaqueChainBreak, quads("820100", deepRows()), broken), breakLink),
 		with(refused("broken link before a payload failure", 3, OpaqueChainBreak, quads(quadsContent, shallowRows()), broken), breakLink),
 		refused("flags of the frame", 3, OpaqueMalformed, versionedFrame{quadsKind, noncritical, quadsContent, plainStorage, shallowRows()}, forbidden),
 		refused("flags of a keys frame", 3, OpaqueMalformed, versionedFrame{"11", "f5f5", "820100", plainStorage, "81" + chainOf(1024)}, forbidden),
 		refused("later type in an older segment", 2, OpaqueMalformed, versionedFrame{"16", noncritical, "820000", plainStorage, chainOf(1024)}, forbidden),
 		refused("shape of a snapshot record", 3, OpaqueMalformed, versionedFrame{"13", noncritical, "8100", plainStorage, "8201" + chainOf(1023)}, wrongLength),
+		refused("shape of a suppress record", 3, OpaqueMalformed, versionedFrame{"07", quadsFlags, "80", plainStorage, "81" + chainOf(1024)}, wrongLength),
 		refused("shape of an executable record", 3, OpaqueMalformed, versionedFrame{"1818", noncritical, "80", plainStorage, "81" + chainOf(1024)}, wrongLength),
 		{name: "frame after the fold stopped", version: 4, frames: []versionedFrame{stop, quads(quadsContent, shallowRows())}, at: 1,
 			opaque: OpaqueStopped, state: PayloadTagUnchecked, want: []codeReason{refusal}},
@@ -568,8 +597,8 @@ func TestInspectionSettlesARefusalInItsSegment(t *testing.T) {
 	}
 }
 
-// A summary that breaks the grammar of P5 4.5 is malformed, and one that keeps it has the
-// type that this reader does not evaluate.
+// A summary that breaks the grammar of P5 4.5 is malformed, and one that keeps it is admitted
+// unless it holds a value of a newer registry version.
 func TestSummaryPayloadGrammar(t *testing.T) {
 	path := filepath.Join("..", "..", "vectors", "v2", "P5")
 	raw, err := os.ReadFile(filepath.Join(path, "segment-summary.json"))
@@ -612,6 +641,7 @@ func TestSummaryPayloadGrammar(t *testing.T) {
 	}
 
 	const seed = "480000000000000000"
+	const unknownValue Reason = "a value of a newer version"
 	datatype := func(name string) string {
 		text := xsdNamespace + name
 		return hex.EncodeToString(append(appendHead(nil, 3, uint64(len(text))), text...))
@@ -622,18 +652,18 @@ func TestSummaryPayloadGrammar(t *testing.T) {
 	for _, c := range []struct {
 		name, payload string
 		version       byte
-		want          Reason // Empty for a summary that keeps the grammar.
+		want          Reason // Empty for a summary that is admitted.
 	}{
 		{"range and membership", "82" + entry(number, "820201", "820202") + member, 3, ""},
 		{"times in order of nanoseconds", "81" + entry(date, "83040000", "83040001"), 3, ""},
-		{"kind of a newer version", "8183090180", 4, ""},
+		{"kind of a newer version", "8183090180", 4, unknownValue},
 		{"no entry", "80", 3, WrongLength},
 		{"three entries", "83" + member + member + member, 3, WrongLength},
 		{"repeated kind", "82" + member + member, 3, UnorderedOrRepeated},
 		{"unregistered kind", "8183090180", 3, UnregisteredValue},
 		{"unregistered law", "8183020380", 3, UnregisteredValue},
 		// The kind is the tag of the entry: it is judged before the length of the entry.
-		{"newer kind of another length", "81820900", 4, ""},
+		{"newer kind of another length", "81820900", 4, unknownValue},
 		{"unregistered kind of another length", "81820900", 3, UnregisteredValue},
 		{"known kind of another length", "81820100", 3, WrongLength},
 		{"empty entry", "8180", 3, WrongLength},
@@ -644,14 +674,20 @@ func TestSummaryPayloadGrammar(t *testing.T) {
 		{"filter shorter than its bits", "81830201" + "841001" + seed + "4100", 3, WrongLength},
 		{"bytes after the item", "81" + member + "00", 3, WrongLength},
 	} {
-		want := codeReason{FindingUnknownEnumerationValue, ReasonUnknownFrameType}
-		if c.want != "" {
-			want = malformedFor(c.want)
+		var want []codeReason
+		fold := FoldRecord{Tag: FoldTagNotContent}
+		switch c.want {
+		case "":
+		case unknownValue:
+			want, fold = []codeReason{{FindingUnknownEnumerationValue, ReasonUnknownFrameType}}, FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueUnknownFrameType}
+		default:
+			want, fold = []codeReason{malformedFor(c.want)}, FoldRecord{Tag: FoldTagOpaque, Reason: OpaqueMalformed}
 		}
 		data := framesFile(t, c.version, nil, ordinaryBlob(), versionedFrame{"16", noncritical, "820001", plainStorage, c.payload})
 		for _, access := range []Access{AccessWhole, AccessForward} {
-			if got := versionFindings(t, readVersioned(t, data, access)); !slices.Equal(got, []codeReason{want}) {
-				t.Errorf("%s, access %v: found %v, want %v", c.name, access, got, want)
+			result := readVersioned(t, data, access)
+			if got := versionFindings(t, result); !slices.Equal(got, want) || result.File.Segments[0].Frames[1].Fold != fold {
+				t.Errorf("%s, access %v: found %v, fold %+v, want %v, %+v", c.name, access, got, result.File.Segments[0].Frames[1].Fold, want, fold)
 			}
 		}
 	}
@@ -743,7 +779,7 @@ func TestSummaryIntervalIsJudgedBeforeItsPayload(t *testing.T) {
 		return versionedFrame{"16", noncritical, content, plainStorage, payload}
 	}
 	outside, overlap := malformedFor(OutOfRange), malformedFor(UnorderedOrRepeated)
-	admitted := codeReason{FindingUnknownEnumerationValue, ReasonUnknownFrameType}
+	admitted := codeReason{} // No finding, and the fold state of a frame without content.
 	for name, c := range map[string]struct {
 		frames []versionedFrame
 		want   []codeReason // One for each summary, in order.
@@ -768,8 +804,27 @@ func TestSummaryIntervalIsJudgedBeforeItsPayload(t *testing.T) {
 		for _, version := range []byte{3, 4} {
 			data := framesFile(t, version, nil, c.frames...)
 			for _, access := range []Access{AccessWhole, AccessForward} {
-				if got := versionFindings(t, readVersioned(t, data, access)); !slices.Equal(got, c.want) {
-					t.Errorf("%s, version %d, access %v: found %v, want %v", name, version, access, got, c.want)
+				result := readVersioned(t, data, access)
+				var want, got []codeReason
+				var states []uint64
+				for _, one := range c.want {
+					state := FoldTagOpaque
+					if one == admitted {
+						state = FoldTagNotContent
+					} else {
+						want = append(want, one)
+					}
+					states = append(states, state)
+				}
+				got = versionFindings(t, result)
+				frames := result.File.Segments[0].Frames
+				for at, frame := range frames[len(frames)-len(states):] {
+					if frame.Fold.Tag != states[at] {
+						t.Errorf("%s, version %d, access %v: summary %d has fold %+v, want tag %d", name, version, access, at, frame.Fold, states[at])
+					}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s, version %d, access %v: found %v, want %v", name, version, access, got, want)
 				}
 			}
 			if strings.HasSuffix(name, "deep") || strings.HasSuffix(name, "deep payload") {

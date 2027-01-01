@@ -3,11 +3,15 @@
 
 package ca.blackcatinformatics.gts.tools
 
+import ca.blackcatinformatics.gts.ByteString
 import ca.blackcatinformatics.gts.v2.read.Access
 import ca.blackcatinformatics.gts.v2.read.ContentCapacity
 import ca.blackcatinformatics.gts.v2.read.ReadDeclaration
 import ca.blackcatinformatics.gts.v2.read.ReadRun
+import ca.blackcatinformatics.gts.v2.read.RecipientKey
 import ca.blackcatinformatics.gts.v2.read.ResultOutcome
+import ca.blackcatinformatics.gts.v2.read.SealingInput
+import ca.blackcatinformatics.gts.v2.read.SegmentKey
 import ca.blackcatinformatics.gts.v2.read.firstGenerationResult
 import ca.blackcatinformatics.gts.v2.read.readResult
 import java.io.File
@@ -29,7 +33,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * usage: gradle observeReads --args="WORK_TSV OBSERVATIONS_JSONL"
  *
  * The work list is the one scripts/v2_read_work.py writes. Each line is read by readResult under its
- * declaration. A row whose sixth field is "profile" also carries "result": each failed profile check of the
+ * declaration, with the `sealing_input` of the declaration when it has one, in the form of the vectors'
+ * `read.sealing_input`; a refused input is the row's error. A row whose sixth field is "profile" also carries "result": each failed profile check of the
  * read, with the sum of the counts of its profile_violation findings, in ascending check order. The
  * observations are JSON lines in the format scripts/count_ts_reads.py compares.
  */
@@ -184,6 +189,29 @@ private fun capacityOf(declaration: JsonObject): ContentCapacity {
     )
 }
 
+/** The `sealing_input` of a work-list declaration, or null when it has none. */
+private fun sealingOf(declaration: JsonObject): SealingInput? {
+    val input = declaration["sealing_input"] as? JsonObject ?: return null
+    fun text(entry: JsonObject, name: String): String = entry.getValue(name).jsonPrimitive.content
+    fun bytes(value: String): ByteString = ByteString(HexFormat.of().parseHex(value))
+    return SealingInput(
+        segmentKeys =
+            input.getValue("segment_keys").jsonArray.map { element ->
+                if (element is JsonObject) {
+                    SegmentKey(bytes(text(element, "key_id")), bytes(text(element, "segment_key")))
+                } else {
+                    val pair = element.jsonArray
+                    SegmentKey(bytes(pair[0].jsonPrimitive.content), bytes(pair[1].jsonPrimitive.content))
+                }
+            },
+        recipientKeys =
+            input.getValue("recipient_keys").jsonArray.map { element ->
+                val entry = element.jsonObject
+                RecipientKey(text(entry, "suite").toULong(), bytes(text(entry, "recipient_key_id")), bytes(text(entry, "seed")))
+            },
+    )
+}
+
 /** The read declaration of a work-list row: readers, registry version and profiles. */
 private fun declarationOf(declaration: JsonObject): ReadDeclaration =
     ReadDeclaration(
@@ -224,7 +252,10 @@ private fun observation(fields: List<String>): JsonObject {
                     data,
                     capacityOf(parsed),
                     declarationOf(parsed),
-                    ReadRun(holdsReferenceEncoder = parsed.getValue("holds_reference_encoder").jsonPrimitive.boolean),
+                    ReadRun(
+                        holdsReferenceEncoder = parsed.getValue("holds_reference_encoder").jsonPrimitive.boolean,
+                        sealingInput = sealingOf(parsed),
+                    ),
                 )
             val report = if (flag == "profile" && read is ResultOutcome.Record) profileReport(read.encoding) else null
             val first =

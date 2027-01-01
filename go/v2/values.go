@@ -141,22 +141,7 @@ func grammarBefore(item []byte, limit int) Reason {
 	return ""
 }
 
-type valueCheck func([]byte) Reason
-
 func checkDigest(item []byte) Reason {
 	_, reason := byteValue(item, 32)
 	return reason
-}
-
-func checkRecord(item []byte, fields ...valueCheck) Reason {
-	values, reason := array(item, uint64(len(fields)))
-	if reason != "" {
-		return reason
-	}
-	for _, field := range fields {
-		if reason := field(values.next()); reason != "" {
-			return reason
-		}
-	}
-	return ""
 }

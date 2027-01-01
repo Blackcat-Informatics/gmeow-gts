@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import cbor2
 
 from ._decode import WireError
-from .content import ContentFinding, ContentRead
+from .content import ITEMS_STEP, ContentFinding, ContentRead
 from .frame import FrameError
 from .items import DamagedRegion, Item
 from .reader import WireFrame
@@ -177,11 +177,13 @@ REASON_CODES = {
     "failed_openings": 96,
     "aead": 97,
     "commitment": 98,
+    "snapshot_locator": 99,
     "nesting_depth": 100,
     "summary_range": 101,
     "summary_membership": 102,
-    "string_index": 104,
     "reference_target": 103,
+    "string_index": 104,
+    "source_index": 105,
 }
 
 
@@ -236,23 +238,23 @@ _STEPS = {
     "repair_failed": 9,
     "repaired": 9,
     "unprotected_tail": 10,
-    "declared_order_violated": 15,
-    "forward_reference": 15,
-    "position_constraint": 15,
-    "ill_formed_term": 15,
-    "opaque_term": 15,
+    "declared_order_violated": 11,
+    "forward_reference": 16,
+    "position_constraint": 16,
+    "ill_formed_term": 16,
+    "opaque_term": 16,
     "commit_count_mismatch": 13,
     "commit_root_mismatch": 13,
     "uncommitted_tail": 13,
     "unreferenced_unit": 14,
-    "conflicting_declaration": 14,
+    "conflicting_declaration": 16,
     "missing_dependency": 17,
     "suppression_unmatched": 17,
     "binding_unanchored": 17,
     "labelling_refused": 18,
     "index_claim_failed": 19,
-    # P8 3.4: a clear frame that names a unit only sealed packs hold (P8-42, CONTENT).
-    "seal_scope_violated": 11,
+    # P8 3.4: a clear frame that names a unit only sealed packs hold (P8-42).
+    "seal_scope_violated": 14,
     "signature_invalid": 20,
     "signature_unverified": 20,
     "profile_violation": 21,
@@ -270,15 +272,30 @@ _CAPACITY_STEPS = {
 }
 
 
+# P7 R13 judges the claim of a snapshot locator with the commits.
+_COMMITS_STEP = 13
+_CLAIM_STEPS = {
+    "index_offsets": ITEMS_STEP,
+    "index_locator": ITEMS_STEP,
+    "snapshot_locator": _COMMITS_STEP,
+}
+# The missing dependencies that R17 does not resolve: a unit (R14) and a value (R16).
+_MISSING_STEPS = {"chunk": 14, "value": 16}
+# P7 R15 labels the own fold of a segment, and R18 the fold of the file.
+_OWN_FOLD_STEP = 15
+
+
 def _step(code: str, reason: str | None) -> int:
     if code == "exceeds_capacity":
         return _CAPACITY_STEPS.get(str(reason), 11)
+    if code == "index_claim_failed":
+        return _CLAIM_STEPS.get(str(reason), _STEPS[code])
     if code == "unknown_enumeration_value" and reason == "unknown_item_kind":
         # The items step (R4) judges an item's kind. An unknown frame type of an
         # envelope states that step where it is found.
-        return 4
-    if code == "missing_dependency" and reason == "chunk":
-        return 11
+        return ITEMS_STEP
+    if code == "missing_dependency":
+        return _MISSING_STEPS.get(str(reason), _STEPS[code])
     return _STEPS[code]
 
 
@@ -407,6 +424,8 @@ def finding_record(
             if finding.step is not None
             else 2
             if finding.reason == "nesting_depth" and finding.segment is None
+            else _OWN_FOLD_STEP
+            if finding.code == "labelling_refused" and finding.segment is not None
             else _step(finding.code, finding.reason)
         ),
     )
@@ -708,8 +727,8 @@ def segment_findings(read: ContentRead, segment: int) -> tuple[FindingRecord, ..
     return sort_findings(found)
 
 
-# The closing reasons that claim the offsets or the locator of an index frame.
-_CLAIM_REASONS = ("index_offsets", "index_locator")
+# The closing reasons of a false claim; every other reason is a malformed value.
+_CLAIM_REASONS = ("index_offsets", "index_locator", "snapshot_locator")
 
 
 def _claim_record(reason: str, position: int) -> FindingRecord:
@@ -721,7 +740,7 @@ def _claim_record(reason: str, position: int) -> FindingRecord:
         None,
         None,
         None,
-        step=_step("index_claim_failed", None),
+        step=_step("index_claim_failed", reason),
     )
 
 

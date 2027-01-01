@@ -112,9 +112,10 @@ def open_sealed(
     """
     frame = wf.envelope
     if not isinstance(frame, Frame):
-        # The envelope test failed, so the content gives no key index: the frame is
-        # unattributed and is not opened. The wire phase reports its finding.
-        return Opened(None, False)
+        # The envelope failed, the shape of the content included (P1-42), so the frame
+        # is not opened. It is under the key index that its content still gives (P8-62).
+        fault = (("malformed_value", frame.reason),)
+        return Opened(wf.sealed_key_index, False, findings=fault)
     content = cbor2.loads(bytes(frame.content))
     index = readable_key_index(content)
     if wf.payload.state != "verified" or wf.link.state == "broken":

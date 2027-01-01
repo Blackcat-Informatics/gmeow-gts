@@ -36,6 +36,7 @@ export type ItemKind =
     | { kind: "resync" }
     | { kind: "frame" }
     | { kind: "locator" }
+    | { kind: "snapshot_locator" }
     | { kind: "offsets" }
     /** `code` is present when the kind, and no field of the item, is the fault. */
     | { kind: "malformed"; reason: MalformedReason; code?: bigint }
@@ -137,8 +138,13 @@ export class ItemWalk {
             }
         }
         if (this.count === this.limit) return undefined;
+        // A torn item counts nothing, so resuming at a parity frame would count the damaged
+        // region and that frame: no candidate is tested that would take the count past the
+        // limit (P1 section 6.7). A region that cannot be delimited is counted already.
+        const resumes =
+            lost.failure !== "torn_tail" || this.count + 2 <= this.limit;
         const outcome =
-            parity === undefined
+            parity === undefined || !resumes
                 ? scanner.scan(start, lost.end, budget)
                 : this.scanBoth(scanner, start, lost, budget, parity);
         if (outcome?.kind === "accepted") {
@@ -254,8 +260,8 @@ export function classify(
 }
 
 /**
- * The class of the item at `offset` in a segment of `registryVersion` (P2-57, P2-64). The snapshot
- * locator is an item kind of registry version 3 that this engine does not read.
+ * The class of the item at `offset` in a segment of `registryVersion` (P2-57, P2-64). A reader of
+ * registry version 3 holds the snapshot locator in a segment of that version or later.
  */
 export function classifyWithin(
     data: Uint8Array,
@@ -265,15 +271,16 @@ export function classifyWithin(
 ): ItemKind {
     const kind = classify(data, offset, registryVersion > readerVersion);
     if (
-        kind.kind !== "malformed" ||
+        (kind.kind !== "malformed" && kind.kind !== "unknown") ||
         kind.code !== SNAPSHOT_LOCATOR ||
         readerVersion < 3n
     ) {
         return kind;
     }
-    return registryVersion < 3n
+    if (registryVersion >= 3n) return { kind: "snapshot_locator" };
+    return kind.kind === "malformed"
         ? { ...kind, reason: "forbidden_combination" }
-        : { kind: "unknown", code: kind.code };
+        : kind;
 }
 
 /** The head at `offset`, or `undefined` when it cannot be read (`read_head` of the reader). */

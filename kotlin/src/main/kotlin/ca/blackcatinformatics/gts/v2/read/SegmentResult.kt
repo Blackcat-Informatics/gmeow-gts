@@ -150,7 +150,7 @@ private fun resultOpener(
 }
 
 // A closing item that fails its claim is not malformed; one that breaks its grammar is.
-private val CLAIM_CLOSINGS = setOf(ClosingReason.INDEX_OFFSETS, ClosingReason.INDEX_LOCATOR)
+private val CLAIM_CLOSINGS = setOf(ClosingReason.INDEX_OFFSETS, ClosingReason.INDEX_LOCATOR, ClosingReason.SNAPSHOT_LOCATOR)
 
 // The refusals by the total rebuilt and total formed lengths (P4, P3), and by the decoded size.
 private val REFUSED_TOTALS = setOf("total_rebuilt", "total_formed", "decoded_size")

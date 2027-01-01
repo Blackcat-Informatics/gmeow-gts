@@ -61,7 +61,9 @@ private fun intact(read: ContentRead, segment: WireSegment, ordinal: Int): Boole
             it.segment != ordinal || (it.code != "malformed_value" && it.code != "damaged_frame" && it.reason != "total_formed")
         } &&
         rebuilds(read, ordinal).all { (_, outcome) -> outcome !is RefusedRebuild && outcome !is UncheckedRebuild } &&
-        segment.closing.all { it.reason == ClosingReason.INDEX_OFFSETS || it.reason == ClosingReason.INDEX_LOCATOR }
+        segment.closing.all {
+            it.reason == ClosingReason.INDEX_OFFSETS || it.reason == ClosingReason.INDEX_LOCATOR || it.reason == ClosingReason.SNAPSHOT_LOCATOR
+        }
 }
 
 private fun contentCapacity(capacity: ConversionCapacity): ContentCapacity =

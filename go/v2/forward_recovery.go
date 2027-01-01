@@ -101,9 +101,12 @@ func (r *forwardRun) scan(scanner *resyncScanner, budget *payloadBudget) (*Segme
 // past the kept prefix, witnessCapture observes its body as it passes.
 type forwardRecovery struct {
 	*forwardRun
-	item           Item
-	opener         *Opener
-	witnessed      *pendingLink
+	item      Item
+	opener    *Opener
+	witnessed *pendingLink
+	// awaits is the failed frame itself when the held item after it heals its link. It
+	// takes its place as a pending frame again when the scan accepts no candidate.
+	awaits         *pendingLink
 	witnessCapture *wireCapture
 	witness        *wireObservation
 	countAtG       uint64
@@ -263,6 +266,10 @@ func (r *ForwardReader) finishRecovery(batch *forwardBatch) error {
 			if opensFirst && refusal != nil {
 				batch.events = append(batch.events, forwardEvent{note: refusedCandidate(refusal, 0)})
 			}
+		case run.awaits != nil:
+			run.awaits.scanned, run.awaits.witnessed = true, nil
+			r.segment.links.pending = run.awaits
+			r.remember(o)
 		case r.ordinal >= 0:
 			if f := run.item.Frame; f != nil && f.EffectiveID != nil {
 				r.segment.links.head = f.EffectiveID
@@ -426,10 +433,12 @@ type forwardEndpoint struct {
 	dispatch              Dispatch
 	terminal              Reason
 	terminalAt, start, at uint64
+	// awaitsCommit is true when the last segment ends with an admitted certification.
+	awaitsCommit bool
 }
 
 func (r *ForwardReader) endpoint() forwardEndpoint {
-	return forwardEndpoint{r.dispatch, r.terminal, r.terminalAt, r.wire.input.start, r.wire.input.at}
+	return forwardEndpoint{r.dispatch, r.terminal, r.terminalAt, r.wire.input.start, r.wire.input.at, r.segment.awaitsCommit()}
 }
 
 func (r *ForwardReader) tornRun() *forwardRecovery {
@@ -520,22 +529,32 @@ func (r *ForwardReader) releasePending(final bool, batch *forwardBatch) error {
 	if r.terminal == "" && r.failPending(held) {
 		return r.settle(batch)
 	}
+	return r.releaseUnwitnessed(p, true, batch)
+}
+
+// releaseUnwitnessed releases the pending frame p with no item after it to heal it.
+func (r *ForwardReader) releaseUnwitnessed(p *pendingLink, atLimit bool, batch *forwardBatch) error {
 	r.segment.links.witness(nil)
-	return r.release(p.item, true, batch)
+	if p.witnessed != nil {
+		if err := r.release(p.witnessed.item, false, batch); err != nil {
+			return err
+		}
+	}
+	return r.release(p.item, atLimit, batch)
 }
 
 // failPending starts the recovery of the frame whose link awaits the following
-// item when no complete item follows. Its link is then broken, and it fails the
-// framing test (P1 section 6.7), unless that test already found it linked. held is the
+// item when no complete item follows, where the frame then fails the framing test (P1
+// section 6.7). held is the
 // start of the bytes after it, which the recovery reads again. It reports false when no
 // such frame waits or when those bytes exceed the kept prefix, where no scan is made.
 func (r *ForwardReader) failPending(held []byte) bool {
 	p, in := r.segment.links.pending, r.wire.input
-	if p == nil || p.framing.link == Linked || in.at-in.start > r.wire.prefixLimit {
+	if p == nil || !p.losesFraming() || in.at-in.start > r.wire.prefixLimit {
 		return false
 	}
 	r.segment.links.witness(nil)
-	r.startRecovery(r.beforePrevious, r.previous, p.item, nil, nil)
+	r.startRecovery(r.beforePrevious, r.previous, p.item, nil, p.witnessed)
 	r.run.after = slices.Clip(held)
 	r.run.at += uint64(len(held))
 	r.parity.buffer, r.parity.fork = nil, nil

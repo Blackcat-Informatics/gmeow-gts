@@ -408,18 +408,58 @@ fn read_runs(
     Ok(runs)
 }
 
+/// The runs and the `restart_group` of the `terms` content record `content`, judged in the order of
+/// its fields against the expected base `expected_base` (P3 1.4, step 1): `id_base`, `runs`,
+/// `order` and `restart_group`. Every failure of the record stands before one of the payload.
+///
+/// # Errors
+///
+/// Returns the first failure of the record.
+pub(in crate::v2) fn terms_content(
+    content: &[u8],
+    expected_base: u128,
+) -> Result<(Vec<(u64, u64)>, u64), HeaderError> {
+    let mut fields = Decoder::new(content, 0);
+    fields.record(4)?;
+    if u128::from(fields.uint()?) != expected_base {
+        return Err(fields.error(InconsistentCounts));
+    }
+    let runs = read_runs(&mut fields, expected_base)?;
+    fields.code(2)?;
+    let restart = fields.positive()?;
+    fields.end()?;
+    Ok((runs, restart))
+}
+
 /// The number of ids that the `terms` frame with the content record `content` reserves when its
 /// expected base is `expected_base`, or `None` when its `runs` field is not well formed (P3-5 and
 /// P3-113). The count is that of the runs, whether or not the frame is decoded or folded, and
-/// whatever its `id_base` holds: `id_base` decides no id (P3 2.1 and P3-6).
-pub(in crate::v2) fn reserved_ids(content: &[u8], expected_base: u128) -> Option<u128> {
+/// whatever its `id_base` holds: `id_base` decides no id (P3 2.1 and P3-6). In a segment of a
+/// `newer` registry version than the reader's, a run of a `term_kind` that the reader does not know
+/// is well formed (P3-5).
+pub(in crate::v2) fn reserved_ids(
+    content: &[u8],
+    expected_base: u128,
+    newer: bool,
+) -> Option<u128> {
+    let runs = reserved_runs(content, expected_base, newer)?;
+    Some(runs.iter().map(|&(_, count)| u128::from(count)).sum())
+}
+
+/// The runs, each a kind and a count, of the ids that [`reserved_ids`] counts.
+pub(in crate::v2) fn reserved_runs(
+    content: &[u8],
+    expected_base: u128,
+    newer: bool,
+) -> Option<Vec<(u64, u64)>> {
+    let last = if newer { u64::MAX } else { 7 };
     let mut fields = Decoder::new(content, 0);
     fields.record(4).ok()?;
     fields.closed_item().ok()?;
     let runs = fields
         .list(|cursor| {
             cursor.record(2)?;
-            Ok((cursor.code(7)?, cursor.uint()?))
+            Ok((cursor.code(last)?, cursor.uint()?))
         })
         .ok()?;
     if runs.is_empty()
@@ -429,7 +469,7 @@ pub(in crate::v2) fn reserved_ids(content: &[u8], expected_base: u128) -> Option
         return None;
     }
     let total: u128 = runs.iter().map(|&(_, count)| u128::from(count)).sum();
-    (expected_base + total <= 1_u128 << 64).then_some(total)
+    (expected_base + total <= 1_u128 << 64).then_some(runs)
 }
 
 #[derive(Clone, Copy)]
@@ -470,9 +510,19 @@ pub(super) struct Dictionary {
     triple_objects: Vec<u64>,
     /// The terms of the runs of kind `literal_value` and `literal_value_ref` of the segment.
     value_terms: u64,
+    /// The segment is of a later registry version than the reader's ([`reserved_ids`]).
+    newer: bool,
 }
 
 impl Dictionary {
+    /// The empty dictionary of a segment, `newer` when its registry version is above the reader's.
+    pub(super) fn new(newer: bool) -> Self {
+        Self {
+            newer,
+            ..Self::default()
+        }
+    }
+
     fn push(&mut self, kind: u64, rdf: usize, components: Option<[usize; 3]>) {
         self.push_key(WrittenKey {
             kind,
@@ -540,7 +590,7 @@ impl Dictionary {
     /// Reserve the ids of a `terms` frame that is not read when its `runs` field is well formed
     /// (P3 2.1); a frame of another type reserves nothing.
     pub(super) fn reserve_unread(&mut self, kind: u64, content: &[u8]) {
-        if let (1, Some(length)) = (kind, reserved_ids(content, self.next())) {
+        if let (1, Some(length)) = (kind, reserved_ids(content, self.next(), self.newer)) {
             self.reserve_ids(length);
         }
     }
@@ -550,6 +600,13 @@ impl Dictionary {
     pub(super) fn reserve_malformed(&mut self, frame: &crate::v2::reader::WireFrame<'_>) {
         if let (Some(kind), Some(content)) = (frame.frame_type, frame.malformed_content) {
             self.reserve_unread(kind, content);
+        }
+    }
+
+    /// Reserve the ids of the inner `terms` frame of a sealed frame that is not read (P8 6.7).
+    pub(super) fn reserve_inner(&mut self, frame: &crate::v2::reader::WireFrame<'_>) {
+        if let Some(unread) = &frame.unread {
+            self.reserve_unread(unread.frame_type.unwrap_or_default(), &unread.content);
         }
     }
 
@@ -626,15 +683,7 @@ impl Projector {
         bytes: &[u8],
         rebuild: &mut Rebuild<'_>,
     ) -> Result<(), FrameIssue> {
-        let mut fields = Decoder::new(content, 0);
-        fields.record(4)?;
-        if u128::from(fields.uint()?) != dictionary.next() {
-            return Err(fields.error(InconsistentCounts).into());
-        }
-        let runs = read_runs(&mut fields, dictionary.next())?;
-        fields.code(2)?;
-        let restart = fields.positive()?;
-        fields.end()?;
+        let (runs, restart) = terms_content(content, dictionary.next())?;
 
         let mut cursor = Decoder::new(bytes, 0);
         cursor.record(2)?;
@@ -1038,15 +1087,7 @@ pub(in crate::v2) fn decode_terms(
     formed: &mut u64,
     limit: u64,
 ) -> Result<Vec<WireTerm>, TermsFault> {
-    let mut fields = Decoder::new(content, 0);
-    fields.record(4)?;
-    if fields.uint()? != expected_base {
-        return Err(fields.error(InconsistentCounts).into());
-    }
-    let runs = read_runs(&mut fields, expected_base)?;
-    fields.code(2)?;
-    let restart = fields.positive()?;
-    fields.end()?;
+    let (runs, restart) = terms_content(content, u128::from(expected_base))?;
 
     let mut cursor = Decoder::new(bytes, 0);
     cursor.record(2)?;

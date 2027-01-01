@@ -32,7 +32,18 @@ type declaration struct {
 	CryptographicUnits  uint64      `json:"cryptographic_units"`
 	RebuiltBytesPerRead uint64      `json:"rebuilt_bytes_per_read"`
 	FormedBytesPerRead  uint64      `json:"formed_bytes_per_read"`
-	Capacity            struct {
+	SealingInput        *struct {
+		SegmentKeys []struct {
+			KeyID      hexKey `json:"key_id"`
+			SegmentKey hexKey `json:"segment_key"`
+		} `json:"segment_keys"`
+		RecipientKeys []struct {
+			Suite          uint64 `json:"suite"`
+			RecipientKeyID hexKey `json:"recipient_key_id"`
+			Seed           hexKey `json:"seed"`
+		} `json:"recipient_keys"`
+	} `json:"sealing_input"`
+	Capacity struct {
 		Access               string `json:"access"`
 		StoredBytesPerFrame  uint64 `json:"stored_bytes_per_frame"`
 		DecodedBytesPerFrame uint64 `json:"decoded_bytes_per_frame"`
@@ -42,6 +53,18 @@ type declaration struct {
 		LabelledBytesPerRead uint64 `json:"labelled_bytes_per_read"`
 		ItemsPerRead         uint64 `json:"items_per_read"`
 	} `json:"capacity"`
+}
+
+// hexKey is a value of 32 octets that a declaration writes in hexadecimal.
+type hexKey [32]byte
+
+// UnmarshalText refuses any text but 64 hexadecimal digits.
+func (k *hexKey) UnmarshalText(text []byte) error {
+	if len(text) != hex.EncodedLen(len(k)) {
+		return fmt.Errorf("a key of %d hexadecimal digits, not %d", len(text), hex.EncodedLen(len(k)))
+	}
+	_, err := hex.Decode(k[:], text)
+	return err
 }
 
 type observation struct {
@@ -78,6 +101,14 @@ func (d declaration) plan() (v2.ReadCapacity, v2.ReadInputs) {
 	inputs := v2.ReadInputs{HoldsReferenceEncoder: d.HoldsEncoder && v2.ReferenceEncoderHeld()}
 	for _, pair := range d.Profiles {
 		inputs.Profiles = append(inputs.Profiles, v2.ProfileChecks{Profile: pair[0], Checks: pair[1]})
+	}
+	if sealing := d.SealingInput; sealing != nil {
+		for _, key := range sealing.SegmentKeys {
+			inputs.Sealing.SegmentKeys = append(inputs.Sealing.SegmentKeys, v2.SegmentKey{KeyID: key.KeyID, Key: key.SegmentKey})
+		}
+		for _, key := range sealing.RecipientKeys {
+			inputs.Sealing.RecipientKeys = append(inputs.Sealing.RecipientKeys, v2.RecipientKey{Suite: key.Suite, RecipientKeyID: key.RecipientKeyID, Seed: key.Seed})
+		}
 	}
 	if d.Readers == uint64(v2.ReadersFirstAndSecond) {
 		inputs.ReadFirstGeneration = v2.ReadFirstGeneration

@@ -8,17 +8,17 @@ Class {
 }
 
 { #category : #validation }
-GtsV2IndexChecks class >> check: frame bytes: bytes segment: segment reader: reader afterStop: afterStop head: head range: range runs: expectedRuns packs: packs graphs: graphs [
-	"The reasons of the claims of an index payload of a segment of registry version segment that disagree with the covered frames, for a reader that implements registry version reader (P5 4.3). The flag afterStop tells that the fold ended before the index."
-	^ self new check: frame bytes: bytes segment: segment reader: reader afterStop: afterStop head: head range: range runs: expectedRuns packs: packs graphs: graphs
+GtsV2IndexChecks class >> check: frame bytes: bytes segment: segment reader: reader afterStop: stopped head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+	"The reasons of the claims of an index payload of a segment of registry version segment that disagree with the covered frames, for a reader that implements registry version reader (P5 4.3). After a frame that stopped the fold, a value that only a later version registers is read as a value: no frame is judged there for the values it holds (P1 2.7)."
+	^ self new check: frame bytes: bytes segment: segment reader: reader afterStop: stopped head: head range: range runs: expectedRuns packs: packs graphs: graphs
 ]
 
 { #category : #validation }
-GtsV2IndexChecks >> check: frame bytes: bytes segment: segmentVersion reader: readerVersion afterStop: aBoolean head: head range: range runs: expectedRuns packs: packs graphs: graphs [
+GtsV2IndexChecks >> check: frame bytes: bytes segment: segmentVersion reader: readerVersion afterStop: stopped head: head range: range runs: expectedRuns packs: packs graphs: graphs [
 	| header frameCount claimedHead typeRunsMatch graphDirectoryMatches rootStart membersMatch failures |
 	segment := segmentVersion.
 	reader := readerVersion.
-	afterStop := aBoolean.
+	afterStop := stopped and: [ segment > reader ].
 	lastType := GtsV2UnknownContentCode lastFrameTypeFor: (segment min: reader).
 	header := frame content fields: 2.
 	frameCount := header next uint.
@@ -93,21 +93,6 @@ GtsV2IndexChecks >> matchesGraphDirectory: graphs [
 ]
 
 { #category : #private }
-GtsV2IndexChecks >> readGraph [
-	"The term id of a graph name, -1 for the default graph, or nil for a tag of a later version, which equals no graph. Such a tag is read past with its fields only after the end of the fold (P2-62, P5 4.3)."
-	| size tag |
-	size := cursor readHead: 4.
-	size = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-	tag := cursor readHead: 0.
-	(afterStop and: [ tag > 2 and: [ segment > reader ] ]) ifTrue: [
-		size - 1 timesRepeat: [ cursor readClosedItem ].
-		^ nil ].
-	(tag between: 1 and: 2) ifFalse: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
-	tag = size ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
-	^ tag = 1 ifTrue: [ -1 ] ifFalse: [ cursor readHead: 0 ]
-]
-
-{ #category : #private }
 GtsV2IndexChecks >> checkStatistics [
 	cursor requireArray: 4.
 	3 timesRepeat: [ cursor readHead: 0 ].
@@ -140,14 +125,31 @@ GtsV2IndexChecks >> matchesMembers: packs [
 { #category : #private }
 GtsV2IndexChecks >> readFrameType [
 	| type |
-	"A frame type of a segment above the reader's version is no violation for being unknown (P1 2.7b); the claim is compared as written."
 	type := cursor readHead: 0.
-	(type between: 1 and: lastType) ifTrue: [ ^ type ].
-	[ GtsV2UnknownContentCode
-		signalCode: type
-		segment: segment
-		reader: reader
-		introduced: (GtsV2UnknownContentCode frameTypeIntroduced: type) ]
-		on: GtsV2UnknownContentCode
-		do: [ :unknown | ^ type ]
+	(type between: 1 and: (afterStop ifTrue: [ type ] ifFalse: [ lastType ])) ifFalse: [
+		GtsV2UnknownContentCode
+			signalCode: type
+			segment: segment
+			reader: reader
+			introduced: (GtsV2UnknownContentCode frameTypeIntroduced: type) ].
+	^ type
+]
+
+{ #category : #private }
+GtsV2IndexChecks >> readGraph [
+	"The graph name of a directory entry: the id of a named graph, -1 for the default graph and -2 for a kind that the reader does not know, which equals no graph. Such a kind is read past with its fields only after the end of the fold (P2-62, P5 4.3)."
+	| graph count tag |
+	afterStop ifFalse: [
+		graph := -1.
+		cursor readOptionDo: [ graph := cursor readHead: 0 ].
+		^ graph ].
+	count := cursor readHead: 4.
+	count = 0 ifTrue: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	tag := cursor readHead: 0.
+	tag = 0 ifTrue: [ GtsV2EnvelopeError signal: 'unregistered_value' ].
+	tag > 2 ifTrue: [
+		count - 1 timesRepeat: [ cursor readClosedItem ].
+		^ -2 ].
+	tag = count ifFalse: [ GtsV2EnvelopeError signal: 'wrong_length' ].
+	^ tag = 2 ifTrue: [ cursor readHead: 0 ] ifFalse: [ -1 ]
 ]

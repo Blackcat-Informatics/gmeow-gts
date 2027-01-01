@@ -22,8 +22,8 @@ export type FramingReason =
 export const NESTING_LIMIT = 1024;
 
 /**
- * The frame types whose decoded payload is a CBOR root of its own (P1 section 6.3a): the
- * `terms` to `suppress` frames, `recipe`, `value`, `pack` and `index`.
+ * The frame types whose decoded payload is a CBOR root of its own (P1 section 6.3a), which are
+ * every type with a payload of typed values.
  */
 export const CBOR_PAYLOAD_TYPES: ReadonlySet<bigint> = new Set([
     1n,

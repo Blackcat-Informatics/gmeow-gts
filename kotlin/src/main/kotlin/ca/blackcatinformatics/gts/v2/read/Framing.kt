@@ -88,6 +88,12 @@ fun itemEnd(data: WireBytes, start: Long = 0, limit: Long = data.size, depthLimi
                 throw ItemFramingError(FramingReason.UNDELIMITABLE_INPUT, start, offset + 1)
             }
         }
+        // A chunk of an indefinite-length string and a break are no items of their own.
+        if (depthLimit != null && offset < limit && parents.size > depthLimit && parent != BYTES && parent != TEXT &&
+            !(data.octet(offset) == 0xFF && (parent < 0 && parent != MAP_VALUE))
+        ) {
+            throw ItemFramingError(FramingReason.NESTING_DEPTH, start, offset)
+        }
         val head = readHead(data, offset, start, limit)
         val major = head.major
         val argument = head.argument

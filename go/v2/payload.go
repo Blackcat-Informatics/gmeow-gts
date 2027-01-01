@@ -249,10 +249,12 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 	}
 	decoded := f.storedPayload
 	switch {
-	case f.Type == sealedType && s.Opener.Registry >= 2 && b.capacity.RegistryVersion >= 2:
+	case f.Type == sealedType && b.capacity.RegistryVersion >= 2:
 		// P8 7.2 step 1: the payload of a sealed frame is the ciphertext, checked
 		// against decoded_length and payload_digest whatever its storage holds;
 		// no step that decodes a payload runs, and P8-19 judges the storage.
+	case !f.storage.reference && (f.storage.tag > 2 || f.storage.codec > 1):
+		return Payload{State: Unchecked, Reason: UnknownCodec}
 	case f.storage.reference:
 		target, awaited, found := s.referenced(f)
 		if found != nil {
@@ -265,7 +267,7 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		}
 		return resolved
 	case f.storage.tag == 1:
-	case f.storage.tag == 2 && f.storage.codec == 1:
+	default:
 		header := zstdHeader(f.DecodedLength)
 		blocks, ok := bytes.CutPrefix(decoded, header)
 		if f.DecodedLength == 0 || !ok {
@@ -278,8 +280,6 @@ func (b *payloadBudget) check(f *frameFields, s *Segment) Payload {
 		if decoded == nil {
 			return Payload{State: Damaged, Reason: DecodeFailed}
 		}
-	default:
-		return Payload{State: Unchecked, Reason: UnknownCodec}
 	}
 	return b.verify(f, decoded)
 }
@@ -348,12 +348,6 @@ func cborPayload(frameType uint64) bool {
 	}
 	return false
 }
-
-// The frame types of a certification (P11) and of a summary (P5 4.5).
-const (
-	certificationType = 20
-	summaryType       = 22
-)
 
 func zstdHeader(size uint64) []byte {
 	header := []byte{0x28, 0xb5, 0x2f, 0xfd}

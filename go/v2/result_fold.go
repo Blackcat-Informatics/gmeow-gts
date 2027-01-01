@@ -14,7 +14,7 @@ func (b *resultBuild) foldState(index, position int) FoldRecord {
 		}
 	}
 	switch b.kindOfFrame(b.wire.Segments[index].Items[position]) {
-	case commitType, indexType, parityType, 19, 20, structuralIndexType, statePageType, executableType, stringIndexType:
+	case commitType, indexType, parityType, snapshotType, certificationType, structuralIndexType, summaryType, statePageType, executableType, stringIndexType, sourceIndexType:
 		return FoldRecord{Tag: FoldTagNotContent}
 	}
 	return FoldRecord{Tag: FoldTagFolded}

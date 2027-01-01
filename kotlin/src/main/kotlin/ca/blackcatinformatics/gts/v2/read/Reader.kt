@@ -117,6 +117,13 @@ data class WireFrame(
 ) {
     internal var verifyPayload: (() -> PayloadCheck)? = null
 
+    /** The `content` field of a `sealed` frame whose envelope failed. */
+    internal var failedContent: WireBytes? = null
+
+    /** P8 7.2 step 1: the payload check of a sealed frame failed, which ends the procedure before its storage is judged. */
+    internal val endsAtPayload: Boolean
+        get() = (envelope as? FrameError)?.sealedStorage == true && payload.state == PayloadState.DAMAGED
+
     internal fun finishPayload() {
         val verify = verifyPayload ?: return
         payload = verify()
@@ -171,6 +178,9 @@ data class WireRead(
     val readerRegistry: ULong = DEFAULT_READER_REGISTRY,
     val readFailure: ReadFailure? = null,
     val itemsDelimited: ULong = 0uL,
+    /** The offsets of the complete items read that are `suppress`, and `sealed`, frames by their bytes (P7 1.3 VISIBILITY). */
+    val suppressItems: Set<Long> = emptySet(),
+    val sealedItems: Set<Long> = emptySet(),
     val depthRefusal: Long? = null,
 ) {
     internal var forwardRecoveries: List<RecoveryRun> = emptyList()
@@ -301,6 +311,7 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
             val original = frame
             frame = original.copy(link = withoutWitness)
             frame.verifyPayload = original.verifyPayload
+            frame.failedContent = original.failedContent
             frame.pendingSubject = original.pendingSubject
             // The broken subject was already visible at the frame end unless prefix recovery excluded it.
             frame.decidedAt = if (original.pendingSubject == withoutWitness.effectiveIdentifier) 0 else original.decidedAt
@@ -311,7 +322,7 @@ private class OpenSegment(val opener: Opener, data: WireBytes, budget: PayloadBu
     }
 
     fun finish(data: WireBytes, end: Long, failure: Boundary? = null): WireSegment {
-        val closing = if (head == null) emptyList() else checkClosingItems(data, items, minOf(registryVersion, reader))
+        val closing = if (head == null) emptyList() else checkClosingItems(data, items, minOf(registryVersion, reader), frames)
         return WireSegment(
             opener,
             end,
@@ -347,6 +358,9 @@ private class ItemWalk(
     var count = initialCount
         private set
     private val held = ArrayDeque<Boundary>()
+    // By offset, since a walk that resumes at a resync item may delimit the same bytes again.
+    val suppressItems = HashSet<Long>()
+    val sealedItems = HashSet<Long>()
     // An undelimitable region reaches EOF, but its first bad head decides the witness.
     private var undelimitableAt = 0L
 
@@ -389,8 +403,18 @@ private class ItemWalk(
     }
 
     fun take(): Boundary? {
-        if (held.isNotEmpty()) return held.removeFirst()
-        return delimit(input.size)
+        val item = if (held.isNotEmpty()) held.removeFirst() else delimit(input.size)
+        if (item != null) countVisible(item)
+        return item
+    }
+
+    /** A complete item that begins `8b 02` has its `frame_type` by its element 1 alone (P1 2.6). */
+    private fun countVisible(item: Boundary) {
+        if (item.failure != null || item.end - item.offset < 3 || input.octet(item.offset) != 0x8b || input.octet(item.offset + 1) != 0x02) return
+        when (input.octet(item.offset + 2).toULong()) {
+            SUPPRESS_TYPE -> suppressItems.add(item.offset)
+            SEALED_FRAME -> sealedItems.add(item.offset)
+        }
     }
 
     /** Capture each accepted interpretation of a complete lost item while its primary successors are held. */
@@ -468,6 +492,9 @@ private class ItemWalk(
                 scanner.scan(start, failed.end)
             }
         if (result is DecodedResync) {
+            // P1-102: the failing item that holds or follows the accepted resync item is no item of the file.
+            suppressItems.remove(failed.offset)
+            sealedItems.remove(failed.offset)
             resume(result.nextOffset, 1)
         } else if (result is ParityCandidate) {
             resume(result.frame.nextOffset, slots)
@@ -489,6 +516,8 @@ private class ItemWalk(
         offset = end
     }
 }
+
+private const val SUPPRESS_TYPE = 7uL
 
 private fun walkedOpener(data: WireBytes, item: Boundary, kind: OpenerKind, readerRegistry: ULong): Opener {
     fun decode(reader: ULong): Any =
@@ -584,7 +613,7 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
         if (link.state == LinkState.BROKEN) return true
         if (frame != null && frame.envelope !is FrameError) return false
         return try {
-            decodeFrameAt(data, offset, registry, 1uL)
+            decodeFrameAt(data, offset, registry, 1uL, partRules = false)
             false
         } catch (_: FrameError) {
             true
@@ -612,17 +641,29 @@ private class FrameReader(val data: WireBytes, val walk: ItemWalk, val budget: P
                 decodeFrameAt(data, offset, segment.registryVersion, readerRegistry)
             } catch (error: FrameError) {
                 val frameType = rawFrameType(data, starts)
-                val check = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope, known >= STRING_INDEX_FRAME)
+                // P1 3.2: any recognized storage form but `stored_plain` leaves the payload of an index of types 25 and 26 damaged.
+                val plainIndex = (frameType == STRING_INDEX_FRAME || frameType == SOURCE_INDEX_FRAME) && known >= frameType
+                // P1-40b: a segment below version 3 and an ineligible type look no target up.
+                val referring = frameType?.takeIf { segment.registryVersion >= 3uL && referenceEligible(it) }
+                val lookup = referring?.let { type -> { target: ULong -> referenceTarget(segment, target, type) } }
+                val rules = StorageRules(known >= STRING_INDEX_FRAME, plainIndex, holdsSealed(frameType), lookup)
+                val check = budget.prepareInvalidEnvelope(data, starts, newer, segment.scope, rules)
                 val frame = WireFrame(segment.items.size, frameType, fields.transparent, error, link, unchecked, detached,
                     isIndex(frameType, minOf(readerRegistry, segment.registryVersion)))
+                // An item that is not an array of eleven has no field offsets to trust.
+                if (frameType == SEALED_FRAME && data.octet(offset) == 0x8b) frame.failedContent = data.slice(starts[3], starts[4])
                 return Pair(checked(frame, check).also { remember(segment, it, false) }, withoutWitness)
             }
         val storage = decoded.storage
         val target = if (storage is ReferenceStorage) referenceTarget(segment, storage.target, decoded.frameType) else null
         val frame = WireFrame(segment.items.size, decoded.frameType, fields.transparent, decoded, link, unchecked, detached,
             isIndex(decoded.frameType, minOf(readerRegistry, segment.registryVersion)))
-        return Pair(checked(frame, budget.prepare(decoded, segment.scope, target)).also { remember(segment, it, storage !is ReferenceStorage) }, withoutWitness)
+        val check = budget.prepare(decoded, segment.scope, target, holdsSealed(decoded.frameType))
+        return Pair(checked(frame, check).also { remember(segment, it, storage !is ReferenceStorage) }, withoutWitness)
     }
+
+    /** Whether the frame is `sealed` to this reader: a version 1 reader does not hold the type (P1 3.3). */
+    private fun holdsSealed(type: ULong?): Boolean = type == SEALED_FRAME && known >= SEALED_FRAME
 
     /** Records an ordinary frame as a target that a later `stored_reference` of the segment may name (P1-40c). */
     private fun remember(segment: OpenSegment, frame: WireFrame, direct: Boolean) {
@@ -743,6 +784,8 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
             readerRegistry = readerRegistry,
             readFailure = failure.takeIf { opening.decision != Dispatch.ITEM_COUNT && opening.decision != Dispatch.NESTING_DEPTH },
             itemsDelimited = walk.count,
+            suppressItems = walk.suppressItems,
+            sealedItems = walk.sealedItems,
             depthRefusal = opening.firstItem?.end?.takeIf { opening.decision == Dispatch.NESTING_DEPTH },
         ).also(::attachObservations)
 
@@ -893,5 +936,8 @@ private fun WireWalk.read(firstAndSecond: Boolean): WireRead {
         repaired = ByteString(data.patched(repairs.map { it.offset to it.data }))
     }
     val failed = failure.takeIf { walk.stoppedAt == null && depthRefusal == null }
-    return WireRead(opening, budget, segments, walk.stoppedAt, repaired, readerRegistry, failed, walk.count, depthRefusal).also(::attachObservations)
+    return WireRead(
+        opening, budget, segments, walk.stoppedAt, repaired, readerRegistry, failed, walk.count,
+        walk.suppressItems, walk.sealedItems, depthRefusal,
+    ).also(::attachObservations)
 }

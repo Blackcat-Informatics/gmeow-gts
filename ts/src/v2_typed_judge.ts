@@ -31,11 +31,7 @@ const PACK = 13n;
 const INDEX = 15n;
 
 const UINT_MAX = (1n << 64n) - 1n;
-import {
-    lastFrameType,
-    STRING_INDEX as STRING_INDEX,
-    STRUCTURAL_INDEX,
-} from "./v2_frame.js";
+import { lastFrameType, STRING_INDEX, STRUCTURAL_INDEX } from "./v2_frame.js";
 const OLDEST_SECOND = -62135596800n;
 const LATEST_SECOND = 253402300799n;
 const MAX_NANOSECOND = 999999999n;

@@ -38,7 +38,10 @@ type OperationDescriptor struct {
 	Limits                           OperationLimits
 }
 
-type descriptorCursor struct{ *foldCursor }
+type descriptorCursor struct {
+	*foldCursor
+	newer bool
+}
 
 func (c descriptorCursor) label(max int) string {
 	s := c.text()
@@ -53,7 +56,7 @@ func (c descriptorCursor) asset(named bool) (a OperationAsset) {
 	}
 	c.record(2)
 	c.record(2)
-	c.uintBetween(1, 1, OutOfRange)
+	c.contentCode(1, c.newer)
 	copy(a.Pin.Digest[:], c.bytesOf(32))
 	a.Pin.Length = c.uint()
 	return a
@@ -124,21 +127,17 @@ func (c descriptorCursor) grants() (out []FrozenField) {
 	return out
 }
 
-func parseDescriptor(data []byte) (OperationDescriptor, Reason) {
-	d, failure := decodeDescriptor(data, uint64(len(data)))
-	if failure != nil {
-		return d, failure.reason
-	}
-	return d, ""
+func parseDescriptor(data []byte, newer bool) (OperationDescriptor, *contentFailure) {
+	return decodeDescriptor(data, uint64(len(data)), newer)
 }
 
 // decodeDescriptor reads the descriptor of a payload of size bytes from data, which
 // holds the payload or its first bytes.
-func decodeDescriptor(data []byte, size uint64) (OperationDescriptor, *contentFailure) {
+func decodeDescriptor(data []byte, size uint64, newer bool) (OperationDescriptor, *contentFailure) {
 	if size > 1<<20 {
 		return OperationDescriptor{}, &contentFailure{reason: OutOfRange}
 	}
-	c := descriptorCursor{newPayloadCursor(data)}
+	c := descriptorCursor{newPayloadCursor(data), newer}
 	d := c.descriptor()
 	return d, c.done()
 }
@@ -156,22 +155,25 @@ func (c descriptorCursor) descriptor() OperationDescriptor {
 	return d
 }
 
-// checkP12Frame checks a state page or an executable frame whose payload has size
-// bytes, of which payload holds all or the first (P12-4).
-func checkP12Frame(kind uint64, content, payload []byte, size uint64, future bool) *contentFailure {
-	if kind == statePageType {
-		return checkStatePage(content, size, future)
+// revision reads a revision in 1 to last. A greater one is an unknown value in a segment
+// newer than the reader (P12-4, P2-62) and out of range otherwise.
+func (c *foldCursor) revision(last uint64, newer bool) {
+	revision := c.uint()
+	if c.reason == "" && newer && revision > last {
+		c.reason, c.unknown = UnregisteredValue, true
 	}
+	c.check(revision >= 1 && revision <= last, OutOfRange)
+}
+
+// checkExecutable checks the revision and then the descriptor record of an executable whose
+// payload has size bytes, of which payload holds all or the first (P12-4).
+func checkExecutable(content, payload []byte, size uint64, newer bool) *contentFailure {
 	c := newFoldCursor(content)
 	c.record(1)
-	revision := c.positive()
-	if c.reason == "" && future && revision > 1 {
-		return &contentFailure{reason: UnregisteredValue, unknown: true}
-	}
-	c.check(revision == 1, OutOfRange)
+	c.revision(1, newer)
 	if failure := c.done(); failure != nil {
 		return failure
 	}
-	_, failure := decodeDescriptor(payload, size)
+	_, failure := decodeDescriptor(payload, size, newer)
 	return failure
 }

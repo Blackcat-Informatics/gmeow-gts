@@ -10,6 +10,8 @@ from typing import Any
 
 import pytest
 
+from gts.v2.sealed_members import FrameView, MemberIndex, judge_member_indexes
+
 CASES = json.loads(
     (
         Path(__file__).resolve().parents[2]
@@ -189,6 +191,77 @@ def expected(case: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
 def test_trace_gets_the_expected_judgments(case: dict[str, Any]) -> None:
     assert judge(case["frames"]) == expected(case)
+
+
+def _view(position: int, f: dict[str, Any]) -> FrameView:
+    """The view of the engine for one frame of a trace."""
+    if f["outer"] != "sealed":
+        return FrameView(position, f["o"], f["transparent"], sealed=False)
+    key = None if f["key"] is None else int(f["key"][1:] or 0)
+    inner = f["inner"]
+    index = None
+    # The engine judges the rules of P8-43 before it makes a member index.
+    if inner == "sealed_members" and (
+        f["count_ok"] and f["order_ok"] and f["first"] < f["o"]
+    ):
+        assert key is not None
+        index = MemberIndex(position, f["o"], key, f["first"], ())
+    return FrameView(
+        position,
+        f["o"],
+        False,
+        sealed=True,
+        key_index=key,
+        resolved=inner not in ("unresolved", "unattributed"),
+        is_pack=inner == "pack",
+        pack_units=dict.fromkeys(range(f["members"]), b"")
+        if f.get("counted")
+        else None,
+        is_member_index=inner == "sealed_members",
+        member_index=index,
+    )
+
+
+@pytest.mark.parametrize("case", CASES["cases"], ids=lambda c: c["name"])
+def test_the_reader_admits_the_indexes_that_the_trace_admits(
+    case: dict[str, Any],
+) -> None:
+    """The layout of P8-62 over every trace, each segment judged by itself."""
+    segments: list[list[FrameView]] = [[]]
+    for position, f in enumerate(case["frames"]):
+        if f.get("opener"):
+            segments.append([])
+        else:
+            segments[-1].append(_view(position, f))
+    admitted, refused = [], []
+    for views in segments:
+        broken = judge_member_indexes(views, check_claims=False).broken
+        for view in views:
+            if view.member_index is not None:
+                (refused if view.position in broken else admitted).append(view.ordinal)
+    assert admitted == case["expect"]["admitted"]
+    assert refused == [
+        note["ordinal"]
+        for note in case["expect"]["findings"]
+        if note["reason"] == "unordered_or_repeated"
+    ]
+
+
+@pytest.mark.parametrize("key", [0, None])
+def test_a_neighbour_without_an_ordinal_breaks_the_layout(key: int | None) -> None:
+    """A frame with no effective identifier is a neighbour and no candidate (P8-62)."""
+    pack = FrameView(
+        1, 1, False, sealed=True, key_index=0, resolved=True, is_pack=True,
+        pack_units={0: b""},
+    )  # fmt: skip
+    index = FrameView(
+        3, 2, False, sealed=True, key_index=0, resolved=True, is_member_index=True,
+        member_index=MemberIndex(3, 2, 0, 0, ()),
+    )  # fmt: skip
+    between = FrameView(2, None, False, sealed=True, key_index=key)
+    assert judge_member_indexes([pack, index], check_claims=False).broken == {}
+    judged = judge_member_indexes([pack, between, index], check_claims=False)
+    assert judged.broken == {3: "unordered_or_repeated"}
 
 
 BY_NAME = {c["name"]: c for c in CASES["cases"]}

@@ -29,7 +29,7 @@ func (b *resultBuild) segment(index int) SegmentResult {
 	if !readable {
 		// A segment whose opener is not readable has no frame result, no anchored,
 		// committed or authenticated frame and no transparent frame (P7 section 1.2).
-		result.Findings = mergeFindings(b.wireSegmentFindings(index), b.segmentFindings(index))
+		result.Findings = mergeFindings(append(b.wireSegmentFindings(index), ownFoldStepped(b.segmentFindings(index))...), nil)
 		result.Integrity = b.integrity(index, result)
 		return result
 	}
@@ -42,7 +42,7 @@ func (b *resultBuild) segment(index int) SegmentResult {
 	}
 	segmentNotes := b.wireSegmentFindings(index)
 
-	result.Findings = mergeFindings(segmentNotes, b.segmentFindings(index))
+	result.Findings = mergeFindings(append(segmentNotes, ownFoldStepped(b.segmentFindings(index))...), nil)
 	result.AnchoredFrames = anchoredFrames(s)
 	result.CommittedFrames = b.committedFrames(index)
 	for position, item := range s.Items {
@@ -94,6 +94,8 @@ func (b *resultBuild) frame(index, position int, commits map[int][]stepFinding, 
 		Fold:       b.foldState(index, position),
 		Rebuilds:   b.rebuilds(index, position),
 		Findings:   b.frameFindingList(index, position, commits),
+
+		refusedBeforeContent: frame.refusedBeforeContent(),
 	}
 	return result
 }
@@ -106,23 +108,23 @@ func (b *resultBuild) frameFindingList(index, position int, commits map[int][]st
 	fold := b.frameFindings(index, position)
 	sealed := b.sealedFindings(index, position)
 	wire := append(b.wireFrameFindings(index, position), commits[position]...)
-	return joinFrameFindings(position, b.kindOfFrame(b.wire.Segments[index].Items[position]), b.registry, wire, sealed, fold)
+	return joinFrameFindings(position, b.registry, b.kindOfFrame(b.wire.Segments[index].Items[position]), wire, sealed, fold)
 }
 
-func joinFrameFindings(position int, kind, reader uint64, wire, sealed []stepFinding, fold []Finding) []Finding {
-	// The items step decides the unsupported_critical or unknown_frame_type of a frame
-	// whose type the reader does not hold (R4); the fold gives the finding of a value of a
-	// newer registry version at CONTENT (P7 section 3.2 and 3.3), so it stands later.
+func joinFrameFindings(position int, reader, kind uint64, wire, sealed []stepFinding, fold []Finding) []Finding {
+	// The fold states the outcome of a frame type that the reader does not hold, which the
+	// step ITEMS decides (R4). Every other finding of these codes is about a value of a
+	// content record or of a payload, at CONTENT (R11).
 	if kind > lastRegisteredFrame && !heldFrameType(kind, reader) {
-		ofType := func(f Finding) bool {
+		envelope := func(f Finding) bool {
 			return f.Code == FindingUnsupportedCritical || f.Code == FindingUnknownEnumerationValue && f.Reason == ReasonUnknownFrameType
 		}
 		for _, found := range fold {
-			if ofType(found) {
+			if envelope(found) {
 				wire = append(wire, stepFinding{found, 4})
 			}
 		}
-		fold = slices.DeleteFunc(slices.Clone(fold), ofType)
+		fold = slices.DeleteFunc(slices.Clone(fold), envelope)
 	}
 	wire = append(wire, sealed...)
 	if hasFinding(fold, FindingMalformedValue, position) || slices.ContainsFunc(sealed, func(f stepFinding) bool { return f.Code == FindingMalformedValue }) {

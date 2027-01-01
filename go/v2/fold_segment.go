@@ -29,9 +29,10 @@ type reasonSet uint16
 func (s *reasonSet) add(reason OpaqueReason) { *s |= 1 << reason }
 
 // sealedSegment reports whether the segment holds a keys or sealed frame for a reader that
-// knows those frame types (P8-28): it then has no index frame.
+// knows those frame types (P8-28): it then has no index frame. A frame has its type by the
+// value of element 1 alone (P1 section 2.6), so the rule holds in a segment of every version.
 func (b *resultBuild) sealedSegment(s Segment) bool {
-	return s.Opener.Registry >= 2 && b.registry >= 2 && slices.ContainsFunc(s.Items, func(item Item) bool {
+	return b.registry >= 2 && slices.ContainsFunc(s.Items, func(item Item) bool {
 		return item.Frame != nil && (item.Frame.Type == keysType || item.Frame.Type == sealedType)
 	})
 }
@@ -77,6 +78,13 @@ type frameAt struct {
 // codec constraint is a defect of the payload, not of the envelope.
 func envelopeHolds(f *Frame) bool { return f.Malformed == "" || f.Malformed == CodecConstraint }
 
+// refusedBeforeContent reports whether a check before the content phase gave the frame its
+// malformed_value. An item has one at most, the first, so the content phase adds no second
+// (P1-9).
+func (f *Frame) refusedBeforeContent() bool {
+	return f.Malformed != ""
+}
+
 // payloadRefused reports whether a capacity refused the payload of the frame.
 func payloadRefused(f *Frame) bool {
 	return f.Payload.State == Unchecked &&
@@ -84,8 +92,9 @@ func payloadRefused(f *Frame) bool {
 }
 
 // blocksStatePrefix reports whether a frame ends the prefix of a segment that can name
-// a graph state.
-func blocksStatePrefix(f *Frame, kind uint64) bool {
+// a graph state (P3 section 7.2). admitted reports a frame that the fold judges in full and
+// that contributes nothing to it.
+func blocksStatePrefix(f *Frame, kind uint64, admitted bool) bool {
 	switch {
 	case f.Transparent:
 		return false
@@ -94,7 +103,7 @@ func blocksStatePrefix(f *Frame, kind uint64) bool {
 	case kind == lastRegisteredFrame:
 		return false
 	}
-	return !envelopeHolds(f) || f.Payload.State != Verified || f.Type < 1 || f.Type >= lastRegisteredFrame && !f.structural && !f.stringIndex
+	return !envelopeHolds(f) || f.Payload.State != Verified || f.Type < 1 || kind > lastRegisteredFrame && !admitted
 }
 
 // frameFinding builds a finding of the item at position of segment ordinal, with the
@@ -137,15 +146,21 @@ type segmentFold struct {
 	opened               *sealedOpening
 	table                *segmentKeyTable
 	counted              uint64
-	// ordinary is the position of the frame being judged among the ordinary frames, and
-	// covered the end of the last interval that a summary admitted (P5-23a).
-	ordinary, covered uint64
-	hiddenBefore      idBound
-	stopped           bool
-	stoppedAt         int
-	sealedSegment     bool
+	hiddenBefore         idBound
+	stopped              bool
+	stoppedAt            int
+	sealedSegment        bool
+	// wholeSegment is true when the segment holds every item that the read found in it.
+	wholeSegment bool
+	// ordinary is the position of the frame being judged among the ordinary frames.
+	ordinary uint64
 	// strings admits the string indexes of the segment; it is nil below registry 3.
 	strings *stringIndexStore
+	// ownsClaims is true when the claims of the segment have a dictionary of their own. A
+	// forward read has one dictionary for a segment, which its graph fills.
+	ownsClaims bool
+	// covered holds the intervals that the summaries and source indexes admitted.
+	covered coveredIntervals
 }
 
 func newSegmentContent(registry uint64) *segmentContent {
@@ -172,18 +187,19 @@ func (b *resultBuild) readSegmentContent(ordinal int, formed *formedBudget, last
 	opened := newSealedOpening()
 	s.opening = opened
 	// P8-28: a segment that holds a keys or sealed frame has no index frame. The header's
-	// canonical is then a finding at position 0; each index frame is a malformed_value of
-	// forbidden_combination and is opaque with malformed.
+	// canonical is then a finding at position 0; each index frame is opaque with malformed and
+	// has a malformed_value of forbidden_combination unless an earlier check gave it one (P1-9).
 	sealedSegment := b.sealedSegment(*s)
 	if sealedSegment && s.Opener.Canonical != 0 {
 		*findings = append(*findings, b.frameFinding(ordinal, 0, FindingMalformedValue, ReasonForbiddenCombination))
 	}
 	r := segmentFold{
 		build: b, segment: s, ordinal: ordinal, lastCommit: lastCommit, docDoubt: docDoubt,
-		graph: graph, out: out, findings: findings, opened: opened, table: s.keyTable(b.registry), stoppedAt: -1, sealedSegment: sealedSegment,
+		graph: graph, out: out, findings: findings, opened: opened, table: s.keyTable(b.registry), stoppedAt: -1, sealedSegment: sealedSegment, wholeSegment: true,
 	}
 	if min(registry, b.registry) >= 3 {
-		r.strings = &stringIndexStore{segment: ordinal}
+		r.strings = &stringIndexStore{segment: ordinal, claims: newClaimStore(newTermDictionary(newTermPool(), ordinal))}
+		r.ownsClaims = true
 	}
 	b.strings = append(b.strings, &r)
 	for position, item := range s.Items {
@@ -209,7 +225,7 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 	if !wire.Transparent && wire.EffectiveID != nil {
 		r.counted++
 	}
-	if r.sealedSegment && !r.stopped {
+	if r.sealedSegment && s.Opener.Registry >= 2 && !r.stopped {
 		switch wire.Type {
 		case keysType:
 			previous := len(r.table.entries)
@@ -226,35 +242,76 @@ func (r *segmentFold) accept(wireFrame frameAt) error {
 			r.opened.record(s, wireFrame.position, r.settleSealed(outcome))
 		}
 	}
-	return r.foldDecided(wireFrame)
+	return r.foldDecided(wireFrame, frameOrdinal)
 }
 
-func (r *segmentFold) foldDecided(wireFrame frameAt) error {
+// foldDecided folds a frame whose opening is decided. frameOrdinal counts the ordinary frames with an
+// effective identifier before it.
+func (r *segmentFold) foldDecided(wireFrame frameAt, frameOrdinal uint64) error {
 	listed := wireFrame
 	if inner := r.opened.inner[listed.position]; inner != nil {
 		listed.frame = inner
 	}
 	var reasons reasonSet
 	r.foldFrame(listed, &reasons)
-	r.observeOccurrence(wireFrame)
+	if r.breaksMemberLayout(wireFrame, frameOrdinal) {
+		r.out.opaque[listed.position] = struct{}{}
+		reasons.add(OpaqueMalformed)
+		*r.findings = append(*r.findings, r.build.frameFinding(r.ordinal, listed.position, FindingMalformedValue, ReasonUnorderedOrRepeated))
+		delete(r.opened.members, listed.position)
+	}
+	if r.strings != nil {
+		r.observeOccurrence(wireFrame)
+	}
 	if _, opaque := r.out.opaque[listed.position]; !opaque {
 		return nil
 	}
 	return r.finishOpaque(wireFrame, reasons)
 }
 
-// observeOccurrence retains an ordinary frame as an occurrence a later string index can
-// name (P5-23f), after the frame itself was folded.
+// observeOccurrence retains an ordinary frame as an occurrence a later index can name or
+// cover (P5 sections 4.5 to 4.7), after the frame itself was folded.
 func (r *segmentFold) observeOccurrence(wireFrame frameAt) {
-	f := wireFrame.frame
-	if r.strings == nil || f.Transparent || f.EffectiveID == nil {
+	f, out, claims := wireFrame.frame, r.out, r.strings.claims
+	record := r.nameable(wireFrame.position)
+	record.kind, record.known = f.Type, f.typeKnown && f.Type != 0 && f.Type <= lastKnownFrameType
+	if n := len(out.graph); n != 0 && out.graph[n-1].position == wireFrame.position {
+		event := &out.graph[n-1]
+		terms := event.frame.terms
+		if f.Type == sealedType {
+			event.frame.sealed = true
+			if terms != nil {
+				terms.sealed = true
+			}
+		}
+		if terms != nil {
+			record.defines, record.firstTerm, record.terms = true, terms.idBase, uint64(len(terms.terms))
+		}
+		record.rows = event.frame.rows
+		if r.ownsClaims {
+			claims.define(event.frame, record.doubt)
+		}
+	}
+	if n := len(out.records); n != 0 && out.records[n-1].location.position == wireFrame.position {
+		record.hasEntries, record.entries = true, out.records[n-1].entries
+	}
+	if n := len(out.blobs); n != 0 && out.blobs[n-1].position == wireFrame.position {
+		record.blob = out.blobs[n-1].content
+	}
+	if f.Transparent || f.EffectiveID == nil {
 		return
 	}
-	var unit *blobContent
-	if n := len(r.out.blobs); n != 0 && r.out.blobs[n-1].position == wireFrame.position {
-		unit = r.out.blobs[n-1].content
+	claims.observe(record)
+	r.strings.observe(f.Type, record.known, record.blob, record.doubt)
+}
+
+// nameable is a record without content that states which terms the frame at position can name.
+func (r *segmentFold) nameable(position int) sourceRecord {
+	record := sourceRecord{next: r.graph.next, doubt: position >= r.docDoubt}
+	if position >= r.lastCommit {
+		record.hiddenBefore = r.hiddenBefore
 	}
-	r.strings.observe(f.Type, f.typeKnown, unit, wireFrame.position >= r.docDoubt)
+	return record
 }
 
 func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
@@ -272,7 +329,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		r.hiddenBefore = graph.next
 	}
 	stoppedOrdinary := r.stopped && !f.Transparent && kind != lastRegisteredFrame
-	if out.firstIneligible < 0 && (stoppedOrdinary || blocksStatePrefix(f, kind)) {
+	if out.firstIneligible < 0 && (stoppedOrdinary || blocksStatePrefix(f, kind, kind >= snapshotType && heldFrameType(kind, min(registry, b.registry)))) {
 		out.firstIneligible = position
 	}
 	decoded, hasDecoded := f.Payload.Decoded, holds && f.Link != Broken && f.Payload.State == Verified
@@ -298,7 +355,9 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		}
 		return
 	case f.isIndex() && r.sealedSegment:
-		*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, ReasonForbiddenCombination))
+		if !f.refusedBeforeContent() {
+			*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, ReasonForbiddenCombination))
+		}
 		note(OpaqueMalformed)
 		return
 	case f.isIndex():
@@ -313,10 +372,12 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		return
 	case (registry >= 2 && b.registry >= 2) && kind == sealedType:
 		// A sealed frame that did not open stays opaque (P8 sections 7.2 and 3.6). An
-		// admitted member index gives the fold nothing; its layout is judged after the
-		// fold (P8 section 8.3), which keeps it opaque when it is refused.
-		if member, resolved := opened.members[position]; resolved && member != nil {
+		// admitted member index gives the fold nothing.
+		if opened.members[position] != nil {
 			delete(out.opaque, position)
+		}
+		if content, held := opened.terms[position]; held && !r.stopped {
+			r.addGraph(position, graph.read(1, content, nil, false), previousCutoff)
 		}
 		if reason, refused := opened.reasons[position]; refused {
 			note(reason)
@@ -326,56 +387,9 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 			}
 		}
 		return
-	case f.stringIndex:
-		if hasDecoded && !r.stopped && r.strings != nil && f.EffectiveID != nil {
-			index, failure := r.strings.admit(position, *f.EffectiveID, f.Content, decoded, registry > b.registry)
-			switch {
-			case failure != nil && failure.unknown:
-				note(OpaqueUnknownFrameType)
-				*findings = append(*findings, b.unknownFrameType(ordinal, position))
-			case failure != nil:
-				note(OpaqueMalformed)
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
-				if out.firstIneligible < 0 && !f.Transparent {
-					out.firstIneligible = position
-				}
-			default:
-				delete(out.opaque, position)
-				if index.status == StringIndexContradicts {
-					*findings = append(*findings, b.frameFinding(ordinal, position, FindingIndexClaimFailed, ReasonStringIndex))
-				}
-			}
-		}
-		return
-	case (kind == statePageType || kind == executableType) && min(registry, b.registry) >= 3:
+	case kind >= snapshotType && heldFrameType(kind, min(registry, b.registry)):
 		if hasDecoded && !r.stopped {
-			failure := checkP12Frame(kind, f.Content, decoded, uint64(len(decoded)), registry > b.registry)
-			switch {
-			case failure != nil && failure.unknown:
-				note(OpaqueUnknownFrameType)
-				*findings = append(*findings, b.unknownFrameType(ordinal, position))
-			case failure != nil:
-				note(OpaqueMalformed)
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
-			default:
-				delete(out.opaque, position)
-			}
-		}
-		return
-	case (kind == 19 || kind == 20) && min(registry, b.registry) >= 3:
-		if hasDecoded && !r.stopped {
-			var reason Reason
-			if kind == certificationType {
-				reason = checkCertificationFrame(f)
-			} else if failure := checkSnapshotFrame(f.Content, decoded); failure != nil {
-				reason = failure.reason
-			}
-			if reason != "" {
-				note(OpaqueMalformed)
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(reason)))
-			} else {
-				delete(out.opaque, position)
-			}
+			r.admitFrame(position, f, note)
 		}
 		return
 	case kind > lastRegisteredFrame && f.Malformed != "" && (registry <= b.registry || heldFrameType(kind, b.registry)):
@@ -383,21 +397,6 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		note(OpaqueMalformed)
 		return
 	case kind > lastRegisteredFrame:
-		if kind == summaryType && min(registry, b.registry) >= 3 && hasDecoded && !r.stopped {
-			// A summary that keeps its grammar has the outcome of a type without a use here.
-			end, failure := r.checkSummary(f, decoded)
-			if failure == nil {
-				r.covered = end
-			} else if !failure.unknown {
-				note(OpaqueMalformed)
-				*findings = append(*findings, b.frameFinding(ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
-				return
-			}
-		}
-		if f.Payload.Reason == NestingDepth && heldFrameType(kind, b.registry) {
-			// The reader holds the type (P2-58), and the refusal is the finding of the frame.
-			return
-		}
 		critical, known := f.Critical, f.flagsKnown
 		switch {
 		case known && critical:
@@ -439,11 +438,7 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 		if graphFrame.rows != nil && graphFrame.rows.holds != nil && !*graphFrame.rows.holds {
 			*findings = append(*findings, b.frameFinding(ordinal, position, FindingDeclaredOrderViolated, 0))
 		}
-		cutoff := idBound{}
-		if position >= r.lastCommit {
-			cutoff = previousCutoff
-		}
-		out.graph = append(out.graph, graphAt{position, graphFrame, position >= r.docDoubt, cutoff})
+		r.addGraph(position, graphFrame, previousCutoff)
 		return
 	}
 	if !holds || !hasDecoded {
@@ -493,6 +488,77 @@ func (r *segmentFold) foldFrame(listed frameAt, reasons *reasonSet) {
 	delete(out.opaque, position)
 }
 
+// addGraph gives the segment what the graph frame at position contributes. An id below cutoff is
+// hidden by a broken link before the frame, unless a commit follows (P3 section 2.8).
+func (r *segmentFold) addGraph(position int, frame graphFrame, cutoff idBound) {
+	if position < r.lastCommit {
+		cutoff = idBound{}
+	}
+	r.out.graph = append(r.out.graph, graphAt{position, frame, position >= r.docDoubt, cutoff})
+}
+
+// admitFrame judges the content record and the decoded payload of a frame of a type that
+// registry version 3 adds, and compares the claims of an admitted index (R19). A value that only
+// a later version can hold makes the frame one of unknown type (P2-62), and any other violation
+// makes it malformed.
+func (r *segmentFold) admitFrame(position int, f *Frame, note func(OpaqueReason)) {
+	b, out := r.build, r.out
+	newer := r.segment.Opener.Registry > b.registry
+	decoded, ordinary := f.Payload.Decoded, r.ordinary
+	var failure *contentFailure
+	at := r.nameable(position)
+	// A lost item leaves the claims after it unverified, also with no frame between them.
+	r.strings.claims.blocked = r.strings.claims.blocked || at.doubt
+	// failed holds the reasons of the claims that the segment contradicts.
+	var failed []FindingReason
+	switch f.Type {
+	case snapshotType:
+		failure = checkSnapshot(decoded)
+	case certificationType:
+		failure = checkCertification(r.segment.Items[0], r.segment.Opener, position, decoded)
+		if failure == nil && r.wholeSegment && !certificationCloses(r.segment.Items) {
+			failure = &contentFailure{reason: ForbiddenCombination}
+		}
+	case summaryType:
+		var claims summaryClaims
+		if claims, failure = r.covered.checkSummary(f.Content, decoded, f.DecodedLength, ordinary, newer); failure == nil {
+			failed = r.strings.claims.compareSummary(position, claims, &at)
+		}
+	case statePageType:
+		failure = checkStatePage(f.Content, uint64(len(decoded)), newer)
+	case executableType:
+		failure = checkExecutable(f.Content, decoded, f.DecodedLength, newer)
+	case stringIndexType:
+		var index *stringIndex
+		if index, failure = r.strings.admit(position, *f.EffectiveID, f.Content, decoded, newer, at.doubt); failure == nil && index.status == StringIndexContradicts {
+			failed = append(failed, ReasonStringIndex)
+		}
+	case sourceIndexType:
+		var claim sourceClaims
+		if claim, failure = r.covered.checkSourceIndex(f.Content, decoded, ordinary, newer); failure == nil &&
+			r.strings.claims.compareSource(position, claim, decoded) {
+			failed = append(failed, ReasonSourceIndex)
+		}
+	}
+	if failure == nil {
+		delete(out.opaque, position)
+		for _, reason := range failed {
+			*r.findings = append(*r.findings, b.frameFinding(r.ordinal, position, FindingIndexClaimFailed, reason))
+		}
+		return
+	}
+	if failure.unknown {
+		note(OpaqueUnknownFrameType)
+		*r.findings = append(*r.findings, b.unknownFrameType(r.ordinal, position))
+	} else {
+		note(OpaqueMalformed)
+		*r.findings = append(*r.findings, b.frameFinding(r.ordinal, position, FindingMalformedValue, reasonCode(failure.reason)))
+	}
+	if out.firstIneligible < 0 && !f.Transparent {
+		out.firstIneligible = position
+	}
+}
+
 func (r *segmentFold) finishOpaque(listed frameAt, found reasonSet) error {
 	position, f := listed.position, listed.frame
 	if f.Link == Broken && !f.Transparent {
@@ -536,46 +602,4 @@ func (r *segmentFold) finishOpaque(listed frameAt, found reasonSet) error {
 // does not hold.
 func (b *resultBuild) unknownFrameType(ordinal, position int) contentFinding {
 	return b.frameFinding(ordinal, position, FindingUnknownEnumerationValue, ReasonUnknownFrameType)
-}
-
-// checkSnapshotFrame checks the carrier of a snapshot, [role, body] with any item of
-// the closed grammar as its body (P10 4.1). The P10 operation judges the evidence.
-func checkSnapshotFrame(content, payload []byte) *contentFailure {
-	if reason := checkRecord(content); reason != "" {
-		return &contentFailure{reason: reason}
-	}
-	c := newPayloadCursor(payload)
-	c.record(2)
-	c.uintBetween(1, 3, UnregisteredValue)
-	c.closedItem()
-	return c.done()
-}
-
-// checkCertificationFrame checks the carrier of a certification, its payload in the
-// order of its bytes (P11 1.1). An explicit P11 verification judges the evidence.
-func checkCertificationFrame(frame *Frame) Reason {
-	if !frame.storedPlain || len(frame.records) != 0 {
-		return ForbiddenCombination
-	}
-	if reason := checkRecord(frame.Content); reason != "" {
-		return reason
-	}
-	payload := frame.Payload.Decoded
-	if len(payload) > 1<<20 {
-		return OutOfRange
-	}
-	c := newPayloadCursor(payload)
-	list := func(minimum, maximum uint64) {
-		count := c.list()
-		c.check(count >= minimum && count <= maximum, OutOfRange)
-		for index := uint64(0); index < count && c.reason == ""; index++ {
-			c.body(2)
-		}
-	}
-	c.record(4)
-	c.body(2)
-	list(1, 2)
-	c.option(func() { c.body(2) })
-	list(0, 16)
-	return c.end()
 }

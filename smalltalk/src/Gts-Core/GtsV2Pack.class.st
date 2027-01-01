@@ -15,11 +15,11 @@ GtsV2Pack class >> read: content bytes: bytes [
 { #category : #decoding }
 GtsV2Pack class >> firstFailureIn: bytes content: content refusedAt: position registry: registry reader: reader [
 	"The reason of the first failure, in byte order, of a pack frame over the bytes before the one-based
-	position, or nil when the walk reaches no failure. A code of a later registry version signals a GtsV2UnknownContentCode. The
+	position, or nil when the walk reaches no failure. The
 	registry is that of the segment that holds the frame and the reader that the reader declares: a member
 	kind that no version registers is judged by P1 section 2.7. A read
 	of the byte at that position or a later byte signals a GtsV2FramingError with the reason nesting_depth,
-	which the caller handles."
+	and a code of a later registry version a GtsV2UnknownContentCode, which the caller handles."
 	self new refusedAt: position; registry: registry; reader: reader; read: content bytes: bytes.
 	^ nil
 ]

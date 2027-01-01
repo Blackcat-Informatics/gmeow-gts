@@ -6,11 +6,7 @@ from dataclasses import dataclass
 
 from ._content import ContentError, UnknownContentCode, content_code
 from ._decode import _Decoder
-from .frame import Frame
 from .state_image import Pin
-
-_CERTIFICATION = 20
-_CERTIFICATION_BYTES = 1 << 20
 
 type Grant = tuple[int, int, int]
 type Parameter = tuple[str, str, str, int]
@@ -38,7 +34,7 @@ class Descriptor:
 def _pin(cursor: _Decoder) -> Pin:
     cursor.record(2)
     cursor.record(2)
-    cursor.uint(minimum=1, maximum=1)
+    content_code(cursor, 1, 3)
     return Pin(bytes(cursor.bytes(32)), cursor.uint())
 
 
@@ -126,6 +122,8 @@ def descriptor(payload: bytes | memoryview, size: int | None = None) -> Descript
     """Read a closed operation descriptor without loading its assets or runtime.
 
     `size` is the length of the whole payload where `payload` is its first bytes.
+    Raise `UnknownContentCode` for a digest algorithm that registry version 3 lacks;
+    the caller judges it by the version of the segment (P1 2.7).
     """
     if (len(payload) if size is None else size) > 1 << 20:
         raise ContentError("out_of_range", 0)
@@ -153,47 +151,17 @@ def descriptor(payload: bytes | memoryview, size: int | None = None) -> Descript
     return result
 
 
-def check_snapshot_payload(payload: bytes | memoryview) -> None:
-    """Check the pair, the role and the closed grammar of a snapshot (P10 4.1)."""
+def check_snapshot(payload: bytes | memoryview) -> None:
+    """Check the role and the body item of a snapshot payload (P10 4.1).
+
+    A role that no version holds is `unregistered_value` at every registry version.
+    """
     cursor = _Decoder(payload, 0, ContentError)
     cursor.record(2)
     cursor.uint(minimum=1, maximum=3, reason="unregistered_value")
     cursor.closed_item()
     if cursor.offset != len(payload):
         raise ContentError("wrong_length", cursor.offset)
-
-
-def check_extension(frame: Frame, payload: bytes | memoryview) -> None:
-    """Check only the carrier of a snapshot or certification frame.
-
-    The envelope check has judged the flags and the empty content record. The
-    operation that uses the frame judges the evidence it carries.
-    """
-    if frame.frame_type != _CERTIFICATION:
-        check_snapshot_payload(payload)
-        return
-    if frame.storage is not None or frame.signatures:
-        raise ContentError("forbidden_combination", 0)
-    if len(payload) > _CERTIFICATION_BYTES:
-        raise ContentError("out_of_range", 0)
-    # The record names every item, so its fields judge the payload in wire order.
-    cursor = _Decoder(payload, 0, ContentError)
-    cursor.record(4)
-    cursor.bytes()
-    _byte_strings(cursor, 1, 2)
-    cursor.option(cursor.bytes)
-    _byte_strings(cursor, 0, 16)
-    if cursor.offset != len(payload):
-        raise ContentError("wrong_length", cursor.offset)
-
-
-def _byte_strings(cursor: _Decoder, minimum: int, maximum: int) -> None:
-    offset = cursor.offset
-    count = cursor.array()
-    if not minimum <= count <= maximum:
-        raise ContentError("out_of_range", offset)
-    for _ in range(count):
-        cursor.bytes()
 
 
 def check_operation(

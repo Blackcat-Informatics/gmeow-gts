@@ -8,170 +8,211 @@ import (
 	"slices"
 )
 
-// This file ports python/src/gts/v2/sealed_members.py: the layout, claims and runs of the
-// sealed member index (P8 section 8.3). The layout of a member index is judged by P8-62
-// from the frames of the segment in order, and its claims and the runs of its packs by
-// P8-44 and P8-45 once the packs of the segment are folded: a pack counts its members
-// only when its inner frame passes the fold.
+// The layout of a sealed member index (P8-62) is judged as its frame is folded, by both accesses,
+// from a fixed amount of state for each key index. Its claims and the runs of the packs (P8-44 and
+// P8-45) are judged by a whole read once the segment is folded.
 
 // runMembers is Nr, the count constant of the entry frames (P7 section 4.2).
 const runMembers = 1 << 20
 
-// memberView is what the judgement of P8-62 to P8-45 needs of one frame of a segment.
-// ordinal is nil for a frame without an effective identifier. A sealed frame is
-// resolved when it opened to an inner frame or to a member index. packUnits is set for
-// a resolved pack whose members are counted (P8-62): it maps the member index of each
-// chunk and blob member to its unit digest. member is a resolved member index that
-// passed P8-43; isMemberIndex marks every resolved member index.
+// layoutNeighbour is the ordinary frame before the next one of its segment (P8-62). A frame
+// that no member index can follow has only an ordinal, or none.
+type layoutNeighbour struct {
+	ordinal      uint64
+	unattributed bool
+	// underKey marks a pack or an unresolved sealed frame under keyIndex.
+	underKey bool
+	keyIndex uint64
+}
+
+// memberLayout is the state that P8-62 holds for one key index. An ordinal is 0 when there is
+// none, except start, whose meaning candidate gives.
+type memberLayout struct {
+	admitted uint64 // A
+	// start is C when candidate is true and A otherwise; packs and members count from it.
+	start     uint64
+	candidate bool
+	packs     uint64 // n, at most 2
+	members   uint64 // s, at most Nr + 1
+	uncounted bool   // S
+}
+
+// restart makes the frame at ordinal the candidate of the key index.
+func (l *memberLayout) restart(ordinal uint64) {
+	l.start, l.candidate, l.packs, l.members = ordinal, true, 0, 0
+}
+
+// breaks reports whether a member index whose first is given breaks the layout.
+func (l *memberLayout) breaks(first, keyIndex uint64, neighbour layoutNeighbour) bool {
+	switch {
+	case first > 0 && first == neighbour.ordinal,
+		!l.candidate && first != l.admitted,
+		l.candidate && (first < l.admitted || first > l.start),
+		!neighbour.unattributed && (!neighbour.underKey || neighbour.keyIndex != keyIndex),
+		l.packs >= 2 && l.members > runMembers:
+		return true
+	}
+	return !l.candidate && !l.uncounted && l.packs == 0
+}
+
+// layoutFrame is what P8-62 reads of an ordinary frame. identified is false without an effective
+// identifier, and the frame then has no ordinal. keyIndex is nil for an unattributed sealed frame,
+// innerType is 0 for an unresolved one, units is the count of the members of a pack when they are
+// counted, and first is that of a member index that passes P8-43.
+type layoutFrame struct {
+	ordinal            uint64
+	identified, sealed bool
+	keyIndex           *uint64
+	innerType          uint64
+	units, first       *uint64
+}
+
+// passLayout brings the state of P8-62 past an ordinary frame and reports whether the frame is a
+// member index that breaks the layout.
+func (table *segmentKeyTable) passLayout(frame layoutFrame) bool {
+	neighbour := table.neighbour
+	table.neighbour = layoutNeighbour{}
+	if !frame.identified {
+		return false
+	}
+	table.neighbour.ordinal = frame.ordinal
+	switch {
+	case !frame.sealed:
+		return false
+	case frame.keyIndex == nil:
+		table.neighbour.unattributed, table.unattributed = true, frame.ordinal
+		return false
+	}
+	keyIndex := *frame.keyIndex
+	use, _ := table.uses.get(keyIndex)
+	layout := &use.layout
+	if table.unattributed > layout.start {
+		layout.restart(table.unattributed)
+	}
+	broken := false
+	switch {
+	case frame.innerType == 0:
+		layout.restart(frame.ordinal)
+	case frame.innerType == sealedPack && frame.units != nil:
+		layout.packs = min(layout.packs+1, 2)
+		layout.members = min(layout.members+*frame.units, runMembers+1)
+	case frame.innerType == sealedPack:
+		layout.uncounted = true
+	case frame.first != nil:
+		if broken = layout.breaks(*frame.first, keyIndex, neighbour); !broken {
+			*layout = memberLayout{admitted: frame.ordinal, start: frame.ordinal}
+		}
+	}
+	if frame.innerType == 0 || frame.innerType == sealedPack {
+		table.neighbour.underKey, table.neighbour.keyIndex = true, keyIndex
+	}
+	table.uses.set(keyIndex, use)
+	return broken
+}
+
+// breaksMemberLayout reports whether the folded frame is a member index that breaks the layout.
+func (r *segmentFold) breaksMemberLayout(wireFrame frameAt, ordinal uint64) bool {
+	position, wire := wireFrame.position, wireFrame.frame
+	if r.table == nil || wire.Transparent {
+		return false
+	}
+	frame := layoutFrame{
+		ordinal: ordinal, identified: wire.EffectiveID != nil, sealed: wire.Type == sealedType,
+		innerType: r.opened.innerTypes[position],
+	}
+	if keyIndex, attributed := sealedKeyIndex(Item{Frame: wire}); attributed {
+		frame.keyIndex = &keyIndex
+	}
+	if member := r.opened.members[position]; member != nil {
+		frame.first = &member.first
+	}
+	if pack := r.out.packAt(position); frame.innerType == sealedPack && pack != nil {
+		units := pack.unitCount()
+		frame.units = &units
+	}
+	return r.table.passLayout(frame)
+}
+
+// packAt is the content of the folded pack at position, the last frame that the segment folded.
+func (c *segmentContent) packAt(position int) *blobContent {
+	if n := len(c.blobs); n != 0 && c.blobs[n-1].position == position && c.blobs[n-1].content.isPack {
+		return c.blobs[n-1].content
+	}
+	return nil
+}
+
+// isUnit reports whether a member of a pack is one that a member index lists: a chunk or a blob.
+func (m foldPackMember) isUnit() bool { return m.kind == memberChunk || m.kind == memberBlob }
+
+func (c *blobContent) unitCount() (count uint64) {
+	for _, m := range c.pack {
+		if m.isUnit() {
+			count++
+		}
+	}
+	return count
+}
+
+// memberView is what the claims of P8-44 and the runs of P8-45 need of an ordinary frame.
+// innerType is 0 for a frame that is no resolved sealed frame. packUnits is set for a pack
+// whose members are counted (P8-62): it maps the member index of each chunk and blob member to
+// its unit digest. member is an admitted member index.
 type memberView struct {
-	position      int
-	ordinal       *uint64
-	transparent   bool
-	sealed        bool
-	keyIndex      *uint64
-	resolved      bool
-	isPack        bool
-	packUnits     map[int][32]byte
-	isMemberIndex bool
-	member        *memberIndex
+	position  int
+	ordinal   *uint64
+	sealed    bool
+	keyIndex  *uint64
+	innerType uint64
+	packUnits map[int][32]byte
+	member    *memberIndex
 }
 
-// memberJudgement is the outcome of the member indexes of one segment: the reason of
-// the malformed_value of each member index that P8-62 refuses, by position, and the
-// position of each index_claim_failed with the reason sealed_members (P8-44 and P8-45),
-// in the order they are found.
-type memberJudgement struct {
-	broken map[int]Reason
-	claims []int
+// keyMembers is what one key index has in a segment: its packs with counted members and its
+// admitted indexes, and whether one of its sealed frames is unresolved.
+type keyMembers struct {
+	packs      []*memberView
+	indexes    []*memberIndex
+	unresolved bool
 }
 
-// keyState is the run state of one key index: A, U, S, its packs and its admitted
-// indexes.
-type keyState struct {
-	admittedOrdinal   uint64  // A
-	unresolvedOrdinal *uint64 // U
-	uncountedAfter    bool    // S
-	packs             []*memberView
-	indexes           []*memberIndex
-	hasUnresolved     bool
-}
-
-// judgeMemberIndexes judges the member indexes of a segment whose frames are given in
-// segment order. The layout of each member index is judged first (P8-62), then, for each
-// key index whose sealed frames all resolved, its claims (P8-44) and its runs (P8-45).
-func judgeMemberIndexes(frames []*memberView) memberJudgement {
-	judgement := memberJudgement{broken: make(map[int]Reason)}
-	keys := make(map[uint64]*keyState)
+// judgeMemberClaims judges, for each key index whose sealed frames all resolved, its runs
+// (P8-45) and its claims (P8-44), and gives the position of each index_claim_failed with the
+// reason sealed_members. The frames are the ordinary frames of the segment in order.
+func judgeMemberClaims(frames []*memberView) (claims []int) {
+	keys := make(map[uint64]*keyMembers)
 	var order []uint64
-	var unattributed *uint64 // L
-	var neighbour *memberView
 	for _, frame := range frames {
-		if frame.transparent {
-			continue
-		}
-		if !frame.sealed || frame.ordinal == nil {
-			neighbour = frame
-			continue
-		}
-		if frame.keyIndex == nil {
-			unattributed = frame.ordinal
-			neighbour = frame
+		if !frame.sealed || frame.ordinal == nil || frame.keyIndex == nil {
 			continue
 		}
 		state := keys[*frame.keyIndex]
 		if state == nil {
-			state = &keyState{}
+			state = &keyMembers{}
 			keys[*frame.keyIndex] = state
 			order = append(order, *frame.keyIndex)
 		}
 		switch {
-		case !frame.resolved:
-			state.unresolvedOrdinal, state.hasUnresolved = frame.ordinal, true
-		case frame.isPack:
+		case frame.innerType == 0:
+			state.unresolved = true
+		case frame.packUnits != nil:
 			state.packs = append(state.packs, frame)
-			if frame.packUnits == nil && *frame.ordinal > state.admittedOrdinal {
-				state.uncountedAfter = true
-			}
 		case frame.member != nil:
-			// A member index that fails P8-43 has no layout to judge and no state.
-			judgeLayout(frame, neighbour, unattributed, state, &judgement)
+			state.indexes = append(state.indexes, frame.member)
 		}
-		neighbour = frame
 	}
 	for _, keyIndex := range order {
-		state := keys[keyIndex]
-		if state.hasUnresolved {
-			continue
-		}
-		judgeRuns(keyIndex, frames, state, &judgement)
-		judgeClaims(state, &judgement)
-	}
-	return judgement
-}
-
-// judgeLayout applies P8-62 to a member index, updating the state of its key when it is
-// admitted.
-func judgeLayout(frame, neighbour *memberView, unattributed *uint64, state *keyState, judgement *memberJudgement) {
-	member := frame.member
-	first, admitted := member.first, state.admittedOrdinal
-	// C: the later of U and L when L is above A, or none.
-	var candidate *uint64
-	if unattributed != nil && *unattributed > admitted {
-		latest := *unattributed
-		if state.unresolvedOrdinal != nil && *state.unresolvedOrdinal > latest {
-			latest = *state.unresolvedOrdinal
-		}
-		candidate = &latest
-	}
-	threshold := admitted
-	if candidate != nil {
-		threshold = *candidate
-	}
-	var counted []*memberView
-	for _, pack := range state.packs {
-		if pack.packUnits != nil && pack.ordinal != nil && *pack.ordinal > threshold {
-			counted = append(counted, pack)
+		if state := keys[keyIndex]; !state.unresolved {
+			claims = append(append(claims, judgeRuns(keyIndex, frames, state)...), judgeClaims(state)...)
 		}
 	}
-	n := min(len(counted), 2)
-	s := 0
-	for _, pack := range counted {
-		s = min(s+len(pack.packUnits), runMembers+1)
-	}
-	var neighbourOK bool
-	switch {
-	case neighbour == nil:
-	case neighbour.sealed && neighbour.keyIndex == nil:
-		neighbourOK = neighbour.ordinal != nil // an unattributed sealed frame
-	case neighbour.sealed && *neighbour.keyIndex == member.keyIndex:
-		neighbourOK = neighbour.isPack || !neighbour.resolved
-	}
-	breaks := (first > 0 && neighbour != nil && neighbour.ordinal != nil && *neighbour.ordinal == first) ||
-		(candidate == nil && first != admitted) ||
-		(candidate != nil && (first < admitted || first > *candidate)) ||
-		!neighbourOK ||
-		(n >= 2 && s >= runMembers+1) ||
-		(candidate == nil && !state.uncountedAfter && n == 0)
-	if breaks {
-		judgement.broken[frame.position] = UnorderedOrRepeated
-		return
-	}
-	state.admittedOrdinal = *frame.ordinal
-	state.unresolvedOrdinal = nil
-	state.uncountedAfter = false
-	state.indexes = append(state.indexes, member)
+	return claims
 }
 
 // judgeRuns forms the runs of P8-45 and reports each run whose last pack has no index
 // after it. Only the packs whose members are counted form runs: a pack whose inner frame
 // fails the fold has no members to weigh or to claim.
-func judgeRuns(keyIndex uint64, frames []*memberView, state *keyState, judgement *memberJudgement) {
-	var packs []*memberView
-	for _, pack := range state.packs {
-		if pack.packUnits != nil {
-			packs = append(packs, pack)
-		}
-	}
+func judgeRuns(keyIndex uint64, frames []*memberView, state *keyMembers) (claims []int) {
+	packs := state.packs
 	var runs []*memberView
 	for start := 0; start < len(packs); {
 		total, end := 0, start
@@ -187,32 +228,25 @@ func judgeRuns(keyIndex uint64, frames []*memberView, state *keyState, judgement
 		start = end
 	}
 	if len(runs) == 0 {
-		return
+		return nil
 	}
-	var ordered []*memberView
-	for _, frame := range frames {
-		if !frame.transparent {
-			ordered = append(ordered, frame)
-		}
-	}
-	following := make(map[int]*memberView, len(ordered))
-	for at, frame := range ordered {
-		if at+1 < len(ordered) {
-			following[frame.position] = ordered[at+1]
-		}
+	following := make(map[int]*memberView, len(frames))
+	for at, frame := range frames[1:] {
+		following[frames[at].position] = frame
 	}
 	for _, last := range runs {
 		after := following[last.position]
-		if after == nil || !after.isMemberIndex || after.keyIndex == nil || *after.keyIndex != keyIndex {
-			judgement.claims = append(judgement.claims, last.position)
+		if after == nil || after.innerType != sealedMembersInner || after.keyIndex == nil || *after.keyIndex != keyIndex {
+			claims = append(claims, last.position)
 		}
 	}
+	return claims
 }
 
 // judgeClaims compares the admitted chain of member indexes with its packs (P8-44).
-func judgeClaims(state *keyState, judgement *memberJudgement) {
+func judgeClaims(state *keyMembers) (claims []int) {
 	if len(state.indexes) == 0 {
-		return
+		return nil
 	}
 	byOrdinal := make(map[uint64]*memberIndex, len(state.indexes))
 	current := state.indexes[0]
@@ -226,7 +260,7 @@ func judgeClaims(state *keyState, judgement *memberJudgement) {
 		low, high := current.first, current.ordinal-1
 		var covered []*memberView
 		for _, pack := range state.packs {
-			if pack.packUnits != nil && pack.ordinal != nil && low <= *pack.ordinal && *pack.ordinal <= high {
+			if low <= *pack.ordinal && *pack.ordinal <= high {
 				covered = append(covered, pack)
 			}
 		}
@@ -239,23 +273,22 @@ func judgeClaims(state *keyState, judgement *memberJudgement) {
 				return *pack.ordinal == entry.packOrdinal && held && digest == entry.digest
 			})
 			if !bearsOut {
-				judgement.claims = append(judgement.claims, current.position)
+				claims = append(claims, current.position)
 			}
 		}
 		for _, pack := range covered {
 			for memberOrdinal := range pack.packUnits {
 				if !listed[unit{*pack.ordinal, uint64(memberOrdinal)}] {
-					judgement.claims = append(judgement.claims, current.position)
+					claims = append(claims, current.position)
 				}
 			}
 		}
 		if current.first == 0 {
-			return
+			return claims
 		}
 		previous := byOrdinal[current.first]
 		if previous == nil {
-			judgement.claims = append(judgement.claims, current.position)
-			return
+			return append(claims, current.position)
 		}
 		current = previous
 	}
@@ -263,41 +296,38 @@ func judgeClaims(state *keyState, judgement *memberJudgement) {
 
 // openedMember validates the count, deterministic payload, and strict order
 // before the fold uses the index's claims (P8-43).
-func openedMember(content, payload []byte) sealedFrameOutcome {
-	refuse := func(reason FindingReason) sealedFrameOutcome {
-		out := malformedInner(reason)
-		out.isMember = true
-		return out
+func openedMember(content, payload []byte, ordinal uint64) sealedFrameOutcome {
+	record := newFoldCursor(content)
+	record.record(2)
+	result := &memberIndex{first: record.uint(), ordinal: ordinal}
+	count := record.uint()
+	if failure := record.done(); failure != nil {
+		return malformedInner(reasonCode(failure.reason))
 	}
-	fields, reason := array(content, 2)
-	if reason != "" {
-		return refuse(reasonCode(reason))
-	}
-	first, _ := uintValue(fields.next())
-	count, _ := uintValue(fields.next())
 	// The entries name no item as deep as the nesting limit, so one that is too deep
 	// fails here first.
-	c := newPayloadCursor(payload)
-	result := &memberIndex{first: first}
-	result.entries = foldColumn(c, func() sealedMember {
-		c.record(3)
-		var entry sealedMember
-		copy(entry.digest[:], c.bytesOf(32))
-		entry.packOrdinal, entry.memberOrdinal = c.uint(), c.uint()
+	list := newPayloadCursor(payload)
+	result.entries = foldColumn(list, func() (entry sealedMember) {
+		list.record(3)
+		copy(entry.digest[:], list.bytesOf(32))
+		entry.packOrdinal, entry.memberOrdinal = list.uint(), list.uint()
 		return entry
 	})
-	if failure := c.done(); failure != nil {
-		return refuse(reasonCode(failure.reason))
+	if failure := list.done(); failure != nil {
+		return malformedInner(reasonCode(failure.reason))
 	}
 	if count != uint64(len(result.entries)) {
-		return refuse(ReasonInconsistentCounts)
+		return malformedInner(ReasonInconsistentCounts)
+	}
+	if result.first >= ordinal {
+		return malformedInner(ReasonOutOfRange)
 	}
 	for index := 1; index < len(result.entries); index++ {
 		a, b := result.entries[index-1], result.entries[index]
 		order := bytes.Compare(a.digest[:], b.digest[:])
 		if order > 0 || order == 0 && (a.packOrdinal > b.packOrdinal || a.packOrdinal == b.packOrdinal && a.memberOrdinal >= b.memberOrdinal) {
-			return refuse(ReasonUnorderedOrRepeated)
+			return malformedInner(ReasonUnorderedOrRepeated)
 		}
 	}
-	return sealedFrameOutcome{isMember: true, member: result}
+	return sealedFrameOutcome{member: result}
 }

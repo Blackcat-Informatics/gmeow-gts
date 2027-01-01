@@ -21,8 +21,7 @@ GtsV2CommitChecks class >> openedBy: identifier reader: version [
 
 { #category : #testing }
 GtsV2CommitChecks class >> needsDecoded: event [
-	(event frame notNil and: [ event frame isRegistry3Metadata and: [ #(19 20 22 24 25) includes: event frameType ] ]) ifTrue: [ ^ true ].
-	^ event isIndex or: [ (#(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType) ]
+	^ event isIndex or: [ (event frame notNil and: [ event frame isRegistry3Metadata ]) or: [ #(1 2 3 4 5 6 7 8 9 10 11 12 13) includes: event frameType ] ]
 ]
 
 { #category : #testing }
@@ -51,7 +50,7 @@ GtsV2CommitChecks >> initializeOpener: identifier reader: version [
 
 { #category : #configuring }
 GtsV2CommitChecks >> foldStopped: aBoolean [
-	"Whether the fold of the segment has stopped before the frame that is observed next (P5 4.3): the graph and pack directories are then not compared."
+	"Whether the fold of the segment has stopped before the frame that is observed next (P5 4.3): the graph and pack directories are then not compared, and an unknown value of an index is read as a value."
 	foldStopped := aBoolean
 ]
 
@@ -179,7 +178,9 @@ GtsV2CommitChecks >> checkIndex: event findingsDo: aBlock [
 	[ [ reasons := GtsV2IndexChecks check: event frame bytes: event payload decoded segment: event segmentRegistry reader: reader afterStop: foldStopped
 			head: head range: range runs: self expectedTypeRuns packs: packs graphs: graphs ]
 		on: GtsV2FramingError do: [ :error | GtsV2EnvelopeError signal: 'wrong_length' ] ]
-		on: GtsV2EnvelopeError do: [ :error |
+		on: GtsV2EnvelopeError , GtsV2UnknownContentCode do: [ :error |
+			"An index that holds a frame type of a later registry version is a frame of unknown type where the fold has not stopped (P2-62)."
+			(error isKindOf: GtsV2UnknownContentCode) ifTrue: [ ^ self ].
 			aBlock value: #malformed_value value: error messageText value: position value: nil.
 			^ self ].
 	graphs isComparable ifFalse: [

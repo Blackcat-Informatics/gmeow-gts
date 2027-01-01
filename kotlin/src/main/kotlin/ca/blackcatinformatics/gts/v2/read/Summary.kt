@@ -26,6 +26,10 @@ private const val FRAME_ROWS_LAST = 5uL
 private const val LAST_FRAME_BEFORE_SOURCE_INDEX = 24uL
 private const val SEALED_TYPE = 18uL
 
+// A kind outside the term registry, for the ids that an opened frame reserves.
+private const val SEALED_RUN = 8uL
+private val BY_REFERENCE = setOf(5uL, 7uL)
+
 /** The verdict of one summary claim after its comparison (P5-23c). */
 enum class SummaryVerdict {
     VERIFIED,
@@ -142,7 +146,7 @@ internal fun checkSummaryPayload(payload: WireBytes, length: ULong = payload.siz
 }
 
 /** Hashes the encoding as it is written, so a wide term needs no array of its whole record. */
-private fun digestOf(record: Any): ByteArray {
+internal fun digestOf(record: Any): ByteArray {
     val digest = MessageDigest.getInstance("SHA-256")
     CborOut.write(DigestOutputStream(OutputStream.nullOutputStream(), digest), record)
     return digest.digest()
@@ -196,7 +200,11 @@ internal class SummaryIntervals {
  * row frame arrived (P5-23c). An ordinary frame that could contribute terms or rows without being read blocks every
  * later comparison.
  */
-internal class SummaryStore(private val segment: Int) {
+internal class SummaryStore(
+    private val segment: Int,
+    /** The position of the first lost item of the segment, an opaque item or a damaged region (P3 2.8). */
+    private val lostAt: Int,
+) {
     val summaries = ArrayList<Summary>()
     private val intervals = SummaryIntervals()
     private var blocked = false
@@ -207,22 +215,45 @@ internal class SummaryStore(private val segment: Int) {
     private val digests = HashMap<Int, ByteArray>()
     private val texts = HashMap<ByteKey, ByteArray>()
     private val reserved = TreeMap<Long, Long>()
+    private val residuals = HashSet<Long>()
+    private var frozen = false
+
+    /** The next term id of the dictionary; it is `2^64` once the last id is defined. */
+    val nextId: BigInteger get() = dictionary.nextId
 
     /** Advances one ordinary position, using only the definitions known on arrival. */
     fun observe(frameType: ULong?, contribution: Any?, hiddenBefore: ULong, doubt: Boolean) {
-        if (frameType == null || frameType == SEALED_TYPE || (frameType > LAST_FRAME_BEFORE_SOURCE_INDEX && frameType != STRING_INDEX_FRAME) || doubt) {
+        if (frameType == null || frameType == SEALED_TYPE || (frameType > LAST_FRAME_BEFORE_SOURCE_INDEX && frameType != STRING_INDEX_FRAME && frameType != SOURCE_INDEX_FRAME) || doubt) {
             blocked = true
         }
-        if (!blocked) {
-            when {
-                contribution is TermReservation -> reserve(contribution)
-                contribution is DecodedTerms -> define(contribution)
-                frameType != null && frameType in FRAME_ROWS_FIRST..FRAME_ROWS_LAST ->
-                    rows.addLast(HeldRows(intervals.ordinary, frameType, contribution as? DecodedRows, dictionary.nextId, hiddenBefore))
+        // A dictionary in doubt stays as it was; the claims after it name no term of it.
+        frozen = frozen || doubt || (contribution is DecodedTerms && contribution.idBase.toBig() != dictionary.nextId)
+        if (!frozen) {
+            when (contribution) {
+                is TermReservation -> reserve(contribution)
+                // The definitions of an opened frame reserve their ids and give no term.
+                is DecodedTerms ->
+                    if (frameType != SEALED_TYPE) define(contribution) else reserve(TermReservation(listOf(SEALED_RUN to contribution.terms.size.toULong())))
             }
+        }
+        if (!blocked && frameType != null && frameType in FRAME_ROWS_FIRST..FRAME_ROWS_LAST) {
+            rows.addLast(HeldRows(intervals.ordinary, frameType, contribution as? DecodedRows, dictionary.nextId, hiddenBefore))
         }
         intervals.advance()
     }
+
+    /** Whether a term depends on a definition by value reference, tag 5 or 7 (P5 4.7). */
+    fun residual(id: Long): Boolean = id in residuals || dictionary.kindAt(id.toInt()) in BY_REFERENCE
+
+    /** The pool reference of a term under the dictionary rules at its use, or null. */
+    fun valueAt(id: Int, hiddenBefore: ULong): Int? = dictionary.valueAt(id, hiddenBefore)
+
+    fun resolvedId(id: Int): Int? = dictionary.resolvedId(id)
+
+    fun term(ref: Int): Any = pool.term(ref)
+
+    /** The digest `D` of a resolved definition. */
+    fun digest(ref: Int): ByteArray = digests.getValue(ref)
 
     private fun reserve(reservation: TermReservation) {
         var start = dictionary.nextId.toLong()
@@ -237,6 +268,8 @@ internal class SummaryStore(private val segment: Int) {
         dictionary.add(batch)
         for ((offset, wire) in batch.terms.withIndex()) {
             val id = batch.idBase.toLong() + offset
+            val dependsBelow = wire is TripleTerm && listOf(wire.subject, wire.predicate, wire.obj).any { it < id && residual(it.toLong()) }
+            if (termKind(wire).toULong() in BY_REFERENCE || dependsBelow) residuals.add(id)
             if (wire is TypedValueTerm && wire.value is TypedValue) values[id] = wire.value
             val ref = dictionary.resolvedId(id.toInt()) ?: continue
             if (ref !in digests) digests[ref] = source(ref)
@@ -280,8 +313,10 @@ internal class SummaryStore(private val segment: Int) {
         val predicate =
             bounds?.let { dictionary.valueAt(it.predicate.clampTermId(), hiddenBefore) }?.let { pool.term(it) as? Iri }
         val selected = predicate?.let { pool.lookup(it) }
-        var unknownRange = blocked || predicate == null
-        var unknownMembership = blocked
+        // P5-23c: a lost item before the summary could have held a frame of the interval.
+        val lost = position >= lostAt
+        var unknownRange = blocked || lost || predicate == null
+        var unknownMembership = blocked || lost
         var badRange = false
         var badMembership = false
         var low: Bound? = null

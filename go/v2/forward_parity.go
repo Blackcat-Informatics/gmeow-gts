@@ -405,6 +405,17 @@ func (p *forwardParity) tail() *Finding {
 	}
 }
 
+// region adds to the stream the bytes from start to end, which cannot be delimited and end
+// at an accepted resync item (P5 sections 6.3 and 7.2A). No later frame of the segment
+// names them.
+func (p *forwardParity) region(start, end uint64) {
+	if !p.active {
+		return
+	}
+	p.starts, p.offsets = append(p.starts, p.state.end), append(p.offsets, int(start))
+	p.state.skip(int(end - start))
+}
+
 // close hands over the last tail of the current segment. An item that was not released
 // is no item of the segment: an accepted resync candidate begins inside it.
 func (p *forwardParity) close(batch *forwardBatch) {

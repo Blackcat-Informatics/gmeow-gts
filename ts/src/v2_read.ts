@@ -147,6 +147,9 @@ const SCOPE_HASH_ALGORITHM = 1n;
 const SUPPRESS = 7n;
 const KEYS = 17n;
 const SEALED = 18n;
+/** The array head of a frame item and its generation (P1 3.1). */
+const FRAME_HEAD = 0x8b;
+const GENERATION = 0x02;
 /** The first registry version whose reader opens keys and sealed frames (P8 3.1). */
 const FIRST_SEALED_REGISTRY = 2n;
 
@@ -486,10 +489,10 @@ function headerOf(
         header.profile !== undefined &&
         header.profile !== STREAM_PROFILE &&
         header.profile !== DIST_PROFILE &&
-        (forward ||
-            (!WHOLE_FILE_PROFILES.has(header.profile) &&
-                header.profile !== EVIDENCE_PROFILE &&
-                header.profile !== BUNDLE_PROFILE)) &&
+        !forward &&
+        !WHOLE_FILE_PROFILES.has(header.profile) &&
+        header.profile !== EVIDENCE_PROFILE &&
+        header.profile !== BUNDLE_PROFILE &&
         profiles.some(
             (entry) => entry.profile === header.profile && entry.checks > 0n,
         )
@@ -532,6 +535,7 @@ export function recordWeight(entry: BlobEntry): bigint {
 function blobFramesOf(
     segment: WireSegment,
     registry: bigint,
+    newer: boolean,
 ): {
     contents: (readonly [number, BlobContent])[];
     errors: Map<number, RdfProjectionError>;
@@ -542,12 +546,14 @@ function blobFramesOf(
     for (const frame of segment.frames) {
         const type = frame.frameType;
         // A frame after one that stops the fold folds nothing (P3 7.2).
-        if (stopped && !frame.transparent) continue;
+        if (stopped && type !== PARITY) continue;
+        // A critical unknown type of a later version stops the fold, whether or not its envelope
+        // holds (P1 3.3). At the reader's version or below it is a fault of the frame (P2-57).
         if (
+            newer &&
             type !== undefined &&
             isUnknownType(type, registry) &&
-            "frame" in frame.envelope &&
-            frame.envelope.frame.critical
+            frame.critical === true
         ) {
             stopped = true;
         }
@@ -562,6 +568,10 @@ function blobFramesOf(
         } catch (error) {
             if (!(error instanceof RdfProjectionError)) throw error;
             errors.set(frame.position, error);
+            // A value of a later version: a frame of unknown type (P1 section 3.3).
+            if (error.unknown && newer && frame.envelope.frame.critical) {
+                stopped = true;
+            }
         }
     }
     return { contents, errors };
@@ -632,10 +642,9 @@ function checkSegment(
     segment: WireSegment,
     deferred: string[],
     registry: bigint,
-    segmentRegistry: bigint | undefined,
 ): void {
     // An index of such a segment is refused whatever its payload holds, so no check of it is owed.
-    if (isSealedSegment(segment, registry, segmentRegistry)) return;
+    if (isSealedSegment(segment, registry)) return;
     for (const frame of segment.frames) {
         if (frame.frameType === PARITY) continue;
         // A frame without its content is opaque and declares nothing (P7 1.3).
@@ -647,10 +656,7 @@ function checkSegment(
             const check = segment.indexes.find(
                 (index) => index.position === frame.position,
             );
-            if (
-                check?.outcome.kind !== "checked" &&
-                check?.outcome.kind !== "malformed_payload"
-            ) {
+            if (check === undefined) {
                 deferred.push(
                     "an unreadable or inconsistent closing index (P5 4.3)",
                 );
@@ -978,9 +984,10 @@ function labelFolds(
 /** The finding `labelling_refused` with its reason, when a labelling is refused (P3-39). */
 function labellingRefusedFindings(
     refusal: LabellingRefusal | undefined,
+    step: 15 | 18,
 ): StepFinding[] {
     if (refusal === undefined) return [];
-    return [found("labelling_refused", { reason: refusal })];
+    return [found("labelling_refused", { reason: refusal, step })];
 }
 
 /** The commit report of the segment, judged: every commit must be valid (P5, "The checks of a commit"). */
@@ -1129,20 +1136,46 @@ function lastValidOf(segment: WireSegment): number | undefined {
         : undefined;
 }
 
-/** The `read_result` of the file from the results of its segments, once every debit is made. */
+/** The `suppress` and `sealed` items of the segments whose opener is not readable. */
+interface Delimited {
+    readonly suppress: bigint;
+    readonly sealed: bigint;
+}
+
+/** The frame items of type `type` among `items`, by the head of their first three bytes. */
+function itemsOfType(
+    data: Uint8Array,
+    items: WireSegment["items"],
+    type: bigint,
+): bigint {
+    return BigInt(
+        items.filter(
+            (item) =>
+                // A segment lists complete items and damaged regions only; a torn or
+                // undelimitable item is never listed.
+                item.kind !== "damaged_region" &&
+                data[item.offset] === FRAME_HEAD &&
+                data[item.offset + 1] === GENERATION &&
+                data[item.offset + 2] === Number(type),
+        ).length,
+    );
+}
+
 /**
  * The visibility of the file (P7 1.3, P3 "The visible dataset and visibility"): every `suppress` frame
  * that this reader reaches is unfolded, since a folded one is refused by name, so each is counted,
- * and so is each `suppress` item that follows an opener that is not readable (`delimited`).
+ * and so is each `suppress` item that follows an opener that is not readable (`delimited`). A
+ * reader of registry version 2 counts each `sealed` item that is not folded, under every opener.
  */
 function visibilityOf(
     segments: readonly SegmentResult[],
     authenticated: readonly ReadonlySet<number>[],
     registry: bigint,
-    delimited: bigint,
+    delimited: Delimited,
+    innerSuppress: readonly ReadonlySet<number>[],
 ): Visibility {
-    let unfolded = delimited;
-    let unopened = 0n;
+    let unfolded = delimited.suppress;
+    let unopened = registry >= FIRST_SEALED_REGISTRY ? delimited.sealed : 0n;
     let unauthenticated = 0n;
     segments.forEach((segment, ordinal) => {
         for (const frame of segment.frames) {
@@ -1153,8 +1186,11 @@ function visibilityOf(
             ) {
                 unopened++;
             }
-            if (frame.frameType !== SUPPRESS) continue;
-            if (frame.fold.state !== "folded") unfolded++;
+            // A `suppress` frame opened from a sealed frame counts as its carrier does (P3 9.4).
+            const inner =
+                innerSuppress[ordinal]?.has(Number(frame.position)) ?? false;
+            if (frame.frameType !== SUPPRESS && !inner) continue;
+            if (frame.fold.state !== "folded") unfolded += inner ? 0n : 1n;
             else if (!authenticated[ordinal]?.has(Number(frame.position))) {
                 unauthenticated++;
             }
@@ -1170,6 +1206,7 @@ function visibilityOf(
           };
 }
 
+/** The `read_result` of the file from the results of its segments, once every debit is made. */
 function resultOf(
     read: WholeRead,
     registry: bigint,
@@ -1181,7 +1218,8 @@ function resultOf(
     left: bigint,
     labelling: Labelling | undefined,
     authenticated: readonly ReadonlySet<number>[] = [],
-    delimitedSuppress = 0n,
+    delimited: Delimited = { suppress: 0n, sealed: 0n },
+    innerSuppress: readonly ReadonlySet<number>[] = [],
 ): ReadResult {
     return {
         readers: read.readers ?? "second_only",
@@ -1202,7 +1240,8 @@ function resultOf(
                 segments,
                 authenticated,
                 registry,
-                delimitedSuppress,
+                delimited,
+                innerSuppress,
             ),
             end,
             leftOut: left,
@@ -1222,6 +1261,8 @@ interface Openings {
     readonly payloads: Map<number, PayloadState>;
     /** The inner frame of each sealed frame that opened and folds as a frame of its type (P8 6.7). */
     readonly inner: Map<number, InnerFrame>;
+    /** The content of each sealed `terms` frame refused for depth, by position (P3 2.1). */
+    readonly reserves: Map<number, Uint8Array>;
 }
 
 /** The codes of an opening that carry the offset and the length of their item (P2 5.2, P8 3.4). */
@@ -1250,7 +1291,12 @@ function openingFinding(finding: SealFinding): StepFinding {
                 ? BigInt(finding.length)
                 : undefined,
         count: finding.count,
-        step: finding.step ?? stepOf(finding.code, reason),
+        // A value of an opened frame is judged with the content (P7 3, R11).
+        step:
+            finding.step ??
+            (finding.code === "unknown_enumeration_value"
+                ? 11
+                : stepOf(finding.code, reason)),
     };
 }
 
@@ -1264,10 +1310,12 @@ function openPacks(
     capacity: Capacity,
     registry: bigint,
     innerDecoded: { total: bigint },
+    forward: boolean,
 ): Openings {
     const findings = new Map<number, StepFinding[]>();
     const opaque = new Map<number, OpaqueReason>();
     const inner = new Map<number, InnerFrame>();
+    const reserves = new Map<number, Uint8Array>();
     const payloads = new Map<number, PayloadState>();
     if (
         !segment.frames.some(
@@ -1279,6 +1327,7 @@ function openPacks(
             opaque,
             unopened: 0n,
             inner: new Map(),
+            reserves,
             payloads: new Map(),
         };
     const opened = openSealedSegment({
@@ -1290,15 +1339,20 @@ function openPacks(
         readerRegistry: registry,
         decodedTotalLimit: capacity.decodedBytesPerRead,
         innerDecoded,
+        forward,
     });
-    // A `keys` frame that the table does not apply is opaque and malformed (P8 4.3).
+    const frameAt = new Map(
+        segment.frames.map((frame) => [frame.position, frame]),
+    );
+    // A `keys` frame that the table does not apply is opaque with the reason its wire checks
+    // give, and as malformed when they give none (P8 4.3, P8-64).
     for (const key of opened.keys) {
         if (key.applied) continue;
-        const frame = segment.frames.find(
-            (one) => one.position === key.position,
-        );
-        const reasons = new Set(frame === undefined ? [] : wireReasons(frame));
-        if (key.reason !== undefined) reasons.add("malformed");
+        const frame = frameAt.get(key.position);
+        const reasons = new Set(frame && wireReasons(frame));
+        if (key.reason !== undefined || reasons.size === 0) {
+            reasons.add("malformed");
+        }
         opaque.set(key.position, topReason(reasons));
     }
     for (const frame of opened.frames) {
@@ -1317,6 +1371,9 @@ function openPacks(
                     : { state: frame.payload },
             );
         }
+        if (frame.reserves !== undefined) {
+            reserves.set(frame.position, frame.reserves);
+        }
         if (frame.fold.state === "opaque") {
             opaque.set(frame.position, frame.fold.reason);
             continue;
@@ -1326,6 +1383,14 @@ function openPacks(
         }
     }
     for (const finding of opened.findings) {
+        // The payload check of the wire reports a frame whose own bytes fail it (P1 5.4).
+        const own = frameAt.get(finding.position);
+        if (
+            finding.code === "damaged_frame" &&
+            own?.payload.state.kind === "damaged"
+        ) {
+            continue;
+        }
         const list = findings.get(finding.position) ?? [];
         list.push(openingFinding(finding));
         findings.set(finding.position, list);
@@ -1335,6 +1400,7 @@ function openPacks(
         opaque,
         unopened: BigInt(opened.unopened),
         inner,
+        reserves,
         payloads,
     };
 }
@@ -1385,11 +1451,6 @@ function noSegmentOutcome(
     const opening = wire.opening;
     if (opening?.decision === "first_generation") {
         if (read.readers === "first_and_second") {
-            if (forward) {
-                throw notImplemented(
-                    "a forward read of a first-generation file (P7 3.8, the generation dispatch)",
-                );
-            }
             budget.boundary();
             const result = resultOf(
                 read,
@@ -1402,23 +1463,22 @@ function noSegmentOutcome(
                 0n,
                 undefined,
             );
+            const first: ReadResult = {
+                ...result,
+                file: {
+                    tag: "first_generation",
+                    firstGenerationResult: readFirstGeneration(data),
+                },
+            };
             return {
                 tag: "read_result",
-                result: {
-                    ...result,
-                    file: {
-                        tag: "first_generation",
-                        firstGenerationResult: readFirstGeneration(data),
-                    },
-                },
+                result: forward ? forwardFields(first) : first,
             };
         }
     }
     const findings: StepFinding[] = [];
     if (data.length === 0) {
         findings.push(found("empty_input"));
-    } else if (read.capacity.itemsPerRead === 0n) {
-        throw notImplemented("an item limit of zero (P7 3.1)");
     }
     if (opening !== undefined) {
         findings.push(
@@ -1526,6 +1586,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                   capacity,
                   registry,
                   innerDecoded,
+                  forward,
               )
             : {
                   findings: new Map(),
@@ -1533,13 +1594,12 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                   unopened: 0n,
                   inner: new Map(),
                   payloads: new Map(),
+                  reserves: new Map(),
               },
     );
     budget.boundary();
     segments.forEach((segment, ordinal) => {
-        if (!readable[ordinal]) return;
-        const version = headers[ordinal]?.header.registryVersion;
-        checkSegment(segment, deferred, registry, version);
+        if (readable[ordinal]) checkSegment(segment, deferred, registry);
     });
     // The blob frames of each segment are judged, then folded in file order under one rebuild budget (P4 6.3).
     const blobRead = new BlobRead(
@@ -1551,7 +1611,11 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
     );
     const blobFrames = folding.map((segment, ordinal) =>
         readable[ordinal]
-            ? blobFramesOf(segment, registry)
+            ? blobFramesOf(
+                  segment,
+                  registry,
+                  (headers[ordinal]?.header.registryVersion ?? 0n) > registry,
+              )
             : {
                   contents: [],
                   errors: new Map<number, RdfProjectionError>(),
@@ -1602,12 +1666,17 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         blobErrors: blobFrames[ordinal].errors,
         admitted: admittedOf(segment, headers[ordinal]?.header, registry),
         stringIndexFindings: segment.stringIndexes.findings,
+        // The types of the frames tell it, which an opened frame of `segment` may replace.
+        sealedSegment:
+            readable[ordinal] && isSealedSegment(segments[ordinal], registry),
+        canonicalClaimed: headers[ordinal]?.header.canonical !== undefined,
         opened: new Set(openings[ordinal].inner.keys()),
         stops: new Set(
             [...openings[ordinal].opaque]
                 .filter(([, reason]) => reason === "unsupported_critical")
                 .map(([position]) => position),
         ),
+        reserves: openings[ordinal].reserves,
         declarations: declarationsOf(blobSegments[ordinal].declarations),
         lastCommit: lastValidOf(segment) ?? 0,
         forward,
@@ -1879,9 +1948,10 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         return unrefusedFold;
     };
     // A fold that the size refuses withholds the labelled set only: its records are judged (P3 6.5).
-    const recordFindings = records.findings(
+    const resolved = records.findings(
         fileFold.tag === "folded" ? fileFold.fold : unrefused(),
     );
+    const recordFindings = forward ? [] : resolved;
     const profileFindings = wholeFileProfiles(
         segments,
         headers,
@@ -1948,7 +2018,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             ).positions;
             for (const frame of segment.frames) {
                 if (
-                    frame.frameType === SUPPRESS &&
+                    (frame.frameType === SUPPRESS ||
+                        openings[ordinal].inner.get(frame.position)
+                            ?.frameType === SUPPRESS) &&
                     folded.has(frame.position) &&
                     !covered.has(frame.position)
                 ) {
@@ -2012,21 +2084,27 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         );
         const placed = new Map<number, StepFinding[]>();
         placedAll.push(placed);
+        // A whole read that stops before the fold reports no finding of R16 (P7 3.1, 3.7).
+        const unformed = !forward && stoppedUnfolded(wire);
         for (const finding of content.tag === "folded"
             ? content.fold.findings
             : []) {
+            if (unformed && stepOf(finding.code, finding.reason) === 16) {
+                continue;
+            }
             const item = segment.items[finding.position];
             const list = placed.get(finding.position) ?? [];
             list.push(
                 found(finding.code, {
+                    // A value that the content phase does not hold is judged there (P7 R11).
+                    step:
+                        finding.code === "unknown_enumeration_value"
+                            ? 11
+                            : undefined,
                     reason: finding.reason,
                     subject: finding.subject,
                     count: finding.count,
                     position: BigInt(finding.position),
-                    // A value of the content is judged here, unlike the type of the envelope.
-                    ...(finding.code === "unknown_enumeration_value"
-                        ? { step: 11 }
-                        : {}),
                     ...(finding.code === "malformed_value" ||
                     finding.code === "exceeds_capacity"
                         ? {
@@ -2039,24 +2117,37 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             placed.set(finding.position, list);
         }
         const blobFindings = [
-            ...blobSegments[ordinal].findings.map((note) => {
-                const item = segment.items[note.position];
-                return {
-                    position: note.position,
-                    finding: found(note.code, {
-                        reason: note.reason,
-                        position: BigInt(note.position),
-                        count: note.count,
-                        ...(note.code === "damaged_frame" ||
-                        note.code === "exceeds_capacity"
-                            ? {
-                                  offset: BigInt(item.offset),
-                                  length: BigInt(item.end - item.offset),
-                              }
-                            : {}),
-                    }),
-                };
-            }),
+            // `unreferenced_unit` is of a folded `chunk` that no folded frame names (P4-41).
+            ...blobSegments[ordinal].findings
+                .filter(
+                    (note) =>
+                        note.code !== "unreferenced_unit" ||
+                        (!opaque.has(note.position) &&
+                            (note.namers ?? []).every((namer) =>
+                                opaque.has(namer),
+                            )),
+                )
+                .map((note) => {
+                    const item = segment.items[note.position];
+                    return {
+                        position: note.position,
+                        finding: found(note.code, {
+                            reason: note.reason,
+                            position: BigInt(note.position),
+                            count: note.count,
+                            // A unit whose bytes disagree with its digest is judged at R14.
+                            step:
+                                note.code === "damaged_frame" ? 14 : undefined,
+                            ...(note.code === "damaged_frame" ||
+                            note.code === "exceeds_capacity"
+                                ? {
+                                      offset: BigInt(item.offset),
+                                      length: BigInt(item.end - item.offset),
+                                  }
+                                : {}),
+                        }),
+                    };
+                }),
             ...fileBlobs.conflicts
                 .filter((conflict) => conflict.segment === ordinal)
                 .map((conflict) => ({
@@ -2183,8 +2274,9 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             const reasons: Reason[] = [];
             if (!claims.headMatches) reasons.push("index_head");
             if (!claims.rootMatches) reasons.push("index_root");
+            // A forward read compares the count, the head and the root alone (P7 3.7, R19).
             const own =
-                claims.own === undefined
+                forward || claims.own === undefined
                     ? undefined
                     : ownClaims(
                           segment,
@@ -2195,14 +2287,17 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                           content,
                       );
             if (
-                !claims.typeRunsMatch ||
-                claims.directoryMatches === false ||
-                own?.statistics === false
+                !forward &&
+                (!claims.typeRunsMatch ||
+                    claims.directoryMatches === false ||
+                    own?.statistics === false)
             ) {
                 reasons.push("index_directory");
             }
             if (own?.digest === false) reasons.push("index_digest");
-            if (claims.membersMatch === false) reasons.push("index_members");
+            if (!forward && claims.membersMatch === false) {
+                reasons.push("index_members");
+            }
             for (const reason of reasons) {
                 blobFindings.push({
                     position: check.position,
@@ -2342,7 +2437,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             placed.set(position, [...(placed.get(position) ?? []), ...list]);
         }
         placed.set(-1, [
-            ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal),
+            ...labellingRefusedFindings(labelling?.own[ordinal]?.refusal, 15),
             ...segmentProfile,
             ...(profileFindings.get(ordinal) ?? []),
             ...(ordinal === evidenceReporting ? evidenceSuppress : []),
@@ -2366,9 +2461,11 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
                     segment,
                     ordinal === 0 ? undefined : segments[ordinal - 1],
                 ),
+                // A forward read runs the checks of `stream` only (P7-31).
                 profileChecked: (read.profiles ?? []).some(
                     (entry) =>
                         entry.checks > 0n &&
+                        (!forward || entry.profile === STREAM_PROFILE) &&
                         entry.profile === header?.header.profile,
                 ),
                 opaque,
@@ -2472,7 +2569,7 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
         );
         const fileFindings = sortFindings([
             ...framingFindings(wire, data.length, capacity.itemsPerRead),
-            ...labellingRefusedFindings(labelling?.file.refusal),
+            ...labellingRefusedFindings(labelling?.file.refusal, 18),
         ]);
         const result = resultOf(
             read,
@@ -2488,22 +2585,28 @@ function readOne(read: WholeRead, forward: boolean): WholeOutcome {
             ),
             labelling,
             authenticatedSets,
-            // A `suppress` item after an opener that is not readable is delimited and never folded (P7 1.3).
-            BigInt(
-                segments.reduce(
-                    (total, segment, ordinal) =>
-                        readable[ordinal]
-                            ? total
-                            : total +
-                              segment.items.filter(
-                                  (item) =>
-                                      (item.kind === "frame" ||
-                                          item.kind === "unchecked") &&
-                                      data[item.offset + 2] ===
-                                          Number(SUPPRESS),
-                              ).length,
-                    0,
-                ),
+            // The items after an opener that is not readable are delimited and never folded (P7 1.3).
+            segments.reduce<Delimited>(
+                (total, segment, ordinal) =>
+                    readable[ordinal]
+                        ? total
+                        : {
+                              suppress:
+                                  total.suppress +
+                                  itemsOfType(data, segment.items, SUPPRESS),
+                              sealed:
+                                  total.sealed +
+                                  itemsOfType(data, segment.items, SEALED),
+                          },
+                { suppress: 0n, sealed: 0n },
+            ),
+            openings.map(
+                (opening) =>
+                    new Set(
+                        [...opening.inner]
+                            .filter(([, one]) => one.frameType === SUPPRESS)
+                            .map(([position]) => position),
+                    ),
             ),
         );
         return result;

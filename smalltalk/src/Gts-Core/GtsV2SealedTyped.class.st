@@ -18,7 +18,7 @@ GtsV2SealedTyped class >> bytes: field size: size [
 
 { #category : #parsing }
 GtsV2SealedTyped class >> keysPayload: bytes newer: newer [
-	"keys_payload = [ list(key_entry), list(recipient_entry) ] (P8 4.2); answers { entries. recipients } as arrays of values, or signals GtsV2EnvelopeError with the reason of the first violation in the order of its bytes."
+	"keys_payload = [ list(key_entry), list(recipient_entry) ] (P8 4.2); answers { entries. recipients } as arrays of values, or signals GtsV2EnvelopeError with the reason of the first violation in the order of its bytes. A cipher or a suite that only a newer segment can hold is no violation (P8-59)."
 	| cursor entries recipients |
 	cursor := GtsV2PayloadCursor on: bytes.
 	^ [ cursor requireArray: 2.

@@ -21,6 +21,7 @@ func indexArity(structural bool) uint64 {
 	return indexRecord
 }
 
+// lastIndexType is the last frame type that an index may name at a registry version (P2-57, P2-62).
 func lastIndexType(registry uint64) uint64 {
 	switch registry {
 	case 0, 1:
@@ -28,7 +29,7 @@ func lastIndexType(registry uint64) uint64 {
 	case 2:
 		return sealedType
 	default:
-		return 24
+		return lastKnownFrameType
 	}
 }
 

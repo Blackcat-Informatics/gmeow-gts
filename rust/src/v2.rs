@@ -32,6 +32,7 @@ mod parity_repair;
 mod parity_runs;
 mod parity_shards;
 mod payload;
+mod publication;
 mod range;
 pub mod rdf;
 pub mod read_result;

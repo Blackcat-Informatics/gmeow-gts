@@ -3,9 +3,9 @@
 
 package ca.blackcatinformatics.gts.v2.read
 
-import ca.blackcatinformatics.gts.WireBytes
-
 import ca.blackcatinformatics.gts.ByteString
+import ca.blackcatinformatics.gts.WireBytes
+import ca.blackcatinformatics.gts.v2.RegistryVersions
 
 /** Validate the grammar of a decoded GTS v2 index (P5 sections 4.1 and 4.3). */
 
@@ -46,30 +46,24 @@ private fun indexGraph(decoder: Decoder, newer: Boolean) {
     if (tag == 2uL) decoder.uint()
 }
 
-/**
- * Checks the index payload grammar and retains its prefix and digest claims, in a segment of `registryVersion` read by a
- * reader of `readerVersion`. A frame type above the segment's version is unknown when the segment is above the reader's
- * version, `forbidden_combination` when the reader's version registers it (P2-57), and `unregistered_value` otherwise.
- */
-fun checkIndexPayload(
-    payload: WireBytes,
-    registryVersion: ULong = 1uL,
-    readerVersion: ULong = registryVersion,
-    afterStop: Boolean = false,
-    structural: Boolean = false,
-): IndexPayload {
+/** Checks the index payload grammar and retains its prefix and digest claims, at the versions of the segment and the reader. */
+internal fun checkIndexPayload(payload: WireBytes, versions: RegistryVersions, afterStop: Boolean = false, structural: Boolean = false): IndexPayload {
+    val (registryVersion, readerRegistry) = versions
+    val newer = registryVersion > readerRegistry
     require(!structural || registryVersion >= 3uL) { "A structural index requires registry version 3" }
     val reader = Decoder(payload, 0, ::ContentError)
-    val newer = registryVersion > readerVersion
 
-    fun frameType(): ULong {
-        if (afterStop && newer) return reader.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
-        val at = reader.offset
-        val code = reader.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
-        if (code <= lastFrameType(registryVersion)) return code
-        if (newer) throw UnknownContentCode(code, at)
-        reader.fail(if (code <= lastFrameType(readerVersion)) WireReason.FORBIDDEN_COMBINATION else WireReason.UNREGISTERED_VALUE, at)
-    }
+    fun frameType(): ULong =
+        if (afterStop && newer) {
+            reader.uint(minimum = 1uL, reason = WireReason.UNREGISTERED_VALUE)
+        } else {
+            // P2-58 to P2-62: unknown is what the reader does not hold. P2-57: at a version that it implements, a type of
+            // a later one is `forbidden_combination`.
+            val at = reader.offset
+            val type = contentCode(reader, lastFrameType(readerRegistry), newer)
+            if (!newer && type > lastFrameType(registryVersion)) reader.fail(WireReason.FORBIDDEN_COMBINATION, at)
+            type
+        }
 
     reader.record(if (structural) 4 else 6)
     val runs = ArrayList<Pair<ULong, ULong>>()

@@ -30,8 +30,9 @@ GtsV2ReadCorpus class >> casesOf: aFileReference [
 
 { #category : #running }
 GtsV2ReadCorpus class >> inputOf: aCase in: part [
-	"The bytes of the case's input file, or a string that says why it is not available."
+	"The bytes that a test built for the case under input_bytes, those of its input file, or a string that says why none is available."
 	| name file |
+	aCase at: 'input_bytes' ifPresent: [ :bytes | ^ bytes ].
 	name := aCase at: 'input_file' ifAbsent: [ ^ 'no input file' ].
 	file := (self root / part) resolve: name.
 	file exists ifFalse: [
@@ -55,7 +56,7 @@ GtsV2ReadCorpus class >> run: aCase in: part [
 	(aCase includesKey: 'read_result') | (aCase includesKey: 'read_stopped')
 		ifFalse: [ ^ { #skipped. 'no read result' } ].
 	capacity := aCase at: 'capacity' ifAbsent: [ ^ { #skipped. 'no capacity' } ].
-	(capacity at: 'access') = 'whole' ifFalse: [ ^ { #skipped. 'access ', (capacity at: 'access') } ].
+	(#( 'whole' 'forward' ) includes: (capacity at: 'access')) ifFalse: [ ^ { #skipped. 'access ', (capacity at: 'access') } ].
 	read := aCase at: 'read' ifAbsent: [ Dictionary new ].
 	(read includesKey: 'read_failure') ifTrue: [ ^ { #skipped. 'read failure' } ].
 	(aCase at: 'input_file' ifAbsent: [ '' ]) ~= '' ifTrue: [

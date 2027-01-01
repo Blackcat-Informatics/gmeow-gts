@@ -15,7 +15,7 @@ use super::{
     inner::{InnerDetail, MemberIndex},
     open::{sealed_key_index, SealedOutcome, SEALED},
 };
-use crate::v2::reader::WireFrame;
+use crate::v2::{attachments::PACK, reader::WireFrame};
 
 /// `Nr`, the count constant of the entry frames (P7, "The constants").
 const RUN_MEMBERS: u64 = 1 << 20;
@@ -43,9 +43,10 @@ struct View<'f> {
     sealed: bool,
     /// The `key_index` of a sealed frame, judged on its envelope alone.
     key_index: Option<u64>,
-    /// Whether the sealed frame opened to an inner frame (P8-62, RESOLVED).
+    /// Whether the sealed frame opened to an inner frame, whatever step 10 or the depth of its
+    /// payload then decides (P8-62, RESOLVED; 6.7).
     resolved: bool,
-    /// Whether the sealed frame is a resolved pack.
+    /// Whether the sealed frame is a resolved pack, whether or not its members are counted.
     is_pack: bool,
     /// The members of a pack that the fold counts, by member index.
     units: Option<BTreeMap<u64, [u8; 32]>>,
@@ -70,9 +71,9 @@ fn view<'f>(frame: &'f WireFrame<'_>, ordinal: Option<u64>) -> View<'f> {
     };
     if let Some(SealedOutcome::Opened(inner)) = &frame.sealed {
         view.resolved = true;
+        view.is_pack = inner.frame_type == Some(PACK);
         match &inner.detail {
             InnerDetail::Pack(pack) => {
-                view.is_pack = true;
                 if inner.unfolded.is_none() {
                     view.units = Some(
                         pack.units
@@ -88,6 +89,10 @@ fn view<'f>(frame: &'f WireFrame<'_>, ordinal: Option<u64>) -> View<'f> {
             }
             InnerDetail::Plain => {}
         }
+    }
+    if let Some(unread) = &frame.unread {
+        view.resolved = true;
+        view.is_pack = unread.frame_type == Some(PACK);
     }
     view
 }
@@ -126,6 +131,11 @@ pub(super) fn judge(frames: &[WireFrame<'_>]) -> Judgement {
             view(frame, this)
         })
         .collect();
+    judge_views(&views)
+}
+
+/// Judge the member indexes of one segment from what the judgement needs of its frames.
+fn judge_views(views: &[View<'_>]) -> Judgement {
     let mut judgement = Judgement::default();
     let mut keys: BTreeMap<u64, KeyState> = BTreeMap::new();
     let mut unattributed: Option<u64> = None;
@@ -153,7 +163,7 @@ pub(super) fn judge(frames: &[WireFrame<'_>]) -> Judgement {
                 state.uncounted = true;
             }
         } else if frame.index.is_some() {
-            judge_layout(&views, at, neighbour, unattributed, state, &mut judgement);
+            judge_layout(views, at, neighbour, unattributed, state, &mut judgement);
         }
         neighbour = Some(frame);
     }
@@ -161,8 +171,8 @@ pub(super) fn judge(frames: &[WireFrame<'_>]) -> Judgement {
         if state.has_unresolved {
             continue;
         }
-        judge_runs(*key, &views, state, &mut judgement);
-        judge_claims(&views, state, &mut judgement);
+        judge_runs(*key, views, state, &mut judgement);
+        judge_claims(views, state, &mut judgement);
     }
     judgement
 }
@@ -172,11 +182,13 @@ fn neighbour_allows(neighbour: Option<&View<'_>>, key: u64) -> bool {
     let Some(neighbour) = neighbour else {
         return false;
     };
-    if !neighbour.sealed {
+    // A frame with no effective identifier has no ordinal and is no pack, no unresolved and no
+    // unattributed sealed frame.
+    if !neighbour.sealed || neighbour.ordinal.is_none() {
         return false;
     }
     match neighbour.key_index {
-        None => neighbour.ordinal.is_some(),
+        None => true,
         Some(other) if other == key => neighbour.is_pack || !neighbour.resolved,
         Some(_) => false,
     }
@@ -199,10 +211,10 @@ fn judge_layout(
     };
     let first = member.first;
     let admitted = state.admitted;
-    // `C`: the later of `U` and `L` when `L` is above `A`, or none.
-    let candidate = unattributed
-        .filter(|later| *later > admitted)
-        .map(|later| state.unresolved.map_or(later, |earlier| earlier.max(later)));
+    // `C`: the later of `U` and of `L` when `L` is above `A`, or none when neither is present.
+    let candidate = state
+        .unresolved
+        .max(unattributed.filter(|later| *later > admitted));
     let threshold = candidate.unwrap_or(admitted);
     let counted: Vec<&BTreeMap<u64, [u8; 32]>> = state
         .packs
@@ -345,5 +357,94 @@ fn judge_claims(views: &[View<'_>], state: &KeyState, judgement: &mut Judgement)
             return;
         };
         current = *previous;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::{judge_views, MemberIndex, View};
+
+    /// The member index of a trace frame that satisfies P8-43, with no entry.
+    fn index(frame: &Value) -> Option<MemberIndex> {
+        let (first, ordinal) = (frame["first"].as_u64()?, frame["o"].as_u64()?);
+        let admissible = frame["count_ok"] == true && frame["order_ok"] == true && first < ordinal;
+        admissible.then(|| MemberIndex {
+            first,
+            entries: Vec::new(),
+        })
+    }
+
+    /// The view of a trace frame, whose position is its ordinal.
+    fn view<'f>(frame: &Value, index: Option<&'f MemberIndex>) -> View<'f> {
+        let ordinal = frame["o"].as_u64().expect("an ordinal");
+        let transparent = frame["transparent"] == true;
+        let kind = frame["inner"].as_str().unwrap_or_default();
+        let counted = frame["members"].as_u64().filter(|_| kind == "pack");
+        View {
+            position: usize::try_from(ordinal).expect("a position"),
+            ordinal: (!transparent).then_some(ordinal),
+            transparent,
+            sealed: frame["outer"] == "sealed",
+            key_index: frame["key"].as_str().map(|key| u64::from(key != "K")),
+            resolved: ["pack", "other", "sealed_members"].contains(&kind),
+            is_pack: kind == "pack",
+            units: counted.map(|count| (0..count).map(|member| (member, [0; 32])).collect()),
+            is_index: kind == "sealed_members",
+            index,
+        }
+    }
+
+    /// INVARIANT: the layout of a member index is decided by the candidate window, the neighbour and
+    /// the cut (P8-62). Each trace is one file, whose state is emptied at an opener.
+    #[test]
+    fn the_layout_traces_of_a_member_index_are_judged_as_recorded() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../vectors/v2/proposals/sealed-member-partial-reads/cases.json"
+        );
+        let text = std::fs::read_to_string(path).expect("the traces");
+        let traces: Value = serde_json::from_str(&text).expect("a JSON document");
+        for trace in traces["cases"].as_array().expect("the cases") {
+            let (mut broken, mut admitted) = (Vec::new(), Vec::new());
+            let frames = trace["frames"].as_array().expect("the frames");
+            for segment in frames.split(|frame| frame.get("opener").is_some()) {
+                let indexes: Vec<_> = segment.iter().map(index).collect();
+                let views: Vec<_> = segment
+                    .iter()
+                    .zip(&indexes)
+                    .map(|(frame, index)| view(frame, index.as_ref()))
+                    .collect();
+                let found = judge_views(&views).broken;
+                let indexes = views.iter().filter(|view| view.index.is_some());
+                admitted.extend(
+                    indexes
+                        .map(|view| view.position)
+                        .filter(|at| !found.contains(at)),
+                );
+                broken.extend(found);
+            }
+            let expected = &trace["expect"];
+            let refused: Vec<_> = expected["findings"]
+                .as_array()
+                .expect("the findings")
+                .iter()
+                .filter(|finding| finding["reason"] == "unordered_or_repeated")
+                .map(|finding| finding["ordinal"].clone())
+                .collect();
+            assert_eq!(
+                Value::from(broken),
+                Value::from(refused),
+                "{}",
+                trace["name"]
+            );
+            assert_eq!(
+                Value::from(admitted),
+                expected["admitted"],
+                "{}",
+                trace["name"]
+            );
+        }
     }
 }

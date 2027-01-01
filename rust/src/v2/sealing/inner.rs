@@ -9,23 +9,21 @@
 //! at step 10. Only the types whose step 10 is judged here (`pack` and `sealed_members`) carry
 //! more than their content and payload.
 
-use ciborium::value::Value;
-
 use super::{
     code::{
         malformed_code, DECODED_LENGTH, DECODED_SIZE, DECODE_FAILED, INCONSISTENT_COUNTS,
-        NOT_DETERMINISTIC, OUT_OF_RANGE, PAYLOAD_DIGEST, TOTAL_DECODED, UNORDERED_OR_REPEATED,
-        WRONG_LENGTH, WRONG_TYPE,
+        OUT_OF_RANGE, PAYLOAD_DIGEST, TOTAL_DECODED, UNORDERED_OR_REPEATED,
     },
-    depth::{judge_payload, read_members, read_record, InnerType, Judged, Record, Versions},
+    depth::{read_members, read_record, InnerType, Record, Versions},
 };
-use crate::{
-    v2::{
-        attachments::{decode_pack, unit_digest, BLOB, PACK},
-        payload::{check_inner, PayloadBudget, PayloadDamage, PayloadRefusal, PayloadState},
-        HeaderError, MalformedReason,
+use crate::v2::{
+    attachments::{decode_pack, unit_digest, BLOB, PACK},
+    framing::CBOR_PAYLOAD_TYPES,
+    payload::{
+        check_inner, judge_cbor, PayloadBudget, PayloadDamage, PayloadRefusal, PayloadState,
     },
-    wire,
+    typed_judge::{id_base_differs, later_value, TERMS},
+    HeaderError,
 };
 
 /// The chunk or blob member of a sealed pack (P4 4): the unit that it holds.
@@ -101,10 +99,25 @@ pub struct InnerFrame {
     /// The reason of the `malformed_value` that a rule of step 10 gives the inner frame, which is
     /// then not folded and whose sealed frame is opaque with `malformed`.
     pub unfolded: Option<u64>,
+    /// The first typed failure of the content values of a row frame or of the decoded payload, which
+    /// the judgement of the inner frame reports as for a clear frame.
+    pub(in crate::v2) typed_failure: Option<HeaderError>,
+}
+
+/// An inner frame that exists, since steps 8 and 9 passed, and is not read (P8 6.7): its payload is
+/// refused for its depth, or it holds a value that the reader does not know. The ids of a `terms`
+/// frame stay reserved (P3 2.1), it is the nearest earlier frame of its type, and the sealed frame is
+/// resolved (P8-62).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(in crate::v2) struct UnreadInner {
+    /// The frame type of the inner frame, `None` for an inner type that the reader does not know.
+    pub(in crate::v2) frame_type: Option<u64>,
+    /// The content record of the inner frame.
+    pub(in crate::v2) content: Vec<u8>,
 }
 
 /// How the judgement of an inner record ended short of a folded inner frame.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum InnerStop {
     /// A rule of step 8 is broken, with the reason that P1 gives.
     Malformed(u64),
@@ -119,52 +132,32 @@ pub(super) enum InnerStop {
         /// The count that the finding states.
         count: u64,
     },
-    /// The codec of the inner payload, or its storage tag, is one that this reader does not hold
-    /// (step 9).
-    UnknownCodec(u64),
-    /// The inner type is one that only a later registry version holds, and steps 8 and 9 pass
-    /// (step 10, P8-33).
-    UnsupportedCritical,
-    /// The inner record or the decoded inner payload holds an item deeper than the nesting
-    /// bound that no typed failure precedes (DEPTH).
+    /// The inner record holds an item deeper than the nesting bound that no violation precedes
+    /// (DEPTH).
     NestingDepth,
+    /// The decoded payload of this inner frame holds an item deeper than the nesting bound that no
+    /// typed failure precedes (DEPTH).
+    DeepPayload(UnreadInner),
+    /// The codec of the inner payload, or the tag of its storage, is this one, which the reader does
+    /// not hold (step 9).
+    UnknownCodec(u64),
+    /// The inner type, or a member kind of a pack, is one that the reader does not know, in a segment
+    /// of a later registry version than the reader's (P8-33, step 10).
+    UnknownValue(UnreadInner),
 }
 
 /// The limits that the judgement of an inner payload is made against.
 pub(super) struct InnerLimits<'a> {
+    /// The registry versions of the segment and of the reader.
+    pub(super) versions: Versions,
+    /// The id base that a `terms` frame at this position has to state.
+    pub(super) next_id: u128,
     /// The decoded size that one frame may have.
     pub(super) decoded_bytes_per_frame: u64,
     /// The decoded total of the read, charged by each inner payload in reader order.
     pub(super) budget: &'a mut PayloadBudget,
     /// The ordinal of the sealed frame.
     pub(super) ordinal: u64,
-    /// The registry versions of the segment and of the reader.
-    pub(super) versions: Versions,
-    /// The id base that a `terms` frame at this position has to state.
-    pub(super) next_id: u128,
-}
-
-/// Decode the first item of `bytes` as the deterministic item that it must be: its value and its
-/// length, or the reason that P1 gives for the first violation.
-pub(super) fn first_item(bytes: &[u8]) -> Result<(Value, usize), u64> {
-    let mut rest = bytes;
-    let value: Value = ciborium::from_reader(&mut rest).map_err(|error| match error {
-        ciborium::de::Error::Io(_) => WRONG_LENGTH,
-        _ => WRONG_TYPE,
-    })?;
-    let length = bytes.len() - rest.len();
-    if wire::encode(&value) == bytes[..length] {
-        Ok((value, length))
-    } else {
-        Err(NOT_DETERMINISTIC)
-    }
-}
-
-pub(super) fn uint(value: &Value) -> Option<u64> {
-    match value {
-        Value::Integer(integer) => u64::try_from(*integer).ok(),
-        _ => None,
-    }
 }
 
 /// Judge the padded plaintext `padded` of an opened sealed frame (P8 6.5, 6.6, 7.2 steps 8 to
@@ -172,21 +165,20 @@ pub(super) fn uint(value: &Value) -> Option<u64> {
 ///
 /// # Errors
 ///
-/// Returns the [`InnerStop`] of the first rule of step 8 or 9 that the inner record breaks, or
-/// [`InnerStop::NestingDepth`] when the nesting bound refuses one of its two roots.
+/// Returns the [`InnerStop`] of the first rule of step 8 or 9 that the inner record breaks, of an
+/// item that the nesting bound refuses in one of its two roots, or of a value that the reader does
+/// not know at step 10.
 pub(super) fn judge(padded: &[u8], mut limits: InnerLimits<'_>) -> Result<InnerFrame, InnerStop> {
     let record = read_record(padded, limits.versions)?;
-    let decoded = inner_payload(&record, &mut limits)?;
-    let judged = judge_payload(&record, &decoded, limits.next_id, limits.versions);
-    let frame = inner_frame(record.inner_type, record.content.to_vec(), decoded);
-    match judged {
-        Judged::Passed => fold_rules(frame, limits.ordinal, limits.versions),
-        Judged::Failure(reason) => Ok(InnerFrame {
-            unfolded: Some(reason),
-            ..frame
-        }),
-        Judged::Refused => Err(InnerStop::NestingDepth),
-        Judged::Newer => Err(InnerStop::UnsupportedCritical),
+    let payload = inner_payload(&record, &mut limits)?;
+    fold_rules(&record, payload, &limits)
+}
+
+/// The inner frame of `record`, of the type `frame_type`, that is not read.
+fn unread(record: &Record<'_>, frame_type: Option<u64>) -> UnreadInner {
+    UnreadInner {
+        frame_type,
+        content: record.content.to_vec(),
     }
 }
 
@@ -213,7 +205,7 @@ fn inner_payload(record: &Record<'_>, limits: &mut InnerLimits<'_>) -> Result<Ve
         PayloadState::Verified(decoded) => Ok(decoded.into_owned()),
         PayloadState::Damaged(PayloadDamage::CodecConstraint) => Err(InnerStop::CodecConstraint),
         // The check of an inner payload names no CBOR frame type, so it gives no depth state:
-        // `judge` applies the nesting bound to the decoded bytes (DEPTH).
+        // `fold_rules` applies the nesting bound to the decoded bytes (DEPTH).
         PayloadState::Damaged(PayloadDamage::DecodeFailed)
         | PayloadState::Deep { .. }
         | PayloadState::Unchecked(PayloadRefusal::NestingDepth(_)) => {
@@ -240,62 +232,80 @@ fn inner_payload(record: &Record<'_>, limits: &mut InnerLimits<'_>) -> Result<Ve
     }
 }
 
-/// The inner frame of the inner type `inner_type` before the rules of step 10.
-fn inner_frame(inner_type: InnerType, content: Vec<u8>, payload: Vec<u8>) -> InnerFrame {
-    let (frame_type, detail) = match inner_type {
-        InnerType::Frame(kind) => (Some(kind), InnerDetail::Plain),
-        InnerType::Members | InnerType::Unknown => (None, InnerDetail::Members(None)),
-    };
-    InnerFrame {
-        frame_type,
-        content,
-        payload,
-        detail,
-        unfolded: None,
-    }
-}
-
-/// Apply the rules of step 10 that this reader judges here: the shape of a pack (P4-21 and P4-22)
-/// and of a sealed member index (P8-43).
+/// The inner frame of `record` with the decoded payload `payload`, with the rules of step 10 that
+/// are judged here: the shape of a pack (P4-21 and P4-22) and of a sealed member index (P8-43), and
+/// the typed failure of any other payload. A `terms` frame with another `id_base` than the expected
+/// one is left to the fold, which gives that failure before any other (P3 1.4).
 ///
 /// # Errors
 ///
-/// Returns [`InnerStop::UnsupportedCritical`] for a pack whose first failure is a member kind that
-/// only a later registry version holds (P8-33).
+/// Returns the [`InnerStop`] of an item deeper than the nesting bound with no failure before it, or
+/// of an inner type or a member kind that the reader does not know.
 fn fold_rules(
-    mut frame: InnerFrame,
-    ordinal: u64,
-    versions: Versions,
+    record: &Record<'_>,
+    payload: Vec<u8>,
+    limits: &InnerLimits<'_>,
 ) -> Result<InnerFrame, InnerStop> {
-    let judged = match frame.frame_type {
-        Some(PACK) => match pack_units(&frame.content, &frame.payload) {
-            // The typed grammar has judged every code that no later version can hold (P2-63).
-            Err(error)
-                if versions.newer() && error.reason == MalformedReason::UnregisteredValue =>
-            {
-                return Err(InnerStop::UnsupportedCritical);
-            }
-            units => units
-                .map(InnerDetail::Pack)
-                .map_err(|error| malformed_code(error.reason)),
-        },
-        None => member_index(&frame.content, &frame.payload, ordinal)
-            .map(|index| InnerDetail::Members(Some(index))),
-        _ => return Ok(frame),
+    let kind = match record.inner_type {
+        InnerType::Frame(kind) => Some(kind),
+        InnerType::Members => None,
+        InnerType::Unknown => return Err(InnerStop::UnknownValue(unread(record, None))),
     };
-    match judged {
-        Ok(detail) => frame.detail = detail,
-        Err(reason) => frame.unfolded = Some(reason),
+    let versions = limits.versions;
+    let (deep, failure) = kind
+        .filter(|kind| CBOR_PAYLOAD_TYPES.contains(kind))
+        .map_or((None, None), |kind| {
+            judge_cbor(
+                kind,
+                &payload,
+                record.content,
+                versions.segment,
+                versions.reader,
+            )
+        });
+    let other_base = kind == Some(TERMS) && id_base_differs(record.content, limits.next_id);
+    if deep.is_some() && failure.is_none() && !other_base {
+        return Err(InnerStop::DeepPayload(unread(record, kind)));
+    }
+    let mut frame = InnerFrame {
+        frame_type: kind,
+        content: record.content.to_vec(),
+        payload,
+        detail: InnerDetail::Plain,
+        unfolded: None,
+        typed_failure: None,
+    };
+    match kind {
+        Some(PACK) => {
+            match failure.map_or_else(|| pack_units(&frame.content, &frame.payload), Err) {
+                Ok(units) => frame.detail = InnerDetail::Pack(units),
+                Err(error)
+                    if versions.newer()
+                        && later_value(PACK, &frame.content, &frame.payload, error) =>
+                {
+                    return Err(InnerStop::UnknownValue(unread(record, kind)))
+                }
+                Err(error) => frame.unfolded = Some(malformed_code(error.reason)),
+            }
+        }
+        Some(_) => frame.typed_failure = failure,
+        None => match member_index(&frame.content, &frame.payload, limits.ordinal) {
+            Ok(index) => frame.detail = InnerDetail::Members(Some(index)),
+            Err(reason) => {
+                frame.detail = InnerDetail::Members(None);
+                frame.unfolded = Some(reason);
+            }
+        },
     }
     Ok(frame)
 }
 
-/// The members of the pack of `content` and `payload` (P4-21 and P4-22), or its first failure.
+/// The members of the pack of `content` and `payload`, or its first failure (P4-21 and P4-22).
 fn pack_units(content: &[u8], payload: &[u8]) -> Result<PackUnits, HeaderError> {
     let members = decode_pack(content, payload)?;
     let mut units = Vec::new();
     let mut named = Vec::new();
-    for (index, member) in (0_u64..).zip(&members) {
+    for (index, member) in (0..).zip(&members) {
         if member.kind <= BLOB {
             units.push(Unit {
                 member: index,

@@ -49,7 +49,7 @@ func (v *forwardView) wrote() bool { return len(*v.journal) != v.settled }
 func (v *forwardView) released() uint64 {
 	end := v.fed
 	if p := v.reader.segment.links.pending; p != nil {
-		end = min(end, uint64(p.item.Offset))
+		end = min(end, uint64(p.offset()))
 	}
 	if k := v.reader.segment.decisions.keys; k != nil {
 		end = min(end, uint64(k.item.Offset))
@@ -116,7 +116,7 @@ func (run *forwardRecovery) heldTo(stop uint64) *forwardRecovery {
 	window := *run.forwardRun
 	held.forwardRun = &window
 	held.item = cloneForwardItem(run.item)
-	held.witnessed = clonePending(run.witnessed)
+	held.witnessed, held.awaits = clonePending(run.witnessed), clonePending(run.awaits)
 	if window.at != stop {
 		window.at, window.next = stop, itemFramer{}
 	}

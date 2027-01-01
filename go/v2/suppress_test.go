@@ -70,6 +70,15 @@ func TestUnknownSuppressValueStopsTheFold(t *testing.T) {
 	if got := folded(suppressSegment(3, valid, valid), 2); !slices.Equal(got, []int{1, 2}) {
 		t.Errorf("valid frames above registry 2: folded %v, want both", got)
 	}
+	// An external frame that names a hash algorithm above registry version 2.
+	external := slices.Concat([]byte{0x83, 0x82, 2, 0x58, 0x20}, make([]byte, 32), []byte{0, 0x81, 1})
+	for version, want := range map[uint64][]int{2: {2}, 3: nil} {
+		stopping := suppressSegment(version, [2][]byte{external, nil}, valid)
+		stopping.Items[1].Frame.Type = externalFrameType
+		if got := folded(stopping, 2); !slices.Equal(got, want) {
+			t.Errorf("after an unknown algorithm at registry %d: folded %v, want %v", version, got, want)
+		}
+	}
 	segment := suppressSegment(2, valid, valid)
 	segment.Items[1].Frame.Type = sealedType
 	if got := folded(segment, 1); len(got) != 0 {

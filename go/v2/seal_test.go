@@ -122,10 +122,10 @@ func TestSealedInnerAdmission(t *testing.T) {
 			capacity.RegistryVersion = test.reader
 			capacity.DecodedBytesPerRead = uint64(len(payload))
 			budget := payloadBudget{capacity: capacity}
-			if folded, stopped := segment.suppressOutcome(segment.Opener.openInner(plaintext(test.kind, test.content, test.storage), &budget), budget.capacity.RegistryVersion); folded || stopped {
+			if folded, stopped := segment.suppressOutcome(segment.Opener.openInner(plaintext(test.kind, test.content, test.storage), 1, &budget), budget.capacity.RegistryVersion); folded || stopped {
 				t.Fatalf("first inner fold = %v, stopped = %v", folded, stopped)
 			}
-			if folded, stopped := segment.suppressOutcome(segment.Opener.openInner(plaintext(7, contentOf(1), plain), &budget), budget.capacity.RegistryVersion); folded != test.secondFolds || stopped {
+			if folded, stopped := segment.suppressOutcome(segment.Opener.openInner(plaintext(7, contentOf(1), plain), 1, &budget), budget.capacity.RegistryVersion); folded != test.secondFolds || stopped {
 				t.Fatalf("second inner fold = %v, want %v, stopped = %v", folded, test.secondFolds, stopped)
 			}
 		})
@@ -159,7 +159,7 @@ func TestSealedSnapshotIsAdmittedPlainFromVersionThree(t *testing.T) {
 		}
 		capacity := DefaultReadCapacity()
 		capacity.RegistryVersion = c.reader
-		out := Opener{Registry: c.segment}.openInner(append(item, padding...), &payloadBudget{capacity: capacity})
+		out := Opener{Registry: c.segment}.openInner(append(item, padding...), 1, &payloadBudget{capacity: capacity})
 		if c.want == 0 {
 			if out.frame == nil || out.frame.Type != snapshotType {
 				t.Errorf("%s: outcome %+v, want a snapshot", c.name, out)

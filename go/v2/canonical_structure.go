@@ -438,9 +438,12 @@ func (c *comparison) compareFold(fold *contentFold, opener Digest, verified map[
 
 // checkStructure judges a claimed segment once the whole read permits this level
 // (python `check_structure`). The header must be the canonical header with the profile
-// of the segment; a counted failure permits a sequence check without forming the own
-// fold. unavailable is set when the own fold cannot be formed because the bytes of a
-// present blob are not held.
+// of the segment. Its registry version is 3, or the constant 1 with which the claim of a
+// segment of version 1 or 2 is compared (P7 sections 4.2 and 4.6, HISTORICAL CANONICAL
+// CHECK). A counted failure permits a sequence check without forming the own fold. It is
+// that of a frame: a finding at the header (P8-28) is no difference of this level (P7-41).
+// unavailable is set when the own fold cannot be formed because the bytes of a present
+// blob are not held.
 func checkStructure(opener Opener, openerID Digest, items []structureItem, fold *contentFold, verified map[blobRef][]byte, labelled bool) (diff *canonicalDifference, unavailable bool) {
 	if (opener.Registry != 1 && opener.Registry != 3) || opener.HashAlgorithm != 1 || opener.Lineage != nil || opener.Canonical != 1 ||
 		len(items) == 0 || items[0].kind != HeaderItem {
@@ -448,7 +451,7 @@ func checkStructure(opener Opener, openerID Digest, items []structureItem, fold 
 	}
 	c := newComparison(items)
 	for position, item := range items {
-		if item.counted && item.frameType != parityType {
+		if position > 0 && item.counted && item.frameType != parityType {
 			return c.firstWithIncompleteFold(position), false
 		}
 	}

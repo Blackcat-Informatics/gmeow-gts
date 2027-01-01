@@ -156,7 +156,7 @@ def _opener(
 
 
 # A closing item that fails its claim is not malformed; one that breaks its grammar is.
-_CLAIM_REASONS = frozenset(("index_offsets", "index_locator"))
+_CLAIM_REASONS = frozenset(("index_offsets", "index_locator", "snapshot_locator"))
 # The refusals by the total rebuilt and total formed lengths (P4, P3).
 _REFUSED_TOTALS = frozenset(("total_rebuilt", "total_formed"))
 _PARITY = 16
@@ -180,6 +180,11 @@ def _integrity(
     if outcome == "unreadable":
         return "damaged"
     ordinary = [frame for frame in segment.frames if not frame.transparent]
+    # The opening of a sealed frame decides its payload state (P8 7.2, step 9).
+    payloads = {
+        read.sealed_payloads.get((ordinal, frame.position), frame.payload).state
+        for frame in ordinary
+    }
     transparent = {frame.position for frame in segment.frames if frame.transparent}
     if (
         any(_damaged_item(item) for item in segment.items)
@@ -188,11 +193,8 @@ def _integrity(
             isinstance(frame.envelope, FrameError) and frame.frame_type != _PARITY
             for frame in ordinary
         )
-        or any(
-            frame.link.state not in ("linked", "healed")
-            or frame.payload.state == "damaged"
-            for frame in ordinary
-        )
+        or "damaged" in payloads
+        or any(frame.link.state not in ("linked", "healed") for frame in ordinary)
         or any(
             finding.segment == ordinal
             and finding.code in _DAMAGE_FINDINGS
@@ -206,11 +208,7 @@ def _integrity(
         isinstance(rebuild, UncheckedRebuild) for _, rebuild in blobs.rebuilds
     ):
         return "intact_unchecked"
-    if any(
-        read.sealed_payloads.get((ordinal, frame.position), frame.payload).state
-        == "unchecked"
-        for frame in ordinary
-    ) or any(
+    if "unchecked" in payloads or any(
         finding.segment == ordinal
         and finding.code == "exceeds_capacity"
         and finding.reason in _REFUSED_TOTALS
