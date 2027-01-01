@@ -699,6 +699,14 @@ fn every_structural_index_vector_reads_at_its_recorded_version() {
     assert_eq!(compared, 2);
 }
 
+/// INVARIANT: a frame with a broken link whose payload check gives `malformed_value` with
+/// `codec_constraint` has no `chain_break` beside it (P1-62).
+#[test]
+fn a_codec_constraint_withholds_the_finding_of_a_broken_link() {
+    let names = ["P1/chain-break-withheld-codec-constraint".to_owned()];
+    check_vectors(&names, Known::default());
+}
+
 /// INVARIANT: every labelling vector of P3 (its guaranteed, limit, size, weight and lowering
 /// cases) and of P7 stops with the recorded labelling stop or gives the recorded `read_result` byte
 /// for byte (P3 6.4, P7 1.1 and 2.2, L1 8.6).

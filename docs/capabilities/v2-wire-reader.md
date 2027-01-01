@@ -45,6 +45,7 @@ bindings:
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_is_unknown_below_registry_version_3
     - gmeow_gts::test_crate::v2_wire_reader::a_structural_index_with_statistics_is_malformed
     - gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version
+    - gmeow_gts::test_crate::v2_work_budget::a_codec_constraint_withholds_the_finding_of_a_broken_link
     - gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index
     - gmeow_gts::test_crate::v2_wire_reader::an_index_after_an_unknown_critical_frame_checks_the_wire_prefix_and_leaves_the_directory_unverified
     - gmeow_gts::test_crate::v2_wire_reader::covering_a_frame_without_a_type_rejects_the_type_runs
@@ -84,6 +85,9 @@ A caller that holds the bytes of a file needs to know which format generation wr
 
 **Stored reference.** A frame stored as a reference takes the payload of an earlier ordinary frame of its segment: the target has the same frame type, carries its own payload and is linked or healed. A target that is missing, of another type, itself a reference or unlinked leaves the payload of the referring frame damaged, and a target payload that is unchecked leaves it unchecked for the same reason.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_string_index::a_stored_reference_takes_the_payload_of_an_earlier_frame_of_its_segment -->
+
+**Broken link.** The read result reports `chain_break` for a frame with a broken link only when the frame carries no `malformed_value`. The `malformed_value` of a malformed envelope and that of a payload outside its codec constraint each stand in place of `chain_break`.
+<!-- raf:tested-by gmeow_gts::test_crate::v2_work_budget::a_codec_constraint_withholds_the_finding_of_a_broken_link -->
 
 **Blob unit digest.** A plain `blob` frame whose stored bytes disagree with its declared unit digest reads as a damaged frame with the payload digest reason at that frame. Only a failed rebuild is a blob digest failure.
 <!-- raf:tested-by gmeow_gts::test_crate::v2_attachments::blob_unit_digest_mismatch_is_payload_digest_damage -->
@@ -192,6 +196,7 @@ The tests check dispatch, framing stops, nesting refusals and registry boundarie
 | `gmeow_gts::test_crate::v2_wire_reader::index_wire_claims_are_checked_independently_at_each_index` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_wire_reader::the_nesting_bound_applies_from_registry_version_3_in_the_wire_and_in_payloads` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_work_budget::a_certification_carrier_passes_the_generic_checks_only_after_a_segment` | test | [Verification](#verification) |
+| `gmeow_gts::test_crate::v2_work_budget::a_codec_constraint_withholds_the_finding_of_a_broken_link` | test | [Contract](#contract) |
 | `gmeow_gts::test_crate::v2_work_budget::every_snapshot_publication_fixture_reads_whole` | test | [Verification](#verification) |
 | `gmeow_gts::test_crate::v2_work_budget::every_structural_index_vector_reads_at_its_recorded_version` | test | [Constraints](#constraints) |
 | `gmeow_gts::test_crate::v2_work_budget::every_working_state_fixture_reads_whole` | test | [Verification](#verification) |

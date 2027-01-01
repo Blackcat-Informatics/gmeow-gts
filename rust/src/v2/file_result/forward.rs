@@ -64,6 +64,23 @@ fn reference_target<'s, 'a>(
         .filter(|target| target.position < frame.position)
 }
 
+/// The finding code of the link of `frame`: `healed_link` whatever the frame holds, and
+/// `chain_break` for a broken link only without a `malformed_value` beside it (P1 5.2 step 4,
+/// P1-62). A frame with a broken link can carry that of its envelope or the `codec_constraint` of
+/// its payload check and no other, since no value of its content is judged.
+fn link_finding(frame: &WireFrame<'_>) -> Option<u64> {
+    let malformed = frame.envelope.is_err()
+        || matches!(
+            frame.payload.state,
+            PayloadState::Damaged(PayloadDamage::CodecConstraint)
+        );
+    match frame.link.state {
+        LinkState::Linked => None,
+        LinkState::Healed => Some(12),
+        LinkState::Broken => (!malformed).then_some(11),
+    }
+}
+
 /// Whether a reader of `reader` reads `segment` as one that holds a `keys` or `sealed` frame,
 /// which it knows from registry version 2 (P8-28).
 pub(super) fn is_sealed_segment(segment: &WireSegment<'_>, reader: u64) -> bool {
@@ -590,14 +607,7 @@ impl Context {
                 None,
             )?;
         }
-        // A healed link is reported whatever the envelope holds; a broken one has no finding
-        // beside the `malformed_value` of the envelope.
-        let link = match frame.link.state {
-            LinkState::Linked => None,
-            LinkState::Healed => Some(12),
-            LinkState::Broken => malformed.is_none().then_some(11),
-        };
-        if let Some(code) = link {
+        if let Some(code) = link_finding(frame) {
             records.item(frame, item, 5, code, None, None)?;
         }
         let payload = records.payload(frame, item)?;
