@@ -366,6 +366,7 @@ pub(crate) fn check_all() {
     sealed_payloads();
     failures_that_a_clear_frame_shares();
     indexes_after_the_end_of_the_fold();
+    indexes_of_a_sealed_segment_after_the_end_of_the_fold();
     flags_after_the_end_of_the_fold();
     openings_after_the_end_of_the_fold();
 }
@@ -1346,6 +1347,30 @@ fn indexes_after_the_end_of_the_fold() {
         let index = frame(kind, &format!("8201{zero}"), &payload);
         let data = segment(4, &[unknown_type(), index]);
         check(&format!("index {kind}"), &data, 3, 1, &want);
+    }
+}
+
+/// An index beside a `keys` or `sealed` frame is refused by P8-28, and for its depth only when no
+/// failure of its payload stands before the first too deep item (P1 6.3a).
+fn indexes_of_a_sealed_segment_after_the_end_of_the_fold() {
+    let (zero, deep) = (digest(0), chain(1023));
+    let h0 = blake3::derive_key("gts2 header", &header(4));
+    let pack = sealed_frame(&h0, 1, &inner(2, QUADS, ONE_QUAD));
+    // The directory entry without a field fails before the deep item. The fields of a graph name of
+    // the later tag 9 are read past, so no failure stands before a deep item in them.
+    let failing = format!("81821863018180{deep}");
+    let deep_name = format!("8081828209{deep}80");
+    let alone = (vec![FORBIDDEN], VERIFIED, MALFORMED);
+    let both = (vec![DEPTH, FORBIDDEN], UNCHECKED, MALFORMED);
+    for (label, kind, payload, want) in [
+        ("index", 15, format!("86{failing}808080"), &alone),
+        ("structural", 21, format!("84{failing}80"), &alone),
+        ("deep index", 15, format!("86{deep_name}80808080"), &both),
+        ("deep structural", 21, format!("84{deep_name}8080"), &both),
+    ] {
+        let index = frame(kind, &format!("8201{zero}"), &payload);
+        let data = segment(4, &[keys(), pack.clone(), unknown_type(), index]);
+        check(label, &data, 3, 3, want);
     }
 }
 
