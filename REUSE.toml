@@ -197,6 +197,6 @@ SPDX-FileCopyrightText = "2026 Blackcat Informatics® Inc. <paudley@blackcatinfo
 SPDX-License-Identifier = "MIT OR Apache-2.0 OR MulanPSL-2.0"
 
 [[annotations]]
-path = ["publication/*.sha256", "publication/observations.tsv"]
+path = ["publication/*.sha256", "publication/observations.tsv", "publication/reader.json"]
 SPDX-FileCopyrightText = "2026 Blackcat Informatics® Inc."
 SPDX-License-Identifier = "MIT OR Apache-2.0 OR MulanPSL-2.0"

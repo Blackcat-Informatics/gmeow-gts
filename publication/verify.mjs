@@ -8,8 +8,11 @@ import { engine, open } from './reader.mjs'
 
 const root = process.argv[2]
 const run = await engine(await readFile(root + '/reader.wasm'))
-const catalog = JSON.parse(await readFile(root + '/catalog.json'))
+const rawCatalog = await readFile(root + '/catalog.json')
+const catalog = JSON.parse(rawCatalog)
 const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+const shell = await readFile(root + '/reader.html', 'utf8')
+assert.ok(shell.includes('<meta name="catalog-sha256" content="' + digest(rawCatalog) + '">'))
 const calls = new Set()
 function mount(item, limits) {
   return open({ pin: item.pin, limits, run, load: async key => {
@@ -20,6 +23,7 @@ function mount(item, limits) {
 
 assert.equal(catalog.length, 1)
 const [current] = catalog
+assert.equal(current.reader.theme, true)
 const book = await mount(current)
 assert.equal(calls.size, 1)
 const bounded = await mount(current, { hits: 10 })
